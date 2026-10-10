@@ -1,5 +1,5 @@
 use dbx_core::connection::AppState;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -28,6 +28,57 @@ pub struct NacosImportContext {
     pub plan_hash: String,
 }
 
+/// How the session was established.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthMethod {
+    Password,
+    Oidc,
+}
+
+/// Per-session identity information (replaces bare `HashSet<String>`).
+#[derive(Clone, Debug)]
+#[allow(dead_code)]
+pub struct SessionInfo {
+    /// Opaque session token (== cookie value).
+    pub token: String,
+    /// How the session was created.
+    pub method: AuthMethod,
+    /// OIDC sub claim or empty string for password sessions.
+    pub sub: String,
+    /// User email extracted from OIDC claims (empty for password sessions).
+    pub email: String,
+    /// Display name (from `name` claim).
+    pub name: String,
+    /// Role determined by the admission expression ("Admin" by default).
+    pub role: String,
+    /// Full OIDC claims as a JSON value (`null` for password sessions).
+    pub claims: serde_json::Value,
+    /// Creation timestamp (UNIX seconds).
+    pub created_at: u64,
+}
+
+impl SessionInfo {
+    /// Password or anonymous browser session identified only by its token.
+    pub(crate) fn password(token: impl Into<String>) -> Self {
+        let token = token.into();
+        Self {
+            token,
+            method: AuthMethod::Password,
+            sub: String::new(),
+            email: String::new(),
+            name: String::new(),
+            role: "Admin".to_string(),
+            claims: serde_json::Value::Null,
+            created_at: 0,
+        }
+    }
+}
+
+pub(crate) fn insert_password_session(sessions: &mut HashMap<String, SessionInfo>, token: impl Into<String>) {
+    let token = token.into();
+    sessions.insert(token.clone(), SessionInfo::password(token));
+}
+
 pub struct WebState {
     pub app: Arc<AppState>,
     pub data_dir: PathBuf,
@@ -42,7 +93,8 @@ pub struct WebState {
     /// `DBX_DEMO_MODE`：公网演示部署的封锁开关（见 `demo` 模块）。
     pub demo_mode: bool,
     pub password_hash: RwLock<Option<String>>,
-    pub sessions: RwLock<HashSet<String>>,
+    /// Active sessions, keyed by session token.
+    pub sessions: RwLock<HashMap<String, SessionInfo>>,
     pub sse_channels: RwLock<HashMap<String, broadcast::Sender<String>>>,
     pub transfer_progress_channels: RwLock<HashMap<String, Arc<TransferProgressChannel>>>,
     pub table_import_channels: RwLock<HashMap<String, watch::Sender<String>>>,
@@ -66,6 +118,8 @@ pub struct WebState {
     pub ssh_prompts: Arc<crate::ssh_prompt::SshPromptHub>,
     pub migration_ready: Arc<AtomicBool>,
     pub web_mcp: Arc<crate::web_mcp::WebMcpRuntime>,
+    /// OIDC service (None if OIDC is not configured).
+    pub oidc: Option<Arc<crate::oidc::OidcService>>,
 }
 
 impl WebState {
@@ -85,7 +139,7 @@ impl WebState {
             password_viewer_enabled: true,
             demo_mode: false,
             password_hash: RwLock::new(None),
-            sessions: RwLock::new(HashSet::new()),
+            sessions: RwLock::new(HashMap::new()),
             sse_channels: RwLock::new(HashMap::new()),
             transfer_progress_channels: RwLock::new(HashMap::new()),
             table_import_channels: RwLock::new(HashMap::new()),
@@ -101,6 +155,7 @@ impl WebState {
             ssh_prompts: Arc::new(crate::ssh_prompt::SshPromptHub::new()),
             migration_ready: Arc::new(AtomicBool::new(true)),
             web_mcp: Arc::new(crate::web_mcp::WebMcpRuntime::disabled()),
+            oidc: None,
         }
     }
 }

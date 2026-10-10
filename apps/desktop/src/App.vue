@@ -511,6 +511,7 @@ const needsAuth = ref(!isDesktop && (startupProps.startupAuthentication?.require
 const authenticated = ref(isDesktop || (startupProps.startupAuthentication?.authenticated ?? false));
 const setupRequired = ref(!isDesktop && (startupProps.startupAuthentication?.setup_required ?? false));
 const loginBranding = ref(startupProps.startupAuthentication?.login_branding);
+const loginOidc = ref(startupProps.startupAuthentication?.oidc);
 const { isMaximized: windowMaximized, isFullscreen: windowFullscreen } = useWindowControls();
 // The Rust side injects this flag into the main window only when a compositing manager is
 // running (see create_linux_main_window); detached-tab and plugin windows never get it.
@@ -6080,6 +6081,7 @@ onMounted(async () => {
         authenticated.value = data.authenticated;
         setupRequired.value = data.setup_required;
         loginBranding.value = data.login_branding;
+        loginOidc.value = data.oidc;
       } catch {
         /* server unreachable */
       }
@@ -6175,7 +6177,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <LoginPage v-if="setupRequired || (needsAuth && !authenticated)" :setup-mode="setupRequired" :branding="loginBranding" @authenticated="onLoginSuccess" />
+  <LoginPage v-if="setupRequired || (needsAuth && !authenticated)" :setup-mode="setupRequired" :branding="loginBranding" :oidc="loginOidc" @authenticated="onLoginSuccess" />
   <div v-show="!setupRequired && (!needsAuth || authenticated)" class="dbx-app-root absolute isolate inset-0 h-screen w-screen overflow-hidden">
     <div v-if="appBackgroundActive && appBackgroundObjectUrl" data-app-background class="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
       <div class="h-full w-full" :style="appBackgroundImageStyle"></div>

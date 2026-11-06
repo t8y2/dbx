@@ -8529,6 +8529,17 @@ export const useQueryStore = defineStore("query", () => {
       };
     }
 
+    // Azure Cosmos DB SQL is read-only; documents are edited in the document browser.
+    const connectionType = (connection ?? (tab.connectionId ? useConnectionStore().getConfig(tab.connectionId) : undefined))?.db_type;
+    if (connectionType === "cosmosdb") {
+      return {
+        queryAnalysis: undefined,
+        querySourceColumns: undefined,
+        queryEditabilityReason: undefined,
+        tableMeta: undefined,
+      };
+    }
+
     queryExecutionLog("info", "metadata:editability:start", { traceId, elapsed: elapsed?.() });
     // Sources the display parse cannot account for (neither plain tables nor
     // structurally parseable derived tables) skip comment loading entirely.

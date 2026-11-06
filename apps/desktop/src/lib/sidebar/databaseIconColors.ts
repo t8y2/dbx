@@ -10,6 +10,7 @@ export const databaseIconColors: Readonly<Record<string, string>> = {
   cloudberry: "#a54c1d",
   "cloudflare-d1": "#a55b1d",
   cockroachdb: "#351da5",
+  cosmosdb: "#1d8ba5",
   consul: "#a51d4e",
   couchdb: "#a51d1f",
   databend: "#1d5ba5",

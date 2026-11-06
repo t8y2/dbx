@@ -24,6 +24,7 @@ export const databaseIconAssets: Readonly<Record<string, string>> = {
   meilisearch: "meilisearch",
   solr: "solr",
   couchdb: "couchdb",
+  cosmosdb: "cosmosdb",
   oracle: "oracle",
   oracle_10g: "oracle",
   oracle_legacy: "oracle",

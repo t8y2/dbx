@@ -69,7 +69,7 @@ function utf16OffsetForUnicodeColumn(text: string, column: number): number {
   return offset;
 }
 
-const REMOTE_SEARCH_UNSUPPORTED_TYPES = new Set<ConnectionConfig["db_type"]>(["redis", "meilisearch", "solr", "couchdb", "qdrant", "weaviate", "chromadb", "victoriametrics", "etcd", "zookeeper", "mq", "nacos", "consul", "salesforce"]);
+const REMOTE_SEARCH_UNSUPPORTED_TYPES = new Set<ConnectionConfig["db_type"]>(["redis", "meilisearch", "solr", "couchdb", "cosmosdb", "qdrant", "weaviate", "chromadb", "victoriametrics", "etcd", "zookeeper", "mq", "nacos", "consul", "salesforce"]);
 
 type QuickOpenCacheApiMethod = (...args: any[]) => Promise<any>;
 

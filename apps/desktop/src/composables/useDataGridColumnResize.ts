@@ -291,7 +291,7 @@ export function useDataGridColumnResize(options: UseDataGridColumnResizeOptions)
   const renderedColumnWidths = computed(() => {
     const widths = columnWidths.value.map((width, index) => {
       const actualIndex = columnIndexes.value[index];
-      return width + (actualIndex !== undefined && !userSizedColumnIndexes.value.has(actualIndex) ? (options.headerExtraWidths?.value[index] ?? 0) : 0);
+      return width + (actualIndex !== undefined && !manualColumnIndexes.value.has(actualIndex) && !autoFittedColumnIndexes.value.has(actualIndex) ? (options.headerExtraWidths?.value[index] ?? 0) : 0);
     });
     if (options.widthMode.value === "content") return widths;
     const viewportWidth = options.viewportWidth?.value ?? 0;

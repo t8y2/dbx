@@ -507,7 +507,9 @@ describe("DataGrid transpose sorting", () => {
     expect(onSort).toHaveBeenLastCalledWith("score", 1, null, undefined, "database", undefined);
     expect(transposeValues(host, 1)).toEqual(["10", "NULL", "2"]);
     expect(transposeRecordHeader(host, 0).classList.contains("transpose-record-header-selected")).toBe(true);
-    expect(transposeRecordHeader(host, 2).classList.contains("transpose-record-header-active")).toBe(true);
+    // Clearing restores the original row order, so the followed record moves from
+    // display index 2 back to index 1; the active header follows the record.
+    expect(transposeRecordHeader(host, 1).classList.contains("transpose-record-header-active")).toBe(true);
     expect(host.querySelector(".transpose-grid-scroller")).not.toBeNull();
   });
 });

@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { compareDataGridValues, databaseSortSupportedForDatabase, primaryKeyTieBreakerIndexes, simpleDataGridOrderByColumn, simpleDataGridOrderByMatchesSort, simpleDataGridOrderByReferencesMissingColumn, sortDataGridRows, sortDataGridRowIndexesByColumns, updateDataGridSortColumns, type DataGridSortColumn } from "@/lib/dataGrid/dataGridSort";
+import {
+  compareDataGridValues,
+  databaseSortSupportedForDatabase,
+  primaryKeyTieBreakerIndexes,
+  simpleDataGridOrderByColumn,
+  simpleDataGridOrderByMatchesSort,
+  simpleDataGridOrderByReferencesMissingColumn,
+  sortDataGridRows,
+  sortDataGridRowIndexesByColumns,
+  updateDataGridSortColumns,
+  type DataGridSortColumn,
+} from "@/lib/dataGrid/dataGridSort";
 
 describe("multi-column local sorting", () => {
   const first: DataGridSortColumn = { column: "group", columnIndex: 0, direction: "asc" };

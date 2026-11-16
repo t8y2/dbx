@@ -1584,6 +1584,8 @@ export default withEnglishFallback({
     hiveTicketCacheFallback: "Definir useSubjectCredsOnly=false",
     hiveJvmOptions: "Opções da JVM",
     hiveJvmOptionsPlaceholder: "-Dsun.security.krb5.debug=true",
+    cnosdbTenant: "Tenant do CnosDB",
+    cnosdbTenantHint: "Namespace de isolamento multi-tenant, não o nome de usuário de login. Opcional; em implantações open-source o padrão é cnosdb.",
     gbaseServer: "GBASEDBTSERVER",
     gbaseServerHint: "Deve corresponder ao DBSERVERNAME do servidor ou a DBSERVERALIASES.",
     gbaseServerMismatch: "Falha na conexão de GBase 8s: GBASEDBTSERVER não corresponde ao DBSERVERNAME do servidor nem a um dos DBSERVERALIASES. Informe o nome real do servidor.",

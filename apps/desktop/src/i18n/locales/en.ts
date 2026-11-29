@@ -12392,6 +12392,8 @@ export default {
     mcpToolListDatabases: "List databases",
     mcpToolListTables: "List tables",
     mcpToolDescribeTable: "Describe table",
+    mcpToolListIndexes: "List indexes",
+    mcpToolGetTableDdl: "Table DDL",
     mcpToolListRoutines: "List routines",
     mcpToolGetRoutineSource: "Routine source",
     mcpToolGetSchemaContext: "Schema context",

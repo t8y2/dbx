@@ -12355,6 +12355,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "列出数据库",
     mcpToolListTables: "列出表",
     mcpToolDescribeTable: "表结构",
+    mcpToolListIndexes: "列出索引",
+    mcpToolGetTableDdl: "建表 DDL",
     mcpToolListRoutines: "存储过程列表",
     mcpToolGetRoutineSource: "存储过程源码",
     mcpToolGetSchemaContext: "Schema 上下文",

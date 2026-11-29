@@ -94,6 +94,8 @@ pub const TOOLSETS: &[McpToolsetDescriptor] = &[
 
 const NON_SQL_SESSION: &[DatabaseType] = &[DatabaseType::Redis, DatabaseType::MongoDb, DatabaseType::Salesforce];
 
+const TABLE_METADATA: McpCoverage =
+    McpCoverage::Types(&[DatabaseType::Mysql, DatabaseType::Postgres, DatabaseType::Oracle, DatabaseType::Sqlite]);
 /// `dbx_execute_batch` and sessions reject the same types (see their
 /// `DBX_BATCH_UNSUPPORTED` / `SESSION_UNSUPPORTED` guards in `dbx-mcp`).
 const SQL_QUERY: McpCoverage =
@@ -169,6 +171,8 @@ pub const TOOLS: &[McpToolDescriptor] = &[
         Read,
         McpCoverage::Capability { capability: DatabaseCapability::ObjectSource, exclude: &[] },
     ),
+    tool("dbx_list_indexes", "sql.schema", Read, TABLE_METADATA),
+    tool("dbx_get_table_ddl", "sql.schema", Read, TABLE_METADATA),
     tool(
         "dbx_get_routine_source",
         "sql.schema",

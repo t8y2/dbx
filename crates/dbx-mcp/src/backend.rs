@@ -10,7 +10,7 @@ use dbx_core::{
     agent_events::{ToolCall, ToolResult},
     agent_tools::{self, format_query_result_as_text, AgentSqlPermissions, QueryCellWindow},
     connection::{connection_configs_pool_equivalent, AppState, ConnectionLifecycleSnapshot, SalesforceCurrentUser},
-    db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, TableInfo},
+    db::{mongo_driver::MongoIndexSpec, redis_driver::RedisCommandResult, ColumnInfo, IndexInfo, TableInfo},
     history::HistoryEntry,
     mcp_policy::{connection_group_paths, McpConnectionGroupPath},
     models::connection::{ConnectionConfig, DatabaseType},
@@ -465,6 +465,28 @@ pub trait DbxBackend: Send + Sync {
         let _ = (connection, database, schema, table);
         Err("Column metadata is not supported by this backend.".to_string())
     }
+    async fn list_indexes(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<IndexInfo>, String> {
+        let _ = (connection, database, schema, table);
+        Err("Index metadata is not supported by this backend.".to_string())
+    }
+
+    async fn get_table_ddl(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<String, String> {
+        let _ = (connection, database, schema, table);
+        Err("Table DDL is not supported by this backend.".to_string())
+    }
+
     /// List stored routines (procedures/functions) for a schema. `routine_types`
     /// filters by object type ("PROCEDURE"/"FUNCTION"); `None` returns both.
     async fn list_routines(
@@ -1757,6 +1779,26 @@ impl DbxBackend for LocalBackend {
         dbx_core::schema::get_columns_core(&self.state, &connection.id, database, schema, table).await
     }
 
+    async fn list_indexes(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<IndexInfo>, String> {
+        dbx_core::schema::list_indexes_core(&self.state, &connection.id, database, schema, table).await
+    }
+
+    async fn get_table_ddl(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<String, String> {
+        dbx_core::schema::get_table_ddl_core(&self.state, &connection.id, database, schema, table, None).await
+    }
+
     async fn list_routines(
         &self,
         connection: &ConnectionConfig,
@@ -2375,6 +2417,36 @@ impl DbxBackend for WebBackend {
         .json()
         .await
         .map_err(|error| format!("Invalid column list response: {error}"))
+    }
+
+    async fn list_indexes(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<Vec<IndexInfo>, String> {
+        self.ensure_connected(connection).await?;
+        self.request(reqwest::Method::GET, &schema_table_path("indexes", &connection.id, database, schema, table), None)
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid index list response: {error}"))
+    }
+
+    async fn get_table_ddl(
+        &self,
+        connection: &ConnectionConfig,
+        database: &str,
+        schema: &str,
+        table: &str,
+    ) -> Result<String, String> {
+        self.ensure_connected(connection).await?;
+        self.request(reqwest::Method::GET, &schema_table_path("ddl", &connection.id, database, schema, table), None)
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("Invalid table DDL response: {error}"))
     }
 
     async fn list_routines(
@@ -3080,6 +3152,16 @@ fn parse_custom_headers(headers_json: Option<&str>) -> Result<HeaderMap, String>
         headers.append(header_name, header_value);
     }
     Ok(headers)
+}
+
+fn schema_table_path(endpoint: &str, connection_id: &str, database: &str, schema: &str, table: &str) -> String {
+    format!(
+        "/api/schema/{endpoint}?connection_id={}&database={}&schema={}&table={}",
+        url_encode(connection_id),
+        url_encode(database),
+        url_encode(schema),
+        url_encode(table),
+    )
 }
 
 fn url_encode(value: &str) -> String {

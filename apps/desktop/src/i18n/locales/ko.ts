@@ -11005,6 +11005,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "데이터베이스 나열",
     mcpToolListTables: "테이블 나열",
     mcpToolDescribeTable: "테이블 구조",
+    mcpToolListIndexes: "인덱스 목록",
+    mcpToolGetTableDdl: "테이블 DDL",
     mcpToolListRoutines: "루틴 목록",
     mcpToolGetRoutineSource: "루틴 소스",
     mcpToolGetSchemaContext: "Schema 컨텍스트",

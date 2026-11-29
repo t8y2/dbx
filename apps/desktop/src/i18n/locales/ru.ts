@@ -12497,6 +12497,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "Список баз данных",
     mcpToolListTables: "Список таблиц",
     mcpToolDescribeTable: "Описать таблицу",
+    mcpToolListIndexes: "Список индексов",
+    mcpToolGetTableDdl: "DDL таблицы",
     mcpToolListRoutines: "Список процедур",
     mcpToolGetRoutineSource: "Исходный код процедуры",
     mcpToolGetSchemaContext: "Контекст схемы",

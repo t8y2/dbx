@@ -2714,6 +2714,47 @@ impl DbxMcpServer {
     }
 
     #[tool(
+        name = "dbx_list_indexes",
+        description = "Get ordered index keys, uniqueness, and available index metadata for a table. Use dbx_get_table_ddl for the complete definition, including MySQL prefix lengths.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn list_indexes(&self, Parameters(request): Parameters<DescribeTableRequest>) -> CallToolResult {
+        let (resolved, database, schema, table) =
+            match self.resolve_table_metadata_request("dbx_list_indexes", request).await {
+                Ok(target) => target,
+                Err(error) => return error,
+            };
+        match self.backend.list_indexes(&resolved.connection, &database, &schema, &table).await {
+            Ok(indexes) => {
+                let result = json!({ "table": table, "indexes": indexes });
+                let text = result.to_string();
+                structured_text(result, text)
+            }
+            Err(error) => tool_error("INDEX_LIST_ERROR", error),
+        }
+    }
+
+    #[tool(
+        name = "dbx_get_table_ddl",
+        description = "Get the database-specific CREATE TABLE definition for a table",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn get_table_ddl(&self, Parameters(request): Parameters<DescribeTableRequest>) -> CallToolResult {
+        let (resolved, database, schema, table) =
+            match self.resolve_table_metadata_request("dbx_get_table_ddl", request).await {
+                Ok(target) => target,
+                Err(error) => return error,
+            };
+        match self.backend.get_table_ddl(&resolved.connection, &database, &schema, &table).await {
+            Ok(ddl) if !ddl.trim().is_empty() => {
+                structured_text(json!({ "table": table, "ddl": ddl, "dialect": resolved.connection.db_type }), ddl)
+            }
+            Ok(_) => tool_error("TABLE_DDL_ERROR", "No DDL is available for the requested table."),
+            Err(error) => tool_error("TABLE_DDL_ERROR", error),
+        }
+    }
+
+    #[tool(
         name = "dbx_get_routine_source",
         description = "Get the full source text of a stored procedure or function",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
@@ -5122,6 +5163,63 @@ impl DbxMcpServer {
                 format!("Tool \"{tool_name}\" is above the effective global DBX MCP access level."),
             ))
         }
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn resolve_table_metadata_request(
+        &self,
+        tool: &str,
+        request: DescribeTableRequest,
+    ) -> Result<(ResolvedConnection, String, String, String), CallToolResult> {
+        self.ensure_tool_allowed(tool).await?;
+        if request.table.trim().is_empty() {
+            return Err(tool_error("INVALID_TABLE_NAME", "A non-empty table name is required."));
+        }
+        let resolved = self.resolve_connection(&request.selector).await?;
+        let connection = &resolved.connection;
+        let descriptor = dbx_core::mcp_catalog::descriptor(tool)
+            .ok_or_else(|| tool_error("TOOL_NOT_FOUND", "The table metadata tool is not registered."))?;
+        if !descriptor.coverage.database_types().contains(&connection.db_type) {
+            return Err(tool_error(
+                "WRONG_CONNECTION_TYPE",
+                "This connection does not support this table metadata tool.",
+            ));
+        }
+        let mut schema = self.resolve_schema(request.schema)?;
+        // MySQL catalogs and SQLite attachments can be selected by the
+        // backend's schema argument. Resolve that same scope before accessing metadata.
+        let schema_selects_database = matches!(connection.db_type, DatabaseType::Mysql | DatabaseType::Sqlite);
+        let requested_database = if schema_selects_database {
+            request.database.or_else(|| (!schema.is_empty()).then(|| schema.clone())).or_else(|| {
+                (connection.db_type == DatabaseType::Sqlite && self.scope.database.is_none())
+                    .then(|| "main".to_string())
+            })
+        } else {
+            request.database
+        };
+        let database = self.resolve_database(requested_database, &resolved)?;
+        if schema_selects_database && !schema.is_empty() && schema != database {
+            return Err(tool_error(
+                "DATABASE_OUT_OF_SCOPE",
+                "For this connection, schema must match the resolved database.",
+            ));
+        }
+        if connection.db_type == DatabaseType::Sqlite && schema.is_empty() {
+            schema.clone_from(&database);
+        }
+        let access = self
+            .backend
+            .load_mcp_access_policy()
+            .await
+            .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
+        let scope = access.resolve(&resolved.group_ids, &connection.id, Some(("database", &database)));
+        let level = access
+            .toolset_ceiling(&connection.id, descriptor.toolset)
+            .map_or(scope.level, |ceiling| scope.level.min(ceiling));
+        if !scope.visible || level < dbx_core::mcp_access::McpAccessLevel::Read {
+            return Err(tool_error("SCOPE_OUT_OF_POLICY", "This table metadata tool is not allowed for the database."));
+        }
+        Ok((resolved, database, schema, request.table))
     }
 
     /// Resolves the plugin exposure mode at call time. Environment variables
@@ -10757,9 +10855,9 @@ mod tests {
         // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
         // runtime-selectable plugin meta tools retained by auto mode.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 51);
+        assert_eq!(tools.len(), 53);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(tools.len(), 49);
+        assert_eq!(tools.len(), 51);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_peek_messages"));
@@ -11311,9 +11409,9 @@ mod tests {
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         // Product tools stay available: they are bound to in-scope connections.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(names.len(), 43);
+        assert_eq!(names.len(), 45);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(names.len(), 41);
+        assert_eq!(names.len(), 43);
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
         assert!(!names.iter().any(|name| name == "dbx_duplicate_connection"));
         assert!(!names.iter().any(|name| name == "dbx_remove_connection"));

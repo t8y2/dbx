@@ -6225,6 +6225,8 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "Impossibile verificare la procedura nel package o leggere i parametri. Riaprire la finestra di dialogo e riprovare.",
     packageProcedureNotCallable: "Impossibile chiamare questa procedura dall'esterno del package. Verificare che la sua dichiarazione corrisponda alla specifica del package nel database.",
     packageProcedureOverloaded: "Questa procedura ha più overload. Scrivi una chiamata PL/SQL nell'editor SQL specificando l'overload da eseguire.",
+    packageBodyNotInSpec: "Questi sottoprogrammi nel corpo del package non sono definiti nella specifica del package; i chiamanti non possono utilizzarli: {names}",
+    packageSpecNotInBody: "Questi sottoprogrammi nella specifica del package non sono implementati nel corpo del package; dopo il salvataggio la compilazione potrebbe fallire: {names}",
   },
   postgresForeignTable: {
     tableKind: "Tipo di tabella",

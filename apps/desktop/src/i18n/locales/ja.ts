@@ -6621,6 +6621,8 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "パッケージ内のプロシージャを検証できなかったか、パラメータを読み取れませんでした。ダイアログを再度開いて再試行してください。",
     packageProcedureNotCallable: "パッケージ外からこのプロシージャを呼び出すことはできません。その宣言がデータベース内のパッケージ仕様と一致していることを確認してください。",
     packageProcedureOverloaded: "このプロシージャには複数のオーバーロードがあります。SQL エディターで PL/SQL 呼び出しを記述し、実行するオーバーロードを指定してください。",
+    packageBodyNotInSpec: "パッケージ本体のこれらのサブプログラムはパッケージ宣言で定義されていないため、呼び出し元は使用できません：{names}",
+    packageSpecNotInBody: "パッケージ宣言のこれらのサブプログラムはパッケージ本体で実装されていないため、保存後にコンパイルが失敗する可能性があります：{names}",
   },
   postgresForeignTable: {
     tableKind: "テーブルの種類",

@@ -379,6 +379,13 @@ export interface SshTunnelConfig {
    * and `enabled` are kept).
    */
   profile_id?: string;
+  /**
+   * When set, this layer uses a saved SSH connection (from the SSH plugin) as
+   * its hop: host, port, user and credentials come from that connection at
+   * connect time, so rotating its password updates every tunnel that
+   * references it. Mutually exclusive with `profile_id`.
+   */
+  source_connection_id?: string;
 }
 
 export interface SshAgentIdentity {

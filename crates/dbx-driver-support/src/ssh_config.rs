@@ -188,6 +188,7 @@ fn jump_hop_from_entry(leaf: &SshTunnelConfig, entry: SshConfigHostEntry) -> Ssh
         allow_exec_channel_proxy: leaf.allow_exec_channel_proxy,
         proxy_command: entry.proxy_command.unwrap_or_default(),
         profile_id: String::new(),
+        source_connection_id: String::new(),
     }
 }
 
@@ -587,6 +588,7 @@ mod tests {
             auth_method: String::new(),
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
+            source_connection_id: String::new(),
         }
     }
 

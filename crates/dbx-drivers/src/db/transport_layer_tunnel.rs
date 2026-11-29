@@ -173,6 +173,7 @@ fn normalize_layer_identity(layer: &mut TransportLayerConfig) {
             layer.id.clear();
             layer.name.clear();
             layer.profile_id.clear();
+            layer.source_connection_id.clear();
             layer.enabled = true;
         }
         TransportLayerConfig::Proxy(layer) => {
@@ -557,6 +558,7 @@ mod tests {
             auth_method: "password".to_string(),
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
+            source_connection_id: String::new(),
         })
     }
 

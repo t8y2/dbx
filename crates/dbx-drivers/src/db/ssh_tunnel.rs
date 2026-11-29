@@ -2697,6 +2697,7 @@ mod tests {
             auth_method: "password".to_string(),
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
+            source_connection_id: String::new(),
         }
     }
 
@@ -4054,6 +4055,7 @@ uveF/dLmnVN1IriEyEvHAAAACGRieC10ZXN0AQIDBAU=
         let layers = vec![TransportLayerConfig::Ssh(SshTunnelConfig {
             password: String::new(),
             auth_method: "none".to_string(),
+            source_connection_id: String::new(),
             ..hop("ssh-layer", "127.0.0.1", ssh_port)
         })];
 

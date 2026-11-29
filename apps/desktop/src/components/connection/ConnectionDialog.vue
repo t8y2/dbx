@@ -53,6 +53,7 @@ import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, useConnectionStore } from "@/stor
 import { useQueryStore } from "@/stores/queryStore";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { detachTunnelProfileLayer, tunnelProfileReferenceLayer, tunnelProfileSummary } from "@/lib/connection/tunnelProfiles";
+import { sshConnectionSourceOptions as buildSshConnectionSourceOptions, sshConnectionSourceSummary } from "@/lib/connection/tunnelConnectionSources";
 import { insertSqliteRemoteTransportLayer, isSqliteRemoteTransportLayerType, sqliteRemoteTransportError } from "@/lib/connection/sqliteRemoteTransport";
 import { sanitizeConnectionCredentials } from "@/lib/connection/credentialSanitizer";
 import { connectionColorOptions as colorOptions } from "@/lib/connection/connectionColors";
@@ -594,6 +595,9 @@ function defaultSshTunnel(): SshTunnelConfig {
 }
 
 function normalizeSshTunnel(hop: Partial<SshTunnelConfig>): SshTunnelConfig {
+  // A saved-connection hop takes its credentials from that connection, so any
+  // copy on the layer is dead weight — including one left by an older config.
+  const usesSourceConnection = !!hop.source_connection_id;
   return {
     id: hop.id || uuid(),
     name: hop.name || "",
@@ -601,9 +605,9 @@ function normalizeSshTunnel(hop: Partial<SshTunnelConfig>): SshTunnelConfig {
     host: hop.host || "",
     port: Number(hop.port) || 22,
     user: hop.user?.trim() || DEFAULT_SSH_USER,
-    password: hop.password || "",
+    password: usesSourceConnection ? "" : hop.password || "",
     key_path: hop.key_path || "",
-    key_passphrase: hop.key_passphrase || "",
+    key_passphrase: usesSourceConnection ? "" : hop.key_passphrase || "",
     connect_timeout_secs: Number(hop.connect_timeout_secs) || 5,
     expose_lan: !!hop.expose_lan,
     local_port: hop.enabled === false ? normalizeSshLocalPort(hop.local_port) : editableSshLocalPort(hop.local_port),
@@ -614,6 +618,7 @@ function normalizeSshTunnel(hop: Partial<SshTunnelConfig>): SshTunnelConfig {
     allow_exec_channel_proxy: !!hop.allow_exec_channel_proxy,
     proxy_command: hop.proxy_command || "",
     profile_id: hop.profile_id || undefined,
+    source_connection_id: hop.source_connection_id || undefined,
   };
 }
 
@@ -3620,6 +3625,44 @@ const tunnelProfiles = computed(() => {
 const selectedLayerProfileId = computed(() => selectedTransportLayer.value?.profile_id || "");
 const selectedLayerProfile = computed(() => tunnelProfileStore.profileById(selectedLayerProfileId.value));
 
+/** Saved connections the picker can offer; hosts that only expose a subset omit the list. */
+function savedConnections(): ConnectionConfig[] {
+  return Array.isArray(store.connections) ? store.connections : [];
+}
+const selectedLayerSourceConnectionId = computed(() => (selectedSshLayer.value?.source_connection_id || "").trim());
+const sshConnectionSourceOptions = computed(() => buildSshConnectionSourceOptions(savedConnections(), editingId.value || undefined));
+const selectedLayerSourceOption = computed(() => sshConnectionSourceOptions.value.find((option) => option.id === selectedLayerSourceConnectionId.value) || null);
+// A reference that no longer resolves (deleted connection) is reported inline
+// rather than silently dropped: the backend fails closed on it.
+const selectedLayerSourceMissing = computed(() => !!selectedLayerSourceConnectionId.value && !selectedLayerSourceOption.value);
+const selectedLayerSourceBlocked = computed(() => selectedLayerSourceOption.value?.blockReason || null);
+
+function sshConnectionSourceOptionLabel(option: (typeof sshConnectionSourceOptions.value)[number]): string {
+  return option.summary && option.summary !== option.name ? `${option.name} (${option.summary})` : option.name;
+}
+
+function applyConnectionSourceSelection(value: unknown) {
+  const selected = selectedSshLayer.value;
+  if (!selected) return;
+  const nextId = typeof value === "string" ? value : "";
+  if (!nextId || nextId === "custom") {
+    if (!selected.source_connection_id) return;
+    selected.source_connection_id = undefined;
+    resetTestState();
+    return;
+  }
+  const option = sshConnectionSourceOptions.value.find((candidate) => candidate.id === nextId);
+  if (!option || option.blockReason) return;
+  selected.source_connection_id = nextId;
+  // A layer has exactly one source: choosing a saved connection detaches the
+  // shared profile, and credentials copied into the layer must not linger.
+  selected.profile_id = undefined;
+  selected.password = "";
+  selected.key_passphrase = "";
+  if (!selected.name?.trim()) selected.name = option.name;
+  resetTestState();
+}
+
 function tunnelProfileOptionLabel(profile: (typeof tunnelProfiles.value)[number]): string {
   const summary = tunnelProfileSummary(profile);
   if (!profile.name?.trim()) return summary || profile.id;
@@ -3653,6 +3696,14 @@ function transportLayerDisplayName(layer: TransportLayerConfig, index: number): 
     const profile = tunnelProfileStore.profileById(layer.profile_id);
     if (profile) return profile.name?.trim() || tunnelProfileSummary(profile) || transportLayerDefaultName(layer, index);
     return layer.name?.trim() || t("connection.tunnelProfileMissingName");
+  }
+  const sourceConnectionId = layer.type === "ssh" ? (layer.source_connection_id || "").trim() : "";
+  if (sourceConnectionId) {
+    const source = savedConnections().find((connection) => connection.id === sourceConnectionId);
+    if (source) {
+      return layer.name?.trim() || source.name?.trim() || sshConnectionSourceSummary(source) || transportLayerDefaultName(layer, index);
+    }
+    return layer.name?.trim() || t("connection.sshHopSourceMissingName");
   }
   const target = layer.type === "http_tunnel" ? layer.url?.trim() : layer.host?.trim();
   return layer.name?.trim() || target || transportLayerDefaultName(layer, index);
@@ -7039,6 +7090,26 @@ function validateTransportLayers(config: LegacyConnectionConfig) {
     // whole configuration at connect time, so there is nothing to validate.
     if (layer.profile_id) return;
     const label = layer.name?.trim() || transportLayerDefaultName(layer, index);
+    // Saved-connection layers are stubs too: host, user and credentials come
+    // from that connection at connect time. Refuse to save a reference that is
+    // self-referential, deleted, or that the tunnel dialer cannot reuse, so the
+    // failure surfaces while editing instead of at connect time.
+    if (layer.type === "ssh" && layer.source_connection_id) {
+      if (editingId.value && layer.source_connection_id === editingId.value) {
+        throw new Error(t("connection.sshHopSourceSelf", { hop: label }));
+      }
+      const option = sshConnectionSourceOptions.value.find((candidate) => candidate.id === layer.source_connection_id);
+      if (!option) throw new Error(t("connection.sshHopSourceMissingError", { hop: label }));
+      if (option.blockReason) {
+        throw new Error(
+          t("connection.sshHopSourceBlockedError", {
+            hop: label,
+            reason: t(`connection.sshHopSourceBlocked.${option.blockReason}`),
+          }),
+        );
+      }
+      return;
+    }
     if (layer.type === "http_tunnel") {
       if (index !== 0) throw new Error(t("connection.httpTunnelInvalidOrder", { hop: label }));
       if (!layer.url?.trim()) throw new Error(t("connection.httpTunnelInvalidUrl", { hop: label }));
@@ -11303,7 +11374,42 @@ function openExternalUrl(url: string) {
                     <Label :class="connectionLabelSmallClass">{{ t("connection.sshHopName") }}</Label>
                     <Input v-model="selectedTransportLayer.name" class="col-span-3" :placeholder="t('connection.sshHopNamePlaceholder')" />
                   </div>
-                  <div v-if="tunnelProfiles.length || selectedLayerProfileId" class="grid grid-cols-4 items-center gap-4">
+                  <div v-if="selectedSshLayer && !selectedLayerProfileId && (sshConnectionSourceOptions.length || selectedLayerSourceConnectionId)" class="grid grid-cols-4 items-center gap-4">
+                    <Label :class="connectionLabelSmallClass">{{ t("connection.sshHopSource") }}</Label>
+                    <div class="col-span-3 grid min-w-0 gap-1">
+                      <Select :model-value="selectedLayerSourceConnectionId || 'custom'" @update:model-value="applyConnectionSourceSelection">
+                        <SelectTrigger class="h-9 w-full min-w-0">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="custom">{{ t("connection.sshHopSourceCustom") }}</SelectItem>
+                          <SelectItem v-if="selectedLayerSourceMissing" :value="selectedLayerSourceConnectionId" disabled>
+                            {{ t("connection.sshHopSourceMissingOption") }}
+                          </SelectItem>
+                          <SelectItem v-for="option in sshConnectionSourceOptions" :key="option.id" :value="option.id" :disabled="!!option.blockReason">
+                            {{ sshConnectionSourceOptionLabel(option) }}
+                            <template v-if="option.blockReason"> — {{ t(`connection.sshHopSourceBlocked.${option.blockReason}`) }} </template>
+                          </SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <p class="text-[11px] text-muted-foreground">{{ t("connection.sshHopSourceHint") }}</p>
+                    </div>
+                  </div>
+                  <div v-if="selectedLayerSourceConnectionId" class="grid grid-cols-4 items-start gap-4">
+                    <span />
+                    <div class="col-span-3 grid min-w-0 gap-1 rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
+                      <template v-if="selectedLayerSourceOption">
+                        <span class="truncate font-medium text-foreground">{{ selectedLayerSourceOption.name }}</span>
+                        <span v-if="selectedLayerSourceOption.summary" class="truncate">{{ selectedLayerSourceOption.summary }}</span>
+                        <span>{{ t("connection.sshHopSourceManaged") }}</span>
+                        <span v-if="selectedLayerSourceBlocked" class="text-destructive">
+                          {{ t(`connection.sshHopSourceBlocked.${selectedLayerSourceBlocked}`) }}
+                        </span>
+                      </template>
+                      <span v-else class="text-destructive">{{ t("connection.sshHopSourceMissing") }}</span>
+                    </div>
+                  </div>
+                  <div v-if="(tunnelProfiles.length || selectedLayerProfileId) && !selectedLayerSourceConnectionId" class="grid grid-cols-4 items-center gap-4">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.tunnelProfile") }}</Label>
                     <div class="col-span-3 flex min-w-0 items-center gap-2">
                       <Select :model-value="selectedLayerProfileId || 'custom'" @update:model-value="applyTunnelProfileSelection">
@@ -11331,6 +11437,13 @@ function openExternalUrl(url: string) {
                       <span v-else class="text-red-500">{{ t("connection.tunnelProfileMissing") }}</span>
                     </div>
                   </div>
+                  <div v-if="selectedSshLayer && !selectedLayerProfileId && selectedLayerSourceConnectionId" class="grid grid-cols-4 items-start gap-4">
+                    <Label :class="connectionLabelSmallClass">{{ t("connection.sshLocalPort") }}</Label>
+                    <div class="col-span-3 space-y-1">
+                      <Input :model-value="selectedSshLayer.local_port ?? ''" type="number" min="1" max="65535" step="1" :placeholder="t('connection.sshLocalPortPlaceholder')" :disabled="selectedSshLayer.enabled === false" @update:model-value="updateSelectedSshLocalPort" />
+                      <p class="text-xs text-muted-foreground">{{ t("connection.sshLocalPortHint") }}</p>
+                    </div>
+                  </div>
                   <div v-if="!selectedLayerProfileId" class="grid min-w-0 grid-cols-4 items-center gap-4">
                     <Label :class="connectionLabelSmallClass">Type</Label>
                     <div class="col-span-3 min-w-0">
@@ -11346,7 +11459,7 @@ function openExternalUrl(url: string) {
                       </Select>
                     </div>
                   </div>
-                  <template v-if="selectedSshLayer && !selectedLayerProfileId">
+                  <template v-if="selectedSshLayer && !selectedLayerProfileId && !selectedLayerSourceConnectionId">
                     <div class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelSmallClass">{{ t("connection.sshHost") }}</Label>
                       <Input v-model="selectedSshLayer.host" class="col-span-2" list="ssh-config-host-aliases" :placeholder="t('connection.sshHostPlaceholder')" :disabled="selectedSshLayer.enabled === false" @change="applySshConfigHostAliasPrefill(selectedSshLayer!)" />

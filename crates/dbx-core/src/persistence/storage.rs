@@ -13083,6 +13083,7 @@ mod tests {
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
             profile_id: String::new(),
+            source_connection_id: String::new(),
         })
     }
 

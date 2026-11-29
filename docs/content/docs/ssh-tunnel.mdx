@@ -31,6 +31,23 @@ Configure a layer directly under a connection's **Tunnel / Proxy** tab, or creat
 
 Detach a profile from an individual connection when that connection needs different credentials or a custom layer order.
 
+## Reuse a Saved SSH Connection
+
+If the bastion is already saved as an SSH connection, you do not need to type its host, port, user, and credentials again. In the connection dialog's **Tunnel / Proxy** tab, select the SSH layer and choose the saved connection under **Jump host connection** instead of **Enter details manually**.
+
+The layer then reads its endpoint and authentication from that connection every time it connects. Rotating the bastion password or changing its port updates every tunnel that references it, and no second copy of the credentials is stored.
+
+Which connections can be referenced:
+
+- Saved **SSH** connections only. Telnet, VNC, RDP, and serial connections cannot forward a tunnel.
+- Connections that reach their host directly. A connection that already has tunnel / proxy layers or an OpenSSH `ProxyJump` chain is listed as unavailable.
+- Credentials the tunnel dialog itself can obtain. Connections whose password or key passphrase comes from a local command, or that store private key content instead of a key path, are listed as unavailable with the reason.
+- Connections that save their password. A connection saved without a password keeps it only in the current session, which the tunnel cannot read.
+
+Jump hosts that require interactive prompts — including a TOTP code — still work: DBX asks for the answer when the tunnel connects.
+
+The fixed **Local Port** field stays on the referencing layer, because that port belongs to the tunnel this connection opens, not to the saved bastion connection.
+
 ## SSH Tunnel
 
 SSH tunnels are built in. You do not need to create a manual terminal port forward.

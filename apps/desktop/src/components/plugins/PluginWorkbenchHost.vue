@@ -1005,8 +1005,13 @@ onBeforeUnmount(() => {
       <!-- `allow` delegates fullscreen into the sandboxed frame: without the
            Permissions-Policy entry, requestFullscreen() rejects there no matter
            which sandbox tokens are set (the legacy `allow-fullscreen` sandbox
-           flag was removed from the platform and logs an error when present). -->
-      <iframe ref="iframe" :title="title" :srcdoc="source" sandbox="allow-scripts" allow="clipboard-write; fullscreen" referrerpolicy="no-referrer" class="size-full border-0 bg-transparent" @load="onFrameLoad" />
+           flag was removed from the platform and logs an error when present).
+           `allow-forms` keeps `<form>` submission dispatchable: without it the
+           browser drops the submission before firing `submit`, so a plugin whose
+           primary action is `<button type="submit">` looks dead with no error
+           (t8y2/dbx#15935). The submit target is still bounded by the sandbox
+           document's `form-action`, which mirrors the declared network origins. -->
+      <iframe ref="iframe" :title="title" :srcdoc="source" sandbox="allow-scripts allow-forms" allow="clipboard-write; fullscreen" referrerpolicy="no-referrer" class="size-full border-0 bg-transparent" @load="onFrameLoad" />
       <!-- Cover until the frame has actually painted: the iframe stays mounted
            underneath so its load event can fire (v-else on the overlay would
            deadlock), it just isn't visible yet. Fully opaque so the covered

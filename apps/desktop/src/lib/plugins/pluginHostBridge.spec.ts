@@ -1186,6 +1186,17 @@ describe("PluginHostBridge", () => {
     expect(document).toContain("var(--color-background");
   });
 
+  it("keeps form submissions inside the origins the plugin declared", () => {
+    // allow-forms restores `submit` dispatch; form-action makes sure the restored
+    // navigation path cannot leave the origins `connect-src` already allows.
+    const closed = pluginSandboxDocument("<html><head></head><body></body></html>");
+    expect(closed).toContain("form-action 'none';");
+
+    const allowed = pluginSandboxDocument("<html><head></head><body></body></html>", ["host.network:https://api.vendor.com", "host.network:https://metrics.vendor.com:8443"]);
+    expect(allowed).toContain("form-action https://api.vendor.com https://metrics.vendor.com:8443;");
+    expect(allowed).toContain("connect-src https://api.vendor.com https://metrics.vendor.com:8443;");
+  });
+
   it("bootstraps the initial theme before the plugin document paints", () => {
     const document = pluginSandboxDocument("<html><head></head><body></body></html>", [], {
       appearance: "dark",

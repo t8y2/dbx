@@ -1773,7 +1773,7 @@ fn tdengine_stable_data_tab_read_without_condition_returns_structure_only() {
             table_type: Some(table_type.to_string()),
             limit: Some(100),
             where_input: where_input.map(str::to_string),
-            inject_default_time_series_where: inject,
+            guard_unbounded_scan: inject,
             ..Default::default()
         })
     };

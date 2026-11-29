@@ -8778,7 +8778,7 @@ async function applyOrderBySearch(_value?: string, structuredOrderByOverride?: s
       primaryKeys: tableMeta.primaryKeys,
       ...tableDataLargeValuePreviewOptions(resolvedDatabaseType.value, tableMeta.columns, tableMeta.primaryKeys, pageSize.value, !!props.connectionId && connectionStore.getConfig(props.connectionId)?.db_type === "jdbc"),
       orderBy: orderByClause,
-      injectDefaultTimeSeriesWhere: true,
+      guardUnboundedScan: true,
       limit: pageSize.value,
       whereInput: currentWhereInput(),
       includeRowId:
@@ -8825,7 +8825,7 @@ async function applyWhereFilter() {
       ...tableDataLargeValuePreviewOptions(resolvedDatabaseType.value, tableMeta.columns, tableMeta.primaryKeys, pageSize.value, !!props.connectionId && connectionStore.getConfig(props.connectionId)?.db_type === "jdbc"),
       orderBy: effectiveOrderBy(),
       limit: pageSize.value,
-      injectDefaultTimeSeriesWhere: true,
+      guardUnboundedScan: true,
       whereInput,
       includeRowId:
         shouldIncludeSyntheticRowId(resolvedDatabaseType.value, tableMeta.primaryKeys, tableMeta.tableType) &&
@@ -10252,7 +10252,7 @@ async function syncUserFacingSql() {
       tableType: props.tableMeta.tableType,
       includeDatabaseName,
       ...(projectedColumns ? { columns: projectedColumns, projectColumns: true } : {}),
-      injectDefaultTimeSeriesWhere: true,
+      guardUnboundedScan: true,
       whereInput: conditions.whereInput,
       orderBy: conditions.orderBy,
       limit: footerPage.limit,

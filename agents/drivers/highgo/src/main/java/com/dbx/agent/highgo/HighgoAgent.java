@@ -206,9 +206,54 @@ public final class HighgoAgent extends PostgresLikeAgent {
                 return new ObjectSource(name, objectType, schema, sequenceDdl(schema, name), false);
             case "SYNONYM":
                 return new ObjectSource(name, objectType, schema, synonymDdl(schema, name), false);
+            case "VIEW":
+            case "MATERIALIZED VIEW":
+                return viewObjectSource(schema, name, objectType);
             default:
                 return super.getObjectSource(schema, name, objectType);
         }
+    }
+
+    /**
+     * 读取视图定义。
+     *
+     * <p>基类用 {@code to_regclass('"schema"."name"')} 传参，但瀚高在 Oracle 兼容模式下会把
+     * 双引号标识符折叠成大写，导致小写视图解析不到、源码返回空。这里对纯小写名字改用
+     * 不带引号的 {@code schema.name}（不加引号按小写解析），其它名字保留引号形式。</p>
+     */
+    private ObjectSource viewObjectSource(String schema, String name, String objectType) {
+        Connection conn = getConnection();
+        if (conn == null) {
+            return new ObjectSource(name, objectType, schema, "", false);
+        }
+        String qualified = unquotedQualifiedName(schema, name);
+        try (PreparedStatement stmt = conn.prepareStatement("SELECT pg_get_viewdef(to_regclass(?), true)")) {
+            stmt.setString(1, qualified);
+            try (ResultSet rs = stmt.executeQuery()) {
+                String source = rs.next() ? rs.getString(1) : null;
+                return new ObjectSource(name, objectType, schema, source == null ? "" : source, false);
+            }
+        } catch (Exception e) {
+            System.err.println("[highgo] view source failed for " + qualified + ": "
+                + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return new ObjectSource(name, objectType, schema, "", false);
+        }
+    }
+
+    private static String unquotedQualifiedName(String schema, String name) {
+        String simpleName = name == null ? "" : name;
+        String simpleSchema = schema == null ? "" : schema;
+        boolean nameIsSimple = simpleName.matches("[a-z_][a-z0-9_$]*");
+        boolean schemaIsSimple = simpleSchema.isEmpty() || simpleSchema.matches("[a-z_][a-z0-9_$]*");
+        if (nameIsSimple && schemaIsSimple) {
+            return simpleSchema.isEmpty() ? simpleName : simpleSchema + "." + simpleName;
+        }
+        String quotedName = quoteIdentifier(simpleName);
+        return simpleSchema.isEmpty() ? quotedName : quoteIdentifier(simpleSchema) + "." + quotedName;
+    }
+
+    private static String quoteIdentifier(String identifier) {
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 
     private String packageSource(String schema, String name, String dictionaryType) {

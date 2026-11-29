@@ -3355,9 +3355,10 @@ export async function closePluginLocalFile(pluginId: string, handleId: string): 
   return invoke("plugin_file_close", { pluginId, handleId });
 }
 
-export async function pickPluginLocalFolder(pluginId: string, readOnly?: boolean, defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+export async function pickPluginLocalFolder(pluginId: string, sessionId: string, readOnly?: boolean, defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
   return invoke("plugin_file_pick_folder", {
     pluginId,
+    sessionId,
     readOnly: readOnly === true,
     defaultRef: defaultRef || null,
   });
@@ -3369,13 +3370,13 @@ export async function recentPluginLocalFolders(pluginId: string): Promise<Array<
 }
 
 /** Reopen a previously granted folder by opaque id without a dialog; the host re-validates the grant. */
-export async function openPluginLocalFolderByRef(pluginId: string, reference: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
-  return invoke("plugin_file_open_folder_ref", { pluginId, reference });
+export async function openPluginLocalFolderByRef(pluginId: string, reference: string, sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+  return invoke("plugin_file_open_folder_ref", { pluginId, sessionId, reference });
 }
 
-/** Release every folder grant held by a plugin (workbench close / uninstall). */
-export async function closeAllPluginLocalFolders(pluginId: string): Promise<number> {
-  return invoke("plugin_file_folder_close_all", { pluginId });
+/** Release the folder grants created by one workbench session; sibling workbenches keep theirs. */
+export async function closePluginSessionFolders(pluginId: string, sessionId: string): Promise<number> {
+  return invoke("plugin_file_folder_close_session", { pluginId, sessionId });
 }
 
 export async function listPluginLocalFolder(pluginId: string, folderHandleId: string, options?: { subPath?: string; extensions?: string[] }): Promise<{ entries: Array<{ name: string; relativePath: string; kind: "file" | "directory"; size?: number; modifiedAt?: number }>; truncated: boolean }> {

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   readPluginLocalFileChunk: vi.fn(),
   writePluginLocalFileChunk: vi.fn(),
   closePluginLocalFile: vi.fn(),
+  closePluginSessionFolders: vi.fn(),
   openPluginWorkbench: vi.fn(),
   isTauriRuntime: vi.fn(),
 }));
@@ -23,6 +24,7 @@ vi.mock("@/lib/backend/tauri", () => ({
   readPluginLocalFileChunk: mocks.readPluginLocalFileChunk,
   writePluginLocalFileChunk: mocks.writePluginLocalFileChunk,
   closePluginLocalFile: mocks.closePluginLocalFile,
+  closePluginSessionFolders: mocks.closePluginSessionFolders,
 }));
 
 vi.mock("@/lib/backend/api", () => ({
@@ -97,6 +99,7 @@ describe("PluginWorkbenchHost initialization", () => {
     mocks.readPluginUiEntry.mockResolvedValue({ dataBase64: btoa("<!doctype html><html><body></body></html>"), contentType: "text/html" });
     mocks.subscribePluginEvents.mockResolvedValue(vi.fn());
     mocks.closePluginLocalFile.mockResolvedValue(undefined);
+    mocks.closePluginSessionFolders.mockResolvedValue(0);
     mocks.repushPluginConnection.mockReset().mockResolvedValue(undefined);
     mocks.reopenPluginConnection.mockResolvedValue(undefined);
     root = document.createElement("div");
@@ -125,6 +128,27 @@ describe("PluginWorkbenchHost initialization", () => {
     postMessage.mockClear();
     return { frame: frame!, postMessage, ready };
   }
+
+  it("releases only this workbench's folder session on unmount", async () => {
+    mocks.isTauriRuntime.mockReturnValue(true);
+    await mountHost();
+    app!.unmount();
+    app = undefined;
+    await vi.waitFor(() => expect(mocks.closePluginSessionFolders).toHaveBeenCalledTimes(1));
+    const [pluginId, sessionId] = mocks.closePluginSessionFolders.mock.calls[0] as [string, string];
+    expect(pluginId).toBe("sample");
+    expect(sessionId.length).toBeGreaterThan(0);
+
+    // A second workbench must get its own session id, otherwise closing it
+    // would sweep the first workbench's grants.
+    mocks.closePluginSessionFolders.mockClear();
+    await mountHost();
+    app!.unmount();
+    app = undefined;
+    await vi.waitFor(() => expect(mocks.closePluginSessionFolders).toHaveBeenCalledTimes(1));
+    const [, secondSessionId] = mocks.closePluginSessionFolders.mock.calls[0] as [string, string];
+    expect(secondSessionId).not.toBe(sessionId);
+  });
 
   it("passes the packaged module URL and existing asset CSP into srcdoc", async () => {
     mocks.isTauriRuntime.mockReturnValue(true);

@@ -587,7 +587,7 @@ export class PluginHostBridge {
           drop: !!this.api.receiveOsDrops,
           folderExpansion: !!this.api.receiveOsDrops,
           // Folder-handle API: desktop-only (native folder picker), mirrors
-          // the file-handle model with a persistent session-level grant.
+          // the file-handle model with a workbench-session grant.
           folder: !!this.api.pickFolder && !!this.api.folderList && !!this.api.folderReadText && !!this.api.folderWriteText,
           folderBinary: !!this.api.folderWriteBinary,
           // Offset-based chunked writes, so large exports no longer need a save dialog.

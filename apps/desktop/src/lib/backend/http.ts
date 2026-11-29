@@ -6095,7 +6095,7 @@ export async function closePluginLocalFile(_pluginId: string, _handleId: string)
   throw new Error("Plugin local file access is not available in the web backend");
 }
 
-export async function pickPluginLocalFolder(_pluginId: string, _readOnly?: boolean, _defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+export async function pickPluginLocalFolder(_pluginId: string, _sessionId: string, _readOnly?: boolean, _defaultRef?: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
   throw new Error("Plugin folder picking is not available in the web backend");
 }
 
@@ -6131,11 +6131,11 @@ export async function recentPluginLocalFolders(_pluginId: string): Promise<Array
   return [];
 }
 
-export async function openPluginLocalFolderByRef(_pluginId: string, _reference: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
+export async function openPluginLocalFolderByRef(_pluginId: string, _reference: string, _sessionId: string): Promise<{ folderHandleId: string; name: string; id?: string; label: string } | null> {
   return null;
 }
 
-export async function closeAllPluginLocalFolders(_pluginId: string): Promise<number> {
+export async function closePluginSessionFolders(_pluginId: string, _sessionId: string): Promise<number> {
   return 0;
 }
 

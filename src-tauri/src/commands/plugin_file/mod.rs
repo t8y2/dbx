@@ -430,9 +430,10 @@ pub async fn plugin_file_close(app: tauri::AppHandle, plugin_id: String, handle_
 // path enters the registry only through Rust-anchored native dialog consent
 // (pick_folder), the renderer only ever sees an opaque folder_handle_id, and
 // every subsequent list/read/write is owner-gated with a canonicalize-based
-// escape check. Directory handles are session-scoped — no TTL — so the plugin
-// can silently reload its project tree and auto-save edits without another
-// dialog.
+// escape check. Directory handles are scoped to the workbench session that
+// opened them — no TTL — so the plugin can silently reload its project tree
+// and auto-save edits without another dialog, and closing one workbench never
+// revokes a sibling's grants.
 // ──────────────────────────────────────────────────────────────────────────────
 
 /// Opens the native folder picker and returns a directory handle for exactly
@@ -443,11 +444,15 @@ pub async fn plugin_file_close(app: tauri::AppHandle, plugin_id: String, handle_
 pub async fn plugin_file_pick_folder(
     app: tauri::AppHandle,
     plugin_id: String,
+    session_id: String,
     read_only: Option<bool>,
     default_ref: Option<String>,
 ) -> Result<Option<FolderHandleMeta>, String> {
     if plugin_id.trim().is_empty() {
         return Err("plugin id is required".to_string());
+    }
+    if session_id.trim().is_empty() {
+        return Err("workbench session id is required".to_string());
     }
     let data_dir = app.state::<Arc<AppState>>().inner().plugins.plugin_data_dir(&plugin_id);
     let mut dialog = app.dialog().file();
@@ -473,7 +478,7 @@ pub async fn plugin_file_pick_folder(
     tauri::async_runtime::spawn_blocking(move || {
         let canonical = path.canonicalize().map_err(|error| format!("cannot resolve folder path: {error}"))?;
         let state = app.state::<PluginFileState>();
-        let mut meta = open_folder(state.inner(), &plugin_id, &canonical, read_only)?;
+        let mut meta = open_folder(state.inner(), &plugin_id, &canonical, &session_id, read_only)?;
         // Persist the consent and hand back only the opaque id.
         meta.id = Some(folder::remember_recent_folder(&data_dir, &canonical, read_only));
         Ok(meta)
@@ -505,10 +510,14 @@ pub async fn plugin_file_open_folder_ref(
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     plugin_id: String,
+    session_id: String,
     reference: String,
 ) -> Result<Option<folder::FolderHandleMeta>, String> {
     if plugin_id.trim().is_empty() {
         return Err("plugin id is required".to_string());
+    }
+    if session_id.trim().is_empty() {
+        return Err("workbench session id is required".to_string());
     }
     let data_dir = state.plugins.plugin_data_dir(&plugin_id);
     tauri::async_runtime::spawn_blocking(move || {
@@ -521,7 +530,8 @@ pub async fn plugin_file_open_folder_ref(
         // identity: a race here must not re-anchor the grant elsewhere.
         folder::touch_recent_folder(&data_dir, &reference);
         let state = app.state::<PluginFileState>();
-        let mut meta = open_folder_with_identity(state.inner(), &plugin_id, &path, identity, record.read_only)?;
+        let mut meta =
+            open_folder_with_identity(state.inner(), &plugin_id, &path, &session_id, identity, record.read_only)?;
         meta.id = Some(reference.clone());
         Ok(Some(meta))
     })
@@ -530,8 +540,28 @@ pub async fn plugin_file_open_folder_ref(
 }
 
 /// Releases every folder grant owned by one plugin. Called when its workbench
-/// closes and when the plugin is uninstalled, so a grant never outlives the
-/// surface that asked for it.
+/// Releases every folder grant held by one workbench session. A plugin may run
+/// several workbenches (tabs, docks, floating windows) at once; closing one
+/// must not revoke the grants its siblings still use.
+#[tauri::command]
+pub async fn plugin_file_folder_close_session(
+    app: tauri::AppHandle,
+    plugin_id: String,
+    session_id: String,
+) -> Result<usize, String> {
+    if plugin_id.trim().is_empty() {
+        return Err("plugin id is required".to_string());
+    }
+    if session_id.trim().is_empty() {
+        return Err("workbench session id is required".to_string());
+    }
+    let state = app.state::<PluginFileState>();
+    Ok(folder::close_session_folders(state.inner(), &plugin_id, &session_id))
+}
+
+/// Releases every folder grant owned by one plugin. Reserved for plugin
+/// stop/uninstall; individual workbench teardown uses
+/// `plugin_file_folder_close_session` so siblings keep their grants.
 #[tauri::command]
 pub async fn plugin_file_folder_close_all(app: tauri::AppHandle, plugin_id: String) -> Result<usize, String> {
     if plugin_id.trim().is_empty() {

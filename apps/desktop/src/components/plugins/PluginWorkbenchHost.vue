@@ -32,6 +32,7 @@ import { downloadPluginFile, cancelPluginDownload } from "@/lib/plugins/pluginFi
 import type { InstalledPlugin, PluginUiContribution } from "@/types/database";
 import { useI18n } from "vue-i18n";
 import { useTheme } from "@/composables/useTheme";
+import { uuid } from "@/lib/common/utils";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { createPluginAiCompletion, type PluginAiConfirmDecision, type PluginAiPromptPreview } from "@/lib/plugins/pluginAiCompletion";
@@ -67,6 +68,10 @@ const settingsStore = useSettingsStore();
 const urlDialog = ref<InstanceType<typeof PluginOpenUrlDialog>>();
 const openAiConversation = inject(OPEN_PLUGIN_AI_CONVERSATION, undefined);
 const connectionEditor = inject(PLUGIN_CONNECTION_EDITOR, undefined);
+// Folder grants are owned by this workbench instance: the host tags every
+// directory handle it opens with this id and releases only that tag on close,
+// so a sibling workbench of the same plugin keeps its grants.
+const folderSessionId = uuid();
 // Per-plugin grant for `script-src 'unsafe-eval'`; flipping it rebuilds the
 // sandbox document (and must not reuse a doc cached under the other setting).
 const graphicsEngineEnabled = computed(() => isPluginGraphicsEngineEnabled(settingsStore.editorSettings.pluginGraphicsEngineIds, props.plugin.manifest.id));
@@ -739,7 +744,7 @@ function createBridge() {
       // Folder-handle API: extends the file-handle model with a directory grant
       // that stays silent for the session so plugins can auto-save and export
       // alongside .erm files without re-prompting. Desktop-only (Tauri dialogs).
-      pickFolder: isTauriRuntime() ? (pluginId, options) => tauriFileApi().then(({ pickPluginLocalFolder }) => pickPluginLocalFolder(pluginId, options?.readOnly, options?.defaultRef)) : undefined,
+      pickFolder: isTauriRuntime() ? (pluginId, options) => tauriFileApi().then(({ pickPluginLocalFolder }) => pickPluginLocalFolder(pluginId, folderSessionId, options?.readOnly, options?.defaultRef)) : undefined,
       folderList: isTauriRuntime() ? (pluginId, folderHandleId, options) => tauriFileApi().then(({ listPluginLocalFolder }) => listPluginLocalFolder(pluginId, folderHandleId, options)) : undefined,
       folderReadText: isTauriRuntime() ? (pluginId, folderHandleId, relativePath) => tauriFileApi().then(({ readPluginLocalFolderText }) => readPluginLocalFolderText(pluginId, folderHandleId, relativePath)) : undefined,
       folderReadBinary: isTauriRuntime() ? (pluginId, folderHandleId, relativePath) => tauriFileApi().then(({ readPluginLocalFolderBinary }) => readPluginLocalFolderBinary(pluginId, folderHandleId, relativePath)) : undefined,
@@ -748,7 +753,7 @@ function createBridge() {
       folderWriteBinary: isTauriRuntime() ? (pluginId, folderHandleId, relativePath, dataBase64, options) => tauriFileApi().then(({ writePluginLocalFolderBinary }) => writePluginLocalFolderBinary(pluginId, folderHandleId, relativePath, dataBase64, options?.create, options?.offset)) : undefined,
       closeFolderHandle: isTauriRuntime() ? (pluginId, folderHandleId) => tauriFileApi().then(({ closePluginLocalFolder }) => closePluginLocalFolder(pluginId, folderHandleId)) : undefined,
       recentFolders: isTauriRuntime() ? (pluginId) => tauriFileApi().then(({ recentPluginLocalFolders }) => recentPluginLocalFolders(pluginId)) : undefined,
-      openFolderRef: isTauriRuntime() ? (pluginId, reference) => tauriFileApi().then(({ openPluginLocalFolderByRef }) => openPluginLocalFolderByRef(pluginId, reference)) : undefined,
+      openFolderRef: isTauriRuntime() ? (pluginId, reference) => tauriFileApi().then(({ openPluginLocalFolderByRef }) => openPluginLocalFolderByRef(pluginId, reference, folderSessionId)) : undefined,
       // OS drops (with folder expansion) are a desktop-host capability; the
       // bridge advertises it to plugins through capabilities.fileTransfer.
       receiveOsDrops: isTauriRuntime(),
@@ -968,12 +973,12 @@ onBeforeUnmount(() => {
   void bridge?.requestWorkbenchClose(0).catch(() => undefined);
   bridge?.dispose();
   bridge = undefined;
-  // A directory grant is scoped to the workbench: release every folder handle
-  // the plugin still holds so a closed workbench cannot keep silent write access.
+  // Folder grants created by this workbench are released here; grants opened by
+  // other workbenches of the same plugin stay valid.
   if (isTauriRuntime()) {
     const pluginId = props.plugin.manifest.id;
     void tauriFileApi()
-      .then(({ closeAllPluginLocalFolders }) => closeAllPluginLocalFolders(pluginId))
+      .then(({ closePluginSessionFolders }) => closePluginSessionFolders(pluginId, folderSessionId))
       .catch(() => undefined);
   }
   window.removeEventListener("message", onMessage);

@@ -281,6 +281,9 @@ pub(crate) struct OpenFolder {
     /// Identity of the directory behind `root` at consent time. Immutable.
     identity: DirIdentity,
     plugin_id: String,
+    /// Workbench instance that requested the grant. Handles are reclaimed per
+    /// (plugin, session), so closing one workbench never revokes a sibling's.
+    session_id: String,
     read_only: bool,
 }
 
@@ -327,9 +330,10 @@ pub(super) fn open_folder(
     state: &PluginFileState,
     plugin_id: &str,
     root: &Path,
+    session_id: &str,
     read_only: bool,
 ) -> Result<FolderHandleMeta, String> {
-    open_folder_impl(state, plugin_id, root, None, read_only)
+    open_folder_impl(state, plugin_id, root, session_id, None, read_only)
 }
 
 /// Opens a folder whose identity was already checked by `verify_recent_grant`.
@@ -339,21 +343,28 @@ pub(super) fn open_folder_with_identity(
     state: &PluginFileState,
     plugin_id: &str,
     root: &Path,
+    session_id: &str,
     expected: DirIdentity,
     read_only: bool,
 ) -> Result<FolderHandleMeta, String> {
-    open_folder_impl(state, plugin_id, root, Some(expected), read_only)
+    open_folder_impl(state, plugin_id, root, session_id, Some(expected), read_only)
 }
 
 fn open_folder_impl(
     state: &PluginFileState,
     plugin_id: &str,
     root: &Path,
+    session_id: &str,
     expected: Option<DirIdentity>,
     read_only: bool,
 ) -> Result<FolderHandleMeta, String> {
     if plugin_id.trim().is_empty() {
         return Err("plugin id is required".to_string());
+    }
+    // The session anchors teardown to one workbench; an empty value would make
+    // every grant unwind together, which is the bug this field fixes.
+    if session_id.trim().is_empty() {
+        return Err("workbench session id is required".to_string());
     }
     let canonical = root.canonicalize().map_err(|error| format!("cannot resolve folder path: {error}"))?;
     let meta = std::fs::metadata(&canonical).map_err(|error| format!("folder is not accessible: {error}"))?;
@@ -371,7 +382,13 @@ fn open_folder_impl(
     let mut folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
     folders.insert(
         folder_handle_id.clone(),
-        OpenFolder { root: canonical, identity, plugin_id: plugin_id.to_string(), read_only },
+        OpenFolder {
+            root: canonical,
+            identity,
+            plugin_id: plugin_id.to_string(),
+            session_id: session_id.to_string(),
+            read_only,
+        },
     );
     Ok(FolderHandleMeta { folder_handle_id, name, id: None, label })
 }
@@ -634,6 +651,15 @@ fn walk_dir(
             *truncated = true;
             return Ok(());
         }
+        // Check the entry type without following links first: a symlinked
+        // directory inside the grant must never be descended into, on any
+        // platform, even if the metadata call is lenient about links.
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_symlink() {
+            continue;
+        }
         let Ok(meta) = entry.metadata() else {
             continue;
         };
@@ -869,6 +895,22 @@ pub(super) fn close_folder(state: &PluginFileState, plugin_id: &str, folder_hand
     Ok(())
 }
 
+/// Releases every folder handle created by one workbench session. A plugin can
+/// have several workbenches open at once; closing one must not revoke grants
+/// its siblings are still using.
+pub(crate) fn close_session_folders(state: &PluginFileState, plugin_id: &str, session_id: &str) -> usize {
+    let Ok(mut folders) = state.folders.lock() else {
+        return 0;
+    };
+    let before = folders.len();
+    folders.retain(|_, entry| !(entry.plugin_id == plugin_id && entry.session_id == session_id));
+    let closed = before - folders.len();
+    if closed > 0 {
+        log::info!("plugin folder session sweep reclaimed {closed} entries for plugin \"{plugin_id}\"");
+    }
+    closed
+}
+
 /// Sweeps every folder handle owned by one plugin (called on uninstall).
 pub(crate) fn close_all_plugin_folders(state: &PluginFileState, plugin_id: &str) -> usize {
     let Ok(mut folders) = state.folders.lock() else {
@@ -889,6 +931,8 @@ mod tests {
 
     const OWNER: &str = "io.dbx.test";
     const OTHER: &str = "io.dbx.other";
+    /// Default workbench session for tests that do not exercise teardown.
+    const SESSION: &str = "session-a";
 
     fn temp_dir(name: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!("dbx-plugin-folder-{}-{name}", std::process::id()));
@@ -901,11 +945,12 @@ mod tests {
     fn open_folder_registers_handle() {
         let dir = temp_dir("open");
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).expect("open folder");
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).expect("open folder");
         assert_eq!(meta.name, dir.file_name().unwrap().to_str().unwrap());
         let folders = state.folders.lock().unwrap();
         let entry = folders.get(&meta.folder_handle_id).expect("registered");
         assert_eq!(entry.plugin_id, OWNER);
+        assert_eq!(entry.session_id, SESSION);
         assert!(!entry.read_only);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -915,7 +960,7 @@ mod tests {
         let dir = temp_dir("size");
         std::fs::write(dir.join("data.bin"), vec![0u8; 64]).unwrap();
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
         assert_eq!(folder_file_size(&state, OWNER, &meta.folder_handle_id, "data.bin").unwrap(), 64);
         // Same containment and ownership gates as an actual read.
@@ -935,7 +980,7 @@ mod tests {
         std::fs::write(dir.join(".hidden.erm"), "skip").unwrap();
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
         let all = folder_list(&state, OWNER, &meta.folder_handle_id, None, None).unwrap();
         assert!(!all.truncated);
@@ -960,7 +1005,7 @@ mod tests {
         let dir = temp_dir("rw");
         std::fs::write(dir.join("core.erm"), "old content").unwrap();
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
         let text = folder_read_text(&state, OWNER, &meta.folder_handle_id, "core.erm").unwrap();
         assert_eq!(text, "old content");
@@ -980,7 +1025,7 @@ mod tests {
     fn chunked_binary_write_truncates_then_appends() {
         let dir = temp_dir("chunk");
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
         // The first chunk truncates and writes at offset 0; later chunks append in order.
         folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "out/big.png", b"hello ", true, 0).unwrap();
@@ -1002,7 +1047,7 @@ mod tests {
         std::fs::write(&outside, "secret").unwrap();
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
         let escape = folder_read_text(&state, OWNER, &meta.folder_handle_id, "../outside.erm");
         assert!(escape.is_err(), "parent-dir traversal must be rejected");
@@ -1028,7 +1073,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join("escape-link")).unwrap();
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
         let read_through_symlink = folder_read_text(&state, OWNER, &meta.folder_handle_id, "escape-link");
         assert!(read_through_symlink.is_err(), "reading through a symlink outside the grant must be rejected");
@@ -1052,7 +1097,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
         let result = folder_write_text(&state, OWNER, &meta.folder_handle_id, "link/a/b.txt", "hacked", true);
         assert!(result.is_err(), "writing below a dangling symlink must be refused");
         assert!(!outside.exists(), "the symlink target must not be created");
@@ -1070,7 +1115,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
         // Both chunks pass create=true: with create=false the later chunk would
         // fail simply because the target is missing and the test would pass
         // even with the symlink bug still present.
@@ -1093,7 +1138,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join("victim.txt")).unwrap();
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
         let atomic = folder_write_text(&state, OWNER, &meta.folder_handle_id, "victim.txt", "hacked", true);
         assert!(atomic.is_err(), "atomic writes must not follow a symlink target");
         let chunk = folder_write_bytes_chunk(&state, OWNER, &meta.folder_handle_id, "victim.txt", b"hacked", true, 0);
@@ -1113,7 +1158,7 @@ mod tests {
         std::os::unix::fs::symlink(&inside, dir.join("alias")).unwrap();
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
         let result = folder_write_text(&state, OWNER, &meta.folder_handle_id, "alias/x.txt", "hacked", true);
         assert!(result.is_err(), "an in-grant symlink component must be refused even without escape");
         assert!(!inside.join("x.txt").exists(), "the symlink target directory must not be written to");
@@ -1132,11 +1177,59 @@ mod tests {
         std::os::unix::fs::symlink(&outside, dir.join("escape")).unwrap();
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
         let listed = folder_list(&state, OWNER, &meta.folder_handle_id, None, None).unwrap();
         let names: Vec<&str> = listed.entries.iter().map(|entry| entry.name.as_str()).collect();
         assert!(!names.contains(&"secret.txt"), "listing must not follow a symlinked directory");
         assert!(!names.contains(&"escape"), "symlink entries must be skipped");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn folder_list_skips_nested_symlink_directory() {
+        let dir = temp_dir("list-nested-symlink");
+        let outside = std::env::temp_dir().join(format!("dbx-plugin-list-nested-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(outside.join("deep")).unwrap();
+        std::fs::write(outside.join("deep/hidden.erm"), "secret").unwrap();
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        std::fs::write(dir.join("real/visible.erm"), "ok").unwrap();
+        // Link nested one level down: the walk must not descend into it even
+        // though its parent is a legitimate directory inside the grant.
+        std::os::unix::fs::symlink(&outside, dir.join("real/link")).unwrap();
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+        let listed = folder_list(&state, OWNER, &meta.folder_handle_id, None, None).unwrap();
+        let paths: Vec<&str> = listed.entries.iter().map(|entry| entry.relative_path.as_str()).collect();
+        assert_eq!(paths, vec!["real", "real/visible.erm"]);
+        assert!(!paths.iter().any(|path| path.contains("hidden.erm")), "link targets must stay hidden");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn folder_list_skips_symlinks_under_extension_filter_and_cycles() {
+        let dir = temp_dir("list-symlink-filter");
+        let outside = std::env::temp_dir().join(format!("dbx-plugin-list-filter-outside-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&outside);
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("external.erm"), "secret").unwrap();
+        std::fs::write(dir.join("local.erm"), "ok").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("escape")).unwrap();
+        // A self-referencing link would recurse forever if it were followed.
+        std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+        let filtered = folder_list(&state, OWNER, &meta.folder_handle_id, None, Some(&["erm".to_string()])).unwrap();
+        let names: Vec<&str> = filtered.entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["local.erm"]);
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&outside);
@@ -1153,7 +1246,7 @@ mod tests {
         std::fs::create_dir_all(&replacement).unwrap();
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
         // 用户把授权目录 mv 走，换成 symlink 指向别处。
         std::fs::rename(&dir, dir.with_extension("moved")).unwrap();
@@ -1187,7 +1280,7 @@ mod tests {
             std::fs::write(&file, "precious original content").unwrap();
 
             let state = PluginFileState::default();
-            let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+            let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
             // 让父目录只读 → create_dir_all 和 File::create 都会失败。
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -1219,7 +1312,7 @@ mod tests {
     fn other_plugins_cannot_use_or_close_handles() {
         let dir = temp_dir("owner");
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
         assert!(folder_list(&state, OTHER, &meta.folder_handle_id, None, None).is_err());
         assert!(folder_read_text(&state, OTHER, &meta.folder_handle_id, "").is_err());
@@ -1233,7 +1326,7 @@ mod tests {
     fn read_only_grants_reject_writes() {
         let dir = temp_dir("readonly");
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, true).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, true).unwrap();
 
         assert!(folder_write_text(&state, OWNER, &meta.folder_handle_id, "a.txt", "x", true).is_err());
         assert!(folder_list(&state, OWNER, &meta.folder_handle_id, None, None).is_ok());
@@ -1246,10 +1339,55 @@ mod tests {
         let mine = temp_dir("sweep-mine");
         let theirs = temp_dir("sweep-theirs");
         let state = PluginFileState::default();
-        let mine_meta = open_folder(&state, OWNER, &mine, false).unwrap();
-        let theirs_meta = open_folder(&state, OTHER, &theirs, false).unwrap();
+        let mine_meta = open_folder(&state, OWNER, &mine, SESSION, false).unwrap();
+        let theirs_meta = open_folder(&state, OTHER, &theirs, "session-b", false).unwrap();
 
         assert_eq!(close_all_plugin_folders(&state, OWNER), 1);
+        assert!(folder_list(&state, OWNER, &mine_meta.folder_handle_id, None, None).is_err());
+        assert!(folder_list(&state, OTHER, &theirs_meta.folder_handle_id, None, None).is_ok());
+
+        let _ = std::fs::remove_dir_all(&mine);
+        let _ = std::fs::remove_dir_all(&theirs);
+    }
+
+    #[test]
+    fn open_folder_requires_session() {
+        let dir = temp_dir("session-required");
+        let state = PluginFileState::default();
+        assert!(open_folder(&state, OWNER, &dir, "  ", false).is_err());
+        assert!(state.folders.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn closing_one_session_keeps_sibling_handles() {
+        let dir = temp_dir("session-sibling");
+        let state = PluginFileState::default();
+        let project_a = open_folder(&state, OWNER, &dir, "session-a", false).unwrap();
+        let project_b = open_folder(&state, OWNER, &dir, "session-b", false).unwrap();
+
+        assert_eq!(close_session_folders(&state, OWNER, "session-a"), 1);
+        assert!(folder_list(&state, OWNER, &project_a.folder_handle_id, None, None).is_err());
+        // The sibling workbench must keep working after the first one closes.
+        assert!(folder_list(&state, OWNER, &project_b.folder_handle_id, None, None).is_ok());
+
+        assert_eq!(close_session_folders(&state, OWNER, "session-b"), 1);
+        assert!(folder_list(&state, OWNER, &project_b.folder_handle_id, None, None).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_session_is_scoped_to_plugin() {
+        let mine = temp_dir("session-mine");
+        let theirs = temp_dir("session-theirs");
+        let state = PluginFileState::default();
+        let mine_meta = open_folder(&state, OWNER, &mine, "session-a", false).unwrap();
+        // Same session id on another plugin must stay untouched: sessions are
+        // renderer-chosen strings and are only unique per workbench instance.
+        let theirs_meta = open_folder(&state, OTHER, &theirs, "session-a", false).unwrap();
+
+        assert_eq!(close_session_folders(&state, OWNER, "session-a"), 1);
         assert!(folder_list(&state, OWNER, &mine_meta.folder_handle_id, None, None).is_err());
         assert!(folder_list(&state, OTHER, &theirs_meta.folder_handle_id, None, None).is_ok());
 
@@ -1261,7 +1399,7 @@ mod tests {
     fn closed_handle_rejects_further_operations() {
         let dir = temp_dir("closed");
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
         folder_write_text(&state, OWNER, &meta.folder_handle_id, "a.txt", "x", true).unwrap();
 
         close_folder(&state, OWNER, &meta.folder_handle_id).unwrap();
@@ -1354,7 +1492,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&moved);
 
         let state = PluginFileState::default();
-        let meta = open_folder(&state, OWNER, &dir, false).unwrap();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
 
         // Same canonical path, different directory instance.
         std::fs::rename(&dir, &moved).unwrap();

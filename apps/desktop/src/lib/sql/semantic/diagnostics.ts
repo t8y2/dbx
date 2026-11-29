@@ -265,11 +265,28 @@ function sqlServerStatementNeedsBatchContext(sql: string): boolean {
   return /^\s*(?:WHILE|BEGIN|END|IF|ELSE|TRY|CATCH)\b/i.test(sql) || /^\s*DECLARE\s+(?:\[[^\]]+\]|"[^"]+"|[A-Z_@#][\w@$#]*)\s+CURSOR\b/i.test(sql);
 }
 
+function irisArrowPropertyOffsets(sql: string): Set<number> {
+  const offsets = new Set<number>();
+  const tokens = tokenizeSqlSemantic(sql, "iris").filter((token) => token.kind !== "comment");
+  for (let index = 3; index < tokens.length; index += 1) {
+    const source = tokens[index - 3];
+    const dash = tokens[index - 2]!;
+    const angle = tokens[index - 1]!;
+    const target = tokens[index];
+    if (dash.text !== "-" || angle.text !== ">" || dash.span.end !== angle.span.start || !tokenIsIdentifier(source) || !tokenIsIdentifier(target)) continue;
+    offsets.add(target.span.start);
+    if (target.kind === "quoted_identifier") offsets.add(target.span.start + 1);
+  }
+  return offsets;
+}
+
 export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, schema: SqlSemanticDiagnosticSchema): SqlSemanticDiagnostic[] {
   const diagnostics: SqlSemanticDiagnostic[] = [];
   const tables = analysis.tables.filter((table) => table.name.trim()).map((table) => ((schema.databaseType === "oceanbase-oracle" || schema.databaseType === "oracle") && schema.sql ? oracleDiagnosticTableReference(table, schema.sql) : table));
   const knownTables = new Map<string, SqlTableReference>();
   const scopesById = scopesByIdMap(analysis.scopes);
+  const sql = schema.sql;
+  const arrowPropertyOffsets = schema.databaseType === "iris" && sql?.includes("->") ? irisArrowPropertyOffsets(sql) : undefined;
   let tdengineStableTables: Set<string> | undefined;
 
   for (const table of tables) {
@@ -310,6 +327,12 @@ export function buildSqlSemanticDiagnostics(analysis: SqlReferenceAnalysis, sche
 
     const columnNames = new Set(columns.map((item) => normalizeName(item.name)));
     if (columnNames.has(normalizeName(column.name))) continue;
+    // Caché/IRIS arrow syntax refers to another table. The base-table
+    // columns cannot establish whether that property exists.
+    if (sql && arrowPropertyOffsets?.size) {
+      const range = sqlTextSpanToOffsetRange(sql, column.span);
+      if (range && arrowPropertyOffsets.has(range.from)) continue;
+    }
     if (schema.databaseType === "tdengine" && normalizeName(column.name) === DBX_TDENGINE_TBNAME_COLUMN) {
       tdengineStableTables ??= tdengineStableTableKeys(schema.tables);
       if (tdengineStableTables.has(tableReferenceKey(table))) continue;

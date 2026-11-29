@@ -11141,24 +11141,29 @@ mod tests {
             .iter()
             .find(|tool| tool.name == "dbx_nacos_get_service")
             .expect("get service tool should be registered");
-        let required_fields = |schema: &serde_json::Value| {
+        let required_fields = |schema: &serde_json::Map<String, serde_json::Value>| {
             schema
                 .get("required")
                 .and_then(serde_json::Value::as_array)
-                .map(|fields| fields.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>())
+                .map(|fields| {
+                    fields.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect::<Vec<_>>()
+                })
                 .unwrap_or_default()
         };
-        let list_required = required_fields(&list_services.input_schema);
-        let get_required = required_fields(&get_service.input_schema);
+        let list_required = required_fields(list_services.input_schema.as_ref());
+        let get_required = required_fields(get_service.input_schema.as_ref());
+        let get_properties = get_service
+            .input_schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .expect("get service should publish properties");
+        let service_name = get_properties.get("service_name").expect("service_name should be published");
 
-        assert!(!list_required.contains(&"service_name"));
-        assert!(get_required.contains(&"service_name"));
-        assert_eq!(
-            get_service.input_schema.pointer("/properties/service_name/type"),
-            Some(&serde_json::json!("string"))
-        );
-        assert!(get_service.input_schema.pointer("/properties/page_no").is_none());
-        assert!(get_service.input_schema.pointer("/properties/page_size").is_none());
+        assert!(!list_required.iter().any(|field| field == "service_name"));
+        assert!(get_required.iter().any(|field| field == "service_name"));
+        assert_eq!(service_name.get("type"), Some(&serde_json::json!("string")));
+        assert!(!get_properties.contains_key("page_no"));
+        assert!(!get_properties.contains_key("page_size"));
     }
 
     #[test]

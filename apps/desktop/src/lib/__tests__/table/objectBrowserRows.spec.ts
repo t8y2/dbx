@@ -14,6 +14,98 @@ import {
 import type { TreeNode } from "@/types/database";
 
 describe("buildObjectBrowserRows", () => {
+  /**
+   * #14717 review: PostgreSQL rejects `DROP TABLE` on a foreign table. The row
+   * type cannot carry that: `normalizeObjectBrowserType` folds "FOREIGN TABLE"
+   * into "TABLE", so the identity has to survive on its own field or the drop
+   * statement falls back to `DROP TABLE` and the server refuses it.
+   */
+  it("keeps the foreign-table identity even though the row type is normalized to TABLE", () => {
+    const rows = buildObjectBrowserRows({
+      objects: [
+        { name: "remote_users", object_type: "FOREIGN TABLE", schema: "public" },
+        { name: "local_users", object_type: "TABLE", schema: "public" },
+      ],
+      database: "app",
+      fallbackSchema: "public",
+    });
+
+    const byName = new Map(rows.map((row) => [row.name, row]));
+    expect(byName.get("remote_users")?.type).toBe("TABLE");
+    expect(byName.get("remote_users")?.foreignTable).toBe(true);
+    expect(byName.get("local_users")?.foreignTable).toBeUndefined();
+  });
+
+  it("recognizes the spaced, hyphenated and underscored spellings of a foreign table", () => {
+    for (const objectType of ["FOREIGN TABLE", "foreign-table", "FOREIGN_TABLE"]) {
+      const rows = buildObjectBrowserRows({ objects: [{ name: "ft", object_type: objectType }], database: "app", fallbackSchema: "public" });
+      expect(rows[0]?.foreignTable, objectType).toBe(true);
+    }
+  });
+
+  it("keeps space-padded MySQL-family table identifiers distinct while trimming only the display name", () => {
+    for (const databaseType of ["mysql", "doris", "starrocks", "goldendb"] as const) {
+      const rows = buildObjectBrowserRows({
+        objects: [
+          { name: " orders", object_type: "TABLE", schema: " app " },
+          { name: "orders", object_type: "TABLE", schema: " app " },
+        ],
+        database: "app",
+        fallbackSchema: "app",
+        databaseType,
+      });
+
+      expect(
+        rows.map((row) => row.name),
+        databaseType,
+      ).toEqual([" orders", "orders"]);
+      expect(
+        rows.map((row) => row.displayName),
+        databaseType,
+      ).toEqual(["orders", "orders"]);
+      expect(
+        rows.map((row) => row.schema),
+        databaseType,
+      ).toEqual([" app ", " app "]);
+      expect(new Set(rows.map((row) => row.id)).size, databaseType).toBe(2);
+    }
+  });
+
+  it("normalizes non-MySQL table names and schemas, leaving only exact INDEX identities untouched", () => {
+    const rows = buildObjectBrowserRows({
+      objects: [
+        { name: " orders ", object_type: "TABLE", schema: " Mixed " },
+        { name: " Ix (a) ", object_type: "INDEX", schema: " Mixed ", parent_name: " T(a) " },
+      ],
+      database: "app",
+      fallbackSchema: "app",
+      databaseType: "oceanbase-oracle",
+    });
+
+    expect(rows.map((row) => [row.type, row.name, row.displayName, row.schema])).toEqual([
+      ["TABLE", "orders", "orders", "Mixed"],
+      ["INDEX", " Ix (a) ", " Ix (a) ", " Mixed "],
+    ]);
+  });
+
+  it("does not turn synonyms and jobs into table rows", () => {
+    const rows = buildObjectBrowserRows({
+      objects: [
+        { name: "actual_table", object_type: "TABLE" },
+        { name: "actual_sequence", object_type: "SEQUENCE" },
+        { name: "alias", object_type: "SYNONYM" },
+        { name: "job", object_type: "JOB" },
+      ],
+      database: "app",
+      fallbackSchema: "app",
+    });
+
+    expect(rows.map(({ type, name }) => [type, name])).toEqual([
+      ["TABLE", "actual_table"],
+      ["SEQUENCE", "actual_sequence"],
+    ]);
+  });
+
   it("keeps a schema index distinct from a table and preserves its exact parent identity", () => {
     const rows = buildObjectBrowserRows({
       objects: [{ name: " Ix (a) ", object_type: "INDEX", schema: "Index Owner", parent_schema: "Table Owner", parent_name: " T(a) " }],

@@ -358,6 +358,9 @@ type queryOptions struct {
 	// ReportCompilationErrors is opt-in because SQL file imports and transfers
 	// legitimately create objects that stay INVALID until their dependencies exist.
 	ReportCompilationErrors bool `json:"reportCompilationErrors"`
+	// SkipServerOutput marks one of DBX's own dictionary reads. It runs without
+	// DBMS_OUTPUT capture and may reuse the session's schema (see internal_query.go).
+	SkipServerOutput bool `json:"skipServerOutput"`
 }
 
 const largeValueBytesColumnPrefix = "__DBX_LARGE_VALUE_BYTES_"
@@ -686,6 +689,10 @@ type server struct {
 	plTxBeginErr           error
 	plTxRollbackDone       chan struct{}
 	plTxRollbackErr        error
+
+	// sessionSchemas lets consecutive internal queries skip an identical
+	// CURRENT_SCHEMA switch; see internal_query.go.
+	sessionSchemas sessionSchemaCache
 }
 
 type agentSession struct {
@@ -1105,6 +1112,9 @@ func (s *server) handleLine(line string) (response, bool) {
 }
 
 func (s *server) dispatch(method string, params map[string]json.RawMessage) (any, bool, error) {
+	if !keepsSessionSchemas(method, params) {
+		s.sessionSchemas.clear()
+	}
 	if oracleMethodMayReadLOB(method) {
 		if err := s.ensureLegacyOracleLOBFetch(); err != nil {
 			return nil, false, err
@@ -1339,9 +1349,26 @@ func openConfiguredSessionDB(params connectParams, timeout time.Duration) (*sql.
 	if err != nil {
 		return nil, err
 	}
+	if !usesOCIProfile(params) {
+		// oracleNLSConnector initializes every physical thin connection, so
+		// the one that answered the ping already carries the session settings.
+		return db, nil
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	if _, err := db.ExecContext(ctx, "ALTER SESSION SET NLS_LANGUAGE='AMERICAN'"); err != nil {
+	// OCI connects through godror directly; pin one connection so both ALTERs
+	// land on the same session.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("pin Oracle session for NLS setup: %w", err)
+	}
+	defer conn.Close()
+	dateLanguage, fallbackDateLanguage := sessionNLSDateLanguages()
+	if err := applyOracleSessionNLS(func(query string) error {
+		_, err := conn.ExecContext(ctx, query)
+		return err
+	}, dateLanguage, fallbackDateLanguage); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -2142,6 +2169,9 @@ func metadataListConstraintsFromParams(params map[string]json.RawMessage) metada
 }
 
 func oracleListTablesQuery(schema string, constraints metadataListConstraints) oracleMetadataListQuery {
+	if query, ok := oracleRequestedMetadataListQuery(schema, schema, constraints, false, true); ok {
+		return query
+	}
 	return oracleConstrainedMetadataListQuery(
 		oracleListTablesBaseSQL,
 		"OBJECT_NAME, TABLE_TYPE, COMMENTS",
@@ -2153,6 +2183,9 @@ func oracleListTablesQuery(schema string, constraints metadataListConstraints) o
 }
 
 func oracleListSessionUserTablesQuery(constraints metadataListConstraints) oracleMetadataListQuery {
+	if query, ok := oracleRequestedMetadataListQuery("", "", constraints, true, true); ok {
+		return query
+	}
 	return oracleConstrainedMetadataListQuery(
 		oracleListTablesSessionUserBaseSQL,
 		"OBJECT_NAME, TABLE_TYPE, COMMENTS",
@@ -2168,6 +2201,9 @@ func oracleListObjectsQuery(schema string, constraints metadataListConstraints) 
 }
 
 func oracleListObjectsQueryWithTypeOwner(schema, typeOwner string, constraints metadataListConstraints) oracleMetadataListQuery {
+	if query, ok := oracleRequestedMetadataListQuery(schema, typeOwner, constraints, false, false); ok {
+		return query
+	}
 	baseSQL := oracleListObjectsBaseSQL + `
 UNION ALL
 SELECT o.OBJECT_NAME,
@@ -2191,6 +2227,9 @@ WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 }
 
 func oracleListSessionUserObjectsQuery(constraints metadataListConstraints) oracleMetadataListQuery {
+	if query, ok := oracleRequestedMetadataListQuery("", "", constraints, true, false); ok {
+		return query
+	}
 	baseSQL := oracleListObjectsSessionUserBaseSQL
 	if constraints.Exact {
 		baseSQL = strings.Replace(baseSQL, "'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY')", "'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY', 'TRIGGER')", 1)
@@ -4974,6 +5013,9 @@ func readQuerySessionPage(session *querySession, pageSize int) (result queryPage
 }
 
 func (s *server) executeQuery(opts queryOptions) (queryResult, error) {
+	if runsWithoutServerOutput(opts) {
+		return s.executeInternalQuery(opts)
+	}
 	var result queryResult
 	var err error
 	messages := s.withStatementDBMSOutput(opts.SQL, func() error {
@@ -4990,7 +5032,7 @@ func (s *server) executeQuery(opts queryOptions) (queryResult, error) {
 func (s *server) executeQueryWithoutOutput(opts queryOptions) (queryResult, error) {
 	start := time.Now()
 	if strings.TrimSpace(opts.Schema) != "" && !s.hasManualTransaction() {
-		if err := s.setSchema(opts.Schema); err != nil {
+		if err := s.applyStatementSchema(opts); err != nil {
 			return queryResult{}, err
 		}
 	}
@@ -6474,6 +6516,9 @@ func trimStatementSQL(sqlText string) string {
 	trimmed := stripTrailingSlashDelimiter(strings.TrimSpace(sqlText))
 	if isOraclePlSQLBlock(trimmed) {
 		return trimmed
+	}
+	if block, ok := rewriteSQLPlusExecute(trimmed); ok {
+		return block
 	}
 	return strings.TrimRight(trimmed, "; \t\r\n")
 }

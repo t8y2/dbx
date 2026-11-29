@@ -21,14 +21,16 @@ import {
   type DataGridExtractorOptions,
   type DataGridExtractWarningCode,
   type DataGridValueFormat,
+  type DataGridSmartSingleColumnFormat,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 import type { DataGridTableMeta } from "@/lib/dataGrid/dataGridSql";
 import { binaryCellClipboardText } from "@/lib/dataGrid/binaryCellDownload";
 import { formatError } from "@/lib/backend/errorUtils";
 import { parseJsonPreservingLargeNumbers, stringifyJsonPreservingLargeNumbers } from "@/lib/common/safeJsonFormat";
 import { tableMetaWithoutOptionalDatabaseQualifier } from "@/lib/table/tableSelectSql";
-import { isPartiallyLoadedCopy, partialLoadCopyHintKey, type PartialLoadCopyInfo } from "@/lib/dataGrid/copyPartialLoadHint";
+import { coversAllLoadedRows, isPartiallyLoadedCopy, partialLoadCopyHintKey, type PartialLoadCopyInfo } from "@/lib/dataGrid/copyPartialLoadHint";
 import { isTemporalColumnType } from "@/lib/dataGrid/columnFormatter";
+import type { TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import type { DatabaseType, QueryResult } from "@/types/database";
 
@@ -72,6 +74,7 @@ interface UseDataGridExtractorOptions {
   columnComments?: ComputedRef<Array<string | undefined> | undefined>;
   allColumnComments?: ComputedRef<Array<string | undefined> | undefined>;
   extractorOptions?: ComputedRef<DataGridExtractorOptions>;
+  smartSingleColumnFormat?: ComputedRef<DataGridSmartSingleColumnFormat>;
   databaseType: ComputedRef<DatabaseType | undefined>;
   identifierQuote?: ComputedRef<string | undefined>;
   tableMeta: ComputedRef<DataGridTableMeta | undefined>;
@@ -92,6 +95,7 @@ interface UseDataGridExtractorOptions {
   displayValue?: (value: CellValue, columnIndex: number) => string;
   editValue?: (value: CellValue, columnIndex: number) => string;
   hasColumnFormatter?: (columnIndex: number) => boolean;
+  hasBinaryColumnFormatter?: (columnIndex: number) => boolean;
   applyColumnFormattersOnExport?: ComputedRef<boolean>;
   externalCellValue?: (value: unknown, columnIndex: number) => unknown;
   /** Present when the grid cannot guarantee the whole result set is loaded; drives the partial-copy hint. */
@@ -102,6 +106,11 @@ interface UseDataGridExtractorOptions {
   buildMongoInsert: (extractorOptions: DataGridExtractorOptions, rowLimit?: number) => Promise<string | undefined>;
   buildMongoUpdate?: (request: DataGridExtractRequest, rowLimit?: number) => Promise<string | undefined>;
   canBuildMongoUpdate?: (request: DataGridExtractRequest) => boolean;
+}
+
+interface TransposedMarkdownExport {
+  labels: TransposedMarkdownLabels;
+  fieldOrder: readonly number[];
 }
 
 export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
@@ -156,6 +165,10 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
       const external = options.externalCellValue?.(normalized, columnIndex);
       return external === undefined ? normalized : external;
     }
+    const resolvedSourceIndex = sourceIndex ?? columnIndex;
+    if (presentBinaryText && value !== null && value !== undefined && options.hasBinaryColumnFormatter?.(resolvedSourceIndex) && shouldApplyColumnFormatter(resolvedSourceIndex)) {
+      return options.displayValue?.(value as CellValue, resolvedSourceIndex) ?? value;
+    }
     if (presentBinaryText) {
       const text = binaryCellClipboardText(value, columnType, options.databaseType.value);
       if (text !== null) return text;
@@ -163,7 +176,6 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     const normalized = normalizeValues ? normalizeCellValue(value, columnType, keepUnsafeJsonText) : value;
     const externalValue = options.externalCellValue?.(normalized, columnIndex);
     const resolvedValue = externalValue === undefined ? normalized : externalValue;
-    const resolvedSourceIndex = sourceIndex ?? columnIndex;
     const shouldFormat = isOracleTemporal(columnType) || shouldApplyColumnFormatter(resolvedSourceIndex);
     if (presentBinaryText && resolvedValue !== null && resolvedValue !== undefined && options.displayValue && shouldFormat) {
       return options.displayValue(resolvedValue as CellValue, resolvedSourceIndex);
@@ -183,7 +195,7 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return (extractor === "sql-select" || extractor === "where-clause") && (options.contextCell.value?.col ?? -1) >= 0;
   }
 
-  function buildRequest(extractor: DataGridCopyExtractorId, extractorOptions: DataGridExtractorOptions = options.extractorOptions?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS): DataGridExtractRequest | null {
+  function buildRequest(extractor: DataGridCopyExtractorId, extractorOptions: DataGridExtractorOptions = options.extractorOptions?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, fullResult?: QueryResult, transposedMarkdown?: TransposedMarkdownExport): DataGridExtractRequest | null {
     const visibleIndexes = options.visibleColumnIndexes.value;
     const sourceNames = options.allSourceColumns.value;
     const fullColumns = options.allColumns.value;
@@ -222,7 +234,11 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     // that a right-click creates, just like keyboard copy does.
     const requiresFullRowContext = extractor === "sql-inserts" || extractor === "sql-deletes" || extractor === "sql-deletes-inserts" || (extractor === "sql-updates" && options.databaseType.value !== "mongodb");
 
-    if (contextPredicateCell) {
+    if (fullResult) {
+      sourceRows = fullResult.rows;
+      selectedSourceIndexes = dedupeColumnIndexes(visibleIndexes).filter((index) => index < fullColumns.length);
+      selectionKind = "rows";
+    } else if (contextPredicateCell) {
       const item = fullItemsById.get(contextPredicateCell.rowId);
       const sourceIndex = visibleIndexes[contextPredicateCell.col];
       if (item && !item.isDraft && sourceIndex !== undefined) {
@@ -238,7 +254,7 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
       sourceItems = items.map((item) => fullItemsById.get(item.id) ?? item);
       selectedSourceIndexes = dedupeColumnIndexes(visibleIndexes).filter((index) => index < fullColumns.length);
       selectionKind = "rows";
-    } else if (isMultiCellSelection && matrix) {
+    } else if (matrix && (isMultiCellSelection || (extractor === "sql-updates" && options.hasColumnSelection.value))) {
       const items = matrix.rowIndexes.map((rowIndex) => options.displayItems.value[rowIndex]).filter((item): item is ExtractorRowItem => !!item && !item.isDraft);
       sourceRows = items.map((item) => (fullItemsById.get(item.id) ?? item).data);
       sourceRowIds = items.map((item) => item.id);
@@ -282,7 +298,7 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     }
     const compactIndexBySource = new Map(requiredSourceIndexes.map((sourceIndex, compactIndex) => [sourceIndex, compactIndex]));
     const columnTypesBySource = new Map(visibleIndexes.map((sourceIndex, visibleIndex) => [sourceIndex, options.columnTypes.value?.[visibleIndex]]));
-    const columnType = (sourceIndex: number) => options.allColumnTypes?.value?.[sourceIndex] ?? columnTypesBySource.get(sourceIndex);
+    const columnType = (sourceIndex: number) => fullResult?.column_types?.[sourceIndex] ?? options.allColumnTypes?.value?.[sourceIndex] ?? columnTypesBySource.get(sourceIndex);
     const columns = requiredSourceIndexes.map((sourceIndex, compactIndex) => {
       const description = options.allColumnComments?.value?.[sourceIndex] ?? options.columnComments?.value?.[visibleIndexes.indexOf(sourceIndex)];
       return {
@@ -297,7 +313,10 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
       };
     });
     const descriptor = DATA_GRID_COPY_EXTRACTOR_DESCRIPTORS[extractor];
-    const selectedColumnIndexes = selectedSourceIndexes.map((sourceIndex) => compactIndexBySource.get(sourceIndex)).filter((index): index is number => index !== undefined);
+    // The grid supplies visible fields in display order. Keep the source matrix in
+    // place so hydration, value formatting and input limits use the original axes.
+    const layout = extractor === "markdown" && !fullResult && selectionKind === "rows" ? transposedMarkdown : undefined;
+    const selectedColumnIndexes = (layout?.fieldOrder ?? selectedSourceIndexes).map((sourceIndex) => compactIndexBySource.get(sourceIndex)).filter((index): index is number => index !== undefined);
     const columnTypes = requiredSourceIndexes.map(columnType);
     const normalizeValues = descriptor.category === "json" || descriptor.category === "sql";
     const keepUnsafeJsonText = descriptor.category === "sql";
@@ -332,14 +351,14 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
             options.includeDatabaseName?.value === true || extractorOptionValues.sql.includeDatabaseName === true,
           )
         : undefined;
-    const spatialColumns = options.spatialColumns?.value?.flatMap((column) => {
+    const spatialColumns = (fullResult ? fullResult.spatial_columns : options.spatialColumns?.value)?.flatMap((column) => {
       const compactIndex = compactIndexBySource.get(column.column_index);
       return compactIndex === undefined ? [] : [{ column_index: compactIndex, srid: column.srid }];
     });
-    const allSpatialValues = options.spatialValues?.value;
+    const allSpatialValues = fullResult ? fullResult.spatial_values : options.spatialValues?.value;
     const spatialValues = allSpatialValues?.length
-      ? sourceItems.map((item, rowIndex) => {
-          const rowIdx = item.sourceIndex ?? rowIndex;
+      ? sourceRows.map((_, rowIndex) => {
+          const rowIdx = sourceItems[rowIndex]?.sourceIndex ?? rowIndex;
           return requiredSourceIndexes.map((sourceIndex) => allSpatialValues[rowIdx]?.[sourceIndex] ?? null);
         })
       : undefined;
@@ -354,6 +373,7 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
       selectedColumnIndexes,
       rows,
       selectionKind,
+      ...(layout && { transposedMarkdown: layout.labels }),
       // For dialects whose tableMeta keeps the schema qualifier regardless of
       // the flag (DATABASE_SCHEMA_QUALIFIED_TYPES), the backend strips every
       // namespace prefix when include_database_name=false, which would regress
@@ -521,10 +541,12 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return selectionData() !== null;
   }
 
-  function resolveCopyPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions): DataGridCopyExtractorId | null {
+  function resolveCopyPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat = options.smartSingleColumnFormat?.value ?? "default"): DataGridCopyExtractorId | null {
     const request = buildRequest("raw", extractorOptions);
     if (!request) return null;
-    return resolveDataGridCopyPreference(preference, request.rows.length * request.selectedColumnIndexes.length);
+    const columnCount = request.selectedColumnIndexes.length;
+    if (preference === "smart" && columnCount === 1 && singleColumnFormat !== "default" && canCopyWithExtractor(singleColumnFormat, extractorOptions)) return singleColumnFormat;
+    return resolveDataGridCopyPreference(preference, request.rows.length * columnCount);
   }
 
   async function resolveMongoExtractorResult(extractor: DataGridCopyExtractorId, request: DataGridExtractRequest, rowLimit?: number) {
@@ -534,12 +556,18 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return { text, mimeType: "application/javascript", fileExtension: "js", rowCount: rowLimit ?? request.rows.length, columnCount: request.selectedColumnIndexes.length, warnings: undefined, omittedColumns: undefined };
   }
 
-  async function extractWithExtractor(extractor: DataGridCopyExtractorId, extractorOptions: DataGridExtractorOptions = options.extractorOptions?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, maxRows?: number): Promise<ResolvedDataGridExtraction | null> {
+  async function extractWithExtractor(
+    extractor: DataGridCopyExtractorId,
+    extractorOptions: DataGridExtractorOptions = options.extractorOptions?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS,
+    maxRows?: number,
+    fullResult?: QueryResult,
+    transposedMarkdown?: TransposedMarkdownExport,
+  ): Promise<ResolvedDataGridExtraction | null> {
     if (options.allowExtractor?.(extractor) === false) return null;
-    const initialRequest = buildRequest(extractor, extractorOptions);
+    const initialRequest = buildRequest(extractor, extractorOptions, fullResult, transposedMarkdown);
     if (!initialRequest) return null;
     const rowLimit = maxRows === undefined ? undefined : Math.min(initialRequest.rows.length, maxRows);
-    const request = await resolveRequestSourceValues(initialRequest, rowLimit);
+    const request = fullResult ? initialRequest : await resolveRequestSourceValues(initialRequest, rowLimit);
     const mongoResult = await resolveMongoExtractorResult(extractor, request, rowLimit);
     const result = mongoResult ?? (await api.extractDataGridSelection(request));
     if (!result.text && !extractorAllowsEmptyOutput(extractor)) return null;
@@ -580,7 +608,11 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
       options.onCopied?.(result);
       showWarnings(result.warnings, result.omittedColumns);
       const partialLoadInfo = options.partialLoadInfo?.value;
-      if (partialLoadInfo && isPartiallyLoadedCopy(partialLoadInfo)) {
+      // The hint counts the rows the grid holds, so it only describes copies of
+      // those rows. A copy of two checked rows, a cell range or one right-clicked
+      // cell reports its own rows on the clipboard; claiming "copied the {loaded}
+      // loaded rows" there is wrong (#15602).
+      if (partialLoadInfo && isPartiallyLoadedCopy(partialLoadInfo) && coversAllLoadedRows(partialLoadInfo, request.rows.length)) {
         toast(t(partialLoadCopyHintKey(partialLoadInfo), { loaded: partialLoadInfo.loadedRows, total: partialLoadInfo.totalRows ?? undefined }), 5000);
       }
       return true;
@@ -609,9 +641,9 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return extractor ? copyWithExtractor(extractor, extractorOptions, isSessionValid) : false;
   }
 
-  async function previewWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions): Promise<DataGridExtractPreview> {
+  async function previewWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat): Promise<DataGridExtractPreview> {
     if (hasUnsupportedDiscreteSelection.value) throw new Error(t("grid.copyExtractorUnsupportedSelection"));
-    const extractor = resolveCopyPreference(preference, extractorOptions);
+    const extractor = resolveCopyPreference(preference, extractorOptions, singleColumnFormat);
     if (!extractor) throw new Error(t("grid.copyExtractorEmptySelection"));
     return previewWithExtractor(extractor, extractorOptions);
   }

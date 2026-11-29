@@ -2532,6 +2532,12 @@ export const useConnectionStore = defineStore("connection", () => {
     if (config?.db_type === "opengauss" && databaseCompatibilityMode(config.id, database)?.trim().toUpperCase() === "A") {
       scopedVersion = `${scopedVersion}-a-packages-v1`;
     }
+    // HighGo now also renders SEQUENCE / PACKAGE / PACKAGE_BODY / SYNONYM groups.
+    // Snapshots written before that only carry the five PostgreSQL-like groups, so
+    // the old version string would keep replaying them after a restart.
+    if (config?.db_type === "highgo") {
+      scopedVersion = `${scopedVersion}-oracle-objects-v1`;
+    }
     if (oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(config))) scopedVersion += "-oracle-trigger-exact-v1";
     return ownerAwareMetadataCacheVersion(config, scopedVersion, schema);
   }

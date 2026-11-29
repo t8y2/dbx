@@ -6983,6 +6983,8 @@ export default {
     saveSource: "Save",
     cancelEdit: "Cancel",
     sourceSaved: "Source saved",
+    packageBodyNotInSpec: "These subprograms exist in the package body but not in the package specification, so callers cannot use them: {names}",
+    packageSpecNotInBody: "These subprograms are declared in the package specification but missing from the body; the package may fail to compile: {names}",
     typeManagementTitle: "TYPE changes",
     typeManagementNonAtomic: "DDL commits step by step. Closing this preview keeps drafts and execution records in the source tab.",
     typeManagementScope: "Automatic migration covers only dependencies visible to this account. Hidden cross-owner callers may become invalid.",

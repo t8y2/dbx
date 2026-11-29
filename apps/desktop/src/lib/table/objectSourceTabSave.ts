@@ -6,6 +6,27 @@ import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutio
 import { assertSourceIdentity, beginSourceSave } from "@/lib/table/objectSourceIdentity";
 import { buildExecutableObjectSourceStatements, objectSourceSaveSuccessMessage, prepareObjectSourceSave } from "@/lib/table/objectSourceEditor";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
+import { diffPackageBody } from "@/lib/table/packageBodyConsistency";
+import * as api from "@/lib/backend/api";
+
+/** 瀚高保存包体前，比对包声明与包体的子程序差异，只提示不阻塞保存。 */
+async function packageBodyMismatchWarning(params: { databaseType: string; objectType: string; connectionId: string; database: string; schema: string; name: string; bodySource: string; t: (key: string, values?: Record<string, unknown>) => string }): Promise<string | undefined> {
+  if (params.databaseType !== "highgo" || params.objectType !== "PACKAGE_BODY") return undefined;
+  try {
+    const spec = await api.getObjectSource(params.connectionId, params.database, params.schema, params.name, "PACKAGE");
+    const mismatch = diffPackageBody(spec.source ?? "", params.bodySource);
+    const parts: string[] = [];
+    if (mismatch.missingInSpec.length) {
+      parts.push(params.t("objects.packageBodyNotInSpec", { names: mismatch.missingInSpec.join(", ") }));
+    }
+    if (mismatch.missingInBody.length) {
+      parts.push(params.t("objects.packageSpecNotInBody", { names: mismatch.missingInBody.join(", ") }));
+    }
+    return parts.length ? parts.join("\n") : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface ObjectSourceTabSaveContext {
   connection?: ConnectionConfig;
@@ -44,6 +65,17 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     const schema = source.schema || tab.schema || database;
     const sql = tab.sql;
     if (source.objectType === "TRIGGER" && ["oracle", "oceanbase-oracle", "dameng"].includes(databaseType)) return await queryStore.runOracleTriggerSourceAction(tab.id);
+    const packageBodyWarning = await packageBodyMismatchWarning({
+      databaseType,
+      objectType: source.objectType,
+      connectionId,
+      database,
+      schema,
+      name: source.name,
+      bodySource: sql,
+      t,
+    });
+    if (packageBodyWarning) toast(packageBodyWarning, 8000);
     const statements = await buildExecutableObjectSourceStatements({ databaseType, objectType: source.objectType, schema, name: source.name, source: sql });
     save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
     const preparedSave = save;

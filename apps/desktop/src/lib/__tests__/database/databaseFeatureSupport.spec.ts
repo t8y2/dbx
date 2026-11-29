@@ -189,6 +189,7 @@ describe("supportsTransaction", () => {
     expect(supportsTransaction("jdbc")).toBe(true);
     expect(supportsTransaction("oceanbase-oracle")).toBe(true);
     expect(supportsTransaction("dameng")).toBe(true);
+    expect(supportsTransaction("highgo")).toBe(true);
   });
 
   it("returns false for unsupported database types", () => {

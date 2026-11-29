@@ -2165,6 +2165,22 @@ function beginStructuredFilterApply(): () => boolean {
   return () => seq === structuredFilterApplySeq;
 }
 
+function acceptWhereHistory(value: string) {
+  // History stores the full WHERE, including the applied builder conditions.
+  // Keep the builder drafts but replace the previously applied clause.
+  beginStructuredFilterApply();
+  const hadStructuredWhere = !!appliedStructuredWhereInput.value;
+  appliedStructuredWhereInput.value = "";
+  appliedStructuredRules.value = undefined;
+  if (whereFilterInput.value !== value) {
+    serverColumnFilters.value = {};
+  } else if (hadStructuredWhere) {
+    // The editor's model will not change in this case, so notify the parent here.
+    conditionInputRevision.value += 1;
+    emit("update:whereInput", value);
+  }
+}
+
 async function clearAllFilters() {
   beginStructuredFilterApply();
   whereFilterInput.value = "";
@@ -16404,6 +16420,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :apply-where="applyWhereFilter"
                   :apply-order-by="applyOrderBySearch"
                   :clear-order-by="clearOrderByInput"
+                  @accept-where-history="acceptWhereHistory"
                   @update:sort-builder-open="setSortBuilderOpen"
                   @add-sort-rule="sortBuilder.addRule"
                   @remove-sort-rule="sortBuilder.removeRule"

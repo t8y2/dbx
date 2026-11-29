@@ -81,6 +81,7 @@ const emit = defineEmits<{
   "update:filterBuilderOpen": [value: boolean];
   "update:sortBuilderOpen": [value: boolean];
   "update:columnSearch": [value: string];
+  acceptWhereHistory: [value: string];
   ensureRule: [];
   addRule: [];
   applyOnly: [id: string];
@@ -361,6 +362,7 @@ onUnmounted(onResizeEnd);
         :compact="compact"
         :apply="applyWhere"
         :clear="clearWhere"
+        @accept-history="emit('acceptWhereHistory', $event)"
         @update:model-value="emit('update:whereInput', $event)"
       />
     </div>

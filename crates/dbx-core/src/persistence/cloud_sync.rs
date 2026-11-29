@@ -12,7 +12,13 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 
-mod webdav_snapshot;
+mod s3;
+mod snapshot_file;
+
+pub use s3::{
+    forget_s3_secret, resolve_s3_secret, s3_saved_secret_status, save_s3_secret, S3Client, S3Config, S3SecretStatus,
+    S3SyncSummary,
+};
 
 use crate::ai::AiConfigItem;
 use crate::connection_secrets::{
@@ -1885,6 +1891,74 @@ pub async fn resolve_webdav_sync_secrets_passphrase(storage: &Storage) -> Result
     decrypt_text_with_secret(&blob, &secret).map(Some)
 }
 
+/// Resolves the sync-secrets passphrase for file snapshot transports (WebDAV
+/// and S3 share one preference): an explicit non-blank passphrase wins,
+/// otherwise the remembered one is used when sensitive sync is enabled.
+pub async fn resolve_file_sync_passphrase(storage: &Storage, explicit: Option<&str>) -> Result<Option<String>, String> {
+    match normalized_passphrase(explicit) {
+        Some(passphrase) => Ok(Some(passphrase.to_string())),
+        None => resolve_webdav_sync_secrets_passphrase(storage).await,
+    }
+}
+
+/// Builds the snapshot uploaded by file snapshot transports (WebDAV, S3).
+pub async fn build_file_sync_snapshot(
+    storage: &Storage,
+    app_version: impl Into<String>,
+    editor_settings: Option<serde_json::Value>,
+    secrets_passphrase: Option<&str>,
+    include_secrets: bool,
+    selection: Option<&SyncSelection>,
+    plugin_registry: Option<&crate::plugins::PluginRegistry>,
+) -> Result<SyncSnapshot, String> {
+    let passphrase = resolve_file_sync_passphrase(storage, secrets_passphrase).await?;
+    build_sync_snapshot_with_selection(
+        storage,
+        app_version,
+        editor_settings,
+        SyncExportOptions {
+            include_secrets,
+            sync_passphrase: passphrase.as_deref(),
+            include_ai_secrets: include_secrets,
+            include_tunnel_secrets: include_secrets,
+            include_plugin_secrets: include_secrets,
+        },
+        selection,
+        plugin_registry,
+    )
+    .await
+}
+
+/// Applies a snapshot downloaded by a file snapshot transport (WebDAV, S3).
+pub async fn apply_file_sync_snapshot(
+    storage: &Storage,
+    snapshot: &SyncSnapshot,
+    secrets_passphrase: Option<&str>,
+    restore_secrets: bool,
+    selection: Option<&SyncSelection>,
+    plugin_registry: Option<&crate::plugins::PluginRegistry>,
+) -> Result<ApplySnapshotSummary, String> {
+    let passphrase = resolve_file_sync_passphrase(storage, secrets_passphrase).await?;
+    apply_sync_snapshot_with_selection(
+        storage,
+        snapshot,
+        ApplySnapshotOptions { secrets_passphrase: passphrase.as_deref(), restore_secrets },
+        selection,
+        plugin_registry,
+    )
+    .await
+}
+
+/// Describes a snapshot downloaded by a file snapshot transport (WebDAV, S3).
+pub async fn describe_file_sync_snapshot(
+    storage: &Storage,
+    snapshot: &SyncSnapshot,
+    secrets_passphrase: Option<&str>,
+) -> Result<SyncSnapshotCatalog, String> {
+    let passphrase = resolve_file_sync_passphrase(storage, secrets_passphrase).await?;
+    describe_sync_snapshot(snapshot, passphrase.as_deref())
+}
+
 impl WebDavClient {
     pub fn new(config: WebDavConfig) -> Self {
         let builder = Client::builder();
@@ -1915,7 +1989,7 @@ impl WebDavClient {
 
     pub async fn put_snapshot(&self, snapshot: &SyncSnapshot) -> Result<WebDavSyncSummary, String> {
         let remote_path = self.remote_path();
-        let (bytes, content_type) = webdav_snapshot::encode(snapshot, &remote_path)?;
+        let (bytes, content_type) = snapshot_file::encode(snapshot, &remote_path)?;
         let byte_count = bytes.len();
         self.ensure_parent_collections(&remote_path).await?;
         let response = self
@@ -1927,7 +2001,7 @@ impl WebDavClient {
             .map_err(|e| e.to_string())?;
         let status = response.status();
         if !status.is_success() {
-            return Err(webdav_snapshot::upload_error(status, content_type));
+            return Err(snapshot_file::webdav_upload_error(status, content_type));
         }
         Ok(WebDavSyncSummary {
             remote_path,
@@ -1944,8 +2018,8 @@ impl WebDavClient {
         if !status.is_success() {
             return Err(format!("WebDAV download failed with HTTP {status}"));
         }
-        let bytes = webdav_snapshot::read_response(response).await?;
-        let snapshot = webdav_snapshot::decode(&bytes)?;
+        let bytes = snapshot_file::read_response(response).await?;
+        let snapshot = snapshot_file::decode(&bytes)?;
         let summary = WebDavSyncSummary {
             remote_path,
             bytes: bytes.len(),

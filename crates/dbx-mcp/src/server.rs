@@ -236,7 +236,7 @@ pub struct NacosRollbackConfigRequest {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct NacosServicesRequest {
+pub struct NacosListServicesRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
     #[schemars(
@@ -245,18 +245,26 @@ pub struct NacosServicesRequest {
     pub namespace: Option<String>,
     #[schemars(description = "Optional exact service group filter.")]
     pub group_name: Option<String>,
-    #[schemars(
-        description = "Service name; optional filter for dbx_nacos_list_services and required by dbx_nacos_get_service."
-    )]
+    #[schemars(description = "Optional service name filter.")]
     pub service_name: Option<String>,
-    #[schemars(
-        description = "Page number for dbx_nacos_list_services, starting at 1; ignored by dbx_nacos_get_service."
-    )]
+    #[schemars(description = "Page number, starting at 1.")]
     pub page_no: Option<u32>,
-    #[schemars(
-        description = "Page size for dbx_nacos_list_services, clamped to the supported range; ignored by dbx_nacos_get_service."
-    )]
+    #[schemars(description = "Page size, clamped to the supported range.")]
     pub page_size: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct NacosGetServiceRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
+    pub namespace: Option<String>,
+    #[schemars(description = "Optional exact service group filter.")]
+    pub group_name: Option<String>,
+    #[schemars(description = "Name of the Nacos service to inspect.")]
+    pub service_name: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1986,7 +1994,7 @@ impl DbxMcpServer {
         description = "List Nacos services in a namespace, optionally filtered by group and service name.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn nacos_list_services(&self, Parameters(request): Parameters<NacosServicesRequest>) -> CallToolResult {
+    async fn nacos_list_services(&self, Parameters(request): Parameters<NacosListServicesRequest>) -> CallToolResult {
         use crate::products::Product::Nacos;
         use dbx_core::mcp_access::McpAccessLevel::Read;
         let args = json!({
@@ -2010,10 +2018,10 @@ impl DbxMcpServer {
         description = "Get details for one Nacos service.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn nacos_get_service(&self, Parameters(request): Parameters<NacosServicesRequest>) -> CallToolResult {
+    async fn nacos_get_service(&self, Parameters(request): Parameters<NacosGetServiceRequest>) -> CallToolResult {
         use crate::products::Product::Nacos;
         use dbx_core::mcp_access::McpAccessLevel::Read;
-        let args = json!({ "namespace": request.namespace, "groupName": request.group_name, "serviceName": request.service_name, "pageNo": request.page_no, "pageSize": request.page_size });
+        let args = json!({ "namespace": request.namespace, "groupName": request.group_name, "serviceName": request.service_name });
         self.run_product_tool(
             "dbx_nacos_get_service",
             &request.selector,
@@ -11082,13 +11090,11 @@ mod tests {
             }))
             .await;
         let _ = server
-            .nacos_get_service(Parameters(NacosServicesRequest {
+            .nacos_get_service(Parameters(NacosGetServiceRequest {
                 selector: selector(),
                 namespace: Some("public".into()),
                 group_name: None,
-                service_name: Some("api".into()),
-                page_no: None,
-                page_size: None,
+                service_name: "api".into(),
             }))
             .await;
         let _ = server
@@ -11121,6 +11127,38 @@ mod tests {
             operations,
             ["search_configs", "rollback_config", "get_service", "register_instance", "deregister_instance"]
         );
+    }
+
+    #[test]
+    fn nacos_service_tool_schemas_match_runtime_contract() {
+        let server = DbxMcpServer::with_runtime_options(Arc::new(FakeBackend::default()), McpScope::default(), false);
+        let tools = server.tool_router.list_all();
+        let list_services = tools
+            .iter()
+            .find(|tool| tool.name == "dbx_nacos_list_services")
+            .expect("list services tool should be registered");
+        let get_service = tools
+            .iter()
+            .find(|tool| tool.name == "dbx_nacos_get_service")
+            .expect("get service tool should be registered");
+        let required_fields = |schema: &serde_json::Value| {
+            schema
+                .get("required")
+                .and_then(serde_json::Value::as_array)
+                .map(|fields| fields.iter().filter_map(serde_json::Value::as_str).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let list_required = required_fields(&list_services.input_schema);
+        let get_required = required_fields(&get_service.input_schema);
+
+        assert!(!list_required.contains(&"service_name"));
+        assert!(get_required.contains(&"service_name"));
+        assert_eq!(
+            get_service.input_schema.pointer("/properties/service_name/type"),
+            Some(&serde_json::json!("string"))
+        );
+        assert!(get_service.input_schema.pointer("/properties/page_no").is_none());
+        assert!(get_service.input_schema.pointer("/properties/page_size").is_none());
     }
 
     #[test]

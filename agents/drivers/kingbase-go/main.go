@@ -808,30 +808,17 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	start := time.Now()
 	sqlText := trimStatementSQL(opts.SQL)
 	if isQuerySQL(sqlText) {
-		rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
-		if err != nil {
-			return queryResult{}, err
+		result, resultErr = s.executeReadQuery(opts, sqlText, start)
+		if resultErr != nil && s.manualConn == nil && isGokbProtocolDesync(resultErr) {
+			// gokb flags the physical connection as bad when Kingbase sends a
+			// response sequence it does not expect (`unexpected message 'C' in
+			// simple query execution`). database/sql will not hand that
+			// connection out again, and replaying an ordinary read on the
+			// replacement session is safe. This turns a one-off protocol
+			// desync into a harmless retry instead of a failed statement.
+			return s.executeReadQuery(opts, sqlText, start)
 		}
-		defer func() {
-			// gokb surfaces errors raised after the first result set (e.g. a
-			// stored procedure that selects, then fails) only while draining
-			// the remaining protocol messages during Close, so the close error
-			// must replace an otherwise successful read.
-			if closeErr := rows.Close(); resultErr == nil && closeErr != nil {
-				resultErr = closeErr
-			}
-			result.Messages = messages.drain()
-			restore()
-			s.releaseConn(conn)
-			s.endOperation(cancel)
-		}()
-		maxRows := opts.MaxRows
-		if maxRows <= 0 {
-			maxRows = defaultMaxRows
-		}
-		result, err = readRows(rows, maxRows)
-		result.ExecutionTimeMS = time.Since(start).Milliseconds()
-		return result, err
+		return result, resultErr
 	}
 	conn, ctx, cancel, err := s.operationConn(opts.Schema, opts.TimeoutSecs)
 	if err != nil {
@@ -855,6 +842,49 @@ func (s *server) executeQuery(opts queryOptions) (result queryResult, resultErr 
 	}
 	affected, _ := execResult.RowsAffected()
 	return queryResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, AffectedRows: affected, ExecutionTimeMS: time.Since(start).Milliseconds()}, nil
+}
+
+// executeReadQuery runs one read-only statement and fully drains its result.
+func (s *server) executeReadQuery(opts queryOptions, sqlText string, start time.Time) (result queryResult, resultErr error) {
+	rows, conn, cancel, messages, restore, err := s.queryRowsWithMessages(sqlText, opts.Schema, opts.TimeoutSecs)
+	if err != nil {
+		return queryResult{}, err
+	}
+	defer func() {
+		// gokb surfaces errors raised after the first result set (e.g. a
+		// stored procedure that selects, then fails) only while draining
+		// the remaining protocol messages during Close, so the close error
+		// must replace an otherwise successful read.
+		if closeErr := rows.Close(); resultErr == nil && closeErr != nil {
+			resultErr = closeErr
+		}
+		result.Messages = messages.drain()
+		restore()
+		s.releaseConn(conn)
+		s.endOperation(cancel)
+	}()
+	maxRows := opts.MaxRows
+	if maxRows <= 0 {
+		maxRows = defaultMaxRows
+	}
+	result, err = readRows(rows, maxRows)
+	result.ExecutionTimeMS = time.Since(start).Milliseconds()
+	return result, err
+}
+
+// isGokbProtocolDesync reports whether gokb aborted the connection because
+// Kingbase sent a response sequence it does not expect. The driver marks the
+// physical connection bad, so a read-only statement can be replayed safely on
+// a replacement session.
+func isGokbProtocolDesync(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, driver.ErrBadConn) {
+		return true
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "unexpected message") && strings.Contains(message, "simple query execution")
 }
 
 func (s *server) queryRows(sqlText string, schema string, timeoutSecs int) (*sql.Rows, *sql.Conn, context.CancelFunc, error) {

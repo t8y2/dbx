@@ -1210,27 +1210,32 @@ fn apply_macos_app_icon_theme(
         let app_bundle_path = NSBundle::mainBundle().bundlePath();
         let data = NSData::with_bytes(icon_bytes);
         if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
-            unsafe { application.setApplicationIconImage(Some(&icon)) };
-
-            // NSApplication only changes the icon for this process lifetime.
-            // Persist the selected icon on the app bundle so Finder and the
-            // Dock keep showing it after DBX exits. A nil image removes the
-            // custom icon and restores the bundle's packaged default.
-            if persist_bundle_icon {
-                let persistent_icon = match icon_theme {
-                    DesktopIconTheme::Default => None,
-                    DesktopIconTheme::Black => Some(&*icon),
-                };
-                if app_bundle_path.hasSuffix(&NSString::from_str(".app"))
-                    && !workspace.setIcon_forFile_options(
+            // Persist the selection for Finder and the Dock after DBX exits.
+            // A nil image removes the custom icon from the app bundle.
+            let restored_bundle_default =
+                if persist_bundle_icon && app_bundle_path.hasSuffix(&NSString::from_str(".app")) {
+                    let persistent_icon = match icon_theme {
+                        DesktopIconTheme::Default => None,
+                        DesktopIconTheme::Black => Some(&*icon),
+                    };
+                    let updated = workspace.setIcon_forFile_options(
                         persistent_icon,
                         &app_bundle_path,
                         NSWorkspaceIconCreationOptions::empty(),
-                    )
-                {
-                    log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
-                }
-            }
+                    );
+                    if !updated {
+                        log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
+                    }
+                    updated && persistent_icon.is_none()
+                } else {
+                    false
+                };
+
+            // Resetting the runtime override lets AppKit use the bundled
+            // default at its native Dock scale. Keep an explicit image for
+            // custom icons, unbundled builds, and failed bundle updates.
+            let runtime_icon = (!restored_bundle_default).then_some(&*icon);
+            unsafe { application.setApplicationIconImage(runtime_icon) };
         } else {
             log::warn!("Failed to decode the selected macOS application icon");
         }

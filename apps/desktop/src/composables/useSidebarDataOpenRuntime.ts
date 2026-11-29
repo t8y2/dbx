@@ -449,7 +449,7 @@ export function useSidebarDataOpenRuntime() {
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           limit,
           includeRowId: withRowId,
-          injectDefaultTimeSeriesWhere: true,
+          guardUnboundedScan: true,
           whereInput: withSavedDefaults ? savedQuery?.whereInput : undefined,
           orderBy: withSavedDefaults ? initialOrderBy : defaultSort.orderBy,
         });

@@ -5403,6 +5403,9 @@ export default withEnglishFallback({
     loadFailed: "載入資料庫失敗：{message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "套用至其他可見資料庫",
+    applyToOtherDatabasesHint: "覆寫同一連線下包含所選 Schema 的可見資料庫的現有篩選。",
+    batchSaveFailed: "無法套用 Schema 篩選：{message}",
     title: "Schema 過濾器",
     detailLabel: "可見 Schema",
     detailActionLabel: "設定「{connection}」的可見 Schema",

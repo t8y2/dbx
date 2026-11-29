@@ -5620,6 +5620,9 @@ export default withEnglishFallback({
     loadFailed: "No se pudieron cargar las bases de datos: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "Aplicar a otras bases de datos visibles",
+    applyToOtherDatabasesHint: "Reemplaza los filtros de las bases de datos visibles de esta conexión que contengan algún esquema seleccionado.",
+    batchSaveFailed: "No se pudieron aplicar los filtros de esquemas: {message}",
     title: "Filtro de Schema",
     detailLabel: "Schemas visibles",
     detailActionLabel: 'Configurar schemas visibles para "{connection}"',

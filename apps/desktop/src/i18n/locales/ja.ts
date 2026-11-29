@@ -5788,6 +5788,9 @@ export default withEnglishFallback({
     loadFailed: "データベースの読み込みに失敗しました: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "ほかの表示中のデータベースにも適用",
+    applyToOtherDatabasesHint: "この接続で、選択したスキーマを含む表示中のデータベースのフィルターを置き換えます。",
+    batchSaveFailed: "スキーマフィルターを適用できませんでした：{message}",
     title: "スキーマフィルター",
     detailLabel: "表示スキーマ",
     detailActionLabel: "「{connection}」の表示スキーマを設定",

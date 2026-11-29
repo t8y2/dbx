@@ -5726,6 +5726,9 @@ export default withEnglishFallback({
     loadFailed: "โหลดฐานข้อมูลไม่สำเร็จ: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "ใช้กับฐานข้อมูลอื่นที่แสดงอยู่",
+    applyToOtherDatabasesHint: "แทนที่ตัวกรองของฐานข้อมูลที่แสดงอยู่ในการเชื่อมต่อนี้และมีสคีมาที่เลือกอย่างน้อยหนึ่งรายการ",
+    batchSaveFailed: "ใช้ตัวกรองสคีมาไม่ได้: {message}",
     title: "ตัวกรอง Schema",
     detailLabel: "Schema ที่มองเห็นได้",
     detailActionLabel: "กำหนดค่า Schema ที่มองเห็นได้สำหรับ “{connection}”",

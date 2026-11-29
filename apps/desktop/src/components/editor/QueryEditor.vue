@@ -629,7 +629,7 @@ const {
   requestInsertValueHintTableColumns,
   refreshCompletionCache,
 } = completionMetadata;
-const hoverContent = createQueryEditorHoverContent({ isDark, t, toast });
+const hoverContent = createQueryEditorHoverContent({ isDark, t, toast, editorFontSize: liveFontSize });
 const { resolveSqlHoverTooltip } = useQueryEditorHover({
   props,
   contextMenuOpen,

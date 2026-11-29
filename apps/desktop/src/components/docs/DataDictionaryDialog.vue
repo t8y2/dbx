@@ -331,6 +331,11 @@ async function exportDictionary(): Promise<void> {
     const suggested = resolveDictionaryExportPath(withDictionaryFileFormat(outputPath.value, format), outputFileName.value, appendTimestamp.value);
     const path = await chooseDataDictionaryPath(suggested, format);
     if (!path) return;
+    // The native dialog grants only the exact path selected by the user.
+    if (!path.toLowerCase().endsWith(`.${format}`)) {
+      exportError.value = t("dataDictionary.fileExtensionRequired", { extension: format });
+      return;
+    }
     const started = startDataDictionaryExport({
       connectionId,
       databases: [...checkedDatabases.value],

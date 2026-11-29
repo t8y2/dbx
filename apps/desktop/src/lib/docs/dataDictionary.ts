@@ -183,7 +183,11 @@ export function dataDictionaryFileName(database: string, appendTimestamp: boolea
 
 export function withDictionaryFileFormat(path: string, format: DictionaryExportFormat): string {
   const name = path.trim();
-  return name ? name.replace(/\.(?:pdf|md|xlsx)$/i, "") + "." + format : "";
+  if (!name) return "";
+  const separator = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+  const extension = name.lastIndexOf(".");
+  const stem = extension > separator + 1 ? name.slice(0, extension) : name;
+  return `${stem}.${format}`;
 }
 
 /** Apply the timestamp choice to either a typed/browsed path or the fallback name. */

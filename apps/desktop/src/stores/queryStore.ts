@@ -6212,7 +6212,7 @@ export const useQueryStore = defineStore("query", () => {
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           includeRowId,
           whereInput: tab.whereInput,
-          injectDefaultTimeSeriesWhere: true,
+          guardUnboundedScan: true,
           orderBy,
           limit,
           offset,

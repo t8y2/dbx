@@ -4806,7 +4806,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
             Ok(()) => {
                 let mysql_dialect = connection_mysql_query_dialect(state, connection_id).await;
                 let mysql_catalog_dialect = connection_mysql_catalog_dialect(state, connection_id).await;
-                execute_multi_mysql(
+                let first = execute_multi_mysql(
                     state,
                     &pool_key,
                     db_type,
@@ -4816,12 +4816,61 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                     mysql_catalog_dialect,
                     database,
                     &statements,
-                    cancel_token,
-                    options,
+                    cancel_token.clone(),
+                    options.clone(),
                     progress.as_ref(),
                 )
-                .await
-                .map_err(Into::into)
+                .await;
+                match first {
+                    Ok(results)
+                        if should_retry_mysql_batch_after_connection_error(
+                            db_type,
+                            &statements,
+                            &results,
+                            is_canceled(&cancel_token),
+                        ) =>
+                    {
+                        // The batch path used to surface a stale-connection error
+                        // directly while the single-statement path reconnected and
+                        // replayed ordinary reads. A proxy or server idle timeout
+                        // drops the socket between the checkout PING and the query,
+                        // which is indistinguishable here (#15668). Replay this
+                        // read-only batch once on a fresh pool. Progress is not
+                        // re-reported: the first attempt already published its
+                        // terminal.
+                        let pool_database = query_pool_database(database, options.catalog.as_deref());
+                        let reconnected = state
+                            .reconnect_pool_for_session(
+                                connection_id,
+                                pool_database,
+                                options.client_session_id.as_deref(),
+                            )
+                            .await;
+                        match reconnected {
+                            Ok(new_key) => match state.pool_handle(&new_key).await {
+                                Some(PoolKind::Mysql(new_pool, new_mode)) => execute_multi_mysql(
+                                    state,
+                                    &new_key,
+                                    db_type,
+                                    &new_pool,
+                                    new_mode,
+                                    mysql_dialect,
+                                    mysql_catalog_dialect,
+                                    database,
+                                    &statements,
+                                    cancel_token,
+                                    options,
+                                    None,
+                                )
+                                .await
+                                .map_err(Into::into),
+                                _ => Ok(results),
+                            },
+                            Err(_) => Ok(results),
+                        }
+                    }
+                    other => other.map_err(Into::into),
+                }
             }
         }
     } else {
@@ -5189,6 +5238,32 @@ fn mysql_batch_backend_error(action: PoolErrorAction, error: &str) -> crate::bac
     } else {
         crate::backend_error::BackendError::from_legacy_backend(error)
     }
+}
+
+/// Whether a failed MySQL batch may be replayed once on a fresh connection.
+///
+/// A connection error does not prove the server missed a write, so only a
+/// batch that produced no successful result and consists entirely of ordinary
+/// reads is retried. This mirrors `query_pool_error_action` for the
+/// single-statement path; the batch path used to surface the stale-connection
+/// error directly after an idle proxy/server dropped the socket (#15668).
+fn should_retry_mysql_batch_after_connection_error(
+    db_type: Option<DatabaseType>,
+    statements: &[String],
+    results: &[ExecuteMultiResult],
+    canceled: bool,
+) -> bool {
+    if canceled || results.is_empty() || results.iter().any(|result| !result.execution_error) {
+        return false;
+    }
+    let Some(error) = results
+        .iter()
+        .find_map(|result| result.result.rows.first().and_then(|row| row.first()).and_then(|value| value.as_str()))
+    else {
+        return false;
+    };
+    mysql_batch_pool_error_action(db_type, error) == PoolErrorAction::ReconnectAndRetry
+        && statements.iter().all(|statement| !is_write_sql(statement))
 }
 
 fn mysql_non_result_batch_end(
@@ -13776,6 +13851,54 @@ done
 
         let dameng_err = "Agent RPC error (-1): dm.jdbc.driver.DMException: 网络通信异常";
         assert_eq!(pool_error_action(Some(DatabaseType::Dameng), dameng_err), PoolErrorAction::Discard);
+    }
+
+    #[test]
+    fn mysql_batch_retries_only_read_only_connection_failures_without_results() {
+        let connection_error = ExecuteMultiResult::execution_error(error_query_result(
+            "Server error: `ERROR 1105 (HY000): execute in stream query error: write: broken pipe`".to_string(),
+        ));
+        let read = vec!["SELECT * FROM t".to_string()];
+        assert!(should_retry_mysql_batch_after_connection_error(
+            Some(DatabaseType::Mysql),
+            &read,
+            std::slice::from_ref(&connection_error),
+            false,
+        ));
+
+        // A write is never replayed from a connection error: the server may
+        // have applied it before the socket died.
+        let write = vec!["UPDATE t SET v = 1".to_string()];
+        assert!(!should_retry_mysql_batch_after_connection_error(
+            Some(DatabaseType::Mysql),
+            &write,
+            std::slice::from_ref(&connection_error),
+            false,
+        ));
+
+        // A batch that already returned a result must not replay: the caller
+        // would see that statement twice.
+        let results = vec![ExecuteMultiResult::success_with_index(empty_query_result(0), 0), connection_error.clone()];
+        assert!(!should_retry_mysql_batch_after_connection_error(Some(DatabaseType::Mysql), &read, &results, false,));
+
+        // A regular SQL error is not a stale connection and must surface as-is.
+        let sql_error = ExecuteMultiResult::execution_error(error_query_result(
+            "You have an error in your SQL syntax; check the manual".to_string(),
+        ));
+        assert!(!should_retry_mysql_batch_after_connection_error(
+            Some(DatabaseType::Mysql),
+            &read,
+            std::slice::from_ref(&sql_error),
+            false,
+        ));
+
+        // Cancellation wins over every retry condition.
+        assert!(!should_retry_mysql_batch_after_connection_error(
+            Some(DatabaseType::Mysql),
+            &read,
+            std::slice::from_ref(&connection_error),
+            true,
+        ));
     }
 
     #[test]

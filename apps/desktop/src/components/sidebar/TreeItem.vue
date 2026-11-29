@@ -734,20 +734,20 @@ function toggleConnectionMultiSelection(event: MouseEvent) {
   rowRef.value?.focus({ preventScroll: true });
 }
 
-function connectionIdsForActiveGroupSelection(): string[] {
+const groupConnectionIds = computed(() => {
   if (activeNode.value.type !== "connection-group") return [];
-  const groupConnectionIds = connectionIdsUnderGroup(connectionStore.sidebarLayout, activeNode.value.id);
+  const ids = connectionIdsUnderGroup(connectionStore.sidebarLayout, activeNode.value.id);
   const projectedConnectionIds = sidebarTreeContext?.getProjectedConnectionIds?.();
-  return projectedConnectionIds ? groupConnectionIds.filter((id) => projectedConnectionIds.has(id)) : groupConnectionIds;
-}
+  return projectedConnectionIds ? ids.filter((id) => projectedConnectionIds.has(id)) : ids;
+});
 
 const connectionGroupSelectionState = computed<"none" | "partial" | "all">(() => {
-  const groupConnectionIds = connectionIdsForActiveGroupSelection();
-  if (groupConnectionIds.length === 0) return "none";
+  const ids = groupConnectionIds.value;
+  if (ids.length === 0) return "none";
   const selectedIds = connectionStore.selectedTreeNodeIdsSet;
-  const selectedCount = groupConnectionIds.filter((id) => selectedIds.has(id)).length;
+  const selectedCount = ids.filter((id) => selectedIds.has(id)).length;
   if (selectedCount === 0) return "none";
-  if (selectedCount === groupConnectionIds.length) return "all";
+  if (selectedCount === ids.length) return "all";
   return "partial";
 });
 
@@ -756,19 +756,19 @@ function toggleConnectionGroupMultiSelection(event: MouseEvent) {
   event.stopPropagation();
   if (activeNode.value.type !== "connection-group") return;
 
-  const groupConnectionIds = connectionIdsForActiveGroupSelection();
-  if (groupConnectionIds.length === 0) return;
+  const ids = groupConnectionIds.value;
+  if (ids.length === 0) return;
 
   // 当前是分组多选（Ctrl/Shift 框选分组行）时，改为级联选中连接并重新开始
   const baseConnectionIds = isConnectionMultiSelectActive() ? selectedConnectionIdsForAction() : [];
   const next = new Set(baseConnectionIds);
-  const allSelected = groupConnectionIds.every((id) => next.has(id));
+  const allSelected = ids.every((id) => next.has(id));
   if (allSelected) {
     // 分组下连接已全部勾选：取消勾选这些连接，保留其他已勾选的连接
-    for (const id of groupConnectionIds) next.delete(id);
+    for (const id of ids) next.delete(id);
   } else {
     // 分组下连接未全部勾选：级联勾选全部连接，并保留其他已勾选的连接
-    for (const id of groupConnectionIds) next.add(id);
+    for (const id of ids) next.add(id);
     // 自动展开该分组及含连接的子分组：折叠状态下选中的连接不可见，
     // 会被树的选择修剪逻辑清空，展开后选择才能保留并可被右键操作
     connectionStore.expandConnectionGroups(connectionBearingGroupIdsUnder(connectionStore.sidebarLayout, activeNode.value.id));
@@ -1757,7 +1757,7 @@ function onKeydown(event: KeyboardEvent) {
               :class="[
                 labelWidthClass,
                 {
-                  'flex-1': isConnectionRow && !trailingComment && !connectionEndpointText,
+                  'flex-1': node.type === 'connection' && !trailingComment && !connectionEndpointText,
                   'tree-connection-label': node.type === 'connection' || node.type === 'connection-group',
                   'tree-object-label': node.type !== 'connection' && node.type !== 'connection-group',
                   'font-semibold': isLoginUserNode(),
@@ -1765,6 +1765,9 @@ function onKeydown(event: KeyboardEvent) {
               ]"
               >{{ visibleLabel(node) }}</span
             >
+            <span v-if="node.type === 'connection-group' && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 tabular-nums text-muted-foreground">
+              {{ groupConnectionIds.length }}
+            </span>
             <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>
             <span
               v-if="node.type === 'column' && node.meta"

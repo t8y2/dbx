@@ -6,6 +6,7 @@ import com.dbx.agent.CompletionAssistantMatchMode;
 import com.dbx.agent.CompletionAssistantObjectKind;
 import com.dbx.agent.CompletionAssistantRequest;
 import com.dbx.agent.CompletionAssistantResponse;
+import com.dbx.agent.MetadataListConstraints;
 import com.dbx.agent.MultiSessionJsonRpcServer;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
@@ -16,9 +17,11 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.Map;
 import java.util.TreeMap;
 
@@ -40,37 +43,100 @@ public final class HighgoAgent extends PostgresLikeAgent {
         return super.setSchemaSQL(schema) + ", public";
     }
 
+    /** Object types that only exist in the IvorySQL Oracle compatibility dictionaries. */
+    private static final Set<String> DICTIONARY_OBJECT_TYPES = Set.of("PACKAGE", "PACKAGE_BODY", "SYNONYM");
+
+    /** Reuse a filtered listing briefly so rapid typing coalesces into one catalog scan. */
+    private static final long OBJECT_LIST_CACHE_TTL_MILLIS = 3_000L;
+
+    private Connection dictionaryProbeConnection;
+    private Boolean dictionaryProbeResult;
+    private final Map<String, CachedObjectList> objectListCache = new HashMap<>();
+
     @Override
     public List<ObjectInfo> listObjects(String schema) {
-        List<ObjectInfo> result = new ArrayList<>(super.listObjects(schema));
-        if (schema == null || schema.isEmpty() || !supportsOracleDictionaries()) {
-            return result;
-        }
-        appendOracleObjects(schema, "PACKAGE",
-            "SELECT object_name FROM sys.all_objects "
-                + "WHERE upper(owner) = upper(?) AND object_type = 'PACKAGE' ORDER BY object_name",
-            result);
-        appendOracleObjects(schema, "PACKAGE_BODY",
-            "SELECT object_name FROM sys.all_objects "
-                + "WHERE upper(owner) = upper(?) AND object_type = 'PACKAGE BODY' ORDER BY object_name",
-            result);
-        appendOracleObjects(schema, "SYNONYM",
-            "SELECT synonym_name FROM sys.all_synonyms "
-                + "WHERE upper(owner) = upper(?) ORDER BY synonym_name",
-            result);
-        return result;
+        return listObjects(schema, MetadataListConstraints.NONE);
     }
 
-    private void appendOracleObjects(String schema, String objectType, String sql, List<ObjectInfo> target) {
+    @Override
+    public List<ObjectInfo> listObjects(String schema, MetadataListConstraints constraints) {
+        MetadataListConstraints limits = MetadataListConstraints.orNone(constraints);
+        if (schema == null || schema.isEmpty()) {
+            return new ArrayList<>();
+        }
+        List<String> requestedTypes = limits.getObjectTypes();
+        // Skip the PostgreSQL catalog listing entirely when the caller only asks for
+        // dictionary objects (sidebar search fires one request per object group, so
+        // this avoids re-listing every table/procedure for a "package" search).
+        boolean dictionaryOnly = requestedTypes != null
+            && !requestedTypes.isEmpty()
+            && DICTIONARY_OBJECT_TYPES.containsAll(requestedTypes);
+        boolean needPostgresObjects = !dictionaryOnly;
+        boolean needPackages = requestedTypes == null || requestedTypes.contains("PACKAGE");
+        boolean needPackageBodies = requestedTypes == null || requestedTypes.contains("PACKAGE_BODY");
+        boolean needSynonyms = requestedTypes == null || requestedTypes.contains("SYNONYM");
+
+        boolean cacheable = limits.hasFilter() && !limits.isExactIdentity();
+        String cacheKey = schema + '|' + needPostgresObjects + '|' + needPackages + '|' + needPackageBodies + '|' + needSynonyms;
+        if (cacheable) {
+            CachedObjectList cached = objectListCache.get(cacheKey);
+            if (cached != null && System.currentTimeMillis() - cached.createdAt < OBJECT_LIST_CACHE_TTL_MILLIS) {
+                return limits.filterObjects(cached.objects);
+            }
+        }
+
+        List<ObjectInfo> result = new ArrayList<>();
+        if (needPostgresObjects) {
+            result.addAll(super.listObjects(schema));
+        }
+        if ((needPackages || needPackageBodies || needSynonyms) && supportsOracleDictionaries()) {
+            appendOracleObjects(schema, needPackages, needPackageBodies, needSynonyms, result);
+        }
+        if (cacheable) {
+            if (objectListCache.size() >= 32) {
+                objectListCache.clear();
+            }
+            objectListCache.put(cacheKey, new CachedObjectList(List.copyOf(result), System.currentTimeMillis()));
+        }
+        return limits.filterObjects(result);
+    }
+
+    private void appendOracleObjects(String schema, boolean packages, boolean packageBodies, boolean synonyms, List<ObjectInfo> target) {
+        // Query each branch only when requested and keep them independent: a missing
+        // compatibility view (sys.all_synonyms on some builds) must not hide packages.
+        if (packages) {
+            appendDictionaryBranch(schema, "PACKAGE",
+                "SELECT object_name FROM sys.all_objects "
+                    + "WHERE owner IN (?, ?, ?) AND object_type = 'PACKAGE'",
+                target);
+        }
+        if (packageBodies) {
+            appendDictionaryBranch(schema, "PACKAGE_BODY",
+                "SELECT object_name FROM sys.all_objects "
+                    + "WHERE owner IN (?, ?, ?) AND object_type = 'PACKAGE BODY'",
+                target);
+        }
+        if (synonyms) {
+            appendDictionaryBranch(schema, "SYNONYM",
+                "SELECT synonym_name FROM sys.all_synonyms WHERE owner IN (?, ?, ?)",
+                target);
+        }
+    }
+
+    private void appendDictionaryBranch(String schema, String objectType, String sql, List<ObjectInfo> target) {
         Connection conn = getConnection();
         if (conn == null) {
             return;
         }
+        List<ObjectInfo> rows = new ArrayList<>();
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            // Compare owner without a function wrapper so the dictionary index can be used.
             stmt.setString(1, schema);
+            stmt.setString(2, schema.toUpperCase(Locale.ROOT));
+            stmt.setString(3, schema.toLowerCase(Locale.ROOT));
             try (ResultSet rs = stmt.executeQuery()) {
                 while (rs.next()) {
-                    target.add(new ObjectInfo(rs.getString(1), objectType, schema, null));
+                    rows.add(new ObjectInfo(rs.getString(1), objectType, schema, null));
                 }
             }
         } catch (Exception e) {
@@ -78,7 +144,10 @@ public final class HighgoAgent extends PostgresLikeAgent {
             // break the standard PostgreSQL object listing.
             System.err.println("[highgo] list " + objectType + " failed: "
                 + e.getClass().getSimpleName() + ": " + e.getMessage());
+            return;
         }
+        rows.sort((left, right) -> left.getName().compareToIgnoreCase(right.getName()));
+        target.addAll(rows);
     }
 
     private boolean supportsOracleDictionaries() {
@@ -86,18 +155,37 @@ public final class HighgoAgent extends PostgresLikeAgent {
         if (conn == null) {
             return false;
         }
+        if (conn == dictionaryProbeConnection && dictionaryProbeResult != null) {
+            return dictionaryProbeResult;
+        }
+        boolean supported = false;
         try (PreparedStatement stmt = conn.prepareStatement(
             "SELECT current_setting('ivorysql.compatible_mode', true) AS mode, "
                 + "to_regclass('sys.all_objects') AS objects_view")) {
             try (ResultSet rs = stmt.executeQuery()) {
-                if (!rs.next()) {
-                    return false;
+                if (rs.next()) {
+                    supported = rs.getString("objects_view") != null
+                        && "oracle".equalsIgnoreCase(rs.getString("mode"));
                 }
-                return rs.getString("objects_view") != null
-                    && "oracle".equalsIgnoreCase(rs.getString("mode"));
             }
         } catch (Exception e) {
-            return false;
+            supported = false;
+        }
+        if (dictionaryProbeConnection != conn) {
+            objectListCache.clear();
+        }
+        dictionaryProbeConnection = conn;
+        dictionaryProbeResult = supported;
+        return supported;
+    }
+
+    private static final class CachedObjectList {
+        private final List<ObjectInfo> objects;
+        private final long createdAt;
+
+        private CachedObjectList(List<ObjectInfo> objects, long createdAt) {
+            this.objects = objects;
+            this.createdAt = createdAt;
         }
     }
 

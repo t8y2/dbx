@@ -1256,7 +1256,22 @@ pub async fn apply_sync_snapshot_with_selection(
     validate_sync_snapshot_metadata(snapshot)?;
 
     let selection = restore_selection.or(snapshot.selection.as_ref());
-    let merge_selected_items = selection.is_some();
+    let merge_connections = !(snapshot.selection.as_ref().is_none_or(|selection| selection.connections.is_none())
+        && restore_selection.is_none_or(|selection| selection.connections.is_none()));
+    let merge_tunnel_profiles =
+        !(snapshot.selection.as_ref().is_none_or(|selection| selection.tunnel_profiles.is_none())
+            && restore_selection.is_none_or(|selection| selection.tunnel_profiles.is_none()));
+    let merge_saved_sql = !(snapshot
+        .selection
+        .as_ref()
+        .is_none_or(|selection| selection.saved_sql_folders.is_none() && selection.saved_sql_files.is_none())
+        && restore_selection
+            .is_none_or(|selection| selection.saved_sql_folders.is_none() && selection.saved_sql_files.is_none()));
+    let merge_ai_configs = !(snapshot
+        .selection
+        .as_ref()
+        .is_none_or(|selection| selection.include_secrets && selection.ai_configs.is_none())
+        && restore_selection.is_none_or(|selection| selection.include_secrets && selection.ai_configs.is_none()));
     let selected_connections =
         select_by_id(&snapshot.connections, selection.and_then(|selection| selection.connections.as_ref()), |item| {
             item.id.clone()
@@ -1566,22 +1581,23 @@ pub async fn apply_sync_snapshot_with_selection(
     storage
         .apply_sync_import_transaction(SyncImportPlan {
             connections,
-            merge_connections: merge_selected_items,
+            merge_connections,
             tunnel_profiles: sync_tunnel_profiles,
             tunnel_secret_profiles,
-            merge_tunnel_profiles: merge_selected_items,
+            merge_tunnel_profiles,
             sidebar_layout: if selection.and_then(|selection| selection.sidebar_layout) == Some(false) {
                 None
             } else {
                 snapshot.sidebar_layout.clone()
             },
+            merge_sidebar_layout: merge_connections,
             pinned_tree_node_ids: if selection.and_then(|selection| selection.pinned_tree_node_ids) == Some(false) {
                 None
             } else {
                 Some(snapshot.pinned_tree_node_ids.clone())
             },
             saved_sql: selected_saved_sql,
-            merge_saved_sql: merge_selected_items,
+            merge_saved_sql,
             desktop_settings: snapshot.desktop_settings.clone(),
             desktop_settings_keys,
             editor_settings: select_syncable_editor_settings(
@@ -1596,7 +1612,7 @@ pub async fn apply_sync_snapshot_with_selection(
             preserve_plugin_secrets,
             sync_credentials,
             ai_configs,
-            merge_ai_configs: merge_selected_items,
+            merge_ai_configs,
         })
         .await?;
     write_plugin_ui_storage_restore(plugin_ui_storage_restore)?;
@@ -6231,5 +6247,319 @@ mod tests {
         assert_eq!(loaded[0].name, "openai");
         assert_eq!(loaded[0].config.model, "snapshot-model");
         assert!(loaded[0].is_default);
+    }
+
+    #[tokio::test]
+    async fn full_category_sync_removes_deleted_connections_and_preserves_sidebar_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&directory.path().join("source.db")).await.unwrap();
+        let target = crate::persistence::test_storage::open(&directory.path().join("target.db")).await.unwrap();
+
+        let keep = postgres_connection("conn-keep", "keep-secret");
+        let deleted = postgres_connection("conn-del", "del-secret");
+        target.save_connections(&[keep.clone(), deleted]).await.unwrap();
+        target
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [{ "id": "group-auth", "name": "auth", "collapsed": false }],
+                "order": [{
+                    "type": "group",
+                    "id": "group-auth",
+                    "children": [
+                        { "type": "connection", "id": "conn-keep" },
+                        { "type": "connection", "id": "conn-del" }
+                    ]
+                }]
+            }))
+            .await
+            .unwrap();
+
+        // Source deleted conn-del and kept conn-keep inside folder `auth`.
+        source.save_connections(std::slice::from_ref(&keep)).await.unwrap();
+        let source_layout = serde_json::json!({
+            "groups": [{ "id": "group-auth", "name": "auth", "collapsed": false }],
+            "order": [{
+                "type": "group",
+                "id": "group-auth",
+                "children": [{ "type": "connection", "id": "conn-keep" }]
+            }]
+        });
+        source.save_sidebar_layout(&source_layout).await.unwrap();
+
+        let upload_selection = super::SyncSelection {
+            connections: None,
+            connection_secrets: Some(vec![]),
+            tunnel_profiles: None,
+            tunnel_secrets: Some(vec![]),
+            saved_sql_folders: None,
+            saved_sql_files: None,
+            desktop_settings: Some(vec!["app_theme_mode".to_string()]),
+            editor_settings: Some(vec![]),
+            ai_configs: Some(vec![]),
+            plugin_ui_storage: Some(vec![]),
+            sidebar_layout: Some(true),
+            pinned_tree_node_ids: Some(true),
+            include_secrets: false,
+            sync_credentials: false,
+        };
+        let snapshot = super::build_sync_snapshot_with_selection(
+            &source,
+            "test-version",
+            None,
+            SyncExportOptions::default(),
+            Some(&upload_selection),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(snapshot.selection.as_ref().unwrap().connections.is_none());
+
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&upload_selection),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let restored = target.load_connections().await.unwrap();
+        assert_eq!(restored.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), vec!["conn-keep"]);
+        assert_eq!(target.get_secret("conn-del", "password").await.unwrap(), None);
+        assert_eq!(target.load_sidebar_layout().await.unwrap(), Some(source_layout));
+    }
+
+    #[tokio::test]
+    async fn partial_connection_restore_preserves_unselected_local_connections_and_their_sidebar_folders() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&directory.path().join("source.db")).await.unwrap();
+        let target = crate::persistence::test_storage::open(&directory.path().join("target.db")).await.unwrap();
+
+        let conn_keep = postgres_connection("conn-keep", "s1");
+        let conn_local_auth = postgres_connection("conn-local-auth", "s2");
+        let conn_local_other = postgres_connection("conn-local-other", "s3");
+        let conn_new = postgres_connection("conn-new", "s4");
+
+        target.save_connections(&[conn_keep.clone(), conn_local_auth, conn_local_other]).await.unwrap();
+        target
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [
+                    { "id": "group-auth", "name": "auth", "collapsed": false },
+                    { "id": "group-local", "name": "local-only", "collapsed": false }
+                ],
+                "order": [
+                    {
+                        "type": "group",
+                        "id": "group-auth",
+                        "children": [
+                            { "type": "connection", "id": "conn-keep" },
+                            { "type": "connection", "id": "conn-local-auth" }
+                        ]
+                    },
+                    {
+                        "type": "group",
+                        "id": "group-local",
+                        "children": [{ "type": "connection", "id": "conn-local-other" }]
+                    }
+                ]
+            }))
+            .await
+            .unwrap();
+
+        source.save_connections(&[conn_keep, conn_new]).await.unwrap();
+        source
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [
+                    { "id": "group-auth", "name": "auth", "collapsed": false },
+                    { "id": "group-prod", "name": "prod", "collapsed": false }
+                ],
+                "order": [
+                    {
+                        "type": "group",
+                        "id": "group-auth",
+                        "children": [{ "type": "connection", "id": "conn-keep" }]
+                    },
+                    {
+                        "type": "group",
+                        "id": "group-prod",
+                        "children": [{ "type": "connection", "id": "conn-new" }]
+                    }
+                ]
+            }))
+            .await
+            .unwrap();
+
+        let snapshot = build_sync_snapshot(&source, "test-version", None, None).await.unwrap();
+        let partial_restore = super::SyncSelection {
+            connections: Some(vec!["conn-new".to_string()]),
+            sidebar_layout: Some(true),
+            ..Default::default()
+        };
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&partial_restore),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let mut restored_ids = target.load_connections().await.unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
+        restored_ids.sort();
+        assert_eq!(restored_ids, vec!["conn-keep", "conn-local-auth", "conn-local-other", "conn-new"]);
+
+        let layout = target.load_sidebar_layout().await.unwrap().unwrap();
+        let order = layout["order"].as_array().unwrap();
+        // No local connection was evicted to root level.
+        assert!(order.iter().all(|entry| entry["type"] == "group"), "unexpected root connection in layout: {layout}");
+        let auth_children = order.iter().find(|entry| entry["id"] == "group-auth").unwrap()["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(auth_children, vec!["conn-keep", "conn-local-auth"]);
+        let local_children = order.iter().find(|entry| entry["id"] == "group-local").unwrap()["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(local_children, vec!["conn-local-other"]);
+        let prod_children = order.iter().find(|entry| entry["id"] == "group-prod").unwrap()["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(prod_children, vec!["conn-new"]);
+    }
+
+    #[tokio::test]
+    async fn partial_snapshot_upload_merges_connections_and_sidebar_layout_even_on_full_restore() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&directory.path().join("source.db")).await.unwrap();
+        let target = crate::persistence::test_storage::open(&directory.path().join("target.db")).await.unwrap();
+
+        source
+            .save_connections(&[postgres_connection("conn-1", "s1"), postgres_connection("conn-2", "s2")])
+            .await
+            .unwrap();
+        source
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [
+                    { "id": "group-auth", "name": "auth", "collapsed": false },
+                    { "id": "group-prod", "name": "prod", "collapsed": false }
+                ],
+                "order": [
+                    { "type": "group", "id": "group-auth", "children": [{ "type": "connection", "id": "conn-1" }] },
+                    { "type": "group", "id": "group-prod", "children": [{ "type": "connection", "id": "conn-2" }] }
+                ]
+            }))
+            .await
+            .unwrap();
+
+        target.save_connections(&[postgres_connection("conn-local", "s3")]).await.unwrap();
+        target
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [{ "id": "group-local", "name": "local", "collapsed": false }],
+                "order": [
+                    { "type": "group", "id": "group-local", "children": [{ "type": "connection", "id": "conn-local" }] }
+                ]
+            }))
+            .await
+            .unwrap();
+
+        let partial_upload = super::SyncSelection {
+            connections: Some(vec!["conn-1".to_string()]),
+            sidebar_layout: Some(true),
+            ..Default::default()
+        };
+        let snapshot = super::build_sync_snapshot_with_selection(
+            &source,
+            "test-version",
+            None,
+            SyncExportOptions::default(),
+            Some(&partial_upload),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let full_restore = super::SyncSelection { connections: None, sidebar_layout: Some(true), ..Default::default() };
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&full_restore),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let mut restored_ids = target.load_connections().await.unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
+        restored_ids.sort();
+        assert_eq!(restored_ids, vec!["conn-1", "conn-local"]);
+
+        let layout = target.load_sidebar_layout().await.unwrap().unwrap();
+        let order = layout["order"].as_array().unwrap();
+        assert_eq!(order.len(), 2);
+        assert!(order.iter().any(|entry| entry["id"] == "group-local"));
+        assert!(order.iter().any(|entry| entry["id"] == "group-auth"));
+        assert!(!order.iter().any(|entry| entry["id"] == "group-prod"));
+    }
+
+    #[tokio::test]
+    async fn full_category_sync_clears_connections_when_all_deleted_but_omitted_category_preserves_local() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&directory.path().join("source.db")).await.unwrap();
+        let target = crate::persistence::test_storage::open(&directory.path().join("target.db")).await.unwrap();
+
+        target.save_connections(&[postgres_connection("conn-existing", "s1")]).await.unwrap();
+
+        let omitted_upload = super::SyncSelection { connections: Some(vec![]), ..Default::default() };
+        let omitted_snapshot = super::build_sync_snapshot_with_selection(
+            &source,
+            "test-version",
+            None,
+            SyncExportOptions::default(),
+            Some(&omitted_upload),
+            None,
+        )
+        .await
+        .unwrap();
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &omitted_snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&super::SyncSelection { connections: None, ..Default::default() }),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(target.load_connections().await.unwrap().len(), 1);
+
+        let full_empty_upload = super::SyncSelection { connections: None, ..Default::default() };
+        let full_empty_snapshot = super::build_sync_snapshot_with_selection(
+            &source,
+            "test-version",
+            None,
+            SyncExportOptions::default(),
+            Some(&full_empty_upload),
+            None,
+        )
+        .await
+        .unwrap();
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &full_empty_snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&full_empty_upload),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(target.load_connections().await.unwrap().is_empty());
     }
 }

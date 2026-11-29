@@ -506,7 +506,7 @@ pub struct ExecuteQueryRequest {
     #[schemars(extend("type" = "integer"))]
     pub cell_char_offset: Option<u64>,
     #[schemars(
-        description = "Maximum characters shown in the text content for each string cell (default 200, max 4000). This controls text rendering; structuredContent retains the raw query result. Increase for an explicit long-value expansion."
+        description = "Maximum characters shown in the text content for each string cell (default 200, max 4000). A window is applied only when cell_char_offset or cell_char_limit is set; when both are omitted, string cells are returned in full. This controls text rendering; structuredContent retains the raw query result. Increase for an explicit long-value expansion."
     )]
     #[schemars(extend("type" = "integer"))]
     pub cell_char_limit: Option<u64>,
@@ -713,7 +713,7 @@ pub struct CellWindowArgs {
     #[schemars(extend("type" = "integer"))]
     pub cell_char_offset: Option<u64>,
     #[schemars(
-        description = "Maximum characters shown in the text content for each string cell (default 200, max 4000). This controls text rendering; structuredContent retains the raw query result. Increase for an explicit long-value expansion."
+        description = "Maximum characters shown in the text content for each string cell (default 200, max 4000). On query tools a window is applied only when cell_char_offset or cell_char_limit is set, and string cells are returned in full when both are omitted; on script tools the default window applies to every statement's result. This controls text rendering; structuredContent retains the raw query result."
     )]
     #[schemars(extend("type" = "integer"))]
     pub cell_char_limit: Option<u64>,

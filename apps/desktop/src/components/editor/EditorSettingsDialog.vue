@@ -13922,20 +13922,13 @@ LIMIT 100;</pre>
                                     </Button>
                                   </div>
                                 </div>
-                                <McpHttpClientConfigPanel
-                                  v-if="webMcpHttpStatus.enabled && webMcpEndpoint && webMcpHttpStatus.accessToken"
-                                  v-model:tab="mcpHttpConfigTab"
-                                  :endpoint="webMcpEndpoint"
-                                  :access-token="webMcpHttpStatus.accessToken"
-                                  :copied-tab="mcpHttpCopiedTab"
-                                  @copy="onCopyMcpHttpClientConfig"
-                                />
                                 <p v-if="webMcpError" class="text-xs text-destructive">{{ webMcpError }}</p>
                                 <div class="flex flex-wrap justify-end gap-2">
                                   <Button type="button" variant="outline" size="sm" :disabled="mcpHttpLoading || webMcpSaving" @click="loadMcpHttpSettings">{{ t("settings.mcpHttpReloadStatus") }}</Button>
                                   <Button type="button" size="sm" :disabled="webMcpSaving || (webMcpEnabledDraft && !mcpHttpList(webMcpAllowedHostsText).length)" @click="saveWebMcpSettings">{{ t("settings.mcpHttpWebSave") }}</Button>
                                 </div>
                               </template>
+                              <McpHttpClientConfigPanel v-if="webMcpHttpStatus.enabled && webMcpEndpoint" v-model:tab="mcpHttpConfigTab" :endpoint="webMcpEndpoint" :access-token="webMcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             </template>
                             <Button v-if="!webMcpHttpStatus || webMcpHttpStatus.deploymentManaged" type="button" variant="outline" size="sm" :disabled="mcpHttpLoading" @click="loadMcpHttpSettings">{{ t("settings.mcpHttpReloadStatus") }}</Button>
                           </div>
@@ -14069,7 +14062,7 @@ LIMIT 100;</pre>
                               </div>
                               <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpTokenHintPrefix") }}<code>Authorization: Bearer</code>{{ t("settings.mcpHttpTokenHintSuffix") }}</p>
                             </div>
-                            <McpHttpClientConfigPanel v-if="mcpHttpStatus.endpoint && mcpHttpStatus.accessToken" v-model:tab="mcpHttpConfigTab" :endpoint="mcpHttpStatus.endpoint" :access-token="mcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
+                            <McpHttpClientConfigPanel v-if="mcpHttpStatus.endpoint" v-model:tab="mcpHttpConfigTab" :endpoint="mcpHttpStatus.endpoint" :access-token="mcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             <details v-if="mcpHttpStatus.recentLogs.length" class="text-xs">
                               <summary class="cursor-pointer text-muted-foreground">{{ t("settings.mcpHttpLogsTitle") }}</summary>
                               <pre class="mt-2 max-h-40 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ mcpHttpStatus.recentLogs.join("\n") }}</pre>

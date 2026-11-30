@@ -1,18 +1,20 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { CheckCircle2, Copy } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { buildMcpHttpClientConfig, MCP_HTTP_CLIENT_TABS, type McpHttpClientTab } from "@/lib/mcp/mcpConfigTemplates";
+import { buildMcpHttpClientConfig, MCP_HTTP_CLIENT_TABS, MCP_HTTP_TOKEN_ENV_VAR, MCP_HTTP_TOKEN_PLACEHOLDER, type McpHttpClientTab } from "@/lib/mcp/mcpConfigTemplates";
 
 const props = withDefaults(
   defineProps<{
     endpoint: string;
-    accessToken: string;
+    accessToken?: string | null;
     copiedTab?: McpHttpClientTab | "";
     defaultOpen?: boolean;
   }>(),
   {
+    accessToken: null,
     copiedTab: "",
     defaultOpen: true,
   },
@@ -24,6 +26,7 @@ const emit = defineEmits<{
 
 const activeTab = defineModel<McpHttpClientTab>("tab", { default: "claude" });
 const { t } = useI18n();
+const hasAccessToken = computed(() => Boolean(props.accessToken?.trim()));
 
 function configFor(tab: McpHttpClientTab): string {
   return buildMcpHttpClientConfig(tab, {
@@ -48,6 +51,18 @@ function configFor(tab: McpHttpClientTab): string {
           <div class="space-y-2">
             <div class="rounded-md border bg-background/60 px-3 py-2 text-xs text-muted-foreground">
               {{ t(option.hintKey) }}
+            </div>
+            <div v-if="option.tokenMode === 'env'" class="rounded-md border bg-background/60 px-3 py-2 text-xs text-muted-foreground" data-mcp-http-env-hint>
+              {{ t("settings.mcpHttpEnvTokenHint", { envVar: MCP_HTTP_TOKEN_ENV_VAR }) }}
+            </div>
+            <div v-else-if="option.tokenMode === 'vscode-input'" class="rounded-md border bg-background/60 px-3 py-2 text-xs text-muted-foreground" data-mcp-http-vscode-hint>
+              {{ t("settings.mcpHttpVsCodeInputHint") }}
+            </div>
+            <div v-else-if="hasAccessToken" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200" data-mcp-http-plaintext-warning>
+              {{ t("settings.mcpHttpPlaintextTokenWarning") }}
+            </div>
+            <div v-else class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200" data-mcp-http-placeholder-hint>
+              {{ t("settings.mcpHttpPlaceholderTokenHint", { placeholder: MCP_HTTP_TOKEN_PLACEHOLDER }) }}
             </div>
             <div class="relative rounded-md border bg-background p-3">
               <pre class="max-h-56 overflow-auto whitespace-pre pr-9 text-xs leading-relaxed"><code>{{ configFor(option.value) }}</code></pre>

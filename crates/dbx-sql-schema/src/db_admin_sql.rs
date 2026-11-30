@@ -1919,6 +1919,7 @@ mod tests {
                 name: "analytics db".to_string(),
                 charset: None,
                 collation: None,
+                identifier_quote: None,
             })
             .unwrap(),
             "CREATE DATABASE \"analytics db\";"

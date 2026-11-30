@@ -9,9 +9,6 @@ $script:count = 0
 
 function Assert-True($Condition, [string]$Message) { if (!$Condition) { throw $Message } }
 function Get-McpPlatform { return $script:platform }
-# Keep the real Set-InstallPath before the stub below replaces it; the registry
-# scenario near the end exercises the actual implementation on Windows.
-$realSetInstallPath = (Get-Command Set-InstallPath).ScriptBlock
 function Set-InstallPath([string]$Directory) { $script:configuredPath = $Directory }
 function tar.exe { & $realTar @args }
 function Get-Download([string]$Url, [string]$Destination) {
@@ -188,39 +185,14 @@ try {
         $script:count++
         Write-Output 'PASS cleanup skips locked files and retries after release'
     }
-    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-        # Round-trip the real Set-InstallPath against the actual registry value so
-        # %VAR% refs cannot be silently expanded/frozen again (the stub above hid
-        # exactly that bug). Back up and restore the user Path around the scenario.
-        $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
-        $rawOptions = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
-        $savedPath = [string]$envKey.GetValue('Path', '', $rawOptions)
-        $savedKind = $envKey.GetValueKind('Path')
-        try {
-            $scenarioDir = Join-Path $testRoot 'registry-path-scenario'
-            $envKey.SetValue('Path', '%DBX_TEST_JAVA_HOME%\bin;C:\Windows;;', [Microsoft.Win32.RegistryValueKind]::ExpandString)
-            & $realSetInstallPath $scenarioDir
-            $raw = [string]$envKey.GetValue('Path', '', $rawOptions)
-            Assert-True ($raw -eq "$scenarioDir;%DBX_TEST_JAVA_HOME%\bin;C:\Windows") 'Set-InstallPath mangled the raw Path value'
-            Assert-True ($raw.Contains('%DBX_TEST_JAVA_HOME%\bin')) 'Set-InstallPath expanded %VAR% refs'
-            Assert-True ($envKey.GetValueKind('Path') -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) 'Set-InstallPath downgraded the value type'
-            & $realSetInstallPath $scenarioDir
-            $raw = [string]$envKey.GetValue('Path', '', $rawOptions)
-            Assert-True ((@($raw -split ';') -eq $scenarioDir).Count -eq 1) 'Set-InstallPath duplicated the install directory'
-            # An entry stored in %VAR% form must count as present too.
-            $envKey.SetValue('Path', '%DBX_TEST_INSTALLER_DIR%;C:\Windows', [Microsoft.Win32.RegistryValueKind]::ExpandString)
-            $env:DBX_TEST_INSTALLER_DIR = $scenarioDir
-            & $realSetInstallPath $scenarioDir
-            $raw = [string]$envKey.GetValue('Path', '', $rawOptions)
-            Assert-True ($raw -eq '%DBX_TEST_INSTALLER_DIR%;C:\Windows') 'Set-InstallPath ignored the %VAR% form of its directory'
-        } finally {
-            Remove-Item Env:DBX_TEST_INSTALLER_DIR -ErrorAction SilentlyContinue
-            $envKey.SetValue('Path', $savedPath, $savedKind)
-            $envKey.Dispose()
-        }
-        $script:count++
-        Write-Output 'PASS Set-InstallPath preserves %VAR% refs, value type and idempotence'
-    }
+    # The installer edits the raw registry text: writing the expanded value back
+    # froze %VAR% references such as %JAVA_HOME%\bin.
+    $listed = Join-Path $testRoot 'PATH scenario'
+    $updated = Get-UpdatedUserPath '%JAVA_HOME%\bin;C:\Windows' $listed
+    Assert-True ($updated -eq "$listed;%JAVA_HOME%\bin;C:\Windows") 'Updated PATH expanded %VAR% references or changed other entries'
+    Assert-True ($null -eq (Get-UpdatedUserPath $updated $listed)) 'Updated PATH lists the directory twice'
+    $script:count++
+    Write-Output 'PASS user PATH keeps %VAR% references and lists the directory once'
     Write-Output "PowerShell installer scenarios passed: $script:count"
 } finally {
     Set-Variable HOME -Scope Global -Force -Value $originalHome

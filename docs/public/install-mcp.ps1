@@ -72,33 +72,25 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
         [void][DbxInstaller.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$notified)
     } catch {}
 }
+function Get-UpdatedUserPath([string]$Raw, [string]$Directory) {
+    # Returns the text to store, or nothing when $Directory is already listed.
+    # Works on the raw registry text, so %VAR% references stay unexpanded.
+    if (($Raw -split ';' | ForEach-Object { $_.TrimEnd('\') }) -notcontains $Directory.TrimEnd('\')) { "$Directory;$Raw" }
+}
 function Set-InstallPath([string]$Directory) {
     try {
         $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
         try {
-            # Read and write the raw value: GetEnvironmentVariable returns %VAR% refs
-            # already expanded and SetEnvironmentVariable always writes REG_SZ, which
-            # froze refs like %JAVA_HOME%\bin and downgraded the value type.
+            # Edit the raw value: GetEnvironmentVariable returns %VAR% references already
+            # expanded, and SetEnvironmentVariable writes REG_SZ, which froze references
+            # such as %JAVA_HOME%\bin and downgraded the value type.
             $options = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
             $raw = [string]$key.GetValue('Path', '', $options)
-            $entries = @($raw -split ';' | Where-Object { $_.Trim() })
-            $directory = $Directory.TrimEnd('\')
-            $present = $false
-            foreach ($entry in $entries) {
-                $trimmed = $entry.Trim().TrimEnd('\')
-                # Also compare expanded, so an entry stored as %USERPROFILE%\.dbx\bin counts.
-                if ($trimmed -eq $directory -or [Environment]::ExpandEnvironmentVariables($trimmed) -eq $directory) {
-                    $present = $true
-                    break
-                }
-            }
-            if (!$present) {
-                $updated = (@($directory) + $entries) -join ';'
+            $updated = Get-UpdatedUserPath $raw $Directory
+            if ($null -ne $updated) {
+                # Keep the value's existing type, e.g. REG_EXPAND_SZ.
                 $kind = [Microsoft.Win32.RegistryValueKind]::String
                 try { $kind = $key.GetValueKind('Path') } catch {}
-                if ($updated.Contains('%') -or $kind -eq [Microsoft.Win32.RegistryValueKind]::ExpandString) {
-                    $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
-                }
                 $key.SetValue('Path', $updated, $kind)
                 Send-EnvironmentChangeNotification
             }
@@ -149,13 +141,9 @@ function Install-DbxMcp {
             }
         }
         if (!$version -and (Get-Download 'https://api.github.com/repos/t8y2/dbx/git/matching-refs/tags/packages-v' $metadataFile)) {
-            $tags = @(Read-Json $metadataFile)
-            # Windows PowerShell 5.1's ConvertFrom-Json emits a JSON array as a single
-            # Object[] item; flatten it so every tag is matched below.
-            if ($tags.Count -eq 1 -and $tags[0] -is [array]) { $tags = [Object[]]$tags[0] }
-            $versions = @($tags | ForEach-Object {
+            $versions = @(Read-Json $metadataFile) | ForEach-Object {
                 if ($_.ref -cmatch '^refs/tags/packages-v([0-9]+\.[0-9]+\.[0-9]+)$') { [version]$Matches[1] }
-            } | Sort-Object -Descending)
+            } | Sort-Object -Descending
             if ($versions) { $version = [string]@($versions)[0] }
         }
         if (!(Test-Version $version)) { throw 'Unable to resolve a release (offline or registries unavailable); existing installation unchanged.' }

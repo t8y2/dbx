@@ -31,6 +31,29 @@ const SQLITE_CODEMIRROR_DATABASE_TYPES = new Set<DatabaseType>(["sqlite", "rqlit
 // tokenizer and the statement splitter agree on escape semantics per dialect.
 const BACKSLASH_ESCAPE_CODEMIRROR_DATABASE_TYPES = new Set<DatabaseType>(["hive", "argo", "transwarp", "impala", "spark", "databend"]);
 
+// Engines whose own grammar or documentation says a `/*` inside a block comment
+// opens a nested level that needs its own `*/`. CodeMirror's SQL tokenizer nests
+// unconditionally, which is wrong for most engines, so the dialect opts in here
+// instead of inheriting from its base: Doris nests while its MySQL base does not,
+// so a base-level rule cannot express this.
+//
+//   clickhouse - "C-style comments can be nested" (SQL Reference / Syntax).
+//   spark      - SqlBaseLexer.g4: COMMENT_BODY -> NESTED_BRACKETED_COMMENT ->
+//                COMMENT_BODY is recursive ("Nested comment openers are handled
+//                by NESTED_BRACKETED_COMMENT").
+//   hive       - HiveLexerParent.g: QUERY_HINT references itself,
+//                `'/*' (QUERY_HINT|.)* '*/'`.
+//   doris      - DorisLexer.g4: `BRACKETED_COMMENT : COMMENT_START
+//                ( BRACKETED_COMMENT | . )*? '*/'` references itself.
+//
+// Verified NOT to nest, so deliberately absent: MySQL ("Nested comments are not
+// supported", and confirmed on a live server), Oracle and SQLite (both confirmed
+// on live engines in each direction), Trino (SqlBase.g4 BRACKETED_COMMENT is
+// non-recursive), Impala ("All text from a /* sequence to the next */ sequence").
+// Anything unverified stays out: wrongly nesting re-introduces the runaway-comment
+// bug, while wrongly not nesting only ends one comment early.
+const NESTED_BLOCK_COMMENT_DATABASE_TYPES = new Set<DatabaseType>(["clickhouse", "spark", "hive", "doris"]);
+
 const CODEMIRROR_SQLITE_EXTENSION_KEYWORDS = new Set("abort analyze attach autoincrement conflict database detach exclusive fail glob ignore index indexed instead isnull notnull offset plan pragma query raise regexp reindex rename replace temp vacuum virtual".split(" "));
 const STANDARD_SQL_TYPES = "array binary bit boolean char character clob date decimal double float int integer interval large national nchar nclob numeric object precision real smallint time timestamp varchar varying";
 
@@ -435,20 +458,10 @@ export function createDbxCodeMirrorSqlDialect(langSql: CodeMirrorSqlLanguageModu
         }
       : {}),
     ...(isPlsql ? { doubleQuotedStrings: false } : {}),
-    // CodeMirror's SQL tokenizer nests /* */ block comments unconditionally,
-    // which is only right for the dialects that document nesting:
-    //   PostgreSQL - "These block comments nest, as specified in the SQL
-    //                 standard but unlike C" (Lexical Structure, 4.1.5).
-    //   T-SQL      - a `/*` inside a comment opens a nested one needing its
-    //                own `*/` (slash-star Comment, Transact-SQL).
-    //   ClickHouse - "C-style comments can be nested" (SQL Reference, Syntax).
-    // Oracle, MySQL and SQLite close at the first `*/` (verified against live
-    // servers), and for them a stray `/*` inside a comment otherwise leaks the
-    // comment state downward and paints the rest of the document as a comment.
-    // Everything else keeps the safe non-nesting behaviour until its own
-    // documentation says otherwise: wrongly nesting re-introduces that bug,
-    // while wrongly not nesting only ends a comment early.
-    nestedComments: isPostgres || isSqlServer || isClickHouse,
+    // PostgreSQL nests ("These block comments nest, as specified in the SQL
+    // standard but unlike C") and so does T-SQL, so both base families keep it;
+    // per-engine exceptions live in NESTED_BLOCK_COMMENT_DATABASE_TYPES above.
+    nestedComments: isPostgres || isSqlServer || (!!databaseType && NESTED_BLOCK_COMMENT_DATABASE_TYPES.has(databaseType)) || dialectName === "clickhouse",
     doubleDollarQuotedStrings: false,
   }).configureLanguage({
     props: SQL_DIALECT_LANGUAGE_PROPS,

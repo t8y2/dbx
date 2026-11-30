@@ -170,7 +170,11 @@ describe("codemirrorSqlDialect", () => {
     // package body as a comment.
     const source = ["/* outer note /* inner marker */", "SELECT col FROM dual"].join("\n");
 
-    for (const databaseType of ["oracle", "mysql", "sqlite"] as DatabaseType[]) {
+    // mysql: "Nested comments are not supported" (MySQL manual) and confirmed live.
+    // oracle/sqlite: confirmed live in both directions.
+    // trino: SqlBase.g4 BRACKETED_COMMENT is non-recursive.
+    // impala: "All text from a /* sequence to the next */ sequence".
+    for (const databaseType of ["oracle", "mysql", "sqlite", "trino", "impala"] as DatabaseType[]) {
       const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType);
       expect(dialect.spec.nestedComments, databaseType).toBe(false);
       expect(nodeNameAt(dialect, source, "SELECT"), databaseType).toBe("Keyword");
@@ -184,6 +188,13 @@ describe("codemirrorSqlDialect", () => {
     // ClickHouse resolves to the StandardSQL base, so it needs its own row:
     // the Oracle/MySQL/SQLite case below cannot stand in for it.
     ["clickhouse", "clickhouse"],
+    // Grammar-level evidence: each engine's lexer rule for a bracketed comment
+    // references itself, so an inner `/*` needs its own `*/`.
+    ["mysql", "spark"],
+    ["mysql", "hive"],
+    // Doris nests although its MySQL base does not — the per-engine set, not
+    // the base dialect, is what decides.
+    ["mysql", "doris"],
   ] as const)("keeps nested block comments for %s, which documents them", (mode, databaseType) => {
     const dialect = createDbxCodeMirrorSqlDialect(langSql, mode, databaseType as DatabaseType);
     expect(dialect.spec.nestedComments).toBe(true);
@@ -215,6 +226,24 @@ describe("codemirrorSqlDialect", () => {
 
     // Same base, opposite setting — proves the flag is per dialect, not per base.
     expect(createDbxCodeMirrorSqlDialect(langSql, "clickhouse", "clickhouse").spec.nestedComments).toBe(true);
+  });
+
+  it("decides nesting per engine, not per base dialect", () => {
+    // doris and mysql share the MySQL base but disagree; spark/hive share the
+    // StandardSQL base with trino/db2 and disagree. A base-level rule cannot
+    // express either pair, which is why the engine set exists.
+    const nesting = (databaseType: DatabaseType) => createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType).spec.nestedComments;
+
+    expect(nesting("doris"), "doris").toBe(true);
+    expect(nesting("mysql"), "mysql").toBe(false);
+    expect(nesting("spark"), "spark").toBe(true);
+    expect(nesting("trino"), "trino").toBe(false);
+
+    // A stray inner `/*` must not swallow the trailing statement on the
+    // non-nesting side of each pair.
+    const source = ["/* outer /* inner */", "SELECT col FROM t"].join("\n");
+    expect(nodeNameAt(createDbxCodeMirrorSqlDialect(langSql, "mysql", "mysql"), source, "SELECT")).toBe("Keyword");
+    expect(nodeNameAt(createDbxCodeMirrorSqlDialect(langSql, "mysql", "trino"), source, "SELECT")).toBe("Keyword");
   });
 
   it("tags QuotedIdentifier as tags.name so quoted columns/tables match unquoted identifiers (#12122)", async () => {

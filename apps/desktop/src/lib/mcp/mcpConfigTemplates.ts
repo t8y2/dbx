@@ -135,3 +135,146 @@ export function buildMcpWorkBuddyConfig(config?: McpLaunchConfig): string {
 export function buildMcpAntigravityConfig(config?: McpLaunchConfig): string {
   return buildMcpJsonConfig(config);
 }
+
+export interface McpHttpConfig {
+  endpoint: string;
+  accessToken: string;
+}
+
+export type McpHttpClientTab = "claude" | "cursor" | "vscode" | "windsurf" | "opencode" | "antigravity" | "generic";
+
+export interface McpHttpClientTabOption {
+  value: McpHttpClientTab;
+  label?: string;
+  labelKey?: string;
+  hintKey: string;
+}
+
+export const MCP_HTTP_CLIENT_TABS: readonly McpHttpClientTabOption[] = [
+  { value: "claude", label: "Claude Code", hintKey: "settings.mcpHttpClaudeConfigPath" },
+  { value: "cursor", label: "Cursor", hintKey: "settings.mcpCursorConfigPath" },
+  { value: "vscode", label: "VS Code", hintKey: "settings.mcpVsCodeConfigPath" },
+  { value: "windsurf", label: "Windsurf", hintKey: "settings.mcpWindsurfConfigPath" },
+  { value: "opencode", label: "OpenCode", hintKey: "settings.mcpOpenCodeConfigPath" },
+  { value: "antigravity", label: "Antigravity", hintKey: "settings.mcpAntigravityConfigPath" },
+  { value: "generic", labelKey: "settings.mcpHttpClientTabGeneric", hintKey: "settings.mcpHttpClientConfigHint" },
+] as const;
+
+function httpAuthHeaders(accessToken: string): Record<string, string> {
+  return {
+    Authorization: `Bearer ${accessToken}`,
+  };
+}
+
+export function buildMcpHttpGenericConfig(config: McpHttpConfig): string {
+  return JSON.stringify(
+    {
+      type: "http",
+      url: config.endpoint,
+      headers: httpAuthHeaders(config.accessToken),
+    },
+    null,
+    2,
+  );
+}
+
+export function buildMcpHttpClaudeConfig(config: McpHttpConfig): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        dbx: {
+          type: "http",
+          url: config.endpoint,
+          headers: httpAuthHeaders(config.accessToken),
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function buildMcpHttpCursorConfig(config: McpHttpConfig): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        dbx: {
+          url: config.endpoint,
+          headers: httpAuthHeaders(config.accessToken),
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function buildMcpHttpVsCodeConfig(config: McpHttpConfig): string {
+  return JSON.stringify(
+    {
+      servers: {
+        dbx: {
+          type: "http",
+          url: config.endpoint,
+          headers: httpAuthHeaders(config.accessToken),
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function buildMcpHttpAntigravityConfig(config: McpHttpConfig): string {
+  return JSON.stringify(
+    {
+      mcpServers: {
+        dbx: {
+          serverUrl: config.endpoint,
+          headers: httpAuthHeaders(config.accessToken),
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function buildMcpHttpWindsurfConfig(config: McpHttpConfig): string {
+  return buildMcpHttpAntigravityConfig(config);
+}
+
+export function buildMcpHttpOpenCodeConfig(config: McpHttpConfig): string {
+  return JSON.stringify(
+    {
+      mcp: {
+        dbx: {
+          type: "remote",
+          url: config.endpoint,
+          headers: httpAuthHeaders(config.accessToken),
+        },
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export function buildMcpHttpClientConfig(client: McpHttpClientTab, config: McpHttpConfig): string {
+  switch (client) {
+    case "claude":
+      return buildMcpHttpClaudeConfig(config);
+    case "cursor":
+      return buildMcpHttpCursorConfig(config);
+    case "vscode":
+      return buildMcpHttpVsCodeConfig(config);
+    case "windsurf":
+      return buildMcpHttpWindsurfConfig(config);
+    case "opencode":
+      return buildMcpHttpOpenCodeConfig(config);
+    case "antigravity":
+      return buildMcpHttpAntigravityConfig(config);
+    case "generic":
+      return buildMcpHttpGenericConfig(config);
+  }
+}

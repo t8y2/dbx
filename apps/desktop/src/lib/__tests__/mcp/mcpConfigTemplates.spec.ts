@@ -3,6 +3,14 @@ import {
   buildMcpCherryStudioConfig,
   buildMcpCodexConfig,
   buildMcpDeepSeekHarnessConfig,
+  buildMcpHttpAntigravityConfig,
+  buildMcpHttpClaudeConfig,
+  buildMcpHttpClientConfig,
+  buildMcpHttpCursorConfig,
+  buildMcpHttpGenericConfig,
+  buildMcpHttpOpenCodeConfig,
+  buildMcpHttpVsCodeConfig,
+  buildMcpHttpWindsurfConfig,
   buildMcpJsonConfig,
   buildMcpOpenCodeConfig,
   buildMcpPiConfig,
@@ -11,6 +19,7 @@ import {
   buildMcpVsCodeConfig,
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
+  MCP_HTTP_CLIENT_TABS,
   mcpWebBackendUrl,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
@@ -257,5 +266,94 @@ describe("MCP config templates", () => {
         },
       },
     });
+  });
+});
+
+describe("MCP Streamable HTTP config templates", () => {
+  const httpConfig = {
+    endpoint: "http://127.0.0.1:5225/mcp",
+    accessToken: "secret-token-123",
+  };
+
+  it("builds the Antigravity Streamable HTTP mcp_config.json using serverUrl and Authorization header", () => {
+    const config = JSON.parse(buildMcpHttpAntigravityConfig(httpConfig));
+
+    expect(config).toEqual({
+      mcpServers: {
+        dbx: {
+          serverUrl: "http://127.0.0.1:5225/mcp",
+          headers: {
+            Authorization: "Bearer secret-token-123",
+          },
+        },
+      },
+    });
+    expect(config.mcpServers.dbx).not.toHaveProperty("type");
+    expect(buildMcpHttpClientConfig("antigravity", httpConfig)).toBe(buildMcpHttpAntigravityConfig(httpConfig));
+  });
+
+  it("builds Claude Code, Cursor, VS Code, Windsurf, OpenCode, and Generic HTTP templates", () => {
+    expect(JSON.parse(buildMcpHttpClaudeConfig(httpConfig))).toEqual({
+      mcpServers: {
+        dbx: {
+          type: "http",
+          url: httpConfig.endpoint,
+          headers: { Authorization: `Bearer ${httpConfig.accessToken}` },
+        },
+      },
+    });
+
+    expect(JSON.parse(buildMcpHttpCursorConfig(httpConfig))).toEqual({
+      mcpServers: {
+        dbx: {
+          url: httpConfig.endpoint,
+          headers: { Authorization: `Bearer ${httpConfig.accessToken}` },
+        },
+      },
+    });
+
+    expect(JSON.parse(buildMcpHttpVsCodeConfig(httpConfig))).toEqual({
+      servers: {
+        dbx: {
+          type: "http",
+          url: httpConfig.endpoint,
+          headers: { Authorization: `Bearer ${httpConfig.accessToken}` },
+        },
+      },
+    });
+
+    expect(JSON.parse(buildMcpHttpWindsurfConfig(httpConfig))).toEqual({
+      mcpServers: {
+        dbx: {
+          serverUrl: httpConfig.endpoint,
+          headers: { Authorization: `Bearer ${httpConfig.accessToken}` },
+        },
+      },
+    });
+
+    expect(JSON.parse(buildMcpHttpOpenCodeConfig(httpConfig))).toEqual({
+      mcp: {
+        dbx: {
+          type: "remote",
+          url: httpConfig.endpoint,
+          headers: { Authorization: `Bearer ${httpConfig.accessToken}` },
+        },
+      },
+    });
+
+    expect(JSON.parse(buildMcpHttpGenericConfig(httpConfig))).toEqual({
+      type: "http",
+      url: httpConfig.endpoint,
+      headers: { Authorization: `Bearer ${httpConfig.accessToken}` },
+    });
+  });
+
+  it("dispatches every registered HTTP client tab with the endpoint and bearer token", () => {
+    for (const option of MCP_HTTP_CLIENT_TABS) {
+      const rendered = buildMcpHttpClientConfig(option.value, httpConfig);
+      expect(rendered).toContain(httpConfig.endpoint);
+      expect(rendered).toContain(`Bearer ${httpConfig.accessToken}`);
+      expect(() => JSON.parse(rendered)).not.toThrow();
+    }
   });
 });

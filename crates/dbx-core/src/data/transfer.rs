@@ -26,6 +26,7 @@ mod db2;
 mod ddl_plan;
 pub(crate) mod mysql_xugu;
 pub(crate) mod oracle_table_contract;
+pub(crate) mod oracle_xugu;
 mod overwrite_clear;
 pub(crate) mod postgres_xugu;
 mod structure_plan;
@@ -348,6 +349,12 @@ pub struct TransferRequest {
     pub mode: TransferMode,
     #[serde(default)]
     pub target_table_name_case: TransferTableNameCase,
+    /// Explicit target table name per source table (key = source table name).
+    ///
+    /// Takes precedence over `target_table_name_case`; tables without an entry keep the
+    /// name the case option produces.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub target_table_names: HashMap<String, String>,
     #[serde(default)]
     pub target_column_name_case: TransferColumnNameCase,
     #[serde(default = "default_quote_target_column_names")]
@@ -563,6 +570,11 @@ impl TransferRequest {
     }
 
     pub fn target_table_name(&self, source_table: &str) -> String {
+        if let Some(name) =
+            self.target_table_names.get(source_table).map(|name| name.trim()).filter(|name| !name.is_empty())
+        {
+            return name.to_string();
+        }
         match self.target_table_name_case {
             TransferTableNameCase::Preserve => source_table.to_string(),
             TransferTableNameCase::Lower => source_table.to_lowercase(),
@@ -1176,6 +1188,11 @@ pub fn validate_transfer_request(request: &TransferRequest) -> Result<(), String
         }
         parse_transfer_table_filter(raw)?;
     }
+    for (table, name) in &request.target_table_names {
+        if table.trim().is_empty() || name.trim().is_empty() || name.contains('\0') {
+            return Err(format!("Invalid target table name for {table:?}: {name:?}"));
+        }
+    }
     Ok(())
 }
 
@@ -1230,21 +1247,20 @@ pub fn validate_transfer_database_pair(
         return Ok(());
     }
     let mysql_to_xugu = mysql_xugu::is_pair(source_db_type, target_db_type);
+    let oracle_to_xugu = oracle_xugu::is_pair(source_db_type, target_db_type);
     let postgres_to_xugu = postgres_xugu::is_pair(source_db_type, target_db_type);
-    if !matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu))
-        && !mysql_to_xugu
-        && !postgres_to_xugu
-    {
-        return Err("虚谷数据传输当前仅支持虚谷到虚谷，以及 MySQL、PostgreSQL 到虚谷的表传输".to_string());
+    let cross_engine_to_xugu = mysql_to_xugu || oracle_to_xugu || postgres_to_xugu;
+    if !matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu)) && !cross_engine_to_xugu {
+        return Err("虚谷数据传输当前仅支持虚谷到虚谷，以及 MySQL、Oracle、PostgreSQL 到虚谷的表传输".to_string());
     }
-    if (mysql_to_xugu || postgres_to_xugu)
+    if cross_engine_to_xugu
         && request.objects.as_ref().is_some_and(|objects| {
             objects
                 .iter()
                 .any(|selection| selection.object_type != TransferObjectKind::Table && !selection.names.is_empty())
         })
     {
-        return Err("MySQL、PostgreSQL 到虚谷当前仅支持表结构和表数据".into());
+        return Err("MySQL、Oracle、PostgreSQL 到虚谷当前仅支持表结构和表数据".into());
     }
     if request.objects.as_ref().is_some_and(|objects| {
         objects.iter().any(|selection| !xugu_objects::supported_kinds().contains(&selection.object_type))
@@ -1714,6 +1730,7 @@ fn mysql_object_replacement_statements(
             schema: Some(target_database.to_string()),
             name: name.to_string(),
             source: ddl.to_string(),
+            identifier_quote: None,
         };
         let statements = match validation_name {
             Some(validation_name) => build_mysql_routine_replacement_statements(input, validation_name)?,
@@ -3345,6 +3362,7 @@ fn generate_postgres_foreign_key_ddl(
     statements
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn restore_postgres_table_schema_objects(
     state: &AppState,
     target_pool_key: &str,
@@ -3353,12 +3371,34 @@ async fn restore_postgres_table_schema_objects(
     target_schema: &str,
     source_indexes: &[db::IndexInfo],
     source_foreign_keys: &[db::ForeignKeyInfo],
+    rebuild: bool,
 ) -> Result<(), String> {
-    let index_if_not_exists = target_supports_if_not_exists_ddl(state, target_pool_key).await;
-    for statement in generate_postgres_index_ddl(source_indexes, target_table, target_schema, index_if_not_exists) {
-        execute_on_pool(state, target_pool_key, &statement)
-            .await
-            .map_err(|e| format!("Failed to create PostgreSQL index for {target_table}: {e}"))?;
+    let index_if_not_exists = !rebuild && target_supports_if_not_exists_ddl(state, target_pool_key).await;
+    for index in source_indexes {
+        let statements =
+            generate_postgres_index_ddl(std::slice::from_ref(index), target_table, target_schema, index_if_not_exists);
+        for (position, statement) in statements.into_iter().enumerate() {
+            if let Err(error) = execute_on_pool(state, target_pool_key, &statement).await {
+                // Native CREATE TABLE may have already created the constraint's
+                // index. Only accept the collision if the target table owns it.
+                if rebuild
+                    && position == 0
+                    && index.constraint_backed
+                    && postgres_duplicate_relation_error(&error, &index.name)
+                    && postgres_target_owns_constraint_index(
+                        state,
+                        target_pool_key,
+                        target_schema,
+                        target_table,
+                        &index.name,
+                    )
+                    .await
+                {
+                    continue;
+                }
+                return Err(format!("Failed to create PostgreSQL index for {target_table}: {error}"));
+            }
+        }
     }
     for statement in generate_postgres_foreign_key_ddl(source_foreign_keys, target_table, source_schema, target_schema)
     {
@@ -4015,7 +4055,12 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             match db_type {
                 DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks => {
                     if column_type.is_some_and(is_mysql_bit_type) {
-                        format!("b'{}'", n)
+                        let s = n.to_string();
+                        if s == "0" || s == "1" {
+                            format!("b'{s}'")
+                        } else {
+                            s
+                        }
                     } else {
                         n.to_string()
                     }
@@ -4078,7 +4123,25 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
                 DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks
                     if column_type.is_some_and(is_mysql_bit_type) =>
                 {
-                    format!("b'{escaped}'")
+                    let trimmed = s.trim();
+                    if trimmed.eq_ignore_ascii_case("true") {
+                        "b'1'".to_string()
+                    } else if trimmed.eq_ignore_ascii_case("false") {
+                        "b'0'".to_string()
+                    } else {
+                        let clean_bit_inner = trimmed
+                            .strip_prefix("b'")
+                            .or_else(|| trimmed.strip_prefix("B'"))
+                            .and_then(|stripped| stripped.strip_suffix('\''))
+                            .filter(|inner| {
+                                !inner.is_empty() && inner.bytes().all(|byte| byte == b'0' || byte == b'1')
+                            });
+                        if let Some(inner) = clean_bit_inner {
+                            format!("b'{inner}'")
+                        } else {
+                            format!("b'{escaped}'")
+                        }
+                    }
                 }
                 DatabaseType::SqlServer => format!("N'{escaped}'"),
                 _ => format!("'{escaped}'"),
@@ -6227,12 +6290,16 @@ const OPENGAUSS_ONLY_TABLE_STORAGE_OPTIONS: &[&str] = &[
 /// PostgreSQL connection profiled as openGauss/GaussDB reads its table DDL through that
 /// same function (`schema::opengauss_table_ddl`), so the profile counts exactly like the
 /// database type — the same grouping `is_opengauss_family_config` uses.
+fn is_opengauss_family_transfer_config(db_type: &DatabaseType, driver_profile: Option<&str>) -> bool {
+    matches!(db_type, DatabaseType::OpenGauss | DatabaseType::Gaussdb)
+        || matches!(driver_profile, Some("opengauss" | "gaussdb"))
+}
+
 fn source_ddl_carries_opengauss_table_options(
     source_db_type: &DatabaseType,
     source_driver_profile: Option<&str>,
 ) -> bool {
-    matches!(source_db_type, DatabaseType::OpenGauss | DatabaseType::Gaussdb)
-        || matches!(source_driver_profile, Some("opengauss" | "gaussdb"))
+    is_opengauss_family_transfer_config(source_db_type, source_driver_profile)
 }
 
 /// Targets that speak the openGauss dialect and therefore accept its table storage
@@ -8906,6 +8973,100 @@ async fn execute_transfer_create_table_ddl_on_pool(
         .map_err(|error| format!("{original_error}; retry without unsupported MySQL collations failed: {error}"))
 }
 
+/// Only a collision naming the relation in the CREATE TABLE head can be a
+/// concurrent table creation. A constraint or another statement in reused DDL
+/// can also produce PostgreSQL's duplicate-relation error.
+fn postgres_create_table_name_collision(statement: &str, error: &str, table: &str, schema: &str) -> bool {
+    let qualified = qualified_table(table, schema, &DatabaseType::Postgres, None);
+    let statement = statement.trim_start();
+    let is_target_create = ["CREATE TABLE ", "CREATE UNLOGGED TABLE "].iter().any(|prefix| {
+        let Some(head) = statement.get(..prefix.len()) else { return false };
+        if !head.eq_ignore_ascii_case(prefix) {
+            return false;
+        }
+        statement[prefix.len()..]
+            .trim_start()
+            .strip_prefix(&qualified)
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    });
+    if !is_target_create {
+        return false;
+    }
+
+    postgres_duplicate_relation_error(error, table)
+}
+
+fn postgres_duplicate_relation_error(error: &str, relation: &str) -> bool {
+    // The driver currently exposes server errors as rendered strings. Compare
+    // the whole relation name, with no assumptions about identifier suffixes.
+    let message = error.lines().next().unwrap_or(error);
+    let message = message.strip_prefix("ERROR: ").or_else(|| message.strip_prefix("错误: ")).unwrap_or(message);
+    [
+        format!("relation \"{relation}\" already exists"),
+        format!("关系 \"{relation}\" 已经存在"),
+        format!("关系 \"{relation}\" 已存在"),
+    ]
+    .iter()
+    .any(|expected| message.strip_prefix(expected).is_some_and(|rest| rest.is_empty() || rest == " (SQLSTATE 42P07)"))
+}
+
+async fn postgres_target_owns_constraint_index(
+    state: &AppState,
+    pool_key: &str,
+    schema: &str,
+    table: &str,
+    index: &str,
+) -> bool {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid \
+         JOIN pg_catalog.pg_class t ON t.oid = i.indrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+         JOIN pg_catalog.pg_constraint c ON c.conindid = i.indexrelid AND c.conrelid = i.indrelid \
+         WHERE n.nspname = COALESCE(NULLIF({}, ''), current_schema()) \
+           AND t.relname = {} AND idx.relname = {} AND c.contype IN ('p', 'u', 'x'))",
+        quote_string_literal(schema),
+        quote_string_literal(table),
+        quote_string_literal(index),
+    );
+    postgres_catalog_exists(state, pool_key, &sql).await
+}
+
+async fn postgres_catalog_exists(state: &AppState, pool_key: &str, sql: &str) -> bool {
+    execute_read_on_pool(state, pool_key, sql).await.is_ok_and(|result| {
+        result.rows.first().and_then(|row| row.first()).and_then(serde_json::Value::as_bool) == Some(true)
+    })
+}
+
+async fn execute_postgres_transfer_create_table(
+    state: &AppState,
+    pool_key: &str,
+    ddl: &str,
+    table: &str,
+    schema: &str,
+    rebuild: bool,
+) -> Result<bool, String> {
+    for statement in transfer_ddl_statements(ddl, &DatabaseType::Postgres) {
+        if let Err(error) = execute_on_pool(state, pool_key, &statement).await {
+            if !rebuild && postgres_create_table_name_collision(&statement, &error, table, schema) {
+                let sql = format!(
+                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c \
+                     JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid \
+                     WHERE n.nspname = COALESCE(NULLIF({}, ''), current_schema()) \
+                       AND c.relname = {} AND c.relkind IN ('r', 'p'))",
+                    quote_string_literal(schema),
+                    quote_string_literal(table),
+                );
+                if postgres_catalog_exists(state, pool_key, &sql).await {
+                    return Ok(false);
+                }
+            }
+            return Err(format!("Failed to create table: {error}"));
+        }
+    }
+    Ok(true)
+}
+
 fn transfer_table_already_exists_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("already exists")
@@ -9590,8 +9751,13 @@ pub async fn get_columns_for_transfer(
         }
         PoolKind::Postgres(p) => {
             let p = p.clone();
-            let db_type = get_db_type(state, connection_id).await.ok();
-            if matches!(db_type, Some(DatabaseType::OpenGauss | DatabaseType::Gaussdb)) {
+            let is_opengauss_family = {
+                let configs = state.configs.read().await;
+                configs.get(connection_id).is_some_and(|config| {
+                    is_opengauss_family_transfer_config(&config.db_type, config.driver_profile.as_deref())
+                })
+            };
+            if is_opengauss_family {
                 db::postgres::get_columns_compat_first(&p, &schema, &table).await
             } else {
                 db::postgres::get_columns(&p, &schema, &table).await
@@ -11609,6 +11775,7 @@ async fn build_rebuild_preview(
                     schema: if request.target_schema.is_empty() { None } else { Some(request.target_schema.clone()) },
                     old_name: target_table.clone(),
                     new_name: backup.clone(),
+                    identifier_quote: None,
                 })?;
             rename_statements.push(rename_sql);
             let drop_sql = crate::db_admin_sql::build_drop_table_sql(crate::db_admin_sql::TableAdminSqlOptions {
@@ -11691,6 +11858,9 @@ pub async fn preview_transfer_ownership(
     // PostgreSQL-compatible transfers report role ownership gaps for the confirmation flow.
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         mysql_xugu::preflight(state, request, source_pool_key, target_pool_key).await?;
+    }
+    if oracle_xugu::is_pair(source_db_type, target_db_type) {
+        oracle_xugu::preflight(state, request, source_pool_key, target_pool_key).await?;
     }
     if postgres_xugu::is_pair(source_db_type, target_db_type) {
         postgres_xugu::preflight(state, request, source_pool_key, target_pool_key).await?;
@@ -12969,6 +13139,7 @@ where
                     schema: if request.target_schema.is_empty() { None } else { Some(request.target_schema.clone()) },
                     old_name: target_table.clone(),
                     new_name: backup_name.clone(),
+                    identifier_quote: None,
                 })?;
 
             execute_on_pool(state, target_pool_key, &rename_sql).await.map_err(|e| {
@@ -13259,11 +13430,23 @@ async fn create_transfer_target_table(
     };
     let deferred_fk_alters = prepared.deferred_fk_alters;
     log::info!("[transfer] creating target table: {}", ddl.chars().take(200).collect::<String>());
-    let target_table_created = transfer_create_table_created(
-        execute_transfer_create_table_ddl_on_pool(state, target_pool_key, &ddl, target_db_type, reused_source_ddl)
-            .await,
-        "Failed to create table",
-    )?;
+    let target_table_created = if *target_db_type == DatabaseType::Postgres {
+        execute_postgres_transfer_create_table(
+            state,
+            target_pool_key,
+            &ddl,
+            target_table,
+            &request.target_schema,
+            request.drop_target_before_create,
+        )
+        .await?
+    } else {
+        transfer_create_table_created(
+            execute_transfer_create_table_ddl_on_pool(state, target_pool_key, &ddl, target_db_type, reused_source_ddl)
+                .await,
+            "Failed to create table",
+        )?
+    };
     if target_table_created {
         pending_fk_alters.extend(deferred_fk_alters.into_iter().map(|statement| (target_table.to_string(), statement)));
         let comment_stmts = generate_comment_ddl_with_column_quoting(
@@ -13469,9 +13652,13 @@ where
     }
     ensure_target_column_names_unique(request, table, &columns)?;
     let mysql_to_xugu = mysql_xugu::is_pair(source_db_type, target_db_type);
+    let oracle_to_xugu = oracle_xugu::is_pair(source_db_type, target_db_type);
     let postgres_to_xugu = postgres_xugu::is_pair(source_db_type, target_db_type);
-    let mysql_xugu_types = if mysql_to_xugu {
+    let cross_engine_to_xugu = mysql_to_xugu || oracle_to_xugu || postgres_to_xugu;
+    let cross_engine_xugu_types = if mysql_to_xugu {
         Some(columns.iter().map(mysql_xugu::column_type).collect::<Result<Vec<_>, _>>()?)
+    } else if oracle_to_xugu {
+        Some(columns.iter().map(oracle_xugu::column_type).collect::<Result<Vec<_>, _>>()?)
     } else if postgres_to_xugu {
         Some(columns.iter().map(postgres_xugu::column_type).collect::<Result<Vec<_>, _>>()?)
     } else {
@@ -13509,7 +13696,7 @@ where
     // preexisting-target validation and write SQL compare/emit these, reads keep `col_names`.
     let mut target_col_names: Vec<String> = col_names.iter().map(|name| request.target_column_name(name)).collect();
     let mut col_types: Vec<Option<String>> = writable_columns.iter().map(|c| Some(c.data_type.clone())).collect();
-    if let Some(types) = &mysql_xugu_types {
+    if let Some(types) = &cross_engine_xugu_types {
         col_types = writable_columns
             .iter()
             .map(|column| columns.iter().position(|c| c.name == column.name).map(|index| types[index].clone()))
@@ -13656,6 +13843,7 @@ where
                 &request.target_schema,
                 &source_indexes,
                 &source_foreign_keys,
+                request.drop_target_before_create,
             )
             .await?;
         }
@@ -13673,8 +13861,7 @@ where
     // whether the batch needs the `SET IDENTITY_INSERT` wrapper, and without the
     // target metadata it stays false — SQL Server then rejects the explicit
     // identity values with 544.
-    let needs_target_columns = mysql_to_xugu
-        || postgres_to_xugu
+    let needs_target_columns = cross_engine_to_xugu
         || default_rows_only
         || target_table_preexisting
         || (request.mode == TransferMode::Upsert && !transfer_upsert_falls_back_to_append(target_db_type))
@@ -13698,7 +13885,7 @@ where
         Vec::new()
     };
 
-    if mysql_to_xugu {
+    if mysql_to_xugu || oracle_to_xugu {
         mysql_xugu::enrich_target_temporal_precision(
             state,
             target_pool_key,
@@ -13726,6 +13913,9 @@ where
         || xugu_rowversion_only_transfer(&target_columns, target_db_type, target_db_type);
     if mysql_to_xugu {
         mysql_xugu::validate_target(&writable_columns, &target_columns)?;
+    }
+    if oracle_to_xugu {
+        oracle_xugu::validate_target(&writable_columns, &target_columns)?;
     }
     if postgres_to_xugu {
         postgres_xugu::validate_target(&writable_columns, &target_columns)?;
@@ -13988,11 +14178,13 @@ where
     // cursor open across target writes.
     let xugu_same_session = xugu_transfer_shares_agent_session(source_db_type, source_pool_key, target_pool_key);
     let use_agent_cursor = table_filter.is_none()
-        && uses_agent_transfer_cursor(source_db_type)
+        && (uses_agent_transfer_cursor(source_db_type) || oracle_to_xugu)
         && !default_rows_only
         && !xugu_same_session;
     let agent_transfer_sql = use_agent_cursor.then(|| {
-        if *source_db_type == DatabaseType::Xugu {
+        if oracle_to_xugu {
+            oracle_xugu::cursor_sql(&writable_columns, &request.source_schema, table)
+        } else if *source_db_type == DatabaseType::Xugu {
             xugu_transfer_cursor_sql(
                 &writable_columns,
                 &xugu_clob_indexes,
@@ -14147,6 +14339,10 @@ where
             if mysql_to_xugu {
                 mysql_xugu::validate_rows(&writable_columns, &result.rows)?;
             }
+            if oracle_to_xugu {
+                oracle_xugu::normalize_lob_rows(&writable_columns, &mut result.rows)?;
+                oracle_xugu::validate_rows(&writable_columns, &result.rows)?;
+            }
 
             if row_count == 0 {
                 // A `ctid` window can be empty — its rows were deleted, or the
@@ -14196,7 +14392,7 @@ where
                     row.clear();
                 }
             }
-            let write_statements = if mysql_to_xugu || postgres_to_xugu {
+            let write_statements = if cross_engine_to_xugu {
                 mysql_xugu::write_batches(
                     &write_col_names,
                     &col_types,
@@ -14348,6 +14544,7 @@ where
             &request.target_schema,
             &source_indexes,
             &source_foreign_keys,
+            request.drop_target_before_create,
         )
         .await?;
     }
@@ -14720,6 +14917,11 @@ where
         let mut table_request = request.clone();
         table_request.tables = vec![table.to_string()];
         mysql_xugu::preflight(&state, &table_request, source_pool_key, target_pool_key).await?;
+    }
+    if oracle_xugu::is_pair(source_db_type, target_db_type) {
+        let mut table_request = request.clone();
+        table_request.tables = vec![table.to_string()];
+        oracle_xugu::preflight(&state, &table_request, source_pool_key, target_pool_key).await?;
     }
     if postgres_xugu::is_pair(source_db_type, target_db_type) {
         let mut table_request = request.clone();
@@ -15150,6 +15352,7 @@ where
             schema: Some(request.target_schema.clone()),
             name: object.name.clone(),
             source: rewritten_source,
+            identifier_quote: None,
         })?;
         for statement in statements {
             execute_on_pool(state, target_pool_key, &statement)
@@ -15726,6 +15929,7 @@ for line in sys.stdin:
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
             idle_disconnect_secs: 0,
@@ -15766,6 +15970,7 @@ for line in sys.stdin:
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
             docs_notes_path: None,
         }
@@ -16423,6 +16628,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             batch_size: 1000,
             drop_target_before_create: false,
             drop_target_confirmed: false,
+            target_table_names: Default::default(),
             oracle_packages: None,
         };
         let json = serde_json::to_value(&request).unwrap();
@@ -16540,34 +16746,60 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 table_filters: std::collections::HashMap::new(),
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
+                target_table_names: Default::default(),
                 oracle_packages: None,
             }
         }
 
         #[test]
-        fn xugu_transfer_is_same_engine_only_and_append_or_overwrite() {
+        fn xugu_transfer_limits_directions_objects_and_write_modes() {
             let request = base_request();
-            assert!(validate_transfer_database_pair(&request, &DatabaseType::Xugu, &DatabaseType::Xugu).is_ok());
-            // Existing non-Xugu transfer combinations retain their prior policy.
             assert!(validate_transfer_database_pair(&request, &DatabaseType::Postgres, &DatabaseType::Mysql).is_ok());
 
-            let err =
+            let reverse =
                 validate_transfer_database_pair(&request, &DatabaseType::Xugu, &DatabaseType::Postgres).unwrap_err();
-            assert!(err.contains("虚谷到虚谷"), "{err}");
-            assert!(validate_transfer_database_pair(&request, &DatabaseType::Mysql, &DatabaseType::Xugu).is_ok());
-            assert!(validate_transfer_database_pair(&request, &DatabaseType::Xugu, &DatabaseType::Mysql).is_err());
-            assert!(validate_transfer_database_pair(&request, &DatabaseType::Doris, &DatabaseType::Xugu).is_err());
-
-            for mode in [TransferMode::Append, TransferMode::Overwrite] {
-                let request = TransferRequest { mode, ..request.clone() };
-                assert!(validate_transfer_database_pair(&request, &DatabaseType::Xugu, &DatabaseType::Xugu).is_ok());
+            assert!(reverse.contains("虚谷到虚谷"), "{reverse}");
+            for engine in [DatabaseType::Mysql, DatabaseType::Oracle] {
+                assert!(validate_transfer_database_pair(&request, &DatabaseType::Xugu, &engine).is_err());
             }
+            for unsupported in [
+                DatabaseType::Doris,
+                DatabaseType::OceanbaseOracle,
+                DatabaseType::Dameng,
+                DatabaseType::Kingbase,
+                DatabaseType::OpenGauss,
+                DatabaseType::Gaussdb,
+            ] {
+                assert!(validate_transfer_database_pair(&request, &unsupported, &DatabaseType::Xugu).is_err());
+            }
+
             let upsert = TransferRequest { mode: TransferMode::Upsert, ..request.clone() };
-            assert!(validate_transfer_database_pair(&upsert, &DatabaseType::Xugu, &DatabaseType::Xugu)
-                .unwrap_err()
-                .contains("追加或覆盖"));
             let rebuild = TransferRequest { drop_target_before_create: true, ..request.clone() };
-            assert!(validate_transfer_database_pair(&rebuild, &DatabaseType::Xugu, &DatabaseType::Xugu).is_err());
+            for source in [DatabaseType::Mysql, DatabaseType::Oracle, DatabaseType::Postgres, DatabaseType::Xugu] {
+                for mode in [TransferMode::Append, TransferMode::Overwrite] {
+                    let request = TransferRequest { mode, ..request.clone() };
+                    assert!(
+                        validate_transfer_database_pair(&request, &source, &DatabaseType::Xugu).is_ok(),
+                        "{source:?}"
+                    );
+                }
+                assert!(validate_transfer_database_pair(&upsert, &source, &DatabaseType::Xugu)
+                    .unwrap_err()
+                    .contains("追加或覆盖"));
+                assert!(validate_transfer_database_pair(&rebuild, &source, &DatabaseType::Xugu).is_err());
+            }
+
+            for object_type in [TransferObjectKind::View, TransferObjectKind::Procedure, TransferObjectKind::Sequence] {
+                let objects = TransferRequest {
+                    objects: Some(vec![TransferObjectSelection { object_type, names: vec!["O".into()] }]),
+                    ..request.clone()
+                };
+                assert!(validate_transfer_database_pair(&objects, &DatabaseType::Xugu, &DatabaseType::Xugu).is_ok());
+                for source in [DatabaseType::Mysql, DatabaseType::Oracle, DatabaseType::Postgres] {
+                    let error = validate_transfer_database_pair(&objects, &source, &DatabaseType::Xugu).unwrap_err();
+                    assert!(error.contains("仅支持表结构和表数据"), "{source:?}: {error}");
+                }
+            }
         }
 
         #[test]
@@ -16704,6 +16936,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 objects: Some(Vec::new()),
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
+                target_table_names: Default::default(),
                 oracle_packages: None,
             };
             assert!(validate_transfer_request(&base).is_ok());
@@ -16747,6 +16980,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 objects: Some(Vec::new()),
                 drop_target_before_create: false,
                 drop_target_confirmed: false,
+                target_table_names: Default::default(),
                 oracle_packages: None,
             };
 
@@ -18095,6 +18329,7 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             batch_size: 1000,
             drop_target_before_create: false,
             drop_target_confirmed: false,
+            target_table_names: Default::default(),
             oracle_packages: None,
         }
     }
@@ -18191,6 +18426,31 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
 
         request.target_table_name_case = TransferTableNameCase::Upper;
         assert_eq!(request.target_table_name("orders"), "ORDERS");
+    }
+
+    #[test]
+    fn transfer_explicit_target_table_name_overrides_the_case_option() {
+        let mut request = test_transfer_request(vec!["address", "ORDERS"]);
+        request.target_table_name_case = TransferTableNameCase::Lower;
+        request.target_table_names.insert("address".to_string(), "  base_address_service_address ".to_string());
+        request.target_table_names.insert("blank".to_string(), "   ".to_string());
+
+        assert_eq!(request.target_table_name("address"), "base_address_service_address");
+        assert_eq!(request.target_table_name("ORDERS"), "orders");
+        assert_eq!(request.target_table_name("blank"), "blank");
+    }
+
+    #[test]
+    fn transfer_request_rejects_invalid_or_colliding_explicit_target_table_names() {
+        let mut request = test_transfer_request(vec!["a", "b"]);
+        request.target_table_names.insert("a".to_string(), "renamed".to_string());
+        assert!(validate_transfer_request(&request).is_ok());
+
+        request.target_table_names.insert("b".to_string(), "renamed".to_string());
+        assert!(validate_transfer_request(&request).unwrap_err().contains("Target table name collision"));
+
+        request.target_table_names.insert("b".to_string(), "   ".to_string());
+        assert!(validate_transfer_request(&request).unwrap_err().contains("Invalid target table name"));
     }
 
     #[test]
@@ -20481,6 +20741,13 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         // A target profiled as openGauss understands the clause too.
         assert!(strip(&DatabaseType::OpenGauss, None, Some("gaussdb")), "GaussDB-profiled target");
         assert!(!strip(&DatabaseType::OpenGauss, None, Some("postgres")), "unrelated target profile");
+
+        assert!(is_opengauss_family_transfer_config(&DatabaseType::Postgres, Some("opengauss")));
+        assert!(is_opengauss_family_transfer_config(&DatabaseType::Postgres, Some("gaussdb")));
+        assert!(is_opengauss_family_transfer_config(&DatabaseType::OpenGauss, None));
+        assert!(is_opengauss_family_transfer_config(&DatabaseType::Gaussdb, None));
+        assert!(!is_opengauss_family_transfer_config(&DatabaseType::Postgres, Some("postgres")));
+        assert!(!is_opengauss_family_transfer_config(&DatabaseType::Postgres, None));
     }
 
     #[test]
@@ -23051,6 +23318,65 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
+    fn mysql_insert_formats_bit_literals() {
+        let sql = generate_insert_typed(
+            &[
+                String::from("b_str1"),
+                String::from("b_str0"),
+                String::from("b_str_multi"),
+                String::from("b_prefix"),
+                String::from("b_num1"),
+                String::from("b_num0"),
+                String::from("b_bool1"),
+                String::from("b_bool0"),
+            ],
+            &[
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(8)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+            ],
+            &[vec![json!("1"), json!("0"), json!("101"), json!("b'1'"), json!(1), json!(0), json!(true), json!(false)]],
+            "calendar",
+            "test_db",
+            &DatabaseType::Mysql,
+            None,
+        );
+
+        assert_eq!(
+            sql,
+            "INSERT INTO `calendar` (`b_str1`, `b_str0`, `b_str_multi`, `b_prefix`, `b_num1`, `b_num0`, `b_bool1`, `b_bool0`) VALUES\n(b'1', b'0', b'101', b'1', b'1', b'0', b'1', b'0')"
+        );
+    }
+
+    #[test]
+    fn mysql_insert_escapes_invalid_bit_literals_safely() {
+        let malicious_val = "b'1''); DROP TABLE t; --";
+        let invalid_val = "b'1x'";
+        let empty_inner = "b''";
+        let sql = generate_insert_typed(
+            &[String::from("col_malicious"), String::from("col_invalid"), String::from("col_empty")],
+            &[Some(String::from("bit(1)")), Some(String::from("bit(1)")), Some(String::from("bit(1)"))],
+            &[vec![json!(malicious_val), json!(invalid_val), json!(empty_inner)]],
+            "t",
+            "test_db",
+            &DatabaseType::Mysql,
+            None,
+        );
+
+        // Verify invalid / malicious bit literals fallback to escaped strings inside b'...'
+        // without breaking out of the literal or allowing SQL injection.
+        assert!(sql.contains("b'b''1''''); DROP TABLE t; --'"));
+        assert!(sql.contains("b'b''1x'''"));
+        assert!(sql.contains("b'b'''''"), "{sql}");
+        assert!(!sql.contains("b'1'); DROP TABLE t; --'"));
+    }
+
+    #[test]
     fn postgres_insert_preserves_json_escape_sequences() {
         let sql = generate_insert_typed(
             &[String::from("payload")],
@@ -24194,6 +24520,7 @@ SELECT 1 FROM dual"#
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
             idle_disconnect_secs: 0,
@@ -24234,6 +24561,7 @@ SELECT 1 FROM dual"#
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         };
         let mut gbase_jdbc = config.clone();

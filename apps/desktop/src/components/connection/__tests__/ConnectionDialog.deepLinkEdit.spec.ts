@@ -7,6 +7,8 @@ import i18n from "@/i18n";
 import type { ConnectionConfig } from "@/types/database";
 import { CONNECTION_PROFILES } from "@/types/generated/connectionProfiles";
 import { parseConnectionDeepLink, parseConnectionDeepLinkUpdate, type ConnectionDeepLinkDraft, type ConnectionDeepLinkPluginProvider } from "@/lib/connection/connectionDeepLink";
+import type { ConnectionEditPrefill } from "@/lib/connection/connectionEditPrefill";
+import { CONNECTION_PICKER_VIEW_STORAGE_KEY } from "@/lib/connection/connectionPickerViewPreference";
 
 const visibleTab = vi.hoisted(() => ({ value: "connection" }));
 
@@ -188,8 +190,9 @@ async function settle() {
   for (let i = 0; i < 8; i++) await nextTick();
 }
 
-async function mountDialog(config: ConnectionConfig, url = "", initiallyOpen = true) {
-  const props = reactive({ open: initiallyOpen, editConfig: config, updatePrefill: url ? parseConnectionDeepLinkUpdate(url) : null });
+async function mountDialog(config: ConnectionConfig, prefill: string | ConnectionEditPrefill = "", initiallyOpen = true) {
+  const updatePrefill = typeof prefill === "string" ? parseConnectionDeepLinkUpdate(prefill) : prefill;
+  const props = reactive({ open: initiallyOpen, editConfig: config, updatePrefill });
   store.getConfig.mockReturnValue(config);
   const container = document.createElement("div");
   document.body.append(container);
@@ -248,6 +251,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount();
   document.body.innerHTML = "";
+  localStorage.removeItem(CONNECTION_PICKER_VIEW_STORAGE_KEY);
   (actualStoreHolder.value as { $dispose?: () => void } | null)?.$dispose?.();
   actualStoreHolder.value = null;
 });
@@ -293,6 +297,83 @@ describe.each([
     );
     expect(config).toEqual(expect.objectContaining({ ...expected, name: originalName }));
     expect(store.addConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe("ConnectionDialog PolarDB preset", () => {
+  it("explains both choices as soon as a search for Polar shows them", async () => {
+    await mountNewDialog();
+    const search = document.querySelector<HTMLInputElement>("[data-connection-db-search]")!;
+    search.value = "Polar";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const labels = [...document.querySelectorAll(".connection-db-picker-option")].map((option) => option.textContent?.trim());
+    expect(labels).toEqual(expect.arrayContaining([expect.stringContaining("PolarDB (MySQL)"), expect.stringContaining("PostgreSQL")]));
+    expect(document.body.textContent).toContain(i18n.global.t("connection.polarDbPostgresPickerHint"));
+  });
+
+  it.each(["iconView", "listView"])("distinguishes the two PolarDB editions in %s", async (view) => {
+    await mountNewDialog();
+    document.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t(`connection.${view}`)}"]`)!.click();
+    const search = document.querySelector<HTMLInputElement>("[data-connection-db-search]")!;
+    search.value = "PolarDB";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const options = [...document.querySelectorAll<HTMLButtonElement>(".connection-db-picker-option")];
+    const mysql = options.find((option) => option.textContent?.includes("PolarDB (MySQL)"));
+    const postgres = options.find((option) => option.textContent?.includes("PostgreSQL"));
+    expect(mysql).toBeTruthy();
+    expect(postgres).toBeTruthy();
+    const hint = i18n.global.t("connection.polarDbPostgresPickerHint");
+    expect(document.body.textContent).toContain(hint);
+    mysql!.click();
+    await settle();
+    expect(document.body.textContent).toContain(`${i18n.global.t("connection.selectedDatabase")}: PolarDB (MySQL)`);
+
+    search.value = "";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(document.body.textContent).toContain(hint);
+    search.value = "PolarDB unmatched edition";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    expect(document.body.textContent).not.toContain(hint);
+    search.value = "Polar DB";
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    const spacedOptions = [...document.querySelectorAll<HTMLButtonElement>(".connection-db-picker-option")];
+    expect(spacedOptions.map((option) => option.textContent?.trim()).join(" ")).toContain("PostgreSQL");
+    expect(document.body.textContent).toContain(hint);
+    const mysqlOption = spacedOptions.find((option) => option.textContent?.includes("PolarDB (MySQL)"));
+    expect(mysqlOption).toBeTruthy();
+    mysqlOption!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await settle();
+    expect(document.querySelector<HTMLInputElement>('input[type="number"].col-span-1')?.value).toBe("3306");
+    const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
+    save!.click();
+    await settle();
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "mysql", driver_profile: "polardb", driver_label: "PolarDB", port: 3306, username: "root" }), null);
+  });
+
+  it.each(["PolarDB for PostgreSQL", "PolarDB PostgreSQL", "PolarDB postgres", "PolarDB PG"])("opens the PostgreSQL configuration when searching for %s", async (keyword) => {
+    await mountNewDialog();
+    const search = document.querySelector<HTMLInputElement>("[data-connection-db-search]")!;
+    search.value = keyword;
+    search.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const options = [...document.querySelectorAll<HTMLButtonElement>(".connection-db-picker-option")];
+    expect(options).toHaveLength(1);
+    expect(options[0]?.textContent).toContain("PostgreSQL");
+    options[0].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await settle();
+    expect(document.querySelector<HTMLInputElement>('input[type="number"].col-span-1')?.value).toBe("5432");
+    const save = [...document.querySelectorAll("button")].find((button) => button.textContent?.trim() === i18n.global.t("connection.saveAndConnect"));
+    save!.click();
+    await settle();
+    expect(store.addConnection).toHaveBeenCalledWith(expect.objectContaining({ db_type: "postgres", driver_profile: "postgres", driver_label: "PostgreSQL", port: 5432, username: "postgres" }), null);
   });
 });
 
@@ -1062,6 +1143,49 @@ describe("ConnectionDialog deep-link edit confirmation", () => {
 
     expect(store.updateConnection).toHaveBeenCalledTimes(1);
     expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ id: "saved-production", host: "new.example.test" }));
+  });
+
+  it.each(["dismiss", "save"])("keeps a plugin edit draft pending user action even with auto-save enabled (%s)", async (action) => {
+    settings.editorSettings.deepLinkConnectionConfirmMode = "all";
+    const saved = savedConnection();
+    const patch = { name: "Renamed connection", host: "new.example.test", port: 3310, database: "reports", note: "Managed in DBX", username: "new-user", password: "fresh-secret+&" };
+    const props = await mountDialog(saved, { source: "plugin", connectionId: saved.id, patch });
+
+    expect(props.open).toBe(true);
+    expect([...document.querySelectorAll("input")].map((input) => input.value)).toEqual(expect.arrayContaining([patch.name, patch.host, String(patch.port), patch.database, patch.username, patch.password]));
+    expect([...document.querySelectorAll("textarea")].some((input) => input.value === patch.note)).toBe(true);
+    expect(store.updateConnection).not.toHaveBeenCalled();
+    expect(backend.testConnectionWithInfo).not.toHaveBeenCalled();
+
+    const button = action === "dismiss" ? document.querySelector<HTMLButtonElement>('[data-testid="dismiss-dialog"]') : [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === "Save");
+    expect(button).toBeTruthy();
+    button!.click();
+    await settle();
+
+    if (action === "save") {
+      expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: saved.id, read_only: saved.read_only, is_production: saved.is_production, ssl: saved.ssl, ...patch }));
+    } else {
+      expect(store.updateConnection).not.toHaveBeenCalled();
+    }
+    expect(props.open).toBe(false);
+    expect(store.addConnection).not.toHaveBeenCalled();
+    expect(store.connect).not.toHaveBeenCalled();
+    expect(saved.password).toBe("old-password");
+  });
+
+  it("saves a file connection's display fields through the native editor", async () => {
+    const saved = savedConnection({ db_type: "sqlite", driver_profile: "sqlite", driver_label: "SQLite", host: "D:/reports/archived.db", port: 0 });
+    const patch = { name: "Archived reports", note: "Quarterly snapshot", color: "#2563eb" };
+    await mountDialog(saved, { source: "plugin", connectionId: saved.id, patch });
+    expect(store.updateConnection).not.toHaveBeenCalled();
+
+    const save = [...document.querySelectorAll("button")].find((candidate) => candidate.textContent?.trim() === "Save");
+    expect(save).toBeTruthy();
+    save!.click();
+    await settle();
+
+    expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: saved.id, host: saved.host, db_type: "sqlite", ...patch }));
+    expect(store.connect).not.toHaveBeenCalled();
   });
 
   it("keeps an id update link open for confirmation in the default mode", async () => {

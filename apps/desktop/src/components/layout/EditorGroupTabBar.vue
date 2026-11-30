@@ -1712,6 +1712,8 @@ async function openTabContextMenu(event: MouseEvent, open: (event: MouseEvent) =
 }
 
 function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
+  const source = tab.objectSource ?? tab.sourceLoad?.request;
+  const hideProcedureTabSignatures = settingsStore.editorSettings.hideProcedureTabSignatures;
   const items: ContextMenuItem[] = [
     ...createRenameDuplicateTabItems({
       tab,
@@ -1868,6 +1870,12 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       action: toggleCompactTabTitle,
       icon: compactTabTitle.value ? Maximize2 : Minimize2,
     },
+    {
+      label: hideProcedureTabSignatures ? t("contextMenu.showProcedureTabSignatures") : t("contextMenu.hideProcedureTabSignatures"),
+      action: () => settingsStore.updateEditorSettings({ hideProcedureTabSignatures: !hideProcedureTabSignatures }),
+      icon: hideProcedureTabSignatures ? Maximize2 : Minimize2,
+      visible: source?.objectType === "PROCEDURE" && !!source.signature,
+    },
     createLocateTabMenuItem({
       t,
       visible: !!activeTabSidebarTarget(tab),
@@ -1894,7 +1902,9 @@ function handleTabDoubleClick(tab: QueryTab, event: MouseEvent) {
   if (event.target instanceof Element && event.target.closest("button, input, [role='button']")) {
     return;
   }
-  if (settingsStore.editorSettings.tabDoubleClickAction === "close") {
+  const action = settingsStore.editorSettings.tabDoubleClickAction;
+  if (action === "none") return;
+  if (action === "close") {
     closeTab(tab);
     return;
   }
@@ -2127,6 +2137,7 @@ watch(
     settingsStore.editorSettings.tabGroupRows,
     settingsStore.editorSettings.tabMaxWidth,
     compactTabTitle.value,
+    settingsStore.editorSettings.hideProcedureTabSignatures,
     Array.from(collapsedTabGroups.value).sort().join("|"),
   ],
   () => {

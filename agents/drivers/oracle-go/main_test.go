@@ -3030,12 +3030,85 @@ func TestOracleCompletionSynonymTargetsQueryIsBoundedToCandidates(t *testing.T) 
 	query := oracleCompletionSynonymTargetsQuery([]oracleCompletionSynonymTarget{{Owner: "DBX_TEST", Name: "DEPT_DICT"}, {Owner: "HR", Name: "EMP_VIEW"}}, []string{"'TABLE'", "'VIEW'"})
 	sqlText := strings.ToUpper(query.SQL)
 
-	if !strings.Contains(sqlText, "O.OBJECT_TYPE IN ('TABLE','VIEW')") || !strings.Contains(sqlText, "(O.OWNER = :1 AND O.OBJECT_NAME = :2)") || !strings.Contains(sqlText, "(O.OWNER = :3 AND O.OBJECT_NAME = :4)") {
-		t.Fatalf("synonym target validation should query only returned targets: %s", query.SQL)
+	if !strings.Contains(sqlText, "SELECT DISTINCT O.OWNER, O.OBJECT_NAME, O.OBJECT_TYPE") || !strings.Contains(sqlText, "O.OBJECT_TYPE IN ('TABLE','VIEW')") || !strings.Contains(sqlText, "(O.OWNER = :1 AND O.OBJECT_NAME = :2)") || !strings.Contains(sqlText, "(O.OWNER = :3 AND O.OBJECT_NAME = :4)") {
+		t.Fatalf("synonym target validation should query only returned targets and keep their object types: %s", query.SQL)
 	}
 	wantArgs := []any{"DBX_TEST", "DEPT_DICT", "HR", "EMP_VIEW"}
 	if !reflect.DeepEqual(query.Args, wantArgs) {
 		t.Fatalf("unexpected synonym target args: %#v", query.Args)
+	}
+}
+
+func TestOracleCompletionSynonymCandidatesCarryTargetIdentity(t *testing.T) {
+	request := completionAssistantRequest{
+		Database:    "XE",
+		Schema:      "APP",
+		ObjectKinds: []string{"table", "view"},
+		Mask:        "DEPT",
+		MatchMode:   "prefix",
+	}
+	mainQuery := oracleCompletionTablesQuery(request, "APP", 31)
+	targetQuery := oracleCompletionSynonymTargetsQuery(
+		[]oracleCompletionSynonymTarget{{Owner: "APP", Name: "DEPT_VIEW"}, {Owner: "APP", Name: "DEPT_TABLE"}},
+		oracleCompletionTableObjectTypes(request.ObjectKinds),
+	)
+	driverValues := func(args []any) []driver.Value {
+		values := make([]driver.Value, len(args))
+		for index, arg := range args {
+			converted, err := driver.DefaultParameterConverter.ConvertValue(arg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			values[index] = converted
+		}
+		return values
+	}
+	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{
+			queryContains: "ALL_SYNONYMS",
+			args:          driverValues(mainQuery.Args),
+			columns:       []string{"OWNER", "OBJECT_NAME", "OBJECT_TYPE", "TARGET_OWNER", "TARGET_NAME"},
+			rows: [][]driver.Value{
+				{"APP", "DEPT_VIEW_SYN", "SYNONYM", "APP", "DEPT_VIEW"},
+				{"APP", "DEPT_TABLE_SYN", "SYNONYM", "APP", "DEPT_TABLE"},
+				{"APP", "DEPT_PLAIN_VIEW", "VIEW", nil, nil},
+			},
+		},
+		{
+			queryContains: "SELECT DISTINCT o.OWNER, o.OBJECT_NAME, o.OBJECT_TYPE",
+			args:          driverValues(targetQuery.Args),
+			columns:       []string{"OWNER", "OBJECT_NAME", "OBJECT_TYPE"},
+			rows: [][]driver.Value{
+				{"APP", "DEPT_VIEW", "VIEW"},
+				{"APP", "DEPT_TABLE", "TABLE"},
+			},
+		},
+	})
+	server := newServer()
+	server.db = db
+
+	response, err := server.completionAssistantTables(request, "APP", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]completionAssistantCandidate{}
+	for _, candidate := range response.Candidates {
+		byName[candidate.Name] = candidate
+	}
+	viewSynonym, ok := byName["DEPT_VIEW_SYN"]
+	if !ok || viewSynonym.TargetType == nil || *viewSynonym.TargetType != "VIEW" || viewSynonym.TargetName == nil || *viewSynonym.TargetName != "DEPT_VIEW" || viewSynonym.TargetSchema == nil || *viewSynonym.TargetSchema != "APP" {
+		t.Fatalf("synonym to a view lost its target identity: %#v", viewSynonym)
+	}
+	if viewSynonym.Kind != "table" || viewSynonym.DataType == nil || *viewSynonym.DataType != "SYNONYM" {
+		t.Fatalf("synonym completion should keep its own kind but name the resolved target: %#v", viewSynonym)
+	}
+	tableSynonym, ok := byName["DEPT_TABLE_SYN"]
+	if !ok || tableSynonym.TargetType == nil || *tableSynonym.TargetType != "TABLE" || tableSynonym.TargetName == nil || *tableSynonym.TargetName != "DEPT_TABLE" {
+		t.Fatalf("synonym to a table lost its target identity: %#v", tableSynonym)
+	}
+	plainView, ok := byName["DEPT_PLAIN_VIEW"]
+	if !ok || plainView.Kind != "view" || plainView.TargetName != nil || plainView.TargetType != nil {
+		t.Fatalf("plain view must not gain a synonym target: %#v", plainView)
 	}
 }
 

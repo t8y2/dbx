@@ -200,7 +200,7 @@ async fn serve_client(stream: &mut TcpStream, endpoint: Arc<NavicatMysqlEndpoint
     let mut auth_seed = [0; 20];
     auth_seed[..16].copy_from_slice(seed_a.as_bytes());
     auth_seed[16..].copy_from_slice(&seed_b.as_bytes()[..4]);
-    let greeting = mysql_handshake_greeting(&auth_seed);
+    let greeting = mysql_handshake_greeting(&auth_seed, b"8.0.0-dbx-navicat");
     write_packet(stream, 0, &greeting).await?;
     log::debug!("[navicat-mysql] sent protocol greeting peer={peer:?} bytes={}", greeting.len());
 
@@ -236,7 +236,10 @@ async fn serve_client(stream: &mut TcpStream, endpoint: Arc<NavicatMysqlEndpoint
         let Some((&command, payload)) = packet.split_first() else {
             continue;
         };
-        log::debug!("[navicat-mysql] received command peer={peer:?} command=0x{command:02x} sequence={sequence} payload_bytes={}", payload.len());
+        log::debug!(
+            "[navicat-mysql] received command peer={peer:?} command=0x{command:02x} sequence={sequence} payload_bytes={}",
+            payload.len()
+        );
         match command {
             0x01 => return Ok(()),
             0x0e => write_packet(stream, sequence.wrapping_add(1), &mysql_ok_packet(0, 0, "")).await?,
@@ -344,9 +347,10 @@ fn stateless_query_tokens(sql: &str, output: &mut Vec<Token>) -> Result<(), Stri
     Ok(())
 }
 
-pub(crate) fn mysql_handshake_greeting(auth_seed: &[u8; 20]) -> Vec<u8> {
+pub(crate) fn mysql_handshake_greeting(auth_seed: &[u8; 20], server_version: &[u8]) -> Vec<u8> {
     let mut greeting = vec![10];
-    greeting.extend_from_slice(b"8.0.0-dbx-navicat\0");
+    greeting.extend_from_slice(server_version);
+    greeting.push(0);
     // MySQL's handshake places a 4-byte connection id before the first
     // eight bytes of the authentication seed.  Omitting it shifts every
     // following field and makes clients wait for a handshake that never
@@ -614,7 +618,7 @@ pub(crate) async fn read_packet(stream: &mut TcpStream) -> Result<(u8, Vec<u8>),
     match stream.read_exact(&mut header).await {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
-            return Err("MySQL client disconnected".to_string())
+            return Err("MySQL client disconnected".to_string());
         }
         Err(error) => return Err(format!("Failed to read MySQL packet header: {error}")),
     }

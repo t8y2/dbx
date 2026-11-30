@@ -205,7 +205,7 @@ async fn serve_client(stream: &mut TcpStream, endpoint: Arc<SqlyogMysqlEndpoint>
     let mut auth_seed = [0; 20];
     auth_seed[..16].copy_from_slice(seed_a.as_bytes());
     auth_seed[16..].copy_from_slice(&seed_b.as_bytes()[..4]);
-    let greeting = mysql_handshake_greeting(&auth_seed);
+    let greeting = mysql_handshake_greeting(&auth_seed, b"8.0.0-dbx-sqlyog");
     write_packet(stream, 0, &greeting).await?;
     log::debug!("[sqlyog-mysql] sent protocol greeting peer={peer:?} bytes={}", greeting.len());
 
@@ -313,8 +313,8 @@ fn build_request_body(
     )
 }
 
-/// Escapes only the three characters that terminate XML text. Quotes are left
-/// as-is inside element content, and the short password travels base64-encoded.
+/// Escapes XML element text and preserves carriage returns, which an XML
+/// parser would otherwise normalize to newlines.
 fn xml_escape(value: &str) -> String {
     let mut output = String::with_capacity(value.len());
     for ch in value.chars() {
@@ -322,6 +322,7 @@ fn xml_escape(value: &str) -> String {
             '&' => output.push_str("&amp;"),
             '<' => output.push_str("&lt;"),
             '>' => output.push_str("&gt;"),
+            '\r' => output.push_str("&#13;"),
             _ => output.push(ch),
         }
     }
@@ -430,6 +431,12 @@ fn parse_sqlyog_result(fragment: &[u8]) -> Result<NavicatResult, SqlyogError> {
             row.push(decode_cell(&cell));
         }
         cursor.expect(b"</r>")?;
+        if row.len() != column_count {
+            return Err(SqlyogError::other(format!(
+                "Malformed SQLyog HTTP tunnel row: expected {column_count} cells, got {}",
+                row.len()
+            )));
+        }
         result.rows.push(row);
     }
     if result.columns.is_empty() {
@@ -600,6 +607,12 @@ mod tests {
     }
 
     #[test]
+    fn preserves_carriage_returns_in_sql_xml() {
+        let body = build_request_body("localhost", 3306, "root", "", "app", "utf8mb4", "SELECT 'a\r\nb\rc'");
+        assert!(body.contains("<query B=\"0\">SELECT 'a&#13;\nb&#13;c'</query>"));
+    }
+
+    #[test]
     fn parses_rows_with_null_empty_and_base64_cells() {
         let body = ok_envelope(&format!(
             "2<f_i c=\"2\"><f><n>id</n><t></t><m>3</m><d></d><ty>bigint</ty></f>\
@@ -623,6 +636,20 @@ mod tests {
                 vec![Some(b"456".to_vec()), Some("中x".as_bytes().to_vec())]
             ]
         );
+    }
+
+    #[test]
+    fn rejects_rows_with_the_wrong_number_of_cells() {
+        for cells in ["", "<c l=\"1\">YQ==</c><c l=\"1\">Yg==</c>"] {
+            let body = ok_envelope(&format!(
+                "1<f_i c=\"1\"><f><n>c</n><t></t><m>1</m><d></d><ty>varchar</ty></f></f_i>\
+                 <r_i c=\"1\"><r>{cells}</r></r_i>"
+            ));
+            let Err(SqlyogError::Other(message)) = parse_sqlyog_response(body.as_bytes()) else {
+                panic!("expected an error for a row with the wrong width");
+            };
+            assert!(message.contains("expected 1 cells"), "{message}");
+        }
     }
 
     #[test]

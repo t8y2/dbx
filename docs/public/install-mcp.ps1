@@ -75,7 +75,13 @@ public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wP
 function Get-UpdatedUserPath([string]$Raw, [string]$Directory) {
     # Returns the text to store, or nothing when $Directory is already listed.
     # Works on the raw registry text, so %VAR% references stay unexpanded.
-    if (($Raw -split ';' | ForEach-Object { $_.TrimEnd('\') }) -notcontains $Directory.TrimEnd('\')) { "$Directory;$Raw" }
+    $target = $Directory.TrimEnd('\')
+    foreach ($entry in @($Raw -split ';')) {
+        $trimmed = $entry.Trim().TrimEnd('\')
+        if ($trimmed -eq $target) { return }
+        if ([Environment]::ExpandEnvironmentVariables($trimmed).TrimEnd('\') -eq $target) { return }
+    }
+    "$Directory;$Raw"
 }
 function Set-InstallPath([string]$Directory) {
     try {

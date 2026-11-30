@@ -77,6 +77,8 @@ The editor uses `analyze_sql_editor(sql, dialect)` for a single statement. One p
 
 Each syntax diagnostic contains `message`, `severity = error`, and a 1-based inclusive `SqlTextSpan`. Optional `expected`/`found` fields are emitted only when tokenizer-backed rules can establish them; DBX does not reconstruct those fields from formatted parser errors. sqlparser 0.62 exposes generic parser locations through Display text, so one narrowly scoped location parser remains as a documented compatibility boundary. The editor displays the structured message and span and does not claim a complete machine-readable grammar expectation set.
 
+Rust reports line/column positions in Unicode scalar values. Before statement offsets are applied, the editor converts both span endpoints to UTF-16 columns with `scalarPositionToUtf16Offset`; a second visibility check runs in full-document coordinates so zero-length EOF spans still select a visible character. A verified keyword repair replaces only the generic parser diagnostic just added for the same statement, while other semantic diagnostics remain available.
+
 Tauri and HTTP preserve cancellation/stale-result behavior at the frontend boundary. Backend availability errors are not SQL syntax errors. A parser gap that deliberately accepts a known valid construct must not also produce a syntax diagnostic. Execution-error text mapping remains only a compatibility fallback for legacy result envelopes.
 Tauri and HTTP expose the same contract. The editor combines these with existing semantic and execution diagnostics while retaining worker-based statement/range preparation, debounce, viewport replacement, cancellation, stale-result checks, parameter masking, and IME/completion suppression.
 

@@ -81,7 +81,7 @@ function renderInlineNodeBody(node: AstNode | StatementNode, settings: DataGripL
       const needsCommentBoundary = body.length > 0 && !body.endsWith("\n") && lastInlineNode(node).type === "line_comment";
       return node.openParen + body + (needsCommentBoundary ? "\n" : "") + node.closeParen;
     case "between_predicate":
-      return joinInline(renderDataGripInlineNodes(node.expr1, settings), keywordDataGripText(node.betweenKw, settings), keywordDataGripText(node.andKw, settings), renderDataGripInlineNodes(node.expr2, settings));
+      return joinInline(keywordDataGripText(node.betweenKw, settings), renderDataGripInlineNodes(node.expr1, settings), keywordDataGripText(node.andKw, settings), renderDataGripInlineNodes(node.expr2, settings));
     case "case_expression":
       return joinInline(keywordDataGripText(node.caseKw, settings), renderDataGripInlineNodes(node.expr, settings), renderDataGripInlineNodes(node.clauses, settings), keywordDataGripText(node.endKw, settings));
     case "case_when":
@@ -131,12 +131,16 @@ function joinInline(...parts: string[]): string {
 }
 
 export function dataGripInlineSeparator(previous: AstNode, next: AstNode, settings: DataGripLayoutSettings): string {
-  if (next.type === "line_comment") return next.precedingWhitespace.includes("\n") ? "\n" : " ";
+  if (next.type === "line_comment") return next.precedingWhitespace?.includes("\n") ? "\n" : " ";
   if (previous.type === "line_comment") return "\n";
   if (next.type === "comma" || (next.type === "operator" && NO_SPACE_BEFORE.has(next.text))) return "";
   if (previous.type === "comma") return " ";
+  if (previous.type === "literal" && next.type === "literal" && settings.dialect === "postgres") return "\n";
   if (previous.type === "operator" || next.type === "operator") {
+    if (previous.type === "operator" && next.type === "literal" && /^[+-]/.test(next.text)) return " ";
+    if (previous.type === "operator" && next.type === "operator") return " ";
     const operator = previous.type === "operator" ? previous.text : next.type === "operator" ? next.text : "";
+    if (operator === "-") return " ";
     return settings.denseOperators || DENSE_OPERATORS.has(operator) ? "" : " ";
   }
   if (next.type === "parenthesis") return " ";

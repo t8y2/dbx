@@ -1,4 +1,4 @@
-﻿// @vitest-environment happy-dom
+// @vitest-environment happy-dom
 
 import { createApp, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   executeQuery: vi.fn(),
   listDataTypes: vi.fn(),
   buildTableStructureChangeSql: vi.fn(),
+  buildCreateTableSql: vi.fn(),
   previewSqliteTableStructureChange: vi.fn(),
   buildMysqlAutoIncrementSql: vi.fn(),
   updateEditorSettings: vi.fn(),
@@ -36,35 +37,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("vue-i18n", async (original) => ({ ...(await original<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
 
-vi.mock("@lucide/vue", async () => {
+vi.mock("@lucide/vue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@lucide/vue")>();
   const { defineComponent, h } = await import("vue");
   const Icon = defineComponent({ name: "Icon", setup: () => () => h("span") });
-  return {
-    AlertTriangle: Icon,
-    Check: Icon,
-    ChevronDown: Icon,
-    ChevronRight: Icon,
-    ChevronUp: Icon,
-    ClipboardList: Icon,
-    Copy: Icon,
-    Database: Icon,
-    Info: Icon,
-    Keyboard: Icon,
-    KeyRound: Icon,
-    ListChevronsUpDown: Icon,
-    Loader2: Icon,
-    Maximize2: Icon,
-    Plus: Icon,
-    RefreshCw: Icon,
-    Rows3: Icon,
-    Save: Icon,
-    Search: Icon,
-    Settings: Icon,
-    SlidersHorizontal: Icon,
-    Trash2: Icon,
-    UserRound: Icon,
-    X: Icon,
-  };
+  return new Proxy(actual as Record<string, unknown>, { get: (target, key) => target[key as string] ?? Icon });
 });
 
 vi.mock("@/components/ui/button", async () => {
@@ -243,6 +220,7 @@ vi.mock("@/lib/backend/api", () => ({
   executeQuery: mocks.executeQuery,
   listDataTypes: mocks.listDataTypes,
   buildTableStructureChangeSql: mocks.buildTableStructureChangeSql,
+  buildCreateTableSql: mocks.buildCreateTableSql,
   previewSqliteTableStructureChange: mocks.previewSqliteTableStructureChange,
   buildMysqlAutoIncrementSql: mocks.buildMysqlAutoIncrementSql,
   buildTableOwnerChangeSql: mocks.buildTableOwnerChangeSql,
@@ -489,6 +467,40 @@ describe("TableStructureEditor primary key editing", () => {
         }),
       ),
     );
+  });
+
+  it("adds a column in HANA create mode", async () => {
+    mocks.buildCreateTableSql.mockResolvedValue({ statements: [], warnings: [] });
+    const root = await mountEditor("saphana", false, { tableName: "", draftOverride: { ...draft(), newTableName: "new_table", columns: [] } });
+    const addColumn = buttonWithText(root, "structureEditor.addColumn");
+    expect(addColumn.disabled).toBe(false);
+
+    addColumn.click();
+    await nextTick();
+    const nameInput = root.querySelector<HTMLInputElement>('[data-column-row-index="0"] [data-column-name-input]')!;
+    nameInput.value = "new_col";
+    nameInput.dispatchEvent(new Event("input", { bubbles: true }));
+
+    await vi.waitFor(() => expect(mocks.buildCreateTableSql).toHaveBeenLastCalledWith(expect.objectContaining({ databaseType: "saphana", schema: "SYSDBA", tableName: "new_table", columns: [expect.objectContaining({ name: "new_col" })] }), undefined, undefined));
+  });
+
+  it("submits a primary key for an existing HANA table without one", async () => {
+    const root = await mountEditor("saphana");
+    const primaryKey = columnCheckbox(root, "structureEditor.primaryKey");
+    expect(primaryKey.disabled).toBe(false);
+
+    primaryKey.checked = true;
+    primaryKey.dispatchEvent(new Event("change", { bubbles: true }));
+
+    await vi.waitFor(() =>
+      expect(mocks.buildTableStructureChangeSql).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          databaseType: "saphana",
+          columns: [expect.objectContaining({ isPrimaryKey: true, isNullable: false })],
+        }),
+      ),
+    );
+    expect(root.querySelector("[data-primary-key-name-input]")).toBeNull();
   });
 
   it("allows enabling identity on an existing Dameng integer column", async () => {

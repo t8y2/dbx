@@ -57,12 +57,50 @@ function Remove-McpReplacementTempFiles([string]$Directory) {
         }
     } catch {}
 }
+function Send-EnvironmentChangeNotification {
+    try {
+        if (!('DbxInstaller.NativeMethods' -as [type])) {
+            Add-Type -Namespace DbxInstaller -Name NativeMethods -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);
+'@
+        }
+        $notified = [UIntPtr]::Zero
+        # HWND_BROADCAST (0xffff), WM_SETTINGCHANGE (0x1a), SMTO_ABORTIFHUNG (0x2).
+        # [Environment]::SetEnvironmentVariable sent this automatically; the raw
+        # registry write below has to do it itself or running apps never learn.
+        [void][DbxInstaller.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x1a, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$notified)
+    } catch {}
+}
+function Get-UpdatedUserPath([string]$Raw, [string]$Directory) {
+    # Returns the text to store, or nothing when $Directory is already listed.
+    # Works on the raw registry text, so %VAR% references stay unexpanded.
+    $target = $Directory.TrimEnd('\')
+    foreach ($entry in @($Raw -split ';')) {
+        $trimmed = $entry.Trim().TrimEnd('\')
+        if ($trimmed -eq $target) { return }
+        if ([Environment]::ExpandEnvironmentVariables($trimmed).TrimEnd('\') -eq $target) { return }
+    }
+    "$Directory;$Raw"
+}
 function Set-InstallPath([string]$Directory) {
     try {
-        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        if (($userPath -split ';' | ForEach-Object { $_.TrimEnd('\') }) -notcontains $Directory.TrimEnd('\')) {
-            [Environment]::SetEnvironmentVariable('Path', "$Directory;$userPath", 'User')
-        }
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+        try {
+            # Edit the raw value: GetEnvironmentVariable returns %VAR% references already
+            # expanded, and SetEnvironmentVariable writes REG_SZ, which froze references
+            # such as %JAVA_HOME%\bin and downgraded the value type.
+            $options = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+            $raw = [string]$key.GetValue('Path', '', $options)
+            $updated = Get-UpdatedUserPath $raw $Directory
+            if ($null -ne $updated) {
+                # Keep the value's existing type, e.g. REG_EXPAND_SZ.
+                $kind = [Microsoft.Win32.RegistryValueKind]::String
+                try { $kind = $key.GetValueKind('Path') } catch {}
+                $key.SetValue('Path', $updated, $kind)
+                Send-EnvironmentChangeNotification
+            }
+        } finally { $key.Dispose() }
         if (($env:Path -split ';') -notcontains $Directory) { $env:Path = "$Directory;$env:Path" }
     } catch { Write-Warning "Could not update user PATH. Client configs use the absolute path: $Directory" }
 }

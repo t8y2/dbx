@@ -185,6 +185,21 @@ try {
         $script:count++
         Write-Output 'PASS cleanup skips locked files and retries after release'
     }
+    # The installer edits the raw registry text: writing the expanded value back
+    # froze %VAR% references such as %JAVA_HOME%\bin.
+    $listed = Join-Path $testRoot 'PATH scenario'
+    $updated = Get-UpdatedUserPath '%JAVA_HOME%\bin;C:\Windows' $listed
+    Assert-True ($updated -eq "$listed;%JAVA_HOME%\bin;C:\Windows") 'Updated PATH expanded %VAR% references or changed other entries'
+    Assert-True ($null -eq (Get-UpdatedUserPath $updated $listed)) 'Updated PATH lists the directory twice'
+    $previousInstallerDir = [Environment]::GetEnvironmentVariable('DBX_TEST_INSTALLER_DIR', 'Process')
+    try {
+        $env:DBX_TEST_INSTALLER_DIR = "$listed\"
+        Assert-True ($null -eq (Get-UpdatedUserPath '%DBX_TEST_INSTALLER_DIR%;C:\Windows' $listed)) 'Updated PATH duplicated a variable-form directory'
+    } finally {
+        [Environment]::SetEnvironmentVariable('DBX_TEST_INSTALLER_DIR', $previousInstallerDir, 'Process')
+    }
+    $script:count++
+    Write-Output 'PASS user PATH keeps %VAR% references and lists the directory once'
     Write-Output "PowerShell installer scenarios passed: $script:count"
 } finally {
     Set-Variable HOME -Scope Global -Force -Value $originalHome

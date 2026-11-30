@@ -8032,7 +8032,7 @@ export default withEnglishFallback({
     title: "Operación peligrosa",
     message: "Esta sentencia SQL puede modificar o eliminar datos de forma irreversible. ¿Estás seguro de que deseas ejecutarla?",
     redisCommandMessage: "Este comando de Redis puede modificar datos y no se puede deshacer automáticamente. ¿Continuar?",
-    suppressFuturePrompts: "No volver a preguntar para SQL peligroso",
+    suppressFuturePrompts: "No volver a preguntar para SQL peligroso (todas las conexiones)",
     wrapLines: "Alternar ajuste de línea",
     copyFullText: "Copiar texto completo",
     previewTruncated: "Vista previa truncada: se omitieron {lines} líneas y {characters} caracteres. La copia incluye el texto completo.",

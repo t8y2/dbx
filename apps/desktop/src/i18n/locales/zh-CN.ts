@@ -8961,7 +8961,7 @@ export default withEnglishFallback({
     title: "危险操作",
     message: "此 SQL 语句可能不可逆地修改或删除数据，确认要执行吗？",
     redisCommandMessage: "此 Redis 命令可能会修改数据，且无法自动撤销，确认要继续吗？",
-    suppressFuturePrompts: "以后执行危险 SQL 不再提示",
+    suppressFuturePrompts: "以后执行危险 SQL 不再提示（所有连接）",
     wrapLines: "切换自动换行",
     copyFullText: "复制完整内容",
     previewTruncated: "预览已截断：省略 {lines} 行、{characters} 个字符。复制仍会包含完整内容。",

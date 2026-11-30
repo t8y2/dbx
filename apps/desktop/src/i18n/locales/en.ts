@@ -8998,7 +8998,7 @@ export default {
     title: "Dangerous Operation",
     message: "This SQL statement may modify or delete data irreversibly. Are you sure you want to execute it?",
     redisCommandMessage: "This Redis command may modify data and cannot be undone automatically. Continue?",
-    suppressFuturePrompts: "Do not ask again for dangerous SQL",
+    suppressFuturePrompts: "Do not ask again for dangerous SQL (all connections)",
     wrapLines: "Toggle word wrap",
     copyFullText: "Copy full text",
     previewTruncated: "Preview truncated: {characters} characters across {lines} lines omitted. Copy still includes the full text.",

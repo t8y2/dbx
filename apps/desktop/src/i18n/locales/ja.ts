@@ -8183,7 +8183,7 @@ export default withEnglishFallback({
     title: "危険な操作",
     message: "このSQL文はデータを不可逆的に変更または削除する可能性があります。実行してもよろしいですか？",
     redisCommandMessage: "このRedisコマンドはデータを変更する可能性があり、自動的には元に戻せません。続行しますか？",
-    suppressFuturePrompts: "危険なSQLの確認を今後表示しない",
+    suppressFuturePrompts: "危険なSQLの確認を今後表示しない（すべての接続）",
     wrapLines: "折り返し表示を切り替え",
     copyFullText: "全文をコピー",
     previewTruncated: "プレビューを省略しました: {lines} 行、{characters} 文字を省略。コピーには全文が含まれます。",

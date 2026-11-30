@@ -7161,7 +7161,7 @@ export default withEnglishFallback({
     title: "Aktualizacja zabezpieczeń danych",
     message: "Ta instrukcja SQL może nieodwracalnie zmodyfikować lub usunąć dane. Czy na pewno chcesz ją wykonać?",
     redisCommandMessage: "To polecenie Redis może zmodyfikować dane i nie można go automatycznie cofnąć. Kontynuować?",
-    suppressFuturePrompts: "Nie pytaj ponownie o niebezpieczny kod SQL",
+    suppressFuturePrompts: "Nie pytaj ponownie o niebezpieczny kod SQL (wszystkie połączenia)",
     wrapLines: "Przełącz zawijanie wierszy",
     copyFullText: "Kopiuj pełny tekst",
     previewTruncated: "Podgląd skrócony: pominięto {characters} znaków w {lines} wierszach. Kopiowanie obejmuje pełną treść.",

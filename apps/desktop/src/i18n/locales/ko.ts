@@ -7776,7 +7776,7 @@ export default withEnglishFallback({
     title: "위험한 작업",
     message: "이 SQL 구문은 데이터를 되돌릴 수 없게 수정하거나 삭제할 수 있습니다. 정말 실행하시겠습니까?",
     redisCommandMessage: "이 Redis 명령은 데이터를 수정할 수 있으며 자동으로 되돌릴 수 없습니다. 계속하시겠습니까?",
-    suppressFuturePrompts: "위험한 SQL에 대해 다시 묻지 않기",
+    suppressFuturePrompts: "위험한 SQL에 대해 다시 묻지 않기 (모든 연결)",
     wrapLines: "자동 줄바꿈 전환",
     copyFullText: "전체 텍스트 복사",
     previewTruncated: "미리보기가 잘렸습니다: {characters}자, {lines}줄이 생략되었습니다. 복사에는 전체 텍스트가 포함됩니다.",

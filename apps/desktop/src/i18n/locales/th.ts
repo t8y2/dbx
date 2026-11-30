@@ -9548,7 +9548,7 @@ export default withEnglishFallback({
     title: "Operation อันตราย",
     message: "SQL Statement นี้อาจแก้ไขหรือลบข้อมูลอย่างย้อนกลับไม่ได้ คุณแน่ใจหรือไม่ว่าต้องการเรียกใช้",
     redisCommandMessage: "Redis Command นี้อาจแก้ไขข้อมูลและย้อนกลับอัตโนมัติไม่ได้ ดำเนินการต่อหรือไม่",
-    suppressFuturePrompts: "ไม่ต้องถามอีกสำหรับ SQL อันตราย",
+    suppressFuturePrompts: "ไม่ต้องถามอีกสำหรับ SQL อันตราย (ทุกการเชื่อมต่อ)",
     wrapLines: "สลับการตัดบรรทัด",
     copyFullText: "คัดลอก Text ทั้งหมด",
     previewTruncated: "ตัวอย่างถูกตัด: ละเว้น {characters} อักขระใน {lines} บรรทัด การคัดลอกยังรวม Text ทั้งหมด",

@@ -314,6 +314,62 @@ describe("EditorToolbar mount contract", () => {
     host.remove();
   });
 
+  it("emits toolbarExecuteScript when clicking the execute script button", async () => {
+    const connectionStore = useConnectionStore();
+    connectionStore.connections = [
+      {
+        id: "conn-1",
+        name: "conn",
+        db_type: "mysql",
+        color: "",
+      } as never,
+    ];
+
+    const host = createHost();
+    const onToolbarExecuteScript = vi.fn();
+    const app = createApp(EditorToolbar, {
+      activeTab: {
+        id: "tab-1",
+        title: "SQL",
+        connectionId: "conn-1",
+        database: "db",
+        sql: "BEGIN\n  NULL;\nEND;",
+        mode: "query",
+        isExecuting: false,
+        isCancelling: false,
+        isExplaining: false,
+      },
+      activeConnection: connectionStore.getConfig("conn-1"),
+      hasExecutableSql: true,
+      executableSqlMayContainDml: false,
+      explainMode: "explain",
+      blockDangerousRedisCommands: false,
+      sqlKeywordCase: "preserve",
+      databaseRequiredSignal: 0,
+      autoCommit: true,
+      txnSessionId: undefined,
+      txnAutoRolledBack: false,
+      txnPossiblyDirty: false,
+      stickyProvenReadOnlyState: false,
+      onToolbarExecuteScript,
+    });
+    app.use(pinia);
+    app.use(i18n);
+    app.mount(host);
+    await nextTick();
+
+    const scriptButton = host.querySelector<HTMLButtonElement>('button[aria-label="toolbar.executeScript"]');
+    expect(scriptButton).not.toBeNull();
+    scriptButton!.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
+    await nextTick();
+
+    expect(onToolbarExecuteScript).toHaveBeenCalledTimes(1);
+    expect(onToolbarExecuteScript.mock.calls[0]?.[0]).toBe("pointer");
+
+    app.unmount();
+    host.remove();
+  });
+
   it("keeps the manually selected SQL from pointer-down through toolbar execution", async () => {
     const connectionStore = useConnectionStore();
     connectionStore.connections = [

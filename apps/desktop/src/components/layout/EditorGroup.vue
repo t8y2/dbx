@@ -265,6 +265,7 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
         @execute-pointer-down="toolbar.captureExecutionSnapshot(activeTab.id)"
         @toolbar-execute="toolbar.toolbarExecute($event, activeTab.id)"
         @toolbar-execute-all="toolbar.toolbarExecuteAll($event, activeTab.id)"
+        @toolbar-execute-script="toolbar.toolbarExecuteScript($event, activeTab.id)"
         @toolbar-execute-in-new-result-tab="toolbar.toolbarExecuteInNewResultTab($event, activeTab.id)"
         @multi-execute="toolbar.multiExecute()"
         @preview-changes="activeTab && toolbar.previewChanges(activeTab.id)"

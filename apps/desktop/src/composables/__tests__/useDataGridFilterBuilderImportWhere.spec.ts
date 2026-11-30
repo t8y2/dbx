@@ -45,6 +45,16 @@ describe("useDataGridFilterBuilder imports the typed WHERE on open (#15320)", ()
     expect(builder.rules.value[0]!.columnName).toBe("name");
   });
 
+  it("replaces stale rows on explicit WHERE submission", () => {
+    const builder = createBuilder("task_id = 100234 AND name = 'abc'");
+    builder.addRule({ columnName: "task_id", mode: "equals", rawValue: "50" });
+    expect(builder.importTypedWhere(true)).toBe(true);
+    expect(builder.rules.value.map(({ columnName, rawValue }) => [columnName, rawValue])).toEqual([
+      ["task_id", "100234"],
+      ["name", "'abc'"],
+    ]);
+  });
+
   it("opens with the default blank rule when nothing can be imported", async () => {
     const builder = createBuilder("COUNT(*) > 1", true);
     builder.open.value = true;

@@ -14,6 +14,7 @@ export type DataGridStructuredFilterCacheState = {
   manualWhereInput: string;
   rules: DataGridStructuredFilterRule[];
   appliedWhereInput: string;
+  rulesRepresentManualWhere?: boolean;
   serverColumnFilters: Record<number, DataGridCachedServerColumnFilter>;
 };
 
@@ -108,6 +109,7 @@ function sanitizeState(value: unknown): DataGridStructuredFilterCacheState | und
     manualWhereInput: state.manualWhereInput,
     rules,
     appliedWhereInput: state.appliedWhereInput,
+    ...(state.rulesRepresentManualWhere === true ? { rulesRepresentManualWhere: true } : {}),
     serverColumnFilters,
   };
 }

@@ -146,6 +146,30 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parseOn(cased, "NAME = 'x'")).toBeNull();
   });
 
+  it.each(["status='pending' AND amount>=100", "WHERE (status='pending' AND amount>=100)", "((`status` = 'pending') AND (`amount` >= 100))"])("accepts the same two rules in %s", (text) => {
+    expect(parse(text)?.map(({ columnName, mode, rawValue }) => [columnName, mode, rawValue])).toEqual([
+      ["status", "equals", "'pending'"],
+      ["amount", "greater-than-or-equal", "100"],
+    ]);
+  });
+
+  it("preserves operator grouping and never splits inside a column name", () => {
+    expect(parse("amount=1 AND (amount=2 OR amount=3)")).toBeNull();
+    expect(parseDataGridWhereCondition("vendor=1 AND amount<=2", ["vendor", "amount"])?.map(({ columnName, mode }) => [columnName, mode])).toEqual([
+      ["vendor", "equals"],
+      ["amount", "less-than-or-equal"],
+    ]);
+  });
+
+  it("leaves comparisons that would rebuild with a different literal type in WHERE", () => {
+    const options = { columnTypes: ["varchar(100)", "int"], databaseType: "mysql" as const };
+    expect(parseDataGridWhereCondition("name = 1", ["name", "task_id"], options)).toBeNull();
+    expect(parseDataGridWhereCondition("task_id = '1'", ["name", "task_id"], options)).toBeNull();
+    expect(parseDataGridWhereCondition("name IN ('pending', 1)", ["name", "task_id"], options)).toBeNull();
+    expect(parseDataGridWhereCondition("name='pending' AND task_id>=1", ["name", "task_id"], options)).toHaveLength(2);
+    expect(parseDataGridWhereCondition("task_id>=1", ["task_id"], { databaseType: "clickhouse", columnTypes: ["UInt64"] })).toHaveLength(1);
+  });
+
   it("rejects anything it cannot represent conservatively", () => {
     expect(parse("")).toBeNull();
     expect(parse("   ")).toBeNull();

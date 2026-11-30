@@ -79,6 +79,7 @@ export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOption
   const open = ref(false);
   const columnSearch = ref("");
   const appliedWhereInput = ref("");
+  const importedWhereInput = ref<string>();
   const filteredColumns = computed(() => {
     const query = columnSearch.value.trim();
     const comments = toValue(options.commentByColumn);
@@ -137,12 +138,15 @@ export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOption
     return rules.value.every((rule) => !rule.columnName && !rule.rawValue && !rule.rawEndValue && !rule.disabled);
   }
 
-  function importTypedWhere() {
-    if (!options.importFromWhere || !rulesArePristine()) return;
+  function importTypedWhere(replaceRules = false): boolean {
+    if (!options.importFromWhere || (!replaceRules && !rulesArePristine())) return false;
     const where = toValue(options.currentWhere)?.trim() ?? "";
-    if (!where) return;
+    if (!where) return false;
     const parsed = options.importFromWhere(where, toValue(options.columns));
-    if (parsed?.length) rules.value = parsed;
+    if (!parsed?.length) return false;
+    importedWhereInput.value = where;
+    rules.value = parsed;
+    return true;
   }
 
   watch(open, (value) => {
@@ -150,7 +154,7 @@ export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOption
       columnSearch.value = "";
       return;
     }
-    importTypedWhere();
+    if (!appliedWhereInput.value) importTypedWhere();
   });
   watch(
     () => [...toValue(options.columns)],
@@ -160,5 +164,5 @@ export function useDataGridFilterBuilder(options: UseDataGridFilterBuilderOption
     },
   );
 
-  return { rules, open, columnSearch, appliedWhereInput, filteredColumns, activeCount, defaultRule, ensureRule, addRule, removeRule, updateRule, enableOnlyRule, moveRule, reset, buildWhere, apply, importTypedWhere };
+  return { rules, open, columnSearch, appliedWhereInput, filteredColumns, activeCount, defaultRule, ensureRule, addRule, removeRule, updateRule, enableOnlyRule, moveRule, reset, buildWhere, apply, importTypedWhere, importedWhereInput };
 }

@@ -3134,6 +3134,7 @@ pub fn run() {
             commands::mongo_cmd::mongo_list_collections,
             commands::vector_cmd::vector_collection_detail,
             commands::mongo_cmd::mongo_create_database,
+            commands::mongo_cmd::mongo_create_collection,
             commands::mongo_cmd::mongo_drop_database,
             commands::mongo_cmd::mongo_drop_collection,
             commands::vector_cmd::vector_drop_database,

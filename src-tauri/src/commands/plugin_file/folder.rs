@@ -12,8 +12,8 @@
 //! ancestor so symlinks inside the grant cannot escape it.
 
 use std::collections::HashMap;
-use std::fs::{create_dir_all, read_dir, read_to_string, File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::fs::{create_dir_all, read_dir, File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -24,6 +24,18 @@ use super::PluginFileState;
 /// Bounds the synchronous expansion walk, matching the drop-folder cap.
 const MAX_FOLDER_ENTRIES: usize = 2000;
 const MAX_FOLDER_DEPTH: usize = 8;
+/// Hard bound on the entries one directory may contribute to a scan, so a
+/// directory with millions of children cannot exhaust memory before the
+/// response cap applies.
+const MAX_DIR_CHILDREN: usize = 2000;
+/// Hard bound on the total entries inspected by one listing call, including
+/// entries that are filtered out or skipped, which keeps worst-case walk time
+/// bounded as a directory tree grows.
+const MAX_FOLDER_SCAN_ENTRIES: usize = 10_000;
+/// Ceiling for one `folderWriteBinary` request expressed as base64 characters,
+/// matching the bridge validator and the documented contract (8 MiB of base64,
+/// about 6 MiB of file bytes). Larger files must be chunked with `offset`.
+pub(super) const MAX_FOLDER_BINARY_BASE64_BYTES: usize = 8 * 1024 * 1024;
 /// Per-plugin record of recently granted project folders, stored as
 /// `plugin-data/<plugin-id>/recent-folders.json`. Only canonical paths that the
 /// user confirmed in the native picker are recorded; plugins see the opaque
@@ -589,6 +601,82 @@ fn resolve_relative(canonical_root: &Path, relative: &str) -> Result<PathBuf, St
     }
 }
 
+/// Opens `relative` under the frozen grant root without following a symbolic
+/// link at any component.
+///
+/// Unix walks the path with `openat` from a descriptor on the root, so a
+/// component swapped for a link between validation and the operation can no
+/// longer redirect it outside the grant. Other platforms open the resolved
+/// path and require the file identity to match the one validated first, which
+/// is the equivalent revalidation available without `openat`.
+#[cfg(unix)]
+fn open_under_root(root: &Path, relative: &str, want_dir: bool) -> Result<File, String> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let parts: Vec<&str> = relative.split('/').filter(|part| !part.is_empty()).collect();
+    let mut current = File::open(root).map_err(|_| "granted folder is no longer accessible".to_string())?;
+    if parts.is_empty() {
+        return if want_dir { Ok(current) } else { Err("path is not a file".to_string()) };
+    }
+    for (index, part) in parts.iter().enumerate() {
+        let name = std::ffi::CString::new(*part).map_err(|_| "invalid path component".to_string())?;
+        let last = index + 1 == parts.len();
+        let mut flags = ::libc::O_RDONLY | ::libc::O_NOFOLLOW | ::libc::O_CLOEXEC;
+        if !last || want_dir {
+            flags |= ::libc::O_DIRECTORY;
+        }
+        // SAFETY: `current` owns a live descriptor and `name` is NUL-terminated,
+        // so openat only reads them; a fresh owned descriptor is returned on
+        // success and closed together with `current` on failure.
+        let fd = unsafe { ::libc::openat(current.as_raw_fd(), name.as_ptr(), flags) };
+        if fd < 0 {
+            log::warn!("plugin folder: refusing to cross a link while opening a grant entry");
+            return Err("path crosses a symbolic link inside the grant".to_string());
+        }
+        // SAFETY: `fd` was just returned by openat and is owned by this scope.
+        current = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(current)
+}
+
+#[cfg(not(unix))]
+fn open_under_root(root: &Path, relative: &str, want_dir: bool) -> Result<File, String> {
+    let absolute = resolve_relative(root, relative)?;
+    let meta = std::fs::symlink_metadata(&absolute).map_err(|_| "cannot inspect path".to_string())?;
+    if meta.file_type().is_symlink() {
+        return Err("path crosses a symbolic link inside the grant".to_string());
+    }
+    if want_dir != meta.is_dir() {
+        return Err(if want_dir { "path is not a directory" } else { "path is not a file" }.to_string());
+    }
+    let file = File::open(&absolute).map_err(|_| "cannot open grant entry".to_string())?;
+    let opened = file.metadata().map_err(|_| "cannot stat path".to_string())?;
+    if identity_from(&meta) != identity_from(&opened) {
+        log::warn!("plugin folder: entry changed between validation and open");
+        return Err("path was replaced while opening".to_string());
+    }
+    Ok(file)
+}
+
+/// True when the directory behind `path` is gone, became a link, or no longer
+/// matches the identity captured before it was scanned.
+fn directory_identity_changed(path: &Path, expected: DirIdentity) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta.file_type().is_symlink() || !meta.is_dir() || identity_from(&meta) != expected,
+        Err(_) => true,
+    }
+}
+
+/// Validates the base64 length of one `folderWriteBinary` request against the
+/// documented single-request ceiling, so the bridge and the backend reject the
+/// same boundary instead of disagreeing by a factor of two.
+pub(super) fn check_folder_binary_payload(base64_len: usize) -> Result<(), String> {
+    if base64_len > MAX_FOLDER_BINARY_BASE64_BYTES {
+        return Err("binary payload exceeds the folder write limit".to_string());
+    }
+    Ok(())
+}
+
 /// Recursively lists entries under a granted folder handle. Dot-entries are
 /// skipped (same policy as drop expansion) and ordering is deterministic.
 pub(super) fn folder_list(
@@ -611,9 +699,12 @@ pub(super) fn folder_list(
     if !start.is_dir() {
         return Err("subpath is not a directory".to_string());
     }
+    let start_relative =
+        start.strip_prefix(&canonical_root).map(|path| path.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     let mut entries = Vec::new();
     let mut truncated = false;
-    walk_dir(&start, &canonical_root, 0, &mut entries, &mut truncated, extensions)?;
+    let mut scanned = 0usize;
+    walk_dir(&canonical_root, &start_relative, 0, &mut entries, &mut truncated, extensions, &mut scanned)?;
     // read-only has no effect on listing, but keep the contract explicit.
     let _ = read_only;
     Ok(FolderListResult { entries, truncated })
@@ -621,21 +712,39 @@ pub(super) fn folder_list(
 
 /// Depth-first walk; directory entries are emitted before their children so
 /// the plugin can rebuild the tree from a flat list.
+///
+/// Each directory is anchored by descriptor before it is read and re-checked
+/// afterwards: if it was swapped for a link during the scan the whole batch is
+/// dropped, so entries outside the grant are never returned. Per-directory and
+/// total scan counters keep both memory and time bounded on huge trees.
 fn walk_dir(
-    dir: &Path,
     root: &Path,
+    relative: &str,
     depth: usize,
     out: &mut Vec<FolderEntry>,
     truncated: &mut bool,
     extensions: Option<&[String]>,
+    scanned: &mut usize,
 ) -> Result<(), String> {
     if depth > MAX_FOLDER_DEPTH {
         *truncated = true;
         return Ok(());
     }
-    let read = read_dir(dir).map_err(|_| "cannot list directory".to_string())?;
+    let dir_handle = open_under_root(root, relative, true)?;
+    let expected = identity_from(&dir_handle.metadata().map_err(|_| "cannot stat directory".to_string())?);
+    let absolute = if relative.is_empty() {
+        root.to_path_buf()
+    } else {
+        root.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR))
+    };
+    let read = read_dir(&absolute).map_err(|_| "cannot list directory".to_string())?;
     let mut children: Vec<std::fs::DirEntry> = Vec::new();
     for entry in read {
+        if *scanned >= MAX_FOLDER_SCAN_ENTRIES || children.len() >= MAX_DIR_CHILDREN {
+            *truncated = true;
+            break;
+        }
+        *scanned += 1;
         let entry = entry.map_err(|_| "cannot read directory entry".to_string())?;
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
@@ -645,9 +754,14 @@ fn walk_dir(
         }
         children.push(entry);
     }
+    if directory_identity_changed(&absolute, expected) {
+        log::warn!("plugin folder: directory changed while it was being listed");
+        *truncated = true;
+        return Ok(());
+    }
     children.sort_by_key(|entry| entry.file_name());
     for entry in children {
-        if out.len() >= MAX_FOLDER_ENTRIES {
+        if out.len() >= MAX_FOLDER_ENTRIES || *scanned >= MAX_FOLDER_SCAN_ENTRIES {
             *truncated = true;
             return Ok(());
         }
@@ -664,14 +778,16 @@ fn walk_dir(
             continue;
         };
         let name = entry.file_name().to_string_lossy().into_owned();
-        let relative_path = entry
-            .path()
-            .strip_prefix(root)
-            .map(|path| path.to_string_lossy().replace('\\', "/"))
-            .unwrap_or_else(|_| name.clone());
+        let child_relative = if relative.is_empty() { name.clone() } else { format!("{relative}/{name}") };
         if meta.is_dir() {
-            out.push(FolderEntry { name, relative_path, kind: "directory".to_string(), size: None, modified_at: None });
-            walk_dir(&entry.path(), root, depth + 1, out, truncated, extensions)?;
+            out.push(FolderEntry {
+                name,
+                relative_path: child_relative.clone(),
+                kind: "directory".to_string(),
+                size: None,
+                modified_at: None,
+            });
+            walk_dir(root, &child_relative, depth + 1, out, truncated, extensions, scanned)?;
         } else if meta.is_file() {
             if let Some(wanted) = extensions {
                 // Case-insensitive extension match on the path's extension.
@@ -688,7 +804,7 @@ fn walk_dir(
                 .map(|duration| duration.as_millis() as u64);
             out.push(FolderEntry {
                 name,
-                relative_path,
+                relative_path: child_relative,
                 kind: "file".to_string(),
                 size: Some(meta.len()),
                 modified_at,
@@ -699,26 +815,30 @@ fn walk_dir(
     Ok(())
 }
 
-/// Resolves a readable regular file inside the grant and returns it together
-/// with its metadata. Containment is validated before the path is handed back,
-/// so callers can gate a large read before loading any bytes.
-fn resolve_readable_file(
+/// Opens a readable regular file inside the grant without following links and
+/// returns it with its metadata, so callers can gate a large read before
+/// loading any bytes. The descriptor is anchored with `openat`, so a component
+/// replaced after validation cannot redirect the read outside the grant.
+fn open_readable_file(
     state: &PluginFileState,
     plugin_id: &str,
     folder_handle_id: &str,
     relative_path: &str,
-) -> Result<(PathBuf, std::fs::Metadata), String> {
+) -> Result<(File, std::fs::Metadata), String> {
     let canonical_root = {
         let folders = state.folders.lock().map_err(|_| "plugin folder registry poisoned".to_string())?;
         let open = lookup(&folders, plugin_id, folder_handle_id)?;
         check_root_unchanged(open)?
     };
-    let absolute = resolve_relative(&canonical_root, relative_path)?;
-    let meta = std::fs::metadata(&absolute).map_err(|_| "cannot stat file".to_string())?;
+    // Lexical validation runs first: absolute paths and `..` are rejected
+    // before any descriptor is requested.
+    join_under_root(&canonical_root, relative_path)?;
+    let file = open_under_root(&canonical_root, relative_path, false)?;
+    let meta = file.metadata().map_err(|_| "cannot stat file".to_string())?;
     if !meta.is_file() {
         return Err("path is not a file".to_string());
     }
-    Ok((absolute, meta))
+    Ok((file, meta))
 }
 
 /// Returns the byte size of a readable file without loading it, so the command
@@ -729,7 +849,7 @@ pub(super) fn folder_file_size(
     folder_handle_id: &str,
     relative_path: &str,
 ) -> Result<u64, String> {
-    Ok(resolve_readable_file(state, plugin_id, folder_handle_id, relative_path)?.1.len())
+    Ok(open_readable_file(state, plugin_id, folder_handle_id, relative_path)?.1.len())
 }
 
 /// Reads a file inside a granted folder as UTF-8 text.
@@ -739,8 +859,10 @@ pub(super) fn folder_read_text(
     folder_handle_id: &str,
     relative_path: &str,
 ) -> Result<String, String> {
-    let (absolute, _) = resolve_readable_file(state, plugin_id, folder_handle_id, relative_path)?;
-    read_to_string(&absolute).map_err(|_| "cannot read file".to_string())
+    let (mut file, _) = open_readable_file(state, plugin_id, folder_handle_id, relative_path)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text).map_err(|_| "cannot read file".to_string())?;
+    Ok(text)
 }
 
 /// Reads a file inside a granted folder as raw bytes. The command layer asks
@@ -751,8 +873,10 @@ pub(super) fn folder_read_binary(
     folder_handle_id: &str,
     relative_path: &str,
 ) -> Result<Vec<u8>, String> {
-    let (absolute, _) = resolve_readable_file(state, plugin_id, folder_handle_id, relative_path)?;
-    std::fs::read(&absolute).map_err(|_| "cannot read file".to_string())
+    let (mut file, _) = open_readable_file(state, plugin_id, folder_handle_id, relative_path)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|_| "cannot read file".to_string())?;
+    Ok(bytes)
 }
 
 /// Resolves a file inside a granted folder to its canonical absolute path,
@@ -772,6 +896,11 @@ pub(super) fn folder_resolve_entry(
     if !absolute.exists() {
         return Err("path does not exist".to_string());
     }
+    // Anchor one last no-follow check at the moment the path is handed to the
+    // external opener. The opener re-opens by path, which is the residual
+    // boundary of an API that cannot pass a descriptor across processes.
+    #[cfg(unix)]
+    open_under_root(&canonical_root, relative_path, absolute.is_dir())?;
     Ok(absolute)
 }
 
@@ -1000,6 +1129,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A directory with more children than the per-directory bound must stop
+    /// scanning early instead of materialising every entry first.
+    #[test]
+    fn list_bounds_large_directory_scans() {
+        let dir = temp_dir("large-dir");
+        for index in 0..(MAX_DIR_CHILDREN + 500) {
+            std::fs::write(dir.join(format!("file-{index}.txt")), "x").unwrap();
+        }
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        let result = folder_list(&state, OWNER, &meta.folder_handle_id, None, None).unwrap();
+        assert!(result.truncated, "the scan reports truncation");
+        assert!(result.entries.len() <= MAX_DIR_CHILDREN);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The backend must reject exactly where the bridge validator and the
+    /// documentation draw the line: 8 MiB of base64, about 6 MiB of bytes.
+    #[test]
+    fn folder_binary_payload_limit_matches_the_documented_contract() {
+        assert!(check_folder_binary_payload(MAX_FOLDER_BINARY_BASE64_BYTES).is_ok());
+        assert!(check_folder_binary_payload(MAX_FOLDER_BINARY_BASE64_BYTES + 1).is_err());
+    }
+
     #[test]
     fn read_and_write_roundtrip() {
         let dir = temp_dir("rw");
@@ -1086,6 +1241,82 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_file(&outside);
+    }
+
+    /// The descriptor returned by `open_under_root` keeps pointing at the
+    /// consented file even when its parent is swapped for an outside link.
+    #[test]
+    #[cfg(unix)]
+    fn open_under_root_reads_the_anchor_after_parent_swap() {
+        use std::io::Read as _;
+
+        let dir = temp_dir("anchor");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/secret.txt"), "INSIDE").unwrap();
+        let outside = temp_dir("anchor-outside");
+        std::fs::write(outside.join("secret.txt"), "OUTSIDE").unwrap();
+
+        let mut file = open_under_root(&dir, "sub/secret.txt", false).unwrap();
+        std::fs::rename(dir.join("sub"), dir.join("sub-moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("sub")).unwrap();
+
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "INSIDE");
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// A process replacing a directory with an outside link while a read or a
+    /// listing runs must never surface outside content.
+    #[test]
+    #[cfg(unix)]
+    fn concurrent_directory_swap_never_leaks_outside_content() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let dir = temp_dir("swap-race");
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("sub/inside.txt"), "INSIDE").unwrap();
+        let outside = temp_dir("swap-race-outside");
+        std::fs::write(outside.join("secret.txt"), "OUTSIDE").unwrap();
+
+        let state = PluginFileState::default();
+        let meta = open_folder(&state, OWNER, &dir, SESSION, false).unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let stop = Arc::clone(&stop);
+            let dir = dir.clone();
+            let outside = outside.clone();
+            std::thread::spawn(move || {
+                let real = dir.join("sub");
+                let moved = dir.join("sub-real");
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = std::fs::rename(&real, &moved);
+                    let _ = std::os::unix::fs::symlink(&outside, &real);
+                    let _ = std::fs::remove_file(&real);
+                    let _ = std::fs::rename(&moved, &real);
+                }
+            })
+        };
+        for _ in 0..200 {
+            if let Ok(text) = folder_read_text(&state, OWNER, &meta.folder_handle_id, "sub/inside.txt") {
+                assert_eq!(text, "INSIDE", "a read must never surface outside content");
+            }
+            if let Ok(list) = folder_list(&state, OWNER, &meta.folder_handle_id, None, None) {
+                assert!(
+                    list.entries.iter().all(|entry| entry.name != "secret.txt"),
+                    "a listing must never surface outside entries"
+                );
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&outside);
     }
 
     #[test]

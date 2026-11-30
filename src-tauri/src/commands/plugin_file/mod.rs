@@ -723,10 +723,9 @@ pub async fn plugin_file_folder_write_binary(
     create: Option<bool>,
     offset: Option<u64>,
 ) -> Result<(), String> {
-    // Same payload ceiling as chunked file writes: base64 inflates by ~4/3.
-    if data_base64.len() > MAX_CHUNK_BYTES * 4 / 3 + 4 {
-        return Err("binary payload exceeds the folder write limit".to_string());
-    }
+    // One request matches the bridge validator and the documented 8 MiB base64
+    // ceiling; larger files arrive as offset chunks.
+    folder::check_folder_binary_payload(data_base64.len())?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data_base64.as_bytes())
         .map_err(|error| format!("invalid base64 payload: {error}"))?;

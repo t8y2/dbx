@@ -69,10 +69,25 @@ const settingsStore = useSettingsStore();
 const urlDialog = ref<InstanceType<typeof PluginOpenUrlDialog>>();
 const openAiConversation = inject(OPEN_PLUGIN_AI_CONVERSATION, undefined);
 const connectionEditor = inject(PLUGIN_CONNECTION_EDITOR, undefined);
-// Folder grants are owned by this workbench instance: the host tags every
-// directory handle it opens with this id and releases only that tag on close,
-// so a sibling workbench of the same plugin keeps its grants.
-const folderSessionId = uuid();
+// Folder grants are owned by one sandbox generation of this workbench: the
+// host tags every directory handle with the current session id, so closing a
+// workbench or rebuilding the iframe releases only that generation's grants
+// while sibling workbenches of the same plugin keep theirs.
+let folderSessionId = uuid();
+let folderSessionPluginId = props.plugin.manifest.id;
+let folderSessionActive = false;
+
+/** Releases the folder grants opened by the current sandbox generation. */
+function retireFolderSession() {
+  if (!folderSessionActive) return;
+  folderSessionActive = false;
+  if (!isTauriRuntime()) return;
+  const pluginId = folderSessionPluginId;
+  const sessionId = folderSessionId;
+  void tauriFileApi()
+    .then(({ closePluginSessionFolders }) => closePluginSessionFolders(pluginId, sessionId))
+    .catch(() => undefined);
+}
 // Per-plugin grant for `script-src 'unsafe-eval'`; flipping it rebuilds the
 // sandbox document (and must not reuse a doc cached under the other setting).
 const graphicsEngineEnabled = computed(() => isPluginGraphicsEngineEnabled(settingsStore.editorSettings.pluginGraphicsEngineIds, props.plugin.manifest.id));
@@ -844,6 +859,13 @@ async function savePluginFile(request: PluginSaveFileRequest, data: Uint8Array):
 
 async function loadWorkbench() {
   const generation = ++loadGeneration;
+  // A rebuild resets the iframe and may swap the plugin this component serves:
+  // retire the previous generation's folder grants before the new document
+  // opens its own, otherwise they would outlive their owner.
+  retireFolderSession();
+  folderSessionPluginId = props.plugin.manifest.id;
+  folderSessionId = uuid();
+  folderSessionActive = true;
   // An identity rebuild swaps the plugin this component serves; retire the
   // previous plugin's handles first or they would outlive their owner.
   disposeLocalFileHandles();
@@ -1020,14 +1042,9 @@ onBeforeUnmount(() => {
   void bridge?.requestWorkbenchClose(0).catch(() => undefined);
   bridge?.dispose();
   bridge = undefined;
-  // Folder grants created by this workbench are released here; grants opened by
-  // other workbenches of the same plugin stay valid.
-  if (isTauriRuntime()) {
-    const pluginId = props.plugin.manifest.id;
-    void tauriFileApi()
-      .then(({ closePluginSessionFolders }) => closePluginSessionFolders(pluginId, folderSessionId))
-      .catch(() => undefined);
-  }
+  // Folder grants created by this sandbox generation are released here; grants
+  // opened by other workbenches of the same plugin stay valid.
+  retireFolderSession();
   window.removeEventListener("message", onMessage);
   document.removeEventListener("dbx:tauri-file-drop", onHostFileDrop);
   disposeLocalFileHandles();

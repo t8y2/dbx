@@ -748,6 +748,10 @@ export class PluginHostBridge {
       if (request.method === "host.copyImage" && isRecord(request.params)) {
         const { dataBase64: _image, ...metadata } = request.params;
         enforcePayloadLimit(metadata);
+      } else if (request.method === "host.folderWriteBinary") {
+        // A folder binary request carries up to 8 MiB of base64, above the
+        // generic request cap but bounded by the same write-path ceiling.
+        enforcePayloadLimit(request.params, MAX_BRIDGE_BINARY_BYTES + 64 * 1024);
       } else enforcePayloadLimit(request.params);
       const result = await this.dispatch(request.method, request.params, request.data);
       this.respond(target, request.id, { result: result ?? null });
@@ -1165,7 +1169,7 @@ export class PluginHostBridge {
       if (!this.api.folderWriteBinary) throw new Error("Host folder writing is unavailable");
       // An offset is only used for chunked writes above the bridge limit; without one the whole file is replaced atomically.
       const offset = typeof input.offset === "number" && Number.isFinite(input.offset) && input.offset >= 0 ? input.offset : undefined;
-      return this.api.folderWriteBinary(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), requireBase64(input.dataBase64), { create: input.create !== false, offset });
+      return this.api.folderWriteBinary(this.plugin.manifest.id, requireHandleId(input.folderHandleId), requireString(input.relativePath), requireBase64(input.dataBase64, MAX_BRIDGE_BINARY_BYTES), { create: input.create !== false, offset });
     }
     if (method === "host.closeFolderHandle") {
       const input = requireRecord(params, "host.closeFolderHandle params");
@@ -2138,8 +2142,8 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function requireBase64(value: unknown): string {
-  if (typeof value !== "string" || value.length > MAX_BRIDGE_PAYLOAD_BYTES * 2 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error("Binary payload must be base64");
+function requireBase64(value: unknown, maxChars = MAX_BRIDGE_PAYLOAD_BYTES * 2): string {
+  if (typeof value !== "string" || value.length > maxChars || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error("Binary payload must be base64");
   return value;
 }
 
@@ -2152,10 +2156,10 @@ function requireSafeAssetPath(value: unknown): string {
   return value;
 }
 
-function enforcePayloadLimit(value: unknown): void {
+function enforcePayloadLimit(value: unknown, maxBytes = MAX_BRIDGE_PAYLOAD_BYTES): void {
   if (value === undefined) return;
   const bytes = new TextEncoder().encode(JSON.stringify(value)).byteLength;
-  if (bytes > MAX_BRIDGE_PAYLOAD_BYTES) throw new Error("Plugin bridge request is too large");
+  if (bytes > maxBytes) throw new Error("Plugin bridge request is too large");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

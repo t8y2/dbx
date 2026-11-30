@@ -150,6 +150,11 @@ const {
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
   confirmCloneMongoCollection,
+  showCreateMongoCollectionDialog,
+  createMongoCollectionName,
+  createMongoCollectionError,
+  createMongoCollectionLoading,
+  confirmCreateMongoCollection,
   showCreateMongoIndexDialog,
   showCreateMeilisearchIndexDialog,
   meilisearchCreateIndexUid,
@@ -430,6 +435,23 @@ watch(
         <Button :disabled="cloneMongoCollectionLoading || !cloneMongoCollectionName || cloneMongoCollectionName === node.label" @click="confirmCloneMongoCollection">
           <Loader2 v-if="cloneMongoCollectionLoading" class="mr-2 h-4 w-4 animate-spin" />
           {{ t("dangerDialog.confirm") }}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  <Dialog v-model:open="showCreateMongoCollectionDialog">
+    <DialogContent class="sm:max-w-[400px]">
+      <DialogHeader>
+        <DialogTitle>{{ t("contextMenu.createCollection") }}</DialogTitle>
+      </DialogHeader>
+      <Input v-model="createMongoCollectionName" :placeholder="t('contextMenu.createCollectionNamePlaceholder')" :disabled="createMongoCollectionLoading" @keydown.enter.prevent="confirmCreateMongoCollection" />
+      <p v-if="createMongoCollectionError" class="text-sm text-destructive">{{ createMongoCollectionError }}</p>
+      <DialogFooter>
+        <Button variant="outline" :disabled="createMongoCollectionLoading" @click="showCreateMongoCollectionDialog = false">{{ t("dangerDialog.cancel") }}</Button>
+        <Button :disabled="createMongoCollectionLoading || !createMongoCollectionName" @click="confirmCreateMongoCollection">
+          <Loader2 v-if="createMongoCollectionLoading" class="mr-2 h-4 w-4 animate-spin" />
+          {{ t("contextMenu.createCollection") }}
         </Button>
       </DialogFooter>
     </DialogContent>

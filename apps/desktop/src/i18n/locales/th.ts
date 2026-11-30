@@ -664,7 +664,7 @@ export default withEnglishFallback({
     continueOnError: "ดำเนินการต่อเมื่อเกิดข้อผิดพลาด",
     phasePreparing: "กำลังเตรียมออบเจ็กต์",
     phaseCollecting: "กำลังอ่านเมทาดาทา",
-    phaseGenerating: "กำลังสร้าง PDF",
+    phaseGenerating: "กำลังสร้างไฟล์",
     phaseSaving: "กำลังบันทึกไฟล์",
     warningCount: "คำเตือน {count} รายการ",
     alreadyRunning: "มีการส่งออกสำหรับการเชื่อมต่อนี้กำลังทำงานอยู่แล้ว",

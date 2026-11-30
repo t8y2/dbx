@@ -264,6 +264,15 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
     }));
   }
 
+  function ensureVisibleSyntaxDiagnostic(diagnostic: SqlSemanticDiagnostic, fullSql: string): SqlSemanticDiagnostic {
+    if (sqlTextSpanToRange(fullSql, diagnostic.span)) return diagnostic;
+    const requested = lineColumnToOffset(fullSql, { line: diagnostic.span.start_line - 1, column: diagnostic.span.start_column - 1 }) ?? fullSql.length;
+    const from = Math.max(0, Math.min(requested, fullSql.length - 1));
+    const start = sqlLineColumnAtOffset(fullSql, from);
+    const end = sqlLineColumnAtOffset(fullSql, from + 1);
+    return { ...diagnostic, span: { start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column } };
+  }
+
   function replaceSemanticDiagnosticsInRanges(next: SqlSemanticDiagnostic[], ranges: readonly { from: number; to: number }[], fullSql: string) {
     const doc = view.value?.state.doc;
     const retained = semanticDiagnostics.filter((diagnostic) => {
@@ -285,7 +294,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
                 result.syntax.map((diagnostic) => sqlSyntaxDiagnosticToSemantic(diagnostic, range.sql)),
                 range,
                 fullSql,
-              );
+              ).map((diagnostic) => ensureVisibleSyntaxDiagnostic(diagnostic, fullSql));
             }
             if (result.references) return result.references;
             throw result.parserError ?? new Error("Editor analysis returned neither references nor a parser error");
@@ -511,11 +520,16 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
         // (EOF and friends), so capture them before the keyword-recovery replay.
         await editorAnalysis.analyze(analysisSql).catch(() => undefined);
         const syntaxDiagnostics = editorAnalysis.syntaxDiagnostics();
+        const syntaxStartCount = nextDiagnostics.length;
         hasSyntaxDiagnostics = syntaxDiagnostics.length > 0;
         appendUniqueSqlSemanticDiagnostics(nextDiagnostics, syntaxDiagnostics);
         const { analysis, keywordDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, editorAnalysis.analyze);
         if (runId !== semanticDiagnosticRunId) return;
-        if (keywordDiagnostic && !hasSyntaxDiagnostics) appendUniqueSqlSemanticDiagnostics(nextDiagnostics, offsetSqlSemanticDiagnostics([keywordDiagnostic], range, sql));
+        if (keywordDiagnostic) {
+          nextDiagnostics.splice(syntaxStartCount);
+          appendUniqueSqlSemanticDiagnostics(nextDiagnostics, offsetSqlSemanticDiagnostics([keywordDiagnostic], range, sql));
+          hasSyntaxDiagnostics = true;
+        }
 
         const semanticCursor = Math.max(0, Math.min(currentView.state.selection.main.head - range.from, range.sql.length));
         const semanticModel =
@@ -660,6 +674,7 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
         const editorAnalysis = createEditorReferenceAnalysis({ ...range, sql: analysisSql }, sql, referenceDialect);
         await editorAnalysis.analyze(analysisSql).catch(() => undefined);
         const syntaxDiagnostics = editorAnalysis.syntaxDiagnostics();
+        const syntaxSpanStart = statementSpans.length;
         hasSyntaxDiagnostics = syntaxDiagnostics.length > 0;
         for (const diagnostic of syntaxDiagnostics) {
           const offsetRange = sqlTextSpanToRange(sql, diagnostic.span);
@@ -667,10 +682,12 @@ export function useQueryEditorDiagnostics(options: QueryEditorDiagnosticsOptions
         }
         const { analysis, keywordDiagnostic } = await analyzeSqlDiagnosticReferences(analysisSql, referenceDialect, editorAnalysis.analyze);
         if (currentView.state.doc !== doc) return [];
-        if (keywordDiagnostic && !hasSyntaxDiagnostics) {
+        if (keywordDiagnostic) {
+          statementSpans.splice(syntaxSpanStart);
           const [diagnostic] = offsetSqlSemanticDiagnostics([keywordDiagnostic], range, sql);
           const offsetRange = sqlTextSpanToRange(sql, diagnostic.span);
           if (offsetRange) statementSpans.push(offsetRange);
+          hasSyntaxDiagnostics = true;
         }
 
         const semanticCursor = Math.max(0, Math.min(currentView.state.selection.main.head - range.from, range.sql.length));

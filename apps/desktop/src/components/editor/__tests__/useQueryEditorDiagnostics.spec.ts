@@ -125,6 +125,38 @@ describe("QueryEditor diagnostic scheduling ownership", () => {
     expect(currentView.state.doc.toString()).toBe(sql);
   });
 
+  it("prefers a verified keyword repair over the generic parser diagnostic", async () => {
+    const sql = "SELECT * FRO rules WHERE rule_bod = 1";
+    const repaired = sql.replace("FRO", "FROM");
+    const referenceSpan = (text: string) => ({ start_line: 1, start_column: repaired.indexOf(text) + 1, end_line: 1, end_column: repaired.indexOf(text) + text.length });
+    analyzeEditor.mockImplementation(async (statement: string) => {
+      if (statement !== repaired) {
+        return {
+          parserError: "sql parser error: Expected: end of statement, found: rules at Line: 1, Column: 14",
+          syntax: [{ message: "Expected: end of statement, found: rules", severity: "error", span: { start_line: 1, start_column: 9, end_line: 1, end_column: 11 } }],
+        };
+      }
+      return { references: { tables: [{ name: "rules", span: referenceSpan("rules"), scope_id: 1 }], columns: [{ name: "rule_bod", span: referenceSpan("rule_bod"), scope_id: 1 }], scopes: [{ id: 1 }] }, syntax: [] };
+    });
+    const { buildSqlSemanticDiagnostics } = await vi.importActual<typeof import("@/lib/sql/semantic/diagnostics")>("@/lib/sql/semantic/diagnostics");
+    buildDiagnostics.mockImplementation(buildSqlSemanticDiagnostics);
+    const { diagnostics, currentView, metadata } = createHarness({ modelValue: sql });
+    Object.assign(metadata, { cachedTables: [{ name: "rules" }], cachedColumnsByTable: new Map([["rules", [{ name: "rule_body", dataType: "varchar" }]]]), loadedColumnsByTable: new Set(["rules"]) });
+    metadata.findExactSemanticDiagnosticTable.mockResolvedValue({ name: "rules" });
+    diagnostics.scheduleSemanticDiagnostics(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(diagnostics.diagnostics).toHaveLength(2);
+    expect(diagnostics.diagnostics.map((diagnostic) => diagnostic.message).filter((message) => message.includes("FRO → FROM"))).toHaveLength(1);
+    expect(diagnostics.diagnostics.filter((diagnostic) => diagnostic.message.startsWith("Expected:"))).toHaveLength(0);
+    expect(
+      diagnostics.diagnostics.map((diagnostic) => {
+        const range = sqlTextSpanToOffsetRange(sql, diagnostic.span)!;
+        return sql.slice(range.from, range.to);
+      }),
+    ).toEqual(["FRO", "rule_bod"]);
+    expect((await diagnostics.loadSqlUnknownObjectSpans(currentView)).map((span) => sql.slice(span.from, span.to))).toEqual(["FRO", "rule_bod"]);
+  });
+
   it("highlights a parser error even when no keyword repair can be verified", async () => {
     const sql = "SELECT * FROM rules WHERE )";
     analyze.mockRejectedValue(new Error(`sql parser error: Expected: an expression, found: ) at Line: 1, Column: ${sql.length}`));

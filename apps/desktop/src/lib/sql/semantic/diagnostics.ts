@@ -3,6 +3,7 @@ import { getSqlCompletionContext, isOraclePseudoColumnName, isOracleSystemValueN
 import { tokenizeSqlSemantic, tokenIsIdentifier } from "@/lib/sql/semantic/tokens";
 import { executableStatementRanges, keepsOracleStyleBlockTogether, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { DBX_TDENGINE_TBNAME_COLUMN, isTdengineStableTableType } from "@/lib/table/tableEditing";
+import { scalarPositionToUtf16Offset } from "@/lib/sql/errorPosition";
 import type { DatabaseType, SqlColumnReference, SqlGroupByViolation, SqlReferenceAnalysis, SqlReferenceScope, SqlTableReference, SqlTextSpan, SqlSyntaxDiagnostic } from "@/types/database";
 
 export interface SqlSemanticDiagnostic {
@@ -469,8 +470,27 @@ function offsetToLineColumn(sql: string, offset: number): { line: number; column
   const lastLine = lines[lines.length - 1] ?? "";
   return { line: lines.length, column: lastLine.length };
 }
+function syntaxSpanToUtf16(sql: string, span: SqlTextSpan): SqlTextSpan {
+  const start = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.start_line, span.start_column));
+  const end = utf16PositionAtOffset(sql, scalarPositionToUtf16Offset(sql, span.end_line, span.end_column));
+  return { start_line: start.line, start_column: start.column, end_line: end.line, end_column: end.column };
+}
+
+function utf16PositionAtOffset(sql: string, offset: number): { line: number; column: number } {
+  let line = 1;
+  let column = 1;
+  for (let index = 0; index < offset; index += 1) {
+    if (sql[index] === "\n") {
+      line += 1;
+      column = 1;
+    } else {
+      column += 1;
+    }
+  }
+  return { line, column };
+}
 export function sqlSyntaxDiagnosticToSemantic(diagnostic: SqlSyntaxDiagnostic, sql?: string): SqlSemanticDiagnostic {
-  const mapped: SqlSemanticDiagnostic = { message: diagnostic.message, span: diagnostic.span, severity: diagnostic.severity };
+  const mapped: SqlSemanticDiagnostic = { message: diagnostic.message, span: sql ? syntaxSpanToUtf16(sql, diagnostic.span) : diagnostic.span, severity: diagnostic.severity };
   if (!sql || sqlTextSpanToOffsetRange(sql, mapped.span)) return mapped;
   const lines = sql.split(/\r?\n/);
   const line = Math.max(1, Math.min(mapped.span.start_line, lines.length));

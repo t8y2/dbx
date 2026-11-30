@@ -18,6 +18,14 @@ describe("structured SQL syntax diagnostics", () => {
     expect(sqlTextSpanToOffsetRange("SELECT active AND", mapped.span)).toEqual({ from: 7, to: 10 });
   });
 
+  it("converts parser Unicode columns to editor UTF-16 offsets", () => {
+    const sql = "SELECT '😀' FROM rules WHERE id = AND id = 1";
+    const mapped = sqlSyntaxDiagnosticToSemantic({ message: "Expected: an expression, found: AND", severity: "error", span: { start_line: 1, start_column: 34, end_line: 1, end_column: 36 } }, sql);
+    const range = sqlTextSpanToOffsetRange(sql, mapped.span);
+    expect(range).not.toBeNull();
+    expect(sql.slice(range!.from, range!.to)).toBe("AND");
+  });
+
   it("keeps EOF visible where the legacy fallback produces no range", () => {
     const sql = "SELECT * FROM users WHERE id =";
     const legacy = buildSqlParserErrorDiagnostic(`sql parser error: Expected: an expression, found: EOF at Line: 1, Column: ${sql.length + 1}`, sql);

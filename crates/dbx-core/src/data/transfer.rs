@@ -2556,12 +2556,219 @@ fn validate_preexisting_target_columns(
 }
 
 fn transfer_key_columns(columns: &[db::ColumnInfo], db_type: &DatabaseType) -> Vec<String> {
-    let uses_unique_key_model = matches!(db_type, DatabaseType::Doris | DatabaseType::StarRocks);
+    let uses_unique_key_model = transfer_uses_unique_key_model(db_type);
     columns
         .iter()
         .filter(|column| column.is_primary_key || (uses_unique_key_model && column.is_unique))
         .map(|column| column.name.clone())
         .collect()
+}
+
+fn transfer_uses_unique_key_model(db_type: &DatabaseType) -> bool {
+    matches!(db_type, DatabaseType::Doris | DatabaseType::StarRocks)
+}
+
+/// Doris and StarRocks key columns as seen through the source column metadata.
+/// A `Mysql` connection saved with a Doris/StarRocks driver profile reports the
+/// same model, so the gate follows the profile as well as the database type.
+fn transfer_unique_key_columns(columns: &[db::ColumnInfo], db_type: &DatabaseType, doris_like: bool) -> Vec<String> {
+    if !doris_like {
+        return transfer_key_columns(columns, db_type);
+    }
+    columns
+        .iter()
+        .filter(|column| column.is_primary_key || column.is_unique)
+        .map(|column| column.name.clone())
+        .collect()
+}
+
+/// Picks the columns that give paging a stable order when the source column
+/// metadata does not expose Doris/StarRocks key columns: prefer the primary key
+/// index, then any unique index. Order matters because a composite key only
+/// orders rows deterministically as a whole.
+fn transfer_ordering_columns_from_indexes(indexes: &[db::IndexInfo]) -> Vec<String> {
+    indexes
+        .iter()
+        .find(|index| index.is_primary)
+        .or_else(|| indexes.iter().find(|index| index.is_unique))
+        .map(|index| index.columns.clone())
+        .unwrap_or_default()
+}
+
+/// DUPLICATE KEY and AGGREGATE KEY tables expose no index at all, so the read
+/// loop needs an order of its own: unordered `LIMIT/OFFSET` paging can visit one
+/// row on two pages and never read another, silently dropping rows (#15649).
+/// Ordering by every sortable column keeps page boundaries deterministic for the
+/// columns it can sort; rows that differ only in a skipped type (blob, bitmap,
+/// json...) can still tie, so this only narrows the window rather than closing it.
+fn transfer_fallback_order_columns(columns: &[db::ColumnInfo]) -> Vec<String> {
+    columns
+        .iter()
+        .filter(|column| transfer_column_is_sortable(&column.data_type))
+        .map(|column| column.name.clone())
+        .collect()
+}
+
+fn transfer_column_is_sortable(data_type: &str) -> bool {
+    if crate::types::is_opaque_aggregate_state_type(data_type) {
+        return false;
+    }
+    let data_type = data_type.trim().to_ascii_lowercase();
+    // Compare the base type so `varbinary` and `binary(16)` both read as binary
+    // and `string` is not mistaken for a `struct`.
+    let base = data_type.split('(').next().unwrap_or("").trim();
+    if base.ends_with("blob") || matches!(base, "binary" | "varbinary") {
+        return false;
+    }
+    ![
+        "bitmap",
+        "hll",
+        "percentile",
+        "quantile_state",
+        "agg_state",
+        "array",
+        "map",
+        "struct",
+        "json",
+        "variant",
+        "geometry",
+        "object",
+    ]
+    .iter()
+    .any(|needle| base.contains(needle))
+}
+
+/// The order a transfer read path pages with, plus whether it is provably
+/// unique. Keyset paging compares against the cursor, so it may only run on a
+/// unique order: a fallback over every sortable column can still tie on the
+/// columns it skipped (bitmap/array/json...), and a keyset seek would drop the
+/// rows that differ only there.
+#[derive(Clone)]
+struct TransferPagingOrder {
+    columns: Vec<String>,
+    unique: bool,
+}
+
+impl TransferPagingOrder {
+    fn none() -> Self {
+        Self { columns: Vec::new(), unique: false }
+    }
+}
+
+/// The order the transfer read path uses for one source table.
+///
+/// `ColumnInfo.is_unique` is shared with the target-side upsert key detection,
+/// so this never fills it: doing that made a Doris/StarRocks upsert target emit
+/// `INSERT ... ON DUPLICATE KEY UPDATE`, which neither engine supports. Index
+/// metadata is a paging-only input and must not leak into column metadata.
+fn transfer_paging_order_columns(
+    columns: &[db::ColumnInfo],
+    db_type: &DatabaseType,
+    doris_like: bool,
+    index_columns: Option<Vec<String>>,
+) -> TransferPagingOrder {
+    let key_columns = transfer_unique_key_columns(columns, db_type, doris_like);
+    if !key_columns.is_empty() {
+        return TransferPagingOrder { columns: key_columns, unique: true };
+    }
+    if !(doris_like || transfer_uses_unique_key_model(db_type)) {
+        return TransferPagingOrder::none();
+    }
+    // A composite unique index only orders rows uniquely as a whole: when the
+    // transfer does not read one of its columns the remaining prefix can tie, so
+    // it stays a usable `ORDER BY` but must not drive a keyset cursor.
+    let index_columns = index_columns.map(|index_columns| {
+        let total = index_columns.len();
+        let kept: Vec<String> =
+            index_columns.into_iter().filter(|name| columns.iter().any(|column| column.name == *name)).collect();
+        (kept, total)
+    });
+    match index_columns {
+        Some((index_columns, total)) if !index_columns.is_empty() => {
+            TransferPagingOrder { unique: index_columns.len() == total, columns: index_columns }
+        }
+        _ => TransferPagingOrder { columns: transfer_fallback_order_columns(columns), unique: false },
+    }
+}
+
+/// Resolves the paging order for one source table. Table-level inputs, so both
+/// read loops call it once per table, never per page.
+async fn transfer_paging_order_for_table(
+    state: &AppState,
+    connection_id: &str,
+    pool_key: &str,
+    catalog: Option<&str>,
+    database: &str,
+    table: &str,
+    columns: &[db::ColumnInfo],
+    db_type: &DatabaseType,
+) -> TransferPagingOrder {
+    let key_columns = transfer_unique_key_columns(columns, db_type, false);
+    if !key_columns.is_empty() {
+        return TransferPagingOrder { columns: key_columns, unique: true };
+    }
+    let (doris_like, starrocks) = {
+        let configs = state.configs.read().await;
+        match configs.get(connection_id) {
+            Some(config) => (
+                db::doris::is_profile(&config.db_type, config.driver_profile.as_deref()),
+                db::starrocks::is_profile(&config.db_type, config.driver_profile.as_deref()),
+            ),
+            None => (false, false),
+        }
+    };
+    if !(doris_like || starrocks || transfer_uses_unique_key_model(db_type)) {
+        return TransferPagingOrder::none();
+    }
+    let starrocks = starrocks || *db_type == DatabaseType::StarRocks;
+    // A built-in catalog name (`internal` / `default_catalog`) still addresses
+    // the internal namespace, so normalise it exactly like every other transfer
+    // entry point before deciding whether this is an external catalog.
+    let catalog = resolve_external_transfer_catalog(catalog, db_type);
+    let index_columns = read_transfer_index_order_columns(state, pool_key, catalog, database, table, starrocks).await;
+    let order = transfer_paging_order_columns(columns, db_type, doris_like || starrocks, index_columns);
+    if !order.unique && !order.columns.is_empty() {
+        log::warn!(
+            "[transfer] {database}.{table}: no unique paging order, ordering by {} sortable column(s); large tables pay a full sort per page and rows that differ only in a skipped column type can still tie",
+            order.columns.len()
+        );
+    }
+    order
+}
+
+/// Reads the Doris/StarRocks index metadata that `transfer_paging_order_columns`
+/// consumes. External catalogs address tables through the catalog, so an
+/// internal index lookup would read a same-named table in the internal
+/// namespace; skip it there and let the caller fall back to a column order.
+async fn read_transfer_index_order_columns(
+    state: &AppState,
+    pool_key: &str,
+    catalog: Option<&str>,
+    database: &str,
+    table: &str,
+    starrocks: bool,
+) -> Option<Vec<String>> {
+    if normalize_external_catalog_name(catalog).is_some() {
+        return None;
+    }
+    let pool_handle = state.pool_handle(pool_key).await;
+    let Some(PoolKind::Mysql(pool, _)) = pool_handle.as_ref() else {
+        return None;
+    };
+    let indexes = if starrocks {
+        db::starrocks::list_indexes(pool, database, table).await
+    } else {
+        db::doris::list_indexes(pool, database, table).await
+    };
+    match indexes {
+        Ok(indexes) => Some(transfer_ordering_columns_from_indexes(&indexes)),
+        Err(error) => {
+            log::warn!(
+                "[transfer] {table}: cannot read the Doris/StarRocks index metadata for ordered paging, falling back to a column order: {error}"
+            );
+            None
+        }
+    }
 }
 
 fn identity_insert_statement(table: &str, schema: &str, db_type: &DatabaseType, enabled: bool) -> String {
@@ -2979,12 +3186,32 @@ fn looks_like_numeric_literal(raw: &str) -> bool {
         || trimmed.parse::<f64>().is_ok_and(|value| value.is_finite())
 }
 
+fn is_mysql_bit_literal(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if let Some(bits) = trimmed.strip_prefix("0b").or_else(|| trimmed.strip_prefix("0B")) {
+        return !bits.is_empty() && bits.bytes().all(|byte| byte == b'0' || byte == b'1');
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 3
+        && (bytes[0] == b'b' || bytes[0] == b'B')
+        && bytes[1] == b'\''
+        && bytes[bytes.len() - 1] == b'\''
+        && bytes[2..bytes.len() - 1].iter().all(|byte| *byte == b'0' || *byte == b'1')
+}
+
 fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("NULL") {
         return "NULL".to_string();
     }
     if is_mysql_function_default(trimmed) {
+        return trimmed.to_string();
+    }
+    // OceanBase (MySQL mode) reports BIT defaults as native bit literals such as
+    // b'0'. Quoting them as strings produced a doubly escaped string literal,
+    // which MySQL rejects for a BIT column (#15604). Keep bit literal syntax
+    // for BIT columns; a string column with the same text still gets quoted.
+    if is_mysql_bit_type(data_type) && is_mysql_bit_literal(trimmed) {
         return trimmed.to_string();
     }
     if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
@@ -3362,6 +3589,7 @@ fn generate_postgres_foreign_key_ddl(
     statements
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn restore_postgres_table_schema_objects(
     state: &AppState,
     target_pool_key: &str,
@@ -3370,12 +3598,34 @@ async fn restore_postgres_table_schema_objects(
     target_schema: &str,
     source_indexes: &[db::IndexInfo],
     source_foreign_keys: &[db::ForeignKeyInfo],
+    rebuild: bool,
 ) -> Result<(), String> {
-    let index_if_not_exists = target_supports_if_not_exists_ddl(state, target_pool_key).await;
-    for statement in generate_postgres_index_ddl(source_indexes, target_table, target_schema, index_if_not_exists) {
-        execute_on_pool(state, target_pool_key, &statement)
-            .await
-            .map_err(|e| format!("Failed to create PostgreSQL index for {target_table}: {e}"))?;
+    let index_if_not_exists = !rebuild && target_supports_if_not_exists_ddl(state, target_pool_key).await;
+    for index in source_indexes {
+        let statements =
+            generate_postgres_index_ddl(std::slice::from_ref(index), target_table, target_schema, index_if_not_exists);
+        for (position, statement) in statements.into_iter().enumerate() {
+            if let Err(error) = execute_on_pool(state, target_pool_key, &statement).await {
+                // Native CREATE TABLE may have already created the constraint's
+                // index. Only accept the collision if the target table owns it.
+                if rebuild
+                    && position == 0
+                    && index.constraint_backed
+                    && postgres_duplicate_relation_error(&error, &index.name)
+                    && postgres_target_owns_constraint_index(
+                        state,
+                        target_pool_key,
+                        target_schema,
+                        target_table,
+                        &index.name,
+                    )
+                    .await
+                {
+                    continue;
+                }
+                return Err(format!("Failed to create PostgreSQL index for {target_table}: {error}"));
+            }
+        }
     }
     for statement in generate_postgres_foreign_key_ddl(source_foreign_keys, target_table, source_schema, target_schema)
     {
@@ -4032,7 +4282,12 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
             match db_type {
                 DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks => {
                     if column_type.is_some_and(is_mysql_bit_type) {
-                        format!("b'{}'", n)
+                        let s = n.to_string();
+                        if s == "0" || s == "1" {
+                            format!("b'{s}'")
+                        } else {
+                            s
+                        }
                     } else {
                         n.to_string()
                     }
@@ -4095,7 +4350,25 @@ pub fn escape_value_typed(val: &serde_json::Value, db_type: &DatabaseType, colum
                 DatabaseType::Mysql | DatabaseType::Doris | DatabaseType::StarRocks
                     if column_type.is_some_and(is_mysql_bit_type) =>
                 {
-                    format!("b'{escaped}'")
+                    let trimmed = s.trim();
+                    if trimmed.eq_ignore_ascii_case("true") {
+                        "b'1'".to_string()
+                    } else if trimmed.eq_ignore_ascii_case("false") {
+                        "b'0'".to_string()
+                    } else {
+                        let clean_bit_inner = trimmed
+                            .strip_prefix("b'")
+                            .or_else(|| trimmed.strip_prefix("B'"))
+                            .and_then(|stripped| stripped.strip_suffix('\''))
+                            .filter(|inner| {
+                                !inner.is_empty() && inner.bytes().all(|byte| byte == b'0' || byte == b'1')
+                            });
+                        if let Some(inner) = clean_bit_inner {
+                            format!("b'{inner}'")
+                        } else {
+                            format!("b'{escaped}'")
+                        }
+                    }
                 }
                 DatabaseType::SqlServer => format!("N'{escaped}'"),
                 _ => format!("'{escaped}'"),
@@ -6244,12 +6517,16 @@ const OPENGAUSS_ONLY_TABLE_STORAGE_OPTIONS: &[&str] = &[
 /// PostgreSQL connection profiled as openGauss/GaussDB reads its table DDL through that
 /// same function (`schema::opengauss_table_ddl`), so the profile counts exactly like the
 /// database type — the same grouping `is_opengauss_family_config` uses.
+fn is_opengauss_family_transfer_config(db_type: &DatabaseType, driver_profile: Option<&str>) -> bool {
+    matches!(db_type, DatabaseType::OpenGauss | DatabaseType::Gaussdb)
+        || matches!(driver_profile, Some("opengauss" | "gaussdb"))
+}
+
 fn source_ddl_carries_opengauss_table_options(
     source_db_type: &DatabaseType,
     source_driver_profile: Option<&str>,
 ) -> bool {
-    matches!(source_db_type, DatabaseType::OpenGauss | DatabaseType::Gaussdb)
-        || matches!(source_driver_profile, Some("opengauss" | "gaussdb"))
+    is_opengauss_family_transfer_config(source_db_type, source_driver_profile)
 }
 
 /// Targets that speak the openGauss dialect and therefore accept its table storage
@@ -8923,6 +9200,100 @@ async fn execute_transfer_create_table_ddl_on_pool(
         .map_err(|error| format!("{original_error}; retry without unsupported MySQL collations failed: {error}"))
 }
 
+/// Only a collision naming the relation in the CREATE TABLE head can be a
+/// concurrent table creation. A constraint or another statement in reused DDL
+/// can also produce PostgreSQL's duplicate-relation error.
+fn postgres_create_table_name_collision(statement: &str, error: &str, table: &str, schema: &str) -> bool {
+    let qualified = qualified_table(table, schema, &DatabaseType::Postgres, None);
+    let statement = statement.trim_start();
+    let is_target_create = ["CREATE TABLE ", "CREATE UNLOGGED TABLE "].iter().any(|prefix| {
+        let Some(head) = statement.get(..prefix.len()) else { return false };
+        if !head.eq_ignore_ascii_case(prefix) {
+            return false;
+        }
+        statement[prefix.len()..]
+            .trim_start()
+            .strip_prefix(&qualified)
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    });
+    if !is_target_create {
+        return false;
+    }
+
+    postgres_duplicate_relation_error(error, table)
+}
+
+fn postgres_duplicate_relation_error(error: &str, relation: &str) -> bool {
+    // The driver currently exposes server errors as rendered strings. Compare
+    // the whole relation name, with no assumptions about identifier suffixes.
+    let message = error.lines().next().unwrap_or(error);
+    let message = message.strip_prefix("ERROR: ").or_else(|| message.strip_prefix("错误: ")).unwrap_or(message);
+    [
+        format!("relation \"{relation}\" already exists"),
+        format!("关系 \"{relation}\" 已经存在"),
+        format!("关系 \"{relation}\" 已存在"),
+    ]
+    .iter()
+    .any(|expected| message.strip_prefix(expected).is_some_and(|rest| rest.is_empty() || rest == " (SQLSTATE 42P07)"))
+}
+
+async fn postgres_target_owns_constraint_index(
+    state: &AppState,
+    pool_key: &str,
+    schema: &str,
+    table: &str,
+    index: &str,
+) -> bool {
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid \
+         JOIN pg_catalog.pg_class t ON t.oid = i.indrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace \
+         JOIN pg_catalog.pg_constraint c ON c.conindid = i.indexrelid AND c.conrelid = i.indrelid \
+         WHERE n.nspname = COALESCE(NULLIF({}, ''), current_schema()) \
+           AND t.relname = {} AND idx.relname = {} AND c.contype IN ('p', 'u', 'x'))",
+        quote_string_literal(schema),
+        quote_string_literal(table),
+        quote_string_literal(index),
+    );
+    postgres_catalog_exists(state, pool_key, &sql).await
+}
+
+async fn postgres_catalog_exists(state: &AppState, pool_key: &str, sql: &str) -> bool {
+    execute_read_on_pool(state, pool_key, sql).await.is_ok_and(|result| {
+        result.rows.first().and_then(|row| row.first()).and_then(serde_json::Value::as_bool) == Some(true)
+    })
+}
+
+async fn execute_postgres_transfer_create_table(
+    state: &AppState,
+    pool_key: &str,
+    ddl: &str,
+    table: &str,
+    schema: &str,
+    rebuild: bool,
+) -> Result<bool, String> {
+    for statement in transfer_ddl_statements(ddl, &DatabaseType::Postgres) {
+        if let Err(error) = execute_on_pool(state, pool_key, &statement).await {
+            if !rebuild && postgres_create_table_name_collision(&statement, &error, table, schema) {
+                let sql = format!(
+                    "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c \
+                     JOIN pg_catalog.pg_namespace n ON c.relnamespace = n.oid \
+                     WHERE n.nspname = COALESCE(NULLIF({}, ''), current_schema()) \
+                       AND c.relname = {} AND c.relkind IN ('r', 'p'))",
+                    quote_string_literal(schema),
+                    quote_string_literal(table),
+                );
+                if postgres_catalog_exists(state, pool_key, &sql).await {
+                    return Ok(false);
+                }
+            }
+            return Err(format!("Failed to create table: {error}"));
+        }
+    }
+    Ok(true)
+}
+
 fn transfer_table_already_exists_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
     lower.contains("already exists")
@@ -9607,8 +9978,13 @@ pub async fn get_columns_for_transfer(
         }
         PoolKind::Postgres(p) => {
             let p = p.clone();
-            let db_type = get_db_type(state, connection_id).await.ok();
-            if matches!(db_type, Some(DatabaseType::OpenGauss | DatabaseType::Gaussdb)) {
+            let is_opengauss_family = {
+                let configs = state.configs.read().await;
+                configs.get(connection_id).is_some_and(|config| {
+                    is_opengauss_family_transfer_config(&config.db_type, config.driver_profile.as_deref())
+                })
+            };
+            if is_opengauss_family {
                 db::postgres::get_columns_compat_first(&p, &schema, &table).await
             } else {
                 db::postgres::get_columns(&p, &schema, &table).await
@@ -12148,6 +12524,8 @@ where
     // every previously read row (quadratic in table size).
     let mut keyset_cursor: Vec<serde_json::Value> = Vec::new();
     let mut keyset_usable = true;
+    // Table-level paging order, resolved on the first page and reused after.
+    let mut paging_order_cache: Option<TransferPagingOrder> = None;
 
     loop {
         if is_cancelled(&request.transfer_id).await {
@@ -12190,8 +12568,26 @@ where
             )
             .await?;
             let col_names = columns.iter().map(|column| column.name.clone()).collect::<Vec<_>>();
-            let primary_key_columns = transfer_key_columns(&columns, source_db_type);
-            let keyset_indexes = if keyset_usable {
+            let paging_order = match paging_order_cache.as_ref() {
+                Some(paging_order) => paging_order.clone(),
+                None => {
+                    let paging_order = transfer_paging_order_for_table(
+                        state,
+                        &request.source_connection_id,
+                        source_pool_key,
+                        request.source_catalog.as_deref(),
+                        &request.source_database,
+                        table,
+                        &columns,
+                        source_db_type,
+                    )
+                    .await;
+                    paging_order_cache = Some(paging_order.clone());
+                    paging_order
+                }
+            };
+            let primary_key_columns = paging_order.columns.clone();
+            let keyset_indexes = if keyset_usable && paging_order.unique {
                 transfer_keyset_column_indexes(&columns, &primary_key_columns, source_db_type)
             } else {
                 None
@@ -13278,11 +13674,23 @@ async fn create_transfer_target_table(
     };
     let deferred_fk_alters = prepared.deferred_fk_alters;
     log::info!("[transfer] creating target table: {}", ddl.chars().take(200).collect::<String>());
-    let target_table_created = transfer_create_table_created(
-        execute_transfer_create_table_ddl_on_pool(state, target_pool_key, &ddl, target_db_type, reused_source_ddl)
-            .await,
-        "Failed to create table",
-    )?;
+    let target_table_created = if *target_db_type == DatabaseType::Postgres {
+        execute_postgres_transfer_create_table(
+            state,
+            target_pool_key,
+            &ddl,
+            target_table,
+            &request.target_schema,
+            request.drop_target_before_create,
+        )
+        .await?
+    } else {
+        transfer_create_table_created(
+            execute_transfer_create_table_ddl_on_pool(state, target_pool_key, &ddl, target_db_type, reused_source_ddl)
+                .await,
+            "Failed to create table",
+        )?
+    };
     if target_table_created {
         pending_fk_alters.extend(deferred_fk_alters.into_iter().map(|statement| (target_table.to_string(), statement)));
         let comment_stmts = generate_comment_ddl_with_column_quoting(
@@ -13534,7 +13942,23 @@ where
             .map(|column| columns.iter().position(|c| c.name == column.name).map(|index| types[index].clone()))
             .collect();
     }
-    let primary_key_columns = transfer_key_columns(&writable_columns, source_db_type);
+    // Resolved once per table: the index metadata lookup must not run per page.
+    let paging_order = if should_copy_data(&request.content) {
+        transfer_paging_order_for_table(
+            state,
+            &request.source_connection_id,
+            source_pool_key,
+            request.source_catalog.as_deref(),
+            &request.source_database,
+            table,
+            &writable_columns,
+            source_db_type,
+        )
+        .await
+    } else {
+        TransferPagingOrder::none()
+    };
+    let primary_key_columns = paging_order.columns.clone();
     if should_copy_data(&request.content) {
         log::info!("[transfer] {} has {} columns, counting rows...", table, columns.len());
     }
@@ -13675,6 +14099,7 @@ where
                 &request.target_schema,
                 &source_indexes,
                 &source_foreign_keys,
+                request.drop_target_before_create,
             )
             .await?;
         }
@@ -13983,7 +14408,7 @@ where
     // and discards every previously read row (quadratic in table size). Falls
     // back to OFFSET (keeping the same key ordering) when the key metadata
     // does not hold up mid-table.
-    let mut keyset_indexes = if table_filter.is_some() {
+    let mut keyset_indexes = if table_filter.is_some() || !paging_order.unique {
         None
     } else {
         transfer_keyset_column_indexes(&writable_columns, &primary_key_columns, source_db_type)
@@ -14352,6 +14777,7 @@ where
             &request.target_schema,
             &source_indexes,
             &source_foreign_keys,
+            request.drop_target_before_create,
         )
         .await?;
     }
@@ -15731,6 +16157,7 @@ for line in sys.stdin:
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
             idle_disconnect_secs: 0,
@@ -15771,6 +16198,7 @@ for line in sys.stdin:
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
             docs_notes_path: None,
         }
@@ -16117,6 +16545,120 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
             enum_values: None,
             ..Default::default()
         }
+    }
+
+    fn unique_key_index(columns: &[&str]) -> db::IndexInfo {
+        db::IndexInfo {
+            owner: None,
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
+            name: "UNIQUE KEY".to_string(),
+            columns: columns.iter().map(|column| column.to_string()).collect(),
+            is_unique: true,
+            is_primary: false,
+            filter: None,
+            index_type: Some("UNIQUE KEY".to_string()),
+            included_columns: None,
+            comment: None,
+            key_is_expression: Vec::new(),
+            column_opclasses: vec![],
+            key_options: Vec::new(),
+            constraint_backed: false,
+        }
+    }
+
+    #[test]
+    fn doris_transfer_orders_paging_by_the_unique_key_columns() {
+        // A Doris UNIQUE KEY table reports no key flags through
+        // information_schema.COLUMNS, so the transfer used to page with
+        // `LIMIT/OFFSET` and no ORDER BY and silently drop rows (#15649).
+        let index_keys = transfer_ordering_columns_from_indexes(&[unique_key_index(&["info_date", "info_time"])]);
+        assert_eq!(index_keys, vec!["info_date".to_string(), "info_time".to_string()]);
+
+        let columns = vec![
+            test_column("info_date", "date"),
+            test_column("info_time", "datetime"),
+            test_column("payload", "varchar"),
+        ];
+        // Target-side upsert key detection still sees no key: filling
+        // `ColumnInfo.is_unique` here would make a Doris upsert target emit
+        // INSERT ... ON DUPLICATE KEY UPDATE, which Doris rejects.
+        assert!(transfer_key_columns(&columns, &DatabaseType::Doris).is_empty());
+
+        let order = transfer_paging_order_columns(&columns, &DatabaseType::Doris, false, Some(index_keys));
+        assert_eq!(order.columns, vec!["info_date".to_string(), "info_time".to_string()]);
+        assert!(order.unique, "a unique index is a keyset-safe order");
+        assert!(columns.iter().all(|column| !column.is_unique), "paging must not mutate the column metadata");
+
+        let names = vec!["info_date".to_string(), "info_time".to_string(), "payload".to_string()];
+        let ordered =
+            pagination_sql_with_order(&names, "t", "db", &DatabaseType::Doris, 10000, 10000, &order.columns, None);
+        assert!(ordered.contains("ORDER BY"), "expected ORDER BY in {ordered}");
+        let unordered = pagination_sql_with_order(&names, "t", "db", &DatabaseType::Doris, 10000, 10000, &[], None);
+        assert!(!unordered.contains("ORDER BY"), "unexpected ORDER BY in {unordered}");
+        assert_eq!(transfer_ordering_columns_from_indexes(&[]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn doris_transfer_paging_falls_back_to_every_sortable_column_without_an_index() {
+        // DUPLICATE KEY / AGGREGATE KEY tables have no index, so paging keeps a
+        // deterministic order over the sortable columns instead of dropping rows.
+        let columns = vec![
+            test_column("id", "bigint"),
+            test_column("value", "decimal(10,2)"),
+            test_column("raw", "bitmap"),
+            test_column("tags", "array<varchar>"),
+        ];
+        let order = transfer_paging_order_columns(&columns, &DatabaseType::Doris, false, None);
+        assert_eq!(order.columns, vec!["id".to_string(), "value".to_string()]);
+        assert!(!order.unique, "an all-column order cannot drive a keyset cursor");
+    }
+
+    #[test]
+    fn doris_paging_order_covers_a_mysql_connection_with_the_doris_profile() {
+        let columns = vec![test_column("id", "bigint"), test_column("name", "varchar(32)")];
+        let order = transfer_paging_order_columns(&columns, &DatabaseType::Mysql, true, None);
+        assert_eq!(order.columns, vec!["id".to_string(), "name".to_string()]);
+        assert!(!order.unique);
+        // Plain MySQL keeps the previous behaviour: no ORDER BY is forced.
+        let plain = transfer_paging_order_columns(&columns, &DatabaseType::Mysql, false, None);
+        assert!(plain.columns.is_empty());
+        assert!(!plain.unique);
+    }
+
+    #[test]
+    fn transfer_sortable_columns_skip_opaque_aggregate_states() {
+        assert!(!transfer_column_is_sortable("agg_state<sum(int)>"));
+        for excluded in ["blob", "tinyblob", "mediumblob", "longblob", "binary", "binary(16)", "varbinary(16)"] {
+            assert!(!transfer_column_is_sortable(excluded), "{excluded} must not be sorted");
+        }
+        for sortable in ["bigint", "varchar(64)", "datetime", "decimal(12, 2)"] {
+            assert!(transfer_column_is_sortable(sortable), "{sortable} should be sorted");
+        }
+        assert!(!transfer_column_is_sortable(" QUANTILE_STATE "));
+        assert!(!transfer_column_is_sortable("bitmap"));
+        assert!(!transfer_column_is_sortable("array<varchar>"));
+        assert!(!transfer_column_is_sortable("percentile_union(0.5)"));
+        assert!(!transfer_column_is_sortable("AGG_STATE"));
+        assert!(!transfer_column_is_sortable("binary(16)"));
+        assert!(transfer_column_is_sortable("varchar(32)"));
+        assert!(transfer_column_is_sortable("decimal(10,2)"));
+    }
+
+    #[test]
+    fn doris_paging_order_drops_index_columns_the_transfer_does_not_read() {
+        let columns = vec![test_column("id", "bigint")];
+        let order = transfer_paging_order_columns(
+            &columns,
+            &DatabaseType::Doris,
+            false,
+            Some(vec!["id".to_string(), "not_read".to_string()]),
+        );
+        assert_eq!(order.columns, vec!["id".to_string()]);
+        // The unique index lost a column: the remaining prefix can tie, so the
+        // order may still sort but must not drive a keyset cursor.
+        assert!(!order.unique);
     }
 
     fn test_table(name: &str) -> db::TableInfo {
@@ -18746,6 +19288,21 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn mysql_bit_default_literals_keep_their_literal_syntax() {
+        assert_eq!(format_mysql_default_literal("b'0'", "bit(1)"), "b'0'");
+        assert_eq!(format_mysql_default_literal("B'01'", "BIT(2)"), "B'01'");
+        assert_eq!(format_mysql_default_literal("0b1", "bit(1)"), "0b1");
+        // A string column whose default merely looks like a bit literal is still a string.
+        assert_eq!(format_mysql_default_literal("b'0'", "varchar(8)"), "'b''0'''");
+
+        let column = db::ColumnInfo { column_default: Some("b'0'".to_string()), ..test_column("deleted", "bit(1)") };
+        assert_eq!(
+            column_default_clause(&column, "app", "app", &DatabaseType::Mysql, &DatabaseType::Mysql, "bit(1)"),
+            Some("DEFAULT b'0'".to_string())
+        );
+    }
+
+    #[test]
     fn transfer_target_column_validation_allows_omittable_target_columns() {
         let target_columns = vec![
             test_column("id", "int"),
@@ -20533,6 +21090,13 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         // A target profiled as openGauss understands the clause too.
         assert!(strip(&DatabaseType::OpenGauss, None, Some("gaussdb")), "GaussDB-profiled target");
         assert!(!strip(&DatabaseType::OpenGauss, None, Some("postgres")), "unrelated target profile");
+
+        assert!(is_opengauss_family_transfer_config(&DatabaseType::Postgres, Some("opengauss")));
+        assert!(is_opengauss_family_transfer_config(&DatabaseType::Postgres, Some("gaussdb")));
+        assert!(is_opengauss_family_transfer_config(&DatabaseType::OpenGauss, None));
+        assert!(is_opengauss_family_transfer_config(&DatabaseType::Gaussdb, None));
+        assert!(!is_opengauss_family_transfer_config(&DatabaseType::Postgres, Some("postgres")));
+        assert!(!is_opengauss_family_transfer_config(&DatabaseType::Postgres, None));
     }
 
     #[test]
@@ -21743,6 +22307,25 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
             sql,
             "SELECT TOP (100) [tenant_id], [id], [name] FROM [dbo].[users] WHERE ([tenant_id] > 10 OR ([tenant_id] = 10 AND [id] > 25)) ORDER BY [tenant_id] ASC, [id] ASC"
         );
+    }
+
+    #[test]
+    fn doris_keyset_pagination_expands_a_composite_key_instead_of_a_row_value() {
+        let sql = keyset_pagination_sql(
+            &[String::from("info_date"), String::from("info_time"), String::from("amount")],
+            "orders",
+            "demo",
+            &DatabaseType::Doris,
+            &[String::from("info_date"), String::from("info_time")],
+            &[json!("2026-01-01"), json!("00:00:00")],
+            500,
+        );
+
+        assert!(sql.contains("info_date") && sql.contains("info_time"), "{sql}");
+        // Doris rejects row-value comparisons, so the predicate must stay expanded.
+        assert!(sql.contains(" OR ("), "{sql}");
+        assert!(sql.contains("ORDER BY"), "{sql}");
+        assert!(!sql.contains(") > ("), "{sql}");
     }
 
     #[test]
@@ -23103,6 +23686,65 @@ PARTITION p_old VALUES LESS THAN (TO_DAYS('2026-01-01')))";
     }
 
     #[test]
+    fn mysql_insert_formats_bit_literals() {
+        let sql = generate_insert_typed(
+            &[
+                String::from("b_str1"),
+                String::from("b_str0"),
+                String::from("b_str_multi"),
+                String::from("b_prefix"),
+                String::from("b_num1"),
+                String::from("b_num0"),
+                String::from("b_bool1"),
+                String::from("b_bool0"),
+            ],
+            &[
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(8)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+                Some(String::from("bit(1)")),
+            ],
+            &[vec![json!("1"), json!("0"), json!("101"), json!("b'1'"), json!(1), json!(0), json!(true), json!(false)]],
+            "calendar",
+            "test_db",
+            &DatabaseType::Mysql,
+            None,
+        );
+
+        assert_eq!(
+            sql,
+            "INSERT INTO `calendar` (`b_str1`, `b_str0`, `b_str_multi`, `b_prefix`, `b_num1`, `b_num0`, `b_bool1`, `b_bool0`) VALUES\n(b'1', b'0', b'101', b'1', b'1', b'0', b'1', b'0')"
+        );
+    }
+
+    #[test]
+    fn mysql_insert_escapes_invalid_bit_literals_safely() {
+        let malicious_val = "b'1''); DROP TABLE t; --";
+        let invalid_val = "b'1x'";
+        let empty_inner = "b''";
+        let sql = generate_insert_typed(
+            &[String::from("col_malicious"), String::from("col_invalid"), String::from("col_empty")],
+            &[Some(String::from("bit(1)")), Some(String::from("bit(1)")), Some(String::from("bit(1)"))],
+            &[vec![json!(malicious_val), json!(invalid_val), json!(empty_inner)]],
+            "t",
+            "test_db",
+            &DatabaseType::Mysql,
+            None,
+        );
+
+        // Verify invalid / malicious bit literals fallback to escaped strings inside b'...'
+        // without breaking out of the literal or allowing SQL injection.
+        assert!(sql.contains("b'b''1''''); DROP TABLE t; --'"));
+        assert!(sql.contains("b'b''1x'''"));
+        assert!(sql.contains("b'b'''''"), "{sql}");
+        assert!(!sql.contains("b'1'); DROP TABLE t; --'"));
+    }
+
+    #[test]
     fn postgres_insert_preserves_json_escape_sequences() {
         let sql = generate_insert_typed(
             &[String::from("payload")],
@@ -24246,6 +24888,7 @@ SELECT 1 FROM dual"#
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
             idle_disconnect_secs: 0,
@@ -24286,6 +24929,7 @@ SELECT 1 FROM dual"#
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         };
         let mut gbase_jdbc = config.clone();

@@ -46,7 +46,9 @@ use dbx_core::{
         is_production_database, mongo_pipeline_targets_production_database,
         sql_references_disallowed_database_for_connection, targets_production_database,
     },
-    query_execution_sql::{classify_salesforce_statement_risk, is_write_sql_for_database, SalesforceStatementRisk},
+    query_execution_sql::{
+        classify_salesforce_statement_risk, is_write_sql_for_database, supports_sql_query, SalesforceStatementRisk,
+    },
     sql_risk::{
         classify_sql_risk_for_database, is_dangerous_sql_for_database, mcp_sql_has_forbidden_database_switch, SqlRisk,
     },
@@ -144,19 +146,37 @@ pub struct NacosListConfigsRequest {
 pub struct NacosConfigKeyRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
     pub namespace: Option<String>,
-    #[schemars(description = "Configuration dataId")]
+    #[schemars(description = "Configuration dataId that identifies the Nacos configuration.")]
     pub data_id: String,
-    #[schemars(description = "Configuration group, e.g. DEFAULT_GROUP")]
+    #[schemars(description = "Nacos configuration group, usually DEFAULT_GROUP.")]
     pub group: String,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct NacosConfigHistoryRequest {
+    #[serde(flatten)]
+    pub key: NacosConfigKeyRequest,
+    #[schemars(
+        description = "History ID from a list item. Omit to list revisions, or pass it to read one revision's content."
+    )]
+    pub history_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct NacosPublishConfigRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
     pub namespace: Option<String>,
+    #[schemars(description = "Configuration dataId to publish.")]
     pub data_id: String,
+    #[schemars(description = "Nacos configuration group, usually DEFAULT_GROUP.")]
     pub group: String,
     #[schemars(description = "Full configuration content")]
     pub content: String,
@@ -170,13 +190,28 @@ pub struct NacosPublishConfigRequest {
 pub struct NacosSearchConfigsRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
-    pub operation_id: String,
+    #[schemars(
+        description = "Optional client-chosen ID for progress and cancellation; DBX generates one when omitted. Example: probe-1."
+    )]
+    pub operation_id: Option<String>,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
     pub namespace: Option<String>,
     #[serde(default)]
+    #[schemars(
+        description = "Search scope: currentNamespace (default) searches one namespace; allNamespaces searches every namespace allowed by MCP policy."
+    )]
     pub scope: Option<String>,
+    #[schemars(description = "Required text to find in Nacos configuration content.")]
     pub query: String,
+    #[schemars(description = "Optional exact Nacos configuration group filter.")]
     pub group: Option<String>,
+    #[schemars(
+        description = "Optional dataId substring filter; matches configurations whose dataId contains this text."
+    )]
     pub data_id: Option<String>,
+    #[schemars(description = "Maximum number of matching configurations to return; omit to use the server limit.")]
     pub max_results: Option<usize>,
 }
 
@@ -184,33 +219,67 @@ pub struct NacosSearchConfigsRequest {
 pub struct NacosRollbackConfigRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
     pub namespace: Option<String>,
+    #[schemars(description = "Configuration dataId whose selected history entry should be restored.")]
     pub data_id: String,
+    #[schemars(description = "Nacos configuration group, usually DEFAULT_GROUP.")]
     pub group: String,
+    #[schemars(description = "History entry ID returned by the Nacos configuration history listing.")]
     pub history_id: String,
+    #[schemars(
+        description = "Optional numeric Nacos history identifier (nid); use the value returned by the history listing when available."
+    )]
     pub nid: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
-pub struct NacosServicesRequest {
+pub struct NacosListServicesRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
     pub namespace: Option<String>,
+    #[schemars(description = "Optional exact service group filter.")]
     pub group_name: Option<String>,
-    #[schemars(description = "Service name filter")]
+    #[schemars(description = "Optional service name filter.")]
     pub service_name: Option<String>,
+    #[schemars(description = "Page number, starting at 1.")]
     pub page_no: Option<u32>,
+    #[schemars(description = "Page size, clamped to the supported range.")]
     pub page_size: Option<u32>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct NacosGetServiceRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
+    pub namespace: Option<String>,
+    #[schemars(description = "Optional exact service group filter.")]
+    pub group_name: Option<String>,
+    #[schemars(description = "Name of the Nacos service to inspect.")]
+    pub service_name: String,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct NacosInstancesRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
     pub namespace: Option<String>,
+    #[schemars(description = "Name of the Nacos service whose instances should be listed.")]
     pub service_name: String,
+    #[schemars(description = "Optional exact service group filter.")]
     pub group_name: Option<String>,
-    #[schemars(description = "Comma-separated cluster names")]
+    #[schemars(description = "Comma-separated cluster names to include.")]
     pub clusters: Option<String>,
 }
 
@@ -218,11 +287,19 @@ pub struct NacosInstancesRequest {
 pub struct NacosUpdateInstanceRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
     pub namespace: Option<String>,
+    #[schemars(description = "Name of the Nacos service containing the instance.")]
     pub service_name: String,
+    #[schemars(description = "Optional service group containing the instance.")]
     pub group_name: Option<String>,
+    #[schemars(description = "Optional cluster containing the instance.")]
     pub cluster_name: Option<String>,
+    #[schemars(description = "Instance IP address.")]
     pub ip: String,
+    #[schemars(description = "Instance port.")]
     pub port: u16,
     #[schemars(description = "Bring the instance online (true) or take it offline (false)")]
     pub enabled: Option<bool>,
@@ -234,14 +311,23 @@ pub struct NacosUpdateInstanceRequest {
 pub struct NacosRegisterInstanceRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
     pub namespace: Option<String>,
+    #[schemars(description = "Name of the Nacos service to register the instance under.")]
     pub service_name: String,
+    #[schemars(description = "Instance IP address.")]
     pub ip: String,
+    #[schemars(description = "Instance port.")]
     pub port: u16,
+    #[schemars(description = "Optional Nacos service group.")]
     pub group_name: Option<String>,
+    #[schemars(description = "Optional Nacos cluster name.")]
     pub cluster_name: Option<String>,
+    #[schemars(description = "Optional load-balancing weight for the instance.")]
     pub weight: Option<f64>,
-    #[schemars(extend("type" = "object"))]
+    #[schemars(description = "Optional Nacos instance metadata object.", extend("type" = "object"))]
     pub metadata: Option<serde_json::Value>,
 }
 
@@ -249,12 +335,21 @@ pub struct NacosRegisterInstanceRequest {
 pub struct NacosDeregisterInstanceRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(
+        description = "Nacos namespace ID; omit to use the connection's configured namespace, or the Nacos public namespace when none is configured."
+    )]
     pub namespace: Option<String>,
+    #[schemars(description = "Name of the Nacos service containing the instance.")]
     pub service_name: String,
+    #[schemars(description = "Instance IP address.")]
     pub ip: String,
+    #[schemars(description = "Instance port.")]
     pub port: u16,
+    #[schemars(description = "Optional Nacos service group.")]
     pub group_name: Option<String>,
+    #[schemars(description = "Optional Nacos cluster name.")]
     pub cluster_name: Option<String>,
+    #[schemars(description = "Whether the target instance is ephemeral; omit for the persistent-instance default.")]
     pub ephemeral: Option<bool>,
 }
 
@@ -411,7 +506,7 @@ pub struct ExecuteQueryRequest {
     #[schemars(extend("type" = "integer"))]
     pub cell_char_offset: Option<u64>,
     #[schemars(
-        description = "Maximum characters returned per string cell (default 200, max 4000). Increase only for an explicit long-value expansion."
+        description = "Maximum characters shown in the text content for each string cell (default 200, max 4000). A window is applied only when cell_char_offset or cell_char_limit is set; when both are omitted, string cells are returned in full. This controls text rendering; structuredContent retains the raw query result. Increase for an explicit long-value expansion."
     )]
     #[schemars(extend("type" = "integer"))]
     pub cell_char_limit: Option<u64>,
@@ -448,20 +543,26 @@ pub struct TransactionSessionRequest {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct AddConnectionRequest {
+    #[schemars(description = "Display name for the new DBX connection.")]
     pub name: String,
+    #[schemars(description = "Database type identifier, such as mysql, postgres, nacos, or redis.")]
     pub db_type: String,
+    #[schemars(description = "Database server hostname or address.")]
     pub host: String,
-    #[schemars(extend("type" = "integer"))]
+    #[schemars(description = "Database server port; omit to use the database-type default.", extend("type" = "integer"))]
     pub port: Option<u16>,
     #[serde(default)]
+    #[schemars(description = "Database username; omit for connections that do not require authentication.")]
     pub username: String,
     #[serde(default)]
+    #[schemars(description = "Database password or secret used for authentication.")]
     pub password: String,
-    #[schemars(extend("type" = "string"))]
+    #[schemars(description = "Default database, schema, or namespace selected for the connection when applicable.", extend("type" = "string"))]
     pub database: Option<String>,
     #[serde(default)]
+    #[schemars(description = "Use TLS/SSL when connecting to the database.")]
     pub ssl: bool,
-    #[schemars(extend("type" = "string"))]
+    #[schemars(description = "Optional DBX driver profile used instead of the built-in driver.", extend("type" = "string"))]
     pub driver_profile: Option<String>,
     /// Dialect-specific external configuration. Nacos: camelCase admin config
     /// (`implementation`, `versionMode`, `contextPath`, `serverAddr`,
@@ -570,9 +671,9 @@ pub struct SendMessageRequest {
 pub struct SchemaContextRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
-    #[schemars(extend("type" = "string"))]
+    #[schemars(description = "Database to inspect; omit to use the connection's default database.", extend("type" = "string"))]
     pub database: Option<String>,
-    #[schemars(extend("type" = "string"))]
+    #[schemars(description = "Schema to inspect within the database; omit to use the database's default schema.", extend("type" = "string"))]
     pub schema: Option<String>,
     #[schemars(description = "Specific table names to include")]
     #[schemars(extend("type" = "array"))]
@@ -586,10 +687,11 @@ pub struct SchemaContextRequest {
 pub struct OpenTableRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(description = "Table to open in the DBX desktop application.")]
     pub table: String,
-    #[schemars(extend("type" = "string"))]
+    #[schemars(description = "Database containing the table; omit to use the connection's default database.", extend("type" = "string"))]
     pub database: Option<String>,
-    #[schemars(extend("type" = "string"))]
+    #[schemars(description = "Schema containing the table; omit to use the database's default schema.", extend("type" = "string"))]
     pub schema: Option<String>,
 }
 
@@ -597,20 +699,21 @@ pub struct OpenTableRequest {
 pub struct ExecuteAndShowRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
+    #[schemars(description = "SQL query to execute and display in the DBX desktop application UI.")]
     pub sql: String,
-    #[schemars(extend("type" = "string"))]
+    #[schemars(description = "Database in which to execute the query; omit to use the connection's default database.", extend("type" = "string"))]
     pub database: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
 pub struct CellWindowArgs {
     #[schemars(
-        description = "Start character offset for every string cell (default 0, max 1000000). Use the next offset reported by a truncated result to slide through a long value; narrow the query to the target row and column first."
+        description = "Start character offset for every string cell in the text content (default 0, max 1000000). Use the next offset reported by a truncated text result to slide through a long value; narrow the query to the target row and column first."
     )]
     #[schemars(extend("type" = "integer"))]
     pub cell_char_offset: Option<u64>,
     #[schemars(
-        description = "Maximum characters returned per string cell (default 200, max 4000). Increase only for an explicit long-value expansion."
+        description = "Maximum characters shown in the text content for each string cell (default 200, max 4000). On query tools a window is applied only when cell_char_offset or cell_char_limit is set, and string cells are returned in full when both are omitted; on script tools the default window applies to every statement's result. This controls text rendering; structuredContent retains the raw query result."
     )]
     #[schemars(extend("type" = "integer"))]
     pub cell_char_limit: Option<u64>,
@@ -620,6 +723,30 @@ impl CellWindowArgs {
     fn to_query_window(&self) -> QueryCellWindow {
         QueryCellWindow::from_options(self.cell_char_offset, self.cell_char_limit)
     }
+}
+
+/// `dbx_query` request: the same shape as [`ExecuteQueryRequest`] without
+/// `session_id`. The read-only tool deliberately cannot join an existing
+/// session or transaction; stateful and write work stays on
+/// `dbx_execute_query`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ReadOnlyQueryRequest {
+    #[serde(flatten)]
+    pub selector: ConnectionSelector,
+    #[schemars(description = "Database name")]
+    #[schemars(extend("type" = "string"))]
+    pub database: Option<String>,
+    #[schemars(
+        description = "Single read-only SQL statement. Only SELECT, SHOW, DESC/DESCRIBE, EXPLAIN and WITH ... SELECT are accepted; writes, DDL, multi-statement scripts, EXPLAIN ANALYZE, locking reads and SELECT ... INTO OUTFILE are rejected."
+    )]
+    pub sql: String,
+    #[serde(flatten)]
+    pub cell_window: CellWindowArgs,
+    #[schemars(
+        description = "Maximum rows returned for this call (default 100, max 1000; larger values are clamped)."
+    )]
+    #[schemars(extend("type" = "integer"))]
+    pub max_rows: Option<u64>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1737,20 +1864,31 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_nacos_config_history",
-        description = "List the publish history of one Nacos configuration.",
+        description = "List the publish history of a Nacos configuration, or read one historical version by history_id.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn nacos_config_history(&self, Parameters(request): Parameters<NacosConfigKeyRequest>) -> CallToolResult {
+    async fn nacos_config_history(&self, Parameters(request): Parameters<NacosConfigHistoryRequest>) -> CallToolResult {
         use crate::products::Product::Nacos;
         use dbx_core::mcp_access::McpAccessLevel::Read;
-        let args = json!({ "namespace": request.namespace, "dataId": request.data_id, "group": request.group });
+        let key = request.key;
+        let mut args = json!({ "namespace": key.namespace, "dataId": key.data_id, "group": key.group });
+        let operation = if let Some(history_id) = request.history_id {
+            let history_id = history_id.trim();
+            if history_id.is_empty() {
+                return tool_error("INVALID_ARGUMENTS", "history_id cannot be empty.");
+            }
+            args["historyId"] = json!(history_id);
+            "get_config_history"
+        } else {
+            "config_history"
+        };
         self.run_product_tool(
             "dbx_nacos_config_history",
-            &request.selector,
+            &key.selector,
             Nacos,
-            "config_history",
+            operation,
             Read,
-            request.namespace.as_deref(),
+            key.namespace.as_deref(),
             args,
         )
         .await
@@ -1788,8 +1926,9 @@ impl DbxMcpServer {
     async fn nacos_search_configs(&self, Parameters(request): Parameters<NacosSearchConfigsRequest>) -> CallToolResult {
         use crate::products::Product::Nacos;
         use dbx_core::mcp_access::McpAccessLevel::Read;
+        let operation_id = request.operation_id.unwrap_or_else(|| Uuid::new_v4().to_string());
         let args = json!({
-            "operationId": request.operation_id, "namespace": request.namespace,
+            "operationId": operation_id, "namespace": request.namespace,
             "scope": request.scope.unwrap_or_else(|| "currentNamespace".into()),
             "query": request.query, "group": request.group, "dataId": request.data_id, "maxResults": request.max_results,
         });
@@ -1855,7 +1994,7 @@ impl DbxMcpServer {
         description = "List Nacos services in a namespace, optionally filtered by group and service name.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn nacos_list_services(&self, Parameters(request): Parameters<NacosServicesRequest>) -> CallToolResult {
+    async fn nacos_list_services(&self, Parameters(request): Parameters<NacosListServicesRequest>) -> CallToolResult {
         use crate::products::Product::Nacos;
         use dbx_core::mcp_access::McpAccessLevel::Read;
         let args = json!({
@@ -1879,10 +2018,10 @@ impl DbxMcpServer {
         description = "Get details for one Nacos service.",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
-    async fn nacos_get_service(&self, Parameters(request): Parameters<NacosServicesRequest>) -> CallToolResult {
+    async fn nacos_get_service(&self, Parameters(request): Parameters<NacosGetServiceRequest>) -> CallToolResult {
         use crate::products::Product::Nacos;
         use dbx_core::mcp_access::McpAccessLevel::Read;
-        let args = json!({ "namespace": request.namespace, "groupName": request.group_name, "serviceName": request.service_name, "pageNo": request.page_no, "pageSize": request.page_size });
+        let args = json!({ "namespace": request.namespace, "groupName": request.group_name, "serviceName": request.service_name });
         self.run_product_tool(
             "dbx_nacos_get_service",
             &request.selector,
@@ -2739,8 +2878,45 @@ impl DbxMcpServer {
         cancellable_tool_call(cancellation, self.execute_query(parameters)).await
     }
 
+    #[tool(
+        name = "dbx_query",
+        description = "Run a single read-only SQL statement and return its result. Only SELECT, SHOW, DESC/DESCRIBE, EXPLAIN and WITH ... SELECT are accepted; INSERT/UPDATE/DELETE/DDL, multi-statement scripts, EXPLAIN ANALYZE, locking reads (FOR UPDATE/SHARE, LOCK IN SHARE MODE), SELECT ... INTO OUTFILE and USE/database switching are rejected. This tool has no session_id: use dbx_execute_query for stateful sessions, transactions or writes.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn query_tool(
+        &self,
+        cancellation: tokio_util::sync::CancellationToken,
+        parameters: Parameters<ReadOnlyQueryRequest>,
+    ) -> CallToolResult {
+        cancellable_tool_call(cancellation, self.execute_read_only_query(parameters)).await
+    }
+
+    /// Run the shared execute path with the read-only gate enabled.
+    /// `session_id` is intentionally dropped: a read-only query must not enter
+    /// an open transaction or inherit session database state.
+    async fn execute_read_only_query(&self, Parameters(request): Parameters<ReadOnlyQueryRequest>) -> CallToolResult {
+        let request = ExecuteQueryRequest {
+            selector: request.selector,
+            database: request.database,
+            sql: request.sql,
+            session_id: None,
+            cell_char_offset: request.cell_window.cell_char_offset,
+            cell_char_limit: request.cell_window.cell_char_limit,
+            max_rows: request.max_rows,
+        };
+        self.execute_query_impl(request, true).await
+    }
+
     async fn execute_query(&self, Parameters(request): Parameters<ExecuteQueryRequest>) -> CallToolResult {
-        if let Err(error) = self.ensure_tool_allowed("dbx_execute_query").await {
+        self.execute_query_impl(request, false).await
+    }
+
+    async fn execute_query_impl(&self, request: ExecuteQueryRequest, read_only: bool) -> CallToolResult {
+        // The allowlist and history are keyed by tool name, so a read-only call
+        // must be authorized as `dbx_query` and cannot inherit a grant that
+        // only covers the write-capable tool.
+        let tool_name = if read_only { "dbx_query" } else { "dbx_execute_query" };
+        if let Err(error) = self.ensure_tool_allowed(tool_name).await {
             return error;
         }
         let explicit_cell_window = (request.cell_char_offset.is_some() || request.cell_char_limit.is_some())
@@ -2750,6 +2926,37 @@ impl DbxMcpServer {
             Err(error) => return error,
         };
         let connection = &resolved.connection;
+        if read_only {
+            // The catalog advertises dbx_query only for SQL-capable
+            // connections. Reject the remaining non-SQL types explicitly so a
+            // client that already knows the tool name cannot send MongoDB
+            // shell commands, Redis commands or Salesforce DML through the
+            // read-only path.
+            if !supports_read_only_sql_query(connection.db_type) {
+                return tool_error(
+                    "READ_ONLY_QUERY_UNSUPPORTED",
+                    format!(
+                        "dbx_query supports SQL connections only; {} connections use their dedicated tools.",
+                        connection.db_type.as_str()
+                    ),
+                );
+            }
+            if let Err(error) =
+                dbx_core::query::read_only_gate::require_single_read_only_statement(&request.sql, connection.db_type)
+            {
+                return tool_error("READ_ONLY_QUERY_REJECTED", error.to_string());
+            }
+            // The classifier catches locking reads and writable CTEs; the
+            // keyword scan catches dialect-specific writes such as MySQL
+            // executable comments and SELECT ... INTO OUTFILE. Fail closed on
+            // either signal, matching validate_sql_policy.
+            if is_write_sql_for_database(&request.sql, connection.db_type) {
+                return tool_error(
+                    "READ_ONLY_QUERY_REJECTED",
+                    "The statement is not read-only; the request was rejected",
+                );
+            }
+        }
         if connection.db_type == dbx_core::models::connection::DatabaseType::Redis {
             return tool_error(
                 "REDIS_COMMAND_REQUIRED",
@@ -2864,7 +3071,7 @@ impl DbxMcpServer {
                 };
                 let approval = crate::approval::ToolApprovalRequest::new(
                     crate::approval::ToolApprovalKind::MongoCommand,
-                    "dbx_execute_query",
+                    tool_name,
                     &request.sql,
                 )
                 .with_target(Some(&connection.id), Some(target_database));
@@ -2874,7 +3081,7 @@ impl DbxMcpServer {
                     return tool_error("TOOL_BLOCKED", error);
                 }
                 mark_call_confirmation("confirmed");
-                if let Err(error) = self.ensure_tool_allowed("dbx_execute_query").await {
+                if let Err(error) = self.ensure_tool_allowed(tool_name).await {
                     return error;
                 }
                 let refreshed = match self
@@ -2944,7 +3151,7 @@ impl DbxMcpServer {
             Err(error) => return error,
         };
         if approval_token.is_some() {
-            if let Err(error) = self.ensure_tool_allowed("dbx_execute_query").await {
+            if let Err(error) = self.ensure_tool_allowed(tool_name).await {
                 return error;
             }
         }
@@ -2974,7 +3181,7 @@ impl DbxMcpServer {
             // The lease is the queue boundary. Re-read every mutable policy and
             // connection binding after waiting so queued work cannot outrun a
             // revocation or configuration refresh.
-            if let Err(error) = self.ensure_tool_allowed("dbx_execute_query").await {
+            if let Err(error) = self.ensure_tool_allowed(tool_name).await {
                 return error;
             }
             let refreshed = match self
@@ -3049,7 +3256,7 @@ impl DbxMcpServer {
                         })
                         .unwrap_or_else(|| format_query_result(&execution.result, max_rows as usize));
                     self.save_mcp_sql_history(
-                        "dbx_execute_query",
+                        tool_name,
                         &refreshed.connection,
                         &session.database,
                         &history_sql,
@@ -3063,7 +3270,7 @@ impl DbxMcpServer {
                 }
                 Err(error) => {
                     self.save_mcp_sql_history(
-                        "dbx_execute_query",
+                        tool_name,
                         &refreshed.connection,
                         &session.database,
                         &history_sql,
@@ -3104,17 +3311,8 @@ impl DbxMcpServer {
             self.backend.execute_query_agent_tool(connection, &database, arguments, permissions).await;
         let success = !result.is_error;
         let error = result.is_error.then(|| result.content.trim_start_matches("Error: ").to_string());
-        self.save_mcp_sql_history(
-            "dbx_execute_query",
-            connection,
-            &database,
-            &history_sql,
-            started_at,
-            success,
-            error,
-            None,
-        )
-        .await;
+        self.save_mcp_sql_history(tool_name, connection, &database, &history_sql, started_at, success, error, None)
+            .await;
         query_tool_result(result, query_result)
     }
 
@@ -6382,6 +6580,17 @@ fn sql_requires_batch_execution(sql: &str, database_type: DatabaseType) -> bool 
         return true;
     }
     dbx_core::sql::sql_execution_plan_for_database(sql, database_type).statements.len() > 1
+}
+
+/// Connection types `dbx_query` accepts. The catalog advertises `SQL_QUERY`
+/// (QueryExecution minus Redis/MongoDB/Salesforce); Plugin/MessageQueue/Mqtt
+/// are excluded for the same reason the plugin data gate excludes them.
+fn supports_read_only_sql_query(database_type: DatabaseType) -> bool {
+    supports_sql_query(database_type)
+        && !matches!(
+            database_type,
+            DatabaseType::Salesforce | DatabaseType::Plugin | DatabaseType::MessageQueue | DatabaseType::Mqtt
+        )
 }
 
 /// Maximum rows returned per statement in a `dbx_execute_batch` call. The batch
@@ -10295,7 +10504,7 @@ mod tests {
         let result = server
             .nacos_search_configs(Parameters(NacosSearchConfigsRequest {
                 selector: ConnectionSelector { connection_id: Some("nacos".into()), connection_name: None },
-                operation_id: "all-namespaces".into(),
+                operation_id: Some("all-namespaces".into()),
                 namespace: None,
                 scope: Some("allNamespaces".into()),
                 query: "host".into(),
@@ -10306,6 +10515,34 @@ mod tests {
             .await;
         assert!(result_text(&result).contains("SCOPE_OUT_OF_POLICY"), "{}", result_text(&result));
         assert!(backend.product_calls.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn nacos_search_generates_operation_id_and_default_namespace_when_omitted() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("nacos", "Nacos", "nacos", "public")],
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        let result = server
+            .nacos_search_configs(Parameters(NacosSearchConfigsRequest {
+                selector: ConnectionSelector { connection_id: Some("nacos".into()), connection_name: None },
+                operation_id: None,
+                namespace: None,
+                scope: None,
+                query: "host".into(),
+                group: None,
+                data_id: None,
+                max_results: None,
+            }))
+            .await;
+
+        assert_eq!(result.is_error, Some(false), "{}", result_text(&result));
+        let calls = backend.product_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].args["operationId"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(calls[0].args["namespace"], "public");
+        assert_eq!(calls[0].args["scope"], "currentNamespace");
     }
 
     #[tokio::test]
@@ -10640,9 +10877,9 @@ mod tests {
         // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
         // runtime-selectable plugin meta tools retained by auto mode.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 50);
+        assert_eq!(tools.len(), 51);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(tools.len(), 48);
+        assert_eq!(tools.len(), 49);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_peek_messages"));
@@ -10833,7 +11070,7 @@ mod tests {
         let _ = server
             .nacos_search_configs(Parameters(NacosSearchConfigsRequest {
                 selector: selector(),
-                operation_id: "op-1".into(),
+                operation_id: Some("op-1".into()),
                 namespace: Some("public".into()),
                 scope: Some("currentNamespace".into()),
                 query: "host".into(),
@@ -10853,13 +11090,11 @@ mod tests {
             }))
             .await;
         let _ = server
-            .nacos_get_service(Parameters(NacosServicesRequest {
+            .nacos_get_service(Parameters(NacosGetServiceRequest {
                 selector: selector(),
                 namespace: Some("public".into()),
                 group_name: None,
-                service_name: Some("api".into()),
-                page_no: None,
-                page_size: None,
+                service_name: "api".into(),
             }))
             .await;
         let _ = server
@@ -10892,6 +11127,43 @@ mod tests {
             operations,
             ["search_configs", "rollback_config", "get_service", "register_instance", "deregister_instance"]
         );
+    }
+
+    #[test]
+    fn nacos_service_tool_schemas_match_runtime_contract() {
+        let server = DbxMcpServer::with_runtime_options(Arc::new(FakeBackend::default()), McpScope::default(), false);
+        let tools = server.tool_router.list_all();
+        let list_services = tools
+            .iter()
+            .find(|tool| tool.name == "dbx_nacos_list_services")
+            .expect("list services tool should be registered");
+        let get_service = tools
+            .iter()
+            .find(|tool| tool.name == "dbx_nacos_get_service")
+            .expect("get service tool should be registered");
+        let required_fields = |schema: &serde_json::Map<String, serde_json::Value>| {
+            schema
+                .get("required")
+                .and_then(serde_json::Value::as_array)
+                .map(|fields| {
+                    fields.iter().filter_map(serde_json::Value::as_str).map(str::to_owned).collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        };
+        let list_required = required_fields(list_services.input_schema.as_ref());
+        let get_required = required_fields(get_service.input_schema.as_ref());
+        let get_properties = get_service
+            .input_schema
+            .get("properties")
+            .and_then(serde_json::Value::as_object)
+            .expect("get service should publish properties");
+        let service_name = get_properties.get("service_name").expect("service_name should be published");
+
+        assert!(!list_required.iter().any(|field| field == "service_name"));
+        assert!(get_required.iter().any(|field| field == "service_name"));
+        assert_eq!(service_name.get("type"), Some(&serde_json::json!("string")));
+        assert!(!get_properties.contains_key("page_no"));
+        assert!(!get_properties.contains_key("page_size"));
     }
 
     #[test]
@@ -11018,6 +11290,7 @@ mod tests {
             ("dbx_list_routines", &["database", "schema", "routine_type"]),
             ("dbx_get_routine_source", &["database", "schema", "signature"]),
             ("dbx_execute_query", &["database", "session_id", "cell_char_offset", "cell_char_limit", "max_rows"]),
+            ("dbx_query", &["database", "cell_char_offset", "cell_char_limit", "max_rows"]),
             (
                 "dbx_execute_batch",
                 &[
@@ -11193,9 +11466,9 @@ mod tests {
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         // Product tools stay available: they are bound to in-scope connections.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(names.len(), 42);
+        assert_eq!(names.len(), 43);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(names.len(), 40);
+        assert_eq!(names.len(), 41);
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
         assert!(!names.iter().any(|name| name == "dbx_duplicate_connection"));
         assert!(!names.iter().any(|name| name == "dbx_remove_connection"));
@@ -13702,6 +13975,37 @@ mod tests {
         assert_eq!(structured["result"]["rows"], serde_json::json!([["1", null, "NULL"]]));
         assert!(structured["result"]["rows"][0][1].is_null(), "SQL NULL must stay JSON null");
         assert_eq!(structured["result"]["rows"][0][2], serde_json::json!("NULL"), "a string 'NULL' must stay a string");
+    }
+
+    /// The read-only sibling returns the same structured result shape as
+    /// `dbx_execute_query`, so agent clients keep column types and NULLs.
+    #[tokio::test]
+    async fn dbx_query_returns_structured_content() {
+        let postgres = connection("pg", "pg", "postgres", "app");
+        let mut query_result = empty_query_result();
+        query_result.columns = vec!["i".to_string()];
+        query_result.column_types = vec!["bigint".to_string()];
+        query_result.rows = vec![vec![serde_json::json!("1")]];
+        let backend = Arc::new(FakeBackend {
+            connections: vec![postgres],
+            query_result: Some(query_result),
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+
+        let result = server
+            .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: "SELECT 1 AS i".to_string(),
+                cell_window: CellWindowArgs::default(),
+                max_rows: None,
+            }))
+            .await;
+        assert_ne!(result.is_error, Some(true), "read-only SELECT should succeed");
+        let structured = result.structured_content.as_ref().expect("structured content must be populated");
+        assert_eq!(structured["result"]["columns"], serde_json::json!(["i"]));
+        assert_eq!(structured["result"]["rows"], serde_json::json!([["1"]]));
     }
 
     #[tokio::test]

@@ -259,6 +259,8 @@ onUnmounted(onResizeEnd);
               <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" @click="emit('clearFilters')"><Trash2 class="mr-1 h-3.5 w-3.5" />{{ t("grid.clearFilter") }}</Button>
             </div>
 
+            <slot name="filter-group-controls" />
+
             <DataGridLocalFilterSummary v-if="hasLocalColumnFilters" :count="localFilterCount" :summaries="localFilterSummaries" @clear-all="emit('clearLocalFilter')" @clear-column="(columnIndex) => emit('clearLocalFilter', columnIndex)" />
 
             <DataGridFilterBuilder

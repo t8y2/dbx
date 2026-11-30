@@ -137,6 +137,7 @@ import {
   type SqlTableCompletionSchemaQualification,
   type TableHoverLookupMode,
   normalizeTabMaxWidth,
+  TAB_WRAP_ROW_LIMITS,
   SIDEBAR_INDENT_MIN,
   SIDEBAR_INDENT_MAX,
   SIDEBAR_FONT_SIZE_MIN,
@@ -224,6 +225,13 @@ import {
   webdavSyncTest,
   relaunchApp,
   webdavSyncUpload,
+  forgetS3SavedSecret,
+  s3SecretStatus,
+  s3SyncDownload,
+  s3SyncInspect,
+  s3SyncTest,
+  s3SyncUpload,
+  saveS3SavedSecret,
   listInstalledAgentsLocal,
   listPlugins,
   loadMcpToolCatalog,
@@ -248,6 +256,7 @@ import {
   type SyncSelection,
   type SyncSnapshotCatalog,
   type WebDavConfig,
+  type S3Config,
 } from "@/lib/backend/api";
 import type { DesktopSettings } from "@/lib/backend/tauri";
 import {
@@ -342,6 +351,7 @@ import { useToast } from "@/composables/useToast";
 import type { ConnectionConfig, InstalledPlugin, DatabaseType, SqlShortcutAction, SqlSnippet } from "@/types/database";
 import { getCcSwitchPluginStatus, isCcSwitchPluginAvailable, isMagpieImportAvailable, MAGPIE_IMPORT_MINIMUM_PLUGIN_VERSION } from "@/lib/ai/ccSwitch";
 import { uuid } from "@/lib/common/utils";
+import { MAX_VSCODE_SNIPPETS_IMPORT_FILE_BYTES, mergeImportedVscodeSnippets, parseVscodeSnippetsFile, readVscodeSnippetsFile, serializeVscodeSnippetsFile, type VscodeSnippetsImportError, type VscodeSnippetsParseResult } from "@/lib/sql/vscodeSnippetsImport";
 import { DEFAULT_SQL_SHORTCUT_SELECT_LIMIT } from "@/lib/sql/sqlDialectSelectLimit";
 import {
   BUILTIN_SQL_SHORTCUT_COUNT_ID,
@@ -359,6 +369,7 @@ import {
   deriveSqlShortcutDatabaseTypes,
 } from "@/lib/sql/sqlShortcutActions";
 import { applySqlShortcutBodyToAllSelected, buildSqlShortcutBodiesForSave, clearSqlShortcutFormDatabaseTypes as clearSqlShortcutFormBodies, switchSqlShortcutEditingDatabaseType, toggleSqlShortcutFormDatabaseType, type SqlShortcutFormBodies } from "@/lib/sql/sqlShortcutFormBodies";
+import { normalizePreferredTableAlias } from "@/lib/sql/sqlIdentifier";
 import { DEFAULT_SQL_SNIPPETS } from "@/lib/sql/sqlCompletion";
 import AiProviderLogo from "@/components/icons/AiProviderLogo.vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
@@ -381,6 +392,7 @@ import {
   editorSettingsDraftFromSettings,
   editorSettingsDraftPatchFromSettings,
   editorSettingsPatchFromDraft,
+  normalizeCompletionAutoActivationDelayDraft,
   normalizeQueryResultMaxRowsDraft,
   normalizeTableOpenPageSizeDraft,
   shouldConfirmEditorSettingsDialogClose,
@@ -430,6 +442,20 @@ import {
   writeSyncMethod,
   type SyncMethod,
 } from "@/lib/webdav/webdavAutoUploadConfig";
+import {
+  DEFAULT_S3_OBJECT_KEY,
+  S3_AUTO_UPLOAD_CONFIG_CHANGED_EVENT,
+  S3_FIELD_STORAGE_KEYS,
+  S3_LAST_SUCCESSFUL_SYNC_STORAGE_KEY,
+  S3_SYNC_SUCCESS_EVENT,
+  readS3AutoUploadConfig,
+  readS3LastSuccessfulSync,
+  recordS3SyncSuccess,
+  s3SyncTarget,
+  writeS3AutoUploadFields,
+  writeS3BackupSelection,
+  writeS3LastUploadAt,
+} from "@/lib/s3/s3AutoUploadConfig";
 import { apiUrl, webPath } from "@/lib/common/webPath";
 import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, normalizeCustomFontFamilyInput, readableFontFamily, SYSTEM_UI_FONT_FAMILY } from "@/lib/app/appFonts";
 import { buildFontFamilyOptions, displayFontFamily, isPresetFontFamily, loadSystemFontNames } from "@/lib/app/fontFamilyOptions";
@@ -797,6 +823,8 @@ const editShowCurrentStatementFrame = ref(settingsStore.editorSettings.showCurre
 const editShowInsertValueHints = ref(settingsStore.editorSettings.showInsertValueHints);
 const editShowConnectionGroupPath = ref(settingsStore.editorSettings.showConnectionGroupPath);
 const editAutoAliasTables = ref(settingsStore.editorSettings.autoAliasTables);
+const editPreferredTableAlias = ref(settingsStore.editorSettings.preferredTableAlias);
+const preferredTableAliasInvalid = computed(() => Boolean(editPreferredTableAlias.value.trim()) && !normalizePreferredTableAlias(editPreferredTableAlias.value));
 const editQualifyColumnCompletions = ref(settingsStore.editorSettings.qualifyColumnCompletions);
 const editBatchColumnSelectionIncludeComments = ref(settingsStore.editorSettings.batchColumnSelectionIncludeComments);
 const editTableCompletionSchemaQualification = ref<SqlTableCompletionSchemaQualification>(settingsStore.editorSettings.tableCompletionSchemaQualification);
@@ -815,7 +843,7 @@ const editSequenceCompletionEnabled = ref(settingsStore.editorSettings.sequenceC
 const showSqlServerSpaceConfirmsCompletion = computed(() => hasSqlServerConnection.value || settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion || editSqlServerSpaceConfirmsCompletion.value);
 const editSortCompletionColumnsAlphabetically = ref(settingsStore.editorSettings.sortCompletionColumnsAlphabetically);
 const editSelectFirstCompletionOnOpen = ref(settingsStore.editorSettings.selectFirstCompletionOnOpen);
-const editCompletionAutoActivationDelayMs = ref(settingsStore.editorSettings.completionAutoActivationDelayMs);
+const editCompletionAutoActivationDelayMs = ref<string | number>(settingsStore.editorSettings.completionAutoActivationDelayMs);
 const editCompletionTriggerMode = ref<SqlCompletionTriggerMode>(settingsStore.editorSettings.completionTriggerMode);
 const editCompletionMatchMode = ref<SqlCompletionMatchMode>(settingsStore.editorSettings.completionMatchMode);
 const editExcludedCompletionItems = ref(settingsStore.editorSettings.excludedCompletionItems.join("\n"));
@@ -854,6 +882,7 @@ const editWelcomePageMode = ref<WelcomePageMode>(settingsStore.editorSettings.we
 const editAppLayout = ref(settingsStore.editorSettings.appLayout);
 const editWebLogoPosition = ref<WebLogoPosition>(settingsStore.editorSettings.webLogoPosition);
 const editTabLayout = ref(settingsStore.editorSettings.tabLayout);
+const editTabWrapMaxRows = ref(settingsStore.editorSettings.tabWrapMaxRows);
 const editCrossWindowTabDragPreviewEnabled = ref(settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
 const editTabPlacement = ref<TabPlacement>(settingsStore.editorSettings.tabPlacement);
 const editColorizeConnectionTabs = ref(settingsStore.editorSettings.colorizeConnectionTabs);
@@ -935,9 +964,8 @@ function updateTableOpenPageSizeDraft(value: string | number) {
   editTableOpenPageSize.value = normalizeTableOpenPageSizeDraft(value);
 }
 
-function updateCompletionAutoActivationDelayDraft(value: string | number) {
-  const parsed = typeof value === "number" ? value : Number.parseInt(String(value).trim(), 10);
-  editCompletionAutoActivationDelayMs.value = Number.isFinite(parsed) ? Math.min(MAX_COMPLETION_AUTO_ACTIVATION_DELAY_MS, Math.max(MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS, parsed)) : DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs;
+function commitCompletionAutoActivationDelayInput() {
+  editCompletionAutoActivationDelayMs.value = normalizeCompletionAutoActivationDelayDraft(editCompletionAutoActivationDelayMs.value);
 }
 
 function updatePageSizeDraft(value: string | number) {
@@ -1368,6 +1396,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     showInsertValueHints: editShowInsertValueHints.value,
     showConnectionGroupPath: editShowConnectionGroupPath.value,
     autoAliasTables: editAutoAliasTables.value,
+    preferredTableAlias: editPreferredTableAlias.value.trim(),
     qualifyColumnCompletions: editQualifyColumnCompletions.value,
     batchColumnSelectionIncludeComments: editBatchColumnSelectionIncludeComments.value,
     tableCompletionSchemaQualification: editTableCompletionSchemaQualification.value,
@@ -1377,7 +1406,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sequenceCompletionEnabled: editSequenceCompletionEnabled.value,
     sortCompletionColumnsAlphabetically: editSortCompletionColumnsAlphabetically.value,
     selectFirstCompletionOnOpen: editSelectFirstCompletionOnOpen.value,
-    completionAutoActivationDelayMs: editCompletionAutoActivationDelayMs.value,
+    completionAutoActivationDelayMs: normalizeCompletionAutoActivationDelayDraft(editCompletionAutoActivationDelayMs.value),
     completionTriggerMode: editCompletionTriggerMode.value,
     completionMatchMode: editCompletionMatchMode.value,
     excludedCompletionItems: normalizeExcludedCompletionItems(editExcludedCompletionItems.value),
@@ -1400,6 +1429,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     appLayout: editAppLayout.value,
     webLogoPosition: editWebLogoPosition.value,
     tabLayout: editTabLayout.value,
+    tabWrapMaxRows: editTabWrapMaxRows.value,
     crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled.value,
     tabPlacement: editTabPlacement.value,
     colorizeConnectionTabs: editColorizeConnectionTabs.value,
@@ -1779,6 +1809,134 @@ function confirmDeleteSnippet(snippet: SqlSnippet) {
     deleteSnippet(snippet.id);
   }
 }
+// --- Snippet import (VS Code snippets JSON) ---
+
+const snippetsImporting = ref(false);
+const snippetsFileInputRef = ref<HTMLInputElement | null>(null);
+
+function onImportSnippetsClick() {
+  if (snippetsImporting.value) return;
+  if (isTauriRuntime()) {
+    void importSnippetsFromDesktop();
+    return;
+  }
+  snippetsFileInputRef.value?.click();
+}
+
+async function importSnippetsFromDesktop() {
+  snippetsImporting.value = true;
+  try {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: "VS Code Snippets", extensions: ["json", "code-snippets"] }],
+    });
+    if (typeof selected !== "string") return;
+    const { open: openFile } = await import("@tauri-apps/plugin-fs");
+    const file = await openFile(selected, { read: true });
+    try {
+      applyImportedSnippets(await readVscodeSnippetsFile(file));
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    toast(t("settings.snippetsImportReadFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  } finally {
+    snippetsImporting.value = false;
+  }
+}
+
+async function handleSnippetsFileInputChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  // Reject oversized files before reading them into memory.
+  if (file.size > MAX_VSCODE_SNIPPETS_IMPORT_FILE_BYTES) {
+    toast(translateSnippetsImportError({ code: "too-large" }), 5000);
+    return;
+  }
+  snippetsImporting.value = true;
+  try {
+    applyImportedSnippets(parseVscodeSnippetsFile(await file.text()));
+  } catch (error) {
+    toast(t("settings.snippetsImportReadFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  } finally {
+    snippetsImporting.value = false;
+  }
+}
+
+// Import only updates the draft; the snippets tab is Apply-based, so the dirty
+// check and Apply footer pick the change up without touching the store here.
+function applyImportedSnippets(result: VscodeSnippetsParseResult) {
+  if (!result.ok) {
+    toast(translateSnippetsImportError(result.error), 5000);
+    return;
+  }
+  const merged = mergeImportedVscodeSnippets(editSnippets.value, result.value);
+  editSnippets.value = merged.snippets;
+  toast(merged.renamedCount > 0 ? t("settings.snippetsImportSuccessRenamed", { count: merged.importedCount, renamed: merged.renamedCount }) : t("settings.snippetsImportSuccess", { count: merged.importedCount }), 2500);
+}
+
+function translateSnippetsImportError(error: VscodeSnippetsImportError): string {
+  switch (error.code) {
+    case "too-large":
+      return t("settings.snippetsImportFileTooLarge", { limit: `${MAX_VSCODE_SNIPPETS_IMPORT_FILE_BYTES / (1024 * 1024)} MB` });
+    case "invalid-json":
+      return t("settings.snippetsImportInvalidJson");
+    case "invalid-structure":
+      return t("settings.snippetsImportInvalidStructure");
+    case "no-valid-snippets":
+      return t("settings.snippetsImportNoValidSnippets");
+  }
+}
+
+// --- Snippet export (VS Code snippets JSON) ---
+
+const snippetsExporting = ref(false);
+
+function onExportSnippetsClick() {
+  if (snippetsExporting.value || editSnippets.value.length === 0) return;
+  if (isTauriRuntime()) {
+    void exportSnippetsToDesktop();
+    return;
+  }
+  exportSnippetsToBrowser();
+}
+
+async function exportSnippetsToDesktop() {
+  snippetsExporting.value = true;
+  try {
+    const { save } = await import("@tauri-apps/plugin-dialog");
+    const target = await save({
+      defaultPath: "dbx-snippets.json",
+      filters: [{ name: "VS Code Snippets", extensions: ["json", "code-snippets"] }],
+    });
+    if (typeof target !== "string") return;
+    const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+    await writeTextFile(target, serializeVscodeSnippetsFile(editSnippets.value));
+    toast(t("settings.snippetsExportSuccess", { count: editSnippets.value.length }), 2500);
+  } catch (error) {
+    toast(t("settings.snippetsExportWriteFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  } finally {
+    snippetsExporting.value = false;
+  }
+}
+
+function exportSnippetsToBrowser() {
+  try {
+    const blob = new Blob([serializeVscodeSnippetsFile(editSnippets.value)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "dbx-snippets.json";
+    anchor.click();
+    URL.revokeObjectURL(url);
+    toast(t("settings.snippetsExportSuccess", { count: editSnippets.value.length }), 2500);
+  } catch (error) {
+    toast(t("settings.snippetsExportWriteFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
 
 function openAddSqlShortcutDialog() {
   sqlShortcutEditingId.value = null;
@@ -2095,6 +2253,7 @@ function syncEditorSettingsDraftFromStore() {
   editShowInsertValueHints.value = settingsStore.editorSettings.showInsertValueHints;
   editShowConnectionGroupPath.value = settingsStore.editorSettings.showConnectionGroupPath;
   editAutoAliasTables.value = settingsStore.editorSettings.autoAliasTables;
+  editPreferredTableAlias.value = settingsStore.editorSettings.preferredTableAlias;
   editQualifyColumnCompletions.value = settingsStore.editorSettings.qualifyColumnCompletions;
   editBatchColumnSelectionIncludeComments.value = settingsStore.editorSettings.batchColumnSelectionIncludeComments;
   editTableCompletionSchemaQualification.value = settingsStore.editorSettings.tableCompletionSchemaQualification;
@@ -2128,6 +2287,7 @@ function syncEditorSettingsDraftFromStore() {
   editAppLayout.value = settingsStore.editorSettings.appLayout;
   editWebLogoPosition.value = settingsStore.editorSettings.webLogoPosition;
   editTabLayout.value = settingsStore.editorSettings.tabLayout;
+  editTabWrapMaxRows.value = settingsStore.editorSettings.tabWrapMaxRows;
   editCrossWindowTabDragPreviewEnabled.value = settingsStore.editorSettings.crossWindowTabDragPreviewEnabled;
   editTabPlacement.value = settingsStore.editorSettings.tabPlacement;
   editColorizeConnectionTabs.value = settingsStore.editorSettings.colorizeConnectionTabs;
@@ -2298,6 +2458,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   showInsertValueHints: editShowInsertValueHints,
   showConnectionGroupPath: editShowConnectionGroupPath,
   autoAliasTables: editAutoAliasTables,
+  preferredTableAlias: editPreferredTableAlias,
   qualifyColumnCompletions: editQualifyColumnCompletions,
   batchColumnSelectionIncludeComments: editBatchColumnSelectionIncludeComments,
   tableCompletionSchemaQualification: editTableCompletionSchemaQualification,
@@ -2326,6 +2487,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   appLayout: editAppLayout,
   webLogoPosition: editWebLogoPosition,
   tabLayout: editTabLayout,
+  tabWrapMaxRows: editTabWrapMaxRows,
   crossWindowTabDragPreviewEnabled: editCrossWindowTabDragPreviewEnabled,
   tabPlacement: editTabPlacement,
   colorizeConnectionTabs: editColorizeConnectionTabs,
@@ -2577,6 +2739,7 @@ const collapsedShortcutScopes = ref<Set<ShortcutScope>>(new Set());
 const formatterEditorShortcutIds: ShortcutActionId[] = [
   "formatSql",
   "toggleLineComment",
+  "toggleLineCommentAndAdvance",
   "find",
   "replace",
   "saveSql",
@@ -2769,7 +2932,9 @@ const queryResultRowLimitDraftTouched = computed(
     normalizeTableOpenPageSizeDraft(editPageSize.value) !== normalizeTableOpenPageSizeDraft(editEditorSettingsBase.value.pageSize),
 );
 const hasBlockingQueryResultRowLimit = computed(() => queryResultRowLimitViolated.value && queryResultRowLimitDraftTouched.value);
-const hasApplyBlocker = computed(() => historyRetention.invalid.value || mcpHistoryRetention.invalid.value || historyRetentionSaving.value || mcpHistoryRetentionSaving.value || hasBlockingShortcutConflicts.value || hasBlockingFormatterConfig.value || hasBlockingQueryResultRowLimit.value);
+const hasApplyBlocker = computed(
+  () => historyRetention.invalid.value || mcpHistoryRetention.invalid.value || historyRetentionSaving.value || mcpHistoryRetentionSaving.value || hasBlockingShortcutConflicts.value || hasBlockingFormatterConfig.value || hasBlockingQueryResultRowLimit.value || preferredTableAliasInvalid.value,
+);
 
 async function cleanupMcpHistory() {
   if (mcpHistoryCleanupLoading.value) return;
@@ -2808,6 +2973,7 @@ async function persistSettings() {
   await historyRetention.save();
   await mcpHistoryRetention.save();
   editSidebarHoverDelay.value = normalizeSidebarHoverDelay(editSidebarHoverDelay.value);
+  commitCompletionAutoActivationDelayInput();
   const editorSettingsPatch = editorSettingsPatchFromDraft(currentEditorSettingsDraft(), editEditorSettingsBase.value);
   const sidebarObjectDisplayChanged = editorSettingsPatch.sidebarObjectDisplay !== undefined && editorSettingsPatch.sidebarObjectDisplay !== settingsStore.editorSettings.sidebarObjectDisplay;
   const sidebarTablePageSizeChanged = editSidebarTablePageSize.value !== (settingsStore.desktopSettings.sidebar_table_page_size ?? DEFAULT_SIDEBAR_TABLE_PAGE_SIZE);
@@ -2942,6 +3108,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
     editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
     editAutoAliasTables.value = DEFAULT_EDITOR_SETTINGS.autoAliasTables;
+    editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
     editQualifyColumnCompletions.value = DEFAULT_EDITOR_SETTINGS.qualifyColumnCompletions;
     editBatchColumnSelectionIncludeComments.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionIncludeComments;
     editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
@@ -2995,6 +3162,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editAppLayout.value = DEFAULT_EDITOR_SETTINGS.appLayout;
     editWebLogoPosition.value = DEFAULT_EDITOR_SETTINGS.webLogoPosition;
     editTabLayout.value = DEFAULT_EDITOR_SETTINGS.tabLayout;
+    editTabWrapMaxRows.value = DEFAULT_EDITOR_SETTINGS.tabWrapMaxRows;
     editCrossWindowTabDragPreviewEnabled.value = DEFAULT_EDITOR_SETTINGS.crossWindowTabDragPreviewEnabled;
     editTabPlacement.value = DEFAULT_EDITOR_SETTINGS.tabPlacement;
     editColorizeConnectionTabs.value = DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabs;
@@ -3169,6 +3337,7 @@ function resetAllDefaults() {
   editShowInsertValueHints.value = DEFAULT_EDITOR_SETTINGS.showInsertValueHints;
   editShowConnectionGroupPath.value = DEFAULT_EDITOR_SETTINGS.showConnectionGroupPath;
   editAutoAliasTables.value = DEFAULT_EDITOR_SETTINGS.autoAliasTables;
+  editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
   editQualifyColumnCompletions.value = DEFAULT_EDITOR_SETTINGS.qualifyColumnCompletions;
   editBatchColumnSelectionIncludeComments.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionIncludeComments;
   editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
@@ -5658,6 +5827,35 @@ const webdavLastSuccessfulSyncText = computed(() => {
   if (!webdavLastSuccessfulSyncAt.value) return t("settings.syncNeverSuccessful");
   return new Date(webdavLastSuccessfulSyncAt.value).toLocaleString(locale.value);
 });
+const s3Endpoint = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.endpoint) || "");
+const s3Region = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.region) || "");
+const s3Bucket = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.bucket) || "");
+const s3AccessKeyId = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.accessKeyId) || "");
+const s3SecretAccessKey = ref("");
+const s3RememberSecret = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.rememberSecret) === "true");
+const s3HasSavedSecret = ref(false);
+const s3ObjectKey = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.objectKey) || DEFAULT_S3_OBJECT_KEY);
+const s3ForcePathStyle = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.forcePathStyle) === "true");
+const s3AutoUploadEnabled = ref(localStorage.getItem(S3_FIELD_STORAGE_KEYS.autoUploadEnabled) === "true");
+const s3AutoUploadIntervalMinutes = ref(Number(localStorage.getItem(S3_FIELD_STORAGE_KEYS.autoUploadIntervalMinutes) || String(DEFAULT_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES)));
+const s3AutoUploadIntervalHint = computed(() => {
+  const formatted = formatWebDavAutoUploadInterval(s3AutoUploadIntervalMinutes.value, locale.value, {
+    minute: t("settings.syncAutoUploadUnitMinute"),
+    hour: t("settings.syncAutoUploadUnitHour"),
+    day: t("settings.syncAutoUploadUnitDay"),
+  });
+  const key = formatted.approximate ? "settings.syncAutoUploadScheduleHintApproximate" : "settings.syncAutoUploadScheduleHint";
+  return t(key, { interval: formatted.interval });
+});
+const s3Busy = ref<"" | "test" | "upload" | "download">("");
+const s3Message = ref("");
+const s3Error = ref(false);
+const s3LastSuccessfulSyncAt = ref<string | null>(null);
+const s3LastSuccessfulSyncText = computed(() => {
+  if (!s3LastSuccessfulSyncAt.value) return t("settings.syncNeverSuccessful");
+  return new Date(s3LastSuccessfulSyncAt.value).toLocaleString(locale.value);
+});
+const s3Ready = computed(() => !!s3Bucket.value.trim() && !!s3AccessKeyId.value.trim() && !s3Busy.value);
 const localBackupSecretsPassphrase = ref("");
 const localBackupBusy = ref<"" | "export" | "import">("");
 const localBackupMessage = ref("");
@@ -6194,6 +6392,122 @@ async function downloadWebDavSnapshot() {
   });
 }
 
+function currentS3Config(): S3Config {
+  return {
+    endpoint: s3Endpoint.value.trim() || undefined,
+    region: s3Region.value.trim() || undefined,
+    bucket: s3Bucket.value.trim(),
+    accessKeyId: s3AccessKeyId.value.trim(),
+    secretAccessKey: s3SecretAccessKey.value || undefined,
+    objectKey: s3ObjectKey.value.trim() || DEFAULT_S3_OBJECT_KEY,
+    forcePathStyle: s3ForcePathStyle.value,
+  };
+}
+
+function currentS3AccountConfig(): S3Config {
+  return { ...currentS3Config(), secretAccessKey: undefined };
+}
+
+function refreshS3LastSuccessfulSync() {
+  s3LastSuccessfulSyncAt.value = readS3LastSuccessfulSync(currentS3Config());
+}
+
+function onS3SyncStatusStorage(event: StorageEvent) {
+  if (event.key === null || event.key === S3_LAST_SUCCESSFUL_SYNC_STORAGE_KEY) refreshS3LastSuccessfulSync();
+}
+
+function rememberS3Fields() {
+  writeS3AutoUploadFields(currentS3Config(), {
+    enabled: s3AutoUploadEnabled.value,
+    intervalMinutes: s3AutoUploadIntervalMinutes.value,
+  });
+  window.dispatchEvent(new Event(S3_AUTO_UPLOAD_CONFIG_CHANGED_EVENT));
+}
+
+function setS3Result(message: string, error = false) {
+  s3Message.value = message;
+  s3Error.value = error;
+}
+
+async function runS3Action(kind: "test" | "upload" | "download", action: () => Promise<string>) {
+  s3Busy.value = kind;
+  s3Message.value = "";
+  s3Error.value = false;
+  try {
+    rememberS3Fields();
+    await applyS3SecretPreference();
+    await applyWebDavSyncSecretsPreference();
+    setS3Result(await action());
+  } catch (e: any) {
+    setS3Result(e?.message || String(e), true);
+  } finally {
+    s3Busy.value = "";
+  }
+}
+
+async function refreshS3SecretStatus() {
+  if (!s3AccessKeyId.value.trim()) {
+    s3HasSavedSecret.value = false;
+    return;
+  }
+  try {
+    const status = await s3SecretStatus(currentS3AccountConfig());
+    s3HasSavedSecret.value = status.hasSavedSecret;
+    if (status.hasSavedSecret) s3RememberSecret.value = true;
+  } catch {
+    s3HasSavedSecret.value = false;
+  }
+}
+
+async function applyS3SecretPreference() {
+  const secret = s3SecretAccessKey.value;
+  if (s3RememberSecret.value && secret) {
+    await saveS3SavedSecret(currentS3AccountConfig(), secret);
+    s3HasSavedSecret.value = true;
+    return;
+  }
+  if (!s3RememberSecret.value && s3HasSavedSecret.value) {
+    await forgetS3SavedSecret(currentS3AccountConfig());
+    s3HasSavedSecret.value = false;
+  }
+}
+
+async function clearS3SavedSecret() {
+  try {
+    s3RememberSecret.value = false;
+    await forgetS3SavedSecret(currentS3AccountConfig());
+    s3HasSavedSecret.value = false;
+    s3SecretAccessKey.value = "";
+  } catch (e: any) {
+    setS3Result(e?.message || String(e), true);
+  }
+}
+
+async function testS3() {
+  await runS3Action("test", async () => {
+    await s3SyncTest(currentS3Config());
+    return t("settings.syncS3TestSuccess");
+  });
+}
+
+async function uploadS3Snapshot() {
+  await runS3Action("upload", async () => {
+    syncSelectionCatalog.value = await cloudSyncLocalCatalog(settingsStore.editorSettings);
+    syncSelectionMode.value = "upload";
+    syncSelectionOpen.value = true;
+    return "";
+  });
+}
+
+async function downloadS3Snapshot() {
+  await runS3Action("download", async () => {
+    syncSelectionCatalog.value = await s3SyncInspect(currentS3Config(), webdavSecretsPassphrase.value || undefined);
+    syncSelectionMode.value = "restore";
+    syncSelectionOpen.value = true;
+    return "";
+  });
+}
+
 async function runLocalBackupAction(kind: "export" | "import", action: () => Promise<string>) {
   localBackupBusy.value = kind;
   localBackupMessage.value = "";
@@ -6343,6 +6657,40 @@ async function confirmSyncSelection(selection: SyncSelection) {
     return;
   }
 
+  if (syncMethodTab.value === "s3") {
+    webdavSyncSecrets.value = selection.includeSecrets;
+    const secretsPassphrase = selection.includeSecrets ? webdavSecretsPassphrase.value || undefined : undefined;
+    if (syncSelectionMode.value === "upload") {
+      await runS3Action("upload", async () => {
+        const config = currentS3Config();
+        const summary = await s3SyncUpload(config, settingsStore.editorSettings, secretsPassphrase, selection.includeSecrets, selection);
+        recordS3SyncSuccess(config);
+        writeS3BackupSelection(selection);
+        const currentConfig = readS3AutoUploadConfig();
+        const isCurrent = Boolean(currentConfig.enabled && currentConfig.s3Config && s3SyncTarget(currentConfig.s3Config) === s3SyncTarget(config));
+        writeS3LastUploadAt(config, Date.now(), isCurrent);
+        return t("settings.syncS3UploadSuccess", { bytes: summary.bytes, bucket: summary.bucket, key: summary.objectKey });
+      });
+      return;
+    }
+    await runS3Action("download", async () => {
+      const config = currentS3Config();
+      const result = await s3SyncDownload(config, secretsPassphrase, selection.includeSecrets, selection);
+      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await applySyncedDesktopSettings(result.desktopSettings);
+      await connectionStore.initFromDisk();
+      await savedSqlStore.reloadFromStorage();
+      await tunnelProfileStore.refresh();
+      await settingsStore.reloadAiConfigs();
+      recordS3SyncSuccess(config);
+      const message = t("settings.syncS3DownloadSuccess", { bytes: result.summary.bytes, bucket: result.summary.bucket, key: result.summary.objectKey });
+      if (result.applySummary.encryptedSecretsPresent && !result.applySummary.secretsApplied) return `${message} ${t("settings.syncSecretsSkipped")}`;
+      if (result.applySummary.secretsApplied) return `${message} ${t("settings.syncSecretsApplied")}`;
+      return message;
+    });
+    return;
+  }
+
   webdavSyncSecrets.value = selection.includeSecrets;
   if (syncSelectionMode.value === "upload") {
     await runWebDavAction("upload", async () => {
@@ -6460,8 +6808,10 @@ watch(
       snippetToken.value = "";
       snippetPassphrase.value = "";
       webdavSecretsPassphrase.value = "";
+      s3SecretAccessKey.value = "";
       syncSnippetPreferences();
       await refreshWebDavPasswordStatus();
+      await refreshS3SecretStatus();
       await refreshWebDavSyncSecretsStatus();
       await refreshSnippetTokenStatus();
       await refreshSnippetPassphraseStatus();
@@ -6524,6 +6874,17 @@ watch(webdavRememberPassword, (val) => {
 watch([webdavAutoUploadEnabled, webdavAutoUploadIntervalMinutes], () => {
   webdavAutoUploadIntervalMinutes.value = normalizedWebDavAutoUploadInterval(webdavAutoUploadIntervalMinutes.value);
   rememberWebDavFields();
+});
+watch([s3Endpoint, s3AccessKeyId], () => {
+  void refreshS3SecretStatus();
+});
+watch([s3Endpoint, s3Region, s3Bucket, s3AccessKeyId, s3ObjectKey, s3ForcePathStyle], refreshS3LastSuccessfulSync);
+watch(s3RememberSecret, (val) => {
+  localStorage.setItem(S3_FIELD_STORAGE_KEYS.rememberSecret, String(val));
+});
+watch([s3AutoUploadEnabled, s3AutoUploadIntervalMinutes], () => {
+  s3AutoUploadIntervalMinutes.value = normalizedWebDavAutoUploadInterval(s3AutoUploadIntervalMinutes.value);
+  rememberS3Fields();
 });
 watch(snippetRememberToken, async (remember) => {
   localStorage.setItem(snippetPreferenceKey(), String(remember));
@@ -6648,8 +7009,12 @@ onMounted(() => {
   window.addEventListener("blur", onShortcutRecordingWindowBlur);
   window.addEventListener(WEB_DAV_SYNC_SUCCESS_EVENT, refreshWebDavLastSuccessfulSync);
   window.addEventListener("storage", onWebDavSyncStatusStorage);
+  window.addEventListener(S3_SYNC_SUCCESS_EVENT, refreshS3LastSuccessfulSync);
+  window.addEventListener("storage", onS3SyncStatusStorage);
   refreshWebDavLastSuccessfulSync();
+  refreshS3LastSuccessfulSync();
   void refreshWebDavPasswordStatus();
+  void refreshS3SecretStatus();
   if (!isWeb) void refreshCcSwitchPluginAvailability();
   checkLayoutDescTruncation();
   initTruncationObservers();
@@ -6666,6 +7031,8 @@ onUnmounted(() => {
   window.removeEventListener("blur", onShortcutRecordingWindowBlur);
   window.removeEventListener(WEB_DAV_SYNC_SUCCESS_EVENT, refreshWebDavLastSuccessfulSync);
   window.removeEventListener("storage", onWebDavSyncStatusStorage);
+  window.removeEventListener(S3_SYNC_SUCCESS_EVENT, refreshS3LastSuccessfulSync);
+  window.removeEventListener("storage", onS3SyncStatusStorage);
   modifierDoubleTapRecorder.reset();
   clearThemePaletteOptionPreview();
   clearUiFontOptionPreview();
@@ -8758,8 +9125,8 @@ onUnmounted(() => {
                     class="h-7 w-24 px-2 text-left text-xs tabular-nums"
                     :min="MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS"
                     :max="MAX_COMPLETION_AUTO_ACTIVATION_DELAY_MS"
-                    :model-value="editCompletionAutoActivationDelayMs"
-                    @update:model-value="updateCompletionAutoActivationDelayDraft"
+                    v-model="editCompletionAutoActivationDelayMs"
+                    @blur="commitCompletionAutoActivationDelayInput"
                   />
                 </div>
 
@@ -8841,6 +9208,15 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Switch id="editor-auto-alias-tables" v-model="editAutoAliasTables" class="mt-0.5" />
+                </div>
+
+                <div class="settings-item flex flex-wrap items-start justify-between gap-3 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="min-w-0 flex-1 space-y-1">
+                    <Label for="editor-preferred-table-alias">{{ t("settings.preferredTableAlias") }}</Label>
+                    <p id="editor-preferred-table-alias-help" class="text-xs text-muted-foreground">{{ t("settings.preferredTableAliasDescription") }}</p>
+                    <p v-if="preferredTableAliasInvalid" id="editor-preferred-table-alias-error" class="text-xs text-destructive">{{ t("settings.preferredTableAliasInvalid") }}</p>
+                  </div>
+                  <Input id="editor-preferred-table-alias" v-model="editPreferredTableAlias" :aria-invalid="preferredTableAliasInvalid" :aria-describedby="preferredTableAliasInvalid ? 'editor-preferred-table-alias-error' : 'editor-preferred-table-alias-help'" class="h-8 w-36" placeholder="T" />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -9567,6 +9943,15 @@ onUnmounted(() => {
                     </div>
                   </Button>
                 </div>
+                <div v-if="editTabLayout === 'wrap'" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <Label for="tab-wrap-max-rows">{{ t("settings.tabWrapMaxRows") }}</Label>
+                  <Select :model-value="String(editTabWrapMaxRows)" @update:model-value="editTabWrapMaxRows = Number($event)">
+                    <SelectTrigger id="tab-wrap-max-rows" class="w-32"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem v-for="rows in TAB_WRAP_ROW_LIMITS" :key="rows" :value="String(rows)">{{ rows || t("settings.tabMaxWidthUnlimited") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
               </div>
 
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -9660,6 +10045,7 @@ onUnmounted(() => {
                       <SelectContent>
                         <SelectItem value="default">{{ t("settings.tabDoubleClickActionDefault") }}</SelectItem>
                         <SelectItem value="close">{{ t("settings.tabDoubleClickActionClose") }}</SelectItem>
+                        <SelectItem value="none">{{ t("settings.tabDoubleClickActionNone") }}</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -11948,6 +12334,16 @@ onUnmounted(() => {
                     <Trash2 class="mr-2 h-4 w-4" />
                     {{ t("settings.snippetsDeleteSelected", { count: selectedSnippetCount }) }}
                   </Button>
+                  <Button variant="outline" size="sm" :disabled="snippetsImporting" @click="onImportSnippetsClick">
+                    <Loader2 v-if="snippetsImporting" class="mr-2 h-4 w-4 animate-spin" />
+                    <Upload v-else class="mr-2 h-4 w-4" />
+                    {{ t("settings.snippetsImport") }}
+                  </Button>
+                  <Button variant="outline" size="sm" :disabled="snippetsExporting || editSnippets.length === 0" @click="onExportSnippetsClick">
+                    <Loader2 v-if="snippetsExporting" class="mr-2 h-4 w-4 animate-spin" />
+                    <Download v-else class="mr-2 h-4 w-4" />
+                    {{ t("settings.snippetsExport") }}
+                  </Button>
                   <Button variant="outline" size="sm" @click="openAddSnippetDialog">
                     <Plus class="mr-2 h-4 w-4" />
                     {{ t("settings.snippetsAdd") }}
@@ -12066,6 +12462,7 @@ LIMIT 100;</pre>
                   </tbody>
                 </table>
               </div>
+              <input ref="snippetsFileInputRef" type="file" accept=".json,.code-snippets,application/json" class="hidden" @change="handleSnippetsFileInputChange" />
             </section>
 
             <section v-else-if="activeSettingsTab === 'backups'" data-settings-search-id="backups" :class="['py-2', settingsSearchTargetClass('backups')]">
@@ -12074,10 +12471,11 @@ LIMIT 100;</pre>
 
             <section v-else-if="activeSettingsTab === 'sync'" data-settings-search-id="sync" :class="['py-2', settingsSearchTargetClass('sync')]">
               <Tabs v-model="syncMethodTab" class="w-full">
-                <TabsList v-if="!isWeb" class="grid w-full grid-cols-3">
+                <TabsList :class="['grid w-full', isWeb ? 'grid-cols-2' : 'grid-cols-4']">
                   <TabsTrigger value="webdav">WebDAV</TabsTrigger>
-                  <TabsTrigger value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
-                  <TabsTrigger value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
+                  <TabsTrigger value="s3">S3</TabsTrigger>
+                  <TabsTrigger v-if="!isWeb" value="snippet">{{ t("settings.syncSnippetTitle") }}</TabsTrigger>
+                  <TabsTrigger v-if="!isWeb" value="local">{{ t("settings.localBackupTitle") }}</TabsTrigger>
                 </TabsList>
 
                 <TabsContent value="webdav" data-settings-search-id="sync-webdav" :class="['mt-5 space-y-5', settingsSearchTargetClass('sync-webdav')]">
@@ -12186,6 +12584,129 @@ LIMIT 100;</pre>
                     </Button>
                     <Button size="sm" :disabled="!webdavReady" @click="uploadWebDavSnapshot">
                       <Loader2 v-if="webdavBusy === 'upload'" class="mr-1 h-3 w-3 animate-spin" />
+                      <Upload v-else class="mr-1 h-3 w-3" />
+                      {{ t("settings.syncUpload") }}
+                    </Button>
+                  </div>
+                </TabsContent>
+
+                <TabsContent value="s3" data-settings-search-id="sync-s3" :class="['mt-5 space-y-5', settingsSearchTargetClass('sync-s3')]">
+                  <div class="space-y-1">
+                    <div class="flex items-center gap-2 text-sm font-medium">
+                      <Cloud class="h-4 w-4 text-muted-foreground" />
+                      {{ t("settings.syncS3Title") }}
+                    </div>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("settings.syncS3Description") }}
+                    </p>
+                    <p v-if="isWeb" class="text-xs text-muted-foreground">
+                      {{ t("settings.syncS3WebDescription") }}
+                    </p>
+                  </div>
+
+                  <div class="grid gap-4 md:grid-cols-2">
+                    <div class="space-y-2 md:col-span-2">
+                      <Label for="s3-endpoint">{{ t("settings.syncS3Endpoint") }}</Label>
+                      <Input id="s3-endpoint" v-model="s3Endpoint" autocomplete="off" placeholder="https://s3.us-east-1.amazonaws.com" />
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncS3EndpointDescription") }}
+                      </p>
+                    </div>
+                    <div class="space-y-2">
+                      <Label for="s3-region">{{ t("settings.syncS3Region") }}</Label>
+                      <Input id="s3-region" v-model="s3Region" autocomplete="off" placeholder="us-east-1" />
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncS3RegionDescription") }}
+                      </p>
+                    </div>
+                    <div class="space-y-2">
+                      <Label for="s3-bucket">{{ t("settings.syncS3Bucket") }}</Label>
+                      <Input id="s3-bucket" v-model="s3Bucket" autocomplete="off" />
+                    </div>
+                    <div class="space-y-2">
+                      <Label for="s3-access-key-id">{{ t("settings.syncS3AccessKeyId") }}</Label>
+                      <Input id="s3-access-key-id" v-model="s3AccessKeyId" autocomplete="off" spellcheck="false" />
+                    </div>
+                    <div class="space-y-2">
+                      <Label for="s3-secret-access-key">{{ t("settings.syncS3SecretAccessKey") }}</Label>
+                      <div class="relative">
+                        <PasswordInput id="s3-secret-access-key" v-model="s3SecretAccessKey" :placeholder="s3HasSavedSecret ? '••••••••' : ''" :disabled="s3HasSavedSecret" :show-toggle="!s3HasSavedSecret" autocomplete="off" />
+                        <button
+                          v-if="s3HasSavedSecret"
+                          type="button"
+                          class="absolute right-1 top-1/2 inline-flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-3 focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                          :title="t('settings.syncClearSavedPassword')"
+                          @click="clearS3SavedSecret"
+                        >
+                          <X class="size-3.5" />
+                        </button>
+                      </div>
+                      <div class="flex items-center gap-2 text-xs text-muted-foreground">
+                        <label class="flex items-center gap-2">
+                          <input v-model="s3RememberSecret" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                          <span>
+                            {{ t("settings.syncS3RememberSecret") }}
+                            <span v-if="s3HasSavedSecret">{{ t("settings.syncSavedPassword") }}</span>
+                          </span>
+                        </label>
+                        <HelpTooltip :label="t('settings.syncS3RememberSecret')">
+                          {{ t("settings.syncS3RememberSecretDescription") }}
+                        </HelpTooltip>
+                      </div>
+                    </div>
+                    <div class="space-y-2 md:col-span-2">
+                      <Label for="s3-object-key">{{ t("settings.syncS3ObjectKey") }}</Label>
+                      <Input id="s3-object-key" v-model="s3ObjectKey" autocomplete="off" />
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncS3ObjectKeyDescription") }}
+                      </p>
+                    </div>
+                    <div class="space-y-1 md:col-span-2">
+                      <label class="flex items-center gap-2 text-xs">
+                        <input id="s3-force-path-style" v-model="s3ForcePathStyle" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                        <span class="font-medium">{{ t("settings.syncS3ForcePathStyle") }}</span>
+                      </label>
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncS3ForcePathStyleDescription") }}
+                      </p>
+                    </div>
+                    <div class="settings-item space-y-2 md:col-span-2 rounded-md border bg-muted/20 px-3 py-3">
+                      <label class="flex items-center gap-2 text-xs">
+                        <input v-model="s3AutoUploadEnabled" type="checkbox" class="h-4 w-4 shrink-0 accent-primary" />
+                        <span class="font-medium">{{ t("settings.syncAutoUpload") }}</span>
+                      </label>
+                      <div class="flex items-center gap-2">
+                        <Label for="s3-auto-upload-interval" class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadInterval") }}</Label>
+                        <Input id="s3-auto-upload-interval" v-model.number="s3AutoUploadIntervalMinutes" type="number" min="1" :max="MAX_WEB_DAV_AUTO_UPLOAD_INTERVAL_MINUTES" step="1" class="h-7 w-24 text-xs" :disabled="!s3AutoUploadEnabled" />
+                        <span class="text-xs text-muted-foreground">{{ t("settings.syncAutoUploadMinutes") }}</span>
+                      </div>
+                      <p class="text-xs text-muted-foreground" aria-live="polite">
+                        {{ s3AutoUploadIntervalHint }}
+                      </p>
+                      <p class="text-xs text-muted-foreground">
+                        {{ t("settings.syncAutoUploadDescription") }}
+                      </p>
+                    </div>
+                  </div>
+
+                  <p class="text-xs text-muted-foreground" aria-live="polite">
+                    {{ t("settings.syncLastSuccessful", { time: s3LastSuccessfulSyncText }) }}
+                  </p>
+                  <div v-if="s3Message" class="text-xs" :class="s3Error ? 'text-destructive' : 'text-green-600 dark:text-green-400'">
+                    {{ s3Message }}
+                  </div>
+                  <div class="flex flex-wrap justify-end gap-2">
+                    <Button variant="outline" size="sm" :disabled="!s3Ready" @click="testS3">
+                      <Loader2 v-if="s3Busy === 'test'" class="mr-1 h-3 w-3 animate-spin" />
+                      {{ t("settings.syncTest") }}
+                    </Button>
+                    <Button variant="outline" size="sm" :disabled="!s3Ready" @click="downloadS3Snapshot">
+                      <Loader2 v-if="s3Busy === 'download'" class="mr-1 h-3 w-3 animate-spin" />
+                      <Download v-else class="mr-1 h-3 w-3" />
+                      {{ t("settings.syncDownload") }}
+                    </Button>
+                    <Button size="sm" :disabled="!s3Ready" @click="uploadS3Snapshot">
+                      <Loader2 v-if="s3Busy === 'upload'" class="mr-1 h-3 w-3 animate-spin" />
                       <Upload v-else class="mr-1 h-3 w-3" />
                       {{ t("settings.syncUpload") }}
                     </Button>

@@ -718,6 +718,15 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
         .cloned()
         .collect();
 
+    let includes_generated_always_identity =
+        insert_columns.iter().any(|(_, _, info)| is_generated_always_identity_column(info.as_ref()));
+    if includes_generated_always_identity && !supports_overriding_system_value(options.database_type) {
+        // Do not silently drop an explicitly included identity value; the caller must choose a
+        // different primary-key mode or database that supports OVERRIDING SYSTEM VALUE.
+        return None;
+    }
+    let overriding = if includes_generated_always_identity { " OVERRIDING SYSTEM VALUE" } else { "" };
+
     if insert_columns
         .iter()
         .any(|(_, _, info)| info.as_ref().is_some_and(|info| is_opaque_aggregate_state_type(&info.data_type)))
@@ -821,8 +830,14 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
                             .copied()
                             .flatten()
                             .or_else(|| spatial_columns.get(index).copied().flatten());
+                        let value = row.get(*index).unwrap_or(&Value::Null);
+                        // An included GENERATED ALWAYS column with no value must still let the
+                        // server generate one; NULL would be rejected under OVERRIDING SYSTEM VALUE.
+                        if value.is_null() && is_generated_always_identity_column(info.as_ref()) {
+                            return "DEFAULT".to_string();
+                        }
                         format_literal(
-                            row.get(*index).unwrap_or(&Value::Null),
+                            value,
                             options.database_type,
                             info.as_ref(),
                             options.identifier_quote.as_deref(),
@@ -840,7 +855,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
         value_rows
             .iter()
             .map(|values| {
-                let sql = format!("{insert_keyword} INTO {table} ({columns}) VALUES {values}");
+                let sql = format!("{insert_keyword} INTO {table} ({columns}){overriding} VALUES {values}");
                 if options.database_type == Some(DatabaseType::OceanbaseOracle) {
                     data_grid_statement(options.database_type, sql)
                 } else {
@@ -850,7 +865,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
             .collect::<Vec<_>>()
     } else {
         vec![format!(
-            "{insert_keyword} INTO {table} ({columns}) VALUES{}{};",
+            "{insert_keyword} INTO {table} ({columns}){overriding} VALUES{}{};",
             if value_rows.len() == 1 { " " } else { "\n" },
             value_rows.join(",\n")
         )]
@@ -1519,6 +1534,9 @@ fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<Str
     }
 
     let save_columns = effective_columns(options);
+    if let Some(error) = validate_generated_always_identity_insert_values(options, &save_columns) {
+        return Some(error);
+    }
     let not_null_columns: Vec<String> = options
         .table_meta
         .columns
@@ -1569,6 +1587,33 @@ fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<Str
         }
     }
 
+    None
+}
+
+fn validate_generated_always_identity_insert_values(
+    options: &DataGridSaveStatementOptions,
+    save_columns: &[Option<String>],
+) -> Option<String> {
+    // Supporting databases get OVERRIDING SYSTEM VALUE in the generated INSERT. For the rest,
+    // reject the explicit value instead of silently replacing it with a server-generated one.
+    if supports_overriding_system_value(options.database_type) {
+        return None;
+    }
+    let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
+    for row in &options.new_rows {
+        for (index, column) in save_columns.iter().enumerate() {
+            let Some(name) = column.as_deref() else { continue };
+            let Some(info) = column_info_for(column_info, name) else { continue };
+            if is_generated_always_identity_column(Some(info))
+                && !grid_value_is_empty(row.get(index).unwrap_or(&Value::Null))
+            {
+                return Some(format!(
+                    "Column \"{}\" is GENERATED ALWAYS AS IDENTITY and does not accept an explicit value on this database.",
+                    info.name
+                ));
+            }
+        }
+    }
     None
 }
 
@@ -2050,7 +2095,8 @@ fn build_data_grid_save_statements(
             .filter_map(|(index, column)| Some((column.as_deref()?, row.get(index).unwrap_or(&Value::Null))))
             .filter(|(column, value)| {
                 let column_info = column_info_for(column_info, column);
-                // Empty generated values must be omitted so the database can apply AUTO_INCREMENT/IDENTITY semantics.
+                // Empty generated values are omitted so the database can generate them. A non-empty
+                // GENERATED ALWAYS value is kept and gets OVERRIDING SYSTEM VALUE below.
                 !column_info.is_some_and(is_auto_generated_column) || !grid_value_is_empty(value)
             })
             .filter(|(column, _)| {
@@ -2073,6 +2119,15 @@ fn build_data_grid_save_statements(
             }
             continue;
         }
+        let overriding = if supports_overriding_system_value(options.database_type)
+            && insert_pairs
+                .iter()
+                .any(|(column, _)| is_generated_always_identity_column(column_info_for(column_info, column)))
+        {
+            " OVERRIDING SYSTEM VALUE"
+        } else {
+            ""
+        };
         let columns = insert_pairs
             .iter()
             .map(|(column, _)| data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()))
@@ -2122,7 +2177,7 @@ fn build_data_grid_save_statements(
             if options.database_type == Some(DatabaseType::Transwarp) {
                 format!("INSERT INTO {table} ({columns}) SELECT {values}")
             } else {
-                format!("INSERT INTO {table} ({columns}) VALUES ({values})")
+                format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
             },
             false,
             bound_statements,
@@ -2163,6 +2218,13 @@ fn build_data_grid_rollback_statements(
 
     let save_columns = effective_columns(options);
     let column_info = options.table_meta.columns.as_deref().unwrap_or(&[]);
+    // Partial undo would misrepresent a deleted row whose identity cannot be restored.
+    if !options.deleted_rows.is_empty()
+        && !supports_overriding_system_value(options.database_type)
+        && column_info.iter().any(|column| is_generated_always_identity_column(Some(column)))
+    {
+        return Vec::new();
+    }
     let schema = crate::sql_dialect::table_data_schema(
         options.database_type,
         driver_profile,
@@ -2191,10 +2253,10 @@ fn build_data_grid_rollback_statements(
             );
             (!where_clause.is_empty()).then_some(where_clause)
         };
-        if let Some(where_clause) = where_clause {
-            statements
-                .push(data_grid_statement(options.database_type, format!("DELETE FROM {table} WHERE {where_clause}")));
-        }
+        // Returning only the other undo statements would present a partial rollback as complete.
+        let Some(where_clause) = where_clause else { return Vec::new() };
+        statements
+            .push(data_grid_statement(options.database_type, format!("DELETE FROM {table} WHERE {where_clause}")));
     }
 
     let batch_mysql_writes = supports_mysql_data_grid_batch(options);
@@ -2215,14 +2277,19 @@ fn build_data_grid_rollback_statements(
             .enumerate()
             .filter_map(|(index, column)| Some((column.as_deref()?, row.get(index).unwrap_or(&Value::Null))))
             .filter(|(column, _)| {
-                !is_grid_insert_omitted_column(
-                    options.database_type,
-                    column_info_for(column_info, column),
-                    Some(column),
-                    false,
-                )
+                let info = column_info_for(column_info, column);
+                !is_grid_insert_omitted_column(options.database_type, info, Some(column), false)
             })
             .collect();
+        let overriding = if supports_overriding_system_value(options.database_type)
+            && insert_pairs
+                .iter()
+                .any(|(column, _)| is_generated_always_identity_column(column_info_for(column_info, column)))
+        {
+            " OVERRIDING SYSTEM VALUE"
+        } else {
+            ""
+        };
         let columns = insert_pairs
             .iter()
             .map(|(column, _)| data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()))
@@ -2258,7 +2325,7 @@ fn build_data_grid_rollback_statements(
                 if options.database_type == Some(DatabaseType::Transwarp) {
                     format!("INSERT INTO {table} ({columns}) SELECT {values}")
                 } else {
-                    format!("INSERT INTO {table} ({columns}) VALUES ({values})")
+                    format!("INSERT INTO {table} ({columns}){overriding} VALUES ({values})")
                 },
             ));
         }
@@ -4665,6 +4732,24 @@ pub fn is_auto_generated_column(column: &DataGridColumnInfo) -> bool {
         || column.column_default.as_deref().is_some_and(|default| default.to_ascii_lowercase().contains("nextval("))
 }
 
+/// `GENERATED ALWAYS AS IDENTITY` rejects explicit values on INSERT (unlike
+/// `GENERATED BY DEFAULT`), so the column must be omitted or explicitly overridden.
+pub(crate) fn is_generated_always_identity_column(column_info: Option<&DataGridColumnInfo>) -> bool {
+    column_info.and_then(|column| column.extra.as_deref()).is_some_and(|extra| {
+        let mut parts = extra.split_whitespace();
+        parts.next().is_some_and(|part| part.eq_ignore_ascii_case("generated"))
+            && parts.next().is_some_and(|part| part.eq_ignore_ascii_case("always"))
+            && parts.next().is_some_and(|part| part.eq_ignore_ascii_case("as"))
+            && parts.next().is_some_and(|part| part.eq_ignore_ascii_case("identity"))
+    })
+}
+
+/// Databases that accept `INSERT ... OVERRIDING SYSTEM VALUE` for an explicit
+/// `GENERATED ALWAYS AS IDENTITY` value.
+pub(crate) fn supports_overriding_system_value(database_type: Option<DatabaseType>) -> bool {
+    matches!(database_type, Some(DatabaseType::Postgres | DatabaseType::Firebird | DatabaseType::H2))
+}
+
 fn grid_value_is_empty(value: &Value) -> bool {
     value.is_null() || value.as_str().is_some_and(str::is_empty)
 }
@@ -5278,8 +5363,15 @@ fn uses_keyless_row_predicate(database_type: Option<DatabaseType>) -> bool {
 }
 
 pub fn column_info_for<'a>(columns: &'a [DataGridColumnInfo], name: &str) -> Option<&'a DataGridColumnInfo> {
+    // Quoted identifiers are case-sensitive, so two columns may differ only by case. Prefer the
+    // exact metadata name and fall back case-insensitively only when that match is unambiguous.
+    if let Some(column) = columns.iter().find(|column| column.name == name) {
+        return Some(column);
+    }
     let normalized = normalize_column_name(name);
-    columns.iter().find(|column| normalize_column_name(&column.name) == normalized)
+    let mut matches = columns.iter().filter(|column| normalize_column_name(&column.name) == normalized);
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 #[cfg(test)]
@@ -6320,6 +6412,25 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_firebird_identity_and_generated_column_extras() {
+        // FirebirdAgent emits these strings; keep them in lockstep with the grid save/export paths.
+        assert!(extra_is_auto_generated("generated by default as identity"));
+        assert!(extra_is_auto_generated("generated always as identity"));
+        assert!(!is_non_identity_generated_column(Some(&column(
+            "id",
+            "integer",
+            false,
+            Some("generated always as identity")
+        ))));
+        assert!(is_non_identity_generated_column(Some(&column(
+            "total",
+            "integer",
+            false,
+            Some("generated always as")
+        ))));
+    }
+
+    #[test]
     fn builds_postgres_copy_insert_without_serial_primary_key() {
         let statement = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
             database_type: Some(DatabaseType::Postgres),
@@ -6364,6 +6475,234 @@ mod tests {
         });
 
         assert_eq!(statement.as_deref(), Some("INSERT INTO \"public\".\"users\" (\"name\") VALUES ('Ada');"));
+    }
+
+    fn always_identity_copy_insert_options(
+        database_type: DatabaseType,
+        table_name: &str,
+        id_name: &str,
+        payload_name: &str,
+        primary_key_mode: DataGridPrimaryKeyMode,
+        rows: Vec<Vec<Value>>,
+        include_payload: bool,
+    ) -> DataGridCopyInsertStatementOptions {
+        let mut table_columns = vec![pk_column(id_name, "INTEGER", false, Some("generated always as identity"))];
+        let mut columns = vec![id_name.to_string()];
+        if include_payload {
+            table_columns.push(column(payload_name, "VARCHAR(64)", false, None));
+            columns.push(payload_name.to_string());
+        }
+        DataGridCopyInsertStatementOptions {
+            database_type: Some(database_type),
+            identifier_quote: None,
+            table_meta: Some(DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: table_name.to_string(),
+                primary_keys: vec![id_name.to_string()],
+                columns: Some(table_columns),
+            }),
+            columns,
+            column_types: None,
+            source_columns: None,
+            rows,
+            primary_key_mode,
+            include_computed_columns: false,
+            include_database_name: false,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        }
+    }
+
+    #[test]
+    fn firebird_copy_insert_keeps_generated_always_identity_with_override() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Firebird,
+            "REPORTS",
+            "ID",
+            "PAYLOAD",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        ));
+        assert_eq!(
+            statement.as_deref(),
+            Some(r#"INSERT INTO "REPORTS" ("ID", "PAYLOAD") OVERRIDING SYSTEM VALUE VALUES (7, 'x');"#)
+        );
+    }
+
+    #[test]
+    fn firebird_copy_insert_excludes_generated_always_identity_by_primary_key_mode() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Firebird,
+            "REPORTS",
+            "ID",
+            "PAYLOAD",
+            DataGridPrimaryKeyMode::ExcludeGenerated,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        ));
+        assert_eq!(statement.as_deref(), Some(r#"INSERT INTO "REPORTS" ("PAYLOAD") VALUES ('x');"#));
+    }
+
+    #[test]
+    fn postgres_copy_insert_keeps_generated_always_identity_with_override() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Postgres,
+            "reports",
+            "id",
+            "payload",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        ));
+        assert_eq!(
+            statement.as_deref(),
+            Some(r#"INSERT INTO "reports" ("id", "payload") OVERRIDING SYSTEM VALUE VALUES (7, 'x');"#)
+        );
+    }
+
+    #[test]
+    fn postgres_copy_insert_excludes_generated_always_identity_by_primary_key_mode() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Postgres,
+            "reports",
+            "id",
+            "payload",
+            DataGridPrimaryKeyMode::ExcludeGenerated,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        ));
+        assert_eq!(statement.as_deref(), Some(r#"INSERT INTO "reports" ("payload") VALUES ('x');"#));
+    }
+
+    #[test]
+    fn generated_always_identity_copy_insert_uses_default_for_null_value() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Firebird,
+            "REPORTS",
+            "ID",
+            "PAYLOAD",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![Value::Null, json!("x")]],
+            true,
+        ));
+        assert_eq!(
+            statement.as_deref(),
+            Some(r#"INSERT INTO "REPORTS" ("ID", "PAYLOAD") OVERRIDING SYSTEM VALUE VALUES (DEFAULT, 'x');"#)
+        );
+    }
+
+    #[test]
+    fn identity_only_copy_insert_keeps_the_key_with_override() {
+        let statement = build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+            DatabaseType::Firebird,
+            "REPORTS",
+            "ID",
+            "PAYLOAD",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![json!(7)]],
+            false,
+        ));
+        assert_eq!(statement.as_deref(), Some(r#"INSERT INTO "REPORTS" ("ID") OVERRIDING SYSTEM VALUE VALUES (7);"#));
+    }
+
+    #[test]
+    fn copy_insert_rejects_generated_always_identity_without_override_support() {
+        let options = always_identity_copy_insert_options(
+            DatabaseType::Mysql,
+            "reports",
+            "id",
+            "payload",
+            DataGridPrimaryKeyMode::Include,
+            vec![vec![json!(7), json!("x")]],
+            true,
+        );
+        assert_eq!(build_data_grid_copy_insert_statement(options), None);
+    }
+
+    #[test]
+    fn column_info_for_prefers_exact_case_and_rejects_ambiguous_fallback() {
+        let columns = vec![
+            pk_column("ID", "INTEGER", false, Some("generated always as identity")),
+            column("id", "INTEGER", true, None),
+        ];
+        assert!(is_generated_always_identity_column(column_info_for(&columns, "ID")));
+        assert!(!is_generated_always_identity_column(column_info_for(&columns, "id")));
+        assert!(column_info_for(&columns, "Id").is_none());
+    }
+
+    #[test]
+    fn firebird_save_keeps_case_distinct_generated_and_ordinary_columns() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["ID".to_string()],
+                columns: Some(vec![
+                    pk_column("ID", "INTEGER", false, Some("generated always as identity")),
+                    column("id", "INTEGER", true, None),
+                ]),
+            },
+            columns: vec!["ID".to_string(), "id".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![json!(99), json!(5)]],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(
+            result.statements,
+            vec![r#"INSERT INTO "REPORTS" ("ID", "id") OVERRIDING SYSTEM VALUE VALUES (99, 5);"#]
+        );
+    }
+
+    #[test]
+    fn firebird_copy_insert_keeps_case_distinct_generated_and_ordinary_columns() {
+        let options = |primary_key_mode| DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            table_meta: Some(DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["ID".to_string()],
+                columns: Some(vec![
+                    pk_column("ID", "INTEGER", false, Some("generated always as identity")),
+                    column("id", "INTEGER", true, None),
+                ]),
+            }),
+            columns: vec!["ID".to_string(), "id".to_string()],
+            column_types: None,
+            source_columns: None,
+            rows: vec![vec![json!(99), json!(5)]],
+            primary_key_mode,
+            include_computed_columns: false,
+            include_database_name: false,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        };
+
+        assert_eq!(
+            build_data_grid_copy_insert_statement(options(DataGridPrimaryKeyMode::Include)).as_deref(),
+            Some(r#"INSERT INTO "REPORTS" ("ID", "id") OVERRIDING SYSTEM VALUE VALUES (99, 5);"#)
+        );
+        assert_eq!(
+            build_data_grid_copy_insert_statement(options(DataGridPrimaryKeyMode::ExcludeGenerated)).as_deref(),
+            Some(r#"INSERT INTO "REPORTS" ("id") VALUES (5);"#)
+        );
     }
 
     #[test]
@@ -14062,6 +14401,253 @@ mod tests {
             vec![r#"INSERT INTO "REPORTS" ("REPORT_DID", "PAYLOAD") VALUES (7, 'created');"#]
         );
         assert_eq!(result.rollback_statements, vec![r#"DELETE FROM "REPORTS" WHERE "REPORT_DID" = 7;"#]);
+    }
+
+    #[test]
+    fn prepare_data_grid_save_treats_firebird_identity_metadata_as_generated() {
+        // FirebirdAgent marks identity columns. Even an explicit BY DEFAULT value is treated like
+        // MySQL auto_increment, so no rollback predicate is invented for a possibly overridden key.
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["REPORT_DID".to_string()],
+                columns: Some(vec![
+                    pk_column("REPORT_DID", "INTEGER", false, Some("generated by default as identity")),
+                    column("PAYLOAD", "VARCHAR(64)", false, None),
+                ]),
+            },
+            columns: vec!["REPORT_DID".to_string(), "PAYLOAD".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![json!(7), json!("created")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(
+            result.statements,
+            vec![r#"INSERT INTO "REPORTS" ("REPORT_DID", "PAYLOAD") VALUES (7, 'created');"#]
+        );
+        assert!(result.rollback_statements.is_empty());
+    }
+
+    #[test]
+    fn prepare_data_grid_save_overrides_generated_always_identity_insert() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["REPORT_DID".to_string()],
+                columns: Some(vec![
+                    pk_column("REPORT_DID", "INTEGER", false, Some("generated always as identity")),
+                    column("PAYLOAD", "VARCHAR(64)", false, None),
+                ]),
+            },
+            columns: vec!["REPORT_DID".to_string(), "PAYLOAD".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![json!(99), json!("created")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(
+            result.statements,
+            vec![r#"INSERT INTO "REPORTS" ("REPORT_DID", "PAYLOAD") OVERRIDING SYSTEM VALUE VALUES (99, 'created');"#]
+        );
+        assert!(result.rollback_statements.is_empty());
+    }
+
+    #[test]
+    fn prepare_data_grid_save_omits_empty_generated_always_identity_insert() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Firebird),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "REPORTS".to_string(),
+                primary_keys: vec!["REPORT_DID".to_string()],
+                columns: Some(vec![
+                    pk_column("REPORT_DID", "INTEGER", false, Some("generated always as identity")),
+                    column("PAYLOAD", "VARCHAR(64)", false, None),
+                ]),
+            },
+            columns: vec!["REPORT_DID".to_string(), "PAYLOAD".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![Value::Null, json!("created")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(result.validation_error, None);
+        assert_eq!(result.statements, vec![r#"INSERT INTO "REPORTS" ("PAYLOAD") VALUES ('created');"#]);
+    }
+
+    #[test]
+    fn prepare_data_grid_save_rejects_always_identity_value_without_override_support() {
+        let result = prepare_data_grid_save(DataGridSaveStatementOptions {
+            database_type: Some(DatabaseType::Mysql),
+            identifier_quote: None,
+            server_version: None,
+            table_meta: DataGridTableMeta {
+                catalog: None,
+                database: None,
+                schema: None,
+                table_name: "reports".to_string(),
+                primary_keys: vec!["report_did".to_string()],
+                columns: Some(vec![
+                    pk_column("report_did", "INTEGER", false, Some("generated always as identity")),
+                    column("payload", "VARCHAR(64)", false, None),
+                ]),
+            },
+            columns: vec!["report_did".to_string(), "payload".to_string()],
+            source_columns: None,
+            rows: vec![],
+            dirty_rows: vec![],
+            deleted_rows: vec![],
+            new_rows: vec![vec![json!(99), json!("created")]],
+            include_database_name: false,
+        });
+
+        assert_eq!(
+            result.validation_error,
+            Some(
+                r#"Column "report_did" is GENERATED ALWAYS AS IDENTITY and does not accept an explicit value on this database."#
+                    .to_string()
+            )
+        );
+        assert!(result.statements.is_empty());
+    }
+
+    #[test]
+    fn generated_insert_key_makes_mixed_batch_rollback_unavailable() {
+        for database in [DatabaseType::Firebird, DatabaseType::Mysql, DatabaseType::StarRocks] {
+            let mut options = DataGridSaveStatementOptions {
+                database_type: Some(database),
+                identifier_quote: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: None,
+                    table_name: "T".to_string(),
+                    primary_keys: vec!["ID".to_string()],
+                    columns: Some(vec![
+                        pk_column("ID", "INTEGER", false, Some("generated by default as identity")),
+                        column("V", "INTEGER", true, None),
+                    ]),
+                },
+                columns: vec!["ID".to_string(), "V".to_string()],
+                source_columns: None,
+                rows: vec![vec![json!(1), json!(10)], vec![json!(2), json!(20)]],
+                dirty_rows: vec![(0, vec![(1, json!(11))])],
+                deleted_rows: vec![],
+                new_rows: vec![vec![Value::Null, json!(30)]],
+                include_database_name: false,
+            };
+            let updated = prepare_data_grid_save(options.clone());
+            assert_eq!(updated.validation_error, None);
+            assert!(!updated.statements.is_empty());
+            assert!(updated.rollback_statements.is_empty(), "{database:?} insert plus update");
+            options.dirty_rows.clear();
+            options.deleted_rows.push(1);
+            assert!(
+                prepare_data_grid_save(options.clone()).rollback_statements.is_empty(),
+                "{database:?} insert plus delete"
+            );
+            // Even if another insert has a known key, no partial rollback is safe.
+            options.deleted_rows.clear();
+            options.table_meta.columns.as_mut().unwrap()[0].extra = None;
+            options.new_rows.insert(0, vec![json!(3), json!(40)]);
+            assert!(prepare_data_grid_save(options).rollback_statements.is_empty(), "{database:?} mixed insert keys");
+        }
+    }
+
+    #[test]
+    fn identity_override_capabilities_and_unrestorable_delete_rollbacks() {
+        for database in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle, DatabaseType::Db2, DatabaseType::Kingbase]
+        {
+            assert!(!supports_overriding_system_value(Some(database)));
+            let mut options = DataGridSaveStatementOptions {
+                database_type: Some(database),
+                identifier_quote: None,
+                server_version: None,
+                table_meta: DataGridTableMeta {
+                    catalog: None,
+                    database: None,
+                    schema: None,
+                    table_name: "T".to_string(),
+                    primary_keys: vec!["ID".to_string()],
+                    columns: Some(vec![
+                        pk_column("ID", "INTEGER", false, Some("generated always as identity")),
+                        column("V", "INTEGER", true, None),
+                    ]),
+                },
+                columns: vec!["ID".to_string(), "V".to_string()],
+                source_columns: None,
+                rows: vec![vec![json!(7), json!(1)]],
+                dirty_rows: vec![],
+                deleted_rows: vec![0],
+                new_rows: vec![],
+                include_database_name: false,
+            };
+            let deleted = prepare_data_grid_save(options.clone());
+            assert_eq!(deleted.validation_error, None, "{database:?}");
+            assert_eq!(deleted.statements.len(), 1, "{database:?}");
+            assert!(deleted.rollback_statements.is_empty(), "{database:?}");
+            let mut identity_only = options.clone();
+            identity_only.columns.truncate(1);
+            identity_only.rows[0].truncate(1);
+            assert!(prepare_data_grid_save(identity_only).rollback_statements.is_empty(), "{database:?}");
+            let mut supported = options.clone();
+            supported.database_type = Some(DatabaseType::Firebird);
+            let restored = prepare_data_grid_save(supported);
+            assert!(restored.rollback_statements[0].contains("OVERRIDING SYSTEM VALUE VALUES (7, 1)"));
+            // Do not offer a partial rollback for a batch containing other changes either.
+            options.new_rows.push(vec![Value::Null, json!(2)]);
+            assert!(prepare_data_grid_save(options.clone()).rollback_statements.is_empty(), "{database:?}");
+            options.deleted_rows.clear();
+            options.new_rows[0][0] = json!(9);
+            let inserted = prepare_data_grid_save(options);
+            assert!(inserted.validation_error.is_some(), "{database:?}");
+            assert!(inserted.statements.is_empty(), "{database:?}");
+            assert!(
+                build_data_grid_copy_insert_statement(always_identity_copy_insert_options(
+                    database,
+                    "T",
+                    "ID",
+                    "V",
+                    DataGridPrimaryKeyMode::Include,
+                    vec![vec![json!(7), json!(1)]],
+                    true
+                ))
+                .is_none(),
+                "{database:?}"
+            );
+        }
+        for database in [DatabaseType::Postgres, DatabaseType::Firebird, DatabaseType::H2] {
+            assert!(supports_overriding_system_value(Some(database)));
+        }
     }
 
     #[test]

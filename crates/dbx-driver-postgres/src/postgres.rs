@@ -6648,6 +6648,12 @@ fn like_fuzzy_pattern(value: &str) -> String {
     })
 }
 
+/// Relation branch of the object list.
+///
+/// The timestamp variant calls `pg_stat_file` in `FROM` without the explicit
+/// `LATERAL` keyword: a function call can reference earlier `FROM` items
+/// implicitly, and the shorter form is also accepted by PostgreSQL-compatible
+/// kernels that only parse that form (#15965).
 fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
     if include_timestamps {
         return "SELECT c.relname AS object_name, \
@@ -6673,7 +6679,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
      LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid \
      LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
      LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
-     LEFT JOIN LATERAL pg_stat_file( \
+     LEFT JOIN pg_stat_file( \
        CASE WHEN c.relkind IN ('r','m','f','p') THEN pg_relation_filepath(c.oid) END, true \
      ) stat ON true \
      WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S')";
@@ -6897,6 +6903,10 @@ pub fn redshift_procedure_source_sql(schema: &str, name: &str, signature: Option
 /// the nested two-argument form rather than variadic `concat(a, b, c)` for the
 /// same reason as #13873/#14875: an Oracle-compatible GaussDB A mode exposes
 /// only the two-argument Oracle CONCAT. `concat()` always returns `text`.
+///
+/// The `CASE` result is cast to `text` explicitly because some PostgreSQL 9.4
+/// compatible kernels expose only `concat(text, text)` and cannot resolve the
+/// untyped `unknown` result (`concat(text, unknown) does not exist`, #15965).
 fn list_object_custom_types_sql() -> &'static str {
     "SELECT t.typname AS object_name, \
        'TYPE' AS object_type, \
@@ -6905,7 +6915,7 @@ fn list_object_custom_types_sql() -> &'static str {
        NULL::text AS updated_at, \
        NULL::text AS parent_schema, \
        NULL::text AS parent_name, \
-       concat(concat(t.typtype::text, ':'), CASE \
+       concat(concat(t.typtype::text, ':'), (CASE \
          WHEN t.typtype = 'c' THEN CASE WHEN EXISTS ( \
            SELECT 1 FROM pg_catalog.pg_attribute a \
            WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped \
@@ -6914,7 +6924,7 @@ fn list_object_custom_types_sql() -> &'static str {
            SELECT 1 FROM pg_catalog.pg_enum e WHERE e.enumtypid = t.oid \
          ) THEN '1' ELSE '0' END \
          ELSE '0' \
-       END)::text AS signature, \
+       END)::text) AS signature, \
        5 AS sort_order \
      FROM pg_catalog.pg_type t \
      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
@@ -6941,6 +6951,29 @@ fn is_postgres_system_schema(schema: &str) -> bool {
         || schema.starts_with("pg_temp")
 }
 
+/// Timestamp columns that the object list may read from a server's catalog.
+///
+/// `pg_stat_file(text, boolean)` arrived in PostgreSQL 9.5,
+/// `current_setting(text, boolean)` in 9.6 and `pg_xact_commit_timestamp()` in
+/// 9.5, so a PostgreSQL 9.4 server (and several compatible kernels) rejects the
+/// whole query when any of them is missing. Probing once per listing keeps the
+/// schema browser usable there instead of relying on the failed-query fallback,
+/// which repeated the round-trip and still failed on stricter `concat()`
+/// overloads (#15965).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ObjectTimestampSupport {
+    relations: bool,
+    routines: bool,
+}
+
+#[cfg(test)]
+impl ObjectTimestampSupport {
+    fn uniform(enabled: bool) -> Self {
+        Self { relations: enabled, routines: enabled }
+    }
+}
+
+#[cfg(test)]
 fn list_objects_sql(
     include_timestamps: bool,
     has_proc_prokind: bool,
@@ -6951,12 +6984,34 @@ fn list_objects_sql(
     include_custom_types: bool,
     exclude_package_members: bool,
 ) -> String {
+    list_objects_sql_with_timestamps(
+        ObjectTimestampSupport::uniform(include_timestamps),
+        has_proc_prokind,
+        has_proc_prosp,
+        has_function_identity_arguments,
+        include_relations,
+        include_routines,
+        include_custom_types,
+        exclude_package_members,
+    )
+}
+
+fn list_objects_sql_with_timestamps(
+    timestamps: ObjectTimestampSupport,
+    has_proc_prokind: bool,
+    has_proc_prosp: bool,
+    has_function_identity_arguments: bool,
+    include_relations: bool,
+    include_routines: bool,
+    include_custom_types: bool,
+    exclude_package_members: bool,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     if include_relations {
-        parts.push(list_object_relations_sql(include_timestamps).to_string());
+        parts.push(list_object_relations_sql(timestamps.relations).to_string());
     }
     if include_routines {
-        let mut routine = list_object_routines_sql(include_timestamps, has_proc_prokind, has_proc_prosp).to_string();
+        let mut routine = list_object_routines_sql(timestamps.routines, has_proc_prokind, has_proc_prosp).to_string();
         // openGauss stores package members in pg_proc (propackage/propackageid).
         // They are listed under their PACKAGE nodes by list_opengauss_packages, so
         // exclude them from the top-level routine list to avoid duplicate entries.
@@ -6983,6 +7038,44 @@ fn list_objects_sql(
         // overloads instead of making the whole schema browser unavailable.
         sql.replace("pg_get_function_identity_arguments(p.oid)", "pg_get_function_arguments(p.oid)")
     }
+}
+
+fn postgres_object_timestamp_support_sql() -> &'static str {
+    "SELECT \
+       (EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'pg_stat_file' AND pronargs = 2 \
+        ) AND EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'current_setting' AND pronargs = 2 \
+        ) AND EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'pg_xact_commit_timestamp' AND pronargs = 1 \
+        )) AS relation_timestamps, \
+       (EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'current_setting' AND pronargs = 2 \
+        ) AND EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'pg_xact_commit_timestamp' AND pronargs = 1 \
+        )) AS routine_timestamps"
+}
+
+/// Probes the optional catalog functions used for created/updated timestamps.
+///
+/// A probe failure is not fatal: the caller falls back to the timestamp-free
+/// query that every PostgreSQL-compatible kernel can serve.
+async fn postgres_object_timestamp_support(
+    client: &deadpool_postgres::Client,
+) -> Result<ObjectTimestampSupport, String> {
+    let client = &EncodingClient::new(client);
+    let row = postgres_query_one_cached(client, postgres_object_timestamp_support_sql(), &[])
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(ObjectTimestampSupport {
+        relations: pg_row_try_bool(&row, 0).unwrap_or(false),
+        routines: pg_row_try_bool(&row, 1).unwrap_or(false),
+    })
 }
 
 fn postgres_has_function_identity_arguments_sql() -> &'static str {
@@ -7061,7 +7154,7 @@ async fn postgres_proc_has_prosp(client: &deadpool_postgres::Client) -> Result<b
 async fn list_objects_rows(
     client: &deadpool_postgres::Client,
     schema: &str,
-    include_timestamps: bool,
+    timestamps: ObjectTimestampSupport,
     has_proc_prokind: bool,
     has_proc_prosp: bool,
     has_function_identity_arguments: bool,
@@ -7071,8 +7164,8 @@ async fn list_objects_rows(
     exclude_package_members: bool,
 ) -> Result<Vec<Row>, String> {
     let client = &EncodingClient::new(client);
-    let sql = list_objects_sql(
-        include_timestamps,
+    let sql = list_objects_sql_with_timestamps(
+        timestamps,
         has_proc_prokind,
         has_proc_prosp,
         has_function_identity_arguments,
@@ -7092,6 +7185,63 @@ async fn list_objects_rows(
     // error` instead of e.g. `UNION types text and boolean cannot be matched`
     // (#15128). No cursor marker here — this SQL is not the user's statement.
     postgres_query_cached(client, &sql, &[&schema]).await.map_err(pg_error_to_string_plain)
+}
+
+/// Runs the object-list query and retries without timestamps when a server
+/// rejects the timestamp expressions.
+///
+/// The capability probe normally selects the timestamp-free query up front, so
+/// this fallback only covers kernels that advertise the catalog functions but
+/// still reject the expression. When no timestamps were requested the query is
+/// already the fallback, so it is not executed twice.
+#[allow(clippy::too_many_arguments)]
+async fn list_objects_rows_with_timestamp_fallback(
+    client: &deadpool_postgres::Client,
+    schema: &str,
+    timestamps: ObjectTimestampSupport,
+    has_proc_prokind: bool,
+    has_proc_prosp: bool,
+    has_function_identity_arguments: bool,
+    include_relations: bool,
+    include_routines: bool,
+    include_custom_types: bool,
+    exclude_package_members: bool,
+    fallback_label: &str,
+) -> Result<Vec<Row>, String> {
+    match list_objects_rows(
+        client,
+        schema,
+        timestamps,
+        has_proc_prokind,
+        has_proc_prosp,
+        has_function_identity_arguments,
+        include_relations,
+        include_routines,
+        include_custom_types,
+        exclude_package_members,
+    )
+    .await
+    {
+        Ok(rows) => Ok(rows),
+        Err(primary_error) if timestamps != ObjectTimestampSupport::default() => {
+            log::debug!("[postgres][{fallback_label}:timestamp-fallback] primary_error={primary_error}");
+            list_objects_rows(
+                client,
+                schema,
+                ObjectTimestampSupport::default(),
+                has_proc_prokind,
+                has_proc_prosp,
+                has_function_identity_arguments,
+                include_relations,
+                include_routines,
+                include_custom_types,
+                exclude_package_members,
+            )
+            .await
+            .map_err(|fallback_error| format!("{primary_error}; timestamp fallback failed: {fallback_error}"))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub async fn list_objects(
@@ -7120,10 +7270,23 @@ pub async fn list_objects(
     } else {
         (false, false, false)
     };
-    let rows = match list_objects_rows(
+    let timestamps = if include_relations || include_routines {
+        match postgres_object_timestamp_support(client).await {
+            Ok(support) => support,
+            Err(error) => {
+                // A probe must never take the schema page down; the
+                // timestamp-free query is valid on every kernel.
+                log::debug!("[postgres][list_objects:timestamp-probe] error={error}");
+                ObjectTimestampSupport::default()
+            }
+        }
+    } else {
+        ObjectTimestampSupport::default()
+    };
+    let rows = list_objects_rows_with_timestamp_fallback(
         client,
         schema,
-        true,
+        timestamps,
         has_proc_prokind,
         has_proc_prosp,
         has_function_identity_arguments,
@@ -7131,33 +7294,9 @@ pub async fn list_objects(
         include_routines,
         include_custom_types,
         false,
+        "list_objects",
     )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(primary_error) => {
-            log::debug!("[postgres][list_objects:timestamp-fallback] primary_error={}", primary_error);
-            match list_objects_rows(
-                client,
-                schema,
-                false,
-                has_proc_prokind,
-                has_proc_prosp,
-                has_function_identity_arguments,
-                include_relations,
-                include_routines,
-                include_custom_types,
-                false,
-            )
-            .await
-            {
-                Ok(rows) => rows,
-                Err(fallback_error) => {
-                    return Err(format!("{primary_error}; timestamp fallback failed: {fallback_error}"));
-                }
-            }
-        }
-    };
+    .await?;
 
     Ok(object_rows_to_infos(&rows, schema))
 }
@@ -7183,10 +7322,21 @@ pub async fn list_opengauss_objects(
     } else {
         (false, false, false)
     };
-    let rows = match list_objects_rows(
+    let timestamps = if include_relations || include_routines {
+        match postgres_object_timestamp_support(client).await {
+            Ok(support) => support,
+            Err(error) => {
+                log::debug!("[postgres][list_opengauss_objects:timestamp-probe] error={error}");
+                ObjectTimestampSupport::default()
+            }
+        }
+    } else {
+        ObjectTimestampSupport::default()
+    };
+    let rows = list_objects_rows_with_timestamp_fallback(
         client,
         schema,
-        true,
+        timestamps,
         has_proc_prokind,
         has_proc_prosp,
         has_function_identity_arguments,
@@ -7194,33 +7344,9 @@ pub async fn list_opengauss_objects(
         include_routines,
         include_custom_types,
         true,
+        "list_opengauss_objects",
     )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(primary_error) => {
-            log::debug!("[postgres][list_opengauss_objects:timestamp-fallback] primary_error={}", primary_error);
-            match list_objects_rows(
-                client,
-                schema,
-                false,
-                has_proc_prokind,
-                has_proc_prosp,
-                has_function_identity_arguments,
-                include_relations,
-                include_routines,
-                include_custom_types,
-                true,
-            )
-            .await
-            {
-                Ok(rows) => rows,
-                Err(fallback_error) => {
-                    return Err(format!("{primary_error}; timestamp fallback failed: {fallback_error}"));
-                }
-            }
-        }
-    };
+    .await?;
 
     Ok(object_rows_to_infos(&rows, schema))
 }
@@ -7595,7 +7721,19 @@ pub async fn list_redshift_objects(
     if include_relations {
         // Redshift does not support PostgreSQL's generic file, object-location,
         // or transaction-ID helpers, so skip the timestamp variant entirely.
-        rows = list_objects_rows(client, schema, false, false, false, false, true, false, false, false).await?;
+        rows = list_objects_rows(
+            client,
+            schema,
+            ObjectTimestampSupport::default(),
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+        )
+        .await?;
     }
 
     if include_routines {
@@ -16197,6 +16335,51 @@ mod tests {
         assert!(!demo_seq.cycle);
     }
 
+    /// PostgreSQL 9.4 only exposes the one-argument `pg_stat_file`, has no
+    /// `pg_xact_commit_timestamp` and no two-argument `current_setting`; the
+    /// object list must still load instead of returning a catalog error (#15965).
+    #[tokio::test]
+    async fn list_objects_works_on_postgres_9_4_without_timestamp_catalog_helpers() {
+        let Some(container) = start_docker_postgres_image("postgres:9.4", &["--platform", "linux/amd64"]).await else {
+            return;
+        };
+
+        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres 9.4");
+        execute_query(&pool, "CREATE TABLE legacy_objects (id integer PRIMARY KEY)").await.expect("create table");
+        execute_query(&pool, "CREATE FUNCTION legacy_double(integer) RETURNS integer AS 'SELECT $1 * 2' LANGUAGE sql")
+            .await
+            .expect("create function");
+        execute_query(&pool, "CREATE TYPE legacy_mood AS ENUM ('ok', 'bad')").await.expect("create enum");
+
+        let objects = list_objects(&pool, "public", true, true, true).await.expect("list_objects on PG 9.4");
+
+        for (name, object_type) in [("legacy_objects", "TABLE"), ("legacy_double", "FUNCTION"), ("legacy_mood", "TYPE")]
+        {
+            let object = objects
+                .iter()
+                .find(|object| object.name == name)
+                .unwrap_or_else(|| panic!("{name} missing from {objects:?}"));
+            assert_eq!(object.object_type, object_type, "{name}");
+        }
+    }
+
+    /// The timestamp branch relies on an implicit lateral function call; this
+    /// pins that the `FROM pg_stat_file(...)` form still returns file metadata
+    /// on a modern server.
+    #[tokio::test]
+    async fn list_objects_reads_timestamps_on_modern_postgres() {
+        let Some(container) = start_docker_postgres().await else {
+            return;
+        };
+        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
+        execute_query(&pool, "CREATE TABLE timestamped_objects (id integer)").await.expect("create table");
+
+        let objects = list_objects(&pool, "public", true, false, false).await.expect("list_objects");
+
+        let table = objects.iter().find(|object| object.name == "timestamped_objects").expect("table present");
+        assert!(table.updated_at.is_some(), "updated_at should come from pg_stat_file: {table:?}");
+    }
+
     #[test]
     fn extension_member_query_filters_only_owned_relations_and_routines() {
         let sql = list_extension_member_objects_sql();
@@ -17213,7 +17396,7 @@ mod tests {
         assert!(sql.contains("t.typrelid = 0 OR c.relkind = 'c'"));
         assert!(sql.contains("FROM pg_catalog.pg_attribute a"));
         assert!(sql.contains("FROM pg_catalog.pg_enum e"));
-        assert!(sql.contains("END)::text AS signature"));
+        assert!(sql.contains("END)::text) AS signature"));
         assert!(sql.contains("'TYPE' AS object_type"));
         assert!(sql.contains("5 AS sort_order"));
         assert!(sql.contains("n.nspname = $1"));
@@ -17303,8 +17486,8 @@ mod tests {
         assert!(sql.contains("NULL::text AS updated_at"));
         assert!(sql.contains("NULL::text AS parent_schema"));
         assert!(sql.contains("NULL::text AS parent_name"));
-        assert!(sql.contains("concat(concat(t.typtype::text, ':'), CASE"));
-        assert!(sql.contains("END)::text AS signature"));
+        assert!(sql.contains("concat(concat(t.typtype::text, ':'), (CASE"));
+        assert!(sql.contains("END)::text) AS signature"));
     }
 
     /// KingbaseES V8R6 resolves `x || CASE ... END` as a logical OR over boolean
@@ -17316,8 +17499,8 @@ mod tests {
     fn list_objects_sql_custom_types_signature_avoids_the_boolean_or_reading() {
         let sql = list_objects_sql(true, true, false, true, false, false, true, false);
         assert!(!sql.contains("|| ':'"), "the `||` concatenation is read as boolean OR on Kingbase: {sql}");
-        assert!(sql.contains("concat(concat(t.typtype::text, ':'), CASE"), "{sql}");
-        assert!(sql.contains("END)::text AS signature"), "{sql}");
+        assert!(sql.contains("concat(concat(t.typtype::text, ':'), (CASE"), "{sql}");
+        assert!(sql.contains("END)::text) AS signature"), "{sql}");
     }
 
     #[test]
@@ -17326,6 +17509,68 @@ mod tests {
         assert!(!sql.contains("pg_stat_file"));
         assert!(sql.contains("NULL::text AS created_at"));
         assert!(sql.contains("NULL::text AS updated_at"));
+    }
+
+    #[test]
+    fn object_timestamp_probe_requires_the_optional_catalog_overloads() {
+        let sql = postgres_object_timestamp_support_sql();
+        assert!(sql.contains("proname = 'pg_stat_file' AND pronargs = 2"));
+        assert!(sql.contains("proname = 'current_setting' AND pronargs = 2"));
+        assert!(sql.contains("proname = 'pg_xact_commit_timestamp' AND pronargs = 1"));
+    }
+
+    /// PostgreSQL 9.4 has only the one-argument `pg_stat_file` and has no
+    /// `pg_xact_commit_timestamp`; probing must skip every timestamp expression
+    /// instead of letting the whole object list fail (#15965).
+    #[test]
+    fn list_objects_sql_omits_every_timestamp_function_when_unsupported() {
+        let sql = list_objects_sql_with_timestamps(
+            ObjectTimestampSupport::default(),
+            true,
+            false,
+            true,
+            true,
+            true,
+            true,
+            false,
+        );
+        assert!(!sql.contains("pg_stat_file"), "{sql}");
+        assert!(!sql.contains("current_setting"), "{sql}");
+        assert!(!sql.contains("pg_xact_commit_timestamp"), "{sql}");
+        assert!(sql.contains("pg_catalog.pg_class"));
+        assert!(sql.contains("NULL::text AS created_at"));
+        // The custom-type branch still runs and keeps its explicit text cast.
+        assert!(sql.contains("concat(concat(t.typtype::text, ':'), (CASE"));
+    }
+
+    #[test]
+    fn list_objects_sql_keeps_relation_and_routine_timestamps_independently() {
+        let relations_only = list_objects_sql_with_timestamps(
+            ObjectTimestampSupport { relations: true, routines: false },
+            true,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+        );
+        assert!(relations_only.contains("pg_stat_file"), "{relations_only}");
+        assert!(relations_only.contains("pg_xact_commit_timestamp"), "{relations_only}");
+        assert!(!relations_only.contains("p.xmin"), "{relations_only}");
+
+        let routines_only = list_objects_sql_with_timestamps(
+            ObjectTimestampSupport { relations: false, routines: true },
+            true,
+            false,
+            true,
+            false,
+            true,
+            false,
+            false,
+        );
+        assert!(!routines_only.contains("pg_stat_file"), "{routines_only}");
+        assert!(routines_only.contains("pg_xact_commit_timestamp(p.xmin)"), "{routines_only}");
     }
 
     #[test]

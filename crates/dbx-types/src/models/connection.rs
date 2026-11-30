@@ -2556,13 +2556,39 @@ fn normalize_postgres_url_params(value: &str, force_tls: bool) -> String {
             || key.eq_ignore_ascii_case("port")
             || key.eq_ignore_ascii_case("stringtype")
         {
-        } else if key.eq_ignore_ascii_case("charset")
-            || key.eq_ignore_ascii_case("require_ssl")
-            || key.eq_ignore_ascii_case("verify_ca")
-            || key.eq_ignore_ascii_case("verify_identity")
+        } else if key.eq_ignore_ascii_case("charset") {
+            // Driver-specific parameter from another engine; tokio-postgres
+            // rejects unknown URL keys, so it is removed.
+        } else if key.eq_ignore_ascii_case("require_ssl")
+            || key.eq_ignore_ascii_case("requireSSL")
+            || key.eq_ignore_ascii_case("useSSL")
         {
-            // Driver-specific parameters may be present in older/imported
-            // saved connections. tokio-postgres rejects unknown URL keys.
+            // JDBC/MySQL "use TLS" flag: keep the intent by asking for TLS
+            // instead of dropping it, otherwise a migrated connection silently
+            // falls back to opportunistic TLS.
+            if matches!(
+                percent_decode_str(raw_value).decode_utf8_lossy().trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ) {
+                parts.push("sslmode=require".to_string());
+            }
+        } else if key.eq_ignore_ascii_case("verify_ca")
+            || key.eq_ignore_ascii_case("verifyServerCertificate")
+            || key.eq_ignore_ascii_case("verifyServerCert")
+        {
+            if matches!(
+                percent_decode_str(raw_value).decode_utf8_lossy().trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ) {
+                parts.push("sslmode=verify-ca".to_string());
+            }
+        } else if key.eq_ignore_ascii_case("verify_identity") {
+            if matches!(
+                percent_decode_str(raw_value).decode_utf8_lossy().trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ) {
+                parts.push("sslmode=verify-full".to_string());
+            }
         } else {
             parts.push(part.to_string());
         }

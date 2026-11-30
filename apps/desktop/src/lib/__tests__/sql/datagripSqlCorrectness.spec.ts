@@ -5,9 +5,10 @@ import { DEFAULT_SQL_FORMATTER_SETTINGS } from "@/lib/sql/sqlFormatterConfig";
 
 const settings = { ...DEFAULT_SQL_FORMATTER_SETTINGS, keywordCase: "preserve" as const, tabWidth: 4 as const };
 
-async function format(sql: string): Promise<string> {
-  const result = await formatDataGripSql({ sql, dialect: "postgres", dialectOptions: postgresql, settings, paramTypes: null });
-  const again = await formatDataGripSql({ sql: result.formatted, dialect: "postgres", dialectOptions: postgresql, settings, paramTypes: null });
+async function format(sql: string, overrides: Partial<typeof settings> = {}): Promise<string> {
+  const requestSettings = { ...settings, ...overrides };
+  const result = await formatDataGripSql({ sql, dialect: "postgres", dialectOptions: postgresql, settings: requestSettings, paramTypes: null });
+  const again = await formatDataGripSql({ sql: result.formatted, dialect: "postgres", dialectOptions: postgresql, settings: requestSettings, paramTypes: null });
   expect(again.formatted).toBe(result.formatted);
   return result.formatted;
 }
@@ -54,5 +55,21 @@ describe("DataGrip literal and comment preservation", () => {
   it("keeps a comma after a trailing line comment on the following line", async () => {
     const output = await format("SELECT a -- c1\n, b FROM t;");
     expect(output).toContain("-- c1\n, b");
+  });
+
+  it("preserves BETWEEN operand order, including NOT BETWEEN", async () => {
+    expect(await format("SELECT 3 BETWEEN 1 AND 4 AS in_range;")).toContain("3 BETWEEN 1 AND 4 AS in_range");
+    expect(await format("SELECT 3 NOT BETWEEN 1 AND 4 AS out_range;")).toContain("3 NOT BETWEEN 1 AND 4 AS out_range");
+  });
+
+  it("keeps required whitespace between adjacent operators in dense mode", async () => {
+    const output = await format("SELECT 1 - -2 AS total;", { denseOperators: true });
+    expect(output).toContain("1 - -2 AS total");
+    expect(output).not.toContain("1--2");
+  });
+
+  it("preserves semantic newlines between adjacent string literals", async () => {
+    expect(await format("SELECT 'one'\n 'two' AS combined;")).toMatch(/'one'\n\s*'two' AS combined/);
+    expect(await format("SELECT B'101'\n '10' AS combined;")).toMatch(/B'101'\n\s*'10' AS combined/);
   });
 });

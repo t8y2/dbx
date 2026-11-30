@@ -1976,12 +1976,28 @@ async fn try_export_mysql_query_result_stream(
     } else {
         if let Some(catalog) = catalog {
             // The database name may exist only in this catalog. Select the catalog first, as in normal queries.
-            wait_for_result_opt(
+            let context_result = wait_for_result_opt(
                 cancel_token.clone(),
                 operation_budget.query_timeout,
                 crate::db::mysql::apply_catalog_database_context(&mut conn, catalog_dialect, Some(catalog), database),
             )
-            .await?;
+            .await;
+            if let Err(error) = context_result {
+                if stream_export_was_cancelled(
+                    &error,
+                    cancel_token.as_ref().is_some_and(|token| token.is_cancelled()),
+                    is_export_cancelled(&request.export_id).await,
+                ) {
+                    on_progress(progress(
+                        request,
+                        rows_exported,
+                        ExportStatus::Cancelled,
+                        Some("Export cancelled".to_string()),
+                    ));
+                    return Ok(true);
+                }
+                return Err(error);
+            }
         }
         for setup in mysql_user_variable_setup_sql(&request.setup_sql) {
             conn.query_drop(setup)

@@ -260,9 +260,10 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
     filterToggle(host).click();
     await vi.waitFor(() => expect(host.querySelector(panelSelector(view))?.textContent).toContain("WHERE `id` = 1"));
 
-    // The condition moved into the panel: the WHERE box is empty, the panel
-    // shows the rule, and opening it did not re-run the query.
-    expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')?.value).toBe("");
+    // The condition moved into the panel: the WHERE box shows the same
+    // predicate rebuilt from the rule, and opening it did not re-run the
+    // query.
+    await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')?.value).toBe("`id` = 1"));
     expect(onExecuteSql).not.toHaveBeenCalled();
   });
 
@@ -286,7 +287,7 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
 
     // The condition moved into the panel with its SQL meaning intact, and
     // opening it did not re-run the query.
-    expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')?.value).toBe("");
+    await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')?.value).toBe("`id` = 1 OR (`id` = 2 AND `id` = 3)"));
     expect(onExecuteSql).not.toHaveBeenCalled();
   });
 
@@ -334,8 +335,9 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
 
     const callsBefore = backendMocks.buildDataGridContextFilterCondition.mock.calls.length;
     // The first rule's condition cannot be built: the migration must leave
-    // the whole WHERE manual instead of moving only the second rule.
-    backendMocks.buildDataGridContextFilterCondition.mockImplementationOnce(async () => null as unknown as string);
+    // the whole WHERE manual instead of moving only the second rule. The
+    // panel preview builds conditions too, so fail by value, not by call.
+    backendMocks.buildDataGridContextFilterCondition.mockImplementation(async ({ columnName, value }: { columnName: string; value: unknown }) => (String(value) === "1" ? (null as unknown as string) : `\`${columnName}\` = ${String(value)}`));
 
     filterToggle(host).click();
     await vi.waitFor(() => expect(backendMocks.buildDataGridContextFilterCondition.mock.calls.length).toBeGreaterThan(callsBefore));
@@ -344,6 +346,7 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
     await new Promise((resolve) => setTimeout(resolve, 0));
     await settle();
     await settle();
+    backendMocks.buildDataGridContextFilterCondition.mockImplementation(async ({ columnName, value }: { columnName: string; value: unknown }) => `\`${columnName}\` = ${String(value)}`);
 
     expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')?.value).toBe("id = 1 AND id = 2");
     expect(host.querySelector(panelSelector(view))?.textContent).toContain("WHERE id = 1 AND id = 2");
@@ -410,7 +413,7 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
     // The migration must not have emitted the legacy regrouping at any point,
     // and opening the panel did not re-run the query.
     expect(whereEmissions).not.toContain("((`id` = 1) OR (`id` = 2)) AND (`id` = 3)");
-    expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')?.value).toBe("");
+    await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')?.value).toBe("`id` = 1 OR (`id` = 2 AND `id` = 3)"));
     expect(onExecuteSql).not.toHaveBeenCalled();
   });
 

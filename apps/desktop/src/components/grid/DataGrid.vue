@@ -2373,7 +2373,10 @@ async function syncManualWhereInputIntoFilterBuilder(): Promise<void> {
   try {
     if (!canUseWhereSearch.value || !isPersistentFilterView.value || !filterBuilderOpen.value) return;
     if (hasPendingConditionInputs()) return;
-    if (structuredFilterRules.value.some((rule) => rule.columnName && isStructuredFilterRuleComplete(rule))) return;
+    // The panel-open import may already have mirrored the manual WHERE into
+    // rules; the strict rebuild below still decides whether that import may
+    // stand (#15323 review).
+    if (structuredFilterRules.value.some((rule) => rule.columnName && isStructuredFilterRuleComplete(rule)) && !rulesRepresentCurrentWhere()) return;
     const columns = filterBuilderColumnOptions.value;
     if (!columns.length) return;
     const parsed = parseDataGridWhereInputToRules(whereFilterInput.value, columns, undefined, { dataTypes: columnDataTypeByName.value, databaseType: resolvedDatabaseType.value });
@@ -2390,18 +2393,30 @@ async function syncManualWhereInputIntoFilterBuilder(): Promise<void> {
     // Imported manual rules join with SQL precedence, independent of the
     // grouping the restored cache recorded (#15323 review).
     const where = await buildStructuredWhereFromRules(parsed, { strict: true, grouping: "sql" });
-    if (!where) return;
     if (whereFilterInput.value !== whereInputBefore || conditionInputRevision.value !== revisionBefore || structuredFilterCacheKey.value !== cacheKeyBefore || structuredFilterScopeKey.value !== scopeKeyBefore || JSON.stringify(structuredFilterRules.value) !== rulesBefore) return;
+    if (!where) {
+      // A rule cannot rebuild to an equivalent condition, so the WHERE stays
+      // manual: undo the panel-open import that mirrored it into rules
+      // without this equivalence check (#15323 review).
+      if (rulesRepresentCurrentWhere()) {
+        structuredFilterRules.value = filterBuilderColumnOptions.value.length > 0 ? [defaultStructuredFilterRule()] : [];
+        filterBuilder.importedWhereInput.value = undefined;
+      }
+      return;
+    }
     structuredFilterRules.value = parsed;
     // These rules came from a hand-written WHERE, so they join with SQL
     // precedence from here on (#15323 review).
     structuredFilterWhereGrouping.value = "sql";
-    whereFilterInput.value = "";
-    appliedStructuredWhereInput.value = where;
+    // The rules now represent the manual WHERE, so the editor keeps showing
+    // the same predicate, rebuilt from the rules.
+    filterBuilder.importedWhereInput.value = where.trim();
+    whereFilterInput.value = where;
+    appliedStructuredWhereInput.value = "";
     appliedStructuredRules.value = parsed;
-    // Clearing the manual input bumps its revision; the condition is already
-    // applied (it is the same one the grid ran), so mark it applied instead
-    // of leaving an "unapplied changes" state behind.
+    // Rewriting the manual input bumps its revision; the condition is
+    // already applied (it is the same one the grid ran), so mark it applied
+    // instead of leaving an "unapplied changes" state behind.
     markConditionInputsApplied();
   } catch {
     return;

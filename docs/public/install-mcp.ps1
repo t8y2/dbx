@@ -109,9 +109,13 @@ function Install-DbxMcp {
             }
         }
         if (!$version -and (Get-Download 'https://api.github.com/repos/t8y2/dbx/git/matching-refs/tags/packages-v' $metadataFile)) {
-            $versions = @(Read-Json $metadataFile) | ForEach-Object {
+            $tags = @(Read-Json $metadataFile)
+            # Windows PowerShell 5.1's ConvertFrom-Json emits a JSON array as a single
+            # Object[] item; flatten it so every tag is matched below.
+            if ($tags.Count -eq 1 -and $tags[0] -is [array]) { $tags = [Object[]]$tags[0] }
+            $versions = @($tags | ForEach-Object {
                 if ($_.ref -cmatch '^refs/tags/packages-v([0-9]+\.[0-9]+\.[0-9]+)$') { [version]$Matches[1] }
-            } | Sort-Object -Descending
+            } | Sort-Object -Descending)
             if ($versions) { $version = [string]@($versions)[0] }
         }
         if (!(Test-Version $version)) { throw 'Unable to resolve a release (offline or registries unavailable); existing installation unchanged.' }

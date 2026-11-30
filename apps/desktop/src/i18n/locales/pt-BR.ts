@@ -2838,6 +2838,7 @@ export default withEnglishFallback({
     pie: "Pizza",
     noNumericData: "Nenhum dado numérico disponível para gerar o gráfico",
     showLabels: "Mostrar valores",
+    columnsAsXAxis: "Nomes das colunas no eixo X",
   },
   grid: {
     setTablePageSizeDefault: "Definir padrão para esta tabela",

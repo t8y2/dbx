@@ -177,9 +177,13 @@ function queryScopeEnd(state: EditorState, scope: SyntaxNode): number {
   return end;
 }
 
+type QueryKeyword = "SELECT" | "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "UNION";
+
+const QUERY_START_KEYWORDS = new Set<QueryKeyword>(["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE"]);
+
 interface QueryScopeTokens {
   scope: SyntaxNode;
-  tokens: Array<{ from: number; keyword: "SELECT" | "UNION" }>;
+  tokens: Array<{ from: number; keyword: QueryKeyword }>;
   hasUnion: boolean;
 }
 
@@ -211,8 +215,8 @@ function addQueryStructureFoldRanges(state: EditorState, tree: Tree, ranges: Map
         addMultilineFoldRange(state, ranges, node.from, queryScopeEnd(state, node.node));
       }
       if (node.name !== "Keyword") return;
-      const keyword = state.sliceDoc(node.from, node.to).toUpperCase();
-      if (keyword !== "SELECT" && keyword !== "UNION") return;
+      const keyword = state.sliceDoc(node.from, node.to).toUpperCase() as QueryKeyword;
+      if (!QUERY_START_KEYWORDS.has(keyword) && keyword !== "UNION") return;
       const scope = queryParent(node.node);
       if (!scope) return;
       const key = queryScopeKey(scope);
@@ -226,21 +230,22 @@ function addQueryStructureFoldRanges(state: EditorState, tree: Tree, ranges: Map
   for (const { scope, tokens, hasUnion } of scopes.values()) {
     const scopeEnd = queryScopeEnd(state, scope);
     if (hasUnion) {
-      const branchRanges = collectUnionBranchFoldRanges(tokens, scopeEnd);
+      const branchTokens = tokens.filter((token): token is { from: number; keyword: "SELECT" | "UNION" } => token.keyword === "SELECT" || token.keyword === "UNION");
+      const branchRanges = collectUnionBranchFoldRanges(branchTokens, scopeEnd);
       for (const range of branchRanges) {
         addMultilineFoldRange(state, ranges, range.from, range.to);
       }
       continue;
     }
 
-    // A top-level SELECT is a foldable query region in DataGrip-style editors.
-    // Nested SELECTs already belong to a parenthesized scope, whose surrounding
-    // parentheses provide the fold marker, so only add the Statement-level query
-    // here and keep ordinary nested expressions from gaining duplicate markers.
+    // A top-level query statement is a foldable region in DataGrip-style editors.
+    // Nested queries already belong to a parenthesized scope, whose surrounding
+    // parentheses provide the fold marker. Use the first query keyword in a
+    // statement so INSERT ... SELECT and MERGE-like clauses do not create
+    // duplicate ranges for their inner query keywords.
     if (scope.name === "Statement") {
-      for (const token of tokens) {
-        if (token.keyword === "SELECT") addMultilineFoldRange(state, ranges, token.from, scopeEnd);
-      }
+      const queryStart = tokens.find((token) => QUERY_START_KEYWORDS.has(token.keyword));
+      if (queryStart) addMultilineFoldRange(state, ranges, queryStart.from, scopeEnd);
     }
   }
 }

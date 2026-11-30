@@ -275,6 +275,32 @@ ORDER BY total_amount DESC;`;
     expect(foldedTextAtLine(state, 1)).toBe("\n  total_amount\nFROM customer_order_summary\nWHERE total_amount > 0\nORDER BY total_amount DESC");
   });
 
+  it.each([
+    [
+      "UPDATE",
+      `UPDATE customer_order_summary
+SET total_amount = 1
+WHERE customer_id = 2;`,
+      "\nSET total_amount = 1\nWHERE customer_id = 2",
+    ],
+    [
+      "INSERT",
+      `INSERT INTO customer_order_summary (customer_id)
+VALUES (2);`,
+      "\nVALUES (2)",
+    ],
+    [
+      "DELETE",
+      `DELETE FROM customer_order_summary
+WHERE customer_id = 2;`,
+      "\nWHERE customer_id = 2",
+    ],
+  ] as const)("folds a multiline top-level %s through its statement terminator", (_keyword, sql, expected) => {
+    const state = stateFor(sql);
+
+    expect(foldedTextAtLine(state, 1)).toBe(expected);
+  });
+
   it("returns null for a line with no block opener", () => {
     const sql = "SELECT 1;\nSELECT 2;";
     const state = stateFor(sql);

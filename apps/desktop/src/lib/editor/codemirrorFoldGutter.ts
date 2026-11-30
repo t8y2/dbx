@@ -1,4 +1,4 @@
-import { codeFolding, foldEffect, foldedRanges, foldable, language, unfoldEffect } from "@codemirror/language";
+import { codeFolding, foldEffect, foldedRanges, foldable, language, syntaxTree, unfoldEffect } from "@codemirror/language";
 import { RangeSet, RangeSetBuilder, type EditorState, type Extension } from "@codemirror/state";
 import { GutterMarker, ViewPlugin, gutter, type EditorView, type ViewUpdate } from "@codemirror/view";
 
@@ -84,7 +84,7 @@ export function createConsistentFoldGutter(options: ConsistentFoldGutterOptions)
       }
 
       update(update: ViewUpdate) {
-        if (update.docChanged || update.viewportChanged || update.startState.facet(language) !== update.state.facet(language) || foldedRanges(update.startState) !== foldedRanges(update.state) || options.foldingChanged?.(update)) {
+        if (update.docChanged || update.viewportChanged || update.startState.facet(language) !== update.state.facet(language) || syntaxTree(update.startState) !== syntaxTree(update.state) || foldedRanges(update.startState) !== foldedRanges(update.state) || options.foldingChanged?.(update)) {
           this.markers = this.buildMarkers(update.view);
         }
       }

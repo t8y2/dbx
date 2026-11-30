@@ -28,6 +28,8 @@ export interface FoldMarkerLabels {
 export function createFoldMarkerDom(open: boolean, side: FoldMarkerSide, labels: FoldMarkerLabels): HTMLElement {
   const span = document.createElement("span");
   span.className = "cm-foldMarker-svg";
+  span.dataset.foldSide = side;
+  span.dataset.foldAction = open ? "fold" : "unfold";
   span.setAttribute("role", "button");
   span.setAttribute("aria-label", open ? labels.fold() : labels.unfold());
   const path = open ? (side === "end" ? "M4.5 9.5l3.5-3.5 3.5 3.5" : "M4.5 6.5l3.5 3.5 3.5-3.5") : "M6.5 4.5l3.5 3.5-3.5 3.5";
@@ -92,19 +94,17 @@ export function createConsistentFoldGutter(options: ConsistentFoldGutterOptions)
       buildMarkers(view: EditorView): RangeSet<GutterMarker> {
         const builder = new RangeSetBuilder<GutterMarker>();
         for (const line of view.viewportLineBlocks) {
+          // A line such as END ELSE BEGIN has two independent fold actions.
+          // Keep the ending action even when the following block is folded.
+          if (options.foldRangeEndingAtLine?.(view.state, line.from, line.to)) {
+            builder.add(line.from, line.from, endOpenMarker);
+          }
+
           const folded = foldedRangeStartingOnLine(view.state, line.from, line.to);
           if (folded) {
             builder.add(line.from, line.from, closedMarker);
-            continue;
-          }
-
-          if (foldable(view.state, line.from, line.to)) {
+          } else if (foldable(view.state, line.from, line.to)) {
             builder.add(line.from, line.from, startOpenMarker);
-            continue;
-          }
-
-          if (options.foldRangeEndingAtLine?.(view.state, line.from, line.to)) {
-            builder.add(line.from, line.from, endOpenMarker);
           }
         }
         return builder.finish();
@@ -122,6 +122,14 @@ export function createConsistentFoldGutter(options: ConsistentFoldGutterOptions)
         ...customHandlers,
         click: (view, line, event) => {
           if (customHandlers.click?.(view, line, event)) return true;
+
+          const marker = event.target instanceof Element ? event.target.closest<HTMLElement>(".cm-foldMarker-svg") : null;
+          if (marker?.dataset.foldSide === "end") {
+            const end = options.foldRangeEndingAtLine?.(view.state, line.from, line.to);
+            if (!end) return false;
+            view.dispatch({ effects: foldEffect.of(end) });
+            return true;
+          }
 
           const folded = foldedRangeStartingOnLine(view.state, line.from, line.to);
           if (folded) {

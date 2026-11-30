@@ -2377,7 +2377,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             unfold: () => t("editor.contextMenu.toggleFold"),
           },
           foldingChanged: (update) => update.transactions.some((transaction) => transaction.effects.some((effect) => !!codeMirrorRuntime.statementBoundariesRefreshEffect && effect.is(codeMirrorRuntime.statementBoundariesRefreshEffect))),
-          foldRangeEndingAtLine: (state, lineStart) => statementBoundaries.foldRangeEndingAtLine(state, lineStart),
+          foldRangeEndingAtLine: statementBoundaries.foldRangeEndingAtLine,
         }),
         createSqlBlockFoldService(() => props.databaseType, statementBoundaries.foldRangeForState),
         drawSelection(),

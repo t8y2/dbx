@@ -1,6 +1,6 @@
 import type { ShallowRef } from "vue";
 import { EditorState, RangeSet, RangeValue } from "@codemirror/state";
-import { syntaxTree } from "@codemirror/language";
+import { foldedRanges, syntaxTree } from "@codemirror/language";
 import type { EditorView as EditorViewType, ViewPlugin as ViewPluginType } from "@codemirror/view";
 import { queryEditorStatementDatabaseType } from "@/lib/mongo/mongoSql";
 import { executableStatementRangeCacheForDoc, statementGutterStartIndexForCache, mapStatementGutterStartIndex, type ExecutableStatementRangeCache, type StatementGutterStartIndex } from "@/lib/sql/executableStatementRangeCache";
@@ -306,23 +306,53 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
       });
       return range;
     },
-    foldRangeEndingAtLine(state: EditorState, lineStart: number): FoldRange | null {
-      const lineEnd = state.doc.lineAt(lineStart).to;
+    foldRangeEndingAtLine(state: EditorState, lineStart: number, lineEnd: number): FoldRange | null {
       const boundaries = statementBoundariesForState(state);
       if (!shouldUseQueryEditorLargeDocumentModeForSize(state.doc.length, state.doc.lines)) ensureSyntaxFolds(state, boundaries);
-      else if (!shouldParseQueryEditorSyntax(state.doc.length)) ensureWindowFolds(state, boundaries, lineStart, lineEnd);
-      let hasEnding = false;
-      boundaries.endingFolds.between(lineStart, lineEnd, () => {
-        hasEnding = true;
-        return false;
+
+      // A displayed line may join several source lines through folded ranges.
+      // Search only its visible pieces, including the text after each fold.
+      const folded = foldedRanges(state);
+      const hidden: FoldRange[] = [];
+      folded.between(lineStart, lineEnd, (from, to) => {
+        hidden.push({ from, to });
       });
-      if (!hasEnding) return null;
+      hidden.sort((a, b) => a.from - b.from || b.to - a.to);
+      const visible: FoldRange[] = [];
+      let visibleFrom = lineStart;
+      for (const fold of hidden) {
+        if (fold.to <= visibleFrom) continue;
+        if (fold.from >= visibleFrom) visible.push({ from: visibleFrom, to: Math.min(fold.from, lineEnd) });
+        visibleFrom = Math.max(visibleFrom, fold.to);
+      }
+      if (visibleFrom <= lineEnd) visible.push({ from: visibleFrom, to: lineEnd });
 
       let range: FoldRange | null = null;
-      boundaries.folds.between(lineStart, lineEnd, (from, to) => {
-        if (to < lineStart || to > lineEnd) return;
-        if (!range || to - from < range.to - range.from) range = { from, to };
-      });
+      for (const segment of visible) {
+        if (!shouldParseQueryEditorSyntax(state.doc.length)) ensureWindowFolds(state, boundaries, segment.from, segment.to);
+        let hasEnding = false;
+        boundaries.endingFolds.between(segment.from, segment.to, () => {
+          hasEnding = true;
+          return false;
+        });
+        if (!hasEnding) continue;
+
+        boundaries.folds.between(segment.from, segment.to, (from, to) => {
+          if (to < segment.from || to > segment.to) return;
+          // A fold ending at a visible boundary may already be collapsed, or
+          // contained in a collapsed parent. Neither is an available action.
+          let alreadyHidden = false;
+          folded.between(to, to, (foldFrom, foldTo) => {
+            if (foldFrom <= from && foldTo >= to) {
+              alreadyHidden = true;
+              return false;
+            }
+          });
+          if (alreadyHidden) return;
+          // Shared endings target the outermost remaining fold.
+          if (!range || from < range.from || (from === range.from && to > range.to)) range = { from, to };
+        });
+      }
       return range;
     },
     statementBoundariesForState,

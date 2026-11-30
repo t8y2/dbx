@@ -2015,6 +2015,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       deletedRows: new Set(stmtOptions.deletedRows),
     });
     const prepared: Awaited<ReturnType<typeof api.prepareDataGridSave>> = { statements: [], rollbackStatements: [], keylessGuards: [] };
+    let rollbackUnavailable = false;
     for (const group of groups) {
       const part = await api.prepareDataGridSave(group, saveDriverProfile());
       if (part.validationError) return part;
@@ -2023,11 +2024,14 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         prepared.boundStatements.push(...(part.boundStatements ?? part.statements.map((sql) => ({ previewSql: sql, sql, blobParameters: [] }))));
       }
       prepared.statements.push(...part.statements);
+      // A joined save must not advertise a rollback that only restores some tables.
+      if (part.statements.length && !part.rollbackStatements.length) rollbackUnavailable = true;
       prepared.rollbackStatements.unshift(...part.rollbackStatements);
       prepared.keylessGuards!.push(...(part.keylessGuards ?? []));
       if (prepared.executionSchema && part.executionSchema && prepared.executionSchema !== part.executionSchema) throw new Error("Joined source tables require incompatible execution schemas.");
       prepared.executionSchema ??= part.executionSchema;
     }
+    if (rollbackUnavailable) prepared.rollbackStatements = [];
     return prepared;
   }
 

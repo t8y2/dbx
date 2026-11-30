@@ -4600,7 +4600,8 @@ async function loadStructure(
     if (!secondaryMetadataScheduled && requestId === structureLoadRequestId) {
       setSecondaryMetadataLoading(effectiveScope, false);
     }
-    if (!silent && requestId === structureLoadRequestId) loading.value = false;
+    // A background refresh can supersede the foreground load after CREATE.
+    if (requestId === structureLoadRequestId) loading.value = false;
     if (!options.preserveDraft && loadedSuccessfully && oracleIndexLoadIsCurrent(requestId, loadTargetIdentity, loadConnectionRevision, loadConfigFingerprint)) {
       markDraftHydratedAndSync();
     }

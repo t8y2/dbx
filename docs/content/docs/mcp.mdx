@@ -252,6 +252,8 @@ Resource discovery and reads reuse the corresponding Tool allowlist plus connect
 
 `dbx_peek_messages` is available in builds with `mq-admin`, in both local and Web modes. Select a saved Kafka or RabbitMQ connection by `connection_id` or `connection_name` and provide `topic` (Kafka topic name or RabbitMQ queue name). It respects MCP connection scopes, tool allowlists, and `mq` toolset ceilings.
 
+Kafka peek needs **Read** access and leaves consumer offsets alone. RabbitMQ peek needs **Full** access and is blocked by connection read-only protection or production protection on the target. With **High-risk confirmation** enabled, DBX requests desktop approval before peeking. Calls that require approval fail when the desktop confirmation service is unavailable. The shared MCP tool advertises the possible RabbitMQ side effects to clients.
+
 ```json
 {
   "connection_name": "Kafka",
@@ -275,10 +277,10 @@ Resource discovery and reads reuse the corresponding Tool allowlist plus connect
 
 - `count`: 1–100, defaults to 20.
 - Kafka-only options: `start_position` (`latest` by default, `earliest`, or `offset`), optional non-negative `partition`, and non-negative `offset` (required only with `offset` mode). These options are rejected for RabbitMQ connections.
-- RabbitMQ-only option: `namespace` (virtual host; omit to use the connection's configured virtual host; `*` all-vhosts is rejected). `namespace` is rejected for Kafka connections.
-- `payload_char_limit`: optional per-message payload preview limit (1–65536 characters). When omitted, payloads are never silently clipped and whole messages are omitted under the 256 KiB output budget (`outputTruncated: true`). When set, oversized payloads are truncated with `payloadTruncated: true` and `payloadBytes` while keeping message metadata.
+- RabbitMQ-only option: `namespace` selects a virtual host and defaults to the connection's configured virtual host. The reserved values `*`, `_rabbitmq`, and `_flat_mq` are rejected.
+- `payload_char_limit` sets an optional per-message preview limit of 1–65536 characters. Previews also fit the remaining 256 KiB JSON budget, including metadata and string escaping. Shortened payloads include `payloadTruncated: true` and the original size in bytes as `payloadBytes`. Binary previews preserve complete Base64 groups and may be empty if fewer than four characters fit. With the limit omitted, payloads are returned in full or the message is omitted with `outputTruncated: true`.
 - The JSON response contains `messages` with base64 payloads, lossless UTF-8 previews when available, message IDs, and metadata (including RabbitMQ `exchange`, `redelivered`, and routing key in `key`). `incomplete` means the broker read reached a deadline or scan limit.
-- **RabbitMQ caveats**: RabbitMQ peeks use AMQP `basic.get` + `nack(requeue=true)` on a dedicated channel. Messages stay in the queue and empty queues return immediately with `messages: []`, but peeked messages are marked `redelivered=true`, are briefly invisible to other consumers while peeking, and increment `x-delivery-count` on quorum queues (which can trigger dead-lettering or dropping if `x-delivery-limit` is reached). RabbitMQ stream queues do not support `basic.get` and return an explicit error.
+- **RabbitMQ caveats**. The tool uses AMQP `basic.get` + `nack(requeue=true)` on a dedicated channel. Empty queues return immediately with `messages: []`. While out of the queue, messages are briefly unavailable to other consumers. Requeued messages can arrive with `redelivered: true` on subsequent delivery. Depending on the broker version and quorum queue settings, requeueing can count toward the delivery limit and cause dead-lettering or dropping. RabbitMQ stream queues do not support `basic.get` and return an explicit error.
 
 This is a bounded snapshot, not a continuous consumer or a topic-wide text search. Other message queue types are rejected.
 

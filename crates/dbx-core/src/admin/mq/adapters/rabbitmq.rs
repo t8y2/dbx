@@ -1086,14 +1086,13 @@ fn build_connection_params(cfg: &MqAdminConfig) -> Result<serde_json::Value, Str
     };
     let username = extra_str(extra, "username").or_else(|| basic_auth.map(|(username, _)| username));
     let password = extra_str(extra, "password").or_else(|| basic_auth.map(|(_, password)| password));
-    let virtual_host = extra_str(extra, "virtualHost").or_else(|| extra_str(extra, "virtual_host")).unwrap_or("/");
     let properties =
         extra.get("properties").filter(|value| value.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
 
     let mut params = serde_json::json!({
         "addresses": addresses(cfg),
         "port": extra_port(extra)?,
-        "virtual_host": virtual_host,
+        "virtual_host": cfg.rabbitmq_virtual_host(),
         "tls_skip_verify": cfg.tls_skip_verify,
         "properties": properties,
         "request_timeout_ms": cfg.request_timeout_ms(),

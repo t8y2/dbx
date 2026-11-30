@@ -252,6 +252,8 @@ Resource 的发现和读取会复用对应 Tool 的白名单，以及连接、�
 
 包含 `mq-admin` 的构建在本地和 Web 模式下均提供 `dbx_peek_messages`。通过 `connection_id` 或 `connection_name` 选择已保存的 Kafka 或 RabbitMQ 连接，并指定 `topic`（Kafka Topic 名或 RabbitMQ 队列名）。工具遵守 MCP 连接范围、工具白名单及 `mq` 工具集上限。
 
+Kafka 查看消息只需 **Read**（只读）权限，且不会提交消费位点。RabbitMQ 查看消息需要 **Full**（完全访问）权限，受连接只读保护及目标的生产保护限制。启用**高风险确认**后，DBX 会在读取前请求桌面确认。桌面确认服务不可用时，需要确认的调用会被拒绝。共享工具的 MCP 注解会向客户端提示 RabbitMQ 路径可能产生的副作用。
+
 ```json
 {
   "connection_name": "Kafka",
@@ -275,10 +277,10 @@ Resource 的发现和读取会复用对应 Tool 的白名单，以及连接、�
 
 - `count`：1–100，默认 20。
 - Kafka 专有参数：`start_position`（`latest` 默认、`earliest` 或 `offset`）、可选非负 `partition`、以及仅 `offset` 模式必须且允许传入的非负 `offset`。对 RabbitMQ 连接传入这些参数会被拒绝。
-- RabbitMQ 专有参数：`namespace`（virtual host；省略时使用连接配置的默认 vhost，不支持 `*` 全部 vhost）。对 Kafka 连接传入 `namespace` 会被拒绝。
-- `payload_char_limit`：可选的单条消息体预览字符上限（1–65536）。省略时不会静默截断消息体，而是按 256 KiB 总输出预算整条省略（`outputTruncated: true`）；指定后会截断超长消息体并标记 `payloadTruncated: true` 与原始字节数 `payloadBytes`，同时保留消息元数据。
+- RabbitMQ 专有参数 `namespace` 用于指定 vhost，省略时使用连接配置的 vhost。保留值 `*`、`_rabbitmq` 和 `_flat_mq` 会被拒绝。
+- 可选参数 `payload_char_limit` 指定每条消息的预览字符上限（1–65536）。预览同时受剩余 256 KiB JSON 字节预算约束，预算包含元数据和字符串转义。截断时保留消息元数据，并返回 `payloadTruncated: true` 和原始字节数 `payloadBytes`。二进制预览保留完整 Base64 编码块，空间不足四个字符时可以为空。省略此参数时返回完整消息体，超出预算则整条省略并标记 `outputTruncated: true`。
 - JSON 结果包含 `messages`，保留 base64 消息体、可无损解码时的 UTF-8 预览、消息 ID 和元数据（RabbitMQ 还包含 `exchange`、`redelivered` 及映射到 `key` 的路由键）。`incomplete` 表示读取达到超时或扫描上限。
-- **RabbitMQ 注意事项**：RabbitMQ 通过独立 AMQP 通道执行 `basic.get` + `nack(requeue=true)`，消息留在队列中且空队列会立刻返回 `messages: []`；但该操作会将消息标记为 `redelivered=true`、在 peek 期间短暂对其他消费者不可见，并且会递增 Quorum 队列的 `x-delivery-count`（若配置了 `x-delivery-limit` 可能触发死信或丢弃）。RabbitMQ Stream 队列不支持 `basic.get`，会返回明确错误。
+- **RabbitMQ 注意事项**。工具通过独立 AMQP 通道执行 `basic.get` + `nack(requeue=true)`。空队列会立即返回 `messages: []`。消息取出期间对其他消费者短暂不可见，重新入队后再次投递时可以看到 `redelivered: true`。根据 broker 版本和 Quorum 队列配置，重新入队可能计入投递上限并触发死信或丢弃。Stream 队列不支持 `basic.get`，会返回明确错误。
 
 该工具读取有限条消息快照，不提供持续订阅或全 Topic 文本搜索。其他消息队列类型会被拒绝。
 

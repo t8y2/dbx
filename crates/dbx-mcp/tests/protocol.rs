@@ -741,7 +741,7 @@ async fn rabbitmq_peek_round_trips_over_mcp_in_local_and_web_modes() {
         }
 
         async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
-            Ok(McpGlobalPolicy::default())
+            Ok(McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() })
         }
 
         async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
@@ -785,8 +785,6 @@ async fn rabbitmq_peek_round_trips_over_mcp_in_local_and_web_modes() {
 
     let mut connection = test_connection("rabbit", "RabbitMQ");
     connection.db_type = dbx_core::models::connection::DatabaseType::MessageQueue;
-    connection.read_only = true;
-    connection.is_production = true;
     connection.external_config = Some(json!({
         "systemKind": "rabbitmq",
         "adminUrl": "",

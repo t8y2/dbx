@@ -635,13 +635,13 @@ pub struct PeekMessagesRequest {
     pub offset: Option<i64>,
     #[serde(default)]
     #[schemars(
-        description = "RabbitMQ only: virtual-host namespace; omit to use the connection's configured virtual host",
+        description = "RabbitMQ only: virtual-host namespace; omit to use the connection's configured virtual host. '*', '_rabbitmq', and '_flat_mq' are reserved.",
         extend("type" = "string")
     )]
     pub namespace: Option<String>,
     #[serde(default)]
     #[schemars(
-        description = "Optional maximum characters kept per message payload preview (1 to 65536). When set, oversized payloads are truncated and marked with payloadTruncated instead of dropping the whole message under the 256 KiB output budget.",
+        description = "Optional maximum characters per payload preview (1 to 65536). Previews also fit the remaining 256 KiB JSON budget. Binary previews preserve complete Base64 groups. Shortened payloads include payloadTruncated and payloadBytes.",
         extend("type" = "integer")
     )]
     pub payload_char_limit: Option<usize>,
@@ -4170,8 +4170,8 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_peek_messages",
-        description = "Read up to 100 messages from a Kafka topic or RabbitMQ queue (default 20). Kafka reads without committing consumer offsets. RabbitMQ uses AMQP basic.get + nack(requeue=true): messages remain in the queue and empty queues return immediately, but peeked messages are marked redelivered=true, are briefly invisible to other consumers during the peek, and increment x-delivery-count on quorum queues (which can trigger dead-lettering or dropping if x-delivery-limit is reached); RabbitMQ stream queues do not support basic.get. Returns JSON with base64 payloads, UTF-8 previews, metadata (including RabbitMQ exchange and redelivered), incomplete, and outputTruncated (256 KiB output budget); pass payload_char_limit to bound large payloads instead of omitting whole messages.",
-        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
+        description = "Peek up to 100 messages from a Kafka topic or RabbitMQ queue (default 20). Kafka requires Read access and does not commit offsets. RabbitMQ requires Full MCP access, respects read-only and production protection, and uses desktop confirmation when High-risk confirmation is enabled. AMQP basic.get + nack(requeue=true) briefly hides messages from other consumers and marks them for redelivery. Depending on broker version and quorum queue settings, requeueing can count toward the delivery limit and cause dead-lettering or dropping. Empty queues return immediately. Stream queues do not support basic.get. Returns JSON with payloads, metadata (including RabbitMQ exchange and redelivered), incomplete, and outputTruncated. Set payload_char_limit to fit previews within the 256 KiB JSON budget.",
+        annotations(read_only_hint = false, destructive_hint = true, idempotent_hint = false, open_world_hint = false)
     )]
     async fn peek_messages(&self, Parameters(request): Parameters<PeekMessagesRequest>) -> CallToolResult {
         if let Err(error) = self.ensure_tool_allowed("dbx_peek_messages").await {
@@ -4192,30 +4192,8 @@ impl DbxMcpServer {
                 Ok(resolved) => resolved,
                 Err(error) => return error,
             };
-            let access = match self.backend.load_mcp_access_policy().await {
-                Ok(access) => access,
-                Err(error) => return backend_tool_error("MCP_POLICY_UNAVAILABLE", error),
-            };
-            let connection_access = access.resolve(&resolved.group_ids, &resolved.connection.id, None);
-            let effective_level = access
-                .toolset_ceiling(&resolved.connection.id, "mq")
-                .map_or(connection_access.level, |ceiling| connection_access.level.min(ceiling));
-            if !connection_access.visible {
-                return tool_error(
-                    "SCOPE_OUT_OF_POLICY",
-                    "The message-queue connection is not allowed by DBX MCP settings.",
-                );
-            }
-            if effective_level < dbx_core::mcp_access::McpAccessLevel::Read {
-                return tool_error(
-                    "MCP_READ_ONLY",
-                    "The effective MCP permission for this message-queue connection does not allow reading messages.",
-                );
-            }
-            let system_kind = match MqAdminConfig::from_connection(&resolved.connection) {
-                Ok(config) if matches!(config.system_kind, MqSystemKind::Kafka | MqSystemKind::RabbitMq) => {
-                    config.system_kind
-                }
+            let config = match MqAdminConfig::from_connection(&resolved.connection) {
+                Ok(config) if matches!(config.system_kind, MqSystemKind::Kafka | MqSystemKind::RabbitMq) => config,
                 _ => {
                     return tool_error(
                         "MQ_UNSUPPORTED",
@@ -4237,7 +4215,7 @@ impl DbxMcpServer {
                     format!("payload_char_limit must be 1..={MAX_PAYLOAD_CHAR_LIMIT}."),
                 );
             }
-            let (topic, options) = match system_kind {
+            let (topic, options) = match config.system_kind {
                 MqSystemKind::Kafka => {
                     if request.namespace.as_deref().is_some_and(|value| !value.trim().is_empty()) {
                         return tool_error(
@@ -4284,10 +4262,10 @@ impl DbxMcpServer {
                         );
                     }
                     let namespace = request.namespace.as_deref().map(str::trim).unwrap_or_default();
-                    if namespace == "*" {
+                    if matches!(namespace, "*" | "_rabbitmq" | "_flat_mq") {
                         return tool_error(
                             "INVALID_PEEK_OPTIONS",
-                            "RabbitMQ message peek requires a specific virtual host; '*' (all vhosts) is not supported.",
+                            "RabbitMQ message peek requires a specific virtual host. '*', '_rabbitmq', and '_flat_mq' are reserved. Omit namespace to use the configured virtual host.",
                         );
                     }
                     (
@@ -4302,11 +4280,98 @@ impl DbxMcpServer {
                 }
                 _ => unreachable!("system_kind validated above"),
             };
+            let rabbitmq_target = (config.system_kind == MqSystemKind::RabbitMq).then(|| {
+                let vhost = if topic.namespace.is_empty() { config.rabbitmq_virtual_host() } else { &topic.namespace };
+                (vhost, topic_name)
+            });
+            let confirmation = match self.authorize_message_peek(&resolved, rabbitmq_target).await {
+                Ok(confirmation) => confirmation,
+                Err(error) => return error,
+            };
+            if let Some((vhost, queue)) = rabbitmq_target.filter(|_| confirmation == McpConfirmPolicy::HighRisk) {
+                let approval = crate::approval::ToolApprovalRequest::new(
+                    crate::approval::ToolApprovalKind::RabbitMqPeek,
+                    "dbx_peek_messages",
+                    crate::approval::arguments_preview(&json!({
+                        "queue": queue,
+                        "virtual_host": vhost,
+                        "count": count,
+                        "effect": "Requeue RabbitMQ messages. Broker delivery limits can cause dead-lettering or dropping."
+                    })),
+                )
+                .with_target(Some(&resolved.connection.id), Some(vhost));
+                mark_call_confirmation("requested");
+                if let Err(error) = self.backend.approve_high_risk_tool(&approval).await {
+                    mark_call_confirmation("denied");
+                    return tool_error("TOOL_BLOCKED", error);
+                }
+                mark_call_confirmation("confirmed");
+
+                let refreshed = match self.resolve_connection(&request.selector).await {
+                    Ok(refreshed) => refreshed,
+                    Err(error) => return error,
+                };
+                if refreshed.connection != resolved.connection
+                    || !policy_allows_tool(&refreshed.policy, "dbx_peek_messages")
+                    || self.authorize_message_peek(&refreshed, rabbitmq_target).await.ok() != Some(confirmation)
+                {
+                    return tool_error("TOOL_BLOCKED", "RabbitMQ peek approval was revoked while the dialog was open.");
+                }
+            }
             match self.backend.peek_messages(&resolved.connection, topic, count, options).await {
                 Ok(result) => text(format_peek_messages_result(result, count as usize, request.payload_char_limit)),
                 Err(error) => backend_tool_error("MESSAGE_PEEK_ERROR", error),
             }
         }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[allow(clippy::result_large_err)]
+    async fn authorize_message_peek(
+        &self,
+        resolved: &ResolvedConnection,
+        rabbitmq_target: Option<(&str, &str)>,
+    ) -> Result<McpConfirmPolicy, CallToolResult> {
+        let access = self
+            .backend
+            .load_mcp_access_policy()
+            .await
+            .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
+        let connection = &resolved.connection;
+        let scoped =
+            access.resolve(&resolved.group_ids, &connection.id, rabbitmq_target.map(|(_, queue)| ("queue", queue)));
+        let level =
+            access.toolset_ceiling(&connection.id, "mq").map_or(scoped.level, |ceiling| scoped.level.min(ceiling));
+        if !scoped.visible {
+            return Err(tool_error(
+                "SCOPE_OUT_OF_POLICY",
+                "The message-queue target is not allowed by DBX MCP settings.",
+            ));
+        }
+        let Some((vhost, _)) = rabbitmq_target else {
+            return if level >= McpAccessLevel::Read {
+                Ok(McpConfirmPolicy::Off)
+            } else {
+                Err(tool_error("MCP_READ_ONLY", "Reading Kafka messages requires Read MCP access."))
+            };
+        };
+        let policy =
+            effective_policy_for_database_with_groups(&resolved.policy, &resolved.group_ids, connection, vhost);
+        if level < McpAccessLevel::Full || policy.read_only {
+            return Err(tool_error(
+                "MCP_READ_ONLY",
+                "RabbitMQ peek requires Full MCP access because it requeues messages.",
+            ));
+        }
+        if connection.read_only {
+            return Err(tool_error("CONNECTION_READ_ONLY", "RabbitMQ peek is blocked on read-only connections."));
+        }
+        if is_production_database(connection, vhost)
+            || is_production_database(connection, connection.database.as_deref().unwrap_or_default())
+        {
+            return Err(tool_error("PRODUCTION_WRITE_BLOCKED", "RabbitMQ peek is blocked for production targets."));
+        }
+        Ok(policy.confirmation_policy())
     }
 
     #[tool(
@@ -7827,54 +7892,84 @@ fn format_peek_messages_result(
     count: usize,
     payload_char_limit: Option<usize>,
 ) -> String {
+    let mut output = json!({ "messages": [], "incomplete": result.incomplete, "outputTruncated": false });
+    let mut remaining = 256 * 1024 - output.to_string().len();
     let mut messages = Vec::new();
-    let mut bytes = 0;
     let mut truncated = result.messages.len() > count;
     for message in result.messages.into_iter().take(count) {
-        let value = format_peeked_message_value(message, payload_char_limit);
-        bytes += value.to_string().len();
-        if bytes > 256 * 1024 {
+        let separator = usize::from(!messages.is_empty());
+        let budget = remaining.saturating_sub(separator);
+        let value = format_peeked_message_value(message, payload_char_limit, budget);
+        let bytes = value.to_string().len();
+        if bytes > budget {
             truncated = true;
             break;
         }
+        remaining -= bytes + separator;
         messages.push(value);
     }
-    json!({ "messages": messages, "incomplete": result.incomplete, "outputTruncated": truncated }).to_string()
+    output["messages"] = serde_json::Value::Array(messages);
+    output["outputTruncated"] = json!(truncated);
+    output.to_string()
 }
 
 #[cfg(feature = "mq-admin")]
 fn format_peeked_message_value(
     message: dbx_core::mq::PeekedMessage,
     payload_char_limit: Option<usize>,
+    budget: usize,
 ) -> serde_json::Value {
     let mut value = serde_json::to_value(&message).expect("message is JSON serializable");
     let Some(limit) = payload_char_limit else {
         return value;
     };
-    let Some(object) = value.as_object_mut() else {
-        return value;
+    let (field, payload_bytes, exceeds_limit) = match message.payload_text.as_deref() {
+        Some(text) => ("payloadText", text.len(), text.chars().nth(limit).is_some()),
+        None => (
+            "payloadBase64",
+            estimated_base64_decoded_bytes(&message.payload_base64),
+            message.payload_base64.len() > limit,
+        ),
     };
-    if let Some(text) = message.payload_text.as_deref() {
-        let mut chars = text.chars();
-        let preview: String = chars.by_ref().take(limit).collect();
-        if chars.next().is_some() {
-            object.insert("payloadText".into(), json!(preview));
-            object.insert("payloadTruncated".into(), json!(true));
-            object.insert("payloadBytes".into(), json!(text.len()));
-            // Omit full base64 when truncating so an oversized payload does not blow the 256 KiB output budget.
-            object.remove("payloadBase64");
-        }
-    } else {
-        let mut chars = message.payload_base64.chars();
-        let preview: String = chars.by_ref().take(limit).collect();
-        if chars.next().is_some() {
-            let decoded_bytes = estimated_base64_decoded_bytes(&message.payload_base64);
-            object.insert("payloadBase64".into(), json!(preview));
-            object.insert("payloadTruncated".into(), json!(true));
-            object.insert("payloadBytes".into(), json!(decoded_bytes));
-        }
+    if !exceeds_limit && value.to_string().len() <= budget {
+        return value;
     }
+    let object = value.as_object_mut().expect("a peeked message serializes to an object");
+    object.remove("payloadBase64");
+    object.insert(field.into(), json!(""));
+    object.insert("payloadTruncated".into(), json!(true));
+    object.insert("payloadBytes".into(), json!(payload_bytes));
+    let preview_budget = budget.saturating_sub(value.to_string().len());
+    value[field] = match message.payload_text.as_deref() {
+        Some(text) => json!(text_preview(text, limit, preview_budget)),
+        None => {
+            let cap = limit.min(preview_budget);
+            // The agents emit padded standard Base64. A complete-group
+            // prefix encodes the same bytes without cutting a Base64 group.
+            let end = message.payload_base64.len().min(cap / 4 * 4);
+            json!(&message.payload_base64[..end])
+        }
+    };
     value
+}
+
+#[cfg(feature = "mq-admin")]
+fn text_preview(text: &str, char_limit: usize, mut budget: usize) -> &str {
+    let mut end = 0;
+    for character in text.chars().take(char_limit) {
+        // Match serde_json's compact string escaping when counting bytes.
+        let bytes = match character {
+            '"' | '\\' | '\u{8}' | '\t' | '\n' | '\u{c}' | '\r' => 2,
+            '\u{0}'..='\u{1f}' => 6,
+            other => other.len_utf8(),
+        };
+        if bytes > budget {
+            break;
+        }
+        budget -= bytes;
+        end += character.len_utf8();
+    }
+    &text[..end]
 }
 
 #[cfg(feature = "mq-admin")]
@@ -10948,8 +11043,6 @@ mod tests {
     #[cfg(feature = "mq-admin")]
     fn rabbitmq_connection() -> ConnectionConfig {
         let mut conn = connection("rabbit", "RabbitMQ", "mq", "");
-        conn.read_only = true;
-        conn.is_production = true;
         conn.external_config = Some(json!({
             "systemKind": "rabbitmq",
             "adminUrl": "",
@@ -10965,6 +11058,7 @@ mod tests {
         use dbx_core::mq::{PeekMessagesResult, PeekedMessage};
         let backend = Arc::new(FakeBackend {
             connections: vec![rabbitmq_connection()],
+            policy: McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() },
             peek_result: Some(PeekMessagesResult::complete(vec![PeekedMessage {
                 position: 1,
                 message_id: Some("msg-1".into()),
@@ -10980,7 +11074,10 @@ mod tests {
         let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
         for (request, expected_namespace) in [
             (json!({"connection_id":"rabbit", "topic":" orders-processing "}), ""),
-            (json!({"connection_id":"rabbit", "topic":"orders-processing", "namespace":" /prod ", "count":5}), "/prod"),
+            (
+                json!({"connection_id":"rabbit", "topic":"orders-processing", "namespace":" /orders ", "count":5}),
+                "/orders",
+            ),
         ] {
             let result = server.peek_messages(Parameters(serde_json::from_value(request).unwrap())).await;
             assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
@@ -11012,6 +11109,8 @@ mod tests {
             json!({"partition":0}),
             json!({"offset":0}),
             json!({"namespace":"*"}),
+            json!({"namespace":" _rabbitmq "}),
+            json!({"namespace":"_flat_mq"}),
             json!({"payload_char_limit":0}),
             json!({"payload_char_limit":65537}),
         ] {
@@ -11037,26 +11136,90 @@ mod tests {
 
     #[cfg(feature = "mq-admin")]
     #[tokio::test]
+    async fn peek_messages_blocks_rabbitmq_without_full_access_or_with_connection_protection() {
+        let connection = rabbitmq_connection();
+        let full = McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() };
+        for (connection, policy, expected) in [
+            (connection.clone(), McpGlobalPolicy { read_only: true, ..full.clone() }, "MCP_READ_ONLY"),
+            (connection.clone(), McpGlobalPolicy::default(), "MCP_READ_ONLY"),
+            (ConnectionConfig { read_only: true, ..connection.clone() }, full.clone(), "CONNECTION_READ_ONLY"),
+            (ConnectionConfig { is_production: true, ..connection.clone() }, full.clone(), "PRODUCTION_WRITE_BLOCKED"),
+            (
+                ConnectionConfig { production_databases: vec!["/".into()], ..connection },
+                full,
+                "PRODUCTION_WRITE_BLOCKED",
+            ),
+        ] {
+            let backend = Arc::new(FakeBackend { connections: vec![connection], policy, ..Default::default() });
+            let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+            let result = server
+                .peek_messages(Parameters(
+                    serde_json::from_value(json!({"connection_id":"rabbit", "topic":"orders"})).unwrap(),
+                ))
+                .await;
+            assert_eq!(result.is_error, Some(true), "{}", result_text(&result));
+            assert!(result_text(&result).contains(expected), "{}", result_text(&result));
+            assert!(backend.recorded_arguments.lock().unwrap().is_empty());
+            assert!(backend.tool_approvals.lock().unwrap().is_empty());
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn peek_messages_obeys_high_risk_confirmation_for_rabbitmq() {
+        for (answer, revoke_on_approval, allowed) in
+            [(Some(true), false, true), (Some(false), false, false), (None, false, false), (Some(true), true, false)]
+        {
+            let backend = Arc::new(FakeBackend {
+                connections: vec![rabbitmq_connection()],
+                policy: call_safety_policy(true),
+                tool_approval_answer: answer,
+                revoke_on_approval,
+                ..Default::default()
+            });
+            let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+            let result = server
+                .peek_messages(Parameters(
+                    serde_json::from_value(json!({"connection_id":"rabbit", "topic":"orders", "namespace":"/qa"}))
+                        .unwrap(),
+                ))
+                .await;
+            assert_eq!(!result.is_error.unwrap_or(false), allowed, "{}", result_text(&result));
+            let approvals = backend.tool_approvals.lock().unwrap();
+            assert_eq!(approvals.len(), 1);
+            assert_eq!(approvals[0].tool, "dbx_peek_messages");
+            assert_eq!(approvals[0].connection_id.as_deref(), Some("rabbit"));
+            assert_eq!(approvals[0].database.as_deref(), Some("/qa"));
+            assert!(approvals[0].detail.contains("orders"));
+            assert_eq!(backend.recorded_arguments.lock().unwrap().len(), usize::from(allowed));
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
     async fn peek_messages_respects_mq_toolset_ceiling() {
         use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy, McpAccessRule, McpRuleTarget};
-        let mut access = McpAccessPolicy { default_access: McpAccessLevel::Full, ..Default::default() };
-        let mut rule = McpAccessRule::default();
-        rule.toolset_ceilings.insert("mq".into(), McpAccessLevel::None);
-        access.rules.insert(McpRuleTarget::Connection { id: "rabbit".into() }, rule);
-        let backend = Arc::new(FakeBackend {
-            connections: vec![rabbitmq_connection()],
-            access_policy: Some(access),
-            ..Default::default()
-        });
-        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
-        let result = server
-            .peek_messages(Parameters(
-                serde_json::from_value(json!({"connection_id":"rabbit", "topic":"orders"})).unwrap(),
-            ))
-            .await;
-        assert_eq!(result.is_error, Some(true));
-        assert!(result_text(&result).contains("MCP_READ_ONLY"), "{}", result_text(&result));
-        assert!(backend.recorded_arguments.lock().unwrap().is_empty());
+        for ceiling in [McpAccessLevel::None, McpAccessLevel::Read, McpAccessLevel::Write] {
+            let mut access = McpAccessPolicy { default_access: McpAccessLevel::Full, ..Default::default() };
+            let mut rule = McpAccessRule::default();
+            rule.toolset_ceilings.insert("mq".into(), ceiling);
+            access.rules.insert(McpRuleTarget::Connection { id: "rabbit".into() }, rule);
+            let backend = Arc::new(FakeBackend {
+                connections: vec![rabbitmq_connection()],
+                policy: McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() },
+                access_policy: Some(access),
+                ..Default::default()
+            });
+            let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+            let result = server
+                .peek_messages(Parameters(
+                    serde_json::from_value(json!({"connection_id":"rabbit", "topic":"orders"})).unwrap(),
+                ))
+                .await;
+            assert_eq!(result.is_error, Some(true), "{ceiling:?}");
+            assert!(result_text(&result).contains("MCP_READ_ONLY"), "{}", result_text(&result));
+            assert!(backend.recorded_arguments.lock().unwrap().is_empty());
+        }
     }
 
     #[cfg(feature = "mq-admin")]
@@ -11157,6 +11320,60 @@ mod tests {
         assert_eq!(result["messages"][1]["payloadBytes"], 300_000);
     }
 
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn peek_messages_binary_preview_keeps_complete_base64_blocks() {
+        use dbx_core::mq::{PeekMessagesResult, PeekedMessage};
+        let message = PeekedMessage { payload_base64: "AAEC/f7/".into(), ..Default::default() };
+        for (limit, expected) in [(1, ""), (3, ""), (4, "AAEC"), (5, "AAEC"), (7, "AAEC")] {
+            let output =
+                format_peek_messages_result(PeekMessagesResult::complete(vec![message.clone()]), 1, Some(limit));
+            let response: serde_json::Value = serde_json::from_str(&output).unwrap();
+            let preview = &response["messages"][0];
+            assert_eq!(preview["payloadBase64"], expected, "limit {limit}");
+            assert_eq!(preview["payloadTruncated"], true);
+            assert_eq!(preview["payloadBytes"], 6);
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[test]
+    fn peek_messages_text_preview_accounts_for_json_escapes_and_the_remaining_budget() {
+        use dbx_core::mq::{PeekMessagesResult, PeekedMessage};
+        for input in ["🦀".repeat(65_537), "\u{0}\r\"\\🦀".repeat(26_000)] {
+            let output = format_peek_messages_result(
+                PeekMessagesResult::complete(vec![
+                    PeekedMessage { payload_base64: "AAEC".into(), ..Default::default() },
+                    PeekedMessage {
+                        message_id: Some("large".into()),
+                        exchange: Some("orders".into()),
+                        redelivered: Some(true),
+                        payload_base64: "AAAA".repeat(100_000),
+                        payload_text: Some(input.clone()),
+                        ..Default::default()
+                    },
+                ]),
+                2,
+                Some(65_536),
+            );
+            assert!(output.len() <= 256 * 1024);
+            let response: serde_json::Value = serde_json::from_str(&output).unwrap();
+            assert_eq!(response["messages"].as_array().unwrap().len(), 2);
+            assert_eq!(response["outputTruncated"], false);
+            let message = &response["messages"][1];
+            assert_eq!(message["messageId"], "large");
+            assert_eq!(message["exchange"], "orders");
+            assert_eq!(message["redelivered"], true);
+            assert_eq!(message["payloadTruncated"], true);
+            assert_eq!(message["payloadBytes"], input.len());
+            assert!(message.get("payloadBase64").is_none());
+            let preview = message["payloadText"].as_str().unwrap();
+            assert!(preview.chars().count() <= 65_536);
+            assert!(preview.len() < input.len() && input.starts_with(preview));
+            assert!(!preview.is_empty());
+        }
+    }
+
     #[test]
     fn connection_table_escapes_markdown_cells() {
         let output = format_connections(&[ConnectionSummary {
@@ -11238,8 +11455,6 @@ mod tests {
             "dbx_get_routine_source",
             "dbx_get_schema_context",
             "dbx_salesforce_current_user",
-            #[cfg(feature = "mq-admin")]
-            "dbx_peek_messages",
         ];
         for name in read_only_tools {
             let tool = tools.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("tool {name} not found"));
@@ -11248,7 +11463,13 @@ mod tests {
             assert_eq!(annotations.destructive_hint, Some(false), "{name} should not be destructive");
         }
 
-        for name in ["dbx_remove_connection", "dbx_salesforce_apply_write", "dbx_commit_transaction"] {
+        for name in [
+            "dbx_remove_connection",
+            "dbx_salesforce_apply_write",
+            "dbx_commit_transaction",
+            #[cfg(feature = "mq-admin")]
+            "dbx_peek_messages",
+        ] {
             let tool = tools.iter().find(|t| t.name == name).unwrap_or_else(|| panic!("tool {name} not found"));
             let annotations = tool.annotations.as_ref().unwrap();
             assert_eq!(annotations.read_only_hint, Some(false), "{name} should not be read-only");

@@ -2404,7 +2404,8 @@ async fn do_execute_typed(
                         );
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                         state.remove_pool_by_key(pool_key).await;
-                        return Err(format!("MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {error}").into());
+                        let statement_error = statement_result.as_ref().err().map(String::as_str);
+                        return Err(mysql_session_lost_message(statement_error, &error).into());
                     }
                 }
             }
@@ -5526,6 +5527,18 @@ fn mysql_cleanup_rollback_is_noop(
     status_is_final
         && !explicit_start_in_batch
         && status.is_some_and(|status| !status.in_transaction && status.autocommit)
+}
+
+/// Message for a MySQL session that could not be settled after a statement.
+///
+/// The post-statement `ROLLBACK` runs on the same connection the statement just
+/// used, so when the server (or anything in between) closes the connection while
+/// the statement is still running, the rollback fails as well and the session
+/// looks unverifiable. Reporting only the rollback failure hid the error the
+/// user can act on (#15993).
+fn mysql_session_lost_message(statement_error: Option<&str>, rollback_error: &str) -> String {
+    let _ = statement_error;
+    format!("MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {rollback_error}")
 }
 
 /// Type-erased entry point for [`settle_mysql_auto_commit_transaction`].
@@ -8968,6 +8981,29 @@ mod tests {
     use crate::query_cancel::RunningTaskMetadata;
     use std::sync::atomic::Ordering;
     use tokio::time::timeout;
+
+    #[test]
+    fn mysql_session_lost_message_keeps_the_statement_error() {
+        let message = mysql_session_lost_message(
+            Some("Input/output error: Driver error: Connection to the server is closed."),
+            "Connection to the server is closed.",
+        );
+        assert!(message.starts_with("MYSQL_CLIENT_SESSION_LOST"), "{message}");
+        assert!(
+            message.contains("Input/output error: Driver error: Connection to the server is closed."),
+            "the statement error must survive the failed rollback: {message}"
+        );
+        assert!(message.contains("could not run"), "the rollback failure must still be named: {message}");
+    }
+
+    #[test]
+    fn mysql_session_lost_message_keeps_the_unverifiable_wording_without_a_statement_error() {
+        let message = mysql_session_lost_message(None, "Connection to the server is closed.");
+        assert_eq!(
+            message,
+            "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: Connection to the server is closed."
+        );
+    }
 
     #[test]
     fn statement_scope_checks_sqlserver_transaction_scripts_and_go_batches() {

@@ -6368,7 +6368,7 @@ export default withEnglishFallback({
     title: "Tehlikeli İşlem",
     message: "Bu SQL ifadesi veriyi geri döndürülemez biçimde değiştirebilir veya silebilir. Çalıştırmak istediğinizden emin misiniz?",
     redisCommandMessage: "Bu Redis komutu veriyi değiştirebilir ve otomatik olarak geri alınamaz. Devam edilsin mi?",
-    suppressFuturePrompts: "Tehlikeli SQL için bir daha sorma",
+    suppressFuturePrompts: "Tehlikeli SQL için bir daha sorma (tüm bağlantılar)",
     wrapLines: "Sözcük kaydırmayı aç/kapat",
     copyFullText: "Tam metni kopyala",
     previewTruncated: "Önizleme kısaltıldı: {lines} satırda {characters} karakter atlandı. Kopyalama yine de tam metni içerir.",

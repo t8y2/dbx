@@ -6470,7 +6470,7 @@ export default withEnglishFallback({
     title: "Təhlükəli əməliyyat",
     message: "Bu SQL əmri məlumatları geri qaytarılmadan dəyişdirə və ya silə bilər. Onu icra etmək istədiyinizə əminsiniz?",
     redisCommandMessage: "Bu Redis əmri məlumatları dəyişdirə bilər və avtomatik geri qaytarıla bilməz. Davam edilsin?",
-    suppressFuturePrompts: "Təhlükəli SQL üçün bir daha soruşma",
+    suppressFuturePrompts: "Təhlükəli SQL üçün bir daha soruşma (bütün bağlantılar)",
     wrapLines: "Sətirə keçirməni aç/bağla",
     copyFullText: "Tam mətni kopyala",
     previewTruncated: "Önbaxış qısaldılıb: {lines} sətirdə {characters} simvol buraxılıb. Kopyalama yenə də tam mətni əhatə edir.",

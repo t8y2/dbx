@@ -7833,7 +7833,7 @@ export default withEnglishFallback({
     title: "Operazione Pericolosa",
     message: "Questa istruzione SQL potrebbe modificare o eliminare i dati in modo irreversibile. Sei sicuro di volerla eseguire?",
     redisCommandMessage: "Questo comando Redis può modificare i dati e non può essere annullato automaticamente. Continuare?",
-    suppressFuturePrompts: "Non chiedere più per SQL pericolosi",
+    suppressFuturePrompts: "Non chiedere più per SQL pericolosi (tutte le connessioni)",
     wrapLines: "Attiva/disattiva ritorno a capo",
     copyFullText: "Copia testo completo",
     previewTruncated: "Anteprima troncata: omesse {lines} righe e {characters} caratteri. La copia include il testo completo.",

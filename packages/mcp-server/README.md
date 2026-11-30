@@ -163,7 +163,7 @@ Ask the MCP client to:
 | `dbx_salesforce_current_user` | Show the Salesforce user and org behind a connection, including the "Modify All Data" flag |
 | `dbx_salesforce_prepare_write` | Prepare one Salesforce record write and return a summary plus a single-use confirm token |
 | `dbx_salesforce_apply_write` | Apply a prepared Salesforce write using its confirm token |
-| `dbx_peek_messages` | Read Kafka messages without committing consumer offsets |
+| `dbx_peek_messages` | Read Kafka topic or RabbitMQ queue messages |
 | `dbx_send_message` | Send a message to a supported message queue topic |
 | `dbx_open_table` | Open a table in the running DBX desktop application |
 | `dbx_execute_and_show` | Execute a query and display the result in the DBX desktop application |
@@ -172,7 +172,7 @@ When connection scoping is enabled, mutating connection tools and desktop UI too
 
 `dbx_execute_query` accepts an optional `max_rows` parameter (1–1000, default 100; out-of-range values are clamped, not rejected). It applies to SQL connections only: MongoDB shell commands always return at most 100 rows, and multi-statement scripts routed to the batch executor return at most 100 rows per statement.
 
-`dbx_peek_messages` reads a Kafka topic in local or Web mode when `mq-admin` is enabled. Pass `connection_id` or `connection_name`, `topic`, optional `count` (1–100, default 20), `start_position` (`latest` by default, `earliest`, or `offset`), and optional non-negative `partition`. A non-negative `offset` is required only in offset mode; without a partition it applies to all partitions. The JSON response preserves base64 payloads and metadata, reports broker partial reads via `incomplete`, and reports whole-message omissions under a 256 KiB output budget via `outputTruncated`. It respects connection/tool scopes and permits read-only and production reads without committing consumer offsets. It does not support other MQ types or continuous subscriptions.
+`dbx_peek_messages` reads a Kafka topic or RabbitMQ queue in local or Web mode when `mq-admin` is enabled. Pass `connection_id` or `connection_name`, `topic` (Kafka topic or RabbitMQ queue name), optional `count` (1–100, default 20), and optional `payload_char_limit` (1–65536 chars) to truncate oversized payloads with `payloadTruncated: true` and `payloadBytes` instead of omitting whole messages under the 256 KiB output budget. Kafka accepts `start_position` (`latest` by default, `earliest`, or `offset`), optional non-negative `partition`, and non-negative `offset` (required only in offset mode) without committing consumer offsets. RabbitMQ accepts optional `namespace` (virtual host; defaults to the connection's configured virtual host, `*` rejected) and rejects Kafka-only positioning parameters; it uses AMQP `basic.get` + `nack(requeue=true)` so empty queues return immediately and messages stay queued, but peeked messages become `redelivered=true`, are briefly invisible to other consumers during the peek, and increment `x-delivery-count` on quorum queues (which can trigger dead-lettering or dropping if `x-delivery-limit` is reached), while stream queues return an unsupported-queue-type error. The JSON response preserves base64 payloads, UTF-8 previews, and metadata (including RabbitMQ `exchange` and `redelivered`), reports broker partial reads via `incomplete`, and reports whole-message omissions via `outputTruncated`. It respects connection/tool scopes and `mq` toolset ceilings, and does not support other MQ types or continuous subscriptions.
 
 `dbx_list_databases` returns only database names allowed by the selected connection's MCP database scope. `dbx_send_message` is available when message-queue support is included in the server build.
 
@@ -563,14 +563,14 @@ MCP 配置：
 | `dbx_salesforce_current_user` | 显示连接背后的 Salesforce 用户与组织，包括 “Modify All Data” 标志 |
 | `dbx_salesforce_prepare_write` | 准备一条 Salesforce 记录写入，返回摘要和一次性确认令牌 |
 | `dbx_salesforce_apply_write` | 使用确认令牌应用已准备的 Salesforce 写入 |
-| `dbx_peek_messages` | 读取 Kafka 消息，不提交消费位点 |
+| `dbx_peek_messages` | 读取 Kafka Topic 或 RabbitMQ 队列消息 |
 | `dbx_send_message` | 向支持的消息队列 Topic 发送消息 |
 | `dbx_open_table` | 在 DBX 桌面端打开表 |
 | `dbx_execute_and_show` | 执行查询并在 DBX 桌面端展示结果 |
 
 `dbx_execute_query` 支持可选参数 `max_rows`（取值 1–1000，默认 100；越界值会被夹取到范围内，而不是报错）。该参数仅对 SQL 连接生效：MongoDB shell 命令始终最多返回 100 行，路由到批量执行器的多语句脚本每条语句最多返回 100 行。
 
-启用 `mq-admin` 后，`dbx_peek_messages` 可在本地和 Web 模式下读取 Kafka Topic。参数为 `connection_id` 或 `connection_name`、`topic`、可选 `count`（1–100，默认 20）、`start_position`（默认 `latest`，也支持 `earliest`、`offset`）及可选的非负 `partition`。仅 offset 模式必须且允许指定非负 `offset`，未指定分区时该位点应用于所有分区。JSON 结果保留 base64 消息体和元数据，通过 `incomplete` 标记底层不完整读取，通过 `outputTruncated` 标记因 256 KiB 输出预算而省略整条消息。工具遵守连接和工具范围，允许只读与生产连接读取，不提交消费位点，不支持其他 MQ 类型或持续订阅。
+启用 `mq-admin` 后，`dbx_peek_messages` 可在本地和 Web 模式下读取 Kafka Topic 或 RabbitMQ 队列。参数为 `connection_id` 或 `connection_name`、`topic`（Kafka Topic 名或 RabbitMQ 队列名）、可选 `count`（1–100，默认 20）以及可选 `payload_char_limit`（1–65536 字符，用于截断超大消息体并标记 `payloadTruncated: true` 与 `payloadBytes`，避免在 256 KiB 输出预算下整条丢弃）。Kafka 支持 `start_position`（默认 `latest`，也支持 `earliest`、`offset`）、可选非负 `partition` 以及仅 `offset` 模式必须且允许指定的非负 `offset`，不提交消费位点；RabbitMQ 支持可选 `namespace`（virtual host，默认使用连接配置的 vhost，拒绝 `*`）并拒绝 Kafka 专有位点参数，通过 AMQP `basic.get` + `nack(requeue=true)` 读取，空队列会立刻返回且消息留在队列中，但会将消息标记为 `redelivered=true`、读取期间短暂对其他消费者不可见，并递增 Quorum 队列的 `x-delivery-count`（触及 `x-delivery-limit` 时可能死信或丢弃），Stream 队列会返回不支持的队列类型错误。JSON 结果保留 base64 消息体、UTF-8 预览和元数据（RabbitMQ 含 `exchange`、`redelivered`），通过 `incomplete` 标记底层不完整读取，通过 `outputTruncated` 标记整条省略。工具遵守连接、工具范围及 `mq` 工具集上限，不支持其他 MQ 类型或持续订阅。
 
 `dbx_list_databases` 只返回该连接 MCP 数据库范围内允许访问的名称。`dbx_send_message` 仅在 Server 构建时包含消息队列支持时可用。
 

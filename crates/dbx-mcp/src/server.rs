@@ -613,17 +613,38 @@ pub enum PeekStartPosition {
 pub struct PeekMessagesRequest {
     #[serde(flatten)]
     pub selector: ConnectionSelector,
-    #[schemars(description = "Kafka topic name")]
+    #[schemars(description = "Kafka topic name or RabbitMQ queue name")]
     pub topic: String,
     #[schemars(description = "Number of messages, 1 to 100 (default 20)", extend("type" = "integer"))]
     pub count: Option<u32>,
     #[serde(default)]
-    #[schemars(description = "Read latest messages (default), earliest messages, or from an offset")]
-    pub start_position: PeekStartPosition,
-    #[schemars(description = "Non-negative partition; omit to read across partitions", extend("type" = "integer"))]
+    #[schemars(
+        with = "PeekStartPosition",
+        description = "Kafka only: read latest messages (default), earliest messages, or from an offset"
+    )]
+    pub start_position: Option<PeekStartPosition>,
+    #[schemars(
+        description = "Kafka only: non-negative partition; omit to read across partitions",
+        extend("type" = "integer")
+    )]
     pub partition: Option<i32>,
-    #[schemars(description = "Non-negative offset, required only for start_position=offset", extend("type" = "integer"))]
+    #[schemars(
+        description = "Kafka only: non-negative offset, required only for start_position=offset",
+        extend("type" = "integer")
+    )]
     pub offset: Option<i64>,
+    #[serde(default)]
+    #[schemars(
+        description = "RabbitMQ only: virtual-host namespace; omit to use the connection's configured virtual host",
+        extend("type" = "string")
+    )]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    #[schemars(
+        description = "Optional maximum characters kept per message payload preview (1 to 65536). When set, oversized payloads are truncated and marked with payloadTruncated instead of dropping the whole message under the 256 KiB output budget.",
+        extend("type" = "integer")
+    )]
+    pub payload_char_limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -4149,8 +4170,8 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_peek_messages",
-        description = "Read up to 100 Kafka messages without committing consumer offsets. Defaults to the latest 20 messages. Returns JSON with base64 payloads, UTF-8 previews, metadata, incomplete (partial broker read), and outputTruncated (256 KiB message output budget). Only Kafka is supported.",
-        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+        description = "Read up to 100 messages from a Kafka topic or RabbitMQ queue (default 20). Kafka reads without committing consumer offsets. RabbitMQ uses AMQP basic.get + nack(requeue=true): messages remain in the queue and empty queues return immediately, but peeked messages are marked redelivered=true, are briefly invisible to other consumers during the peek, and increment x-delivery-count on quorum queues (which can trigger dead-lettering or dropping if x-delivery-limit is reached); RabbitMQ stream queues do not support basic.get. Returns JSON with base64 payloads, UTF-8 previews, metadata (including RabbitMQ exchange and redelivered), incomplete, and outputTruncated (256 KiB output budget); pass payload_char_limit to bound large payloads instead of omitting whole messages.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = false, open_world_hint = false)
     )]
     async fn peek_messages(&self, Parameters(request): Parameters<PeekMessagesRequest>) -> CallToolResult {
         if let Err(error) = self.ensure_tool_allowed("dbx_peek_messages").await {
@@ -4166,48 +4187,123 @@ impl DbxMcpServer {
             use dbx_core::mq::{
                 config::MqAdminConfig, MqSystemKind, PeekMessagesOptions, PeekStartPosition as Start, TopicRef,
             };
+            const MAX_PAYLOAD_CHAR_LIMIT: usize = 65_536;
             let resolved = match self.resolve_connection(&request.selector).await {
                 Ok(resolved) => resolved,
                 Err(error) => return error,
             };
-            match MqAdminConfig::from_connection(&resolved.connection) {
-                Ok(config) if config.system_kind == MqSystemKind::Kafka => {}
-                _ => {
-                    return tool_error("MQ_UNSUPPORTED", "Message reading through MCP supports Kafka connections only.")
-                }
-            }
-            let count = request.count.unwrap_or(20);
-            let start_position = match request.start_position {
-                PeekStartPosition::Latest => Start::Latest,
-                PeekStartPosition::Earliest => Start::Earliest,
-                PeekStartPosition::Offset => Start::Offset,
+            let access = match self.backend.load_mcp_access_policy().await {
+                Ok(access) => access,
+                Err(error) => return backend_tool_error("MCP_POLICY_UNAVAILABLE", error),
             };
-            if request.topic.trim().is_empty() {
+            let connection_access = access.resolve(&resolved.group_ids, &resolved.connection.id, None);
+            let effective_level = access
+                .toolset_ceiling(&resolved.connection.id, "mq")
+                .map_or(connection_access.level, |ceiling| connection_access.level.min(ceiling));
+            if !connection_access.visible {
+                return tool_error(
+                    "SCOPE_OUT_OF_POLICY",
+                    "The message-queue connection is not allowed by DBX MCP settings.",
+                );
+            }
+            if effective_level < dbx_core::mcp_access::McpAccessLevel::Read {
+                return tool_error(
+                    "MCP_READ_ONLY",
+                    "The effective MCP permission for this message-queue connection does not allow reading messages.",
+                );
+            }
+            let system_kind = match MqAdminConfig::from_connection(&resolved.connection) {
+                Ok(config) if matches!(config.system_kind, MqSystemKind::Kafka | MqSystemKind::RabbitMq) => {
+                    config.system_kind
+                }
+                _ => {
+                    return tool_error(
+                        "MQ_UNSUPPORTED",
+                        "Message reading through MCP supports Kafka and RabbitMQ connections only.",
+                    )
+                }
+            };
+            let topic_name = request.topic.trim();
+            if topic_name.is_empty() {
                 return tool_error("MESSAGE_TOPIC_REQUIRED", "Message topic must not be empty.");
             }
-            if !(1..=100).contains(&count)
-                || request.partition.is_some_and(|value| value < 0)
-                || request.offset.is_some_and(|value| value < 0)
-                || (start_position == Start::Offset) != request.offset.is_some()
-            {
-                return tool_error("INVALID_PEEK_OPTIONS", "count must be 1..100; partition and offset must be non-negative; offset is required only for start_position=offset.");
+            let count = request.count.unwrap_or(20);
+            if !(1..=100).contains(&count) {
+                return tool_error("INVALID_PEEK_OPTIONS", "count must be 1..100.");
             }
-            let topic = TopicRef {
-                tenant: "_kafka".into(),
-                namespace: "default".into(),
-                topic: request.topic.trim().into(),
-                ..Default::default()
-            };
-            let options = PeekMessagesOptions {
-                start_position: Some(start_position),
-                partition: request.partition,
-                offset: request.offset,
-                timestamp: None,
-                end_timestamp: None,
-                sort_order: None,
+            if request.payload_char_limit.is_some_and(|limit| !(1..=MAX_PAYLOAD_CHAR_LIMIT).contains(&limit)) {
+                return tool_error(
+                    "INVALID_PEEK_OPTIONS",
+                    format!("payload_char_limit must be 1..={MAX_PAYLOAD_CHAR_LIMIT}."),
+                );
+            }
+            let (topic, options) = match system_kind {
+                MqSystemKind::Kafka => {
+                    if request.namespace.as_deref().is_some_and(|value| !value.trim().is_empty()) {
+                        return tool_error(
+                            "INVALID_PEEK_OPTIONS",
+                            "namespace is only supported for RabbitMQ connections.",
+                        );
+                    }
+                    let start_position = match request.start_position.unwrap_or_default() {
+                        PeekStartPosition::Latest => Start::Latest,
+                        PeekStartPosition::Earliest => Start::Earliest,
+                        PeekStartPosition::Offset => Start::Offset,
+                    };
+                    if request.partition.is_some_and(|value| value < 0)
+                        || request.offset.is_some_and(|value| value < 0)
+                        || (start_position == Start::Offset) != request.offset.is_some()
+                    {
+                        return tool_error(
+                            "INVALID_PEEK_OPTIONS",
+                            "partition and offset must be non-negative; offset is required only for start_position=offset.",
+                        );
+                    }
+                    (
+                        TopicRef {
+                            tenant: "_kafka".into(),
+                            namespace: "default".into(),
+                            topic: topic_name.into(),
+                            ..Default::default()
+                        },
+                        PeekMessagesOptions {
+                            start_position: Some(start_position),
+                            partition: request.partition,
+                            offset: request.offset,
+                            timestamp: None,
+                            end_timestamp: None,
+                            sort_order: None,
+                        },
+                    )
+                }
+                MqSystemKind::RabbitMq => {
+                    if request.start_position.is_some() || request.partition.is_some() || request.offset.is_some() {
+                        return tool_error(
+                            "INVALID_PEEK_OPTIONS",
+                            "start_position, partition, and offset are only supported for Kafka connections.",
+                        );
+                    }
+                    let namespace = request.namespace.as_deref().map(str::trim).unwrap_or_default();
+                    if namespace == "*" {
+                        return tool_error(
+                            "INVALID_PEEK_OPTIONS",
+                            "RabbitMQ message peek requires a specific virtual host; '*' (all vhosts) is not supported.",
+                        );
+                    }
+                    (
+                        TopicRef {
+                            tenant: "_rabbitmq".into(),
+                            namespace: namespace.into(),
+                            topic: topic_name.into(),
+                            ..Default::default()
+                        },
+                        PeekMessagesOptions::default(),
+                    )
+                }
+                _ => unreachable!("system_kind validated above"),
             };
             match self.backend.peek_messages(&resolved.connection, topic, count, options).await {
-                Ok(result) => text(format_peek_messages_result(result, count as usize)),
+                Ok(result) => text(format_peek_messages_result(result, count as usize, request.payload_char_limit)),
                 Err(error) => backend_tool_error("MESSAGE_PEEK_ERROR", error),
             }
         }
@@ -7726,12 +7822,16 @@ fn non_empty_env(name: &str) -> Option<String> {
 }
 
 #[cfg(feature = "mq-admin")]
-fn format_peek_messages_result(result: dbx_core::mq::PeekMessagesResult, count: usize) -> String {
+fn format_peek_messages_result(
+    result: dbx_core::mq::PeekMessagesResult,
+    count: usize,
+    payload_char_limit: Option<usize>,
+) -> String {
     let mut messages = Vec::new();
     let mut bytes = 0;
     let mut truncated = result.messages.len() > count;
     for message in result.messages.into_iter().take(count) {
-        let value = serde_json::to_value(message).expect("message is JSON serializable");
+        let value = format_peeked_message_value(message, payload_char_limit);
         bytes += value.to_string().len();
         if bytes > 256 * 1024 {
             truncated = true;
@@ -7740,6 +7840,51 @@ fn format_peek_messages_result(result: dbx_core::mq::PeekMessagesResult, count: 
         messages.push(value);
     }
     json!({ "messages": messages, "incomplete": result.incomplete, "outputTruncated": truncated }).to_string()
+}
+
+#[cfg(feature = "mq-admin")]
+fn format_peeked_message_value(
+    message: dbx_core::mq::PeekedMessage,
+    payload_char_limit: Option<usize>,
+) -> serde_json::Value {
+    let mut value = serde_json::to_value(&message).expect("message is JSON serializable");
+    let Some(limit) = payload_char_limit else {
+        return value;
+    };
+    let Some(object) = value.as_object_mut() else {
+        return value;
+    };
+    if let Some(text) = message.payload_text.as_deref() {
+        let mut chars = text.chars();
+        let preview: String = chars.by_ref().take(limit).collect();
+        if chars.next().is_some() {
+            object.insert("payloadText".into(), json!(preview));
+            object.insert("payloadTruncated".into(), json!(true));
+            object.insert("payloadBytes".into(), json!(text.len()));
+            // Omit full base64 when truncating so an oversized payload does not blow the 256 KiB output budget.
+            object.remove("payloadBase64");
+        }
+    } else {
+        let mut chars = message.payload_base64.chars();
+        let preview: String = chars.by_ref().take(limit).collect();
+        if chars.next().is_some() {
+            let decoded_bytes = estimated_base64_decoded_bytes(&message.payload_base64);
+            object.insert("payloadBase64".into(), json!(preview));
+            object.insert("payloadTruncated".into(), json!(true));
+            object.insert("payloadBytes".into(), json!(decoded_bytes));
+        }
+    }
+    value
+}
+
+#[cfg(feature = "mq-admin")]
+fn estimated_base64_decoded_bytes(encoded: &str) -> usize {
+    let trimmed = encoded.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let padding = trimmed.bytes().rev().take_while(|&b| b == b'=').count();
+    (trimmed.len().saturating_mul(3) / 4).saturating_sub(padding)
 }
 
 #[cfg(feature = "mq-admin")]
@@ -8299,6 +8444,8 @@ mod tests {
         /// Returned by `execute_query_agent_tool` so tests can exercise the
         /// structured `dbx_execute_query` path (#15149).
         query_result: Option<dbx_core::db::QueryResult>,
+        #[cfg(feature = "mq-admin")]
+        peek_result: Option<dbx_core::mq::PeekMessagesResult>,
     }
 
     impl Default for FakeBackend {
@@ -8340,6 +8487,8 @@ mod tests {
                 tables: Vec::new(),
                 columns: Vec::new(),
                 query_result: None,
+                #[cfg(feature = "mq-admin")]
+                peek_result: None,
             }
         }
     }
@@ -8882,6 +9031,9 @@ mod tests {
                 "peek_messages".into(),
                 json!({"connectionId": connection.id, "topic": topic, "count": count, "options": options}),
             ));
+            if let Some(result) = self.peek_result.clone() {
+                return Ok(result);
+            }
             Ok(dbx_core::mq::PeekMessagesResult {
                 messages: vec![dbx_core::mq::PeekedMessage {
                     payload_base64: "aGk=".into(),
@@ -10794,17 +10946,135 @@ mod tests {
     }
 
     #[cfg(feature = "mq-admin")]
+    fn rabbitmq_connection() -> ConnectionConfig {
+        let mut conn = connection("rabbit", "RabbitMQ", "mq", "");
+        conn.read_only = true;
+        conn.is_production = true;
+        conn.external_config = Some(json!({
+            "systemKind": "rabbitmq",
+            "adminUrl": "",
+            "auth": {"kind": "basic", "username": "guest", "password": "guest"},
+            "extra": {"addresses": "localhost:5672", "virtualHost": "/"}
+        }));
+        conn
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn peek_messages_supports_rabbitmq_default_and_explicit_namespace() {
+        use dbx_core::mq::{PeekMessagesResult, PeekedMessage};
+        let backend = Arc::new(FakeBackend {
+            connections: vec![rabbitmq_connection()],
+            peek_result: Some(PeekMessagesResult::complete(vec![PeekedMessage {
+                position: 1,
+                message_id: Some("msg-1".into()),
+                key: Some("orders.created".into()),
+                exchange: Some("orders".into()),
+                redelivered: Some(true),
+                payload_base64: "eyJpZCI6MX0=".into(),
+                payload_text: Some("{\"id\":1}".into()),
+                ..Default::default()
+            }])),
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        for (request, expected_namespace) in [
+            (json!({"connection_id":"rabbit", "topic":" orders-processing "}), ""),
+            (json!({"connection_id":"rabbit", "topic":"orders-processing", "namespace":" /prod ", "count":5}), "/prod"),
+        ] {
+            let result = server.peek_messages(Parameters(serde_json::from_value(request).unwrap())).await;
+            assert_ne!(result.is_error, Some(true), "{}", result_text(&result));
+            let response: serde_json::Value = serde_json::from_str(result_text(&result)).unwrap();
+            assert_eq!(response["incomplete"], false);
+            assert_eq!(response["outputTruncated"], false);
+            assert_eq!(response["messages"][0]["exchange"], "orders");
+            assert_eq!(response["messages"][0]["redelivered"], true);
+            assert_eq!(response["messages"][0]["key"], "orders.created");
+            assert_eq!(response["messages"][0]["payloadText"], "{\"id\":1}");
+            let calls = backend.recorded_arguments.lock().unwrap();
+            let args = &calls.last().unwrap().1;
+            assert_eq!(args["topic"]["tenant"], "_rabbitmq");
+            assert_eq!(args["topic"]["namespace"], expected_namespace);
+            assert_eq!(args["topic"]["topic"], "orders-processing");
+            assert_eq!(args["options"], json!({}));
+        }
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn peek_messages_rejects_incompatible_broker_options() {
+        let rabbit_backend = Arc::new(FakeBackend { connections: vec![rabbitmq_connection()], ..Default::default() });
+        let rabbit_server = DbxMcpServer::with_runtime_options(rabbit_backend.clone(), McpScope::default(), false);
+        for extra in [
+            json!({"start_position":"latest"}),
+            json!({"start_position":"earliest"}),
+            json!({"start_position":"offset", "offset":0}),
+            json!({"partition":0}),
+            json!({"offset":0}),
+            json!({"namespace":"*"}),
+            json!({"payload_char_limit":0}),
+            json!({"payload_char_limit":65537}),
+        ] {
+            let mut request = json!({"connection_id":"rabbit", "topic":"orders"});
+            request.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let result = rabbit_server.peek_messages(Parameters(serde_json::from_value(request).unwrap())).await;
+            assert_eq!(result.is_error, Some(true), "{}", result_text(&result));
+            assert!(result_text(&result).contains("INVALID_PEEK_OPTIONS"), "{}", result_text(&result));
+        }
+        assert!(rabbit_backend.recorded_arguments.lock().unwrap().is_empty());
+
+        let kafka_backend = Arc::new(FakeBackend { connections: vec![kafka_connection()], ..Default::default() });
+        let kafka_server = DbxMcpServer::with_runtime_options(kafka_backend.clone(), McpScope::default(), false);
+        let result = kafka_server
+            .peek_messages(Parameters(
+                serde_json::from_value(json!({"connection_id":"kafka", "topic":"events", "namespace":"/"})).unwrap(),
+            ))
+            .await;
+        assert_eq!(result.is_error, Some(true));
+        assert!(result_text(&result).contains("INVALID_PEEK_OPTIONS"), "{}", result_text(&result));
+        assert!(kafka_backend.recorded_arguments.lock().unwrap().is_empty());
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn peek_messages_respects_mq_toolset_ceiling() {
+        use dbx_core::mcp_access::{McpAccessLevel, McpAccessPolicy, McpAccessRule, McpRuleTarget};
+        let mut access = McpAccessPolicy { default_access: McpAccessLevel::Full, ..Default::default() };
+        let mut rule = McpAccessRule::default();
+        rule.toolset_ceilings.insert("mq".into(), McpAccessLevel::None);
+        access.rules.insert(McpRuleTarget::Connection { id: "rabbit".into() }, rule);
+        let backend = Arc::new(FakeBackend {
+            connections: vec![rabbitmq_connection()],
+            access_policy: Some(access),
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+        let result = server
+            .peek_messages(Parameters(
+                serde_json::from_value(json!({"connection_id":"rabbit", "topic":"orders"})).unwrap(),
+            ))
+            .await;
+        assert_eq!(result.is_error, Some(true));
+        assert!(result_text(&result).contains("MCP_READ_ONLY"), "{}", result_text(&result));
+        assert!(backend.recorded_arguments.lock().unwrap().is_empty());
+    }
+
+    #[cfg(feature = "mq-admin")]
     #[tokio::test]
     async fn peek_messages_respects_session_scope_and_rejects_other_queues() {
-        let mut rabbit = kafka_connection();
-        rabbit.external_config.as_mut().unwrap()["systemKind"] = json!("rabbitmq");
+        let mut rocket = kafka_connection();
+        rocket.external_config.as_mut().unwrap()["systemKind"] = json!("rocketmq");
+        let mut pulsar = kafka_connection();
+        pulsar.external_config.as_mut().unwrap()["systemKind"] = json!("pulsar");
+        pulsar.external_config.as_mut().unwrap()["adminUrl"] = json!("http://localhost:8080");
         for (conn, scope, expected) in [
             (
                 kafka_connection(),
                 McpScope { connection_ids: vec!["other".into()], ..Default::default() },
                 "CONNECTION_OUT_OF_SCOPE",
             ),
-            (rabbit, McpScope::default(), "MQ_UNSUPPORTED"),
+            (rocket, McpScope::default(), "MQ_UNSUPPORTED"),
+            (pulsar, McpScope::default(), "MQ_UNSUPPORTED"),
         ] {
             let backend = Arc::new(FakeBackend { connections: vec![conn], ..Default::default() });
             let server = DbxMcpServer::with_runtime_options(backend.clone(), scope, false);
@@ -10829,7 +11099,7 @@ mod tests {
             headers: [("kind".into(), "event".into())].into(),
             ..Default::default()
         };
-        let output = format_peek_messages_result(PeekMessagesResult::complete(vec![message.clone(), message]), 1);
+        let output = format_peek_messages_result(PeekMessagesResult::complete(vec![message.clone(), message]), 1, None);
         let result: serde_json::Value = serde_json::from_str(&output).unwrap();
         assert_eq!(result["messages"].as_array().unwrap().len(), 1);
         assert_eq!(result["messages"][0]["messageId"], "2:17");
@@ -10842,11 +11112,49 @@ mod tests {
                 ..Default::default()
             }]),
             20,
+            None,
         );
         let result: serde_json::Value = serde_json::from_str(&output).unwrap();
         assert!(result["messages"].as_array().unwrap().is_empty());
         assert_eq!(result["outputTruncated"], true);
         assert!(output.len() < 256 * 1024);
+
+        // Explicit payload_char_limit truncates oversized text and binary payloads while preserving metadata.
+        let large_text = "你好世界!".repeat(100_000);
+        let output = format_peek_messages_result(
+            PeekMessagesResult::complete(vec![
+                PeekedMessage {
+                    position: 1,
+                    message_id: Some("big-text".into()),
+                    exchange: Some("orders".into()),
+                    redelivered: Some(true),
+                    payload_base64: "a".repeat(400_000),
+                    payload_text: Some(large_text.clone()),
+                    ..Default::default()
+                },
+                PeekedMessage {
+                    position: 2,
+                    message_id: Some("big-bin".into()),
+                    payload_base64: "AAAA".repeat(100_000),
+                    payload_text: None,
+                    ..Default::default()
+                },
+            ]),
+            20,
+            Some(8),
+        );
+        let result: serde_json::Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(result["outputTruncated"], false);
+        assert_eq!(result["messages"].as_array().unwrap().len(), 2);
+        assert_eq!(result["messages"][0]["payloadText"], "你好世界!你好世");
+        assert_eq!(result["messages"][0]["payloadTruncated"], true);
+        assert_eq!(result["messages"][0]["payloadBytes"], large_text.len());
+        assert!(result["messages"][0].get("payloadBase64").is_none());
+        assert_eq!(result["messages"][0]["exchange"], "orders");
+        assert_eq!(result["messages"][0]["redelivered"], true);
+        assert_eq!(result["messages"][1]["payloadBase64"], "AAAAAAAA");
+        assert_eq!(result["messages"][1]["payloadTruncated"], true);
+        assert_eq!(result["messages"][1]["payloadBytes"], 300_000);
     }
 
     #[test]
@@ -11318,7 +11626,7 @@ mod tests {
         ));
 
         #[cfg(feature = "mq-admin")]
-        checks.push(("dbx_peek_messages", &["count", "partition", "offset"]));
+        checks.push(("dbx_peek_messages", &["count", "partition", "offset", "namespace", "payload_char_limit"]));
         for (tool_name, fields) in checks {
             let tool = tools.iter().find(|tool| tool.name == *tool_name).expect("tool should be registered");
             let properties = tool

@@ -11234,7 +11234,7 @@ export default withEnglishFallback({
     mcpToolSalesforceCurrentUser: "Salesforce の現在のユーザー",
     mcpToolSalesforcePrepareWrite: "Salesforce 書き込みを準備",
     mcpToolSalesforceApplyWrite: "Salesforce 書き込みを適用",
-    mcpToolPeekMessages: "Kafka メッセージを読み取る",
+    mcpToolPeekMessages: "Kafka / RabbitMQ メッセージを読み取る",
     mcpToolSendMessage: "メッセージキューのメッセージを送信",
     mcpToolAddConnection: "接続を追加",
     mcpToolDuplicateConnection: "接続を複製",

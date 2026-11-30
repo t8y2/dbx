@@ -9998,7 +9998,7 @@ export default withEnglishFallback({
     mcpToolSalesforceCurrentUser: "Salesforce 目前使用者",
     mcpToolSalesforcePrepareWrite: "準備 Salesforce 寫入",
     mcpToolSalesforceApplyWrite: "套用 Salesforce 寫入",
-    mcpToolPeekMessages: "讀取 Kafka 訊息",
+    mcpToolPeekMessages: "讀取 Kafka / RabbitMQ 訊息",
     mcpToolSendMessage: "傳送訊息佇列訊息",
     mcpToolAddConnection: "新增連線",
     mcpToolDuplicateConnection: "複製連線",

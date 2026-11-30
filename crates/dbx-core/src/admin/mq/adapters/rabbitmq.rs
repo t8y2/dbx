@@ -1152,6 +1152,8 @@ fn peeked_message_from_json_with_options(idx: usize, m: &serde_json::Value, deco
         // `None` so the frontend does not render a 1970 date.
         publish_time: m.get("timestamp").and_then(|v| v.as_i64()).filter(|ts| *ts > 0).map(|v| v.to_string()),
         event_time: None,
+        exchange: m.get("exchange").and_then(|v| v.as_str()).map(String::from),
+        redelivered: m.get("redelivered").and_then(|v| v.as_bool()),
         properties,
         headers: m
             .get("headers")
@@ -1879,7 +1881,9 @@ for line in sys.stdin:
     fn peeked_message_maps_agent_fields() {
         let msg = serde_json::json!({
             "deliveryTag": 42,
+            "exchange": "orders",
             "routingKey": "orders.new",
+            "redelivered": true,
             "timestamp": 1710000000000i64,
             "headers": { "x-trace": "abc" },
             "properties": { "contentType": "application/json" },
@@ -1892,6 +1896,8 @@ for line in sys.stdin:
         assert_eq!(peeked.position, 1);
         assert_eq!(peeked.message_id.as_deref(), Some("42"));
         assert_eq!(peeked.key.as_deref(), Some("orders.new"));
+        assert_eq!(peeked.exchange.as_deref(), Some("orders"));
+        assert_eq!(peeked.redelivered, Some(true));
         assert_eq!(peeked.publish_time.as_deref(), Some("1710000000000"));
         assert_eq!(peeked.headers.get("x-trace").map(String::as_str), Some("abc"));
         assert_eq!(peeked.properties.get("contentType").map(String::as_str), Some("application/json"));

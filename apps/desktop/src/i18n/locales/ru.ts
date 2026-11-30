@@ -12534,7 +12534,7 @@ export default withEnglishFallback({
     mcpToolRollbackTransaction: "Откатить транзакцию",
     mcpToolCloseSession: "Закрыть сеанс запросов",
     mcpToolExecuteRedisCommand: "Выполнить команду Redis",
-    mcpToolPeekMessages: "Читать сообщения Kafka",
+    mcpToolPeekMessages: "Читать сообщения Kafka / RabbitMQ",
     mcpToolSendMessage: "Отправить сообщение в очередь",
     mcpToolAddConnection: "Добавить подключение",
     mcpToolDuplicateConnection: "Дублировать подключение",

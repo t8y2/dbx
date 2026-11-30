@@ -23,6 +23,7 @@ export type DataGridStructuredFilterCacheState = {
    * previous panel) or "sql" (SQL precedence). Absent on caches written
    * before this was recorded — those were built by the previous panel. */
   whereGrouping?: "legacy" | "sql";
+  rulesRepresentManualWhere?: boolean;
   serverColumnFilters: Record<number, DataGridCachedServerColumnFilter>;
 };
 
@@ -140,6 +141,7 @@ function sanitizeState(value: unknown): DataGridStructuredFilterCacheState | und
     ...(Array.isArray(state.appliedRules) ? { appliedRules: sanitizeRules(state.appliedRules) } : {}),
     appliedWhereInput: state.appliedWhereInput,
     whereGrouping: state.whereGrouping === "legacy" || state.whereGrouping === "sql" ? state.whereGrouping : undefined,
+    ...(state.rulesRepresentManualWhere === true ? { rulesRepresentManualWhere: true } : {}),
     serverColumnFilters,
   };
 }

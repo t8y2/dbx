@@ -10124,6 +10124,14 @@ export const useConnectionStore = defineStore("connection", () => {
           ...(detail ? { detail } : {}),
           ...completionStableTableType(candidate.data_type),
         };
+        if (candidate.target_name) {
+          const targetType = candidate.target_type ? sqlObjectNavigationTypeFromTableType(candidate.target_type) : undefined;
+          table.target = {
+            name: candidate.target_name,
+            schema: candidate.target_schema ?? undefined,
+            ...(targetType ? { type: targetType } : {}),
+          };
+        }
         if (!withOracleMetadata) return table;
         const metadataDetail = candidate.schema ? `${candidate.schema} · ${(candidate.data_type || candidate.kind).toLowerCase()}` : candidate.kind;
         return {

@@ -130,6 +130,10 @@ export interface CompletionAssistantCandidate {
   data_type?: string | null;
   signature?: string | null;
   routine_id?: string | null;
+  /** For synonyms: the object the synonym resolves to. */
+  target_schema?: string | null;
+  target_name?: string | null;
+  target_type?: string | null;
 }
 
 export interface CompletionAssistantResponse {
@@ -417,7 +421,7 @@ export interface HttpTunnelConfig {
   enabled?: boolean;
   url: string;
   token?: string;
-  protocol?: "dbx_tcp" | "navicat_mysql";
+  protocol?: "dbx_tcp" | "navicat_mysql" | "sqlyog_mysql";
   connect_timeout_secs?: number;
   /** See {@link SshTunnelConfig.profile_id}. */
   profile_id?: string;

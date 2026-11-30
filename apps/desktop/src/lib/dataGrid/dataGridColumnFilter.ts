@@ -167,7 +167,7 @@ function splitTopLevelAnd(expression: string): { left: string; right: string } |
 export function combineWhereInputs(manualWhereInput?: string, structuredWhereInput?: string): string | undefined {
   const manual = normalizeWhereInput(manualWhereInput);
   const structured = normalizeWhereInput(structuredWhereInput);
-  if (manual && structured) return `(${manual}) AND (${structured})`;
+  if (manual && structured && manual !== structured) return `(${manual}) AND (${structured})`;
   return manual || structured || undefined;
 }
 

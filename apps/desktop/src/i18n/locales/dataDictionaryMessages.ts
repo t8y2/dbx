@@ -1,9 +1,12 @@
 export const dataDictionaryEn = {
+  exportObjectHeading: "Object",
+  exportWarningsHeading: "Warnings",
   title: "Export Data Dictionary",
   includeIndexes: "Include indexes and foreign keys",
   loading: "Reading structure…",
   exporting: "Exporting…",
   exportFailed: "Could not export: {error}",
+  fileExtensionRequired: "Choose a file name ending in .{extension}.",
   loadFailed: "Could not read structure: {error}",
   warningTableSkipped: "{table} was skipped: {reason}",
   objectUnavailable: "The object was not found during export.",
@@ -90,7 +93,7 @@ export const dataDictionaryEn = {
   continueOnError: "Continue on error",
   phasePreparing: "Preparing objects",
   phaseCollecting: "Reading metadata",
-  phaseGenerating: "Generating PDF",
+  phaseGenerating: "Generating file",
   phaseSaving: "Saving file",
   warningCount: "{count} warning(s)",
   alreadyRunning: "An export is already running for this connection.",
@@ -110,11 +113,14 @@ export const dataDictionaryEn = {
 };
 
 export const dataDictionaryZhCN = {
+  exportObjectHeading: "对象",
+  exportWarningsHeading: "警告",
   title: "导出数据字典",
   includeIndexes: "包含索引和外键",
   loading: "正在读取结构…",
   exporting: "导出中…",
   exportFailed: "无法导出：{error}",
+  fileExtensionRequired: "请选择以 .{extension} 结尾的文件名。",
   loadFailed: "无法读取结构：{error}",
   warningTableSkipped: "{table} 被跳过：{reason}",
   objectUnavailable: "导出时未找到该对象。",
@@ -201,7 +207,7 @@ export const dataDictionaryZhCN = {
   continueOnError: "遇到错误时继续",
   phasePreparing: "正在准备对象",
   phaseCollecting: "正在读取元数据",
-  phaseGenerating: "正在生成 PDF",
+  phaseGenerating: "正在生成文件",
   phaseSaving: "正在保存文件",
   warningCount: "{count} 条警告",
   alreadyRunning: "该连接已有数据字典导出任务在运行。",
@@ -221,11 +227,14 @@ export const dataDictionaryZhCN = {
 };
 
 export const dataDictionaryZhTW = {
+  exportObjectHeading: "物件",
+  exportWarningsHeading: "警告",
   title: "匯出資料字典",
   includeIndexes: "包含索引與外鍵",
   loading: "正在讀取結構…",
   exporting: "匯出中…",
   exportFailed: "無法匯出：{error}",
+  fileExtensionRequired: "請選擇以 .{extension} 結尾的檔案名稱。",
   loadFailed: "無法讀取結構：{error}",
   warningTableSkipped: "{table} 已略過：{reason}",
   objectUnavailable: "匯出時找不到該物件。",
@@ -312,7 +321,7 @@ export const dataDictionaryZhTW = {
   continueOnError: "遇到錯誤時繼續",
   phasePreparing: "正在準備物件",
   phaseCollecting: "正在讀取中繼資料",
-  phaseGenerating: "正在產生 PDF",
+  phaseGenerating: "正在產生檔案",
   phaseSaving: "正在儲存檔案",
   warningCount: "{count} 條警告",
   alreadyRunning: "此連線已有資料字典匯出任務在執行。",
@@ -332,11 +341,14 @@ export const dataDictionaryZhTW = {
 };
 
 export const dataDictionaryJa = {
+  exportObjectHeading: "オブジェクト",
+  exportWarningsHeading: "警告",
   title: "データ辞書をエクスポート",
   includeIndexes: "インデックスと外部キーを含める",
   loading: "構造を読み込み中…",
   exporting: "エクスポート中…",
   exportFailed: "エクスポートできません: {error}",
+  fileExtensionRequired: "拡張子が .{extension} のファイル名を選択してください。",
   loadFailed: "構造を読み込めません: {error}",
   warningTableSkipped: "{table} はスキップされました: {reason}",
   objectUnavailable: "エクスポート中にオブジェクトが見つかりませんでした。",
@@ -423,7 +435,7 @@ export const dataDictionaryJa = {
   continueOnError: "エラーが発生しても続行",
   phasePreparing: "オブジェクトを準備中",
   phaseCollecting: "メタデータを読み込み中",
-  phaseGenerating: "PDF を生成中",
+  phaseGenerating: "ファイルを生成中",
   phaseSaving: "ファイルを保存中",
   warningCount: "警告: {count} 件",
   alreadyRunning: "この接続ではすでにエクスポートを実行中です。",
@@ -443,11 +455,14 @@ export const dataDictionaryJa = {
 };
 
 export const dataDictionaryKo = {
+  exportObjectHeading: "객체",
+  exportWarningsHeading: "경고",
   title: "데이터 사전 내보내기",
   includeIndexes: "인덱스와 외래 키 포함",
   loading: "구조를 읽는 중…",
   exporting: "내보내는 중…",
   exportFailed: "내보낼 수 없습니다: {error}",
+  fileExtensionRequired: ".{extension}(으)로 끝나는 파일 이름을 선택하세요.",
   loadFailed: "구조를 읽을 수 없습니다: {error}",
   warningTableSkipped: "{table}을(를) 건너뛰었습니다: {reason}",
   objectUnavailable: "The object was not found during export.",
@@ -534,7 +549,7 @@ export const dataDictionaryKo = {
   continueOnError: "Continue on error",
   phasePreparing: "Preparing objects",
   phaseCollecting: "Reading metadata",
-  phaseGenerating: "Generating PDF",
+  phaseGenerating: "Generating file",
   phaseSaving: "Saving file",
   warningCount: "{count} warning(s)",
   alreadyRunning: "An export is already running for this connection.",
@@ -554,11 +569,14 @@ export const dataDictionaryKo = {
 };
 
 export const dataDictionaryEs = {
+  exportObjectHeading: "Objeto",
+  exportWarningsHeading: "Advertencias",
   title: "Exportar diccionario de datos",
   includeIndexes: "Incluir índices y claves foráneas",
   loading: "Leyendo estructura…",
   exporting: "Exportando…",
   exportFailed: "No se pudo exportar: {error}",
+  fileExtensionRequired: "Elija un nombre de archivo que termine en .{extension}.",
   loadFailed: "No se pudo leer la estructura: {error}",
   warningTableSkipped: "{table} se omitió: {reason}",
   objectUnavailable: "The object was not found during export.",
@@ -645,7 +663,7 @@ export const dataDictionaryEs = {
   continueOnError: "Continue on error",
   phasePreparing: "Preparing objects",
   phaseCollecting: "Reading metadata",
-  phaseGenerating: "Generating PDF",
+  phaseGenerating: "Generating file",
   phaseSaving: "Saving file",
   warningCount: "{count} warning(s)",
   alreadyRunning: "An export is already running for this connection.",
@@ -665,11 +683,14 @@ export const dataDictionaryEs = {
 };
 
 export const dataDictionaryIt = {
+  exportObjectHeading: "Oggetto",
+  exportWarningsHeading: "Avvisi",
   title: "Esporta dizionario dati",
   includeIndexes: "Includi indici e chiavi esterne",
   loading: "Lettura della struttura…",
   exporting: "Esportazione…",
   exportFailed: "Impossibile esportare: {error}",
+  fileExtensionRequired: "Scegli un nome di file che termini con .{extension}.",
   loadFailed: "Impossibile leggere la struttura: {error}",
   warningTableSkipped: "{table} è stata ignorata: {reason}",
   objectUnavailable: "The object was not found during export.",
@@ -756,7 +777,7 @@ export const dataDictionaryIt = {
   continueOnError: "Continue on error",
   phasePreparing: "Preparing objects",
   phaseCollecting: "Reading metadata",
-  phaseGenerating: "Generating PDF",
+  phaseGenerating: "Generating file",
   phaseSaving: "Saving file",
   warningCount: "{count} warning(s)",
   alreadyRunning: "An export is already running for this connection.",
@@ -776,11 +797,14 @@ export const dataDictionaryIt = {
 };
 
 export const dataDictionaryPtBR = {
+  exportObjectHeading: "Objeto",
+  exportWarningsHeading: "Avisos",
   title: "Exportar dicionário de dados",
   includeIndexes: "Incluir índices e chaves estrangeiras",
   loading: "Lendo estrutura…",
   exporting: "Exportando…",
   exportFailed: "Não foi possível exportar: {error}",
+  fileExtensionRequired: "Escolha um nome de arquivo que termine em .{extension}.",
   loadFailed: "Não foi possível ler a estrutura: {error}",
   warningTableSkipped: "{table} foi ignorada: {reason}",
   objectUnavailable: "The object was not found during export.",
@@ -867,7 +891,7 @@ export const dataDictionaryPtBR = {
   continueOnError: "Continue on error",
   phasePreparing: "Preparing objects",
   phaseCollecting: "Reading metadata",
-  phaseGenerating: "Generating PDF",
+  phaseGenerating: "Generating file",
   phaseSaving: "Saving file",
   warningCount: "{count} warning(s)",
   alreadyRunning: "An export is already running for this connection.",
@@ -887,11 +911,14 @@ export const dataDictionaryPtBR = {
 };
 
 export const dataDictionaryTr = {
+  exportObjectHeading: "Nesne",
+  exportWarningsHeading: "Uyarılar",
   title: "Veri sözlüğünü dışa aktar",
   includeIndexes: "Dizinleri ve yabancı anahtarları dahil et",
   loading: "Yapı okunuyor…",
   exporting: "Dışa aktarılıyor…",
   exportFailed: "Dışa aktarılamadı: {error}",
+  fileExtensionRequired: ".{extension} ile biten bir dosya adı seçin.",
   loadFailed: "Yapı okunamadı: {error}",
   warningTableSkipped: "{table} atlandı: {reason}",
   objectUnavailable: "The object was not found during export.",
@@ -978,7 +1005,7 @@ export const dataDictionaryTr = {
   continueOnError: "Continue on error",
   phasePreparing: "Preparing objects",
   phaseCollecting: "Reading metadata",
-  phaseGenerating: "Generating PDF",
+  phaseGenerating: "Generating file",
   phaseSaving: "Saving file",
   warningCount: "{count} warning(s)",
   alreadyRunning: "An export is already running for this connection.",
@@ -998,11 +1025,14 @@ export const dataDictionaryTr = {
 };
 
 export const dataDictionaryRu = {
+  exportObjectHeading: "Объект",
+  exportWarningsHeading: "Предупреждения",
   title: "Экспорт словаря данных",
   includeIndexes: "Включить индексы и внешние ключи",
   loading: "Чтение структуры…",
   exporting: "Экспорт…",
   exportFailed: "Не удалось экспортировать: {error}",
+  fileExtensionRequired: "Выберите имя файла с расширением .{extension}.",
   loadFailed: "Не удалось прочитать структуру: {error}",
   warningTableSkipped: "{table} пропущена: {reason}",
   objectUnavailable: "The object was not found during export.",
@@ -1089,7 +1119,7 @@ export const dataDictionaryRu = {
   continueOnError: "Continue on error",
   phasePreparing: "Preparing objects",
   phaseCollecting: "Reading metadata",
-  phaseGenerating: "Generating PDF",
+  phaseGenerating: "Generating file",
   phaseSaving: "Saving file",
   warningCount: "{count} warning(s)",
   alreadyRunning: "An export is already running for this connection.",
@@ -1109,11 +1139,14 @@ export const dataDictionaryRu = {
 };
 
 export const dataDictionaryId = {
+  exportObjectHeading: "Objek",
+  exportWarningsHeading: "Peringatan",
   title: "Ekspor Kamus Data",
   includeIndexes: "Sertakan indeks dan kunci asing",
   loading: "Membaca struktur…",
   exporting: "Mengekspor…",
   exportFailed: "Tidak dapat mengekspor: {error}",
+  fileExtensionRequired: "Pilih nama berkas yang diakhiri dengan .{extension}.",
   loadFailed: "Tidak dapat membaca struktur: {error}",
   warningTableSkipped: "{table} dilewati: {reason}",
   objectUnavailable: "Objek tidak ditemukan saat ekspor.",
@@ -1200,7 +1233,7 @@ export const dataDictionaryId = {
   continueOnError: "Lanjutkan jika terjadi galat",
   phasePreparing: "Menyiapkan objek",
   phaseCollecting: "Membaca metadata",
-  phaseGenerating: "Membuat PDF",
+  phaseGenerating: "Membuat file",
   phaseSaving: "Menyimpan file",
   warningCount: "{count} peringatan",
   alreadyRunning: "Ekspor sudah berjalan untuk koneksi ini.",
@@ -1220,11 +1253,14 @@ export const dataDictionaryId = {
 };
 
 export const dataDictionaryAz = {
+  exportObjectHeading: "Obyekt",
+  exportWarningsHeading: "Xəbərdarlıqlar",
   title: "Məlumat lüğətini ixrac et",
   includeIndexes: "İndeksləri və xarici açarları daxil et",
   loading: "Struktur oxunur…",
   exporting: "İxrac edilir…",
   exportFailed: "İxrac etmək mümkün olmadı: {error}",
+  fileExtensionRequired: ".{extension} ilə bitən fayl adı seçin.",
   loadFailed: "Strukturu oxumaq mümkün olmadı: {error}",
   warningTableSkipped: "{table} ötürülüb: {reason}",
   objectUnavailable: "The object was not found during export.",
@@ -1311,7 +1347,7 @@ export const dataDictionaryAz = {
   continueOnError: "Continue on error",
   phasePreparing: "Preparing objects",
   phaseCollecting: "Reading metadata",
-  phaseGenerating: "Generating PDF",
+  phaseGenerating: "Generating file",
   phaseSaving: "Saving file",
   warningCount: "{count} warning(s)",
   alreadyRunning: "An export is already running for this connection.",
@@ -1333,11 +1369,14 @@ export const dataDictionaryAz = {
 // Polish interface overrides; retains all keys from the canonical English object.
 export const dataDictionaryPl = {
   ...dataDictionaryEn,
+  exportObjectHeading: "Obiekt",
+  exportWarningsHeading: "Ostrzeżenia",
   title: "Eksportuj słownik danych",
   includeIndexes: "Uwzględnij indeksy i klucze obce",
   loading: "Odczytywanie struktury…",
   exporting: "Eksportowanie…",
   exportFailed: "Nie udało się wyeksportować: {error}",
+  fileExtensionRequired: "Wybierz nazwę pliku z rozszerzeniem .{extension}.",
   loadFailed: "Nie udało się odczytać struktury: {error}",
   warningTableSkipped: "Pominięto {table}: {reason}",
   objectUnavailable: "Nie znaleziono obiektu albo nie jest dostępny",

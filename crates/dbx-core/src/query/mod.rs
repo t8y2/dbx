@@ -5537,8 +5537,16 @@ fn mysql_cleanup_rollback_is_noop(
 /// looks unverifiable. Reporting only the rollback failure hid the error the
 /// user can act on (#15993).
 fn mysql_session_lost_message(statement_error: Option<&str>, rollback_error: &str) -> String {
-    let _ = statement_error;
-    format!("MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {rollback_error}")
+    match statement_error {
+        Some(statement_error) => format!(
+            "MYSQL_CLIENT_SESSION_LOST: The connection was closed while the statement was running: \
+             {statement_error}. The follow-up ROLLBACK could not run either: {rollback_error}. \
+             The transaction outcome may be unknown."
+        ),
+        None => format!(
+            "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {rollback_error}"
+        ),
+    }
 }
 
 /// Type-erased entry point for [`settle_mysql_auto_commit_transaction`].

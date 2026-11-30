@@ -296,7 +296,7 @@ WHERE customer_id = 2;`,
       "\nWHERE customer_id = 2",
     ],
   ] as const)("folds a multiline top-level %s through its statement terminator", (_keyword, sql, expected) => {
-    const state = stateFor(sql);
+    const state = stateFor(sql, "mysql", createSqlBlockFoldService("mysql"));
 
     expect(foldedTextAtLine(state, 1)).toBe(expected);
   });

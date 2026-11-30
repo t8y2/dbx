@@ -3186,12 +3186,32 @@ fn looks_like_numeric_literal(raw: &str) -> bool {
         || trimmed.parse::<f64>().is_ok_and(|value| value.is_finite())
 }
 
+fn is_mysql_bit_literal(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if let Some(bits) = trimmed.strip_prefix("0b").or_else(|| trimmed.strip_prefix("0B")) {
+        return !bits.is_empty() && bits.bytes().all(|byte| byte == b'0' || byte == b'1');
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 3
+        && (bytes[0] == b'b' || bytes[0] == b'B')
+        && bytes[1] == b'\''
+        && bytes[bytes.len() - 1] == b'\''
+        && bytes[2..bytes.len() - 1].iter().all(|byte| *byte == b'0' || *byte == b'1')
+}
+
 fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("NULL") {
         return "NULL".to_string();
     }
     if is_mysql_function_default(trimmed) {
+        return trimmed.to_string();
+    }
+    // OceanBase (MySQL mode) reports BIT defaults as native bit literals such as
+    // b'0'. Quoting them as strings produced a doubly escaped string literal,
+    // which MySQL rejects for a BIT column (#15604). Keep bit literal syntax
+    // for BIT columns; a string column with the same text still gets quoted.
+    if is_mysql_bit_type(data_type) && is_mysql_bit_literal(trimmed) {
         return trimmed.to_string();
     }
     if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
@@ -19264,6 +19284,21 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert_eq!(
             missing_transfer_target_columns(&target_columns, &col_names, &DatabaseType::Gaussdb, true),
             vec!["USER_ID".to_string()]
+        );
+    }
+
+    #[test]
+    fn mysql_bit_default_literals_keep_their_literal_syntax() {
+        assert_eq!(format_mysql_default_literal("b'0'", "bit(1)"), "b'0'");
+        assert_eq!(format_mysql_default_literal("B'01'", "BIT(2)"), "B'01'");
+        assert_eq!(format_mysql_default_literal("0b1", "bit(1)"), "0b1");
+        // A string column whose default merely looks like a bit literal is still a string.
+        assert_eq!(format_mysql_default_literal("b'0'", "varchar(8)"), "'b''0'''");
+
+        let column = db::ColumnInfo { column_default: Some("b'0'".to_string()), ..test_column("deleted", "bit(1)") };
+        assert_eq!(
+            column_default_clause(&column, "app", "app", &DatabaseType::Mysql, &DatabaseType::Mysql, "bit(1)"),
+            Some("DEFAULT b'0'".to_string())
         );
     }
 

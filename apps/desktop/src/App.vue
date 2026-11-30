@@ -80,8 +80,10 @@ import { disposeAllSqlServerActivityTraces } from "@/lib/sqlserver/sqlServerActi
 import { useVisibilityChange } from "@/composables/useVisibilityChange";
 import { useExternalSqlFileChanges } from "@/composables/useExternalSqlFileChanges";
 import { useWebDavAutoUpload } from "@/composables/useWebDavAutoUpload";
+import { useS3AutoUpload } from "@/composables/useS3AutoUpload";
 import { useSnippetAutoUpload } from "@/composables/useSnippetAutoUpload";
 import { readSyncMethod, readWebDavAutoUploadConfig, readWebDavBackupSelection, recordWebDavSyncSuccess, writeWebDavLastUploadAt, webDavSyncTarget } from "@/lib/webdav/webdavAutoUploadConfig";
+import { readS3AutoUploadConfig, readS3BackupSelection, recordS3SyncSuccess, s3SyncTarget, writeS3LastUploadAt } from "@/lib/s3/s3AutoUploadConfig";
 import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
 import { appShellMinSizeStyleForScale, shouldDrawDesktopWindowFrame, shouldDrawLinuxFloatingFrame, useWindowControls } from "@/composables/useWindowControls";
 import { createOpenTabsRestorationBarrier, initializeDesktopOpenTabs, initializeOpenTabs, type OpenTabsRestorationBarrier } from "@/lib/app/openTabsStartup";
@@ -1489,6 +1491,7 @@ const { showCloseActionPrompt, isQuitPrepared, cancelAppQuit, chooseQuit, choose
 });
 useVisibilityChange();
 useWebDavAutoUpload();
+useS3AutoUpload();
 useSnippetAutoUpload();
 useScheduledDatabaseBackups({ scheduler: true });
 
@@ -1519,37 +1522,60 @@ function openSettings(initialTab = "appearance", initialSection?: string) {
   activateSettingsPage();
 }
 
-async function openImmediateSync() {
-  const syncMethod = readSyncMethod();
-  if (syncMethod !== "webdav") {
-    openSettings("sync", syncMethod === "snippet" ? "sync-snippet" : "sync-local");
-    return;
-  }
-  const autoUploadConfig = readWebDavAutoUploadConfig();
-  if (!autoUploadConfig.webDavConfig) {
-    openSettings("sync", "sync-webdav");
-    return;
-  }
-  const webDavConfig = autoUploadConfig.webDavConfig;
+async function runImmediateFileSnapshotUpload(upload: (includeSecrets: boolean) => Promise<string>) {
   if (immediateSyncing.value) return;
   immediateSyncing.value = true;
   await nextTick();
 
   try {
     const secretsStatus = await api.webdavSyncSecretsStatus();
-    const selection = readWebDavBackupSelection();
-    const includeSecrets = Boolean((selection?.includeSecrets ?? secretsStatus.enabled) && secretsStatus.enabled && secretsStatus.hasSavedPassphrase);
-    const summary = await api.webdavSyncUpload(webDavConfig, settingsStore.editorSettings, undefined, includeSecrets, selection);
-    recordWebDavSyncSuccess(webDavConfig);
-    const currentConfig = readWebDavAutoUploadConfig();
-    const isCurrent = Boolean(currentConfig.enabled && currentConfig.webDavConfig && webDavSyncTarget(currentConfig.webDavConfig) === webDavSyncTarget(webDavConfig));
-    writeWebDavLastUploadAt(webDavConfig, Date.now(), isCurrent);
-    toast(t("settings.syncUploadSuccess", { bytes: summary.bytes, path: summary.remotePath }), 3000);
+    toast(await upload(secretsStatus.enabled && secretsStatus.hasSavedPassphrase), 3000);
   } catch (error: any) {
     toast(error?.message || String(error), 5000);
   } finally {
     immediateSyncing.value = false;
   }
+}
+
+async function openImmediateSync() {
+  const syncMethod = readSyncMethod();
+  if (syncMethod === "snippet" || syncMethod === "local") {
+    openSettings("sync", syncMethod === "snippet" ? "sync-snippet" : "sync-local");
+    return;
+  }
+  if (syncMethod === "s3") {
+    const s3Config = readS3AutoUploadConfig().s3Config;
+    if (!s3Config) {
+      openSettings("sync", "sync-s3");
+      return;
+    }
+    await runImmediateFileSnapshotUpload(async (secretsAvailable) => {
+      const selection = readS3BackupSelection();
+      const includeSecrets = Boolean((selection?.includeSecrets ?? secretsAvailable) && secretsAvailable);
+      const summary = await api.s3SyncUpload(s3Config, settingsStore.editorSettings, undefined, includeSecrets, selection);
+      recordS3SyncSuccess(s3Config);
+      const currentConfig = readS3AutoUploadConfig();
+      const isCurrent = Boolean(currentConfig.enabled && currentConfig.s3Config && s3SyncTarget(currentConfig.s3Config) === s3SyncTarget(s3Config));
+      writeS3LastUploadAt(s3Config, Date.now(), isCurrent);
+      return t("settings.syncS3UploadSuccess", { bytes: summary.bytes, bucket: summary.bucket, key: summary.objectKey });
+    });
+    return;
+  }
+  const webDavConfig = readWebDavAutoUploadConfig().webDavConfig;
+  if (!webDavConfig) {
+    openSettings("sync", "sync-webdav");
+    return;
+  }
+  await runImmediateFileSnapshotUpload(async (secretsAvailable) => {
+    const selection = readWebDavBackupSelection();
+    const includeSecrets = Boolean((selection?.includeSecrets ?? secretsAvailable) && secretsAvailable);
+    const summary = await api.webdavSyncUpload(webDavConfig, settingsStore.editorSettings, undefined, includeSecrets, selection);
+    recordWebDavSyncSuccess(webDavConfig);
+    const currentConfig = readWebDavAutoUploadConfig();
+    const isCurrent = Boolean(currentConfig.enabled && currentConfig.webDavConfig && webDavSyncTarget(currentConfig.webDavConfig) === webDavSyncTarget(webDavConfig));
+    writeWebDavLastUploadAt(webDavConfig, Date.now(), isCurrent);
+    return t("settings.syncUploadSuccess", { bytes: summary.bytes, path: summary.remotePath });
+  });
 }
 
 type MainContentSurface = "query" | "settings" | "driverStore" | "pluginCenter";

@@ -2350,6 +2350,32 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
+    void queryOptionsTolerateUnsupportedTimeoutButPropagateOtherSqlErrors() throws Exception {
+        Method options = DbxJdbcPlugin.class.getDeclaredMethod("applyStatementOptions", Statement.class,
+            int.class, int.class, int.class, DbxJdbcPlugin.JdbcDriverQuirks.class);
+        options.setAccessible(true);
+        var quirks = DbxJdbcPlugin.driverQuirks(MAPPER.createObjectNode());
+        for (int seconds : List.of(0, 30)) {
+            options.invoke(null, timeoutRejectingStatement(new SQLException("Unsupported feature - setQueryTimeout()")),
+                0, 0, seconds, quirks);
+        }
+        options.invoke(null, timeoutRejectingStatement(new SQLException("Optional feature", "0A000")),
+            0, 0, 30, quirks);
+        SQLException disconnected = new SQLException("Connection closed", "08003");
+        InvocationTargetException failure = assertThrows(InvocationTargetException.class,
+            () -> options.invoke(null, timeoutRejectingStatement(disconnected), 0, 0, 30, quirks));
+        assertEquals(disconnected, failure.getCause());
+    }
+
+    private static Statement timeoutRejectingStatement(SQLException error) {
+        return (Statement) Proxy.newProxyInstance(DbxJdbcPluginTest.class.getClassLoader(),
+            new Class<?>[] { Statement.class }, (proxy, method, args) -> {
+                if ("setQueryTimeout".equals(method.getName())) throw error;
+                return defaultValue(method.getReturnType());
+            });
+    }
+
+    @Test
     void defaultStatementOptionsSkipDriverMaxRowsRewrite() throws Exception {
         Method method = DbxJdbcPlugin.class.getDeclaredMethod(
             "applyStatementOptions",

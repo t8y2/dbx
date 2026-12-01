@@ -419,29 +419,32 @@ async fn authenticate_keyboard_interactive(
                 ));
             }
             KeyboardInteractiveAuthResponse::InfoRequest { name, instructions, prompts } => {
+                // Eligibility spans the whole challenge: the server verifies the
+                // answers as one unit, so whether a code may be generated has to
+                // account for the siblings too.
                 let prompt_shapes: Vec<(&str, bool)> =
                     prompts.iter().map(|prompt| (prompt.prompt.as_str(), prompt.echo)).collect();
-                let answered_locally = ssh_totp::challenge_allows_local_answer(totp_secret, &prompt_shapes, totp_spent);
+                let code_at = ssh_totp::challenge_plan(totp_secret, &prompt_shapes, totp_spent);
 
-                let answers = if answered_locally {
-                    // Eligibility required a configured, non-blank secret.
-                    let secret = totp_secret.expect("local TOTP answer requires a configured secret");
-                    vec![ssh_totp::generate_code_now(
-                        secret,
-                        std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|elapsed| elapsed.as_secs())
-                            .unwrap_or_default(),
-                    )?]
-                } else {
-                    let mut answers = Vec::with_capacity(prompts.len());
-                    for prompt in &prompts {
+                let mut answers = Vec::with_capacity(prompts.len());
+                for (index, prompt) in prompts.iter().enumerate() {
+                    if code_at == ssh_totp::CodeAnswer::At(index) {
+                        // Eligibility required a configured, non-blank secret.
+                        let secret = totp_secret.unwrap_or_default();
+                        answers.push(ssh_totp::generate_code_now(
+                            secret,
+                            std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|elapsed| elapsed.as_secs())
+                                .unwrap_or_default(),
+                        )?);
+                    } else {
                         answers
                             .push(request_keyboard_interactive_answer(host, port, &name, &instructions, prompt).await?);
                     }
-                    answers
-                };
-                totp_spent |= answered_locally;
+                }
+
+                totp_spent |= matches!(code_at, ssh_totp::CodeAnswer::At(_));
 
                 response =
                     tokio::time::timeout(connect_timeout, session.authenticate_keyboard_interactive_respond(answers))

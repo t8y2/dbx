@@ -9009,6 +9009,63 @@ impl Storage {
 // Secrets
 
 impl Storage {
+    /// Fills transport-layer secrets that only exist in the secret store.
+    ///
+    /// `load_connections` does this for every saved connection, but the desktop
+    /// connect path receives the config from the frontend instead: the JSON it
+    /// carries was scrubbed, so `ssh.totp_secret` (and the passwords) arrive as
+    /// `None`/empty. Nothing downstream re-reads the store, so a connection with
+    /// a stored TOTP secret still opened the interactive dialog. Hydrate here so
+    /// every connect path sees the same values `load_connections` would give it.
+    pub async fn hydrate_connection_transport_secrets(&self, config: &mut ConnectionConfig) -> Result<(), String> {
+        let id = config.id.clone();
+        if id.is_empty() {
+            return Ok(());
+        }
+        for index in 0..config.transport_layers.len() {
+            let layer_for_key = config.transport_layers[index].clone();
+            match &mut config.transport_layers[index] {
+                TransportLayerConfig::Ssh(ssh) => {
+                    if ssh.password.is_empty() {
+                        if let Some(secret) =
+                            self.get_secret(&id, &transport_layer_ssh_password_key(index, &layer_for_key)).await?
+                        {
+                            ssh.password = secret;
+                        }
+                    }
+                    if ssh.key_passphrase.is_empty() {
+                        if let Some(secret) =
+                            self.get_secret(&id, &transport_layer_ssh_key_passphrase_key(index, &layer_for_key)).await?
+                        {
+                            ssh.key_passphrase = secret;
+                        }
+                    }
+                    if ssh.totp_secret.as_deref().is_none_or(str::is_empty) {
+                        ssh.totp_secret =
+                            self.get_secret(&id, &transport_layer_ssh_totp_secret_key(index, &layer_for_key)).await?;
+                    }
+                }
+                TransportLayerConfig::Proxy(proxy) => {
+                    if proxy.password.is_empty() {
+                        proxy.password = self
+                            .get_secret(&id, &transport_layer_proxy_password_key(index, &layer_for_key))
+                            .await?
+                            .unwrap_or_default();
+                    }
+                }
+                TransportLayerConfig::HttpTunnel(http) => {
+                    if http.token.is_empty() {
+                        http.token = self
+                            .get_secret(&id, &transport_layer_http_tunnel_token_key(index, &layer_for_key))
+                            .await?
+                            .unwrap_or_default();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub async fn get_secret(&self, connection_id: &str, key: &str) -> Result<Option<String>, String> {
         let connection_id = connection_id.to_string();
         let key = key.to_string();

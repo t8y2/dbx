@@ -105,12 +105,10 @@ fn code_for_counter(key: &[u8], counter: u64) -> String {
     format!("{:0width$}", binary % 10u32.pow(CODE_DIGITS), width = CODE_DIGITS as usize)
 }
 
-/// Whether a keyboard-interactive prompt is asking for a TOTP code.
+/// Whether this one prompt is asking for a one-time code.
 ///
-/// This is a *text* match only. Whether the code may actually be submitted is
-/// decided per challenge by [`challenge_allows_local_answer`], which is the
-/// only thing callers should use to gate an automatic answer: a challenge can
-/// contain a prompt that matches here and still not be safe to answer locally.
+/// This is a *text* match only, and callers must not submit a code because of
+/// it alone: [`challenge_plan`] decides which answers may be generated.
 pub fn is_totp_prompt(prompt: &str) -> bool {
     let prompt = prompt.to_lowercase();
     const MARKERS: [&str; 9] =
@@ -118,38 +116,90 @@ pub fn is_totp_prompt(prompt: &str) -> bool {
     MARKERS.iter().any(|marker| prompt.contains(marker))
 }
 
-/// Whether an entire keyboard-interactive challenge may be answered with a
-/// locally generated code.
+/// How many prompts in one challenge may be answered with a generated code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeAnswer {
+    /// Leave every prompt to the dialog.
+    None,
+    /// Generate a code for the prompt at this index; its siblings stay
+    /// interactive.
+    At(usize),
+}
+
+/// Decides, per challenge, which — if any — prompt gets a locally generated code.
 ///
-/// The decision is deliberately made per *challenge*, not per prompt: a
-/// challenge is answered as a single unit, so a form that mixes a code prompt
-/// with anything else would otherwise have half its answers generated and half
-/// prompted, and the code would be spent even when the server rejects the form.
+/// The decision has to span the whole challenge because the server verifies the
+/// answers as one unit: a form that pairs `Password:` with `OTP Code:` must be
+/// answered field by field, and refusing the whole form would push the code
+/// prompt into a dialog the user has no code for.
 ///
-/// Only the one shape DBX can be certain about qualifies:
+/// Recognising a code prompt is not enough on its own. The rules below keep the
+/// generated answer off any prompt that is plainly asking for something else,
+/// and off a challenge the server may treat as a credential form:
 ///
-/// * exactly one prompt — a multi-question form can carry a hidden password
-///   field alongside the code;
-/// * not echoed — an echoed answer is displayed on screen, and a one-time code
-///   must never be written in the clear;
-/// * the prompt text names a one-time code (see [`is_totp_prompt`]);
-/// * a non-blank secret is configured;
-/// * no code was spent yet, so a second round after the server rejected the
-///   first code falls back to the dialog instead of burning fresh codes.
+/// * a non-blank secret must be configured, and no code may have been spent yet
+///   in this session, so a rejected round falls back to the dialog instead of
+///   burning fresh codes;
+/// * exactly one prompt may look like a code request — two of them is a shape
+///   DBX has never seen and cannot answer safely;
+/// * a multi-prompt challenge is only answered when every other prompt is
+///   recognisably *not* a credential request. Anything that could be a password
+///   field (`Password:`, `Passphrase:`, an empty or unrecognised question) keeps
+///   the whole challenge interactive, because a generated code alongside a
+///   guessed credential is worse than one extra dialog.
 ///
-/// Everything else falls through to the interactive path, which is where a
-/// headless host deliberately fails closed rather than guess a credential.
-pub fn challenge_allows_local_answer(secret: Option<&str>, prompts: &[(&str, bool)], totp_spent: bool) -> bool {
+/// An echoed code prompt is answered: several bastions flag the OTP field as
+/// echo-visible while masking it on their side, and refusing those would make a
+/// correctly configured connection unusable. The code is short lived and single
+/// use, and it is what the user would have typed anyway.
+pub fn challenge_plan(secret: Option<&str>, prompts: &[(&str, bool)], totp_spent: bool) -> CodeAnswer {
     if totp_spent {
-        return false;
+        return CodeAnswer::None;
     }
     if secret.is_none_or(|secret| secret.trim().is_empty()) {
-        return false;
+        return CodeAnswer::None;
     }
-    let [(prompt, echo)] = prompts else {
-        return false;
+
+    let mut code_at = None;
+    for (index, (prompt, _echo)) in prompts.iter().enumerate() {
+        if is_totp_prompt(prompt) {
+            if code_at.is_some() {
+                return CodeAnswer::None;
+            }
+            code_at = Some(index);
+        }
+    }
+    let Some(code_at) = code_at else {
+        return CodeAnswer::None;
     };
-    !echo && is_totp_prompt(prompt)
+
+    // A lone code prompt is the common MFA shape.
+    if prompts.len() == 1 {
+        return CodeAnswer::At(code_at);
+    }
+
+    // With siblings, every one of them must be clearly not a credential prompt.
+    let siblings_are_safe = prompts
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| *index != code_at)
+        .all(|(_, (prompt, _))| is_non_credential_prompt(prompt));
+    if siblings_are_safe {
+        CodeAnswer::At(code_at)
+    } else {
+        CodeAnswer::None
+    }
+}
+
+/// Whether a prompt is clearly asking for something other than a credential.
+///
+/// Deliberately narrow: only wording DBX can attribute to a non-secret answer
+/// qualifies. An unrecognised prompt counts as a credential so the challenge
+/// stays interactive.
+fn is_non_credential_prompt(prompt: &str) -> bool {
+    let prompt = prompt.to_lowercase();
+    const MARKERS: [&str; 6] = ["username", "user name", "account", "domain", "登录名", "用户名"];
+    MARKERS.iter().any(|marker| prompt.contains(marker))
 }
 
 #[cfg(test)]
@@ -244,45 +294,72 @@ mod tests {
 
     const SECRET: Option<&str> = Some("JBSWY3DPEHPK3PXP");
 
-    /// The only shape that qualifies: one non-echoed prompt naming a code.
+    /// The lone-code-prompt shape most bastions use.
     #[test]
-    fn challenge_answers_the_plain_code_prompt_locally() {
-        assert!(challenge_allows_local_answer(SECRET, &[("OTP Code: ", false)], false));
-        assert!(challenge_allows_local_answer(SECRET, &[("请输入验证码", false)], false));
+    fn challenge_answers_a_lone_code_prompt() {
+        assert_eq!(
+            challenge_plan(SECRET, &[("Please enter the mobile app OTP verification code:", true)], false),
+            CodeAnswer::At(0)
+        );
+        assert_eq!(challenge_plan(SECRET, &[("OTP Code: ", false)], false), CodeAnswer::At(0));
+        assert_eq!(challenge_plan(SECRET, &[("请输入验证码", false)], false), CodeAnswer::At(0));
     }
 
-    /// An echoed answer is shown on screen; a one-time code must never be
-    /// written in the clear, so an echoed code prompt stays interactive.
+    /// A bastion that masks the field but still flags it echo-visible must not
+    /// be locked out; a real one sends exactly this shape.
     #[test]
-    fn challenge_never_answers_an_echoed_prompt() {
-        assert!(!challenge_allows_local_answer(SECRET, &[("OTP Code: ", true)], false));
-        assert!(!challenge_allows_local_answer(SECRET, &[("Verification code:", true)], false));
+    fn challenge_answers_an_echoed_code_prompt() {
+        assert_eq!(challenge_plan(SECRET, &[("Verification code:", true)], false), CodeAnswer::At(0));
     }
 
-    /// A form mixing the code with another field must stay fully interactive:
-    /// answering it locally would also spend the code on a form the server may
-    /// reject, and the neighbours could be credentials DBX must not fill.
+    /// A code paired with a username is answerable field by field: the username
+    /// is not a secret.
     #[test]
-    fn challenge_never_answers_a_multi_prompt_form() {
-        assert!(!challenge_allows_local_answer(SECRET, &[("Username: ", false), ("OTP Code: ", false)], false));
-        assert!(!challenge_allows_local_answer(SECRET, &[("OTP Code: ", false), ("Password: ", false)], false));
-        assert!(!challenge_allows_local_answer(SECRET, &[], false));
+    fn challenge_answers_a_code_prompt_beside_a_username() {
+        let prompts = [("Username: ", false), ("OTP Code: ", false)];
+        assert_eq!(challenge_plan(SECRET, &prompts, false), CodeAnswer::At(1));
+    }
+
+    /// A code beside anything that could be a password keeps the challenge
+    /// interactive: a generated code plus a guessed credential is worse than
+    /// one extra dialog.
+    #[test]
+    fn challenge_refuses_when_a_sibling_may_be_a_credential() {
+        assert_eq!(challenge_plan(SECRET, &[("Password: ", false), ("OTP Code: ", false)], false), CodeAnswer::None);
+        assert_eq!(challenge_plan(SECRET, &[("Passphrase: ", false), ("OTP Code: ", false)], false), CodeAnswer::None);
+        // An unrecognised question is treated as a credential.
+        assert_eq!(challenge_plan(SECRET, &[("Which role?", false), ("OTP Code: ", false)], false), CodeAnswer::None);
+    }
+
+    /// Two prompts that both look like code requests is a shape DBX cannot
+    /// attribute, so it stays interactive rather than guessing.
+    #[test]
+    fn challenge_refuses_two_code_prompts() {
+        let prompts = [("OTP Code: ", false), ("Verification code: ", false)];
+        assert_eq!(challenge_plan(SECRET, &prompts, false), CodeAnswer::None);
+    }
+
+    /// A challenge with no code prompt at all stays interactive.
+    #[test]
+    fn challenge_ignores_prompts_without_a_code_request() {
+        assert_eq!(challenge_plan(SECRET, &[("Password: ", false)], false), CodeAnswer::None);
+        assert_eq!(challenge_plan(SECRET, &[], false), CodeAnswer::None);
     }
 
     /// A code is single-use per session: once spent, later rounds are prompted.
     #[test]
     fn challenge_answers_nothing_once_the_code_was_spent() {
         let prompts = [("OTP Code: ", false)];
-        assert!(challenge_allows_local_answer(SECRET, &prompts, false));
-        assert!(!challenge_allows_local_answer(SECRET, &prompts, true));
+        assert_eq!(challenge_plan(SECRET, &prompts, false), CodeAnswer::At(0));
+        assert_eq!(challenge_plan(SECRET, &prompts, true), CodeAnswer::None);
     }
 
     /// No secret, or only whitespace, keeps the previous interactive behaviour.
     #[test]
     fn challenge_requires_a_configured_secret() {
         let prompts = [("OTP Code: ", false)];
-        assert!(!challenge_allows_local_answer(None, &prompts, false));
-        assert!(!challenge_allows_local_answer(Some(""), &prompts, false));
-        assert!(!challenge_allows_local_answer(Some("   "), &prompts, false));
+        assert_eq!(challenge_plan(None, &prompts, false), CodeAnswer::None);
+        assert_eq!(challenge_plan(Some(""), &prompts, false), CodeAnswer::None);
+        assert_eq!(challenge_plan(Some("   "), &prompts, false), CodeAnswer::None);
     }
 }

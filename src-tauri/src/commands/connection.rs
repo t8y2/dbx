@@ -2366,6 +2366,11 @@ async fn connect_db_inner(
     client_attempt: Option<u64>,
 ) -> Result<String, String> {
     let mut config = config.canonicalized();
+    // The frontend sends a scrubbed config, so transport-layer secrets (SSH
+    // password, key passphrase, TOTP secret) arrive empty. Read them back
+    // before anything opens a tunnel, otherwise `dbx-mcp` and the desktop
+    // disagree — only the former goes through `load_connections`.
+    state.storage.hydrate_connection_transport_secrets(&mut config).await?;
     dbx_core::query::plugin_plan::invalidate_gaussdb_dws_product_version(&mut config);
     if config.db_type == DatabaseType::Sqlite && !db::sqlite_worker::sqlite_remote_worker_requested(&config) {
         db::sqlite::validate_persistent_attachments(

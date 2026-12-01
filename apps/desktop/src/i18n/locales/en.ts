@@ -1857,6 +1857,8 @@ export default {
     hiveTicketCacheFallback: "Set useSubjectCredsOnly=false",
     hiveJvmOptions: "JVM Options",
     hiveJvmOptionsPlaceholder: "-Dsun.security.krb5.debug=true",
+    cnosdbTenant: "CnosDB Tenant",
+    cnosdbTenantHint: "Multi-tenant isolation namespace, not the login username. Optional; defaults to cnosdb for open-source deployments.",
     gbaseServer: "GBASEDBTSERVER",
     gbaseServerHint: "Must match the server DBSERVERNAME or DBSERVERALIASES.",
     gbaseServerMismatch: "GBase 8s connection failed because GBASEDBTSERVER does not match the server DBSERVERNAME or DBSERVERALIASES. Fill GBASEDBTSERVER with the actual server name.",
@@ -2568,6 +2570,9 @@ export default {
     httpTunnelProtocol: "Tunnel Protocol",
     httpTunnelProtocolDbx: "DBX TCP script",
     httpTunnelProtocolNavicat: "Navicat MySQL HTTP",
+    httpTunnelProtocolSqlyog: "SQLyog MySQL HTTP",
+    httpTunnelSqlyogHint:
+      "MySQL only. Uses the SQLyog HTTP tunnel script (SQLyogTunnel.php / tunnel.php) already deployed on a PHP server; enter its full URL. The script opens a new MySQL connection for every statement, so transactions, temporary tables and session variables are not supported. MySQL SSL and other tunnel layers are not supported.",
     httpTunnelNavicatHint:
       "MySQL only. Get ntunnel_mysql.php from your Navicat installation, upload it to a PHP server, and enter its full URL. HTTP and HTTPS are supported; HTTP sends credentials and SQL in cleartext, so use it only on a trusted private network. If the server redirects, enter the final HTTPS URL. MySQL SSL and other tunnel layers are not supported.",
     httpTunnelNavicatScriptHelp: "Where to get the official PHP script",
@@ -3129,6 +3134,7 @@ export default {
     pie: "Pie",
     noNumericData: "No numeric data available for charting",
     showLabels: "Show Values",
+    columnsAsXAxis: "Column names on X axis",
   },
   grid: {
     setTablePageSizeDefault: "Set default for this table",
@@ -5865,6 +5871,7 @@ export default {
     createDatabaseCharsetSearchPlaceholder: "Search or type a character set",
     createDatabaseCharsetEmpty: "No character sets found",
     createDatabaseCharsetLoading: "Loading character sets...",
+    createPostgresDatabaseEncodingHint: "An explicit encoding uses template0 and must be compatible with its locale.",
     createDatabaseCharsetCustomOption: 'Use "{value}"',
     createDatabaseCollation: "Collation",
     createDatabaseCollationPlaceholder: "e.g. utf8mb4_unicode_ci",
@@ -8996,7 +9003,7 @@ export default {
     title: "Dangerous Operation",
     message: "This SQL statement may modify or delete data irreversibly. Are you sure you want to execute it?",
     redisCommandMessage: "This Redis command may modify data and cannot be undone automatically. Continue?",
-    suppressFuturePrompts: "Do not ask again for dangerous SQL",
+    suppressFuturePrompts: "Do not ask again for dangerous SQL (all connections)",
     wrapLines: "Toggle word wrap",
     copyFullText: "Copy full text",
     previewTruncated: "Preview truncated: {characters} characters across {lines} lines omitted. Copy still includes the full text.",

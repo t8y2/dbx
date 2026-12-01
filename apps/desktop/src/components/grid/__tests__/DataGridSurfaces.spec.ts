@@ -862,6 +862,62 @@ describe("DataGridFilterBuilder", () => {
     expect(buttons()[0].props.disabled).toBe(true);
   });
 
+  // #16039: a disabled rule's value editors used to be `disabled`, so clicking
+  // them could not move focus and typing kept landing in the grid's active cell
+  // editor below, silently editing query results. They must stay focusable but
+  // readonly instead, and their Enter shortcuts must stay inert.
+  it.each(["popover", "panel", "text"])("keeps a disabled rule's value editor focusable but inert (%s layout)", async (layout) => {
+    const apply = vi.fn();
+    const mounted = mountComponent(DataGridFilterBuilder, {
+      rules: [
+        { id: "off", columnName: "id", mode: "equals", rawValue: "7", rawEndValue: "", conjunction: "AND", disabled: true },
+        { id: "on", columnName: "id", mode: "equals", rawValue: "8", rawEndValue: "", conjunction: "AND" },
+      ],
+      columns: ["id"],
+      filteredColumns: ["id"],
+      modeOptions: [{ value: "equals", labelKey: "equals" }],
+      columnSearch: "",
+      layout,
+      onApply: apply,
+    });
+    // DOM order follows the rules array: the disabled rule is rendered first.
+    const editors = () => findAll(mounted.root, (node) => node.props["data-filter-value-editor"] === "");
+    const offEditor = editors()[0];
+    const onEditor = editors()[1];
+
+    expect(offEditor.props.readonly).toBe(true);
+    expect(offEditor.props.disabled).toBeFalsy();
+    expect(offEditor.props["aria-disabled"]).toBe(true);
+    expect(onEditor.props.readonly).toBeFalsy();
+
+    dispatch(offEditor, "keydown", { key: "Enter" });
+    expect(apply).not.toHaveBeenCalled();
+    dispatch(onEditor, "keydown", { key: "Enter" });
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the disabled list editor a readonly textarea (panel layout)", async () => {
+    const apply = vi.fn();
+    const mounted = mountComponent(DataGridFilterBuilder, {
+      rules: [{ id: "off", columnName: "id", mode: "in", rawValue: "1, 2", rawEndValue: "", conjunction: "AND", disabled: true }],
+      columns: ["id"],
+      filteredColumns: ["id"],
+      modeOptions: [{ value: "in", labelKey: "in" }],
+      columnSearch: "",
+      layout: "panel",
+      onApply: apply,
+    });
+    const textarea = findOne(mounted.root, (node) => node.type === "textarea");
+
+    expect(textarea.props.readonly).toBe(true);
+    expect(textarea.props.disabled).toBeFalsy();
+    expect(textarea.props["aria-disabled"]).toBe(true);
+    dispatch(textarea, "keydown", { key: "Enter", ctrlKey: true });
+    expect(apply).not.toHaveBeenCalled();
+    dispatch(textarea, "keydown", { key: "Enter", metaKey: true });
+    expect(apply).not.toHaveBeenCalled();
+  });
+
   it("labels panel rule actions and allows removing the final rule", async () => {
     const updateRule = vi.fn();
     const remove = vi.fn();

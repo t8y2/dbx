@@ -1,4 +1,3 @@
-import { qualifiedTableQueryMatchesScope } from "@/lib/sidebar/sidebarSearchTree";
 import { computed, effectScope, nextTick, reactive, ref, type Ref } from "vue";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useSidebarSearchIndexes } from "@/composables/useSidebarSearchIndexes";

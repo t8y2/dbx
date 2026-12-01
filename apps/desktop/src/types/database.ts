@@ -633,13 +633,25 @@ export interface PluginFilesystemMutationResult {
   entry?: PluginFilesystemEntry;
 }
 
-export type PluginContextMenuTarget = "connection" | "table";
+export type PluginContextMenuTarget = "connection" | "table" | "routine";
 
 export interface PluginTableContext {
   connectionId: string;
   database?: string;
   schema?: string;
   table: string;
+}
+
+export type PluginRoutineType = "PROCEDURE" | "FUNCTION";
+
+export interface PluginRoutineContext {
+  connectionId: string;
+  database?: string;
+  schema?: string;
+  routine: string;
+  routineType: PluginRoutineType;
+  packageName?: string;
+  dbType?: string;
 }
 
 export interface PluginContextMenuContribution {

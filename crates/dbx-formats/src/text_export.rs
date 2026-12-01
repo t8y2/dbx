@@ -109,8 +109,27 @@ pub fn format_markdown(data: &QueryResultTextExportData) -> String {
 /// Write the selected records as value columns without allocating a transposed
 /// matrix or padding every field to the longest value in a record.
 pub fn format_transposed_markdown(data: &QueryResultTextExportData, field_label: &str, data_label: &str) -> String {
+    format_transposed_markdown_with_comments(data, field_label, data_label, None)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MarkdownColumnComments {
+    pub label: String,
+    pub values: Vec<Option<String>>,
+}
+
+pub fn format_transposed_markdown_with_comments(
+    data: &QueryResultTextExportData,
+    field_label: &str,
+    data_label: &str,
+    comments: Option<&MarkdownColumnComments>,
+) -> String {
     use std::fmt::Write;
     let mut output = format!("| {}", compact_markdown_cell(field_label));
+    if let Some(comments) = comments {
+        output.push_str(" | ");
+        output.push_str(&compact_markdown_cell(&comments.label));
+    }
     let data_label = compact_markdown_cell(data_label);
     for i in 0..data.rows.len() {
         output.push_str(" | ");
@@ -120,6 +139,9 @@ pub fn format_transposed_markdown(data: &QueryResultTextExportData, field_label:
         }
     }
     output.push_str(" |\n| ---");
+    if comments.is_some() {
+        output.push_str(" | ---");
+    }
     for _ in &data.rows {
         output.push_str(" | ---");
     }
@@ -127,6 +149,12 @@ pub fn format_transposed_markdown(data: &QueryResultTextExportData, field_label:
     for (index, column) in data.columns.iter().enumerate() {
         output.push_str("| ");
         output.push_str(&compact_markdown_cell(column));
+        if let Some(comments) = comments {
+            output.push_str(" | ");
+            if let Some(Some(comment)) = comments.values.get(index) {
+                output.push_str(&compact_markdown_cell(comment));
+            }
+        }
         for row in &data.rows {
             output.push_str(" | ");
             match row.get(index) {

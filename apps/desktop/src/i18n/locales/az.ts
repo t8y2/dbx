@@ -3326,6 +3326,9 @@ export default withEnglishFallback({
     hualongSponsored: "$2 pulsuz kredit",
     hualongDescription:
       "🐉 AI ilə intensiv işləyən tərtibatçılar üçün rəsmi mənbəli model vasitəçisi! Yoxlanıla bilən token səviyyəli hesablaşma, müəssisə müqavilələri və hesab-fakturalarla 100% orijinal Codex və Claude seriyaları.\n🎉$2 pulsuz kredit üçün DBX&HUALONG promo kodu ilə qeydiyyatdan keçin!",
+    x6aiSponsored: "20% endirim kuponu",
+    x6aiDescription:
+      "x6.ai bir açar ilə Claude, GPT, Gemini, Grok və Çinin aparıcı modelləri də daxil olmaqla 100-dən çox modelə qoşulur; keş isabet dərəcəsi ən azı 91% zəmanətlidir. Müştəri bir kliklə endirilib daxil olur, konfiqurasiya tələb olunmur; üzvlük ayda $5-dən başlayır, Alipay, Visa və Mastercard dəstəklənir.\n🎁 Bu linklə qeydiyyatdan keçin, 20% və 10% endirim kuponu qazanın.",
     astraflowDescription: "UCloud-un AstraFlow platforması bir API açarı ilə 200-dən çox populyar süni intellekt modelinə çıxış verir və OpenAI API ilə uyğundur.\n🎁 ¥50 pulsuz kredit, [indi əldə edin](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "¥50 pulsuz kredit",
     packyapiSponsored: "$1 pulsuz kredit",

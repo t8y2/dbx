@@ -2771,6 +2771,7 @@ export default withEnglishFallback({
       convertNamingStyle: "命名スタイルの切り替え",
       addSnippet: "スニペットを追加",
       executeScriptFromHere: "ここから SQL スクリプトを実行",
+      compareWithClipboard: "クリップボードと比較",
     },
     bookmarks: {
       workspaceTitle: "ブックマーク",
@@ -2851,6 +2852,17 @@ export default withEnglishFallback({
     fullscreenResultsPane: "結果を全画面表示",
     exitFullscreenResultsPane: "結果の全画面表示を終了",
     executeScriptBoundaryMismatch: "この位置は前の SQL 区切り文字またはバッチ境界に依存しています。区切り文字のある行から実行するか、スクリプト全体を選択して実行してください。",
+    clipboardCompare: {
+      title: "クリップボードと比較",
+      editor: "エディター",
+      selection: "選択内容",
+      clipboard: "クリップボード",
+      copyEditor: "エディターの内容をコピー",
+      copySelection: "選択内容をコピー",
+      copyClipboard: "クリップボードの内容をコピー",
+      copied: "コピーしました",
+      clipboardEmpty: "クリップボードは空です。",
+    },
   },
   tabs: {
     sqlTruncatedOnRestore: "{count} 個のタブで SQL がセッション復元の上限を超えたため、先頭部分のみ保持されました。全文は以下に保存されました:\n{detail}",
@@ -4657,6 +4669,9 @@ export default withEnglishFallback({
     partnerProviders: "優良スポンサー",
     hualongSponsored: "$2相当の無料クレジット",
     hualongDescription: "🐉 ヘビーなAI開発者のための公式直結リレー！Codex/Claudeシリーズは100%公式ソース、トークン単位の明細検証、法人契約・請求書対応。\n🎉プロモコード DBX&HUALONG で登録すると$2クレジット進呈！",
+    x6aiSponsored: "20%オフクーポン",
+    x6aiDescription:
+      "x6.ai は、1 つのキーで Claude、GPT、Gemini、Grok などの 100 以上のモデル（中国の主要モデルを含む）に接続でき、キャッシュヒット率は最低 91% を保証します。クライアントはワンクリックでダウンロード・ログインでき、設定は不要です。月額 $5 からで、Alipay、Visa、Mastercard に対応しています。\n🎁 専用リンクから登録すると、20% オフと 10% オフのクーポンがもらえます。",
     astraflowDescription: "UCloud の AstraFlow は、1 つの API キーで 200 以上の主要 AI モデルを利用できる、OpenAI API 互換のプラットフォームです。\n🎁 50元無料クレジット、[今すぐ受け取る](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)！",
     astraflowSponsored: "50元無料クレジット",
     packyapiSponsored: "$1相当の無料クレジット",

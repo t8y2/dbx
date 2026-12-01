@@ -2511,6 +2511,7 @@ export default withEnglishFallback({
       convertNamingStyle: "Cambia stile di denominazione",
       addSnippet: "Aggiungi snippet",
       executeScriptFromHere: "Esegui script SQL da qui",
+      compareWithClipboard: "Confronta con gli appunti",
     },
     bookmarks: {
       workspaceTitle: "Segnalibri",
@@ -2589,6 +2590,17 @@ export default withEnglishFallback({
     fullscreenResultsPane: "Visualizza i risultati a schermo intero",
     exitFullscreenResultsPane: "Esci dallo schermo intero dei risultati",
     executeScriptBoundaryMismatch: "Questa posizione dipende dal delimitatore SQL precedente o dal confine del batch. Avvia l'esecuzione dalla riga del delimitatore oppure seleziona l'intero script da eseguire.",
+    clipboardCompare: {
+      title: "Confronta con gli appunti",
+      editor: "Editor",
+      selection: "Contenuto selezionato",
+      clipboard: "Appunti",
+      copyEditor: "Copia contenuto editor",
+      copySelection: "Copia contenuto selezionato",
+      copyClipboard: "Copia contenuto degli appunti",
+      copied: "Copiato",
+      clipboardEmpty: "Gli appunti sono vuoti.",
+    },
   },
   tabs: {
     sql: "SQL",
@@ -4324,6 +4336,9 @@ export default withEnglishFallback({
     partnerProviders: "Sponsor selezionati",
     hualongSponsored: "$2 di credito gratuito",
     hualongDescription: "🐉 Relay di modelli con fonte ufficiale per sviluppatori AI intensivi! Serie Codex/Claude 100% ufficiale, fatturazione a token verificabile, contratti e fatture. \n🎉Registrati con il codice promo DBX&HUALONG e ottieni 2 $ di credito!",
+    x6aiSponsored: "coupon -20%",
+    x6aiDescription:
+      "x6.ai collega Claude, GPT, Gemini, Grok e oltre 100 modelli diffusi, compresi i principali modelli cinesi, con un'unica chiave, con una percentuale di cache hit garantita di almeno il 91%. Il client si scarica e accede con un clic senza configurazione; l'abbonamento parte da $5 al mese e supporta Alipay, Visa e Mastercard.\n🎁 Registrati tramite questo link per ricevere coupon sconto del 20% e del 10%.",
     astraflowDescription: "AstraFlow di UCloud offre accesso a oltre 200 modelli di IA diffusi con un'unica chiave API ed è compatibile con l'API OpenAI.\n🎁 ¥50 di credito gratuito, [ottienilo subito](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "¥50 di credito gratuito",
     packyapiSponsored: "$1 di credito gratuito",

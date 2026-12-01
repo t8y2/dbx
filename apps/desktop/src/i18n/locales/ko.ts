@@ -2440,6 +2440,7 @@ export default withEnglishFallback({
       convertNamingStyle: "네이밍 스타일 전환",
       addSnippet: "스니펫 추가",
       executeScriptFromHere: "여기서 SQL 스크립트 실행",
+      compareWithClipboard: "클립보드와 비교",
     },
     delimitedList: {
       title: "구분자 목록으로 변환",
@@ -2512,6 +2513,17 @@ export default withEnglishFallback({
     fullscreenResultsPane: "결과 전체 화면 표시",
     exitFullscreenResultsPane: "결과 전체 화면 종료",
     executeScriptBoundaryMismatch: "이 위치는 앞의 SQL 구분 기호 또는 배치 경계에 의존합니다. 구분 기호가 있는 줄부터 실행하거나 전체 스크립트를 선택하여 실행하세요.",
+    clipboardCompare: {
+      title: "클립보드와 비교",
+      editor: "편집기",
+      selection: "선택 내용",
+      clipboard: "클립보드",
+      copyEditor: "편집기 내용 복사",
+      copySelection: "선택 내용 복사",
+      copyClipboard: "클립보드 내용 복사",
+      copied: "복사됨",
+      clipboardEmpty: "클립보드가 비어 있습니다.",
+    },
   },
   tabs: {
     sql: "SQL",
@@ -4282,6 +4294,9 @@ export default withEnglishFallback({
     partnerProviders: "우수 스폰서",
     hualongSponsored: "$2 무료 크레딧",
     hualongDescription: "🐉 헤비 AI 개발자를 위한 공식 직결 릴레이! Codex/Claude 시리즈 100% 공식 소스, 토큰 단위 명세 검증, 기업 계약 및 인보이스 지원. \n🎉프로모 코드 DBX&HUALONG 로 가입하면 $2 크레딧 증정!",
+    x6aiSponsored: "20% 할인 쿠폰",
+    x6aiDescription:
+      "x6.ai는 하나의 키로 Claude, GPT, Gemini, Grok 및 중국 주요 모델 등 100개 이상의 모델에 연결되며 캐시 적중률을 최소 91% 보장합니다. 클라이언트는 한 번의 클릭으로 다운로드 및 로그인되고 별도 설정이 필요 없으며, 멤버십은 월 $5부터 시작합니다. Alipay, Visa, Mastercard를 지원합니다.\n🎁 전용 링크로 가입하면 20% 할인 및 10% 할인 쿠폰을 드립니다.",
     astraflowDescription: "UCloud의 AstraFlow는 하나의 API 키로 200개 이상의 주요 AI 모델을 이용할 수 있는 OpenAI API 호환 플랫폼입니다.\n🎁 50위안 무료 크레딧, [지금 받기](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "50위안 무료 크레딧",
     packyapiSponsored: "$1 무료 크레딧",

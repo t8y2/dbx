@@ -2513,6 +2513,9 @@ export interface TableStructureEditorDraft {
   createPartitioningKind?: import("@/types/database").PgPartitionKind;
   createPartitioningColumns?: string[];
   createPartitioningExpression?: string;
+  createPartitioningMysqlMethod?: import("@/lib/table/tableStructureEditorSql").MySqlPartitionMethod;
+  createPartitioningCount?: string;
+  createPartitioningInitialPartitions?: Array<{ id: string; name: string; boundExpression: string }>;
   loadedMetadataFacets?: import("@/lib/metadata/objectMetadataCache").ObjectMetadataFacet[];
   /** A failed index read must keep restored index edits blocked until an explicit reload succeeds. */
   indexMetadataReadError?: string;

@@ -371,9 +371,13 @@ fn build_create_table_sql_impl(
     let mut create_table = format!("CREATE {kind} {table} (\n  {}\n)", column_definitions.join(",\n  "));
     create_table.push_str(&create_dialect.after_columns(&options, &pk_list));
     create_table.push_str(&transwarp::create_table_suffix(&options, &active_columns, dialect));
-    let mut create_table = match partition_clause {
-        Some(clause) => format!("{create_table} {clause}"),
-        None => create_table,
+    let deferred_mysql_partition_clause = if matches!(dialect, StructureDialect::Mysql | StructureDialect::GaussdbM) {
+        partition_clause
+    } else {
+        if let Some(clause) = partition_clause {
+            create_table = format!("{create_table} {clause}");
+        }
+        None
     };
     create_table.push_str(&create_dialect.partition_clause(&active_columns));
     create_table.push_str(&create_dialect.after_partition(&active_columns, &pk_list));
@@ -434,6 +438,12 @@ fn build_create_table_sql_impl(
                     options.driver_profile.as_deref(),
                 ));
             }
+        }
+    }
+
+    if let Some(clause) = deferred_mysql_partition_clause {
+        if let Some(statement) = statements.first_mut() {
+            append_mysql_table_option(statement, &clause);
         }
     }
 

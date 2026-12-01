@@ -55,12 +55,14 @@ import {
   ClipboardList,
   Copy,
   Database,
+  Eraser,
   Filter,
   Info,
   KeyRound,
   ListChevronsUpDown,
   Loader2,
   Maximize2,
+  Minus,
   Pencil,
   Plus,
   RefreshCw,
@@ -133,9 +135,11 @@ import {
   type EditableStructureIndex,
   type EditableStructureTrigger,
   type MysqlTableCharsetChange,
+  type MySqlPartitionMethod,
   type OracleConstraintChange,
   type OracleConstraintDefinition,
   type TablePartitionBoundDraft,
+  type TablePartitionDefinition,
   type TablePartitionOperation,
   type TablePartitionOperationKind,
   type TablePartitionSqlOptions,
@@ -783,6 +787,49 @@ const createPartitioningEnabled = ref(false);
 const createPartitioningKind = ref<PgPartitionKind>("range");
 const createPartitioningColumns = ref<string[]>([]);
 const createPartitioningExpression = ref("");
+// GoldenDB / MySQL-family create-mode partition fields.
+const createPartitioningMysqlMethod = ref<MySqlPartitionMethod>("hash");
+const createPartitioningCount = ref("4");
+const createPartitioningInitialPartitions = ref<Array<{ id: string; name: string; boundExpression: string }>>([]);
+
+const isMysqlFamilyPartitionDialect = computed(() => databaseType.value === "goldendb");
+const createPartitioningMysqlColumnsOnly = computed(() => createPartitioningMysqlMethod.value === "key" || createPartitioningMysqlMethod.value === "range_columns" || createPartitioningMysqlMethod.value === "list_columns");
+const createPartitioningMysqlNeedsCount = computed(() => createPartitioningMysqlMethod.value === "hash" || createPartitioningMysqlMethod.value === "key");
+const createPartitioningMysqlIsRange = computed(() => createPartitioningMysqlMethod.value === "range" || createPartitioningMysqlMethod.value === "range_columns");
+
+function addCreateMysqlInitialPartition() {
+  const nextIndex = createPartitioningInitialPartitions.value.length;
+  createPartitioningInitialPartitions.value = [...createPartitioningInitialPartitions.value, { id: uuid(), name: `p${nextIndex}`, boundExpression: "" }];
+}
+
+function updateCreateMysqlInitialPartition(id: string, key: "name" | "boundExpression", value: string) {
+  createPartitioningInitialPartitions.value = createPartitioningInitialPartitions.value.map((row) => (row.id === id ? { ...row, [key]: value } : row));
+}
+
+function removeCreateMysqlInitialPartition(id: string) {
+  createPartitioningInitialPartitions.value = createPartitioningInitialPartitions.value.filter((row) => row.id !== id);
+}
+
+function buildCreatePartitionDefinition(): TablePartitionDefinition {
+  if (!isMysqlFamilyPartitionDialect.value) {
+    return {
+      kind: createPartitioningKind.value,
+      columns: createPartitioningColumns.value,
+      expression: createPartitioningExpression.value,
+    };
+  }
+  const method = createPartitioningMysqlMethod.value;
+  const kind: PgPartitionKind = method === "hash" || method === "key" ? "hash" : method === "range" || method === "range_columns" ? "range" : "list";
+  const parsedCount = Number.parseInt(createPartitioningCount.value.trim(), 10);
+  return {
+    kind,
+    columns: createPartitioningColumns.value,
+    expression: createPartitioningMysqlColumnsOnly.value ? "" : createPartitioningExpression.value,
+    mysqlMethod: method,
+    partitionCount: createPartitioningMysqlNeedsCount.value && Number.isInteger(parsedCount) && parsedCount > 0 ? parsedCount : undefined,
+    initialPartitions: createPartitioningMysqlNeedsCount.value ? [] : createPartitioningInitialPartitions.value.map(({ name, boundExpression }) => ({ name, boundExpression })),
+  };
+}
 
 const partitionTreeRows = computed(() =>
   flattenPgPartitionNodes(partitioning.value?.partitions ?? [], {
@@ -826,6 +873,8 @@ const partitionDialogBoundKind = ref<PgPartitionKind | "default">("range");
 const partitionDialogRangeFrom = ref("");
 const partitionDialogRangeTo = ref("");
 const partitionDialogListValues = ref("");
+const partitionDialogLessThan = ref("");
+const partitionDialogCount = ref("1");
 const partitionDialogModulus = ref("2");
 const partitionDialogRemainder = ref("0");
 const partitionDialogConcurrently = ref(false);
@@ -833,12 +882,15 @@ const partitionDialogError = ref("");
 
 const canManagePartitions = computed(() => {
   if (!tableMetadataCapabilities.value.partitions) return false;
-  if (databaseType.value === "goldendb") return false;
   if (isCreateMode.value) return createPartitioningEnabled.value;
   return !!partitioning.value && (partitioning.value.isPartitioned || partitioning.value.isPartition);
 });
 const partitionSupportsConcurrentDetach = computed(() => databaseType.value === "postgres" && (partitioning.value?.serverVersionNum ?? 0) >= 140000 && !partitioning.value?.defaultPartition);
-const partitionDialogNeedsBound = computed(() => partitionDialogMode.value === "create" || partitionDialogMode.value === "attach");
+const partitionDialogUsesMysqlCount = computed(() => isMysqlFamilyPartitionDialect.value && (partitionDialogMode.value === "coalesce" || (partitionDialogMode.value === "create" && partitionDialogBoundKind.value === "hash")));
+const partitionDialogNeedsBound = computed(() => {
+  if (partitionDialogUsesMysqlCount.value) return false;
+  return partitionDialogMode.value === "create" || partitionDialogMode.value === "attach";
+});
 
 function resetPartitionDialog() {
   partitionDialogName.value = "";
@@ -849,6 +901,8 @@ function resetPartitionDialog() {
   partitionDialogRangeFrom.value = "";
   partitionDialogRangeTo.value = "";
   partitionDialogListValues.value = "";
+  partitionDialogLessThan.value = "";
+  partitionDialogCount.value = "1";
   partitionDialogModulus.value = "2";
   partitionDialogRemainder.value = "0";
   partitionDialogConcurrently.value = false;
@@ -885,6 +939,25 @@ function openDetachSelfPartitionDialog() {
  * still typing). */
 function partitionDialogBound(reportError: boolean): TablePartitionBoundDraft | undefined {
   const kind = partitionDialogBoundKind.value;
+  if (isMysqlFamilyPartitionDialect.value) {
+    if (kind === "range") {
+      const value = partitionDialogLessThan.value.trim();
+      if (!value) {
+        if (reportError) partitionDialogError.value = t("structureEditor.partitionLessThanInvalid");
+        return undefined;
+      }
+      return { kind: "lessThan", value };
+    }
+    if (kind === "list") {
+      const values = splitPgPartitionBoundValues(partitionDialogListValues.value);
+      if (!values.length) {
+        if (reportError) partitionDialogError.value = t("structureEditor.partitionListBoundInvalid");
+        return undefined;
+      }
+      return { kind: "list", values };
+    }
+    return undefined;
+  }
   if (kind === "default") return { kind: "default" };
   if (kind === "range") {
     const from = splitPgPartitionBoundValues(partitionDialogRangeFrom.value);
@@ -914,6 +987,23 @@ function partitionDialogBound(reportError: boolean): TablePartitionBoundDraft | 
 
 function partitionDialogOperation(reportError: boolean, id: string): TablePartitionOperation | undefined {
   const mode = partitionDialogMode.value;
+  if (partitionDialogUsesMysqlCount.value) {
+    const count = Number.parseInt(partitionDialogCount.value.trim(), 10);
+    if (!Number.isInteger(count) || count <= 0) {
+      if (reportError) partitionDialogError.value = t("structureEditor.partitionCountInvalid");
+      return undefined;
+    }
+    return {
+      id,
+      kind: mode,
+      parentSchema: partitionDialogParentSchema.value.trim(),
+      parentTable: partitionDialogParentTable.value.trim(),
+      schema: partitionDialogSchema.value.trim(),
+      name: "",
+      concurrently: false,
+      count,
+    };
+  }
   const name = partitionDialogName.value.trim();
   if (!name) {
     if (reportError) partitionDialogError.value = t("structureEditor.partitionNameRequired");
@@ -1004,6 +1094,8 @@ watch(
     partitionDialogRangeFrom,
     partitionDialogRangeTo,
     partitionDialogListValues,
+    partitionDialogLessThan,
+    partitionDialogCount,
     partitionDialogModulus,
     partitionDialogRemainder,
     partitionDialogConcurrently,
@@ -1022,10 +1114,17 @@ function partitionOperationLabel(kind: TablePartitionOperationKind): string {
       return t("structureEditor.partitionDetach");
     case "drop":
       return t("structureEditor.partitionDrop");
+    case "truncate":
+      return t("structureEditor.partitionTruncate");
+    case "coalesce":
+      return t("structureEditor.partitionCoalesce");
   }
 }
 
 function partitionOperationSummary(operation: TablePartitionOperation): string {
+  if (operation.count && !operation.name) {
+    return `${partitionOperationLabel(operation.kind)}: ${operation.count}`;
+  }
   return `${partitionOperationLabel(operation.kind)}: ${operation.name}`;
 }
 
@@ -2331,7 +2430,7 @@ const refreshVersion = computed(() => (props.connectionId && props.tableName ? q
 const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
-const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && ((isCreateMode.value && databaseType.value !== "goldendb") || isPartitionedParent.value || isTablePartition.value));
+const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value || isPartitionedParent.value || isTablePartition.value));
 
 /**
  * Whether the edited table already stores a lowercase or mixed-case identifier.
@@ -3066,6 +3165,9 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     createPartitioningKind: createPartitioningKind.value,
     createPartitioningColumns: cloneDraftValue(createPartitioningColumns.value),
     createPartitioningExpression: createPartitioningExpression.value,
+    createPartitioningMysqlMethod: createPartitioningMysqlMethod.value,
+    createPartitioningCount: createPartitioningCount.value,
+    createPartitioningInitialPartitions: cloneDraftValue(createPartitioningInitialPartitions.value),
     loadedMetadataFacets: [...loadedMetadataFacets],
     indexMetadataReadError: indexMetadataReadError.value || undefined,
     scrollPositions: cloneDraftValue(structureScrollPositions),
@@ -3188,6 +3290,9 @@ function restoreDraft(draft: TableStructureEditorDraft) {
   createPartitioningKind.value = draft.createPartitioningKind ?? "range";
   createPartitioningColumns.value = cloneDraftValue(draft.createPartitioningColumns || []);
   createPartitioningExpression.value = draft.createPartitioningExpression ?? "";
+  createPartitioningMysqlMethod.value = draft.createPartitioningMysqlMethod ?? "hash";
+  createPartitioningCount.value = draft.createPartitioningCount ?? "4";
+  createPartitioningInitialPartitions.value = cloneDraftValue(draft.createPartitioningInitialPartitions || []);
   loadedMetadataFacets.clear();
   if (draft.loadedMetadataFacets) {
     for (const facet of draft.loadedMetadataFacets) loadedMetadataFacets.add(facet);
@@ -3712,7 +3817,7 @@ async function refreshSqlPreview() {
     };
     try {
       const options = { ...structureChangeOptions(), oracleForeignKeyChanges: foreignKeyChanges };
-      const partitioning = createPartitioningEnabled.value ? { kind: createPartitioningKind.value, columns: createPartitioningColumns.value, expression: createPartitioningExpression.value } : undefined;
+      const partitioning = createPartitioningEnabled.value ? buildCreatePartitionDefinition() : undefined;
       const plan = await prepareOracleForeignKeyCreatePlan(target, options, foreignKeyChanges, partitioning, connectionCurrent);
       if (requestId !== sqlPreviewRequestId || JSON.stringify(target) !== JSON.stringify({ ...primaryKeyTarget(), schema: metadataSchema.value, tableName: newTableName.value.trim(), databaseType: target.databaseType })) return;
       const currentConfig = store.getConfig(target.connectionId);
@@ -3827,7 +3932,7 @@ async function refreshSqlPreview() {
     const [result, ownerResult, mysqlAutoIncrementStatement, partitionResult] = await Promise.all([
       isCreateMode.value
         ? createPartitioningEnabled.value
-          ? api.buildCreatePartitionedTableSql({ options, partitioning: { kind: createPartitioningKind.value, columns: createPartitioningColumns.value, expression: createPartitioningExpression.value } })
+          ? api.buildCreatePartitionedTableSql({ options, partitioning: buildCreatePartitionDefinition() })
           : api.buildCreateTableSql(
               options,
               connection.value?.database_info?.productVersion,
@@ -4001,6 +4106,9 @@ function resetState() {
   createPartitioningKind.value = "range";
   createPartitioningColumns.value = [];
   createPartitioningExpression.value = "";
+  createPartitioningMysqlMethod.value = "hash";
+  createPartitioningCount.value = "4";
+  createPartitioningInitialPartitions.value = [];
   clearColumnSelection();
   rawDdlContent.value = "";
   ddlDraft.value = null;
@@ -8298,6 +8406,9 @@ watch(
     createPartitioningKind,
     createPartitioningColumns,
     createPartitioningExpression,
+    createPartitioningMysqlMethod,
+    createPartitioningCount,
+    createPartitioningInitialPartitions,
   ],
   () => {
     scheduleSqlPreviewRefresh();
@@ -10069,49 +10180,112 @@ watch(
                 {{ t("structureEditor.partitionEnable") }}
               </label>
               <template v-if="createPartitioningEnabled">
-                <div class="space-y-1">
-                  <label class="text-sm">{{ t("structureEditor.partitionKind") }}</label>
-                  <Select v-model="createPartitioningKind">
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
-                      <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
-                      <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div class="space-y-1">
-                  <label class="text-sm">{{ t("structureEditor.partitionKeyColumns") }}</label>
-                  <div class="flex flex-wrap gap-3">
-                    <label v-for="column in partitionCreatableColumns" :key="column" class="flex items-center gap-1 text-sm">
-                      <input v-model="createPartitioningColumns" type="checkbox" :value="column" :disabled="!!createPartitioningExpression.trim()" />
-                      <span class="font-mono">{{ column }}</span>
-                    </label>
+                <template v-if="isMysqlFamilyPartitionDialect">
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKind") }}</label>
+                    <Select v-model="createPartitioningMysqlMethod">
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="hash">HASH</SelectItem>
+                        <SelectItem value="key">KEY</SelectItem>
+                        <SelectItem value="range">RANGE</SelectItem>
+                        <SelectItem value="range_columns">RANGE COLUMNS</SelectItem>
+                        <SelectItem value="list">LIST</SelectItem>
+                        <SelectItem value="list_columns">LIST COLUMNS</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
-                  <p v-if="partitionCreatableColumns.length === 0" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionKeyNoColumns") }}</p>
-                </div>
-                <div class="space-y-1">
-                  <label class="text-sm">{{ t("structureEditor.partitionKeyExpression") }}</label>
-                  <Input v-model="createPartitioningExpression" class="font-mono" placeholder="date_trunc('month', ts)" />
-                </div>
-                <div class="flex items-center justify-between">
-                  <span class="text-[length:var(--structure-font-size)] font-medium">{{ t("structureEditor.partitionInitialPartitions") }}</span>
-                  <Button variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create', createPartitioningKind)">
-                    <Plus :class="[structureIconClass, 'mr-1']" />
-                    {{ t("structureEditor.partitionAdd") }}
-                  </Button>
-                </div>
-                <div v-if="partitionOperations.length" class="rounded-md border border-primary/40 bg-primary/5 px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]">
-                  <div v-for="operation in partitionOperations" :key="operation.id" class="flex items-center justify-between gap-2 py-0.5">
-                    <span class="truncate font-mono">{{ partitionOperationSummary(operation) }}</span>
-                    <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionRemoveOperation')" @click="removePartitionOperation(operation.id)">
-                      <Trash2 :class="structureIconClass" />
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyColumns") }}</label>
+                    <div class="flex flex-wrap gap-3">
+                      <label v-for="column in partitionCreatableColumns" :key="column" class="flex items-center gap-1 text-sm">
+                        <input v-model="createPartitioningColumns" type="checkbox" :value="column" :disabled="!createPartitioningMysqlColumnsOnly && !!createPartitioningExpression.trim()" />
+                        <span class="font-mono">{{ column }}</span>
+                      </label>
+                    </div>
+                    <p v-if="partitionCreatableColumns.length === 0" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionKeyNoColumns") }}</p>
+                  </div>
+                  <div v-if="!createPartitioningMysqlColumnsOnly" class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyExpression") }}</label>
+                    <Input v-model="createPartitioningExpression" class="font-mono" placeholder="YEAR(created_at)" />
+                  </div>
+                  <div v-if="createPartitioningMysqlNeedsCount" class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionCount") }}</label>
+                    <Input v-model="createPartitioningCount" class="max-w-36 font-mono" inputmode="numeric" placeholder="4" />
+                  </div>
+                  <template v-else>
+                    <div class="flex items-center justify-between">
+                      <span class="text-[length:var(--structure-font-size)] font-medium">{{ t("structureEditor.partitionInitialPartitions") }}</span>
+                      <Button variant="outline" size="sm" :class="structureToolbarButtonClass" @click="addCreateMysqlInitialPartition">
+                        <Plus :class="[structureIconClass, 'mr-1']" />
+                        {{ t("structureEditor.partitionAdd") }}
+                      </Button>
+                    </div>
+                    <div v-if="createPartitioningInitialPartitions.length" class="space-y-2">
+                      <div v-for="row in createPartitioningInitialPartitions" :key="row.id" class="flex flex-wrap items-center gap-2">
+                        <Input :model-value="row.name" class="h-8 w-36 font-mono text-xs" :placeholder="t('structureEditor.partitionNamePlaceholder')" @update:model-value="updateCreateMysqlInitialPartition(row.id, 'name', String($event ?? ''))" />
+                        <span class="text-xs text-muted-foreground">{{ createPartitioningMysqlIsRange ? "VALUES LESS THAN" : "VALUES IN" }}</span>
+                        <Input
+                          :model-value="row.boundExpression"
+                          class="h-8 min-w-48 flex-1 font-mono text-xs"
+                          :placeholder="createPartitioningMysqlIsRange ? '20260101 / MAXVALUE' : `'east', 'north'`"
+                          @update:model-value="updateCreateMysqlInitialPartition(row.id, 'boundExpression', String($event ?? ''))"
+                        />
+                        <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionRemoveOperation')" @click="removeCreateMysqlInitialPartition(row.id)">
+                          <Trash2 :class="structureIconClass" />
+                        </Button>
+                      </div>
+                    </div>
+                    <p v-else class="text-sm text-muted-foreground">{{ t("structureEditor.partitionInitialPartitionsEmpty") }}</p>
+                  </template>
+                </template>
+                <template v-else>
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKind") }}</label>
+                    <Select v-model="createPartitioningKind">
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
+                        <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
+                        <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyColumns") }}</label>
+                    <div class="flex flex-wrap gap-3">
+                      <label v-for="column in partitionCreatableColumns" :key="column" class="flex items-center gap-1 text-sm">
+                        <input v-model="createPartitioningColumns" type="checkbox" :value="column" :disabled="!!createPartitioningExpression.trim()" />
+                        <span class="font-mono">{{ column }}</span>
+                      </label>
+                    </div>
+                    <p v-if="partitionCreatableColumns.length === 0" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionKeyNoColumns") }}</p>
+                  </div>
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyExpression") }}</label>
+                    <Input v-model="createPartitioningExpression" class="font-mono" placeholder="date_trunc('month', ts)" />
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <span class="text-[length:var(--structure-font-size)] font-medium">{{ t("structureEditor.partitionInitialPartitions") }}</span>
+                    <Button variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create', createPartitioningKind)">
+                      <Plus :class="[structureIconClass, 'mr-1']" />
+                      {{ t("structureEditor.partitionAdd") }}
                     </Button>
                   </div>
-                </div>
-                <p v-else class="text-sm text-muted-foreground">{{ t("structureEditor.partitionInitialPartitionsEmpty") }}</p>
+                  <div v-if="partitionOperations.length" class="rounded-md border border-primary/40 bg-primary/5 px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]">
+                    <div v-for="operation in partitionOperations" :key="operation.id" class="flex items-center justify-between gap-2 py-0.5">
+                      <span class="truncate font-mono">{{ partitionOperationSummary(operation) }}</span>
+                      <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionRemoveOperation')" @click="removePartitionOperation(operation.id)">
+                        <Trash2 :class="structureIconClass" />
+                      </Button>
+                    </div>
+                  </div>
+                  <p v-else class="text-sm text-muted-foreground">{{ t("structureEditor.partitionInitialPartitionsEmpty") }}</p>
+                </template>
               </template>
             </div>
             <template v-else>
@@ -10134,18 +10308,30 @@ watch(
                       <span v-if="partitioning.keyDefinition" class="truncate font-mono">{{ partitioning.keyDefinition }}</span>
                     </div>
                     <div v-if="canManagePartitions" class="flex shrink-0 items-center gap-1.5">
-                      <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create')">
-                        <Plus :class="[structureIconClass, 'mr-1']" />
-                        {{ t("structureEditor.partitionAdd") }}
-                      </Button>
-                      <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('attach')">
-                        <ListChevronsUpDown :class="[structureIconClass, 'mr-1']" />
-                        {{ t("structureEditor.partitionAttach") }}
-                      </Button>
-                      <Button v-if="partitioning.isPartition" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openDetachSelfPartitionDialog">
-                        <X :class="[structureIconClass, 'mr-1']" />
-                        {{ t("structureEditor.partitionDetachSelf") }}
-                      </Button>
+                      <template v-if="isMysqlFamilyPartitionDialect">
+                        <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create', partitioning.strategy)">
+                          <Plus :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionAdd") }}
+                        </Button>
+                        <Button v-if="partitioning.isPartitioned && partitioning.strategy === 'hash'" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('coalesce', 'hash')">
+                          <Minus :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionCoalesce") }}
+                        </Button>
+                      </template>
+                      <template v-else>
+                        <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create')">
+                          <Plus :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionAdd") }}
+                        </Button>
+                        <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('attach')">
+                          <ListChevronsUpDown :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionAttach") }}
+                        </Button>
+                        <Button v-if="partitioning.isPartition" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openDetachSelfPartitionDialog">
+                          <X :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionDetachSelf") }}
+                        </Button>
+                      </template>
                     </div>
                   </div>
                   <div v-if="partitioning.parent" class="mt-1 truncate font-mono text-muted-foreground">{{ t("structureEditor.partitionsParent") }}: {{ partitioning.parent }}</div>
@@ -10189,12 +10375,22 @@ watch(
                           <Badge v-if="row.node.bound?.kind === 'default'" variant="outline" class="text-muted-foreground">{{ t("structureEditor.partitionBoundDefault") }}</Badge>
                         </div>
                         <div v-if="canManagePartitions && partitioning.isPartitioned" class="flex shrink-0 items-center gap-0.5">
-                          <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDetach')" @click="openPartitionRowOperation('detach', row)">
-                            <X :class="structureIconClass" />
-                          </Button>
-                          <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDrop')" @click="openPartitionRowOperation('drop', row)">
-                            <Trash2 :class="structureIconClass" />
-                          </Button>
+                          <template v-if="isMysqlFamilyPartitionDialect">
+                            <Button v-if="row.node.isLeaf" variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionTruncate')" @click="openPartitionRowOperation('truncate', row)">
+                              <Eraser :class="structureIconClass" />
+                            </Button>
+                            <Button v-if="partitioning.strategy !== 'hash' && row.depth === 0" variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDrop')" @click="openPartitionRowOperation('drop', row)">
+                              <Trash2 :class="structureIconClass" />
+                            </Button>
+                          </template>
+                          <template v-else>
+                            <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDetach')" @click="openPartitionRowOperation('detach', row)">
+                              <X :class="structureIconClass" />
+                            </Button>
+                            <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDrop')" @click="openPartitionRowOperation('drop', row)">
+                              <Trash2 :class="structureIconClass" />
+                            </Button>
+                          </template>
                         </div>
                       </div>
                       <div v-if="pgPartitionNodeBoundText(row.node)" class="mt-0.5 truncate font-mono text-muted-foreground">{{ pgPartitionNodeBoundText(row.node) }}</div>
@@ -10499,49 +10695,65 @@ watch(
           <DialogTitle>{{ partitionOperationLabel(partitionDialogMode) }}</DialogTitle>
         </DialogHeader>
         <div class="space-y-3">
-          <div class="space-y-1">
+          <div v-if="partitionDialogUsesMysqlCount" class="space-y-1">
+            <label class="text-sm">{{ t("structureEditor.partitionCount") }}</label>
+            <Input v-model="partitionDialogCount" class="font-mono" inputmode="numeric" placeholder="1" />
+          </div>
+          <div v-else class="space-y-1">
             <label class="text-sm">{{ t("structureEditor.partitionName") }}</label>
-            <Input v-model="partitionDialogName" class="font-mono" :disabled="partitionDialogMode === 'detach' || partitionDialogMode === 'drop'" :placeholder="t('structureEditor.partitionNamePlaceholder')" />
+            <Input v-model="partitionDialogName" class="font-mono" :disabled="partitionDialogMode === 'detach' || partitionDialogMode === 'drop' || partitionDialogMode === 'truncate'" :placeholder="t('structureEditor.partitionNamePlaceholder')" />
           </div>
           <template v-if="partitionDialogNeedsBound">
-            <div class="space-y-1">
-              <label class="text-sm">{{ t("structureEditor.partitionBoundKind") }}</label>
-              <Select v-model="partitionDialogBoundKind">
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
-                  <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
-                  <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
-                  <SelectItem value="default">{{ t("structureEditor.partitionBoundDefault") }}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <template v-if="partitionDialogBoundKind === 'range'">
-              <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundFrom") }}</label>
-                <Input v-model="partitionDialogRangeFrom" class="font-mono" placeholder="MINVALUE / '2025-01-01'" />
+            <template v-if="isMysqlFamilyPartitionDialect">
+              <div v-if="partitionDialogBoundKind === 'range'" class="space-y-1">
+                <label class="text-sm">{{ t("structureEditor.partitionBoundLessThan") }}</label>
+                <Input v-model="partitionDialogLessThan" class="font-mono" placeholder="20260101 / MAXVALUE" />
               </div>
-              <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundTo") }}</label>
-                <Input v-model="partitionDialogRangeTo" class="font-mono" placeholder="'2026-01-01' / MAXVALUE" />
+              <div v-else-if="partitionDialogBoundKind === 'list'" class="space-y-1">
+                <label class="text-sm">{{ t("structureEditor.partitionBoundValues") }}</label>
+                <Input v-model="partitionDialogListValues" class="font-mono" placeholder="1, 2, 3" />
               </div>
             </template>
-            <div v-else-if="partitionDialogBoundKind === 'list'" class="space-y-1">
-              <label class="text-sm">{{ t("structureEditor.partitionBoundValues") }}</label>
-              <Input v-model="partitionDialogListValues" class="font-mono" placeholder="1, 2, 3" />
-            </div>
-            <div v-else-if="partitionDialogBoundKind === 'hash'" class="grid grid-cols-2 gap-2">
+            <template v-else>
               <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundModulus") }}</label>
-                <Input v-model="partitionDialogModulus" class="font-mono" inputmode="numeric" />
+                <label class="text-sm">{{ t("structureEditor.partitionBoundKind") }}</label>
+                <Select v-model="partitionDialogBoundKind">
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
+                    <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
+                    <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
+                    <SelectItem value="default">{{ t("structureEditor.partitionBoundDefault") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
-              <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundRemainder") }}</label>
-                <Input v-model="partitionDialogRemainder" class="font-mono" inputmode="numeric" />
+              <template v-if="partitionDialogBoundKind === 'range'">
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundFrom") }}</label>
+                  <Input v-model="partitionDialogRangeFrom" class="font-mono" placeholder="MINVALUE / '2025-01-01'" />
+                </div>
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundTo") }}</label>
+                  <Input v-model="partitionDialogRangeTo" class="font-mono" placeholder="'2026-01-01' / MAXVALUE" />
+                </div>
+              </template>
+              <div v-else-if="partitionDialogBoundKind === 'list'" class="space-y-1">
+                <label class="text-sm">{{ t("structureEditor.partitionBoundValues") }}</label>
+                <Input v-model="partitionDialogListValues" class="font-mono" placeholder="1, 2, 3" />
               </div>
-            </div>
+              <div v-else-if="partitionDialogBoundKind === 'hash'" class="grid grid-cols-2 gap-2">
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundModulus") }}</label>
+                  <Input v-model="partitionDialogModulus" class="font-mono" inputmode="numeric" />
+                </div>
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundRemainder") }}</label>
+                  <Input v-model="partitionDialogRemainder" class="font-mono" inputmode="numeric" />
+                </div>
+              </div>
+            </template>
           </template>
           <label v-else-if="partitionDialogMode === 'detach' && partitionSupportsConcurrentDetach" class="flex items-center gap-2 text-sm">
             <input v-model="partitionDialogConcurrently" type="checkbox" />
@@ -10549,6 +10761,7 @@ watch(
           </label>
           <p v-if="partitionDialogMode === 'detach'" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionDetachWarning") }}</p>
           <p v-if="partitionDialogMode === 'drop'" class="text-sm text-destructive">{{ t("structureEditor.partitionDropWarning") }}</p>
+          <p v-if="partitionDialogMode === 'truncate'" class="text-sm text-destructive">{{ t("structureEditor.partitionTruncateWarning") }}</p>
           <div v-if="partitionDialogSql || partitionDialogSqlWarnings.length" class="space-y-1">
             <span class="text-sm text-muted-foreground">{{ t("structureEditor.partitionSqlPreview") }}</span>
             <pre v-if="partitionDialogSql" class="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs font-mono whitespace-pre-wrap break-all">{{ partitionDialogSql }}</pre>
@@ -10558,7 +10771,7 @@ watch(
         </div>
         <DialogFooter>
           <Button variant="outline" @click="partitionDialogOpen = false">{{ t("common.cancel") }}</Button>
-          <Button :variant="partitionDialogMode === 'drop' ? 'destructive' : 'default'" @click="confirmPartitionDialog">{{ t("common.confirm") }}</Button>
+          <Button :variant="partitionDialogMode === 'drop' || partitionDialogMode === 'truncate' ? 'destructive' : 'default'" @click="confirmPartitionDialog">{{ t("common.confirm") }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

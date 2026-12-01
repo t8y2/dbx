@@ -99,6 +99,7 @@ import { formatDataGridColumnMetadataForCopy } from "@/lib/dataGrid/dataGridColu
 import DataGridQueryControls from "@/components/grid/DataGridQueryControls.vue";
 import DataGridFilterBuilder from "@/components/grid/DataGridFilterBuilder.vue";
 import DataGridFilterModeOrderDialog from "@/components/grid/DataGridFilterModeOrderDialog.vue";
+import DataGridFilterGroupControls from "@/components/grid/DataGridFilterGroupControls.vue";
 import DataGridFilterWorkbench from "@/components/grid/DataGridFilterWorkbench.vue";
 import DataGridTextFilterWorkbench from "@/components/grid/DataGridTextFilterWorkbench.vue";
 import DataGridSortWorkbench from "@/components/grid/DataGridSortWorkbench.vue";
@@ -149,6 +150,7 @@ import {
   isSalesforceExistingRowReadonlyColumn,
   isSalesforceNewRowReadonlyColumn,
   isTdengineExistingRowReadonlyColumn,
+  isTdengineStableTableType,
   shouldIncludeSyntheticRowId,
   showsKeylessEditWarning,
   postgresTupleLocatorUnsupportedEngine,
@@ -226,6 +228,7 @@ import {
   dataGridRowDetailTsv,
   type DataGridCellDetail,
 } from "@/lib/dataGrid/dataGridDetail";
+import { parseDataGridWhereCondition, structuredImportColumnTypesFor } from "@/lib/dataGrid/dataGridWhereConditionParser";
 import { adjacentDataGridDetailIndex, type DataGridDetailNavigationDelta } from "@/lib/dataGrid/dataGridDetailNavigation";
 import { applyColumnFormatter, DataGridDateTimePatterns, displayTimeZoneOption, formatIoTDBTimestampEditorValue, iotdbTimestampFractionDigits, iotdbTimestampPrecision, parseIoTDBTimestampEditorValue, resolveColumnFormatter, type ColumnFormatterConfig } from "@/lib/dataGrid/columnFormatter";
 import { temporalCellEditorConfig, type TemporalCellEditorConfig } from "@/lib/dataGrid/dataGridTemporalEditor";
@@ -427,7 +430,16 @@ import type { PluginDecodeRequest } from "@/lib/dataGrid/sqlPluginCodec";
 import { createDataGridFilterConditionCache, useDataGridFilterBuilder, type DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
 import { DATA_GRID_DISTINCT_VALUE_DEFAULT_LIMIT, useDataGridDistinctValueLoader } from "@/composables/useDataGridDistinctValueLoader";
 import { dataGridDistinctValueKey, dataGridNullSuggestionFilterMode, toggleAllDataGridDistinctValueOptions, type DataGridDistinctValueSource, type DataGridDistinctValueSuggestionState, type DataGridDistinctValueSuggestionTarget } from "@/lib/dataGrid/dataGridDistinctValueSuggestions";
-import { cloneDataGridStructuredFilterRules, loadDataGridStructuredFilterState, removeDataGridStructuredFilterColumnsForTab, saveDataGridStructuredFilterState, type DataGridCachedServerColumnFilter, type DataGridStructuredFilterCacheState } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
+import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
+import {
+  cloneDataGridStructuredFilterRules,
+  loadDataGridStructuredFilterState,
+  removeDataGridAppliedFilterColumns,
+  removeDataGridStructuredFilterColumnsForTab,
+  saveDataGridStructuredFilterState,
+  type DataGridCachedServerColumnFilter,
+  type DataGridStructuredFilterCacheState,
+} from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { createDataGridSearchScopeKey } from "@/lib/dataGrid/dataGridSearchStatePersistence";
 import { useTabUiState } from "@/lib/tabs/tabUiState";
 import { useSqlHighlighter } from "@/composables/useSqlHighlighter";
@@ -1349,6 +1361,13 @@ onMounted(() => dataGridSearch.restorePersistedState());
 
 const orderByInput = ref(props.initialOrderByInput ?? "");
 const whereFilterInput = ref(props.initialWhereInput ?? "");
+const typedWhereDraft = shallowRef<{ appliedWhere?: string; importedRules?: StructuredFilterRule[] }>();
+const structuredWhereDraft = shallowRef<{ appliedWhere?: string; manualWhere: string; displayedWhere: string }>();
+const displayedWhereInput = computed(() => {
+  if (structuredWhereDraft.value) return structuredWhereDraft.value.displayedWhere;
+  if (typedWhereDraft.value || !appliedStructuredWhereInput.value) return whereFilterInput.value;
+  return combineWhereInputs(whereFilterInput.value, appliedStructuredWhereInput.value) ?? "";
+});
 const conditionInputRevision = ref(0);
 const appliedConditionInputRevision = ref(0);
 const queryControlError = ref("");
@@ -1513,12 +1532,26 @@ async function buildStructuredFilterCondition(rule: StructuredFilterRule): Promi
   );
 }
 
+// 导入的逐列声明类型与 columns 同序（驱动 column_types 与结果列索引对齐），
+// 解析器据此做 LIKE 文本族门控（#15448 复审）。
+function structuredImportColumnTypes(columns: readonly string[]): Array<string | undefined> {
+  const resultTypes = structuredImportColumnTypesFor(columns, props.result.columns, props.result.column_types);
+  return columns.map((name, index) => filterBuilderColumns.value.find((column) => column.name === name)?.columnInfo?.data_type || resultTypes[index]);
+}
 const filterBuilder = useDataGridFilterBuilder({
   columns: filterBuilderColumnOptions,
   commentByColumn: columnCommentMap,
   createId: uuid,
   isComplete: isStructuredFilterRuleComplete,
   buildCondition: buildStructuredFilterCondition,
+  // #15320: 手输的 WHERE 条件在打开筛选器时反解析进规则行，解析失败维持原状。
+  currentWhere: () => whereFilterInput.value,
+  importFromWhere: (where, columns) =>
+    parseDataGridWhereCondition(where, columns, {
+      createId: uuid,
+      databaseType: resolvedDatabaseType.value,
+      columnTypes: structuredImportColumnTypes(columns),
+    }),
 });
 const conditionalBulkEditFilterBuilder = useDataGridFilterBuilder({
   columns: filterBuilderColumnOptions,
@@ -1558,11 +1591,30 @@ function invalidateConditionalBulkEditMatchCountPreview() {
 watch([conditionalBulkEditConditionSource, conditionalBulkEditCurrentWhereInput, conditionalBulkEditWhereInput, conditionalBulkEditRules], invalidateConditionalBulkEditMatchCountPreview, { deep: true });
 
 const structuredFilterRules = filterBuilder.rules;
+// Group drafts belong to this filter scope. The applied SQL stays independent
+// so inspecting or editing another group does not silently change the result.
+const activeFilterGroupNumber = ref(1);
+const inactiveFilterGroupRules = shallowRef(new Map<number, StructuredFilterRule[]>());
+const filterGroupNumbers = computed(() => [activeFilterGroupNumber.value, ...inactiveFilterGroupRules.value.keys()].sort((a, b) => a - b));
+const allFilterRulesDisabled = computed(() => structuredFilterRules.value.every((rule) => rule.disabled));
+const filterGroupControlBindings = computed(() => ({
+  groupNumbers: filterGroupNumbers.value,
+  activeGroup: activeFilterGroupNumber.value,
+  hasRules: structuredFilterRules.value.some((rule) => !!rule.columnName),
+  allDisabled: allFilterRulesDisabled.value,
+  disabled: applyingOnlyStructuredFilter.value || isApplyingWhere.value,
+  onAddGroup: addStructuredFilterGroup,
+  onSelectGroup: selectStructuredFilterGroup,
+  onDeleteGroup: deleteStructuredFilterGroup,
+  onToggleAll: toggleAllStructuredFilterRules,
+}));
 const filterBuilderOpen = filterBuilder.open;
 const filterWorkbenchRef = ref<{ focusRuleValue: (ruleId: string) => void }>();
 const filterBuilderColumnSearch = filterBuilder.columnSearch;
 const filteredFilterBuilderColumnOptions = filterBuilder.filteredColumns;
-const appliedStructuredWhereInput = filterBuilder.appliedWhereInput;
+// Keep the applied WHERE independent from edits to the active draft.
+const appliedStructuredWhereInput = ref("");
+const appliedStructuredRules = shallowRef<StructuredFilterRule[]>();
 const filterValueSuggestionRuleId = ref<string>();
 const filterValueSuggestionTarget = ref<DataGridDistinctValueSuggestionTarget>();
 const filterValueSuggestionSearch = ref("");
@@ -1641,11 +1693,6 @@ const filterValueSuggestionState = computed<DataGridDistinctValueSuggestionState
     canUseServerFilter: canUseServerColumnFilter.value,
   };
 });
-// Structured filter rules are restored asynchronously. A tab-switch snapshot's
-// probe includes the applied condition, so restoring before this hydration
-// settles would reject an otherwise valid snapshot and never retry it.
-const structuredFilterHydrationReady = ref(true);
-let structuredFilterHydrationRequestId = 0;
 const draftStructuredWhereInput = ref("");
 const filterEditorView = computed(() => settingsStore.editorSettings.dataGridFilterEditorView);
 const dataGridOrderByVisible = computed(() => settingsStore.editorSettings.dataGridOrderByVisible);
@@ -2020,51 +2067,56 @@ function toggleAllFilterValueSuggestions() {
 function applyFilterValueSuggestions() {
   const rule = filterValueSuggestionRule();
   if (!rule || !filterModeUsesList(rule.mode)) return;
-  filterBuilder.updateRule(rule.id, { rawValue: formatFilterRawValues([...filterValueSuggestionDraftValues.value.values()]) });
-  closeFilterValueSuggestions();
+  updateStructuredFilterRule(rule.id, { rawValue: formatFilterRawValues([...filterValueSuggestionDraftValues.value.values()]) });
 }
 
 function persistStructuredFilterState() {
+  if (typedWhereDraft.value || structuredWhereDraft.value) return;
   saveDataGridStructuredFilterState(structuredFilterCacheKey.value, {
     scopeKey: structuredFilterScopeKey.value,
     manualWhereInput: whereFilterInput.value,
-    rules: cloneDataGridStructuredFilterRules(structuredFilterRules.value),
+    rules: structuredFilterRules.value,
+    groups: {
+      active: activeFilterGroupNumber.value,
+      inactive: [...inactiveFilterGroupRules.value].map(([number, rules]) => ({ number, rules })),
+    },
+    appliedRules: appliedStructuredWhereInput.value ? appliedStructuredRules.value : undefined,
     appliedWhereInput: appliedStructuredWhereInput.value,
+    ...(rulesRepresentCurrentWhere() ? { rulesRepresentManualWhere: true } : {}),
     // Vue wraps ref-held objects in proxies; structuredClone cannot clone those proxies.
     serverColumnFilters: structuredClone(toRaw(serverColumnFilters.value)),
   });
 }
 
+function rulesRepresentCurrentWhere(): boolean {
+  return filterBuilder.importedWhereInput.value !== undefined && filterBuilder.importedWhereInput.value === whereFilterInput.value.trim();
+}
+
 function loadStructuredFilterStateForScope() {
-  const requestId = ++structuredFilterHydrationRequestId;
-  structuredFilterHydrationReady.value = false;
+  typedWhereDraft.value = undefined;
+  structuredWhereDraft.value = undefined;
+  filterBuilder.importedWhereInput.value = undefined;
   const cached = cachedStructuredFilterState();
+  activeFilterGroupNumber.value = cached?.groups?.active ?? 1;
+  inactiveFilterGroupRules.value = new Map(cached?.groups?.inactive.map(({ number, rules }) => [number, rules]));
+  appliedStructuredRules.value = cached?.appliedRules;
   if (cached) {
     const cacheKey = structuredFilterCacheKey.value;
     const scopeKey = structuredFilterScopeKey.value;
-    structuredFilterRules.value = cloneDataGridStructuredFilterRules(cached.rules);
+    structuredFilterRules.value = cached.rules;
+    // The active group contains drafts. Restore the last applied SQL directly.
     appliedStructuredWhereInput.value = cached.appliedWhereInput;
     serverColumnFilters.value = structuredClone(cached.serverColumnFilters ?? {});
     // Restore the applied SQL before the manual input so the whereInput watcher
     // emits the combined condition instead of a brief empty WHERE (#8831).
     whereFilterInput.value = cached.manualWhereInput;
-    void buildStructuredWhereFromRules(structuredFilterRules.value)
-      .then((whereInput) => {
-        if (requestId !== structuredFilterHydrationRequestId || structuredFilterCacheKey.value !== cacheKey || structuredFilterScopeKey.value !== scopeKey) return;
-        appliedStructuredWhereInput.value = whereInput;
-        nextTick(() => {
-          emit("update:whereInput", currentWhereInput() ?? "");
-          markConditionInputsApplied();
-        });
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (requestId !== structuredFilterHydrationRequestId || structuredFilterCacheKey.value !== cacheKey || structuredFilterScopeKey.value !== scopeKey) return;
-        structuredFilterHydrationReady.value = true;
-        // The initial mounted restore may have run while the applied condition
-        // was empty; retry exactly after the async condition is settled.
-        nextTick(restoreTabSwitchViewSnapshot);
-      });
+    if (cached.rulesRepresentManualWhere) filterBuilder.importedWhereInput.value = cached.manualWhereInput.trim();
+    nextTick(() => {
+      if (structuredFilterCacheKey.value !== cacheKey || structuredFilterScopeKey.value !== scopeKey) return;
+      emit("update:whereInput", currentWhereInput() ?? "");
+      markConditionInputsApplied();
+      restoreTabSwitchViewSnapshot();
+    });
     return;
   }
   appliedStructuredWhereInput.value = "";
@@ -2072,7 +2124,39 @@ function loadStructuredFilterStateForScope() {
   whereFilterInput.value = props.initialWhereInput ?? "";
   structuredFilterRules.value = filterBuilderColumnOptions.value.length > 0 ? [defaultStructuredFilterRule()] : [];
   markConditionInputsApplied();
-  structuredFilterHydrationReady.value = true;
+}
+
+function switchStructuredFilterGroup(number: number, rules: StructuredFilterRule[], discardActive = false) {
+  startStructuredWhereDraft();
+  closeFilterValueSuggestions();
+  const groups = new Map(inactiveFilterGroupRules.value);
+  if (!discardActive) groups.set(activeFilterGroupNumber.value, cloneDataGridStructuredFilterRules(structuredFilterRules.value));
+  groups.delete(number);
+  inactiveFilterGroupRules.value = groups;
+  activeFilterGroupNumber.value = number;
+  structuredFilterRules.value = cloneDataGridStructuredFilterRules(rules);
+  ensureStructuredFilterRule();
+}
+
+function addStructuredFilterGroup() {
+  switchStructuredFilterGroup(Math.max(...filterGroupNumbers.value) + 1, []);
+}
+
+function selectStructuredFilterGroup(number: number) {
+  const rules = inactiveFilterGroupRules.value.get(number);
+  if (rules) switchStructuredFilterGroup(number, rules);
+}
+
+function deleteStructuredFilterGroup() {
+  const next = inactiveFilterGroupRules.value.entries().next();
+  if (!next.done) switchStructuredFilterGroup(next.value[0], next.value[1], true);
+}
+
+function toggleAllStructuredFilterRules() {
+  startStructuredWhereDraft();
+  closeFilterValueSuggestions();
+  const disabled = !allFilterRulesDisabled.value;
+  structuredFilterRules.value = structuredFilterRules.value.map((rule) => ({ ...rule, disabled }));
 }
 
 function ensureStructuredFilterRule() {
@@ -2083,17 +2167,30 @@ function addStructuredFilterRule() {
   filterBuilder.addRule();
 }
 
+function startStructuredWhereDraft() {
+  if (structuredWhereDraft.value || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) return;
+  structuredWhereDraft.value = {
+    appliedWhere: currentWhereInput(),
+    manualWhere: rulesRepresentCurrentWhere() ? "" : whereFilterInput.value,
+    displayedWhere: displayedWhereInput.value,
+  };
+  typedWhereDraft.value = undefined;
+}
+
 function removeStructuredFilterRule(ruleId: string) {
+  startStructuredWhereDraft();
   if (filterValueSuggestionRuleId.value === ruleId) closeFilterValueSuggestions();
   filterBuilder.removeRule(ruleId);
 }
 
 function updateStructuredFilterRule(ruleId: string, patch: Partial<StructuredFilterRule>) {
+  startStructuredWhereDraft();
   if (filterValueSuggestionRuleId.value === ruleId) closeFilterValueSuggestions();
   filterBuilder.updateRule(ruleId, patch);
 }
 
 function moveStructuredFilterRule(ruleId: string, targetIndex: number) {
+  startStructuredWhereDraft();
   filterBuilder.moveRule(ruleId, targetIndex);
 }
 
@@ -2106,8 +2203,26 @@ function resetStructuredFilters() {
   filterBuilder.reset();
 }
 
+function resetStructuredFilterDraft() {
+  startStructuredWhereDraft();
+  resetStructuredFilters();
+}
+
+// Invalidate earlier asynchronous applies before accepting another edit or clear.
+let structuredFilterApplySeq = 0;
+function beginStructuredFilterApply(): () => boolean {
+  const seq = ++structuredFilterApplySeq;
+  return () => seq === structuredFilterApplySeq;
+}
+
 async function clearAllFilters() {
+  beginStructuredFilterApply();
+  typedWhereDraft.value = undefined;
+  structuredWhereDraft.value = undefined;
+  filterBuilder.importedWhereInput.value = undefined;
   whereFilterInput.value = "";
+  appliedStructuredWhereInput.value = "";
+  appliedStructuredRules.value = undefined;
   resetStructuredFilters();
   clearLocalFilter(undefined, false);
   if (canUseWhereSearch.value) await applyWhereFilter();
@@ -2148,20 +2263,39 @@ function buildGroupedWhere(conditions: string[], rules: StructuredFilterRule[]):
   return result;
 }
 
-async function applyStructuredWhere(where: string) {
-  appliedStructuredWhereInput.value = where;
+async function applyStructuredWhere(where: string, rules: StructuredFilterRule[]) {
+  appliedStructuredRules.value = where ? rules : undefined;
+  if (rulesRepresentCurrentWhere() || structuredWhereDraft.value?.manualWhere === "") {
+    typedWhereDraft.value = undefined;
+    // Rules imported from WHERE update the same predicate shown in the editor.
+    filterBuilder.importedWhereInput.value = where.trim();
+    whereFilterInput.value = where;
+    appliedStructuredWhereInput.value = "";
+  } else {
+    appliedStructuredWhereInput.value = where;
+  }
+  structuredWhereDraft.value = undefined;
   if (filterEditorView.value === "quick") filterBuilderOpen.value = false;
+  persistStructuredFilterState();
   await applyWhereFilter();
 }
 
 async function applyStructuredFilters() {
-  if (!canUseWhereSearch.value) return;
-  await applyStructuredWhere(await buildStructuredWhereFromRules(structuredFilterRules.value));
+  if (!canUseWhereSearch.value || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) return;
+  const scopeKey = structuredFilterScopeKey.value;
+  const cacheKey = structuredFilterCacheKey.value;
+  const revision = conditionInputRevision.value;
+  const isLatestApply = beginStructuredFilterApply();
+  const sourceRules = structuredFilterRules.value;
+  const rules = cloneDataGridStructuredFilterRules(sourceRules);
+  const where = await buildStructuredWhereFromRules(rules);
+  if (!isLatestApply() || structuredFilterScopeKey.value !== scopeKey || structuredFilterCacheKey.value !== cacheKey || revision !== conditionInputRevision.value || sourceRules !== structuredFilterRules.value) return;
+  await applyStructuredWhere(where, rules);
 }
 
 const applyingOnlyStructuredFilter = ref(false);
 async function applyOnlyStructuredFilter(ruleId: string) {
-  if (!canUseWhereSearch.value || applyingOnlyStructuredFilter.value || isApplyingWhere.value) return;
+  if (!canUseWhereSearch.value || applyingOnlyStructuredFilter.value || isApplyingWhere.value || (typedWhereDraft.value && !rulesRepresentCurrentWhere())) return;
   const rule = structuredFilterRules.value.find((item) => item.id === ruleId);
   if (!rule) return;
   if (!rule.columnName || !isStructuredFilterRuleComplete(rule)) {
@@ -2172,16 +2306,19 @@ async function applyOnlyStructuredFilter(ruleId: string) {
   const scopeKey = structuredFilterScopeKey.value;
   const cacheKey = structuredFilterCacheKey.value;
   const rulesSnapshot = JSON.stringify(structuredFilterRules.value);
+  const revision = conditionInputRevision.value;
+  const isLatestApply = beginStructuredFilterApply();
   try {
     // Build before changing enabled states so an invalid condition cannot clear the filter.
-    const where = await buildStructuredWhereFromRules([{ ...rule, disabled: false }]);
-    if (scopeKey !== structuredFilterScopeKey.value || cacheKey !== structuredFilterCacheKey.value || rulesSnapshot !== JSON.stringify(structuredFilterRules.value)) return;
+    const rules = [{ ...rule, disabled: false }];
+    const where = await buildStructuredWhereFromRules(rules);
+    if (!isLatestApply() || scopeKey !== structuredFilterScopeKey.value || cacheKey !== structuredFilterCacheKey.value || revision !== conditionInputRevision.value || rulesSnapshot !== JSON.stringify(structuredFilterRules.value)) return;
     if (!where) {
       toast(t("grid.filterBuilderCompleteRuleFirst"));
       return;
     }
     filterBuilder.enableOnlyRule(ruleId);
-    await applyStructuredWhere(where);
+    await applyStructuredWhere(where, rules);
   } catch (error: unknown) {
     toast(error instanceof Error ? error.message : String(error));
   } finally {
@@ -2192,12 +2329,32 @@ async function applyOnlyStructuredFilter(ruleId: string) {
 let structuredFilterPreviewRequestId = 0;
 async function refreshStructuredFilterPreview() {
   const requestId = ++structuredFilterPreviewRequestId;
-  const preview = await buildStructuredWhereFromRules(structuredFilterRules.value);
-  if (requestId === structuredFilterPreviewRequestId) draftStructuredWhereInput.value = preview;
+  if (typedWhereDraft.value?.importedRules === structuredFilterRules.value) {
+    draftStructuredWhereInput.value = whereFilterInput.value;
+    return;
+  }
+  const draft = structuredWhereDraft.value;
+  const scope = structuredFilterScopeKey.value;
+  const rules = structuredFilterRules.value;
+  try {
+    const preview = await buildStructuredWhereFromRules(rules);
+    if (requestId !== structuredFilterPreviewRequestId || scope !== structuredFilterScopeKey.value || rules !== structuredFilterRules.value) return;
+    draftStructuredWhereInput.value = preview;
+    if (draft && draft === structuredWhereDraft.value) {
+      structuredWhereDraft.value = { ...draft, displayedWhere: combineWhereInputs(draft.manualWhere, preview) ?? "" };
+    }
+  } catch {
+    // Keep the last valid preview while the predicate builder is unavailable.
+  }
 }
 
 const filterSqlPreview = computed(() => {
-  const condition = combineWhereInputs(whereFilterInput.value, draftStructuredWhereInput.value);
+  if (structuredWhereDraft.value) return displayedWhereInput.value ? `WHERE ${displayedWhereInput.value}` : "";
+  if (typedWhereDraft.value && (!rulesRepresentCurrentWhere() || typedWhereDraft.value.importedRules === structuredFilterRules.value)) {
+    const typedWhere = normalizeWhereInput(whereFilterInput.value);
+    return typedWhere ? `WHERE ${typedWhere}` : "";
+  }
+  const condition = rulesRepresentCurrentWhere() ? draftStructuredWhereInput.value : combineWhereInputs(whereFilterInput.value, draftStructuredWhereInput.value);
   return condition ? `WHERE ${condition}` : "";
 });
 
@@ -2226,7 +2383,7 @@ const filterPreviewVisible = computed(() => canUseWhereSearch.value && (filterEd
 watch(
   [filterPreviewVisible, structuredFilterRules],
   ([visible]) => {
-    if (visible) void refreshStructuredFilterPreview();
+    if (visible || structuredWhereDraft.value) void refreshStructuredFilterPreview();
     else {
       structuredFilterPreviewRequestId++;
       draftStructuredWhereInput.value = "";
@@ -2236,7 +2393,7 @@ watch(
 );
 
 watch(
-  [structuredFilterRules, appliedStructuredWhereInput, serverColumnFilters],
+  [structuredFilterRules, activeFilterGroupNumber, inactiveFilterGroupRules, appliedStructuredRules, appliedStructuredWhereInput, serverColumnFilters],
   () => {
     const columns = filterBuilderColumnOptions.value;
     if (columns.length > 0 && structuredFilterRules.value.some((rule) => rule.columnName && !columns.includes(rule.columnName))) {
@@ -2393,6 +2550,7 @@ function hasPendingConditionInputs(): boolean {
 }
 
 watch(whereFilterInput, () => {
+  if (typedWhereDraft.value) return;
   emit("update:whereInput", currentWhereInput() ?? "");
   persistStructuredFilterState();
 });
@@ -2651,6 +2809,8 @@ const {
   invertColumnVisibility,
   showColumn,
   persistColumnOrder,
+  previewColumnOrder,
+  hasTemporaryColumnOrder,
   resetColumnOrder: resetColumnOrderInLayout,
   toggleAllNullColumns,
   resetColumnVisibility,
@@ -3113,7 +3273,12 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
   displayValue: columnWidthDisplayValue,
 });
 triggerGrowColumnWidths = growColumnWidthsToFitSamples;
-const resultGridBackground = computed(() => (props.context === "results" ? settingsStore.editorSettings.dataGridResultBackground : ""));
+const resultGridBackground = computed(() => {
+  if (props.context !== "results") return "";
+  const { dataGridResultBackgroundSource, dataGridResultBackground } = settingsStore.editorSettings;
+  if (dataGridResultBackgroundSource === "connection") return connectionStore.getConfig(props.connectionId ?? "")?.color || "";
+  return dataGridResultBackground;
+});
 const gridStyle = computed(() => ({
   ...(resultGridBackground.value ? { "--data-grid-background": resultGridBackground.value } : {}),
   ...columnVars.value,
@@ -3159,6 +3324,24 @@ function requestColumnOrderPersistence(indexes: number[]) {
     return;
   }
   pendingColumnOrder.value = { scope: tableColumnOrderScopeKey.value, keys: [...columnOrderKeys.value], current: [...current], next: indexes };
+}
+
+function applyColumnHeaderOrder(indexes: number[]) {
+  if (props.context === "table-data" && !settingsStore.editorSettings.dataGridConfirmColumnHeaderReorder) {
+    applyColumnOrderChange(() => previewColumnOrder(indexes));
+    return;
+  }
+  requestColumnOrderPersistence(indexes);
+}
+
+const confirmColumnHeaderReorder = computed(() => (props.context === "table-data" ? settingsStore.editorSettings.dataGridConfirmColumnHeaderReorder : undefined));
+
+function setConfirmColumnHeaderReorder(value: boolean) {
+  settingsStore.updateEditorSettings({ dataGridConfirmColumnHeaderReorder: value });
+}
+
+function savePreviewColumnOrder() {
+  if (hasTemporaryColumnOrder.value) applyColumnOrderChange(() => persistColumnOrder(orderedDisplayableColumnIndexes.value));
 }
 
 function moveDisplayableColumn(fromDisplayableIndex: number, toDisplayableIndex: number) {
@@ -3362,7 +3545,7 @@ const {
     if (headerRef.value) headerRef.value.scrollLeft = scroller.scrollLeft;
   },
   onRefreshMetrics: scheduleColumnLayoutRefresh,
-  onPersistColumnOrder: requestColumnOrderPersistence,
+  onPersistColumnOrder: applyColumnHeaderOrder,
   frozenColumnCount,
   columnReferenceDrag: columnHeaderReferenceDragController,
 });
@@ -4293,6 +4476,8 @@ watch(
   { immediate: true },
 );
 function currentWhereInput(): string | undefined {
+  if (typedWhereDraft.value) return typedWhereDraft.value.appliedWhere;
+  if (structuredWhereDraft.value) return structuredWhereDraft.value.appliedWhere;
   return combineWhereInputs(whereFilterInput.value, appliedStructuredWhereInput.value);
 }
 
@@ -6028,16 +6213,17 @@ async function forgetDroppedColumnQueryState(names: string[]): Promise<boolean> 
     whereFilterInput.value = "";
     cleared = true;
   }
-  const remainingRules = structuredFilterRules.value.filter((rule) => !rule.columnName || !dropped.has(dropColumnKey(rule.columnName)));
+  const keepRules = (rules: StructuredFilterRule[]) => rules.filter((rule) => !dropped.has(dropColumnKey(rule.columnName)));
+  const remainingRules = keepRules(structuredFilterRules.value);
   if (remainingRules.length !== structuredFilterRules.value.length) {
     structuredFilterRules.value = remainingRules.length > 0 ? remainingRules : [defaultStructuredFilterRule()];
-    try {
-      appliedStructuredWhereInput.value = await buildStructuredWhereFromRules(structuredFilterRules.value);
-    } catch {
-      appliedStructuredWhereInput.value = "";
-    }
-    cleared = true;
   }
+  inactiveFilterGroupRules.value = new Map([...inactiveFilterGroupRules.value].map(([number, rules]) => [number, keepRules(rules)]));
+  const previousAppliedWhere = appliedStructuredWhereInput.value;
+  const applied = await removeDataGridAppliedFilterColumns({ appliedWhereInput: previousAppliedWhere, appliedRules: appliedStructuredRules.value }, names, dropColumnCaseSensitive(), buildStructuredWhereFromRules, resolveSqlDialectId({ databaseType: resolvedDatabaseType.value }));
+  appliedStructuredWhereInput.value = applied.appliedWhereInput;
+  appliedStructuredRules.value = applied.appliedRules;
+  if (applied.appliedWhereInput !== previousAppliedWhere) cleared = true;
   if (sortCol.value && dropped.has(dropColumnKey(sortCol.value))) {
     clearSort();
     syncOrderByInputWithSort(null, null);
@@ -6081,6 +6267,7 @@ async function patchOpenDataTabsAfterColumnDrop(target: DropColumnTarget, names:
       names,
       dropColumnCaseSensitive(),
       buildStructuredWhereFromRules,
+      resolveSqlDialectId({ databaseType: resolvedDatabaseType.value }),
     );
     if (cached) tab.whereInput = combineWhereInputs(cached.manualWhereInput, cached.appliedWhereInput) ?? "";
     if (tab.result?.local_column_filters) {
@@ -6812,7 +6999,10 @@ const deleteRowDetails = computed(() => {
 const hasVisibleRows = computed(() => displayRowCount.value > 0);
 const hasActiveFilter = computed(() => (dataGridSearchMode.value === "filter" && !replaceOpen.value && !!deferredClientSearchText.value) || rowStatusFilter.value !== "all" || hasLocalColumnFilters.value || hasServerColumnFilters.value);
 const emptyTitle = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRows") : t("grid.noRows")));
-const emptyDescription = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRowsDescription") : t("grid.noRowsDescription")));
+// A TDengine super table is never read without a condition (the SQL builder returns an empty
+// page), so an empty grid there means "add a condition", not "no data".
+const tdengineStableAwaitsCondition = computed(() => resolvedDatabaseType.value === "tdengine" && isTdengineStableTableType(props.tableMeta?.tableType) && !currentWhereInput()?.trim());
+const emptyDescription = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRowsDescription") : tdengineStableAwaitsCondition.value ? t("grid.tdengineStableNeedsCondition") : t("grid.noRowsDescription")));
 watch([hasVisibleRows, () => props.result.columns.length], scheduleScrollerMetricsRefresh, { flush: "post", immediate: true });
 const isErrorResult = computed(() => isQueryExecutionErrorResult(props.result) && props.result.rows.length > 0);
 const errorMessage = computed(() => (isErrorResult.value ? String(props.result.rows[0]?.[0] ?? "") : ""));
@@ -7079,11 +7269,11 @@ function captureColumnTargetForRefresh(columnIndex: number | null): PersistedDat
 
 function captureDetailsForRefresh() {
   const details = {
-    sideCell: showCellDetail.value ? captureCellTargetForRefresh(detailCell.value) : undefined,
+    sideCell: cellDetailPanelActive.value ? captureCellTargetForRefresh(detailCell.value) : undefined,
     // A refresh must not silently discard an unsaved value-editor draft: closing
     // and reopening the panel (even at the "same" cell) would re-derive its text
     // from the freshly fetched row, wiping whatever the user was typing.
-    sideCellHasPendingDraft: showCellDetail.value && hasPendingDetailEditorDraft.value,
+    sideCellHasPendingDraft: cellDetailPanelActive.value && hasPendingDetailEditorDraft.value,
     cellDialog: cellDetailDialogOpen.value ? captureCellTargetForRefresh(cellDetailDialogTarget.value) : undefined,
     rowDialog: rowDetailDialogOpen.value ? captureRowTargetForRefresh(rowDetailDialogRowId.value) : undefined,
     columnDialog: columnDetailDialogOpen.value ? captureColumnTargetForRefresh(columnDetailDialogColumnIndex.value) : undefined,
@@ -7359,7 +7549,6 @@ function captureTabSwitchViewSnapshot() {
  */
 function restoreTabSwitchViewSnapshot() {
   if (!DATA_GRID_VIEW_SNAPSHOT_RESTORE) return;
-  if (!structuredFilterHydrationReady.value) return;
   const ownerKey = viewSnapshotOwnerKey.value;
   if (!ownerKey || !props.viewGeneration) return;
   if (showTranspose.value) return;
@@ -7613,7 +7802,7 @@ function handleQuickDownloadMenuOpenChange(open: boolean, rowIndex: number, actu
 
 function cellDetailButtonVisible(rowIndex: number, actualColIdx: number) {
   if (isScrolling.value) return false;
-  return (hoveredDetailCell.value?.rowIndex === rowIndex && hoveredDetailCell.value.col === actualColIdx) || quickDownloadMenuOpenFor(rowIndex, actualColIdx) || (showCellDetail.value && detailCell.value?.rowIndex === rowIndex && detailCell.value.col === actualColIdx);
+  return (hoveredDetailCell.value?.rowIndex === rowIndex && hoveredDetailCell.value.col === actualColIdx) || quickDownloadMenuOpenFor(rowIndex, actualColIdx) || (cellDetailPanelActive.value && detailCell.value?.rowIndex === rowIndex && detailCell.value.col === actualColIdx);
 }
 
 function affectedRowIds(): number[] {
@@ -8006,6 +8195,8 @@ const selectedColumnInfo = computed(() => {
 
 const canShowMongoJsonPreview = computed(() => props.databaseType === "mongodb" && !!props.result.mongo_documents && props.result.mongo_documents.length === props.result.rows.length);
 const mongoJsonPreviewOpen = computed(() => showMongoJsonPreview.value && canShowMongoJsonPreview.value);
+const cellDetailPanelPinned = computed(() => settingsStore.editorSettings.cellDetailPanelLayout === "right-pinned");
+const cellDetailPanelActive = computed(() => showCellDetail.value || (cellDetailPanelPinned.value && !cellDetailDialogDefault.value && !mongoJsonPreviewOpen.value));
 const activeMongoJsonDocument = computed(() => {
   if (!mongoJsonPreviewOpen.value) return undefined;
   const selectedCell = currentSelectedCellPosition();
@@ -8420,6 +8611,11 @@ function closeCellDetails() {
   detailCell.value = null;
 }
 
+function dismissCellDetailPanel() {
+  if (cellDetailPanelPinned.value) settingsStore.updateEditorSettings({ cellDetailPanelLayout: "right" });
+  closeCellDetails();
+}
+
 function escapeCellDetails() {
   // Portalled overlays may keep focus in the grid. Let their own Escape handlers win.
   // Context menus close during capture, but remain mounted until Vue's next update.
@@ -8432,7 +8628,7 @@ function escapeCellDetails() {
     } else cancelDetailEdit();
     return true;
   }
-  closeCellDetails();
+  dismissCellDetailPanel();
   nextTick(() => gridRef.value?.focus({ preventScroll: true }));
   return true;
 }
@@ -8678,7 +8874,7 @@ async function applyOrderBySearch(_value?: string, structuredOrderByOverride?: s
       primaryKeys: tableMeta.primaryKeys,
       ...tableDataLargeValuePreviewOptions(resolvedDatabaseType.value, tableMeta.columns, tableMeta.primaryKeys, pageSize.value, !!props.connectionId && connectionStore.getConfig(props.connectionId)?.db_type === "jdbc"),
       orderBy: orderByClause,
-      injectDefaultTimeSeriesWhere: true,
+      guardUnboundedScan: true,
       limit: pageSize.value,
       whereInput: currentWhereInput(),
       includeRowId:
@@ -8696,6 +8892,40 @@ async function applyOrderBySearch(_value?: string, structuredOrderByOverride?: s
   } finally {
     isApplyingWhere.value = false;
   }
+}
+
+function updateTypedWhereInput(value: string) {
+  if (value === displayedWhereInput.value) return;
+  beginStructuredFilterApply();
+  const appliedWhere = currentWhereInput();
+  structuredWhereDraft.value = undefined;
+  typedWhereDraft.value = { appliedWhere };
+  whereFilterInput.value = value;
+  if (filterBuilder.importTypedWhere(true)) {
+    typedWhereDraft.value = { appliedWhere, importedRules: structuredFilterRules.value };
+  } else if (!value.trim() || filterBuilder.importedWhereInput.value !== undefined) {
+    // An unfinished expression has no equivalent rows. Keep the applied SQL
+    // intact and remove the stale draft rows until the expression parses again.
+    structuredFilterRules.value = [];
+    ensureStructuredFilterRule();
+    if (!value.trim()) filterBuilder.importedWhereInput.value = "";
+  }
+}
+
+async function applyTypedWhereFilter() {
+  if (structuredWhereDraft.value) return applyStructuredFilters();
+  beginStructuredFilterApply();
+  if (!typedWhereDraft.value && appliedStructuredWhereInput.value) return applyWhereFilter();
+  typedWhereDraft.value = undefined;
+  if (rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true)) {
+    appliedStructuredRules.value = cloneDataGridStructuredFilterRules(structuredFilterRules.value);
+    appliedStructuredWhereInput.value = "";
+  } else if (filterBuilder.importedWhereInput.value !== undefined) {
+    filterBuilder.importedWhereInput.value = undefined;
+    resetStructuredFilters();
+  }
+  persistStructuredFilterState();
+  await applyWhereFilter();
 }
 
 async function applyWhereFilter() {
@@ -8725,7 +8955,7 @@ async function applyWhereFilter() {
       ...tableDataLargeValuePreviewOptions(resolvedDatabaseType.value, tableMeta.columns, tableMeta.primaryKeys, pageSize.value, !!props.connectionId && connectionStore.getConfig(props.connectionId)?.db_type === "jdbc"),
       orderBy: effectiveOrderBy(),
       limit: pageSize.value,
-      injectDefaultTimeSeriesWhere: true,
+      guardUnboundedScan: true,
       whereInput,
       includeRowId:
         shouldIncludeSyntheticRowId(resolvedDatabaseType.value, tableMeta.primaryKeys, tableMeta.tableType) &&
@@ -9706,7 +9936,7 @@ const canvasReadonlyTextCellStyle = computed(() => {
 
 const canvasDetailButtonCell = computed(() => {
   if (!useCanvasGridRows.value || isScrolling.value) return null;
-  const target = hoveredDetailCell.value ?? quickDownloadMenuCell.value ?? (showCellDetail.value ? detailCell.value : null);
+  const target = hoveredDetailCell.value ?? quickDownloadMenuCell.value ?? (cellDetailPanelActive.value ? detailCell.value : null);
   if (!target || !cellDetailButtonVisible(target.rowIndex, target.col)) return null;
   const editing = editingCell.value;
   if (editing && editing.rowId === displayItems.value[target.rowIndex]?.id && editing.col === target.col) return null;
@@ -10152,7 +10382,7 @@ async function syncUserFacingSql() {
       tableType: props.tableMeta.tableType,
       includeDatabaseName,
       ...(projectedColumns ? { columns: projectedColumns, projectColumns: true } : {}),
-      injectDefaultTimeSeriesWhere: true,
+      guardUnboundedScan: true,
       whereInput: conditions.whereInput,
       orderBy: conditions.orderBy,
       limit: footerPage.limit,
@@ -10958,11 +11188,11 @@ function onTransposeCellContext(rowIndex: number, actualColIdx: number, event: M
   contextCell.value = item ? { rowId: item.id, rowIndex, col: actualColIdx } : null;
 }
 
-watch([selectedRange, showCellDetail, isEditingDetail, isSelectingCells], () => {
+watch([selectedRange, cellDetailPanelActive, isEditingDetail, isSelectingCells], () => {
   if (isSelectingCells.value) return;
   const selectedCell = currentSelectedCellPosition();
   const target = linkedCellDetailTarget({
-    isOpen: showCellDetail.value,
+    isOpen: cellDetailPanelActive.value,
     isEditing: isEditingDetail.value && activeCellDetailTab.value !== "valueEditor",
     selectedCell: selectedCell
       ? {
@@ -12475,7 +12705,7 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
   }
 
   const target = event.target;
-  if (event.key === "Escape" && !event.isComposing && showCellDetail.value && target instanceof Element && (target === gridRef.value || target.closest("[data-cell-detail-panel]"))) {
+  if (event.key === "Escape" && !event.isComposing && cellDetailPanelActive.value && target instanceof Element && (target === gridRef.value || target.closest("[data-cell-detail-panel]"))) {
     if (escapeCellDetails()) {
       event.preventDefault();
       event.stopPropagation();
@@ -14285,7 +14515,7 @@ watch(cellDetailPanelLayout, (layout) => {
   scheduleActiveCellEditTextareaResize();
 });
 
-watch([showCellDetail, activeCellDetail, cellDetailPanelIsBottom, detailPanelHeight], scheduleActiveCellEditTextareaResize);
+watch([cellDetailPanelActive, activeCellDetail, cellDetailPanelIsBottom, detailPanelHeight], scheduleActiveCellEditTextareaResize);
 
 const ddlDrawerStyle = computed(() => ({
   width: `min(${ddlWidth.value}px, 100%)`,
@@ -14305,7 +14535,7 @@ const mongoJsonPreviewStyle = computed(() => ({
 }));
 
 const contentGridStyle = computed(() => {
-  const hasRightCellDetail = !cellDetailPanelIsBottom.value && showCellDetail.value && activeCellDetail.value;
+  const hasRightCellDetail = !cellDetailPanelIsBottom.value && cellDetailPanelActive.value && (cellDetailPanelPinned.value || !!activeCellDetail.value);
   const rightPanelWidth = hasRightCellDetail ? detailPanelHeight.value : mongoJsonPreviewOpen.value ? mongoJsonPreviewWidth.value : 0;
   const hasRightPanel = hasRightCellDetail || mongoJsonPreviewOpen.value;
   // Keep this track explicit. WebKit can resolve a nested min() track sizing
@@ -14331,11 +14561,20 @@ const contentGridStyle = computed(() => {
 });
 
 function toggleCellDetailPanelLayout() {
-  const nextLayout = cellDetailPanelIsBottom.value ? "right" : "bottom";
+  if (cellDetailPanelPinned.value) showCellDetail.value = !!activeCellDetail.value;
+  setCellDetailPanelLayout(cellDetailPanelIsBottom.value ? "right" : "bottom");
+}
+
+function togglePinnedCellDetailPanel() {
+  if (cellDetailPanelPinned.value) showCellDetail.value = !!activeCellDetail.value;
+  setCellDetailPanelLayout(cellDetailPanelPinned.value ? "right" : "right-pinned");
+}
+
+function setCellDetailPanelLayout(nextLayout: typeof cellDetailPanelLayout.value) {
   const nextSize = clampCellDetailPanelSize(detailPanelHeight.value, nextLayout);
   detailPanelHeight.value = nextSize;
   settingsStore.updateEditorSettings({
-    ...(nextLayout === "right" ? { cellDetailDrawerWidth: nextSize } : {}),
+    ...(nextLayout !== "bottom" ? { cellDetailDrawerWidth: nextSize } : {}),
     cellDetailPanelLayout: nextLayout,
   });
 }
@@ -15459,6 +15698,10 @@ defineExpose({
   invertColumnVisibility,
   hasCustomColumnOrder,
   moveDisplayableColumn,
+  hasTemporaryColumnOrder,
+  confirmColumnHeaderReorder,
+  setConfirmColumnHeaderReorder,
+  savePreviewColumnOrder,
   resetColumnOrder,
   autoFitAllColumns,
   resetColumnWidths,
@@ -16256,7 +16499,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               <template v-if="canShowWhereSearch">
                 <DataGridQueryControls
                   ref="queryControlsRef"
-                  v-model:where-input="whereFilterInput"
+                  :where-input="displayedWhereInput"
+                  @update:where-input="updateTypedWhereInput"
                   v-model:order-by-input="orderByInput"
                   v-model:filter-builder-open="filterBuilderOpen"
                   :sort-builder-open="sortBuilderOpen"
@@ -16288,7 +16532,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   :mode-options="filterModeOptions"
                   :column-search="filterBuilderColumnSearch"
                   :value-suggestions="canUseWhereSearch ? filterValueSuggestionState : undefined"
-                  :apply-where="applyWhereFilter"
+                  :apply-where="applyTypedWhereFilter"
                   :apply-order-by="applyOrderBySearch"
                   :clear-order-by="clearOrderByInput"
                   @update:sort-builder-open="setSortBuilderOpen"
@@ -16306,7 +16550,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   @apply-filters="applyStructuredFilters"
                   :apply-only-busy="applyingOnlyStructuredFilter || isApplyingWhere"
                   @apply-only="applyOnlyStructuredFilter"
-                  @reset-filters="resetStructuredFilters"
+                  @reset-filters="resetStructuredFilterDraft"
                   @clear-filters="clearAllFilters"
                   @remove-rule="removeStructuredFilterRule"
                   @move-rule="moveStructuredFilterRule"
@@ -16321,7 +16565,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                   @toggle-all-value-suggestions="toggleAllFilterValueSuggestions"
                   @apply-value-suggestions="applyFilterValueSuggestions"
                   @custom-mode-order="openFilterModeOrderDialog"
-                />
+                >
+                  <template #filter-group-controls><DataGridFilterGroupControls v-bind="filterGroupControlBindings" /></template>
+                </DataGridQueryControls>
                 <div class="flex shrink-0 items-center border-r px-1">
                   <Tooltip>
                     <TooltipTrigger as-child>
@@ -16465,7 +16711,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :apply-only-busy="applyingOnlyStructuredFilter || isApplyingWhere"
           :value-suggestions="canUseWhereSearch ? filterValueSuggestionState : undefined"
           @apply-only="applyOnlyStructuredFilter"
-          @reset="resetStructuredFilters"
+          @reset="resetStructuredFilterDraft"
           @clear="clearAllFilters"
           @copy-sql="copyFilterSqlPreview"
           @remove-rule="removeStructuredFilterRule"
@@ -16480,7 +16726,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           @toggle-all-value-suggestions="toggleAllFilterValueSuggestions"
           @apply-value-suggestions="applyFilterValueSuggestions"
           @custom-mode-order="openFilterModeOrderDialog"
-        />
+        >
+          <template #filter-group-controls><DataGridFilterGroupControls v-bind="filterGroupControlBindings" /></template>
+        </DataGridFilterWorkbench>
         <DataGridTextFilterWorkbench
           v-if="canUseWhereSearch && filterEditorView === 'text' && filterBuilderOpen"
           :height="settingsStore.editorSettings.dataGridTextFilterPanelHeight"
@@ -16503,7 +16751,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           @apply="applyStructuredFilters"
           :apply-only-busy="applyingOnlyStructuredFilter || isApplyingWhere"
           @apply-only="applyOnlyStructuredFilter"
-          @reset="resetStructuredFilters"
+          @reset="resetStructuredFilterDraft"
           @clear="clearAllFilters"
           @copy-sql="copyFilterSqlPreview"
           @remove-rule="removeStructuredFilterRule"
@@ -16518,7 +16766,9 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           @toggle-all-value-suggestions="toggleAllFilterValueSuggestions"
           @apply-value-suggestions="applyFilterValueSuggestions"
           @custom-mode-order="openFilterModeOrderDialog"
-        />
+        >
+          <template #filter-group-controls><DataGridFilterGroupControls v-bind="filterGroupControlBindings" /></template>
+        </DataGridTextFilterWorkbench>
         <DataGridSortWorkbench
           v-if="canUseWhereSearch && dataGridOrderByVisible && filterEditorView === 'conditions' && sortBuilderOpen"
           :sql-preview="sortSqlPreview"
@@ -18178,7 +18428,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           </div>
           <!-- Cell Detail Drawer -->
           <div
-            v-if="showCellDetail && activeCellDetail"
+            v-if="cellDetailPanelActive && (cellDetailPanelPinned || activeCellDetail)"
             data-cell-detail-panel
             class="relative flex flex-col bg-background min-w-0"
             :class="[cellDetailPanelIsBottom ? 'col-start-1 row-start-2 border-t' : 'col-start-4 row-start-1 border-l', { 'detail-drawer-resizing': isResizingDetail }]"
@@ -18191,13 +18441,16 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               <DataGridCellDetailHeader
                 :metadata-collapsed="cellDetailMetadataCollapsed"
                 :panel-is-bottom="cellDetailPanelIsBottom"
+                :panel-pinned="cellDetailPanelPinned"
+                :no-active-cell="!activeCellDetail"
                 :active-tabs="activeCellDetailTabs"
                 @toggle-metadata="toggleCellDetailMetadataCollapsed"
                 @toggle-layout="toggleCellDetailPanelLayout"
+                @toggle-pin="togglePinnedCellDetailPanel"
                 @open-cell-details="openActiveCellDetailDialog"
                 @open-row-details="openActiveRowDetailDialog"
                 @open-column-details="openActiveColumnDetailDialog"
-                @close="closeCellDetails"
+                @close="dismissCellDetailPanel"
               />
 
               <DataGridCellDetailPanel
@@ -18238,6 +18491,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                 @copy-column-name="copyDetailColumnName"
                 @copy-sql-condition="copyDetailSqlCondition"
               />
+              <p v-else class="p-3 text-xs text-muted-foreground">{{ t("grid.cellDetailSelectCell") }}</p>
               <DataGridCellDetailHexViewer v-if="activeCellDetailTabs.includes('hexViewer')" :rows="activeBinaryHexRows" :byte-count="activeBinaryHexByteCount" />
               <DataGridCellDetailForeignKey v-if="activeCellDetailTabs.includes('foreignKey') && detailCell" :preview="foreignKeyRowPreview" @open="navigateToForeignKeyCell(detailCell.rowIndex, detailCell.col)" />
 

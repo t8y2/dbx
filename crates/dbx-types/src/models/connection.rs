@@ -215,7 +215,7 @@ pub struct ConnectionConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attached_databases: Vec<AttachedDatabaseConfig>,
     /// SQL statements executed right after the connection is established
-    /// (DuckDB only for now): INSTALL/LOAD, SET, CREATE SECRET, ATTACH, ...
+    /// (DuckDB and SQL Server): INSTALL/LOAD, SET, CREATE SECRET, ATTACH, ...
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init_script: Option<String>,
     #[serde(default)]
@@ -630,6 +630,8 @@ pub enum HttpTunnelProtocol {
     #[default]
     DbxTcp,
     NavicatMysql,
+    /// SQLyog `SQLyogTunnel.php` (XML over HTTP, one MySQL connection per request).
+    SqlyogMysql,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1494,6 +1496,7 @@ impl ConnectionConfig {
             DatabaseType::Sundb => format!("sundb://{host}:{port}{db_part}"),
             DatabaseType::Oscar => format!("oscar://{host}:{port}{db_part}"),
             DatabaseType::Tdengine => format!("tdengine://{host}:{port}{db_part}"),
+            DatabaseType::Cnosdb => format!("cnosdb://{host}:{port}{db_part}"),
             DatabaseType::Xugu => format!("xugu://{host}:{port}{db_part}"),
             DatabaseType::Iotdb => {
                 let base = format!("iotdb://{host}:{port}{db_part}");
@@ -1774,6 +1777,9 @@ impl ConnectionConfig {
             }
             DatabaseType::Tdengine => {
                 format!("tdengine://{}:{}@{host}:{port}{db_part}", username, password)
+            }
+            DatabaseType::Cnosdb => {
+                format!("cnosdb://{}:{}@{host}:{port}{db_part}", username, password)
             }
             DatabaseType::Xugu => {
                 format!("xugu://{}:{}@{host}:{port}{db_part}", username, password)

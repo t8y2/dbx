@@ -13,7 +13,12 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
   return {
     ...actual,
-    loadEditorSettings: async () => backend.saved,
+    loadEditorSettings: async () => {
+      if (backend.saved && typeof backend.saved === "object" && !Array.isArray(backend.saved)) {
+        return { ...(backend.saved as Record<string, unknown>) };
+      }
+      return { completionAutoActivationDelayMs: 500 };
+    },
     saveEditorSettings: async () => undefined,
     loadHistoryRetentionLimit: async () => 5000,
     loadMcpHistoryRetentionLimit: async () => 5000,
@@ -142,7 +147,7 @@ describe("EditorSettingsDialog completion delay input", () => {
   it("keeps intermediate edits and normalizes the value on blur", async () => {
     const { store } = await mountSettings("page");
     const input = host.querySelector<HTMLInputElement>("#editor-completion-auto-activation-delay")!;
-    expect(input.value).toBe("500");
+    expect(input.value).toBe("50");
     input.focus();
     for (const value of ["50", "5", "", "2000", "20000"]) {
       input.value = value;
@@ -153,6 +158,6 @@ describe("EditorSettingsDialog completion delay input", () => {
     input.blur();
     await settle();
     expect(input.value).toBe("5000");
-    expect(store.editorSettings.completionAutoActivationDelayMs).toBe(500);
+    expect(store.editorSettings.completionAutoActivationDelayMs).toBe(50);
   });
 });

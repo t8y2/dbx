@@ -304,7 +304,9 @@ const informixCapabilities = capabilities({
 
 const sapHanaCapabilities = capabilities({
   dialect: "oracle",
+  createTable: true,
   addColumn: true,
+  addPrimaryKey: true,
   dropColumn: true,
   renameColumn: true,
   alterExistingColumn: true,
@@ -378,6 +380,11 @@ const questdbCapabilities = capabilities({
   foreignKey: false,
 });
 
+const cnosdbCapabilities = capabilities({
+  dialect: "postgres",
+  createTable: true,
+});
+
 const firebirdCapabilities = capabilities({
   ...postgresCapabilities,
   foreignKey: false,
@@ -397,6 +404,7 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   kwdb: postgresCapabilities,
   opengauss: postgresCapabilities,
   questdb: questdbCapabilities,
+  cnosdb: cnosdbCapabilities,
   redshift: redshiftCapabilities,
   vertica: redshiftCapabilities,
   highgo: postgresCapabilities,

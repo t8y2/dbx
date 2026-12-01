@@ -493,6 +493,7 @@ macro_rules! agent_connection_pool_database_type {
             | DatabaseType::Sundb
             | DatabaseType::Oscar
             | DatabaseType::Tdengine
+            | DatabaseType::Cnosdb
             | DatabaseType::Xugu
             | DatabaseType::Iotdb
             | DatabaseType::Etcd
@@ -579,6 +580,9 @@ pub struct AppState {
     /// PostgreSQL TLS cancel context, keyed by pool_key.
     /// Used to reconstruct a TLS connector compatible with the original connection when cancelling.
     postgres_cancel_contexts: Arc<RwLock<HashMap<String, db::postgres::PostgresCancelContext>>>,
+    /// Probed Greenplum server capabilities, keyed by pool_key and cleared
+    /// alongside the pool so reconnects always re-discover the target server.
+    greenplum_capabilities: Arc<RwLock<HashMap<String, db::greenplum::GreenplumCapabilities>>>,
     /// Pool keys whose tab-scoped MySQL connection holds a transaction the user
     /// opened explicitly and DBX deliberately kept open
     /// (`preserve_explicit_transaction`). Keeping it here — not on the driver
@@ -898,6 +902,17 @@ enum ConnectionTransportRoute {
         password: String,
         database: Option<String>,
     },
+    /// Same shape as [`ConnectionTransportRoute::Navicat`], speaking SQLyog's
+    /// `SQLyogTunnel.php` XML protocol instead.
+    Sqlyog {
+        url: String,
+        connect_timeout_secs: u64,
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+        database: Option<String>,
+    },
     HttpClientProxy {
         host: String,
         port: u16,
@@ -1086,6 +1101,7 @@ struct PoolRoutingControl {
     connections: Arc<RwLock<ConnectionPoolRegistry>>,
     pool_activity: Arc<RwLock<HashMap<String, PoolActivity>>>,
     postgres_cancel_contexts: Arc<RwLock<HashMap<String, db::postgres::PostgresCancelContext>>>,
+    greenplum_capabilities: Arc<RwLock<HashMap<String, db::greenplum::GreenplumCapabilities>>>,
     /// The same set as [`AppState::mysql_preserved_transactions`]. Every detach
     /// path (including `ClientSessionPoolCleanupGuard`'s `Drop`, which never
     /// reaches `AppState`) has to clear the marker together with the pool:
@@ -1249,10 +1265,12 @@ impl PoolRoutingControl {
         {
             let mut activity = self.pool_activity.write().await;
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
+            let mut greenplum_caps = self.greenplum_capabilities.write().await;
             let mut preserved = self.mysql_preserved_transactions.write().await;
             for (key, _) in &removed {
                 activity.remove(key);
                 cancel_contexts.remove(key);
+                greenplum_caps.remove(key);
                 preserved.remove(key);
             }
         }
@@ -2087,6 +2105,7 @@ impl AppState {
             connections: self.connections.clone(),
             pool_activity: self.pool_activity.clone(),
             postgres_cancel_contexts: self.postgres_cancel_contexts.clone(),
+            greenplum_capabilities: self.greenplum_capabilities.clone(),
             mysql_preserved_transactions: self.mysql_preserved_transactions.clone(),
             task_supervisor: self.task_supervisor.clone(),
         }
@@ -2279,6 +2298,7 @@ impl AppState {
             duckdb_worker_max_processes: AtomicUsize::new(DUCKDB_WORKER_MAX_PROCESSES_DEFAULT),
             honor_fixed_ssh_local_ports: AtomicBool::new(false),
             postgres_cancel_contexts: Arc::new(RwLock::new(HashMap::new())),
+            greenplum_capabilities: Arc::new(RwLock::new(HashMap::new())),
             mysql_preserved_transactions: Arc::new(RwLock::new(HashSet::new())),
             mysql_client_sessions: RwLock::new(HashMap::new()),
             transaction_sessions: Arc::new(RwLock::new(HashMap::new())),
@@ -2597,7 +2617,7 @@ impl AppState {
         }
 
         // A static tunnel has already chosen the TCP port, even if it is 1433.
-        db::sqlserver::connect_with_port_explicit(
+        db::sqlserver::connect_with_port_explicit_and_init_script(
             host,
             port,
             config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
@@ -2605,6 +2625,7 @@ impl AppState {
             &config.password,
             config.database.as_deref(),
             config.url_params.as_deref(),
+            config.init_script.as_deref(),
             connect_timeout,
         )
         .await?;
@@ -2638,7 +2659,7 @@ impl AppState {
             return Ok(PoolKind::agent(client));
         }
 
-        let client = db::sqlserver::connect_with_port_explicit(
+        let client = db::sqlserver::connect_with_port_explicit_and_init_script(
             host,
             port,
             config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
@@ -2646,6 +2667,7 @@ impl AppState {
             &config.password,
             config.database.as_deref(),
             config.url_params.as_deref(),
+            config.init_script.as_deref(),
             connect_timeout,
         )
         .await?;
@@ -3198,6 +3220,36 @@ impl AppState {
     /// Get the PostgreSQL TLS cancel context (used to reconstruct the TLS connector when cancelling a query).
     pub async fn get_postgres_cancel_context(&self, pool_key: &str) -> Option<db::postgres::PostgresCancelContext> {
         self.postgres_cancel_contexts.read().await.get(pool_key).cloned()
+    }
+
+    /// Resolves cached Greenplum capabilities for a native PostgreSQL pool.
+    /// Plain PostgreSQL, Cloudberry, OpenTenBase, and other PG-protocol engines
+    /// return `None` without altering their existing routing.
+    pub(crate) async fn greenplum_capabilities_for_pool(
+        &self,
+        pool_key: &str,
+        pool: &deadpool_postgres::Pool,
+        config: Option<&ConnectionConfig>,
+    ) -> Option<db::greenplum::GreenplumCapabilities> {
+        if let Some(config) = config {
+            if db::greenplum::is_known_non_greenplum_config(config) {
+                return None;
+            }
+        }
+        if let Some(cached) = self.greenplum_capabilities.read().await.get(pool_key).cloned() {
+            return cached.is_greenplum.then_some(cached);
+        }
+        match db::greenplum::probe_capabilities(pool).await {
+            Ok(caps) => {
+                let matched = caps.is_greenplum.then(|| caps.clone());
+                self.greenplum_capabilities.write().await.insert(pool_key.to_string(), caps);
+                matched
+            }
+            Err(error) => {
+                log::debug!("[greenplum][probe-fallback] pool_key={pool_key} error={error}");
+                None
+            }
+        }
     }
 
     pub fn pool_activity_touch(&self, pool_key: &str) -> PoolActivityTouch {
@@ -3794,7 +3846,10 @@ impl AppState {
                     mysql_pool_max_connections,
                 )
                 .await?;
-                if matches!(&transport_stamp.plan.route, ConnectionTransportRoute::Navicat { .. }) {
+                if matches!(
+                    &transport_stamp.plan.route,
+                    ConnectionTransportRoute::Navicat { .. } | ConnectionTransportRoute::Sqlyog { .. }
+                ) {
                     pool.set_stateless_http_tunnel();
                 }
                 PoolKind::Mysql(pool, mode)
@@ -4831,27 +4886,29 @@ impl AppState {
             config.host,
             config.port
         );
-        let navicat_layer = transport_layers.iter().enumerate().find_map(|(index, layer)| match layer {
-            TransportLayerConfig::HttpTunnel(http)
-                if http.protocol == crate::models::connection::HttpTunnelProtocol::NavicatMysql =>
-            {
-                Some(index)
-            }
+        // Navicat- and SQLyog-compatible MySQL HTTP tunnels carry the account in
+        // every request and need the connection's own MySQL host and credentials.
+        let mysql_http_tunnel = transport_layers.iter().enumerate().find_map(|(index, layer)| match layer {
+            TransportLayerConfig::HttpTunnel(http) => match http.protocol {
+                crate::models::connection::HttpTunnelProtocol::NavicatMysql => Some((index, "Navicat")),
+                crate::models::connection::HttpTunnelProtocol::SqlyogMysql => Some((index, "SQLyog")),
+                crate::models::connection::HttpTunnelProtocol::DbxTcp => None,
+            },
             _ => None,
         });
-        if let Some(index) = navicat_layer {
+        if let Some((index, product)) = mysql_http_tunnel {
             if config.db_type != DatabaseType::Mysql {
-                return Err("Navicat HTTP tunnel protocol is only supported for MySQL connections.".to_string());
+                return Err(format!("{product} HTTP tunnel protocol is only supported for MySQL connections."));
             }
             if index != 0 || transport_layers.len() != 1 {
-                return Err("Navicat MySQL HTTP tunnel must be the only transport layer.".to_string());
+                return Err(format!("{product} MySQL HTTP tunnel must be the only transport layer."));
             }
             if config.ssl
                 || !config.ca_cert_path.is_empty()
                 || !config.client_cert_path.is_empty()
                 || !config.client_key_path.is_empty()
             {
-                return Err("Navicat MySQL HTTP tunnel does not support MySQL TLS settings. Disable MySQL SSL or remove the TLS certificate paths.".to_string());
+                return Err(format!("{product} MySQL HTTP tunnel does not support MySQL TLS settings. Disable MySQL SSL or remove the TLS certificate paths."));
             }
         }
         let agent_env = self.agent_launch_env(config).await;
@@ -4890,12 +4947,9 @@ impl AppState {
             });
         }
         if let Some(TransportLayerConfig::HttpTunnel(http)) = transport_layers.first() {
-            if http.protocol == crate::models::connection::HttpTunnelProtocol::NavicatMysql {
-                return Ok(ConnectionTransportPlan {
-                    source_profile_ids,
-                    agent_env,
-                    layers: ResolvedTransportLayers::resolve(&[])?,
-                    route: ConnectionTransportRoute::Navicat {
+            let route = match http.protocol {
+                crate::models::connection::HttpTunnelProtocol::NavicatMysql => {
+                    Some(ConnectionTransportRoute::Navicat {
                         url: http.url.clone(),
                         connect_timeout_secs: http.connect_timeout_secs,
                         host: config.host.clone(),
@@ -4903,7 +4957,25 @@ impl AppState {
                         username: config.username.clone(),
                         password: config.password.clone(),
                         database: config.database.clone(),
-                    },
+                    })
+                }
+                crate::models::connection::HttpTunnelProtocol::SqlyogMysql => Some(ConnectionTransportRoute::Sqlyog {
+                    url: http.url.clone(),
+                    connect_timeout_secs: http.connect_timeout_secs,
+                    host: config.host.clone(),
+                    port: config.port,
+                    username: config.username.clone(),
+                    password: config.password.clone(),
+                    database: config.database.clone(),
+                }),
+                crate::models::connection::HttpTunnelProtocol::DbxTcp => None,
+            };
+            if let Some(route) = route {
+                return Ok(ConnectionTransportPlan {
+                    source_profile_ids,
+                    agent_env,
+                    layers: ResolvedTransportLayers::resolve(&[])?,
+                    route,
                 });
             }
         }
@@ -5108,6 +5180,30 @@ impl AppState {
                 let local_port = self
                     .http_tunnels
                     .start_navicat_mysql_tunnel(
+                        connection_id,
+                        url,
+                        *connect_timeout_secs,
+                        host,
+                        *port,
+                        username,
+                        password,
+                        database.as_deref(),
+                    )
+                    .await?;
+                Ok(ConnectionEndpoint::direct("127.0.0.1".to_owned(), local_port))
+            }
+            ConnectionTransportRoute::Sqlyog {
+                url,
+                connect_timeout_secs,
+                host,
+                port,
+                username,
+                password,
+                database,
+            } => {
+                let local_port = self
+                    .http_tunnels
+                    .start_sqlyog_mysql_tunnel(
                         connection_id,
                         url,
                         *connect_timeout_secs,
@@ -6244,6 +6340,7 @@ impl AppState {
         };
 
         self.postgres_cancel_contexts.write().await.remove(pool_key);
+        self.greenplum_capabilities.write().await.remove(pool_key);
         routing.close_pool_with_timeout(pool_key.to_string(), removed).await;
         #[cfg(test)]
         if let Some((ready, resume)) =
@@ -6331,6 +6428,7 @@ impl AppState {
             self.stop_keepalive_task(&pool_key).await;
             self.pool_activity.write().await.remove(&pool_key);
             self.postgres_cancel_contexts.write().await.remove(&pool_key);
+            self.greenplum_capabilities.write().await.remove(&pool_key);
             let removed = self.connections.write().await.remove(&pool_key);
             if let Some(pool) = removed {
                 self.pool_routing_control().close_pool_with_timeout(pool_key.clone(), pool).await;
@@ -6563,6 +6661,7 @@ impl AppState {
         self.stop_keepalive_task(&pool_key).await;
         self.pool_activity.write().await.remove(&pool_key);
         self.postgres_cancel_contexts.write().await.remove(&pool_key);
+        self.greenplum_capabilities.write().await.remove(&pool_key);
         self.mysql_preserved_transactions.write().await.remove(&pool_key);
         self.mysql_client_sessions.write().await.remove(&pool_key);
         let removed = self.update_connection_pools(|connections| connections.remove(&pool_key)).await;
@@ -6716,6 +6815,7 @@ impl AppState {
         self.stop_keepalive_task(pool_key).await;
         self.pool_activity.write().await.remove(pool_key);
         self.postgres_cancel_contexts.write().await.remove(pool_key);
+        self.greenplum_capabilities.write().await.remove(pool_key);
         self.mysql_preserved_transactions.write().await.remove(pool_key);
         let removed = self.connections.write().await.remove(pool_key);
         if let Some(pool) = removed {
@@ -6791,6 +6891,7 @@ impl AppState {
 
         self.pool_activity.write().await.remove(pool_key);
         self.postgres_cancel_contexts.write().await.remove(pool_key);
+        self.greenplum_capabilities.write().await.remove(pool_key);
         match close_reclaimed_agent_pool(pool).await {
             Ok(()) => true,
             Err((PoolKind::Agent(client), error)) if should_replace_agent_runtime(&error) => {
@@ -6929,9 +7030,11 @@ impl AppState {
         {
             let mut activity = self.pool_activity.write().await;
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
+            let mut greenplum_caps = self.greenplum_capabilities.write().await;
             for key in &keys_to_remove {
                 activity.remove(key);
                 cancel_contexts.remove(key);
+                greenplum_caps.remove(key);
             }
         }
         let mut conns = self.connections.write().await;
@@ -8067,6 +8170,7 @@ impl AppState {
         self.pool_activity.write().await.clear();
         self.session_credentials.clear_pool_owners();
         self.postgres_cancel_contexts.write().await.clear();
+        self.greenplum_capabilities.write().await.clear();
         self.draining_pools.lock().unwrap_or_else(|error| error.into_inner()).clear();
         self.metadata_gates.lock().await.clear();
         self.connections.write().await.drain().collect()
@@ -8114,9 +8218,11 @@ impl AppState {
         {
             let mut activity = self.pool_activity.write().await;
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
+            let mut greenplum_caps = self.greenplum_capabilities.write().await;
             for key in &keys_to_remove {
                 activity.remove(key);
                 cancel_contexts.remove(key);
+                greenplum_caps.remove(key);
             }
         }
         self.session_credentials.remove_pool_owners(&keys_to_remove);
@@ -8148,9 +8254,11 @@ impl AppState {
         {
             let mut activity = self.pool_activity.write().await;
             let mut cancel_contexts = self.postgres_cancel_contexts.write().await;
+            let mut greenplum_caps = self.greenplum_capabilities.write().await;
             for key in &keys_to_remove {
                 activity.remove(key);
                 cancel_contexts.remove(key);
+                greenplum_caps.remove(key);
             }
         }
         let mut conns = self.connections.write().await;

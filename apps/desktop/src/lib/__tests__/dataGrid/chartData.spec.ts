@@ -56,6 +56,27 @@ describe("chartData", () => {
       expect(toChartTimestamp(1700000000000)).toBe(1700000000000);
       expect(toChartTimestamp(1700000000000000)).toBe(1700000000000);
       expect(toChartTimestamp(1700000000000000000)).toBe(1700000000000);
+      // 2000-01-01T00:00:00Z used to be rejected by the old 1e9 threshold.
+      expect(toChartTimestamp(946684800)).toBe(946684800000);
+    });
+
+    it("parses numeric strings as epoch timestamps", () => {
+      expect(toChartTimestamp("1700000000")).toBe(1700000000000);
+      expect(toChartTimestamp(" 946684800 ")).toBe(946684800000);
+      expect(toChartTimestamp("1700000000000")).toBe(1700000000000);
+    });
+
+    it("honors an explicit timestamp unit for ambiguous values", () => {
+      expect(toChartTimestamp("946684800", "s")).toBe(946684800000);
+      expect(toChartTimestamp(1700000000000, "ms")).toBe(1700000000000);
+      expect(toChartTimestamp("1700000000000123", "us")).toBeCloseTo(1700000000000 + 0.123, 3);
+      expect(toChartTimestamp("1700000000000123456", "ns")).toBeCloseTo(1700000000000 + 0.123456, 3);
+    });
+
+    it("preserves sub-millisecond precision from ISO strings and fine-grained epochs", () => {
+      expect(toChartTimestamp("2026-11-25T10:00:00.123456Z")).toBeCloseTo(Date.parse("2026-11-25T10:00:00.123Z") + 0.456, 3);
+      expect(toChartTimestamp(1700000000000123)).toBeCloseTo(1700000000000 + 0.123, 3);
+      expect(toChartTimestamp("1700000000000123456")).toBeCloseTo(1700000000000 + 0.123456, 3);
     });
 
     it("rejects values that are not timestamps", () => {
@@ -183,7 +204,7 @@ describe("chartData", () => {
       });
     });
 
-    it("builds a time axis with [timestamp, value] pairs when X is a time column", () => {
+    it("builds a time axis with [timestamp, value] pairs when the user selects time", () => {
       const timed = result(
         ["time", "usage", "idle"],
         [
@@ -196,6 +217,7 @@ describe("chartData", () => {
         chartType: "line",
         xColumnIndex: 0,
         yColumnIndexes: [1, 2],
+        xAxisType: "time",
       });
 
       expect(option?.xAxis).toMatchObject({ type: "time" });
@@ -233,7 +255,7 @@ describe("chartData", () => {
           ["2026-11-25T14:06:00Z", 5],
         ],
       );
-      const option = buildQueryChartOption(timed, { chartType: "line", xColumnIndex: 0, yColumnIndexes: [1] });
+      const option = buildQueryChartOption(timed, { chartType: "line", xColumnIndex: 0, yColumnIndexes: [1], xAxisType: "time" });
       expect(option?.xAxis).toMatchObject({ type: "time" });
       expect(option?.series[0].smooth).toBe(false);
 
@@ -327,7 +349,7 @@ describe("chartData", () => {
       expect(linearAxis?.yAxis).toMatchObject({ type: "value" });
     });
 
-    it("uses time axis for numeric epoch X column", () => {
+    it("uses time axis for numeric epoch X column when selected", () => {
       const timed = result(
         ["ts", "value"],
         [
@@ -335,7 +357,7 @@ describe("chartData", () => {
           [1700000300, 2],
         ],
       );
-      const option = buildQueryChartOption(timed, { chartType: "line", xColumnIndex: 0, yColumnIndexes: [1] });
+      const option = buildQueryChartOption(timed, { chartType: "line", xColumnIndex: 0, yColumnIndexes: [1], xAxisType: "time" });
       expect(option?.xAxis).toMatchObject({ type: "time" });
       expect(option?.series[0].data).toEqual([
         [1700000000000, 1],
@@ -374,17 +396,82 @@ describe("chartData", () => {
       expect(option?.series[0].data).toEqual([10, 20]);
     });
 
-    it("auto mode falls back to category when X column has mixed time values", () => {
+    it("does not infer a time axis: timestamp-like values stay categorical by default", () => {
       const timed = result(
         ["time", "value"],
         [
           ["2026-11-25T10:00:00Z", 10],
-          ["not-a-time", 20],
+          ["2026-11-25T10:30:00Z", 20],
         ],
       );
-      const auto = buildQueryChartOption(timed, { chartType: "line", xColumnIndex: 0, yColumnIndexes: [1] });
-      expect(auto?.xAxis).toMatchObject({ type: "category" });
-      expect(auto?.series[0].data).toEqual([10, 20]);
+      const option = buildQueryChartOption(timed, { chartType: "line", xColumnIndex: 0, yColumnIndexes: [1] });
+      expect(option?.xAxis).toMatchObject({ type: "category", data: ["2026-11-25T10:00:00Z", "2026-11-25T10:30:00Z"] });
+      expect(option?.series[0].data).toEqual([10, 20]);
+    });
+
+    it("keeps numeric-string epoch rows when the user selects a time axis", () => {
+      const timed = result(
+        ["ts", "value"],
+        [
+          ["1700000000", 1],
+          ["946684800", 2],
+        ],
+      );
+      const option = buildQueryChartOption(timed, { chartType: "line", xColumnIndex: 0, yColumnIndexes: [1], xAxisType: "time" });
+      expect(option?.series[0].data).toEqual([
+        [1700000000000, 1],
+        [946684800000, 2],
+      ]);
+    });
+
+    it("applies an explicit timestamp unit to the selected time axis", () => {
+      const timed = result(
+        ["ts", "value"],
+        [
+          ["1700000000000123", 1],
+          ["1700000000000456", 2],
+        ],
+      );
+      const option = buildQueryChartOption(timed, {
+        chartType: "line",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+        xAxisType: "time",
+        timestampUnit: "us",
+      });
+      const data = option?.series[0].data as [number, number][];
+      expect(data[0][0]).toBeCloseTo(1700000000000.123, 3);
+      expect(data[1][0]).toBeCloseTo(1700000000000.456, 3);
+      expect(data[1][0]).toBeGreaterThan(data[0][0]);
+    });
+
+    it("draws a step line and disables smoothing when requested", () => {
+      const stepped = buildQueryChartOption(testResult, {
+        chartType: "line",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+        stepLine: true,
+        smooth: true,
+      });
+      expect(stepped?.series[0]).toMatchObject({ type: "line", step: "end", smooth: false });
+
+      const straight = buildQueryChartOption(testResult, {
+        chartType: "line",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+        stepLine: false,
+      });
+      expect(straight?.series[0]).not.toHaveProperty("step");
+    });
+
+    it("does not add a step setting to bar series", () => {
+      const option = buildQueryChartOption(testResult, {
+        chartType: "bar",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+        stepLine: true,
+      });
+      expect(option?.series[0]).not.toHaveProperty("step");
     });
 
     it("pie chart keeps string category labels even when X is a time column", () => {

@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import type { QueryResult } from "@/types/database";
 import { useTheme } from "@/composables/useTheme";
-import { axisColumnLabel, chartableColumnIndexes, buildQueryChartOption, type ChartType, type XAxisType, type YAxisType } from "@/lib/dataGrid/chartData";
+import { axisColumnLabel, chartableColumnIndexes, buildQueryChartOption, type ChartType, type TimestampUnit, type XAxisType, type YAxisType } from "@/lib/dataGrid/chartData";
 
 use([CanvasRenderer, LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent]);
 
@@ -27,6 +27,8 @@ const { isDark } = useTheme();
 
 const QUERY_CHART_SHOW_LABELS_KEY = "dbx-query-chart-show-labels";
 const QUERY_CHART_SHOW_SYMBOL_KEY = "dbx-query-chart-show-symbol";
+const QUERY_CHART_TIMESTAMP_UNIT_KEY = "dbx-query-chart-timestamp-unit";
+const QUERY_CHART_STEP_LINE_KEY = "dbx-query-chart-step-line";
 
 function readShowLabelsPreference(): boolean {
   try {
@@ -45,6 +47,25 @@ function readShowSymbolPreference(): boolean {
   }
 }
 
+const TIMESTAMP_UNITS: TimestampUnit[] = ["auto", "s", "ms", "us", "ns"];
+
+function readTimestampUnitPreference(): TimestampUnit {
+  try {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem(QUERY_CHART_TIMESTAMP_UNIT_KEY) : null;
+    return saved && TIMESTAMP_UNITS.includes(saved as TimestampUnit) ? (saved as TimestampUnit) : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+function readStepLinePreference(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(QUERY_CHART_STEP_LINE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
 const chartType = ref<ChartType>("bar");
 // Keep data shapes explicit: no silent auto-detection. The user picks the
 // axis that matches what the data actually means.
@@ -57,6 +78,8 @@ const yColumnIndexes = ref<number[]>([]);
 const columnsAsXAxis = ref(false);
 const showLabels = ref(readShowLabelsPreference());
 const showSymbol = ref(readShowSymbolPreference());
+const timestampUnit = ref<TimestampUnit>(readTimestampUnitPreference());
+const stepLine = ref(readStepLinePreference());
 
 watch(showLabels, (val) => {
   try {
@@ -69,6 +92,22 @@ watch(showLabels, (val) => {
 watch(showSymbol, (val) => {
   try {
     localStorage.setItem(QUERY_CHART_SHOW_SYMBOL_KEY, String(val));
+  } catch {
+    // ignore
+  }
+});
+
+watch(timestampUnit, (val) => {
+  try {
+    localStorage.setItem(QUERY_CHART_TIMESTAMP_UNIT_KEY, val);
+  } catch {
+    // ignore
+  }
+});
+
+watch(stepLine, (val) => {
+  try {
+    localStorage.setItem(QUERY_CHART_STEP_LINE_KEY, String(val));
   } catch {
     // ignore
   }
@@ -92,13 +131,25 @@ const xColumnValue = computed({
 const xAxisTypeValue = computed({
   get: () => xAxisType.value,
   set: (value: string) => {
-    if (value === "auto" || value === "category" || value === "time") xAxisType.value = value;
+    if (value === "category" || value === "time") xAxisType.value = value;
   },
 });
 const xAxisTypeOptions: { value: XAxisType; labelKey: string }[] = [
-  { value: "auto", labelKey: "chart.xAxisAuto" },
   { value: "category", labelKey: "chart.xAxisCategory" },
   { value: "time", labelKey: "chart.xAxisTime" },
+];
+const timestampUnitValue = computed({
+  get: () => timestampUnit.value,
+  set: (value: string) => {
+    if (TIMESTAMP_UNITS.includes(value as TimestampUnit)) timestampUnit.value = value as TimestampUnit;
+  },
+});
+const timestampUnitOptions: { value: TimestampUnit; labelKey: string }[] = [
+  { value: "auto", labelKey: "chart.timestampUnitAuto" },
+  { value: "s", labelKey: "chart.timestampUnitSecond" },
+  { value: "ms", labelKey: "chart.timestampUnitMillisecond" },
+  { value: "us", labelKey: "chart.timestampUnitMicrosecond" },
+  { value: "ns", labelKey: "chart.timestampUnitNanosecond" },
 ];
 const yAxisTypeValue = computed({
   get: () => yAxisType.value,
@@ -110,9 +161,11 @@ const yAxisTypeOptions: { value: YAxisType; labelKey: string }[] = [
   { value: "value", labelKey: "chart.yAxisValue" },
   { value: "log", labelKey: "chart.yAxisLog" },
 ];
+// The single-row column mode plots column names, so it is always categorical.
+const effectiveXAxisType = computed<XAxisType>(() => (plotColumns.value ? "category" : xAxisType.value));
 // null = let buildQueryChartOption decide (straight on time axes, smooth on category axes).
-// Once the user flips the switch it becomes an explicit choice.
-const effectiveSmooth = computed(() => smoothOverride.value ?? (chartType.value === "line" && xAxisType.value !== "time"));
+// Steps and smoothing are mutually exclusive, so the switch follows that too.
+const effectiveSmooth = computed(() => (stepLine.value ? false : (smoothOverride.value ?? (chartType.value === "line" && effectiveXAxisType.value === "category"))));
 const smoothValue = computed({
   get: () => effectiveSmooth.value,
   set: (value: boolean) => {
@@ -155,10 +208,12 @@ const chartOption = computed(() => {
     yColumnIndexes: yColumnIndexes.value,
     showLabels: showLabels.value,
     isDark: isDark.value,
-    xAxisType: xAxisType.value,
+    xAxisType: effectiveXAxisType.value,
     yAxisType: yAxisType.value,
+    timestampUnit: timestampUnit.value,
     smooth: smoothOverride.value ?? undefined,
     showSymbol: showSymbol.value,
+    stepLine: stepLine.value,
   };
   if (!plotColumns.value) return buildQueryChartOption(props.result, config);
 
@@ -260,7 +315,7 @@ const hasData = computed(() => props.result.rows.length > 0 && numericColumnInde
         <div class="flex flex-col gap-4 py-2">
           <div class="flex items-center justify-between gap-3">
             <span class="text-xs text-muted-foreground">{{ t("chart.xAxisType") }}</span>
-            <Select v-model="xAxisTypeValue">
+            <Select v-model="xAxisTypeValue" :disabled="plotColumns">
               <SelectTrigger class="h-8 w-32" data-testid="query-chart-x-axis-type">
                 <SelectValue />
               </SelectTrigger>
@@ -269,6 +324,19 @@ const hasData = computed(() => props.result.rows.length > 0 && numericColumnInde
               </SelectContent>
             </Select>
           </div>
+          <p v-if="plotColumns" class="text-[11px] text-muted-foreground" data-testid="query-chart-columns-axis-hint">{{ t("chart.columnsAsXAxisCategoryHint") }}</p>
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-xs text-muted-foreground">{{ t("chart.timestampUnit") }}</span>
+            <Select v-model="timestampUnitValue">
+              <SelectTrigger class="h-8 w-32" data-testid="query-chart-timestamp-unit">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem v-for="unit in timestampUnitOptions" :key="unit.value" :value="unit.value">{{ t(unit.labelKey) }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <p class="text-[11px] leading-relaxed text-muted-foreground" data-testid="query-chart-time-precision-hint">{{ t("chart.timePrecisionHint") }}</p>
           <div class="flex items-center justify-between gap-3">
             <span class="text-xs text-muted-foreground">{{ t("chart.yAxisType") }}</span>
             <Select v-model="yAxisTypeValue">
@@ -282,7 +350,11 @@ const hasData = computed(() => props.result.rows.length > 0 && numericColumnInde
           </div>
           <div class="flex items-center justify-between gap-3">
             <span class="text-xs text-muted-foreground">{{ t("chart.smooth") }}</span>
-            <Switch v-model="smoothValue" data-testid="query-chart-smooth" />
+            <Switch v-model="smoothValue" :disabled="stepLine" data-testid="query-chart-smooth" />
+          </div>
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-xs text-muted-foreground">{{ t("chart.stepLine") }}</span>
+            <Switch v-model="stepLine" data-testid="query-chart-step-line" />
           </div>
           <div class="flex items-center justify-between gap-3">
             <span class="text-xs text-muted-foreground">{{ t("chart.showSymbol") }}</span>

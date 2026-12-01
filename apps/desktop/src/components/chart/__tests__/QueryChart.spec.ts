@@ -63,6 +63,32 @@ describe("QueryChart", () => {
     localStorage.clear();
   });
 
+  async function openSettings() {
+    (container!.querySelector('[data-testid="query-chart-settings-btn"]') as HTMLButtonElement).click();
+    await nextTick();
+  }
+
+  async function flush() {
+    await nextTick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await nextTick();
+  }
+
+  async function openSelect(triggerTestId: string) {
+    const trigger = document.querySelector(`[data-testid="${triggerTestId}"]`) as HTMLElement;
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    await flush();
+  }
+
+  async function chooseSelectOption(triggerTestId: string, optionText: string) {
+    await openSelect(triggerTestId);
+    const option = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).find((item) => item.textContent?.trim() === optionText);
+    expect(option).not.toBeNull();
+    option!.focus();
+    option!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await flush();
+  }
+
   it("toggles showLabels from the settings dialog and updates chart option", async () => {
     app = createApp(QueryChart, { result: createQueryResult() });
     app.mount(container!);
@@ -129,9 +155,80 @@ describe("QueryChart", () => {
     await nextTick();
 
     expect(document.querySelector('[data-testid="query-chart-settings-dialog"]')).not.toBeNull();
-    for (const testId of ["query-chart-x-axis-type", "query-chart-y-axis-type", "query-chart-smooth", "query-chart-show-symbol", "query-chart-show-labels"]) {
+    for (const testId of ["query-chart-x-axis-type", "query-chart-y-axis-type", "query-chart-timestamp-unit", "query-chart-smooth", "query-chart-step-line", "query-chart-show-symbol", "query-chart-show-labels", "query-chart-time-precision-hint"]) {
       expect(document.querySelector(`[data-testid="${testId}"]`)).not.toBeNull();
     }
+  });
+
+  it("offers only category and time axis types in the settings dialog", async () => {
+    app = createApp(QueryChart, { result: createQueryResult() });
+    app.mount(container!);
+    await nextTick();
+    await openSettings();
+
+    await openSelect("query-chart-x-axis-type");
+    const options = Array.from(document.querySelectorAll<HTMLElement>('[role="option"]')).map((item) => item.textContent?.trim());
+    expect(options).toEqual(["chart.xAxisCategory", "chart.xAxisTime"]);
+  });
+
+  it("draws a step line from the settings dialog", async () => {
+    app = createApp(QueryChart, { result: createQueryResult() });
+    app.mount(container!);
+    await nextTick();
+    const lineButton = Array.from(container!.querySelectorAll("button")).find((btn) => btn.textContent?.includes("chart.line")) as HTMLButtonElement;
+    lineButton.click();
+    await nextTick();
+    await openSettings();
+
+    const vchart = container!.querySelector("[data-chart-option]") as HTMLDivElement;
+    let option = JSON.parse(vchart.getAttribute("data-chart-option") || "{}");
+    expect(option.series[0]).not.toHaveProperty("step");
+
+    const stepSwitch = document.querySelector('[data-testid="query-chart-step-line"]') as HTMLElement;
+    stepSwitch.click();
+    await nextTick();
+
+    option = JSON.parse(vchart.getAttribute("data-chart-option") || "{}");
+    expect(option.series[0].step).toBe("end");
+    expect(option.series[0].smooth).toBe(false);
+
+    stepSwitch.click();
+    await nextTick();
+    option = JSON.parse(vchart.getAttribute("data-chart-option") || "{}");
+    expect(option.series[0]).not.toHaveProperty("step");
+  });
+
+  it("keeps a category axis when columns are plotted as X even after selecting time", async () => {
+    const singleRow: QueryResult = {
+      columns: ["item", "mar", "jan", "feb"],
+      rows: [["A", 9, 3, 6]],
+      affected_rows: 1,
+      execution_time_ms: 5,
+    };
+    app = createApp(QueryChart, { result: singleRow });
+    app.mount(container!);
+    await nextTick();
+
+    const lineButton = Array.from(container!.querySelectorAll("button")).find((btn) => btn.textContent?.trim() === "chart.line") as HTMLButtonElement;
+    lineButton.click();
+    await nextTick();
+    await openSettings();
+    await chooseSelectOption("query-chart-x-axis-type", "chart.xAxisTime");
+
+    const vchart = container!.querySelector("[data-chart-option]") as HTMLDivElement;
+    let option = JSON.parse(vchart.getAttribute("data-chart-option") || "{}");
+    expect(option.xAxis.type).toBe("time");
+
+    // Close the dialog, then enable the single-row column mode.
+    (container!.querySelector('[data-testid="query-chart-settings-btn"]') as HTMLButtonElement).click();
+    await nextTick();
+    const columnsButton = Array.from(container!.querySelectorAll("button")).find((btn) => btn.textContent?.trim() === "chart.columnsAsXAxis") as HTMLButtonElement;
+    columnsButton.click();
+    await nextTick();
+
+    option = JSON.parse(vchart.getAttribute("data-chart-option") || "{}");
+    expect(option.xAxis.type).toBe("category");
+    expect(option.xAxis.data).toEqual(["mar"]);
   });
 
   it("draws no point symbols by default and toggles them from the settings dialog", async () => {
@@ -185,6 +282,31 @@ describe("QueryChart", () => {
 
     option = JSON.parse(vchart.getAttribute("data-chart-option") || "{}");
     expect(option.series[0].smooth).toBe(false);
+  });
+
+  it("applies the timestamp unit from the settings dialog to a time axis", async () => {
+    app = createApp(QueryChart, {
+      result: {
+        columns: ["ts", "value"],
+        rows: [
+          ["1700000000000123", 1],
+          ["1700000000000456", 2],
+        ],
+        affected_rows: 2,
+        execution_time_ms: 1,
+      },
+    });
+    app.mount(container!);
+    await nextTick();
+    await openSettings();
+    await chooseSelectOption("query-chart-x-axis-type", "chart.xAxisTime");
+    await chooseSelectOption("query-chart-timestamp-unit", "chart.timestampUnitMicrosecond");
+
+    const vchart = container!.querySelector("[data-chart-option]") as HTMLDivElement;
+    const option = JSON.parse(vchart.getAttribute("data-chart-option") || "{}");
+    expect(option.xAxis.type).toBe("time");
+    expect(option.series[0].data[0][0]).toBeCloseTo(1700000000000.123, 3);
+    expect(option.series[0].data[1][0]).toBeCloseTo(1700000000000.456, 3);
   });
 
   it("initializes showLabels from localStorage if previously enabled", async () => {

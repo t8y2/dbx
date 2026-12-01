@@ -20,40 +20,82 @@ export function chartableColumnIndexes(result: QueryResult): number[] {
 }
 
 /**
- * Parse a cell value into an epoch-millisecond timestamp for a time axis.
- * Accepts RFC3339 / ISO-8601 date strings and epoch numbers at second,
- * millisecond, microsecond or nanosecond precision (InfluxDB uses ns).
- * Returns null for anything that is not a recognizable timestamp.
+ * Unit of an epoch value. "auto" infers by magnitude only; an explicit unit
+ * should be used when the column is ambiguous (for example 946684800, which
+ * is year 2000 in seconds but far too small for milliseconds).
  */
-export function toChartTimestamp(value: QueryResult["rows"][number][number]): number | null {
+export type TimestampUnit = "auto" | "s" | "ms" | "us" | "ns";
+
+const NUMERIC_EPOCH = /^[+-]?\d+(?:\.\d+)?$/;
+const ISO_FRACTION = /^(\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2})\.(\d{3})(\d+)(Z|[+-]\d{2}:?\d{2})?$/;
+
+function epochToMilliseconds(value: number, unit: TimestampUnit): number | null {
+  if (!Number.isFinite(value)) return null;
+
+  switch (unit) {
+    case "s":
+      return value * 1000;
+    case "ms":
+      return value;
+    case "us":
+      return value / 1000;
+    case "ns":
+      return value / 1e6;
+    case "auto": {
+      const abs = Math.abs(value);
+      // InfluxDB commonly returns ns (1e18), but drivers also return us, ms
+      // and seconds. The seconds floor is 1e8 so 2000-01-01 (946684800) is
+      // accepted instead of silently dropping the row.
+      if (abs >= 1e17) return value / 1e6;
+      if (abs >= 1e14) return value / 1e3;
+      if (abs >= 1e11) return value;
+      if (abs >= 1e8) return value * 1000;
+      return null;
+    }
+  }
+}
+
+/**
+ * Parse a cell value into an epoch-millisecond timestamp for a time axis.
+ * ECharts uses milliseconds, so sub-ms input is kept as a fractional part
+ * instead of being truncated. That preserves microsecond/nanosecond spacing
+ * when points fall inside the same millisecond.
+ */
+export function toChartTimestamp(value: QueryResult["rows"][number][number], unit: TimestampUnit = "auto"): number | null {
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (trimmed === "") return null;
+
+    // Drivers often return epoch values as strings; Date.parse would reject
+    // them (or misinterpret "42" as a year), so parse them explicitly.
+    if (NUMERIC_EPOCH.test(trimmed)) return epochToMilliseconds(Number(trimmed), unit);
+
+    // Date.parse truncates fractional seconds to milliseconds. Keep the
+    // remaining digits as a fractional millisecond so sub-ms samples differ.
+    const fraction = ISO_FRACTION.exec(trimmed);
+    if (fraction) {
+      const base = Date.parse(`${fraction[1]}.${fraction[2]}${fraction[4] ?? ""}`);
+      if (Number.isFinite(base)) return base + Number(`0.${fraction[3]}`);
+    }
+
     const parsed = Date.parse(trimmed);
     // Date.parse accepts plain numbers like "42"; require a date-like shape.
     const looksLikeDate = /^\d{4}-\d{2}-\d{2}([T\s].*)?$/.test(trimmed);
     return looksLikeDate && Number.isFinite(parsed) ? parsed : null;
   }
-  if (typeof value !== "number" || !Number.isFinite(value)) return null;
-
-  const abs = Math.abs(value);
-  // Heuristic by magnitude: s (1e9), ms (1e12), us (1e15), ns (1e18).
-  if (abs >= 1e17) return value / 1e6;
-  if (abs >= 1e14) return value / 1e3;
-  if (abs >= 1e11) return value;
-  if (abs >= 1e9) return value * 1e3;
-  return null;
+  if (typeof value !== "number") return null;
+  return epochToMilliseconds(value, unit);
 }
 
 /**
  * Return epoch-ms timestamps for every row of a column, or null when the
  * column is not entirely made of timestamps (an empty result is not a time axis).
  */
-export function timeColumnTimestamps(result: QueryResult, columnIndex: number): number[] | null {
+export function timeColumnTimestamps(result: QueryResult, columnIndex: number, unit: TimestampUnit = "auto"): number[] | null {
   if (columnIndex < 0 || columnIndex >= result.columns.length || result.rows.length === 0) return null;
   const timestamps: number[] = [];
   for (const row of result.rows) {
-    const ts = toChartTimestamp(row[columnIndex]);
+    const ts = toChartTimestamp(row[columnIndex], unit);
     if (ts === null) return null;
     timestamps.push(ts);
   }
@@ -68,8 +110,8 @@ export function axisColumnLabel(columns: string[], index: number): string {
 
 export type ChartType = "line" | "bar" | "pie";
 
-/** How an axis is scaled: "auto" is an explicit opt-in, never the component default. */
-export type XAxisType = "auto" | "category" | "time";
+/** How an axis is scaled. There is no auto mode: the user always picks. */
+export type XAxisType = "category" | "time";
 export type YAxisType = "value" | "log";
 
 export interface QueryChartOptionConfig {
@@ -80,6 +122,8 @@ export interface QueryChartOptionConfig {
   isDark?: boolean;
   xAxisType?: XAxisType;
   yAxisType?: YAxisType;
+  /** Epoch unit used when the X axis is a time axis. */
+  timestampUnit?: TimestampUnit;
   /** Explicit user choice. When omitted, fall back to the safe axis-based default. */
   smooth?: boolean;
   /**
@@ -87,10 +131,12 @@ export interface QueryChartOptionConfig {
    * otherwise renders as a chain of circles sitting on top of the line.
    */
   showSymbol?: boolean;
+  /** Draw line series as steps instead of straight/segments. */
+  stepLine?: boolean;
 }
 
 export function buildQueryChartOption(result: QueryResult, config: QueryChartOptionConfig) {
-  const { chartType, xColumnIndex, yColumnIndexes, showLabels = false, isDark = false, xAxisType = "auto", yAxisType = "value", smooth: smoothOverride, showSymbol = false } = config;
+  const { chartType, xColumnIndex, yColumnIndexes, showLabels = false, isDark = false, xAxisType = "category", yAxisType = "value", timestampUnit = "auto", smooth: smoothOverride, showSymbol = false, stepLine = false } = config;
   if (xColumnIndex < 0 || yColumnIndexes.length === 0) return null;
 
   const xData = result.rows.map((row) => String(row[xColumnIndex] ?? ""));
@@ -123,16 +169,10 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
   const yIndices = yColumnIndexes.filter((index) => index >= 0 && index < result.columns.length);
   if (yIndices.length === 0) return null;
 
-  // Resolve the horizontal-axis scale. "auto" infers a time axis when every X
-  // value is a timestamp (InfluxDB style); "time"/"category" force the user's
-  // choice. In forced time mode unparseable values become null so ECharts skips
-  // them instead of drawing them at a bogus position.
-  let timestamps: (number | null)[] | null = null;
-  if (xAxisType === "time") {
-    timestamps = result.rows.map((row) => toChartTimestamp(row[xColumnIndex]));
-  } else if (xAxisType === "auto") {
-    timestamps = timeColumnTimestamps(result, xColumnIndex);
-  }
+  // The axis type is always an explicit user choice. In time mode unparseable
+  // values become null so ECharts skips them instead of drawing them at a
+  // bogus position.
+  const timestamps = xAxisType === "time" ? result.rows.map((row) => toChartTimestamp(row[xColumnIndex], timestampUnit)) : null;
   const xAxis = timestamps ? { type: "time" as const, axisLabel: { color: isDark ? "#aaa" : "#666" } } : { type: "category" as const, data: xData, axisLabel: { color: isDark ? "#aaa" : "#666" } };
 
   return {
@@ -156,10 +196,12 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
       }),
       // Bezier smoothing overshoots when time-axis points are unevenly spaced
       // and the value changes sharply, making the line loop back on itself.
-      // The user can explicitly override this from the settings dialog.
-      smooth: smoothOverride ?? (chartType === "line" && !timestamps),
+      // Steps and smoothing are mutually exclusive.
+      smooth: stepLine ? false : (smoothOverride ?? (chartType === "line" && xAxisType === "category")),
       // Markers are opt-in: at any real series length they cover the line.
       ...(chartType === "line" ? { showSymbol } : {}),
+      // ECharts draws a step line with this setting; only line series get it.
+      ...(chartType === "line" && stepLine ? { step: "end" as const } : {}),
       label: {
         show: showLabels,
         position: "top" as const,

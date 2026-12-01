@@ -91,6 +91,26 @@ describe("SidebarTreeItemDialogs create collection", () => {
     expect(dialog?.textContent).toContain("boom");
   });
 
+  it("closes on escape when idle and shows the built-in close button", async () => {
+    const ctrl = controller();
+    const dialog = await mount(ctrl);
+    expect(dialog?.querySelector('[data-slot="dialog-close"]')).not.toBeNull();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(ctrl.showCreateMongoCollectionDialog).toBe(false));
+  });
+
+  it("keeps the dialog open and hides the close button while a creation request is in flight", async () => {
+    const ctrl = controller();
+    ctrl.createMongoCollectionLoading = true;
+    const dialog = await mount(ctrl);
+    await nextTick();
+    expect(dialog?.querySelector('[data-slot="dialog-close"]')).toBeNull();
+    const event = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    document.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(ctrl.showCreateMongoCollectionDialog).toBe(true);
+  });
+
   it("emits closed once when the create dialog closes so the host controller is released", async () => {
     const ctrl = controller();
     const closed = vi.fn();

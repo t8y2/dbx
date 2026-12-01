@@ -2589,6 +2589,8 @@ version = "0.1.0"
 dependencies = [
  "calamine",
  "chrono",
+ "hex",
+ "png 0.18.1",
  "serde",
  "serde_json",
  "tempfile",

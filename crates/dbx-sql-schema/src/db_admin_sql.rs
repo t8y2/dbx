@@ -980,6 +980,8 @@ pub fn build_duplicate_table_structure_sql(options: DuplicateTableStructureSqlOp
         format!("CREATE TABLE {target} (LIKE {source} INCLUDING ALL);")
     } else if options.database_type == Some(DatabaseType::SqlServer) {
         format!("SELECT TOP 0 * INTO {target} FROM {source};")
+    } else if options.database_type == Some(DatabaseType::Db2) {
+        format!("CREATE TABLE {target} AS (SELECT * FROM {source}) WITH NO DATA;")
     } else if options.database_type.is_some_and(uses_false_predicate_duplicate_structure) {
         format!("CREATE TABLE {target} AS SELECT * FROM {source} WHERE 1=0")
     } else {
@@ -3724,6 +3726,34 @@ mod tests {
                 identifier_quote: None,
             }),
             "CREATE TABLE `users_copy` (LIKE `users`);"
+        );
+        assert_eq!(
+            build_duplicate_table_structure_sql(DuplicateTableStructureSqlOptions {
+                database_type: Some(DatabaseType::Db2),
+                schema: Some("DB2INST1".to_string()),
+                source_name: "orders".to_string(),
+                target_name: "orders_copy".to_string(),
+                table_comment: None,
+                column_comments: vec![],
+                primary_key_columns: vec![],
+                primary_key_constraint_name: None,
+                identifier_quote: None,
+            }),
+            "CREATE TABLE \"DB2INST1\".\"orders_copy\" AS (SELECT * FROM \"DB2INST1\".\"orders\") WITH NO DATA;"
+        );
+        assert_eq!(
+            build_duplicate_table_structure_sql(DuplicateTableStructureSqlOptions {
+                database_type: Some(DatabaseType::Db2),
+                schema: None,
+                source_name: "a\"b".to_string(),
+                target_name: "a\"b_copy".to_string(),
+                table_comment: None,
+                column_comments: vec![],
+                primary_key_columns: vec![],
+                primary_key_constraint_name: None,
+                identifier_quote: None,
+            }),
+            "CREATE TABLE \"a\"\"b_copy\" AS (SELECT * FROM \"a\"\"b\") WITH NO DATA;"
         );
     }
 

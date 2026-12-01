@@ -315,13 +315,15 @@ function openSearch(): boolean {
   return true;
 }
 
-function openReplace(): boolean {
+function openReplace(focusTarget: "find" | "replace" = "replace"): boolean {
   openSearch();
   showReplace.value = true;
-  nextTick(() => {
-    replaceInputRef.value?.focus();
-    replaceInputRef.value?.select();
-  });
+  if (focusTarget === "replace") {
+    nextTick(() => {
+      replaceInputRef.value?.focus();
+      replaceInputRef.value?.select();
+    });
+  }
   return true;
 }
 

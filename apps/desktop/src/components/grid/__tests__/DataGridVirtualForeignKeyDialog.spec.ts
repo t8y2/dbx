@@ -95,16 +95,28 @@ async function flushPromises() {
   await nextTick();
 }
 
-function mountDialog(overrides: Partial<{ databaseTreeHierarchy: boolean; rules: VirtualForeignKeyRule[] }> = {}) {
+function mountDialog(
+  overrides: Partial<{
+    databaseTreeHierarchy: boolean;
+    databaseType: "postgres" | "mysql" | "h2";
+    database: string;
+    schema: string;
+    tableName: string;
+    columns: string[];
+    initialColumn: string;
+    rules: VirtualForeignKeyRule[];
+  }> = {},
+) {
   const state = reactive({
     open: true,
     connectionId: "conn-h2",
-    database: "DATASKIP_DEMO",
-    schema: "PUBLIC",
-    tableName: "DS_ORDER",
-    columns: ["ID", "CUSTOMER_ID", "AMOUNT"],
-    initialColumn: "CUSTOMER_ID",
+    database: overrides.database ?? "DATASKIP_DEMO",
+    schema: overrides.schema ?? "PUBLIC",
+    tableName: overrides.tableName ?? "DS_ORDER",
+    columns: overrides.columns ?? ["ID", "CUSTOMER_ID", "AMOUNT"],
+    initialColumn: overrides.initialColumn ?? "CUSTOMER_ID",
     databaseTreeHierarchy: overrides.databaseTreeHierarchy ?? false,
+    databaseType: overrides.databaseType,
     rules: overrides.rules ?? ([] as VirtualForeignKeyRule[]),
   });
   const onSave = vi.fn();
@@ -222,5 +234,47 @@ describe("DataGridVirtualForeignKeyDialog", () => {
     const removeBtn = host.querySelector('[title="grid.virtualForeignKeyRemove"]') as HTMLButtonElement;
     removeBtn.click();
     expect(onRemove).toHaveBeenCalledWith("vfk_demo");
+  });
+
+  it("allows linking quoted mixed-case columns on the same PostgreSQL table without treating them as self-references", async () => {
+    apiMocks.listSchemas.mockResolvedValueOnce(["public"]);
+    apiMocks.listTables.mockResolvedValueOnce([{ name: "orders", table_type: "TABLE" }]);
+    apiMocks.getColumns.mockResolvedValueOnce([
+      { name: "CustomerID", data_type: "INTEGER", nullable: false, is_primary_key: false },
+      { name: "customerid", data_type: "INTEGER", nullable: false, is_primary_key: true },
+    ]);
+
+    const { host, onSave } = mountDialog({
+      databaseType: "postgres",
+      database: "app_db",
+      schema: "public",
+      tableName: "orders",
+      columns: ["CustomerID", "customerid"],
+      initialColumn: "CustomerID",
+    });
+    await flushPromises();
+
+    const selects = host.querySelectorAll("select");
+    const targetTableSelect = selects[2]!;
+    targetTableSelect.value = "orders";
+    targetTableSelect.dispatchEvent(new Event("change"));
+    await flushPromises();
+
+    const targetColSelect = selects[3]!;
+    targetColSelect.value = "customerid";
+    targetColSelect.dispatchEvent(new Event("change"));
+    await nextTick();
+
+    const addButton = host.querySelector("[data-virtual-fk-add]") as HTMLButtonElement;
+    expect(addButton.disabled).toBe(false);
+    addButton.click();
+    await nextTick();
+
+    expect(onSave).toHaveBeenCalledWith({
+      connectionId: "conn-h2",
+      source: { database: "app_db", schema: "public", table: "orders", column: "CustomerID" },
+      target: { database: "app_db", schema: "public", table: "orders", column: "customerid" },
+      bidirectional: true,
+    });
   });
 });

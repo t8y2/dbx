@@ -4315,6 +4315,8 @@ export default withEnglishFallback({
     partnerProviders: "優質贊助商",
     hualongSponsored: "$2 免費額度",
     hualongDescription: "🐉 面向重度 AI 開發者的官方直連中轉！Codex/Claude 系列 100% 官方源直供，Token 級帳單可逐筆核驗，支援企業合約與發票。\n🎉用優惠碼 DBX&HUALONG 註冊即得 $2 額度！",
+    x6aiSponsored: "8 折優惠券",
+    x6aiDescription: "x6.ai 一個 Key 直連 Claude、GPT、Gemini、Grok 及中國大陸主流模型等 100+ 模型，快取命中率保底 91%。用戶端一鍵下載登入、免設定，會員 $5/月起，支援支付寶、Visa、萬事達。\n🎁 透過專屬連結註冊，送 8 折、9 折優惠券。",
     astraflowDescription: "UCloud 優刻得旗下星圖 AstraFlow 大模型平台，一個 API Key 即可呼叫 200+ 主流大模型，相容 OpenAI API。\n🎁 50 元免費額度，[立即領取](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)！",
     astraflowSponsored: "50 元免費額度",
     packyapiSponsored: "$1 免費額度",

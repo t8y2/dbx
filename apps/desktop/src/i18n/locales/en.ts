@@ -4790,6 +4790,9 @@ export default {
     partnerProviders: "Premium sponsors",
     hualongSponsored: "$2 free credit",
     hualongDescription: "🐉 Official-source model relay for heavy AI developers! 100% genuine Codex and Claude series with verifiable token-level billing, enterprise contracts, and invoicing.\n🎉Sign up with promo code DBX&HUALONG for $2 free credit!",
+    x6aiSponsored: "20% off coupon",
+    x6aiDescription:
+      "x6.ai connects Claude, GPT, Gemini, Grok, and 100+ mainstream models with a single API key, with a guaranteed cache hit rate of at least 91%. The client downloads and signs in in one click with no setup; membership starts at $5/month and supports Alipay, Visa, and Mastercard.\n🎁 Register through this link to get 20%-off and 10%-off coupons.",
     astraflowDescription: "AstraFlow by UCloud provides access to 200+ mainstream AI models with a single API key, compatible with the OpenAI API.\n🎁 ¥50 free credit — [claim it now](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "¥50 free credit",
     packyapiSponsored: "$1 free credit",

@@ -1645,6 +1645,31 @@ describe("settingsStore AI API key normalization", () => {
     expect(getAiProviderPresetId("openai-compatible", " HTTPS://WWW.PACKYAPI.AI/v1/ ")).toBe("packyapi");
   });
 
+  it("adds x6.ai as a sponsored partner preset above AstraFlow", () => {
+    const preset = getAiProviderPresetOption("x6ai");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["hualong-ai", "x6ai", "astraflow", "packyapi"]);
+    expect(preset).toMatchObject({
+      id: "x6ai",
+      label: "x6.ai",
+      iconPath: "/icons/ai/x6ai.png",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://api.x6.ai/v1",
+      model: "",
+      apiStyle: "completions",
+      authMethod: "bearer",
+      requiresApiKey: true,
+      websiteUrl: "https://console.x6.ai/register?code=EKNZzDPn",
+      apiKeyUrl: "https://console.x6.ai/register?code=EKNZzDPn",
+      descriptionKey: "ai.x6aiDescription",
+      badgeKey: "ai.x6aiSponsored",
+    });
+    expect(preset.models ?? []).toEqual([]);
+    expect(getAiProviderPreset("openai-compatible", "https://api.x6.ai/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://API.X6.AI/v1/ ")).toBe("x6ai");
+  });
+
   it("uses the mainland MiniMax endpoint only for new zh-CN presets", () => {
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.minimax, "zh-CN")).toBe("https://api.minimaxi.com/v1");
     expect(getAiProviderPresetDefaultEndpoint(AI_PROVIDER_PRESETS.minimax, "zh-TW")).toBe("https://api.minimax.io/v1");

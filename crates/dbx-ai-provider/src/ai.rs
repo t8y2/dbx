@@ -10110,4 +10110,27 @@ mod tests {
         assert!(error.contains("[emptyResponse]"), "unexpected category: {error}");
         assert_eq!(requests, 3, "expected 1 attempt + 2 retries, got {requests}");
     }
+
+    #[test]
+    fn parse_dynamic_effort_capability_reads_reasoning_levels_and_objects() {
+        let model = serde_json::json!({
+            "id": "gateway-model",
+            "supported_reasoning_levels": [
+                { "effort": "low" },
+                "medium",
+                { "effort": "high" },
+                "bad\nvalue",
+                "high"
+            ]
+        });
+        let cap = parse_dynamic_effort_capability(&model, AiCapabilitySource::ProviderApi)
+            .expect("expected reasoning levels capability");
+        match cap {
+            AiEffortCapability::Enum { options, .. } => {
+                let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, vec!["low", "medium", "high"]);
+            }
+            other => panic!("expected Enum capability, got {other:?}"),
+        }
+    }
 }

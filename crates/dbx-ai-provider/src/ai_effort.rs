@@ -837,4 +837,17 @@ mod tests {
         config.runtime_effort = Some(AiEffortSelection::Text("invalid\nvalue".to_string()));
         assert!(validate_runtime_effort(&config).is_err());
     }
+
+    #[test]
+    fn validate_runtime_effort_accepts_enum_for_openai_compatible_gateways() {
+        let mut cfg = config(AiProvider::OpenaiCompatible, "custom-model");
+        cfg.api_style = AiApiStyle::Completions;
+        cfg.runtime_effort = Some(AiEffortSelection::Enum("high".to_string()));
+        assert!(validate_runtime_effort(&cfg).is_ok());
+
+        let mut anthropic_cfg = config(AiProvider::Custom, "custom-model");
+        anthropic_cfg.api_style = AiApiStyle::AnthropicMessages;
+        anthropic_cfg.runtime_effort = Some(AiEffortSelection::Enum("high".to_string()));
+        assert!(validate_runtime_effort(&anthropic_cfg).is_err());
+    }
 }

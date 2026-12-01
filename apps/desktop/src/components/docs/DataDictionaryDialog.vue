@@ -18,6 +18,7 @@ import {
   isDictionaryProfile,
   objectKey,
   orderDictionaryTables,
+  displayDictionaryTables,
   resolveDictionaryExportPath,
   tableKindFrom,
   warningsForSelection,
@@ -291,7 +292,7 @@ async function refreshPreview(): Promise<void> {
   previewUrl.value = "";
   try {
     const document = await collectSelection();
-    const bytes = buildDataDictionaryPdf(document.tables, labels(), layout.value, document.warnings);
+    const bytes = buildDataDictionaryPdf(displayDictionaryTables(document.tables, dbType.value), labels(), layout.value, document.warnings);
     previewUrl.value = URL.createObjectURL(new Blob([bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer], { type: "application/pdf" }));
   } catch (error) {
     exportError.value = t("dataDictionary.previewFailed", { error: error instanceof Error ? error.message : String(error) });
@@ -344,6 +345,7 @@ async function exportDictionary(): Promise<void> {
       snapshot: props.snapshot,
       layout: { ...layout.value },
       labels: labels(),
+      databaseType: dbType.value,
       outputPath: path,
       format,
       overwrite: overwrite.value,

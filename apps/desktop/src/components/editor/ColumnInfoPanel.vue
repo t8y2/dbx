@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/composables/useToast";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import type { DatabaseType } from "@/types/database";
 
 export interface ColumnInfo {
@@ -39,7 +40,7 @@ function displayDataType(dataType: string | undefined): string {
   if (props.databaseType === "gaussdb" && props.isGaussdbM) {
     return gaussdbMTypeDisplayName(dataType);
   }
-  return dataType;
+  return displayColumnDataType(props.databaseType, dataType);
 }
 
 async function copyText(text: string) {

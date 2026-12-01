@@ -208,6 +208,10 @@ const sidebarDdlDatabaseType = computed(() => {
   const connectionId = sidebarDdlTarget.value?.connectionId;
   return connectionId ? effectiveDatabaseTypeForConnection(store.getConfig(connectionId)) : undefined;
 });
+const sidebarStructureDatabaseType = computed(() => {
+  const connectionId = sidebarStructureTarget.value?.connectionId;
+  return connectionId ? effectiveDatabaseTypeForConnection(store.getConfig(connectionId)) : undefined;
+});
 const sidebarObjectSourceResolvedTarget = computed(() => (sidebarObjectSourceTarget.value ? objectSourceTargetForTreeNode(sidebarObjectSourceTarget.value.node) : null));
 const sidebarObjectSourceFocusMember = computed(() => (sidebarObjectSourceTarget.value ? packageMemberFocusForTreeNode(sidebarObjectSourceTarget.value.node) : null));
 const sidebarObjectSourceType = computed(() => sidebarObjectSourceResolvedTarget.value?.objectType ?? null);
@@ -3508,6 +3512,7 @@ defineExpose({
       :columns="sidebarStructureColumns"
       :loading="sidebarStructureLoading"
       :error="sidebarStructureError"
+      :database-type="sidebarStructureDatabaseType"
       :insert-enabled="false"
       @close="closeSidebarStructurePeek"
     />

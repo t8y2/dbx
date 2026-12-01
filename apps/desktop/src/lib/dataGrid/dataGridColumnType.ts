@@ -1,4 +1,5 @@
 import { isElasticsearchCompatibleDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 
 /**
  * Resolve the data type to display in a data-grid column header.
@@ -42,17 +43,19 @@ export function compactHeaderColumnType(dataType: string): string {
   return /^enum\s*\(/i.test(dataType.trim()) ? "enum" : dataType;
 }
 
-const CHARACTER_LENGTH_TYPE_PATTERN = /^(?:char|varchar|nchar|nvarchar|varchar2|nvarchar2|character|character\s+varying|national\s+character|national\s+character\s+varying)$/i;
+const CHARACTER_LENGTH_TYPE_PATTERN = /^(?:char|bpchar|varchar|nchar|nvarchar|varchar2|nvarchar2|character|character\s+varying|national\s+character|national\s+character\s+varying)$/i;
 
 export interface MetadataColumnTypeLabel {
   dataType: string;
   characterMaximumLength?: number | null;
   numericPrecision?: number | null;
   numericScale?: number | null;
+  /** Enables display-only type spelling normalization for PostgreSQL. */
+  databaseType?: DatabaseType | string | null;
 }
 
-export function formatMetadataColumnTypeLabel({ dataType, characterMaximumLength, numericPrecision, numericScale }: MetadataColumnTypeLabel): string {
-  const typeName = dataType.trim();
+export function formatMetadataColumnTypeLabel({ dataType, characterMaximumLength, numericPrecision, numericScale, databaseType }: MetadataColumnTypeLabel): string {
+  const typeName = displayColumnDataType(databaseType, dataType).trim();
   if (!typeName || /\([^)]*\)\s*$/.test(typeName)) return typeName;
   if (characterMaximumLength != null && characterMaximumLength > 0 && CHARACTER_LENGTH_TYPE_PATTERN.test(typeName)) {
     return `${typeName}(${characterMaximumLength})`;

@@ -3235,7 +3235,7 @@ function openGotoLine(): boolean {
 
 function openReplace(): boolean {
   if (props.readOnly) return false;
-  return searchPanelRef.value?.openReplace("find") ?? false;
+  return searchPanelRef.value?.openReplace() ?? false;
 }
 
 let executionDocument: import("@codemirror/state").Text | undefined;

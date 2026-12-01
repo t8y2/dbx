@@ -368,10 +368,14 @@ pub async fn list_collections(
 
 pub async fn create_database(
     State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
     Json(req): Json<MongoCollectionRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    let database = super::mcp_policy::resolve_database(&state, &headers, &req.connection_id, &req.database).await?;
+    super::mcp_policy::ensure_dangerous_write(&state, &headers, &req.connection_id, &database, "Create database")
+        .await?;
     ensure_writable(&state.app, &req.connection_id, "Create database").await?;
-    dbx_core::mongo_ops::mongo_create_database_core(&state.app, &req.connection_id, &req.database)
+    dbx_core::mongo_ops::mongo_create_database_core(&state.app, &req.connection_id, &database)
         .await
         .map_err(AppError::from)?;
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -379,10 +383,14 @@ pub async fn create_database(
 
 pub async fn create_collection(
     State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
     Json(req): Json<MongoCollectionNameRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    let database = super::mcp_policy::resolve_database(&state, &headers, &req.connection_id, &req.database).await?;
+    super::mcp_policy::ensure_dangerous_write(&state, &headers, &req.connection_id, &database, "Create collection")
+        .await?;
     ensure_writable(&state.app, &req.connection_id, "Create collection").await?;
-    dbx_core::mongo_ops::mongo_create_collection_core(&state.app, &req.connection_id, &req.database, &req.collection)
+    dbx_core::mongo_ops::mongo_create_collection_core(&state.app, &req.connection_id, &database, &req.collection)
         .await
         .map_err(AppError::from)?;
     Ok(Json(serde_json::json!({ "ok": true })))

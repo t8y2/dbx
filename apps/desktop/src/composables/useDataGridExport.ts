@@ -42,6 +42,8 @@ import { buildXlsxSqlWorksheet } from "@/lib/export/xlsxSqlSheet";
 import { formatTemporalRowsForExport } from "@/lib/dataGrid/columnFormatter";
 import { translateBackendError } from "@/i18n/backend-errors";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
+import MarkdownTransposeDialog from "@/components/export/MarkdownTransposeDialog.vue";
+import { formatTransposedMarkdown, type TransposedMarkdownDialogOptions } from "@/lib/export/transposedMarkdownExport";
 import i18n from "@/i18n";
 import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import { isPartiallyLoadedCopy, partialLoadCopyHintKey, type PartialLoadCopyInfo } from "@/lib/dataGrid/copyPartialLoadHint";
@@ -102,6 +104,24 @@ function writeMarkdown(path: string, columns: string[], rows: CellValue[][], lab
     return api.exportQueryResultMarkdown(path, columns, rows, labels);
   }
   return api.exportQueryResultMarkdown(path, columns, rows);
+}
+
+/**
+ * Keep the caller's field order, drop out-of-range duplicates, then append any
+ * remaining columns so a stale order can never hide part of the record.
+ */
+function normalizeTransposeFieldOrder(order: readonly number[] | undefined, length: number): number[] {
+  const positions: number[] = [];
+  const seen = new Set<number>();
+  for (const index of order ?? []) {
+    if (!Number.isInteger(index) || index < 0 || index >= length || seen.has(index)) continue;
+    seen.add(index);
+    positions.push(index);
+  }
+  for (let index = 0; index < length; index += 1) {
+    if (!seen.has(index)) positions.push(index);
+  }
+  return positions;
 }
 
 export interface DataGridExportSheet {
@@ -477,6 +497,35 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         showHeaderOptions: hasXlsxHeaderComments(allXlsxColumnComments.value) || hasXlsxHeaderComments(visibleXlsxColumnComments.value),
         onConfirm: (exportOptions: XlsxExportOptions) => {
           resolve(exportOptions);
+          app.unmount();
+          document.body.removeChild(container);
+        },
+        onCancel: () => {
+          resolve(null);
+          app.unmount();
+          document.body.removeChild(container);
+        },
+      });
+      app.use(i18n);
+      app.mount(container);
+    });
+  }
+
+  function showMarkdownTransposeDialog(recordCount: number, hasComments: boolean, hasAliases: boolean): Promise<TransposedMarkdownDialogOptions | null> {
+    if (typeof document === "undefined") return Promise.resolve({ includeComment: hasComments, nameMode: "alias" });
+
+    return new Promise((resolve) => {
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const app = createApp(MarkdownTransposeDialog, {
+        open: true,
+        recordCount,
+        hasComments,
+        hasAliases,
+        initialIncludeComment: true,
+        initialNameMode: "alias",
+        onConfirm: (options: TransposedMarkdownDialogOptions) => {
+          resolve(options);
           app.unmount();
           document.body.removeChild(container);
         },
@@ -1767,6 +1816,47 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const result = await resultToExport({ rowIds, columnIndexes });
         await writeMarkdown(outputPath, result.columns, result.rows, transposedMarkdownLabels);
         notifyExportSuccess(outputPath);
+      } catch (e: any) {
+        toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
+      }
+    });
+  }
+
+  async function exportTransposedMarkdown(target: { rowIds: number[]; fieldOrder?: readonly number[] }): Promise<void> {
+    if (!allowExport("markdown")) return;
+    const rowIds = target.rowIds.filter((rowId) => getRowItem(rowId) !== undefined);
+    if (rowIds.length === 0) return;
+
+    const visibleComments = commentsForExportColumns(columns.value, false);
+    const hasComments = visibleComments.some((comment) => !!comment?.trim());
+    // An aliased projection is the only case where "alias vs description" is a
+    // real choice; without AS the two labels are the same.
+    const hasAliases = /\bAS\b/i.test(sql.value ?? "");
+    const dialogOptions = await showMarkdownTransposeDialog(rowIds.length, hasComments, hasAliases);
+    if (dialogOptions === null) return;
+    const { includeComment, nameMode } = dialogOptions;
+
+    await runExclusiveExport(async () => {
+      try {
+        const result = await resultToExport({ rowIds });
+        const order = normalizeTransposeFieldOrder(target.fieldOrder, result.columns.length);
+        const orderedColumns = order.map((index) => result.columns[index] ?? "");
+        const resultComments = commentsForExportColumns(result.columns, false);
+        const orderedComments = order.map((index) => resultComments[index]);
+        const orderedRows = result.rows.map((row) => order.map((index) => row[index] ?? null));
+        const formatted = formatTransposedMarkdown(orderedColumns, orderedComments, orderedRows, {
+          labels: {
+            field: t("grid.markdownTransposeField"),
+            comment: t("grid.markdownTransposeComment"),
+            data: t("grid.markdownTransposeData"),
+          },
+          includeComment,
+          nameMode,
+        });
+        const baseName = exportFileBaseName?.value || tableMeta.value?.tableName || "export";
+        const saved = await saveTextFile(formatted.markdown, exportFileName(baseName, "md", { preferFallback: true }), "Markdown", "md");
+        if (!saved) return;
+        notifyExportSuccess(typeof saved === "string" ? saved : undefined);
       } catch (e: any) {
         toast(t("grid.exportFailed", { message: translateBackendError(t, e) }), 5000);
       }
@@ -3117,6 +3207,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     exportJson,
     exportCurrentPageJson,
     exportMarkdown,
+    exportTransposedMarkdown,
     exportCurrentPageMarkdown,
     exportHtml,
     exportCurrentPageHtml,

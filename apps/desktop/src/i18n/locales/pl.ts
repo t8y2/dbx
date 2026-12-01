@@ -2571,6 +2571,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndComment: "Użyj nazw kolumn i komentarzy jako nagłówków",
     xlsxFilterPrompt: "Wybierz, czy eksportowany plik Excel ma zawierać filtry:",
     xlsxIncludeAutoFilter: "Dołącz filtry",
+    xlsxBigintAsText: "Eksportuj BIGINT jako tekst",
     copied: "Skopiowano",
     copiedRows: "Skopiowano {count} wierszy",
     copyFailed: "Nie udało się skopiować: {message}",

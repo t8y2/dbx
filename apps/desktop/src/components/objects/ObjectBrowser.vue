@@ -176,7 +176,7 @@ import { prepareOraclePackageSaveAsExecution, OraclePackageSaveAsFailure, prepar
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { autoRevealExportedPathIfConfigured, promptExportSavePath } from "@/lib/export/exportPath";
 import { generateDatabaseExportId } from "@/lib/export/databaseExport";
-import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
+import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxBigintAsTextArgument, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import { showSqlInsertModeDialog, type SqlInsertDialect, type SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import type { ManualExportMode } from "@/lib/export/manualExportQueue";
@@ -4331,7 +4331,7 @@ async function exportDataXlsx(row: ObjectBrowserRow) {
 
   const exportOptions = await showObjectBrowserXlsxHeaderDialog(hasXlsxHeaderComments(columnInfos?.map((column) => column.comment)));
   if (exportOptions === null) return;
-  await exportTableData(row, "xlsx", columnInfos, exportOptions.headerMode, exportOptions.autoFilter, "batch", undefined, "source", captured, exportOptions.executionMode);
+  await exportTableData(row, "xlsx", columnInfos, exportOptions.headerMode, exportOptions.autoFilter, "batch", undefined, "source", captured, exportOptions.executionMode, exportOptions.bigintAsText);
 }
 
 function captureTableDataExport(row: ObjectBrowserRow) {
@@ -4361,6 +4361,7 @@ async function exportTableData(
   insertDialect: SqlInsertDialect = "source",
   captured = captureTableDataExport(row),
   selectedMode?: ManualExportMode,
+  bigintAsText?: boolean,
 ) {
   const { connectionId, database, schema, catalog, tableName, identifierQuote, databaseType, settings } = captured;
   columnInfos = columnInfos?.map((column) => ({ ...column }));
@@ -4465,7 +4466,21 @@ async function exportTableData(
         } else {
           const comments = result.columns.map((name) => columnInfos?.find((column) => column.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.comment);
           const headerOverrides = buildXlsxHeaderOverrides(result.columns, comments, headerMode);
-          await read(() => api.exportQueryResultXlsx(filePath, tableName, result.columns, result.column_types ?? result.columns.map(() => ""), headerOverrides, result.rows, undefined, autoFilter, settings.globalDateTimeExportFormat || undefined, xlsxHeaderUsesCommentRows(headerMode)));
+          await read(() =>
+            api.exportQueryResultXlsx(
+              filePath,
+              tableName,
+              result.columns,
+              result.column_types ?? result.columns.map(() => ""),
+              headerOverrides,
+              result.rows,
+              undefined,
+              autoFilter,
+              settings.globalDateTimeExportFormat || undefined,
+              xlsxHeaderUsesCommentRows(headerMode),
+              ...xlsxBigintAsTextArgument(bigintAsText),
+            ),
+          );
         }
         if (task) {
           task.status = "Done";
@@ -4519,8 +4534,10 @@ async function exportTableData(
         csvQuoteMode: settings.csvQuoteMode,
         nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
         columns,
+        ...(format === "xlsx" && bigintAsText && columnInfos && { columnTypes: columnInfos.map((column) => column.data_type) }),
         columnComments: format === "xlsx" ? columnComments : undefined,
         headerCommentRows: format === "xlsx" ? xlsxHeaderUsesCommentRows(headerMode) : undefined,
+        ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         batchSize: settings.exportBatchSize,
         skipCount: format === "sql",

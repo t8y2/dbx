@@ -3206,6 +3206,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "Строка 1 — имена столбцов, строка 2 — комментарии, данные начинаются со строки 3. Перед повторным импортом удалите строку комментариев, чтобы выровнять имена.",
     xlsxFilterPrompt: "Выберите, включать ли фильтры в экспортируемый файл Excel:",
     xlsxIncludeAutoFilter: "Включить фильтры",
+    xlsxBigintAsText: "Экспортировать BIGINT как текст",
     copied: "Скопировано",
     copiedRows: "Скопировано строк: {count}",
     copyFailed: "Не удалось скопировать: {message}",

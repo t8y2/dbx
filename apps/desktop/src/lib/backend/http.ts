@@ -4161,6 +4161,7 @@ export async function exportQueryResultXlsx(
   // through a `numFmt` display pattern.
   _dateTimeFormat?: string,
   headerCommentRows?: boolean,
+  _bigintAsText?: boolean,
 ): Promise<void> {
   const { buildXlsxWorkbook } = await import("@/lib/export/xlsxExport");
   const workbook = buildXlsxWorkbook({
@@ -4199,6 +4200,7 @@ export async function exportQueryResultsXlsx(
   }[],
   autoFilter?: boolean,
   _dateTimeFormat?: string,
+  _bigintAsText?: boolean,
 ): Promise<void> {
   const { buildXlsxWorkbookMulti } = await import("@/lib/export/xlsxExport");
   const workbook = buildXlsxWorkbookMulti(autoFilter === undefined ? worksheets : worksheets.map((worksheet) => ({ ...worksheet, autoFilter: worksheet.autoFilter ?? autoFilter })));

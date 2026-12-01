@@ -21,7 +21,7 @@ import { sidebarStructureExportTargets, sidebarTableDataExportTargets } from "@/
 import { fetchTableDataForExport } from "@/lib/table/tableDataExport";
 import { dropsSchemaQualifier } from "@/lib/table/tableSelectSql";
 import XlsxHeaderDialog from "@/components/export/XlsxHeaderDialog.vue";
-import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
+import { buildXlsxHeaderOverrides, hasXlsxHeaderComments, xlsxBigintAsTextArgument, xlsxHeaderUsesCommentRows, type XlsxExportOptions, type XlsxHeaderMode } from "@/lib/export/xlsxHeader";
 import {
   isLoadingStructurePreview,
   showStructureDocCopyDialog,
@@ -105,6 +105,7 @@ function applyTableExportFileBaseNames(targets: readonly SidebarTableExportTarge
 }
 
 interface ExportTableDataOptions {
+  bigintAsText?: boolean;
   columnInfos?: ColumnInfo[];
   headerMode?: XlsxHeaderMode;
   autoFilter?: boolean;
@@ -551,7 +552,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
   }
 
   async function exportTableData(target: SidebarTableExportTarget, format: "csv" | "xlsx" | "sql", exportOptions: ExportTableDataOptions = {}) {
-    const { columnInfos, headerMode = "name", autoFilter = true, outputDirectory, suppressDoneToast = false, insertDialect = "source", operation } = exportOptions;
+    const { columnInfos, headerMode = "name", autoFilter = true, bigintAsText, outputDirectory, suppressDoneToast = false, insertDialect = "source", operation } = exportOptions;
     const { connectionId, database } = target;
 
     let task: ExportTask | null = null;
@@ -586,7 +587,9 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         } else {
           const comments = result.columns.map((name) => exportColumnInfos?.find((column) => column.name.toLocaleLowerCase() === name.toLocaleLowerCase())?.comment);
           const headerOverrides = buildXlsxHeaderOverrides(result.columns, comments, headerMode);
-          await read(() => api.exportQueryResultXlsx(outputPath, target.tableName, result.columns, result.column_types ?? result.columns.map(() => ""), headerOverrides, result.rows, undefined, autoFilter, target.dateTimeFormat, xlsxHeaderUsesCommentRows(headerMode)));
+          await read(() =>
+            api.exportQueryResultXlsx(outputPath, target.tableName, result.columns, result.column_types ?? result.columns.map(() => ""), headerOverrides, result.rows, undefined, autoFilter, target.dateTimeFormat, xlsxHeaderUsesCommentRows(headerMode), ...xlsxBigintAsTextArgument(bigintAsText)),
+          );
         }
         currentTask.status = "Done";
         currentTask.rowsExported = result.rows.length;
@@ -629,7 +632,9 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         nullLiteral: target.nullLiteral,
         columns: queryColumns,
         columnComments,
+        ...(format === "xlsx" && bigintAsText && exportColumnInfos && { columnTypes: exportColumnInfos.map((column) => column.data_type) }),
         headerCommentRows: format === "xlsx" ? xlsxHeaderUsesCommentRows(headerMode) : undefined,
+        ...(format === "xlsx" && bigintAsText && { bigintAsText }),
         autoFilter: format === "xlsx" ? autoFilter : undefined,
         primaryKeys,
         primaryKeyMode: target.primaryKeyMode,
@@ -998,7 +1003,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     const outputDirectory = await resolveMultiTableExportDirectory(targets.length);
     if (outputDirectory === null) return;
 
-    if (mode) return submitTableExports(targets, "xlsx", outputDirectory, mode, (target) => ({ columnInfos: columnInfosByTarget.get(tableExportTargetCacheKey(target)), headerMode: xlsxOptions.headerMode, autoFilter: xlsxOptions.autoFilter }));
+    if (mode) return submitTableExports(targets, "xlsx", outputDirectory, mode, (target) => ({ columnInfos: columnInfosByTarget.get(tableExportTargetCacheKey(target)), headerMode: xlsxOptions.headerMode, autoFilter: xlsxOptions.autoFilter, bigintAsText: xlsxOptions.bigintAsText }));
 
     let exported = 0;
     for (const target of targets) {
@@ -1007,6 +1012,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
           columnInfos: columnInfosByTarget.get(tableExportTargetCacheKey(target)),
           headerMode: xlsxOptions.headerMode,
           autoFilter: xlsxOptions.autoFilter,
+          bigintAsText: xlsxOptions.bigintAsText,
           outputDirectory,
           suppressDoneToast: targets.length > 1,
         })

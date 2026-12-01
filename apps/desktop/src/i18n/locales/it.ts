@@ -3775,6 +3775,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "La riga 1 contiene i nomi dei campi, la riga 2 i commenti e i dati iniziano dalla riga 3; elimina la riga dei commenti prima di reimportare per allinearti ai nomi.",
     xlsxFilterPrompt: "Scegli se il file Excel esportato include filtri:",
     xlsxIncludeAutoFilter: "Includi filtri",
+    xlsxBigintAsText: "Esporta BIGINT come testo",
     jumpToPage: "Vai alla pagina",
     importBinaryValue: "Importa da file",
     binaryImportApplied: "Importati {count} byte, scritti nel database dopo il salvataggio delle modifiche.",

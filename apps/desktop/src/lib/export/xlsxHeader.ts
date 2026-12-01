@@ -6,6 +6,11 @@ export interface XlsxExportOptions {
   headerMode: XlsxHeaderMode;
   autoFilter: boolean;
   executionMode?: ManualExportMode;
+  bigintAsText?: boolean;
+}
+
+export function xlsxBigintAsTextArgument(enabled?: boolean): [boolean?] {
+  return enabled ? [true] : [];
 }
 
 export function hasXlsxHeaderComments(comments: readonly (string | null | undefined)[] | undefined): boolean {

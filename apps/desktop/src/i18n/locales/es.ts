@@ -3913,6 +3913,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "La fila 1 contiene los nombres de los campos, la fila 2 los comentarios y los datos empiezan en la fila 3; elimina la fila de comentarios antes de reimportar para alinear con los nombres.",
     xlsxFilterPrompt: "Seleccione si el Excel exportado incluye filtros:",
     xlsxIncludeAutoFilter: "Incluir filtros",
+    xlsxBigintAsText: "Exportar BIGINT como texto",
     jumpToPage: "Ir a la página",
     importBinaryValue: "Importar desde archivo",
     binaryImportApplied: "Se importaron {count} bytes, que se escribirán en la base de datos al guardar los cambios.",

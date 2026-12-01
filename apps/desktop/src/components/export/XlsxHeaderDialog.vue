@@ -16,6 +16,7 @@ const props = withDefaults(defineProps<{ showHeaderOptions?: boolean; showExecut
 const open = defineModel<boolean>("open", { default: false });
 const selected = ref<XlsxHeaderMode>("name");
 const autoFilter = ref(false);
+const bigintAsText = ref(false);
 const executionMode = ref<ManualExportMode>(props.initialExecutionMode);
 
 const emit = defineEmits<{
@@ -25,7 +26,7 @@ const emit = defineEmits<{
 
 function onConfirm() {
   open.value = false;
-  emit("confirm", { headerMode: selected.value, autoFilter: autoFilter.value, ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}) });
+  emit("confirm", { headerMode: selected.value, autoFilter: autoFilter.value, ...(bigintAsText.value ? { bigintAsText: true } : {}), ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}) });
 }
 
 function onCancel() {
@@ -74,6 +75,10 @@ function onOpenChange(value: boolean) {
             <span class="text-sm">{{ t("grid.xlsxIncludeAutoFilter") }}</span>
           </label>
         </div>
+        <label class="flex cursor-pointer items-center gap-2">
+          <input v-model="bigintAsText" type="checkbox" class="h-4 w-4" />
+          <span class="text-sm">{{ t("grid.xlsxBigintAsText") }}</span>
+        </label>
         <ExportExecutionMode v-if="props.showExecutionMode" v-model="executionMode" />
       </div>
       <DialogFooter>

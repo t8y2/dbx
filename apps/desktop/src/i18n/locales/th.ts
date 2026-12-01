@@ -3366,6 +3366,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "แถว 1 เก็บชื่อคอลัมน์ แถว 2 แสดงคอมเมนต์ และข้อมูลเริ่มที่แถว 3 — ลบแถวคอมเมนต์ก่อนนำเข้าอีกครั้งเพื่อให้ตรงกับชื่อคอลัมน์",
     xlsxFilterPrompt: "เลือกว่าจะรวมตัวกรองในไฟล์ Excel ที่ส่งออกหรือไม่:",
     xlsxIncludeAutoFilter: "รวมตัวกรอง",
+    xlsxBigintAsText: "ส่งออก BIGINT เป็นข้อความ",
     copied: "คัดลอกแล้ว",
     copiedRows: "คัดลอกแล้ว {count} แถว",
     copyFailed: "คัดลอกไม่สำเร็จ: {message}",

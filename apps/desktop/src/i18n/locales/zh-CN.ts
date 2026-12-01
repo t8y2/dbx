@@ -3443,6 +3443,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "第 1 行为字段名称，第 2 行为注释，数据从第 3 行开始；重新导入前删除注释行即可对齐字段名称。",
     xlsxFilterPrompt: "请选择是否在导出的 Excel 中包含筛选：",
     xlsxIncludeAutoFilter: "包含筛选",
+    xlsxBigintAsText: "将 BIGINT 导出为文本",
     copied: "已复制",
     copiedRows: "已复制 {count} 行",
     cut: "已剪切",

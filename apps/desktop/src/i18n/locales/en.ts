@@ -3518,6 +3518,7 @@ export default {
     xlsxHeaderNameAndCommentRowsHint: "Row 1 keeps the column names, row 2 lists the comments, and data starts at row 3 — delete the comment row before re-importing to match the column names.",
     xlsxFilterPrompt: "Choose whether the exported Excel file includes filters:",
     xlsxIncludeAutoFilter: "Include filters",
+    xlsxBigintAsText: "Export BIGINT as text",
     copied: "Copied",
     copiedRows: "Copied {count} rows",
     copyFailed: "Copy failed: {message}",

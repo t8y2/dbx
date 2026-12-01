@@ -3783,6 +3783,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "第 1 列為欄位名稱，第 2 列為註解，資料從第 3 列開始；重新匯入前刪除註解列即可對齊欄位名稱。",
     xlsxFilterPrompt: "請選擇匯出的 Excel 是否包含篩選：",
     xlsxIncludeAutoFilter: "包含篩選",
+    xlsxBigintAsText: "將 BIGINT 匯出為文字",
     cut: "已剪下",
     filterModeOrderCustom: "自訂運算子排序…",
     filterModeOrderTitle: "自訂運算子排序",

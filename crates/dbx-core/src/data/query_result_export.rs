@@ -154,6 +154,8 @@ pub struct QueryResultExportRequest {
     /// comments on row 2, data from row 3) instead of overriding headers.
     #[serde(default)]
     pub header_comment_rows: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bigint_as_text: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_filter: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -395,7 +397,7 @@ fn start_query_result_xlsx_workbook<W: Write + Seek>(
     let column_comments: &[Option<String>] = request.column_comments.as_deref().unwrap_or(&[]);
     let effective_column_types =
         resolve_export_column_types(columns, column_types, request.export_column_types.as_deref());
-    start_streaming_xlsx_workbook_with_options(
+    Ok(start_streaming_xlsx_workbook_with_options(
         writer,
         Some("Result"),
         columns,
@@ -406,7 +408,8 @@ fn start_query_result_xlsx_workbook<W: Write + Seek>(
         request.numeric_column_right_align,
         request.auto_filter.unwrap_or(true),
         request.header_comment_rows,
-    )
+    )?
+    .with_bigint_as_text(request.bigint_as_text))
 }
 
 fn progress(
@@ -2846,6 +2849,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             identifier_quote: None,
             insert_mode: SqlInsertMode::Batch,
             csv_quote_mode: Default::default(),
@@ -2941,6 +2945,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             identifier_quote: None,
             insert_mode: Default::default(),
             csv_quote_mode: Default::default(),
@@ -3117,6 +3122,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             identifier_quote: None,
             primary_key_mode: DataGridPrimaryKeyMode::Include,
             primary_keys: Vec::new(),

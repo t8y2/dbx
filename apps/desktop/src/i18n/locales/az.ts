@@ -2211,6 +2211,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "1-ci sətirdə sütun adları, 2-ci sətirdə şərhlər yer alır, məlumatlar 3-cü sətirdən başlayır. Yenidən idxal etməzdən əvvəl şərh sətrini silərək sütun adları ilə uyğunlaşdıra bilərsiniz.",
     xlsxFilterPrompt: "İxrac edilən Excel faylına süzgəclərin daxil edilib-edilməyəcəyini seçin:",
     xlsxIncludeAutoFilter: "Süzgəcləri daxil et",
+    xlsxBigintAsText: "BIGINT dəyərlərini mətn kimi ixrac et",
     copied: "Kopyalandı",
     copiedRows: "{count} sətir kopyalandı",
     copyFailed: "Kopyalamaq mümkün olmadı: {message}",

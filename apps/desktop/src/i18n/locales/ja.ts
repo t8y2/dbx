@@ -4044,6 +4044,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "1行目に列名、2行目にコメント、データは3行目から始まります。再インポート時にコメント行を削除すれば列名が一致します。",
     xlsxFilterPrompt: "エクスポートする Excel にフィルターを含めるか選択してください:",
     xlsxIncludeAutoFilter: "フィルターを含める",
+    xlsxBigintAsText: "BIGINT をテキストとしてエクスポート",
     searchMode: "検索モード",
     searchModeHint: "Ctrl+F 検索時に一致する行をフィルターリングするか、全行を表示したまま一致箇所をハイライトするかを選択します。",
     searchModeFilter: "フィルター",

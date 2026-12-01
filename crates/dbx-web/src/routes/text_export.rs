@@ -45,8 +45,10 @@ pub struct MarkdownExportQuery {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkdownExportRequest {
-    #[serde(flatten)]
-    result: QueryResultTextExportRequest,
+    #[serde(default)]
+    title: Option<String>,
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
     column_comments: Option<MarkdownColumnComments>,
 }
 
@@ -54,7 +56,8 @@ pub async fn export_query_result_markdown(
     Query(labels): Query<MarkdownExportQuery>,
     Json(req): Json<MarkdownExportRequest>,
 ) -> Result<Json<QueryResultTextExportResponse>, AppError> {
-    let data = req.result.data();
+    let column_comments = req.column_comments;
+    let data = QueryResultTextExportData { title: req.title, columns: req.columns, rows: req.rows };
     let content = match (labels.field, labels.data) {
         (None, None) => format_markdown(&data),
         (Some(field), Some(label)) => {
@@ -71,7 +74,7 @@ pub async fn export_query_result_markdown(
             if missing > crate::web_body_limit_bytes() / 7 {
                 return Err(AppError::bad_request("Too many missing Markdown cells"));
             }
-            format_transposed_markdown_with_comments(&data, &field, &label, req.column_comments.as_ref())
+            format_transposed_markdown_with_comments(&data, &field, &label, column_comments.as_ref())
         }
         _ => return Err(AppError::bad_request("Both Markdown labels are required")),
     };

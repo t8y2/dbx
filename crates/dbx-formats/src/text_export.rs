@@ -525,8 +525,9 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{
-        format_html, format_json, format_markdown, format_transposed_markdown, normalize_nebula_export_rows,
-        normalize_neo4j_export_rows, QueryResultTextExportData,
+        format_html, format_json, format_markdown, format_transposed_markdown,
+        format_transposed_markdown_with_comments, normalize_nebula_export_rows, normalize_neo4j_export_rows,
+        MarkdownColumnComments, QueryResultTextExportData,
     };
 
     #[test]
@@ -878,5 +879,29 @@ mod tests {
         assert!((2020..=2100).contains(&year), "year out of range: {year}");
         assert!((1..=12).contains(&month), "month out of range: {month}");
         assert!((1..=31).contains(&day), "day out of range: {day}");
+    }
+
+    #[test]
+    fn transposed_markdown_with_comments_appends_comment_column() {
+        let data = QueryResultTextExportData {
+            title: None,
+            columns: vec!["id".into(), "name".into()],
+            rows: vec![vec![json!(1), json!("Ada")], vec![json!(2), json!("Bob")]],
+        };
+        let comments =
+            MarkdownColumnComments { label: "Comment".into(), values: vec![Some("primary key".into()), None] };
+        let md = format_transposed_markdown_with_comments(&data, "Field", "Record", Some(&comments));
+        assert!(md.contains("| Field | Comment | Record 1 | Record 2 |"), "{md}");
+        assert!(md.contains("| id | primary key | 1 | 2 |"), "{md}");
+        assert!(md.contains("| name |  | Ada | Bob |"), "{md}");
+    }
+
+    #[test]
+    fn transposed_markdown_without_comments_keeps_two_columns() {
+        let data = QueryResultTextExportData { title: None, columns: vec!["id".into()], rows: vec![vec![json!(1)]] };
+        let md = format_transposed_markdown_with_comments(&data, "Field", "Record", None);
+        assert!(md.contains("| Field | Record |"), "{md}");
+        assert!(md.contains("| id | 1 |"), "{md}");
+        assert!(!md.contains("| Comment |"), "{md}");
     }
 }

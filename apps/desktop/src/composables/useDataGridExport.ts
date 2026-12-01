@@ -1750,7 +1750,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     let transposeMarkdown: DataFileExportOptions["transposeMarkdown"];
     if (!Array.isArray(target) && target?.transposeRecords && rowIds?.length) {
       const sourceComments = visibleXlsxColumnComments.value;
-      const values = (columnIndexes ?? columns.value.map((_, index) => index)).map((index) => sourceComments[index]?.trim() || null);
+      const commentColumnIndexes = (columnIndexes ?? columns.value.map((_, index) => index)).filter((index) => index >= 0 && index < columns.value.length);
+      const values = commentColumnIndexes.map((index) => sourceComments[index]?.trim() || null);
       transposeMarkdown = {
         labels: markdownRecordLabels(),
         comments: hasXlsxHeaderComments(values) ? { label: t("grid.columnComment"), values } : undefined,

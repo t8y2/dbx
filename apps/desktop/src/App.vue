@@ -5185,7 +5185,8 @@ async function handleKeydown(e: KeyboardEvent) {
     return;
   }
   if (switchTabIndex != null) {
-    const tabId = queryStore.groups.flatMap((group) => group.tabIds)[switchTabIndex];
+    const tabIds = contentAreaRef.value?.tabIdsInDisplayOrder() ?? queryStore.groups.flatMap((group) => group.tabIds);
+    const tabId = tabIds[switchTabIndex];
     if (tabId && activateQueryTab(tabId)) {
       e.preventDefault();
       e.stopPropagation();

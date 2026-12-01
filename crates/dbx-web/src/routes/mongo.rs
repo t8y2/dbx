@@ -1240,6 +1240,7 @@ mod tests {
 
         let error = create_collection(
             State(state.clone()),
+            HeaderMap::new(),
             Json(MongoCollectionNameRequest {
                 connection_id: connection.id.clone(),
                 database: "app".to_string(),

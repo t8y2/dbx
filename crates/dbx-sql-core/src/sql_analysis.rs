@@ -304,9 +304,8 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
     Ok(analysis)
 }
 
-/// sqlparser 0.62 does not implement MySQL's ALTER TABLE COMMENT table option.
-/// Validate only that complete statement form, then leave all other statements
-/// to the normal parser. Original token spans (including later statements) survive.
+/// Recover MySQL syntax gaps after normal parsing fails. Keep original token
+/// spans so diagnostics still point into the user's unchanged SQL.
 fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
     let dialect = MySqlDialect {};
     match Parser::parse_sql(&dialect, sql) {
@@ -326,6 +325,13 @@ fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
                     changed = true;
                 } else if is_mysql_table_comment(statement) {
                     changed = true;
+                } else if let Some(comma) = mysql_update_table_list_separator(statement) {
+                    remaining.extend_from_slice(&statement[..comma]);
+                    // The parser's UPDATE ... FROM ... SET grammar can validate a
+                    // comma-separated table list. This token is for diagnostics only.
+                    remaining.push(TokenWithSpan::new(Token::make_keyword("FROM"), statement[comma].span));
+                    remaining.extend_from_slice(&statement[comma + 1..]);
+                    changed = true;
                 } else {
                     remaining.extend_from_slice(statement);
                 }
@@ -340,6 +346,28 @@ fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
             Parser::new(&dialect).with_tokens_with_locations(remaining).parse_statements()
         }
     }
+}
+
+fn mysql_update_table_list_separator(tokens: &[TokenWithSpan]) -> Option<usize> {
+    let first = next_significant_token_index(tokens, 0)?;
+    if !matches!(unquoted_token_keyword(&tokens[first]), Some(Keyword::UPDATE | Keyword::WITH)) {
+        return None;
+    }
+
+    let mut parser = Parser::new(&MySqlDialect {}).with_tokens_with_locations(tokens.to_vec());
+    if parser.parse_keyword(Keyword::WITH) {
+        let _ = parser.parse_keyword(Keyword::RECURSIVE);
+        parser.parse_comma_separated(Parser::parse_cte).ok()?;
+    }
+    if !parser.parse_keyword(Keyword::UPDATE) {
+        return None;
+    }
+    parser.parse_table_and_joins().ok()?;
+    let separator = parser.peek_token_ref();
+    if separator.token != Token::Comma {
+        return None;
+    }
+    tokens.iter().position(|token| token.span == separator.span)
 }
 
 fn strip_mysql_table_comment_if_parseable(tokens: &[TokenWithSpan]) -> Option<Vec<TokenWithSpan>> {

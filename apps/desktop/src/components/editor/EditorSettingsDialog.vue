@@ -15262,14 +15262,14 @@ LIMIT 100;</pre>
     <!-- AI Config Delete Confirmation -->
     <DangerConfirmDialog v-model:open="aiDeleteConfirmOpen" :title="t('ai.deleteConfigTitle')" :message="t('ai.deleteConfigConfirm')" :confirm-label="t('common.delete')" @confirm="aiConfirmDeleteConfig" />
     <Dialog :open="aiImportDialogOpen" @update:open="(open) => !open && closeAiImportDialog()">
-      <DialogContent class="max-h-[min(82vh,760px)] sm:max-w-[680px]">
-        <DialogHeader>
+      <DialogContent class="flex max-h-[min(82vh,760px)] flex-col sm:max-w-[680px]">
+        <DialogHeader class="shrink-0">
           <DialogTitle>{{ t("ai.aiImportSelectTitle", { source: aiImportMeta?.sourceName ?? "" }) }}</DialogTitle>
           <p class="text-sm text-muted-foreground">{{ t("ai.aiImportSelectDescription") }}</p>
           <p class="text-xs text-muted-foreground">{{ t("ai.aiImportSourceContentsNote") }}</p>
           <p v-if="aiImportMeta?.sourceName === 'Magpie'" class="text-xs text-muted-foreground">{{ t("ai.aiImportMagpieDefaultModelNote") }}</p>
         </DialogHeader>
-        <div class="flex items-center justify-between gap-3 border-b pb-3">
+        <div class="flex shrink-0 items-center justify-between gap-3 border-b pb-3">
           <div class="flex items-center gap-2">
             <Button type="button" variant="outline" size="sm" :disabled="aiImportRefreshing || aiImportSaving" @click="refreshAiImportSources">
               <RefreshCw class="mr-1.5 h-3.5 w-3.5" :class="{ 'animate-spin': aiImportRefreshing }" />
@@ -15281,10 +15281,10 @@ LIMIT 100;</pre>
           </div>
           <span class="text-xs text-muted-foreground">{{ t("ai.aiImportSelectedCount", { count: aiImportSelectedCount }) }}</span>
         </div>
-        <div v-if="aiImportDrafts.length === 0 && aiImportSkipped.length === 0" class="py-8 text-center text-sm text-muted-foreground">
+        <div v-if="aiImportDrafts.length === 0 && aiImportSkipped.length === 0" class="min-h-0 overflow-y-auto py-8 text-center text-sm text-muted-foreground">
           {{ t("ai.aiImportNoEntries") }}
         </div>
-        <div v-else class="max-h-[48vh] space-y-2 overflow-y-auto pr-1">
+        <div v-else class="min-h-0 space-y-2 overflow-y-auto pr-1">
           <div
             v-for="draft in aiImportDrafts"
             :key="draft.config.id"
@@ -15335,7 +15335,7 @@ LIMIT 100;</pre>
             </div>
           </div>
         </div>
-        <DialogFooter>
+        <DialogFooter class="shrink-0">
           <Button type="button" variant="outline" :disabled="aiImportSaving || aiImportRefreshing" @click="closeAiImportDialog">{{ t("common.cancel") }}</Button>
           <Button type="button" :disabled="aiImportSaving || aiImportRefreshing || aiImportSelectedCount === 0" @click="confirmAiImportSelection">
             <Loader2 v-if="aiImportSaving" class="mr-1.5 h-3.5 w-3.5 animate-spin" />

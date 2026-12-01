@@ -296,6 +296,43 @@ describe("chartData", () => {
       expect(option?.series[0].showSymbol).toBe(true);
     });
 
+    it("shows value labels without drawing markers when only showLabels is on", () => {
+      const option = buildQueryChartOption(testResult, {
+        chartType: "line",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+        showLabels: true,
+      });
+      // ECharts skips line labels entirely when showSymbol is false; keep the
+      // symbols enabled for labels but collapse them to zero size.
+      expect(option?.series[0].showSymbol).toBe(true);
+      expect(option?.series[0].symbolSize).toBe(0);
+    });
+
+    it("keeps visible markers when both showLabels and showSymbol are on", () => {
+      const option = buildQueryChartOption(testResult, {
+        chartType: "line",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+        showLabels: true,
+        showSymbol: true,
+      });
+      expect(option?.series[0].showSymbol).toBe(true);
+      expect(option?.series[0].symbolSize).toBeUndefined();
+    });
+
+    it("keeps the single-point marker visible when showLabels is also on", () => {
+      const single = result(["category", "value"], [["only", 42]]);
+      const option = buildQueryChartOption(single, {
+        chartType: "line",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+        showLabels: true,
+      });
+      expect(option?.series[0].showSymbol).toBe(true);
+      expect(option?.series[0].symbolSize).toBeUndefined();
+    });
+
     it("shows a marker when a line chart has only one data point", () => {
       const single = result(["time", "value"], [["2026-11-25T10:00:00Z", 42]]);
       const option = buildQueryChartOption(single, {

@@ -175,6 +175,13 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
   const timestamps = xAxisType === "time" ? result.rows.map((row) => toChartTimestamp(row[xColumnIndex], timestampUnit)) : null;
   // ECharts skips rows whose time value is null; count what actually gets drawn.
   const plottedPointCount = timestamps ? timestamps.filter((value) => value !== null).length : result.rows.length;
+  // ECharts 6 does not render a line series' value labels when showSymbol is
+  // false. Keep symbols on for labels, but collapse them to zero size so the
+  // chart still shows no markers unless the user asked for them (or there is
+  // only one point, which has no segment and needs a visible marker).
+  const wantsMarkers = showSymbol || plottedPointCount === 1;
+  const effectiveShowSymbol = wantsMarkers || showLabels;
+  const hiddenSymbolSize = chartType === "line" && showLabels && !wantsMarkers;
   const xAxis = timestamps ? { type: "time" as const, axisLabel: { color: isDark ? "#aaa" : "#666" } } : { type: "category" as const, data: xData, axisLabel: { color: isDark ? "#aaa" : "#666" } };
 
   return {
@@ -200,9 +207,9 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
       // and the value changes sharply, making the line loop back on itself.
       // Steps and smoothing are mutually exclusive.
       smooth: stepLine ? false : (smoothOverride ?? (chartType === "line" && xAxisType === "category")),
-      // Markers are opt-in at any real series length, but a lone point has no
-      // line segment at all and would otherwise render as an empty chart.
-      ...(chartType === "line" ? { showSymbol: showSymbol || plottedPointCount === 1 } : {}),
+      // Markers stay hidden by default; labels and a lone point still need the
+      // symbol machinery, with zero size when markers are not wanted.
+      ...(chartType === "line" ? { showSymbol: effectiveShowSymbol, ...(hiddenSymbolSize ? { symbolSize: 0 } : {}) } : {}),
       // ECharts draws a step line with this setting; only line series get it.
       ...(chartType === "line" && stepLine ? { step: "end" as const } : {}),
       label: {

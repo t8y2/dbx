@@ -1491,4 +1491,7 @@ export const dataDictionaryFr = {
   profileInvalid: "Ce profil est illisible.",
   preview: "Aperçu",
   previewFailed: "Impossible d'afficher l'aperçu : {error}",
+  exportObjectHeading: "Objet",
+  exportWarningsHeading: "Avertissements",
+  fileExtensionRequired: "Choisissez un nom de fichier se terminant par .{extension}.",
 };

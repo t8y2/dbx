@@ -10417,6 +10417,8 @@ export default withEnglishFallback({
     preferredTableAlias: "Alias de tabela preferido",
     preferredTableAliasDescription: "Usado quando os aliases automáticos estão ativados. Deixe em branco para gerar a partir do nome da tabela. Aliases repetidos recebem um número.",
     preferredTableAliasInvalid: "Use de 1 a 24 letras, dígitos ou sublinhados, começando com uma letra. Evite palavras reservadas do SQL.",
+    batchColumnSelectionEnabled: "Preenchimento em lote de colunas",
+    batchColumnSelectionEnabledDescription: "Mostra as caixas de seleção das colunas e as ações de selecionar todas e inserir as selecionadas.",
     batchColumnSelectionIncludeComments: "Incluir comentários ao inserir colunas selecionadas",
     batchColumnSelectionIncludeCommentsDescription: "Inclui os comentários das colunas do banco de dados ao inserir várias colunas SELECT pela lista de preenchimento automático.",
     sqlServerSpaceConfirmsCompletion: "Confirmar a conclusão com espaço (estilo SQL Server)",

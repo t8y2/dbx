@@ -9828,6 +9828,8 @@ export default withEnglishFallback({
     preferredTableAlias: "Preferowany alias tabeli",
     preferredTableAliasDescription: "Używany po włączeniu automatycznych aliasów. Pozostaw puste pole, aby utworzyć alias z nazwy tabeli. Powtarzające się aliasy otrzymują numer.",
     preferredTableAliasInvalid: "Wpisz od 1 do 24 liter łacińskich, cyfr lub podkreśleń, zaczynając od litery. Unikaj słów zastrzeżonych SQL.",
+    batchColumnSelectionEnabled: "Zbiorcze uzupełnianie kolumn",
+    batchColumnSelectionEnabledDescription: "Pokazuje pola wyboru kolumn i akcje zaznaczania wszystkich oraz wstawiania zaznaczonych.",
     batchColumnSelectionIncludeComments: "Dołączaj komentarze podczas wstawiania wybranych kolumn",
     batchColumnSelectionIncludeCommentsDescription: "Dołączaj komentarze kolumn bazy danych podczas zbiorczego wstawiania kolumn SELECT z listy autouzupełniania.",
     sqlServerSpaceConfirmsCompletion: "Spacja zatwierdza uzupełnienie (styl SQL Server)",

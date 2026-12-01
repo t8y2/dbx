@@ -10406,6 +10406,8 @@ export default withEnglishFallback({
     preferredTableAlias: "優先するテーブル別名",
     preferredTableAliasDescription: "自動別名を有効にしたときに使用します。空欄の場合はテーブル名から生成し、重複する場合は番号を付けます。",
     preferredTableAliasInvalid: "英字で始まる 1～24 文字の英数字またはアンダースコアを入力し、SQL の予約語は避けてください。",
+    batchColumnSelectionEnabled: "列の一括補完",
+    batchColumnSelectionEnabledDescription: "列のチェックボックスと、全選択および選択した列の挿入操作を表示します。",
     batchColumnSelectionIncludeComments: "選択した列の挿入時にコメントを含める",
     batchColumnSelectionIncludeCommentsDescription: "補完リストから SELECT の列を一括挿入するときに、データベースの列コメントを含めます。",
     sqlServerSpaceConfirmsCompletion: "スペースで補完を確定（SQL Server 方式）",

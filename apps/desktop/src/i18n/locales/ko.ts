@@ -10215,6 +10215,8 @@ export default withEnglishFallback({
     preferredTableAlias: "선호 테이블 별칭",
     preferredTableAliasDescription: "자동 별칭이 켜져 있을 때 사용합니다. 비워 두면 테이블 이름에서 생성하고, 중복 별칭에는 숫자를 붙입니다.",
     preferredTableAliasInvalid: "영문자로 시작하는 영문자, 숫자, 밑줄 1~24자를 입력하고 SQL 예약어는 피하세요.",
+    batchColumnSelectionEnabled: "열 일괄 자동 완성",
+    batchColumnSelectionEnabledDescription: "열 선택 확인란과 전체 선택 및 선택 항목 삽입을 표시합니다.",
     batchColumnSelectionIncludeComments: "선택한 열을 삽입할 때 주석 포함",
     batchColumnSelectionIncludeCommentsDescription: "자동 완성 목록에서 SELECT 열을 일괄 삽입할 때 데이터베이스 열 주석을 포함합니다.",
     sqlServerSpaceConfirmsCompletion: "공백으로 완성 확정(SQL Server 방식)",

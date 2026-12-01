@@ -11576,6 +11576,8 @@ export default {
     preferredTableAlias: "Preferred table alias",
     preferredTableAliasDescription: "Used when automatic aliases are enabled. Leave blank to derive aliases from table names. Duplicate aliases get a number.",
     preferredTableAliasInvalid: "Use 1–24 letters, digits, or underscores, starting with a letter. Avoid reserved SQL words.",
+    batchColumnSelectionEnabled: "Batch column completion",
+    batchColumnSelectionEnabledDescription: "Show column checkboxes and the Select All and Insert Selected actions.",
     batchColumnSelectionIncludeComments: "Include comments when inserting selected columns",
     batchColumnSelectionIncludeCommentsDescription: "Include database column comments when inserting SELECT columns in bulk from the completion list.",
     sqlServerSpaceConfirmsCompletion: "Space confirms completion (SQL Server style)",

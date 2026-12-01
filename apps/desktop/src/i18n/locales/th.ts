@@ -12057,6 +12057,8 @@ export default withEnglishFallback({
     preferredTableAlias: "ชื่อแทนตารางที่ต้องการ",
     preferredTableAliasDescription: "ใช้เมื่อเปิดชื่อแทนอัตโนมัติ เว้นว่างเพื่อสร้างจากชื่อตาราง ระบบจะเติมตัวเลขเมื่อชื่อแทนซ้ำกัน",
     preferredTableAliasInvalid: "ใช้ตัวอักษรละติน ตัวเลข หรือขีดล่าง 1–24 ตัว โดยเริ่มด้วยตัวอักษร หลีกเลี่ยงคำสงวนของ SQL",
+    batchColumnSelectionEnabled: "เติมคอลัมน์หลายรายการ",
+    batchColumnSelectionEnabledDescription: "แสดงช่องเลือกคอลัมน์และคำสั่งเลือกทั้งหมดและแทรกคอลัมน์ที่เลือก",
     batchColumnSelectionIncludeComments: "รวมความคิดเห็นเมื่อแทรกคอลัมน์ที่เลือก",
     batchColumnSelectionIncludeCommentsDescription: "รวมความคิดเห็นของคอลัมน์ในฐานข้อมูลเมื่อแทรกหลายคอลัมน์ SELECT จากรายการเติมข้อความอัตโนมัติ",
     sqlServerSpaceConfirmsCompletion: "ใช้ Space เพื่อยืนยันการเติม (รูปแบบ SQL Server)",

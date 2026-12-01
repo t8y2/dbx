@@ -10043,6 +10043,8 @@ export default withEnglishFallback({
     preferredTableAlias: "Alias di tabella preferito",
     preferredTableAliasDescription: "Usato quando gli alias automatici sono attivi. Lascia vuoto per generarlo dal nome della tabella. Agli alias duplicati viene aggiunto un numero.",
     preferredTableAliasInvalid: "Usa da 1 a 24 lettere, cifre o trattini bassi, iniziando con una lettera. Evita le parole riservate di SQL.",
+    batchColumnSelectionEnabled: "Completamento di colonne in blocco",
+    batchColumnSelectionEnabledDescription: "Mostra le caselle delle colonne e le azioni Seleziona tutto e Inserisci selezione.",
     batchColumnSelectionIncludeComments: "Includi i commenti quando inserisci le colonne selezionate",
     batchColumnSelectionIncludeCommentsDescription: "Include i commenti delle colonne del database quando inserisci più colonne SELECT dall'elenco di completamento.",
     sqlServerSpaceConfirmsCompletion: "Conferma il completamento con lo spazio (stile SQL Server)",

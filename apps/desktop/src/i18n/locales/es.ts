@@ -10314,6 +10314,8 @@ export default withEnglishFallback({
     preferredTableAlias: "Alias de tabla preferido",
     preferredTableAliasDescription: "Se usa cuando los alias automáticos están activados. Deja el campo vacío para usar el nombre de la tabla. Los alias duplicados reciben un número.",
     preferredTableAliasInvalid: "Usa de 1 a 24 letras, dígitos o guiones bajos y empieza con una letra. Evita las palabras reservadas de SQL.",
+    batchColumnSelectionEnabled: "Autocompletado de columnas en lote",
+    batchColumnSelectionEnabledDescription: "Muestra las casillas de las columnas y las acciones de seleccionar todo e insertar la selección.",
     batchColumnSelectionIncludeComments: "Incluir comentarios al insertar columnas seleccionadas",
     batchColumnSelectionIncludeCommentsDescription: "Incluye los comentarios de las columnas de la base de datos al insertar varias columnas SELECT desde la lista de autocompletado.",
     sqlServerSpaceConfirmsCompletion: "Confirmar la sugerencia con espacio (estilo SQL Server)",

@@ -9147,6 +9147,8 @@ export default withEnglishFallback({
     preferredTableAlias: "偏好的資料表別名",
     preferredTableAliasDescription: "啟用自動別名後用於補全資料表名稱。留空時按表名產生，重複時加上數字。",
     preferredTableAliasInvalid: "請輸入 1–24 個字母、數字或底線，以字母開頭，且避免使用 SQL 保留字。",
+    batchColumnSelectionEnabled: "批次欄位補全",
+    batchColumnSelectionEnabledDescription: "顯示欄位勾選框及「全選欄位」「插入已選欄位」操作。",
     batchColumnSelectionIncludeComments: "批次插入欄位時包含註解",
     batchColumnSelectionIncludeCommentsDescription: "從補全清單批次插入 SELECT 欄位時，附帶資料庫欄位註解。",
     sqlServerSpaceConfirmsCompletion: "空格確認補全（SQL Server 習慣）",

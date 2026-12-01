@@ -980,6 +980,8 @@ pub fn build_duplicate_table_structure_sql(options: DuplicateTableStructureSqlOp
         format!("CREATE TABLE {target} (LIKE {source} INCLUDING ALL);")
     } else if options.database_type == Some(DatabaseType::SqlServer) {
         format!("SELECT TOP 0 * INTO {target} FROM {source};")
+    } else if options.database_type == Some(DatabaseType::Db2) {
+        format!("CREATE TABLE {target} AS (SELECT * FROM {source}) WITH NO DATA;")
     } else if options.database_type.is_some_and(uses_false_predicate_duplicate_structure) {
         format!("CREATE TABLE {target} AS SELECT * FROM {source} WHERE 1=0")
     } else {

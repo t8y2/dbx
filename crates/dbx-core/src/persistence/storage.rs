@@ -462,6 +462,7 @@ pub(crate) struct SyncImportPlan {
     pub tunnel_secret_profiles: Option<Vec<TransportLayerConfig>>,
     pub merge_tunnel_profiles: bool,
     pub sidebar_layout: Option<serde_json::Value>,
+    pub merge_sidebar_layout: bool,
     pub pinned_tree_node_ids: Option<Vec<String>>,
     pub saved_sql: SavedSqlLibrary,
     pub merge_saved_sql: bool,
@@ -7530,6 +7531,305 @@ fn insert_connection_copy_next_to_source(entries: &mut Vec<serde_json::Value>, s
     false
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SyncSidebarGroup {
+    id: String,
+    name: String,
+    #[serde(default)]
+    collapsed: bool,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum SyncSidebarOrderEntry {
+    Connection {
+        id: String,
+    },
+    Group {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        children: Option<Vec<SyncSidebarOrderEntry>>,
+        #[serde(default, rename = "connectionIds", skip_serializing_if = "Option::is_none")]
+        connection_ids: Option<Vec<String>>,
+    },
+}
+
+impl SyncSidebarOrderEntry {
+    fn group_children(&self) -> Vec<SyncSidebarOrderEntry> {
+        match self {
+            Self::Connection { .. } => Vec::new(),
+            Self::Group { children, connection_ids, .. } => {
+                if let Some(children) = children {
+                    children.clone()
+                } else if let Some(ids) = connection_ids {
+                    ids.iter().map(|id| Self::Connection { id: id.clone() }).collect()
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SyncSidebarLayout {
+    #[serde(default)]
+    groups: Vec<SyncSidebarGroup>,
+    #[serde(default)]
+    order: Vec<SyncSidebarOrderEntry>,
+}
+
+fn normalize_sidebar_order_entries(entries: Vec<SyncSidebarOrderEntry>) -> Vec<SyncSidebarOrderEntry> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            SyncSidebarOrderEntry::Connection { id } => SyncSidebarOrderEntry::Connection { id },
+            SyncSidebarOrderEntry::Group { id, children, connection_ids } => {
+                let normalized_children = if let Some(children) = children {
+                    normalize_sidebar_order_entries(children)
+                } else if let Some(ids) = connection_ids {
+                    ids.into_iter().map(|id| SyncSidebarOrderEntry::Connection { id }).collect()
+                } else {
+                    Vec::new()
+                };
+                SyncSidebarOrderEntry::Group { id, children: Some(normalized_children), connection_ids: None }
+            }
+        })
+        .collect()
+}
+
+fn filter_sidebar_layout_by_connections(
+    layout: &SyncSidebarLayout,
+    allowed_ids: &HashSet<String>,
+) -> SyncSidebarLayout {
+    let valid_groups = layout.groups.iter().map(|group| group.id.as_str()).collect::<HashSet<_>>();
+    let mut seen_connections = HashSet::new();
+    let mut seen_groups = HashSet::new();
+
+    fn prune(
+        entry: &SyncSidebarOrderEntry,
+        allowed_ids: &HashSet<String>,
+        valid_groups: &HashSet<&str>,
+        seen_connections: &mut HashSet<String>,
+        seen_groups: &mut HashSet<String>,
+    ) -> Option<SyncSidebarOrderEntry> {
+        match entry {
+            SyncSidebarOrderEntry::Connection { id } => {
+                if !allowed_ids.contains(id) || !seen_connections.insert(id.clone()) {
+                    return None;
+                }
+                Some(SyncSidebarOrderEntry::Connection { id: id.clone() })
+            }
+            SyncSidebarOrderEntry::Group { id, .. } => {
+                if !valid_groups.contains(id.as_str()) || !seen_groups.insert(id.clone()) {
+                    return None;
+                }
+                let children = entry
+                    .group_children()
+                    .iter()
+                    .filter_map(|child| prune(child, allowed_ids, valid_groups, seen_connections, seen_groups))
+                    .collect::<Vec<_>>();
+                if children.is_empty() {
+                    return None;
+                }
+                Some(SyncSidebarOrderEntry::Group { id: id.clone(), children: Some(children), connection_ids: None })
+            }
+        }
+    }
+
+    let order = layout
+        .order
+        .iter()
+        .filter_map(|entry| prune(entry, allowed_ids, &valid_groups, &mut seen_connections, &mut seen_groups))
+        .collect::<Vec<_>>();
+    let mut used_group_ids = HashSet::new();
+    fn collect_groups(entries: &[SyncSidebarOrderEntry], used: &mut HashSet<String>) {
+        for entry in entries {
+            if let SyncSidebarOrderEntry::Group { id, children, .. } = entry {
+                used.insert(id.clone());
+                if let Some(children) = children {
+                    collect_groups(children, used);
+                }
+            }
+        }
+    }
+    collect_groups(&order, &mut used_group_ids);
+    let groups = layout.groups.iter().filter(|group| used_group_ids.contains(&group.id)).cloned().collect();
+    SyncSidebarLayout { groups, order }
+}
+
+fn merge_sidebar_layouts(mut current: SyncSidebarLayout, imported: SyncSidebarLayout) -> SyncSidebarLayout {
+    current.order = normalize_sidebar_order_entries(current.order);
+
+    let mut imported_connection_ids = HashSet::new();
+    fn collect_connections(entries: &[SyncSidebarOrderEntry], out: &mut HashSet<String>) {
+        for entry in entries {
+            match entry {
+                SyncSidebarOrderEntry::Connection { id } => {
+                    out.insert(id.clone());
+                }
+                SyncSidebarOrderEntry::Group { .. } => {
+                    collect_connections(&entry.group_children(), out);
+                }
+            }
+        }
+    }
+    collect_connections(&imported.order, &mut imported_connection_ids);
+
+    fn remove_connections(entries: &mut Vec<SyncSidebarOrderEntry>, ids: &HashSet<String>) {
+        entries.retain_mut(|entry| match entry {
+            SyncSidebarOrderEntry::Connection { id } => !ids.contains(id),
+            SyncSidebarOrderEntry::Group { children, .. } => {
+                if let Some(children) = children.as_mut() {
+                    remove_connections(children, ids);
+                }
+                true
+            }
+        });
+    }
+    remove_connections(&mut current.order, &imported_connection_ids);
+
+    let imported_groups = imported.groups.into_iter().map(|group| (group.id.clone(), group)).collect::<HashMap<_, _>>();
+    let mut group_name_by_id =
+        current.groups.iter().map(|group| (group.id.clone(), group.name.clone())).collect::<HashMap<_, _>>();
+    let mut used_group_ids = current.groups.iter().map(|group| group.id.clone()).collect::<HashSet<_>>();
+
+    fn merge_entries(
+        target: &mut Vec<SyncSidebarOrderEntry>,
+        source: &[SyncSidebarOrderEntry],
+        groups: &mut Vec<SyncSidebarGroup>,
+        group_name_by_id: &mut HashMap<String, String>,
+        used_group_ids: &mut HashSet<String>,
+        imported_groups: &HashMap<String, SyncSidebarGroup>,
+    ) {
+        for entry in source {
+            match entry {
+                SyncSidebarOrderEntry::Connection { id } => {
+                    target.push(SyncSidebarOrderEntry::Connection { id: id.clone() });
+                }
+                SyncSidebarOrderEntry::Group { id, .. } => {
+                    let Some(imported_group) = imported_groups.get(id) else {
+                        continue;
+                    };
+                    let existing_index = target
+                        .iter()
+                        .position(|candidate| matches!(candidate, SyncSidebarOrderEntry::Group { id: candidate_id, .. } if candidate_id == &imported_group.id))
+                        .or_else(|| {
+                            target.iter().position(|candidate| {
+                                matches!(
+                                    candidate,
+                                    SyncSidebarOrderEntry::Group { id: candidate_id, .. }
+                                        if group_name_by_id.get(candidate_id).is_some_and(|name| name == &imported_group.name)
+                                )
+                            })
+                        });
+                    let dest_index = match existing_index {
+                        Some(index) => index,
+                        None => {
+                            let dest_id = if used_group_ids.contains(&imported_group.id) {
+                                Uuid::new_v4().to_string()
+                            } else {
+                                imported_group.id.clone()
+                            };
+                            used_group_ids.insert(dest_id.clone());
+                            group_name_by_id.insert(dest_id.clone(), imported_group.name.clone());
+                            let mut group = imported_group.clone();
+                            group.id = dest_id.clone();
+                            groups.push(group);
+                            target.push(SyncSidebarOrderEntry::Group {
+                                id: dest_id,
+                                children: Some(Vec::new()),
+                                connection_ids: None,
+                            });
+                            target.len() - 1
+                        }
+                    };
+                    if let SyncSidebarOrderEntry::Group { children, .. } = &mut target[dest_index] {
+                        let dest_children = children.get_or_insert_with(Vec::new);
+                        merge_entries(
+                            dest_children,
+                            &entry.group_children(),
+                            groups,
+                            group_name_by_id,
+                            used_group_ids,
+                            imported_groups,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    merge_entries(
+        &mut current.order,
+        &imported.order,
+        &mut current.groups,
+        &mut group_name_by_id,
+        &mut used_group_ids,
+        &imported_groups,
+    );
+    current
+}
+
+fn apply_sync_sidebar_layout_in_tx(
+    tx: &Transaction<'_>,
+    incoming: &serde_json::Value,
+    merge_existing: bool,
+    restored_connection_ids: &HashSet<String>,
+) -> Result<(), String> {
+    if !merge_existing {
+        let json = serde_json::to_string(incoming).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR REPLACE INTO sidebar_layout (id, layout_json) VALUES (1, ?1)", [json])
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    let Ok(parsed_incoming) = serde_json::from_value::<SyncSidebarLayout>(incoming.clone()) else {
+        let has_existing = tx
+            .query_row("SELECT 1 FROM sidebar_layout WHERE id = 1", [], |_| Ok(()))
+            .optional()
+            .map_err(|e| e.to_string())?
+            .is_some();
+        if !has_existing {
+            let json = serde_json::to_string(incoming).map_err(|e| e.to_string())?;
+            tx.execute("INSERT OR REPLACE INTO sidebar_layout (id, layout_json) VALUES (1, ?1)", [json])
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    };
+
+    let allowed_ids = if !restored_connection_ids.is_empty() {
+        restored_connection_ids.clone()
+    } else {
+        let mut stmt = tx.prepare("SELECT id FROM connections").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        rows.collect::<Result<HashSet<_>, _>>().map_err(|e| e.to_string())?
+    };
+
+    let filtered_incoming = filter_sidebar_layout_by_connections(&parsed_incoming, &allowed_ids);
+    let existing = tx
+        .query_row("SELECT layout_json FROM sidebar_layout WHERE id = 1", [], |row| row.get::<_, String>(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .and_then(|json| serde_json::from_str::<SyncSidebarLayout>(&json).ok());
+
+    let next_layout = match existing {
+        Some(current) => merge_sidebar_layouts(current, filtered_incoming),
+        None => {
+            if filtered_incoming.order.is_empty() {
+                return Ok(());
+            }
+            filtered_incoming
+        }
+    };
+    let json = serde_json::to_string(&next_layout).map_err(|e| e.to_string())?;
+    tx.execute("INSERT OR REPLACE INTO sidebar_layout (id, layout_json) VALUES (1, ?1)", [json])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn copy_sidebar_layout_entry_in_tx(
     tx: &rusqlite::Transaction<'_>,
     source_id: &str,
@@ -7642,9 +7942,9 @@ impl Storage {
                 )?;
             }
             if let Some(layout) = &plan.sidebar_layout {
-                let json = serde_json::to_string(layout).map_err(|e| e.to_string())?;
-                tx.execute("INSERT OR REPLACE INTO sidebar_layout (id, layout_json) VALUES (1, ?1)", [json])
-                    .map_err(|e| e.to_string())?;
+                let restored_connection_ids =
+                    plan.connections.iter().map(|config| config.id.clone()).collect::<HashSet<_>>();
+                apply_sync_sidebar_layout_in_tx(&tx, layout, plan.merge_sidebar_layout, &restored_connection_ids)?;
             }
             if let Some(pinned_tree_node_ids) = &plan.pinned_tree_node_ids {
                 let pinned = serde_json::to_string(pinned_tree_node_ids).map_err(|e| e.to_string())?;
@@ -17421,6 +17721,7 @@ mod tests {
             tunnel_secret_profiles: None,
             merge_tunnel_profiles: false,
             sidebar_layout: None,
+            merge_sidebar_layout: false,
             pinned_tree_node_ids: Some(Vec::new()),
             saved_sql: SavedSqlLibrary {
                 folders: vec![

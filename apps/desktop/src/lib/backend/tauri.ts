@@ -241,7 +241,7 @@ import type { BuildEditableObjectSourceSqlInput, BuildRoutineRenameObjectSourceI
 import type { OracleTriggerSqlInput, PreparedOracleTriggerSql } from "@/lib/database/oracleTriggerSql";
 import type { OracleTableReferenceRewriteInput, OracleViewRenameSource, OracleViewRenameSourceInput, OracleViewRenameSourceReview } from "@/types/database";
 import type { BuildViewDdlInput } from "@/lib/table/viewDdl";
-import type { BuildRenameObjectSqlOptions } from "@/lib/table/objectRenameSql";
+import type { BuildRenameObjectSqlOptions, MysqlRenameDatabaseSqlOptions, MysqlRenameDatabaseStatements } from "@/lib/table/objectRenameSql";
 import type { CreateDatabaseSqlOptions } from "@/lib/database/createDatabaseSql";
 import type {
   DatabaseNameSqlOptions,
@@ -555,6 +555,35 @@ export interface WebDavPasswordStatus {
 export interface WebDavSyncSecretsStatus {
   enabled: boolean;
   hasSavedPassphrase: boolean;
+}
+
+export interface S3Config {
+  endpoint?: string;
+  region?: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey?: string;
+  objectKey?: string;
+  forcePathStyle?: boolean;
+}
+
+export interface S3SyncSummary {
+  bucket: string;
+  objectKey: string;
+  bytes: number;
+  exportedAt?: string;
+  appVersion?: string;
+}
+
+export interface S3SecretStatus {
+  hasSavedSecret: boolean;
+}
+
+export interface S3DownloadResult {
+  summary: S3SyncSummary;
+  editorSettings?: unknown;
+  desktopSettings: DesktopSettings;
+  applySummary: WebDavDownloadResult["applySummary"];
 }
 
 export type SnippetProvider = "github" | "gitee" | "gitlab";
@@ -1347,6 +1376,34 @@ export async function webdavSyncDownload(config: WebDavConfig, secretsPassphrase
   return invoke("webdav_sync_download", { config, secretsPassphrase, restoreSecrets, selection });
 }
 
+export async function s3SyncTest(config: S3Config): Promise<void> {
+  return invoke("s3_sync_test", { config });
+}
+
+export async function s3SecretStatus(config: S3Config): Promise<S3SecretStatus> {
+  return invoke("s3_secret_status", { config });
+}
+
+export async function saveS3SavedSecret(config: S3Config, secretAccessKey: string): Promise<void> {
+  return invoke("save_s3_saved_secret", { config, secretAccessKey });
+}
+
+export async function forgetS3SavedSecret(config: S3Config): Promise<void> {
+  return invoke("forget_s3_saved_secret", { config });
+}
+
+export async function s3SyncInspect(config: S3Config, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {
+  return invoke("s3_sync_inspect", { config, secretsPassphrase });
+}
+
+export async function s3SyncUpload(config: S3Config, editorSettings?: unknown, secretsPassphrase?: string, includeSecrets = false, selection?: SyncSelection): Promise<S3SyncSummary> {
+  return invoke("s3_sync_upload", { config, editorSettings, secretsPassphrase, includeSecrets, selection });
+}
+
+export async function s3SyncDownload(config: S3Config, secretsPassphrase?: string, restoreSecrets = true, selection?: SyncSelection): Promise<S3DownloadResult> {
+  return invoke("s3_sync_download", { config, secretsPassphrase, restoreSecrets, selection });
+}
+
 export async function snippetSyncTest(config: SnippetSyncConfig): Promise<void> {
   return invoke("snippet_sync_test", { config });
 }
@@ -2018,6 +2075,11 @@ export async function listTables(
   });
 }
 
+/** Child tables of one parent table (TDengine super table), paged on demand. */
+export async function listTableChildren(connectionId: string, database: string, schema: string, parentName: string, limit?: number, offset?: number): Promise<TableInfo[]> {
+  return invoke("list_table_children", { connectionId, database, schema, parentName, limit, offset });
+}
+
 export async function getTableComment(connectionId: string, database: string, schema: string, table: string, catalog?: string, exactIdentity?: boolean): Promise<string | null> {
   return invoke("get_table_comment", {
     connectionId,
@@ -2638,6 +2700,10 @@ export async function buildRenameDatabaseSql(options: { databaseType?: DatabaseT
     terminateConnections: options.terminateConnections,
     identifierQuote: options.identifierQuote,
   });
+}
+
+export async function buildMysqlRenameDatabaseSql(options: MysqlRenameDatabaseSqlOptions): Promise<MysqlRenameDatabaseStatements> {
+  return invoke("build_mysql_rename_database_sql", { options });
 }
 
 export async function buildRenameDatabasePreflightSql(options: { databaseType?: DatabaseType; databaseName: string }): Promise<string> {
@@ -3807,6 +3873,8 @@ export interface UpdateDownloadProgress {
   total: number | null;
 }
 
+export type UpdateDownloadState = { state: "idle" | "installing" } | { state: "downloading"; attempt_id: string; version: string; progress: UpdateDownloadProgress | null } | { state: "ready"; update: DownloadedUpdate };
+
 export interface McpServerStatus {
   installed: boolean;
   installation_source: "native" | "homebrew" | "npm" | null;
@@ -3881,8 +3949,12 @@ export async function downloadUpdate(source: UpdateDownloadSource, latestVersion
   return invoke("download_update", { source, channel, latestVersion, attemptId, releaseNotes, releaseTag });
 }
 
-export async function cancelUpdateDownload(): Promise<void> {
-  return invoke("cancel_update_download");
+export async function cancelUpdateDownload(attemptId: string): Promise<void> {
+  return invoke("cancel_update_download", { attemptId });
+}
+
+export async function getUpdateDownloadState(): Promise<UpdateDownloadState> {
+  return invoke("get_update_download_state");
 }
 
 export async function getDownloadedUpdate(): Promise<DownloadedUpdate | null> {

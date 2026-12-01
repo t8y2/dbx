@@ -44,6 +44,7 @@ describe("settings search", () => {
     ["connection.httpTunnelProtocol", "Tunnel wire protocol", "wire protocol"],
     ["connection.httpTunnelProtocolDbx", "DBX tunnel protocol", "dbx tunnel"],
     ["connection.httpTunnelProtocolNavicat", "Navicat tunnel protocol", "navicat tunnel"],
+    ["connection.httpTunnelProtocolSqlyog", "SQLyog tunnel protocol", "sqlyog tunnel"],
   ])("finds %s under the existing tunnel management entry", (translationKey, label, query) => {
     const entries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: true, visibleCategories: new Set<SettingsCategory>(["tunnels"]) }, (key) => (key === translationKey ? label : key), categoryLabels);
     expect(searchSettings(entries, query, "en")).toEqual(expect.arrayContaining([expect.objectContaining({ id: "tunnels", category: "tunnels", targetId: "tunnels" })]));
@@ -289,7 +290,7 @@ describe("settings search", () => {
     expect(searchSettings(webEntries, "desktop", "en")).toEqual([]);
   });
 
-  it("exposes WebDAV sync in Web settings without exposing snippet sync", () => {
+  it("exposes WebDAV and S3 sync in Web settings without exposing snippet sync", () => {
     const webEntries = resolveSettingsSearchEntries(SETTINGS_SEARCH_DEFINITIONS, { isWeb: true, visibleCategories: new Set<SettingsCategory>(["sync"]) }, translate, categoryLabels);
 
     expect(webEntries.map((entry) => entry.id)).toEqual([
@@ -300,6 +301,16 @@ describe("settings search", () => {
       "sync-webdav-remote-path",
       "sync-webdav-user-agent",
       "sync-webdav-auto-upload",
+      "sync-s3",
+      "sync-s3-endpoint",
+      "sync-s3-region",
+      "sync-s3-bucket",
+      "sync-s3-access-key-id",
+      "sync-s3-secret-access-key",
+      "sync-s3-remember-secret",
+      "sync-s3-object-key",
+      "sync-s3-force-path-style",
+      "sync-s3-auto-upload",
       "sync-secrets",
       "sync-secrets-passphrase",
       "sync-sync-remember-web-dav-password",

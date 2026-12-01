@@ -3,14 +3,14 @@ import { computed, createApp, defineComponent, h, nextTick, reactive, ref } from
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
 import { collectSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
-import { findNodePathByIdentity } from "@/lib/sidebar/sidebarSearchTree";
+import { findNodePathByIdentity, splitQualifiedTableQuery } from "@/lib/sidebar/sidebarSearchTree";
 import { sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import type { TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
 import { compileConnectionTreeTestScript } from "./connectionTreeTestScript";
 
-const compiled = compileConnectionTreeTestScript(["globalSearchConnectionRoots", "loadGlobalRemoteSearchResults", "isGlobalTableIndexParent", "discoverGlobalSearchChildren", "globalSearchContext", "remoteSearchResults"]);
+const compiled = compileConnectionTreeTestScript(["globalSearchConnectionRoots", "loadGlobalRemoteSearchResults", "isGlobalTableIndexParent", "discoverGlobalSearchChildren", "qualifiedGlobalSearch", "globalSearchContext", "remoteSearchResults"]);
 const cleanups: Array<() => void> = [];
 
 beforeEach(() => vi.useFakeTimers());
@@ -42,6 +42,7 @@ function mountSearch() {
     ref,
     computed,
     searchQuery,
+    deferredSearchQuery: searchQuery,
     regexMode,
     settingsStore,
     store,
@@ -53,6 +54,7 @@ function mountSearch() {
     runSidebarSearchTasks,
     collectSidebarRemoteSearchResults,
     findNodePathByIdentity,
+    splitQualifiedTableQuery,
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,
   };

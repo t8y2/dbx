@@ -3943,6 +3943,8 @@ export default withEnglishFallback({
     totalPages: "{count} pages",
     viewQuerySql: "Voir le SQL",
     warnIncompleteExport: "Avertir des exports incomplets",
+    filterBuilderLikePattern: "Correspond au motif LIKE",
+    filterBuilderNotLikePattern: "Ne correspond pas au motif LIKE",
   },
   exportProgress: {
     streamingUnsupported: "L'export en flux n'est pas pris en charge pour cette requête. Simplifiez-la ou utilisez un pilote pris en charge.",
@@ -5054,6 +5056,9 @@ export default withEnglishFallback({
     skillsExpand: "Développer les compétences sélectionnées",
     skillsSelectedCount: "{count} compétences sélectionnées",
     unpinConversation: "Désépingler la conversation",
+    x6aiDescription:
+      "x6.ai connecte Claude, GPT, Gemini, Grok et plus de 100 modèles grand public avec une seule clé API, avec un taux de cache garanti d'au moins 91 %. Le client se télécharge et se connecte en un clic, sans configuration ; l'abonnement démarre à 5 $/mois et prend en charge Alipay, Visa et Mastercard.\n🎁 Inscrivez-vous via ce lien pour obtenir des réductions de 20 % et des coupons de 10 %.",
+    x6aiSponsored: "Coupon de -20 %",
   },
   contextMenu: {
     openConnection: "Ouvrir la connexion",
@@ -5583,6 +5588,10 @@ export default withEnglishFallback({
     showProcedureTabSignatures: "Afficher les paramètres des procédures dans les titres des onglets",
     splitTab: "Scinder",
     viewPostgresRowLevelSecurity: "Voir la sécurité au niveau des lignes",
+    createCollection: "Créer une collection",
+    createCollectionNamePlaceholder: "Nom de la collection",
+    createCollectionSuccess: 'Collection "{name}" créée',
+    objectMutationRefreshFailed: "La modification a été appliquée, mais l'actualisation de la barre latérale a échoué : {message}",
   },
   visibleDatabases: {
     title: "Bases de données visibles",

@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   setTableMeta: vi.fn(),
   clearInvalidDataTabSort: vi.fn(),
   activeResultExecutionTarget: vi.fn(),
+  activeBatchExecutionTarget: vi.fn(),
   lookupLocalCompletionTables: vi.fn(),
   metadataGeneration: 0,
 }));
@@ -62,6 +63,7 @@ vi.mock("@/stores/queryStore", () => ({
     executeTabSql: mocks.executeTabSql,
     sortTabResultLocally: mocks.sortTabResultLocally,
     activeResultExecutionTarget: mocks.activeResultExecutionTarget,
+    activeBatchExecutionTarget: mocks.activeBatchExecutionTarget,
     setExecuting: mocks.setExecuting,
     updateSql: mocks.updateSql,
     tabs: mocks.tabs,
@@ -155,6 +157,7 @@ describe("useDataGridActions", () => {
     mocks.buildSortedQuerySql.mockResolvedValue({ ok: true, sql: "SELECT sorted" });
     mocks.ensureConnected.mockResolvedValue(undefined);
     mocks.activeResultExecutionTarget.mockReturnValue(undefined);
+    mocks.activeBatchExecutionTarget.mockReturnValue(undefined);
     mocks.lookupLocalCompletionTables.mockReturnValue([]);
     mocks.getColumns.mockResolvedValue([{ name: "id", data_type: "integer", is_nullable: false, column_default: null, is_primary_key: true, extra: null }]);
     mocks.listIndexes.mockResolvedValue([]);
@@ -1419,6 +1422,49 @@ describe("useDataGridActions", () => {
         pagination: { offset: 100, limit: 100, sessionId: undefined },
       }),
     );
+  });
+
+  it("discards a pending database sort when a different result becomes active", async () => {
+    const target = { connectionId: "mysql-1", database: "original" };
+    const result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, sourceExecutionTarget: target };
+    const sql = "SELECT id FROM items";
+    const tab = { ...tableDataTab(), mode: "query", connectionId: "mysql-1", database: "next", sql, result } as QueryTab;
+    let resolveSort!: (value: { ok: boolean; sql: string }) => void;
+    mocks.buildSortedQuerySql.mockReturnValueOnce(
+      new Promise<{ ok: boolean; sql: string }>((resolve) => {
+        resolveSort = resolve;
+      }),
+    );
+    mocks.activeResultExecutionTarget.mockReturnValue(target);
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql" });
+    const actions = useDataGridActions(computed(() => tab));
+
+    const sorted = actions.onSort(tab.id, "id", 0, "desc");
+    tab.result = { ...result, sourceExecutionTarget: { ...target, database: "next" } };
+    resolveSort({ ok: true, sql: "SELECT sorted" });
+    await sorted;
+
+    expect(mocks.executeTabSql).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the original batch from its starting database, rather than the active result database", async () => {
+    const sql = "SELECT 1; USE next; SELECT 2";
+    const first = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const last = { ...first, rows: [[2]], sourceStatement: "SELECT 2" };
+    const tab = {
+      ...tableDataTab(),
+      mode: "query",
+      database: "next",
+      result: last,
+      results: [first, last],
+      resultBaseSql: sql,
+    } as QueryTab;
+    const original = { connectionId: tab.connectionId, database: "original" };
+    mocks.activeBatchExecutionTarget.mockReturnValue(original);
+    mocks.activeResultExecutionTarget.mockReturnValue({ connectionId: tab.connectionId, database: "next" });
+    const actions = useDataGridActions(computed(() => tab));
+    await actions.onReloadData(tab.id, undefined, undefined, undefined, undefined, undefined, undefined, "refresh");
+    expect(mocks.executeTabSql).toHaveBeenCalledWith(tab.id, sql, expect.objectContaining({ executionTarget: original }));
   });
 
   it("database-sorts a paginated table from the first page instead of reordering the current page", async () => {

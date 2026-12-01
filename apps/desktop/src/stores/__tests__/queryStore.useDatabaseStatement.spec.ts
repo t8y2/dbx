@@ -4,6 +4,7 @@ import type { QueryResult } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
   executeMulti: vi.fn(),
+  executeMultiWithProgress: vi.fn(),
   executeQuery: vi.fn(),
   closeClientConnectionSession: vi.fn(),
   saveOpenTabsState: vi.fn(),
@@ -14,7 +15,9 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/backend/api", () => ({
   executeMulti: mocks.executeMulti,
+  executeMultiWithProgress: mocks.executeMultiWithProgress,
   executeQuery: mocks.executeQuery,
+  analyzeEditableQueryEditability: vi.fn().mockResolvedValue({ editable: false, reason: "complex-source" }),
   closeClientConnectionSession: mocks.closeClientConnectionSession,
   saveOpenTabsState: mocks.saveOpenTabsState,
   prepareQueryPaginationExecutionPlan: mocks.preparePaginationPlan,
@@ -23,6 +26,7 @@ vi.mock("@/lib/backend/api", () => ({
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
     getConfig: mocks.getConfig,
+    connectionIdentifierQuote: vi.fn(),
     ensureConnected: mocks.ensureConnected,
     recordConnectionLostError: vi.fn(),
   }),
@@ -52,7 +56,8 @@ describe("queryStore USE database statement", () => {
     installLocalStorage();
     setActivePinia(createPinia());
     mocks.getConfig.mockReturnValue({ id: "mysql-1", name: "MySQL", db_type: "mysql", query_timeout_secs: 45 });
-    mocks.executeMulti.mockResolvedValue([okResult]);
+    mocks.executeMulti.mockReset().mockResolvedValue([okResult]);
+    mocks.executeMultiWithProgress.mockImplementation((connectionId, database, sql, _onProgress, schema, options) => mocks.executeMulti(connectionId, database, sql, schema, options?.executionId, options));
     mocks.executeQuery.mockResolvedValue(okResult);
     mocks.closeClientConnectionSession.mockResolvedValue(true);
     mocks.saveOpenTabsState.mockResolvedValue(undefined);
@@ -74,6 +79,141 @@ describe("queryStore USE database statement", () => {
     await store.executeTabSql(tabId, "SELECT @probe;");
     expect(mocks.executeMulti.mock.calls.map((call) => call[1])).toEqual(["dbx", "dbx_dup", "dbx_dup"]);
     expect(new Set(mocks.executeMulti.mock.calls.map((call) => call[5].clientSessionId)).size).toBe(1);
+  });
+
+  it.each([
+    { dbType: "mysql", separator: ";\n" },
+    { dbType: "sqlserver", separator: ";\n" },
+    { dbType: "sqlserver", separator: "\n" },
+  ])("retains each result's database and the initial batch target ($dbType, $separator)", async ({ dbType, separator }) => {
+    mocks.getConfig.mockReturnValue({ id: "connection", name: "Test", db_type: dbType });
+    const row = (database: string): QueryResult => ({ ...okResult, columns: ["name"], rows: [[database]] });
+    const useResult = dbType === "sqlserver" ? { ...row("switched"), server_message: true as const } : { ...okResult };
+    mocks.executeMulti.mockResolvedValueOnce([row("original"), useResult, row("next")]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const first = "SELECT 1 AS name";
+    const sql = [first, "USE next", "SELECT 2 AS name"].join(separator) + ";";
+    const id = store.createTab("connection", "original", "Query", "query", undefined, sql);
+    await store.executeTabSql(id, sql, { sourceOffset: 0 });
+
+    const tab = store.tabs.find((entry) => entry.id === id)!;
+    expect(tab.database).toBe("next");
+    expect(tab.results?.map((result) => result.sourceExecutionTarget?.database)).toEqual(["original", undefined, "next"]);
+    store.setActiveResultIndex(id, 2);
+    expect(store.activeResultExecutionTarget(id)?.database).toBe("next");
+    expect(store.activeBatchExecutionTarget(id)?.database).toBe("original");
+
+    store.setActiveResultIndex(id, 0);
+    const target = store.activeResultExecutionTarget(id);
+    expect(target?.database).toBe("original");
+    const exportRequest = await store.buildQueryResultExportRequest(id, { exportId: "fixture", filePath: "test.csv", format: "csv" });
+    expect(exportRequest).toMatchObject({ database: "original", sql: first });
+
+    mocks.executeMulti.mockResolvedValueOnce([row("original")]);
+    await store.executeTabSql(id, first, {
+      executionTarget: target,
+      resultBaseSql: first,
+      replaceActiveResultInGroup: true,
+      preserveResultDuringExecution: true,
+    });
+    expect(mocks.executeMulti.mock.calls.at(-1)?.[1]).toBe("original");
+    expect(tab.database).toBe("next");
+    expect(store.activeBatchExecutionTarget(id)?.database).toBe("original");
+  });
+
+  it.each([
+    { dbType: "mysql", separator: ";\n" },
+    { dbType: "sqlserver", separator: ";\n" },
+    { dbType: "sqlserver", separator: "\n" },
+  ])("records both USE targets from a connection-level tab ($dbType, $separator)", async ({ dbType, separator }) => {
+    mocks.getConfig.mockReturnValue({ id: "connection", name: "Test", db_type: dbType });
+    const row = (database: string): QueryResult => ({ ...okResult, columns: ["name"], rows: [[database]] });
+    const useResult = { ...okResult, server_message: dbType === "sqlserver" || undefined };
+    const results = () => [{ ...useResult }, row("first"), { ...useResult }, row("second")];
+    mocks.executeMulti.mockResolvedValueOnce(results()).mockResolvedValueOnce(results());
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const sql = ["USE first", "SELECT * FROM t1", "USE second", "SELECT * FROM t2"].join(separator) + ";";
+    const id = store.createTab("connection", "", "Query", "query", undefined, sql);
+    await store.executeTabSql(id, sql, { sourceOffset: 0 });
+
+    const tab = store.tabs.find((entry) => entry.id === id)!;
+    expect(tab.database).toBe("second");
+    expect(tab.results?.map((result) => result.sourceExecutionTarget?.database)).toEqual([undefined, "first", undefined, "second"]);
+    const batchTarget = store.activeBatchExecutionTarget(id);
+    expect(batchTarget?.database).toBe("");
+    store.setActiveResultIndex(id, 1);
+    expect(store.activeResultExecutionTarget(id)?.database).toBe("first");
+    expect(await store.buildQueryResultExportRequest(id, { exportId: "fixture", filePath: "test.csv", format: "csv" })).toMatchObject({
+      database: "first",
+      sql: "SELECT * FROM t1",
+    });
+
+    await store.executeTabSql(id, sql, { executionTarget: batchTarget, preserveResultDuringExecution: true });
+    expect(mocks.executeMulti.mock.calls.map((call) => call[1])).toEqual(["", ""]);
+  });
+
+  it("paginates the isolated SELECT after leading USE statements", async () => {
+    mocks.getConfig.mockReturnValue({ id: "connection", name: "Test", db_type: "sqlserver" });
+    const query = "SELECT id FROM items ORDER BY id";
+    const page = "SELECT TOP (100) id FROM items ORDER BY id";
+    const sql = "USE next\n" + query;
+    mocks.preparePaginationPlan.mockResolvedValueOnce({ sqlToExecute: page, pageSql: page, pageLimit: 100, pageOffset: 0 });
+    mocks.executeMulti.mockResolvedValueOnce([
+      { ...okResult, server_message: true },
+      { ...okResult, columns: ["id"], rows: [[1]] },
+    ]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("connection", "original", "Query", "query", undefined, sql);
+    await store.executeTabSql(id, sql);
+
+    expect(mocks.preparePaginationPlan).toHaveBeenCalledWith(expect.objectContaining({ sql: query }));
+    expect(mocks.executeMulti.mock.calls[0]?.[2]).toBe("USE next\n" + page);
+    expect(store.activeResultExecutionTarget(id)?.database).toBe("next");
+  });
+
+  it("does not apply single-query pagination to an implicit mixed SQL Server batch", async () => {
+    mocks.getConfig.mockReturnValue({ id: "connection", name: "Test", db_type: "sqlserver" });
+    const sql = "USE next\nSELECT id FROM items\nPRINT 'done'";
+    mocks.executeMulti.mockResolvedValueOnce([{ ...okResult, columns: ["id"], rows: [[1]] }]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("connection", "original", "Query", "query", undefined, sql);
+    await store.executeTabSql(id, sql);
+
+    expect(mocks.preparePaginationPlan).not.toHaveBeenCalled();
+    expect(mocks.executeMulti.mock.calls[0]?.[2]).toBe(sql);
+  });
+
+  it.each(["execution error", "empty columns", "request rejection"])("inherits provenance when replacing the first result with %s", async (failure) => {
+    const row: QueryResult = { ...okResult, columns: ["name"], rows: [["original"]] };
+    mocks.executeMulti.mockResolvedValueOnce([{ ...row, statement_index: 0 }, { ...okResult }, { ...row, statement_index: 2 }]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const first = "SELECT 1 AS name";
+    const sql = first + "; USE next; SELECT 2 AS name;";
+    const id = store.createTab("mysql-1", "original", "Query", "query", undefined, sql);
+    await store.executeTabSql(id, sql);
+    const tab = store.tabs.find((entry) => entry.id === id)!;
+    store.setActiveResultIndex(id, 0);
+    const before = tab.results!.slice();
+    if (failure === "request rejection") mocks.executeMulti.mockRejectedValueOnce(new Error("request failed"));
+    else mocks.executeMulti.mockResolvedValueOnce([{ ...okResult, execution_error: failure === "execution error" }]);
+    await store.executeTabSql(id, first, {
+      executionTarget: store.activeResultExecutionTarget(id),
+      resultBaseSql: first,
+      replaceActiveResultInGroup: true,
+      preserveResultDuringExecution: true,
+    });
+
+    expect(tab.database).toBe("next");
+    expect(tab.result).toBe(tab.results?.[0]);
+    expect(tab.result?.statement_index).toBe(0);
+    expect(tab.results?.slice(1)).toEqual(before.slice(1));
+    expect(store.activeResultExecutionTarget(id)?.database).toBe("original");
+    expect(store.activeBatchExecutionTarget(id)?.database).toBe("original");
   });
 
   it("keeps the tab on its database when the USE statement fails", async () => {

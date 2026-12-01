@@ -74,8 +74,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     return tab.mode === "query" ? { refreshActiveResultRun: true } : {};
   }
 
-  function activeQueryTargetOptions(tab: QueryTab) {
-    const executionTarget = queryStore.activeResultExecutionTarget(tab.id);
+  function activeQueryTargetOptions(tab: QueryTab, scope: "result" | "batch" = "result") {
+    const executionTarget = scope === "batch" ? queryStore.activeBatchExecutionTarget(tab.id) : queryStore.activeResultExecutionTarget(tab.id);
     if (!executionTarget) return {};
     const connection = connectionStore.getConfig(executionTarget.connectionId);
     const capabilities = sqlExecutionTargetCapabilities(connection);
@@ -557,7 +557,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       tab.resultSortMode = undefined;
       tab.resultSortedSql = undefined;
       await queryStore.executeTabSql(tab.id, resultGroupSql, {
-        ...activeQueryTargetOptions(tab),
+        ...activeQueryTargetOptions(tab, "batch"),
         ...refreshOptions,
         resultBaseSql: resultGroupSql,
         resultSortedSql: undefined,
@@ -816,10 +816,12 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     const baseSql = queryResultBaseSql(tab);
     if (!baseSql.trim()) return;
     const pagination = resultSortPagination(tab);
+    const targetOptions = activeQueryTargetOptions(tab);
+    const activeResult = tab.result;
 
     if (!direction) {
       await queryStore.executeTabSql(tab.id, baseSql, {
-        ...activeQueryTargetOptions(tab),
+        ...targetOptions,
         ...refreshActiveResultRunOptions(tab),
         resultBaseSql: baseSql,
         resultSortedSql: undefined,
@@ -831,7 +833,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       return;
     }
 
-    const executionTarget = queryStore.activeResultExecutionTarget(tab.id);
+    const executionTarget = targetOptions.executionTarget;
     const config = connectionStore.getConfig(executionTarget?.connectionId ?? tab.connectionId);
     if (effectiveDatabaseTypeForConnection(config) === "mongodb") {
       const sortedSql = applyMongoFindSort(baseSql, column, direction);
@@ -841,7 +843,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       }
       queryStore.updateSql(tab.id, sortedSql);
       await queryStore.executeTabSql(tab.id, sortedSql, {
-        ...activeQueryTargetOptions(tab),
+        ...targetOptions,
         ...refreshActiveResultRunOptions(tab),
         resultBaseSql: baseSql,
         resultSortedSql: sortedSql,
@@ -869,12 +871,13 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         tieBreakerColumnIndexes: primaryKeyTieBreakerIndexes(tab.querySourceColumns?.length === sortColumns.resultColumns.length ? tab.querySourceColumns : sortColumns.resultColumns, tab.tableMeta?.primaryKeys),
         identifierQuote: connectionStore.connectionIdentifierQuote?.(executionTarget?.connectionId ?? tab.connectionId),
       });
+      if (activeResult?.sourceExecutionTarget && tab.result !== activeResult) return;
       if (!built.ok || !built.sql) {
         toast(t("grid.sortUnsupported"), 5000);
         return;
       }
       await queryStore.executeTabSql(tab.id, built.sql, {
-        ...activeQueryTargetOptions(tab),
+        ...targetOptions,
         ...refreshActiveResultRunOptions(tab),
         resultBaseSql: baseSql,
         resultSortedSql: built.sql,
@@ -886,7 +889,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
       return;
     }
     await queryStore.executeTabSql(tab.id, baseSql, {
-      ...activeQueryTargetOptions(tab),
+      ...targetOptions,
       ...refreshActiveResultRunOptions(tab),
       resultBaseSql: baseSql,
       querySort: {

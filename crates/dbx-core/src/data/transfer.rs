@@ -13923,7 +13923,7 @@ where
     )
     .await?;
 
-    let writable_columns = writable_transfer_columns(&columns, source_db_type, target_db_type);
+    let mut writable_columns = writable_transfer_columns(&columns, source_db_type, target_db_type);
     let xugu_clob_indexes = xugu_transfer_clob_indexes(&writable_columns, source_db_type, target_db_type);
     let default_rows_only = mysql_generated_only_transfer(&columns, source_db_type, target_db_type)
         || xugu_rowversion_only_transfer(&columns, source_db_type, target_db_type);
@@ -14204,7 +14204,7 @@ where
 
     // Read SQL keeps the source names (the source table is untouched); write SQL
     // has to use the names the target table actually declares.
-    let write_col_names = if target_table_preexisting && !target_columns.is_empty() {
+    let mut write_col_names = if target_table_preexisting && !target_columns.is_empty() {
         // A preexisting target keeps its own declared spelling (exact, then
         // case-insensitive match against the source name); only columns it does not
         // declare fall back to the requested case.
@@ -14212,6 +14212,35 @@ where
     } else {
         target_col_names
     };
+
+    // PostgreSQL computes generated expressions at the target. Filter the
+    // resolved target names so a computed source stays writable into a plain target.
+    let postgres_generated_columns: HashSet<&str> = if *target_db_type == DatabaseType::Postgres {
+        target_columns
+            .iter()
+            .filter(|column| {
+                column
+                    .extra
+                    .as_deref()
+                    .is_some_and(|extra| extra.trim_start().to_ascii_lowercase().starts_with("generated always as ("))
+            })
+            .map(|column| column.name.as_str())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    if write_col_names.iter().any(|name| postgres_generated_columns.contains(name.as_str())) {
+        (writable_columns, write_col_names) = writable_columns
+            .into_iter()
+            .zip(write_col_names)
+            .filter(|(_, name)| !postgres_generated_columns.contains(name.as_str()))
+            .unzip();
+        if writable_columns.is_empty() {
+            return Err(format!("No writable columns found for table {target_table}"));
+        }
+        col_names = writable_columns.iter().map(|column| column.name.clone()).collect();
+        col_types = writable_columns.iter().map(|column| Some(column.data_type.clone())).collect();
+    }
 
     if *target_db_type == DatabaseType::Db2 {
         let sql = db2::generated_columns_sql(&request.target_schema, &target_table, &write_col_names);
@@ -14264,7 +14293,10 @@ where
         } else {
             let pks: Vec<String> = transfer_key_columns(&target_columns, target_db_type)
                 .into_iter()
-                .filter(|name| col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name)))
+                .filter(|name| {
+                    postgres_generated_columns.contains(name.as_str())
+                        || col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name))
+                })
                 .collect();
             if pks.is_empty() {
                 log::warn!("[transfer] table {} has no primary key, falling back to append", table);

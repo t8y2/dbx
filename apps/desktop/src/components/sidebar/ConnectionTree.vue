@@ -634,7 +634,15 @@ const globalIndexSearchQuery = computed(() => qualifiedGlobalSearch.value?.name 
 
 const { scopes: globalTableSearchScopes, isLoading: isGlobalIndexLoading } = useSidebarSearchIndexes({
   query: globalIndexSearchQuery,
-  context: globalSearchContext,
+  context: [
+    ...globalSearchContext,
+    () => {
+      const qualified = qualifiedGlobalSearch.value;
+      if (!qualified || settingsStore.editorSettings.sidebarGlobalSearchLocal) return;
+      if (!globalSearchConnectionRoots().some(({ connectionId }) => store.getConfig(connectionId)?.db_type === "oracle")) return;
+      return `${qualified.database?.toLowerCase() ?? ""}\0${qualified.schema.toLowerCase()}`;
+    },
+  ],
   commentUpdate: () => store.sidebarTableCommentUpdate,
   load: loadGlobalTableSearchIndexes,
   onError: (error) => toast(error instanceof Error ? error.message : String(error), 5000),
@@ -662,6 +670,7 @@ async function loadGlobalRemoteSearchResults(query: string, signal: AbortSignal,
         connectionId,
         databaseScope: resolveSidebarSearchDatabaseScope(root, { enabled: settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly, isChildrenLoaded: store.isTreeNodeChildrenLoaded, openDatabaseKeys: queryStore.openDatabaseKeys }),
         signal,
+        qualifiedOracleQuery: query.includes(".") && store.getConfig(connectionId)?.db_type === "oracle" ? query : undefined,
         isSimpleParent: (node) => !sidebarIndexedObjectGroupTypes.has(node.type) && isGlobalTableIndexParent(node),
         discover: discoverGlobalSearchChildren,
         search: (node, publish) => store.searchSidebarObjects(node, query, signal, publish),
@@ -719,14 +728,20 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
         isChildrenLoaded: store.isTreeNodeChildrenLoaded,
         openDatabaseKeys: queryStore.openDatabaseKeys,
       });
+      const qualified = store.getConfig(connectionId)?.db_type === "oracle" ? qualifiedGlobalSearch.value : null;
+      // Oracle indexes under an owning schema use that same scope for all rows.
+      const includeScope = (scope: Pick<TreeNode, "database" | "schema" | "catalog">) => !qualified || !scope.schema?.trim() || qualifiedTableQueryMatchesScope(qualified, scope);
       try {
         results[index] = await collectSidebarGlobalSearchIndexes(
           {
             loadCachedScopes: async () =>
-              (await store.loadSidebarTableSearchIndexScopes((scope) => scope.connectionId === connectionId && (settingsStore.editorSettings.sidebarObjectDisplay === "simple" ? !scope.nodeType.startsWith("group-") : sidebarIndexedObjectGroupTypes.has(scope.nodeType as TreeNodeType)))).map(
-                ({ scope, entries, stale }) => ({ ...scope, entries, stale }),
-              ),
+              (
+                await store.loadSidebarTableSearchIndexScopes(
+                  (scope) => scope.connectionId === connectionId && includeScope(scope) && (settingsStore.editorSettings.sidebarObjectDisplay === "simple" ? !scope.nodeType.startsWith("group-") : sidebarIndexedObjectGroupTypes.has(scope.nodeType as TreeNodeType)),
+                )
+              ).map(({ scope, entries, stale }) => ({ ...scope, entries, stale })),
             isIndexParent: isGlobalTableIndexParent,
+            includeScope,
             discover: discoverGlobalSearchChildren,
             loadIndex: (node, options) => {
               if (shouldCancel() || !store.connectedIds.has(connectionId)) return Promise.resolve(null);

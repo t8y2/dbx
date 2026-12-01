@@ -2,7 +2,7 @@ import type { TreeNode, TreeNodeType } from "@/types/database";
 import { objectTypesForGroupNode } from "@/lib/table/tableTree";
 import { sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { isSidebarSearchPrunedDatabaseNode } from "@/lib/sidebar/sidebarSearchDatabaseScope";
-import { nodeMatchesRegexScopeIdentity, type SidebarRegexScopeIdentity } from "@/lib/sidebar/sidebarSearchTree";
+import { nodeMatchesRegexScopeIdentity, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexScopeIdentity } from "@/lib/sidebar/sidebarSearchTree";
 import { exactOracleTriggerNodeMetadata } from "@/lib/database/oracleTriggerIdentity";
 
 export interface SidebarRemoteSearchResult extends SidebarRegexScopeIdentity {
@@ -17,12 +17,14 @@ export async function collectSidebarRemoteSearchResults(options: {
   connectionId: string;
   databaseScope: ReadonlySet<string> | null;
   signal: AbortSignal;
+  qualifiedOracleQuery?: string;
   isSimpleParent: (node: TreeNode) => boolean;
   discover: (node: TreeNode) => Promise<readonly TreeNode[]>;
   search: (node: TreeNode, onProgress: (children: TreeNode[]) => void) => Promise<TreeNode[]>;
   onProgress?: (results: SidebarRemoteSearchResult[]) => void;
   onError: (error: unknown) => void;
 }): Promise<SidebarRemoteSearchResult[]> {
+  const qualified = options.qualifiedOracleQuery ? splitQualifiedTableQuery(options.qualifiedOracleQuery) : null;
   const results: SidebarRemoteSearchResult[] = [];
   const resultFor = (node: TreeNode, children: TreeNode[]): SidebarRemoteSearchResult => ({ parentNodeId: node.id, nodeType: node.type, connectionId: options.connectionId, database: node.database ?? "", schema: node.schema, catalog: node.catalog, children });
   const publish = (result: SidebarRemoteSearchResult) => {
@@ -36,6 +38,7 @@ export async function collectSidebarRemoteSearchResults(options: {
   const visit = async (node: TreeNode): Promise<void> => {
     if (options.signal.aborted || isSidebarSearchPrunedDatabaseNode(node, options.databaseScope)) return;
     if (node.connectionId && node.connectionId !== options.connectionId) return;
+    if (qualified && node.schema?.trim() && !qualifiedTableQueryMatchesScope(qualified, node)) return;
     if (sidebarIndexedObjectGroupTypes.has(node.type)) return;
     try {
       if (options.isSimpleParent(node) || (!node.tableName && objectTypesForGroupNode(node.type))) {

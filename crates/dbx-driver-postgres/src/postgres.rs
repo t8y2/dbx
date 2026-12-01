@@ -34,7 +34,9 @@ use tokio_util::sync::CancellationToken;
 use super::file_validator::validate_file_path;
 use crate::execution::{await_stream_with_progress_timeout, DbOperationBudget, StreamProgressClock};
 use crate::models::connection::DatabaseType;
-use crate::sql::{starts_with_executable_sql_keyword, starts_with_executable_sql_keyword_sequence};
+use crate::sql::{
+    contains_ascii_case_insensitive, starts_with_executable_sql_keyword, starts_with_executable_sql_keyword_sequence,
+};
 use crate::types::{
     ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate, CompletionAssistantCandidateKind,
     CompletionAssistantMatchMode, CompletionAssistantObjectKind, CompletionAssistantRequest,
@@ -1235,6 +1237,26 @@ fn pg_text_fallback_value(value: &str, col_type: Option<PgColType>) -> (serde_js
     (value, srid)
 }
 
+/// The binary numeric decoder emits a leading zero for values below one, but
+/// PostgreSQL's text protocol prints them as `.7`. Servers that only answer
+/// with text results (TBase/GaussDB) and queries forced onto the text protocol
+/// by another column would otherwise show a different string for the same
+/// value. Only add the missing zero; never touch signs, exponents or other
+/// numeric spellings.
+fn normalize_pg_numeric_text(value: &str) -> String {
+    let unsigned = value.strip_prefix('-').or_else(|| value.strip_prefix('+')).unwrap_or(value);
+    if unsigned.starts_with('.') && unsigned.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+        let sign_len = value.len() - unsigned.len();
+        let mut normalized = String::with_capacity(value.len() + 1);
+        normalized.push_str(&value[..sign_len]);
+        normalized.push('0');
+        normalized.push_str(unsigned);
+        normalized
+    } else {
+        value.to_string()
+    }
+}
+
 fn pg_text_fallback_value_with_spatial(
     value: &str,
     col_type: Option<PgColType>,
@@ -1254,6 +1276,7 @@ fn pg_text_fallback_value_with_spatial(
             Some(parsed) => (serde_json::Value::Bool(parsed), None, false),
             None => (serde_json::Value::String(value.to_string()), None, false),
         },
+        Some(PgColType::Numeric) => (serde_json::Value::String(normalize_pg_numeric_text(value)), None, false),
         Some(_) => (serde_json::Value::String(value.to_string()), None, false),
         None => decode_pg_text_wkb(value)
             .map(|geometry| (serde_json::Value::String(geometry.wkt), geometry.srid, true))
@@ -1443,19 +1466,15 @@ fn is_recognizable_wkt(value: &str) -> bool {
     })
 }
 
-/// Serialize a pgvector `vector` component with f32 shortest round-trip decimal text.
-///
-/// Casting through `f64` (or fixed fractional rounding) either expands binary noise or
-/// truncates remaining single-precision digits; formatting via `f32` display keeps the
-/// full float4 value that pgvector stores.
-fn pg_vector_element_number(v: f32) -> serde_json::Value {
+/// Preserve the shortest decimal representation that round-trips to the stored float4.
+fn pg_float4_number(v: f32) -> serde_json::Value {
     v.to_string().parse().map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
 }
 
 fn pg_vector_value_to_json(row: &impl ValueRow, idx: usize) -> serde_json::Value {
     if let Ok(PgRawBytes(raw)) = row.try_get::<_, PgRawBytes>(idx) {
         if let Some(floats) = decode_pgvector_bytes(&raw) {
-            return serde_json::Value::Array(floats.into_iter().map(pg_vector_element_number).collect());
+            return serde_json::Value::Array(floats.into_iter().map(pg_float4_number).collect());
         }
     }
     serde_json::Value::Null
@@ -1475,13 +1494,7 @@ fn pg_fallback_value_to_json(row: &impl ValueRow, idx: usize) -> serde_json::Val
                 serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
             })
         })
-        .or_else(|_| {
-            row.try_get::<_, f32>(idx).map(|v| {
-                serde_json::Number::from_f64((v as f64 * 1_000_000.0).round() / 1_000_000.0)
-                    .map(serde_json::Value::Number)
-                    .unwrap_or(serde_json::Value::Null)
-            })
-        })
+        .or_else(|_| row.try_get::<_, f32>(idx).map(pg_float4_number))
         .or_else(|_| row.try_get::<_, bool>(idx).map(serde_json::Value::Bool))
         .or_else(|_| row.try_get::<_, uuid::Uuid>(idx).map(|v| serde_json::Value::String(v.to_string())))
         .or_else(|e| pg_temporal_to_json_value(row, idx).ok_or(e))
@@ -4193,7 +4206,7 @@ async fn completion_assistant_search_inner(
         let rows = postgres_query_cached(
             client,
             postgres_completion_tables_sql(),
-            &[&schema, &pattern, &relkinds, &((limit - candidates.len()) as i64)],
+            &[&schema, &pattern, &relkinds, &((limit - candidates.len()) as i64), &request.global_search],
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -4201,11 +4214,7 @@ async fn completion_assistant_search_inner(
             let table_type: String = pg_row_try_string(&row, 2);
             candidates.push(CompletionAssistantCandidate {
                 name: pg_row_try_string(&row, 0),
-                kind: if table_type.contains("VIEW") {
-                    CompletionAssistantCandidateKind::View
-                } else {
-                    CompletionAssistantCandidateKind::Table
-                },
+                kind: postgres_completion_candidate_kind(&table_type),
                 database: Some(request.database.clone()),
                 schema: Some(pg_row_try_string(&row, 1)),
                 parent_schema: row.try_get::<_, Option<String>>(4).ok().flatten(),
@@ -4370,7 +4379,7 @@ async fn completion_assistant_search_inner(
 
 fn postgres_completion_tables_sql() -> &'static str {
     "SELECT c.relname, n.nspname, \
-            CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'VIEW' ELSE 'TABLE' END AS table_type, \
+            CASE c.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED_VIEW' ELSE 'TABLE' END AS table_type, \
             obj_description(c.oid) AS table_comment, \
             CASE WHEN pc.relkind = 'p' THEN pn.nspname ELSE NULL END AS parent_schema, \
             CASE WHEN pc.relkind = 'p' THEN pc.relname ELSE NULL END AS parent_name \
@@ -4380,7 +4389,9 @@ fn postgres_completion_tables_sql() -> &'static str {
      LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
      LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
      WHERE ($1::text IS NOT NULL AND n.nspname = $1 \
-            OR $1::text IS NULL AND pg_catalog.pg_table_is_visible(c.oid)) \
+            OR $1::text IS NULL AND (pg_catalog.pg_table_is_visible(c.oid) \
+                OR $5::bool AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema' \
+                   AND pg_catalog.has_schema_privilege(n.oid, 'USAGE'))) \
        AND c.relkind::text = ANY($3::text[]) \
        AND ($2 = '%%' OR c.relname ILIKE $2 ESCAPE '~') \
      ORDER BY c.relname LIMIT $4"
@@ -4463,6 +4474,14 @@ fn postgres_visible_table_schema_sql() -> &'static str {
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      WHERE c.relname = $1 AND pg_catalog.pg_table_is_visible(c.oid) \
      LIMIT 1"
+}
+
+fn postgres_completion_candidate_kind(table_type: &str) -> CompletionAssistantCandidateKind {
+    match table_type {
+        "MATERIALIZED_VIEW" => CompletionAssistantCandidateKind::MaterializedView,
+        "VIEW" => CompletionAssistantCandidateKind::View,
+        _ => CompletionAssistantCandidateKind::Table,
+    }
 }
 
 fn postgres_completion_relkinds(kinds: &[CompletionAssistantObjectKind]) -> Vec<String> {
@@ -5216,9 +5235,9 @@ pub async fn fetch_postgres_partition_tree(
         .collect())
 }
 
-/// Batched sibling of get_columns, fetching every relation through at most
-/// two OID-scoped catalog queries. The compatibility tier avoids PostgreSQL
-/// 12+ catalog fields so PostgreSQL 10-compatible servers remain bounded.
+/// Batched sibling of get_columns, fetching every relation through a bounded
+/// sequence of OID-scoped catalog queries. The compatibility tier avoids
+/// PostgreSQL 12+ catalog fields so PostgreSQL 10-compatible servers remain supported.
 pub async fn get_columns_for_relations(
     pool: &Pool,
     relations: &[(i64, String, String)],
@@ -5251,10 +5270,11 @@ async fn get_columns_for_relations_with_sql(
     Ok(result)
 }
 
-fn postgres_columns_for_relations_query_tiers() -> [&'static str; 3] {
+fn postgres_columns_for_relations_query_tiers() -> [&'static str; 4] {
     [
         postgres_columns_for_relations_sql(),
         postgres_columns_for_relations_compat_sql(),
+        postgres_columns_for_relations_information_schema_with_comments_sql(),
         postgres_columns_for_relations_information_schema_sql(),
     ]
 }
@@ -5401,9 +5421,23 @@ fn postgres_columns_for_relations_compat_sql() -> &'static str {
 // Keep `relid` first and every field in the same order as the two
 // `pg_attribute` tiers — `column_info_from_row_offset` decodes the row by
 // position.
-fn postgres_columns_for_relations_information_schema_sql() -> &'static str {
-    "SELECT c.oid::bigint AS relid, ic.column_name AS column_name, \
-             CASE WHEN ic.data_type = 'USER-DEFINED' THEN ic.udt_name ELSE ic.data_type END AS full_type, \
+//
+// The precision/scale/length casts use `::text` rather than `CAST(... AS int)`
+// or `::int`: GaussDB rejects the ANSI form with `syntax error at or near "int"`
+// (#14613), and its B-compatibility mode exposes these information_schema
+// columns as `bigint unsigned`, which has no `::int` cast (#15845). The
+// decoder parses the text value.
+//
+// `full_type` is a plain `data_type` here: GaussDB's `information_schema.columns`
+// has no `udt_name` column at all (`Column c.udt_name does not exist`, SQLSTATE
+// 42703), and referencing it failed the whole tier (#15130). Enumerated types
+// therefore degrade to the generic `USER-DEFINED` label in this last-resort
+// tier instead of aborting the column listing.
+macro_rules! postgres_columns_for_relations_information_schema_sql {
+    ($comment:literal) => {
+        concat!(
+            "SELECT c.oid::bigint AS relid, ic.column_name AS column_name, \
+             ic.data_type AS full_type, \
              ic.is_nullable = 'YES' AS is_nullable, \
              ic.column_default AS column_default, \
              EXISTS ( \
@@ -5418,12 +5452,13 @@ fn postgres_columns_for_relations_information_schema_sql() -> &'static str {
                  AND tc.table_schema = ic.table_schema \
                  AND tc.table_name = ic.table_name \
                  AND kcu.column_name = ic.column_name \
-             ) AS is_pk, \
-             NULL::text AS column_comment, \
+             ) AS is_pk, ",
+            $comment,
+            " AS column_comment, \
              NULL::text AS column_extra, \
-             CAST(ic.numeric_precision AS int) AS numeric_precision, \
-             CAST(ic.numeric_scale AS int) AS numeric_scale, \
-             CAST(ic.character_maximum_length AS int) AS character_maximum_length, \
+             ic.numeric_precision::text AS numeric_precision, \
+             ic.numeric_scale::text AS numeric_scale, \
+             ic.character_maximum_length::text AS character_maximum_length, \
              NULL::text AS enum_values \
              FROM information_schema.columns ic \
              JOIN pg_catalog.pg_namespace n ON n.nspname = ic.table_schema \
@@ -5431,6 +5466,41 @@ fn postgres_columns_for_relations_information_schema_sql() -> &'static str {
              WHERE ic.table_catalog = current_database() \
              AND c.oid = ANY($1::bigint[]) \
              ORDER BY c.oid, ic.ordinal_position"
+        )
+    };
+}
+
+fn postgres_columns_for_relations_information_schema_with_comments_sql() -> &'static str {
+    postgres_columns_for_relations_information_schema_sql!(
+        "(SELECT d.description FROM pg_catalog.pg_description d \
+          WHERE d.classoid = c.tableoid AND d.objoid = c.oid \
+            AND d.objsubid = ic.ordinal_position)"
+    )
+}
+
+fn postgres_columns_for_relations_information_schema_sql() -> &'static str {
+    postgres_columns_for_relations_information_schema_sql!("NULL::text")
+}
+
+/// Read an integer metadata field from a PostgreSQL row.
+///
+/// The information-schema tiers select precision/scale/length as `::text`
+/// because GaussDB B-compatibility mode exposes them as `bigint unsigned`,
+/// which cannot be cast to `int` (#15845); the pg_attribute tiers still select
+/// real integers. Accept both wire shapes (and i64 for servers that widen the
+/// field) and ignore values that do not fit `i32` instead of failing the whole
+/// column listing.
+fn pg_row_try_i32(row: &impl ValueRow, idx: usize) -> Option<i32> {
+    if let Ok(value) = row.try_get::<_, Option<i32>>(idx) {
+        return value;
+    }
+    if let Ok(value) = row.try_get::<_, Option<i64>>(idx) {
+        return value.and_then(|value| i32::try_from(value).ok());
+    }
+    if let Ok(value) = row.try_get::<_, Option<String>>(idx) {
+        return value.and_then(|value| value.trim().parse::<i32>().ok());
+    }
+    None
 }
 
 /// Same field layout as `column_info_from_row`, offset by one leading `relid`
@@ -5445,9 +5515,9 @@ fn column_info_from_row_offset(row: &impl ValueRow, offset: usize) -> ColumnInfo
         is_primary_key: pg_row_try_bool(row, offset + 4).unwrap_or(false),
         extra: row.try_get::<_, Option<String>>(offset + 6).ok().flatten(),
         comment: row.try_get::<_, Option<String>>(offset + 5).ok().flatten(),
-        numeric_precision: row.try_get::<_, Option<i32>>(offset + 7).ok().flatten(),
-        numeric_scale: row.try_get::<_, Option<i32>>(offset + 8).ok().flatten(),
-        character_maximum_length: row.try_get::<_, Option<i32>>(offset + 9).ok().flatten(),
+        numeric_precision: pg_row_try_i32(row, offset + 7),
+        numeric_scale: pg_row_try_i32(row, offset + 8),
+        character_maximum_length: pg_row_try_i32(row, offset + 9),
         enum_values: parse_enum_values_from_row(row, offset + 10),
         metadata_capabilities: Some(ColumnMetadataCapabilities::all_supported()),
         ..Default::default()
@@ -5530,14 +5600,16 @@ fn postgres_indexes_for_relations_query_tiers() -> [&'static str; 2] {
 // `COALESCE(a.attname::text, pg_get_indexdef(...))` keeps the cast: a bare
 // `COALESCE(name, text)` resolves to `name`, so PostgreSQL silently truncates an
 // expression key part to 63 bytes (NAMEDATALEN - 1) and the rebuilt CREATE INDEX
-// becomes invalid SQL (#9988).
+// becomes invalid SQL (#9988). The explicit `::text` on both sides also keeps
+// the array text-typed when a kernel (GaussDB B mode) exposes catalog string
+// columns as `longtext` (#15845).
 // `constraint_backed` must require the constraint to be owned by the index's own
 // relation: a FOREIGN KEY stores the referenced table's unique index in
 // `conindid`, so matching on `conindid` alone marked that standalone index as
 // constraint-backed and dropped it from generated DDL (#10484).
 fn postgres_indexes_for_relations_sql() -> &'static str {
     "SELECT t.oid::bigint AS relid, i.relname AS index_name, \
-             array_agg(COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, false)) ORDER BY k.n) AS columns, \
+             array_agg(COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, false)::text) ORDER BY k.n) AS columns, \
              array_agg(CASE WHEN oc.opcdefault THEN NULL ELSE quote_ident(opcns.nspname) || '.' || quote_ident(oc.opcname) END ORDER BY k.n) AS column_opclasses, \
              (ix.indisunique AND ix.indisvalid) AS is_unique, \
              ix.indisprimary AS is_primary, \
@@ -5565,10 +5637,13 @@ fn postgres_indexes_for_relations_sql() -> &'static str {
 
 // Compat-tier sibling of `POSTGRES_INDEXES_COMPAT_SQL` (~line 6063) — see the
 // note on `postgres_indexes_for_relations_sql` above.
+// `oc.opcname::text` keeps the opclass array text-typed: GaussDB's
+// B-compatibility mode exposes `pg_opclass.opcname` as `longtext`, which has no
+// array type (`could not find array type for data type longtext`, #15845).
 fn postgres_indexes_for_relations_compat_sql() -> &'static str {
     "SELECT t.oid::bigint AS relid, i.relname AS index_name, \
              ARRAY( \
-               SELECT COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, pos.n, false)) \
+               SELECT COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, pos.n, false)::text) \
                FROM generate_series(1, array_length(string_to_array(ix.indkey::text, ' '), 1)) AS pos(n) \
                LEFT JOIN pg_attribute a \
                  ON a.attrelid = t.oid \
@@ -5579,7 +5654,7 @@ fn postgres_indexes_for_relations_compat_sql() -> &'static str {
              ) AS columns, \
              ARRAY( \
                SELECT CASE WHEN oc.opcdefault THEN NULL \
-                           ELSE oc.opcname \
+                           ELSE oc.opcname::text \
                       END \
                FROM generate_series(1, array_length(string_to_array(ix.indkey::text, ' '), 1)) AS pos(n) \
                LEFT JOIN pg_attribute a \
@@ -6811,6 +6886,17 @@ pub fn redshift_procedure_source_sql(schema: &str, name: &str, signature: Option
 /// and array companion types are excluded via `typelem = 0`. The type branch
 /// has no usable timestamp/stat columns, so created_at/updated_at are always
 /// NULL. Column order must match the relation and routine branches.
+///
+/// `signature` is built with `concat()` rather than the `||` operator, for the
+/// same reason as the relation/index name probes (#13873): PostgreSQL-compatible
+/// kernels running with `pipes_as_concat` off (openGauss B/MySQL mode, and this
+/// KingbaseES V8R6 instance) do not treat `||` as text concatenation, so the
+/// `x || CASE ... END` expression was inferred as `boolean` and the `UNION ALL`
+/// with the `NULL::text` branches failed with
+/// `UNION types text and boolean cannot be matched` (#15128). The call stays
+/// the nested two-argument form rather than variadic `concat(a, b, c)` for the
+/// same reason as #13873/#14875: an Oracle-compatible GaussDB A mode exposes
+/// only the two-argument Oracle CONCAT. `concat()` always returns `text`.
 fn list_object_custom_types_sql() -> &'static str {
     "SELECT t.typname AS object_name, \
        'TYPE' AS object_type, \
@@ -6819,7 +6905,7 @@ fn list_object_custom_types_sql() -> &'static str {
        NULL::text AS updated_at, \
        NULL::text AS parent_schema, \
        NULL::text AS parent_name, \
-       (t.typtype::text || ':' || CASE \
+       concat(concat(t.typtype::text, ':'), CASE \
          WHEN t.typtype = 'c' THEN CASE WHEN EXISTS ( \
            SELECT 1 FROM pg_catalog.pg_attribute a \
            WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped \
@@ -6828,7 +6914,7 @@ fn list_object_custom_types_sql() -> &'static str {
            SELECT 1 FROM pg_catalog.pg_enum e WHERE e.enumtypid = t.oid \
          ) THEN '1' ELSE '0' END \
          ELSE '0' \
-       END) AS signature, \
+       END)::text AS signature, \
        5 AS sort_order \
      FROM pg_catalog.pg_type t \
      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
@@ -7000,7 +7086,12 @@ async fn list_objects_rows(
         // cannot serve); skip the round-trip instead of executing empty SQL.
         return Ok(Vec::new());
     }
-    postgres_query_cached(client, &sql, &[&schema]).await.map_err(|e| e.to_string())
+    // Keep the server's own message (and SQLSTATE) in the error we surface:
+    // `tokio_postgres::Error`'s Display is the bare "db error" for DbError, which
+    // left the object page showing only `db error; timestamp fallback failed: db
+    // error` instead of e.g. `UNION types text and boolean cannot be matched`
+    // (#15128). No cursor marker here — this SQL is not the user's statement.
+    postgres_query_cached(client, &sql, &[&schema]).await.map_err(pg_error_to_string_plain)
 }
 
 pub async fn list_objects(
@@ -8506,8 +8597,23 @@ const POSTGRES_COLUMNS_COMPAT_SQL: &str = "SELECT a.attname AS column_name, \
              AND a.attnum > 0 AND NOT a.attisdropped \
              ORDER BY a.attnum";
 
-const POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL: &str = "SELECT c.column_name, \
-             CASE WHEN c.data_type = 'USER-DEFINED' THEN c.udt_name ELSE c.data_type END AS full_type, \
+// Both information_schema queries must match column_info_from_row_offset.
+// Cast precision, scale and length with `::text` rather than `::int`:
+// GaussDB rejects `CAST(... AS int)` with `syntax error at or near "int"`
+// (#14613), and its B-compatibility mode exposes these information_schema
+// columns as `bigint unsigned`, for which the `::int` cast is missing
+// (`cannot cast type bigint unsigned to integer`, #15845). Text is
+// always reachable through the type's output function; the decoder parses it.
+//
+// `full_type` is a plain `data_type` because GaussDB's `information_schema.columns`
+// has no `udt_name` column (`Column c.udt_name does not exist`, SQLSTATE 42703),
+// which used to fail this tier outright (#15130); user-defined types fall back to
+// the generic `USER-DEFINED` label rather than taking the listing down with them.
+macro_rules! information_schema_columns_sql {
+    ($comment:literal) => {
+        concat!(
+            "SELECT c.column_name, \
+             c.data_type AS full_type, \
              c.is_nullable = 'YES' AS is_nullable, \
              c.column_default, \
              EXISTS ( \
@@ -8522,17 +8628,33 @@ const POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL: &str = "SELECT c.column_name, \
                  AND tc.table_schema = c.table_schema \
                  AND tc.table_name = c.table_name \
                  AND kcu.column_name = c.column_name \
-             ) AS is_pk, \
-             NULL::text AS column_comment, \
+             ) AS is_pk, ",
+            $comment,
+            " AS column_comment, \
              NULL::text AS column_extra, \
-             CAST(c.numeric_precision AS int) AS numeric_precision, \
-             CAST(c.numeric_scale AS int) AS numeric_scale, \
-             CAST(c.character_maximum_length AS int) AS character_maximum_length, \
+             c.numeric_precision::text AS numeric_precision, \
+             c.numeric_scale::text AS numeric_scale, \
+             c.character_maximum_length::text AS character_maximum_length, \
              NULL::text AS enum_values \
              FROM information_schema.columns c \
              WHERE c.table_schema = (CASE WHEN coalesce(length($1::text), 0) = 0 THEN current_schema() ELSE $1 END) \
              AND c.table_name = $2 \
-             ORDER BY c.ordinal_position";
+             ORDER BY c.ordinal_position"
+        )
+    };
+}
+
+const POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL: &str = information_schema_columns_sql!("NULL::text");
+
+// openGauss can expose comments even when the compat tier cannot read pg_depend
+// (#15267). Its columns view exposes attnum as ordinal_position, including
+// gaps left by dropped columns.
+const GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL: &str = information_schema_columns_sql!(
+    "(SELECT d.description FROM pg_catalog.pg_class r \
+      JOIN pg_catalog.pg_namespace n ON n.oid = r.relnamespace \
+      JOIN pg_catalog.pg_description d ON d.classoid = r.tableoid AND d.objoid = r.oid \
+      WHERE n.nspname = c.table_schema AND r.relname = c.table_name AND d.objsubid = c.ordinal_position)"
+);
 
 fn parse_enum_values_from_row(row: &impl ValueRow, index: usize) -> Option<Vec<String>> {
     let raw = row.try_get::<_, Option<String>>(index).ok().flatten()?;
@@ -8651,7 +8773,11 @@ fn column_metadata_tiers(modern_tier_supported: bool) -> Vec<(&'static str, &'st
             ("information_schema", POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL),
         ]
     } else {
-        vec![("compat", POSTGRES_COLUMNS_COMPAT_SQL), ("information_schema", POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL)]
+        vec![
+            ("compat", POSTGRES_COLUMNS_COMPAT_SQL),
+            ("information_schema_with_comments", GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL),
+            ("information_schema", POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL),
+        ]
     }
 }
 
@@ -8870,6 +8996,12 @@ struct PostgresSearchPathBaseline {
     configured: String,
     first_resolved_schema: Option<String>,
     has_explicit_pg_catalog: bool,
+    /// Schemas the server actually resolved for this session
+    /// (`current_schemas(false)`). A configured element that is absent here does
+    /// not exist, and naming it in `SET search_path` makes strict servers reject
+    /// the whole statement with SQLSTATE 22023. `None` keeps every element, for
+    /// callers that build a baseline by hand.
+    existing_schemas: Option<Vec<String>>,
 }
 
 type PostgresSearchPathBaselineEntry = (Weak<deadpool_postgres::StatementCache>, PostgresSearchPathBaseline);
@@ -8943,6 +9075,16 @@ fn postgres_quoted_search_path_elements(configured: &str) -> Vec<String> {
     elements
 }
 
+/// The schema name behind one already-quoted search-path element, for comparing
+/// it with the names the server reported as existing.
+fn postgres_search_path_element_name(element: &str) -> String {
+    if element.len() >= 2 && element.starts_with('"') && element.ends_with('"') {
+        element[1..element.len() - 1].replace("\"\"", "\"")
+    } else {
+        element.to_ascii_lowercase()
+    }
+}
+
 fn postgres_set_preserved_search_path_sql(
     schema: &str,
     context: PostgresSearchPathContext,
@@ -8968,6 +9110,14 @@ fn postgres_set_preserved_search_path_sql(
     let configured = configured_elements
         .iter()
         .filter(|element| !is_postgres_user_placeholder(element))
+        .filter(|element| match &baseline.existing_schemas {
+            // Dropping a missing schema is what makes `SET search_path` succeed on
+            // servers that validate every element (SQLSTATE 22023); it also keeps
+            // the path equivalent everywhere else, since a missing element is
+            // never searchable anyway.
+            Some(existing) => existing.iter().any(|name| *name == postgres_search_path_element_name(element)),
+            None => true,
+        })
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join(", ");
@@ -9074,7 +9224,7 @@ async fn postgres_search_path_baseline(
         timeout_duration,
         client.query_one(
             "SELECT current_setting('search_path'), (current_schemas(false))[1], \
-                    'pg_catalog' = ANY(current_schemas(false))",
+                    'pg_catalog' = ANY(current_schemas(false)), current_schemas(false)",
             &[],
         ),
     )
@@ -9085,6 +9235,7 @@ async fn postgres_search_path_baseline(
         configured: row.try_get(0).map_err(|error| error.to_string())?,
         first_resolved_schema: row.try_get(1).map_err(|error| error.to_string())?,
         has_explicit_pg_catalog: row.try_get(2).map_err(|error| error.to_string())?,
+        existing_schemas: Some(row.try_get(3).map_err(|error| error.to_string())?),
     };
     cache_postgres_search_path_baseline(client, baseline.clone());
     Ok(baseline)
@@ -9186,6 +9337,14 @@ pub fn postgres_statement_returns_rows(sql: &str) -> bool {
     // rows with `RETURNING`. The prefix alone cannot decide, so parse it and
     // keep the row-returning assumption whenever parsing does not say otherwise.
     let leads_with_cte = starts_with_executable_sql_keyword(sql, &["WITH"]);
+
+    // INSERT/UPDATE/DELETE only return rows through RETURNING. Skip the full
+    // parse of statements without it, such as large multi-row INSERT batches.
+    if starts_with_executable_sql_keyword(sql, &["INSERT", "UPDATE", "DELETE"])
+        && !contains_ascii_case_insensitive(sql, "returning")
+    {
+        return false;
+    }
 
     let Ok(statements) = Parser::parse_sql(&PostgreSqlDialect {}, sql) else {
         return leads_with_cte;
@@ -10072,8 +10231,14 @@ async fn execute_query_with_max_rows_inner(
                 .await
         }
     } else {
-        let affected =
-            if force_unnamed { client.execute_typed(sql, &[]).await } else { client.execute(sql, &[]).await };
+        // Grid writes have no bind parameters. Sending Parse and Bind together
+        // keeps the statement on one backend when a transaction pool releases
+        // its server connection between protocol round trips.
+        let affected = if force_unnamed || starts_with_executable_sql_keyword(sql, &["INSERT", "UPDATE", "DELETE"]) {
+            client.execute_typed(sql, &[]).await
+        } else {
+            client.execute(sql, &[]).await
+        };
         affected.map_err(pg_error_to_string).map(|affected| QueryResult {
             columns: vec![],
             column_types: Vec::new(),
@@ -10122,7 +10287,9 @@ pub async fn execute_query_on_client_unnamed(
 // `COALESCE(a.attname::text, pg_get_indexdef(...))` keeps the cast: a bare
 // `COALESCE(name, text)` resolves to `name`, so PostgreSQL silently truncates an
 // expression key part to 63 bytes (NAMEDATALEN - 1) and the rebuilt CREATE INDEX
-// becomes invalid SQL (#9988).
+// becomes invalid SQL (#9988). The explicit `::text` on both sides also keeps
+// the array text-typed when a kernel (GaussDB B mode) exposes catalog string
+// columns as `longtext` (#15845).
 // `constraint_backed` must require the constraint to be owned by the index's own
 // relation: a FOREIGN KEY stores the referenced table's unique index in
 // `conindid`, so matching on `conindid` alone marked that standalone index as
@@ -10144,7 +10311,7 @@ pub async fn execute_query_on_client_unnamed(
 // a bogus `tableoid` column. Only non-negative attnums (0 = expression, positive =
 // user column) are real, displayable index key parts.
 const POSTGRES_INDEXES_SQL: &str = "SELECT i.relname AS index_name, \
-             array_agg(COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, false)) ORDER BY k.n) AS columns, \
+             array_agg(COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, k.n::int, false)::text) ORDER BY k.n) AS columns, \
              array_agg(CASE WHEN oc.opcdefault THEN NULL ELSE quote_ident(opcns.nspname) || '.' || quote_ident(oc.opcname) END ORDER BY k.n) AS column_opclasses, \
              (ix.indisunique AND ix.indisvalid) AS is_unique, \
              ix.indisprimary AS is_primary, \
@@ -10177,9 +10344,13 @@ const POSTGRES_INDEXES_SQL: &str = "SELECT i.relname AS index_name, \
 // WHERE is a syntax error, and this tier is the only one GaussDB / openGauss
 // ever run (`list_indexes_compat_first`), so the misordered join broke every
 // index listing there with `syntax error at or near "LEFT"` (#12650, #12675).
+//
+// `oc.opcname::text` keeps the opclass array text-typed: GaussDB's
+// B-compatibility mode exposes `pg_opclass.opcname` as `longtext`, which has no
+// array type (`could not find array type for data type longtext`, #15845).
 const POSTGRES_INDEXES_COMPAT_SQL: &str = "SELECT i.relname AS index_name, \
              ARRAY( \
-               SELECT COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, pos.n, false)) \
+               SELECT COALESCE(a.attname::text, pg_get_indexdef(ix.indexrelid, pos.n, false)::text) \
                FROM generate_series(1, array_length(string_to_array(ix.indkey::text, ' '), 1)) AS pos(n) \
                LEFT JOIN pg_attribute a \
                  ON a.attrelid = t.oid \
@@ -10190,7 +10361,7 @@ const POSTGRES_INDEXES_COMPAT_SQL: &str = "SELECT i.relname AS index_name, \
              ) AS columns, \
              ARRAY( \
                SELECT CASE WHEN oc.opcdefault THEN NULL \
-                           ELSE oc.opcname \
+                           ELSE oc.opcname::text \
                       END \
                FROM generate_series(1, array_length(string_to_array(ix.indkey::text, ' '), 1)) AS pos(n) \
                LEFT JOIN pg_attribute a \
@@ -12626,6 +12797,7 @@ mod tests {
             configured: "application, extensions, public".to_string(),
             first_resolved_schema: Some("application".to_string()),
             has_explicit_pg_catalog: false,
+            existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("application", PostgresSearchPathContext::Query, &baseline),
@@ -12675,6 +12847,7 @@ mod tests {
                 configured: configured.to_string(),
                 first_resolved_schema: Some(first_schema.to_string()),
                 has_explicit_pg_catalog: false,
+                existing_schemas: None,
             };
             for (context, scope) in [
                 (PostgresSearchPathContext::Query, ""),
@@ -12692,11 +12865,67 @@ mod tests {
     }
 
     #[test]
+    fn postgres_search_path_drops_a_configured_schema_the_database_does_not_have() {
+        // A database that dropped its `public` schema still reports it in
+        // current_setting('search_path'), but not in current_schemas(false).
+        let baseline = PostgresSearchPathBaseline {
+            configured: "dbi, public".to_string(),
+            first_resolved_schema: Some("dbi".to_string()),
+            has_explicit_pg_catalog: false,
+            existing_schemas: Some(vec!["dbi".to_string()]),
+        };
+        assert_eq!(
+            postgres_set_preserved_search_path_sql("dbi", PostgresSearchPathContext::Query, &baseline),
+            "SET search_path TO \"dbi\", pg_catalog"
+        );
+        assert_eq!(
+            postgres_set_preserved_search_path_sql("dbi", PostgresSearchPathContext::LocalQueryTransaction, &baseline,),
+            "SET LOCAL search_path TO \"dbi\", pg_catalog"
+        );
+    }
+
+    #[test]
+    fn postgres_search_path_keeps_every_existing_configured_schema() {
+        let baseline = PostgresSearchPathBaseline {
+            configured: "application, extensions, public".to_string(),
+            first_resolved_schema: Some("application".to_string()),
+            has_explicit_pg_catalog: false,
+            existing_schemas: Some(vec!["application".to_string(), "extensions".to_string(), "public".to_string()]),
+        };
+        assert_eq!(
+            postgres_set_preserved_search_path_sql("application", PostgresSearchPathContext::Query, &baseline),
+            "SET search_path TO \"application\", \"extensions\", \"public\", pg_catalog"
+        );
+    }
+
+    #[test]
+    fn postgres_search_path_compares_quoted_elements_with_existing_names() {
+        let baseline = PostgresSearchPathBaseline {
+            configured: "\"MiXeD Name\", missing, public".to_string(),
+            first_resolved_schema: Some("MiXeD Name".to_string()),
+            has_explicit_pg_catalog: false,
+            existing_schemas: Some(vec!["MiXeD Name".to_string(), "public".to_string()]),
+        };
+        assert_eq!(
+            postgres_set_preserved_search_path_sql("MiXeD Name", PostgresSearchPathContext::Query, &baseline),
+            "SET search_path TO \"MiXeD Name\", \"public\", pg_catalog"
+        );
+    }
+
+    #[test]
+    fn postgres_search_path_element_name_unquotes_identifiers() {
+        assert_eq!(postgres_search_path_element_name(r#""public""#), "public");
+        assert_eq!(postgres_search_path_element_name(r#""a""b""#), "a\"b");
+        assert_eq!(postgres_search_path_element_name("MiXeD"), "mixed");
+    }
+
+    #[test]
     fn postgres_search_path_prepends_selected_schema_without_dropping_configured_items() {
         let baseline = PostgresSearchPathBaseline {
             configured: "extensions, public".to_string(),
             first_resolved_schema: Some("public".to_string()),
             has_explicit_pg_catalog: false,
+            existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("application", PostgresSearchPathContext::Query, &baseline),
@@ -12718,6 +12947,7 @@ mod tests {
             configured: "\"$user\", public".to_string(),
             first_resolved_schema: Some("public".to_string()),
             has_explicit_pg_catalog: false,
+            existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &baseline),
@@ -12728,6 +12958,7 @@ mod tests {
             configured: "$user, public".to_string(),
             first_resolved_schema: Some("public".to_string()),
             has_explicit_pg_catalog: false,
+            existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &bare_baseline),
@@ -12741,6 +12972,7 @@ mod tests {
             configured: "\"$user\", public".to_string(),
             first_resolved_schema: Some("dbx_test".to_string()),
             has_explicit_pg_catalog: false,
+            existing_schemas: None,
         };
 
         assert_eq!(
@@ -12752,6 +12984,7 @@ mod tests {
             configured: "dbx_test, \"$user\", public".to_string(),
             first_resolved_schema: Some("dbx_test".to_string()),
             has_explicit_pg_catalog: false,
+            existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dbx_test", PostgresSearchPathContext::Query, &explicit_baseline),
@@ -12782,6 +13015,7 @@ mod tests {
             configured: "\"$user\"".to_string(),
             first_resolved_schema: Some("public".to_string()),
             has_explicit_pg_catalog: false,
+            existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &baseline),
@@ -12792,6 +13026,7 @@ mod tests {
             configured: "$user".to_string(),
             first_resolved_schema: Some("public".to_string()),
             has_explicit_pg_catalog: true,
+            existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql(
@@ -12809,6 +13044,7 @@ mod tests {
             configured: "my$user_schema, \"$user_backup\", public".to_string(),
             first_resolved_schema: Some("public".to_string()),
             has_explicit_pg_catalog: false,
+            existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("dwd_views", PostgresSearchPathContext::Query, &baseline),
@@ -12822,6 +13058,7 @@ mod tests {
             configured: "extensions, pg_catalog, public".to_string(),
             first_resolved_schema: Some("extensions".to_string()),
             has_explicit_pg_catalog: true,
+            existing_schemas: None,
         };
         assert_eq!(
             postgres_set_preserved_search_path_sql("application", PostgresSearchPathContext::Query, &baseline),
@@ -12952,6 +13189,8 @@ mod tests {
             "INSERT INTO users (id) VALUES (1) RETURNING id",
             "UPDATE users SET name = 'Ada' RETURNING id, name",
             "DELETE FROM users WHERE id = 1 RETURNING id",
+            "insert into users (id) values (1) returning id",
+            "-- audit\nUpdate users SET name = 'Ada' Returning id",
             "MERGE INTO users AS target USING updates AS source ON target.id = source.id WHEN MATCHED THEN UPDATE SET name = source.name RETURNING target.id",
             "WITH removed AS (DELETE FROM users WHERE id = 1 RETURNING id) SELECT * FROM removed",
         ] {
@@ -13148,6 +13387,40 @@ mod tests {
         assert_eq!(pg_text_fallback_value("maybe", Some(PgColType::Bool)), (serde_json::json!("maybe"), None));
         // Without a classified column type nothing is coerced.
         assert_eq!(pg_text_fallback_value("f", None), (serde_json::json!("f"), None));
+    }
+
+    #[test]
+    fn postgres_text_fallback_adds_leading_zero_to_fractional_numeric() {
+        // The binary decoder already emits these with a leading zero; text
+        // results from TBase/GaussDB must agree (issue #15198).
+        for (text, expected) in [(".70000000", "0.70000000"), ("-.7", "-0.7"), ("+.7", "+0.7"), (".0", "0.0")] {
+            assert_eq!(pg_text_fallback_value(text, Some(PgColType::Numeric)), (serde_json::json!(expected), None));
+        }
+    }
+
+    #[test]
+    fn postgres_text_fallback_preserves_other_numeric_text() {
+        // Values that already carry an integer digit, special values, and
+        // exponent notation must pass through byte-for-byte.
+        for text in [
+            "0.00",
+            "-0.0012300",
+            "12345.6789",
+            "NaN",
+            "Infinity",
+            "-Infinity",
+            "1e-3",
+            ".",
+            "-.",
+            "",
+            "not a number",
+            ".中",
+        ] {
+            assert_eq!(pg_text_fallback_value(text, Some(PgColType::Numeric)), (serde_json::json!(text), None));
+        }
+        // Without a classified type nothing is reinterpreted, so an ordinary
+        // text column containing ".7" is left alone.
+        assert_eq!(pg_text_fallback_value(".7", None), (serde_json::json!(".7"), None));
     }
 
     #[test]
@@ -14193,6 +14466,17 @@ mod tests {
         assert_eq!(decode_tsvector_bytes(&raw).as_deref(), Some("'back\\\\slash':3B 'o''clock':1,2A"));
     }
 
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a PostgreSQL database"]
+    async fn scalar_real_query_preserves_precision() {
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+        let pool = connect(&url, Duration::from_secs(5)).await.expect("connect PostgreSQL");
+        let result = execute_query(&pool, "SELECT 0.0000001::real, 1.2345678::real, 0.1::real").await.unwrap();
+
+        let values: Vec<_> = result.rows[0].iter().map(serde_json::Value::as_f64).collect();
+        assert_eq!(values, [Some(0.0000001), Some(1.2345678), Some(0.1)]);
+    }
+
     fn encode_pgvector_bytes(values: &[f32]) -> Vec<u8> {
         let dims = u16::try_from(values.len()).expect("dim fits u16");
         let mut raw = Vec::with_capacity(4 + values.len() * 4);
@@ -14212,11 +14496,11 @@ mod tests {
     }
 
     #[test]
-    fn pgvector_element_number_round_trips_full_f32_precision() {
+    fn pg_float4_number_round_trips_full_f32_precision() {
         let values = [0.1f32, 0.12345679f32, 1.2345679e-5f32, -0.00012345679f32, 1.2345678f32, 1e20f32];
 
         for value in values {
-            let json = pg_vector_element_number(value);
+            let json = pg_float4_number(value);
             let text = json.to_string();
             let restored: f32 = text.parse().expect("json number parses as f32");
             let rounded_six = ((value as f64 * 1_000_000.0).round() / 1_000_000.0) as f32;
@@ -14234,7 +14518,7 @@ mod tests {
     fn pgvector_binary_to_json_preserves_component_precision() {
         let values = [0.12345679f32, 1.2345679e-5f32, -2.5f32];
         let decoded = decode_pgvector_bytes(&encode_pgvector_bytes(&values)).expect("decode vector");
-        let json = serde_json::Value::Array(decoded.into_iter().map(pg_vector_element_number).collect());
+        let json = serde_json::Value::Array(decoded.into_iter().map(pg_float4_number).collect());
         let arr = json.as_array().expect("vector json array");
 
         assert_eq!(arr.len(), values.len());
@@ -15275,6 +15559,7 @@ mod tests {
             postgres_indexes_for_relations_compat_sql(),
         ] {
             assert!(sql.contains("COALESCE(a.attname::text, pg_get_indexdef("), "{sql}");
+            assert!(sql.contains(")::text"), "the indexdef result must stay text-typed: {sql}");
             assert!(!sql.contains("COALESCE(a.attname, pg_get_indexdef("), "{sql}");
         }
     }
@@ -15336,9 +15621,9 @@ mod tests {
     #[test]
     fn postgres_partition_batch_metadata_uses_bounded_compat_tiers() {
         let column_tiers = postgres_columns_for_relations_query_tiers();
-        // Two `pg_attribute` tiers plus the information-schema last resort
-        // (#8728); still bounded, and a normal server stops at the first tier.
-        assert_eq!(column_tiers.len(), 3);
+        // Two `pg_attribute` tiers, a comment-preserving information-schema
+        // tier, and the final information-schema last resort (#8728).
+        assert_eq!(column_tiers.len(), 4);
         assert!(column_tiers.iter().all(|sql| sql.contains("c.oid = ANY($1::bigint[])")));
         assert!(column_tiers[0].contains("a.attgenerated"));
         assert!(!column_tiers[0].contains("information_schema.columns"));
@@ -15348,7 +15633,11 @@ mod tests {
         assert!(!column_tiers[1].contains("LEFT JOIN LATERAL"));
         assert!(!column_tiers[1].contains("information_schema.columns"));
         assert!(column_tiers[2].contains("information_schema.columns"));
+        assert!(column_tiers[2].contains("pg_catalog.pg_description"));
         assert!(!column_tiers[2].contains("pg_attribute"));
+        assert!(column_tiers[3].contains("information_schema.columns"));
+        assert!(!column_tiers[3].contains("pg_catalog.pg_description"));
+        assert!(!column_tiers[3].contains("pg_attribute"));
 
         let index_tiers = postgres_indexes_for_relations_query_tiers();
         assert_eq!(index_tiers.len(), 2);
@@ -15436,12 +15725,16 @@ mod tests {
     /// #8728: the batched (partition-tree) column path used to be the only
     /// metadata path without a catalog fallback, so a server that answers the
     /// `pg_attribute` tiers with zero rows for an existing relation still
-    /// reported no columns. It now carries the same information-schema last
-    /// resort as the single-relation path.
+    /// reported no columns. It now carries the same information-schema tiers
+    /// as the single-relation path, including the comment-preserving tier.
     #[test]
     fn postgres_batched_column_metadata_has_information_schema_fallback() {
         let tiers = postgres_columns_for_relations_query_tiers();
-        assert_eq!(tiers.len(), 3);
+        assert_eq!(tiers.len(), 4);
+
+        let comments_sql = postgres_columns_for_relations_information_schema_with_comments_sql();
+        assert!(comments_sql.contains("pg_catalog.pg_description"));
+        assert!(!comments_sql.contains("NULL::text AS column_comment"));
 
         let sql = postgres_columns_for_relations_information_schema_sql();
         assert!(sql.contains("information_schema.columns"));
@@ -15746,7 +16039,7 @@ mod tests {
         let compat_first = column_metadata_tiers(false);
         assert_eq!(
             compat_first.iter().map(|(tier, _)| *tier).collect::<Vec<_>>(),
-            vec!["compat", "information_schema"]
+            vec!["compat", "information_schema_with_comments", "information_schema"]
         );
         assert_eq!(compat_first[0].1, POSTGRES_COLUMNS_COMPAT_SQL);
     }
@@ -15917,6 +16210,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compat_column_fallback_preserves_visible_comments_with_restricted_catalogs() {
+        let Some(container) = start_docker_postgres().await else {
+            return;
+        };
+        let admin = connect(&container.url(), Duration::from_secs(5)).await.unwrap();
+        let client = admin.get().await.unwrap();
+        client
+            .batch_execute(
+                r#"CREATE ROLE comment_reader LOGIN PASSWORD 'reader';
+                   CREATE SCHEMA "App";
+                   CREATE TABLE "App"."Visitor" (id bigint, obsolete text, note text);
+                   ALTER TABLE "App"."Visitor" DROP COLUMN obsolete;
+                   COMMENT ON COLUMN "App"."Visitor".id IS '主键';
+                   GRANT USAGE ON SCHEMA "App" TO comment_reader;
+                   GRANT SELECT ON "App"."Visitor" TO comment_reader;
+                   REVOKE SELECT ON pg_catalog.pg_depend FROM PUBLIC;"#,
+            )
+            .await
+            .unwrap();
+        let reader_url =
+            format!("postgres://comment_reader:reader@127.0.0.1:{}/postgres?sslmode=disable", container.port);
+        let reader = connect(&reader_url, Duration::from_secs(5)).await.unwrap();
+
+        for (literal, expected) in [("'初始备注'", Some("初始备注")), ("'更新备注'", Some("更新备注")), ("NULL", None)]
+        {
+            client.batch_execute(&format!(r#"COMMENT ON COLUMN "App"."Visitor".note IS {literal}"#)).await.unwrap();
+            let columns = get_columns_compat_first(&reader, "App", "Visitor").await.unwrap();
+            let comments: Vec<_> = columns.iter().map(|c| (c.name.as_str(), c.comment.as_deref())).collect();
+            assert_eq!(comments, [("id", Some("主键")), ("note", expected)]);
+        }
+
+        client.batch_execute("REVOKE SELECT ON pg_catalog.pg_description FROM PUBLIC").await.unwrap();
+        let columns = get_columns_compat_first(&reader, "App", "Visitor").await.unwrap();
+        let comments: Vec<_> = columns.iter().map(|c| (c.name.as_str(), c.comment.as_deref())).collect();
+        assert_eq!(comments, [("id", None), ("note", None)]);
+    }
+
+    #[tokio::test]
     async fn postgres_column_metadata_query_returns_enum_values_against_real_postgres() {
         let Some(container) = start_docker_postgres().await else {
             return;
@@ -16059,6 +16390,80 @@ mod tests {
 
         drop(client);
         execute_query(&pool, &format!("DROP SCHEMA {schema_ident} CASCADE")).await.expect("drop compat repro schema");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a writable PostgreSQL database"]
+    async fn postgres_information_schema_columns_sql_returns_text_typed_numbers() {
+        // The tier now selects precision/scale/length as ::text (#15845); make
+        // sure the SQL still executes and the shared decoder reads the values.
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+        let pool = connect(&url, Duration::from_secs(5)).await.expect("connect postgres");
+        let suffix = uuid::Uuid::new_v4().simple();
+        let schema = format!("dbx_15845_{suffix}");
+        let schema_ident = pg_quote_ident(&schema);
+        let table_name = "text_typed_metadata";
+        let table_ident = pg_quote_ident(table_name);
+        let client = pool.get().await.expect("get postgres client");
+        client
+            .batch_execute(&format!(
+                "CREATE SCHEMA {schema_ident}; \
+                 CREATE TABLE {schema_ident}.{table_ident} \
+                   (id bigint PRIMARY KEY, amount numeric(18,2), label varchar(64))"
+            ))
+            .await
+            .expect("create information_schema fixtures");
+
+        let columns = get_columns_with_sql(&client, POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL, &schema, table_name)
+            .await
+            .expect("load columns through information_schema");
+        let amount = columns.iter().find(|column| column.name == "amount").expect("amount column");
+        assert_eq!(amount.numeric_precision, Some(18));
+        assert_eq!(amount.numeric_scale, Some(2));
+        let label = columns.iter().find(|column| column.name == "label").expect("label column");
+        assert_eq!(label.character_maximum_length, Some(64));
+
+        drop(client);
+        execute_query(&pool, &format!("DROP SCHEMA {schema_ident} CASCADE")).await.expect("drop fixtures");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_TEST_POSTGRES_URL pointing at a writable PostgreSQL database"]
+    async fn postgres_column_metadata_parses_text_precision_fields() {
+        // The information-schema tiers select precision/scale/length as ::text
+        // (#15845). Real integers and text must decode the same, and a value
+        // that cannot fit i32 (GaussDB longtext length) becomes None instead of
+        // failing the listing.
+        let url = std::env::var("DBX_TEST_POSTGRES_URL").expect("DBX_TEST_POSTGRES_URL");
+        let (client, connection) =
+            tokio_postgres::connect(&url, tokio_postgres::NoTls).await.expect("connect postgres");
+        let connection_task = tokio::spawn(async move {
+            let _ = connection.await;
+        });
+        let row = client
+            .query_one(
+                "SELECT \
+                   'id'::text AS column_name, \
+                   'bigint'::text AS full_type, \
+                   'NO'::text AS is_nullable, \
+                   NULL::text AS column_default, \
+                   false AS is_pk, \
+                   NULL::text AS column_comment, \
+                   NULL::text AS column_extra, \
+                   '20'::text AS numeric_precision, \
+                   '0'::text AS numeric_scale, \
+                   '4294967295'::text AS character_maximum_length",
+                &[],
+            )
+            .await
+            .expect("query text metadata row");
+
+        let info = column_info_from_row(&row);
+        assert_eq!(info.numeric_precision, Some(20));
+        assert_eq!(info.numeric_scale, Some(0));
+        assert_eq!(info.character_maximum_length, None, "4294967295 does not fit i32");
+        drop(client);
+        let _ = connection_task.await;
     }
 
     #[tokio::test]
@@ -16408,8 +16813,10 @@ mod tests {
         // opclass schema-qualified (`quote_ident(nspname) || '.' || quote_ident(opcname)`)
         // and joins `pg_namespace` on `opcnamespace`, so DDL regeneration resolves
         // opclasses (e.g. `gin_trgm_ops` from `pg_trgm`) regardless of `search_path`.
-        // The compat (pre-LATERAL) fallback keeps bare `oc.opcname` — no regression,
+        // The compat (pre-LATERAL) fallback keeps the bare opclass name — no regression,
         // just no schema-qualification for the rare old-PG × non-default-schema case.
+        // It is cast to text so GaussDB B mode's longtext opcname still forms an array
+        // (#15845); that cast does not add schema qualification.
         for sql in [POSTGRES_INDEXES_SQL, postgres_indexes_for_relations_sql()] {
             assert!(
                 sql.contains("quote_ident(opcns.nspname) || '.' || quote_ident(oc.opcname)"),
@@ -16806,7 +17213,7 @@ mod tests {
         assert!(sql.contains("t.typrelid = 0 OR c.relkind = 'c'"));
         assert!(sql.contains("FROM pg_catalog.pg_attribute a"));
         assert!(sql.contains("FROM pg_catalog.pg_enum e"));
-        assert!(sql.contains("END) AS signature"));
+        assert!(sql.contains("END)::text AS signature"));
         assert!(sql.contains("'TYPE' AS object_type"));
         assert!(sql.contains("5 AS sort_order"));
         assert!(sql.contains("n.nspname = $1"));
@@ -16896,8 +17303,21 @@ mod tests {
         assert!(sql.contains("NULL::text AS updated_at"));
         assert!(sql.contains("NULL::text AS parent_schema"));
         assert!(sql.contains("NULL::text AS parent_name"));
-        assert!(sql.contains("t.typtype::text || ':'"));
-        assert!(sql.contains("END) AS signature"));
+        assert!(sql.contains("concat(concat(t.typtype::text, ':'), CASE"));
+        assert!(sql.contains("END)::text AS signature"));
+    }
+
+    /// KingbaseES V8R6 resolves `x || CASE ... END` as a logical OR over boolean
+    /// operands, so `signature` was inferred as `boolean` and the `UNION ALL`
+    /// against the `NULL::text` branches failed with
+    /// `UNION types text and boolean cannot be matched` (#15128). The signature
+    /// must be built with `concat()` and explicitly cast back to `text`.
+    #[test]
+    fn list_objects_sql_custom_types_signature_avoids_the_boolean_or_reading() {
+        let sql = list_objects_sql(true, true, false, true, false, false, true, false);
+        assert!(!sql.contains("|| ':'"), "the `||` concatenation is read as boolean OR on Kingbase: {sql}");
+        assert!(sql.contains("concat(concat(t.typtype::text, ':'), CASE"), "{sql}");
+        assert!(sql.contains("END)::text AS signature"), "{sql}");
     }
 
     #[test]
@@ -16992,6 +17412,60 @@ mod tests {
         assert!(!sql.contains("pg_attribute"));
         assert!(!sql.contains("pg_index"));
         assert!(!sql.contains('$'));
+    }
+
+    /// GaussDB rejects `CAST(x AS int)` with `syntax error at or near "int"`
+    /// (#14613), and its B-compatibility mode exposes the information-schema
+    /// precision/scale/length columns as `bigint unsigned`, which has no `::int`
+    /// cast (`cannot cast type bigint unsigned to integer`, #15845). Keep both
+    /// information-schema column tiers on a `::text` cast so a server that only
+    /// has `information_schema` left can still list columns.
+    ///
+    /// The assertions below run on the SQL text itself (not the source file),
+    /// so the explanatory comments above the definitions are irrelevant here.
+    /// Column order is asserted as well: `column_info_from_row_offset` decodes
+    /// these rows positionally, so the cast spelling may change but the order
+    /// and count must not.
+    ///
+    /// `udt_name` is also asserted absent: GaussDB's `information_schema.columns`
+    /// omits it, and selecting it failed the tier with SQLSTATE 42703 (#15130).
+    #[test]
+    fn information_schema_columns_sql_avoids_int_casts_for_gaussdb() {
+        for sql in [
+            POSTGRES_COLUMNS_INFORMATION_SCHEMA_SQL,
+            GAUSS_COLUMNS_INFORMATION_SCHEMA_WITH_COMMENTS_SQL,
+            postgres_columns_for_relations_information_schema_sql(),
+        ] {
+            let lowered = sql.to_lowercase();
+            assert!(!lowered.contains("cast("), "ANSI CAST is a syntax error on GaussDB here: {sql}");
+            assert!(!lowered.contains(" as int"), "CAST(... AS int) is a syntax error on GaussDB: {sql}");
+            assert!(!lowered.contains("::int "), "GaussDB B mode has no bigint-unsigned-to-int cast: {sql}");
+            assert!(!lowered.contains("udt_name"), "udt_name is missing on GaussDB (SQLSTATE 42703): {sql}");
+            assert!(lowered.contains("as full_type"), "full_type column must stay in place: {sql}");
+            let precision = sql.find("AS numeric_precision").expect("numeric_precision column");
+            let scale = sql.find("AS numeric_scale").expect("numeric_scale column");
+            let length = sql.find("AS character_maximum_length").expect("character_maximum_length column");
+            assert!(precision < scale && scale < length, "column order changed: {sql}");
+            assert!(sql.contains("numeric_precision::text"), "{sql}");
+            assert!(sql.contains("numeric_scale::text"), "{sql}");
+            assert!(sql.contains("character_maximum_length::text"), "{sql}");
+        }
+    }
+
+    #[test]
+    fn compat_index_sql_casts_opclass_to_text_for_gaussdb_b_mode() {
+        // GaussDB B-compatibility mode exposes pg_opclass.opcname as `longtext`,
+        // which has no array type; selecting the raw name into an ARRAY failed
+        // every index listing there with `could not find array type for data type
+        // longtext` (#15845).
+        for sql in [POSTGRES_INDEXES_COMPAT_SQL, postgres_indexes_for_relations_compat_sql()] {
+            assert!(sql.contains("ELSE oc.opcname::text"), "opclass array must stay text-typed: {sql}");
+            assert!(!sql.contains("ELSE oc.opcname END"), "raw opcname is longtext on GaussDB B mode: {sql}");
+        }
+        // The modern tier already produces text through quote_ident.
+        for sql in [POSTGRES_INDEXES_SQL, postgres_indexes_for_relations_sql()] {
+            assert!(sql.contains("quote_ident(oc.opcname)"), "{sql}");
+        }
     }
 
     #[test]
@@ -17732,9 +18206,16 @@ mod tests {
 
     #[test]
     fn postgres_completion_sql_filters_before_limit() {
+        assert_eq!(postgres_completion_candidate_kind("TABLE"), CompletionAssistantCandidateKind::Table);
+        assert_eq!(postgres_completion_candidate_kind("VIEW"), CompletionAssistantCandidateKind::View);
+        assert_eq!(
+            postgres_completion_candidate_kind("MATERIALIZED_VIEW"),
+            CompletionAssistantCandidateKind::MaterializedView
+        );
         assert!(postgres_completion_tables_sql().contains("c.relname ILIKE $2 ESCAPE '~'"));
         assert!(postgres_completion_tables_sql().contains("pg_catalog.pg_table_is_visible(c.oid)"));
         assert!(postgres_completion_tables_sql().contains("c.relkind::text = ANY($3::text[])"));
+        assert!(postgres_completion_tables_sql().contains("WHEN 'm' THEN 'MATERIALIZED_VIEW'"));
         assert!(postgres_completion_tables_sql().contains("ORDER BY c.relname LIMIT $4"));
         assert!(postgres_completion_routines_sql(true).contains("p.proname ILIKE $2 ESCAPE '~'"));
         assert!(postgres_completion_routines_sql(true).contains("p.prokind::text = ANY($3::text[])"));

@@ -2,8 +2,9 @@ import { computed, nextTick, onActivated, onDeactivated, ref, watch, type Comput
 import * as api from "@/lib/backend/api";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import { chunkLegacyLargeValueRequests, fetchLegacyLargeValueRequestChunk, legacyLargeValueRowPredicate, resolveCapturedLegacyLargeValueCells, type LegacyLargeValueContext } from "@/lib/dataGrid/legacyLargeValueExport";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { buildTableSelectSql } from "@/lib/table/tableSelectSql";
-import { shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
 import { rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
@@ -59,6 +60,7 @@ export interface UseDataGridLargeValuesOptions {
   renderedGridColumns: ComputedRef<Array<{ actualColIdx: number }>>;
   showTranspose: Ref<boolean>;
   displayRowCount: ComputedRef<number>;
+  rowHeight?: ComputedRef<number>;
   gridScrollerElement: () => HTMLElement | null;
   getScrollTop?: () => number;
   displayItemAt: (displayIndex: number) => LargeValueRowItem | undefined;
@@ -151,9 +153,9 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
   }
 
   function formatGridItemCell(item: LargeValueRowItem, columnIndex: number, includeSnapshotLabel = true): string {
-    void visibleLargeValuePreviewVersion.value;
     if (isPendingDecode(item, columnIndex)) return options.translate("grid.largeValuePendingDecode");
-    const text = options.formatCellCached(visibleLargeValuePreviewValue(item, columnIndex, item.data[columnIndex] ?? null), columnIndex, largeValueOriginalBytes(item, columnIndex));
+    const preview = visibleLargeValuePreviewValue(item.sourceIndex, columnIndex);
+    const text = options.formatCellCached(preview === undefined ? (item.data[columnIndex] ?? null) : preview, columnIndex, largeValueOriginalBytes(item, columnIndex));
     return includeSnapshotLabel && snapshotReference(item, columnIndex) ? options.translate("grid.largeValueSnapshotPreview", { value: text }) : text;
   }
 
@@ -270,10 +272,16 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
     options.scheduleCanvasDraw();
   }
 
-  function visibleLargeValuePreviewValue(item: Pick<LargeValueRowItem, "sourceIndex"> | undefined, columnIndex: number, fallback: CellValue): CellValue {
-    if (item?.sourceIndex === undefined) return fallback;
-    const preview = visibleLargeValuePreviewCaches.get(options.result.value)?.get(item.sourceIndex, columnIndex);
-    return preview === undefined ? fallback : preview;
+  function visibleLargeValuePreviewValue(sourceIndex: number | undefined, columnIndex: number): CellValue | undefined {
+    if (sourceIndex === undefined || !largeValueCellsByKey.value.has(largeValueCellKey(sourceIndex, columnIndex))) return undefined;
+    void visibleLargeValuePreviewVersion.value;
+    return visibleLargeValuePreviewCaches.get(options.result.value)?.get(sourceIndex, columnIndex);
+  }
+
+  function visibleLargeValuePreviewSearchText(sourceIndex: number | undefined, columnIndex: number): string | undefined {
+    const preview = visibleLargeValuePreviewValue(sourceIndex, columnIndex);
+    if (preview === undefined) return undefined;
+    return preview === null ? "" : options.formatCellCached(preview, columnIndex).toLowerCase();
   }
 
   function visibleLargeValuePreviewColumnIndexes(): number[] {
@@ -306,7 +314,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       return;
 
     const scrollTop = options.getScrollTop?.() ?? scroller.scrollTop;
-    const range = tableDataVisiblePreviewRowRange(scrollTop, scroller.clientHeight, CANVAS_DATA_GRID_ROW_HEIGHT, options.displayRowCount.value);
+    const range = tableDataVisiblePreviewRowRange(scrollTop, scroller.clientHeight, options.rowHeight?.value ?? CANVAS_DATA_GRID_ROW_HEIGHT, options.displayRowCount.value);
     if (!range) return;
     const cache = visibleLargeValuePreviewCache(sourceResult);
     const activeSourceRows = new Set<number>();
@@ -365,7 +373,10 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       whereInput: predicates.map((predicate) => `(${predicate})`).join(" OR "),
       limit: requests.size,
       offset: 0,
-      includeRowId: shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType) && !(options.connectionId.value ? rowIdLocatorUnsupported(options.connectionId.value) : false),
+      includeRowId:
+        shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType) &&
+        !(options.connectionId.value ? rowIdLocatorUnsupported(options.connectionId.value) : false) &&
+        !postgresTupleLocatorUnsupportedEngine(useConnectionStore().getConfig(options.connectionId.value)),
     });
     if (!visibleLargeValuePreviewActive || generation !== visibleLargeValuePreviewRequestedGeneration || options.result.value !== sourceResult) return;
     const connection = options.getConnectionConfig(options.connectionId.value!);
@@ -504,7 +515,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       identifierQuote: options.connectionIdentifierQuote(connectionId),
       serverVersion: connection?.database_info?.productVersion,
       includeDatabaseName: options.includeDatabaseName.value,
-      includeRowId: !!tableMeta && shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType) && !(connectionId ? rowIdLocatorUnsupported(connectionId) : false),
+      includeRowId: !!tableMeta && shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType) && !(connectionId ? rowIdLocatorUnsupported(connectionId) : false) && !postgresTupleLocatorUnsupportedEngine(connection),
       timeoutSecs: queryTimeoutSecsForConnection(connection, options.globalQueryTimeoutSecs.value),
     };
   }
@@ -822,7 +833,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
     largeValueOriginalBytes,
     formatGridItemCell,
     formatGridItemCellForConfirmation,
-    visibleLargeValuePreviewValue,
+    visibleLargeValuePreviewSearchText,
     resolveLargeValueCells,
     hydrateLargeValueCells,
     hydrateLargeValueCell,

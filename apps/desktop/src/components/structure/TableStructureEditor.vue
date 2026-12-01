@@ -55,6 +55,7 @@ import {
   ClipboardList,
   Copy,
   Database,
+  Filter,
   Info,
   KeyRound,
   ListChevronsUpDown,
@@ -95,10 +96,12 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useHistoryStore } from "@/stores/historyStore";
 import { useSqlExecutionDangerStore } from "@/stores/sqlExecutionDangerStore";
 import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { handleTextInputCaseShortcut } from "@/lib/editor/textInputCaseShortcut";
 import { selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { selectLineEnds } from "@/lib/editor/selectLineEnds";
 import { useSettingsStore, type StructureEditorDensity } from "@/stores/settingsStore";
 import { useTheme } from "@/composables/useTheme";
+import { editorThemeAppearanceFor, resolveEditorThemeColors } from "@/lib/editor/editorThemeSettings";
 import { editorFontTheme, loadEditorTheme } from "@/lib/editor/editorThemes";
 import { createDbxCodeMirrorSqlDialect } from "@/lib/editor/codemirrorSqlDialect";
 import { useToast } from "@/composables/useToast";
@@ -111,6 +114,7 @@ import { joinSqlStatementsForScript } from "@/lib/sql/sqlBatchScript";
 import { applyDdlDatabaseQualifier, formatDdlForDisplay, formatGeneratedDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { copyToClipboard, eventTargetUsesNativeClipboard, isPlainClipboardShortcut } from "@/lib/common/clipboard";
+import { structureRowClickTargetOwnsFocus, structureRowClosestControl } from "@/lib/table/structureRowClickFocus";
 import { formatTsv } from "@/lib/export/exportFormats";
 import DataGridCopyColumnNamesDialog from "@/components/grid/DataGridCopyColumnNamesDialog.vue";
 import { sqlFormatDialectForDbType, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
@@ -140,7 +144,7 @@ import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCount
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import { INCEPTOR_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
-import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts } from "@/lib/table/tableColumnTemplates";
+import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, tableColumnTemplateFieldNamesForDatabase } from "@/lib/table/tableColumnTemplates";
 import { getMysqlDataTypeHelp } from "@/lib/table/mysqlDataTypeHelp";
 import { getPostgresDataTypeHelp, gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { getSqliteDataTypeHelp } from "@/lib/table/sqliteDataTypeHelp";
@@ -149,14 +153,14 @@ import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation
 import { PARTITION_TREE_INDENT_PX, flattenPgPartitionNodes, pgPartitionBoundText, pgPartitionKindLabelKey, pgPartitionNodeBoundText, pgPartitionRowHint, splitPgPartitionBoundValues, visiblePgPartitionRows, type PgPartitionTreeRow } from "@/lib/table/pgPartitionPresentation";
 import { formatBytes } from "@/lib/database/serverMetrics";
 import { hasTableStructureRefreshWork, unloadedTableStructureRefreshScope, visibleTableStructureRefreshScope, type TableStructureRefreshScope } from "@/lib/table/tableStructureMetadataLoading";
-import { canAddTableStructureColumn, getTableStructureCapabilities, hasLocalTableColumnOrderChange, isPhysicalTableColumnOrderChange, sanitizeStructureIndexesForCapabilities, supportsLocalTableColumnReorder } from "@/lib/table/tableStructureCapabilities";
+import { canAddTableStructureColumn, getTableStructureCapabilities, hasLocalTableColumnOrderChange, isPhysicalTableColumnOrderChange, localTableColumnDatabaseOrder, sanitizeStructureIndexesForCapabilities, supportsLocalTableColumnReorder } from "@/lib/table/tableStructureCapabilities";
 import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/lib/table/structureIndexSort";
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
-import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
+import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, ObjectSourceKind, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
 import {
   applyManticoreDdlColumnExtras,
   buildStructureTargetLabel,
@@ -224,7 +228,7 @@ import { EditorView } from "@codemirror/view";
 
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
 const { t } = useI18n();
-const { isDark, themePalette } = useTheme();
+const { isDark, themePalette, activeCustomUiColors } = useTheme();
 const store = useConnectionStore();
 const productionSafetyStore = useProductionSafetyStore();
 const queryStore = useQueryStore();
@@ -279,8 +283,8 @@ const props = defineProps<{
   catalog?: string;
   schema?: string;
   tableName: string;
-  /** `view` loads `CREATE OR REPLACE VIEW` instead of table DDL. */
-  tableType?: "table" | "view";
+  /** `view` and `materialized_view` load view-specific metadata instead of table DDL. */
+  tableType?: "table" | "view" | "materialized_view";
   initialTab?: TableInfoTab;
   initialTabRequestId?: number;
   initialTarget?: TableStructureEditorTarget;
@@ -394,7 +398,12 @@ function formatStructureDdl(ddl: string): Promise<string> {
       databaseType: databaseType.value,
       database: props.database,
       catalog: props.catalog,
-      includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
+      // Kingbase can resolve an unqualified DDL target to a system table with
+      // the same name (#15579), so the editable DDL tab must keep the backend's
+      // schema qualifier. `ddlQualifiedPartCount` has no kingbase entry, so
+      // forcing the flag on only skips the stripping pass — no database segment
+      // is ever inserted.
+      includeDatabaseName: databaseType.value === "kingbase" ? true : settingsStore.editorSettings.generateSqlIncludeDatabaseName,
       quoteIdentifiers: settingsStore.editorSettings.generateSqlQuoteIdentifiers,
     },
     settingsStore.editorSettings.sqlFormatter,
@@ -475,7 +484,8 @@ async function initDdlEditor(content: string) {
   if (requestId !== ddlEditorInitRequestId || activeTab.value !== "ddl" || loading.value || ddlLoading.value || ddlEditorContainer.value !== container) return;
 
   const editorSettings = settingsStore.editorSettings;
-  const themeExt = await loadEditorTheme(editorSettings.theme, isDark.value ? "dark" : "light", undefined, themePalette.value);
+  const appAppearance = editorThemeAppearanceFor(isDark.value ? "dark" : "light", themePalette.value, themePalette.value === "custom" ? activeCustomUiColors.value : undefined);
+  const themeExt = await loadEditorTheme(editorSettings.theme, appAppearance, resolveEditorThemeColors(editorSettings), themePalette.value);
   if (requestId !== ddlEditorInitRequestId || activeTab.value !== "ddl" || loading.value || ddlLoading.value || ddlEditorContainer.value !== container) return;
 
   const fontExt = editorFontTheme(EditorView, editorSettings.fontSize, editorSettings.fontFamily, { fixedHeight: true, scrollable: true });
@@ -551,9 +561,10 @@ function scheduleDdlEditorInit() {
  * quoted names are uppercased before their quotes are removed.
  */
 function applyDdlGenerationPreferences(sql: string, dialect: SqlFormatDialect): string {
-  const unqualified = applyDdlDatabaseQualifier(sql, dialect, databaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.database, props.catalog);
-  if (settingsStore.editorSettings.generateSqlQuoteIdentifiers) return unqualified;
-  return formatGeneratedDdlIdentifierQuotes(unqualified, dialect, false, { preserveCaseSensitiveIdentifiers: tableStoresCaseSensitiveIdentifiers.value });
+  // Kingbase can resolve an unqualified DDL target to a system table with the same name.
+  const targetSql = databaseType.value === "kingbase" ? sql : applyDdlDatabaseQualifier(sql, dialect, databaseType.value, settingsStore.editorSettings.generateSqlIncludeDatabaseName, props.database, props.catalog);
+  if (settingsStore.editorSettings.generateSqlQuoteIdentifiers) return targetSql;
+  return formatGeneratedDdlIdentifierQuotes(targetSql, dialect, false, { preserveCaseSensitiveIdentifiers: tableStoresCaseSensitiveIdentifiers.value });
 }
 
 type StructureDdlRequest = {
@@ -563,7 +574,7 @@ type StructureDdlRequest = {
   schema: string;
   tableName: string;
   catalog?: string;
-  objectType?: "VIEW";
+  objectType?: ObjectSourceKind;
   exactIdentity?: boolean;
 };
 
@@ -575,7 +586,7 @@ function ddlRequest(): StructureDdlRequest {
     schema: metadataSchema.value,
     tableName: props.tableName,
     catalog: props.catalog,
-    objectType: props.tableType === "view" ? "VIEW" : undefined,
+    objectType: props.tableType === "view" ? "VIEW" : props.tableType === "materialized_view" ? "MATERIALIZED_VIEW" : undefined,
     ...(props.exactIdentity ? { exactIdentity: true } : {}),
   };
 }
@@ -1480,15 +1491,16 @@ const structureDensityStyle = computed(() => {
     "--structure-line-height": String(metric.lineHeight),
   };
 });
-const structureControlClass = "structure-grid-control h-[var(--structure-control-height)] min-w-0 rounded-[6px] px-[var(--structure-control-px)] py-0 text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25";
+const structureControlClass =
+  "structure-grid-control h-[var(--structure-control-height)] min-w-0 rounded-[6px] px-[var(--structure-control-px)] py-0 text-[length:var(--structure-font-size)] md:text-[length:var(--structure-font-size)] leading-[var(--structure-control-height)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25";
 const structureMonoControlClass = `${structureControlClass} font-mono`;
 const structureToolbarButtonClass = "h-[var(--structure-control-height)] gap-1 px-[var(--structure-control-px)] text-[length:var(--structure-font-size)]";
 const structureIconButtonClass = "h-[var(--structure-control-height)] w-[var(--structure-control-height)]";
 const structureIconClass = "h-[var(--structure-icon-size)] w-[var(--structure-icon-size)]";
 const structureCheckboxClass = "h-[var(--structure-checkbox-size)] w-[var(--structure-checkbox-size)]";
-const structureHeaderCellClass = "relative min-w-0 overflow-hidden border-b border-r px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-left last:border-r-0";
-const structureCellClass = "min-w-0 overflow-hidden border-b border-r px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] last:border-r-0";
-const structureLastCellClass = "min-w-0 overflow-hidden border-b px-[var(--structure-cell-px)] py-[var(--structure-cell-py)]";
+const structureHeaderCellClass = "relative min-w-0 overflow-hidden border-b border-r px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-left";
+const structureCellClass = "min-w-0 overflow-hidden border-b border-r px-[var(--structure-cell-px)] py-[var(--structure-cell-py)]";
+const structureLastCellClass = "min-w-0 overflow-hidden border-b border-r px-[var(--structure-cell-px)] py-[var(--structure-cell-py)]";
 const structurePropertyListClass = "flex w-max min-w-0 items-center gap-0 overflow-hidden";
 const structurePropertyLabelClass = "flex min-w-0 items-center gap-1 whitespace-nowrap";
 const structureActionButtonClass = `${structureIconButtonClass} shrink-0`;
@@ -2029,6 +2041,38 @@ function structureColumnComparisonKey(name: string): string {
   return tableStructureIdentifierComparisonKey(name, databaseType.value, connection.value?.database_info);
 }
 
+const commonColumnFilterEnabled = ref(false);
+const commonColumnFilterNames = ref<string[]>([]);
+const commonColumnFilterInitialized = ref(false);
+const commonColumnFilterNameKeys = computed(() => new Set(commonColumnFilterNames.value.filter(Boolean).map(structureColumnComparisonKey)));
+
+function presetCommonColumnFilterNames(): string[] {
+  return tableColumnTemplateFieldNamesForDatabase(settingsStore.editorSettings.tableColumnTemplateFields ?? [], databaseType.value);
+}
+
+function resetCommonColumnFilterNames() {
+  commonColumnFilterNames.value = presetCommonColumnFilterNames();
+  commonColumnFilterInitialized.value = true;
+}
+
+function setCommonColumnFilterEnabled(enabled: boolean) {
+  if (enabled && !commonColumnFilterInitialized.value) resetCommonColumnFilterNames();
+  commonColumnFilterEnabled.value = enabled;
+}
+
+function isCommonColumnHidden(column: EditableStructureColumn): boolean {
+  return commonColumnFilterEnabled.value && !!column.name.trim() && commonColumnFilterNameKeys.value.has(structureColumnComparisonKey(column.name));
+}
+
+function toggleCommonColumnFilterColumn(column: EditableStructureColumn) {
+  if (!commonColumnFilterEnabled.value || !column.name.trim()) return;
+  const key = structureColumnComparisonKey(column.name);
+  commonColumnFilterNames.value = commonColumnFilterNameKeys.value.has(key) ? commonColumnFilterNames.value.filter((name) => structureColumnComparisonKey(name) !== key) : [...commonColumnFilterNames.value, column.name];
+}
+
+const visibleColumnEntries = computed(() => columns.value.flatMap((column, index) => (isCommonColumnHidden(column) ? [] : [{ column, index }])));
+const hiddenCommonColumnCount = computed(() => columns.value.filter(isCommonColumnHidden).length);
+
 const activeColumnByName = computed(() => {
   const map = new Map<string, EditableStructureColumn>();
   for (const item of columns.value) {
@@ -2248,7 +2292,7 @@ function columnNeedsVariableGeometryHeight(column: EditableStructureColumn): boo
 const columnVirtualItemSize = computed(() => (columns.value.some(columnNeedsVariableGeometryHeight) ? null : structureColumnRowHeight.value));
 const columnVirtualRows = computed(() => {
   const geometryHintHeight = Math.ceil(structureDensityMetric.value.fontSize * structureDensityMetric.value.lineHeight) + 2;
-  return columns.value.map((column, index) => ({
+  return visibleColumnEntries.value.map(({ column, index }) => ({
     id: column.id,
     column,
     index,
@@ -2269,7 +2313,7 @@ const indexColLabels = computed(() => [
 const filteredColumnRowIds = computed(() => {
   const query = columnSearchText.value.trim().toLowerCase();
   if (!query) return new Set<string>();
-  return new Set(columns.value.filter((column) => columnMatchesSearch(column)).map((column) => column.id));
+  return new Set(visibleColumnEntries.value.filter(({ column }) => columnMatchesSearch(column)).map(({ column }) => column.id));
 });
 const columnSearchMatchCount = computed(() => (columnSearchText.value.trim() ? filteredColumnRowIds.value.size : 0));
 const filteredIndexRowIds = computed(() => {
@@ -2384,6 +2428,9 @@ onBeforeUnmount(() => {
 watch(
   () => [props.connectionId, props.database, props.schema, props.tableName, props.catalog, props.exactIdentity],
   () => {
+    commonColumnFilterEnabled.value = false;
+    commonColumnFilterNames.value = [];
+    commonColumnFilterInitialized.value = false;
     ddlLoadRequestId += 1;
     ddlLoading.value = false;
     tableCommentLoadRequestId += 1;
@@ -2595,6 +2642,7 @@ function addExistingPrimaryKeyColumn() {
 // Mirrors Rust `supports_named_primary_key`: engines that persist a user-supplied
 // PK constraint name. Other dialects ignore the symbol, so the field is hidden.
 const canNamePrimaryKey = computed(() => {
+  if (databaseType.value === "saphana") return false;
   if (connection.value?.driver_profile?.toLowerCase() === "gaussdb-m") return true;
   const dialect = structureCapabilities.value.dialect;
   return dialect === "mysql" || dialect === "postgres" || dialect === "sqlserver" || dialect === "oracle";
@@ -3475,12 +3523,13 @@ function structureChangeOptions(): BuildTableStructureChangeSqlOptions {
         metadata?.parent && (metadata.scope === "TABLE" || metadata.scope === "VIEW")
           ? { owner: metadata.owner, parentType: metadata.scope }
           : !trigger.original && oracleTriggerReadOptions(databaseType.value) && metadataSchema.value
-            ? (trigger.oracleExact ?? { owner: metadataSchema.value, parentType: props.tableType === "view" ? ("VIEW" as const) : ("TABLE" as const) })
+            ? (trigger.oracleExact ?? { owner: metadataSchema.value, parentType: props.tableType === "view" || props.tableType === "materialized_view" ? ("VIEW" as const) : ("TABLE" as const) })
             : undefined;
       return { ...trigger, oracleExact };
     }),
     tableComment: tableComment.value,
     originalTableComment: isCreateMode.value ? undefined : originalTableComment.value,
+    tableType: isCreateMode.value ? undefined : props.tableType,
     mysqlAutoIncrementValue: isCreateMode.value && canEditMysqlAutoIncrement.value ? mysqlAutoIncrementValue.value || undefined : undefined,
     mysqlEngine: mysqlTableEngineSqlOption({ value: mysqlTableEngine.value, originalValue: originalMysqlTableEngine.value }, isCreateMode.value, supportsMysqlEngine.value && !mysqlTableEngineLoading.value && !mysqlTableEngineLoadError.value),
     transwarpCreate: isCreateMode.value && databaseType.value === "transwarp" ? buildInceptorCreateOptions(physicalOptions.value, columns.value) : undefined,
@@ -3834,7 +3883,7 @@ async function refreshSqlPreview() {
           owner: metadataSchema.value!,
           tableName: isCreateMode.value ? foldCreatedTableName(newTableName.value, databaseType.value) : props.tableName!,
           executionSchema: props.schema || metadataSchema.value!,
-          parentType: props.tableType === "view" ? "VIEW" : "TABLE",
+          parentType: props.tableType === "view" || props.tableType === "materialized_view" ? "VIEW" : "TABLE",
           databaseType: databaseType.value as "oracle" | "oceanbase-oracle" | "dameng",
           newTable: isCreateMode.value,
         },
@@ -4648,27 +4697,28 @@ async function refreshStructureAfterSave(scope: TableStructureRefreshScope, char
   }
 }
 
-function renderedColumnRow(index: number): HTMLElement | undefined {
-  return rootRef.value?.querySelector<HTMLElement>(`[data-column-row-index="${index}"]`) ?? undefined;
+function renderedColumnRowById(columnId: string): HTMLElement | undefined {
+  return Array.from(rootRef.value?.querySelectorAll<HTMLElement>("[data-column-id]") ?? []).find((row) => row.dataset.columnId === columnId);
 }
 
-async function scrollColumnRowIntoView(index: number, block: ScrollLogicalPosition = "nearest"): Promise<HTMLElement | undefined> {
+async function scrollColumnRowIntoView(columnId: string, block: ScrollLogicalPosition = "nearest"): Promise<HTMLElement | undefined> {
   await nextTick();
-  let row = renderedColumnRow(index);
+  let row = renderedColumnRowById(columnId);
   if (!row) {
+    const visibleIndex = columnVirtualRows.value.findIndex((item) => item.column.id === columnId);
+    if (visibleIndex < 0) return undefined;
     const virtualScroller = columnsScrollerRef.value;
-    if (virtualScroller && !(virtualScroller instanceof HTMLElement)) virtualScroller.scrollToItem?.(index, { align: block });
+    if (virtualScroller && !(virtualScroller instanceof HTMLElement)) virtualScroller.scrollToItem?.(visibleIndex, { align: block });
     await nextTick();
-    row = renderedColumnRow(index);
+    row = renderedColumnRowById(columnId);
   }
   row?.scrollIntoView({ block, inline: "nearest" });
   return row;
 }
 
 async function focusColumnNameInput(columnId: string) {
-  const index = columns.value.findIndex((column) => column.id === columnId);
-  if (index < 0) return;
-  const row = await scrollColumnRowIntoView(index);
+  if (!columns.value.some((column) => column.id === columnId)) return;
+  const row = await scrollColumnRowIntoView(columnId);
   const input = row?.querySelector<HTMLInputElement>("[data-column-name-input]");
   input?.focus();
   input?.select();
@@ -4727,6 +4777,12 @@ function onColumnRowMouseDown(event: MouseEvent) {
   if (event.button === 0) {
     columnContextMenuButton = null;
     columnContextMenuCtrlKey = false;
+    // On macOS WebKit, <button> is not mouse-focusable, so mousedown on a popup
+    // trigger inside a focusable scroller moves focus to the scroller instead
+    // and triggers Reka DismissableLayer focusOutside on popovers/menus (#15596).
+    if (!event.ctrlKey && structureRowClosestControl(event.target, "[aria-haspopup]")) {
+      event.preventDefault();
+    }
   } else {
     columnContextMenuButton = event.button;
     columnContextMenuCtrlKey = event.ctrlKey;
@@ -4748,6 +4804,11 @@ function onColumnRowClick(column: EditableStructureColumn, event: MouseEvent) {
   columnContextMenuCtrlKey = false;
   columnPointerSelectionActive = false;
   if (!columnIsSelectable(column)) return;
+  // Focus the scroller only for inert cell content, so the row clipboard shortcuts keep
+  // acting on the table. A control under the pointer must keep focus: moving it to the
+  // scroller dismissed the dropdown/popover that the same click had just opened, because
+  // reka's popover and dropdown layers close on focus-outside (#15585, #15596).
+  if (!eventTargetUsesNativeClipboard(event) && !structureRowClickTargetOwnsFocus(event.target)) structureScrollerElement(columnsScrollerRef.value)?.focus({ preventScroll: true });
   if (event.shiftKey) {
     selectColumnRangeFromAnchor(column);
     return;
@@ -4993,20 +5054,36 @@ function toggleCopySourceColumns() {
   selectedCopySourceColumnNames.value = allCopyableSourceColumnsSelected.value ? [] : [...copyableSourceColumnNames.value];
 }
 
-function applyPastedColumns(text: string) {
-  if (!pasteColumnsDialogOpen.value || !canPasteColumns.value || activeTab.value !== "columns") return;
+function applyColumnDefinitions(text: string, reportDiagnostics = false): boolean {
+  if (!canPasteColumns.value || activeTab.value !== "columns") return false;
   // Revalidate at commit time, including names of drop-marked columns. Import
   // must never implicitly replace a field or use a stale dialog preview.
   const result = parseTableColumnDefinitions(
     text,
     columns.value.map((column) => column.name),
   );
-  if (result.diagnostics.length || !result.columns.length) return;
+  const diagnostic = result.diagnostics[0];
+  if (diagnostic || !result.columns.length) {
+    if (diagnostic && reportDiagnostics) toast(t(`tableColumnPaste.${diagnostic.code}`), 5000);
+    return false;
+  }
   const drafts = createPastedColumnDrafts(result.columns, uuid);
   columns.value.splice(resolveInsertColumnIndex(columns.value, selectedColumnId.value), 0, ...drafts);
   selectSingleColumn(drafts[drafts.length - 1]);
   if (usesLocalTableColumnOrder.value) persistLocalColumnOrder(false);
-  pasteColumnsDialogOpen.value = false;
+  return true;
+}
+
+function applyPastedColumns(text: string) {
+  if (pasteColumnsDialogOpen.value && applyColumnDefinitions(text)) pasteColumnsDialogOpen.value = false;
+}
+
+function onColumnGridPaste(event: ClipboardEvent) {
+  if (event.defaultPrevented || !canPasteColumns.value || eventTargetUsesNativeClipboard(event)) return;
+  const text = event.clipboardData?.getData("text/plain");
+  if (!text?.trim()) return;
+  event.preventDefault();
+  applyColumnDefinitions(text, true);
 }
 
 function applyCopiedColumns() {
@@ -5172,9 +5249,11 @@ const hasLocalColumnOrderChange = computed(() => {
 
 function applyStoredLocalColumnOrder(items: EditableStructureColumn[]): EditableStructureColumn[] {
   if (!usesLocalTableColumnOrder.value) return items;
-  const orderedKeys = loadTableDataGridColumnOrder(localTableColumnOrderScopeKey());
-  if (!orderedKeys.length) return items;
   const columnKeys = uniqueDataGridColumnOrderKeys(items.map((column) => column.name));
+  // `items` arrive in database order, so a table rebuilt with a new column
+  // order discards the arrangement saved against the old one.
+  const orderedKeys = loadTableDataGridColumnOrder(localTableColumnOrderScopeKey(), columnKeys);
+  if (!orderedKeys.length) return items;
   const indexes = orderedColumnIndexes({
     availableIndexes: items.map((_, index) => index),
     columnKeys,
@@ -5187,7 +5266,7 @@ function persistLocalColumnOrder(showNotice = true) {
   if (!usesLocalTableColumnOrder.value) return;
   const scopeKey = localTableColumnOrderScopeKey();
   if (hasLocalColumnOrderChange.value) {
-    saveTableDataGridColumnOrder(scopeKey, localColumnOrderKeys(columns.value));
+    saveTableDataGridColumnOrder(scopeKey, localColumnOrderKeys(columns.value), localColumnOrderKeys(localTableColumnDatabaseOrder(columns.value)));
   } else {
     removeTableDataGridColumnOrder(scopeKey);
   }
@@ -5555,12 +5634,12 @@ function scrollToColumnSearchMatch(direction: 1 | -1 = 1) {
     focusColumnSearch();
     return;
   }
-  const matches = columns.value.map((column, index) => ({ column, index })).filter(({ column }) => columnMatchesSearch(column));
+  const matches = visibleColumnEntries.value.filter(({ column }) => columnMatchesSearch(column));
   if (!matches.length) return;
   const currentIndex = highlightedColumnId.value ? matches.findIndex(({ column }) => column.id === highlightedColumnId.value) : -1;
   const nextMatch = matches[(currentIndex + direction + matches.length) % matches.length] ?? matches[0];
   highlightedColumnId.value = nextMatch.column.id;
-  void scrollColumnRowIntoView(nextMatch.index, "center");
+  void scrollColumnRowIntoView(nextMatch.column.id, "center");
   if (columnHighlightTimer) window.clearTimeout(columnHighlightTimer);
   columnHighlightTimer = window.setTimeout(() => {
     highlightedColumnId.value = null;
@@ -5732,6 +5811,55 @@ function dropOrRemoveColumns(targets: EditableStructureColumn[]) {
   }
 }
 
+function canCopyColumnDdl(targets: EditableStructureColumn[]): boolean {
+  const tableName = isCreateMode.value ? newTableName.value : props.tableName;
+  return canAddColumn.value && !!tableName.trim() && targets.length > 0 && targets.every((column) => !column.markedForDrop && !!column.name.trim() && !!column.dataType.trim());
+}
+
+async function copyColumnDdl(targets: EditableStructureColumn[]) {
+  if (!canCopyColumnDdl(targets)) return;
+  const options = structureChangeOptions();
+  const selectedIds = new Set(targets.map((column) => column.id));
+  const drafts = options.columns.filter((column) => selectedIds.has(column.id));
+  try {
+    const results = await Promise.all(
+      drafts.map((column) =>
+        api.buildSingleColumnAlterSql({
+          databaseType: options.databaseType,
+          driverProfile: options.driverProfile,
+          schema: options.schema,
+          tableName: options.tableName,
+          // Retain original metadata for generated column definitions.
+          column: { ...column, id: `ddl-preview:${column.id}` },
+        }),
+      ),
+    );
+    const warnings = results.flatMap((result) => result.warnings);
+    if (results.some((result) => result.statements.length === 0)) {
+      toast(warnings.join("\n") || t("customType.ddl.empty"), 5000);
+      return;
+    }
+    await copyToClipboard(
+      joinSqlStatementsForScript(
+        results.flatMap((result) => result.statements),
+        options.databaseType,
+      ),
+    );
+    toast(warnings.join("\n") || t("contextMenu.ddlCopied"), warnings.length ? 5000 : 2000);
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
+function onColumnGridKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || !isPlainClipboardShortcut(event, "c") || eventTargetUsesNativeClipboard(event)) return;
+  const targets = selectedColumnsInOrder();
+  if (!canCopyColumnDdl(targets)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (!event.repeat) void copyColumnDdl(targets);
+}
+
 /**
  * Context menu for a column row. When the right-clicked row is part of the
  * multi-selection the actions apply to the whole selection; otherwise they
@@ -5753,6 +5881,7 @@ function columnContextMenuItems(column: EditableStructureColumn): ContextMenuIte
       disabled: !canAddColumn.value,
       action: () => void copyColumnRows(targets),
     },
+    { label: t("grid.copyDdl"), icon: ClipboardList, disabled: !canCopyColumnDdl(targets), action: () => void copyColumnDdl(targets) },
     {
       label: isBatchContext ? t("structureEditor.dropSelectedColumns", { count }) : column.original ? t("structureEditor.drop") : t("structureEditor.remove"),
       icon: Trash2,
@@ -8303,7 +8432,13 @@ watch(
 </script>
 
 <template>
-  <div ref="rootRef" class="flex h-full min-h-0 flex-col gap-2 overflow-hidden p-[var(--structure-shell-padding)] text-[length:var(--structure-font-size)]" :data-structure-density="localStructureDensity" :style="structureDensityStyle">
+  <div
+    ref="rootRef"
+    class="flex h-full min-h-0 flex-col gap-2 overflow-hidden p-[var(--structure-shell-padding)] text-[length:var(--structure-font-size)]"
+    :data-structure-density="localStructureDensity"
+    :style="structureDensityStyle"
+    @keydown="handleTextInputCaseShortcut($event, settingsStore.editorSettings.shortcuts)"
+  >
     <ObjectSourceDialog
       v-if="triggerSourceTarget"
       :key="JSON.stringify(triggerSourceTarget.target)"
@@ -8582,6 +8717,71 @@ watch(
                   {{ columnSearchMatchCount }}
                 </button>
               </div>
+              <Popover v-if="activeTab === 'columns' && !isCreateMode">
+                <PopoverTrigger as-child>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary', commonColumnFilterEnabled ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary' : '']"
+                    :aria-pressed="commonColumnFilterEnabled"
+                    :title="t('structureEditor.hideCommonColumns')"
+                    :aria-label="t('structureEditor.hideCommonColumns')"
+                    data-common-column-filter-button
+                  >
+                    <Filter :class="structureIconClass" />
+                    <span class="structure-toolbar-label">{{ t("structureEditor.hideCommonColumns") }}</span>
+                    <span v-if="commonColumnFilterEnabled" class="tabular-nums text-[length:calc(var(--structure-font-size)-1px)] text-muted-foreground" data-common-column-filter-count>{{ hiddenCommonColumnCount }}</span>
+                  </Button>
+                </PopoverTrigger>
+                <PopoverContent align="end" class="w-80 p-3" data-common-column-filter-panel>
+                  <div class="flex items-start gap-3">
+                    <div class="min-w-0 flex-1">
+                      <p class="font-medium">{{ t("structureEditor.hideCommonColumns") }}</p>
+                      <p class="mt-1 text-xs leading-5 text-muted-foreground">{{ t("structureEditor.hideCommonColumnsDescription") }}</p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      :aria-checked="commonColumnFilterEnabled"
+                      :aria-label="t('structureEditor.hideCommonColumns')"
+                      class="relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                      :class="commonColumnFilterEnabled ? 'border-primary bg-primary' : 'border-border bg-input'"
+                      data-common-column-filter-toggle
+                      @click="setCommonColumnFilterEnabled(!commonColumnFilterEnabled)"
+                    >
+                      <span class="block h-3.5 w-3.5 rounded-full bg-background shadow-sm transition-transform" :class="commonColumnFilterEnabled ? 'translate-x-[18px]' : 'translate-x-[3px]'" />
+                    </button>
+                  </div>
+                  <div v-if="commonColumnFilterEnabled" class="space-y-2 border-t pt-2">
+                    <p class="text-xs text-muted-foreground" data-common-column-filter-summary>
+                      {{ t("structureEditor.commonColumnsHiddenCount", { hidden: hiddenCommonColumnCount, total: columns.length }) }}
+                    </p>
+                    <div class="max-h-64 space-y-0.5 overflow-auto" :aria-label="t('structureEditor.commonColumnFilterList')" role="group">
+                      <button
+                        v-for="column in columns"
+                        :key="column.id"
+                        type="button"
+                        role="checkbox"
+                        :aria-checked="isCommonColumnHidden(column)"
+                        :data-common-column-filter-column="column.name"
+                        class="flex w-full items-center gap-2 rounded px-1.5 py-1.5 text-left text-[length:var(--structure-font-size)] hover:bg-accent hover:text-accent-foreground disabled:cursor-not-allowed disabled:opacity-50"
+                        :disabled="!column.name.trim()"
+                        @click="toggleCommonColumnFilterColumn(column)"
+                      >
+                        <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border" :class="isCommonColumnHidden(column) ? 'border-primary bg-primary text-primary-foreground' : 'border-border'">
+                          <Check v-if="isCommonColumnHidden(column)" class="h-3 w-3" />
+                        </span>
+                        <span class="min-w-0 truncate font-mono">{{ column.name || "—" }}</span>
+                        <span v-if="column.comment" class="min-w-0 truncate text-xs text-muted-foreground">{{ column.comment }}</span>
+                      </button>
+                    </div>
+                    <Button type="button" variant="ghost" size="sm" class="h-7 w-full justify-start px-1.5 text-xs" data-common-column-filter-reset @click="resetCommonColumnFilterNames">
+                      <RotateCcw :class="structureIconClass" />
+                      {{ t("structureEditor.resetCommonColumnFilter") }}
+                    </Button>
+                  </div>
+                </PopoverContent>
+              </Popover>
               <Tooltip v-if="activeTab === 'columns'" :delay-duration="FIELD_SHORTCUT_TOOLTIP_DELAY_MS" data-add-column-shortcut-tooltip>
                 <TooltipTrigger as-child>
                   <Button size="sm" :class="[structureToolbarButtonClass, 'structure-toolbar-action']" :disabled="!canAddColumn" :title="t('structureEditor.addColumn')" :aria-label="t('structureEditor.addColumn')" @click="addColumn">
@@ -8729,7 +8929,7 @@ watch(
             <CustomContextMenu :items="activeColumnContextMenuItems" @close="clearColumnContextMenuTarget" v-slot="columnContextMenuSlot">
               <RecycleScroller
                 ref="columnsScrollerRef"
-                class="structure-column-virtual-scroller structure-table-scroller h-full overflow-auto"
+                class="structure-column-virtual-scroller structure-table-scroller h-full overflow-auto outline-none"
                 :style="{
                   '--structure-column-table-width': columnTableWidth + 'px',
                   '--structure-column-row-height': structureColumnRowHeight + 'px',
@@ -8746,6 +8946,9 @@ watch(
                 key-field="id"
                 item-class="structure-column-virtual-row"
                 list-class="structure-column-virtual-list"
+                tabindex="-1"
+                @keydown="onColumnGridKeydown"
+                @paste="onColumnGridPaste"
                 @scroll.passive="onStructureContentScroll('columns', $event)"
                 @update="onColumnVirtualRowsUpdated"
               >
@@ -10486,15 +10689,16 @@ watch(
 .structure-card-scroller::-webkit-scrollbar-thumb {
   background: rgba(82, 82, 82, 0.3);
   background: color-mix(in oklab, var(--foreground) 30%, transparent);
-  border: 3px solid transparent;
+  border: var(--dbx-workspace-scrollbar-inset) solid transparent;
   background-clip: padding-box;
   border-radius: 999px;
 }
 
+/* Full-track thickness on hover, like the workspace and data grid scrollbars (#15585). */
 .structure-card-scroller::-webkit-scrollbar-thumb:hover {
   background: rgba(82, 82, 82, 0.48);
   background: color-mix(in oklab, var(--foreground) 48%, transparent);
-  border-width: 2px;
+  border-width: 0;
   background-clip: padding-box;
 }
 
@@ -10582,38 +10786,41 @@ watch(
   vertical-align: middle;
 }
 
+/* Mirrors `.data-grid-vertical-scrollbar` so both axes thicken the same way (#15585). */
 .structure-vertical-scrollbar {
   position: relative;
-  width: 10px;
+  width: var(--dbx-workspace-scrollbar-size);
   cursor: default;
   touch-action: none;
 }
 
 .structure-vertical-scrollbar__thumb {
   position: absolute;
-  left: 3px;
-  width: 4px;
+  inset-inline: 0;
   min-height: 24px;
+  border-inline: var(--dbx-workspace-scrollbar-inset) solid transparent;
   border-radius: 999px;
   background: rgba(82, 82, 82, 0.3);
   background: color-mix(in oklab, var(--foreground) 30%, transparent);
+  background-clip: padding-box;
   transition:
-    left 120ms ease,
-    width 120ms ease,
+    border-width 120ms ease,
     background-color 120ms ease;
 }
 
 .structure-vertical-scrollbar:hover .structure-vertical-scrollbar__thumb,
 .structure-vertical-scrollbar--dragging .structure-vertical-scrollbar__thumb {
-  left: 2px;
-  width: 6px;
+  border-width: 0;
   background: rgba(82, 82, 82, 0.48);
   background: color-mix(in oklab, var(--foreground) 48%, transparent);
 }
 
+/* Same thumb model as the data grid (`.data-grid-horizontal-scrollbar`): a 10px
+   track whose thumb grows from the inset look to the full track on hover/drag, so
+   the hover feedback in the structure editor matches 表右键 → 查看数据 (#15585). */
 .structure-horizontal-scrollbar {
   position: relative;
-  height: 10px;
+  height: var(--dbx-workspace-scrollbar-size);
   flex-shrink: 0;
   cursor: pointer;
   touch-action: none;
@@ -10622,22 +10829,21 @@ watch(
 
 .structure-horizontal-scrollbar__thumb {
   position: absolute;
-  top: 3px;
-  height: 4px;
+  inset-block: 0;
   min-width: 24px;
+  border-block: var(--dbx-workspace-scrollbar-inset) solid transparent;
   border-radius: 999px;
   background: rgba(82, 82, 82, 0.3);
   background: color-mix(in oklab, var(--foreground) 30%, transparent);
+  background-clip: padding-box;
   transition:
-    top 120ms ease,
-    height 120ms ease,
+    border-width 120ms ease,
     background-color 120ms ease;
 }
 
 .structure-horizontal-scrollbar:hover .structure-horizontal-scrollbar__thumb,
 .structure-horizontal-scrollbar--dragging .structure-horizontal-scrollbar__thumb {
-  top: 2px;
-  height: 6px;
+  border-width: 0;
   background: rgba(82, 82, 82, 0.48);
   background: color-mix(in oklab, var(--foreground) 48%, transparent);
 }
@@ -10649,6 +10855,8 @@ watch(
   max-height: var(--structure-control-height);
   padding-top: 0;
   padding-bottom: 0;
+  font-size: var(--structure-font-size);
+  line-height: var(--structure-control-height);
   border-color: transparent;
   border-radius: 0;
   background-color: transparent;
@@ -10661,6 +10869,8 @@ watch(
   max-height: var(--structure-control-height);
   padding-top: 0;
   padding-bottom: 0;
+  font-size: var(--structure-font-size);
+  line-height: var(--structure-control-height);
 }
 
 .structure-edit-grid > tbody > tr > td:hover,

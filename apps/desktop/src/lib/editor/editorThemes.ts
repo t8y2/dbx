@@ -1,9 +1,11 @@
 import type { Extension } from "@codemirror/state";
 import type { EditorTheme, CustomThemeColors } from "@/stores/settingsStore";
 import { EDITOR_FONT_FAMILY_CSS_VAR } from "@/lib/app/appFonts";
-import { customUiAppearance, type AppCustomUiColors, type AppThemeAppearance, type AppThemePalette } from "@/lib/app/appTheme";
+import type { AppThemeAppearance, AppThemePalette } from "@/lib/app/appTheme";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
+
+export { editorThemeAppearanceFor } from "@/lib/editor/editorThemeSettings";
 
 // @codemirror/lang-sql tags dialect builtin-list words (COUNT, DATE_FORMAT, ...) as
 // standard(name) — not standard(variableName), which is a *child* tag of name and so never
@@ -764,18 +766,6 @@ export function resolveEditorTheme(theme: EditorTheme, appAppearance: AppThemeAp
 }
 
 /**
- * Effective appearance for the "Follow app theme" editor: with the custom UI
- * palette the mode's light/dark flag is replaced by the custom background's
- * luminance, keeping tokens, selection, cursor, search matches and diagnostics
- * readable on arbitrarily dark/light custom backgrounds. Other palettes keep
- * the previous appearance unchanged.
- */
-export function editorThemeAppearanceFor(appAppearance: AppThemeAppearance, appPalette: AppThemePalette, customUiColors?: AppCustomUiColors): AppThemeAppearance {
-  if (appPalette === "custom" && customUiColors) return customUiAppearance(customUiColors);
-  return appAppearance;
-}
-
-/**
  * Diagnostic marker colors for the editor surface, chosen from the resolved
  * editor appearance so error/warning underlines stay legible on the actual
  * editor background instead of using app-level warning/destructive tokens.
@@ -931,7 +921,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       userSelect: "none",
     },
     ".cm-foldGutter": {
-      width: "16px",
+      minWidth: "16px",
     },
     ".cm-foldGutter .cm-gutterElement": {
       alignItems: "center",
@@ -945,6 +935,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       alignItems: "center",
       color: "var(--muted-foreground)",
       display: "inline-flex",
+      flexShrink: "0",
       height: "16px",
       justifyContent: "center",
       opacity: "0.65",

@@ -147,13 +147,14 @@ describe("queryStore resultViewGeneration", { timeout: 30_000 }, () => {
     const tab = store.tabs.find((item) => item.id === tabId)!;
     const rows: QueryResult["rows"] = [
       ["b", "10", "preview-b"],
-      ["a", "2", "preview-a2"],
-      ["a", "10", "preview-a10"],
+      ["a", "-2", "preview-a2"],
+      ["a", "-10", "preview-a10"],
     ];
+    tab.resultColumnTypeLabels = ["varchar", "varchar", "text"];
     tab.result = {
       ...sampleResult(0),
       columns: ["name", "score", "content"],
-      column_types: ["varchar", "bigint", "text"],
+      column_types: ["varchar", "", "text"],
       rows,
       large_value_cells: [{ row_index: 0, column_index: 2, original_bytes: 1000000 }],
       mongo_documents: rows.map((_, index) => ({ source: index })),

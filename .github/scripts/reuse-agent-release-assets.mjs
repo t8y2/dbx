@@ -6,7 +6,7 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 
 const REGISTRY_ASSET = "agent-registry.json";
-const NATIVE_MODULES = new Set(["duckdb", "oracle", "oracle-oci", "xugu", "kingbase", "iotdb", "neo4j", "nebula", "vastbase", "rabbitmq", "rocketmq", "zookeeper", "tdengine", "etcd", "etcd2"]);
+const NATIVE_MODULES = new Set(["duckdb", "oracle", "oracle-oci", "xugu", "kingbase", "iotdb", "neo4j", "nebula", "vastbase", "rabbitmq", "rocketmq", "zookeeper", "tdengine", "cnosdb", "etcd", "etcd2"]);
 // Native modules that intentionally publish a subset of the six platforms. The
 // Oracle OCI ("thick") agent links the Oracle Client through CGO and is built
 // for Windows x64 only, so a reused release must cover exactly that platform —
@@ -301,8 +301,20 @@ function main() {
   mkdirSync(downloadDir);
   mkdirSync(options.outputDir, { recursive: true });
 
+  let release = null;
   try {
-    const release = JSON.parse(gh(["api", `repos/${options.repo}/releases/tags/${options.tag}`]));
+    release = JSON.parse(gh(["api", `repos/${options.repo}/releases/tags/${options.tag}`]));
+  } catch (error) {
+    // A missing previous release (for example a tag whose release run never
+    // completed) must degrade to a full rebuild, not abort the release.
+    if (/Not Found|HTTP 404/.test(String(error))) {
+      console.warn(`Previous release ${options.tag} not found; rebuilding all agent artifacts from source.`);
+      return;
+    }
+    throw error;
+  }
+
+  try {
     const assets = releaseAssetMap(release);
     const registryReleaseAsset = assets.get(REGISTRY_ASSET);
     if (!registryReleaseAsset?.digest?.startsWith("sha256:")) {

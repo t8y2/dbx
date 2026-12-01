@@ -34,6 +34,40 @@ afterEach(() => {
 });
 
 describe("bookmarks after closing a SQL document", () => {
+  it.each(["", "-- inserted outside DBX\n"])("preserves full-document anchors through a truncated workspace restart and reopen (%j)", async (prefix) => {
+    const store = await restart();
+    const api = await import("@/lib/backend/api");
+    const { MAX_PERSISTED_TAB_SQL_CHARS } = await import("@/lib/app/openTabsPersistence");
+    const sql = "-".repeat(MAX_PERSISTED_TAB_SQL_CHARS) + "\nselect 2;\nselect 3;";
+    const path = "C:/sql/large.sql";
+    const key = "file:c:/sql/large.sql";
+    const id = store.openExternalSqlFile("", "", path, sql);
+    store.updateEditorBookmarks(id, [2, 3]);
+    await store.flushPendingPersist();
+    const originalRecord = structuredClone(records.get(key));
+    const workspace = structuredClone(vi.mocked(api.saveOpenTabsState).mock.lastCall![0]);
+    expect(workspace.tabs.find((tab) => tab.id === id)).toMatchObject({ sqlTruncated: true, editorBookmarks: [2, 3] });
+    expect(workspace.tabs.find((tab) => tab.id === id)?.sql).toHaveLength(MAX_PERSISTED_TAB_SQL_CHARS);
+    store.$dispose();
+
+    const restored = await restart();
+    const restoredApi = await import("@/lib/backend/api");
+    vi.mocked(restoredApi.loadOpenTabsState).mockResolvedValueOnce(workspace);
+    await restored.initOpenTabs();
+    await restored.flushPendingPersist();
+    expect(restored.tabs.find((tab) => tab.id === id)?.editorBookmarks).toEqual([2, 3]);
+    expect(records.get(key)).toEqual(originalRecord);
+    restored.closeTab(id, { force: true });
+    await restored.flushPendingPersist();
+    expect(records.get(key)).toEqual(originalRecord);
+    restored.$dispose();
+
+    const fresh = await restart();
+    const reopened = fresh.openExternalSqlFile("", "", path, prefix + sql);
+    await vi.waitFor(() => expect(fresh.tabs.find((tab) => tab.id === reopened)?.editorBookmarks).toEqual(prefix ? [3, 4] : [2, 3]));
+    fresh.$dispose();
+  });
+
   it("loads newer document marks before persisting a stale startup snapshot", async () => {
     const store = await restart();
     const api = await import("@/lib/backend/api");

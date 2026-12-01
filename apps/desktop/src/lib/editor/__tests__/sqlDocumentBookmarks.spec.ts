@@ -13,6 +13,17 @@ beforeEach(() => {
 });
 
 describe("persistent SQL document bookmarks", () => {
+  it.each([{ lines: [1] }, { lines: [] }])("does not replace full-document anchors with preview edits ($lines)", async ({ lines }) => {
+    const bookmarks = await import("../sqlDocumentBookmarks");
+    bookmarks.queueSqlDocumentBookmarks(tab());
+    await bookmarks.flushSqlDocumentBookmarks();
+    backend.saveSqlDocumentBookmarks.mockClear();
+    const preview = tab({ sql: "one", sqlTruncated: true, editorBookmarks: lines });
+    bookmarks.markSqlDocumentBookmarksChanged(preview);
+    await bookmarks.flushSqlDocumentBookmarks();
+    expect(backend.saveSqlDocumentBookmarks).not.toHaveBeenCalled();
+  });
+
   it("does not replace a newer queued edit with an older tab before flushing", async () => {
     const bookmarks = await import("../sqlDocumentBookmarks");
     bookmarks.queueSqlDocumentBookmarks(tab({ editorBookmarks: [], editorBookmarksUpdatedAt: 20 }));

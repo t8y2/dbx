@@ -4,7 +4,7 @@ import type { QueryTab } from "@/types/database";
 import { normalizeExternalSqlPath } from "@/lib/sql/sqlFileOpen";
 import { normalizePersistedBookmarks } from "./workspaceBookmarks";
 
-type DocumentTab = Pick<QueryTab, "mode" | "savedSqlId" | "externalSqlPath" | "sql" | "originalSql" | "editorBookmarks" | "editorBookmarksDocument" | "editorBookmarksUpdatedAt">;
+type DocumentTab = Pick<QueryTab, "mode" | "savedSqlId" | "externalSqlPath" | "sql" | "sqlTruncated" | "originalSql" | "editorBookmarks" | "editorBookmarksDocument" | "editorBookmarksUpdatedAt">;
 interface BookmarkAnchor {
   line: number;
   text: string;
@@ -87,6 +87,9 @@ export function markSqlDocumentBookmarksChanged(tab: DocumentTab): void {
 export function queueSqlDocumentBookmarks(tab: DocumentTab): void {
   const key = sqlBookmarkDocumentKey(tab);
   if (!key || tab.mode !== "query" || tab.editorBookmarks === undefined || loading.has(toRaw(tab))) return;
+  // A workspace preview is not the document: even unchanged timestamps would
+  // let its incomplete anchors overwrite the full-document record.
+  if (tab.sqlTruncated) return;
   // A saved SQL tab may not have loaded its body yet. Its empty placeholder
   // must never erase bookmarks that refer to the real document.
   if (isPlaceholder(tab)) return;
@@ -130,6 +133,9 @@ export function flushSqlDocumentBookmarks(): Promise<void> {
 export async function restoreSqlDocumentBookmarks(tab: DocumentTab, stillOpen: () => boolean, reconcileSnapshot = false): Promise<void> {
   const key = sqlBookmarkDocumentKey(tab);
   if (!key || tab.mode !== "query" || (!reconcileSnapshot && tab.editorBookmarks !== undefined) || (!reconcileSnapshot && isPlaceholder(tab))) return;
+  // Keep the snapshot's line numbers until the complete file is reopened.
+  // Matching against a preview could relocate or clamp marks beyond its end.
+  if (tab.sqlTruncated) return;
   const initial = tab.editorBookmarks;
   const initialRevision = tab.editorBookmarksUpdatedAt;
   loading.add(toRaw(tab));

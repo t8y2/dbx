@@ -21,6 +21,11 @@ until their body loads. Initial empty editor notifications during an async load
 do not count as bookmark removal. Bookmark and workspace writes are both
 attempted independently, and failed document writes remain queued for retry.
 
+Truncated workspace previews keep their snapshot line numbers without matching
+or capturing document anchors. While `sqlTruncated` is set, neither passive
+workspace saves nor edits in the preview replace the independent document record.
+Close the preview and reopen the complete file to restore and edit its bookmarks.
+
 Bounded line and neighboring-line context lets a reopened file follow inserted
 lines. Ambiguous matches prefer the nearest matching context; if text no longer
 matches, the previous line is clamped to the current document. Renaming a closed
@@ -33,7 +38,9 @@ file outside DBX changes its identity and does not migrate its bookmarks.
   reads, valid Unicode context and unloaded saved-file placeholders.
 - `queryStore.documentBookmarks.spec.ts`: close, flush, recreate store with no
   open-tab recovery, reopen external/saved files; clear and restart; immediate
-  reopen and same-basename files.
+  reopen and same-basename files; oversized external files with bookmarks beyond
+  the workspace preview surviving startup autosave, close and full-file reopen,
+  including relocation after an external edit.
 - Core storage integration test (`crates/dbx-core/tests/sql_document_bookmarks.rs`)
   `sql_document_bookmarks_survive_workspace_clear_and_storage_reopen`: write two
   documents, clear one, remove all workspace tabs and reopen the local SQLite

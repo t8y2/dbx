@@ -296,6 +296,37 @@ describe("chartData", () => {
       expect(option?.series[0].showSymbol).toBe(true);
     });
 
+    it("shows a marker when a line chart has only one data point", () => {
+      const single = result(["time", "value"], [["2026-11-25T10:00:00Z", 42]]);
+      const option = buildQueryChartOption(single, {
+        chartType: "line",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+      });
+      expect(option?.series[0].showSymbol).toBe(true);
+    });
+
+    it("shows a marker for the only valid point on a time axis", () => {
+      const single = result(["time", "value"], [["2026-11-25T10:00:00Z", 42]]);
+      const option = buildQueryChartOption(single, {
+        chartType: "line",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+        xAxisType: "time",
+      });
+      expect(option?.series[0].showSymbol).toBe(true);
+    });
+
+    it("does not force a marker on single-point bar series", () => {
+      const single = result(["category", "value"], [["only", 42]]);
+      const option = buildQueryChartOption(single, {
+        chartType: "bar",
+        xColumnIndex: 0,
+        yColumnIndexes: [1],
+      });
+      expect(option?.series[0]).not.toHaveProperty("showSymbol");
+    });
+
     it("does not add a symbol setting to bar series", () => {
       const option = buildQueryChartOption(testResult, {
         chartType: "bar",

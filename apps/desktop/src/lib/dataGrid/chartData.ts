@@ -173,6 +173,8 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
   // values become null so ECharts skips them instead of drawing them at a
   // bogus position.
   const timestamps = xAxisType === "time" ? result.rows.map((row) => toChartTimestamp(row[xColumnIndex], timestampUnit)) : null;
+  // ECharts skips rows whose time value is null; count what actually gets drawn.
+  const plottedPointCount = timestamps ? timestamps.filter((value) => value !== null).length : result.rows.length;
   const xAxis = timestamps ? { type: "time" as const, axisLabel: { color: isDark ? "#aaa" : "#666" } } : { type: "category" as const, data: xData, axisLabel: { color: isDark ? "#aaa" : "#666" } };
 
   return {
@@ -198,8 +200,9 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
       // and the value changes sharply, making the line loop back on itself.
       // Steps and smoothing are mutually exclusive.
       smooth: stepLine ? false : (smoothOverride ?? (chartType === "line" && xAxisType === "category")),
-      // Markers are opt-in: at any real series length they cover the line.
-      ...(chartType === "line" ? { showSymbol } : {}),
+      // Markers are opt-in at any real series length, but a lone point has no
+      // line segment at all and would otherwise render as an empty chart.
+      ...(chartType === "line" ? { showSymbol: showSymbol || plottedPointCount === 1 } : {}),
       // ECharts draws a step line with this setting; only line series get it.
       ...(chartType === "line" && stepLine ? { step: "end" as const } : {}),
       label: {

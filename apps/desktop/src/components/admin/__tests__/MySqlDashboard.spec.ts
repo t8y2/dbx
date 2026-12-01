@@ -36,7 +36,7 @@ vi.mock("@/composables/useVerticalOverlayScrollbar", async () => {
 vi.mock("@lucide/vue", async () => {
   const { defineComponent, h } = await import("vue");
   const Icon = defineComponent({ setup: () => () => h("i") });
-  return { Activity: Icon, ArrowDownUp: Icon, ChevronRight: Icon, Database: Icon, Gauge: Icon, Loader2: Icon, RefreshCcw: Icon, Search: Icon, Timer: Icon, TriangleAlert: Icon, Users: Icon };
+  return { Activity: Icon, ArrowDownUp: Icon, ChevronRight: Icon, Clock: Icon, Database: Icon, Gauge: Icon, Loader2: Icon, RefreshCcw: Icon, Search: Icon, Timer: Icon, TriangleAlert: Icon, Users: Icon };
 });
 
 async function passthroughComponent() {

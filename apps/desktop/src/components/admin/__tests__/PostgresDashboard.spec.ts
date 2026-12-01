@@ -37,7 +37,7 @@ vi.mock("@/lib/tabs/tabUiState", () => ({ useTabUiState: () => ({ initialState: 
 vi.mock("@lucide/vue", async () => {
   const { defineComponent, h } = await import("vue");
   const Icon = defineComponent({ setup: () => () => h("i") });
-  return { Activity: Icon, ArrowDownUp: Icon, Database: Icon, Gauge: Icon, Loader2: Icon, RefreshCcw: Icon, Timer: Icon, TriangleAlert: Icon, Users: Icon };
+  return { Activity: Icon, ArrowDownUp: Icon, Clock: Icon, Database: Icon, Gauge: Icon, Loader2: Icon, RefreshCcw: Icon, Timer: Icon, TriangleAlert: Icon, Users: Icon };
 });
 
 async function passthroughComponent() {

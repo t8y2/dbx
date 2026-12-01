@@ -22,7 +22,7 @@ vi.mock("@/lib/tabs/tabUiState", () => ({ useTabUiState: () => ({ initialState: 
 vi.mock("@lucide/vue", async () => {
   const { defineComponent, h } = await import("vue");
   const Icon = defineComponent({ setup: () => () => h("i") });
-  return { Activity: Icon, AlertTriangle: Icon, Database: Icon, HardDrive: Icon, Loader2: Icon, RefreshCcw: Icon, Server: Icon, Users: Icon };
+  return { Activity: Icon, AlertTriangle: Icon, Clock: Icon, Database: Icon, HardDrive: Icon, Loader2: Icon, RefreshCcw: Icon, Server: Icon, Users: Icon };
 });
 
 async function passthroughComponent() {
@@ -37,6 +37,10 @@ async function passthroughComponent() {
 
 vi.mock("@/components/ui/button", async () => ({ Button: await passthroughComponent() }));
 vi.mock("@/components/ui/badge", async () => ({ Badge: await passthroughComponent() }));
+vi.mock("@/components/ui/select", async () => {
+  const component = await passthroughComponent();
+  return { Select: component, SelectContent: component, SelectItem: component, SelectTrigger: component, SelectValue: component };
+});
 vi.mock("@/components/icons/DatabaseIcon.vue", async () => {
   const { defineComponent, h } = await import("vue");
   return {

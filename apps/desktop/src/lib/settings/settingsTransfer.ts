@@ -231,7 +231,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarPinDefaultDatabase",
     "sidebarBrowseObjectsOnDatabaseActivation",
     "sidebarAutoExpandOnDatabaseActivation",
-    "sidebarTableClickNavigation",
+    "sidebarTableDoubleClickAction",
     "openTabsRestoreMode",
     "autoReloadRestoredDataTabsOnOpen",
     "disconnectTabHandlingMode",
@@ -406,7 +406,6 @@ const EXPECTED_JSON_KINDS = new Map<string, string>(EDITOR_SETTINGS_DRAFT_KEYS.m
  * enum or a non-boolean flag refuses the whole file instead.
  */
 const PASS_THROUGH_BOOLEAN_KEYS = [
-  "sidebarTableClickNavigation",
   "wordWrap",
   "showWhitespace",
   "showExecutionTargetPicker",
@@ -791,6 +790,12 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
   // applying the strict whitelist below.
   if (isPlainObject(editor) && !("dataGridKeepFilterEditorExpanded" in editor) && typeof editor.dataGridAutoHideFilterBuilder === "boolean") {
     editor.dataGridKeepFilterEditorExpanded = !editor.dataGridAutoHideFilterBuilder;
+  }
+  // The sidebar table double-click preference used to be the boolean
+  // `sidebarTableClickNavigation` (true = 单击定位/双击新开). Translate it before
+  // the strict whitelist so exports from older builds keep importing.
+  if (isPlainObject(editor) && !("sidebarTableDoubleClickAction" in editor) && typeof editor.sidebarTableClickNavigation === "boolean") {
+    editor.sidebarTableDoubleClickAction = editor.sidebarTableClickNavigation ? "new-tab" : "default";
   }
 
   const editorObject = isPlainObject(editor) ? editor : {};

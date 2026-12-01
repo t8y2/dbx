@@ -1068,7 +1068,7 @@ const editAutoSelectActiveSidebarNode = ref(settingsStore.editorSettings.autoSel
 const editSidebarPinDefaultDatabase = ref(settingsStore.editorSettings.sidebarPinDefaultDatabase);
 const editSidebarBrowseObjectsOnDatabaseActivation = ref(settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation);
 const editSidebarAutoExpandOnDatabaseActivation = ref(settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation);
-const editSidebarTableClickNavigation = ref(settingsStore.editorSettings.sidebarTableClickNavigation);
+const editSidebarTableDoubleClickAction = ref(settingsStore.editorSettings.sidebarTableDoubleClickAction);
 const editOpenTabsRestoreMode = ref<OpenTabsRestoreMode>(settingsStore.editorSettings.openTabsRestoreMode);
 const editAutoReloadRestoredDataTabsOnOpen = ref(settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen);
 const editDisconnectTabHandlingMode = ref<DisconnectTabHandlingMode>(settingsStore.editorSettings.disconnectTabHandlingMode);
@@ -1500,7 +1500,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarPinDefaultDatabase: editSidebarPinDefaultDatabase.value,
     sidebarBrowseObjectsOnDatabaseActivation: editSidebarBrowseObjectsOnDatabaseActivation.value,
     sidebarAutoExpandOnDatabaseActivation: editSidebarAutoExpandOnDatabaseActivation.value,
-    sidebarTableClickNavigation: editSidebarTableClickNavigation.value,
+    sidebarTableDoubleClickAction: editSidebarTableDoubleClickAction.value,
     openTabsRestoreMode: editOpenTabsRestoreMode.value,
     autoReloadRestoredDataTabsOnOpen: editAutoReloadRestoredDataTabsOnOpen.value,
     disconnectTabHandlingMode: editDisconnectTabHandlingMode.value,
@@ -2359,7 +2359,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarPinDefaultDatabase.value = settingsStore.editorSettings.sidebarPinDefaultDatabase;
   editSidebarBrowseObjectsOnDatabaseActivation.value = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation;
   editSidebarAutoExpandOnDatabaseActivation.value = settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation;
-  editSidebarTableClickNavigation.value = settingsStore.editorSettings.sidebarTableClickNavigation;
+  editSidebarTableDoubleClickAction.value = settingsStore.editorSettings.sidebarTableDoubleClickAction;
   editOpenTabsRestoreMode.value = settingsStore.editorSettings.openTabsRestoreMode;
   editAutoReloadRestoredDataTabsOnOpen.value = settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen;
   editDisconnectTabHandlingMode.value = settingsStore.editorSettings.disconnectTabHandlingMode;
@@ -2556,7 +2556,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarPinDefaultDatabase: editSidebarPinDefaultDatabase,
   sidebarBrowseObjectsOnDatabaseActivation: editSidebarBrowseObjectsOnDatabaseActivation,
   sidebarAutoExpandOnDatabaseActivation: editSidebarAutoExpandOnDatabaseActivation,
-  sidebarTableClickNavigation: editSidebarTableClickNavigation,
+  sidebarTableDoubleClickAction: editSidebarTableDoubleClickAction,
   openTabsRestoreMode: editOpenTabsRestoreMode,
   autoReloadRestoredDataTabsOnOpen: editAutoReloadRestoredDataTabsOnOpen,
   disconnectTabHandlingMode: editDisconnectTabHandlingMode,
@@ -3192,7 +3192,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarPinDefaultDatabase.value = DEFAULT_EDITOR_SETTINGS.sidebarPinDefaultDatabase;
     editSidebarBrowseObjectsOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarBrowseObjectsOnDatabaseActivation;
     editSidebarAutoExpandOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarAutoExpandOnDatabaseActivation;
-    editSidebarTableClickNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarTableClickNavigation;
+    editSidebarTableDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarTableDoubleClickAction;
     editOpenTabsRestoreMode.value = DEFAULT_EDITOR_SETTINGS.openTabsRestoreMode;
     editAutoReloadRestoredDataTabsOnOpen.value = DEFAULT_EDITOR_SETTINGS.autoReloadRestoredDataTabsOnOpen;
     editDisconnectTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.disconnectTabHandlingMode;
@@ -3438,7 +3438,7 @@ function resetAllDefaults() {
   editSidebarPinDefaultDatabase.value = DEFAULT_EDITOR_SETTINGS.sidebarPinDefaultDatabase;
   editSidebarBrowseObjectsOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarBrowseObjectsOnDatabaseActivation;
   editSidebarAutoExpandOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarAutoExpandOnDatabaseActivation;
-  editSidebarTableClickNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarTableClickNavigation;
+  editSidebarTableDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarTableDoubleClickAction;
   editOpenTabsRestoreMode.value = DEFAULT_EDITOR_SETTINGS.openTabsRestoreMode;
   editAutoReloadRestoredDataTabsOnOpen.value = DEFAULT_EDITOR_SETTINGS.autoReloadRestoredDataTabsOnOpen;
   editDisconnectTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.disconnectTabHandlingMode;
@@ -4077,6 +4077,10 @@ function setSidebarActivation(value: "single" | "double") {
 
 function setSidebarColumnDoubleClickAction(value: "structure" | "query") {
   editSidebarColumnDoubleClickAction.value = value;
+}
+
+function setSidebarTableDoubleClickAction(value: unknown) {
+  editSidebarTableDoubleClickAction.value = value === "new-tab" || value === "structure" ? value : "default";
 }
 
 // Custom AI skill root (read-only SKILL.md discovery; desktop-only, prd 09-21-public-skill-loader).
@@ -10314,14 +10318,23 @@ onUnmounted(() => {
                 </div>
                 <Switch id="sidebar-auto-expand-on-database-activation" v-model="editSidebarAutoExpandOnDatabaseActivation" :disabled="!editSidebarBrowseObjectsOnDatabaseActivation" />
               </div>
-              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+              <div class="settings-item flex flex-col gap-2 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
-                  <Label for="sidebar-table-click-navigation">{{ t("settings.sidebarTableClickNavigation") }}</Label>
-                  <HelpTooltip :label="t('settings.sidebarTableClickNavigation')">
-                    {{ t("settings.sidebarTableClickNavigationDescription") }}
+                  <Label for="sidebar-table-double-click-action">{{ t("settings.sidebarTableDoubleClickAction") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarTableDoubleClickAction')">
+                    {{ t("settings.sidebarTableDoubleClickActionDescription") }}
                   </HelpTooltip>
                 </div>
-                <Switch id="sidebar-table-click-navigation" v-model="editSidebarTableClickNavigation" />
+                <Select :model-value="editSidebarTableDoubleClickAction" @update:model-value="setSidebarTableDoubleClickAction">
+                  <SelectTrigger id="sidebar-table-double-click-action" class="w-full sm:w-72">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="default">{{ t("settings.sidebarTableDoubleClickDefault") }}</SelectItem>
+                    <SelectItem value="new-tab">{{ t("settings.sidebarTableDoubleClickNewTab") }}</SelectItem>
+                    <SelectItem value="structure">{{ t("settings.sidebarTableDoubleClickStructure") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">

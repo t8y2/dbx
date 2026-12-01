@@ -1949,9 +1949,16 @@ function onDoubleClick(event: MouseEvent) {
     void newQuery({ reuseQueryTabByScope: true });
   }
   if (dataTabOpenModeFromTreeClick(activeNode.value.type, event, settingsStore.editorSettings.shortcuts.openDataInNewTab) === "new-tab") return;
-  if (activeNode.value.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation) {
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  if (activeNode.value.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure")) {
     beginNavigationRequest();
-    openDataInNewTabImmediately();
+    // Unsupported databases have no structure editor; fall back to the
+    // previous "new data tab" behavior instead of leaving double click inert.
+    if (tableDoubleClickAction === "structure" && canOpenStructureEditor.value) {
+      openStructureEditor();
+    } else {
+      openDataInNewTabImmediately();
+    }
     return;
   }
   if (activeNode.value.type === "column" && settingsStore.editorSettings.sidebarColumnDoubleClickAction === "query" && supportsSqlFileExecution(currentDatabaseType())) {
@@ -9747,7 +9754,8 @@ function buildContextMenu(node: TreeNode): ContextMenuItem[] {
 function handleRowClick(node: TreeNode, clickDetail: number, tableClickNavigation = false) {
   activateRuntimeNode(node);
   // Only pointer clicks opt into this policy; search Enter keeps its existing action.
-  if (tableClickNavigation && node.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation) {
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  if (tableClickNavigation && node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure")) {
     if (!hasNodeDatabaseContext(node)) return;
     const config = connectionStore.getConfig(node.connectionId);
     const target = {

@@ -9588,8 +9588,11 @@ export default withEnglishFallback({
     sidebarPinDefaultDatabase: "Fissa database predefinito in alto",
     sidebarPinDefaultDatabaseDescription: "Se abilitato, il database predefinito viene mostrato in cima all'elenco dei database. Se disabilitato, viene ordinato alfabeticamente.",
     sidebarBrowseObjectsOnDatabaseActivation: "Esplora oggetti all'attivazione di un database",
-    sidebarTableClickNavigation: "Attiva le tabelle con un clic e apri nuove schede con doppio clic",
-    sidebarTableClickNavigationDescription: "Un clic attiva una scheda aperta della stessa tabella. Un doppio clic apre sempre una nuova scheda dati. Si applica solo alle tabelle nella barra laterale.",
+    sidebarTableDoubleClickAction: "Azione del doppio clic sui nodi tabella",
+    sidebarTableDoubleClickActionDescription: "Un clic attiva una scheda aperta della stessa tabella. Scegli cosa fa il doppio clic sulle tabelle della barra laterale. Si applica solo alle tabelle della barra laterale.",
+    sidebarTableDoubleClickDefault: "Comportamento predefinito (segui la modalità di apertura della barra laterale e il riutilizzo delle schede dati)",
+    sidebarTableDoubleClickNewTab: "Attiva con un clic, apri una nuova scheda dati con doppio clic",
+    sidebarTableDoubleClickStructure: "Attiva con un clic, modifica la struttura della tabella con doppio clic",
     sidebarBrowseObjectsOnDatabaseActivationDescription: "Se abilitato, l'attivazione di un nodo database o schema con la modalità a clic singolo o doppio selezionata apre anche la scheda «Esplora oggetti».",
     sidebarAutoExpandOnDatabaseActivation: "Espandi automaticamente la barra laterale quando si attiva un database",
     sidebarAutoExpandOnDatabaseActivationDescription:

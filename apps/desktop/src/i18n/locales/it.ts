@@ -3839,6 +3839,8 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "Cancella le condizioni predefinite salvate",
     tableQueryDefaultsSaveFailed: "Impossibile salvare le condizioni predefinite per questa tabella.",
     copyExtractorReplaceInto: "Utilizza REPLACE INTO (sostituisce il record originale in caso di conflitto di chiave)",
+    filterBuilderLikePattern: "Corrisponde al modello LIKE",
+    filterBuilderNotLikePattern: "Non corrisponde al modello LIKE",
   },
   exportProgress: {
     recoveryTitle: "Eliminare l'esportazione di cui non è stata confermata la fine?",

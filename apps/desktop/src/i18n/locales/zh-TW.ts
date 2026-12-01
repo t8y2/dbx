@@ -3038,6 +3038,8 @@ export default withEnglishFallback({
     filterBuilderEndsWith: "以…結束",
     filterBuilderNotBeginsWith: "不以…開始",
     filterBuilderNotEndsWith: "不以…結束",
+    filterBuilderLikePattern: "符合 LIKE 模式",
+    filterBuilderNotLikePattern: "不符合 LIKE 模式",
     filterBuilderGreaterThan: "大於",
     filterBuilderGreaterThanOrEqual: "大於等於",
     filterBuilderLessThan: "小於",

@@ -3930,6 +3930,8 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "Очистить сохраненные условия по умолчанию",
     tableQueryDefaultsSaveFailed: "Не удалось сохранить условия по умолчанию для этой таблицы.",
     copyExtractorReplaceInto: "Использовать REPLACE INTO (заменять исходную запись при конфликте ключа)",
+    filterBuilderLikePattern: "Соответствует шаблону LIKE",
+    filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",

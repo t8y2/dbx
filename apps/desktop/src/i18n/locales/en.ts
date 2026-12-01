@@ -3608,6 +3608,8 @@ export default {
     filterBuilderEndsWith: "Ends with",
     filterBuilderNotBeginsWith: "Does not start with",
     filterBuilderNotEndsWith: "Does not end with",
+    filterBuilderLikePattern: "Matches LIKE pattern",
+    filterBuilderNotLikePattern: "Does not match LIKE pattern",
     filterBuilderGreaterThan: "Greater than",
     filterBuilderGreaterThanOrEqual: "Greater than or equal to",
     filterBuilderLessThan: "Less than",

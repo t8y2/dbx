@@ -25,7 +25,7 @@ export function serverIdentityLabel(productName: string, version: string): strin
   const trimmedVersion = version.trim();
   if (!trimmedVersion) return name;
   if (trimmedVersion.toLowerCase().startsWith(name.toLowerCase())) return trimmedVersion;
-  if (!/^\d/.test(trimmedVersion)) return trimmedVersion;
+  if (!/^v?\d/i.test(trimmedVersion)) return trimmedVersion;
   return `${name} ${trimmedVersion}`;
 }
 

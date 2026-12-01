@@ -310,8 +310,8 @@ onUnmounted(stopAutoRefresh);
       <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <div class="ml-auto flex items-center gap-2">
         <Select :model-value="String(refreshSeconds)" @update:model-value="changeRefresh">
-          <SelectTrigger class="h-7 w-24 text-xs">
-            <Clock class="mr-1 h-3 w-3" />
+          <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
+            <Clock class="mr-1 size-3" />
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

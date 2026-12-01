@@ -360,8 +360,8 @@ onUnmounted(() => {
       </Badge>
       <div class="ml-auto flex items-center gap-2">
         <Select :model-value="String(autoRefreshInterval)" @update:model-value="onIntervalChange">
-          <SelectTrigger class="h-7 w-24 text-xs">
-            <Clock class="mr-1 h-3 w-3" />
+          <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
+            <Clock class="mr-1 size-3" />
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

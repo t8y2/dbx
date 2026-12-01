@@ -7133,7 +7133,7 @@ export default withEnglishFallback({
     title: "Operasi Berbahaya",
     message: "Statement SQL ini dapat mengubah atau menghapus data secara tidak dapat dibatalkan. Apakah Anda yakin ingin menjalankannya?",
     redisCommandMessage: "Perintah Redis ini dapat mengubah data dan tidak dapat dibatalkan secara otomatis. Lanjutkan?",
-    suppressFuturePrompts: "Jangan tanya lagi untuk SQL berbahaya",
+    suppressFuturePrompts: "Jangan tanya lagi untuk SQL berbahaya (semua koneksi)",
     wrapLines: "Alihkan bungkus kata",
     copyFullText: "Salin teks lengkap",
     previewTruncated: "Pratinjau dipotong: {characters} karakter pada {lines} baris dihilangkan. Salin tetap menyertakan teks lengkap.",

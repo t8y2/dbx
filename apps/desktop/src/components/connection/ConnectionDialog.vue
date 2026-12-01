@@ -84,6 +84,7 @@ import {
 import type { PluginCenterFocus } from "@/lib/plugins/pluginCenterNavigation";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isWindows } from "@/lib/backend/platform";
+import { applyCnosdbTenantToExternalConfig, CNOSDB_DEFAULT_TENANT, cnosdbTenantFromExternalConfig } from "@/lib/connection/cnosdbTenant";
 import { applyMeilisearchBasePathToExternalConfig, applyParsedConnectionUrl, externalBasePath, normalizeBasePath, normalizeMongoConnectionString, parseConnectionUrl } from "@/lib/connection/connectionUrl";
 import { hasGbase8cConnectionDatabase } from "@/lib/connection/gbase8cDatabase";
 import { type GbaseProfile, gbaseProfileFromConfig, isGbaseProfile } from "@/lib/connection/gbaseProfiles";
@@ -663,7 +664,7 @@ function normalizeHttpTunnel(layer: Partial<HttpTunnelConfig>): HttpTunnelConfig
     enabled: layer.enabled !== false,
     url: layer.url || "",
     token: layer.token || "",
-    protocol: layer.protocol === "navicat_mysql" ? "navicat_mysql" : "dbx_tcp",
+    protocol: layer.protocol === "navicat_mysql" || layer.protocol === "sqlyog_mysql" ? layer.protocol : "dbx_tcp",
     connect_timeout_secs: Number(layer.connect_timeout_secs) || 10,
     profile_id: layer.profile_id || undefined,
   };
@@ -866,6 +867,13 @@ function sqlServerPortExplicitFromConfig(config: Pick<ConnectionConfig, "db_type
   const external = externalConfigRecord(config.external_config);
   return external.portExplicit === true || external.port_explicit === true;
 }
+
+const cnosdbTenant = computed({
+  get: () => cnosdbTenantFromExternalConfig(form.value.external_config),
+  set: (value: string) => {
+    form.value.external_config = applyCnosdbTenantToExternalConfig(form.value.external_config, value);
+  },
+});
 
 function setSqlServerPortExplicit(config: Pick<ConnectionConfig, "db_type"> & { external_config?: unknown }, explicit: boolean) {
   if (config.db_type !== "sqlserver") return;
@@ -6990,13 +6998,16 @@ function updateSelectedProxyType(value: unknown) {
 function updateSelectedHttpTunnelProtocol(value: unknown) {
   const layer = selectedHttpTunnelLayer.value;
   if (!layer) return;
-  layer.protocol = String(value) === "navicat_mysql" ? "navicat_mysql" : "dbx_tcp";
-  if (layer.protocol === "navicat_mysql") layer.token = "";
-  if (layer.protocol === "navicat_mysql" && layer.url.trim()) {
+  const protocol = String(value);
+  layer.protocol = protocol === "navicat_mysql" || protocol === "sqlyog_mysql" ? protocol : "dbx_tcp";
+  // Both MySQL-compatible PHP tunnels carry the account in every request instead of a token.
+  if (layer.protocol !== "dbx_tcp") layer.token = "";
+  const defaultScript = layer.protocol === "navicat_mysql" ? "ntunnel_mysql.php" : layer.protocol === "sqlyog_mysql" ? "SQLyogTunnel.php" : "";
+  if (defaultScript && layer.url.trim()) {
     try {
       const url = new URL(layer.url.trim());
       if (url.pathname.endsWith("/")) {
-        url.pathname += "ntunnel_mysql.php";
+        url.pathname += defaultScript;
         layer.url = url.toString();
       } else {
         layer.url = url.toString();
@@ -9891,6 +9902,14 @@ function openExternalUrl(url: string) {
                       <Input v-model="form.database" class="col-span-3" :placeholder="databasePlaceholder" />
                     </div>
 
+                    <div v-if="form.db_type === 'cnosdb'" class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelSmallClass">{{ t("connection.cnosdbTenant") }}</Label>
+                      <div class="col-span-3 space-y-1">
+                        <Input v-model="cnosdbTenant" :placeholder="CNOSDB_DEFAULT_TENANT" @input="resetTestState" />
+                        <p class="text-xs text-muted-foreground">{{ t("connection.cnosdbTenantHint") }}</p>
+                      </div>
+                    </div>
+
                     <!-- Cloud Spanner: project/instance/database resource path instead of user/password/database -->
                     <template v-if="form.db_type === 'spanner'">
                       <div class="grid grid-cols-4 items-start gap-4">
@@ -11506,6 +11525,7 @@ function openExternalUrl(url: string) {
                           <SelectContent>
                             <SelectItem value="dbx_tcp">{{ t("connection.httpTunnelProtocolDbx") }}</SelectItem>
                             <SelectItem v-if="form.db_type === 'mysql'" value="navicat_mysql">{{ t("connection.httpTunnelProtocolNavicat") }}</SelectItem>
+                            <SelectItem v-if="form.db_type === 'mysql'" value="sqlyog_mysql">{{ t("connection.httpTunnelProtocolSqlyog") }}</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
@@ -11516,7 +11536,7 @@ function openExternalUrl(url: string) {
                         <Input
                           v-model="selectedHttpTunnelLayer!.url"
                           class="w-full min-w-0"
-                          :placeholder="selectedHttpTunnelLayer!.protocol === 'navicat_mysql' ? 'https://example.com/ntunnel_mysql.php' : 'https://dbx.example.com/dbx_tunnel.php'"
+                          :placeholder="selectedHttpTunnelLayer!.protocol === 'navicat_mysql' ? 'https://example.com/ntunnel_mysql.php' : selectedHttpTunnelLayer!.protocol === 'sqlyog_mysql' ? 'https://example.com/SQLyogTunnel.php' : 'https://dbx.example.com/dbx_tunnel.php'"
                           :disabled="selectedHttpTunnelLayer!.enabled === false"
                         />
                       </div>
@@ -11524,7 +11544,10 @@ function openExternalUrl(url: string) {
                     <div v-if="selectedHttpTunnelLayer!.protocol === 'navicat_mysql'" class="col-span-4 min-w-0 text-xs text-muted-foreground">
                       {{ t("connection.httpTunnelNavicatHint") }}
                     </div>
-                    <div v-if="selectedHttpTunnelLayer!.protocol !== 'navicat_mysql'" class="grid min-w-0 grid-cols-4 items-center gap-4">
+                    <div v-if="selectedHttpTunnelLayer!.protocol === 'sqlyog_mysql'" class="col-span-4 min-w-0 text-xs text-muted-foreground">
+                      {{ t("connection.httpTunnelSqlyogHint") }}
+                    </div>
+                    <div v-if="selectedHttpTunnelLayer!.protocol === 'dbx_tcp'" class="grid min-w-0 grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelSmallClass">{{ t("connection.httpTunnelToken") }}</Label>
                       <div class="col-span-3 min-w-0">
                         <PasswordInput v-model="selectedHttpTunnelLayer!.token" class="w-full min-w-0" :placeholder="t('connection.httpTunnelTokenPlaceholder')" :disabled="selectedHttpTunnelLayer!.enabled === false" />

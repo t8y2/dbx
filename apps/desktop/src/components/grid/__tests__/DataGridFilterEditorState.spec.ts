@@ -246,6 +246,43 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
     expect(host.querySelector(panelSelector(view))).toBeNull();
   });
 
+  it("previews WHERE edits in the open panel before running a query", async () => {
+    const { host, onExecuteSql } = mountGrid(view, true);
+    await settle();
+
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]');
+    if (!where) throw new Error("WHERE input not found");
+    const ruleValue = () => host.querySelector<HTMLInputElement | HTMLTextAreaElement>(`${panelSelector(view)} [data-filter-value-editor]`);
+    async function enterWhere(value: string) {
+      where!.value = value;
+      where!.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    }
+
+    await enterWhere("id = 1");
+    expect(ruleValue()?.value).toBe("1");
+    expect(onExecuteSql).not.toHaveBeenCalled();
+
+    await enterWhere("id = ");
+    expect(ruleValue()?.value).toBe("");
+    applyButton(host, view).click();
+    await settle();
+    expect(onExecuteSql).not.toHaveBeenCalled();
+
+    await enterWhere("WHERE (`id`>=2)");
+    expect(ruleValue()?.value).toBe("2");
+    const field = ruleValue();
+    if (!field) throw new Error("Filter rule value not found");
+    field.value = "3";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(where.value).toBe("`id` = 3"));
+    expect(onExecuteSql).not.toHaveBeenCalled();
+    applyButton(host, view).click();
+
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE `id` = 3"));
+    expect(where.value).toBe("`id` = 3");
+  });
+
   it("uses the persisted expansion preference only as the initial state", async () => {
     const { host } = mountGrid(view, true);
     await settle();

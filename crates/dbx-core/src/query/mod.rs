@@ -2092,7 +2092,7 @@ async fn sqlserver_pool_is_current(
     matches!(state.pool_handle(pool_key).await, Some(PoolKind::SqlServer(current)) if Arc::ptr_eq(&current, client))
 }
 
-fn query_pool_database<'a>(database: &'a str, catalog: Option<&str>) -> Option<&'a str> {
+pub(crate) fn query_pool_database<'a>(database: &'a str, catalog: Option<&str>) -> Option<&'a str> {
     if database.is_empty() || catalog.is_some() {
         None
     } else {

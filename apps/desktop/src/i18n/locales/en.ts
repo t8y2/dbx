@@ -11727,6 +11727,8 @@ export default {
     exportRowLimitUnlimited: "Unlimited",
     queryExportKeysetOptimizationEnabled: "Try keyset optimization",
     queryExportKeysetOptimizationEnabledDescription: "Only applies to safely recognized single-table queries; complex queries automatically fall back.",
+    tableExportStreamingEnabled: "Streaming export (experimental)",
+    tableExportStreamingEnabledDescription: "Runs the query once and streams rows from a server-side cursor instead of re-running paged SQL, which is faster for large exports. Currently applies to HighGo only; turn it off to use the previous method if you hit issues.",
     preferredExportPath: "Preferred export path",
     preferredExportPathDescription: "Default directory for data exports. When empty, the last used export path is used.",
     preferredExportPathPlaceholder: "Not set (use last export path)",

@@ -761,7 +761,19 @@ fn pg_json_array_values_to_json(values: Vec<Option<serde_json::Value>>) -> serde
 }
 
 fn pg_float_number(v: f64) -> serde_json::Value {
-    serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
+    serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or_else(|| pg_non_finite_float_text(v))
+}
+
+// JSON has no NaN or infinities; keep PostgreSQL's own spelling, as numeric does.
+fn pg_non_finite_float_text(v: f64) -> serde_json::Value {
+    let text = if v.is_nan() {
+        "NaN"
+    } else if v > 0.0 {
+        "Infinity"
+    } else {
+        "-Infinity"
+    };
+    serde_json::Value::String(text.to_string())
 }
 
 fn decode_pg_network_address_bytes(raw: &[u8], force_cidr_output: bool) -> Option<String> {
@@ -1468,6 +1480,9 @@ fn is_recognizable_wkt(value: &str) -> bool {
 
 /// Preserve the shortest decimal representation that round-trips to the stored float4.
 fn pg_float4_number(v: f32) -> serde_json::Value {
+    if !v.is_finite() {
+        return pg_non_finite_float_text(v.into());
+    }
     v.to_string().parse().map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
 }
 
@@ -1489,11 +1504,7 @@ fn pg_fallback_value_to_json(row: &impl ValueRow, idx: usize) -> serde_json::Val
         .or_else(|_| row.try_get::<_, i16>(idx).map(|v| serde_json::Value::Number(v.into())))
         .or_else(|_| row.try_get::<_, i8>(idx).map(|v| serde_json::Value::Number(v.into())))
         .or_else(|e| pg_array_to_json_value(row, idx).ok_or(e))
-        .or_else(|_| {
-            row.try_get::<_, f64>(idx).map(|v| {
-                serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
-            })
-        })
+        .or_else(|_| row.try_get::<_, f64>(idx).map(pg_float_number))
         .or_else(|_| row.try_get::<_, f32>(idx).map(pg_float4_number))
         .or_else(|_| row.try_get::<_, bool>(idx).map(serde_json::Value::Bool))
         .or_else(|_| row.try_get::<_, uuid::Uuid>(idx).map(|v| serde_json::Value::String(v.to_string())))
@@ -14512,6 +14523,63 @@ mod tests {
                 assert_ne!(restored, rounded_six, "still clamped to 6 decimals for {value}");
             }
         }
+    }
+
+    #[test]
+    fn pg_non_finite_floats_keep_their_postgres_spelling_instead_of_null() {
+        assert_eq!(pg_float_number(f64::NAN), serde_json::json!("NaN"));
+        assert_eq!(pg_float_number(f64::INFINITY), serde_json::json!("Infinity"));
+        assert_eq!(pg_float_number(f64::NEG_INFINITY), serde_json::json!("-Infinity"));
+        assert_eq!(pg_float4_number(f32::NAN), serde_json::json!("NaN"));
+        assert_eq!(pg_float4_number(f32::INFINITY), serde_json::json!("Infinity"));
+        assert_eq!(pg_float4_number(f32::NEG_INFINITY), serde_json::json!("-Infinity"));
+        assert_eq!(pg_float_number(1.5).to_string(), "1.5");
+        assert_eq!(pg_float4_number(-0.25).to_string(), "-0.25");
+
+        assert_eq!(pg_ndim_array_element_json(Some(&Type::FLOAT8), &f64::NAN.to_be_bytes()), serde_json::json!("NaN"));
+        assert_eq!(
+            pg_ndim_array_element_json(Some(&Type::FLOAT4), &f32::NEG_INFINITY.to_be_bytes()),
+            serde_json::json!("-Infinity")
+        );
+    }
+
+    struct BinaryCell {
+        ty: Type,
+        raw: Vec<u8>,
+    }
+
+    impl ValueRow for BinaryCell {
+        fn columns(&self) -> &[tokio_postgres::Column] {
+            &[]
+        }
+
+        fn try_get<'a, I, T>(&'a self, _idx: I) -> Result<T, PgError>
+        where
+            I: tokio_postgres::row::RowIndex + std::fmt::Display,
+            T: FromSql<'a>,
+        {
+            if !T::accepts(&self.ty) {
+                return Err(PgError::Encoding(format!("Cannot decode PostgreSQL type {}", self.ty.name())));
+            }
+            T::from_sql_nullable(&self.ty, Some(&self.raw)).map_err(|e| PgError::Encoding(e.to_string()))
+        }
+    }
+
+    #[test]
+    fn pg_float_columns_return_non_finite_values_instead_of_null() {
+        let value = |type_name: &str, ty: Type, raw: Vec<u8>| {
+            pg_value_to_json_classified(&BinaryCell { ty, raw }, 0, classify_pg_type(type_name))
+        };
+
+        assert_eq!(value("float8", Type::FLOAT8, f64::NAN.to_be_bytes().to_vec()), serde_json::json!("NaN"));
+        assert_eq!(value("float8", Type::FLOAT8, f64::INFINITY.to_be_bytes().to_vec()), serde_json::json!("Infinity"));
+        assert_eq!(
+            value("float4", Type::FLOAT4, f32::NEG_INFINITY.to_be_bytes().to_vec()),
+            serde_json::json!("-Infinity")
+        );
+        assert_eq!(value("float4", Type::FLOAT4, f32::NAN.to_be_bytes().to_vec()), serde_json::json!("NaN"));
+        assert_eq!(value("float8", Type::FLOAT8, 1.5f64.to_be_bytes().to_vec()).to_string(), "1.5");
+        assert_eq!(value("float4", Type::FLOAT4, 0.1f32.to_be_bytes().to_vec()).to_string(), "0.1");
     }
 
     #[test]

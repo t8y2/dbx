@@ -110,3 +110,28 @@ export async function saveBrowserAppState(key: string, value: unknown): Promise<
   if (safeLocalStorageSet(fallbackKey(key), JSON.stringify(stored))) return;
   throw new Error(`Failed to persist browser app state: ${key}`);
 }
+
+/** Atomically reject older document snapshots from another browser window. */
+export async function saveBrowserAppStateIfNewer(key: string, value: { updatedAt?: number }): Promise<void> {
+  const stored = toStorableValue(value) as { updatedAt?: number };
+  const db = await openDb();
+  if (db) {
+    const transaction = db.transaction(STORE_NAME, "readwrite");
+    const done = transactionToPromise(transaction);
+    const store = transaction.objectStore(STORE_NAME);
+    const request = store.get(key);
+    request.onsuccess = () => {
+      if ((stored.updatedAt ?? 0) >= (request.result?.updatedAt ?? 0)) store.put(stored, key);
+    };
+    // Fail explicitly rather than hiding a newer value behind stale IndexedDB.
+    await done;
+    safeLocalStorageRemove(fallbackKey(key));
+    return;
+  }
+  const save = async () => {
+    const previous = (await loadBrowserAppState(key)) as { updatedAt?: number } | null;
+    if ((stored.updatedAt ?? 0) >= (previous?.updatedAt ?? 0)) await saveBrowserAppState(key, stored);
+  };
+  if (typeof navigator !== "undefined" && navigator.locks) await navigator.locks.request(`${LOCAL_STORAGE_PREFIX}${key}`, save);
+  else await save();
+}

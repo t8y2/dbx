@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { IDBFactory } from "fake-indexeddb";
 
 function installIndexedDb(transactionOutcome: "complete" | "abort", capturedPuts?: unknown[]) {
   const transaction: Record<string, any> = {
@@ -55,6 +56,24 @@ afterEach(() => {
 });
 
 describe("saveBrowserAppState", () => {
+  it("atomically retains newer document records across competing window writes", async () => {
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    installLocalStorage(() => undefined);
+    const { loadBrowserAppState, saveBrowserAppStateIfNewer } = await import("@/lib/backend/browserAppStateStorage");
+    const latest = { updatedAt: 20, bookmarks: [] };
+    await Promise.all([saveBrowserAppStateIfNewer("document", latest), saveBrowserAppStateIfNewer("document", { updatedAt: 10 })]);
+    expect(await loadBrowserAppState("document")).toEqual(latest);
+  });
+
+  it("retains a newer localStorage document when IndexedDB is unavailable", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) });
+    const { loadBrowserAppState, saveBrowserAppStateIfNewer } = await import("@/lib/backend/browserAppStateStorage");
+    await saveBrowserAppStateIfNewer("document", { updatedAt: 20 });
+    await saveBrowserAppStateIfNewer("document", { updatedAt: 10 });
+    expect(await loadBrowserAppState("document")).toEqual({ updatedAt: 20 });
+  });
   it("waits for transaction commit and falls back after an IndexedDB abort", async () => {
     installIndexedDb("abort");
     installLocalStorage(() => undefined);

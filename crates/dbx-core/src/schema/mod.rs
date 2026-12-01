@@ -10867,6 +10867,16 @@ pub async fn table_partition_status_core(
                 // Resolve the config once: it gates the arm and feeds the RPC
                 // timeout.
                 let db_config = connection_config(state, connection_id).await;
+                if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Goldendb) {
+                    return goldendb_table_partition_status_from_agent(
+                        client,
+                        database,
+                        schema,
+                        table,
+                        agent_metadata_timeout(db_config.as_ref()),
+                    )
+                    .await;
+                }
                 if !db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Kingbase) {
                     return Ok(TablePartitionStatus::default());
                 }
@@ -10920,6 +10930,16 @@ pub async fn get_table_partitioning_core(
                 // Resolve the config once: it gates the arm and feeds the RPC
                 // timeout.
                 let db_config = connection_config(state, connection_id).await;
+                if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Goldendb) {
+                    return goldendb_table_partitioning_from_agent(
+                        client,
+                        database,
+                        schema,
+                        table,
+                        agent_metadata_timeout(db_config.as_ref()),
+                    )
+                    .await;
+                }
                 if !db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Kingbase) {
                     return Ok(db::PgTablePartitioning::default());
                 }
@@ -10944,6 +10964,239 @@ pub async fn get_table_partitioning_core(
         }
     })
     .await
+}
+
+fn escape_mysql_literal(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('\'', "''")
+}
+
+fn mysql_partition_kind(method: Option<&str>) -> Option<db::PgPartitionKind> {
+    let upper = method?.trim().to_ascii_uppercase();
+    if upper.contains("RANGE") {
+        Some(db::PgPartitionKind::Range)
+    } else if upper.contains("LIST") {
+        Some(db::PgPartitionKind::List)
+    } else if upper.contains("HASH") || upper.contains("KEY") {
+        Some(db::PgPartitionKind::Hash)
+    } else {
+        None
+    }
+}
+
+fn cell_as_string(row: &[serde_json::Value], idx: usize) -> Option<String> {
+    match row.get(idx)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        other => Some(other.to_string()),
+    }
+}
+
+fn cell_as_i64(row: &[serde_json::Value], idx: usize) -> Option<i64> {
+    match row.get(idx)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|v| i64::try_from(v).ok()))
+            .or_else(|| n.as_f64().filter(|v| v.is_finite()).map(|v| v as i64)),
+        serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+async fn goldendb_table_partition_status_from_agent(
+    client: &db::agent_driver::PooledAgentClient,
+    database: &str,
+    schema: &str,
+    table: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<TablePartitionStatus, String> {
+    let mut client = client.lock().await;
+    let effective_schema = if schema.trim().is_empty() { database } else { schema };
+    let sql = format!(
+        "SELECT 1 \
+         FROM information_schema.PARTITIONS \
+         WHERE TABLE_SCHEMA = '{}' \
+           AND TABLE_NAME = '{}' \
+           AND PARTITION_NAME IS NOT NULL \
+         LIMIT 1",
+        escape_mysql_literal(effective_schema),
+        escape_mysql_literal(table)
+    );
+    match client
+        .execute_query_with_timeout::<db::QueryResult>(
+            agent_execute_query_params(
+                &sql,
+                if database.is_empty() { None } else { Some(database) },
+                None,
+                QueryExecutionOptions { max_rows: Some(1), ..Default::default() },
+            ),
+            timeout,
+        )
+        .await
+    {
+        Ok(res) => Ok(TablePartitionStatus {
+            is_partitioned_parent: !res.rows.is_empty(),
+            is_partition: false,
+            is_foreign: false,
+        }),
+        Err(err) => {
+            log::warn!("[schema][goldendb:table_partition_status] schema={effective_schema} table={table} error={err}");
+            Ok(TablePartitionStatus::default())
+        }
+    }
+}
+
+async fn goldendb_table_partitioning_from_agent(
+    client: &db::agent_driver::PooledAgentClient,
+    database: &str,
+    schema: &str,
+    table: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<db::PgTablePartitioning, String> {
+    let mut client = client.lock().await;
+    let effective_schema = if schema.trim().is_empty() { database } else { schema };
+    let sql = format!(
+        "SELECT PARTITION_NAME, SUBPARTITION_NAME, PARTITION_ORDINAL_POSITION, \
+                PARTITION_METHOD, SUBPARTITION_METHOD, PARTITION_EXPRESSION, \
+                SUBPARTITION_EXPRESSION, PARTITION_DESCRIPTION, \
+                TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH \
+         FROM information_schema.PARTITIONS \
+         WHERE TABLE_SCHEMA = '{}' \
+           AND TABLE_NAME = '{}' \
+           AND PARTITION_NAME IS NOT NULL \
+         ORDER BY PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION",
+        escape_mysql_literal(effective_schema),
+        escape_mysql_literal(table)
+    );
+    let result = match client
+        .execute_query_with_timeout::<db::QueryResult>(
+            agent_execute_query_params(
+                &sql,
+                if database.is_empty() { None } else { Some(database) },
+                None,
+                QueryExecutionOptions { max_rows: Some(2000), ..Default::default() },
+            ),
+            timeout,
+        )
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            log::warn!("[schema][goldendb:get_table_partitioning] schema={effective_schema} table={table} error={err}");
+            return Ok(db::PgTablePartitioning::default());
+        }
+    };
+
+    Ok(goldendb_table_partitioning_from_query_result(effective_schema, &result))
+}
+
+fn goldendb_table_partitioning_from_query_result(
+    effective_schema: &str,
+    result: &db::QueryResult,
+) -> db::PgTablePartitioning {
+    if result.rows.is_empty() {
+        return db::PgTablePartitioning::default();
+    }
+
+    let first_row = &result.rows[0];
+    let top_method = cell_as_string(first_row, 3);
+    let sub_method = cell_as_string(first_row, 4);
+    let top_expr = cell_as_string(first_row, 5);
+    let sub_expr = cell_as_string(first_row, 6);
+    let top_strategy = mysql_partition_kind(top_method.as_deref());
+    let sub_strategy = mysql_partition_kind(sub_method.as_deref());
+
+    let mut nodes: Vec<db::PgPartitionNode> = Vec::new();
+    let mut index_by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for row in &result.rows {
+        let Some(part_name) = cell_as_string(row, 0) else {
+            continue;
+        };
+        let subpart_name = cell_as_string(row, 1);
+        let ordinal = cell_as_i64(row, 2);
+        let description = cell_as_string(row, 7);
+        let rows_est = cell_as_i64(row, 8);
+        let data_len = cell_as_i64(row, 9).unwrap_or(0);
+        let index_len = cell_as_i64(row, 10).unwrap_or(0);
+        let total_bytes = if cell_as_i64(row, 9).is_some() || cell_as_i64(row, 10).is_some() {
+            Some(data_len.saturating_add(index_len))
+        } else {
+            None
+        };
+
+        let bound_definition = description.clone().or_else(|| match (top_method.as_deref(), ordinal) {
+            (Some(method), Some(pos)) => Some(format!("{method} #{pos}")),
+            (Some(method), None) => Some(method.to_string()),
+            _ => None,
+        });
+
+        let parent_idx = if let Some(&idx) = index_by_name.get(&part_name) {
+            idx
+        } else {
+            let idx = nodes.len();
+            index_by_name.insert(part_name.clone(), idx);
+            nodes.push(db::PgPartitionNode {
+                schema: effective_schema.to_string(),
+                name: part_name.clone(),
+                strategy: if subpart_name.is_some() { sub_strategy } else { None },
+                key_definition: if subpart_name.is_some() { sub_expr.clone() } else { None },
+                bound: None,
+                bound_definition: bound_definition.clone(),
+                is_leaf: subpart_name.is_none(),
+                row_estimate: if subpart_name.is_some() { Some(0) } else { rows_est },
+                total_bytes: if subpart_name.is_some() { Some(0) } else { total_bytes },
+                children: Vec::new(),
+            });
+            idx
+        };
+
+        if let Some(sub_name) = subpart_name {
+            let parent = &mut nodes[parent_idx];
+            parent.is_leaf = false;
+            if let Some(r) = rows_est {
+                parent.row_estimate = Some(parent.row_estimate.unwrap_or(0).saturating_add(r));
+            }
+            if let Some(b) = total_bytes {
+                parent.total_bytes = Some(parent.total_bytes.unwrap_or(0).saturating_add(b));
+            }
+            parent.children.push(db::PgPartitionNode {
+                schema: effective_schema.to_string(),
+                name: sub_name,
+                strategy: None,
+                key_definition: None,
+                bound: None,
+                bound_definition: sub_method.clone(),
+                is_leaf: true,
+                row_estimate: rows_est,
+                total_bytes,
+                children: Vec::new(),
+            });
+        }
+    }
+
+    db::PgTablePartitioning {
+        is_partitioned: !nodes.is_empty(),
+        is_partition: false,
+        parent: None,
+        parent_schema: None,
+        parent_table: None,
+        own_bound: None,
+        strategy: top_strategy,
+        key_definition: top_expr.clone(),
+        key_columns: Vec::new(),
+        key_expression: top_expr,
+        default_partition: None,
+        partitions: nodes,
+        server_version_num: None,
+    }
 }
 
 /// Same-table index names whose `pg_index.indisvalid` is `false` (left behind
@@ -19713,4 +19966,144 @@ fn sanitize_ddl_string_removes_nul_characters() {
         "CREATE TABLE t (name VARCHAR DEFAULT '');"
     );
     assert_eq!(sanitize_ddl_string("no nul chars".to_string()), "no nul chars");
+}
+
+#[cfg(test)]
+mod goldendb_partitioning_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn make_query_result(rows: Vec<Vec<serde_json::Value>>) -> db::QueryResult {
+        db::QueryResult {
+            columns: vec![
+                "PARTITION_NAME".into(),
+                "SUBPARTITION_NAME".into(),
+                "PARTITION_ORDINAL_POSITION".into(),
+                "PARTITION_METHOD".into(),
+                "SUBPARTITION_METHOD".into(),
+                "PARTITION_EXPRESSION".into(),
+                "SUBPARTITION_EXPRESSION".into(),
+                "PARTITION_DESCRIPTION".into(),
+                "TABLE_ROWS".into(),
+                "DATA_LENGTH".into(),
+                "INDEX_LENGTH".into(),
+            ],
+            column_types: Vec::new(),
+            deferred_large_value_cells: Vec::new(),
+            column_sortables: Vec::new(),
+            spatial_columns: Vec::new(),
+            raw_key_cells: Vec::new(),
+            spatial_values: Vec::new(),
+            rows,
+            affected_rows: 0,
+            execution_time_ms: 0,
+            server_execute_time_us: None,
+            query_timings_ms: None,
+            truncated: false,
+            session_id: None,
+            has_more: false,
+            elasticsearch_raw_body: None,
+            messages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn goldendb_table_partitioning_parses_hash_partitions() {
+        let result = make_query_result(vec![
+            vec![
+                json!("p0"),
+                json!(null),
+                json!(1),
+                json!("HASH"),
+                json!(null),
+                json!("`tenant_id`"),
+                json!(null),
+                json!(null),
+                json!(120),
+                json!(16384),
+                json!(8192),
+            ],
+            vec![
+                json!("p1"),
+                json!(null),
+                json!("2"),
+                json!("HASH"),
+                json!(null),
+                json!("`tenant_id`"),
+                json!(null),
+                json!(null),
+                json!(80.0),
+                json!(16384),
+                json!(0),
+            ],
+        ]);
+        let parsed = goldendb_table_partitioning_from_query_result("app_db", &result);
+        assert!(parsed.is_partitioned);
+        assert_eq!(parsed.strategy, Some(db::PgPartitionKind::Hash));
+        assert_eq!(parsed.key_definition.as_deref(), Some("`tenant_id`"));
+        assert_eq!(parsed.partitions.len(), 2);
+        assert_eq!(parsed.partitions[0].name, "p0");
+        assert_eq!(parsed.partitions[0].bound_definition.as_deref(), Some("HASH #1"));
+        assert_eq!(parsed.partitions[0].row_estimate, Some(120));
+        assert_eq!(parsed.partitions[0].total_bytes, Some(24576));
+        assert!(parsed.partitions[0].is_leaf);
+        assert_eq!(parsed.partitions[1].name, "p1");
+        assert_eq!(parsed.partitions[1].bound_definition.as_deref(), Some("HASH #2"));
+        assert_eq!(parsed.partitions[1].row_estimate, Some(80));
+        assert_eq!(parsed.partitions[1].total_bytes, Some(16384));
+    }
+
+    #[test]
+    fn goldendb_table_partitioning_parses_range_with_subpartitions() {
+        let result = make_query_result(vec![
+            vec![
+                json!("p2025"),
+                json!("p2025sp0"),
+                json!(1),
+                json!("RANGE"),
+                json!("HASH"),
+                json!("`created_day`"),
+                json!("`id`"),
+                json!("20260101"),
+                json!(50),
+                json!(4096),
+                json!(1024),
+            ],
+            vec![
+                json!("p2025"),
+                json!("p2025sp1"),
+                json!(1),
+                json!("RANGE"),
+                json!("HASH"),
+                json!("`created_day`"),
+                json!("`id`"),
+                json!("20260101"),
+                json!(30),
+                json!(2048),
+                json!(1024),
+            ],
+        ]);
+        let parsed = goldendb_table_partitioning_from_query_result("app_db", &result);
+        assert!(parsed.is_partitioned);
+        assert_eq!(parsed.strategy, Some(db::PgPartitionKind::Range));
+        assert_eq!(parsed.partitions.len(), 1);
+        let parent = &parsed.partitions[0];
+        assert_eq!(parent.name, "p2025");
+        assert_eq!(parent.bound_definition.as_deref(), Some("20260101"));
+        assert_eq!(parent.strategy, Some(db::PgPartitionKind::Hash));
+        assert!(!parent.is_leaf);
+        assert_eq!(parent.row_estimate, Some(80));
+        assert_eq!(parent.total_bytes, Some(8192));
+        assert_eq!(parent.children.len(), 2);
+        assert_eq!(parent.children[0].name, "p2025sp0");
+        assert_eq!(parent.children[1].name, "p2025sp1");
+    }
+
+    #[test]
+    fn goldendb_table_partitioning_empty_rows_returns_default() {
+        let result = make_query_result(vec![]);
+        let parsed = goldendb_table_partitioning_from_query_result("app_db", &result);
+        assert!(!parsed.is_partitioned);
+        assert!(parsed.partitions.is_empty());
+    }
 }

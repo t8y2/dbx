@@ -833,6 +833,7 @@ const partitionDialogError = ref("");
 
 const canManagePartitions = computed(() => {
   if (!tableMetadataCapabilities.value.partitions) return false;
+  if (databaseType.value === "goldendb") return false;
   if (isCreateMode.value) return createPartitioningEnabled.value;
   return !!partitioning.value && (partitioning.value.isPartitioned || partitioning.value.isPartition);
 });
@@ -2330,7 +2331,7 @@ const refreshVersion = computed(() => (props.connectionId && props.tableName ? q
 const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
-const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value || isPartitionedParent.value || isTablePartition.value));
+const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && ((isCreateMode.value && databaseType.value !== "goldendb") || isPartitionedParent.value || isTablePartition.value));
 
 /**
  * Whether the edited table already stores a lowercase or mixed-case identifier.

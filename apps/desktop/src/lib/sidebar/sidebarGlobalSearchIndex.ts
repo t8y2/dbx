@@ -1,5 +1,5 @@
 import type { TableInfo, TreeNode, TreeNodeType } from "@/types/database";
-import { nodeMatchesRegexScopeIdentity, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
+import { excludesQualifiedSearchSchema, type QualifiedSidebarTableQuery, nodeMatchesRegexScopeIdentity, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
 import { isSidebarSearchPrunedDatabaseNode } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 
 // Only table-ish groups: the indexed builder emits table/view/materialized_view
@@ -10,6 +10,7 @@ const containerTypes = new Set<TreeNodeType>(["database", "schema", "linked-serv
 const linkedContainerTypes = new Set<TreeNodeType>(["linked-server-root", "linked-server", "linked-server-catalog"]);
 
 export interface SidebarGlobalSearchIndexLoader {
+  qualified?: QualifiedSidebarTableQuery | null;
   loadCachedScopes(): Promise<SidebarRegexIndexScope[]>;
   isIndexParent(node: TreeNode): boolean;
   discover(node: TreeNode): Promise<readonly TreeNode[]>;
@@ -39,7 +40,7 @@ export async function collectSidebarGlobalSearchIndexes(
     onProgress?.([...results]);
   };
   const visit = async (node: TreeNode, ancestors: TreeNode[]): Promise<void> => {
-    if (shouldCancel() || isSidebarSearchPrunedDatabaseNode(node, databaseScope)) return;
+    if (shouldCancel() || excludesQualifiedSearchSchema(loader.qualified, node) || isSidebarSearchPrunedDatabaseNode(node, databaseScope)) return;
     if (node.connectionId && node.connectionId !== connectionId) return;
     // Virtual folders are presentation only; saved index paths must survive regrouping.
     const path = node.type === "table-vgroup" ? ancestors : [...ancestors, node];

@@ -151,6 +151,11 @@ export function qualifiedTableQueryMatchesScope(qualified: QualifiedSidebarTable
   return [scope.database, scope.catalog].map((value) => (value ?? "").trim().toLowerCase()).includes(database);
 }
 
+/** Database and catalog nodes may contain matching schemas below them. Only prune a known schema. */
+export function excludesQualifiedSearchSchema(qualified: QualifiedSidebarTableQuery | null | undefined, node: Pick<TreeNode, "type" | "schema" | "database" | "catalog">): boolean {
+  return !!qualified && node.type === "schema" && !!node.schema && !qualifiedTableQueryMatchesScope(qualified, node);
+}
+
 export function filterLocallySearchedTables(nodes: TreeNode[], options: LocalTableSearchOptions): TreeNode[] {
   // Avoid cloning and tracking the entire reactive tree when there is no local
   // search. Check the query map once, not at each recursive subtree.

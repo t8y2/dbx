@@ -6,7 +6,7 @@ import { connectionShouldDiscoverJdbcSchemas, connectionUsesDatabaseObjectTreeMo
 import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { collectSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
-import { findNodePathByIdentity, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
+import { findNodePathByIdentity, excludesQualifiedSearchSchema, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
 import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import type { TableInfo, TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
@@ -70,6 +70,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     collectSidebarRemoteSearchResults,
     findNodePathByIdentity,
     splitQualifiedTableQuery,
+    excludesQualifiedSearchSchema,
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,
     connectionShouldDiscoverJdbcSchemas,
@@ -131,6 +132,29 @@ test.each(["grouped", "simple"] as const)("aggregates same-name tables across co
   }
   expect(view.store.loadTreeNodeChildren).not.toHaveBeenCalled();
   expect(view.onError).not.toHaveBeenCalled();
+});
+
+test.each(["grouped", "simple"] as const)("qualified searches load only the matching schema in %s mode", async (display) => {
+  const view = fixture(display);
+  view.settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly = false;
+  view.databases.splice(
+    0,
+    view.databases.length,
+    ...Array.from({ length: 101 }, (_, index): TreeNode => {
+      const schema = `OWNER_${index}`;
+      return { id: `conn:${schema}`, label: schema, type: "schema", connectionId: "conn", database: schema, schema, children: [] };
+    }),
+  );
+  for (const index of [100, 50]) {
+    view.store.ensureSidebarTableSearchIndex.mockClear();
+    view.store.searchSidebarObjects.mockClear();
+    view.searchQuery.value = `owner_${index}.orders`;
+    await vi.advanceTimersByTimeAsync(350);
+    expect(view.store.ensureSidebarTableSearchIndex).toHaveBeenCalledTimes(1);
+    expect(view.store.searchSidebarObjects).toHaveBeenCalledTimes(1);
+    expect(view.globalTableSearchScopes.value.map((scope) => scope.database)).toEqual([`OWNER_${index}`]);
+    expect(view.remoteSearchResults.value.map((scope) => scope.database)).toEqual([`OWNER_${index}`]);
+  }
 });
 
 test("opening a database on an inactive connection refreshes search without resetting on selection changes", async () => {

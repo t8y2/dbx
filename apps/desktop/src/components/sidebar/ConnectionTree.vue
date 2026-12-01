@@ -21,6 +21,7 @@ import {
   filterSidebarTreeToConnectedConnections,
   findNodePathByIdentity,
   mergeSidebarRegexIndexScopes,
+  excludesQualifiedSearchSchema,
   qualifiedTableQueryMatchesScope,
   resolveSidebarFilterGuards,
   splitQualifiedTableQuery,
@@ -600,8 +601,15 @@ function globalSearchConnectionRoots() {
   });
 }
 
+const qualifiedGlobalSearch = computed(() => {
+  if (regexMode.value || !deferredSearchQuery.value) return null;
+  return splitQualifiedTableQuery(deferredSearchQuery.value);
+});
+
 const globalSearchContext = [
   () => regexMode.value,
+  () => !settingsStore.editorSettings.sidebarGlobalSearchLocal && qualifiedGlobalSearch.value?.schema.toLowerCase(),
+  () => !settingsStore.editorSettings.sidebarGlobalSearchLocal && qualifiedGlobalSearch.value?.database?.toLowerCase(),
   () => settingsStore.editorSettings.sidebarSearchMatchMode,
   () => settingsStore.editorSettings.sidebarGlobalSearchLocal,
   () => settingsStore.editorSettings.sidebarObjectDisplay,
@@ -622,14 +630,7 @@ const globalSearchContext = [
   () => store.sidebarTableSearchIndexInvalidation.revision,
   () => selectedSearchScopes.value.join(","),
 ];
-const qualifiedGlobalSearch = computed(() => {
-  if (regexMode.value || !deferredSearchQuery.value) return null;
-  return splitQualifiedTableQuery(deferredSearchQuery.value);
-});
-
-// The query only gates whether an index build happens (filtering is client-side
-// and the cache key is query-independent), so pass the bare object name and let
-// the schema qualifier narrow the results here.
+// Object names filter an existing index. A different namespace changes which indexes we load.
 const globalIndexSearchQuery = computed(() => qualifiedGlobalSearch.value?.name ?? deferredSearchQuery.value);
 
 const { scopes: globalTableSearchScopes, isLoading: isGlobalIndexLoading } = useSidebarSearchIndexes({
@@ -658,6 +659,7 @@ async function loadGlobalRemoteSearchResults(query: string, signal: AbortSignal,
     globalSearchConnectionRoots().map(({ connectionId, root }, index) => async () => {
       if (signal.aborted || !store.connectedIds.has(connectionId)) return;
       results[index] = await collectSidebarRemoteSearchResults({
+        qualified: splitQualifiedTableQuery(query),
         root,
         connectionId,
         databaseScope: resolveSidebarSearchDatabaseScope(root, { enabled: settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly, isChildrenLoaded: store.isTreeNodeChildrenLoaded, openDatabaseKeys: queryStore.openDatabaseKeys }),
@@ -710,6 +712,7 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
       shouldCancel,
     );
   }
+  const qualified = qualifiedGlobalSearch.value;
   const results: SidebarRegexIndexScope[][] = [];
   await runSidebarSearchTasks(
     globalSearchConnectionRoots().map(({ connectionId, root }, index) => async () => {
@@ -722,10 +725,16 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
       try {
         results[index] = await collectSidebarGlobalSearchIndexes(
           {
+            qualified,
             loadCachedScopes: async () =>
-              (await store.loadSidebarTableSearchIndexScopes((scope) => scope.connectionId === connectionId && (settingsStore.editorSettings.sidebarObjectDisplay === "simple" ? !scope.nodeType.startsWith("group-") : sidebarIndexedObjectGroupTypes.has(scope.nodeType as TreeNodeType)))).map(
-                ({ scope, entries, stale }) => ({ ...scope, entries, stale }),
-              ),
+              (
+                await store.loadSidebarTableSearchIndexScopes(
+                  (scope) =>
+                    scope.connectionId === connectionId &&
+                    (!qualified || !scope.path?.some((node) => excludesQualifiedSearchSchema(qualified, node))) &&
+                    (settingsStore.editorSettings.sidebarObjectDisplay === "simple" ? !scope.nodeType.startsWith("group-") : sidebarIndexedObjectGroupTypes.has(scope.nodeType as TreeNodeType)),
+                )
+              ).map(({ scope, entries, stale }) => ({ ...scope, entries, stale })),
             isIndexParent: isGlobalTableIndexParent,
             discover: discoverGlobalSearchChildren,
             loadIndex: (node, options) => {

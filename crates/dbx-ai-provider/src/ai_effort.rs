@@ -1,5 +1,6 @@
 use crate::ai::{
-    AiApiStyle, AiCapabilitySource, AiConfig, AiEffortCapability, AiEffortOption, AiEffortSelection, AiProvider,
+    supports_openai_compatible_effort_levels, AiApiStyle, AiCapabilitySource, AiConfig, AiEffortCapability,
+    AiEffortOption, AiEffortSelection, AiProvider,
 };
 use serde_json::{json, Map, Value};
 
@@ -268,9 +269,13 @@ pub fn validate_runtime_effort(config: &AiConfig) -> Result<(), String> {
         AiEffortCapability::Boolean { .. } => {
             matches!(selection, AiEffortSelection::Boolean(_) | AiEffortSelection::Disabled)
         }
-        AiEffortCapability::FreeText { .. } => {
-            matches!(selection, AiEffortSelection::Text(value) if valid_custom_effort(value))
-        }
+        AiEffortCapability::FreeText { .. } => match selection {
+            AiEffortSelection::Text(value) => valid_custom_effort(value),
+            AiEffortSelection::Enum(value) => {
+                supports_openai_compatible_effort_levels(config) && valid_custom_effort(value)
+            }
+            _ => false,
+        },
         AiEffortCapability::Unsupported => false,
     };
 
@@ -430,7 +435,7 @@ fn apply_qwen_effort(object: &mut Map<String, Value>, selection: &AiEffortSelect
     }
 }
 
-fn valid_custom_effort(value: &str) -> bool {
+pub(crate) fn valid_custom_effort(value: &str) -> bool {
     let value = value.trim();
     !value.is_empty() && value.chars().count() <= 64 && !value.chars().any(char::is_control)
 }

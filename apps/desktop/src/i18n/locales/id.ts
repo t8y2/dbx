@@ -3648,6 +3648,9 @@ export default withEnglishFallback({
     partnerProviders: "Sponsor premium",
     hualongSponsored: "Kredit gratis $2",
     hualongDescription: "🐉 Relay model sumber resmi untuk developer AI berat! Seri Codex dan Claude 100% asli dengan penagihan berbasis token yang dapat diverifikasi, kontrak enterprise, dan invoicing.\n🎉Daftar dengan kode promo DBX&HUALONG untuk kredit gratis $2!",
+    x6aiSponsored: "kupon diskon 20%",
+    x6aiDescription:
+      "x6.ai menghubungkan Claude, GPT, Gemini, Grok, dan 100+ model populer termasuk model utama Tiongkok dengan satu kunci, dengan tingkat cache hit yang dijamin minimal 91%. Klien diunduh dan masuk dengan sekali klik tanpa konfigurasi; keanggotaan mulai $5/bulan dan mendukung Alipay, Visa, serta Mastercard.\n🎁 Daftar melalui tautan ini untuk mendapatkan kupon diskon 20% dan 10%.",
     astraflowDescription: "AstraFlow dari UCloud menyediakan akses ke lebih dari 200 model AI populer dengan satu API key, kompatibel dengan API OpenAI.\n🎁 Kredit gratis ¥50, [klaim sekarang](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "Kredit gratis ¥50",
     packyapiSponsored: "Kredit gratis $1",
@@ -7133,7 +7136,7 @@ export default withEnglishFallback({
     title: "Operasi Berbahaya",
     message: "Statement SQL ini dapat mengubah atau menghapus data secara tidak dapat dibatalkan. Apakah Anda yakin ingin menjalankannya?",
     redisCommandMessage: "Perintah Redis ini dapat mengubah data dan tidak dapat dibatalkan secara otomatis. Lanjutkan?",
-    suppressFuturePrompts: "Jangan tanya lagi untuk SQL berbahaya",
+    suppressFuturePrompts: "Jangan tanya lagi untuk SQL berbahaya (semua koneksi)",
     wrapLines: "Alihkan bungkus kata",
     copyFullText: "Salin teks lengkap",
     previewTruncated: "Pratinjau dipotong: {characters} karakter pada {lines} baris dihilangkan. Salin tetap menyertakan teks lengkap.",

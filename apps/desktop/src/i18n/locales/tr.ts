@@ -3304,6 +3304,9 @@ export default withEnglishFallback({
     partnerProviders: "Premium sponsorlar",
     hualongSponsored: "2 $ ücretsiz kredi",
     hualongDescription: "🐉 Yoğun yapay zekâ geliştiricileri için resmî kaynak aktarıcı! Codex/Claude serisi %100 resmî kaynak, doğrulanabilir belirteç düzeyinde fatura, kurumsal sözleşme ve fatura. \n🎉DBX&HUALONG promosyon koduyla kayıt olun, 2$ kredi kazanın!",
+    x6aiSponsored: "%20 indirim",
+    x6aiDescription:
+      "x6.ai, Claude, GPT, Gemini, Grok ve Çin'in önde gelen modelleri dahil 100'den fazla modeli tek bir anahtarla bağlar; önbellek isabet oranı en az %91 olarak garanti edilir. İstemci tek tıkla indirilip giriş yapılır, yapılandırma gerekmez; üyelik ayda 5 $'dan başlar ve Alipay, Visa, Mastercard desteklenir.\n🎁 Bu bağlantıdan kaydolun, %20 ve %10 indirim kuponu kazanın.",
     astraflowDescription: "UCloud'un AstraFlow platformu, tek bir API anahtarıyla 200'den fazla popüler yapay zekâ modeline erişim sağlar ve OpenAI API ile uyumludur.\n🎁 ¥50 ücretsiz kredi, [hemen alın](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "¥50 ücretsiz kredi",
     packyapiSponsored: "1 $ ücretsiz kredi",
@@ -6368,7 +6371,7 @@ export default withEnglishFallback({
     title: "Tehlikeli İşlem",
     message: "Bu SQL ifadesi veriyi geri döndürülemez biçimde değiştirebilir veya silebilir. Çalıştırmak istediğinizden emin misiniz?",
     redisCommandMessage: "Bu Redis komutu veriyi değiştirebilir ve otomatik olarak geri alınamaz. Devam edilsin mi?",
-    suppressFuturePrompts: "Tehlikeli SQL için bir daha sorma",
+    suppressFuturePrompts: "Tehlikeli SQL için bir daha sorma (tüm bağlantılar)",
     wrapLines: "Sözcük kaydırmayı aç/kapat",
     copyFullText: "Tam metni kopyala",
     previewTruncated: "Önizleme kısaltıldı: {lines} satırda {characters} karakter atlandı. Kopyalama yine de tam metni içerir.",

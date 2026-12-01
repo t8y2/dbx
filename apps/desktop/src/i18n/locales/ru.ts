@@ -1512,6 +1512,8 @@ export default withEnglishFallback({
     hiveTicketCacheFallback: "Задайте useSubjectCredsOnly=false",
     hiveJvmOptions: "Параметры JVM",
     hiveJvmOptionsPlaceholder: "-Dsun.security.krb5.debug=true",
+    cnosdbTenant: "Тенант CnosDB",
+    cnosdbTenantHint: "Пространство изоляции мультитенантности, а не имя пользователя для входа. Можно оставить пустым; в open-source развёртываниях по умолчанию используется cnosdb.",
     gbaseServer: "GBASEDBTSERVER",
     gbaseServerHint: "Должно совпадать с DBSERVERNAME или DBSERVERALIASES сервера.",
     gbaseServerMismatch: "Не удалось подключиться к GBase 8s, поскольку GBASEDBTSERVER не совпадает с DBSERVERNAME или DBSERVERALIASES сервера. Укажите в GBASEDBTSERVER фактическое имя сервера.",
@@ -2261,6 +2263,9 @@ export default withEnglishFallback({
     httpTunnelProtocol: "Протокол туннеля",
     httpTunnelProtocolDbx: "Скрипт DBX TCP",
     httpTunnelProtocolNavicat: "Navicat MySQL HTTP",
+    httpTunnelProtocolSqlyog: "SQLyog MySQL HTTP",
+    httpTunnelSqlyogHint:
+      "MySQL only. Uses the SQLyog HTTP tunnel script (SQLyogTunnel.php / tunnel.php) already deployed on a PHP server; enter its full URL. The script opens a new MySQL connection for every statement, so transactions, temporary tables and session variables are not supported. MySQL SSL and other tunnel layers are not supported.",
     httpTunnelNavicatHint: "Поддерживается только MySQL; поддерживаются адреса HTTP/HTTPS, рекомендуется использовать HTTPS. Нельзя одновременно включать MySQL SSL или другой туннель.",
     httpTunnelNavicatNoToken: "Протокол Navicat не использует токен",
     httpTunnelNavicatScriptHelp: "Посмотреть, как получить официальный PHP-скрипт",
@@ -2515,6 +2520,7 @@ export default withEnglishFallback({
       selectAll: "Выбрать всё",
       addSnippet: "Добавить сниппет",
       executeScriptFromHere: "Выполнить SQL-скрипт отсюда",
+      compareWithClipboard: "Сравнить с буфером обмена",
     },
     delimitedList: {
       title: "Преобразовать в список с разделителями",
@@ -2586,6 +2592,17 @@ export default withEnglishFallback({
     fullscreenResultsPane: "Показать результаты на весь экран",
     exitFullscreenResultsPane: "Выйти из полноэкранного режима результатов",
     executeScriptBoundaryMismatch: "Этот фрагмент зависит от предыдущего SQL-разделителя или границы пакета. Начните выполнение со строки с разделителем или выделите весь скрипт для выполнения.",
+    clipboardCompare: {
+      title: "Сравнить с буфером обмена",
+      editor: "Редактор",
+      selection: "Выделение",
+      clipboard: "Буфер обмена",
+      copyEditor: "Копировать содержимое редактора",
+      copySelection: "Копировать выделенное",
+      copyClipboard: "Копировать содержимое буфера обмена",
+      copied: "Скопировано",
+      clipboardEmpty: "Буфер обмена пуст.",
+    },
   },
   tabs: {
     sql: "SQL",
@@ -3913,6 +3930,8 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "Очистить сохраненные условия по умолчанию",
     tableQueryDefaultsSaveFailed: "Не удалось сохранить условия по умолчанию для этой таблицы.",
     copyExtractorReplaceInto: "Использовать REPLACE INTO (заменять исходную запись при конфликте ключа)",
+    filterBuilderLikePattern: "Соответствует шаблону LIKE",
+    filterBuilderNotLikePattern: "Не соответствует шаблону LIKE",
   },
   exportProgress: {
     recoveryTitle: "Удалить экспорт, завершение которого не подтверждено?",
@@ -4428,6 +4447,9 @@ export default withEnglishFallback({
     hualongSponsored: "$2 бесплатного кредита",
     hualongDescription:
       "🐉 Официальный ретранслятор моделей для активных ИИ-разработчиков! 100% подлинные модели серий Codex и Claude с проверяемой токен-биллинговой детализацией, корпоративными контрактами и выставлением счетов.\n🎉Зарегистрируйтесь с промокодом DBX&HUALONG и получите $2 бесплатного кредита!",
+    x6aiSponsored: "скидка 20%",
+    x6aiDescription:
+      "x6.ai подключает Claude, GPT, Gemini, Grok и более 100 популярных моделей, включая ведущие китайские, по одному ключу с гарантированной долей попаданий в кэш не ниже 91%. Клиент скачивается и входит в один клик без настройки; подписка от $5 в месяц, поддерживаются Alipay, Visa и Mastercard.\n🎁 Зарегистрируйтесь по этой ссылке и получите купоны на скидку 20% и 10%.",
     astraflowDescription: "AstraFlow от UCloud предоставляет доступ к более чем 200 популярным моделям ИИ с одним API-ключом и совместим с API OpenAI.\n🎁 50 юаней бесплатного кредита — [получить сейчас](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "50 юаней бесплатного кредита",
     packyapiSponsored: "$1 бесплатного кредита",
@@ -9213,7 +9235,7 @@ export default withEnglishFallback({
     title: "Опасная операция",
     message: "Этот оператор SQL может необратимо изменить или удалить данные. Вы уверены, что хотите его выполнить?",
     redisCommandMessage: "Эта команда Redis может изменить данные и не может быть отменена автоматически. Продолжить?",
-    suppressFuturePrompts: "Больше не спрашивать об опасном SQL",
+    suppressFuturePrompts: "Больше не спрашивать об опасном SQL (все подключения)",
     wrapLines: "Переключить перенос строк",
     copyFullText: "Копировать весь текст",
     previewTruncated: "Предпросмотр обрезан: пропущено символов — {characters}, строк — {lines}. При копировании текст будет полным.",

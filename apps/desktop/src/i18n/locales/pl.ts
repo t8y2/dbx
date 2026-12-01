@@ -3699,6 +3699,9 @@ export default withEnglishFallback({
     hualongSponsored: "2 $ darmowego kredytu",
     hualongDescription:
       "    Oficjalny przekaźnik modeli dla zaawansowanych programistów AI! W 100% autentyczne serie Codex i Claude z weryfikowalnym rozliczaniem na poziomie tokenów, umowami korporacyjnymi i fakturami.\n Zarejestruj się z kodem promocyjnym DBX&HUALONG, aby otrzymać 2 $ darmowego kredytu!",
+    x6aiSponsored: "kupon -20%",
+    x6aiDescription:
+      "x6.ai łączy Claude, GPT, Gemini, Grok i ponad 100 popularnych modeli, w tym wiodące modele chińskie, jednym kluczem, z gwarantowanym współczynnikiem trafień w pamięć podręczną na poziomie co najmniej 91%. Klient pobiera się i loguje jednym kliknięciem, bez konfiguracji; abonament od 5 USD miesięcznie, obsługa Alipay, Visa i Mastercard.\n🎁 Zarejestruj się przez ten link i odbierz kupony -20% oraz -10%.",
     astraflowDescription: "AstraFlow firmy UCloud udostępnia ponad 200 popularnych modeli AI za pomocą jednego klucza API zgodnego z OpenAI API.",
     astraflowSponsored: "¥50 bezpłatnych środków",
     visitPartner: "Odwiedź stronę partnera",
@@ -7161,7 +7164,7 @@ export default withEnglishFallback({
     title: "Aktualizacja zabezpieczeń danych",
     message: "Ta instrukcja SQL może nieodwracalnie zmodyfikować lub usunąć dane. Czy na pewno chcesz ją wykonać?",
     redisCommandMessage: "To polecenie Redis może zmodyfikować dane i nie można go automatycznie cofnąć. Kontynuować?",
-    suppressFuturePrompts: "Nie pytaj ponownie o niebezpieczny kod SQL",
+    suppressFuturePrompts: "Nie pytaj ponownie o niebezpieczny kod SQL (wszystkie połączenia)",
     wrapLines: "Przełącz zawijanie wierszy",
     copyFullText: "Kopiuj pełny tekst",
     previewTruncated: "Podgląd skrócony: pominięto {characters} znaków w {lines} wierszach. Kopiowanie obejmuje pełną treść.",

@@ -1690,6 +1690,8 @@ export default withEnglishFallback({
     spannerHostHint: "Google Cloud に接続する場合はホストを空にします。ローカルエミュレータではホストに localhost、ポートに 9010 を指定するだけでよく、ループバックホストでは平文 gRPC が自動的に有効になります。",
     spannerCredentialsHint: "認証には Application Default Credentials を使用します。サービスアカウントキーファイルを使う場合は、URL パラメーターに credentials=/path/key.json を追加してください。",
     spannerFieldsRequired: "Cloud Spanner のプロジェクト、インスタンス、データベースは必須です。",
+    cnosdbTenant: "CnosDB テナント",
+    cnosdbTenantHint: "マルチテナントの分離名前空間であり、ログインユーザー名ではありません。省略可。オープンソース環境では既定値は cnosdb です。",
     gbaseServer: "GBASEDBTSERVER",
     gbaseServerHint: "サーバー側の DBSERVERNAME または DBSERVERALIASES と一致させる必要があります。",
     gbaseServerMismatch: "GBase 8s の接続に失敗しました。GBASEDBTSERVER がサーバー側の DBSERVERNAME または DBSERVERALIASES と一致していません。接続設定に実際のサーバー名を入力してください。",
@@ -2461,6 +2463,9 @@ export default withEnglishFallback({
     httpTunnelProtocol: "トンネルプロトコル",
     httpTunnelProtocolDbx: "DBX TCP スクリプト",
     httpTunnelProtocolNavicat: "Navicat MySQL HTTP",
+    httpTunnelProtocolSqlyog: "SQLyog MySQL HTTP",
+    httpTunnelSqlyogHint:
+      "MySQL only. Uses the SQLyog HTTP tunnel script (SQLyogTunnel.php / tunnel.php) already deployed on a PHP server; enter its full URL. The script opens a new MySQL connection for every statement, so transactions, temporary tables and session variables are not supported. MySQL SSL and other tunnel layers are not supported.",
     httpTunnelNavicatHint:
       "MySQL のみ対応。Navicat のインストール先から ntunnel_mysql.php を取得し、PHP サーバーにアップロードして、その完全な URL を入力してください。HTTP と HTTPS に対応しています。HTTP では認証情報と SQL が平文で送信されるため、信頼できるプライベートネットワークでのみ使用してください。サーバーがリダイレクトする場合は最終的な HTTPS URL を入力してください。MySQL SSL や他のトンネルとの併用には対応していません。",
     httpTunnelNavicatNoToken: "Navicat プロトコルでは Token を使用しません",
@@ -2766,6 +2771,7 @@ export default withEnglishFallback({
       convertNamingStyle: "命名スタイルの切り替え",
       addSnippet: "スニペットを追加",
       executeScriptFromHere: "ここから SQL スクリプトを実行",
+      compareWithClipboard: "クリップボードと比較",
     },
     bookmarks: {
       workspaceTitle: "ブックマーク",
@@ -2846,6 +2852,17 @@ export default withEnglishFallback({
     fullscreenResultsPane: "結果を全画面表示",
     exitFullscreenResultsPane: "結果の全画面表示を終了",
     executeScriptBoundaryMismatch: "この位置は前の SQL 区切り文字またはバッチ境界に依存しています。区切り文字のある行から実行するか、スクリプト全体を選択して実行してください。",
+    clipboardCompare: {
+      title: "クリップボードと比較",
+      editor: "エディター",
+      selection: "選択内容",
+      clipboard: "クリップボード",
+      copyEditor: "エディターの内容をコピー",
+      copySelection: "選択内容をコピー",
+      copyClipboard: "クリップボードの内容をコピー",
+      copied: "コピーしました",
+      clipboardEmpty: "クリップボードは空です。",
+    },
   },
   tabs: {
     sqlTruncatedOnRestore: "{count} 個のタブで SQL がセッション復元の上限を超えたため、先頭部分のみ保持されました。全文は以下に保存されました:\n{detail}",
@@ -4133,6 +4150,8 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "保存済みの既定条件をクリア",
     tableQueryDefaultsSaveFailed: "このテーブルの既定条件を保存できません。",
     copyExtractorReplaceInto: "REPLACE INTO を使用（キー衝突時に元のレコードを置換）",
+    filterBuilderLikePattern: "LIKE パターンに一致",
+    filterBuilderNotLikePattern: "LIKE パターンに一致しない",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",
@@ -4652,6 +4671,9 @@ export default withEnglishFallback({
     partnerProviders: "優良スポンサー",
     hualongSponsored: "$2相当の無料クレジット",
     hualongDescription: "🐉 ヘビーなAI開発者のための公式直結リレー！Codex/Claudeシリーズは100%公式ソース、トークン単位の明細検証、法人契約・請求書対応。\n🎉プロモコード DBX&HUALONG で登録すると$2クレジット進呈！",
+    x6aiSponsored: "20%オフクーポン",
+    x6aiDescription:
+      "x6.ai は、1 つのキーで Claude、GPT、Gemini、Grok などの 100 以上のモデル（中国の主要モデルを含む）に接続でき、キャッシュヒット率は最低 91% を保証します。クライアントはワンクリックでダウンロード・ログインでき、設定は不要です。月額 $5 からで、Alipay、Visa、Mastercard に対応しています。\n🎁 専用リンクから登録すると、20% オフと 10% オフのクーポンがもらえます。",
     astraflowDescription: "UCloud の AstraFlow は、1 つの API キーで 200 以上の主要 AI モデルを利用できる、OpenAI API 互換のプラットフォームです。\n🎁 50元無料クレジット、[今すぐ受け取る](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)！",
     astraflowSponsored: "50元無料クレジット",
     packyapiSponsored: "$1相当の無料クレジット",
@@ -8183,7 +8205,7 @@ export default withEnglishFallback({
     title: "危険な操作",
     message: "このSQL文はデータを不可逆的に変更または削除する可能性があります。実行してもよろしいですか？",
     redisCommandMessage: "このRedisコマンドはデータを変更する可能性があり、自動的には元に戻せません。続行しますか？",
-    suppressFuturePrompts: "危険なSQLの確認を今後表示しない",
+    suppressFuturePrompts: "危険なSQLの確認を今後表示しない（すべての接続）",
     wrapLines: "折り返し表示を切り替え",
     copyFullText: "全文をコピー",
     previewTruncated: "プレビューを省略しました: {lines} 行、{characters} 文字を省略。コピーには全文が含まれます。",

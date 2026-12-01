@@ -61,3 +61,18 @@ execution is needed.
 7. Verify two files named `test.sql` in different folders keep separate marks.
 
 User bookmark restoration evidence belongs outside the public repository.
+
+## Native desktop interaction evidence
+
+![SQL bookmarks survive close/reopen, follow an external edit, and remain cleared after restart](assets/sql-bookmarks-desktop.gif)
+
+This GIF sequences actual Windows desktop checkpoints; application restarts and
+setup pauses are omitted. It uses build `99c41c5d`
+(`0.6.76+bookmarks.20261201.1`), an isolated profile with no connections, and a
+synthetic SQL file. No SQL was executed. The later truncated-preview fix is
+covered by the automated regressions above, not by this older build's capture.
+
+1. Open the file and add bookmarks on lines 2 and 3.
+2. Close the SQL tab; quit DBX, restart and reopen the file. Both marks return.
+3. Close the tab and quit; insert a line outside DBX. Reopen: marks move to 3 and 4.
+4. Explicitly clear both marks, close the tab, quit and restart. Reopen: no marks.

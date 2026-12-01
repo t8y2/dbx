@@ -2174,6 +2174,10 @@ function columnIndexTitle(column: EditableStructureColumn): string {
     .join("\n");
 }
 
+function displayColumnNameWithInvisibleCharacters(name: string): string {
+  return name.replace(/[\p{Cc}\u00a0\u00ad\u200b-\u200f\u2028-\u202f\u2060-\u2064\u2066-\u2069\ufeff]/gu, (character) => "\\u" + character.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
+}
+
 function structureColumnClipboardValue(column: EditableStructureColumn, key: string): string {
   switch (key) {
     case "name":
@@ -9077,7 +9081,19 @@ watch(
                           </div>
                         </td>
                         <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[column.name, columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
-                          <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @blur="commitColumnNameInput(column)" />
+                          <div class="flex min-w-0 items-center gap-1">
+                            <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @blur="commitColumnNameInput(column)" />
+                            <span
+                              v-if="displayColumnNameWithInvisibleCharacters(column.name) !== column.name"
+                              class="inline-flex shrink-0 cursor-help text-warning"
+                              role="img"
+                              :aria-label="t('structureEditor.columnName') + ' ' + displayColumnNameWithInvisibleCharacters(column.name)"
+                              :title="displayColumnNameWithInvisibleCharacters(column.name)"
+                              data-column-name-invisible-characters
+                            >
+                              <AlertTriangle :class="structureIconClass" aria-hidden="true" />
+                            </span>
+                          </div>
                         </td>
                         <td :class="[structureCellClass, 'structure-column-data-type', structureDataTypeToneClass(column.dataType), structureColumnSelectionClass('type')]" :title="gaussdbMDataTypeDisplayName(column.dataType) || undefined">
                           <SearchableSelect

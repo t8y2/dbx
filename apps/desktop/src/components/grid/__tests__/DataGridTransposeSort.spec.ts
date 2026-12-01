@@ -9,10 +9,21 @@ import type { QueryResult } from "@/types/database";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const exportMarkdown = vi.hoisted(() => vi.fn(async (_path: string, _columns: string[], _rows: unknown[][], _transposed?: TransposedMarkdownLabels) => undefined));
+const savedMarkdown = vi.hoisted(() => ({ content: "" }));
+const saveTextFile = vi.hoisted(() =>
+  vi.fn(async (content: string) => {
+    savedMarkdown.content = content;
+    return true;
+  }),
+);
 vi.mock("@/lib/backend/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/backend/api")>()),
   exportQueryResultMarkdown: exportMarkdown,
   saveEditorSettings: vi.fn(async () => undefined),
+}));
+vi.mock("@/lib/export/saveTextFile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/export/saveTextFile")>()),
+  saveTextFile,
 }));
 
 vi.mock("vue-virtual-scroller", async () => {
@@ -137,7 +148,36 @@ async function openTranspose(host: HTMLElement, selectedRows = 1) {
   await settle();
 }
 
-async function exportSelectedMarkdown(host: HTMLElement) {
+function parseMarkdownTable(markdown: string): string[][] {
+  return markdown
+    .trim()
+    .split("\n")
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^\|/, "")
+        .replace(/\|$/, "")
+        .split(" | ")
+        .map((cell) => cell.trim()),
+    );
+}
+
+async function exportAllMarkdown(host: HTMLElement): Promise<string[][]> {
+  const trigger = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.getAttribute("aria-label") === i18n.global.t("grid.export"));
+  if (!trigger) throw new Error("Export menu trigger not found");
+  trigger.click();
+  await settle();
+  const allRowsLabels = [i18n.global.t("grid.exportMarkdown"), i18n.global.t("grid.exportCurrentResultMarkdown")];
+  const allRows = [...document.querySelectorAll<HTMLButtonElement>("[data-export-menu-grid] button")].find((button) => allRowsLabels.includes(button.getAttribute("aria-label") ?? ""));
+  expect(allRows, "The real export menu must offer Markdown for the whole view").toBeDefined();
+  allRows!.click();
+  await vi.waitFor(() => expect(document.querySelector("[data-markdown-transpose-confirm]")).not.toBeNull());
+  document.querySelector<HTMLButtonElement>("[data-markdown-transpose-confirm]")!.click();
+  await vi.waitFor(() => expect(saveTextFile).toHaveBeenCalledOnce());
+  return parseMarkdownTable(savedMarkdown.content);
+}
+
+async function exportSelectedMarkdown(host: HTMLElement): Promise<string[][]> {
   const trigger = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.getAttribute("aria-label") === i18n.global.t("grid.export"));
   if (!trigger) throw new Error("Export menu trigger not found");
   trigger.click();
@@ -145,8 +185,10 @@ async function exportSelectedMarkdown(host: HTMLElement) {
   const selected = [...document.querySelectorAll<HTMLButtonElement>("[data-export-menu-grid] button")].find((button) => button.getAttribute("aria-label") === i18n.global.t("grid.exportSelectedRowsMarkdown"));
   expect(selected, "The real export menu must offer selected-row Markdown").toBeDefined();
   selected!.click();
-  await vi.waitFor(() => expect(exportMarkdown).toHaveBeenCalledOnce());
-  return exportMarkdown.mock.calls[0]!;
+  await vi.waitFor(() => expect(document.querySelector("[data-markdown-transpose-confirm]")).not.toBeNull());
+  document.querySelector<HTMLButtonElement>("[data-markdown-transpose-confirm]")!.click();
+  await vi.waitFor(() => expect(saveTextFile).toHaveBeenCalledOnce());
+  return parseMarkdownTable(savedMarkdown.content);
 }
 
 afterEach(() => {
@@ -155,6 +197,8 @@ afterEach(() => {
     host.remove();
   }
   exportMarkdown.mockClear();
+  saveTextFile.mockClear();
+  savedMarkdown.content = "";
 });
 
 describe("DataGrid transpose sorting", () => {
@@ -165,11 +209,10 @@ describe("DataGrid transpose sorting", () => {
     await openTranspose(host);
     expect(host.querySelector("[data-grid-transpose-header]")).not.toBeNull();
 
-    const [path, headers, rows, transposed] = await exportSelectedMarkdown(host);
-    expect(path).toMatch(/\.md$/);
-    expect(headers).toEqual(["zeta", "alpha"]);
-    expect(rows).toEqual([["b", "10"]]);
-    expect(transposed).toEqual({ field: i18n.global.t("common.column"), data: i18n.global.t("settings.dataTab") });
+    const rows = await exportSelectedMarkdown(host);
+    expect(rows[0]).toEqual([i18n.global.t("grid.markdownTransposeField"), i18n.global.t("grid.markdownTransposeComment"), i18n.global.t("grid.markdownTransposeData")]);
+    expect(rows[2]).toEqual(["zeta", "Display name with a long comment", "b"]);
+    expect(rows[3]).toEqual(["alpha", "Score", "10"]);
   });
 
   it("exports only selected transpose records into separate Markdown value columns", async () => {
@@ -177,13 +220,10 @@ describe("DataGrid transpose sorting", () => {
     await settle();
     await openTranspose(host, 2);
 
-    const [, headers, rows, transposed] = await exportSelectedMarkdown(host);
-    expect(headers).toEqual(["zeta", "alpha"]);
-    expect(rows).toEqual([
-      ["b", "10"],
-      ["a", null],
-    ]);
-    expect(transposed).toEqual({ field: i18n.global.t("common.column"), data: i18n.global.t("settings.dataTab") });
+    const rows = await exportSelectedMarkdown(host);
+    expect(rows[0]).toEqual([i18n.global.t("grid.markdownTransposeField"), i18n.global.t("grid.markdownTransposeComment"), `${i18n.global.t("grid.markdownTransposeData")} 1`, `${i18n.global.t("grid.markdownTransposeData")} 2`]);
+    expect(rows[2]).toEqual(["zeta", "Display name with a long comment", "b", "a"]);
+    expect(rows[3]).toEqual(["alpha", "Score", "10", "NULL"]);
   });
 
   it("keeps selected-row Markdown in the normal table orientation outside transpose mode", async () => {
@@ -194,10 +234,27 @@ describe("DataGrid transpose sorting", () => {
     window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, button: 0 }));
     await settle();
 
-    const [, headers, rows] = await exportSelectedMarkdown(host);
+    const trigger = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.getAttribute("aria-label") === i18n.global.t("grid.export"));
+    trigger!.click();
+    await settle();
+    const selected = [...document.querySelectorAll<HTMLButtonElement>("[data-export-menu-grid] button")].find((button) => button.getAttribute("aria-label") === i18n.global.t("grid.exportSelectedRowsMarkdown"));
+    selected!.click();
+    await vi.waitFor(() => expect(exportMarkdown).toHaveBeenCalledOnce());
+    const [, headers, rows] = exportMarkdown.mock.calls[0]!;
     expect(headers).toEqual(["zeta", "alpha"]);
     expect(rows).toEqual([["b", "10"]]);
     expect(exportMarkdown.mock.calls[0]).toHaveLength(3);
+  });
+
+  it("exports the whole transpose view as transposed Markdown from the all-rows menu entry", async () => {
+    const { host } = mountGrid("results");
+    await settle();
+    await openTranspose(host, 2);
+
+    const rows = await exportAllMarkdown(host);
+    expect(rows[0]).toEqual([i18n.global.t("grid.markdownTransposeField"), i18n.global.t("grid.markdownTransposeComment"), `${i18n.global.t("grid.markdownTransposeData")} 1`, `${i18n.global.t("grid.markdownTransposeData")} 2`, `${i18n.global.t("grid.markdownTransposeData")} 3`]);
+    expect(rows[2]).toEqual(["zeta", "Display name with a long comment", "b", "a", "c"]);
+    expect(rows[3]).toEqual(["alpha", "Score", "10", "NULL", "2"]);
   });
 
   it("follows the displayed field sort when exporting transposed Markdown", async () => {
@@ -208,9 +265,9 @@ describe("DataGrid transpose sorting", () => {
     await settle();
     expect(transposeFieldNames(host)).toEqual(["alpha", "zeta"]);
 
-    const [, headers, rows] = await exportSelectedMarkdown(host);
-    expect(headers).toEqual(["alpha", "zeta"]);
-    expect(rows).toEqual([["10", "b"]]);
+    const rows = await exportSelectedMarkdown(host);
+    expect(rows[2]).toEqual(["alpha", "Score", "10"]);
+    expect(rows[3]).toEqual(["zeta", "Display name with a long comment", "b"]);
   });
 
   it("keeps repeated field names paired with their values after hiding, reordering and sorting", async () => {
@@ -226,9 +283,10 @@ describe("DataGrid transpose sorting", () => {
     expect(transposeFieldNames(host)).toEqual(["alpha", "alpha", "zeta"]);
     expect([...host.querySelectorAll<HTMLElement>("[data-grid-transpose-column-index]")].map((field) => field.dataset.gridTransposeColumnIndex)).toEqual(["2", "1", "0"]);
 
-    const [, headers, rows] = await exportSelectedMarkdown(host);
-    expect(headers).toEqual(["alpha", "alpha", "zeta"]);
-    expect(rows).toEqual([["second", "first", "b"]]);
+    const rows = await exportSelectedMarkdown(host);
+    expect(rows[2]).toEqual(["alpha", "Score", "second"]);
+    expect(rows[3]).toEqual(["alpha", "Score", "first"]);
+    expect(rows[4]).toEqual(["zeta", "Display name with a long comment", "b"]);
   });
 
   it.each(["table-data", "results"] as const)("moves all field metadata into an independent information column for %s", async (context) => {

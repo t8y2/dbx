@@ -60,6 +60,7 @@ import {
   type QueryDisplayStructure,
 } from "@/lib/sql/sqlAnalysis";
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
+import { resolveResultColumnLineage, type LineageTableRef } from "@/lib/sql/columnLineage";
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
 import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
@@ -8122,6 +8123,70 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   /**
+   * Display-only fallback for queries the structural parsers reject (WITH,
+   * heavily derived sources). It maps each projected column back to a base
+   * column through the SQL text and reads comments from the tables the query
+   * actually touches. Only plain column references are mapped, so a computed
+   * column never inherits a base column comment.
+   */
+  async function resolveLineageColumnMetadata(tab: QueryTab, sql: string, executionDatabase: string, conn: ConnectionConfig | undefined, dbType: string): Promise<{ comments: Array<string | undefined>; typeLabels: Array<string | undefined> } | undefined> {
+    if (!tab.connectionId || !tab.result?.columns.length) return undefined;
+    const lineages = resolveResultColumnLineage(sql);
+    if (!lineages.length) return undefined;
+
+    const tableKey = (table: LineageTableRef) => [table.catalog ?? "", table.schema ?? "", table.tableName].join("\u0000").toLowerCase();
+    const tables = new Map<string, { table: LineageTableRef; ordinals: number[] }>();
+    lineages.forEach((lineage, ordinal) => {
+      if (!lineage) return;
+      const key = tableKey(lineage.table);
+      const entry = tables.get(key) ?? { table: lineage.table, ordinals: [] };
+      entry.ordinals.push(ordinal);
+      tables.set(key, entry);
+    });
+    if (tables.size === 0) return undefined;
+
+    const limiterScope = `${GROUPED_DISPLAY_LIMITER_SCOPE_PREFIX}${tab.connectionId}`;
+    const loaded = new Map<string, Array<{ name: string; comment?: string | null; data_type?: string | null }>>();
+    await Promise.all(
+      [...tables.entries()].map(async ([key, entry]) => {
+        const source: EditableQuerySource = {
+          key,
+          tableName: entry.table.tableName,
+          schema: entry.table.schema,
+          catalog: entry.table.catalog,
+          tableNameQuoted: entry.table.tableQuoted,
+          schemaQuoted: entry.table.schemaQuoted,
+          catalogQuoted: entry.table.catalogQuoted,
+        };
+        const target = resolveEditableSourceMetadataTarget(tab, { columns: [], schema: undefined, tableName: source.tableName, selectStar: false }, source, conn, dbType, executionDatabase);
+        const columns = await groupedDisplayMetadataLimiter.run(limiterScope, "query-lineage-columns", () => loadTableColumns(target.request));
+        loaded.set(key, columns.columns);
+      }),
+    );
+
+    const resultColumns = tab.result.columns;
+    const ordinalAligned = lineages.length === resultColumns.length;
+    const comments: Array<string | undefined> = new Array(resultColumns.length).fill(undefined);
+    const typeLabels: Array<string | undefined> = new Array(resultColumns.length).fill(undefined);
+    const claimed = new Set<number>();
+    lineages.forEach((lineage, ordinal) => {
+      if (!lineage) return;
+      const resultIndex = ordinalAligned ? ordinal : resultColumns.findIndex((name, index) => !claimed.has(index) && name.toLowerCase() === lineage.resultName.toLowerCase());
+      if (resultIndex < 0 || claimed.has(resultIndex)) return;
+      claimed.add(resultIndex);
+      const columns = loaded.get(tableKey(lineage.table)) ?? [];
+      const column = columns.find((candidate) => candidate.name.toLowerCase() === lineage.column.toLowerCase());
+      if (!column) return;
+      const comment = column.comment?.trim();
+      if (comment) comments[resultIndex] = comment;
+      const type = column.data_type?.trim();
+      if (type) typeLabels[resultIndex] = type;
+    });
+    if (!comments.some(Boolean)) return undefined;
+    return { comments, typeLabels };
+  }
+
+  /**
    * Resolve read-only query result columns by projection ordinal. All databases
    * use the mapping for comments. MySQL aggregation may additionally edit
    * direct columns from one uniquely identifiable base table.
@@ -8133,7 +8198,7 @@ export const useQueryStore = defineStore("query", () => {
     traceId: string | undefined,
     connection: ConnectionConfig | undefined,
     allowMysqlEditing = true,
-    readOnlyReason: "aggregation" | "complex-source" = "aggregation",
+    readOnlyReason: "aggregation" | "complex-source" | "cte" | "computed-columns" = "aggregation",
   ): Promise<QueryMetadataPatch | undefined> {
     if (tab.mode !== "query" || !tab.connectionId || !tab.result || !tab.result.columns.length) return undefined;
     const conn = connection ?? useConnectionStore().getConfig(tab.connectionId);
@@ -8145,7 +8210,20 @@ export const useQueryStore = defineStore("query", () => {
     let displayStructure: QueryDisplayStructure | undefined;
     if (!analysis) {
       displayStructure = analyzeQueryDisplayStructure(flattenedSql) ?? undefined;
-      if (!displayStructure) return undefined;
+      if (!displayStructure) {
+        // Structural parsing gave up (WITH, nested derived sources); fall back
+        // to the conservative column-lineage pass so comments still work.
+        const lineage = await resolveLineageColumnMetadata(tab, sql, executionDatabase, conn, dbType);
+        if (!lineage) return undefined;
+        return {
+          queryAnalysis: undefined,
+          querySourceColumns: undefined,
+          queryEditabilityReason: readOnlyReason,
+          tableMeta: undefined,
+          resultColumnComments: lineage.comments,
+          resultColumnTypeLabels: lineage.typeLabels,
+        };
+      }
       analysis = displayStructure.analysis;
     }
     const sources = editableQuerySources(analysis);
@@ -8283,11 +8361,15 @@ export const useQueryStore = defineStore("query", () => {
     // structurally parseable derived tables) skip comment loading entirely.
     const flattenedForGate = flattenSimpleDerivedTablesForDisplay(sql);
     if (hasUnparsedQuerySource(flattenedForGate) && !analyzeQueryDisplayStructure(flattenedForGate)) {
+      const gateConnection = connection ?? (tab.connectionId ? useConnectionStore().getConfig(tab.connectionId) : undefined);
+      const lineage = tab.connectionId ? await resolveLineageColumnMetadata(tab, sql, executionDatabase, gateConnection, gateConnection?.db_type || "") : undefined;
       return {
         queryAnalysis: undefined,
         querySourceColumns: undefined,
         queryEditabilityReason: "complex-source",
         tableMeta: undefined,
+        resultColumnComments: lineage?.comments,
+        resultColumnTypeLabels: lineage?.typeLabels,
       };
     }
     const editability = await api.analyzeEditableQueryEditability(sql);
@@ -8301,8 +8383,10 @@ export const useQueryStore = defineStore("query", () => {
       let displayPatch: QueryMetadataPatch | undefined;
       if (editability.reason === "aggregation") {
         displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection);
-      } else if (editability.reason === "complex-source") {
-        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection, false, "complex-source");
+      } else if (editability.reason === "complex-source" || editability.reason === "cte" || editability.reason === "computed-columns") {
+        // CTE / computed-column reports still have plain source columns worth
+        // describing; the display pass maps them and falls back to lineage.
+        displayPatch = await resolveQueryDisplayMetadata(tab, sql, executionDatabase, traceId, connection, false, editability.reason);
       }
       if (displayPatch) return displayPatch;
       return {

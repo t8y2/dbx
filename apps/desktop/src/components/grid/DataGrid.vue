@@ -7914,6 +7914,38 @@ function exportSelectedRowsMarkdown() {
   return exportMarkdown({ rowIds, columnIndexes, transposeRecords });
 }
 
+function transposeMarkdownFieldOrder(): number[] {
+  const positions = visibleColumns.value.map((_, index) => index);
+  const direction = transposeColumnSortDirection.value;
+  if (!direction) return positions;
+  return positions.slice().sort((left, right) => {
+    const result = (visibleColumns.value[left] ?? "").localeCompare(visibleColumns.value[right] ?? "", undefined, { sensitivity: "base" });
+    return direction === "asc" ? result : -result;
+  });
+}
+
+function transposeViewRowIds(): number[] {
+  return transposeScopeRecordIndexes.value.map((index) => displayItemAt(index)?.id).filter((id): id is number => typeof id === "number");
+}
+
+function exportMarkdownForTransposeView(scope: "view" | "selection") {
+  const rowIds = scope === "selection" ? affectedRowIds() : transposeViewRowIds();
+  if (rowIds.length === 0) return;
+  return exportTransposedMarkdown({ rowIds, fieldOrder: transposeMarkdownFieldOrder() });
+}
+
+function exportMarkdownMenuAction() {
+  return isTransposeMode.value ? exportMarkdownForTransposeView("view") : exportMarkdown();
+}
+
+function exportCurrentPageMarkdownMenuAction() {
+  return isTransposeMode.value ? exportMarkdownForTransposeView("view") : exportCurrentPageMarkdown();
+}
+
+function exportSelectedRowsMarkdownMenuAction() {
+  return isTransposeMode.value ? exportMarkdownForTransposeView("selection") : exportSelectedRowsMarkdown();
+}
+
 function exportSelectedRowsHtml() {
   const rowIds = affectedRowIds();
   if (rowIds.length === 0) return;
@@ -10427,6 +10459,7 @@ const {
   exportJson,
   exportCurrentPageJson,
   exportMarkdown,
+  exportTransposedMarkdown,
   exportCurrentPageMarkdown,
   exportHtml,
   exportCurrentPageHtml,
@@ -10948,7 +10981,7 @@ function selectExportMenuItem(value: string) {
     "page-xlsx": exportCurrentPageXlsx,
     "page-xlsx-with-sql": exportCurrentPageXlsxWithSql,
     "page-json": exportCurrentPageJson,
-    "page-markdown": exportCurrentPageMarkdown,
+    "page-markdown": exportCurrentPageMarkdownMenuAction,
     "page-html": exportCurrentPageHtml,
     "page-sql": exportCurrentPageSql,
     "page-txt": exportCurrentPageTxt,
@@ -10960,7 +10993,7 @@ function selectExportMenuItem(value: string) {
     "all-results-xlsx-single-sheet": exportAllResultsMergedXlsx,
     "all-results-xlsx-single-sheet-with-sql": exportAllResultsMergedXlsxWithSql,
     json: exportJson,
-    markdown: exportMarkdown,
+    markdown: exportMarkdownMenuAction,
     html: exportHtml,
     sql: exportSql,
     txt: exportTxt,
@@ -10968,7 +11001,7 @@ function selectExportMenuItem(value: string) {
     "selected-xlsx": exportSelectedRowsXlsx,
     "selected-xlsx-with-sql": exportSelectedRowsXlsxWithSql,
     "selected-json": exportSelectedRowsJson,
-    "selected-markdown": exportSelectedRowsMarkdown,
+    "selected-markdown": exportSelectedRowsMarkdownMenuAction,
     "selected-html": exportSelectedRowsHtml,
     "selected-sql": exportSelectedRowsSql,
     "selected-txt": exportSelectedRowsTxt,
@@ -15971,7 +16004,7 @@ function exportSubmenu(): ContextMenuItem {
     { label: t("grid.exportCsv"), action: exportCsv },
     { label: t("grid.exportXlsx"), action: exportXlsx },
     { label: t("grid.exportJson"), action: exportJson },
-    { label: t("grid.exportMarkdown"), action: exportMarkdown },
+    { label: t("grid.exportMarkdown"), action: exportMarkdownMenuAction },
     { label: t("grid.exportHtml"), action: exportHtml },
     { label: t("grid.exportSql"), action: exportSql },
     { label: t("grid.exportTxt"), action: exportTxt },
@@ -16004,7 +16037,7 @@ function exportSubmenu(): ContextMenuItem {
       },
       {
         label: t("grid.exportSelectedRowsMarkdown"),
-        action: exportSelectedRowsMarkdown,
+        action: exportSelectedRowsMarkdownMenuAction,
       },
       {
         label: t("grid.exportSelectedRowsHtml"),

@@ -82,7 +82,7 @@ function removeExactCondition(expression: string, target: string): RemovedCondit
   };
 }
 
-function unwrapOuterParentheses(expression: string): string {
+export function unwrapOuterParentheses(expression: string): string {
   if (!expression.startsWith("(") || !expression.endsWith(")")) return expression;
   let depth = 0;
   let quote: "'" | '"' | "`" | null = null;
@@ -327,11 +327,12 @@ function unwrapMatchingQuotes(text: string): string {
   return text;
 }
 
-function isNumericType(dataType: string): boolean {
-  return ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].some((part) => dataType.split(/[^a-z0-9]+/).includes(part));
+export function isNumericType(dataType: string): boolean {
+  const tokens = dataType.toLowerCase().split(/[^a-z0-9]+/);
+  return tokens.some((token) => /^(?:u?int|float)\d+$/.test(token) || ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].includes(token));
 }
 
-function isBooleanType(dataType: string, databaseType?: DatabaseType): boolean {
+export function isBooleanType(dataType: string, databaseType?: DatabaseType): boolean {
   return dataType.split(/[^a-z0-9]+/).some((part) => part === "bool" || part === "boolean" || (part === "bit" && databaseType !== "postgres"));
 }
 

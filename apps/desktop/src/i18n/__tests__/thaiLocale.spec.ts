@@ -32,6 +32,7 @@ describe("Thai locale", () => {
     expect(localeFromLanguageTag("th_TH")).toBe("th");
     expect(detectLocaleFromLanguages(["de-DE", "th-TH"])).toBe("th");
     expect(detectLocaleFromLanguages(["de-DE"])).toBe("en");
+    expect(detectLocaleFromLanguages(["fr-FR"])).toBe("fr");
     expect(LOCALE_OPTIONS).toContainEqual(expect.objectContaining({ value: "th", flag: "🇹🇭", label: "ภาษาไทย" }));
   });
 

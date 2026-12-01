@@ -5588,6 +5588,7 @@ export default withEnglishFallback({
     tableOperationCancelPending: "คำขอยกเลิกสำหรับ “{name}” ยังไม่ได้รับการยืนยัน — อาจยังทำงานบนฐานข้อมูล คุณลอง Cancel อีกครั้งหรือตรวจสอบภายหลังได้",
     dangerOperationAlreadyRunning: "ยังมี Operation อันตรายอีกอย่างกำลังทำงานอยู่ รอให้เสร็จหรือยกเลิกก่อนเริ่มรายการใหม่",
     objectDropRefreshFailed: "ลบ Objects แล้ว แต่รีเฟรช Sidebar ไม่สำเร็จ: {message}",
+    objectMutationRefreshFailed: "ใช้การเปลี่ยนแปลงแล้ว แต่รีเฟรช Sidebar ไม่สำเร็จ: {message}",
     duplicateNameTitle: "Clone เป็น Table ใหม่",
     duplicateNamePlaceholder: "ชื่อ Table ใหม่",
     copyView: "คัดลอกวิว",

@@ -5410,6 +5410,7 @@ export default withEnglishFallback({
     tableOperationCancelPending: "Запрос на отмену для «{name}» пока не подтверждён — возможно, операция всё ещё выполняется в базе данных. Попробуйте нажать «Отмена» ещё раз или проверьте позже.",
     dangerOperationAlreadyRunning: "Другая опасная операция всё ещё выполняется. Дождитесь её завершения или отмените её, прежде чем начинать новую.",
     objectDropRefreshFailed: "Объекты удалены, но не удалось обновить боковую панель: {message}",
+    objectMutationRefreshFailed: "Изменение применено, но не удалось обновить боковую панель: {message}",
     duplicateNameTitle: "Клонировать как новую таблицу",
     duplicateNamePlaceholder: "Имя новой таблицы",
     copyView: "Копировать представление",

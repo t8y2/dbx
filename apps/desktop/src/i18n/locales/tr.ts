@@ -4177,6 +4177,7 @@ export default withEnglishFallback({
     tableOperationCancelPending: '"{name}" için iptal isteği henüz onaylanmadı — işlem veritabanında hâlâ çalışıyor olabilir. Yeniden İptal\'i deneyebilir ya da birazdan tekrar bakabilirsiniz.',
     dangerOperationAlreadyRunning: "Tehlikeli başka bir işlem hâlâ çalışıyor. Yenisini başlatmadan önce bitmesini bekleyin veya iptal edin.",
     objectDropRefreshFailed: "Nesneler silindi, ancak kenar çubuğu yenilenemedi: {message}",
+    objectMutationRefreshFailed: "Değişiklik uygulandı, ancak kenar çubuğu yenilenemedi: {message}",
     duplicateNameTitle: "Yeni Tablo Olarak Çoğalt",
     duplicateNamePlaceholder: "Yeni tablo adı",
     copyView: "Görünümü kopyala",

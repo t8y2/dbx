@@ -250,7 +250,7 @@ export function useSidebarDatabaseSpecificMutationRuntime(options: SidebarDataba
           }
         } catch (error) {
           connectionStore.removeTreeNode(node.id);
-          toast(t("contextMenu.objectDropRefreshFailed", { message: translateBackendError(t, errorMessage(error)) }), { persistent: true });
+          toast(t("contextMenu.objectMutationRefreshFailed", { message: translateBackendError(t, errorMessage(error)) }), { persistent: true });
         }
       },
       onError: (error) => {
@@ -338,7 +338,7 @@ export function useSidebarDatabaseSpecificMutationRuntime(options: SidebarDataba
         try {
           await connectionStore.loadMongoCollections(connectionId, database);
         } catch (error) {
-          toast(t("contextMenu.objectDropRefreshFailed", { message: translateBackendError(t, errorMessage(error)) }), { persistent: true });
+          toast(t("contextMenu.objectMutationRefreshFailed", { message: translateBackendError(t, errorMessage(error)) }), { persistent: true });
         }
       },
       onError: (error) => {

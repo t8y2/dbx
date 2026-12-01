@@ -5720,6 +5720,7 @@ export default withEnglishFallback({
     tableOperationCancelPending: "「{name}」的取消请求尚未得到确认，该操作可能仍在数据库中执行。可以再次点击取消，或稍后再查看结果。",
     dangerOperationAlreadyRunning: "还有一个危险操作正在执行，请等待其完成或取消后再开始新的操作。",
     objectDropRefreshFailed: "对象已删除，但侧边栏刷新失败：{message}",
+    objectMutationRefreshFailed: "操作已生效，但侧边栏刷新失败：{message}",
     duplicateNameTitle: "克隆为新表",
     duplicateNamePlaceholder: "新表名",
     copyView: "复制视图",

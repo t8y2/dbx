@@ -4203,6 +4203,7 @@ export default withEnglishFallback({
     tableOperationCancelPending: '"{name}" üçün ləğv sorğusu hələ təsdiqlənməyib — əməliyyat verilənlər bazasında hələ də işləyir ola bilər. Ləğv et düyməsinə yenidən klikləyə və ya bir az sonra yoxlaya bilərsiniz.',
     dangerOperationAlreadyRunning: "Başqa təhlükəli əməliyyat hələ də işləyir. Yenisini başlamazdan əvvəl onun bitməsini gözləyin və ya onu ləğv edin.",
     objectDropRefreshFailed: "Obyektlər silindi, lakin yan paneli yeniləmək mümkün olmadı: {message}",
+    objectMutationRefreshFailed: "Dəyişiklik tətbiq edildi, lakin yan paneli yeniləmək mümkün olmadı: {message}",
     duplicateNameTitle: "Yeni cədvəl kimi klonla",
     duplicateNamePlaceholder: "Yeni cədvəlin adı",
     copyView: "Görünüşü kopyala",

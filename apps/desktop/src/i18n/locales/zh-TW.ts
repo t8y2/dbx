@@ -5219,6 +5219,7 @@ export default withEnglishFallback({
     tableOperationCancelPending: "「{name}」的取消請求尚未得到確認，該操作可能仍在資料庫中執行。可以再次點擊取消，或稍後再查看結果。",
     dangerOperationAlreadyRunning: "還有一個危險操作正在執行，請等待其完成或取消後再開始新的操作。",
     objectDropRefreshFailed: "物件已刪除，但側邊欄重新整理失敗：{message}",
+    objectMutationRefreshFailed: "操作已生效，但側邊欄重新整理失敗：{message}",
     duplicateNameTitle: "克隆為新資料表",
     duplicateNamePlaceholder: "新資料表名稱",
     copyView: "複製檢視",

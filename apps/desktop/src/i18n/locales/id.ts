@@ -4539,6 +4539,7 @@ export default withEnglishFallback({
     tableOperationCancelPending: 'Permintaan pembatalan untuk "{name}" belum dikonfirmasi — operasi mungkin masih berjalan di database. Anda dapat mencoba Batal lagi, atau periksa kembali sebentar lagi.',
     dangerOperationAlreadyRunning: "Operasi berbahaya lainnya masih berjalan. Tunggu hingga selesai atau batalkan sebelum memulai yang baru.",
     objectDropRefreshFailed: "Objek telah dihapus, tetapi penyegaran bilah sisi gagal: {message}",
+    objectMutationRefreshFailed: "Perubahan telah diterapkan, tetapi penyegaran bilah sisi gagal: {message}",
     duplicateNameTitle: "Klon sebagai Tabel Baru",
     duplicateNamePlaceholder: "Nama tabel baru",
     copyView: "Salin tampilan",

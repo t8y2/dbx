@@ -395,6 +395,23 @@ describe("MongoDB sidebar mutation runtime", () => {
     expect(mocks.toast).toHaveBeenCalledWith('contextMenu.createCollectionSuccess:{"name":"logs"}', 3000);
   });
 
+  it("keeps a completed creation successful when the sidebar refresh fails", async () => {
+    const node = mongoDatabaseNode();
+    const feature = runtime(node);
+    sidebarFormTarget.value = node;
+    mocks.loadMongoCollections.mockRejectedValueOnce(new Error("metadata unavailable"));
+
+    feature.prepareCreateMongoCollectionDialog();
+    createMongoCollectionName.value = "logs";
+    await feature.confirmCreateMongoCollection();
+
+    expect(mocks.mongoCreateCollection).toHaveBeenCalledWith("conn-1", "app", "logs");
+    expect(showCreateMongoCollectionDialog.value).toBe(false);
+    expect(mocks.toast).toHaveBeenCalledWith('contextMenu.createCollectionSuccess:{"name":"logs"}', 3000);
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("contextMenu.objectMutationRefreshFailed"), { persistent: true });
+    expect(mocks.toast).not.toHaveBeenCalledWith(expect.stringContaining("contextMenu.objectDropRefreshFailed"), { persistent: true });
+  });
+
   it("keeps the dialog open with the backend error when creation fails", async () => {
     const node = mongoDatabaseNode();
     const feature = runtime(node);

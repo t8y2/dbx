@@ -4586,6 +4586,7 @@ export default withEnglishFallback({
     tableOperationCancelPending: "Żądanie anulowania dla „{name}” nie zostało jeszcze potwierdzone — może nadal trwać w bazie. Możesz ponowić próbę anulowania lub sprawdzić ponownie za chwilę.",
     dangerOperationAlreadyRunning: "Inna niebezpieczna operacja jest w toku. Poczekaj na jej zakończenie lub anuluj ją przed rozpoczęciem nowej.",
     objectDropRefreshFailed: "Obiekty zostały usunięte, ale odświeżanie paska bocznego nie powiodło się: {message}",
+    objectMutationRefreshFailed: "Zmiana została zastosowana, ale odświeżanie paska bocznego nie powiodło się: {message}",
     duplicateNameTitle: "Sklonuj jako nową tabelę",
     duplicateNamePlaceholder: "Nazwa nowej tabeli",
     copyView: "Kopiuj widok",

@@ -95,7 +95,7 @@ import { nextRedisCommandDb } from "@/lib/redis/redisCommandSession";
 import { isRedisMutatingCommand } from "@/lib/redis/redisCommandTable";
 import { extractGraphCells, graphResultRows, mergeGraphResults } from "@/lib/graph/graphResult";
 import { formatRedisConsoleValue } from "@/lib/redis/redisValuePresentation";
-import { usesAgentCursorForQuery, usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
+import { usesAgentCursorForQuery, usesAgentCursorForTableData, supportsStreamingTableExport } from "@/lib/database/databaseDriverManifest";
 import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
 import { canInsertTableRows, canUseKeylessRowPredicate, DBX_ROWID_COLUMN, isViewTableType, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
 import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupported, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
@@ -11773,7 +11773,8 @@ export const useQueryStore = defineStore("query", () => {
       let offset = 0;
       const clientSessionId = capture?.clientSessionId ?? tabClientSessionId(tab, "export");
       const exportExecutionId = uuid();
-      const useAgentCursor = usesAgentCursorForTableData(conn?.db_type, conn?.driver_profile);
+      const useAgentCursor = usesAgentCursorForTableData(conn?.db_type, conn?.driver_profile)
+        || (settings.tableExportStreamingEnabled && supportsStreamingTableExport(conn?.db_type));
       let sessionId: string | undefined;
 
       try {

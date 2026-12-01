@@ -7,11 +7,12 @@ import { useExportTracker, type ExportTask } from "@/composables/useExportTracke
 import { useToast } from "@/composables/useToast";
 import type { useConnectionStore } from "@/stores/connectionStore";
 import type { useSettingsStore } from "@/stores/settingsStore";
-import type { ColumnInfo, ObjectSourceKind, TreeNode, TreeNodeType } from "@/types/database";
+import type { ColumnInfo, DatabaseType, ObjectSourceKind, TreeNode, TreeNodeType } from "@/types/database";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { supportsStreamingTableExport } from "@/lib/database/databaseDriverManifest";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
 import { promptExportSavePath } from "@/lib/export/exportPath";
@@ -413,7 +414,8 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
       const read: NonNullable<ExportTableDataOptions["operation"]>["read"] = operation?.read ?? (<T>(request: () => Promise<T>) => request());
       const connectionType = operation ? target.connectionType : config!.db_type;
       const queryColumns = connectionType === "neo4j" ? (await read(() => api.getColumns(connectionId, database, target.metadataSchema, target.tableName, target.catalog))).map((column) => column.name) : undefined;
-      const useAgentCursor = connectionType === "cassandra";
+      const useAgentCursor = connectionType === "cassandra"
+        || (settingsStore.editorSettings.tableExportStreamingEnabled && supportsStreamingTableExport(connectionType as DatabaseType));
       const clientSessionId = useAgentCursor ? `table-export:${uuid()}` : undefined;
       const result = await fetchTableDataForExport({
         databaseType: target.databaseType,

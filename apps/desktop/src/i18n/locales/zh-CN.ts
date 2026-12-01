@@ -11533,6 +11533,8 @@ export default withEnglishFallback({
     exportRowLimitUnlimited: "无限制",
     queryExportKeysetOptimizationEnabled: "尝试 keyset 优化",
     queryExportKeysetOptimizationEnabledDescription: "仅对可安全识别的单表查询生效，复杂查询会自动回退。",
+    tableExportStreamingEnabled: "流式导出（实验性）",
+    tableExportStreamingEnabledDescription: "导出结果集时只执行一次查询，并在服务端游标中分批取数，避免按页重复执行 SQL，大数据量更快。目前仅对瀚高（HighGo）生效；如遇异常可关闭此开关，恢复原有方式。",
     preferredExportPath: "首选导出路径",
     preferredExportPathDescription: "设置数据导出的默认保存目录。留空时将自动使用上次导出的路径。",
     preferredExportPathPlaceholder: "未设置（自动使用上次导出路径）",

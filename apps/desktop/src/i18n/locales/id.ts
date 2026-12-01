@@ -8955,6 +8955,8 @@ export default withEnglishFallback({
     dataGridCellDetailButtonVisibleDescription: "Tampilkan tombol detail sel saat kursor diarahkan ke suatu sel.",
     dataGridCellDetailDialogDefault: "Buka detail sel dalam dialog secara default",
     dataGridCellDetailDialogDefaultDescription: "Buka detail sel dalam dialog modal secara default daripada di panel samping atau bawah.",
+    cellDetailPanelEnabled: "Panel detail sel",
+    cellDetailPanelEnabledDescription: "Saat dimatikan, panel detail sel yang tersemat tidak lagi terbuka; tombol detail dan menu konteks menampilkan dialog sebagai gantinya.",
     dataGridCrosshairHighlight: "Sorot baris & kolom crosshair",
     dataGridCrosshairHighlightDescription: "Jika diaktifkan, sorot secara samar seluruh baris dan kolom dari sel aktif (seperti Excel). Sel yang difokuskan tetap mempertahankan gaya terpilihnya.",
     dataGridCrosshairRowBg: "Warna sorot baris",

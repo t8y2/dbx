@@ -498,3 +498,15 @@ function previewText(text: string): string {
 export function resolveCellDetailOpenTarget(panelEnabled: boolean, dialogDefault: boolean): "panel" | "dialog" {
   return panelEnabled && !dialogDefault ? "panel" : "dialog";
 }
+
+/**
+ * What the detail dialog's "edit value" action does (#15365 review).
+ *
+ * With the panel available it keeps the historical behaviour: dock the panel on
+ * the cell and enter its editor. With the panel switched off the dialog is the
+ * only detail surface, so the action dismisses the dialog and edits the cell in
+ * place — it must never bring back the panel the user disabled.
+ */
+export function resolveDialogEditTarget(panelEnabled: boolean): "panel" | "inline" {
+  return panelEnabled ? "panel" : "inline";
+}

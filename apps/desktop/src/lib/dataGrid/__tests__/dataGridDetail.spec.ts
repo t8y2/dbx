@@ -13,6 +13,7 @@ import {
   dataGridRowDetailPreviewFields,
   dataGridRowDetailTsv,
   resolveCellDetailOpenTarget,
+  resolveDialogEditTarget,
   DATA_GRID_JSON_COMMENT_GAP,
   type DataGridColumnDetail,
   type DataGridRowDetail,
@@ -377,5 +378,16 @@ describe("resolveCellDetailOpenTarget (#15365)", () => {
   it("routes to the dialog while the panel switch is off, regardless of the dialog preference", () => {
     expect(resolveCellDetailOpenTarget(false, false)).toBe("dialog");
     expect(resolveCellDetailOpenTarget(false, true)).toBe("dialog");
+  });
+
+  // #15398 review (eryajf): the dialog's "edit value" used to dock the panel
+  // unconditionally, so switching the panel off and then editing still brought it
+  // back. Both polarities are pinned here so neither branch can silently flip.
+  it("keeps the dialog's edit action docking the panel while the panel is enabled", () => {
+    expect(resolveDialogEditTarget(true)).toBe("panel");
+  });
+
+  it("edits in place instead of reviving the disabled panel", () => {
+    expect(resolveDialogEditTarget(false)).toBe("inline");
   });
 });

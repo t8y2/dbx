@@ -9377,6 +9377,8 @@ export default withEnglishFallback({
     dataGridCellDetailButtonVisibleDescription: "Pokazuj przycisk szczegółów komórki po najechaniu na nią kursorem.",
     dataGridCellDetailDialogDefault: "Domyślnie otwieraj szczegóły komórki w oknie dialogowym",
     dataGridCellDetailDialogDefaultDescription: "Domyślnie otwieraj szczegóły komórki w oknie modalnym zamiast w panelu bocznym lub dolnym.",
+    cellDetailPanelEnabled: "Panel szczegółów komórki",
+    cellDetailPanelEnabledDescription: "Po wyłączeniu zadokowany panel szczegółów komórki nie otwiera się; przyciski szczegółów i menu kontekstowe pokazują okno dialogowe.",
     dataGridCrosshairHighlight: "Krzyżowe podświetlanie wiersza i kolumny",
     dataGridCrosshairHighlightDescription: "Gdy włączone, delikatnie podświetlaj cały wiersz i kolumnę aktywnej komórki (jak w Excelu). Aktywna komórka zachowuje swój styl zaznaczenia.",
     dataGridCrosshairRowBg: "Kolor podświetlenia wiersza",

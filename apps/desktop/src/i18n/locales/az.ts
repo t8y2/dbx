@@ -8192,6 +8192,8 @@ export default withEnglishFallback({
     dataGridCellDetailButtonVisibleDescription: "Kursor xananın üzərinə gətirildikdə xana təfərrüatları düyməsini göstər.",
     dataGridCellDetailDialogDefault: "Xana təfərrüatlarını standart olaraq dialoq pəncərəsində aç",
     dataGridCellDetailDialogDefaultDescription: "Xana təfərrüatları düyməsinə kliklədikdə yan və ya aşağı panel yerinə standart olaraq modal dialoq pəncərəsində açır.",
+    cellDetailPanelEnabled: "Xana təfərrüatları paneli",
+    cellDetailPanelEnabledDescription: "Söndürüldükdə bərkidilmiş xana təfərrüatları paneli artıq açılmır; təfərrüat düymələri və kontekst menyusu əvəzinə dialoq pəncərəsi göstərir.",
     dataGridCrosshairHighlight: "Sətir və sütunun çarpaz vurğulanması",
     dataGridCrosshairHighlightDescription: "Aktiv olduqda aktiv xananın bütün sətrini və sütununu yüngülcə vurğula (Excel-dəki kimi). Fokuslanmış xana seçilmiş üslubunu saxlayır.",
     dataGridCrosshairRowBg: "Sətir vurğu rəngi",

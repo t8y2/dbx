@@ -228,6 +228,7 @@ import {
   dataGridRowDetailJson,
   dataGridRowDetailTsv,
   resolveCellDetailOpenTarget,
+  resolveDialogEditTarget,
   type DataGridCellDetail,
 } from "@/lib/dataGrid/dataGridDetail";
 import { parseDataGridWhereCondition, structuredImportColumnTypesFor } from "@/lib/dataGrid/dataGridWhereConditionParser";
@@ -13203,6 +13204,21 @@ async function copyDetailSqlCondition() {
 async function openDialogCellInSidePanel() {
   const detail = dialogCellDetail.value;
   if (!detail) return;
+  // #15365 review: the dialog's pencil must honour the panel switch too. With the
+  // panel disabled the modal is the only detail surface, so "edit value" dismisses
+  // the dialog and starts the grid's in-place cell editor instead of docking the
+  // panel the user turned off.
+  if (resolveDialogEditTarget(cellDetailPanelEnabled.value) === "inline") {
+    const target = cellDetailDialogTarget.value;
+    const item = target ? displayItemAt(target.rowIndex) : undefined;
+    if (!target || !item) return;
+    cellDetailDialogOpen.value = false;
+    if (detail.isEditable) {
+      await nextTick();
+      await startCellEdit(item.id, target.col, false);
+    }
+    return;
+  }
   showCellDetails(detail.rowNumber - 1, detail.colIndex);
   cellDetailDialogOpen.value = false;
   await nextTick();

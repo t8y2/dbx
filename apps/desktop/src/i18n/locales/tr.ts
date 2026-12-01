@@ -8081,6 +8081,8 @@ export default withEnglishFallback({
     dataGridCellDetailButtonVisibleDescription: "Bir hücrenin üzerine gelindiğinde hücre ayrıntısı düğmesini göster.",
     dataGridCellDetailDialogDefault: "Hücre ayrıntılarını varsayılan olarak iletişim kutusunda aç",
     dataGridCellDetailDialogDefaultDescription: "Hücre ayrıntıları düğmesine tıklandığında yan veya alt panel yerine varsayılan olarak bir modal iletişim kutusunda açar.",
+    cellDetailPanelEnabled: "Hücre ayrıntıları paneli",
+    cellDetailPanelEnabledDescription: "Kapatıldığında sabitlenmiş hücre ayrıntıları paneli artık açılmaz; ayrıntı düğmeleri ve bağlam menüsü bunun yerine iletişim kutusu gösterir.",
     dataGridCrosshairHighlight: "Artı imleç satır ve sütun vurgusu",
     dataGridCrosshairHighlightDescription: "Etkinleştirildiğinde etkin hücrenin tüm satırı ve sütunu hafifçe vurgulanır (Excel gibi). Odaklanan hücre kendi seçili biçemini korur.",
     dataGridCrosshairRowBg: "Satır vurgu rengi",

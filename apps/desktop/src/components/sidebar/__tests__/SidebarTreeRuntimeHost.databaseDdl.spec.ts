@@ -13,20 +13,27 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
 
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
 
-const mysql = { id: "mysql-1", name: "MySQL", db_type: "mysql", host: "localhost", port: 3306, username: "root", password: "" };
-const postgres = { id: "pg-1", name: "Postgres", db_type: "postgres", host: "localhost", port: 5432, username: "postgres", password: "" };
-const databaseNode = (connection: { id: string; name: string }, database: string): TreeNode => ({ id: `${connection.id}:${database}`, type: "database", label: database, connectionId: connection.id, database });
+const connections = [
+  { id: "mysql", name: "MySQL", db_type: "mysql", host: "localhost", port: 3306, username: "root", password: "" },
+  { id: "mariadb", name: "MariaDB", db_type: "mysql", driver_profile: "mariadb", host: "localhost", port: 3306, username: "root", password: "" },
+  { id: "doris", name: "Doris", db_type: "mysql", driver_profile: "doris", host: "localhost", port: 9030, username: "root", password: "" },
+  { id: "selectdb", name: "SelectDB", db_type: "mysql", driver_profile: "selectdb", host: "localhost", port: 9030, username: "root", password: "" },
+  { id: "starrocks", name: "StarRocks", db_type: "mysql", driver_profile: "starrocks", host: "localhost", port: 9030, username: "root", password: "" },
+  { id: "goldendb", name: "GoldenDB", db_type: "goldendb", host: "localhost", port: 3306, username: "root", password: "" },
+  { id: "manticore", name: "Manticore", db_type: "mysql", driver_profile: "manticoresearch", host: "localhost", port: 9306, username: "", password: "" },
+  { id: "postgres", name: "Postgres", db_type: "postgres", host: "localhost", port: 5432, username: "postgres", password: "" },
+];
+const databaseNode = (connectionId: string, database: string): TreeNode => ({ id: `${connectionId}:${database}`, type: "database", label: database, connectionId, database });
 const mountedApps: App<Element>[] = [];
 const tr = (key: string) => i18n.global.t(key);
 
-async function mountHost() {
+async function mountHost(onOpenDatabaseDdl = vi.fn()) {
   const pinia = createPinia();
   setActivePinia(pinia);
-  useConnectionStore().connections = [mysql, postgres] as never;
+  useConnectionStore().connections = connections as never;
   const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
-  const root = defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: databaseNode(mysql, "shop"), depth: 0 }) });
+  const root = defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: databaseNode("mysql", "shop"), depth: 0, onOpenDatabaseDdl }) });
   const container = document.createElement("div");
   document.body.appendChild(container);
   const app = createApp(root);
@@ -40,28 +47,29 @@ async function mountHost() {
   return host.value as { buildContextMenu(node: TreeNode): ContextMenuItem[] };
 }
 
+const viewDdl = (items: ContextMenuItem[]) => items.find((entry) => entry.label === tr("contextMenu.viewDdl"));
+
 describe("database node View DDL", () => {
   afterEach(() => {
     for (const app of mountedApps.splice(0)) app.unmount();
     document.body.innerHTML = "";
   });
 
-  it("opens a query tab with SHOW CREATE DATABASE for a MySQL database", async () => {
-    const host = await mountHost();
-    const item = host.buildContextMenu(databaseNode(mysql, "shop")).find((entry) => entry.label === tr("contextMenu.viewDdl"));
+  it.each(["mysql", "mariadb", "doris", "selectdb", "starrocks", "goldendb"])("offers View DDL on a %s database and asks the parent to open the dialog", async (connectionId) => {
+    const onOpenDatabaseDdl = vi.fn();
+    const host = await mountHost(onOpenDatabaseDdl);
+    const node = databaseNode(connectionId, "shop");
+    const item = viewDdl(host.buildContextMenu(node));
     expect(item).toBeDefined();
 
     await item!.action!();
-    await nextTick();
 
-    const tab = useQueryStore().tabs.at(-1);
-    expect(tab).toMatchObject({ connectionId: "mysql-1", database: "shop", sql: "SHOW CREATE DATABASE `shop`;" });
-    expect(tab?.title).toBe(`shop - ${tr("contextMenu.viewDdl")}`);
+    expect(onOpenDatabaseDdl).toHaveBeenCalledTimes(1);
+    expect(onOpenDatabaseDdl.mock.calls[0]![0]).toMatchObject({ connectionId, database: "shop", type: "database" });
   });
 
-  it("does not offer View DDL on a PostgreSQL database node", async () => {
+  it.each(["manticore", "postgres"])("keeps View DDL hidden on a %s database", async (connectionId) => {
     const host = await mountHost();
-    const labels = host.buildContextMenu(databaseNode(postgres, "app")).map((entry) => entry.label);
-    expect(labels).not.toContain(tr("contextMenu.viewDdl"));
+    expect(viewDdl(host.buildContextMenu(databaseNode(connectionId, "app")))).toBeUndefined();
   });
 });

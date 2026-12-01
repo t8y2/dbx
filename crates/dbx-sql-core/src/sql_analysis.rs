@@ -367,7 +367,28 @@ fn mysql_update_table_list_separator(tokens: &[TokenWithSpan]) -> Option<usize> 
     if separator.token != Token::Comma {
         return None;
     }
-    tokens.iter().position(|token| token.span == separator.span)
+    let comma_index = tokens.iter().position(|token| token.span == separator.span)?;
+    // Only a real table-list separator is rewritten. A stray comma before SET,
+    // FROM or WHERE stays a syntax error instead of becoming a valid statement.
+    let next = next_significant_token_index(tokens, comma_index + 1)?;
+    if matches!(
+        unquoted_token_keyword(&tokens[next]),
+        Some(
+            Keyword::SET
+                | Keyword::FROM
+                | Keyword::WHERE
+                | Keyword::JOIN
+                | Keyword::INNER
+                | Keyword::LEFT
+                | Keyword::RIGHT
+                | Keyword::CROSS
+                | Keyword::STRAIGHT_JOIN
+        )
+    ) || tokens[next].token == Token::Comma
+    {
+        return None;
+    }
+    Some(comma_index)
 }
 
 fn strip_mysql_table_comment_if_parseable(tokens: &[TokenWithSpan]) -> Option<Vec<TokenWithSpan>> {
@@ -2574,6 +2595,47 @@ mod mysql_table_comment_tests {
             assert!(analyze_sql_references(sql, Some("mysql")).is_err(), "{sql}");
         }
         assert!(analyze_sql_references("ALTER TABLE t COMMENT 'x'", Some("postgres")).is_err());
+    }
+
+    #[test]
+    fn accepts_mysql_multi_table_update() {
+        for sql in [
+            "UPDATE t1, t2 SET t1.a = t2.b",
+            "UPDATE t1 a, t2 b SET a.x = b.y WHERE a.id = b.id",
+            "UPDATE t1 JOIN t2 ON t1.id = t2.id, t3 SET t1.a = 1",
+            "WITH c AS (SELECT id FROM t) UPDATE t1, c SET t1.a = c.id",
+            "UPDATE t1, (SELECT id FROM t2) AS d SET t1.a = d.id",
+            "UPDATE db.t1, db.t2 SET db.t1.a = 1",
+        ] {
+            assert!(analyze_sql_references(sql, Some("mysql")).is_ok(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn keeps_invalid_mysql_multi_table_update_errors() {
+        for sql in [
+            "UPDATE t1, SET a = 1",
+            "UPDATE t1, FROM t2 SET t1.a = 1",
+            "UPDATE t1, SET SET a = 1",
+            "UPDATE t1,, t2 SET t1.a = 1",
+            "UPDATE t1, WHERE a = 1",
+        ] {
+            assert!(analyze_sql_references(sql, Some("mysql")).is_err(), "{sql}");
+        }
+        assert!(analyze_sql_references("UPDATE t1, t2 SET t1.a = t2.b", Some("postgres")).is_err());
+    }
+
+    #[test]
+    fn preserves_spans_after_mysql_multi_table_update() {
+        let sql = "UPDATE t1, t2 SET t1.a = t2.b;\nSELECT u.id FROM users u";
+        let analysis = analyze_sql_references(sql, Some("mysql")).unwrap();
+        let users = analysis
+            .tables
+            .iter()
+            .find(|table| table.name.eq_ignore_ascii_case("users"))
+            .expect("users must be reported");
+        assert_eq!(users.span.start_line, 2);
+        assert_eq!(analysis.columns[0].span.start_line, 2);
     }
 
     #[test]

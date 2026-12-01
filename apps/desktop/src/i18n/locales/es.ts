@@ -11472,6 +11472,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Ir a la última ubicación de edición",
     shortcutToggleLineCommentAndAdvance: "Alternar comentario de línea y pasar a la línea siguiente",
     mcpToolQuery: "Ejecutar consulta SQL de solo lectura",
+    cellDetailPanelEnabled: "Panel de detalles de celda",
+    cellDetailPanelEnabledDescription: "Cuando está desactivado, el panel de detalles de celda deja de mostrarse de forma fija; al hacer clic en el botón de detalles o usar el menú contextual, se mostrará en una ventana emergente.",
   },
   driverStore: {
     jreDirRemoveFailed: "No se pudo eliminar el directorio JRE antiguo: {path} (error original: {error})",

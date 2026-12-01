@@ -13155,6 +13155,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "ไปยังตำแหน่งที่แก้ไขล่าสุด",
     shortcutToggleLineCommentAndAdvance: "สลับคอมเมนต์บรรทัดและย้ายไปยังบรรทัดถัดไป",
     mcpToolQuery: "ดำเนินการคิวรี SQL แบบอ่านอย่างเดียว",
+    cellDetailPanelEnabled: "แผงรายละเอียดเซลล์",
+    cellDetailPanelEnabledDescription: "เมื่อปิดใช้งาน แผงรายละเอียดเซลล์จะไม่แสดงแบบปักหมุดอีกต่อไป การคลิกปุ่มรายละเอียดหรือเมนูคลิกขวาจะแสดงเป็นป๊อปอัปแทน",
   },
   driverStore: {
     jreDirRemoveFailed: "ลบไดเรกทอรี JRE เก่าไม่สำเร็จ: {path} (ข้อผิดพลาดเดิม: {error})",

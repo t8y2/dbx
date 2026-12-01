@@ -12791,6 +12791,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Перейти к последнему месту редактирования",
     shortcutToggleLineCommentAndAdvance: "Переключить комментарий строки и перейти к следующей строке",
     mcpToolQuery: "Выполнить SQL-запрос только для чтения",
+    cellDetailPanelEnabled: "Панель сведений о ячейке",
+    cellDetailPanelEnabledDescription: "После отключения панель сведений о ячейке больше не отображается постоянно; при нажатии кнопки сведений или выборе в контекстном меню используется всплывающее окно.",
   },
   driverStore: {
     jreDirRemoveFailed: "Не удалось удалить старый каталог JRE: {path} (исходная ошибка: {error})",

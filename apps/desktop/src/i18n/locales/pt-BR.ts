@@ -11591,6 +11591,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabetically: "Ordenar colunas do autocompletar em ordem alfabética",
     sortCompletionColumnsAlphabeticallyDescription: "Desative para manter os campos da tabela na ordem original do banco de dados",
     mcpToolQuery: "Executar consulta SQL somente leitura",
+    cellDetailPanelEnabled: "Painel de detalhes da célula",
+    cellDetailPanelEnabledDescription: "Quando desativado, o painel de detalhes da célula não será mais exibido de forma fixa; ao clicar no botão de detalhes ou usar o menu de contexto, ele será exibido em uma janela pop-up.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

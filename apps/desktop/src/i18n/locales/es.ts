@@ -6634,7 +6634,7 @@ export default withEnglishFallback({
     configureColumnTemplates: "Configurar campos predefinidos",
     presetFieldsTemplate: "Conjunto de campos predefinidos",
     hideCommonColumns: "Ocultar campos comunes",
-    hideCommonColumnsDescription: "Filtra esta lista por nombre de campo. La estructura de la tabla y el SQL generado no cambian.",
+    hideCommonColumnsDescription: "Guarda los nombres de los campos que se ocultarán (uno por línea) en el editor de estructura y la barra lateral de todas las bases de datos.",
     commonColumnFilterList: "Campos que se ocultarán",
     commonColumnsHiddenCount: "{hidden} de {total} campos ocultos",
     resetCommonColumnFilter: "Restablecer a campos predefinidos",

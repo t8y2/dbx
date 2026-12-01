@@ -5946,7 +5946,7 @@ export default withEnglishFallback({
     configureColumnTemplates: "設定預設欄位",
     presetFieldsTemplate: "預設欄位組合",
     hideCommonColumns: "隱藏公共欄位",
-    hideCommonColumnsDescription: "依欄位名稱篩選目前清單，不會修改資料表結構或產生的 SQL。",
+    hideCommonColumnsDescription: "儲存要隱藏的欄位名稱（每行一個），套用至所有資料庫的資料表結構編輯器和側邊欄。",
     commonColumnFilterList: "要隱藏的欄位",
     commonColumnsHiddenCount: "已隱藏 {hidden}/{total} 個欄位",
     resetCommonColumnFilter: "恢復為預設欄位",

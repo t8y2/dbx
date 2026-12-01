@@ -144,7 +144,7 @@ import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCount
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import { INCEPTOR_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
-import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, tableColumnTemplateFieldNamesForDatabase } from "@/lib/table/tableColumnTemplates";
+import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
 import { getMysqlDataTypeHelp } from "@/lib/table/mysqlDataTypeHelp";
 import { getPostgresDataTypeHelp, gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { getSqliteDataTypeHelp } from "@/lib/table/sqliteDataTypeHelp";
@@ -2042,23 +2042,16 @@ function structureColumnComparisonKey(name: string): string {
   return tableStructureIdentifierComparisonKey(name, databaseType.value, connection.value?.database_info);
 }
 
-const commonColumnFilterEnabled = ref(false);
-const commonColumnFilterNames = ref<string[]>([]);
-const commonColumnFilterInitialized = ref(false);
-const commonColumnFilterNameKeys = computed(() => new Set(commonColumnFilterNames.value.filter(Boolean).map(structureColumnComparisonKey)));
-
-function presetCommonColumnFilterNames(): string[] {
-  return tableColumnTemplateFieldNamesForDatabase(settingsStore.editorSettings.tableColumnTemplateFields ?? [], databaseType.value);
-}
+const commonColumnFilterEnabled = computed(() => !isCreateMode.value && settingsStore.editorSettings.hideCommonColumns === true);
+const commonColumnFilterNames = computed(() => resolveHiddenCommonColumnNames(settingsStore.editorSettings));
+const commonColumnFilterNameKeys = computed(() => new Set(commonColumnFilterNames.value.map(structureColumnComparisonKey)));
 
 function resetCommonColumnFilterNames() {
-  commonColumnFilterNames.value = presetCommonColumnFilterNames();
-  commonColumnFilterInitialized.value = true;
+  settingsStore.updateEditorSettings({ hiddenCommonColumnNames: null });
 }
 
 function setCommonColumnFilterEnabled(enabled: boolean) {
-  if (enabled && !commonColumnFilterInitialized.value) resetCommonColumnFilterNames();
-  commonColumnFilterEnabled.value = enabled;
+  settingsStore.updateEditorSettings({ hideCommonColumns: enabled });
 }
 
 function isCommonColumnHidden(column: EditableStructureColumn): boolean {
@@ -2068,7 +2061,9 @@ function isCommonColumnHidden(column: EditableStructureColumn): boolean {
 function toggleCommonColumnFilterColumn(column: EditableStructureColumn) {
   if (!commonColumnFilterEnabled.value || !column.name.trim()) return;
   const key = structureColumnComparisonKey(column.name);
-  commonColumnFilterNames.value = commonColumnFilterNameKeys.value.has(key) ? commonColumnFilterNames.value.filter((name) => structureColumnComparisonKey(name) !== key) : [...commonColumnFilterNames.value, column.name];
+  settingsStore.updateEditorSettings({
+    hiddenCommonColumnNames: commonColumnFilterNameKeys.value.has(key) ? commonColumnFilterNames.value.filter((name) => structureColumnComparisonKey(name) !== key) : [...commonColumnFilterNames.value, column.name],
+  });
 }
 
 const visibleColumnEntries = computed(() => columns.value.flatMap((column, index) => (isCommonColumnHidden(column) ? [] : [{ column, index }])));
@@ -2429,9 +2424,6 @@ onBeforeUnmount(() => {
 watch(
   () => [props.connectionId, props.database, props.schema, props.tableName, props.catalog, props.exactIdentity],
   () => {
-    commonColumnFilterEnabled.value = false;
-    commonColumnFilterNames.value = [];
-    commonColumnFilterInitialized.value = false;
     ddlLoadRequestId += 1;
     ddlLoading.value = false;
     tableCommentLoadRequestId += 1;

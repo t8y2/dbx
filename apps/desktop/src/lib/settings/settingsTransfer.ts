@@ -306,6 +306,8 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "regexMaxMatchCount",
     "autoCalculateTotalRows",
     "modelGenerationTemplates",
+    "hideCommonColumns",
+    "hiddenCommonColumnNames",
     "tableColumnTemplateFields",
     "redisKeyTemplates",
     "redisDatabaseDisplayLimit",
@@ -806,7 +808,7 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
   const invalidKeys: string[] = [];
   for (const key of presentKeys) {
     const raw = editorObject[key];
-    if (jsonKindOf(raw) !== EXPECTED_JSON_KINDS.get(key)) {
+    if (key === "hiddenCommonColumnNames" ? raw !== null && !isStringArray(raw) : jsonKindOf(raw) !== EXPECTED_JSON_KINDS.get(key)) {
       invalidKeys.push(key);
       continue;
     }
@@ -845,6 +847,10 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
     }
     if (key === "toolbarItemOrder") {
       imported[key] = normalizeImportedToolbarItemOrder(raw) as never;
+      continue;
+    }
+    if (key === "hiddenCommonColumnNames" && raw === null) {
+      imported.hiddenCommonColumnNames = null;
       continue;
     }
     if (typeof raw === "boolean" || typeof raw === "number" || typeof raw === "string") {

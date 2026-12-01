@@ -24,6 +24,11 @@ function fileWithSections(sections: Record<string, unknown>): string {
 }
 
 describe("settingsTransfer", () => {
+  it.each([{ names: null }, { names: [] }, { names: ["created_at"] }])("round-trips common column visibility with $names", ({ names }) => {
+    const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, hideCommonColumns: true, hiddenCommonColumnNames: names }));
+    expect(result).toMatchObject({ ok: true, value: { editorSettings: { hideCommonColumns: true, hiddenCommonColumnNames: names } } });
+  });
+
   it.each([false, true])("round-trips database activation auto-expansion %s as a navigation preference", (enabled) => {
     const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarAutoExpandOnDatabaseActivation: enabled }));
     expect(result.ok).toBe(true);

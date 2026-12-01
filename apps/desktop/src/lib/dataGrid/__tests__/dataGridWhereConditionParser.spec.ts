@@ -133,6 +133,30 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parseDataGridWhereCondition("id NOT LIKE 1", columns, { ...options, databaseType: "postgres" })).toBeNull();
   });
 
+  it.each([
+    ["`id` IN (\n  1,\n  11\n)", "id", "in", "1, 11"],
+    ["`order id` >= 11", "order id", "greater-than-or-equal", "11"],
+    ["`order id` IS NULL", "order id", "is-null", ""],
+    ["`a``b` = 11", "a`b", "equals", "11"],
+    ["`NOT LIKE status` NOT\n LIKE 1", "NOT LIKE status", "not-like-pattern", "1"],
+  ])("imports complete SQL regardless of formatting: %s", (sql, columnName, mode, rawValue) => {
+    const columns = ["id", "order id", "a`b", "NOT LIKE status"];
+    const rules = parseDataGridWhereCondition(sql, columns, { databaseType: "mysql", columnTypes: columns.map(() => "int") });
+    expect(rules).toHaveLength(1);
+    expect(rules?.[0]).toMatchObject({ columnName, mode, rawValue });
+  });
+
+  it("keeps MySQL session-dependent double quotes in WHERE", () => {
+    expect(parseDataGridWhereCondition('"order id" >= 11', ["order id"], { databaseType: "mysql", columnTypes: ["int"] })).toBeNull();
+    expect(parseDataGridWhereCondition('"order id" >= 11', ["order id"], { databaseType: "postgres", columnTypes: ["int"] })?.[0]?.columnName).toBe("order id");
+  });
+
+  it("normalizes IN list separators without changing quoted commas or logical words", () => {
+    expect(parse("name IN (\n 'a,b',\n 'A  AND  B',\n 'O''Brien'\n)")?.[0]?.rawValue).toBe("'a,b', 'A  AND  B', 'O''Brien'");
+    expect(parse("name IN ('line\nbreak', 'other')")).toBeNull();
+    expect(parse("name = 'line\nbreak'")).toBeNull();
+  });
+
   it("maps selected columns to the driver-reported declared types by name (#15448)", () => {
     const resultColumns = ["id", "name", "amount"];
     const resultTypes = ["int", "varchar(100)", "decimal(10,2)"];

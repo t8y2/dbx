@@ -2555,6 +2555,86 @@ fn validate_preexisting_target_columns(
     Ok(())
 }
 
+/// Existing target columns declared narrower than the matching source integer
+/// column.
+///
+/// A preexisting target keeps its own widths, so a `bigint` source column that
+/// lands in an `int` target column still kills the first batch carrying a value
+/// above `2147483647`. SQL Server reports that as "the conversion of the nvarchar
+/// value '...' overflowed an int column" without naming the column, and the value
+/// reads like a string-conversion bug instead of a schema mismatch (#15967).
+fn transfer_narrowed_target_columns(
+    source_columns: &[db::ColumnInfo],
+    target_columns: &[db::ColumnInfo],
+    target_db_type: &DatabaseType,
+) -> Vec<String> {
+    let bounds_for = |data_type: &str| match target_db_type {
+        DatabaseType::SqlServer => sqlserver_integer_bounds(data_type),
+        db_type if is_postgres_transfer_dialect(db_type) => postgres_integer_bounds(data_type),
+        _ => None,
+    };
+    let mut narrowed = Vec::new();
+    for target in target_columns {
+        // `bit` has no numeric width to compare, and SQL Server reports it with a
+        // synthetic full range.
+        if target.data_type.trim().eq_ignore_ascii_case("bit") {
+            continue;
+        }
+        let Some(source) = source_columns.iter().find(|source| source.name.eq_ignore_ascii_case(&target.name)) else {
+            continue;
+        };
+        let (Some(source_bounds), Some(target_bounds)) = (bounds_for(&source.data_type), bounds_for(&target.data_type))
+        else {
+            continue;
+        };
+        let target_span = target_bounds.1.saturating_sub(target_bounds.0);
+        let source_span = source_bounds.1.saturating_sub(source_bounds.0);
+        if target_span < source_span {
+            narrowed.push(format!(
+                "{} ({} in the target, {} in the source)",
+                target.name, target.data_type, source.data_type
+            ));
+        }
+    }
+    narrowed
+}
+
+/// Error text for a failed write statement, with the narrowing hint when the
+/// failure is an integer overflow against a narrower target column.
+fn transfer_insert_error_message(
+    target_table: &str,
+    position: &str,
+    statement_index: usize,
+    statements: usize,
+    error: &str,
+    narrowed: &[String],
+) -> String {
+    let hint = transfer_overflow_hint(error, narrowed).unwrap_or_default();
+    format!(
+        "Insert failed for table '{target_table}' {position} (chunk {} of {}): {error}{hint}",
+        statement_index + 1,
+        statements
+    )
+}
+
+/// Suffix for an insert error that reports an integer overflow while the target
+/// declares narrower columns than the source.
+fn transfer_overflow_hint(error: &str, narrowed: &[String]) -> Option<String> {
+    if narrowed.is_empty() {
+        return None;
+    }
+    let lowercase = error.to_ascii_lowercase();
+    let overflow = lowercase.contains("overflow") || error.contains("溢出");
+    if !overflow {
+        return None;
+    }
+    Some(format!(
+        ". Hint: the existing target table declares narrower integer column(s): {}. DBX does not alter an \
+         existing target table's columns; drop or widen them, or transfer only rows that fit",
+        narrowed.join(", ")
+    ))
+}
+
 fn transfer_key_columns(columns: &[db::ColumnInfo], db_type: &DatabaseType) -> Vec<String> {
     let uses_unique_key_model = transfer_uses_unique_key_model(db_type);
     columns
@@ -14281,6 +14361,14 @@ where
         && selected_columns_include_identity_columns(&col_names, &target_columns);
     let overrides_postgres_system_values = matches!(target_db_type, DatabaseType::Postgres | DatabaseType::H2)
         && selected_columns_include_postgres_generated_always_identity_columns(&col_names, &target_columns);
+    // An existing target keeps its declared widths, so a narrower integer column
+    // is the usual reason an insert overflows (#15967). Computed once for the
+    // error path below.
+    let narrowed_target_columns = if target_table_preexisting {
+        transfer_narrowed_target_columns(&writable_columns, &target_columns, target_db_type)
+    } else {
+        Vec::new()
+    };
     // Transfer data in batches
     let batch_size = if request.batch_size == 0 { 1000 } else { request.batch_size };
     let mut offset: u64 = 0;
@@ -14669,19 +14757,18 @@ where
                 )
                 .await
                 .map_err(|e| {
-                    let absolute_row = parse_mysql_row_error(&e).map(|row| offset + row);
-                    match absolute_row {
-                        Some(row) => format!(
-                            "Insert failed for table '{target_table}' at row {row} (chunk {} of {}): {e}",
-                            statement_index + 1,
-                            write_statements.len()
-                        ),
-                        None => format!(
-                            "Insert failed for table '{target_table}' at offset {offset}, chunk {} of {}: {e}",
-                            statement_index + 1,
-                            write_statements.len()
-                        ),
-                    }
+                    let position = match parse_mysql_row_error(&e) {
+                        Some(row) => format!("at row {}", offset + row),
+                        None => format!("at offset {offset}"),
+                    };
+                    transfer_insert_error_message(
+                        &target_table,
+                        &position,
+                        statement_index,
+                        write_statements.len(),
+                        &e,
+                        &narrowed_target_columns,
+                    )
                 })?;
             }
 
@@ -25292,6 +25379,62 @@ SELECT 1 FROM dual"#
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("tinyint(1)")), "1");
         assert_eq!(escape_value_typed(&serde_json::json!(false), &DatabaseType::Mysql, Some("tinyint(1)")), "0");
         assert_eq!(escape_value_typed(&serde_json::json!(true), &DatabaseType::Mysql, Some("bit(1)")), "b'1'");
+    }
+
+    #[test]
+    fn transfer_overflow_hint_names_a_narrower_target_column() {
+        let source = vec![test_column("ID", "bigint"), test_column("VALUE", "int")];
+        let target = vec![test_column("ID", "int"), test_column("VALUE", "int")];
+        let narrowed = transfer_narrowed_target_columns(&source, &target, &DatabaseType::SqlServer);
+        assert_eq!(narrowed, vec!["ID (int in the target, bigint in the source)".to_string()]);
+
+        let hint = transfer_overflow_hint(
+            "Token error: 'The conversion of the nvarchar value '2122984788349468674' overflowed an int column.' (code: 248)",
+            &narrowed,
+        )
+        .expect("an overflow error keeps the hint");
+        assert!(hint.contains("ID (int in the target, bigint in the source)"));
+        assert!(hint.contains("does not alter"));
+        assert!(transfer_overflow_hint("Invalid object name 'hkkqsj'.", &narrowed).is_none());
+        assert!(transfer_overflow_hint("overflowed an int column", &[]).is_none());
+    }
+
+    #[test]
+    fn transfer_insert_error_message_appends_the_narrowing_hint() {
+        let narrowed = vec!["ID (int in the target, bigint in the source)".to_string()];
+        let message = transfer_insert_error_message(
+            "hkkqsj",
+            "at offset 4000",
+            0,
+            3,
+            "Token error: 'The conversion of the nvarchar value '2122984788349468674' overflowed an int column.' (code: 248)",
+            &narrowed,
+        );
+        assert!(message.starts_with("Insert failed for table 'hkkqsj' at offset 4000 (chunk 1 of 3): Token error:"));
+        assert!(message.contains("Hint: the existing target table declares narrower integer column(s): ID (int in the target, bigint in the source)"));
+
+        let without_hint =
+            transfer_insert_error_message("hkkqsj", "at row 4001", 1, 3, "Invalid object name 'hkkqsj'.", &narrowed);
+        assert_eq!(
+            without_hint,
+            "Insert failed for table 'hkkqsj' at row 4001 (chunk 2 of 3): Invalid object name 'hkkqsj'."
+        );
+    }
+
+    #[test]
+    fn transfer_narrowed_target_columns_ignores_widening_and_unrelated_types() {
+        let source = vec![test_column("ID", "int"), test_column("NAME", "varchar(20)")];
+        let target = vec![test_column("id", "bigint"), test_column("NAME", "varchar(20)")];
+        assert!(transfer_narrowed_target_columns(&source, &target, &DatabaseType::SqlServer).is_empty());
+
+        let source = vec![test_column("FLAG", "bigint")];
+        let target = vec![test_column("FLAG", "bit")];
+        assert!(transfer_narrowed_target_columns(&source, &target, &DatabaseType::SqlServer).is_empty());
+
+        // Postgres family keeps its own spelling: int4 -> int8 is a widening.
+        let source = vec![test_column("ID", "int4")];
+        let target = vec![test_column("ID", "int8")];
+        assert!(transfer_narrowed_target_columns(&source, &target, &DatabaseType::Postgres).is_empty());
     }
 
     #[test]

@@ -6,7 +6,7 @@
 // the event path under test is the one the desktop app runs, and assert on the
 // document rather than on event flags.
 
-import { autocompletion, startCompletion } from "@codemirror/autocomplete";
+import { autocompletion, currentCompletions, setSelectedCompletion, startCompletion } from "@codemirror/autocomplete";
 import { EditorState } from "@codemirror/state";
 import { EditorView, tooltips } from "@codemirror/view";
 import { shallowRef } from "vue";
@@ -37,13 +37,17 @@ function mountRealCompletion() {
   document.body.append(tooltipParent);
 
   const view = shallowRef<EditorView | null>(null);
+  // The app wires the real CodeMirror entry points here
+  // (queryEditorCodeMirrorRuntime.ts), and the batch-selection refresh calls
+  // them again to reopen the list. Mocking them away would skip the very
+  // timing the desktop report is about, so the harness uses the real ones.
   const runtime: Options["runtime"] = {
     completionComp: null as never,
     buildSqlCompletionExtension: vi.fn(() => []),
     codeMirrorCompletionStatus: vi.fn(() => "active"),
-    codeMirrorStartCompletion: vi.fn(() => true),
-    codeMirrorCurrentCompletions: vi.fn(() => []),
-    codeMirrorSetSelectedCompletion: null,
+    codeMirrorStartCompletion: startCompletion,
+    codeMirrorCurrentCompletions: currentCompletions,
+    codeMirrorSetSelectedCompletion: setSelectedCompletion,
     codeMirrorSelectedCompletion: vi.fn(() => null),
     codeMirrorSnippetCompletion: null,
   } as unknown as Options["runtime"];
@@ -52,8 +56,10 @@ function mountRealCompletion() {
   // Same order as the app: the batch-selection composable exists first, then
   // its row renderers are handed to the real completion extension.
   const batchSelection = useQueryEditorBatchSelection({ view, runtime, settingsStore, markCompletionAccepted: accepted });
-  const session = batchSelection.prepareBatchColumnSelectionSession(ITEMS, DOC, FROM, FROM);
-  if (!session) throw new Error("batch selection session was not created");
+  // The app rebuilds the session on every completion result (the session key is
+  // derived from mode/range/document, so an unchanged list reuses the same
+  // session and keeps its pressed-candidate bookkeeping).
+  let session: ReturnType<typeof batchSelection.prepareBatchColumnSelectionSession> = null;
 
   const currentView = new EditorView({
     parent,
@@ -64,14 +70,18 @@ function mountRealCompletion() {
         tooltips({ parent: tooltipParent }),
         autocompletion({
           override: [
-            async () => ({
-              from: FROM,
-              options: ITEMS.map((item, index) => ({
-                label: item.label,
-                type: "column" as const,
-                dbxBatchColumnSelection: { sessionKey: session.key, candidateKey: session.candidates[index]!.key },
-              })),
-            }),
+            async () => {
+              session = batchSelection.prepareBatchColumnSelectionSession(ITEMS, DOC, FROM, FROM);
+              if (!session) return { from: FROM, options: [] };
+              return {
+                from: FROM,
+                options: ITEMS.map((item, index) => ({
+                  label: item.label,
+                  type: "column" as const,
+                  dbxBatchColumnSelection: { sessionKey: session!.key, candidateKey: session!.candidates[index]!.key },
+                })),
+              };
+            },
           ],
           defaultKeymap: false,
           selectOnOpen: true,
@@ -91,7 +101,7 @@ function mountRealCompletion() {
     tooltipParent.remove();
   });
 
-  return { view: currentView, session, tooltipParent, accepted };
+  return { view: currentView, session: () => session, tooltipParent, accepted };
 }
 
 function mouse(target: Element, detail: number) {
@@ -105,6 +115,16 @@ async function settle() {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/**
+ * Waits for the batch-selection refresh: a zero-delay timer reopens the
+ * completion list, the source promise resolves and CodeMirror rebuilds the
+ * option rows. The refresh also keeps a requestAnimationFrame loop alive for
+ * the scroll restore, so a few rounds are needed before the rows are final.
+ */
+async function settleRefresh() {
+  for (let i = 0; i < 12; i++) await settle();
+}
+
 describe("real completion tooltip + batch selection row guard (#15929)", () => {
   it("toggles the checkbox on the first press without inserting the row", async () => {
     const harness = mountRealCompletion();
@@ -115,7 +135,7 @@ describe("real completion tooltip + batch selection row guard (#15929)", () => {
     const first = mouse(target, 1);
 
     expect(first.defaultPrevented).toBe(true);
-    expect(harness.session.selectedKeys).toEqual(new Set(["name\u0000name"]));
+    expect(harness.session()!.selectedKeys).toEqual(new Set(["name\u0000name"]));
     expect(harness.view.state.doc.toString()).toBe(DOC);
   });
 
@@ -154,6 +174,31 @@ describe("real completion tooltip + batch selection row guard (#15929)", () => {
     expect(harness.view.state.doc.toString()).toBe("SELECT name FROM users");
   });
 
+  // #15929 review (eryajf): on the desktop the first press schedules an async
+  // popup refresh that rebuilds the rows before the second press arrives, so
+  // the second press lands on a different DOM node than the first one.
+  it("inserts the double-clicked field after the popup refreshed between the presses", async () => {
+    const harness = mountRealCompletion();
+    startCompletion(harness.view);
+    const first = await rowFor(harness.tooltipParent, "name");
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(first.target);
+
+    // First press: toggles the checkbox and schedules the popup refresh.
+    expect(mouse(first.target, 1).defaultPrevented).toBe(true);
+    expect(harness.view.state.doc.toString()).toBe(DOC);
+
+    // Let the scheduled refresh rebuild the completion list.
+    await settleRefresh();
+
+    // The second press lands on the rebuilt row.
+    const second = await rowFor(harness.tooltipParent, "name");
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(second.target);
+    mouse(second.target, 2);
+
+    expect(harness.view.state.doc.toString()).toBe("SELECT name FROM users");
+    expect(harness.session()!.selectedKeys).toEqual(new Set(["name\u0000name"]));
+  });
+
   it("still only toggles when the second press lands on a different row", async () => {
     const harness = mountRealCompletion();
     startCompletion(harness.view);
@@ -169,7 +214,7 @@ describe("real completion tooltip + batch selection row guard (#15929)", () => {
     // concerned: it toggles that row and inserts nothing.
     expect(other.defaultPrevented).toBe(true);
     expect(harness.view.state.doc.toString()).toBe(DOC);
-    expect(harness.session.selectedKeys).toEqual(new Set(["name\u0000name", "id\u0000id"]));
+    expect(harness.session()!.selectedKeys).toEqual(new Set(["name\u0000name", "id\u0000id"]));
   });
 });
 

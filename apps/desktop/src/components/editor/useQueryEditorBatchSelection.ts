@@ -317,12 +317,20 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
     return option;
   }
 
-  function toggleBatchColumnSelection(view: EditorViewType, sessionKey: string, candidateKey: string) {
+  function toggleBatchColumnSelection(view: EditorViewType, sessionKey: string, candidateKey: string, options?: { refresh?: boolean; checkbox?: HTMLInputElement }) {
     const session = batchColumnSelectionSession;
     if (!session || session.key !== sessionKey || !session.candidates.some((candidate) => candidate.key === candidateKey)) return;
-    setBatchColumnSelectionValue(sessionKey, candidateKey, !session.selectedKeys.has(candidateKey));
+    setBatchColumnSelectionValue(sessionKey, candidateKey, !session.selectedKeys.has(candidateKey), options?.checkbox);
     updateBatchColumnSelectionActionLabel(view, sessionKey);
     // Reopen the list so the action row and all virtualized checkboxes reflect the new state.
+    //
+    // A row press is the exception (#15929): reopening the list starts the
+    // completion source again, and while that source is pending CodeMirror has
+    // no active completion, so the second press of a double-click could not be
+    // applied — "double-click a field to insert it" silently did nothing. The
+    // pressed row's checkbox is updated in place instead, and the action row
+    // label is rewritten above, so the list does not have to be rebuilt.
+    if (options?.refresh === false) return;
     scheduleBatchColumnSelectionRefresh(view, sessionKey, candidateKey);
   }
 
@@ -530,7 +538,9 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
     event.stopPropagation();
     if (pressed && currentView) {
       session.lastPressedCandidateKey = hit.marker.candidateKey;
-      toggleBatchColumnSelection(currentView, hit.marker.sessionKey, hit.marker.candidateKey);
+      // Keep the list open (and its completion active) so the second press of a
+      // double-click can still be applied by CodeMirror (#15929).
+      toggleBatchColumnSelection(currentView, hit.marker.sessionKey, hit.marker.candidateKey, { refresh: false, checkbox: hit.checkbox });
     }
   }
 

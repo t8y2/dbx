@@ -639,7 +639,6 @@ const { scopes: globalTableSearchScopes, isLoading: isGlobalIndexLoading } = use
     () => {
       const qualified = qualifiedGlobalSearch.value;
       if (!qualified || settingsStore.editorSettings.sidebarGlobalSearchLocal) return;
-      if (!globalSearchConnectionRoots().some(({ connectionId }) => store.getConfig(connectionId)?.db_type === "oracle")) return;
       return `${qualified.database?.toLowerCase() ?? ""}\0${qualified.schema.toLowerCase()}`;
     },
   ],
@@ -670,7 +669,10 @@ async function loadGlobalRemoteSearchResults(query: string, signal: AbortSignal,
         connectionId,
         databaseScope: resolveSidebarSearchDatabaseScope(root, { enabled: settingsStore.editorSettings.sidebarSearchOpenedDatabasesOnly, isChildrenLoaded: store.isTreeNodeChildrenLoaded, openDatabaseKeys: queryStore.openDatabaseKeys }),
         signal,
-        qualifiedOracleQuery: query.includes(".") && store.getConfig(connectionId)?.db_type === "oracle" ? query : undefined,
+        includeScope: (node) => {
+          const qualified = splitQualifiedTableQuery(query);
+          return !qualified || !node.schema?.trim() || qualifiedTableQueryMatchesScope(qualified, node);
+        },
         isSimpleParent: (node) => !sidebarIndexedObjectGroupTypes.has(node.type) && isGlobalTableIndexParent(node),
         discover: discoverGlobalSearchChildren,
         search: (node, publish) => store.searchSidebarObjects(node, query, signal, publish),
@@ -728,8 +730,8 @@ async function loadGlobalTableSearchIndexes(shouldCancel: () => boolean, onProgr
         isChildrenLoaded: store.isTreeNodeChildrenLoaded,
         openDatabaseKeys: queryStore.openDatabaseKeys,
       });
-      const qualified = store.getConfig(connectionId)?.db_type === "oracle" ? qualifiedGlobalSearch.value : null;
-      // Oracle indexes under an owning schema use that same scope for all rows.
+      const qualified = qualifiedGlobalSearch.value;
+      // Schema-scoped nodes attribute all indexed rows to that schema.
       const includeScope = (scope: Pick<TreeNode, "database" | "schema" | "catalog">) => !qualified || !scope.schema?.trim() || qualifiedTableQueryMatchesScope(qualified, scope);
       try {
         results[index] = await collectSidebarGlobalSearchIndexes(

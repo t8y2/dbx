@@ -49,9 +49,13 @@ mysql_async = { git = "https://github.com/t8y2/mysql_async.git", rev = "4cd84d86
 # is available in upstream tiberius.
 tiberius = { path = "vendor/tiberius" }
 
-[profile.dev.package."*"]
-# Dependencies are never breakpoint-inspected in dev; line tables keep
-# backtraces resolvable while shrinking dev/test build time and artifacts.
+[profile.dev]
+# Keep dev debuginfo at line tables for ALL crates, workspace members included.
+# Full debuginfo inflated workspace rlibs past the 4 GiB GNU-archive limit that
+# rust-lld can link (dbx_lib reached 4.34 GB, dbx_core 4.6 GB on windows-msvc,
+# failing with "truncated or malformed archive"), and dominated dev compile and
+# link time. Line tables keep backtraces, breakpoints and panic locations
+# accurate while shrinking rlibs roughly 10x.
 debug = "line-tables-only"
 
 [profile.release]

@@ -5343,6 +5343,10 @@ export async function mongoCreateDatabase(connectionId: string, database: string
   await post("/api/mongo/create-database", { connectionId, database });
 }
 
+export async function mongoCreateCollection(connectionId: string, database: string, collection: string): Promise<void> {
+  await post("/api/mongo/create-collection", { connectionId, database, collection });
+}
+
 export async function mongoDropDatabase(connectionId: string, database: string): Promise<void> {
   await post("/api/mongo/drop-database", { connectionId, database });
 }

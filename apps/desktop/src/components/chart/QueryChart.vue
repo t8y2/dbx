@@ -167,7 +167,7 @@ const effectiveXAxisType = computed<XAxisType>(() => (plotColumns.value ? "categ
 // user instead of showing a blank canvas, without blocking the choice (the
 // data may need an explicit timestamp unit).
 const timeAxisHasNoData = computed(() => {
-  if (effectiveXAxisType.value !== "time" || xColumnIndex.value < 0 || xColumnIndex.value >= props.result.columns.length) return false;
+  if (chartType.value === "pie" || effectiveXAxisType.value !== "time" || xColumnIndex.value < 0 || xColumnIndex.value >= props.result.columns.length) return false;
   return !props.result.rows.some((row) => toChartTimestamp(row[xColumnIndex.value], timestampUnit.value) !== null);
 });
 // null = let buildQueryChartOption decide (straight on time axes, smooth on category axes).

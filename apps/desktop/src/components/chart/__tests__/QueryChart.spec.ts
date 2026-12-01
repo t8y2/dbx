@@ -183,6 +183,24 @@ describe("QueryChart", () => {
     expect(JSON.parse(vchart.getAttribute("data-chart-option") || "{}").xAxis.type).toBe("time");
   });
 
+  it("does not hide pie chart when time axis has no parseable data", async () => {
+    app = createApp(QueryChart, { result: createQueryResult() });
+    app.mount(container!);
+    await nextTick();
+    await openSettings();
+    await chooseSelectOption("query-chart-x-axis-type", "chart.xAxisTime");
+    expect(container!.querySelector('[data-testid="query-chart-time-axis-empty"]')).not.toBeNull();
+
+    const pieButton = Array.from(container!.querySelectorAll("button")).find((item) => item.textContent?.includes("chart.pie")) as HTMLButtonElement | undefined;
+    expect(pieButton).toBeDefined();
+    pieButton!.click();
+    await nextTick();
+
+    expect(container!.querySelector('[data-testid="query-chart-time-axis-empty"]')).toBeNull();
+    const vchart = container!.querySelector("[data-chart-option]") as HTMLDivElement;
+    expect(JSON.parse(vchart.getAttribute("data-chart-option") || "{}").series[0].type).toBe("pie");
+  });
+
   it("opens a settings dialog with chart configuration options", async () => {
     app = createApp(QueryChart, { result: createQueryResult() });
     app.mount(container!);

@@ -72,8 +72,6 @@ export function structureColumnCommentsForCopy(columns: readonly Pick<EditableSt
  * excluded because a normal space is visible and only matters at the edges.
  */
 const INVISIBLE_COLUMN_NAME_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zs}]+/gu;
-// U+0020 is a Zs member but readable in the input; only its leading/trailing occurrences are hidden.
-const READABLE_COLUMN_NAME_CHARACTERS = /^[ ]+$/u;
 
 /** Leading or trailing ASCII space: preserved byte-for-byte by SQL, but invisible in the input. */
 const EDGE_SPACE_COLUMN_NAME = /^ +| +$/g;

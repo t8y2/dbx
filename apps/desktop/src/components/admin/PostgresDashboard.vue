@@ -8,6 +8,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useConnectionStore } from "@/stores/connectionStore";
 import MetricCard from "@/components/common/MetricCard.vue";
 import MetricLineChart from "@/components/chart/MetricLineChart.vue";
+import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import { connectionIconType, serverIdentityLabel } from "@/lib/connection/connectionPresentation";
 import * as api from "@/lib/backend/api";
 import { computePgTps, computeRate, formatBytesPerSec, formatNumber, formatRate, formatUptime, MAX_SAMPLES, parsePgStatusRow, pgCacheHitRatio, resolveServerDashboardDriverForConnection, statusNumber, type StatusSample } from "@/lib/database/postgresServerStatus";
 import { useVerticalOverlayScrollbar } from "@/composables/useVerticalOverlayScrollbar";
@@ -66,6 +68,21 @@ const tps = computed(() => {
 
 const maxConnections = computed(() => statusNumber(variables.value, "max_connections"));
 const serverVersion = computed(() => variables.value.version ?? "");
+
+// Server identity in the redis/valkey dashboard header style: product artwork
+// plus a "Product Version" badge. Saved connection metadata names the real
+// product for PostgreSQL-compatible servers (Greenplum, Cloudberry, GaussDB);
+// the driver type covers connections without saved metadata.
+const serverIdentity = computed(() => {
+  const info = connection.value?.database_info;
+  const iconType = connectionIconType(connection.value);
+  const fallbackName = iconType === "opengauss" ? "openGauss" : iconType === "kingbase" ? "KingbaseES" : "PostgreSQL";
+  const name = info?.productName?.trim() || fallbackName;
+  // The openGauss/KingbaseES drivers read version() (long string); the
+  // postgres driver reads server_version (short, e.g. "16.4").
+  const version = serverVersion.value || info?.productVersion || "";
+  return { iconType, label: serverIdentityLabel(name, version) };
+});
 const totalConnections = computed(() => (latest.value ? statusNumber(latest.value.status, "connections") : 0));
 const activeConnections = computed(() => (latest.value ? statusNumber(latest.value.status, "active_connections") : 0));
 const deadlocks = computed(() => (latest.value ? statusNumber(latest.value.status, "deadlocks") : 0));
@@ -205,11 +222,11 @@ onUnmounted(stopAutoRefresh);
 
 <template>
   <div class="flex h-full min-h-0 flex-col bg-background">
+    <!-- Header toolbar: server identity on the left, refresh controls on the right -->
     <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
-      <Gauge class="h-4 w-4 text-primary" />
-      <div class="truncate text-sm font-semibold">{{ t("serverDashboard.title") }}</div>
-      <Badge variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
-      <Badge v-if="serverVersion" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverVersion">{{ serverVersion }}</Badge>
+      <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <div class="ml-auto flex items-center gap-2">
         <span class="text-xs text-muted-foreground">{{ t("serverDashboard.autoRefresh") }}</span>
         <Select :model-value="String(autoRefreshInterval)" @update:model-value="onIntervalChange">

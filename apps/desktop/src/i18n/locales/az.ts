@@ -8262,6 +8262,8 @@ export default withEnglishFallback({
     sidebarTablePageSizeDescription: "Yan panel ağacında hər səhifədə yüklənən maksimum cədvəl/obyekt sayı. Çox cədvəliniz varsa və daha az səhifə istəyirsinizsə, artırın.",
     sidebarTableSearchEnabled: "Verilənlər bazalarında cədvəl axtarışını aktiv et",
     sidebarTableSearchEnabledDescription: "Hər əhatə dairəsində cədvəlləri müstəqil süzmək üçün genişləndirilmiş verilənlər bazaları, sxemlər və ya cədvəl qruplarının altında yerli cədvəl axtarışı sahəsi göstər.",
+    sidebarSelectedLabelColor: "Yan paneldə seçilmiş adın rəngi",
+    sidebarSelectedLabelColorDescription: "Mövzunun mətn rənginə qayıtmaq üçün sıfırlayın.",
     sidebarObjectInfoMode: "Yan paneldə əlavə məlumat",
     sidebarObjectInfoModeDescription:
       "Şərhləri, obyekt ölçülərini, hər ikisini göstərməyi və ya əlavə məlumatı gizlətməyi seçin. Hər ikisi seçildikdə şərh addan sonra, ölçü isə ən sağda göstərilir. Məlumatı olmayan hissələr gizlədilir. Verilənlər bazalarının ümumi ölçüləri hazırda PostgreSQL üçün; cədvəl ölçüləri isə MySQL, PostgreSQL, GaussDB, KingbaseES, GBase 8a, SQL Server, Oracle, Dameng, ClickHouse, Doris və StarRocks üçün dəstəklənir.",

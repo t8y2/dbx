@@ -10064,6 +10064,8 @@ export default withEnglishFallback({
     sidebarTablePageSizeDescription: "サイドバーツリーで1ページあたりに読み込むテーブル/オブジェクトの最大数です。テーブルが多い場合は増やすとページ切り替えが減ります。",
     sidebarTableSearchEnabled: "データベース内のテーブル検索を有効化",
     sidebarTableSearchEnabledDescription: "展開済みのデータベース、schema、またはテーブルグループの下にローカル検索ボックスを表示し、スコープごとにテーブルを絞り込みます。",
+    sidebarSelectedLabelColor: "サイドバーで選択した項目名の色",
+    sidebarSelectedLabelColorDescription: "リセットするとテーマの文字色に戻ります。",
     sidebarObjectInfoMode: "サイドバーの補足情報",
     sidebarObjectInfoModeDescription:
       "コメント、オブジェクトサイズ、両方、または何も表示しないかを選択します。両方を表示する場合、コメントは名前の直後、サイズは右端に表示されます。対応するデータがない情報は非表示になります。データベース全体のサイズは PostgreSQL、テーブルサイズは MySQL、PostgreSQL、GaussDB、KingbaseES、GBase 8a、SQL Server、Oracle、Dameng、ClickHouse、Doris、StarRocks に対応しています。",

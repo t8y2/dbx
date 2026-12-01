@@ -9817,6 +9817,8 @@ export default withEnglishFallback({
     sidebarTablePageSizeDescription: "사이드바 트리에서 페이지당 로드되는 최대 테이블/객체 수입니다. 테이블이 많고 페이지를 줄이려면 늘리세요.",
     sidebarTableSearchEnabled: "데이터베이스 내 테이블 검색 활성화",
     sidebarTableSearchEnabledDescription: "확장된 데이터베이스, 스키마 또는 테이블 그룹 아래에 로컬 테이블 검색 상자를 표시하여 각 범위가 독립적으로 테이블을 필터링할 수 있게 합니다.",
+    sidebarSelectedLabelColor: "사이드바에서 선택한 항목 이름 색상",
+    sidebarSelectedLabelColorDescription: "초기화하면 테마의 글자색을 사용합니다.",
     sidebarObjectInfoMode: "사이드바 추가 정보",
     sidebarObjectInfoModeDescription:
       "주석, 객체 크기, 둘 다 표시하거나 추가 정보를 표시하지 않도록 선택하세요. 둘 다 표시하면 주석은 이름 뒤에, 크기는 맨 오른쪽에 표시됩니다. 해당 데이터가 없는 정보는 숨겨집니다. 데이터베이스 합계는 현재 PostgreSQL을 지원하며, 테이블 크기는 MySQL, PostgreSQL, GaussDB, KingbaseES, GBase 8a, SQL Server, Oracle, Dameng, ClickHouse, Doris, StarRocks를 지원합니다.",

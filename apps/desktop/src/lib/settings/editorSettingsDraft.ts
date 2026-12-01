@@ -169,6 +169,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarShowTooltips",
   "sidebarIndent",
   "sidebarFontSize",
+  "sidebarSelectedLabelColor",
   "sidebarDensity",
   "sidebarConnectionIconStyle",
   "sidebarHiddenTablePrefixes",

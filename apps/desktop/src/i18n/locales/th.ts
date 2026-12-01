@@ -11659,6 +11659,8 @@ export default withEnglishFallback({
     sidebarTableSearchEnabledDescription: "แสดงช่องค้นหาตารางเฉพาะที่ใต้ฐานข้อมูล Schema หรือกลุ่มตารางที่ขยาย เพื่อให้แต่ละขอบเขตกรองตารางได้อิสระ",
     sidebarSearchOpenedDatabasesOnly: "ค้นหาเฉพาะฐานข้อมูลที่เปิด",
     sidebarSearchOpenedDatabasesOnlyDescription: "การค้นหา Sidebar จะโหลดเฉพาะฐานข้อมูลที่เปิดในการเชื่อมต่อปัจจุบัน ปิดเพื่อค้นหาทุกฐานข้อมูลของการเชื่อมต่อ",
+    sidebarSelectedLabelColor: "สีชื่อรายการที่เลือกในแถบด้านข้าง",
+    sidebarSelectedLabelColorDescription: "รีเซ็ตเพื่อใช้สีข้อความของธีม",
     sidebarObjectInfoMode: "ข้อมูลเสริมของ Sidebar",
     sidebarObjectInfoModeDescription:
       "เลือกคอมเมนต์ ขนาดออบเจ็กต์ ทั้งสองอย่าง หรือไม่แสดงข้อมูลเสริม เมื่อแสดงทั้งสองอย่าง คอมเมนต์จะอยู่หลังชื่อและขนาดจะแสดงทางขวาสุด ข้อมูลที่ไม่มีจะถูกซ่อน ขณะนี้ยอดฐานข้อมูลรองรับ PostgreSQL ส่วนขนาดตารางรองรับ MySQL, PostgreSQL, GaussDB, KingbaseES, GBase 8a, SQL Server, Oracle, Dameng, ClickHouse, Doris และ StarRocks",

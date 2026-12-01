@@ -1263,6 +1263,7 @@ export interface EditorSettings {
   sidebarAllowHorizontalScroll: boolean;
   sidebarIndent: number;
   sidebarFontSize: number;
+  sidebarSelectedLabelColor: string;
   sidebarDensity: SidebarDensity;
   sidebarConnectionIconStyle: SidebarConnectionIconStyle;
   columnFormatters: Record<string, ColumnFormatterConfig>;
@@ -1685,6 +1686,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sidebarAllowHorizontalScroll: false,
   sidebarIndent: SIDEBAR_INDENT_DEFAULT,
   sidebarFontSize: SIDEBAR_FONT_SIZE_DEFAULT,
+  sidebarSelectedLabelColor: "",
   sidebarDensity: "default",
   sidebarConnectionIconStyle: "classic",
   columnFormatters: {},
@@ -1806,6 +1808,11 @@ function normalizeTabPlacement(value: unknown): TabPlacement {
 
 function normalizeConnectionTabColorScope(value: unknown): ConnectionTabColorScope {
   return CONNECTION_TAB_COLOR_SCOPES.includes(value as ConnectionTabColorScope) ? (value as ConnectionTabColorScope) : DEFAULT_EDITOR_SETTINGS.colorizeConnectionTabsScope;
+}
+
+function normalizeSidebarSelectedLabelColor(value: unknown): string {
+  const color = typeof value === "string" ? value.trim() : "";
+  return /^#[0-9a-f]{6}$/i.test(color) ? color : DEFAULT_EDITOR_SETTINGS.sidebarSelectedLabelColor;
 }
 
 function normalizeTabGroupMode(value: unknown): TabGroupMode {
@@ -2531,6 +2538,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     sidebarAllowHorizontalScroll: settings.sidebarAllowHorizontalScroll ?? DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll,
     sidebarIndent: normalizeSidebarIndent(settings.sidebarIndent),
     sidebarFontSize: normalizeSidebarFontSize(settings.sidebarFontSize),
+    sidebarSelectedLabelColor: normalizeSidebarSelectedLabelColor(settings.sidebarSelectedLabelColor),
     sidebarDensity: normalizeSidebarDensity(settings.sidebarDensity),
     sidebarConnectionIconStyle: normalizeSidebarConnectionIconStyle(settings.sidebarConnectionIconStyle),
     columnFormatters: normalizeColumnFormatters(settings.columnFormatters),
@@ -3538,6 +3546,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.sidebarAllowHorizontalScroll !== undefined) editorSettings.value.sidebarAllowHorizontalScroll = partial.sidebarAllowHorizontalScroll;
     if (partial.sidebarIndent !== undefined) editorSettings.value.sidebarIndent = normalizeSidebarIndent(partial.sidebarIndent);
     if (partial.sidebarFontSize !== undefined) editorSettings.value.sidebarFontSize = normalizeSidebarFontSize(partial.sidebarFontSize);
+    if (partial.sidebarSelectedLabelColor !== undefined) editorSettings.value.sidebarSelectedLabelColor = normalizeSidebarSelectedLabelColor(partial.sidebarSelectedLabelColor);
     if (partial.sidebarDensity !== undefined) editorSettings.value.sidebarDensity = normalizeSidebarDensity(partial.sidebarDensity);
     if (partial.sidebarConnectionIconStyle !== undefined) editorSettings.value.sidebarConnectionIconStyle = normalizeSidebarConnectionIconStyle(partial.sidebarConnectionIconStyle);
     if (partial.columnFormatters !== undefined) editorSettings.value.columnFormatters = partial.columnFormatters;

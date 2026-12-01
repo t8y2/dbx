@@ -1754,6 +1754,7 @@ function onKeydown(event: KeyboardEvent) {
             <span
               v-else
               ref="labelRef"
+              :style="{ color: selectionVisual.rowSelected ? settingsStore.editorSettings.sidebarSelectedLabelColor || undefined : undefined }"
               :class="[
                 labelWidthClass,
                 {

@@ -9936,6 +9936,8 @@ export default withEnglishFallback({
     sidebarTablePageSizeDescription: "Número máximo de tablas/objetos cargados por página en el árbol lateral. Auméntalo si tienes muchas tablas para reducir páginas.",
     sidebarTableSearchEnabled: "Activar búsqueda de tablas por base",
     sidebarTableSearchEnabledDescription: "Muestra un buscador local bajo bases de datos, schemas o grupos de tablas expandidos para filtrar tablas por separado.",
+    sidebarSelectedLabelColor: "Color del nombre seleccionado en la barra lateral",
+    sidebarSelectedLabelColorDescription: "Restablece el ajuste para usar el color de texto del tema.",
     sidebarObjectInfoMode: "Información adicional lateral",
     sidebarObjectInfoModeDescription:
       "Elige comentarios, tamaños de objetos, ambos o ninguna información adicional. Al mostrar ambos, el comentario aparece tras el nombre y el tamaño en el extremo derecho. La información sin datos disponibles se oculta. El tamaño total de bases admite PostgreSQL; los tamaños de tablas admiten MySQL, PostgreSQL, GaussDB, KingbaseES, GBase 8a, SQL Server, Oracle, Dameng, ClickHouse, Doris y StarRocks.",

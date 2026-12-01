@@ -10055,6 +10055,8 @@ export default withEnglishFallback({
     sidebarTablePageSizeDescription: "Número máximo de tabelas/objetos carregados por página na árvore lateral. Aumente se tiver muitas tabelas para reduzir páginas.",
     sidebarTableSearchEnabled: "Ativar busca de tabelas por banco",
     sidebarTableSearchEnabledDescription: "Mostra uma busca local sob bancos, schemas ou grupos de tabelas expandidos para filtrar tabelas separadamente.",
+    sidebarSelectedLabelColor: "Cor do nome selecionado na barra lateral",
+    sidebarSelectedLabelColorDescription: "Redefina para usar a cor de texto do tema.",
     sidebarObjectInfoMode: "Informações adicionais laterais",
     sidebarObjectInfoModeDescription:
       "Escolha comentários, tamanhos de objetos, ambos ou nenhuma informação adicional. Ao exibir ambos, o comentário aparece após o nome e o tamanho na extremidade direita. Informações sem dados disponíveis são ocultadas. O tamanho total dos bancos aceita PostgreSQL; os tamanhos das tabelas aceitam MySQL, PostgreSQL, GaussDB, KingbaseES, GBase 8a, SQL Server, Oracle, Dameng, ClickHouse, Doris e StarRocks.",

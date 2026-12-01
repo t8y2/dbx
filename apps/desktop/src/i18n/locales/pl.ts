@@ -9456,6 +9456,8 @@ export default withEnglishFallback({
     sidebarTableSearchEnabledDescription: "Wyświetlaj lokalne pole wyszukiwania tabel pod rozwiniętymi bazami danych, schematami lub grupami, aby każdy zakres mógł filtrować niezależnie.",
     sidebarSearchOpenedDatabasesOnly: "Szukaj tylko w otwartych bazach danych",
     sidebarSearchOpenedDatabasesOnlyDescription: "Wyszukiwanie w pasku bocznym przeszukuje tylko bazy otwarte w aktywnym połączeniu. Wyłącz, aby przeszukiwać każdą bazę połączenia.",
+    sidebarSelectedLabelColor: "Kolor nazwy zaznaczonej w panelu bocznym",
+    sidebarSelectedLabelColorDescription: "Zresetuj ustawienie, aby użyć koloru tekstu motywu.",
     sidebarObjectInfoMode: "Informacje uzupełniające na pasku bocznym",
     sidebarObjectInfoModeDescription:
       "Choose comments, object sizes, or no supplementary text after names. Comments and sizes are mutually exclusive. Database totals currently support PostgreSQL; table sizes support MySQL, PostgreSQL, GaussDB, KingbaseES, GBase 8a, SQL Server, Oracle, Dameng, ClickHouse, Doris, and StarRocks.",

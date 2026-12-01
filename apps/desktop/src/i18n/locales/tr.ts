@@ -8182,6 +8182,8 @@ export default withEnglishFallback({
     sidebarTablePageSizeDescription: "Kenar çubuğu ağacında sayfa başına yüklenen en fazla tablo/nesne sayısı. Çok tablonuz varsa ve daha az sayfa istiyorsanız artırın.",
     sidebarTableSearchEnabled: "Veritabanı içinde tablo aramasını etkinleştir",
     sidebarTableSearchEnabledDescription: "Her kapsamın tabloları bağımsız filtreleyebilmesi için genişletilmiş veritabanları, şemalar veya tablo grupları altında yerel bir tablo arama kutusu göster.",
+    sidebarSelectedLabelColor: "Kenar çubuğunda seçili adın rengi",
+    sidebarSelectedLabelColorDescription: "Temanın metin rengini kullanmak için sıfırlayın.",
     sidebarObjectInfoMode: "Kenar çubuğu ek bilgisi",
     sidebarObjectInfoModeDescription:
       "Açıklamaları, nesne boyutlarını, her ikisini göstermeyi veya ek bilgileri gizlemeyi seçin. Her ikisi seçildiğinde açıklama adın ardından, boyut ise en sağda gösterilir. Verisi bulunmayan bilgiler gizlenir. Veritabanı toplamları şu anda PostgreSQL'i destekler; tablo boyutları MySQL, PostgreSQL, GaussDB, KingbaseES, GBase 8a, SQL Server, Oracle, Dameng, ClickHouse, Doris ve StarRocks'u destekler.",

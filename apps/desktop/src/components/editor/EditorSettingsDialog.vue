@@ -1121,6 +1121,7 @@ const editSidebarHoverDelay = ref(settingsStore.editorSettings.sidebarHoverDelay
 const editSidebarShowTooltips = ref(settingsStore.editorSettings.sidebarShowTooltips);
 const editSidebarIndent = ref(settingsStore.editorSettings.sidebarIndent);
 const editSidebarFontSize = ref(settingsStore.editorSettings.sidebarFontSize);
+const editSidebarSelectedLabelColor = ref(settingsStore.editorSettings.sidebarSelectedLabelColor);
 const editSidebarDensity = ref<SidebarDensity>(settingsStore.editorSettings.sidebarDensity);
 const editSidebarConnectionIconStyle = ref<SidebarConnectionIconStyle>(settingsStore.editorSettings.sidebarConnectionIconStyle);
 const editExportBatchSize = ref(settingsStore.editorSettings.exportBatchSize);
@@ -1533,6 +1534,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarShowTooltips: editSidebarShowTooltips.value,
     sidebarIndent: editSidebarIndent.value,
     sidebarFontSize: editSidebarFontSize.value,
+    sidebarSelectedLabelColor: editSidebarSelectedLabelColor.value,
     sidebarDensity: editSidebarDensity.value,
     sidebarConnectionIconStyle: editSidebarConnectionIconStyle.value,
     sidebarHiddenTablePrefixes: normalizeSidebarHiddenTablePrefixes(editSidebarHiddenTablePrefixes.value),
@@ -2396,6 +2398,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarShowTooltips.value = settingsStore.editorSettings.sidebarShowTooltips;
   editSidebarIndent.value = settingsStore.editorSettings.sidebarIndent;
   editSidebarFontSize.value = settingsStore.editorSettings.sidebarFontSize;
+  editSidebarSelectedLabelColor.value = settingsStore.editorSettings.sidebarSelectedLabelColor;
   editSidebarDensity.value = settingsStore.editorSettings.sidebarDensity;
   editSidebarConnectionIconStyle.value = settingsStore.editorSettings.sidebarConnectionIconStyle;
   editExportBatchSize.value = settingsStore.editorSettings.exportBatchSize;
@@ -2589,6 +2592,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarShowTooltips: editSidebarShowTooltips,
   sidebarIndent: editSidebarIndent,
   sidebarFontSize: editSidebarFontSize,
+  sidebarSelectedLabelColor: editSidebarSelectedLabelColor,
   sidebarDensity: editSidebarDensity,
   sidebarConnectionIconStyle: editSidebarConnectionIconStyle,
   sidebarHiddenTablePrefixes: editSidebarHiddenTablePrefixes,
@@ -3218,6 +3222,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
     editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
     editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
+    editSidebarSelectedLabelColor.value = DEFAULT_EDITOR_SETTINGS.sidebarSelectedLabelColor;
     editSidebarDensity.value = DEFAULT_EDITOR_SETTINGS.sidebarDensity;
     editSidebarHiddenTablePrefixes.value = DEFAULT_EDITOR_SETTINGS.sidebarHiddenTablePrefixes.join("\n");
     editSidebarCopyTableNameSeparator.value = DEFAULT_EDITOR_SETTINGS.sidebarCopyTableNameSeparator;
@@ -3469,6 +3474,7 @@ function resetAllDefaults() {
   editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
   editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
   editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
+  editSidebarSelectedLabelColor.value = DEFAULT_EDITOR_SETTINGS.sidebarSelectedLabelColor;
   editSidebarDensity.value = DEFAULT_EDITOR_SETTINGS.sidebarDensity;
   editSidebarConnectionIconStyle.value = DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
   editSidebarHiddenTablePrefixes.value = DEFAULT_EDITOR_SETTINGS.sidebarHiddenTablePrefixes.join("\n");
@@ -10821,6 +10827,24 @@ onUnmounted(() => {
                     }
                   "
                 />
+              </div>
+              <div data-settings-search-id="sidebar-selected-label-color" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <div class="space-y-1">
+                  <Label for="sidebar-selected-label-color">{{ t("settings.sidebarSelectedLabelColor") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("settings.sidebarSelectedLabelColorDescription") }}</p>
+                </div>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <input
+                    id="sidebar-selected-label-color"
+                    type="color"
+                    class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                    :value="editSidebarSelectedLabelColor || (isDark ? '#d7d7db' : '#18181b')"
+                    @input="editSidebarSelectedLabelColor = ($event.target as HTMLInputElement).value"
+                  />
+                  <Button v-if="editSidebarSelectedLabelColor" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editSidebarSelectedLabelColor = ''">
+                    {{ t("settings.reset") }}
+                  </Button>
+                </div>
               </div>
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">

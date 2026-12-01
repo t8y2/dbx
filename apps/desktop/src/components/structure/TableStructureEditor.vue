@@ -162,6 +162,7 @@ import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObje
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
 import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, ObjectSourceKind, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
 import {
+  displayColumnNameWithInvisibleCharacters,
   applyManticoreDdlColumnExtras,
   buildStructureTargetLabel,
   canEditStructuredTriggerDraft,
@@ -2172,10 +2173,6 @@ function columnIndexTitle(column: EditableStructureColumn): string {
   return columnIndexIndicators(column)
     .map((indicator) => indicator.title)
     .join("\n");
-}
-
-function displayColumnNameWithInvisibleCharacters(name: string): string {
-  return name.replace(/[\p{Cc}\u00a0\u00ad\u200b-\u200f\u2028-\u202f\u2060-\u2064\u2066-\u2069\ufeff]/gu, (character) => "\\u" + character.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
 }
 
 function structureColumnClipboardValue(column: EditableStructureColumn, key: string): string {
@@ -5972,34 +5969,38 @@ function columnIndexContextMenuItems(targets: EditableStructureColumn[]): Contex
       disabled: () => disabled() || primaryColumns.length > 0 || targets.some(isPrimaryKeyDisabled),
       action: () => setColumnsPrimaryKey(targets),
     },
-    ...([false, true] as const).map((unique): ContextMenuItem => ({
-      label: t(unique ? "structureEditor.createUniqueIndex" : "structureEditor.createNormalIndex"),
-      icon: KeyRound,
-      iconClass: indexIconClass(unique ? "unique" : "index"),
-      disabled: () =>
-        disabled() ||
-        !structureCapabilities.value.createIndex ||
-        indexes.value.some(
-          (index) =>
-            !index.markedForDrop &&
-            !index.isPrimary &&
-            index.isUnique === unique &&
-            !index.filter &&
-            (!index.indexType || index.indexType.toUpperCase() === "BTREE") &&
-            index.columns.length === targets.length &&
-            index.columns.every((name, position) => structureColumnComparisonKey(name) === structureColumnComparisonKey(targets[position].name)),
-        ),
-      action: () => createIndexFromColumns(targets, unique),
-    })),
+    ...([false, true] as const).map(
+      (unique): ContextMenuItem => ({
+        label: t(unique ? "structureEditor.createUniqueIndex" : "structureEditor.createNormalIndex"),
+        icon: KeyRound,
+        iconClass: indexIconClass(unique ? "unique" : "index"),
+        disabled: () =>
+          disabled() ||
+          !structureCapabilities.value.createIndex ||
+          indexes.value.some(
+            (index) =>
+              !index.markedForDrop &&
+              !index.isPrimary &&
+              index.isUnique === unique &&
+              !index.filter &&
+              (!index.indexType || index.indexType.toUpperCase() === "BTREE") &&
+              index.columns.length === targets.length &&
+              index.columns.every((name, position) => structureColumnComparisonKey(name) === structureColumnComparisonKey(targets[position].name)),
+          ),
+        action: () => createIndexFromColumns(targets, unique),
+      }),
+    ),
     ...["FULLTEXT", "SPATIAL"]
       .filter((type) => indexTypeOptions.value.includes(type))
-      .map((type): ContextMenuItem => ({
-        label: t(type === "FULLTEXT" ? "structureEditor.createFulltextIndex" : "structureEditor.createSpatialIndex"),
-        icon: KeyRound,
-        iconClass: indexIconClass(type === "FULLTEXT" ? "fulltext" : "spatial"),
-        disabled: () => disabled() || !structureCapabilities.value.createIndex || !!specialIndexColumnIssue(structureDialect.value, type, targets),
-        action: () => createIndexFromColumns(targets, false, type),
-      })),
+      .map(
+        (type): ContextMenuItem => ({
+          label: t(type === "FULLTEXT" ? "structureEditor.createFulltextIndex" : "structureEditor.createSpatialIndex"),
+          icon: KeyRound,
+          iconClass: indexIconClass(type === "FULLTEXT" ? "fulltext" : "spatial"),
+          disabled: () => disabled() || !structureCapabilities.value.createIndex || !!specialIndexColumnIssue(structureDialect.value, type, targets),
+          action: () => createIndexFromColumns(targets, false, type),
+        }),
+      ),
   ];
   const addItems: ContextMenuItem[] = indexes.value
     .filter((index) => !index.markedForDrop && !index.isPrimary)
@@ -9080,7 +9081,7 @@ watch(
                             </div>
                           </div>
                         </td>
-                        <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[column.name, columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
+                        <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[displayColumnNameWithInvisibleCharacters(column.name), columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
                           <div class="flex min-w-0 items-center gap-1">
                             <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @blur="commitColumnNameInput(column)" />
                             <span

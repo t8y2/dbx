@@ -3091,6 +3091,8 @@ export default withEnglishFallback({
     timePrecisionHint: "时间轴以毫秒为坐标；微秒/纳秒按小数毫秒绘制，纳秒精度可能受浮点精度限制。",
     stepLine: "阶梯线",
     columnsAsXAxisCategoryHint: "列名作为横轴时固定使用类别轴。",
+    timeAxisNoData: "当前 X 列没有可识别的时间数据，时间轴无法显示。可以换一列，或把 X 轴切回类别。",
+    timeAxisNoDataBack: "切回类别轴",
     columnsAsXAxis: "列名作为横轴",
   },
   grid: {

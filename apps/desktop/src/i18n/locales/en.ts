@@ -3164,6 +3164,8 @@ export default {
     timePrecisionHint: "The time axis uses milliseconds; microsecond/nanosecond values are drawn as fractional milliseconds and nanosecond precision may be limited by floating-point precision.",
     stepLine: "Step line",
     columnsAsXAxisCategoryHint: "Column names as X always uses a category axis.",
+    timeAxisNoData: "The current X column has no recognizable time values, so the time axis cannot be shown. Pick another column or switch X back to category.",
+    timeAxisNoDataBack: "Back to category",
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {

@@ -3048,6 +3048,8 @@ export default withEnglishFallback({
     timePrecisionHint: "時間軸はミリ秒単位です。マイクロ秒/ナノ秒は小数ミリ秒として描画され、ナノ秒精度は浮動小数点精度に制限される場合があります。",
     stepLine: "ステップ線",
     columnsAsXAxisCategoryHint: "列名を横軸にする場合は常にカテゴリ軸を使用します。",
+    timeAxisNoData: "現在の X 列に認識できる時刻データがないため、時間軸を表示できません。別の列を選ぶか、X 軸をカテゴリに戻してください。",
+    timeAxisNoDataBack: "カテゴリに戻す",
     columnsAsXAxis: "列名を横軸に表示",
   },
   grid: {

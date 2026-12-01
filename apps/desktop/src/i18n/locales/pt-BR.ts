@@ -2873,6 +2873,8 @@ export default withEnglishFallback({
     timePrecisionHint: "O eixo de tempo usa milissegundos; valores em microssegundos/nanossegundos são desenhados como milissegundos fracionários e a precisão de nanossegundo pode ser limitada pela precisão de ponto flutuante.",
     stepLine: "Linha em degraus",
     columnsAsXAxisCategoryHint: "Ao usar nomes de colunas como eixo X, sempre é usado um eixo de categorias.",
+    timeAxisNoData: "A coluna X atual não tem valores de tempo reconhecíveis, então o eixo de tempo não pode ser exibido. Escolha outra coluna ou volte o X para categoria.",
+    timeAxisNoDataBack: "Voltar para categoria",
     columnsAsXAxis: "Nomes das colunas no eixo X",
   },
   grid: {

@@ -2754,6 +2754,8 @@ export default withEnglishFallback({
     timePrecisionHint: "時間軸以毫秒為座標；微秒/奈秒以小數毫秒繪製，奈秒精度可能受浮點精度限制。",
     stepLine: "階梯線",
     columnsAsXAxisCategoryHint: "以欄名作為橫軸時固定使用類別軸。",
+    timeAxisNoData: "目前 X 欄沒有可辨識的時間資料，無法使用時間軸。請換一欄，或將 X 軸切回類別。",
+    timeAxisNoDataBack: "切回類別軸",
     columnsAsXAxis: "欄名作為橫軸",
   },
   grid: {

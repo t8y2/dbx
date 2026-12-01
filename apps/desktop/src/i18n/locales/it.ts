@@ -2773,6 +2773,8 @@ export default withEnglishFallback({
     timePrecisionHint: "L'asse temporale usa i millisecondi; microsecondi/nanosecondi sono disegnati come millisecondi frazionari e la precisione al nanosecondo può essere limitata dalla precisione in virgola mobile.",
     stepLine: "Linea a gradini",
     columnsAsXAxisCategoryHint: "Con i nomi delle colonne come asse X viene sempre usato un asse di categorie.",
+    timeAxisNoData: "La colonna X corrente non contiene valori temporali riconoscibili, quindi l'asse temporale non può essere mostrato. Scegli un'altra colonna o torna alle categorie.",
+    timeAxisNoDataBack: "Torna alle categorie",
     columnsAsXAxis: "Nomi delle colonne sull’asse X",
   },
   grid: {

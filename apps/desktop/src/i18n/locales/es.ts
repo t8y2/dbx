@@ -2873,6 +2873,8 @@ export default withEnglishFallback({
     timePrecisionHint: "El eje de tiempo usa milisegundos; los valores de microsegundos/nanosegundos se dibujan como milisegundos fraccionarios y la precisión de nanosegundos puede verse limitada por la precisión de coma flotante.",
     stepLine: "Línea escalonada",
     columnsAsXAxisCategoryHint: "Al usar nombres de columna como eje X siempre se usa un eje de categorías.",
+    timeAxisNoData: "La columna X actual no tiene valores de fecha reconocibles, por lo que no se puede mostrar el eje de tiempo. Elige otra columna o vuelve a categorías.",
+    timeAxisNoDataBack: "Volver a categorías",
     columnsAsXAxis: "Nombres de columnas en el eje X",
   },
   grid: {

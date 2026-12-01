@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import type { QueryResult } from "@/types/database";
 import { useTheme } from "@/composables/useTheme";
-import { axisColumnLabel, chartableColumnIndexes, buildQueryChartOption, type ChartType, type TimestampUnit, type XAxisType, type YAxisType } from "@/lib/dataGrid/chartData";
+import { axisColumnLabel, chartableColumnIndexes, buildQueryChartOption, toChartTimestamp, type ChartType, type TimestampUnit, type XAxisType, type YAxisType } from "@/lib/dataGrid/chartData";
 
 use([CanvasRenderer, LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent]);
 
@@ -163,6 +163,13 @@ const yAxisTypeOptions: { value: YAxisType; labelKey: string }[] = [
 ];
 // The single-row column mode plots column names, so it is always categorical.
 const effectiveXAxisType = computed<XAxisType>(() => (plotColumns.value ? "category" : xAxisType.value));
+// A time axis with no parseable X values renders as an empty chart. Tell the
+// user instead of showing a blank canvas, without blocking the choice (the
+// data may need an explicit timestamp unit).
+const timeAxisHasNoData = computed(() => {
+  if (effectiveXAxisType.value !== "time" || xColumnIndex.value < 0 || xColumnIndex.value >= props.result.columns.length) return false;
+  return !props.result.rows.some((row) => toChartTimestamp(row[xColumnIndex.value], timestampUnit.value) !== null);
+});
 // null = let buildQueryChartOption decide (straight on time axes, smooth on category axes).
 // Steps and smoothing are mutually exclusive, so the switch follows that too.
 const effectiveSmooth = computed(() => (stepLine.value ? false : (smoothOverride.value ?? (chartType.value === "line" && effectiveXAxisType.value === "category"))));
@@ -303,7 +310,11 @@ const hasData = computed(() => props.result.rows.length > 0 && numericColumnInde
         </div>
       </div>
       <div class="flex-1 min-h-0 p-2">
-        <VChart v-if="chartOption" :option="chartOption" autoresize class="h-full w-full" />
+        <div v-if="timeAxisHasNoData" class="flex h-full flex-col items-center justify-center gap-3 text-center" data-testid="query-chart-time-axis-empty">
+          <p class="text-sm text-muted-foreground">{{ t("chart.timeAxisNoData") }}</p>
+          <Button size="sm" variant="secondary" data-testid="query-chart-time-axis-empty-back" @click="xAxisType = 'category'">{{ t("chart.timeAxisNoDataBack") }}</Button>
+        </div>
+        <VChart v-else-if="chartOption" :option="chartOption" autoresize class="h-full w-full" />
       </div>
     </template>
 

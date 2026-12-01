@@ -2779,6 +2779,8 @@ export default withEnglishFallback({
     timePrecisionHint: "시간 축은 밀리초를 사용합니다. 마이크로초/나노초는 소수 밀리초로 그리며 나노초 정밀도는 부동소수점 정밀도에 따라 제한될 수 있습니다.",
     stepLine: "계단형 선",
     columnsAsXAxisCategoryHint: "열 이름을 X축으로 사용하면 항상 범주축을 사용합니다.",
+    timeAxisNoData: "현재 X 열에 인식할 수 있는 시간 값이 없어 시간축을 표시할 수 없습니다. 다른 열을 선택하거나 X축을 범주로 되돌리세요.",
+    timeAxisNoDataBack: "범주로 되돌리기",
     columnsAsXAxis: "열 이름을 X축에 표시",
   },
   grid: {

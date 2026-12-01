@@ -140,6 +140,49 @@ describe("QueryChart", () => {
     expect(option.xAxis.type).toBe("category");
   });
 
+  it("warns and offers to go back to category when time axis has no valid data", async () => {
+    app = createApp(QueryChart, { result: createQueryResult() });
+    app.mount(container!);
+    await nextTick();
+    await openSettings();
+    await chooseSelectOption("query-chart-x-axis-type", "chart.xAxisTime");
+
+    const warning = container!.querySelector('[data-testid="query-chart-time-axis-empty"]');
+    expect(warning).not.toBeNull();
+    expect(warning!.textContent).toContain("chart.timeAxisNoData");
+
+    const backButton = container!.querySelector('[data-testid="query-chart-time-axis-empty-back"]') as HTMLButtonElement;
+    expect(backButton).not.toBeNull();
+    backButton.click();
+    await nextTick();
+
+    expect(container!.querySelector('[data-testid="query-chart-time-axis-empty"]')).toBeNull();
+    const vchart = container!.querySelector("[data-chart-option]") as HTMLDivElement;
+    expect(JSON.parse(vchart.getAttribute("data-chart-option") || "{}").xAxis.type).toBe("category");
+  });
+
+  it("does not warn when the X column has valid time data", async () => {
+    app = createApp(QueryChart, {
+      result: {
+        columns: ["time", "value"],
+        rows: [
+          ["2026-11-25T10:00:00Z", 1],
+          ["2026-11-25T10:30:00Z", 2],
+        ],
+        affected_rows: 2,
+        execution_time_ms: 1,
+      },
+    });
+    app.mount(container!);
+    await nextTick();
+    await openSettings();
+    await chooseSelectOption("query-chart-x-axis-type", "chart.xAxisTime");
+
+    expect(container!.querySelector('[data-testid="query-chart-time-axis-empty"]')).toBeNull();
+    const vchart = container!.querySelector("[data-chart-option]") as HTMLDivElement;
+    expect(JSON.parse(vchart.getAttribute("data-chart-option") || "{}").xAxis.type).toBe("time");
+  });
+
   it("opens a settings dialog with chart configuration options", async () => {
     app = createApp(QueryChart, { result: createQueryResult() });
     app.mount(container!);
@@ -200,8 +243,8 @@ describe("QueryChart", () => {
 
   it("keeps a category axis when columns are plotted as X even after selecting time", async () => {
     const singleRow: QueryResult = {
-      columns: ["item", "mar", "jan", "feb"],
-      rows: [["A", 9, 3, 6]],
+      columns: ["time", "mar", "jan", "feb"],
+      rows: [["2026-11-25T10:00:00Z", 9, 3, 6]],
       affected_rows: 1,
       execution_time_ms: 5,
     };

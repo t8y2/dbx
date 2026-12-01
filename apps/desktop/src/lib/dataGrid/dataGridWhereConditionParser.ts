@@ -6,14 +6,12 @@ import type { DatabaseType } from "@/types/database";
 
 export interface ParseDataGridWhereConditionOptions {
   createId?: () => string;
-  /** Dialect of the grid being filtered — kept for shape decisions that are
-   * dialect-specific; LIKE templates are same-dialect by construction, so no
-   * dialect currently rejects a shape on its own. */
+  /** Dialect of the grid being filtered, used for type and pattern decisions. */
   databaseType?: DatabaseType;
   /** Declared types for `columns`, same order (drivers report them as
    * `ResultSet.column_types`). LIKE needs a text-family column: on other or
    * unknown types the handwritten LIKE relies on dialect implicit casts and
-   * the rebuilt rule would not round-trip (#15448 review). */
+   * the rebuilt wildcard template may not round-trip (#15448 review). */
   columnTypes?: readonly (string | undefined)[];
 }
 
@@ -146,6 +144,17 @@ function parseLikeLiteral(value: string): { mode: DataGridContextFilterMode; pat
   return { mode, pattern };
 }
 
+/** MySQL accepts integer operands in LIKE and compares their string forms. */
+function parseMysqlLikePattern(value: string, columnType: string | undefined): string | null {
+  const quoted = isSingleQuotedLiteral(value);
+  const pattern = quoted ? value.slice(1, -1) : value;
+  if (!pattern || pattern.trim() !== pattern || /['_%]/.test(pattern)) return null;
+  if (quoted && isTextLikeColumnType(columnType)) return pattern;
+  const integerColumn = /^(?:tinyint|smallint|mediumint|int(?:eger)?|bigint)\b/i.test(columnType?.trim() ?? "");
+  if (integerColumn && /^(?:0|-?[1-9]\d{0,18})$/.test(pattern) && (quoted || Number.isSafeInteger(Number(pattern)))) return pattern;
+  return null;
+}
+
 /** The structured modes whose SQL template negates the matching LIKE shape. */
 const NEGATED_LIKE_MODES: Record<string, DataGridContextFilterMode> = {
   like: "not-like",
@@ -274,20 +283,18 @@ export function parseDataGridWhereCondition(where: string, columns: readonly str
       const literal = likeMatch[3]!.trim();
       const negative = /NOT/i.test(likeMatch[2]!);
       if (!column || !literal) return null;
-      // LIKE only round-trips where the column's declared type is textual:
-      // other types go through dialect implicit casts that the rebuilt rule
-      // reproduces only by accident (#15448 review). No type information at
-      // all keeps the previous behaviour.
-      if (!columnUsesTextFamily(column, columns, options.columnTypes)) return null;
-      const like = parseLikeLiteral(literal);
-      if (!like) return null;
-      // Negation must keep the pattern's shape: `NOT LIKE 'abc%'` is
-      // not-begins-with, not the contains-shaped `not-like` — collapsing them
-      // silently widened what rows get excluded (#15448 review). A pattern
-      // with no edge wildcard never maps losslessly and is rejected upstream.
-      const mode = negative ? NEGATED_LIKE_MODES[like.mode] : like.mode;
-      if (!mode) return null;
-      parsed = { column, mode, value: like.pattern, conjunction: "AND" };
+      const like = columnUsesTextFamily(column, columns, options.columnTypes) ? parseLikeLiteral(literal) : null;
+      if (like) {
+        // Negation keeps the pattern's shape, e.g. NOT LIKE 'abc%' only excludes prefixes.
+        const mode = negative ? NEGATED_LIKE_MODES[like.mode] : like.mode;
+        if (!mode) return null;
+        parsed = { column, mode, value: like.pattern, conjunction: "AND" };
+      } else {
+        if (options.databaseType !== "mysql") return null;
+        const pattern = parseMysqlLikePattern(literal, options.columnTypes?.[columns.indexOf(column)]);
+        if (pattern === null) return null;
+        parsed = { column, mode: negative ? "not-like-pattern" : "like-pattern", value: pattern, conjunction: "AND" };
+      }
     }
     if (!parsed) parsed = parseFragment(text, columns, options);
     if (!parsed) return null;

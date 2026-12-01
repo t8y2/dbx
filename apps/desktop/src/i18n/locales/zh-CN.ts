@@ -3534,6 +3534,8 @@ export default withEnglishFallback({
     filterBuilderEndsWith: "以…结束",
     filterBuilderNotBeginsWith: "不以…开始",
     filterBuilderNotEndsWith: "不以…结束",
+    filterBuilderLikePattern: "匹配 LIKE 模式",
+    filterBuilderNotLikePattern: "不匹配 LIKE 模式",
     filterBuilderGreaterThan: "大于",
     filterBuilderGreaterThanOrEqual: "大于等于",
     filterBuilderLessThan: "小于",

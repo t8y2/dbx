@@ -246,6 +246,8 @@ pub enum DataGridContextFilterMode {
     IsNotBlank,
     Like,
     NotLike,
+    LikePattern,
+    NotLikePattern,
     Ilike,
     NotIlike,
     BeginsWith,
@@ -268,6 +270,9 @@ fn supports_data_grid_context_filter_mode(
 ) -> bool {
     if database_type == Some(DatabaseType::VictoriaMetrics) {
         return false;
+    }
+    if matches!(mode, DataGridContextFilterMode::LikePattern | DataGridContextFilterMode::NotLikePattern) {
+        return database_type == Some(DatabaseType::Mysql);
     }
     if matches!(mode, DataGridContextFilterMode::Ilike | DataGridContextFilterMode::NotIlike)
         && !is_postgres_like_pattern_database(database_type)
@@ -935,6 +940,15 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
             data_grid_like_pattern(value, DataGridLikeTemplate::Contains, options.database_type),
             options.database_type,
         )),
+        DataGridContextFilterMode::LikePattern | DataGridContextFilterMode::NotLikePattern => {
+            let pattern = value.as_str()?;
+            let operator = match options.mode {
+                DataGridContextFilterMode::LikePattern => "LIKE",
+                _ => "NOT LIKE",
+            };
+            let literal = format_grid_sql_literal(&Value::String(pattern.to_owned()), options.database_type, None);
+            Some(format!("{column} {operator} {literal}"))
+        }
         DataGridContextFilterMode::Ilike => Some(data_grid_like_condition(
             &like_column,
             "ILIKE",
@@ -7889,6 +7903,27 @@ mod tests {
             .as_deref(),
             Some("[active] = 0")
         );
+    }
+
+    #[test]
+    fn mysql_grid_like_pattern_preserves_the_user_supplied_pattern() {
+        let condition = |mode, value, database_type| {
+            build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                column_name: "id".to_string(),
+                mode,
+                value: json!(value),
+                values: Vec::new(),
+                end_value: None,
+                column_info: Some(column("id", "int", false, None)),
+            })
+        };
+        use DataGridContextFilterMode::{LikePattern, NotLikePattern};
+        assert_eq!(condition(NotLikePattern, "1", DatabaseType::Mysql).as_deref(), Some("`id` NOT LIKE '1'"));
+        assert_eq!(condition(LikePattern, "1_%", DatabaseType::Mysql).as_deref(), Some("`id` LIKE '1_%'"));
+        assert_eq!(condition(LikePattern, "O'Brien", DatabaseType::Mysql).as_deref(), Some("`id` LIKE 'O''Brien'"));
+        assert_eq!(condition(NotLikePattern, "1", DatabaseType::Postgres), None);
     }
 
     /// #14365 review: a typed value has to match literally, so a LIKE metacharacter

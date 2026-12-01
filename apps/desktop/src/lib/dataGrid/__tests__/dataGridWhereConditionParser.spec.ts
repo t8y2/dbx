@@ -122,6 +122,17 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     expect(parseDataGridWhereCondition("amount LIKE '1%'", typedColumns, () => "id-1")?.[0]?.mode).toBe("begins-with");
   });
 
+  it("imports an exact MySQL LIKE pattern against a numeric column", () => {
+    const options = { databaseType: "mysql", columnTypes: ["int", "varchar(100)"] } as const;
+    const columns = ["id", "name"];
+    expect(parseDataGridWhereCondition("`id` NOT LIKE  1", columns, options)?.[0]).toMatchObject({ columnName: "id", mode: "not-like-pattern", rawValue: "1" });
+    expect(parseDataGridWhereCondition("`id` LIKE '1'", columns, options)?.[0]).toMatchObject({ columnName: "id", mode: "like-pattern", rawValue: "1" });
+    expect(parseDataGridWhereCondition("`id` NOT LIKE 1 AND name = 'Alice'", columns, options)).toHaveLength(2);
+    expect(parseDataGridWhereCondition("`id` NOT LIKE 01", columns, options)).toBeNull();
+    expect(parseDataGridWhereCondition("`id` NOT LIKE 1 + 0", columns, options)).toBeNull();
+    expect(parseDataGridWhereCondition("id NOT LIKE 1", columns, { ...options, databaseType: "postgres" })).toBeNull();
+  });
+
   it("maps selected columns to the driver-reported declared types by name (#15448)", () => {
     const resultColumns = ["id", "name", "amount"];
     const resultTypes = ["int", "varchar(100)", "decimal(10,2)"];

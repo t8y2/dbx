@@ -283,6 +283,29 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
     expect(where.value).toBe("`id` = 3");
   });
 
+  it("syncs a MySQL numeric NOT LIKE predicate without adding wildcards", async () => {
+    backendMocks.buildDataGridContextFilterCondition.mockImplementationOnce(async ({ columnName, value }) => `\`${columnName}\` NOT LIKE '${String(value)}'`);
+    const { host, onExecuteSql } = mountGrid(view, true);
+    await settle();
+
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')!;
+    where.value = "`id` NOT LIKE  1";
+    where.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const value = host.querySelector<HTMLInputElement>(`${panelSelector(view)} [data-filter-value-editor]`)!;
+    expect(value.value).toBe("1");
+    expect(host.querySelector(panelSelector(view))?.textContent).toContain("Does not match LIKE pattern");
+    expect(onExecuteSql).not.toHaveBeenCalled();
+
+    value.value = "11";
+    value.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(where.value).toBe("`id` NOT LIKE '11'"));
+    expect(onExecuteSql).not.toHaveBeenCalled();
+    applyButton(host, view).click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE `id` NOT LIKE '11'"));
+  });
+
   it("uses the persisted expansion preference only as the initial state", async () => {
     const { host } = mountGrid(view, true);
     await settle();

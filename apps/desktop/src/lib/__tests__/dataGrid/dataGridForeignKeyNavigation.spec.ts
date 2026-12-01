@@ -4,10 +4,14 @@ import {
   buildColumnForeignKeyMap,
   combineForeignKeyConditions,
   foreignKeyAssociationCells,
+  foreignKeyAssociationCellsForSource,
+  foreignKeyAssociationForRef,
+  foreignKeyAssociationsForRef,
   foreignKeyCellNavigable,
   foreignKeyMetadataRequestCurrent,
   foreignKeyNavigationTarget,
   foreignKeySourceColumnName,
+  foreignKeySourceIdentities,
   foreignKeyTableIdentity,
   formatForeignKeyTargetLabel,
 } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
@@ -361,5 +365,83 @@ describe("buildColumnForeignKeyAssociationsMap with virtual foreign keys", () =>
   it("formats target labels omitting the current schema when unchanged", () => {
     expect(formatForeignKeyTargetLabel(fk({ ref_schema: "public", ref_table: "customers", ref_column: "id" }), "public")).toBe("customers.id");
     expect(formatForeignKeyTargetLabel(fk({ ref_schema: "crm", ref_table: "customers", ref_column: "id" }), "public")).toBe("crm.customers.id");
+  });
+
+  it("preserves PostgreSQL quoted mixed-case column and schema names without merging distinct columns", () => {
+    const pgOpts = { databaseType: "postgres" as const };
+    const physical = [fk({ name: "fk_quoted_customer", column: "CustomerID", ref_schema: "Public", ref_table: "Customers", ref_column: "ID" })];
+    const virtual = [
+      fk({ name: "dbx_vfk:lower:fwd", column: "customerid", ref_schema: "public", ref_table: "customers", ref_column: "id" }),
+      fk({ name: "dbx_vfk:upper_dup:fwd", column: "CustomerID", ref_schema: "Public", ref_table: "Customers", ref_column: "ID" }),
+      fk({ name: "dbx_vfk:upper_other_case_target:fwd", column: "CustomerID", ref_schema: "public", ref_table: "customers", ref_column: "id" }),
+    ];
+
+    const map = buildColumnForeignKeyAssociationsMap(physical, virtual, pgOpts);
+    // "CustomerID" keeps its physical FK + distinct lowercase target, deduplicating exact duplicate only
+    expect(map.get("CustomerID")?.map((a) => `${a.foreignKey.ref_schema}.${a.foreignKey.ref_table}.${a.foreignKey.ref_column}:${a.virtual ? "v" : "p"}`)).toEqual(["Public.Customers.ID:p", "public.customers.id:v"]);
+    // "customerid" remains completely distinct from "CustomerID"
+    expect(map.get("customerid")?.map((a) => `${a.foreignKey.ref_schema}.${a.foreignKey.ref_table}.${a.foreignKey.ref_column}:${a.virtual ? "v" : "p"}`)).toEqual(["public.customers.id:v"]);
+
+    // Schema label omits only exact-matching schema on PostgreSQL
+    expect(formatForeignKeyTargetLabel(fk({ ref_schema: "Public", ref_table: "Customers", ref_column: "ID" }), "public", pgOpts)).toBe("Public.Customers.ID");
+    expect(formatForeignKeyTargetLabel(fk({ ref_schema: "Public", ref_table: "Customers", ref_column: "ID" }), "Public", pgOpts)).toBe("Customers.ID");
+  });
+});
+
+describe("per-source JOIN foreign-key resolution (aligned with #15696)", () => {
+  it("extracts deduplicated physical source identities in first-seen order and skips unmapped columns", () => {
+    const refs = [
+      { sourceKey: "o", sourceColumn: "id", database: "shop", schema: "public", tableName: "orders" },
+      { sourceKey: "o", sourceColumn: "customer_id", database: "shop", schema: "public", tableName: "orders" },
+      undefined,
+      { sourceKey: "i", sourceColumn: "customer_id", database: "shop", schema: "billing", tableName: "invoices" },
+      { sourceKey: "o2", sourceColumn: "id", database: "shop", schema: "public", tableName: "orders" },
+    ];
+    const identities = foreignKeySourceIdentities({ connectionId: "pg-1", refs });
+    expect(identities).toHaveLength(2);
+    expect(identities.map((entry) => `${entry.schema}.${entry.tableName}:${entry.sourceKey}`)).toEqual(["public.orders:o", "billing.invoices:i"]);
+  });
+
+  it("isolates same-named columns across two joined tables and scopes composite FKs by sourceKey", () => {
+    const refs = [
+      { sourceKey: "o", sourceColumn: "tenant_id", database: "shop", schema: "public", tableName: "orders" },
+      { sourceKey: "o", sourceColumn: "customer_id", database: "shop", schema: "public", tableName: "orders" },
+      { sourceKey: "i", sourceColumn: "tenant_id", database: "shop", schema: "billing", tableName: "invoices" },
+      { sourceKey: "i", sourceColumn: "customer_id", database: "shop", schema: "billing", tableName: "invoices" },
+    ];
+    const ordersIdentity = foreignKeyTableIdentity({ connectionId: "pg-1", database: "shop", schema: "public", tableName: "orders" })!;
+    const invoicesIdentity = foreignKeyTableIdentity({ connectionId: "pg-1", database: "shop", schema: "billing", tableName: "invoices" })!;
+
+    const orderCompFk: ForeignKeyInfo[] = [
+      { name: "fk_orders_comp", column: "tenant_id", ref_schema: "public", ref_table: "customers", ref_column: "tenant_id" },
+      { name: "fk_orders_comp", column: "customer_id", ref_schema: "public", ref_table: "customers", ref_column: "id" },
+    ];
+    const invoiceSingleFk: ForeignKeyInfo[] = [{ name: "fk_invoices_acct", column: "customer_id", ref_schema: "billing", ref_table: "accounts", ref_column: "id" }];
+
+    const maps = new Map([
+      [ordersIdentity, buildColumnForeignKeyAssociationsMap(orderCompFk, [], { databaseType: "postgres" })],
+      [invoicesIdentity, buildColumnForeignKeyAssociationsMap(invoiceSingleFk, [], { databaseType: "postgres" })],
+    ]);
+
+    const orderAssocs = foreignKeyAssociationsForRef({ connectionId: "pg-1", refs, columnIndex: 1, sourceForeignKeyMaps: maps, identifierOptions: { databaseType: "postgres" } });
+    const invoiceAssocs = foreignKeyAssociationsForRef({ connectionId: "pg-1", refs, columnIndex: 3, sourceForeignKeyMaps: maps, identifierOptions: { databaseType: "postgres" } });
+    expect(orderAssocs).toHaveLength(1);
+    expect(orderAssocs[0]!.foreignKey.ref_table).toBe("customers");
+    expect(invoiceAssocs).toHaveLength(1);
+    expect(invoiceAssocs[0]!.foreignKey.ref_table).toBe("accounts");
+
+    // `foreignKeyAssociationForRef` accepts multi-association maps as well
+    expect(foreignKeyAssociationForRef({ connectionId: "pg-1", refs, columnIndex: 3, sourceForeignKeyMaps: maps, identifierOptions: { databaseType: "postgres" } })?.foreignKey.ref_table).toBe("accounts");
+
+    // Row values for `orders` composite FK pull ONLY from `o` columns (indices 0, 1); `invoices` pulls ONLY from `i` (index 3)
+    const row = ["t-order", 101, "t-invoice", 202];
+    expect(foreignKeyAssociationCellsForSource({ association: orderAssocs[0]!, refs, columnIndex: 1, row, identifierOptions: { databaseType: "postgres" } })).toEqual([
+      { foreignKey: orderCompFk[0], columnIndex: 0, value: "t-order" },
+      { foreignKey: orderCompFk[1], columnIndex: 1, value: 101 },
+    ]);
+    expect(foreignKeyAssociationCellsForSource({ association: invoiceAssocs[0]!, refs, columnIndex: 3, row, identifierOptions: { databaseType: "postgres" } })).toEqual([{ foreignKey: invoiceSingleFk[0], columnIndex: 3, value: 202 }]);
+
+    // If table 1's composite partner column is NULL, table 1 cannot navigate even if table 2 has non-NULL `tenant_id`
+    expect(foreignKeyAssociationCellsForSource({ association: orderAssocs[0]!, refs, columnIndex: 1, row: [null, 101, "t-invoice", 202], identifierOptions: { databaseType: "postgres" } })).toBeUndefined();
   });
 });

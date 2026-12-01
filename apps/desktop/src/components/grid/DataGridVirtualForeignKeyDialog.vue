@@ -17,8 +17,11 @@ import {
   virtualForeignKeysTouchingTable,
   type PortableVirtualForeignKeyRule,
   type VirtualForeignKeyEndpoint,
+  type VirtualForeignKeyIdentifierCaseInfo,
+  type VirtualForeignKeyIdentifierMatchOptions,
   type VirtualForeignKeyRule,
 } from "@/lib/dataGrid/virtualForeignKeys";
+import type { DatabaseType } from "@/types/database";
 
 const props = defineProps<{
   open: boolean;
@@ -30,6 +33,8 @@ const props = defineProps<{
   columns: string[];
   initialColumn?: string;
   databaseTreeHierarchy: boolean;
+  databaseType?: DatabaseType;
+  databaseInfo?: VirtualForeignKeyIdentifierCaseInfo;
   rules: VirtualForeignKeyRule[];
 }>();
 
@@ -103,7 +108,12 @@ const targetEndpoint = computed<VirtualForeignKeyEndpoint | null>(() => {
   };
 });
 
-const isSelfReference = computed(() => !!sourceEndpoint.value && !!targetEndpoint.value && virtualForeignKeyEndpointsEqual(sourceEndpoint.value, targetEndpoint.value));
+const identifierMatchOptions = computed<VirtualForeignKeyIdentifierMatchOptions>(() => ({
+  databaseType: props.databaseType,
+  databaseInfo: props.databaseInfo,
+}));
+
+const isSelfReference = computed(() => !!sourceEndpoint.value && !!targetEndpoint.value && virtualForeignKeyEndpointsEqual(sourceEndpoint.value, targetEndpoint.value, identifierMatchOptions.value));
 
 const canSave = computed(() => !!props.connectionId && !!sourceEndpoint.value && !!targetEndpoint.value && !isSelfReference.value);
 
@@ -114,6 +124,8 @@ const tableScopedRules = computed(() =>
     schema: props.schema,
     tableName: props.tableName,
     databaseTreeHierarchy: props.databaseTreeHierarchy,
+    databaseType: props.databaseType,
+    databaseInfo: props.databaseInfo,
   }),
 );
 
@@ -234,7 +246,7 @@ function copyExportJson() {
 
 function applyImportJson() {
   importError.value = "";
-  const parsed = parsePortableVirtualForeignKeyBundle(importJsonText.value);
+  const parsed = parsePortableVirtualForeignKeyBundle(importJsonText.value, identifierMatchOptions.value);
   if (parsed.error) {
     importError.value = parsed.error;
     return;

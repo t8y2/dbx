@@ -45,8 +45,8 @@ function controller() {
   });
 }
 
-async function mount(ctrl: ReturnType<typeof controller>) {
-  const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeItemDialogs, { controller: ctrl }) }));
+async function mount(ctrl: ReturnType<typeof controller>, onClosed?: () => void) {
+  const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeItemDialogs, { controller: ctrl, onClosed }) }));
   mountedApps.push(app);
   app.use(i18n);
   app.mount(document.createElement("div"));
@@ -89,5 +89,15 @@ describe("SidebarTreeItemDialogs create collection", () => {
     ctrl.createMongoCollectionError = "boom";
     const dialog = await mount(ctrl);
     expect(dialog?.textContent).toContain("boom");
+  });
+
+  it("emits closed once when the create dialog closes so the host controller is released", async () => {
+    const ctrl = controller();
+    const closed = vi.fn();
+    await mount(ctrl, closed);
+    expect(closed).not.toHaveBeenCalled();
+
+    ctrl.showCreateMongoCollectionDialog = false;
+    await vi.waitFor(() => expect(closed).toHaveBeenCalledOnce());
   });
 });

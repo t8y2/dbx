@@ -257,6 +257,7 @@ watch(
     showDeleteNacosNamespaceConfirm,
     showRenameMongoCollectionDialog,
     showCloneMongoCollectionDialog,
+    showCreateMongoCollectionDialog,
     showCreateMongoIndexDialog,
     showCreateMeilisearchIndexDialog,
     showMongoIndexManagerDialog,

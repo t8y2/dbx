@@ -385,6 +385,17 @@ fn build_create_database_statement(options: &CreateDatabaseSqlOptions) -> Result
     }
     let name =
         quote_rename_identifier_with_quote(options.database_type, &options.name, options.identifier_quote.as_deref());
+    if options.database_type == Some(DatabaseType::Postgres) {
+        let encoding = options.charset.as_deref().unwrap_or_default().trim();
+        // Older clients sent the MySQL default even for a PostgreSQL dialog without a picker.
+        if encoding.is_empty() || encoding.eq_ignore_ascii_case("utf8mb4") {
+            return Ok(format!("CREATE DATABASE {name};"));
+        }
+        if !encoding.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_') {
+            return Err("Invalid PostgreSQL database encoding.".to_string());
+        }
+        return Ok(format!("CREATE DATABASE {name} TEMPLATE template0 ENCODING {};", quote_sql_string(encoding)));
+    }
     let charset = clean_sql_option(options.charset.as_deref());
     let collation = clean_sql_option(options.collation.as_deref());
     if !supports_create_database_charset(options.database_type, options.driver_profile.as_deref()) || charset.is_empty()
@@ -422,6 +433,7 @@ pub fn supports_create_database_target(database_type: Option<DatabaseType>, _dri
                 | DatabaseType::Databend
                 | DatabaseType::Snowflake
                 | DatabaseType::Tdengine
+                | DatabaseType::Cnosdb
                 | DatabaseType::Postgres
                 | DatabaseType::Redshift
                 | DatabaseType::Gaussdb
@@ -1768,6 +1780,61 @@ mod tests {
     }
 
     #[test]
+    fn builds_postgres_create_database_sql_with_encoding_from_template0() {
+        assert_eq!(
+            build_create_database_sql(CreateDatabaseSqlOptions {
+                database_type: Some(DatabaseType::Postgres),
+                driver_profile: None,
+                target: None,
+                parent: None,
+                name: "app_db".to_string(),
+                charset: Some("UTF8".to_string()),
+                collation: None,
+                identifier_quote: None,
+            })
+            .unwrap(),
+            "CREATE DATABASE \"app_db\" TEMPLATE template0 ENCODING 'UTF8';"
+        );
+    }
+
+    #[test]
+    fn preserves_postgres_default_database_creation_without_encoding() {
+        for charset in [None, Some("utf8mb4")] {
+            assert_eq!(
+                build_create_database_sql(CreateDatabaseSqlOptions {
+                    database_type: Some(DatabaseType::Postgres),
+                    driver_profile: None,
+                    target: None,
+                    parent: None,
+                    name: "app_db".to_string(),
+                    charset: charset.map(str::to_string),
+                    collation: None,
+                    identifier_quote: None,
+                })
+                .unwrap(),
+                "CREATE DATABASE \"app_db\";"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_postgres_database_encoding() {
+        let error = build_create_database_sql(CreateDatabaseSqlOptions {
+            database_type: Some(DatabaseType::Postgres),
+            driver_profile: None,
+            target: None,
+            parent: None,
+            name: "app_db".to_string(),
+            charset: Some("UTF8'; DROP DATABASE other; --".to_string()),
+            collation: None,
+            identifier_quote: None,
+        })
+        .unwrap_err();
+
+        assert_eq!(error, "Invalid PostgreSQL database encoding.");
+    }
+
+    #[test]
     fn builds_vastbase_create_database_sql_without_mysql_charset_options() {
         assert_eq!(
             build_create_database_sql(CreateDatabaseSqlOptions {
@@ -1842,6 +1909,20 @@ mod tests {
             })
             .unwrap(),
             "CREATE DATABASE `analytics db`;"
+        );
+        assert_eq!(
+            build_create_database_sql(CreateDatabaseSqlOptions {
+                database_type: Some(DatabaseType::Cnosdb),
+                driver_profile: None,
+                target: None,
+                parent: None,
+                name: "analytics db".to_string(),
+                charset: None,
+                collation: None,
+                identifier_quote: None,
+            })
+            .unwrap(),
+            "CREATE DATABASE \"analytics db\";"
         );
     }
 

@@ -1765,7 +1765,7 @@ function onKeydown(event: KeyboardEvent) {
               ]"
               >{{ visibleLabel(node) }}</span
             >
-            <span v-if="node.type === 'connection-group' && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 tabular-nums text-muted-foreground">
+            <span v-if="node.type === 'connection-group' && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums">
               {{ groupConnectionIds.length }}
             </span>
             <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>

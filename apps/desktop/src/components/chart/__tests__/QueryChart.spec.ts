@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, nextTick, type App } from "vue";
+import { createApp, h, nextTick, ref, type App } from "vue";
 import QueryChart from "../QueryChart.vue";
 import type { QueryResult } from "@/types/database";
 
@@ -159,5 +159,72 @@ describe("QueryChart", () => {
 
     option = JSON.parse(vchart.getAttribute("data-chart-option") || "{}");
     expect(option.series.map((s: { name: string }) => s.name)).toEqual(["val2"]);
+  });
+
+  it("plots selected single-row columns in result order and restores row plotting", async () => {
+    const singleRow: QueryResult = {
+      columns: ["item", "mar", "jan", "feb"],
+      rows: [["A", 9, 3, 6]],
+      affected_rows: 1,
+      execution_time_ms: 5,
+    };
+    const result = ref(singleRow);
+    app = createApp({ setup: () => () => h(QueryChart, { result: result.value }) });
+    app.mount(container!);
+    await nextTick();
+
+    function button(label: string) {
+      return Array.from(container!.querySelectorAll("button")).find((item) => item.textContent?.trim() === label);
+    }
+
+    function chartOption() {
+      const option = container!.querySelector("[data-chart-option]")?.getAttribute("data-chart-option");
+      return JSON.parse(option ?? "{}");
+    }
+
+    button("chart.line")!.click();
+    await nextTick();
+    button("mar")!.click();
+    await nextTick();
+
+    const columns = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'));
+    // Select in reverse order to verify that the chart still follows the result columns.
+    columns.find((item) => item.textContent?.trim() === "feb")!.click();
+    await nextTick();
+    columns.find((item) => item.textContent?.trim() === "jan")!.click();
+    await nextTick();
+
+    button("chart.columnsAsXAxis")!.click();
+    await nextTick();
+    let option = chartOption();
+    expect(option.xAxis.data).toEqual(["mar", "jan", "feb"]);
+    expect(option.series).toEqual([expect.objectContaining({ type: "line", data: [9, 3, 6] })]);
+
+    button("chart.columnsAsXAxis")!.click();
+    await nextTick();
+    option = chartOption();
+    expect(option.xAxis.data).toEqual(["A"]);
+    expect(option.series).toHaveLength(3);
+
+    button("chart.columnsAsXAxis")!.click();
+    await nextTick();
+    result.value = {
+      ...singleRow,
+      rows: [
+        ["A", 9, 3, 6],
+        ["B", 12, 4, 8],
+      ],
+      affected_rows: 2,
+    };
+    await nextTick();
+    expect(button("chart.columnsAsXAxis")).toBeUndefined();
+    option = chartOption();
+    expect(option.xAxis.data).toEqual(["A", "B"]);
+    expect(option.series).toEqual([expect.objectContaining({ type: "line", data: [9, 12] })]);
+
+    result.value = singleRow;
+    await nextTick();
+    expect(button("chart.columnsAsXAxis")?.getAttribute("aria-pressed")).toBe("false");
+    expect(chartOption().xAxis.data).toEqual(["A"]);
   });
 });

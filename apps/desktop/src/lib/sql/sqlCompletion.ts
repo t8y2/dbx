@@ -1712,6 +1712,8 @@ export interface SqlCompletionTable {
   database?: string;
   schema?: string;
   type?: SqlObjectNavigationType;
+  /** Synonym resolution target; navigation and object actions use this identity. */
+  target?: { schema?: string; name: string; type?: SqlObjectNavigationType };
   tableType?: string;
   detail?: string;
   applyName?: string;

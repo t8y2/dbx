@@ -2012,6 +2012,10 @@ pub fn run() {
         return;
     }
 
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    webview2_preflight::configure_bundled_runtime(&context.config().bundle.windows.webview_install_mode);
+
     // Metadata/completion command chains nest very large async futures and can
     // exhaust tokio's default 2 MiB worker stack, which aborts the process with
     // STATUS_STACK_OVERFLOW. Share the roomier stack the backup worker and Web
@@ -2024,61 +2028,65 @@ pub fn run() {
     startup_recovery::initialize();
     rustls::crypto::aws_lc_rs::default_provider().install_default().expect("Failed to install rustls crypto provider");
     append_startup_probe("runtime prerequisites configured");
-    // Record the WebView2 / security-software environment before any window is
-    // created. This is the first thing to look at when a startup recovery chain
-    // fails: it distinguishes a missing/hooked WebView2 runtime from an AV
-    // product that blocks the child browser process.
-    #[cfg(target_os = "windows")]
-    let webview2_runtime_health = webview2_preflight::runtime_health();
-    #[cfg(target_os = "windows")]
-    append_startup_probe(format!("webview2 runtime_health={}", webview2_runtime_health.as_str()));
-
     #[cfg(target_os = "windows")]
     {
-        // Collect WebView2/AV diagnostics on a worker thread with a hard deadline:
-        // on machines where a security product hooks the WebView2 loader (the very
-        // machines this diagnostics targets) the version query must never be able
-        // to delay the real startup path. A timed-out worker is abandoned and dies
-        // with the process.
+        use webview2_preflight::WebView2RuntimeHealth;
+
+        let health = webview2_preflight::runtime_health();
+        append_startup_probe(format!("webview2 runtime_health={}", health.as_str()));
+
+        let skip_runtime_check = std::env::var_os("DBX_SKIP_WEBVIEW2_RUNTIME_CHECK").is_some_and(|value| value == "1");
+        let force_compat = std::env::var_os("DBX_TRY_COMPAT_ON_BROKEN_WEBVIEW2").is_some_and(|value| value == "1");
+        let check_version = health == WebView2RuntimeHealth::Available && !skip_runtime_check && !force_compat;
+
+        // Keep diagnostics and the additional loader query off the startup thread.
+        // Use the same runtime selection as wry, since the registry entry alone
+        // may be stale or point at a different runtime than the one in use.
         let (diagnostics_tx, diagnostics_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let diagnostics = webview2_preflight::collect_diagnostics();
-            let _ = diagnostics_tx.send(webview2_preflight::format_diagnostics(&diagnostics));
+            let effective_version = if check_version { wry::webview_version().ok() } else { None };
+            let _ = diagnostics_tx.send((diagnostics, effective_version));
         });
-        match diagnostics_rx.recv_timeout(std::time::Duration::from_secs(3)) {
-            Ok(lines) => {
-                for line in lines {
+        let (diagnostics, effective_version) = match diagnostics_rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok((diagnostics, effective_version)) => {
+                for line in webview2_preflight::format_diagnostics(&diagnostics) {
                     append_startup_probe(line);
                 }
+                (Some(diagnostics), effective_version)
             }
-            Err(_) => append_startup_probe("webview2 diagnostics timed out after 3s; continuing startup"),
-        }
-    }
-    // A missing/damaged WebView2 runtime is the #1 cause of "the window never
-    // appears" on enterprise Windows machines, and it used to be misdiagnosed as a
-    // security product blocking WebView2 (the compatibility ladder then retried for
-    // minutes). Detect it before Tauri tries to create the window and show one
-    // clear, actionable message instead.
-    #[cfg(target_os = "windows")]
-    {
-        // Diagnostic escape hatch: a user who wants the AV compatibility ladder to
-        // run even though the WebView2 runtime is missing/damaged can force it.
-        // This makes no difference on a healthy runtime but lets support reproduce
-        // "try everything" behaviour on a broken machine.
-        let force_compat_on_broken_runtime =
-            std::env::var_os("DBX_TRY_COMPAT_ON_BROKEN_WEBVIEW2").is_some_and(|value| value == "1");
-        match webview2_runtime_health {
-            webview2_preflight::WebView2RuntimeHealth::Missing if !force_compat_on_broken_runtime => {
-                startup_recovery::handle_missing_webview2_runtime();
-                return;
+            Err(_) => {
+                append_startup_probe("webview2 diagnostics timed out after 3s; continuing startup");
+                (None, None)
             }
-            webview2_preflight::WebView2RuntimeHealth::RegisteredButDamaged if !force_compat_on_broken_runtime => {
-                startup_recovery::handle_damaged_webview2_runtime(
-                    webview2_preflight::collect_diagnostics().runtime_version.as_deref(),
-                );
-                return;
+        };
+
+        // Runtime installation and version failures need their own guidance
+        // before Tauri builds the window and the compatibility ladder starts.
+        if !force_compat {
+            match health {
+                WebView2RuntimeHealth::Missing => {
+                    startup_recovery::handle_missing_webview2_runtime();
+                    return;
+                }
+                WebView2RuntimeHealth::RegisteredButDamaged => {
+                    startup_recovery::handle_damaged_webview2_runtime(
+                        diagnostics.as_ref().and_then(|diagnostics| diagnostics.runtime_version.as_deref()),
+                    );
+                    return;
+                }
+                WebView2RuntimeHealth::Available => {
+                    if let Some(version) =
+                        effective_version.as_deref().and_then(webview2_preflight::outdated_runtime_version)
+                    {
+                        startup_recovery::handle_outdated_webview2_runtime(
+                            version,
+                            webview2_preflight::MIN_WEBVIEW2_MAJOR,
+                        );
+                        return;
+                    }
+                }
             }
-            _ => {}
         }
     }
 
@@ -2091,7 +2099,6 @@ pub fn run() {
 
     let startup_begin = Instant::now();
 
-    let context = tauri::generate_context!();
     let default_data_dir = dirs::data_dir().expect("Failed to resolve app data dir").join(&context.config().identifier);
     let mut data_dir_resolution = data_dir::resolve_data_dir_with_mode(default_data_dir);
     data_dir_resolution.prepare().expect("Failed to prepare app data dir");
@@ -2704,6 +2711,13 @@ pub fn run() {
             commands::cloud_sync::webdav_sync_upload,
             commands::cloud_sync::webdav_sync_download,
             commands::cloud_sync::webdav_sync_inspect,
+            commands::cloud_sync::s3_sync_test,
+            commands::cloud_sync::s3_secret_status,
+            commands::cloud_sync::save_s3_saved_secret,
+            commands::cloud_sync::forget_s3_saved_secret,
+            commands::cloud_sync::s3_sync_upload,
+            commands::cloud_sync::s3_sync_download,
+            commands::cloud_sync::s3_sync_inspect,
             commands::cloud_sync::cloud_sync_local_catalog,
             commands::cloud_sync::snippet_sync_test,
             commands::cloud_sync::snippet_token_status,

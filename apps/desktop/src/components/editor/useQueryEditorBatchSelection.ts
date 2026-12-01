@@ -254,6 +254,10 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
   }
 
   function prepareBatchColumnSelectionSession(items: SqlCompletionItem[], document: string, from: number, to: number): BatchColumnSelectionSession | null {
+    if (settingsStore.editorSettings.batchColumnSelectionEnabled === false) {
+      clearBatchColumnSelectionSession();
+      return null;
+    }
     const selectableItems = items.filter((item) => item.type === "column" && item.batchSelectionMode && item.apply);
     if (selectableItems.length === 0) {
       // One completion request builds several result sets (the local pass plus

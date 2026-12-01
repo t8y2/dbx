@@ -8544,6 +8544,8 @@ export default withEnglishFallback({
     preferredTableAlias: "Tercih edilen tablo takma adı",
     preferredTableAliasDescription: "Otomatik takma adlar açıkken kullanılır. Tablo adından türetmek için boş bırakın. Çakışan adlara sayı eklenir.",
     preferredTableAliasInvalid: "Bir harfle başlayan 1–24 Latin harfi, rakam veya alt çizgi kullanın. SQL ayrılmış sözcüklerini kullanmayın.",
+    batchColumnSelectionEnabled: "Toplu sütun tamamlama",
+    batchColumnSelectionEnabledDescription: "Sütun onay kutularını ve Tümünü Seç ile Seçilenleri Ekle işlemlerini göster.",
     batchColumnSelectionIncludeComments: "Seçili sütunları eklerken yorumları dahil et",
     batchColumnSelectionIncludeCommentsDescription: "Tamamlama listesinden SELECT sütunlarını toplu eklerken veritabanı sütun yorumlarını dahil et.",
     sqlServerSpaceConfirmsCompletion: "Boşlukla tamamlamayı onayla (SQL Server tarzı)",

@@ -8624,6 +8624,8 @@ export default withEnglishFallback({
     preferredTableAlias: "Üstün tutulan cədvəl ləqəbi",
     preferredTableAliasDescription: "Avtomatik ləqəblər aktiv olduqda istifadə edilir. Cədvəl adından yaratmaq üçün boş saxlayın. Təkrarlanan ləqəblərə nömrə əlavə olunur.",
     preferredTableAliasInvalid: "Hərflə başlayan 1–24 latın hərfi, rəqəm və ya alt xətdən istifadə edin. SQL-in qorunan sözlərindən istifadə etməyin.",
+    batchColumnSelectionEnabled: "Sütunların toplu tamamlanması",
+    batchColumnSelectionEnabledDescription: "Sütun seçim xanalarını, «Hamısını seç» və «Seçilənləri daxil et» əməliyyatlarını göstər.",
     batchColumnSelectionIncludeComments: "Seçilmiş sütunları daxil edərkən şərhləri əlavə et",
     batchColumnSelectionIncludeCommentsDescription: "Tamamlama siyahısından SELECT sütunlarını toplu şəkildə daxil edərkən verilənlər bazası sütunlarının şərhlərini əlavə et.",
     sqlServerSpaceConfirmsCompletion: "Boşluqla tamamlamanı təsdiqlə (SQL Server üslubu)",

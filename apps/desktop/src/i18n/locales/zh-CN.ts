@@ -11528,6 +11528,8 @@ export default withEnglishFallback({
     preferredTableAlias: "首选表别名",
     preferredTableAliasDescription: "启用自动别名后用于补全表名。留空时按表名生成，重名时添加数字。",
     preferredTableAliasInvalid: "请输入以字母开头的 1–24 个字母、数字或下划线，避免使用 SQL 保留字。",
+    batchColumnSelectionEnabled: "批量字段补全",
+    batchColumnSelectionEnabledDescription: "显示字段勾选框及「全选字段」「插入已选字段」操作。",
     batchColumnSelectionIncludeComments: "批量插入字段时包含注释",
     batchColumnSelectionIncludeCommentsDescription: "从补全列表批量插入 SELECT 字段时，附带数据库字段注释。",
     sqlServerSpaceConfirmsCompletion: "空格确认补全（SQL Server 习惯）",

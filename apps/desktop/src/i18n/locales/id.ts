@@ -9435,6 +9435,8 @@ export default withEnglishFallback({
     preferredTableAlias: "Alias tabel pilihan",
     preferredTableAliasDescription: "Digunakan saat alias otomatis aktif. Kosongkan untuk membuat alias dari nama tabel. Alias yang sama akan diberi angka.",
     preferredTableAliasInvalid: "Gunakan 1–24 huruf Latin, angka, atau garis bawah, diawali huruf. Hindari kata yang dicadangkan SQL.",
+    batchColumnSelectionEnabled: "Pelengkapan kolom sekaligus",
+    batchColumnSelectionEnabledDescription: "Tampilkan kotak centang kolom serta tindakan Pilih semua dan Sisipkan pilihan.",
     batchColumnSelectionIncludeComments: "Sertakan komentar saat menyisipkan kolom yang dipilih",
     batchColumnSelectionIncludeCommentsDescription: "Sertakan komentar kolom basis data saat menyisipkan beberapa kolom SELECT dari daftar pelengkapan.",
     sqlServerSpaceConfirmsCompletion: "Spasi mengonfirmasi pelengkapan (gaya SQL Server)",

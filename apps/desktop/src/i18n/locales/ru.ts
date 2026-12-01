@@ -11678,6 +11678,8 @@ export default withEnglishFallback({
     preferredTableAlias: "Предпочтительный псевдоним таблицы",
     preferredTableAliasDescription: "Используется при включённых автоматических псевдонимах. Оставьте поле пустым, чтобы брать псевдоним из имени таблицы. При совпадении добавляется номер.",
     preferredTableAliasInvalid: "Используйте от 1 до 24 латинских букв, цифр или подчёркиваний, начиная с буквы. Избегайте зарезервированных слов SQL.",
+    batchColumnSelectionEnabled: "Групповое дополнение столбцов",
+    batchColumnSelectionEnabledDescription: "Показывать флажки столбцов и действия «Выбрать все» и «Вставить выбранные».",
     batchColumnSelectionIncludeComments: "Добавлять комментарии при вставке выбранных столбцов",
     batchColumnSelectionIncludeCommentsDescription: "Включать комментарии столбцов базы данных при массовой вставке столбцов SELECT из списка автодополнения.",
     sqlServerSpaceConfirmsCompletion: "Пробел подтверждает автодополнение (стиль SQL Server)",

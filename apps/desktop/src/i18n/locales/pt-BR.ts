@@ -3976,6 +3976,8 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "Limpar condições padrão salvas",
     tableQueryDefaultsSaveFailed: "Não foi possível salvar as condições padrão desta tabela.",
     copyExtractorReplaceInto: "Usar REPLACE INTO (substitui o registro original em caso de conflito de chave)",
+    filterBuilderLikePattern: "Corresponde ao padrão LIKE",
+    filterBuilderNotLikePattern: "Não corresponde ao padrão LIKE",
   },
   exportProgress: {
     recoveryTitle: "Excluir a exportação cuja conclusão não foi confirmada?",

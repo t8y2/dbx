@@ -4150,6 +4150,8 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "保存済みの既定条件をクリア",
     tableQueryDefaultsSaveFailed: "このテーブルの既定条件を保存できません。",
     copyExtractorReplaceInto: "REPLACE INTO を使用（キー衝突時に元のレコードを置換）",
+    filterBuilderLikePattern: "LIKE パターンに一致",
+    filterBuilderNotLikePattern: "LIKE パターンに一致しない",
   },
   exportProgress: {
     recoveryTitle: "終了が確認できていないエクスポートを削除しますか？",

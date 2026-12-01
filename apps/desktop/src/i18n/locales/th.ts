@@ -4109,6 +4109,8 @@ export default withEnglishFallback({
     tableQueryDefaultsClear: "ล้างเงื่อนไขเริ่มต้นที่บันทึกไว้",
     tableQueryDefaultsSaveFailed: "ไม่สามารถบันทึกเงื่อนไขเริ่มต้นของตารางนี้ได้",
     copyExtractorReplaceInto: "ใช้ REPLACE INTO (แทนที่ระเบียนเดิมเมื่อเกิดการขัดแย้งของคีย์)",
+    filterBuilderLikePattern: "ตรงกับรูปแบบ LIKE",
+    filterBuilderNotLikePattern: "ไม่ตรงกับรูปแบบ LIKE",
   },
   exportProgress: {
     recoveryTitle: "ลบการส่งออกที่ยังยืนยันไม่ได้ว่าสิ้นสุดแล้วหรือไม่",

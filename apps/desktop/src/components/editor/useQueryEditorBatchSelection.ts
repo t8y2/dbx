@@ -515,7 +515,16 @@ export function useQueryEditorBatchSelection(options: QueryEditorBatchSelectionO
     const hit = batchColumnSelectionMarkerAtPoint(event.clientX, event.clientY);
     if (!hit || hit.marker.sessionKey !== session.key || target.closest("[role='option']") !== hit.checkbox.closest("[role='option']")) return;
     const currentView = view.value;
-    if (pressed && event.detail === 2 && previousCandidateKey === hit.marker.candidateKey && currentView && !currentView.state.readOnly && currentView.state.doc.toString() === session.document) return;
+    const isSecondPressOfDoubleClick = event.detail === 2 && previousCandidateKey === hit.marker.candidateKey;
+    // The double-click's second press is deliberately let through so CodeMirror's
+    // own list handler can run: @codemirror/autocomplete accepts a completion
+    // from the row's *mousedown* (CompletionTooltip's own listener calls
+    // applyCompletion), so the mousedown is the event that has to get through.
+    if (pressed && isSecondPressOfDoubleClick) {
+      if (currentView && !currentView.state.readOnly && currentView.state.doc.toString() === session.document) {
+        return;
+      }
+    }
 
     event.preventDefault();
     event.stopPropagation();

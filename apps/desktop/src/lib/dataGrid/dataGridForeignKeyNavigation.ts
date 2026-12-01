@@ -1,9 +1,11 @@
 import type { NavigationTarget } from "@/composables/useNavigationTargets";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
-import { isVirtualForeignKeyName } from "@/lib/dataGrid/virtualForeignKeys";
-import type { DatabaseType, ForeignKeyInfo } from "@/types/database";
+import { isVirtualForeignKeyName, virtualForeignKeyIdentifierKey, type VirtualForeignKeyIdentifierMatchOptions } from "@/lib/dataGrid/virtualForeignKeys";
+import type { DatabaseType, ForeignKeyInfo, QueryResultSourceColumnRef } from "@/types/database";
 import { isSchemaAware, usesDatabaseObjectTreeMode } from "@/lib/database/databaseFeatureSupport";
 import { connectionUsesDatabaseObjectTreeMode, effectiveDatabaseTypeForConnection, type JdbcDialectConnection } from "@/lib/database/jdbcDialect";
+
+export type ForeignKeyIdentifierMatchOptions = VirtualForeignKeyIdentifierMatchOptions;
 
 export interface ForeignKeyAssociation {
   foreignKey: ForeignKeyInfo;
@@ -25,14 +27,40 @@ export interface ForeignKeyDisplaySourceColumnRef {
   tableName?: string;
 }
 
+export interface ForeignKeySourceIdentity {
+  /** `foreignKeyTableIdentity` 键，用于关联逐源 FK map */
+  identity: string;
+  /** 该物理表首个出现的 sourceKey（自连接共用身份；FK 属于物理表级别） */
+  sourceKey: string;
+  database?: string;
+  schema?: string;
+  tableName: string;
+}
+
+/**
+ * Column / identifier lookup key for foreign-key maps:
+ * - When `identifierOptions` is provided, follows the database's case-matching
+ *   rules (preserving exact case for quoted mixed-case identifiers on engines
+ *   such as PostgreSQL, Oracle, H2, ClickHouse, etc.).
+ * - When omitted, keeps lowercase folding for legacy callers.
+ */
+export function foreignKeyColumnLookupKey(name: string | undefined, identifierOptions?: ForeignKeyIdentifierMatchOptions): string {
+  const trimmed = (name ?? "").trim();
+  if (!trimmed) return "";
+  if (!identifierOptions?.databaseType && !identifierOptions?.databaseInfo) {
+    return trimmed.toLowerCase();
+  }
+  return virtualForeignKeyIdentifierKey(trimmed, identifierOptions);
+}
+
 function foreignKeyAssociationKey(foreignKey: ForeignKeyInfo): string {
   return JSON.stringify([foreignKey.name, foreignKey.ref_schema ?? "", foreignKey.ref_table, foreignKey.on_update ?? "", foreignKey.on_delete ?? ""]);
 }
 
-function singleColumnTargetSignature(association: ForeignKeyAssociation): string | null {
+function singleColumnTargetSignature(association: ForeignKeyAssociation, identifierOptions?: ForeignKeyIdentifierMatchOptions): string | null {
   if (association.columnPairs.length !== 1) return null;
   const fk = association.foreignKey;
-  return [(fk.ref_schema ?? "").trim().toLowerCase(), fk.ref_table.trim().toLowerCase(), fk.ref_column.trim().toLowerCase()].join("\u0000");
+  return [foreignKeyColumnLookupKey(fk.ref_schema ?? "", identifierOptions), foreignKeyColumnLookupKey(fk.ref_table, identifierOptions), foreignKeyColumnLookupKey(fk.ref_column, identifierOptions)].join("\u0000");
 }
 
 function collectAssociations(foreignKeys: readonly ForeignKeyInfo[], virtual: boolean): ForeignKeyAssociation[] {
@@ -53,16 +81,17 @@ function collectAssociations(foreignKeys: readonly ForeignKeyInfo[], virtual: bo
   return [...associations.values()];
 }
 
-/** 列名（小写）→ 全部可跳转外键 association 列表（物理外键优先，虚拟外键按目标去重后追加）。 */
-export function buildColumnForeignKeyAssociationsMap(physicalForeignKeys: readonly ForeignKeyInfo[], virtualForeignKeys: readonly ForeignKeyInfo[] = []): Map<string, ForeignKeyAssociation[]> {
+/** 列名 → 全部可跳转外键 association 列表（物理外键优先，虚拟外键按目标去重后追加）。 */
+export function buildColumnForeignKeyAssociationsMap(physicalForeignKeys: readonly ForeignKeyInfo[], virtualForeignKeys: readonly ForeignKeyInfo[] = [], identifierOptions?: ForeignKeyIdentifierMatchOptions): Map<string, ForeignKeyAssociation[]> {
   const map = new Map<string, ForeignKeyAssociation[]>();
   const seenTargetsByColumn = new Map<string, Set<string>>();
 
   const append = (associations: readonly ForeignKeyAssociation[]) => {
     for (const association of associations) {
-      const targetSig = singleColumnTargetSignature(association);
+      const targetSig = singleColumnTargetSignature(association, identifierOptions);
       for (const foreignKey of association.columnPairs) {
-        const columnKey = foreignKey.column.toLowerCase();
+        const columnKey = foreignKeyColumnLookupKey(foreignKey.column, identifierOptions);
+        if (!columnKey) continue;
         let list = map.get(columnKey);
         if (!list) {
           list = [];
@@ -86,9 +115,9 @@ export function buildColumnForeignKeyAssociationsMap(physicalForeignKeys: readon
   return map;
 }
 
-/** 列名（小写）→ 外键 association。同列出现在多个 association 时保留第一条。 */
-export function buildColumnForeignKeyMap(foreignKeys: ForeignKeyInfo[], virtualForeignKeys: ForeignKeyInfo[] = []): Map<string, ForeignKeyAssociation> {
-  const all = buildColumnForeignKeyAssociationsMap(foreignKeys, virtualForeignKeys);
+/** 列名 → 外键 association。同列出现在多个 association 时保留第一条。 */
+export function buildColumnForeignKeyMap(foreignKeys: readonly ForeignKeyInfo[], virtualForeignKeys: readonly ForeignKeyInfo[] = [], identifierOptions?: ForeignKeyIdentifierMatchOptions): Map<string, ForeignKeyAssociation> {
+  const all = buildColumnForeignKeyAssociationsMap(foreignKeys, virtualForeignKeys, identifierOptions);
   const map = new Map<string, ForeignKeyAssociation>();
   for (const [columnKey, associations] of all) {
     if (associations[0]) map.set(columnKey, associations[0]);
@@ -96,9 +125,9 @@ export function buildColumnForeignKeyMap(foreignKeys: ForeignKeyInfo[], virtualF
   return map;
 }
 
-export function formatForeignKeyTargetLabel(fk: ForeignKeyInfo, currentSchema?: string): string {
+export function formatForeignKeyTargetLabel(fk: ForeignKeyInfo, currentSchema?: string, identifierOptions?: ForeignKeyIdentifierMatchOptions): string {
   const refSchema = fk.ref_schema?.trim();
-  const showSchema = !!refSchema && refSchema.toLowerCase() !== (currentSchema ?? "").trim().toLowerCase();
+  const showSchema = !!refSchema && foreignKeyColumnLookupKey(refSchema, identifierOptions) !== foreignKeyColumnLookupKey(currentSchema, identifierOptions);
   return `${showSchema ? `${refSchema}.` : ""}${fk.ref_table}.${fk.ref_column}`;
 }
 
@@ -114,6 +143,7 @@ export function foreignKeySourceColumnName(options: {
   displaySourceColumns?: readonly (ForeignKeyDisplaySourceColumnRef | undefined)[];
   expectedSourceKey?: string;
   expectedTableName?: string;
+  identifierOptions?: ForeignKeyIdentifierMatchOptions;
   columnIndex: number;
 }): string | undefined {
   const displaySource = options.displaySourceColumns?.[options.columnIndex];
@@ -129,7 +159,7 @@ export function foreignKeySourceColumnName(options: {
   if (sourceColumn) return sourceColumn;
 
   if (displaySource?.sourceColumn) {
-    if (options.expectedTableName && displaySource.tableName && displaySource.tableName.trim().toLowerCase() !== options.expectedTableName.trim().toLowerCase()) {
+    if (options.expectedTableName && displaySource.tableName && foreignKeyColumnLookupKey(displaySource.tableName, options.identifierOptions) !== foreignKeyColumnLookupKey(options.expectedTableName, options.identifierOptions)) {
       return undefined;
     }
     return displaySource.sourceColumn;
@@ -147,6 +177,7 @@ export function foreignKeyAssociationCells(options: {
   displaySourceColumns?: readonly (ForeignKeyDisplaySourceColumnRef | undefined)[];
   expectedSourceKey?: string;
   expectedTableName?: string;
+  identifierOptions?: ForeignKeyIdentifierMatchOptions;
   row: readonly (CellValue | undefined)[];
 }): ForeignKeyAssociationCell[] | undefined {
   const sourceColumnIndexes = new Map<string, number>();
@@ -158,14 +189,16 @@ export function foreignKeyAssociationCells(options: {
       displaySourceColumns: options.displaySourceColumns,
       expectedSourceKey: options.expectedSourceKey,
       expectedTableName: options.expectedTableName,
+      identifierOptions: options.identifierOptions,
       columnIndex,
     });
-    if (sourceColumn && !sourceColumnIndexes.has(sourceColumn.toLowerCase())) sourceColumnIndexes.set(sourceColumn.toLowerCase(), columnIndex);
+    const key = foreignKeyColumnLookupKey(sourceColumn, options.identifierOptions);
+    if (key && !sourceColumnIndexes.has(key)) sourceColumnIndexes.set(key, columnIndex);
   }
 
   const cells: ForeignKeyAssociationCell[] = [];
   for (const foreignKey of options.association.columnPairs) {
-    const columnIndex = sourceColumnIndexes.get(foreignKey.column.toLowerCase());
+    const columnIndex = sourceColumnIndexes.get(foreignKeyColumnLookupKey(foreignKey.column, options.identifierOptions));
     if (columnIndex === undefined) return undefined;
     const value = options.row[columnIndex];
     if (!foreignKeyCellNavigable(value)) return undefined;
@@ -227,4 +260,89 @@ export function foreignKeyNavigationTarget(options: { connectionId: string; data
     columnName: options.fk.ref_column,
     whereInput: options.whereInput,
   };
+}
+
+// ---- 多源（JOIN）结果的逐源外键解析（与 #15696 共用契约） ----
+
+/** 从逐列 source ref 提取去重的源表身份（首见顺序；跳过无 tableName 的 ref） */
+export function foreignKeySourceIdentities(options: { connectionId?: string; refs: ReadonlyArray<QueryResultSourceColumnRef | undefined> }): ForeignKeySourceIdentity[] {
+  const identities: ForeignKeySourceIdentity[] = [];
+  const seen = new Set<string>();
+  for (const ref of options.refs) {
+    if (!ref?.tableName) continue;
+    const identity = foreignKeyTableIdentity({ connectionId: options.connectionId, database: ref.database, schema: ref.schema, tableName: ref.tableName });
+    if (!identity || seen.has(identity)) continue;
+    seen.add(identity);
+    identities.push({ identity, sourceKey: ref.sourceKey, database: ref.database, schema: ref.schema, tableName: ref.tableName });
+  }
+  return identities;
+}
+
+/**
+ * 逐列严格解析全部可跳转外键（物理外键 + 虚拟外键）：ref 未解析到源表、或该源
+ * FK map 尚未加载时返回空数组，绝不回退到其它源的 map（否则同名列会跳到错误的表）。
+ */
+export function foreignKeyAssociationsForRef(options: {
+  connectionId?: string;
+  refs: ReadonlyArray<QueryResultSourceColumnRef | undefined>;
+  columnIndex: number;
+  sourceForeignKeyMaps: ReadonlyMap<string, ReadonlyMap<string, ForeignKeyAssociation[]>>;
+  identifierOptions?: ForeignKeyIdentifierMatchOptions;
+}): ForeignKeyAssociation[] {
+  const ref = options.refs[options.columnIndex];
+  if (!ref?.tableName || !ref.sourceColumn) return [];
+  const identity = foreignKeyTableIdentity({ connectionId: options.connectionId, database: ref.database, schema: ref.schema, tableName: ref.tableName });
+  if (!identity) return [];
+  const columnKey = foreignKeyColumnLookupKey(ref.sourceColumn, options.identifierOptions);
+  if (!columnKey) return [];
+  return options.sourceForeignKeyMaps.get(identity)?.get(columnKey) ?? [];
+}
+
+/**
+ * 逐列严格解析首条外键（兼容单目标调用方与 #15696 签名）。
+ */
+export function foreignKeyAssociationForRef(options: {
+  connectionId?: string;
+  refs: ReadonlyArray<QueryResultSourceColumnRef | undefined>;
+  columnIndex: number;
+  sourceForeignKeyMaps: ReadonlyMap<string, ReadonlyMap<string, ForeignKeyAssociation | ForeignKeyAssociation[]>>;
+  identifierOptions?: ForeignKeyIdentifierMatchOptions;
+}): ForeignKeyAssociation | null {
+  const ref = options.refs[options.columnIndex];
+  if (!ref?.tableName || !ref.sourceColumn) return null;
+  const identity = foreignKeyTableIdentity({ connectionId: options.connectionId, database: ref.database, schema: ref.schema, tableName: ref.tableName });
+  if (!identity) return null;
+  const columnKey = foreignKeyColumnLookupKey(ref.sourceColumn, options.identifierOptions);
+  if (!columnKey) return null;
+  const entry = options.sourceForeignKeyMaps.get(identity)?.get(columnKey);
+  if (!entry) return null;
+  return Array.isArray(entry) ? (entry[0] ?? null) : entry;
+}
+
+/** 复合外键的各列在同一 sourceKey 内解析；任一列缺失或值为 NULL 则整体不可跳转（同 foreignKeyAssociationCells 契约） */
+export function foreignKeyAssociationCellsForSource(options: {
+  association: ForeignKeyAssociation;
+  refs: ReadonlyArray<QueryResultSourceColumnRef | undefined>;
+  columnIndex: number;
+  row: readonly (CellValue | undefined)[];
+  identifierOptions?: ForeignKeyIdentifierMatchOptions;
+}): ForeignKeyAssociationCell[] | undefined {
+  const sourceKey = options.refs[options.columnIndex]?.sourceKey;
+  if (!sourceKey) return undefined;
+  const sourceColumnIndexes = new Map<string, number>();
+  for (let columnIndex = 0; columnIndex < options.refs.length; columnIndex += 1) {
+    const ref = options.refs[columnIndex];
+    if (!ref?.sourceColumn || ref.sourceKey !== sourceKey) continue;
+    const columnKey = foreignKeyColumnLookupKey(ref.sourceColumn, options.identifierOptions);
+    if (columnKey && !sourceColumnIndexes.has(columnKey)) sourceColumnIndexes.set(columnKey, columnIndex);
+  }
+  const cells: ForeignKeyAssociationCell[] = [];
+  for (const foreignKey of options.association.columnPairs) {
+    const pairColumnIndex = sourceColumnIndexes.get(foreignKeyColumnLookupKey(foreignKey.column, options.identifierOptions));
+    if (pairColumnIndex === undefined) return undefined;
+    const value = options.row[pairColumnIndex];
+    if (!foreignKeyCellNavigable(value)) return undefined;
+    cells.push({ foreignKey, columnIndex: pairColumnIndex, value });
+  }
+  return cells;
 }

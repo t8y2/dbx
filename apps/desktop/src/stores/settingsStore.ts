@@ -16,7 +16,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { setDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { safeLocalStorageGet, safeLocalStorageRemove } from "@/lib/backend/safeStorage";
 import { type ColumnFormatterConfig, type CustomColumnFormatterConfig, normalizeColumnFormatter, normalizeCustomColumnFormatter, normalizeGlobalDateTimePattern } from "@/lib/dataGrid/columnFormatter";
-import { mergeVirtualForeignKeyRules, normalizeVirtualForeignKeyRules, upsertVirtualForeignKeyRule, type MergeVirtualForeignKeyResult, type PortableVirtualForeignKeyRule, type VirtualForeignKeyRule } from "@/lib/dataGrid/virtualForeignKeys";
+import { mergeVirtualForeignKeyRules, normalizeVirtualForeignKeyRules, upsertVirtualForeignKeyRule, type MergeVirtualForeignKeyResult, type PortableVirtualForeignKeyRule, type VirtualForeignKeyIdentifierMatchOptions, type VirtualForeignKeyRule } from "@/lib/dataGrid/virtualForeignKeys";
 import { type BooleanCellValueStyle, normalizeBooleanCellValueStyle } from "@/lib/dataGrid/dataGridBooleanColumn";
 import {
   type DataGridCopyPreference,
@@ -3696,8 +3696,8 @@ export const useSettingsStore = defineStore("settings", () => {
     updateEditorSettings({ columnFormatters });
   }
 
-  function upsertVirtualForeignKey(rule: Omit<VirtualForeignKeyRule, "id"> & { id?: string }) {
-    const virtualForeignKeys = upsertVirtualForeignKeyRule(editorSettings.value.virtualForeignKeys, rule);
+  function upsertVirtualForeignKey(rule: Omit<VirtualForeignKeyRule, "id"> & { id?: string }, matchOptions?: VirtualForeignKeyIdentifierMatchOptions) {
+    const virtualForeignKeys = upsertVirtualForeignKeyRule(editorSettings.value.virtualForeignKeys, rule, matchOptions);
     updateEditorSettings({ virtualForeignKeys });
   }
 
@@ -3707,8 +3707,8 @@ export const useSettingsStore = defineStore("settings", () => {
     updateEditorSettings({ virtualForeignKeys });
   }
 
-  function importVirtualForeignKeys(connectionId: string, incoming: readonly PortableVirtualForeignKeyRule[]): MergeVirtualForeignKeyResult {
-    const merged = mergeVirtualForeignKeyRules(editorSettings.value.virtualForeignKeys, connectionId, incoming);
+  function importVirtualForeignKeys(connectionId: string, incoming: readonly PortableVirtualForeignKeyRule[], matchOptions?: VirtualForeignKeyIdentifierMatchOptions): MergeVirtualForeignKeyResult {
+    const merged = mergeVirtualForeignKeyRules(editorSettings.value.virtualForeignKeys, connectionId, incoming, matchOptions);
     if (merged.added > 0 || merged.upgraded > 0) {
       updateEditorSettings({ virtualForeignKeys: merged.rules });
     }

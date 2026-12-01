@@ -372,11 +372,16 @@ import {
   buildColumnForeignKeyAssociationsMap,
   combineForeignKeyConditions,
   foreignKeyAssociationCells,
+  foreignKeyAssociationCellsForSource,
+  foreignKeyAssociationsForRef,
+  foreignKeyColumnLookupKey,
   foreignKeyNavigationTarget,
   foreignKeySourceColumnName,
   formatForeignKeyTargetLabel,
   isForeignKeyDatabaseTreeHierarchy,
   type ForeignKeyAssociation,
+  type ForeignKeyAssociationCell,
+  type ForeignKeyIdentifierMatchOptions,
 } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import { virtualForeignKeysForConnection, virtualForeignKeysForTable, type PortableVirtualForeignKeyRule, type VirtualForeignKeyRule } from "@/lib/dataGrid/virtualForeignKeys";
 import {
@@ -519,6 +524,7 @@ import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import { formatShortcutTooltip } from "@/lib/editor/shortcutDisplay";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { useDataGridColumnFormatter } from "@/composables/useDataGridColumnFormatter";
+import { useDataGridSourceForeignKeys } from "@/composables/useDataGridSourceForeignKeys";
 import { useDataGridTableMetadataLoaders } from "@/composables/useDataGridTableMetadataLoaders";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
 import { DATA_GRID_SERVER_COLUMN_FILTER_LIMIT, useDataGridColumnFilters } from "@/composables/useDataGridColumnFilters";
@@ -14970,10 +14976,15 @@ watch(
   { immediate: true },
 );
 
-// ---- 外键单元格跳转（含客户端虚拟外键） ----
+// ---- 外键单元格跳转（含多源 JOIN 逐源加载与客户端虚拟外键） ----
+const currentForeignKeyConnection = computed(() => (props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined));
+const foreignKeyIdentifierOptions = computed<ForeignKeyIdentifierMatchOptions>(() => ({
+  databaseType: resolvedDatabaseType.value,
+  databaseInfo: currentForeignKeyConnection.value?.database_info,
+}));
 const foreignKeyDatabaseTreeHierarchy = computed(() =>
   isForeignKeyDatabaseTreeHierarchy({
-    connection: props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined,
+    connection: currentForeignKeyConnection.value,
     databaseType: resolvedDatabaseType.value,
   }),
 );
@@ -14985,15 +14996,28 @@ const currentVirtualForeignKeyTableContext = computed(() => {
     schema: props.tableMeta.schema || props.schema || "",
     tableName: props.tableMeta.tableName,
     databaseTreeHierarchy: foreignKeyDatabaseTreeHierarchy.value,
+    databaseType: resolvedDatabaseType.value,
+    databaseInfo: currentForeignKeyConnection.value?.database_info,
   };
 });
 const connectionVirtualForeignKeys = computed<VirtualForeignKeyRule[]>(() => (props.connectionId ? virtualForeignKeysForConnection(settingsStore.editorSettings.virtualForeignKeys, props.connectionId) : []));
 const tableVirtualForeignKeys = computed<ForeignKeyInfo[]>(() => (currentVirtualForeignKeyTableContext.value ? virtualForeignKeysForTable(settingsStore.editorSettings.virtualForeignKeys, currentVirtualForeignKeyTableContext.value) : []));
-const columnForeignKeyAssociationsMap = computed(() => buildColumnForeignKeyAssociationsMap(foreignKeys.value, tableVirtualForeignKeys.value));
+const columnForeignKeyAssociationsMap = computed(() => buildColumnForeignKeyAssociationsMap(foreignKeys.value, tableVirtualForeignKeys.value, foreignKeyIdentifierOptions.value));
 const physicalForeignKeyFetchEnabled = computed(() => !!props.connectionId && !!props.tableMeta?.tableName && tableMetadataCapabilities.value.foreignKeys);
-const hasResolvedDisplaySourceTable = computed(() => props.context === "results" && !!props.queryDisplaySourceColumns?.some((ref) => !!ref?.tableName));
-const foreignKeyNavigationEnabled = computed(() => !!props.connectionId && ((!!props.tableMeta?.tableName && (tableMetadataCapabilities.value.foreignKeys || tableVirtualForeignKeys.value.length > 0)) || (hasResolvedDisplaySourceTable.value && connectionVirtualForeignKeys.value.length > 0)));
-const canConfigureVirtualForeignKeys = computed(() => !!props.connectionId && (!!props.tableMeta?.tableName || hasResolvedDisplaySourceTable.value));
+const hasSourceRefs = computed(() => props.context === "results" && !!props.queryDisplaySourceColumns?.some((ref) => !!ref?.tableName));
+const { sourceForeignKeyAssociationsMaps, ensureSourceForeignKeys } = useDataGridSourceForeignKeys({
+  props,
+  physicalForeignKeysEnabled: () => tableMetadataCapabilities.value.foreignKeys,
+  virtualForeignKeys: () => connectionVirtualForeignKeys.value,
+  databaseTreeHierarchy: () => foreignKeyDatabaseTreeHierarchy.value,
+  identifierOptions: () => foreignKeyIdentifierOptions.value,
+  fallbackTableIdentity: () => currentForeignKeyTableIdentity.value,
+  fallbackPhysicalForeignKeys: () => foreignKeys.value,
+});
+const foreignKeyNavigationEnabled = computed(
+  () => !!props.connectionId && ((!!props.tableMeta?.tableName && (tableMetadataCapabilities.value.foreignKeys || tableVirtualForeignKeys.value.length > 0)) || (hasSourceRefs.value && (tableMetadataCapabilities.value.foreignKeys || connectionVirtualForeignKeys.value.length > 0))),
+);
+const canConfigureVirtualForeignKeys = computed(() => !!props.connectionId && (!!props.tableMeta?.tableName || hasSourceRefs.value));
 const virtualForeignKeySourceColumns = computed(() => {
   const fromMeta = props.tableMeta?.columns.map((column) => column.name).filter(Boolean) ?? [];
   if (fromMeta.length > 0) return fromMeta;
@@ -15002,12 +15026,13 @@ const virtualForeignKeySourceColumns = computed(() => {
 
 function displaySourceMatchesTableMeta(ref: QueryResultSourceColumnRef | undefined): boolean {
   if (!ref?.tableName || !props.tableMeta?.tableName) return false;
-  if (ref.tableName.trim().toLowerCase() !== props.tableMeta.tableName.trim().toLowerCase()) return false;
-  const refSchema = (ref.schema ?? "").trim().toLowerCase();
-  const metaSchema = (props.tableMeta.schema ?? props.schema ?? "").trim().toLowerCase();
+  const idOpts = foreignKeyIdentifierOptions.value;
+  if (foreignKeyColumnLookupKey(ref.tableName, idOpts) !== foreignKeyColumnLookupKey(props.tableMeta.tableName, idOpts)) return false;
+  const refSchema = foreignKeyColumnLookupKey(ref.schema, idOpts);
+  const metaSchema = foreignKeyColumnLookupKey(props.tableMeta.schema ?? props.schema, idOpts);
   if (refSchema && metaSchema && refSchema !== metaSchema) return false;
-  const refDb = (ref.database ?? "").trim().toLowerCase();
-  const metaDb = (props.tableMeta.database ?? props.database ?? "").trim().toLowerCase();
+  const refDb = foreignKeyColumnLookupKey(ref.database, idOpts);
+  const metaDb = foreignKeyColumnLookupKey(props.tableMeta.database ?? props.database, idOpts);
   if (refDb && metaDb && refDb !== metaDb) return false;
   return true;
 }
@@ -15027,32 +15052,39 @@ function virtualForeignKeyContextForColumn(actualColIdx?: number) {
       schema: displaySource.schema || props.schema || props.tableMeta?.schema || "",
       tableName: displaySource.tableName,
       databaseTreeHierarchy: foreignKeyDatabaseTreeHierarchy.value,
+      databaseType: resolvedDatabaseType.value,
+      databaseInfo: currentForeignKeyConnection.value?.database_info,
     };
   }
   return currentVirtualForeignKeyTableContext.value;
 }
 
-function cellForeignKeyAssociations(actualColIdx: number): ForeignKeyAssociation[] {
-  if (!foreignKeyNavigationEnabled.value) return [];
-  const displaySource = displaySourceForColumn(actualColIdx);
-  if (displaySource?.tableName && !displaySourceMatchesTableMeta(displaySource)) {
-    const columnContext = virtualForeignKeyContextForColumn(actualColIdx);
-    if (!columnContext) return [];
-    const columnVirtualFks = virtualForeignKeysForTable(settingsStore.editorSettings.virtualForeignKeys, columnContext);
-    if (columnVirtualFks.length === 0) return [];
-    return buildColumnForeignKeyAssociationsMap([], columnVirtualFks).get(displaySource.sourceColumn.toLowerCase()) ?? [];
-  }
+function singleTableForeignKeyAssociations(actualColIdx: number): ForeignKeyAssociation[] {
   const columnName = foreignKeySourceColumnName({
     context: props.context,
     resultColumns: props.result.columns,
     sourceColumns: props.sourceColumns,
-    displaySourceColumns: props.queryDisplaySourceColumns,
-    expectedSourceKey: displaySource?.sourceKey,
-    expectedTableName: props.tableMeta?.tableName,
+    identifierOptions: foreignKeyIdentifierOptions.value,
     columnIndex: actualColIdx,
   });
   if (!columnName) return [];
-  return columnForeignKeyAssociationsMap.value.get(columnName.toLowerCase()) ?? [];
+  const columnKey = foreignKeyColumnLookupKey(columnName, foreignKeyIdentifierOptions.value);
+  return columnForeignKeyAssociationsMap.value.get(columnKey) ?? [];
+}
+
+function cellForeignKeyAssociations(actualColIdx: number): ForeignKeyAssociation[] {
+  if (!foreignKeyNavigationEnabled.value) return [];
+  if (hasSourceRefs.value) {
+    // 严格逐源解析（物理外键 + 虚拟外键均按 source identity 隔离，同名列绝不串表）
+    return foreignKeyAssociationsForRef({
+      connectionId: props.connectionId,
+      refs: props.queryDisplaySourceColumns ?? [],
+      columnIndex: actualColIdx,
+      sourceForeignKeyMaps: sourceForeignKeyAssociationsMaps.value,
+      identifierOptions: foreignKeyIdentifierOptions.value,
+    });
+  }
+  return singleTableForeignKeyAssociations(actualColIdx);
 }
 
 function cellForeignKeyAssociation(actualColIdx: number): ForeignKeyAssociation | null {
@@ -15060,7 +15092,7 @@ function cellForeignKeyAssociation(actualColIdx: number): ForeignKeyAssociation 
 }
 
 function formatterForeignKeyForColumn(columnIndex: number): ForeignKeyInfo | undefined {
-  return singleColumnForeignKey(cellForeignKeyAssociation(columnIndex));
+  return singleColumnForeignKey(singleTableForeignKeyAssociations(columnIndex)[0] ?? null);
 }
 
 function savedForeignKeyDisplayConfig(columnIndex: number): ForeignKeyDisplayConfig | undefined {
@@ -15196,25 +15228,32 @@ watch(
   { immediate: true },
 );
 
+function foreignKeyCellsForCell(association: ForeignKeyAssociation, rowIndex: number, actualColIdx: number): ForeignKeyAssociationCell[] | undefined {
+  const item = displayItems.value[rowIndex];
+  if (!item) return undefined;
+  if (hasSourceRefs.value) {
+    return foreignKeyAssociationCellsForSource({
+      association,
+      refs: props.queryDisplaySourceColumns ?? [],
+      columnIndex: actualColIdx,
+      row: item.data,
+      identifierOptions: foreignKeyIdentifierOptions.value,
+    });
+  }
+  return foreignKeyAssociationCells({
+    association,
+    context: props.context,
+    resultColumns: props.result.columns,
+    sourceColumns: props.sourceColumns,
+    identifierOptions: foreignKeyIdentifierOptions.value,
+    row: item.data,
+  });
+}
+
 function canvasCellForeignKeys(rowIndex: number, actualColIdx: number): ForeignKeyAssociation[] {
   const associations = cellForeignKeyAssociations(actualColIdx);
   if (associations.length === 0) return [];
-  const item = displayItems.value[rowIndex];
-  if (!item) return [];
-  const displaySource = displaySourceForColumn(actualColIdx);
-  return associations.filter(
-    (association) =>
-      !!foreignKeyAssociationCells({
-        association,
-        context: props.context,
-        resultColumns: props.result.columns,
-        sourceColumns: props.sourceColumns,
-        displaySourceColumns: props.queryDisplaySourceColumns,
-        expectedSourceKey: displaySource?.sourceKey,
-        expectedTableName: displaySource?.tableName ?? props.tableMeta?.tableName,
-        row: item.data,
-      }),
-  );
+  return associations.filter((association) => !!foreignKeyCellsForCell(association, rowIndex, actualColIdx));
 }
 
 function canvasCellForeignKey(rowIndex: number, actualColIdx: number): ForeignKeyInfo | null {
@@ -15223,7 +15262,7 @@ function canvasCellForeignKey(rowIndex: number, actualColIdx: number): ForeignKe
 
 function foreignKeyTargetMenuLabel(association: ForeignKeyAssociation, actualColIdx?: number): string {
   const displaySource = actualColIdx !== undefined ? displaySourceForColumn(actualColIdx) : undefined;
-  const target = formatForeignKeyTargetLabel(association.foreignKey, displaySource?.schema || props.tableMeta?.schema || props.schema);
+  const target = formatForeignKeyTargetLabel(association.foreignKey, displaySource?.schema || props.tableMeta?.schema || props.schema, foreignKeyIdentifierOptions.value);
   return association.virtual ? `${target} (${t("grid.virtualForeignKeyBadge")})` : target;
 }
 
@@ -15248,22 +15287,45 @@ watch(
   { immediate: true },
 );
 
+// 多源/查询结果：按 queryDisplaySourceColumns 提取的物理源表集合逐源加载物理外键
+watch(
+  () => [props.connectionId, props.database, props.queryDisplaySourceColumns, tableMetadataCapabilities.value.foreignKeys] as const,
+  () => {
+    if (hasSourceRefs.value && tableMetadataCapabilities.value.foreignKeys) void ensureSourceForeignKeys();
+  },
+  { immediate: true },
+);
+
+function foreignKeyColumnInfo(actualColIdx: number, foreignKey: ForeignKeyInfo): ColumnInfo | undefined {
+  const idOpts = foreignKeyIdentifierOptions.value;
+  const fkColKey = foreignKeyColumnLookupKey(foreignKey.column, idOpts);
+  if (hasSourceRefs.value) {
+    const ref = props.queryDisplaySourceColumns?.[actualColIdx];
+    if (!ref?.tableName) return undefined;
+    const target = props.joinedWriteTargets?.find(
+      (candidate) =>
+        foreignKeyColumnLookupKey(candidate.tableMeta.database, idOpts) === foreignKeyColumnLookupKey(ref.database, idOpts) &&
+        foreignKeyColumnLookupKey(candidate.tableMeta.schema, idOpts) === foreignKeyColumnLookupKey(ref.schema, idOpts) &&
+        foreignKeyColumnLookupKey(candidate.tableMeta.tableName, idOpts) === foreignKeyColumnLookupKey(ref.tableName, idOpts),
+    );
+    if (target) {
+      return target.tableMeta.columns.find((column) => foreignKeyColumnLookupKey(column.name, idOpts) === fkColKey);
+    }
+    if (displaySourceMatchesTableMeta(ref)) {
+      return props.tableMeta?.columns.find((column) => foreignKeyColumnLookupKey(column.name, idOpts) === fkColKey);
+    }
+    return undefined;
+  }
+  return props.tableMeta?.columns.find((column) => foreignKeyColumnLookupKey(column.name, idOpts) === fkColKey);
+}
+
 /** Referenced table and the WHERE condition that selects the row a foreign-key cell points to. */
 async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number, targetAssociation?: ForeignKeyAssociation) {
   const association = targetAssociation ?? cellForeignKeyAssociation(actualColIdx);
   const item = displayItems.value[rowIndex];
   if (!association || !item || !props.connectionId) return null;
   const displaySource = displaySourceForColumn(actualColIdx);
-  let cells = foreignKeyAssociationCells({
-    association,
-    context: props.context,
-    resultColumns: props.result.columns,
-    sourceColumns: props.sourceColumns,
-    displaySourceColumns: props.queryDisplaySourceColumns,
-    expectedSourceKey: displaySource?.sourceKey,
-    expectedTableName: displaySource?.tableName ?? props.tableMeta?.tableName,
-    row: item.data,
-  });
+  let cells = foreignKeyCellsForCell(association, rowIndex, actualColIdx);
   if (!cells) return null;
   const resolved = await resolveLargeValueCells(
     [item.id],
@@ -15274,14 +15336,13 @@ async function foreignKeyReferenceTarget(rowIndex: number, actualColIdx: number,
     cells = cells.map((cell) => (resolvedRow.has(cell.columnIndex) ? { ...cell, value: resolvedRow.get(cell.columnIndex) ?? null } : cell));
     if (cells.some((cell) => cell.value === null)) throw new Error(t("grid.largeValueRowUnavailable"));
   }
-  const matchesTableMeta = !displaySource?.tableName || displaySourceMatchesTableMeta(displaySource);
   const conditions = await Promise.all(
     cells.map(({ foreignKey, value }) =>
       buildColumnValueFilterCondition({
         databaseType: resolvedDatabaseType.value,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(props.connectionId),
         columnName: foreignKey.ref_column,
-        columnInfo: matchesTableMeta ? props.tableMeta?.columns.find((column) => column.name.toLowerCase() === foreignKey.column.toLowerCase()) : undefined,
+        columnInfo: foreignKeyColumnInfo(actualColIdx, foreignKey),
         rawValue: String(value),
       }),
     ),
@@ -15357,7 +15418,7 @@ async function loadForeignKeyRowPreview() {
 }
 
 watch(
-  () => [activeCellDetailTab.value, detailCell.value?.rowIndex, detailCell.value?.col, props.result, props.connectionId] as const,
+  () => [activeCellDetailTab.value, detailCell.value?.rowIndex, detailCell.value?.col, props.result, props.connectionId, sourceForeignKeyAssociationsMaps.value] as const,
   ([tab]) => {
     if (tab === "foreignKey") void loadForeignKeyRowPreview();
     else foreignKeyRowPreviewGeneration += 1;
@@ -15369,20 +15430,7 @@ function contextForeignKeyMenuItem(): ContextMenuItem | null {
   if (!cell || cell.col < 0) return null;
   const item = contextRowItem.value;
   if (!item) return null;
-  const displaySource = displaySourceForColumn(cell.col);
-  const navigable = cellForeignKeyAssociations(cell.col).filter(
-    (association) =>
-      !!foreignKeyAssociationCells({
-        association,
-        context: props.context,
-        resultColumns: props.result.columns,
-        sourceColumns: props.sourceColumns,
-        displaySourceColumns: props.queryDisplaySourceColumns,
-        expectedSourceKey: displaySource?.sourceKey,
-        expectedTableName: displaySource?.tableName ?? props.tableMeta?.tableName,
-        row: item.data,
-      }),
-  );
+  const navigable = cellForeignKeyAssociations(cell.col).filter((association) => !!foreignKeyCellsForCell(association, cell.rowIndex, cell.col));
   if (navigable.length === 0) return null;
   if (navigable.length === 1) {
     const association = navigable[0]!;
@@ -15411,8 +15459,9 @@ function openVirtualForeignKeyDialog(columnIndex?: number) {
   if (!canConfigureVirtualForeignKeys.value) return;
   const displaySource = columnIndex !== undefined ? displaySourceForColumn(columnIndex) : undefined;
   if (displaySource?.tableName && !displaySourceMatchesTableMeta(displaySource)) {
+    const idOpts = foreignKeyIdentifierOptions.value;
     const sameSourceColumns = (props.queryDisplaySourceColumns ?? [])
-      .filter((ref): ref is QueryResultSourceColumnRef => !!ref?.sourceColumn && (displaySource.sourceKey ? ref.sourceKey === displaySource.sourceKey : ref.tableName?.trim().toLowerCase() === displaySource.tableName?.trim().toLowerCase()))
+      .filter((ref): ref is QueryResultSourceColumnRef => !!ref?.sourceColumn && (displaySource.sourceKey ? ref.sourceKey === displaySource.sourceKey : foreignKeyColumnLookupKey(ref.tableName, idOpts) === foreignKeyColumnLookupKey(displaySource.tableName, idOpts)))
       .map((ref) => ref.sourceColumn);
     const uniqueColumns = [...new Set([displaySource.sourceColumn, ...sameSourceColumns])];
     virtualForeignKeyDialogContext.value = {
@@ -15435,6 +15484,7 @@ function openVirtualForeignKeyDialog(columnIndex?: number) {
           displaySourceColumns: props.queryDisplaySourceColumns,
           expectedSourceKey: displaySource?.sourceKey,
           expectedTableName: props.tableMeta?.tableName,
+          identifierOptions: foreignKeyIdentifierOptions.value,
           columnIndex,
         }) || ""
       : "";
@@ -15455,7 +15505,7 @@ function contextVirtualForeignKeyMenuItem(): ContextMenuItem | null {
 }
 
 function saveVirtualForeignKey(rule: Omit<VirtualForeignKeyRule, "id">) {
-  settingsStore.upsertVirtualForeignKey(rule);
+  settingsStore.upsertVirtualForeignKey(rule, foreignKeyIdentifierOptions.value);
   toast(t("grid.virtualForeignKeySaved"), 2500);
 }
 
@@ -15466,7 +15516,7 @@ function removeVirtualForeignKey(id: string) {
 
 function importVirtualForeignKeysToConnection(rules: PortableVirtualForeignKeyRule[]) {
   if (!props.connectionId) return;
-  const result = settingsStore.importVirtualForeignKeys(props.connectionId, rules);
+  const result = settingsStore.importVirtualForeignKeys(props.connectionId, rules, foreignKeyIdentifierOptions.value);
   toast(t("grid.virtualForeignKeyImported", { added: result.added, upgraded: result.upgraded }), 3000);
 }
 
@@ -18135,7 +18185,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                           :items="foreignKeyMenuItemsForCell(canvasDetailButtonCell.rowIndex, canvasDetailButtonCell.actualColIdx, canvasDetailButtonCell.foreignKeys)"
                           :open="foreignKeyMenuOpenFor(canvasDetailButtonCell.rowIndex, canvasDetailButtonCell.actualColIdx)"
                           align="end"
-                          content-class="w-56"
+                          content-class="w-max min-w-56 max-w-80"
                           :match-trigger-width="false"
                           @update:open="(value: boolean) => handleForeignKeyMenuOpenChange(value, canvasDetailButtonCell!.rowIndex, canvasDetailButtonCell!.actualColIdx)"
                         >
@@ -18401,7 +18451,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                                 :items="foreignKeyMenuItemsForCell(item.displayIndex, col.actualColIdx, canvasCellForeignKeys(item.displayIndex, col.actualColIdx))"
                                 :open="foreignKeyMenuOpenFor(item.displayIndex, col.actualColIdx)"
                                 align="end"
-                                content-class="w-56"
+                                content-class="w-max min-w-56 max-w-80"
                                 :match-trigger-width="false"
                                 @update:open="(value: boolean) => handleForeignKeyMenuOpenChange(value, item.displayIndex, col.actualColIdx)"
                               >
@@ -19121,6 +19171,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
       :columns="virtualForeignKeyDialogContext?.columns ?? virtualForeignKeySourceColumns"
       :initial-column="virtualForeignKeyDialogColumn"
       :database-tree-hierarchy="foreignKeyDatabaseTreeHierarchy"
+      :database-type="resolvedDatabaseType"
+      :database-info="currentForeignKeyConnection?.database_info"
       :rules="connectionVirtualForeignKeys"
       @save="saveVirtualForeignKey"
       @remove="removeVirtualForeignKey"

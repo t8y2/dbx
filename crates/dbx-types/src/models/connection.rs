@@ -2828,7 +2828,10 @@ fn parse_jdbc_transport_endpoint(url: &str) -> Result<JdbcTransportEndpoint, Str
 
     // jdbc:oracle:thin:@host:port:SID  or  jdbc:oracle:thin:@//host:port/service
     if let Some(after) = rest.strip_prefix("oracle:") {
-        let at_pos = after.find('@').ok_or_else(|| "unsupported URL format".to_string())?;
+        // Credentials may contain `@`, so the host-separating `@` is the last one
+        // before the query string (`jdbc:oracle:thin:user/p@ss@host:1521:ORCL`).
+        let credentials_end = after.find('?').unwrap_or(after.len());
+        let at_pos = after[..credentials_end].rfind('@').ok_or_else(|| "unsupported URL format".to_string())?;
         let after_at = &after[at_pos + 1..];
         if after_at.trim_start().starts_with('(') {
             let host = oracle_descriptor_value(after_at, "HOST").ok_or_else(|| "unsupported URL format".to_string())?;
@@ -2837,16 +2840,15 @@ fn parse_jdbc_transport_endpoint(url: &str) -> Result<JdbcTransportEndpoint, Str
                 .ok_or_else(|| "unsupported URL format".to_string())?;
             return Ok(JdbcTransportEndpoint::Standard { host, port });
         }
-        let after_at = after_at.strip_prefix("//").unwrap_or(after_at);
-        let host_port =
-            after_at.split(&['/', ':', '?'][..]).next().ok_or_else(|| "unsupported URL format".to_string())?;
-        let port_str = after_at
-            .strip_prefix(host_port)
-            .and_then(|value| value.strip_prefix(':'))
-            .and_then(|value| value.split(&[':', '/', ';', '?'][..]).next())
-            .ok_or_else(|| "unsupported URL format".to_string())?;
-        let port = port_str.parse().map_err(|_| "unsupported URL format".to_string())?;
-        return Ok(JdbcTransportEndpoint::Standard { host: host_port.to_string(), port });
+        return parse_jdbc_at_host_port(after_at);
+    }
+
+    // Oracle-style `@host:port` addressing used by other vendors without `://`,
+    // e.g. GaussDB 100 / Zenith: jdbc:zenith:@host:port[/db][?props]
+    if !rest.contains("://") {
+        if let Some(at_pos) = rest.find(":@").filter(|at_pos| is_jdbc_subprotocol_prefix(&rest[..*at_pos])) {
+            return parse_jdbc_at_host_port(&rest[at_pos + 2..]);
+        }
     }
 
     // jdbc:sqlserver://host:port;prop=val  or  jdbc:sqlserver://host\instance:port;...
@@ -2874,6 +2876,40 @@ fn parse_jdbc_transport_endpoint(url: &str) -> Result<JdbcTransportEndpoint, Str
     let (host, port) = host_port.rsplit_once(':').ok_or_else(|| "unsupported URL format".to_string())?;
     let port = port.parse().map_err(|_| "unsupported URL format".to_string())?;
     Ok(JdbcTransportEndpoint::Standard { host: host.to_string(), port })
+}
+
+/// Parses the `host:port[...]` part that follows `@` in Oracle thin and
+/// Oracle-style (`jdbc:zenith:@host:port`) URLs.
+fn parse_jdbc_at_host_port(after_at: &str) -> Result<JdbcTransportEndpoint, String> {
+    let after_at = after_at.strip_prefix("//").unwrap_or(after_at);
+    let address = after_at.split(&['/', '?', ';'][..]).next().unwrap_or(after_at);
+    if address.contains(',') {
+        return Err("multiple host addresses cannot be routed through one tunnel".to_string());
+    }
+    // `[2001:db8::1]:1521`: the brackets are dropped so the caller sees the bare address.
+    let (host, rest) = if let Some(bracketed) = after_at.strip_prefix('[') {
+        let close = bracketed.find(']').ok_or_else(|| "unsupported URL format".to_string())?;
+        // `close` is relative to `bracketed`, which starts one byte after the `[`;
+        // the port follows the `]:` pair and may still carry a path or query.
+        let rest = after_at.get(close + 2..).ok_or_else(|| "unsupported URL format".to_string())?;
+        (&after_at[1..=close], rest.strip_prefix(':').unwrap_or(rest))
+    } else {
+        after_at.split_once(':').ok_or_else(|| "unsupported URL format".to_string())?
+    };
+    if host.is_empty() || host.contains(&['/', '?', ';', '@'][..]) || host.chars().any(char::is_whitespace) {
+        return Err("unsupported URL format".to_string());
+    }
+    let port_str = rest.split(&[':', '/', ';', '?', ']'][..]).next().unwrap_or(rest);
+    let port = port_str.parse().map_err(|_| "unsupported URL format".to_string())?;
+    Ok(JdbcTransportEndpoint::Standard { host: host.to_string(), port })
+}
+
+/// `jdbc:` is followed by one or more `:`-separated subprotocol names before
+/// the vendor-specific part. Anything with a path, property or value delimiter
+/// is not a subprotocol, so a later `:@` belongs to a password or path.
+fn is_jdbc_subprotocol_prefix(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && prefix.split(':').all(|segment| !segment.is_empty() && !segment.contains(&['/', '?', ';', '=', '@'][..]))
 }
 
 fn parse_as400_jdbc_endpoint(url: &str, subname: &str) -> Result<As400JdbcEndpoint, String> {
@@ -3107,7 +3143,13 @@ pub fn rewrite_jdbc_url_host(url: &str, new_host: &str, new_port: u16) -> Result
         }
     }
 
-    let old_authority = format!("{old_host}:{old_port}");
+    // The URL keeps whatever bracket style it was written with, so an existing
+    // `[2001:db8::1]:1521` is rewritten in place instead of failing to match.
+    let old_authority = if old_host.contains(':') && url.contains(&format!("[{old_host}]:{old_port}")) {
+        format!("[{old_host}]:{old_port}")
+    } else {
+        format!("{old_host}:{old_port}")
+    };
     let new_authority = format!("{}:{new_port}", bracket_ipv6(new_host));
     let rewritten = url.replacen(&old_authority, &new_authority, 1);
     if rewritten == url {
@@ -5690,6 +5732,63 @@ mod tests {
         let url = "jdbc:sqlserver://mshost:1433;databaseName=master";
         let rewritten = super::rewrite_jdbc_url_host(url, "127.0.0.1", 54321).unwrap();
         assert_eq!(rewritten, "jdbc:sqlserver://127.0.0.1:54321;databaseName=master");
+    }
+
+    #[test]
+    fn parse_and_rewrite_zenith_at_host_port() {
+        let url = "jdbc:zenith:@172.22.154.76:1888";
+        assert_eq!(super::parse_jdbc_host_port(url), Some(("172.22.154.76".to_string(), 1888)));
+        assert!(super::validate_jdbc_transport_url(url).is_ok());
+        assert_eq!(super::rewrite_jdbc_url_host(url, "127.0.0.1", 41888).unwrap(), "jdbc:zenith:@127.0.0.1:41888");
+
+        let with_db = "jdbc:zenith:@db.example.com:1888/app?useSSL=false";
+        assert_eq!(super::parse_jdbc_host_port(with_db), Some(("db.example.com".to_string(), 1888)));
+        assert_eq!(
+            super::rewrite_jdbc_url_host(with_db, "127.0.0.1", 41888).unwrap(),
+            "jdbc:zenith:@127.0.0.1:41888/app?useSSL=false"
+        );
+    }
+
+    #[test]
+    fn zenith_at_host_port_requires_a_subprotocol_prefix() {
+        for url in [
+            "jdbc::@10.0.0.1:1888",
+            "jdbc:sybase:Tds:db:5000;password=a:@evil:1234",
+            "jdbc:h2:file:/dir:@evil:1234/db",
+            "jdbc:zenith:@:1888",
+            "jdbc:zenith:@user@host:1888",
+            "jdbc:zenith:@bad host:1888",
+        ] {
+            assert!(super::parse_jdbc_host_port(url).is_none(), "{url}");
+        }
+        assert_eq!(super::parse_jdbc_host_port("jdbc:zenith:@host:1888"), Some(("host".to_string(), 1888)));
+    }
+
+    #[test]
+    fn oracle_style_at_host_port_accepts_bracketed_ipv6() {
+        let url = "jdbc:zenith:@[2001:db8::1]:1888";
+        assert_eq!(super::parse_jdbc_host_port(url), Some(("2001:db8::1".to_string(), 1888)));
+        assert_eq!(super::rewrite_jdbc_url_host(url, "::1", 41888).unwrap(), "jdbc:zenith:@[::1]:41888");
+        assert_eq!(
+            super::parse_jdbc_host_port("jdbc:oracle:thin:@//[2001:db8::1]:1521/ORCL"),
+            Some(("2001:db8::1".to_string(), 1521))
+        );
+    }
+
+    #[test]
+    fn oracle_thin_credentials_may_contain_at_signs() {
+        let url = "jdbc:oracle:thin:user/p@ss@orahost:1521:ORCL";
+        assert_eq!(super::parse_jdbc_host_port(url), Some(("orahost".to_string(), 1521)));
+        assert_eq!(
+            super::rewrite_jdbc_url_host(url, "127.0.0.1", 41888).unwrap(),
+            "jdbc:oracle:thin:user/p@ss@127.0.0.1:41888:ORCL"
+        );
+    }
+
+    #[test]
+    fn zenith_multi_host_is_rejected_with_reason() {
+        let err = super::validate_jdbc_transport_url("jdbc:zenith:@10.0.0.1:1888,10.0.0.2:1888").unwrap_err();
+        assert!(err.contains("multiple host addresses"), "{err}");
     }
 
     #[test]

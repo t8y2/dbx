@@ -11,8 +11,7 @@ node_modules
 .worktrees/
 openspec/
 .zcode/
-# Plugin marketplace ships root .mcp.json; do not ignore it.
-!/.mcp.json
+.mcp.json
 AGENTS.md
 CLAUDE.md
 

@@ -14,7 +14,7 @@
       "description": "Use DBX-managed database connections from coding agents via the DBX CLI and MCP server.",
       "source": {
         "source": "local",
-        "path": "./"
+        "path": "./.agents/plugins/dbx"
       },
       "policy": {
         "installation": "AVAILABLE",

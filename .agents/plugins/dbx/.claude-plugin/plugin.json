@@ -9,7 +9,24 @@
   "homepage": "https://dbxio.com",
   "repository": "https://github.com/t8y2/dbx",
   "license": "Apache-2.0",
-  "keywords": ["dbx", "database", "sql", "mcp", "cli", "mysql", "postgresql", "sqlite"],
+  "keywords": [
+    "dbx",
+    "database",
+    "sql",
+    "mcp",
+    "cli",
+    "mysql",
+    "postgresql",
+    "sqlite"
+  ],
   "skills": "./skills/",
-  "mcpServers": "./.mcp.json"
+  "mcpServers": {
+    "dbx": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@dbx-app/mcp-server"
+      ]
+    }
+  }
 }

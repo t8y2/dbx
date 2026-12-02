@@ -30,7 +30,7 @@ npm install -g @dbx-app/mcp-server
 
 Then run `dbx-mcp-server` (or `mcp-server`) as the MCP command. Do not install with `--no-optional`; platform binaries ship as npm optional dependencies.
 
-This repository ships the same config in root `.mcp.json` for Claude Code and Codex plugins.
+This plugin ships the same config via `mcpServers` in its Claude Code and Codex manifests.
 
 ## Operating modes
 
@@ -68,4 +68,4 @@ Access policy lives in **DBX Settings → MCP** (connection allowlist plus Read 
 | Agent/JDBC databases fail | Install the matching agent and JRE from DBX Driver Manager |
 | `better-sqlite3` / Node ABI errors | Upgrade `@dbx-app/mcp-server`; current runtime is Rust and does not use that addon |
 
-Details: [packages/mcp-server/README.md](../../packages/mcp-server/README.md) and https://dbxio.com.
+Details: https://github.com/t8y2/dbx/blob/main/packages/mcp-server/README.md and https://dbxio.com.

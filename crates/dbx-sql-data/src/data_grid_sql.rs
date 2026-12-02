@@ -116,6 +116,10 @@ pub struct DataGridColumnInfo {
     pub column_default: Option<String>,
     #[serde(default)]
     pub extra: Option<String>,
+    /// Column collation as reported by the catalog (MySQL `COLLATION_NAME`). Lets the
+    /// predicate builder skip `BINARY` when the column already compares byte-exactly.
+    #[serde(default)]
+    pub collation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +246,10 @@ pub enum DataGridContextFilterMode {
     IsNotBlank,
     Like,
     NotLike,
+    LikePattern,
+    NotLikePattern,
+    Ilike,
+    NotIlike,
     BeginsWith,
     EndsWith,
     NotBeginsWith,
@@ -261,6 +269,14 @@ fn supports_data_grid_context_filter_mode(
     mode: DataGridContextFilterMode,
 ) -> bool {
     if database_type == Some(DatabaseType::VictoriaMetrics) {
+        return false;
+    }
+    if matches!(mode, DataGridContextFilterMode::LikePattern | DataGridContextFilterMode::NotLikePattern) {
+        return database_type == Some(DatabaseType::Mysql);
+    }
+    if matches!(mode, DataGridContextFilterMode::Ilike | DataGridContextFilterMode::NotIlike)
+        && !is_postgres_like_pattern_database(database_type)
+    {
         return false;
     }
     !matches!(
@@ -629,6 +645,7 @@ pub fn build_data_grid_copy_update_statements(options: DataGridCopyUpdateStateme
 
 pub fn build_data_grid_copy_insert_statement(options: DataGridCopyInsertStatementOptions) -> Option<String> {
     build_data_grid_copy_insert_statement_with_formatters(
+        "INSERT",
         options,
         |reference| reference,
         format_grid_copy_insert_sql_literal_with_spatial,
@@ -636,15 +653,17 @@ pub fn build_data_grid_copy_insert_statement(options: DataGridCopyInsertStatemen
 }
 
 pub(crate) fn build_data_grid_copy_insert_statement_with_formatters(
+    insert_keyword: &str,
     options: DataGridCopyInsertStatementOptions,
     format_reference: impl Fn(String) -> String,
     format_literal: impl Fn(&Value, Option<DatabaseType>, Option<&DataGridColumnInfo>, Option<&str>, Option<u32>) -> String,
 ) -> Option<String> {
-    build_data_grid_copy_insert_statements_with_formatters(options, format_reference, format_literal)
+    build_data_grid_copy_insert_statements_with_formatters(insert_keyword, options, format_reference, format_literal)
         .map(|statements| statements.join("\n"))
 }
 
 pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
+    insert_keyword: &str,
     options: DataGridCopyInsertStatementOptions,
     format_reference: impl Fn(String) -> String,
     format_literal: impl Fn(&Value, Option<DatabaseType>, Option<&DataGridColumnInfo>, Option<&str>, Option<u32>) -> String,
@@ -826,7 +845,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
         value_rows
             .iter()
             .map(|values| {
-                let sql = format!("INSERT INTO {table} ({columns}) VALUES {values}");
+                let sql = format!("{insert_keyword} INTO {table} ({columns}) VALUES {values}");
                 if options.database_type == Some(DatabaseType::OceanbaseOracle) {
                     data_grid_statement(options.database_type, sql)
                 } else {
@@ -836,7 +855,7 @@ pub(crate) fn build_data_grid_copy_insert_statements_with_formatters(
             .collect::<Vec<_>>()
     } else {
         vec![format!(
-            "INSERT INTO {table} ({columns}) VALUES{}{};",
+            "{insert_keyword} INTO {table} ({columns}) VALUES{}{};",
             if value_rows.len() == 1 { " " } else { "\n" },
             value_rows.join(",\n")
         )]
@@ -918,6 +937,27 @@ pub fn build_data_grid_context_filter_condition(options: DataGridContextFilterCo
         DataGridContextFilterMode::NotLike => Some(data_grid_like_condition(
             &like_column,
             "NOT LIKE",
+            data_grid_like_pattern(value, DataGridLikeTemplate::Contains, options.database_type),
+            options.database_type,
+        )),
+        DataGridContextFilterMode::LikePattern | DataGridContextFilterMode::NotLikePattern => {
+            let pattern = value.as_str()?;
+            let operator = match options.mode {
+                DataGridContextFilterMode::LikePattern => "LIKE",
+                _ => "NOT LIKE",
+            };
+            let literal = format_grid_sql_literal(&Value::String(pattern.to_owned()), options.database_type, None);
+            Some(format!("{column} {operator} {literal}"))
+        }
+        DataGridContextFilterMode::Ilike => Some(data_grid_like_condition(
+            &like_column,
+            "ILIKE",
+            data_grid_like_pattern(value, DataGridLikeTemplate::Contains, options.database_type),
+            options.database_type,
+        )),
+        DataGridContextFilterMode::NotIlike => Some(data_grid_like_condition(
+            &like_column,
+            "NOT ILIKE",
             data_grid_like_pattern(value, DataGridLikeTemplate::Contains, options.database_type),
             options.database_type,
         )),
@@ -2738,6 +2778,7 @@ fn copy_column_info(
         is_primary_key: false,
         column_default: None,
         extra: None,
+        collation: None,
     })
 }
 
@@ -3096,7 +3137,7 @@ pub fn format_grid_sql_literal_with_spatial(
     } else {
         let escaped_text = literal_text.replace('\\', "\\\\").replace('\'', "''");
         match grid_sub_control_escape(database_type) {
-            Some(escape) => escape_grid_sub_control(&escaped_text, escape),
+            Some(escape) => escape_grid_control_chars(&escaped_text, escape),
             None => escaped_text,
         }
     };
@@ -3131,15 +3172,23 @@ fn grid_sub_control_escape(database_type: Option<DatabaseType>) -> Option<GridSu
     }
 }
 
-fn escape_grid_sub_control(text: &str, escape: GridSubControlEscape) -> String {
-    if !text.contains(['\u{1a}', '\0']) {
+fn escape_grid_control_chars(text: &str, escape: GridSubControlEscape) -> String {
+    let escape_line_endings = escape == GridSubControlEscape::BackslashZ;
+    if !text.contains(['\u{1a}', '\0']) && !(escape_line_endings && text.contains(['\r', '\n'])) {
         return text.to_string();
     }
     let sub_control = match escape {
         GridSubControlEscape::BackslashZ => "\\Z",
         GridSubControlEscape::Hex => "\\x1a",
     };
-    text.replace('\0', "\\0").replace('\u{1a}', sub_control)
+    let escaped = text.replace('\0', "\\0").replace('\u{1a}', sub_control);
+    if escape_line_endings {
+        // MySQL SQL literals may be copied through an editor that normalizes
+        // CR/LF. Escape data line endings just like the database export path.
+        escaped.replace('\r', "\\r").replace('\n', "\\n")
+    } else {
+        escaped
+    }
 }
 
 fn postgres_json_array_element_type(
@@ -3540,7 +3589,7 @@ fn is_sqlserver_binary_literal_column(
         && column_info.is_some_and(|column| {
             let normalized = column.data_type.trim().trim_matches('"').to_ascii_lowercase();
             let base = normalized.split(['(', ' ', '\t', '\n']).next().unwrap_or("");
-            matches!(base, "binary" | "varbinary" | "timestamp" | "rowversion")
+            matches!(base, "binary" | "varbinary" | "image" | "timestamp" | "rowversion")
         })
 }
 
@@ -4356,6 +4405,7 @@ pub fn format_oracle_lob_export_literal(
         is_primary_key: false,
         column_default: None,
         extra: None,
+        collation: None,
     };
     Ok(Some(format_grid_assignment_sql_literal(value, database_type, Some(&column), None)))
 }
@@ -4504,7 +4554,21 @@ fn uses_mysql_binary_text_predicate(
 ) -> bool {
     database_type == Some(DatabaseType::Mysql)
         && value.is_string()
-        && column_info.map(|column| is_textual_column_type(&column.data_type)).unwrap_or(false)
+        && column_info
+            .map(|column| {
+                is_textual_column_type(&column.data_type) && !collation_compares_byte_exact(column.collation.as_deref())
+            })
+            .unwrap_or(false)
+}
+
+/// True when `col = 'x'` under this collation already equals `BINARY col = 'x'`, so the
+/// wrapper (which also defeats index use) can be dropped. Only NO PAD binary collations
+/// qualify: MySQL 8 `*_0900_bin` and MariaDB `*_nopad_bin`. Legacy `*_bin` collations are
+/// PAD SPACE and ignore trailing spaces, whereas BINARY strings do not.
+fn collation_compares_byte_exact(collation: Option<&str>) -> bool {
+    collation
+        .map(|name| name.trim().to_ascii_lowercase())
+        .is_some_and(|name| name.ends_with("_0900_bin") || name.ends_with("_nopad_bin"))
 }
 
 fn is_textual_column_type(data_type: &str) -> bool {
@@ -5238,6 +5302,211 @@ mod tests {
 
     use super::*;
 
+    mod where_import_round_trip {
+        // #15448 复审：手输 WHERE 经前端解析器导入为规则行后，网格用
+        // build_data_grid_context_filter_condition 重建条件再应用。这里在内存
+        // SQLite 上断言「可导入句的重建条件与原句返回同一结果集」；无法无损
+        // 表达的句子（列间比较 a = b、= NULL、带 _ 的 LIKE）由前端解析器整句
+        // 拒绝并保留原始 WHERE。规则的 value 形态契约由前端
+        // apps/desktop/src/lib/dataGrid/__tests__/dataGridWhereConditionParser.spec.ts
+        // 的 "imports only values the rebuilt condition reproduces unchanged"
+        // 锁定（TEXT 列保留 unquoted 字符串、数字列保留原始拼写），本模块用
+        // 同一批形态在真实 SQL 引擎上合龙两端。
+        use rusqlite::Connection;
+
+        use super::*;
+
+        fn seed_grid() -> Connection {
+            let connection = Connection::open_in_memory().expect("open in-memory sqlite");
+            connection
+                .execute_batch(
+                    "CREATE TABLE grid (task_id INTEGER, order_no TEXT, name TEXT, status TEXT);
+                     INSERT INTO grid (task_id, order_no, name, status) VALUES
+                     (100234, 'A-1', 'abc', 'done'),
+                     (1, NULL, 'xabcx', 'open'),
+                     (2, 'B-9', '9', NULL),
+                     (3, 'C-1', 'abcx', 'done'),
+                     (1, 'D-2', 'abc', 'open'),
+                     (7, '7', '7', 'done');",
+                )
+                .expect("seed grid");
+            connection
+        }
+
+        fn round_trip_column(name: &str) -> DataGridColumnInfo {
+            let data_type = match name {
+                "task_id" => "INTEGER",
+                "order_no" | "name" | "status" => "TEXT",
+                other => panic!("unknown round-trip column {other}"),
+            };
+            column(name, data_type, true, None)
+        }
+
+        fn rebuilt_condition(
+            mode: DataGridContextFilterMode,
+            rule_column: &str,
+            value: Value,
+            values: Vec<Value>,
+        ) -> String {
+            build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
+                database_type: Some(DatabaseType::Sqlite),
+                identifier_quote: None,
+                column_name: rule_column.to_string(),
+                mode,
+                value,
+                values,
+                end_value: None,
+                column_info: Some(round_trip_column(rule_column)),
+            })
+            .unwrap_or_else(|| panic!("imported rule {rule_column} {mode:?} must rebuild for sqlite"))
+        }
+
+        fn result_rowids(connection: &Connection, where_clause: &str) -> Vec<i64> {
+            let sql = format!(
+                "SELECT rowid FROM grid{}",
+                if where_clause.is_empty() { String::new() } else { format!(" WHERE {where_clause}") }
+            );
+            let mut statement = connection.prepare(&sql).expect("prepare grid query");
+            let mut rowids: Vec<i64> = statement
+                .query_map([], |row| row.get(0))
+                .expect("query grid")
+                .collect::<Result<_, _>>()
+                .expect("collect grid rows");
+            rowids.sort_unstable();
+            rowids
+        }
+
+        /// 一条导入规则：形态即前端解析器的导入产物（TEXT 列 unquoted 字符串、
+        /// 数字列保留原始拼写）。
+        struct ImportedRule {
+            mode: DataGridContextFilterMode,
+            column: &'static str,
+            value: Value,
+            values: Vec<Value>,
+        }
+
+        #[test]
+        fn imported_where_rules_reproduce_the_original_result_set() {
+            let connection = seed_grid();
+            // (手输原句, 逐条规则)——AND 链与网格应用多规则时一致。
+            let cases: Vec<(&str, Vec<ImportedRule>)> = vec![
+                (
+                    "task_id = 100234",
+                    vec![ImportedRule {
+                        mode: DataGridContextFilterMode::Equals,
+                        column: "task_id",
+                        value: json!("100234"),
+                        values: vec![],
+                    }],
+                ),
+                (
+                    "task_id = 1 AND name NOT LIKE 'abc%'",
+                    vec![
+                        ImportedRule {
+                            mode: DataGridContextFilterMode::Equals,
+                            column: "task_id",
+                            value: json!("1"),
+                            values: vec![],
+                        },
+                        ImportedRule {
+                            mode: DataGridContextFilterMode::NotBeginsWith,
+                            column: "name",
+                            value: json!("abc"),
+                            values: vec![],
+                        },
+                    ],
+                ),
+                (
+                    "name LIKE '%9'",
+                    vec![ImportedRule {
+                        mode: DataGridContextFilterMode::EndsWith,
+                        column: "name",
+                        value: json!("9"),
+                        values: vec![],
+                    }],
+                ),
+                (
+                    "name = 'xabcx'",
+                    vec![ImportedRule {
+                        mode: DataGridContextFilterMode::Equals,
+                        column: "name",
+                        value: json!("xabcx"),
+                        values: vec![],
+                    }],
+                ),
+                (
+                    "status IN ('done', 'open')",
+                    vec![ImportedRule {
+                        mode: DataGridContextFilterMode::In,
+                        column: "status",
+                        value: Value::Null,
+                        values: vec![json!("done"), json!("open")],
+                    }],
+                ),
+                (
+                    "order_no IS NULL",
+                    vec![ImportedRule {
+                        mode: DataGridContextFilterMode::IsNull,
+                        column: "order_no",
+                        value: Value::Null,
+                        values: vec![],
+                    }],
+                ),
+                (
+                    "task_id >= 2",
+                    vec![ImportedRule {
+                        mode: DataGridContextFilterMode::GreaterThanOrEqual,
+                        column: "task_id",
+                        value: json!("2"),
+                        values: vec![],
+                    }],
+                ),
+                (
+                    "name NOT LIKE 'abc%' AND status = 'open'",
+                    vec![
+                        ImportedRule {
+                            mode: DataGridContextFilterMode::NotBeginsWith,
+                            column: "name",
+                            value: json!("abc"),
+                            values: vec![],
+                        },
+                        ImportedRule {
+                            mode: DataGridContextFilterMode::Equals,
+                            column: "status",
+                            value: json!("open"),
+                            values: vec![],
+                        },
+                    ],
+                ),
+            ];
+
+            for (hand_written, rules) in &cases {
+                let rebuilt = rules
+                    .iter()
+                    .map(|rule| rebuilt_condition(rule.mode, rule.column, rule.value.clone(), rule.values.clone()))
+                    .collect::<Vec<_>>()
+                    .join(" AND ");
+                assert_eq!(
+                    result_rowids(&connection, &rebuilt),
+                    result_rowids(&connection, hand_written),
+                    "重建条件应与原句返回同一结果集：{hand_written} -> {rebuilt}"
+                );
+            }
+        }
+
+        #[test]
+        fn column_to_column_comparison_drifts_if_constant_folded() {
+            // zipg 复审的 a = b 落在真实列上（task_id = order_no，种子第 6 行
+            // 7 = '7' 命中）：右值常量化后变成 task_id = 'order_no'，结果集
+            // 漂移——这正是前端解析器必须整句拒绝的动机，锁定防止回退。
+            let connection = seed_grid();
+            let original = result_rowids(&connection, "task_id = order_no");
+            assert!(!original.is_empty(), "种子数据应有一行列间比较命中");
+            let constant_folded = result_rowids(&connection, "task_id = 'order_no'");
+            assert_ne!(constant_folded, original, "常量化右值会改变结果集，因此列间比较必须拒绝导入");
+        }
+    }
+
     fn column(name: &str, data_type: &str, nullable: bool, extra: Option<&str>) -> DataGridColumnInfo {
         DataGridColumnInfo {
             name: name.to_string(),
@@ -5246,6 +5515,7 @@ mod tests {
             is_primary_key: false,
             column_default: None,
             extra: extra.map(ToString::to_string),
+            collation: None,
         }
     }
 
@@ -6222,6 +6492,7 @@ mod tests {
                         is_primary_key: true,
                         column_default: None,
                         extra: Some("auto_increment".to_string()),
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "login_name".to_string(),
@@ -6230,6 +6501,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "display_name".to_string(),
@@ -6238,6 +6510,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                 ]),
             }),
@@ -6284,6 +6557,7 @@ mod tests {
                         is_primary_key: true,
                         column_default: Some("nextval('public.users_id_seq'::regclass)".to_string()),
                         extra: None,
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "name".to_string(),
@@ -6292,6 +6566,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                 ]),
             }),
@@ -6329,6 +6604,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "NAME".to_string(),
@@ -6337,6 +6613,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                 ]),
             }),
@@ -6380,6 +6657,7 @@ mod tests {
                         is_primary_key: true,
                         column_default: None,
                         extra: Some("auto_increment".to_string()),
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "display_name".to_string(),
@@ -6388,6 +6666,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "display_name_upper".to_string(),
@@ -6396,6 +6675,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: Some("virtual generated".to_string()),
+                        collation: None,
                     },
                 ]),
             }),
@@ -6459,6 +6739,7 @@ mod tests {
                         is_primary_key: true,
                         column_default: None,
                         extra: Some("auto_increment".to_string()),
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "stat_date".to_string(),
@@ -6467,6 +6748,7 @@ mod tests {
                         is_primary_key: true,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "product_name".to_string(),
@@ -6475,6 +6757,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: Some("".to_string()),
                         extra: None,
+                        collation: None,
                     },
                 ]),
             }),
@@ -6514,6 +6797,7 @@ mod tests {
                         is_primary_key: true,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "label".to_string(),
@@ -6522,6 +6806,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                 ]),
             }),
@@ -6557,6 +6842,7 @@ mod tests {
                     is_primary_key: false,
                     column_default: None,
                     extra: None,
+                    collation: None,
                 }]),
             }),
             columns: vec!["id".to_string()],
@@ -6593,6 +6879,7 @@ mod tests {
                         is_primary_key: true,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "id".to_string(),
@@ -6601,6 +6888,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                     DataGridColumnInfo {
                         name: "name".to_string(),
@@ -6609,6 +6897,7 @@ mod tests {
                         is_primary_key: false,
                         column_default: None,
                         extra: None,
+                        collation: None,
                     },
                 ]),
             }),
@@ -6676,6 +6965,7 @@ mod tests {
                     is_primary_key: true,
                     column_default: None,
                     extra: Some("identity".to_string()),
+                    collation: None,
                 }]),
             }),
             columns: vec!["id".to_string()],
@@ -7047,6 +7337,22 @@ mod tests {
     }
 
     #[test]
+    fn sqlserver_copy_insert_preserves_image_bytes_with_primary_keys() {
+        let mut options = sqlserver_identity_copy_insert_options(
+            vec![vec![json!(1), json!("0x")], vec![json!(2), json!("0x00aBff")], vec![json!(3), Value::Null]],
+            DataGridCopyInsertMode::Merged,
+        );
+        options.columns[1] = "picture".into();
+        options.table_meta.as_mut().unwrap().columns =
+            Some(vec![column("table_id", "int", false, None), column("picture", "image", true, None)]);
+        let statement = build_data_grid_copy_insert_statement(options).unwrap();
+        assert_eq!(
+            statement,
+            "INSERT INTO [dbx_test].[dbo].[gen_table] ([table_id], [picture]) VALUES\n(1, 0x),\n(2, 0x00aBff),\n(3, NULL);"
+        );
+    }
+
+    #[test]
     fn sqlserver_row_by_row_copy_insert_wraps_every_statement() {
         let statement = build_data_grid_copy_insert_statement(sqlserver_identity_copy_insert_options(
             vec![vec![json!(1), json!("t_destype")], vec![json!(2), json!("t_user")]],
@@ -7158,6 +7464,63 @@ mod tests {
             vec![
                 "UPDATE `reports` SET `payload` = 0x0001abff WHERE `id` = 1;",
                 "UPDATE `reports` SET `payload` = X'' WHERE `id` = 2;"
+            ]
+        );
+    }
+
+    #[test]
+    fn mysql_copy_statements_escape_text_line_endings() {
+        let table_meta = DataGridTableMeta {
+            catalog: None,
+            database: None,
+            schema: None,
+            table_name: "notes".to_string(),
+            primary_keys: vec!["id".to_string()],
+            columns: Some(vec![column("id", "int", false, None), column("text", "TEXT", true, None)]),
+        };
+        let columns = vec!["id".to_string(), "text".to_string()];
+        let rows = vec![vec![json!(1), json!("a\rb\nc\r\nd\0e\u{1a}f\\r'")], vec![json!(2), json!("plain text")]];
+        let insert = build_data_grid_copy_insert_statement(DataGridCopyInsertStatementOptions {
+            database_type: Some(DatabaseType::Mysql),
+            identifier_quote: None,
+            table_meta: Some(table_meta.clone()),
+            columns: columns.clone(),
+            column_types: None,
+            source_columns: None,
+            rows: rows.clone(),
+            primary_key_mode: DataGridPrimaryKeyMode::Include,
+            include_computed_columns: false,
+            include_database_name: false,
+            insert_mode: DataGridCopyInsertMode::Merged,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+        assert_eq!(
+            insert.as_deref(),
+            Some(concat!(
+                "INSERT INTO `notes` (`id`, `text`) VALUES\n",
+                r"(1, 'a\rb\nc\r\nd\0e\Zf\\r'''),",
+                "\n",
+                "(2, 'plain text');"
+            ))
+        );
+
+        let updates = build_data_grid_copy_update_statements(DataGridCopyUpdateStatementOptions {
+            database_type: Some(DatabaseType::Mysql),
+            identifier_quote: None,
+            table_meta,
+            columns,
+            source_columns: None,
+            rows,
+            include_database_name: false,
+            spatial_columns: None,
+            spatial_values: None,
+        });
+        assert_eq!(
+            updates,
+            vec![
+                r"UPDATE `notes` SET `text` = 'a\rb\nc\r\nd\0e\Zf\\r''' WHERE `id` = 1;",
+                "UPDATE `notes` SET `text` = 'plain text' WHERE `id` = 2;",
             ]
         );
     }
@@ -7558,6 +7921,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn mysql_grid_like_pattern_preserves_the_user_supplied_pattern() {
+        let condition = |mode, value, database_type| {
+            build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
+                database_type: Some(database_type),
+                identifier_quote: None,
+                column_name: "id".to_string(),
+                mode,
+                value: json!(value),
+                values: Vec::new(),
+                end_value: None,
+                column_info: Some(column("id", "int", false, None)),
+            })
+        };
+        use DataGridContextFilterMode::{LikePattern, NotLikePattern};
+        assert_eq!(condition(NotLikePattern, "1", DatabaseType::Mysql).as_deref(), Some("`id` NOT LIKE '1'"));
+        assert_eq!(condition(LikePattern, "1_%", DatabaseType::Mysql).as_deref(), Some("`id` LIKE '1_%'"));
+        assert_eq!(condition(LikePattern, "O'Brien", DatabaseType::Mysql).as_deref(), Some("`id` LIKE 'O''Brien'"));
+        assert_eq!(condition(NotLikePattern, "1", DatabaseType::Postgres), None);
+    }
+
     /// #14365 review: a typed value has to match literally, so a LIKE metacharacter
     /// inside it must not act as a wildcard. `not-begins-with` on `a_` used to emit
     /// `NOT LIKE 'a_%'`, which wrongly excluded `abc` as well.
@@ -7620,6 +8004,45 @@ mod tests {
             .as_deref(),
             Some("\"update_date\"::text NOT LIKE '12~_8%' ESCAPE '~'")
         );
+    }
+
+    #[test]
+    fn builds_case_insensitive_contains_filters_for_postgres_like_databases() {
+        let condition = |database_type: Option<DatabaseType>, mode: DataGridContextFilterMode, data_type: &str| {
+            build_data_grid_context_filter_condition(DataGridContextFilterConditionOptions {
+                database_type,
+                identifier_quote: None,
+                column_name: "status".to_string(),
+                mode,
+                value: json!("Act_ve"),
+                values: Vec::new(),
+                end_value: None,
+                column_info: Some(column("status", data_type, true, None)),
+            })
+        };
+
+        assert_eq!(
+            condition(Some(DatabaseType::Postgres), DataGridContextFilterMode::Ilike, "varchar").as_deref(),
+            Some("\"status\" ILIKE '%Act~_ve%' ESCAPE '~'")
+        );
+        assert_eq!(
+            condition(Some(DatabaseType::Postgres), DataGridContextFilterMode::NotIlike, "varchar").as_deref(),
+            Some("\"status\" NOT ILIKE '%Act~_ve%' ESCAPE '~'")
+        );
+        // Non-textual columns are cast, as they are for LIKE.
+        assert_eq!(
+            condition(Some(DatabaseType::Postgres), DataGridContextFilterMode::Ilike, "uuid").as_deref(),
+            Some("\"status\"::text ILIKE '%Act~_ve%' ESCAPE '~'")
+        );
+        // Targets without ILIKE get no condition instead of invalid SQL.
+        for database_type in [None, Some(DatabaseType::Mysql), Some(DatabaseType::Sqlite)] {
+            for mode in [DataGridContextFilterMode::Ilike, DataGridContextFilterMode::NotIlike] {
+                assert_eq!(condition(database_type, mode, "varchar"), None);
+            }
+        }
+        // The frontend sends and receives these exact mode names.
+        assert_eq!(serde_json::to_value(DataGridContextFilterMode::Ilike).unwrap(), json!("ilike"));
+        assert_eq!(serde_json::to_value(DataGridContextFilterMode::NotIlike).unwrap(), json!("not-ilike"));
     }
 
     /// TDengine rejects `LIKE ... ESCAPE`, and ClickHouse only added the clause in
@@ -12415,17 +12838,22 @@ mod tests {
             columns: vec!["id".to_string(), "name".to_string()],
             source_columns: None,
             rows: vec![vec![json!(2), json!("Ada")]],
-            dirty_rows: vec![(0, vec![(1, json!("111\n222"))])],
+            dirty_rows: vec![(0, vec![(1, json!("111\r\n222\r333\n444"))])],
             deleted_rows: vec![],
             new_rows: vec![],
             include_database_name: false,
         });
 
         assert_eq!(result.validation_error, None);
-        assert_eq!(result.statements, vec!["UPDATE `employees` SET `name` = '111\n222' WHERE `id` = 2;"]);
+        assert_eq!(
+            result.statements,
+            vec!["UPDATE `employees` SET `name` = '111\\r\\n222\\r333\\n444' WHERE `id` = 2;"]
+        );
         assert_eq!(
             result.rollback_statements,
-            vec!["UPDATE `employees` SET `name` = 'Ada' WHERE `id` = 2 AND BINARY `name` = '111\n222';"]
+            vec![
+                "UPDATE `employees` SET `name` = 'Ada' WHERE `id` = 2 AND BINARY `name` = '111\\r\\n222\\r333\\n444';"
+            ]
         );
     }
 
@@ -13410,6 +13838,23 @@ mod tests {
     }
 
     #[test]
+    fn mysql_row_text_predicates_skip_binary_only_for_no_pad_binary_collations() {
+        let predicate = |collation: Option<&str>| {
+            let mut info = column("code", "varchar(32)", true, None);
+            info.collation = collation.map(str::to_string);
+            build_column_predicate(Some(DatabaseType::Mysql), "code", &json!("A b"), Some(&info), true, None)
+        };
+
+        // NO PAD binary collations already compare byte-exactly, so BINARY is redundant.
+        assert_eq!(predicate(Some("utf8mb4_0900_bin")), "`code` = 'A b'");
+        assert_eq!(predicate(Some("UTF8MB4_NOPAD_BIN")), "`code` = 'A b'");
+        // Legacy *_bin collations are PAD SPACE (trailing spaces ignored), BINARY is not.
+        assert_eq!(predicate(Some("utf8mb4_bin")), "BINARY `code` = 'A b'");
+        assert_eq!(predicate(Some("utf8mb4_general_ci")), "BINARY `code` = 'A b'");
+        assert_eq!(predicate(None), "BINARY `code` = 'A b'");
+    }
+
+    #[test]
     fn prepares_manticore_save_statements_without_trailing_semicolons() {
         let result = prepare_data_grid_save(DataGridSaveStatementOptions {
             database_type: Some(DatabaseType::ManticoreSearch),
@@ -13481,6 +13926,7 @@ mod tests {
             is_primary_key: true,
             column_default: None,
             extra: extra.map(ToString::to_string),
+            collation: None,
         }
     }
 

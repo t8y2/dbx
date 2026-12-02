@@ -28,6 +28,9 @@ const emit = defineEmits<{
 }>();
 
 const selection = ref<SyncSelection>(emptySelection());
+type WholeCategoryKey = "connections" | "tunnelProfiles" | "savedSqlFolders" | "savedSqlFiles" | "aiConfigs";
+const WHOLE_CATEGORY_KEYS: readonly WholeCategoryKey[] = ["connections", "tunnelProfiles", "savedSqlFolders", "savedSqlFiles", "aiConfigs"];
+const omittedEmptyCategories = ref<Set<WholeCategoryKey>>(new Set());
 const localExportPathRequired = ref(false);
 const isRestore = computed(() => props.mode === "restore");
 // Without a passphrase no encrypted item can be selected, so the dialog hides the secret
@@ -87,6 +90,7 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   customThemeColors: "appearance",
   appLayout: "appearance",
   tabLayout: "appearance",
+  tabWrapMaxRows: "appearance",
   tabPlacement: "appearance",
   tabGroupMode: "appearance",
   tabGroupCustomizations: "appearance",
@@ -114,8 +118,10 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   dataGridHideNullColumns: "data",
   dataGridHideEmptyColumns: "data",
   dataGridFreezeFirstColumn: "data",
+  dataGridConfirmColumnHeaderReorder: "data",
   dataGridBooleanDisplayMode: "data",
   numericColumnRightAlign: "data",
+  globalNumberGrouping: "data",
   structureEditorDensity: "data",
   tableInfoActiveTab: "data",
   tableInfoDrawerPinned: "data",
@@ -129,6 +135,7 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   dataGridSearchMode: "data",
   dataGridRowNumberMode: "data",
   dataGridCopyExtractor: "data",
+  dataGridSmartSingleColumnFormat: "data",
   dataGridExtractorOptions: "data",
   dataGridExtractorOptionsMigrationVersion: "data",
   resultRunDisplayMode: "data",
@@ -271,6 +278,12 @@ function resetFromCatalog() {
   if (!catalog) return;
   const saved = catalog.selection;
   const secretsAvailable = !secretsUnavailable.value;
+  const omitted = new Set<WholeCategoryKey>();
+  for (const key of WHOLE_CATEGORY_KEYS) {
+    if (saved?.[key] !== undefined) omitted.add(key);
+  }
+  if (!secretsAvailable) omitted.add("aiConfigs");
+  omittedEmptyCategories.value = omitted;
   const desktopSettings = selectableDesktopSettings(catalog);
   const editorSettings = selectableEditorSettings(catalog);
   selection.value = {
@@ -403,6 +416,13 @@ function toggleSavedSql() {
   const catalog = props.catalog;
   if (!catalog) return;
   const include = summaryState(savedSqlSummary.value) !== "all";
+  if (include) {
+    omittedEmptyCategories.value.delete("savedSqlFolders");
+    omittedEmptyCategories.value.delete("savedSqlFiles");
+  } else {
+    omittedEmptyCategories.value.add("savedSqlFolders");
+    omittedEmptyCategories.value.add("savedSqlFiles");
+  }
   selection.value.savedSqlFolders = include ? catalog.savedSqlFolders.map((item) => item.id) : [];
   selection.value.savedSqlFiles = include ? catalog.savedSqlFiles.map((item) => item.id) : [];
 }
@@ -527,6 +547,7 @@ function syncIncludeSecrets() {
 function setAllSecretsItems() {
   const catalog = props.catalog;
   if (!catalog) return;
+  omittedEmptyCategories.value.delete("aiConfigs");
   selection.value.connectionSecrets = [...catalog.connectionSecrets];
   selection.value.tunnelSecrets = [...catalog.tunnelSecrets];
   selection.value.aiConfigs = catalog.aiConfigsLocked ? undefined : catalog.aiConfigs.map((item) => item.id);
@@ -536,6 +557,7 @@ function setAllSecretsItems() {
 }
 
 function clearAllSecretsItems() {
+  omittedEmptyCategories.value.add("aiConfigs");
   selection.value.connectionSecrets = [];
   selection.value.tunnelSecrets = [];
   selection.value.aiConfigs = [];
@@ -631,6 +653,7 @@ function selectAllItems() {
   // otherwise expand the encrypted group so its hint explains what was skipped.
   const wantsSecrets = !isRestore.value || catalog.hasEncryptedSecrets;
   const secretsAvailable = wantsSecrets && props.secretsPassphraseAvailable !== false;
+  omittedEmptyCategories.value = secretsAvailable ? new Set() : new Set(["aiConfigs"]);
   if (wantsSecrets && !secretsAvailable) expandGroup("secrets");
   selection.value = {
     connections: catalog.connections.map((item) => item.id),
@@ -652,21 +675,50 @@ function selectAllItems() {
 }
 
 function deselectAllItems() {
+  omittedEmptyCategories.value = new Set(WHOLE_CATEGORY_KEYS);
   selection.value = emptySelection();
+}
+
+// `undefined` represents "the whole category" on SyncSelection so full uploads/restores
+// replace deletions cleanly while partial subsets and explicit `[]` omissions merge safely.
+function emittedCategoryIds(key: WholeCategoryKey, catalogItems: SyncCatalogItem[]): string[] | undefined {
+  const current = selection.value;
+  if (key === "aiConfigs") {
+    if (!current.includeSecrets) return [];
+    if (props.catalog?.aiConfigsLocked) return current.aiConfigs === undefined ? undefined : [];
+  }
+  if (!catalogItems.length) {
+    return omittedEmptyCategories.value.has(key) ? [] : undefined;
+  }
+  const selected = current[key] ?? [];
+  return catalogItems.every((item) => selected.includes(item.id)) ? undefined : [...selected];
+}
+
+function emittedSecretIds(key: "connectionSecrets" | "tunnelSecrets", catalogIds: string[], ownerCategoryWhole: boolean): string[] | undefined {
+  const current = selection.value;
+  if (!current.includeSecrets) return [];
+  const selected = current[key] ?? [];
+  if (!isRestore.value && ownerCategoryWhole && catalogIds.every((id) => selected.includes(id))) {
+    return undefined;
+  }
+  return [...selected];
 }
 
 function copySelection(): SyncSelection {
   const current = selection.value;
+  const catalog = props.catalog;
+  const connections = catalog ? emittedCategoryIds("connections", catalog.connections) : current.connections ? [...current.connections] : undefined;
+  const tunnelProfiles = catalog ? emittedCategoryIds("tunnelProfiles", catalog.tunnelProfiles) : current.tunnelProfiles ? [...current.tunnelProfiles] : undefined;
   return {
-    connections: current.connections ? [...current.connections] : undefined,
-    connectionSecrets: current.connectionSecrets ? [...current.connectionSecrets] : undefined,
-    tunnelProfiles: current.tunnelProfiles ? [...current.tunnelProfiles] : undefined,
-    tunnelSecrets: current.tunnelSecrets ? [...current.tunnelSecrets] : undefined,
-    savedSqlFolders: current.savedSqlFolders ? [...current.savedSqlFolders] : undefined,
-    savedSqlFiles: current.savedSqlFiles ? [...current.savedSqlFiles] : undefined,
+    connections,
+    connectionSecrets: catalog ? emittedSecretIds("connectionSecrets", catalog.connectionSecrets, connections === undefined) : current.connectionSecrets ? [...current.connectionSecrets] : undefined,
+    tunnelProfiles,
+    tunnelSecrets: catalog ? emittedSecretIds("tunnelSecrets", catalog.tunnelSecrets, tunnelProfiles === undefined) : current.tunnelSecrets ? [...current.tunnelSecrets] : undefined,
+    savedSqlFolders: catalog ? emittedCategoryIds("savedSqlFolders", catalog.savedSqlFolders) : current.savedSqlFolders ? [...current.savedSqlFolders] : undefined,
+    savedSqlFiles: catalog ? emittedCategoryIds("savedSqlFiles", catalog.savedSqlFiles) : current.savedSqlFiles ? [...current.savedSqlFiles] : undefined,
     desktopSettings: current.desktopSettings ? [...current.desktopSettings] : undefined,
     editorSettings: current.editorSettings ? [...current.editorSettings] : undefined,
-    aiConfigs: current.aiConfigs ? [...current.aiConfigs] : undefined,
+    aiConfigs: catalog ? emittedCategoryIds("aiConfigs", catalog.aiConfigs) : current.aiConfigs ? [...current.aiConfigs] : undefined,
     pluginUiStorage: current.pluginUiStorage?.map(({ pluginId, key, pluginName }) => ({ pluginId, key, pluginName })),
     sidebarLayout: current.sidebarLayout,
     pinnedTreeNodeIds: current.pinnedTreeNodeIds,

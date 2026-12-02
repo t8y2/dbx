@@ -1588,8 +1588,7 @@ describe("DataGridQueryControls", () => {
     expect(popoverContent.props["collision-padding"]).toBe(8);
   });
 
-  it("summarizes complete structured rules per field and drops one from its × (#14969)", async () => {
-    const removeRule = vi.fn();
+  it("shows editable rules without repeating them in the quick filter popover", () => {
     const mounted = mountComponent(DataGridQueryControls, {
       whereInput: "",
       orderByInput: "",
@@ -1609,9 +1608,7 @@ describe("DataGridQueryControls", () => {
       rules: [
         { id: "r1", columnName: "order_no", mode: "equals", rawValue: "1001", rawEndValue: "", conjunction: "AND" },
         { id: "r2", columnName: "status", mode: "between", rawValue: "1", rawEndValue: "9", conjunction: "AND" },
-        // An incomplete rule (no value yet) must not show up in the summary.
         { id: "r3", columnName: "status", mode: "equals", rawValue: "", rawEndValue: "", conjunction: "AND" },
-        // A disabled rule is not part of the active filter either.
         { id: "r4", columnName: "order_no", mode: "equals", rawValue: "x", rawEndValue: "", conjunction: "AND", disabled: true },
       ],
       filteredColumns: ["order_no", "status"],
@@ -1623,22 +1620,10 @@ describe("DataGridQueryControls", () => {
       applyWhere: vi.fn(),
       applyOrderBy: vi.fn(),
       clearOrderBy: vi.fn(),
-      onRemoveRule: removeRule,
     });
 
-    expect(hostText(mounted.root)).toContain("grid.structuredFiltersActive");
-    expect(hostText(mounted.root)).toContain("order_no");
-    expect(hostText(mounted.root)).toContain("grid.filterBuilderEquals");
-    expect(hostText(mounted.root)).toContain("1001");
-    // Range conditions summarize both bounds.
-    expect(hostText(mounted.root)).toContain("1 ~ 9");
-
-    // Each field row's × removes exactly that rule.
-    const fieldRows = findAll(mounted.root, (node) => node.type === "div" && String(node.props.class ?? "").includes("border-sky-500/10"));
-    expect(fieldRows).toHaveLength(2);
-    const dropButton = findOne(fieldRows[0], (node) => node.type === "button");
-    dispatch(dropButton, "click");
-    expect(removeRule).toHaveBeenCalledExactlyOnceWith("r1");
+    expect(hostText(mounted.root)).not.toContain("grid.structuredFiltersActive");
+    expect(findAll(mounted.root, (node) => node.props["data-filter-rule-item"] === "")).toHaveLength(4);
   });
 
   it("omits the structured summary block when no rule is active (#14969)", () => {
@@ -2630,10 +2615,12 @@ describe("cell detail surfaces", () => {
       // canonical 值仍是 0x 十六进制，解码文本只出现在只读预览里。
       expect(hostText(mounted.root)).toContain("0x5b5b68656164657273203d207b7d");
       expect(hostText(mounted.root)).toContain("grid.binaryTextPreview");
-      // binary 列不再渲染 timestamp/radix 这类对 hex 无意义的文本转换。
-      expect(findAll(mounted.root, (node) => node.props["data-stub"] === "DataGridValueTransform")).toHaveLength(0);
+      // binary 列不再渲染 timestamp/radix 这类对 hex 无意义的文本转换；只有插件解码（收原始字节）可用。
+      const transforms = findAll(mounted.root, (node) => node.props["data-stub"] === "DataGridValueTransform");
+      expect(transforms.every((node) => node.props["plugin-only"] !== undefined)).toBe(true);
       expect(findOne(mounted.root, (node) => node.type === "textarea").value).toBe("[[headers = {}");
     }
+    expect(findAll(dialog.root, (node) => node.props["data-stub"] === "DataGridValueTransform")).toHaveLength(1);
   });
 
   it("re-decodes the binary text preview with GBK only after the user picks it", async () => {

@@ -3751,8 +3751,9 @@ mod tests {
         is_sqlserver_external_driver_config, metadata_error_action, metadata_name_or_comment_matches,
         mysql_auto_increment_from_query_result, mysql_auto_increment_metadata_sql, mysql_browser_interactive_budget,
         mysql_database_list_timeout, mysql_external_driver_ddl_from_query_result, mysql_external_driver_ddl_sql,
-        mysql_object_source_ddl_column_index, mysql_object_source_sql, mysql_table_list_source_for_config,
-        mysql_table_metadata_catalog, normalize_information_schema_table_type, oracle_columns_from_query_result,
+        mysql_object_source_ddl_column_index, mysql_object_source_sql, mysql_show_create_trigger_is_unsupported,
+        mysql_table_list_source_for_config, mysql_table_metadata_catalog, mysql_trigger_source_ddl_from_cells,
+        mysql_trigger_source_sql, normalize_information_schema_table_type, oracle_columns_from_query_result,
         oracle_columns_sql, oracle_columns_sql_for_resolved_owner, oracle_completion_synonyms_sql,
         oracle_current_schema_from_query_result, oracle_database_link_name, oracle_database_link_user_sql,
         oracle_identifier_from_query_result, oracle_object_statistics_dba_segments_sql,
@@ -5189,6 +5190,96 @@ done
             mysql_object_source_sql("tenant_db", "before_insert", &db::ObjectSourceKind::Trigger),
             "SHOW CREATE TRIGGER `tenant_db`.`before_insert`"
         );
+    }
+
+    #[test]
+    fn mysql_trigger_source_sql_reads_the_information_schema_row() {
+        assert_eq!(
+            mysql_trigger_source_sql("tenant_db", "before_insert"),
+            "SELECT TRIGGER_NAME, DEFINER, ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_STATEMENT \
+             FROM information_schema.TRIGGERS \
+             WHERE TRIGGER_SCHEMA = BINARY 'tenant_db' AND TRIGGER_NAME = BINARY 'before_insert'"
+        );
+    }
+
+    #[test]
+    fn mysql_trigger_source_sql_escapes_quotes_in_identifiers() {
+        let sql = mysql_trigger_source_sql("tenant'db", "o'brien");
+        assert!(sql.contains("TRIGGER_SCHEMA = BINARY 'tenant''db'"));
+        assert!(sql.contains("TRIGGER_NAME = BINARY 'o''brien'"));
+    }
+
+    #[test]
+    fn mysql_trigger_fallback_rebuilds_the_definition_from_the_row() {
+        let cells = [
+            Some("before_insert".to_string()),
+            Some("root@localhost".to_string()),
+            Some("BEFORE".to_string()),
+            Some("INSERT".to_string()),
+            Some("orders".to_string()),
+            Some("BEGIN SET NEW.total = 0; END".to_string()),
+        ];
+        assert_eq!(
+            mysql_trigger_source_ddl_from_cells(&cells, "tenant_db").unwrap(),
+            "CREATE DEFINER=`root`@`localhost` TRIGGER `before_insert` BEFORE INSERT ON `tenant_db`.`orders` FOR EACH ROW BEGIN SET NEW.total = 0; END"
+        );
+    }
+
+    #[test]
+    fn mysql_trigger_fallback_splits_a_definer_at_the_last_at_sign() {
+        let cells = [
+            Some("touch_row".to_string()),
+            Some("a@b@localhost".to_string()),
+            Some("AFTER".to_string()),
+            Some("UPDATE".to_string()),
+            Some("orders".to_string()),
+            Some("BEGIN SET NEW.total = 0; END".to_string()),
+        ];
+        assert_eq!(
+            mysql_trigger_source_ddl_from_cells(&cells, "tenant_db").unwrap(),
+            "CREATE DEFINER=`a@b`@`localhost` TRIGGER `touch_row` AFTER UPDATE ON `tenant_db`.`orders` FOR EACH ROW BEGIN SET NEW.total = 0; END"
+        );
+    }
+
+    #[test]
+    fn mysql_trigger_fallback_rejects_an_incomplete_row() {
+        let cells = [
+            Some("before_insert".to_string()),
+            None,
+            Some("BEFORE".to_string()),
+            None,
+            Some("orders".to_string()),
+            Some("BEGIN SET NEW.total = 0; END".to_string()),
+        ];
+        let error = mysql_trigger_source_ddl_from_cells(&cells, "tenant_db").unwrap_err();
+        assert!(error.contains("EVENT_MANIPULATION"), "{error}");
+    }
+
+    #[test]
+    fn mysql_trigger_fallback_omits_a_missing_definer() {
+        let cells = [
+            Some("touch_row".to_string()),
+            None,
+            Some("AFTER".to_string()),
+            Some("UPDATE".to_string()),
+            Some("orders".to_string()),
+            Some("BEGIN SET NEW.total = 0; END".to_string()),
+        ];
+        assert_eq!(
+            mysql_trigger_source_ddl_from_cells(&cells, "tenant_db").unwrap(),
+            "CREATE TRIGGER `touch_row` AFTER UPDATE ON `tenant_db`.`orders` FOR EACH ROW BEGIN SET NEW.total = 0; END"
+        );
+    }
+
+    #[test]
+    fn mysql_show_create_trigger_fallback_only_fires_on_a_syntax_error() {
+        assert!(mysql_show_create_trigger_is_unsupported(
+            "Server error: ERROR 1064 (42000): You have an error in your SQL syntax; check the manual near 'TRIGGER `shop`.`taiuc_pos_bill_header`' at line 1"
+        ));
+        assert!(!mysql_show_create_trigger_is_unsupported("ERROR 1360 (HY000): Trigger does not exist"));
+        assert!(!mysql_show_create_trigger_is_unsupported("ERROR 1360 (HY000): Trigger 'db.t1064' does not exist"));
+        assert!(!mysql_show_create_trigger_is_unsupported("Access denied for user 'app'@'%'"));
+        assert!(!mysql_show_create_trigger_is_unsupported("Lost connection to MySQL server during query"));
     }
 
     #[test]
@@ -13099,6 +13190,77 @@ pub fn mysql_object_source_sql(database: &str, name: &str, kind: &db::ObjectSour
     }
 }
 
+/// Fallback query used when the server rejects `SHOW CREATE TRIGGER`.
+///
+/// Some MySQL-compatible servers stop parsing at the `TRIGGER` keyword with
+/// `ERROR 1064`, even though `information_schema.TRIGGERS` has existed since
+/// MySQL 5.0 and the table-structure editor already renders triggers from those
+/// columns. Reading the same row lets the object-source view stay usable there.
+///
+/// `DEFINER` is selected on purpose: the primary `SHOW CREATE TRIGGER` path
+/// reports it, and the object-source dialog lets the user edit and save the
+/// text (a `DROP TRIGGER` + `CREATE TRIGGER` replay), so dropping it would
+/// silently hand the trigger to whoever is connected.
+pub(crate) fn mysql_trigger_source_sql(database: &str, name: &str) -> String {
+    format!(
+        "SELECT TRIGGER_NAME, DEFINER, ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_STATEMENT \
+         FROM information_schema.TRIGGERS \
+         WHERE TRIGGER_SCHEMA = BINARY {} AND TRIGGER_NAME = BINARY {}",
+        sql_string(database),
+        sql_string(name)
+    )
+}
+
+/// Whether a failed `SHOW CREATE TRIGGER` looks like the server does not
+/// support the statement at all.
+///
+/// The fallback is a second round trip, so it must not fire for a missing
+/// trigger (`ERROR 1360`), a permission problem or a dropped connection: those
+/// errors are the answer the caller wants, not a reason to hide them behind a
+/// fallback failure.
+pub(crate) fn mysql_show_create_trigger_is_unsupported(error: &str) -> bool {
+    error.contains("ERROR 1064")
+}
+
+/// Rebuilds the `CREATE TRIGGER` text from an `information_schema.TRIGGERS`
+/// row selected by [`mysql_trigger_source_sql`].
+///
+/// Cell order: name, definer, timing, manipulation, table, statement. Every
+/// mandatory cell must be present; a missing one would otherwise render a
+/// definition MySQL cannot parse (for example `CREATE TRIGGER `x`  ON ...`).
+pub(crate) fn mysql_trigger_source_ddl_from_cells(cells: &[Option<String>], database: &str) -> Result<String, String> {
+    let required = [
+        (0usize, "TRIGGER_NAME"),
+        (2, "ACTION_TIMING"),
+        (3, "EVENT_MANIPULATION"),
+        (4, "EVENT_OBJECT_TABLE"),
+        (5, "ACTION_STATEMENT"),
+    ];
+    for (index, column) in required {
+        let present =
+            cells.get(index).and_then(|cell| cell.as_deref()).map(str::trim).is_some_and(|value| !value.is_empty());
+        if !present {
+            return Err(format!("information_schema.TRIGGERS returned no {column}"));
+        }
+    }
+    let cell = |index: usize| -> &str { cells.get(index).and_then(|cell| cell.as_deref()).unwrap_or_default().trim() };
+    // The definer is optional: some servers report it as NULL, and a missing
+    // one is legitimate (the trigger then belongs to the executing user).
+    let definer = match cell(1).rsplit_once('@') {
+        Some((user, host)) => format!("DEFINER={}@{} ", mysql_ident(user), mysql_ident(host)),
+        None => String::new(),
+    };
+    Ok(format!(
+        "CREATE {definer}TRIGGER {} {} {} ON {}.{} FOR EACH ROW {}",
+        mysql_ident(cell(0)),
+        cell(2),
+        cell(3),
+        mysql_ident(database),
+        mysql_ident(cell(4)),
+        cell(5)
+    ))
+}
+
 /// Column index of the DDL text in the row returned by the statements generated
 /// by [`mysql_object_source_sql`].
 ///
@@ -13241,6 +13403,22 @@ async fn mysql_object_source(
 
     match read_mysql_object_source_row(&mut conn, &primary_sql, primary_column_index).await {
         Ok(source) => Ok(source),
+        Err(primary_err)
+            if matches!(kind, db::ObjectSourceKind::Trigger)
+                && mysql_show_create_trigger_is_unsupported(&primary_err) =>
+        {
+            // Servers that predate SHOW CREATE TRIGGER (or forks that never
+            // implemented it) reject the statement at the TRIGGER keyword.
+            // information_schema.TRIGGERS still carries the definer, timing,
+            // event, table and statement, so the definition can be rebuilt.
+            let fallback_sql = mysql_trigger_source_sql(database, name);
+            read_mysql_trigger_source_row(&mut conn, &fallback_sql, database).await.map_err(|fallback_err| {
+                format!(
+                    "fallback query against information_schema.TRIGGERS failed ({fallback_err}); \
+                         SHOW CREATE TRIGGER error was ({primary_err})"
+                )
+            })
+        }
         Err(primary_err) if matches!(kind, db::ObjectSourceKind::MaterializedView) => {
             // StarRocks predating PR 73396 rejects SHOW CREATE MATERIALIZED VIEW for
             // sync MVs. Fall back to the persistent definition exposed by
@@ -13275,6 +13453,30 @@ async fn read_mysql_object_source_row(
                 .map(|b| String::from_utf8_lossy(&b).to_string())
         })
         .ok_or_else(|| "Failed to read object source".to_string())
+}
+
+/// Reads the fallback `information_schema.TRIGGERS` row and rebuilds the
+/// definition. Column order must match [`mysql_trigger_source_sql`]; the
+/// mapping and validation live in [`mysql_trigger_source_ddl_from_cells`] so
+/// they can be tested without a live server.
+async fn read_mysql_trigger_source_row(
+    conn: &mut mysql_async::Conn,
+    sql: &str,
+    database: &str,
+) -> Result<String, String> {
+    use mysql_async::prelude::*;
+    let result = conn.query_iter(sql).await.map_err(|e| e.to_string())?;
+    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
+    let row = rows.first().ok_or("Trigger source not found")?;
+    let cell = |index: usize| -> Option<String> {
+        row.get_opt::<String, usize>(index).and_then(|result| result.ok()).or_else(|| {
+            row.get_opt::<Vec<u8>, usize>(index)
+                .and_then(|result| result.ok())
+                .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        })
+    };
+    let cells = [cell(0), cell(1), cell(2), cell(3), cell(4), cell(5)];
+    mysql_trigger_source_ddl_from_cells(&cells, database)
 }
 
 /// Whether a connection may serve custom type details (phase 2). Kept

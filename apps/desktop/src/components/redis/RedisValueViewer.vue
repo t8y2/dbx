@@ -2076,7 +2076,7 @@ function requestDeleteKey() {
 }
 
 function openExportDialog() {
-  if (!data.value) return;
+  if (!data.value || isStringValueTruncated.value) return;
   exportFormat.value = "json";
   showExportDialog.value = true;
 }
@@ -2110,7 +2110,7 @@ function snapshotLoadedRedisValue(value: RedisValue): RedisValue {
 }
 
 async function runExport() {
-  if (!data.value) return;
+  if (loading.value || !data.value || isStringValueTruncated.value) return;
   const format = exportFormat.value;
   try {
     const value = snapshotLoadedRedisValue(data.value);
@@ -3126,6 +3126,10 @@ watch(
   },
 );
 
+watch(isStringValueTruncated, (truncated) => {
+  if (truncated) showExportDialog.value = false;
+});
+
 watch(streamTab, (tab) => {
   if (tab === "groups" && redisKind.value === "stream") void loadStreamGroups();
 });
@@ -3247,7 +3251,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
           <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="isStringValueTruncated" :title="isStringValueTruncated ? t('redis.largeStringPreviewActionUnavailable') : t('redis.copyInsertStatement')" :aria-label="t('redis.copyInsertStatement')" @click="copyInsertStatement"
             ><ClipboardCopy class="h-3.5 w-3.5"
           /></Button>
-          <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('redis.export.button')" :aria-label="t('redis.export.button')" data-redis-export-open @click="openExportDialog"><Download class="h-3.5 w-3.5" /></Button>
+          <Button v-if="!isStringValueTruncated" variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('redis.export.button')" :aria-label="t('redis.export.button')" data-redis-export-open @click="openExportDialog"><Download class="h-3.5 w-3.5" /></Button>
           <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('redis.renameKey')" :aria-label="t('redis.renameKey')" @click="openRenameKeyDialog"><Pencil class="h-3.5 w-3.5" /></Button>
           <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-destructive" @click="requestDeleteKey"><Trash2 class="h-3.5 w-3.5" /></Button>
         </div>
@@ -4107,7 +4111,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
         </label>
         <DialogFooter>
           <Button variant="ghost" @click="showExportDialog = false">{{ t("dangerDialog.cancel") }}</Button>
-          <Button data-redis-export-apply @click="runExport">
+          <Button data-redis-export-apply :disabled="loading || isStringValueTruncated" @click="runExport">
             <Download class="h-4 w-4 mr-1" />
             {{ t("redis.export.apply") }}
           </Button>

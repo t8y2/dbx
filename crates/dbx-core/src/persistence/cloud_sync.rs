@@ -4341,6 +4341,7 @@ mod tests {
                     auth_method: "password".to_string(),
                     allow_exec_channel_proxy: false,
                     proxy_command: String::new(),
+                    source_connection_id: String::new(),
                 }),
                 TransportLayerConfig::HttpTunnel(crate::models::connection::HttpTunnelConfig {
                     profile_id: String::new(),
@@ -5865,6 +5866,7 @@ mod tests {
             id: "same-id".to_string(),
             name: "Bastion".to_string(),
             host: "bastion.example.com".to_string(),
+            source_connection_id: String::new(),
             ..ssh_profile_defaults()
         });
         storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
@@ -5901,6 +5903,7 @@ mod tests {
                 name: "Remote bastion".to_string(),
                 host: "remote.example.com".to_string(),
                 password: "remote-secret".to_string(),
+                source_connection_id: String::new(),
                 ..ssh_profile_defaults()
             });
             let local = TransportLayerConfig::Ssh(SshTunnelConfig {
@@ -5909,11 +5912,13 @@ mod tests {
                 password: "local-secret".to_string(),
                 key_path: "C:\\keys\\bastion.pem".to_string(),
                 ssh_agent_sock_path: "local-agent".to_string(),
+                source_connection_id: String::new(),
                 ..ssh_profile_defaults()
             });
             let untouched = TransportLayerConfig::Ssh(SshTunnelConfig {
                 id: "local-only".to_string(),
                 password: "untouched-secret".to_string(),
+                source_connection_id: String::new(),
                 ..ssh_profile_defaults()
             });
             source.save_tunnel_profiles(std::slice::from_ref(&remote)).await.unwrap();
@@ -5955,6 +5960,7 @@ mod tests {
         let profile = TransportLayerConfig::Ssh(SshTunnelConfig {
             id: "same-id".to_string(),
             host: "bastion.example.com".to_string(),
+            source_connection_id: String::new(),
             ..ssh_profile_defaults()
         });
         storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
@@ -6003,11 +6009,13 @@ mod tests {
         let local = TransportLayerConfig::Ssh(SshTunnelConfig {
             id: "local-only".to_string(),
             password: "local-secret".to_string(),
+            source_connection_id: String::new(),
             ..ssh_profile_defaults()
         });
         let remote = TransportLayerConfig::Ssh(SshTunnelConfig {
             id: "new-id".to_string(),
             host: "new.example.com".to_string(),
+            source_connection_id: String::new(),
             ..ssh_profile_defaults()
         });
         target.save_tunnel_profiles(std::slice::from_ref(&local)).await.unwrap();
@@ -6051,12 +6059,14 @@ mod tests {
             id: "same-id".to_string(),
             host: "local.example.com".to_string(),
             password: "local-secret".to_string(),
+            source_connection_id: String::new(),
             ..ssh_profile_defaults()
         });
         let remote = TransportLayerConfig::Ssh(SshTunnelConfig {
             id: "same-id".to_string(),
             host: "remote.example.com".to_string(),
             password: "remote-secret".to_string(),
+            source_connection_id: String::new(),
             ..ssh_profile_defaults()
         });
         target.save_tunnel_profiles(std::slice::from_ref(&local)).await.unwrap();
@@ -6113,6 +6123,7 @@ mod tests {
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
             profile_id: String::new(),
+            source_connection_id: String::new(),
         });
         storage.save_tunnel_profiles(std::slice::from_ref(&profile)).await.unwrap();
 

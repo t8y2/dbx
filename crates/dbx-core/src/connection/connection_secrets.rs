@@ -1196,6 +1196,7 @@ mod tests {
             auth_method: "key".to_string(),
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
+            source_connection_id: String::new(),
         }
     }
 

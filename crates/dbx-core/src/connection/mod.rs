@@ -656,6 +656,8 @@ fn primary_tunnel_fixed_local_port(
 
 fn ssh_layer_local_port(layer: &TransportLayerConfig) -> Option<u16> {
     match layer {
+        // A profile supplies its own local port; a saved-connection hop keeps
+        // the referencing layer's port because it belongs to this tunnel.
         TransportLayerConfig::Ssh(ssh) if ssh.profile_id.is_empty() => ssh.local_port.filter(|port| *port != 0),
         _ => None,
     }
@@ -4605,23 +4607,39 @@ impl AppState {
     }
 
     /// Returns the enabled transport layers for a connection with tunnel
-    /// profile references resolved: a layer carrying a `profile_id` is
-    /// replaced by the shared profile from storage (Settings > Tunnels), so
-    /// edits to a profile take effect for every connection referencing it.
-    /// Fails when a referenced profile no longer exists — connecting without
-    /// the intended tunnel would silently bypass it.
+    /// sources resolved: a layer carrying a `profile_id` is replaced by the
+    /// shared profile from storage (Settings > Tunnels), and a layer carrying
+    /// a `source_connection_id` is replaced by the hop described by that saved
+    /// SSH connection. Either way edits to the source take effect for every
+    /// connection referencing it. Fails when a reference no longer exists —
+    /// connecting without the intended tunnel would silently bypass it.
     pub async fn resolved_transport_layers(
         &self,
         config: &ConnectionConfig,
     ) -> Result<Vec<TransportLayerConfig>, String> {
         let layers = config.effective_transport_layers();
-        self.resolve_transport_profile_layers(layers).await
+        self.resolve_transport_profile_layers(layers, &config.id).await
     }
 
     async fn resolve_transport_profile_layers(
         &self,
         layers: Vec<TransportLayerConfig>,
+        target_connection_id: &str,
     ) -> Result<Vec<TransportLayerConfig>, String> {
+        // Saved-connection references resolve first: a referenced connection
+        // supplies the whole hop (host/port/user/credentials), then a shared
+        // profile could still replace it, but the editor rejects both sources
+        // on one layer, so the order only matters for defensive configs.
+        let layers = if layers.iter().any(|layer| !layer.source_connection_id().is_empty()) {
+            let configs = self.configs.read().await;
+            crate::models::tunnel_connection_source::resolve_connection_source_layers(
+                layers,
+                target_connection_id,
+                &configs,
+            )?
+        } else {
+            layers
+        };
         if layers.iter().all(|layer| layer.profile_id().is_empty()) {
             return Ok(layers);
         }
@@ -4864,7 +4882,7 @@ impl AppState {
         if let Some(claimant) = claimant {
             claimant.bind_profile_sources(self, source_profile_ids.clone())?;
         }
-        let transport_layers = self.resolve_transport_profile_layers(layers).await?;
+        let transport_layers = self.resolve_transport_profile_layers(layers, &config.id).await?;
         self.ensure_ssh_local_port_supported(config, &transport_layers)?;
         let transport_summary = transport_layers
             .iter()
@@ -12255,6 +12273,7 @@ mod tests {
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
             profile_id: String::new(),
+            source_connection_id: String::new(),
         });
         assert!(state.test_tunnel_profile(&ssh).await.is_err());
 
@@ -16571,6 +16590,7 @@ for line in sys.stdin:
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
             profile_id: profile_id.to_string(),
+            source_connection_id: String::new(),
         }
     }
 
@@ -16732,6 +16752,56 @@ for line in sys.stdin:
             }
             other => panic!("expected ssh layer, got {other:?}"),
         }
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn resolved_transport_layers_substitutes_saved_connection_hop() {
+        let (state, dir) = test_app_state().await;
+
+        let mut bastion = mysql_config(Some("unused"));
+        bastion.id = "bastion-conn".to_string();
+        bastion.name = "Bastion".to_string();
+        bastion.db_type = DatabaseType::Plugin;
+        bastion.plugin_id = Some("io.dbx.ssh".to_string());
+        bastion.plugin_connection_type = Some("ssh".to_string());
+        bastion.host = "bastion.example.com".to_string();
+        bastion.port = 2222;
+        bastion.username = "deploy".to_string();
+        bastion.password = "s3cret".to_string();
+        bastion.external_config = Some(serde_json::json!({
+            "protocol": "ssh",
+            "authentication": "password"
+        }));
+        bastion.transport_layers = Vec::new();
+        state.configs.write().await.insert(bastion.id.clone(), bastion);
+
+        let mut layer = ssh_layer("layer-1", "");
+        layer.source_connection_id = "bastion-conn".to_string();
+        let mut config = mysql_config(Some("app"));
+        config.transport_layers = vec![TransportLayerConfig::Ssh(layer)];
+
+        let resolved = state.resolved_transport_layers(&config).await.unwrap();
+        match &resolved[0] {
+            TransportLayerConfig::Ssh(ssh) => {
+                // The saved connection supplies the hop; the layer keeps its identity.
+                assert_eq!(ssh.id, "layer-1");
+                assert_eq!(ssh.source_connection_id, "bastion-conn");
+                assert_eq!(ssh.host, "bastion.example.com");
+                assert_eq!(ssh.port, 2222);
+                assert_eq!(ssh.user, "deploy");
+                assert_eq!(ssh.password, "s3cret");
+                assert_eq!(ssh.auth_method, "password");
+            }
+            other => panic!("expected ssh layer, got {other:?}"),
+        }
+
+        // Deleting the referenced connection fails closed instead of
+        // connecting directly to the target.
+        state.configs.write().await.remove("bastion-conn");
+        let error = state.resolved_transport_layers(&config).await.unwrap_err();
+        assert!(error.contains("no longer exists"), "unexpected error: {error}");
 
         let _ = std::fs::remove_dir_all(dir);
     }

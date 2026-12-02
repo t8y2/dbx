@@ -433,6 +433,15 @@ impl TransportLayerConfig {
         }
     }
 
+    /// Saved connection this SSH layer borrows its hop from, if any. Only SSH
+    /// layers can carry the reference; proxy/HTTP layers always return empty.
+    pub fn source_connection_id(&self) -> &str {
+        match self {
+            TransportLayerConfig::Ssh(layer) => &layer.source_connection_id,
+            TransportLayerConfig::Proxy(_) | TransportLayerConfig::HttpTunnel(_) => "",
+        }
+    }
+
     /// Builds the concrete layer used at connect time for a layer that
     /// references a shared tunnel profile: the profile supplies the whole
     /// configuration while the referencing layer keeps its own identity,
@@ -573,6 +582,15 @@ pub struct SshTunnelConfig {
     /// kept from the referencing layer.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub profile_id: String,
+    /// When non-empty, this layer uses a saved SSH connection (from the SSH
+    /// plugin) as its hop instead of storing its own copy of the credentials.
+    /// The referenced connection supplies host, port, user and authentication
+    /// at connect time, so editing that connection — including rotating its
+    /// password — applies to every tunnel that references it. Mutually
+    /// exclusive with `profile_id`; the referencing layer keeps its own `id`,
+    /// `name` and `enabled`, and its inline host/credential fields are ignored.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_connection_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -194,6 +194,11 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
   },
   { feature: "MySQL AUTO_INCREMENT warnings", keys: under("structureEditor", ["mysqlAutoIncrementSingleColumn", "mysqlAutoIncrementRequiresIndex", "mysqlAutoIncrementRequiresNativeColumn"]) },
   { feature: "MySQL system database visibility", keys: under("connection", ["showSystemDatabases", "showSystemDatabasesHint"]), translated: true },
+  {
+    feature: "MongoDB create collection",
+    keys: under("contextMenu", ["createCollection", "createCollectionNamePlaceholder", "createCollectionSuccess"]),
+    translated: true,
+  },
 ];
 
 function lookup(messages: unknown, path: string): unknown {

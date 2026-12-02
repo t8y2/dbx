@@ -1296,6 +1296,7 @@ async fn serve() -> Result<(), String> {
         .route("/vector/drop-collection", post(routes::vector::drop_collection))
         .route("/vector/rename-collection", post(routes::vector::rename_collection))
         .route("/mongo/create-database", post(routes::mongo::create_database))
+        .route("/mongo/create-collection", post(routes::mongo::create_collection))
         .route("/mongo/drop-database", post(routes::mongo::drop_database))
         .route("/mongo/drop-collection", post(routes::mongo::drop_collection))
         .route("/mongo/rename-collection", post(routes::mongo::rename_collection))

@@ -162,6 +162,7 @@ import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObje
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
 import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, ObjectSourceKind, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
 import {
+  displayColumnNameWithInvisibleCharacters,
   applyManticoreDdlColumnExtras,
   buildStructureTargetLabel,
   canEditStructuredTriggerDraft,
@@ -9076,8 +9077,20 @@ watch(
                             </div>
                           </div>
                         </td>
-                        <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[column.name, columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
-                          <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @blur="commitColumnNameInput(column)" />
+                        <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[displayColumnNameWithInvisibleCharacters(column.name), columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
+                          <div class="flex min-w-0 items-center gap-1">
+                            <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @blur="commitColumnNameInput(column)" />
+                            <span
+                              v-if="displayColumnNameWithInvisibleCharacters(column.name) !== column.name"
+                              class="inline-flex shrink-0 cursor-help text-warning"
+                              role="img"
+                              :aria-label="t('structureEditor.columnName') + ' ' + displayColumnNameWithInvisibleCharacters(column.name)"
+                              :title="displayColumnNameWithInvisibleCharacters(column.name)"
+                              data-column-name-invisible-characters
+                            >
+                              <AlertTriangle :class="structureIconClass" aria-hidden="true" />
+                            </span>
+                          </div>
                         </td>
                         <td :class="[structureCellClass, 'structure-column-data-type', structureDataTypeToneClass(column.dataType), structureColumnSelectionClass('type')]" :title="gaussdbMDataTypeDisplayName(column.dataType) || undefined">
                           <SearchableSelect

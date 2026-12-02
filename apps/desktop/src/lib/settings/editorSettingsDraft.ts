@@ -38,6 +38,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "preferredTableAlias",
   "qualifyColumnCompletions",
   "batchColumnSelectionIncludeComments",
+  "batchColumnSelectionEnabled",
   "tableCompletionSchemaQualification",
   "insertSpaceAfterCompletion",
   "sqlServerSpaceConfirmsCompletion",

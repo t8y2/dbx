@@ -179,6 +179,9 @@ pub(super) fn paimon_create_suffix(
         } else if matches!(mode, "day" | "month" | "year") {
             let rule = format!("dbx:time-partition:{mode}:{}", source_column.name.trim());
             definition.push_str(&format!(" COMMENT {}", spark_string(&rule)));
+        } else {
+            let rule = format!("dbx:manual-partition:{mode}:{}", source_column.name.trim());
+            definition.push_str(&format!(" COMMENT {}", spark_string(&rule)));
         }
         definitions.push(definition);
         partitions = vec![target.as_str()];
@@ -225,10 +228,15 @@ pub(super) fn paimon_create_suffix(
             .ok_or("Paimon bucket count must be positive, -1, or -2.")?;
         properties.insert("bucket", count.to_string());
     }
-    let legacy_rows = options.properties.lines().map(str::trim).filter(|line| !line.is_empty()).map(|line| {
-        line.split_once('=').ok_or("Enter one Paimon table property as key=value per line.")
-    });
-    let rows = options.property_rows.iter()
+    let legacy_rows = options
+        .properties
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| line.split_once('=').ok_or("Enter one Paimon table property as key=value per line."));
+    let rows = options
+        .property_rows
+        .iter()
         .filter(|(key, value)| !key.trim().is_empty() || !value.trim().is_empty())
         .map(|(key, value)| Ok((key.as_str(), value.as_str())));
     for row in legacy_rows.chain(rows) {
@@ -237,8 +245,7 @@ pub(super) fn paimon_create_suffix(
         if key.is_empty() {
             return Err("Enter a key for each Paimon table property.".into());
         }
-        if matches!(key.to_ascii_lowercase().as_str(), "primary-key" | "bucket-key" | "bucket" | "comment")
-        {
+        if matches!(key.to_ascii_lowercase().as_str(), "primary-key" | "bucket-key" | "bucket" | "comment") {
             return Err(format!("Set Paimon property '{key}' using the corresponding table editor field."));
         }
         if properties.insert(key, value.trim().to_string()).is_some() {

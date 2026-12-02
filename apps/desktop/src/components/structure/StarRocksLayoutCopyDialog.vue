@@ -346,7 +346,7 @@ async function submit() {
           <p v-if="propertyPlan.error || propertyError" role="alert" class="text-sm text-destructive">{{ propertyPlan.error || propertyError }}</p>
           <pre v-if="propertyPlan.changes.length" class="whitespace-pre-wrap text-xs">{{ propertyPlan.changes.map((change) => change.sql).join("\n") }}</pre>
         </div>
-        <TablePhysicalOptionsEditor v-if="paimon && sourceDdl" v-model="paimonPhysical" :config="PAIMON_PHYSICAL_OPTIONS" :columns="columns" :section="inline ? 'layout' : undefined" :generated-columns-unavailable="generatedColumnsRejected" :disabled="locked" />
+        <TablePhysicalOptionsEditor v-if="paimon && sourceDdl" v-model="paimonPhysical" :config="PAIMON_PHYSICAL_OPTIONS" :columns="columns" :section="inline ? 'layout' : undefined" :copy-write-expressions="true" :generated-columns-unavailable="generatedColumnsRejected" :disabled="locked" />
         <p v-if="generatedColumnsRejected" role="status" class="text-sm">{{ t("structureEditor.partitionGeneratedRejected") }}</p>
         <p class="text-sm text-muted-foreground">{{ t("starrocksLayout.copyHint", { table: tableName }) }}</p>
         <p v-if="loading" class="text-sm">{{ t("starrocksLayout.copyLoading") }}</p>

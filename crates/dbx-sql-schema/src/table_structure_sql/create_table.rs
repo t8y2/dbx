@@ -382,7 +382,9 @@ fn build_create_table_sql_impl(
             Ok(suffix) => suffix,
             Err(warning) => return TableStructureSqlResult { statements: Vec::new(), warnings: vec![warning] }.into(),
         }
-    } else { String::new() };
+    } else {
+        String::new()
+    };
     let mut create_table = format!("CREATE {kind} {table} (\n  {}\n)", column_definitions.join(",\n  "));
     create_table.push_str(&create_dialect.after_columns(&options, &pk_list));
     create_table.push_str(&transwarp::create_table_suffix(&options, &active_columns, dialect));

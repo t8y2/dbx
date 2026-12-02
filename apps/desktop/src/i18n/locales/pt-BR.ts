@@ -6544,7 +6544,7 @@ export default withEnglishFallback({
     saveProperties: "Salvar na tabela atual",
     invalidPropertyKey: "O nome da propriedade está vazio, duplicado ou é gerenciado pelo esquema da tabela: {key}",
     partitionGeneratedRejected: "O Catalog atual rejeitou a coluna gerada. Alternado para cálculo do valor de partição no momento da gravação; verifique a nova prévia SQL e execute novamente.",
-    partitionGenerateTypeHint: "O tipo do campo de origem é {type}. O modo de coluna gerada oferece suporte a DATE e TIMESTAMP_NTZ. Desmarque \"Usar coluna gerada\" e preencha o valor de partição na gravação conforme a expressão abaixo.",
+    partitionGenerateTypeHint: 'O tipo do campo de origem é {type}. O modo de coluna gerada oferece suporte a DATE e TIMESTAMP_NTZ. Desmarque "Usar coluna gerada" e preencha o valor de partição na gravação conforme a expressão abaixo.',
     partitionGenerate: "Usar coluna gerada (requer suporte do conector)",
     partitionWrite: "Calcular no momento da gravação",
     partitionSettings: "Configurações de particionamento",

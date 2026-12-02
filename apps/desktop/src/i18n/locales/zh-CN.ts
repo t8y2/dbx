@@ -7590,6 +7590,8 @@ export default withEnglishFallback({
     partitionGeneratedRejected: "当前 Catalog 拒绝了生成列。已切换为写入时计算分区值，请检查新的 SQL 预览后再次执行。",
     partitionGenerateTypeHint: "源字段类型为 {type}。生成列模式支持 DATE 和 TIMESTAMP_NTZ。请取消勾选「使用生成列」，并在写入时按下方表达式填写分区值。",
     partitionGenerate: "使用生成列（需要连接器支持）",
+    partitionManualHint: "分组/范围分区由用户手动维护，不会保存或自动应用映射与范围规则。每次新增行必须填写分区值；修改源值时也需自行维护。",
+    partitionManualCopyHint: "这些规则仅用于本次复制。复制完成后，分组/范围分区值需自行填写和维护。",
     partitionWrite: "写入时计算",
     partitionSettings: "分区设置",
     partitionByValue: "按所选列的值自动分区",

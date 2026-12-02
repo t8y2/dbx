@@ -5940,6 +5940,8 @@ export default withEnglishFallback({
     partitionGeneratedRejected: "目前 Catalog 拒絕了產生欄位。已切換為寫入時計算分區值，請檢查新的 SQL 預覽後再次執行。",
     partitionGenerateTypeHint: "來源欄位類型為 {type}。產生欄位模式支援 DATE 和 TIMESTAMP_NTZ。請取消勾選「使用產生欄位」，寫入時依下方運算式填入分區值。",
     partitionGenerate: "使用產生欄位（需要連接器支援）",
+    partitionManualHint: "分組／範圍分區由使用者手動維護，不會儲存或自動套用映射與範圍規則。每次新增列必須填寫分區值；修改來源值時也需自行維護。",
+    partitionManualCopyHint: "這些規則僅用於本次複製。複製完成後，分組／範圍分區值需自行填寫和維護。",
     partitionWrite: "寫入時計算",
     partitionSettings: "分區設定",
     partitionByValue: "依所選欄位的值自動分區",

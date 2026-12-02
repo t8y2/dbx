@@ -1,4 +1,4 @@
-use chrono::{Local, NaiveDateTime};
+use chrono::{Datelike, Local, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -447,10 +447,11 @@ pub fn prepare_data_grid_save(options: DataGridSaveStatementOptions) -> DataGrid
 }
 
 pub fn prepare_data_grid_save_for_driver_profile(
-    options: DataGridSaveStatementOptions,
+    mut options: DataGridSaveStatementOptions,
     driver_profile: Option<&str>,
 ) -> DataGridSavePreparation {
-    let validation_error = validate_data_grid_save(&options);
+    let validation_error =
+        prepare_spark_partition_values(&mut options).err().or_else(|| validate_data_grid_save(&options));
     if validation_error.is_some() {
         return DataGridSavePreparation {
             validation_error,
@@ -1537,16 +1538,6 @@ fn validate_data_grid_save(options: &DataGridSaveStatementOptions) -> Option<Str
                     source_column,
                     row.get(column_index).unwrap_or(&Value::Null),
                 ) {
-                    if options.database_type == Some(DatabaseType::Spark) {
-                        let info = options.table_meta.columns.as_deref().unwrap_or(&[]);
-                        if source_column.and_then(|name| column_info_for(info, name))
-                            .and_then(spark_time_partition_rule)
-                            .and_then(|(_, source)| save_columns.iter().position(|name| name.as_deref() == Some(source)))
-                            .and_then(|index| row.get(index))
-                            .is_some_and(|value| !value.is_null()) {
-                            continue;
-                        }
-                    }
                     return Some(null_write_error(source_column.unwrap_or_default()));
                 }
             }
@@ -2057,12 +2048,12 @@ fn build_data_grid_save_statements(
             }
             continue;
         }
-        let mut columns = insert_pairs
+        let columns = insert_pairs
             .iter()
             .map(|(column, _)| data_grid_identifier(options.database_type, column, options.identifier_quote.as_deref()))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut values = insert_pairs
+        let values = insert_pairs
             .iter()
             .map(|(column, value)| {
                 // A new-row NULL means unset. Keep StarRocks defaulted keys in the
@@ -2101,25 +2092,25 @@ fn build_data_grid_save_statements(
             })
             .collect::<Vec<_>>()
             .join(", ");
-        if options.database_type == Some(DatabaseType::Spark) {
-            for target in column_info {
-                let Some((mode, source)) = spark_time_partition_rule(target) else { continue };
-                if insert_pairs.iter().any(|(name, _)| *name == target.name) { continue }
-                let Some((_, value)) = insert_pairs.iter().find(|(name, _)| *name == source) else { continue };
-                let literal = format_grid_save_sql_literal(value, options.database_type,
-                    column_info_for(column_info, source), options.identifier_quote.as_deref());
-                let date = format!("CAST({literal} AS DATE)");
-                let expression = match mode {
-                    "day" => date,
-                    "month" => format!("TRUNC({date}, 'MONTH')"),
-                    "year" => format!("YEAR({date})"),
-                    _ => continue,
-                };
-                columns.push_str(", ");
-                columns.push_str(&data_grid_identifier(options.database_type, &target.name, options.identifier_quote.as_deref()));
-                values.push_str(", ");
-                values.push_str(&expression);
-            }
+        // Paimon INSERT is an upsert. Also check keys outside the loaded page.
+        // This preflight does not provide isolation from concurrent writers.
+        if options.database_type == Some(DatabaseType::Spark) && !options.table_meta.primary_keys.is_empty() {
+            let predicate = build_primary_key_predicate(
+                options.database_type,
+                &options.table_meta.primary_keys,
+                &save_columns,
+                row,
+                column_info,
+                options.identifier_quote.as_deref(),
+            );
+            keyless_guards.push(DataGridSaveGuard {
+                sql: format!("SELECT COUNT(*) AS {KEYLESS_GUARD_COUNT_ALIAS} FROM {table} WHERE ({})", predicate.sql),
+                max_matched_rows: 0,
+                min_matched_rows: 0,
+                message: "New row duplicates an existing Spark/Paimon primary key. Change the key before saving."
+                    .into(),
+                min_message: None,
+            });
         }
         statements.push(data_grid_save_statement(
             options.database_type,
@@ -5257,6 +5248,103 @@ fn uses_keyless_row_predicate(database_type: Option<DatabaseType>) -> bool {
     )
 }
 
+// Materialize write-time partitions once, before validation, INSERT and rollback.
+// Offset timestamps require the server session timezone; never guess their date.
+fn spark_partition_value(mode: &str, value: &Value) -> Result<Value, String> {
+    let text = value.as_str().unwrap_or("");
+    let date = NaiveDate::parse_from_str(text, "%Y-%m-%d").ok().filter(|date| date.to_string() == text).or_else(|| {
+        ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f"]
+            .iter()
+            .find_map(|format| NaiveDateTime::parse_from_str(text, format).ok().map(|date| date.date()))
+    });
+    let Some(date) = date else {
+        return Err("Cannot safely compute the Spark partition date. Use an ISO date or a timestamp without a timezone, or explicitly supply the partition value for a new row.".into());
+    };
+    Ok(match mode {
+        "day" => Value::String(date.to_string()),
+        "month" => Value::String(date.with_day(1).unwrap().to_string()),
+        "year" => Value::from(date.year()),
+        _ => unreachable!(),
+    })
+}
+
+fn spark_partition_values_equal(left: &Value, right: &Value) -> bool {
+    left == right || left.as_i64().is_some_and(|n| right.as_str().and_then(|s| s.parse::<i64>().ok()) == Some(n))
+}
+
+fn prepare_spark_partition_values(options: &mut DataGridSaveStatementOptions) -> Result<(), String> {
+    if options.database_type != Some(DatabaseType::Spark) {
+        return Ok(());
+    }
+    let columns = effective_columns(options);
+    let info = options.table_meta.columns.as_deref().unwrap_or(&[]);
+    for target in info {
+        let manual = target.extra.as_deref().is_some_and(|extra| extra.starts_with("dbx:manual-partition:"));
+        let rule = spark_time_partition_rule(target);
+        if !manual && rule.is_none() {
+            continue;
+        }
+        let target_index = find_column_index(options.database_type, &columns, &target.name);
+        if !options.new_rows.is_empty() && target_index.is_none() {
+            return Err(format!("Include partition column '{}' in the grid before inserting rows.", target.name));
+        }
+        for row in &mut options.new_rows {
+            let index = target_index.unwrap();
+            if row.get(index).is_some_and(|value| !value.is_null()) {
+                continue;
+            }
+            if manual {
+                return Err(format!("Partition column '{}' is manually maintained. Supply its value before saving; group/range rules are not applied automatically.", target.name));
+            }
+            let (mode, source) = rule.unwrap();
+            let source_index = find_column_index(options.database_type, &columns, source).ok_or_else(|| {
+                format!("Include partition source column '{source}' in the grid before inserting rows.")
+            })?;
+            let value = spark_partition_value(mode, row.get(source_index).unwrap_or(&Value::Null))?;
+            row.resize(row.len().max(index + 1), Value::Null);
+            row[index] = value;
+        }
+        for (row_index, changes) in &options.dirty_rows {
+            let Some(row) = options.rows.get(*row_index) else {
+                continue;
+            };
+            let error = || {
+                format!("Cannot move Spark/Paimon partition '{}': changing its value or source would require a partition/primary-key move. Use an explicit data migration instead.", target.name)
+            };
+            if let Some(index) = target_index {
+                if changes.iter().any(|(changed, value)| *changed == index && row.get(index) != Some(value)) {
+                    return Err(error());
+                }
+            }
+            if let Some((mode, source)) = rule {
+                if let Some(index) = find_column_index(options.database_type, &columns, source) {
+                    if let Some((_, value)) =
+                        changes.iter().find(|(changed, value)| *changed == index && row.get(index) != Some(value))
+                    {
+                        let derived = spark_partition_value(mode, value)?;
+                        let current = target_index.and_then(|index| row.get(index)).ok_or_else(error)?;
+                        if !spark_partition_values_equal(&derived, current) {
+                            return Err(error());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Spark/Paimon does not enforce uniqueness on INSERT. Never skip validation
+    // for a missing key (including an omitted projection or generated key).
+    if !options.new_rows.is_empty() {
+        for key in &options.table_meta.primary_keys {
+            let index = find_column_index(options.database_type, &columns, key)
+                .ok_or_else(|| format!("Include the complete Spark/Paimon primary key before inserting rows: {key}"))?;
+            if options.new_rows.iter().any(|row| row.get(index).is_none_or(Value::is_null)) {
+                return Err(format!("Supply the complete Spark/Paimon primary key before inserting rows: {key}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn spark_time_partition_rule(column: &DataGridColumnInfo) -> Option<(&str, &str)> {
     let (mode, source) = column.extra.as_deref()?.strip_prefix("dbx:time-partition:")?.split_once(':')?;
     matches!(mode, "day" | "month" | "year").then_some((mode, source))
@@ -5340,14 +5428,126 @@ mod tests {
             column("create_date", "date", false, None),
             column("p_month", "date", false, Some("dbx:time-partition:month:create_date")),
         ]);
-        options.new_rows = vec![
-            vec![json!("2026-11-23"), Value::Null],
-            vec![json!("2026-11-23"), json!("2026-10-01")],
-        ];
+        options.new_rows = vec![vec![json!("2026-11-23"), Value::Null], vec![json!("2026-11-23"), json!("2026-10-01")]];
         let plan = prepare_data_grid_save(options);
         assert_eq!(plan.validation_error, None);
-        assert!(plan.statements[0].contains("TRUNC(CAST('2026-11-23' AS DATE), 'MONTH')"));
+        assert!(plan.statements[0].contains("'2026-11-01'"));
         assert!(plan.statements[1].contains("'2026-10-01'"));
+    }
+
+    fn spark_partition_options(mode: &str) -> DataGridSaveStatementOptions {
+        let mut options = mysql_people_save_options(0);
+        options.database_type = Some(DatabaseType::Spark);
+        options.columns = vec!["id".into(), "created".into(), "partition".into()];
+        options.table_meta.primary_keys = vec!["id".into(), "partition".into()];
+        options.table_meta.columns = Some(vec![
+            column("id", "bigint", false, None),
+            column("created", "date", false, None),
+            column(
+                "partition",
+                if mode == "year" { "int" } else { "date" },
+                false,
+                Some(&format!("dbx:time-partition:{mode}:created")),
+            ),
+        ]);
+        options
+    }
+
+    #[test]
+    fn spark_partition_rejects_existing_and_same_batch_duplicates() {
+        for (mode, date, partition) in [
+            ("day", "2024-02-29", json!("2024-02-29")),
+            ("month", "2024-02-29", json!("2024-02-01")),
+            ("year", "2024-02-29", json!(2024)),
+        ] {
+            for existing in [true, false] {
+                let mut options = spark_partition_options(mode);
+                options.new_rows = vec![vec![json!(1), json!(date), Value::Null]];
+                let duplicate = vec![json!(1), json!(date), partition.clone()];
+                if existing {
+                    options.rows.push(duplicate);
+                } else {
+                    options.new_rows.push(duplicate);
+                }
+                let plan = prepare_data_grid_save(options);
+                assert!(plan.validation_error.as_deref().unwrap().contains("duplicates"));
+                assert!(plan.statements.is_empty());
+                assert!(plan.rollback_statements.is_empty());
+            }
+        }
+        let mut options = spark_partition_options("month");
+        options.new_rows =
+            vec![vec![json!(1), json!("2024-02-01"), Value::Null], vec![json!(1), json!("2024-02-29"), Value::Null]];
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("duplicates"));
+    }
+
+    #[test]
+    fn spark_partition_insert_guard_and_rollback_use_materialized_key() {
+        let mut options = spark_partition_options("month");
+        options.new_rows = vec![vec![json!(1), json!("2024-02-29 23:59:59.123"), Value::Null]];
+        let plan = prepare_data_grid_save(options);
+        assert_eq!(plan.validation_error, None);
+        assert!(plan.statements[0].contains("'2024-02-01'"));
+        assert_eq!(plan.keyless_guards.len(), 1);
+        assert_eq!(plan.keyless_guards[0].max_matched_rows, 0);
+        assert!(plan.keyless_guards[0].sql.contains("`partition` = '2024-02-01'"));
+        assert!(plan.rollback_statements[0].contains("`partition` = '2024-02-01'"));
+    }
+
+    #[test]
+    fn spark_partition_rejects_unknown_dates_and_incomplete_keys() {
+        for date in ["2023-02-29", "2024-02-29T23:00:00-05:00", "not-a-date", ""] {
+            let mut options = spark_partition_options("month");
+            options.new_rows = vec![vec![json!(1), json!(date), Value::Null]];
+            assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("Cannot safely compute"));
+        }
+        let mut options = spark_partition_options("month");
+        options.new_rows = vec![vec![Value::Null, json!("2024-02-29"), Value::Null]];
+        assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("complete"));
+        options.columns.pop();
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("Include partition column"));
+    }
+
+    #[test]
+    fn spark_partition_updates_allow_same_partition_and_block_moves() {
+        for (mode, original, partition, same, moved) in [
+            ("day", "2024-02-29 01:00:00", json!("2024-02-29"), "2024-02-29 23:00:00", "2024-03-01"),
+            ("month", "2024-02-01", json!("2024-02-01"), "2024-02-29", "2024-03-01"),
+            ("year", "2024-02-01", json!(2024), "2024-12-31", "2025-01-01"),
+        ] {
+            let mut options = spark_partition_options(mode);
+            options.rows = vec![vec![json!(1), json!(original), partition]];
+            options.dirty_rows = vec![(0, vec![(1, json!(same))])];
+            let plan = prepare_data_grid_save(options.clone());
+            assert_eq!(plan.validation_error, None);
+            assert_eq!(plan.statements.len(), 1);
+            options.dirty_rows = vec![(0, vec![(1, json!(moved))])];
+            let plan = prepare_data_grid_save(options.clone());
+            assert!(plan.validation_error.unwrap().contains("Cannot move"));
+            assert!(plan.statements.is_empty());
+            options.dirty_rows = vec![(0, vec![(2, Value::Null)])];
+            assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("Cannot move"));
+            options.columns.pop();
+            options.dirty_rows = vec![(0, vec![(1, json!(same))])];
+            assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("Cannot move"));
+        }
+    }
+
+    #[test]
+    fn spark_partition_resolves_source_aliases_and_requires_manual_values() {
+        let mut options = spark_partition_options("month");
+        options.source_columns = Some(options.columns.iter().cloned().map(Some).collect());
+        options.columns = vec!["key_alias".into(), "source_alias".into(), "partition_alias".into()];
+        options.new_rows = vec![vec![json!(1), json!("2024-02-29"), Value::Null]];
+        assert_eq!(prepare_data_grid_save(options.clone()).validation_error, None);
+        for mode in ["group", "range"] {
+            options.table_meta.columns.as_mut().unwrap()[2].extra =
+                Some(format!("dbx:manual-partition:{mode}:created"));
+            assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("manually maintained"));
+            options.new_rows[0][2] = json!("OTHER");
+            assert_eq!(prepare_data_grid_save(options.clone()).validation_error, None);
+            options.new_rows[0][2] = Value::Null;
+        }
     }
 
     #[test]

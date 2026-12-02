@@ -303,7 +303,7 @@ public final class SparkAgent extends AbstractJdbcAgent {
                     true,
                     null,
                     false,
-                    comment != null && comment.startsWith("dbx:time-partition:") ? comment : null,
+                    comment != null && (comment.startsWith("dbx:time-partition:") || comment.startsWith("dbx:manual-partition:")) ? comment : null,
                     comment,
                     null,
                     null,

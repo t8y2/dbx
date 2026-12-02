@@ -96,6 +96,25 @@ class SparkAgentTest {
         ), sql);
     }
 
+    @Test
+    void preservesWriteTimeAndManualPartitionRulesFromDescribe() {
+        for (String rule : List.of("dbx:time-partition:month:id", "dbx:manual-partition:group:id", "dbx:manual-partition:range:id")) {
+            SparkAgent agent = new SparkAgent();
+            Statement statement = proxy(Statement.class, (method, args) -> {
+                if ("executeQuery".equals(method.getName())) {
+                    if (String.valueOf(args[0]).startsWith("DESCRIBE")) {
+                        return resultSet(new String[]{"col_name", "data_type", "comment"}, new Object[][]{{"partition", "string", rule}});
+                    }
+                    return resultSet(new String[]{"key", "value"}, new Object[][]{});
+                }
+                return defaultValue(method.getReturnType());
+            });
+            TestSupport.setPrivateConnection(agent, proxy(Connection.class, (method, args) ->
+                "createStatement".equals(method.getName()) ? statement : defaultValue(method.getReturnType())));
+            Assertions.assertEquals(rule, agent.getColumns("default", "events").get(0).getExtra());
+        }
+    }
+
     private static Connection connection(List<String> sql, String nativeDdl, boolean failShowCreate) {
         Statement statement = proxy(Statement.class, (method, args) -> {
             if ("execute".equals(method.getName())) {

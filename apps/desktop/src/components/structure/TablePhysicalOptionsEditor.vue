@@ -15,6 +15,7 @@ const props = defineProps<{
   columns: Array<{ id: string; name: string; dataType?: string }>;
   disabled?: boolean;
   generatedColumnsUnavailable?: boolean;
+  copyWriteExpressions?: boolean;
   section?: "properties" | "layout";
 }>();
 const emit = defineEmits<{ "update:modelValue": [value: TablePhysicalOptionsDraft] }>();
@@ -66,7 +67,7 @@ const supportsGeneratedTime = computed(() => ["DATE", "TIMESTAMP_NTZ"].includes(
 const target = computed(() => props.modelValue.partitionTarget?.trim() || "p_" + mode.value);
 const expression = computed(() => {
   const source = props.columns.find((column) => column.id === selectedIds("partition")[0]);
-  if (!source) return "";
+  if (!source || (!props.copyWriteExpressions && ["group", "range"].includes(mode.value))) return "";
   try {
     return paimonWriteExpression(props.modelValue, "`" + source.name.replaceAll("`", "``") + "`");
   } catch (error) {
@@ -171,7 +172,7 @@ function editProperty(index: number, field: 0 | 1, value: string) {
         <div v-if="config.paimonPartitioning && group.key === 'partition'" class="w-full border-b pb-2 text-muted-foreground">
           <div v-if="mode !== 'value' && mode !== 'none'" class="grid max-w-xl gap-2 py-1">
             <label>{{ t("structureEditor.partitionTarget") }}<Input :model-value="modelValue.partitionTarget" :placeholder="target" :disabled="disabled" @update:model-value="updateValue('partitionTarget', String($event))" /></label>
-            <div v-if="mode === 'group'" class="space-y-2">
+            <div v-if="mode === 'group' && copyWriteExpressions" class="space-y-2">
               <div v-for="(row, index) in enumRows" :key="index" class="flex items-end gap-2">
                 <label
                   >{{ t("starrocksLayout.partitionName") }}
@@ -185,7 +186,7 @@ function editProperty(index: number, field: 0 | 1, value: string) {
               </div>
               <Button :disabled="disabled" @click="saveEnumRows([...enumRows, { name: '', values: '' }])">{{ t("starrocksLayout.addPartition") }}</Button>
             </div>
-            <div v-else-if="mode === 'range'" class="space-y-2">
+            <div v-else-if="mode === 'range' && copyWriteExpressions" class="space-y-2">
               <div v-for="(row, index) in modelValue.partitionRanges" :key="index" class="flex gap-2">
                 <label v-for="(label, key) in { name: 'partitionName', lower: 'lower', upper: 'upper' }" :key="key"
                   >{{ t("starrocksLayout." + label) }}
@@ -213,12 +214,15 @@ function editProperty(index: number, field: 0 | 1, value: string) {
               </div>
               <Button :disabled="disabled" @click="updateValue('partitionRanges', [...(modelValue.partitionRanges ?? []), { name: '', lower: '', upper: '' }])">{{ t("starrocksLayout.addPartition") }}</Button>
             </div>
-            <label v-else
+            <label v-else-if="strategy === 'time'"
               ><input type="checkbox" :checked="modelValue.generatePartition" :disabled="disabled || generatedColumnsUnavailable || (!supportsGeneratedTime && !modelValue.generatePartition)" @change="updateValue('generatePartition', ($event.target as HTMLInputElement).checked)" />
               {{ t("structureEditor.partitionGenerate") }}</label
             >
             <p v-if="strategy === 'time' && timeSourceType && !supportsGeneratedTime" class="text-xs text-muted-foreground">
               {{ t("structureEditor.partitionGenerateTypeHint", { type: timeSourceType }) }}
+            </p>
+            <p v-if="mode === 'group' || mode === 'range'" class="text-xs text-muted-foreground" role="note">
+              {{ t(copyWriteExpressions ? "structureEditor.partitionManualCopyHint" : "structureEditor.partitionManualHint") }}
             </p>
             <code v-if="expression">{{ strategy !== "time" || !modelValue.generatePartition ? t("structureEditor.partitionWrite") : "GENERATED ALWAYS AS" }} ({{ expression }})</code>
           </div>

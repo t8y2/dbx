@@ -1995,7 +1995,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     if (!tableMeta.value) return null;
     const meta = tableMeta.value;
     // Older Spark agents expose the partition rule only through DESCRIBE's comment.
-    const saveMeta = resolvedDatabaseType.value === "spark" && snapshot.newRows.length ? { ...meta, columns: meta.columns.map((column) => (!column.extra && column.comment?.startsWith("dbx:time-partition:") ? { ...column, extra: column.comment } : column)) } : meta;
+    const saveMeta = resolvedDatabaseType.value === "spark" ? { ...meta, columns: meta.columns.map((column) => (!column.extra && (column.comment?.startsWith("dbx:time-partition:") || column.comment?.startsWith("dbx:manual-partition:")) ? { ...column, extra: column.comment } : column)) } : meta;
     return {
       databaseType: resolvedDatabaseType.value,
       serverVersion: connectionStore.getConfig(connectionId.value ?? "")?.database_info?.productVersion,

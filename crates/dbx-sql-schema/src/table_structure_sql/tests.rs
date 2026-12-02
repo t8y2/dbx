@@ -489,7 +489,7 @@ fn spark_paimon_derived_partitions() {
         ("day", "DATE GENERATED ALWAYS AS (CAST(`ts` AS DATE))"),
         ("month", "DATE GENERATED ALWAYS AS (TRUNC(CAST(`ts` AS DATE), 'MONTH'))"),
         ("year", "INT GENERATED ALWAYS AS (YEAR(`ts`))"),
-        ("group", "STRING"),
+        ("group", "STRING COMMENT 'dbx:manual-partition:group:ts'"),
     ] {
         let mut source = column("ts");
         source.data_type = "TIMESTAMP_NTZ".into();

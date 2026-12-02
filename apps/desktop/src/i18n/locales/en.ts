@@ -7620,6 +7620,8 @@ export default {
     partitionGeneratedRejected: "The catalog rejected generated columns. Review the revised SQL that computes partition values during writes, then submit again.",
     partitionGenerateTypeHint: "Source type {type}. Generated time partitions require DATE or TIMESTAMP_NTZ. Leave the checkbox off and supply the partition value using the write expression below.",
     partitionGenerate: "Use a generated column (requires connector support)",
+    partitionManualHint: "Group/range partitions are manually maintained. No mapping or range rule is saved or applied automatically. Supply the partition value on every insert and maintain it when source values change.",
+    partitionManualCopyHint: "These rules apply only to this copy. After copying, supply and maintain group/range partition values manually.",
     partitionWrite: "Write expression",
     partitionSettings: "Partition settings",
     partitionByValue: "Partition by column value",

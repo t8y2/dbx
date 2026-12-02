@@ -5404,6 +5404,24 @@ fn prepare_spark_partition_values(options: &mut DataGridSaveStatementOptions) ->
             if options.new_rows.iter().any(|row| row.get(index).is_none_or(Value::is_null)) {
                 return Err(format!("Supply the complete Spark/Paimon primary key before inserting rows: {key}"));
             }
+            // JDBC and edited cells can encode the same integer as a number or
+            // text. Compare and write one representation (especially YEAR keys).
+            if let Some(column) = column_info_for(info, key) {
+                if matches!(
+                    column.data_type.to_ascii_lowercase().as_str(),
+                    "tinyint" | "smallint" | "int" | "integer" | "bigint"
+                ) {
+                    for row in options.new_rows.iter_mut().chain(options.rows.iter_mut()) {
+                        if let Some(value) = row.get_mut(index).filter(|value| !value.is_null()) {
+                            let number = value
+                                .as_i64()
+                                .or_else(|| value.as_str().and_then(|text| text.trim().parse::<i64>().ok()))
+                                .ok_or_else(|| format!("Supply an integer Spark/Paimon primary key: {key}"))?;
+                            *value = Value::from(number);
+                        }
+                    }
+                }
+            }
         }
     }
     Ok(())
@@ -5748,6 +5766,18 @@ mod tests {
         let mut options = spark_partition_options("month");
         options.new_rows =
             vec![vec![json!(1), json!("2024-02-01"), Value::Null], vec![json!(1), json!("2024-02-29"), Value::Null]];
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("duplicates"));
+    }
+
+    #[test]
+    fn spark_partition_compares_text_and_numeric_year_keys() {
+        let mut options = spark_partition_options("year");
+        options.new_rows = vec![
+            vec![json!(1), json!("2024-02-29"), Value::Null],
+            vec![json!("01"), json!("2024-06-01"), json!("2024")],
+        ];
+        assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("duplicates"));
+        options.rows.push(options.new_rows.pop().unwrap());
         assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("duplicates"));
     }
 

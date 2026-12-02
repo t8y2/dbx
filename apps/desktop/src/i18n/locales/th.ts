@@ -15611,7 +15611,6 @@ export default withEnglishFallback({
     tablesHint: "ชื่อตารางคั่นด้วยเครื่องหมายจุลภาค; สำหรับตารางของผู้ใช้อื่น โปรดใช้รูปแบบ SCHEMA.TABLE",
     tablesPlaceholder: "เช่น EMP,DEPT หรือ SCOTT.EMP",
   },
-||||||| 54bc06515
   postgresSequence: {
     cacheSize: "ขนาดแคช",
     conflict: "ซีเควนซ์ถูกแทนที่หรือพารามิเตอร์ถูกแก้ไข โปรดรีเฟรชคุณสมบัติแล้วบันทึกอีกครั้ง",

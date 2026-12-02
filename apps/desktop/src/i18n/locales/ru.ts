@@ -15352,7 +15352,6 @@ export default withEnglishFallback({
     tablesHint: "Имена таблиц через запятую; для таблиц других пользователей используйте формат SCHEMA.TABLE.",
     tablesPlaceholder: "Например, EMP,DEPT или SCOTT.EMP",
   },
-||||||| 54bc06515
   postgresSequence: {
     cacheSize: "Размер кэша",
     conflict: "Последовательность была заменена или её параметры были изменены. Обновите свойства перед сохранением.",

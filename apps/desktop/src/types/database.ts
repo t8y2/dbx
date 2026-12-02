@@ -184,6 +184,7 @@ export interface ConnectionConfig {
   query_timeout_secs?: number;
   /** Timeout for data writes. 0 (default) means unlimited; schema changes ignore it. */
   write_timeout_secs?: number;
+  write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
   idle_timeout_secs?: number;
   /** Seconds a manual transaction may sit idle before DBX rolls it back. */
@@ -196,7 +197,9 @@ export interface ConnectionConfig {
    * 不会关闭整个连接池；本字段关闭的是整个连接池。所有方言均适用（与方言无关）。
    */
   idle_disconnect_secs?: number;
+  idle_disconnect_inherit?: boolean;
   keepalive_interval_secs?: number;
+  keepalive_interval_inherit?: boolean;
   ssl?: boolean;
   ca_cert_path?: string;
   client_cert_path?: string;

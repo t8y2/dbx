@@ -35,7 +35,7 @@ import { DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID, type DataGridTypeColorScheme, norm
 import { normalizeResultPageSize } from "@/lib/dataGrid/paginationPageSize";
 import { DEFAULT_QUERY_RESULT_MAX_ROWS, normalizeQueryResultMaxRows } from "@/lib/dataGrid/queryResultRowLimit";
 import { normalizeExternalSqlEditorMaxMb } from "@/lib/sql/sqlFileOpen";
-import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeConnectTimeoutSecs, normalizeQueryTimeoutSecs } from "@/lib/connection/timeoutLimits";
+import { DEFAULT_KEEPALIVE_INTERVAL_SECS, DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_WRITE_TIMEOUT_SECS, normalizeConnectTimeoutSecs, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeQueryTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { needsTabNavigationHistoryShortcutMigration, normalizeShortcutSettings, isReservedShortcut, type ShortcutSettings } from "@/lib/editor/shortcutRegistry";
 import type { SavedSqlOpenTargetMode } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { type AiSqlApplyTargetMode, normalizeAiSqlApplyTargetMode } from "@/lib/ai/aiSqlTargetTab";
@@ -1006,6 +1006,12 @@ export interface EditorSettings {
   connectTimeoutInheritConnectionIds: string[];
   globalQueryTimeoutSecs: number;
   queryTimeoutInheritConnectionIds: string[];
+  globalWriteTimeoutSecs: number;
+  writeTimeoutInheritConnectionIds: string[];
+  globalIdleDisconnectSecs: number;
+  idleDisconnectInheritConnectionIds: string[];
+  globalKeepaliveIntervalSecs: number;
+  keepaliveIntervalInheritConnectionIds: string[];
   timeoutInheritanceMigrationVersion: number;
   showExecutionTargetPicker: boolean;
   showStatementRunButtons: boolean;
@@ -1475,6 +1481,12 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   connectTimeoutInheritConnectionIds: [],
   globalQueryTimeoutSecs: DEFAULT_QUERY_TIMEOUT_SECS,
   queryTimeoutInheritConnectionIds: [],
+  globalWriteTimeoutSecs: DEFAULT_WRITE_TIMEOUT_SECS,
+  writeTimeoutInheritConnectionIds: [],
+  globalIdleDisconnectSecs: 0,
+  idleDisconnectInheritConnectionIds: [],
+  globalKeepaliveIntervalSecs: DEFAULT_KEEPALIVE_INTERVAL_SECS,
+  keepaliveIntervalInheritConnectionIds: [],
   timeoutInheritanceMigrationVersion: 2,
   showExecutionTargetPicker: false,
   showStatementRunButtons: true,
@@ -1750,6 +1762,22 @@ export function normalizeGlobalQueryTimeoutSecs(value: unknown): number {
 
 export function normalizeGlobalConnectTimeoutSecs(value: unknown): number {
   return normalizeConnectTimeoutSecs(value);
+}
+
+export function normalizeGlobalWriteTimeoutSecs(value: unknown): number {
+  return normalizeWriteTimeoutSecs(value);
+}
+
+export function normalizeGlobalIdleDisconnectSecs(value: unknown): number {
+  return normalizeIdleDisconnectSecs(value);
+}
+
+export function normalizeGlobalKeepaliveIntervalSecs(value: unknown): number {
+  return normalizeKeepaliveIntervalSecs(value);
+}
+
+function normalizeInheritConnectionIds(ids: unknown): string[] {
+  return Array.isArray(ids) ? [...new Set(ids.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))] : [];
 }
 
 function normalizeUiScale(value: unknown): number {
@@ -2261,9 +2289,15 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     executeAllOnBlankLine: settings.executeAllOnBlankLine === true,
     blockDangerousRedisCommands: typeof settings.blockDangerousRedisCommands === "boolean" ? settings.blockDangerousRedisCommands : DEFAULT_EDITOR_SETTINGS.blockDangerousRedisCommands,
     globalConnectTimeoutSecs: normalizeGlobalConnectTimeoutSecs(settings.globalConnectTimeoutSecs),
-    connectTimeoutInheritConnectionIds: Array.isArray(settings.connectTimeoutInheritConnectionIds) ? [...new Set(settings.connectTimeoutInheritConnectionIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))] : [],
+    connectTimeoutInheritConnectionIds: normalizeInheritConnectionIds(settings.connectTimeoutInheritConnectionIds),
     globalQueryTimeoutSecs: normalizeGlobalQueryTimeoutSecs(settings.globalQueryTimeoutSecs ?? legacyTimeoutSettings.queryTimeoutSecs),
-    queryTimeoutInheritConnectionIds: Array.isArray(settings.queryTimeoutInheritConnectionIds) ? [...new Set(settings.queryTimeoutInheritConnectionIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))] : [],
+    queryTimeoutInheritConnectionIds: normalizeInheritConnectionIds(settings.queryTimeoutInheritConnectionIds),
+    globalWriteTimeoutSecs: normalizeGlobalWriteTimeoutSecs(settings.globalWriteTimeoutSecs),
+    writeTimeoutInheritConnectionIds: normalizeInheritConnectionIds(settings.writeTimeoutInheritConnectionIds),
+    globalIdleDisconnectSecs: normalizeGlobalIdleDisconnectSecs(settings.globalIdleDisconnectSecs),
+    idleDisconnectInheritConnectionIds: normalizeInheritConnectionIds(settings.idleDisconnectInheritConnectionIds),
+    globalKeepaliveIntervalSecs: normalizeGlobalKeepaliveIntervalSecs(settings.globalKeepaliveIntervalSecs),
+    keepaliveIntervalInheritConnectionIds: normalizeInheritConnectionIds(settings.keepaliveIntervalInheritConnectionIds),
     timeoutInheritanceMigrationVersion:
       typeof settings.timeoutInheritanceMigrationVersion === "number" && settings.timeoutInheritanceMigrationVersion >= 1
         ? Math.floor(settings.timeoutInheritanceMigrationVersion)
@@ -3295,11 +3329,23 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.blockDangerousRedisCommands !== undefined) editorSettings.value.blockDangerousRedisCommands = partial.blockDangerousRedisCommands === true;
     if (partial.globalConnectTimeoutSecs !== undefined) editorSettings.value.globalConnectTimeoutSecs = normalizeGlobalConnectTimeoutSecs(partial.globalConnectTimeoutSecs);
     if (partial.connectTimeoutInheritConnectionIds !== undefined) {
-      editorSettings.value.connectTimeoutInheritConnectionIds = [...new Set(partial.connectTimeoutInheritConnectionIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))];
+      editorSettings.value.connectTimeoutInheritConnectionIds = normalizeInheritConnectionIds(partial.connectTimeoutInheritConnectionIds);
     }
     if (partial.globalQueryTimeoutSecs !== undefined) editorSettings.value.globalQueryTimeoutSecs = normalizeGlobalQueryTimeoutSecs(partial.globalQueryTimeoutSecs);
     if (partial.queryTimeoutInheritConnectionIds !== undefined) {
-      editorSettings.value.queryTimeoutInheritConnectionIds = [...new Set(partial.queryTimeoutInheritConnectionIds.filter((id): id is string => typeof id === "string" && id.trim().length > 0).map((id) => id.trim()))];
+      editorSettings.value.queryTimeoutInheritConnectionIds = normalizeInheritConnectionIds(partial.queryTimeoutInheritConnectionIds);
+    }
+    if (partial.globalWriteTimeoutSecs !== undefined) editorSettings.value.globalWriteTimeoutSecs = normalizeGlobalWriteTimeoutSecs(partial.globalWriteTimeoutSecs);
+    if (partial.writeTimeoutInheritConnectionIds !== undefined) {
+      editorSettings.value.writeTimeoutInheritConnectionIds = normalizeInheritConnectionIds(partial.writeTimeoutInheritConnectionIds);
+    }
+    if (partial.globalIdleDisconnectSecs !== undefined) editorSettings.value.globalIdleDisconnectSecs = normalizeGlobalIdleDisconnectSecs(partial.globalIdleDisconnectSecs);
+    if (partial.idleDisconnectInheritConnectionIds !== undefined) {
+      editorSettings.value.idleDisconnectInheritConnectionIds = normalizeInheritConnectionIds(partial.idleDisconnectInheritConnectionIds);
+    }
+    if (partial.globalKeepaliveIntervalSecs !== undefined) editorSettings.value.globalKeepaliveIntervalSecs = normalizeGlobalKeepaliveIntervalSecs(partial.globalKeepaliveIntervalSecs);
+    if (partial.keepaliveIntervalInheritConnectionIds !== undefined) {
+      editorSettings.value.keepaliveIntervalInheritConnectionIds = normalizeInheritConnectionIds(partial.keepaliveIntervalInheritConnectionIds);
     }
     if (partial.timeoutInheritanceMigrationVersion !== undefined) editorSettings.value.timeoutInheritanceMigrationVersion = Math.max(0, Math.floor(partial.timeoutInheritanceMigrationVersion));
     if (partial.showExecutionTargetPicker !== undefined) editorSettings.value.showExecutionTargetPicker = partial.showExecutionTargetPicker;

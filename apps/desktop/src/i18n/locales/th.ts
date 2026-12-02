@@ -9064,6 +9064,15 @@ export default withEnglishFallback({
     },
     downloadValueJson: "ดาวน์โหลดเป็น JSON",
     downloadValueNotJson: "ค่านี้ไม่มีออบเจ็กต์หรืออาร์เรย์ JSON ที่ถูกต้อง",
+    export: {
+      button: "ดาวน์โหลดคีย์นี้",
+      title: "ดาวน์โหลดคีย์",
+      apply: "ดาวน์โหลด",
+      format: "รูปแบบ",
+      formatJson: "JSON (แบบมีโครงสร้าง)",
+      formatCsv: "CSV (ตารางแบน)",
+      success: "บันทึกแล้ว",
+    },
   },
   mongoDump: {
     selectAll: "เลือก Collections ทั้งหมด",

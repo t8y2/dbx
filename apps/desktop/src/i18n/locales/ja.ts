@@ -7881,6 +7881,15 @@ export default withEnglishFallback({
     downloadValueSuccess: "Redis 値をダウンロードしました",
     downloadValueJson: "JSON としてダウンロード",
     downloadValueNotJson: "この値には有効な JSON オブジェクトまたは配列が含まれていません",
+    export: {
+      button: "このkeyをダウンロード",
+      title: "keyをダウンロード",
+      apply: "ダウンロード",
+      format: "形式",
+      formatJson: "JSON（構造化）",
+      formatCsv: "CSV（フラットテーブル）",
+      success: "保存しました",
+    },
   },
   mongo: {
     documents: "{count}ドキュメント",

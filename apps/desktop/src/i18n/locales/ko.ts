@@ -7474,6 +7474,15 @@ export default withEnglishFallback({
     downloadValueSuccess: "Redis 값이 다운로드됨",
     downloadValueJson: "JSON으로 다운로드",
     downloadValueNotJson: "이 값에는 유효한 JSON 객체 또는 배열이 포함되어 있지 않습니다",
+    export: {
+      button: "이 key 다운로드",
+      title: "key 다운로드",
+      apply: "다운로드",
+      format: "형식",
+      formatJson: "JSON(구조화)",
+      formatCsv: "CSV(평면 테이블)",
+      success: "저장됨",
+    },
   },
   mongo: {
     documents: "문서 {count}개",

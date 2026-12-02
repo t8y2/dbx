@@ -31,7 +31,7 @@ use crate::query::{
 };
 use crate::query_result_sql::{
     build_query_pagination_execution_plan, has_top_level_top, top_level_rownum_row_count, top_level_top_row_count,
-    QueryPagination, QueryPaginationExecutionPlanOptions,
+    QueryPagination, QueryPaginationExecutionPlan, QueryPaginationExecutionPlanOptions,
 };
 use crate::table_export::TableExportProgress;
 use crate::transfer::keyset_pagination_sql_with_identifier_quote;
@@ -91,6 +91,10 @@ pub struct QueryResultExportRequest {
     pub database_type: DatabaseType,
     #[serde(default)]
     pub use_agent_cursor: bool,
+    /// 实验性：HighGo 默认每页重跑 `LIMIT/OFFSET`（深分页越来越慢）；
+    /// 打开后首屏改为单次执行 + Agent 结果游标，后续页从游标取数。
+    #[serde(default)]
+    pub streaming_cursor: bool,
     pub file_path: String,
     pub format: String,
     #[serde(default)]
@@ -1411,6 +1415,27 @@ async fn export_query_result_core_inner(
                 server_version: None,
                 server_comment: None,
             });
+            // 实验性流式导出：HighGo 默认被强制走 LIMIT/OFFSET 翻页，深分页会重复
+            // 执行整条查询。开关打开时首屏改为执行一次原始查询并保留 Agent 结果
+            // 游标，后续页从游标读取。仅在 Agent 游标可用且尚未建立会话时生效。
+            let plan = if request.streaming_cursor
+                && request.database_type == DatabaseType::Highgo
+                && use_agent_cursor
+                && session_id.is_none()
+            {
+                QueryPaginationExecutionPlan {
+                    sql_to_execute: request.query_base_sql.clone(),
+                    page_limit: Some(this_page.max(1)),
+                    page_offset: Some(0),
+                    use_agent_result_session: true,
+                    page_sql: None,
+                    pagination_error: None,
+                    single_execution: false,
+                    ..plan
+                }
+            } else {
+                plan
+            };
             if let Some(error) = plan.pagination_error {
                 return Err(error);
             }

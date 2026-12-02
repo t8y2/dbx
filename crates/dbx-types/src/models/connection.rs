@@ -5046,6 +5046,16 @@ mod tests {
     }
 
     #[test]
+    fn mongodb_form_url_preserves_lowercase_auth_source() {
+        let mut config = mongodb_config("root", "secret", Some("app"));
+        config.url_params = Some("authsource=app".to_string());
+
+        // Option keys are case-insensitive: the explicit value must win over the
+        // admin default instead of producing a duplicate key the driver rejects.
+        assert_eq!(config.connection_url(), "mongodb://root:secret@10.1.2.3:17000/app?authsource=app");
+    }
+
+    #[test]
     fn mongodb_form_url_appends_custom_params() {
         let mut config = mongodb_config("root", "secret", Some("app"));
         config.url_params = Some("?authSource=admin&authMechanism=SCRAM-SHA-1&directConnection=true".to_string());

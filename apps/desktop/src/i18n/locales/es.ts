@@ -6865,6 +6865,10 @@ export default withEnglishFallback({
     partitionManualHint:
       "El usuario mantiene manualmente las particiones por grupos/rangos; las reglas de mapeo y rango no se guardan ni se aplican automáticamente. Cada vez que se añade una fila, debe indicarse el valor de partición; al modificar el valor de origen, también debe mantenerse manualmente.",
     partitionManualCopyHint: "Estas reglas solo se usan para esta copia. Una vez completada la copia, los valores de partición por grupos/rangos deben rellenarse y mantenerse manualmente.",
+    partitionConfiguredGroup: "Partición de enumeración",
+    partitionGroupWriteHint: "Las reglas de enumeración se guardan con la tabla. Al agregar filas en la cuadrícula de datos, se completará un valor de partición vacío; los valores no coincidentes se asignan a OTHER.",
+    partitionConfiguredRange: "Partición de rango",
+    partitionRangeWriteHint: "Las reglas de rango se guardan con la tabla. Al agregar filas en la cuadrícula de datos, se completará un valor de partición vacío. El rango incluye el límite inferior y excluye el superior; los valores no coincidentes se asignan a OTHER.",
   },
   diagram: {
     addTables: "Añadir tablas",

@@ -6662,6 +6662,10 @@ export default withEnglishFallback({
     partitionManualHint:
       "Le partizioni di gruppo/intervallo sono gestite manualmente dall'utente; le regole di mapping e di intervallo non vengono salvate né applicate automaticamente. A ogni inserimento di riga è necessario inserire il valore di partizione; anche quando si modifica il valore di origine, la manutenzione è a carico dell'utente.",
     partitionManualCopyHint: "Queste regole valgono solo per questa copia. Una volta completata la copia, i valori delle partizioni di gruppo/intervallo devono essere inseriti e mantenuti manualmente.",
+    partitionConfiguredGroup: "Partizione per enumerazione",
+    partitionGroupWriteHint: "Le regole di enumerazione vengono salvate con la tabella. Quando si aggiungono nuove righe nella griglia dati, i valori di partizione vuoti vengono compilati; i valori non corrispondenti vengono assegnati a OTHER.",
+    partitionConfiguredRange: "Partizione per intervallo",
+    partitionRangeWriteHint: "Le regole di intervallo vengono salvate con la tabella. Quando si aggiungono nuove righe nella griglia dati, i valori di partizione vuoti vengono compilati. L'intervallo include il limite inferiore ed esclude quello superiore; i valori non corrispondenti vengono assegnati a OTHER.",
   },
   diagram: {
     addTables: "Aggiungi tabelle",

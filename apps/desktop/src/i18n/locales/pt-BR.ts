@@ -6957,6 +6957,10 @@ export default withEnglishFallback({
     partitionManualHint:
       "As partições de lista/intervalo são mantidas manualmente pelo usuário; as regras de mapeamento e de intervalo não são salvas nem aplicadas automaticamente. Sempre que uma linha for adicionada, o valor da partição deverá ser preenchido; ao alterar o valor de origem, ele também deverá ser mantido manualmente.",
     partitionManualCopyHint: "Estas regras se aplicam apenas a esta cópia. Após a conclusão da cópia, os valores das partições de lista/intervalo deverão ser preenchidos e mantidos manualmente.",
+    partitionConfiguredGroup: "Partição por enumeração",
+    partitionGroupWriteHint: "As regras de enumeração são salvas com a tabela. Ao adicionar linhas na grade de dados, valores de partição vazios serão preenchidos; valores não correspondentes serão classificados como OTHER.",
+    partitionConfiguredRange: "Partição por intervalo",
+    partitionRangeWriteHint: "As regras de intervalo são salvas com a tabela. Ao adicionar linhas na grade de dados, valores de partição vazios serão preenchidos. O intervalo inclui o limite inferior e exclui o limite superior; valores não correspondentes serão classificados como OTHER.",
   },
   diagram: {
     addTables: "Adicionar tabelas",

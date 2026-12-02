@@ -6935,6 +6935,10 @@ export default withEnglishFallback({
     noPartitionSelected: "파티션 없음",
     partitionManualHint: "그룹/범위 파티션은 사용자가 수동으로 관리하며, 매핑 및 범위 규칙을 저장하거나 자동으로 적용하지 않습니다. 새 행을 추가할 때마다 파티션 값을 입력해야 하며, 원본 값을 수정할 때도 직접 관리해야 합니다.",
     partitionManualCopyHint: "이 규칙은 이번 복사에만 사용됩니다. 복사가 완료된 후 그룹/범위 파티션 값은 직접 입력하고 관리해야 합니다.",
+    partitionConfiguredGroup: "열거형 파티션",
+    partitionGroupWriteHint: "열거형 규칙은 테이블과 함께 저장됩니다. 데이터 그리드에서 새 행을 추가할 때 빈 파티션 값이 입력되며, 일치하지 않는 값은 OTHER에 속합니다.",
+    partitionConfiguredRange: "범위 파티션",
+    partitionRangeWriteHint: "범위 규칙은 테이블과 함께 저장됩니다. 데이터 그리드에서 새 행을 추가할 때 빈 파티션 값이 입력됩니다. 범위는 하한을 포함하고 상한은 포함하지 않으며, 일치하지 않는 값은 OTHER에 속합니다.",
   },
   diagram: {
     addTables: "테이블 추가",

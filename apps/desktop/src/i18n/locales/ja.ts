@@ -7063,6 +7063,10 @@ export default withEnglishFallback({
     noPartitionSelected: "パーティションなし",
     partitionManualHint: "グループ/範囲パーティションはユーザーが手動で管理します。マッピングと範囲ルールは保存されず、自動適用もされません。行を追加するたびにパーティション値を入力する必要があり、ソース値を変更する場合も自身で管理する必要があります。",
     partitionManualCopyHint: "これらのルールは今回のコピーにのみ使用されます。コピー完了後、グループ/範囲パーティション値は自身で入力および管理する必要があります。",
+    partitionConfiguredGroup: "列挙パーティション",
+    partitionGroupWriteHint: "列挙ルールはテーブルとともに保存されます。データグリッドで行を追加すると、空のパーティション値が入力されます。一致しない値は OTHER に分類されます。",
+    partitionConfiguredRange: "範囲パーティション",
+    partitionRangeWriteHint: "範囲ルールはテーブルとともに保存されます。データグリッドで行を追加すると、空のパーティション値が入力されます。範囲は下限を含み、上限は含みません。一致しない値は OTHER に分類されます。",
   },
   diagram: {
     addTables: "テーブルを追加",

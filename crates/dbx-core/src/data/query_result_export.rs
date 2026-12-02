@@ -26,7 +26,8 @@ use crate::models::connection::DatabaseType;
 use crate::query::{
     await_stream_with_progress_timeout, canceled_error, close_manual_transaction_query_session, close_query_session,
     execute_in_manual_transaction_with_options, execute_sql_statement_with_options, operation_budget_for_pool_key,
-    ManualTransactionExecutionOptions, QueryExecutionOptions, StreamProgressClock, QUERY_CANCELED,
+    query_pool_database, wait_for_result_opt, ManualTransactionExecutionOptions, QueryExecutionOptions,
+    StreamProgressClock, QUERY_CANCELED,
 };
 use crate::query_result_sql::{
     build_query_pagination_execution_plan, has_top_level_top, top_level_rownum_row_count, top_level_top_row_count,
@@ -797,6 +798,8 @@ fn supports_streaming_offset_pagination(request: &QueryResultExportRequest, page
         use_agent_cursor: false,
         first_page_uses_actual_sql: true,
         execution_hint: None,
+        server_version: None,
+        server_comment: None,
     });
     let second_page = build_query_pagination_execution_plan(QueryPaginationExecutionPlanOptions {
         sql: request.sql.clone(),
@@ -806,6 +809,8 @@ fn supports_streaming_offset_pagination(request: &QueryResultExportRequest, page
         use_agent_cursor: false,
         first_page_uses_actual_sql: true,
         execution_hint: None,
+        server_version: None,
+        server_comment: None,
     });
 
     let (Some(first_sql), Some(second_sql)) = (first_page.page_sql.as_deref(), second_page.page_sql.as_deref()) else {
@@ -1152,7 +1157,7 @@ pub async fn export_query_result_with_cleanup(
                 &request.database,
                 &session_id,
                 request.client_session_id.as_deref(),
-                None,
+                request.catalog.as_deref(),
             )
             .await
             .map(|_| ()),
@@ -1162,8 +1167,7 @@ pub async fn export_query_result_with_cleanup(
         }
     }
     if let Some(client_session_id) = request.client_session_id.as_deref() {
-        let database = request.database.trim();
-        let database = if database.is_empty() { None } else { Some(database) };
+        let database = query_pool_database(request.database.trim(), request.catalog.as_deref());
         if report_completion {
             let pool_close = state
                 .close_client_session_pool_with_completion(&request.connection_id, database, client_session_id)
@@ -1376,6 +1380,8 @@ async fn export_query_result_core_inner(
                 use_agent_cursor,
                 first_page_uses_actual_sql: true,
                 execution_hint: None,
+                server_version: None,
+                server_comment: None,
             });
             if let Some(error) = plan.pagination_error {
                 return Err(error);
@@ -1673,18 +1679,10 @@ async fn try_export_postgres_query_result_stream(
         return Ok(false);
     }
 
-    let database = request.database.trim();
-    let pool_key = if database.is_empty() {
-        state.get_or_create_pool_for_session(&request.connection_id, None, request.client_session_id.as_deref()).await?
-    } else {
-        state
-            .get_or_create_pool_for_session(
-                &request.connection_id,
-                Some(database),
-                request.client_session_id.as_deref(),
-            )
-            .await?
-    };
+    let database = query_pool_database(request.database.trim(), request.catalog.as_deref());
+    let pool_key = state
+        .get_or_create_pool_for_session(&request.connection_id, database, request.client_session_id.as_deref())
+        .await?;
     let pool_handle = state.pool_handle(&pool_key).await;
     let Some(pool) = pool_handle.as_ref().and_then(|pool| match pool {
         PoolKind::Postgres(pool) => Some(pool.clone()),
@@ -1872,9 +1870,11 @@ async fn try_export_mysql_query_result_stream(
     }
 
     let database = request.database.trim();
-    let database_scope = (!database.is_empty()).then_some(database);
+    let catalog = request.catalog.as_deref();
+    let database_scope = query_pool_database(database, catalog);
     let source = if let Some(session_id) = source_client_session_id.filter(|id| {
         !id.trim().is_empty()
+            && catalog.is_none()
             && request.database_type == DatabaseType::Mysql
             && crate::sql_risk::prove_read_only_for_database(&request.sql, DatabaseType::Mysql)
                 == crate::sql_risk::ReadProof::ProvenReadOnly
@@ -1919,12 +1919,16 @@ async fn try_export_mysql_query_result_stream(
     state.touch_pool_activity(&pool_key).await;
     let _activity_touch = state.pool_activity_touch(&pool_key);
 
-    let mysql_dialect = {
+    let (mysql_dialect, catalog_dialect) = {
         let configs = state.configs.read().await;
         configs
             .get(&request.connection_id)
             .map(|config| {
-                crate::db::mysql::MySqlQueryDialect::for_connection(config.db_type, config.driver_profile.as_deref())
+                let profile = config.driver_profile.as_deref();
+                (
+                    crate::db::mysql::MySqlQueryDialect::for_connection(config.db_type, profile),
+                    crate::db::mysql::mysql_catalog_dialect(config.db_type, profile),
+                )
             })
             .unwrap_or_default()
     };
@@ -1970,6 +1974,31 @@ async fn try_export_mysql_query_result_stream(
             return Err("MYSQL_CLIENT_SESSION_LOST: The source MySQL session is no longer available for export.".into());
         }
     } else {
+        if let Some(catalog) = catalog {
+            // The database name may exist only in this catalog. Select the catalog first, as in normal queries.
+            let context_result = wait_for_result_opt(
+                cancel_token.clone(),
+                operation_budget.query_timeout,
+                crate::db::mysql::apply_catalog_database_context(&mut conn, catalog_dialect, Some(catalog), database),
+            )
+            .await;
+            if let Err(error) = context_result {
+                if stream_export_was_cancelled(
+                    &error,
+                    cancel_token.as_ref().is_some_and(|token| token.is_cancelled()),
+                    is_export_cancelled(&request.export_id).await,
+                ) {
+                    on_progress(progress(
+                        request,
+                        rows_exported,
+                        ExportStatus::Cancelled,
+                        Some("Export cancelled".to_string()),
+                    ));
+                    return Ok(true);
+                }
+                return Err(error);
+            }
+        }
         for setup in mysql_user_variable_setup_sql(&request.setup_sql) {
             conn.query_drop(setup)
                 .await
@@ -3750,6 +3779,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert_eq!(
             plan1.page_sql.as_deref(),
@@ -3764,6 +3795,8 @@ mod tests {
             use_agent_cursor: false,
             first_page_uses_actual_sql: true,
             execution_hint: None,
+            server_version: None,
+            server_comment: None,
         });
         assert_eq!(
             plan2.page_sql.as_deref(),

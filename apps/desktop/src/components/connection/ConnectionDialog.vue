@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConnectionWatermarkSettings from "./ConnectionWatermarkSettings.vue";
 import type { ObjectDirective } from "vue";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
@@ -49,6 +50,7 @@ import type { MqAdminConfig, MqAuth, MqSystemKind } from "@/types/mq";
 import type { MqttConnectionConfig } from "@/types/mqtt";
 import type { NacosAdminConfig, NacosApiPlane, NacosAuthConfig, NacosImplementation, NacosMetricsMode, NacosNamespaceInfo, NacosRNacosConsoleAuth, NacosVersionMode } from "@/types/nacos";
 import { CONNECTION_ATTEMPT_CANCELLED_MESSAGE, useConnectionStore } from "@/stores/connectionStore";
+import { useQueryStore } from "@/stores/queryStore";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { detachTunnelProfileLayer, tunnelProfileReferenceLayer, tunnelProfileSummary } from "@/lib/connection/tunnelProfiles";
 import { insertSqliteRemoteTransportLayer, isSqliteRemoteTransportLayerType, sqliteRemoteTransportError } from "@/lib/connection/sqliteRemoteTransport";
@@ -82,6 +84,7 @@ import {
 import type { PluginCenterFocus } from "@/lib/plugins/pluginCenterNavigation";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { isWindows } from "@/lib/backend/platform";
+import { applyCnosdbTenantToExternalConfig, CNOSDB_DEFAULT_TENANT, cnosdbTenantFromExternalConfig } from "@/lib/connection/cnosdbTenant";
 import { applyMeilisearchBasePathToExternalConfig, applyParsedConnectionUrl, externalBasePath, normalizeBasePath, normalizeMongoConnectionString, parseConnectionUrl } from "@/lib/connection/connectionUrl";
 import { hasGbase8cConnectionDatabase } from "@/lib/connection/gbase8cDatabase";
 import { type GbaseProfile, gbaseProfileFromConfig, isGbaseProfile } from "@/lib/connection/gbaseProfiles";
@@ -117,7 +120,7 @@ import {
 import { connectionUrlPlaceholder as getUrlPlaceholder } from "@/lib/connection/connectionPresentation";
 import { MYSQL_DATA_CHARSETS, mysqlDataCharset, setMysqlDataCharset, mysqlDataCharsetValidation, supportsMysqlDataCharset } from "@/lib/connection/mysqlDataCharset";
 import { parseGaussdbHosts, serializeGaussdbHosts, type GaussdbHostEntry } from "@/lib/connection/gaussdbHosts";
-import { h2ConnectionModeForConfig, h2FileJdbcUrlWithPath, h2FilePathFromJdbcUrl, isH2SplitJdbcUrl, type H2ConnectionMode } from "@/lib/database/h2Connection";
+import { h2ConnectionModeForConfig, h2FileJdbcUrlWithPath, h2FilePathFromJdbcUrl, type H2ConnectionMode } from "@/lib/database/h2Connection";
 import { firstZooKeeperEndpoint, normalizeZooKeeperConnectString } from "@/lib/zookeeper/zookeeperConnection";
 import { setZooKeeperAuthScheme, zooKeeperAuthScheme as resolveZooKeeperAuthScheme, type ZooKeeperAuthScheme } from "@/lib/zookeeper/zookeeperConnectionOptions";
 import { isLocalFileTypeDb } from "@/lib/connection/connectionFile";
@@ -311,7 +314,11 @@ const IGNITE_CONNECTION_PROFILES: ReadonlyArray<{ value: IgniteConnectionProfile
 // The picker merges the Ignite 2.x/3.x cards into a single "Apache Ignite"
 // entry; the version is picked inside the connection form instead.
 const MERGED_PICKER_OPTION_FOR_TYPE: Record<string, string> = { ignite3: "ignite" };
-const PICKER_SEARCH_ALIASES: Record<string, string[]> = { ignite: ["ignite3", "ignite 3"] };
+const PICKER_SEARCH_ALIASES: Record<string, string[]> = {
+  ignite: ["ignite3", "ignite 3"],
+  polardb: ["polar db"],
+  postgres: ["polardb for postgresql", "polardb postgresql", "polardb pg", "polar db"],
+};
 
 type LegacyTransportFields = {
   ssh_enabled?: boolean;
@@ -657,7 +664,7 @@ function normalizeHttpTunnel(layer: Partial<HttpTunnelConfig>): HttpTunnelConfig
     enabled: layer.enabled !== false,
     url: layer.url || "",
     token: layer.token || "",
-    protocol: layer.protocol === "navicat_mysql" ? "navicat_mysql" : "dbx_tcp",
+    protocol: layer.protocol === "navicat_mysql" || layer.protocol === "sqlyog_mysql" ? layer.protocol : "dbx_tcp",
     connect_timeout_secs: Number(layer.connect_timeout_secs) || 10,
     profile_id: layer.profile_id || undefined,
   };
@@ -860,6 +867,13 @@ function sqlServerPortExplicitFromConfig(config: Pick<ConnectionConfig, "db_type
   const external = externalConfigRecord(config.external_config);
   return external.portExplicit === true || external.port_explicit === true;
 }
+
+const cnosdbTenant = computed({
+  get: () => cnosdbTenantFromExternalConfig(form.value.external_config),
+  set: (value: string) => {
+    form.value.external_config = applyCnosdbTenantToExternalConfig(form.value.external_config, value);
+  },
+});
 
 function setSqlServerPortExplicit(config: Pick<ConnectionConfig, "db_type"> & { external_config?: unknown }, explicit: boolean) {
   if (config.db_type !== "sqlserver") return;
@@ -3407,6 +3421,7 @@ watch(
         is_production: config.is_production || false,
         production_databases: config.production_databases || [],
         production_badge_scope: sidebarProductionBadgeScope(config),
+        watermark: config.watermark,
         visible_databases: config.visible_databases,
         // 通配符筛选由侧栏弹窗维护；编辑连接时也要带上，否则保存会把它清掉，
         // “显示全部（含系统库）”的 `%` 也会在下次打开编辑器时丢失。
@@ -4021,6 +4036,12 @@ function isPickerOptionSelected(optionValue: string): boolean {
 }
 
 const selectedDbOptionIsVisible = computed(() => visibleDbCategories.value.some((category) => category.options.some((option) => isPickerOptionSelected(option.value))));
+const selectedDatabaseTypeLabel = computed(() => (selectedType.value === "polardb" ? (dbOptions.find((option) => option.value === "polardb")?.label ?? selectedProfile().label) : selectedProfile().label));
+const showPolarDbPickerHint = computed(() => {
+  if (selectedType.value === "polardb" && selectedDbOptionIsVisible.value) return true;
+  if (!/\bpolar/i.test(dbSearchQuery.value)) return false;
+  return visibleDbCategories.value.some((category) => category.options.some((option) => option.value === "polardb" || option.value === "postgres"));
+});
 
 function selectDbCategory(category: DbCategoryKey) {
   selectedDbCategory.value = category;
@@ -5131,6 +5152,7 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.name = form.value.name.trim() || config.name;
     config.note = form.value.note;
     config.color = form.value.color;
+    config.watermark = form.value.watermark;
     config.transport_layers = form.value.transport_layers || [];
     config.connect_timeout_secs = form.value.connect_timeout_secs;
     // buildPluginConnectionConfig rebuilds the config from scratch and drops
@@ -5740,7 +5762,7 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
       }
       config.host = filePath;
       config.port = 0;
-      config.connection_string = isH2SplitJdbcUrl(config.connection_string) ? h2FileJdbcUrlWithPath(config.connection_string, filePath) : h2FileJdbcUrlWithPath(undefined, filePath);
+      config.connection_string = h2FileJdbcUrlWithPath(config.connection_string, filePath);
       config.transport_layers = [];
     } else {
       config.host = config.host?.trim() || "127.0.0.1";
@@ -6976,13 +6998,16 @@ function updateSelectedProxyType(value: unknown) {
 function updateSelectedHttpTunnelProtocol(value: unknown) {
   const layer = selectedHttpTunnelLayer.value;
   if (!layer) return;
-  layer.protocol = String(value) === "navicat_mysql" ? "navicat_mysql" : "dbx_tcp";
-  if (layer.protocol === "navicat_mysql") layer.token = "";
-  if (layer.protocol === "navicat_mysql" && layer.url.trim()) {
+  const protocol = String(value);
+  layer.protocol = protocol === "navicat_mysql" || protocol === "sqlyog_mysql" ? protocol : "dbx_tcp";
+  // Both MySQL-compatible PHP tunnels carry the account in every request instead of a token.
+  if (layer.protocol !== "dbx_tcp") layer.token = "";
+  const defaultScript = layer.protocol === "navicat_mysql" ? "ntunnel_mysql.php" : layer.protocol === "sqlyog_mysql" ? "SQLyogTunnel.php" : "";
+  if (defaultScript && layer.url.trim()) {
     try {
       const url = new URL(layer.url.trim());
       if (url.pathname.endsWith("/")) {
-        url.pathname += "ntunnel_mysql.php";
+        url.pathname += defaultScript;
         layer.url = url.toString();
       } else {
         layer.url = url.toString();
@@ -7139,6 +7164,17 @@ function startSavedConnection(config: ConnectionConfig) {
     .connect(config)
     .then(() => {
       emit("connectSucceeded", config.name);
+      // Plugin connections have no default query tab: opening the workbench is
+      // the same path a sidebar activation would take (openConnectionQuery).
+      // Without it, "save and connect" only connects but never opens a window.
+      if (config.db_type === "plugin") {
+        const queryStore = useQueryStore();
+        void queryStore.openPluginConnection(config.id).catch((e: any) => {
+          const message = String(e?.message || e);
+          if (message.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
+          toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+        });
+      }
     })
     .catch((e: any) => {
       const message = String(e?.message || e);
@@ -7759,6 +7795,8 @@ function openExternalUrl(url: string) {
             </Button>
           </div>
 
+          <p v-if="showPolarDbPickerHint" class="shrink-0 text-sm text-muted-foreground">{{ t("connection.polarDbPostgresPickerHint") }}</p>
+
           <div class="connection-db-picker-body min-h-0 flex flex-1 flex-col gap-3 overflow-hidden sm:flex-row sm:gap-4">
             <nav data-connection-category-nav class="flex shrink-0 gap-1 overflow-x-auto border-b px-0.5 pt-0.5 pb-2.5 sm:w-40 sm:flex-col sm:overflow-y-auto sm:border-b-0 sm:border-r sm:py-0.5 sm:pr-3.5" :aria-label="t('connection.databaseCategories')">
               <button
@@ -7832,7 +7870,7 @@ function openExternalUrl(url: string) {
           <div class="mr-auto flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
             <PluginIcon v-if="isPluginConnection" :plugin-id="selectedPluginProvider?.plugin.manifest.id || ''" :icon="selectedPluginIcon" class="h-4 w-4" />
             <DatabaseIcon v-else :db-type="selectedDbIcon" class="h-4 w-4 shrink-0" />
-            <span class="truncate">{{ t("connection.selectedDatabase") }}: {{ selectedProfile().label }}</span>
+            <span class="truncate">{{ t("connection.selectedDatabase") }}: {{ selectedDatabaseTypeLabel }}</span>
           </div>
           <Button :disabled="!hasDbPickerResults || !selectedDbOptionIsVisible" @click="goToConnectionStep()">
             {{ t("connection.next") }}
@@ -7884,7 +7922,7 @@ function openExternalUrl(url: string) {
                   <button type="button" class="col-span-3 flex items-center gap-2 rounded-md border bg-muted/20 px-3 py-2 hover:bg-muted/40 cursor-pointer transition" @click="backToDatabasePicker()">
                     <PluginIcon v-if="isPluginConnection && selectedPluginProvider" :plugin-id="selectedPluginProvider.plugin.manifest.id" :icon="selectedPluginIcon" class="h-4 w-4 shrink-0" />
                     <DatabaseIcon v-else :db-type="selectedDbIcon" class="h-4 w-4 shrink-0" />
-                    <span class="min-w-0 flex-1 truncate text-sm text-left">{{ selectedProfile().label }}</span>
+                    <span class="min-w-0 flex-1 truncate text-sm text-left">{{ selectedDatabaseTypeLabel }}</span>
                     <Pencil class="h-3 w-3 text-muted-foreground" />
                   </button>
                 </div>
@@ -8286,17 +8324,17 @@ function openExternalUrl(url: string) {
                         </p>
                       </div>
                     </div>
-                    <div v-if="form.db_type === 'duckdb'" class="grid grid-cols-4 items-start gap-4">
+                    <div v-if="form.db_type === 'duckdb' || form.db_type === 'sqlserver'" class="grid grid-cols-4 items-start gap-4">
                       <Label :class="connectionLabelTopClass">{{ t("connection.initScript") }}</Label>
                       <div class="col-span-3 space-y-1">
                         <textarea
                           v-model="form.init_script"
                           class="flex min-h-[76px] w-full rounded-md border border-input bg-transparent px-3 py-2 font-mono text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                          :placeholder="t('connection.initScriptPlaceholder')"
+                          :placeholder="form.db_type === 'sqlserver' ? t('connection.initScriptPlaceholderSqlServer') : t('connection.initScriptPlaceholder')"
                           spellcheck="false"
                         />
                         <p class="text-xs text-muted-foreground">
-                          {{ t("connection.initScriptHint") }}
+                          {{ form.db_type === "sqlserver" ? t("connection.initScriptHintSqlServer") : t("connection.initScriptHint") }}
                         </p>
                       </div>
                     </div>
@@ -9864,6 +9902,14 @@ function openExternalUrl(url: string) {
                       <Input v-model="form.database" class="col-span-3" :placeholder="databasePlaceholder" />
                     </div>
 
+                    <div v-if="form.db_type === 'cnosdb'" class="grid grid-cols-4 items-center gap-4">
+                      <Label :class="connectionLabelSmallClass">{{ t("connection.cnosdbTenant") }}</Label>
+                      <div class="col-span-3 space-y-1">
+                        <Input v-model="cnosdbTenant" :placeholder="CNOSDB_DEFAULT_TENANT" @input="resetTestState" />
+                        <p class="text-xs text-muted-foreground">{{ t("connection.cnosdbTenantHint") }}</p>
+                      </div>
+                    </div>
+
                     <!-- Cloud Spanner: project/instance/database resource path instead of user/password/database -->
                     <template v-if="form.db_type === 'spanner'">
                       <div class="grid grid-cols-4 items-start gap-4">
@@ -11046,6 +11092,7 @@ function openExternalUrl(url: string) {
                     <p class="col-span-3 col-start-2 text-xs leading-5 text-muted-foreground">{{ t("connection.etcdGrpcMaxInboundHint") }}</p>
                   </div>
                 </section>
+                <ConnectionWatermarkSettings v-model="form.watermark" :connection-name="form.name" />
                 <section class="connection-advanced-section grid content-start gap-4 rounded-lg border p-4">
                   <h3 class="text-base font-bold">{{ t("connection.advancedOperationProtection") }}</h3>
                   <div class="grid grid-cols-4 items-center gap-4">
@@ -11478,6 +11525,7 @@ function openExternalUrl(url: string) {
                           <SelectContent>
                             <SelectItem value="dbx_tcp">{{ t("connection.httpTunnelProtocolDbx") }}</SelectItem>
                             <SelectItem v-if="form.db_type === 'mysql'" value="navicat_mysql">{{ t("connection.httpTunnelProtocolNavicat") }}</SelectItem>
+                            <SelectItem v-if="form.db_type === 'mysql'" value="sqlyog_mysql">{{ t("connection.httpTunnelProtocolSqlyog") }}</SelectItem>
                           </SelectContent>
                         </Select>
                       </div>
@@ -11488,7 +11536,7 @@ function openExternalUrl(url: string) {
                         <Input
                           v-model="selectedHttpTunnelLayer!.url"
                           class="w-full min-w-0"
-                          :placeholder="selectedHttpTunnelLayer!.protocol === 'navicat_mysql' ? 'https://example.com/ntunnel_mysql.php' : 'https://dbx.example.com/dbx_tunnel.php'"
+                          :placeholder="selectedHttpTunnelLayer!.protocol === 'navicat_mysql' ? 'https://example.com/ntunnel_mysql.php' : selectedHttpTunnelLayer!.protocol === 'sqlyog_mysql' ? 'https://example.com/SQLyogTunnel.php' : 'https://dbx.example.com/dbx_tunnel.php'"
                           :disabled="selectedHttpTunnelLayer!.enabled === false"
                         />
                       </div>
@@ -11496,7 +11544,10 @@ function openExternalUrl(url: string) {
                     <div v-if="selectedHttpTunnelLayer!.protocol === 'navicat_mysql'" class="col-span-4 min-w-0 text-xs text-muted-foreground">
                       {{ t("connection.httpTunnelNavicatHint") }}
                     </div>
-                    <div v-if="selectedHttpTunnelLayer!.protocol !== 'navicat_mysql'" class="grid min-w-0 grid-cols-4 items-center gap-4">
+                    <div v-if="selectedHttpTunnelLayer!.protocol === 'sqlyog_mysql'" class="col-span-4 min-w-0 text-xs text-muted-foreground">
+                      {{ t("connection.httpTunnelSqlyogHint") }}
+                    </div>
+                    <div v-if="selectedHttpTunnelLayer!.protocol === 'dbx_tcp'" class="grid min-w-0 grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelSmallClass">{{ t("connection.httpTunnelToken") }}</Label>
                       <div class="col-span-3 min-w-0">
                         <PasswordInput v-model="selectedHttpTunnelLayer!.token" class="w-full min-w-0" :placeholder="t('connection.httpTunnelTokenPlaceholder')" :disabled="selectedHttpTunnelLayer!.enabled === false" />

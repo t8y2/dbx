@@ -63,6 +63,7 @@ import { structurePeekPanelId, structurePeekZIndexesByOrder } from "@/lib/editor
 import { createQueryEditorNativeSelectionGuard, parkEditorNativeSelection, type EditorNativeSelectionPark } from "@/lib/editor/queryEditorNativeSelection";
 import SnippetQuickAddDialog from "./SnippetQuickAddDialog.vue";
 import CodeSnapshotDialog from "@/components/codeSnapshot/CodeSnapshotDialog.vue";
+import ClipboardCompareDialog from "./ClipboardCompareDialog.vue";
 import QueryEditorContextMenu, { type QueryEditorContextMenuState, type QueryEditorContextMenuActions } from "./QueryEditorContextMenu.vue";
 
 import { clipboardLineEndings, copyToClipboard, readTextFromClipboard } from "@/lib/common/clipboard";
@@ -133,6 +134,7 @@ import type { ShortcutActionId } from "@/lib/editor/shortcutRegistry";
 import { selectionMatchOccurrences } from "@/lib/editor/codemirrorSelectionMatches";
 
 import { createInsertValueHintsExtension, requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
+import { createConsistentFoldGutter } from "@/lib/editor/codemirrorFoldGutter";
 import { createSqlBlockFoldService, sqlBeginEndMatching } from "@/lib/editor/codemirrorSqlBlockFolding";
 import { focusEditorView } from "@/lib/editor/queryEditorFocus";
 import { createSqlUnknownObjectHighlights, refreshSqlUnknownObjectHighlights } from "@/lib/editor/codemirrorSqlUnknownObjectHighlights";
@@ -329,6 +331,9 @@ const {
   delimitedListSelectedText,
   codeSnapshotOpen,
   codeSnapshotSource,
+  clipboardCompareOpen,
+  clipboardCompareSnapshot,
+  openClipboardCompare,
   openCodeSnapshot,
   openDelimitedListDialog,
   applyDelimitedListResult,
@@ -365,6 +370,8 @@ interface StructurePeekPanelState {
   id: string;
   target: SqlObjectNavigationTarget;
   columns: ColumnInfo[];
+  ddl?: string;
+  minimized?: boolean;
   loading: boolean;
   error: string;
   zIndex: number;
@@ -429,14 +436,19 @@ async function loadStructurePeekColumns(panelId: string, requestId: number, targ
   }
 }
 
-async function openTableStructurePeek(target: SqlObjectNavigationTarget) {
+async function openTableStructurePeek(target: SqlObjectNavigationTarget, preview?: { ddl: string; catalog?: string }) {
   if (!props.connectionId) return;
   const database = target.database || props.database || "";
   const schema = target.schema ?? props.schema ?? "";
-  const id = structurePeekPanelId(props.connectionId, database, schema, target.name, props.catalog);
+  const id = preview ? JSON.stringify([props.connectionId, preview.catalog ?? "", database, schema, target.name]) : structurePeekPanelId(props.connectionId, database, schema, target.name, props.catalog);
   const existing = structurePeekPanels.value.find((item) => item.id === id);
   if (existing) {
     bringStructurePeekToFront(existing.id);
+    if (preview) {
+      existing.ddl = preview.ddl;
+      existing.minimized = false;
+      return;
+    }
     // Retry when a previous open left the panel in an error state.
     if (existing.error && !existing.loading) {
       const requestId = ++structurePeekRequestSeq;
@@ -455,7 +467,8 @@ async function openTableStructurePeek(target: SqlObjectNavigationTarget) {
     id,
     target: { ...target, database, schema: schema || target.schema },
     columns: [],
-    loading: true,
+    ddl: preview?.ddl,
+    loading: !preview,
     error: "",
     zIndex: 0,
     cascadeIndex,
@@ -463,7 +476,7 @@ async function openTableStructurePeek(target: SqlObjectNavigationTarget) {
   };
   structurePeekPanels.value = [...structurePeekPanels.value, panel];
   restackStructurePeekPanels();
-  await loadStructurePeekColumns(id, requestId, panel.target, database, schema);
+  if (!preview) await loadStructurePeekColumns(id, requestId, panel.target, database, schema);
 }
 
 function syncQueryEditorInsertContext(currentView: EditorViewType | null = view.value) {
@@ -621,8 +634,21 @@ const {
   requestInsertValueHintTableColumns,
   refreshCompletionCache,
 } = completionMetadata;
-const hoverContent = createQueryEditorHoverContent({ isDark, t, toast });
-const { resolveSqlHoverTooltip } = useQueryEditorHover({ props, contextMenuOpen, settingsStore, connectionStore, metadata: completionMetadata, createHoverDom: hoverContent.createHoverDom, semanticCompletionEnabled: SEMANTIC_SQL_COMPLETION_ENABLED, maxCompletionTables: MAX_COMPLETION_TABLES });
+const hoverContent = createQueryEditorHoverContent({ isDark, t, toast, editorFontSize: liveFontSize });
+const { resolveSqlHoverTooltip } = useQueryEditorHover({
+  props,
+  contextMenuOpen,
+  settingsStore,
+  connectionStore,
+  metadata: completionMetadata,
+  createHoverDom: hoverContent.createHoverDom,
+  pinTablePreview: (target, preview) => {
+    void openTableStructurePeek(target, preview);
+    dismissHoverTooltip();
+  },
+  semanticCompletionEnabled: SEMANTIC_SQL_COMPLETION_ENABLED,
+  maxCompletionTables: MAX_COMPLETION_TABLES,
+});
 const pointerInteractions = useQueryEditorPointer({ props, clearTableNavigationHover: () => clearTableNavigationHover(), emit });
 const { registerEditorScrollbarPointerGuard, registerEditorNativeSelectionDragGuard, registerEditorNativeSelectionScrollGuard, startEditorSelectionDrag } = pointerInteractions;
 const tableDrop = useQueryEditorTableDrop({ props, view, editorRef, settingsStore });
@@ -1428,6 +1454,7 @@ const contextMenuActions: QueryEditorContextMenuActions = {
   selectAllSqlFromContextMenu,
   emitContextObjectAction,
   openCodeSnapshot,
+  openClipboardCompare,
   openSnippetQuickAddDialog,
   sendSelectionToAi: () => {
     if (selectedSql.value.trim()) emit("sendSelectionToAi", selectedSql.value);
@@ -2195,7 +2222,7 @@ const completion = useQueryEditorCompletion({
     },
   },
 });
-const { triggerSqlCompletion, shouldTriggerSqlCompletionForPosition, scheduleSqlCompletionStart, consumeSqlCompletionAutoStartSuppression, scheduleDeferredCompletionTrigger, clearDeferredCompletionTrigger } = completion;
+const { triggerSqlCompletion, shouldTriggerSqlCompletionForPosition, consumeSqlCompletionAutoStartSuppression, scheduleDeferredCompletionTrigger, clearDeferredCompletionTrigger } = completion;
 
 const { editorIndentUnit, handleTab, handleEnter, acceptCompletionOrNextSnippetField, handleSpace, clearPendingCompletionEnter, clearPendingCompletionTab } = useQueryEditorCompletionKeys({
   props,
@@ -2218,7 +2245,7 @@ function isEditorComposing(currentView: EditorViewType): boolean {
   return currentView.compositionStarted || currentView.composing;
 }
 
-async function flushImeComposition() {
+function flushImeComposition() {
   const currentView = view.value;
   if (!currentView || !pendingImeModelEmit) return;
   pendingImeModelEmit = false;
@@ -2230,12 +2257,7 @@ async function flushImeComposition() {
   emit("selectionChange", selectedSqlFromView(currentView));
   emit("cursorChange", currentView.state.selection.main.head);
   documentState.recordSelection(currentView);
-  const fullDoc = currentView.state.doc.toString();
-  const position = currentView.state.selection.main.head;
-  if (await shouldTriggerSqlCompletionForPosition(fullDoc, position)) {
-    if (view.value !== currentView || currentView.state.selection.main.head !== position || isEditorComposing(currentView)) return;
-    scheduleSqlCompletionStart(currentView);
-  }
+  scheduleDeferredCompletionTrigger(currentView);
 }
 
 function defaultKeymapExtension() {
@@ -2272,7 +2294,6 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
       history,
       historyKeymap,
       bracketMatching,
-      foldGutter,
       indentOnInput,
       syntaxHighlighting,
       defaultHighlightStyle,
@@ -2376,16 +2397,13 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
         keepGuttersAttachedDuringSync(ViewPlugin),
         highlightSpecialChars(),
         initializedRuntime.historyResetComp.of(history()),
-        foldGutter({
-          foldingChanged: (update) => update.transactions.some((transaction) => transaction.effects.some((effect) => !!codeMirrorRuntime.statementBoundariesRefreshEffect && effect.is(codeMirrorRuntime.statementBoundariesRefreshEffect))),
-          markerDOM(open: boolean) {
-            const span = document.createElement("span");
-            span.className = "cm-foldMarker-svg";
-            span.innerHTML = open
-              ? '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M4.5 6.5l3.5 3.5 3.5-3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-              : '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none"><path d="M6.5 4.5l3.5 3.5-3.5 3.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-            return span;
+        createConsistentFoldGutter({
+          markerLabels: {
+            fold: () => t("editor.contextMenu.toggleFold"),
+            unfold: () => t("editor.contextMenu.toggleFold"),
           },
+          foldingChanged: (update) => update.transactions.some((transaction) => transaction.effects.some((effect) => !!codeMirrorRuntime.statementBoundariesRefreshEffect && effect.is(codeMirrorRuntime.statementBoundariesRefreshEffect))),
+          foldRangeEndingAtLine: statementBoundaries.foldRangeEndingAtLine,
         }),
         createSqlBlockFoldService(() => props.databaseType, statementBoundaries.foldRangeForState),
         drawSelection(),
@@ -2482,6 +2500,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
               run: createQueryEditorEscapeHandler({
                 clearBatchSelection: clearBatchColumnSelectionSession,
                 cancelPendingAcceptance: () => {
+                  clearDeferredCompletionTrigger();
                   clearPendingCompletionEnter();
                   clearPendingCompletionTab();
                 },
@@ -2592,6 +2611,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
             return insertDroppedTableReference(currentView, event);
           },
           blur(_event, currentView) {
+            clearDeferredCompletionTrigger();
             imeCompositionActive = false;
             imeCompositionRecovered = false;
             // Focus moving to the sidebar or toolbar is when the tab's selection is read (locate at cursor).
@@ -3397,7 +3417,7 @@ defineExpose({
         <div
           ref="editorRef"
           data-query-editor-root
-          class="h-full w-full overflow-hidden"
+          class="absolute inset-0 overflow-hidden"
           @contextmenu="
             (e: MouseEvent) => {
               if (view) {
@@ -3418,6 +3438,9 @@ defineExpose({
     <TableStructurePeekDialog
       v-for="panel in structurePeekPanels"
       :key="panel.id"
+      v-model:minimized="panel.minimized"
+      :ddl="panel.ddl"
+      :insert-enabled="!panel.ddl"
       :table-name="panel.target.name"
       :schema="panel.target.schema"
       :columns="panel.columns"
@@ -3431,6 +3454,7 @@ defineExpose({
     />
     <SnippetQuickAddDialog v-model:open="snippetQuickAddOpen" :prefill-body="snippetQuickAddPrefillBody" />
     <CodeSnapshotDialog v-model:open="codeSnapshotOpen" :source="codeSnapshotSource" />
+    <ClipboardCompareDialog v-model:open="clipboardCompareOpen" :snapshot="clipboardCompareSnapshot" />
     <QueryEditorIntentionPopup :state="intentionPopup" @close="closeIntentionPopup" @confirm="executeIntentionAction" @select="intentionPopup && (intentionPopup.selectedIndex = $event)" />
   </div>
 </template>
@@ -3440,7 +3464,14 @@ defineExpose({
   /* The host supplies both dimensions. Keep viewport DOM changes from
      invalidating intrinsic sizes throughout the surrounding flex layout;
      WebKit otherwise spends a frame recomputing it on each viewport change.
-     Leave paint uncontained so editor overlays retain their overflow. */
+     Leave paint uncontained so editor overlays retain their overflow.
+
+     The host itself is out of flow (`absolute inset-0` in the template), which
+     `contain` alone does not achieve: while it was a percentage-sized flex
+     child, every selection change made Selection.collapse force a synchronous
+     layout of the whole app (about 10 ms in WKWebView, even for a 200-line
+     document). An out-of-flow host with definite insets is a layout boundary,
+     which brings that to about 1 ms. */
   contain: size layout style;
 }
 

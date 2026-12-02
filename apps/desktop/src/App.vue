@@ -80,8 +80,10 @@ import { disposeAllSqlServerActivityTraces } from "@/lib/sqlserver/sqlServerActi
 import { useVisibilityChange } from "@/composables/useVisibilityChange";
 import { useExternalSqlFileChanges } from "@/composables/useExternalSqlFileChanges";
 import { useWebDavAutoUpload } from "@/composables/useWebDavAutoUpload";
+import { useS3AutoUpload } from "@/composables/useS3AutoUpload";
 import { useSnippetAutoUpload } from "@/composables/useSnippetAutoUpload";
 import { readSyncMethod, readWebDavAutoUploadConfig, readWebDavBackupSelection, recordWebDavSyncSuccess, writeWebDavLastUploadAt, webDavSyncTarget } from "@/lib/webdav/webdavAutoUploadConfig";
+import { readS3AutoUploadConfig, readS3BackupSelection, recordS3SyncSuccess, s3SyncTarget, writeS3LastUploadAt } from "@/lib/s3/s3AutoUploadConfig";
 import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
 import { appShellMinSizeStyleForScale, shouldDrawDesktopWindowFrame, shouldDrawLinuxFloatingFrame, useWindowControls } from "@/composables/useWindowControls";
 import { createOpenTabsRestorationBarrier, initializeDesktopOpenTabs, initializeOpenTabs, type OpenTabsRestorationBarrier } from "@/lib/app/openTabsStartup";
@@ -101,6 +103,7 @@ import {
   isSqlObjectNavigationRoutineType,
   normalizeOracleNavigationTarget,
   sqlObjectNavigationContextTarget,
+  sqlObjectNavigationPackageMember,
   sqlObjectNavigationSourceKind,
   sqlObjectNavigationSourceName,
   sqlObjectNavigationSourceSchema,
@@ -125,7 +128,7 @@ import { openQueryResultArchiveFile } from "@/lib/query/queryResultArchiveFile";
 import { rememberExternalSqlFileTarget, resolveExternalSqlFileTarget, resolveExternalSqlFileTargetForActiveTab, unassociatedExternalSqlFileTarget } from "@/lib/sql/externalSqlFileTarget";
 import { defaultSavedQueryFileName, externalSqlFileOpenErrorMessage, externalSqlEditorMaxBytes, isSqlFilePath, isSqlOrScriptFilePath, queryTabExternalFilePath, sqlFileTitleFromPath } from "@/lib/sql/sqlFileOpen";
 
-import type { ConnectionConfig, DatabaseType, ObjectBrowserFilter, ObjectSourceKind, QueryTab, TableInfoTab, TabOutputView, TreeNode } from "@/types/database";
+import type { ConnectionConfig, DatabaseType, ObjectBrowserFilter, ObjectSourceKind, PackageMemberFocus, QueryTab, TableInfoTab, TabOutputView, TreeNode } from "@/types/database";
 import { OPEN_PLUGIN_SETTINGS, type PluginCenterFocus } from "@/lib/plugins/pluginCenterNavigation";
 import { parsePluginInstallDeepLink } from "@/lib/plugins/pluginInstallDeepLink";
 import { createFrontendPluginRegistry, pluginConnectionProviderDefaultPort } from "@/lib/plugins/frontendPlugin";
@@ -368,6 +371,7 @@ const {
   showUpdateDialog,
   isDownloadingUpdate,
   downloadProgress,
+  downloadVersion,
   updateDownloaded,
   updateDownloadedVersion,
   isInstallingUpdate,
@@ -654,6 +658,7 @@ const queryEditorObjectSourceTarget = ref<{
   initialEditing: boolean;
   signature?: string;
   relationName?: string;
+  focusMember?: PackageMemberFocus;
 } | null>(null);
 const showSaveSqlDialog = ref(false);
 const saveSqlDialogTabId = ref<string | null>(null);
@@ -1486,6 +1491,7 @@ const { showCloseActionPrompt, isQuitPrepared, cancelAppQuit, chooseQuit, choose
 });
 useVisibilityChange();
 useWebDavAutoUpload();
+useS3AutoUpload();
 useSnippetAutoUpload();
 useScheduledDatabaseBackups({ scheduler: true });
 
@@ -1516,37 +1522,60 @@ function openSettings(initialTab = "appearance", initialSection?: string) {
   activateSettingsPage();
 }
 
-async function openImmediateSync() {
-  const syncMethod = readSyncMethod();
-  if (syncMethod !== "webdav") {
-    openSettings("sync", syncMethod === "snippet" ? "sync-snippet" : "sync-local");
-    return;
-  }
-  const autoUploadConfig = readWebDavAutoUploadConfig();
-  if (!autoUploadConfig.webDavConfig) {
-    openSettings("sync", "sync-webdav");
-    return;
-  }
-  const webDavConfig = autoUploadConfig.webDavConfig;
+async function runImmediateFileSnapshotUpload(upload: (includeSecrets: boolean) => Promise<string>) {
   if (immediateSyncing.value) return;
   immediateSyncing.value = true;
   await nextTick();
 
   try {
     const secretsStatus = await api.webdavSyncSecretsStatus();
-    const selection = readWebDavBackupSelection();
-    const includeSecrets = Boolean((selection?.includeSecrets ?? secretsStatus.enabled) && secretsStatus.enabled && secretsStatus.hasSavedPassphrase);
-    const summary = await api.webdavSyncUpload(webDavConfig, settingsStore.editorSettings, undefined, includeSecrets, selection);
-    recordWebDavSyncSuccess(webDavConfig);
-    const currentConfig = readWebDavAutoUploadConfig();
-    const isCurrent = Boolean(currentConfig.enabled && currentConfig.webDavConfig && webDavSyncTarget(currentConfig.webDavConfig) === webDavSyncTarget(webDavConfig));
-    writeWebDavLastUploadAt(webDavConfig, Date.now(), isCurrent);
-    toast(t("settings.syncUploadSuccess", { bytes: summary.bytes, path: summary.remotePath }), 3000);
+    toast(await upload(secretsStatus.enabled && secretsStatus.hasSavedPassphrase), 3000);
   } catch (error: any) {
     toast(error?.message || String(error), 5000);
   } finally {
     immediateSyncing.value = false;
   }
+}
+
+async function openImmediateSync() {
+  const syncMethod = readSyncMethod();
+  if (syncMethod === "snippet" || syncMethod === "local") {
+    openSettings("sync", syncMethod === "snippet" ? "sync-snippet" : "sync-local");
+    return;
+  }
+  if (syncMethod === "s3") {
+    const s3Config = readS3AutoUploadConfig().s3Config;
+    if (!s3Config) {
+      openSettings("sync", "sync-s3");
+      return;
+    }
+    await runImmediateFileSnapshotUpload(async (secretsAvailable) => {
+      const selection = readS3BackupSelection();
+      const includeSecrets = Boolean((selection?.includeSecrets ?? secretsAvailable) && secretsAvailable);
+      const summary = await api.s3SyncUpload(s3Config, settingsStore.editorSettings, undefined, includeSecrets, selection);
+      recordS3SyncSuccess(s3Config);
+      const currentConfig = readS3AutoUploadConfig();
+      const isCurrent = Boolean(currentConfig.enabled && currentConfig.s3Config && s3SyncTarget(currentConfig.s3Config) === s3SyncTarget(s3Config));
+      writeS3LastUploadAt(s3Config, Date.now(), isCurrent);
+      return t("settings.syncS3UploadSuccess", { bytes: summary.bytes, bucket: summary.bucket, key: summary.objectKey });
+    });
+    return;
+  }
+  const webDavConfig = readWebDavAutoUploadConfig().webDavConfig;
+  if (!webDavConfig) {
+    openSettings("sync", "sync-webdav");
+    return;
+  }
+  await runImmediateFileSnapshotUpload(async (secretsAvailable) => {
+    const selection = readWebDavBackupSelection();
+    const includeSecrets = Boolean((selection?.includeSecrets ?? secretsAvailable) && secretsAvailable);
+    const summary = await api.webdavSyncUpload(webDavConfig, settingsStore.editorSettings, undefined, includeSecrets, selection);
+    recordWebDavSyncSuccess(webDavConfig);
+    const currentConfig = readWebDavAutoUploadConfig();
+    const isCurrent = Boolean(currentConfig.enabled && currentConfig.webDavConfig && webDavSyncTarget(currentConfig.webDavConfig) === webDavSyncTarget(webDavConfig));
+    writeWebDavLastUploadAt(webDavConfig, Date.now(), isCurrent);
+    return t("settings.syncUploadSuccess", { bytes: summary.bytes, path: summary.remotePath });
+  });
 }
 
 type MainContentSurface = "query" | "settings" | "driverStore" | "pluginCenter";
@@ -3790,6 +3819,11 @@ function onOpenDependencyObject(context: ObjectDependencyTarget, target: SqlObje
   return onClickTable(target, context);
 }
 
+function objectSourceTabTitle(name: string, objectType: ObjectSourceKind, signature?: string): string {
+  const title = `Source - ${name}`;
+  return objectType === "PROCEDURE" && signature ? `${title}(${signature})` : title;
+}
+
 function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: boolean, context?: SqlObjectNavigationContext) {
   const provisionalTarget = tableTargetFromActiveTab(table, context);
   if (!provisionalTarget) return;
@@ -3801,6 +3835,10 @@ function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: bo
   if (!target || !objectType) return;
   const sourceName = sqlObjectNavigationSourceName(navigation);
   const sourceSchema = sqlObjectNavigationSourceSchema(navigation, target.schema || target.database);
+  // `PKG.MEMBER` 打开的是整个包体，成员身份只用来定位光标：它不属于包体的取源
+  // 身份，混进去会让后端按重载去匹配一个不存在的独立子程序。
+  const focusMember = sqlObjectNavigationPackageMember(navigation);
+  const sourceSignature = focusMember ? undefined : navigation.signature;
   try {
     // Keep the editor navigation path aligned with the sidebar: create a visible
     // pending tab first, then let the store own connection/source loading.
@@ -3808,11 +3846,12 @@ function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: bo
       queryStore.openObjectSourceTabPending({
         connectionId: target.connectionId,
         database: target.database,
-        title: `Source - ${sourceName}`,
+        title: objectSourceTabTitle(sourceName, objectType, sourceSignature),
         schema: sourceSchema || target.database,
         catalog: target.catalog,
         initialEditing,
-        request: { name: sourceName, objectType, signature: navigation.signature },
+        request: { name: sourceName, objectType, signature: sourceSignature },
+        ...(focusMember ? { focusMember } : {}),
       });
       return;
     }
@@ -3827,7 +3866,8 @@ function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: bo
       name: sourceName,
       objectType,
       initialEditing,
-      signature: navigation.signature,
+      signature: sourceSignature,
+      ...(focusMember ? { focusMember } : {}),
     };
     showQueryEditorObjectSourceDialog.value = true;
   } catch (e: any) {
@@ -4507,7 +4547,7 @@ async function handleQuickOpenSelect(item: any) {
       if (!databaseType) throw new Error("Connection type is unavailable.");
       const objectName = item.objectName || item.tableName;
       if (isOracleFamilyTypeSource(databaseType, objectType)) {
-        queryStore.openObjectSourceTabPending({ connectionId: item.connectionId, database: item.database, schema, title: `Source - ${objectName}`, initialEditing: false, request: { name: objectName, objectType, signature: item.signature } });
+        queryStore.openObjectSourceTabPending({ connectionId: item.connectionId, database: item.database, schema, title: objectSourceTabTitle(objectName, objectType, item.signature), initialEditing: false, request: { name: objectName, objectType, signature: item.signature } });
         return;
       }
       const { editableSource, objectType: resolvedType } = await loadEditableObjectSourceForEditor(api.getObjectSource, buildEditableObjectSource, {
@@ -4521,6 +4561,17 @@ async function handleQuickOpenSelect(item: any) {
         signature: item.signature,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(item.connectionId),
       });
+      if (resolvedType === "PROCEDURE" && item.signature) {
+        queryStore.openObjectSourceTab({
+          connectionId: item.connectionId,
+          database: item.database,
+          schema,
+          title: objectSourceTabTitle(objectName, resolvedType, item.signature),
+          sql: editableSource,
+          objectSource: { schema, name: objectName, objectType: resolvedType, signature: item.signature },
+        });
+        return;
+      }
       const tabId = queryStore.createTab(item.connectionId, item.database, `Source - ${objectName}`, "query", undefined, undefined, undefined, { sourceView: true });
       queryStore.updateSql(tabId, editableSource);
       if (item.type !== "sequence" && item.type !== "trigger" && item.type !== "event" && item.type !== "type" && item.type !== "type-body") {
@@ -5735,7 +5786,7 @@ onUnmounted(() => {
 
 <template>
   <LoginPage v-if="setupRequired || (needsAuth && !authenticated)" :setup-mode="setupRequired" @authenticated="onLoginSuccess" />
-  <div v-show="!setupRequired && (!needsAuth || authenticated)" class="dbx-app-root fixed inset-0 h-screen w-screen overflow-hidden">
+  <div v-show="!setupRequired && (!needsAuth || authenticated)" class="dbx-app-root absolute isolate inset-0 h-screen w-screen overflow-hidden">
     <div v-if="appBackgroundActive && appBackgroundObjectUrl" data-app-background class="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
       <div class="h-full w-full" :style="appBackgroundImageStyle"></div>
     </div>
@@ -6316,6 +6367,7 @@ onUnmounted(() => {
           :update-download-source="settingsStore.editorSettings.updateDownloadSource"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
+          :download-version="downloadVersion"
           :update-downloaded="updateDownloaded"
           :update-downloaded-version="updateDownloadedVersion"
           :is-preparing-update="isPreparingUpdate"
@@ -6484,6 +6536,7 @@ onUnmounted(() => {
         :relation-name="queryEditorObjectSourceTarget.relationName"
         :object-type="queryEditorObjectSourceTarget.objectType"
         :initial-editing="queryEditorObjectSourceTarget.initialEditing"
+        :focus-member="queryEditorObjectSourceTarget.focusMember"
         :database-type="queryEditorObjectSourceDatabaseType"
         :dialect="queryEditorObjectSourceDialect"
         :format-dialect="queryEditorObjectSourceFormatDialect"

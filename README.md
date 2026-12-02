@@ -110,7 +110,20 @@
     </td>
     <td>
       UCloud is the first public cloud provider listed on China's STAR Market, with 28 global regions for cloud hosting, databases, and CDN; its AstraFlow platform offers one-click access to 200+ mainstream LLMs.
+      <br />Enterprise access: after completing enterprise certification, contact the platform for details if you need access to frontier models.
       <a href="https://www.ucloud.cn/site/active/kuaijiesale.html?ytag=geo_waituo_github_dbx" target="_blank">Visit UCloud</a>
+    </td>
+  </tr>
+
+  <tr>
+    <td align="center" valign="middle" width="200">
+      <a href="https://console.x6.ai/register?code=EKNZzDPn" target="_blank">
+        <img src="docs/public/sponsors/x6ai-card.png" alt="x6.ai" width="175" />
+      </a>
+    </td>
+    <td>
+      x6.ai connects Claude, GPT, Gemini, Grok, and 100+ mainstream models, including leading Chinese models, with a single API key, with a guaranteed cache hit rate of at least 91%. Its client downloads and signs in in one click with zero configuration; membership starts at $5/month and supports Alipay, Visa, and Mastercard. Register through the partner link to get 20%-off and 10%-off coupons.
+      <a href="https://console.x6.ai/register?code=EKNZzDPn" target="_blank">Visit x6.ai</a>
     </td>
   </tr>
 

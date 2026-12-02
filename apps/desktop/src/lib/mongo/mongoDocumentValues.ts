@@ -81,7 +81,7 @@ function mongoExtendedJsonDateValue(value: unknown): string | number | undefined
   return Object.keys(canonical).length === 1 && typeof canonical.$numberLong === "string" ? canonical.$numberLong : undefined;
 }
 
-export function mongoDocumentGridColumnTypes(documents: readonly Record<string, unknown>[], columns: readonly string[]): string[] {
+export function mongoDocumentGridColumnTypes(documents: readonly Record<string, unknown>[], columns: readonly string[], mode: "all" | "datesOnly" = "all"): string[] {
   return columns.map((column) => {
     let inferredType: string | undefined;
     for (const document of documents) {
@@ -92,6 +92,7 @@ export function mongoDocumentGridColumnTypes(documents: readonly Record<string, 
         inferredType = "datetime";
         continue;
       }
+      if (mode === "datesOnly") return "";
       const numericType = mongoDocumentNumericValueType(value);
       if (!numericType || inferredType === "datetime") return "";
       inferredType = inferredType && inferredType !== numericType ? "number" : numericType;
@@ -342,14 +343,20 @@ function formatMongoDocumentGridJson(json: string, formatter: ColumnFormatterCon
   return mongoDocumentDisplayText(value);
 }
 
+// Cells in the same date column share a timezone. Cache only the latest validation.
+let lastDisplayTimeZone: { name: string; valid: boolean } | undefined;
+
 function validMongoDisplayTimeZone(timeZone: string | undefined): boolean {
   if (!timeZone) return true;
+  if (lastDisplayTimeZone?.name === timeZone) return lastDisplayTimeZone.valid;
+  let valid = true;
   try {
-    new Intl.DateTimeFormat("en", { timeZone }).format(0);
-    return true;
+    new Intl.DateTimeFormat("en", { timeZone });
   } catch {
-    return false;
+    valid = false;
   }
+  lastDisplayTimeZone = { name: timeZone, valid };
+  return valid;
 }
 
 function formatMongoDocumentDates(value: unknown, formatter: MongoDateTimeFormatter): { value: unknown; changed: boolean } {

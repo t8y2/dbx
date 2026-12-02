@@ -3411,6 +3411,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "Очистите поиск, чтобы изменить порядок столбцов.",
     searchColumns: "Поиск столбцов...",
     dragColumnToReorder: "Перетащите заголовок столбца для изменения порядка",
+    selectAllColumns: "Выбрать все",
+    selectAllMatchedColumns: "Выбрать совпадения",
     invertColumnVisibility: "Инвертировать",
     resetColumnOrder: "Сбросить порядок",
     confirmColumnHeaderReorder: "Подтверждать после перетаскивания заголовка",

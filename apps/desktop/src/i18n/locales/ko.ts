@@ -3294,6 +3294,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "컬럼 순서를 변경하려면 검색을 지우세요.",
     searchColumns: "컬럼 검색...",
     dragColumnToReorder: "컬럼 머리글을 드래그하여 순서 변경",
+    selectAllColumns: "모두 선택",
+    selectAllMatchedColumns: "일치 항목 선택",
     invertColumnVisibility: "반전",
     resetColumnOrder: "순서 초기화",
     confirmColumnHeaderReorder: "열 머리글을 끈 후 저장 확인",

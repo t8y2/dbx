@@ -2807,9 +2807,10 @@ const {
   isColumnVisible,
   toggleColumnVisibility,
   hideColumns: hideColumnsInLayout,
+  showColumns: showColumnsInLayout,
   showAllColumns: showAllColumnsInLayout,
   showOnlyColumns: showOnlyColumnsInLayout,
-  invertColumnVisibility,
+  invertColumnVisibility: invertColumnVisibilityInLayout,
   showColumn,
   persistColumnOrder,
   previewColumnOrder,
@@ -3416,6 +3417,16 @@ function hideSelectedColumns() {
   hideColumns(actualColumnIndexes);
 }
 
+function showColumns(columnIndexes: number[]) {
+  if (columnIndexes.length === 0) return;
+  applyColumnOrderChange(() => showColumnsInLayout(columnIndexes));
+  clearCellSelection();
+  void nextTick(() => {
+    scheduleColumnLayoutRefresh();
+    clampGridHorizontalScroll();
+  });
+}
+
 function showAllColumns() {
   applyColumnOrderChange(showAllColumnsInLayout);
   void nextTick(scheduleColumnLayoutRefresh);
@@ -3424,6 +3435,17 @@ function showAllColumns() {
 function showOnlyColumns(columnIndexes: number[]) {
   if (columnIndexes.length === 0) return;
   applyColumnOrderChange(() => showOnlyColumnsInLayout(columnIndexes));
+  clearCellSelection();
+  void nextTick(() => {
+    scheduleColumnLayoutRefresh();
+    clampGridHorizontalScroll();
+  });
+}
+
+// 反选会改变可见列集合，必须与批量隐藏走同一套选择重映射 + 刷新收敛管线。
+function invertColumnVisibility(columnIndexes?: number[]) {
+  if (columnIndexes !== undefined && columnIndexes.length === 0) return;
+  applyColumnOrderChange(() => invertColumnVisibilityInLayout(columnIndexes));
   clearCellSelection();
   void nextTick(() => {
     scheduleColumnLayoutRefresh();
@@ -15711,6 +15733,7 @@ defineExpose({
   isColumnVisible,
   toggleColumnVisibility,
   hideColumns,
+  showColumns,
   showAllColumns,
   showOnlyColumns,
   invertColumnVisibility,

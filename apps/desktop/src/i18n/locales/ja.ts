@@ -3448,6 +3448,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "列の順序を変更するには検索をクリアしてください。",
     searchColumns: "列を検索...",
     dragColumnToReorder: "列ヘッダーをドラッグして並べ替え",
+    selectAllColumns: "すべて選択",
+    selectAllMatchedColumns: "一致する項目を選択",
     invertColumnVisibility: "反転",
     resetColumnOrder: "順序をリセット",
     confirmColumnHeaderReorder: "列見出しをドラッグした後に保存を確認",

@@ -3563,6 +3563,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "ล้างการค้นหาเพื่อจัดลำดับคอลัมน์ใหม่",
     searchColumns: "ค้นหาคอลัมน์...",
     dragColumnToReorder: "ลากส่วนหัวคอลัมน์เพื่อจัดลำดับใหม่",
+    selectAllColumns: "เลือกทั้งหมด",
+    selectAllMatchedColumns: "เลือกที่ตรงกัน",
     invertColumnVisibility: "กลับด้าน",
     resetColumnOrder: "รีเซ็ตลำดับ",
     confirmColumnHeaderReorder: "ยืนยันหลังจากลากหัวคอลัมน์",

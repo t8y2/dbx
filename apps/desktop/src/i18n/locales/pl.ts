@@ -2738,6 +2738,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "Wyczyść wyszukiwanie, aby zmienić kolejność kolumn.",
     searchColumns: "Szukaj kolumn...",
     dragColumnToReorder: "Przeciągnij nagłówek kolumny, aby zmienić kolejność",
+    selectAllColumns: "Zaznacz wszystko",
+    selectAllMatchedColumns: "Zaznacz pasujące",
     invertColumnVisibility: "Odwróć widoczność",
     resetColumnOrder: "Przywróć kolejność",
     confirmColumnHeaderReorder: "Potwierdzaj po przeciągnięciu nagłówka",

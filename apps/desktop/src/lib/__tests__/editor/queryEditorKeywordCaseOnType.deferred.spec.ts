@@ -7,6 +7,8 @@ import { mySQL } from "@codemirror/legacy-modes/mode/sql";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferredKeywordCaseQueue, createQueryEditorKeywordCaseOnTypeFilter, deferredKeywordReplacement, type PendingKeywordCase } from "@/lib/editor/queryEditorKeywordCaseOnType";
 import type { SqlFormatterEngine } from "@/lib/sql/layout/internals";
+import type { SqlKeywordCaseMode } from "@/lib/sql/sqlKeywordCase";
+import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 
 // Controls the engine import timing so "typed before the preload resolved" is
 // reproducible. The real engine is still used as the resolved value; only its
@@ -32,6 +34,12 @@ vi.mock("@/lib/sql/layout/internals", async (importOriginal) => {
 });
 
 const pendingSelect = { word: "select", wordFrom: 0, wordEnd: 6, trigger: " ", dialect: "mysql", databaseType: "mysql", mode: "upper" } satisfies PendingKeywordCase;
+
+/** The pending entry a trigger on the trailing `word ` (space already in `doc`) would capture. */
+function pendingFor(doc: string, word = "select", mode: SqlKeywordCaseMode = "upper"): PendingKeywordCase {
+  const wordFrom = doc.lastIndexOf(word);
+  return { word, wordFrom, wordEnd: wordFrom + word.length, trigger: " ", dialect: "mysql", databaseType: "mysql", mode };
+}
 
 function createView(pendings: PendingKeywordCase[]) {
   return new EditorView({
@@ -132,11 +140,25 @@ describe("typing-time keyword case while the preload is still pending", () => {
     expect(deferredKeywordReplacement(EditorState.create({ doc: "select " }), pendingSelect)).toEqual({ from: 0, to: 6, insert: "SELECT" });
   });
 
+  it("re-checks the qualifier guard against the live document", async () => {
+    gate.current = (await gate.loadReal!()) as SqlFormatterEngine | null;
+
+    // SQL allows whitespace around a qualifier dot, and the lexer still calls
+    // the segment after it a keyword, so the guard must look past whitespace.
+    for (const doc of ["t.select ", "t .select ", "t. select ", "t . select ", "db . select ", "t .\n  select "]) {
+      expect(deferredKeywordReplacement(EditorState.create({ doc }), pendingFor(doc))).toBeNull();
+    }
+    // A dot after the typed trigger: the space was inserted inside `end.col`.
+    expect(deferredKeywordReplacement(EditorState.create({ doc: "end .col" }), pendingFor("end ", "end"))).toBeNull();
+  });
+
   it("queue applies on resolution and cancelAll drops an in-flight entry", async () => {
     gate.current = (await gate.loadReal!()) as SqlFormatterEngine | null;
     const dispatched: unknown[] = [];
     const queue = createDeferredKeywordCaseQueue({
       isEnabled: () => true,
+      keywordCase: () => "upper",
+      dialect: () => "mysql",
       getState: () => EditorState.create({ doc: "select " }),
       dispatch: (replacement) => dispatched.push(replacement),
     });
@@ -148,6 +170,36 @@ describe("typing-time keyword case while the preload is still pending", () => {
     dispatched.length = 0;
     queue.enqueue(pendingSelect);
     queue.cancelAll();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dispatched).toEqual([]);
+  });
+
+  it("drops a queued entry when the preference changed while the import was pending", async () => {
+    const realEngine = (await gate.loadReal!()) as SqlFormatterEngine | null;
+    gate.current = realEngine;
+    gate.resolve?.(realEngine);
+    const dispatched: unknown[] = [];
+    let mode: SqlKeywordCaseMode | "preserve" = "upper";
+    let dialect: SqlFormatDialect = "mysql";
+    const queue = createDeferredKeywordCaseQueue({
+      isEnabled: () => true,
+      keywordCase: () => mode,
+      dialect: () => dialect,
+      getState: () => EditorState.create({ doc: "select " }),
+      dispatch: (replacement) => dispatched.push(replacement),
+    });
+
+    // The entry captured upper/mysql; the live setting no longer matches it.
+    mode = "lower";
+    queue.enqueue(pendingSelect);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dispatched).toEqual([]);
+
+    mode = "upper";
+    dialect = "postgresql";
+    queue.enqueue(pendingSelect);
     await Promise.resolve();
     await Promise.resolve();
     expect(dispatched).toEqual([]);

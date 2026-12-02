@@ -102,6 +102,37 @@ describe("queryEditorKeywordCaseOnType", () => {
     expect(typeText(createState("select"), ".").doc.toString()).toBe("select.");
   });
 
+  it("does not convert a qualified segment separated from the dot by whitespace", () => {
+    // SQL allows whitespace around a qualifier dot, and sql-formatter's lexer
+    // still classifies the segment after it as a keyword (RESERVED_SELECT).
+    expect(typeText(createState("t .select"), " ").doc.toString()).toBe("t .select ");
+    expect(typeText(createState("t. select"), " ").doc.toString()).toBe("t. select ");
+    expect(typeText(createState("t . select"), " ").doc.toString()).toBe("t . select ");
+    expect(typeText(createState("db . select"), " ").doc.toString()).toBe("db . select ");
+    expect(typeText(createState("t .\n  select"), " ").doc.toString()).toBe("t .\n  select ");
+    // The newline command inserts the break and the indent in one edit.
+    expect(typeText(createState("t.\nselect"), "\n  ").doc.toString()).toBe("t.\nselect\n  ");
+  });
+
+  it("honors the whitespace-separated qualifier guard in lower mode", () => {
+    expect(typeText(createState("t . SELECT", { keywordCase: () => "lower" }), " ").doc.toString()).toBe("t . SELECT ");
+  });
+
+  it("does not convert a qualifier when the dot already follows the word", () => {
+    // Editing an existing `end.col`: the space goes between the word and its
+    // dot, and `END` would be a semantic change to an identifier.
+    expect(typeText(createState("end.col", {}, 3), " ").doc.toString()).toBe("end .col");
+  });
+
+  it("still converts a keyword after a dot that belongs to an earlier statement", () => {
+    expect(typeText(createState("select t.col from t; select"), " ").doc.toString()).toBe("select t.col from t; SELECT ");
+  });
+
+  it("keeps converting the keyword before a leading-dot decimal literal", () => {
+    // `select .5` is a keyword plus a NUMBER token, not a qualified segment.
+    expect(typeText(createState("select .5", {}, 6), " ").doc.toString()).toBe("SELECT  .5");
+  });
+
   it("only touches keywords, not identifiers, functions or already-cased words", () => {
     expect(typeText(createState("select mycol"), " ").doc.toString()).toBe("select mycol ");
     expect(typeText(createState("select count"), " ").doc.toString()).toBe("select count ");
@@ -151,6 +182,7 @@ describe("queryEditorKeywordCaseOnType", () => {
     expect(typeText(createTreeState("select a from"), " ").doc.toString()).toBe("select a FROM ");
     expect(typeText(createTreeState("select 'select"), " ").doc.toString()).toBe("select 'select ");
     expect(typeText(createTreeState("-- select"), " ").doc.toString()).toBe("-- select ");
+    expect(typeText(createTreeState("t . select"), " ").doc.toString()).toBe("t . select ");
   });
 
   it("never reprocesses a replacement transaction", () => {

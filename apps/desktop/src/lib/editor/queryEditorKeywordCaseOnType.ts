@@ -4,7 +4,7 @@ import { casedKeywordBefore, type SqlKeywordCaseMode } from "@/lib/sql/sqlKeywor
 import { loadedSqlFormatterEngine, loadEngine } from "@/lib/sql/layout/internals";
 import { isSqlCommentContext, isSqlStringLiteralContext } from "@/lib/sql/sqlCompletion";
 import { resolveLexicalLeafFromSyntaxTree, resolveStatementWindowFromSyntaxTree } from "@/lib/sql/sqlSyntaxTreeWindow";
-import { expandToSqlStatementWindow } from "@/lib/sql/insertValueHints";
+import { expandToSqlStatementWindow, type TextRange } from "@/lib/sql/insertValueHints";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import type { DatabaseType } from "@/types/database";
@@ -41,6 +41,13 @@ const TRAILING_WORD = /[\p{L}_][\p{L}\p{N}_$#]*$/u;
 
 /** Characters that open a quoted identifier/literal or a qualifier segment. */
 const NON_KEYWORD_PRECEDING_CHARACTERS = new Set(['"', "`", "'", "[", "."]);
+
+/**
+ * How far past the word the lookahead for a qualifier dot scans. The gap is
+ * normally one space or a line break plus indent; the bound only protects the
+ * keystroke cost on large statements.
+ */
+const QUALIFIER_LOOKAHEAD_MAX_CHARS = 4 * 1024;
 
 function hasLezerSqlGrammar(state: EditorState): boolean {
   const mounted = state.facet(language);
@@ -92,16 +99,37 @@ function isKeywordCaseTrigger(text: string): boolean {
 }
 
 /**
- * Start offset of the statement around `cursor`, or `null` when it cannot be
- * resolved cheaply or the cursor sits in a comment / string literal.
+ * Whether the word is one segment of a qualified identifier, judged from the
+ * statement text on both sides of it.
  *
- * The syntax tree is preferred — it is already parsed, needs no document string
- * and gives the lexical context in the same call. When the document is too large
- * for the grammar (StreamLanguage fallback) or has not been parsed up to the
- * cursor yet, the bounded scanner runs on the full text, which is only
- * affordable for ordinary-sized documents.
+ * The single-character check in the filter catches `t.select` and quoted
+ * segments, but SQL allows whitespace around the qualifier dot (`t . select`,
+ * `t. select`, `t .\n  select`) and sql-formatter's lexer still classifies the
+ * segment after such a dot as a keyword (`RESERVED_SELECT`), so the raw text
+ * has to decide. A dot after the word matters too: typing a space inside an
+ * existing `end.col` must not turn the qualifier into `END`.
+ *
+ * `after` starts at the word's end and includes the typed trigger. A dot
+ * directly followed by a digit is a decimal literal (`select .5`), not a
+ * qualifier, so that case keeps converting.
  */
-function resolveKeywordCaseWindowStart(state: EditorState, cursor: number, options: { databaseType: () => DatabaseType | undefined }): number | null {
+function isQualifierSegment(before: string, after: string): boolean {
+  return /\.\s*$/u.test(before) || /^\s*\.(?!\d)/u.test(after);
+}
+
+/**
+ * The statement window around `cursor`, or `null` when it cannot be resolved
+ * cheaply or the cursor sits in a comment / string literal.
+ *
+ * The window's start bounds the text classified as keywords; its end bounds the
+ * lookahead for a qualifier dot after the word, so a dot in a later statement
+ * is never mistaken for a qualifier. The syntax tree is preferred — it is
+ * already parsed, needs no document string and gives the lexical context in the
+ * same call. When the document is too large for the grammar (StreamLanguage
+ * fallback) or has not been parsed up to the cursor yet, the bounded scanner
+ * runs on the full text, which is only affordable for ordinary-sized documents.
+ */
+function resolveKeywordCaseWindow(state: EditorState, cursor: number, options: { databaseType: () => DatabaseType | undefined }): TextRange | null {
   // The node names the tree helpers read belong to the Lezer SQL grammar; with no
   // language mounted, or the StreamLanguage fallback used for oversized documents,
   // their answers describe a different tree (see sqlSyntaxTreeWindow.ts).
@@ -110,7 +138,7 @@ function resolveKeywordCaseWindowStart(state: EditorState, cursor: number, optio
     const leaf = resolveLexicalLeafFromSyntaxTree(state, cursor);
     if (!leaf) return null;
     if (leaf.inLineComment || leaf.inBlockComment || leaf.inStringLiteral) return null;
-    return tree.from;
+    return tree;
   }
 
   if (state.doc.length > KEYWORD_CASE_FULL_DOC_MAX_CHARS) return null;
@@ -118,7 +146,7 @@ function resolveKeywordCaseWindowStart(state: EditorState, cursor: number, optio
   const databaseType = options.databaseType();
   const contextOptions = { databaseType, editorState: state };
   if (isSqlStringLiteralContext(sql, cursor, contextOptions) || isSqlCommentContext(sql, cursor, contextOptions)) return null;
-  return expandToSqlStatementWindow(sql, cursor, cursor, resolveSqlDialectId({ databaseType })).from;
+  return expandToSqlStatementWindow(sql, cursor, cursor, resolveSqlDialectId({ databaseType }));
 }
 
 interface TypedInsert {
@@ -207,16 +235,23 @@ export function createQueryEditorKeywordCaseOnTypeFilter(options: QueryEditorKey
     // Quoted (`"select"`, `` `select` ``, `[select]`) or qualified (`t.select`) segments are identifiers.
     if (NON_KEYWORD_PRECEDING_CHARACTERS.has(preceding)) return transaction;
 
-    const windowFrom = resolveKeywordCaseWindowStart(state, wordEnd, options);
-    if (windowFrom === null) return transaction;
-    const windowText = state.sliceDoc(windowFrom, wordEnd);
+    const window = resolveKeywordCaseWindow(state, wordEnd, options);
+    if (window === null) return transaction;
+    const windowText = state.sliceDoc(window.from, wordEnd);
     if (windowText.length > KEYWORD_CASE_WINDOW_MAX_CHARS) return transaction;
+    // A qualifier dot may be separated from the word by whitespace (and may
+    // already sit after it, when the user space-separates an existing
+    // `end.col`); see isQualifierSegment.
+    const afterWordTo = Math.min(transaction.newDoc.length, window.to + typed.length, wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
+    const beforeWord = state.sliceDoc(window.from, wordFrom);
+    const afterWord = transaction.newDoc.sliceString(wordEnd, afterWordTo);
+    if (isQualifierSegment(beforeWord, afterWord)) return transaction;
 
     // The formatter's own keyword lists are authoritative. Until their lazy
     // import resolves, the syntax tree answers instead, so the first keyword
     // after a cold start still converts (see casedKeywordFromSyntaxTree).
     const engineReplacement = casedKeywordBefore(windowText, options.dialect(), mode);
-    let replacement: KeywordReplacement | null = engineReplacement && { from: windowFrom + engineReplacement.from, to: windowFrom + engineReplacement.to, insert: engineReplacement.insert };
+    let replacement: KeywordReplacement | null = engineReplacement && { from: window.from + engineReplacement.from, to: window.from + engineReplacement.to, insert: engineReplacement.insert };
     if (!replacement && loadedSqlFormatterEngine() === null) {
       replacement = casedKeywordFromSyntaxTree(state, wordFrom, wordEnd, mode);
       // Neither classifier can answer yet: remember the word and let the caller
@@ -261,18 +296,29 @@ export function deferredKeywordReplacement(state: EditorState, pending: PendingK
   // character (`selectx` can never match a captured `select` + space).
   if (state.sliceDoc(pending.wordEnd, pending.wordEnd + pending.trigger.length) !== pending.trigger) return null;
 
-  const windowFrom = resolveKeywordCaseWindowStart(state, pending.wordEnd, { databaseType: () => pending.databaseType });
-  if (windowFrom === null) return null;
-  const windowText = state.sliceDoc(windowFrom, pending.wordEnd);
+  const window = resolveKeywordCaseWindow(state, pending.wordEnd, { databaseType: () => pending.databaseType });
+  if (window === null) return null;
+  const windowText = state.sliceDoc(window.from, pending.wordEnd);
   if (windowText.length > KEYWORD_CASE_WINDOW_MAX_CHARS) return null;
+  // Same guard as the typing path: the document may have gained whitespace
+  // around a qualifier dot since the trigger was captured.
+  const afterWordTo = Math.min(window.to, pending.wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
+  if (isQualifierSegment(state.sliceDoc(window.from, pending.wordFrom), state.sliceDoc(pending.wordEnd, afterWordTo))) return null;
 
   const replacement = casedKeywordBefore(windowText, pending.dialect, pending.mode);
-  return replacement && { from: windowFrom + replacement.from, to: windowFrom + replacement.to, insert: replacement.insert };
+  return replacement && { from: window.from + replacement.from, to: window.from + replacement.to, insert: replacement.insert };
 }
 
 export interface DeferredKeywordCaseQueueOptions {
   /** Re-checked when the import resolves: the user may have disabled the feature meanwhile. */
   isEnabled: () => boolean;
+  /**
+   * The live keyword case and dialect, re-read when the import resolves: the
+   * queued trigger captured them when it was typed, and a preference changed
+   * while the import was pending must not apply the stale conversion.
+   */
+  keywordCase: () => SqlKeywordCaseMode | "preserve";
+  dialect: () => SqlFormatDialect;
   /** The live document, or `null` when that editor is gone. */
   getState: () => EditorState | null;
   dispatch: (replacement: KeywordReplacement) => void;
@@ -301,6 +347,10 @@ export function createDeferredKeywordCaseQueue(options: DeferredKeywordCaseQueue
       const expected = generation;
       void loadEngine().then((engine) => {
         if (!engine || expected !== generation || !options.isEnabled()) return;
+        // Dropped, not re-cased: the keystroke was typed under the captured
+        // setting, so switching case or dialect mid-import abandons the entry.
+        const mode = options.keywordCase();
+        if ((mode !== "upper" && mode !== "lower") || mode !== pending.mode || options.dialect() !== pending.dialect) return;
         const state = options.getState();
         if (!state) return;
         const replacement = deferredKeywordReplacement(state, pending);

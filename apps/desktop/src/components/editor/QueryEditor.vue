@@ -2230,6 +2230,8 @@ watch(
 // is what invalidates them; deferredKeywordReplacement re-validates the text.
 const deferredKeywordCases = createDeferredKeywordCaseQueue({
   isEnabled: () => settingsStore.editorSettings.autoKeywordCase,
+  keywordCase: () => settingsStore.editorSettings.sqlFormatter.keywordCase,
+  dialect: () => props.formatDialect ?? sqlFormatDialectForDbType(props.databaseType),
   getState: () => view.value?.state ?? null,
   dispatch: (replacement) => view.value?.dispatch({ changes: replacement, userEvent: "input.type" }),
 });

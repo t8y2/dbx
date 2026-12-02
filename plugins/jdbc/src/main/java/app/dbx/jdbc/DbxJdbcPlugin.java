@@ -3207,7 +3207,7 @@ public final class DbxJdbcPlugin {
         if (result.isEmpty() && quirks.useCatalogFallbackSql()) {
             addDatabasesFromShowDatabases(conn, result);
         }
-        if (result.isEmpty() && isSqliteUrl(metadata.getURL())) {
+        if (result.isEmpty() && isSqliteMetadataUrl(metadata)) {
             addDatabasesFromSqlitePragma(conn, result);
         }
         if (catalogFailure != null && result.isEmpty()) {
@@ -3262,7 +3262,10 @@ public final class DbxJdbcPlugin {
                     // 1 = seq
                     // 2 = name
                     // 3 = file
-                    addDatabase(result, rs.getString(2));
+                    String dbName = rs.getString(2);
+                    if (dbName != null && !"temp".equalsIgnoreCase(dbName.trim())) {
+                        addDatabase(result, dbName);
+                    }
                 }
             }
         } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
@@ -5380,7 +5383,15 @@ public final class DbxJdbcPlugin {
     }
 
     private static boolean isSqliteUrl(String url) {
-        return url.regionMatches(true, 0, "jdbc:sqlite:", 0, 12);
+        return url != null && url.regionMatches(true, 0, "jdbc:sqlite:", 0, 12);
+    }
+
+    private static boolean isSqliteMetadataUrl(DatabaseMetaData metadata) {
+        try {
+            return metadata != null && isSqliteUrl(metadata.getURL());
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            return false;
+        }
     }
 
     private static boolean urlHasQueryParam(String url, String key) {

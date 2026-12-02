@@ -5646,6 +5646,8 @@ export default withEnglishFallback({
     confirmDropEventMessage: 'Tem certeza de que deseja remover o evento "{name}"?',
     ddlCopyOptions: "Opções de cópia de DDL",
     copyDdlWithoutAutoIncrement: "Copiar DDL e omitir o valor inicial de AUTO_INCREMENT",
+    closeTabsAbove: "Fechar abas acima",
+    closeTabsBelow: "Fechar abas abaixo",
   },
   visibleDatabases: {
     title: "Bancos de dados visíveis",

@@ -5754,6 +5754,8 @@ export default withEnglishFallback({
     showProcedureTabSignatures: "แสดงพารามิเตอร์ของสโตรด์โพรซีเดอร์ในชื่อแท็บ",
     ddlCopyOptions: "ตัวเลือกการคัดลอก DDL",
     copyDdlWithoutAutoIncrement: "คัดลอก DDL และละเว้นค่าเริ่มต้น AUTO_INCREMENT",
+    closeTabsAbove: "ปิดแท็บด้านบน",
+    closeTabsBelow: "ปิดแท็บด้านล่าง",
   },
   visibleDatabases: {
     title: "ฐานข้อมูลที่มองเห็นได้",

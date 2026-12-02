@@ -5815,6 +5815,8 @@ export default withEnglishFallback({
     showProcedureTabSignatures: "タブタイトルでストアドプロシージャのパラメータを表示する",
     ddlCopyOptions: "DDL コピー オプション",
     copyDdlWithoutAutoIncrement: "DDL をコピーし、AUTO_INCREMENT の初期値を省略",
+    closeTabsAbove: "上のタブを閉じる",
+    closeTabsBelow: "下のタブを閉じる",
   },
   visibleDatabases: {
     title: "表示するデータベース",

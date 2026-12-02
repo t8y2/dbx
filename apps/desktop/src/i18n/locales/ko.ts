@@ -5388,6 +5388,8 @@ export default withEnglishFallback({
     showProcedureTabSignatures: "탭 제목에 저장 프로시저 매개변수 표시",
     ddlCopyOptions: "DDL 복사 옵션",
     copyDdlWithoutAutoIncrement: "DDL 복사 및 AUTO_INCREMENT 초기값 생략",
+    closeTabsAbove: "위쪽 탭 닫기",
+    closeTabsBelow: "아래쪽 탭 닫기",
   },
   visibleDatabases: {
     title: "표시할 데이터베이스",

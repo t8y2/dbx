@@ -7451,16 +7451,16 @@ fn mysql_error_is_syntax_error(error: &mysql_async::Error) -> bool {
 }
 
 /// Compute per-execution-statement proven-read-only markers for the sticky
-/// manual-transaction UX (#7122 Oracle, #9018 MySQL/PostgreSQL, ... GaussDB).
-/// The user-facing classification SQL is split with the same dialect-aware
-/// splitter as the execution SQL — including the connection's compatibility
-/// mode, which is what a Kingbase or openGauss connection is actually split
-/// with — and paired by count/position; any mismatch is fail-closed (no
-/// markers). Oracle/OceanBase-Oracle reach the same AST proof as
+/// manual-transaction UX (#7122 Oracle, #9018 MySQL/PostgreSQL, ... GaussDB,
+/// #15251 Dameng). The user-facing classification SQL is split with the same
+/// dialect-aware splitter as the execution SQL — including the connection's
+/// compatibility mode, which is what a Kingbase or openGauss connection is
+/// actually split with — and paired by count/position; any mismatch is
+/// fail-closed (no markers). Oracle/OceanBase-Oracle reach the same AST proof as
 /// the PostgreSQL family through `is_oracle_proven_read_only_statement`, which
-/// keeps the Oracle-specific lexical guard rails (see `sql_risk`); MySQL and the
-/// PostgreSQL family use the strict `sql_risk` proof directly; every other
-/// dialect is unproven.
+/// keeps the Oracle-specific lexical guard rails (see `sql_risk`); MySQL, the
+/// PostgreSQL family and Dameng use the strict `sql_risk` proof directly; every
+/// other dialect is unproven.
 fn classify_manual_transaction_statements(
     database_type: Option<DatabaseType>,
     execution_statement_count: usize,
@@ -7477,6 +7477,7 @@ fn classify_manual_transaction_statements(
                 | DatabaseType::Gaussdb
                 | DatabaseType::OpenGauss
                 | DatabaseType::Kingbase
+                | DatabaseType::Dameng
         )
     }) else {
         return Vec::new();
@@ -7500,7 +7501,8 @@ fn classify_manual_transaction_statements(
             | DatabaseType::Postgres
             | DatabaseType::Gaussdb
             | DatabaseType::OpenGauss
-            | DatabaseType::Kingbase => {
+            | DatabaseType::Kingbase
+            | DatabaseType::Dameng => {
                 crate::sql_risk::prove_read_only_for_database(statement, database_type)
                     == crate::sql_risk::ReadProof::ProvenReadOnly
             }
@@ -7962,6 +7964,7 @@ pub async fn execute_in_manual_transaction_with_options(
                     | DatabaseType::Gaussdb
                     | DatabaseType::OpenGauss
                     | DatabaseType::Kingbase
+                    | DatabaseType::Dameng
             )
         ) {
             result = result.with_manual_transaction_no_statement();
@@ -14515,6 +14518,33 @@ done
             ),
             vec![false]
         );
+        // Dameng joins the same proof (#15251): ordinary reads stay proven,
+        // while row locking, sequence pseudocolumns and dblinks fail it.
+        assert_eq!(
+            classify_manual_transaction_statements(
+                Some(DatabaseType::Dameng),
+                1,
+                Some("SELECT COUNT(*) FROM EMP"),
+                None
+            ),
+            vec![true]
+        );
+        assert_eq!(
+            classify_manual_transaction_statements(
+                Some(DatabaseType::Dameng),
+                2,
+                Some("SELECT * FROM EMP; SELECT * FROM EMP@LINK"),
+                None
+            ),
+            vec![true, false]
+        );
+        for sql in ["UPDATE EMP SET name = 'x'", "SELECT * FROM EMP FOR UPDATE", "SELECT seq.NEXTVAL FROM dual"] {
+            assert_eq!(
+                classify_manual_transaction_statements(Some(DatabaseType::Dameng), 1, Some(sql), None),
+                vec![false],
+                "expected unproven: {sql}"
+            );
+        }
     }
 
     /// A Kingbase connection reports the compatibility mode its server runs in,
@@ -15147,6 +15177,79 @@ for line in sys.stdin:
         .await
         .expect("unproven statement executes");
         assert!(serde_json::to_value(&unproven[0]).unwrap().get("manual_transaction_proven_read_only").is_none());
+
+        assert!(rollback_manual_transaction(&state, &txn_session_id).await.is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #15251: Dameng takes part in the same sticky proven-read-only mechanism,
+    /// so a manual session stays clean for ordinary reads and only dirties on a
+    /// statement the proof cannot clear.
+    #[tokio::test]
+    async fn dameng_manual_transaction_marks_only_proven_read_only_statements() {
+        async fn markers(state: &AppState, txn_session_id: &str, sql: &str) -> Vec<bool> {
+            execute_in_manual_transaction_with_options(
+                state,
+                txn_session_id,
+                sql,
+                "DAMENG",
+                None,
+                ManualTransactionExecutionOptions { classification_sql: Some(sql.to_string()), ..Default::default() },
+            )
+            .await
+            .expect("statement executes through the manual transaction session")
+            .into_iter()
+            .map(|result| result.manual_transaction_proven_read_only)
+            .collect()
+        }
+
+        let (state, txn_session_id, dir) = manual_transaction_test_state(DatabaseType::Dameng).await;
+
+        for sql in [
+            "SELECT * FROM users",
+            "SELECT COUNT(*) FROM users",
+            "SELECT LENGTH(name) FROM users",
+            "SELECT SUM(amount) FROM orders",
+            "SELECT * FROM users WHERE id IN (1, 2, 3)",
+        ] {
+            assert_eq!(markers(&state, &txn_session_id, sql).await, vec![true], "expected proven: {sql}");
+        }
+
+        for sql in [
+            "SELECT my_udf(id) FROM users",
+            "SELECT * FROM users FOR UPDATE",
+            "SELECT seq.NEXTVAL FROM dual",
+            "SELECT * FROM users@LINK",
+            "UPDATE users SET age = 20",
+            // OracleDialect cannot parse flashback syntax; Dameng fails closed
+            // instead of inheriting Oracle's legacy parse-failure fallback.
+            "SELECT * FROM users AS OF TIMESTAMP SYSTIMESTAMP - INTERVAL '1' HOUR",
+        ] {
+            assert_eq!(markers(&state, &txn_session_id, sql).await, vec![false], "expected unproven: {sql}");
+        }
+
+        assert_eq!(
+            markers(&state, &txn_session_id, "SELECT COUNT(*) FROM users; UPDATE users SET age = 20").await,
+            vec![true, false]
+        );
+
+        let proven = execute_in_manual_transaction_with_options(
+            &state,
+            &txn_session_id,
+            "SELECT COUNT(*) FROM users",
+            "DAMENG",
+            None,
+            ManualTransactionExecutionOptions {
+                classification_sql: Some("SELECT COUNT(*) FROM users".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("proven statement executes");
+        assert_eq!(
+            serde_json::to_value(&proven[0]).unwrap()["manual_transaction_proven_read_only"],
+            serde_json::json!(true)
+        );
 
         assert!(rollback_manual_transaction(&state, &txn_session_id).await.is_ok());
         let _ = std::fs::remove_dir_all(dir);

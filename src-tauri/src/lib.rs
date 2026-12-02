@@ -1212,12 +1212,18 @@ fn apply_macos_app_icon_theme(
         if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
             // Persist the selection for Finder and the Dock after DBX exits.
             // A nil image removes the custom icon from the app bundle.
-            let restored_bundle_default =
-                if persist_bundle_icon && app_bundle_path.hasSuffix(&NSString::from_str(".app")) {
-                    let persistent_icon = match icon_theme {
-                        DesktopIconTheme::Default => None,
-                        DesktopIconTheme::Black => Some(&*icon),
-                    };
+            let restored_bundle_default = if persist_bundle_icon
+                && app_bundle_path.hasSuffix(&NSString::from_str(".app"))
+            {
+                let persistent_icon = match icon_theme {
+                    DesktopIconTheme::Default => None,
+                    DesktopIconTheme::Black => Some(&*icon),
+                };
+                let has_custom_icon =
+                    std::path::Path::new(&app_bundle_path.to_string()).join("Icon\r").try_exists().unwrap_or(true);
+                if persistent_icon.is_none() && !has_custom_icon {
+                    true
+                } else {
                     let updated = workspace.setIcon_forFile_options(
                         persistent_icon,
                         &app_bundle_path,
@@ -1227,9 +1233,10 @@ fn apply_macos_app_icon_theme(
                         log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
                     }
                     updated && persistent_icon.is_none()
-                } else {
-                    false
-                };
+                }
+            } else {
+                false
+            };
 
             // Resetting the runtime override lets AppKit use the bundled
             // default at its native Dock scale. Keep an explicit image for

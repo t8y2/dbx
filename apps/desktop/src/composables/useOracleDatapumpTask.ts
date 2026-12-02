@@ -26,9 +26,6 @@ const viewMode = ref<"configure" | "result">("configure");
 // 对话框状态（给常驻药丸组件判断：对话框打开且非最小化时，隐藏正在展示的任务）。
 const dialogOpen = ref(false);
 const dialogMinimized = ref(false);
-// 最小化时保存的表单状态（没开始任务就最小化 → 点药丸恢复配置）。
-const formMinimized = ref(false);
-const savedForm = ref<Record<string, string> | null>(null);
 
 export function useOracleDatapumpTask() {
   function begin(request: Omit<OracleDatapumpRequest, "taskId">): void {
@@ -86,8 +83,6 @@ export function useOracleDatapumpTask() {
     viewMode.value = "configure";
     dialogOpen.value = false;
     dialogMinimized.value = false;
-    formMinimized.value = false;
-    savedForm.value = null;
   }
 
   function openResult(): void {
@@ -105,8 +100,6 @@ export function useOracleDatapumpTask() {
     viewMode,
     dialogOpen,
     dialogMinimized,
-    formMinimized,
-    savedForm,
     begin,
     cancel,
     dismiss,

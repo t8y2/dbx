@@ -48,9 +48,8 @@ const tableExistsAction = ref("SKIP");
 const compression = ref("NONE");
 
 const dpTask = useOracleDatapumpTask();
-// 多任务：对话框绑定 activeTask（药丸点击设置）；anyRunning 控制 X 按钮隐藏。
+// Multi-task: dialog binds to activeTask (set when clicking a pill); running hides the top-right close button.
 const activeTask = computed(() => dpTask.tasks.value.find((t) => t.taskId === dpTask.activeTaskId.value) ?? null);
-const anyRunning = computed(() => dpTask.tasks.value.some((t) => t.running));
 const running = computed(() => activeTask.value?.running ?? false);
 const progress = computed(() => activeTask.value?.progress ?? null);
 const localError = ref("");
@@ -86,23 +85,6 @@ function defaultDumpfile() {
 function resetConfigure() {
   generation += 1;
   minimized.value = false;
-  // 从最小化恢复：还原保存的表单（不清空），让用户继续配置。
-  if (dpTask.formMinimized.value && dpTask.savedForm.value) {
-    const saved = dpTask.savedForm.value;
-    dpTask.formMinimized.value = false;
-    directory.value = saved.directory || "";
-    dumpfile.value = saved.dumpfile || defaultDumpfile();
-    logfile.value = saved.logfile || "";
-    jobMode.value = (saved.jobMode as "schema" | "table") || "schema";
-    schemas.value = saved.schemas ?? (exporting.value ? props.database : "");
-    tables.value = saved.tables || "";
-    remapTo.value = saved.remapTo ?? (exporting.value ? "" : props.database);
-    tableExistsAction.value = saved.tableExistsAction || "SKIP";
-    compression.value = saved.compression || "NONE";
-    dpTask.openConfigure();
-    void loadDirectories();
-    return;
-  }
   directories.value = [];
   directoriesFailed.value = false;
   directoriesError.value = "";
@@ -126,6 +108,7 @@ function resetConfigure() {
   tableExistsAction.value = "SKIP";
   compression.value = "NONE";
   localError.value = "";
+  cancelling.value = false;
   // 菜单打开永远进 configure（新表单）。pill 恢复靠 indicator 的 nextTick
   // focusTask 覆盖——不需要在这里判断 activeTaskId（begin() 启动任务时也会
   // 设 activeTaskId，会导致菜单再开时误入旧任务的结果页）。
@@ -138,6 +121,9 @@ function cleanup() {
   dpTask.dialogMinimized.value = false;
 }
 onBeforeUnmount(cleanup);
+watch([running, () => dpTask.activeTaskId.value], ([isRunning]) => {
+  if (!isRunning) cancelling.value = false;
+});
 watch(
   open,
   (value) => {
@@ -254,6 +240,7 @@ async function start() {
   confirming.value = true;
   const current = ++generation;
   localError.value = "";
+  cancelling.value = false;
   try {
     if (!exporting.value) {
       const allowed = await executeWithProductionContextGuard({
@@ -301,34 +288,15 @@ async function cancel() {
     localError.value = String(cause instanceof Error ? cause.message : cause);
   }
 }
-// 最小化：无论是否在运行都收到右下角药丸（对齐 TableImportDialog；
-// 空闲最小化时药丸显示警示图标 + 可直接关闭）。
-// 关闭（X/Esc/页脚）：运行中保护为最小化，任务不丢失。
-// 最小化 = 直接关闭弹窗（药丸独立于弹窗，永远在右下角）。
-// 点药丸的恢复按钮会重新打开弹窗并显示对应任务的结果页。
-// 最小化 = 保存表单 → 关弹窗。有任务：药丸显示进度；没任务：药丸显示"继续配置"。
+// Minimize closes the dialog while keeping the active task pill in the bottom-right corner.
 function minimize() {
-  dpTask.savedForm.value = {
-    directory: directory.value,
-    dumpfile: dumpfile.value,
-    logfile: logfile.value,
-    jobMode: jobMode.value,
-    schemas: schemas.value,
-    tables: tables.value,
-    remapTo: remapTo.value,
-    tableExistsAction: tableExistsAction.value,
-    compression: compression.value,
-  };
-  dpTask.formMinimized.value = true;
   open.value = false;
 }
-// 关闭（X）= 关弹窗 + 清任务药丸 + 丢弃保存的表单（用户不要了）。
+// Close dismisses a finished active task and closes the dialog.
 function close() {
   if (activeTask.value && !activeTask.value.running) {
     dpTask.dismiss(activeTask.value.taskId);
   }
-  dpTask.formMinimized.value = false;
-  dpTask.savedForm.value = null;
   open.value = false;
 }
 // 阶段标签：Oracle 的 phase 数字 → 用户可读文本；
@@ -361,10 +329,10 @@ const elapsedSeconds = computed(() => (progress.value?.elapsedMs != null ? `${(p
     <DialogScrollContent :show-close-button="false" class="flex max-h-[calc(var(--dbx-viewport-height)-4rem)] min-h-0 flex-col overflow-hidden sm:max-w-[640px]">
       <DialogHeader class="flex shrink-0 flex-row items-center pr-2 pt-1"
         ><DialogTitle class="flex min-w-0 flex-1 items-center gap-2 text-base"><DatabaseBackup class="h-4 w-4" />{{ t(exporting ? "oracleDatapump.exportTitle" : "oracleDatapump.importTitle") }}</DialogTitle>
-        <Button variant="ghost" size="icon-sm" :aria-label="t('oracleDatapump.minimize')" :title="t('oracleDatapump.minimize')" @click="minimize">
+        <Button v-if="activeTask" variant="ghost" size="icon-sm" :aria-label="t('oracleDatapump.minimize')" :title="t('oracleDatapump.minimize')" @click="minimize">
           <Minimize2 class="h-4 w-4" />
         </Button>
-        <Button v-if="!anyRunning" variant="ghost" size="icon-sm" :aria-label="t('common.close')" :title="t('common.close')" @click="close"> <X class="h-4 w-4" /> </Button
+        <Button v-if="!running" variant="ghost" size="icon-sm" :disabled="confirming" :aria-label="t('common.close')" :title="t('common.close')" @click="close"> <X class="h-4 w-4" /> </Button
       ></DialogHeader>
       <div class="min-h-0 flex-1 space-y-4 overflow-y-auto py-3 text-sm">
         <div class="border-b pb-2 font-medium break-all">{{ connection?.name }} / {{ props.database }}</div>
@@ -509,7 +477,6 @@ const elapsedSeconds = computed(() => (progress.value?.elapsedMs != null ? `${(p
       </div>
       <DialogFooter class="shrink-0"
         ><Button v-if="running" variant="destructive" :disabled="cancelling" @click="cancel"><Square class="mr-1.5 h-4 w-4" />{{ t("oracleDatapump.cancel") }}</Button
-        ><Button v-else variant="outline" :disabled="cancelling || confirming" @click="close"><X class="mr-1.5 h-4 w-4" />{{ t("oracleDatapump.close") }}</Button
         ><Button v-if="step !== 'configure' && !running" variant="outline" :disabled="confirming" @click="dpTask.openConfigure()"><ArrowLeft class="mr-1.5 h-4 w-4" />{{ t("oracleDatapump.back") }}</Button
         ><Button v-if="step === 'configure'" :disabled="!canStart" @click="start"><Play class="mr-1.5 h-4 w-4" />{{ t(exporting ? "oracleDatapump.startExport" : "oracleDatapump.startImport") }}</Button></DialogFooter
       >

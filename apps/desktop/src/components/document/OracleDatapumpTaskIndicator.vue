@@ -19,14 +19,6 @@ const pills = computed(() => {
   return dpTask.tasks.value.filter((task) => !(viewingActive && task.taskId === dpTask.activeTaskId.value));
 });
 
-// 空闲药丸：没开始任务就最小化 → 显示一个"继续配置"的药丸。
-const showIdlePill = computed(() => dpTask.formMinimized.value && !dpTask.dialogOpen.value);
-
-function restoreIdle() {
-  dpTask.formMinimized.value = false;
-  dialogs.showOracleDatapumpDialog.value = true;
-}
-
 function restore(taskId: string) {
   const task = dpTask.tasks.value.find((item) => item.taskId === taskId);
   if (!task) return;
@@ -46,7 +38,7 @@ function restore(taskId: string) {
 
 <template>
   <Teleport to="body">
-    <div v-if="pills.length > 0 || showIdlePill" class="fixed bottom-4 right-4 z-[100] flex max-w-[calc(100vw-2rem)] flex-col gap-2">
+    <div v-if="pills.length > 0" class="fixed bottom-4 right-4 z-[100] flex max-w-[calc(100vw-2rem)] flex-col gap-2">
       <div v-for="task in pills" :key="task.taskId" class="flex items-center gap-2 rounded-md border bg-popover px-3 py-2 text-popover-foreground shadow-lg" :title="task.running ? t('oracleDatapump.backgroundWarning') : undefined">
         <Loader2 v-if="task.running" class="h-4 w-4 shrink-0 animate-spin text-primary" />
         <CheckCircle2 v-else-if="task.progress?.status === 'Done'" class="h-4 w-4 shrink-0 text-emerald-600" />
@@ -60,17 +52,6 @@ function restore(taskId: string) {
           <Maximize2 class="h-4 w-4" />
         </Button>
         <Button variant="ghost" size="icon-sm" :aria-label="t('common.close')" :title="t('common.close')" @click="dpTask.dismiss(task.taskId)">
-          <X class="h-4 w-4" />
-        </Button>
-      </div>
-      <!-- 空闲药丸：没开始任务就最小化 -->
-      <div v-if="showIdlePill" class="flex items-center gap-2 rounded-md border bg-popover px-3 py-2 text-popover-foreground shadow-lg">
-        <AlertTriangle class="h-4 w-4 shrink-0 text-amber-500" />
-        <span class="min-w-0 truncate text-xs">{{ t("oracleDatapump.idlePill") }}</span>
-        <Button variant="ghost" size="icon-sm" :aria-label="t('oracleDatapump.restore')" :title="t('oracleDatapump.restore')" @click="restoreIdle">
-          <Maximize2 class="h-4 w-4" />
-        </Button>
-        <Button variant="ghost" size="icon-sm" :aria-label="t('common.close')" :title="t('common.close')" @click="dpTask.formMinimized.value = false">
           <X class="h-4 w-4" />
         </Button>
       </div>

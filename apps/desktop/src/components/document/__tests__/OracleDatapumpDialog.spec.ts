@@ -218,6 +218,13 @@ describe("OracleDatapumpDialog", () => {
     await flush();
   });
 
+  it("renders only the top-right icon close button without a footer close button or idle minimize button", async () => {
+    await mount("export");
+    expect(document.querySelector('button[aria-label="common.close"]')).not.toBeNull();
+    expect(document.querySelector('button[aria-label="oracleDatapump.minimize"]')).toBeNull();
+    expect(Array.from(document.querySelectorAll("button")).find((el) => el.textContent?.trim() === "oracleDatapump.close")).toBeUndefined();
+  });
+
   it("cancels a running task through the backend", async () => {
     let resolveStart!: (value: typeof done) => void;
     mocks.api.startOracleDatapump.mockReturnValue(
@@ -236,5 +243,11 @@ describe("OracleDatapumpDialog", () => {
     resolveStart({ ...done, status: "Cancelled", state: "cancelled" });
     await flush();
     expect(document.body.textContent).toContain("oracleDatapump.cancelled");
+    const closeBtn = document.querySelector<HTMLButtonElement>('button[aria-label="common.close"]');
+    if (!closeBtn) throw new Error("Missing top-right close button after cancel");
+    expect(closeBtn.disabled).toBe(false);
+    closeBtn.click();
+    await flush();
+    expect(useOracleDatapumpTask().tasks.value).toHaveLength(0);
   });
 });

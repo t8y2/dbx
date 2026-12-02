@@ -4819,7 +4819,7 @@ async function testConnection() {
     clearEditedConnectionErrorAfterSuccessfulTest();
   } catch (e: any) {
     if (runId !== testRunId) return;
-    const rawMessage = mongodbAuthFailureHint(errorMessage(e));
+    const rawMessage = mongodbAuthFailureHint(translateBackendError(t, errorMessage(e)));
     const message = config ? connectionErrorWithDriverUpdateHint(config, rawMessage) : rawMessage;
     const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && isSqlServerTlsHandshakeFailure(message);
     if (shouldShowSqlServerLegacyMode) {
@@ -7177,7 +7177,7 @@ function startSavedConnection(config: ConnectionConfig) {
       if (message.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
       // Keep failed one-time connections available for retry and error inspection.
       // They are still removed by connectionStore.disconnect after a successful session.
-      emit("connectFailed", appendConnectionErrorHints(config, mongodbAuthFailureHint(message), t));
+      emit("connectFailed", appendConnectionErrorHints(config, mongodbAuthFailureHint(translateBackendError(t, message)), t));
     });
 }
 

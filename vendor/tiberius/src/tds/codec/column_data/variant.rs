@@ -52,7 +52,7 @@ pub(crate) async fn decode<R: SqlReadBytes + Unpin>(src: &mut R, max_len: usize)
             let mut reader = prefixed_value(data, src.context_mut())?;
             let value = match (ty, properties) {
                 (Guid, []) if data.len() == 16 => super::guid::decode(&mut reader).await?,
-                (Decimaln | Numericn, [_, scale]) if *scale <= 38 => {
+                (Decimaln | Numericn, [_, scale]) if *scale <= Numeric::MAX_SCALE => {
                     ColumnData::Numeric(Numeric::decode(&mut reader, *scale).await?)
                 }
                 _ => return Ok(ColumnData::Binary(Some(payload.into()))),

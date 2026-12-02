@@ -8169,6 +8169,10 @@ mod tests {
             ("CAST(1 AS sql_variant)", Some(serde_json::json!(1))),
             ("CAST(N'中文' AS sql_variant)", Some(serde_json::json!("中文"))),
             ("CAST(CAST(12.34 AS decimal(4, 2)) AS sql_variant)", Some(serde_json::json!("12.34"))),
+            (
+                "CAST(CAST(-0.12345678901234567890123456789012345678 AS decimal(38, 38)) AS sql_variant)",
+                Some(serde_json::json!("-0.12345678901234567890123456789012345678")),
+            ),
             ("CAST(NULL AS sql_variant)", Some(serde_json::Value::Null)),
             ("geometry::Point(1, 2, 0)", None),
             ("hierarchyid::Parse('/1/')", None),

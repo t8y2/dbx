@@ -119,6 +119,8 @@ const HASH_EAGER_DETAIL_BASE64_LIMIT = Math.ceil((64 * 1024) / 3) * 4;
 const REDIS_STREAM_MIN_ROW_HEIGHT = 96;
 const data = ref<RedisValue | null>(null);
 const loading = ref(false);
+const showExportDialog = ref(false);
+const exportFormat = ref<"json" | "csv">("json");
 /** The last failed read. Without it a failed first read leaves the panel empty. */
 const loadError = ref("");
 const downloadingLargeValue = ref(false);
@@ -2072,6 +2074,98 @@ function requestDeleteKey() {
   showDeleteConfirm.value = true;
 }
 
+function openExportDialog() {
+  if (!data.value) return;
+  exportFormat.value = "json";
+  showExportDialog.value = true;
+}
+
+/** RFC 4180 CSV cell: wrap in quotes, double any interior quote. */
+function csvCell(input: unknown): string {
+  const s = input === null || input === undefined ? "" : typeof input === "string" ? input : JSON.stringify(input);
+  return `"${s.replace(/"/g, '""')}"`;
+}
+
+/** Shapes the currently-loaded key as CSV. Flat types (string) become one row
+ * with a `value` column; collection types (hash/list/set/zset/stream) emit one
+ * row per element with type-appropriate columns so the file is useful to open
+ * in a spreadsheet instead of just repacking the JSON blob. */
+function buildKeyCsv(entry: RedisValue): string {
+  const d = entry.data as { kind: string } & Record<string, unknown>;
+  const kind = d?.kind ?? entry.redis_type;
+  switch (kind) {
+    case "hash": {
+      const items = (d.items as Array<{ field: unknown; value: unknown }> | undefined) ?? [];
+      return ["field,value", ...items.map((it) => `${csvCell(it.field)},${csvCell(it.value)}`)].join("\r\n");
+    }
+    case "list": {
+      const items = (d.items as Array<{ index?: number; value: unknown }> | undefined) ?? [];
+      return ["index,value", ...items.map((it, i) => `${csvCell(it.index ?? i)},${csvCell(it.value)}`)].join("\r\n");
+    }
+    case "set": {
+      const items = (d.items as Array<{ value: unknown }> | undefined) ?? [];
+      return ["value", ...items.map((it) => csvCell(it.value))].join("\r\n");
+    }
+    case "zset": {
+      const items = (d.items as Array<{ member: unknown; score: unknown }> | undefined) ?? [];
+      return ["member,score", ...items.map((it) => `${csvCell(it.member)},${csvCell(it.score)}`)].join("\r\n");
+    }
+    case "stream": {
+      const items = (d.items as Array<{ id: unknown; fields?: Record<string, unknown> }> | undefined) ?? [];
+      return ["id,fields", ...items.map((it) => `${csvCell(it.id)},${csvCell(it.fields ?? {})}`)].join("\r\n");
+    }
+    default: {
+      // string / json / bitmap / hyperloglog / unknown — one row, raw payload as JSON.
+      const value = kind === "string" ? (d.content ?? "") : d;
+      return `value\r\n${csvCell(value)}`;
+    }
+  }
+}
+
+function buildExportFileName(format: "json" | "csv"): string {
+  const connName = connectionStore?.getConfig(props.connectionId)?.name?.trim() || props.connectionId;
+  // keyDisplay already escapes binary bytes, so only Windows-invalid filename chars need stripping.
+  const safeConn = connName.replace(/[<>:"/\\|?*]+/g, "_").slice(0, 40) || "redis";
+  const safeKey = (props.keyDisplay || "key").replace(/[<>:"/\\|?*]+/g, "_").slice(0, 60);
+  return `${safeConn}-db${props.db}-${safeKey}.${format}`;
+}
+
+async function runExport() {
+  if (!data.value) return;
+  const format = exportFormat.value;
+  const body = format === "csv" ? buildKeyCsv(data.value) : JSON.stringify(data.value, null, 2);
+  const filename = buildExportFileName(format);
+  try {
+    if (isTauriRuntime()) {
+      // Tauri's webview silently drops `<a download>`, so a click looks like
+      // nothing happens; go through the native save dialog + fs write instead,
+      // matching the pattern `downloadLargeValue` already uses in this file.
+      const [{ save }, { writeTextFile }] = await Promise.all([import("@tauri-apps/plugin-dialog"), import("@tauri-apps/plugin-fs")]);
+      const filterName = format === "csv" ? "CSV" : "JSON";
+      const path = await save({ defaultPath: filename, filters: [{ name: filterName, extensions: [format] }] });
+      if (!path) return;
+      await writeTextFile(path, body);
+    } else {
+      const mime = format === "csv" ? "text/csv;charset=utf-8" : "application/json";
+      const url = URL.createObjectURL(new Blob([body], { type: mime }));
+      try {
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = filename;
+        document.body.append(anchor);
+        anchor.click();
+        anchor.remove();
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }
+    toast(t("redis.export.success"), 2500);
+    showExportDialog.value = false;
+  } catch (error) {
+    toast(errorMessage(error), 4000);
+  }
+}
+
 function openRenameKeyDialog() {
   if (!data.value || renamingKey.value) return;
   // Display text escapes backslashes and binary bytes. Prefer the original
@@ -3173,6 +3267,7 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
           <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="isStringValueTruncated" :title="isStringValueTruncated ? t('redis.largeStringPreviewActionUnavailable') : t('redis.copyInsertStatement')" :aria-label="t('redis.copyInsertStatement')" @click="copyInsertStatement"
             ><ClipboardCopy class="h-3.5 w-3.5"
           /></Button>
+          <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('redis.export.button')" :aria-label="t('redis.export.button')" data-redis-export-open @click="openExportDialog"><Download class="h-3.5 w-3.5" /></Button>
           <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('redis.renameKey')" :aria-label="t('redis.renameKey')" @click="openRenameKeyDialog"><Pencil class="h-3.5 w-3.5" /></Button>
           <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-destructive" @click="requestDeleteKey"><Trash2 class="h-3.5 w-3.5" /></Button>
         </div>
@@ -4017,6 +4112,28 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
     </div>
 
     <DangerConfirmDialog v-model:open="showDeleteConfirm" :message="t('dangerDialog.deleteMessage')" :details-text="deleteDetailsText" :sql="deleteSql" :confirm-label="t('dangerDialog.deleteConfirm')" @confirm="confirmDelete" />
+
+    <Dialog :open="showExportDialog" @update:open="showExportDialog = $event">
+      <DialogContent class="sm:max-w-[360px]">
+        <DialogHeader>
+          <DialogTitle>{{ t("redis.export.title") }}</DialogTitle>
+        </DialogHeader>
+        <label class="grid gap-1.5 text-xs font-medium">
+          <span>{{ t("redis.export.format") }}</span>
+          <select v-model="exportFormat" data-redis-export-format class="dbx-editor-font-family h-8 rounded-md border bg-background px-2 text-xs">
+            <option value="json">{{ t("redis.export.formatJson") }}</option>
+            <option value="csv">{{ t("redis.export.formatCsv") }}</option>
+          </select>
+        </label>
+        <DialogFooter>
+          <Button variant="ghost" @click="showExportDialog = false">{{ t("dangerDialog.cancel") }}</Button>
+          <Button data-redis-export-apply @click="runExport">
+            <Download class="h-4 w-4 mr-1" />
+            {{ t("redis.export.apply") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
 
     <Dialog :open="showRenameKeyDialog" @update:open="handleRenameKeyDialogOpenChange">
       <DialogContent class="sm:max-w-md" :show-close-button="!renamingKey" :style="editorFontFamilyStyle">

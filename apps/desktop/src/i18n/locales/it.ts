@@ -6665,7 +6665,8 @@ export default withEnglishFallback({
     partitionConfiguredGroup: "Partizione per enumerazione",
     partitionGroupWriteHint: "Le regole di enumerazione vengono salvate con la tabella. Quando si aggiungono nuove righe nella griglia dati, i valori di partizione vuoti vengono compilati; i valori non corrispondenti vengono assegnati a OTHER.",
     partitionConfiguredRange: "Partizione per intervallo",
-    partitionRangeWriteHint: "Le regole di intervallo vengono salvate con la tabella. Quando si aggiungono nuove righe nella griglia dati, i valori di partizione vuoti vengono compilati. L'intervallo include il limite inferiore ed esclude quello superiore; i valori non corrispondenti vengono assegnati a OTHER.",
+    partitionRangeWriteHint:
+      "Le regole di intervallo vengono salvate con la tabella. Quando si aggiungono nuove righe nella griglia dati, i valori di partizione vuoti vengono compilati. L'intervallo include il limite inferiore ed esclude quello superiore; i valori non corrispondenti vengono assegnati a OTHER.",
   },
   diagram: {
     addTables: "Aggiungi tabelle",

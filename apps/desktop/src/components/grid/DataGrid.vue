@@ -10283,6 +10283,7 @@ const exportProgressState = ref({
   rowsExported: 0,
   totalRows: null as number | null,
   status: "",
+  runningMessage: undefined as string | undefined,
   errorMessage: null as string | null,
   filePath: null as string | null,
   startedAt: undefined as number | undefined,
@@ -10938,6 +10939,7 @@ const exportWarning = computed(() => {
   const partial = props.result.truncated === true || props.result.has_more === true || props.result.page_has_more === true || (props.pageOffset ?? 0) > 0 || props.result.rows.length > count || (typeof total === "number" && total > count);
   return partial ? t("grid.incompleteExportWarning", { count }) : "";
 });
+const exportAllResultsHint = computed(() => (props.context === "results" && !hasCompleteLocalResult.value && (Boolean(props.queryResultExportRequest) || Boolean(props.fullExportResult)) ? t("grid.exportAllResultsRequeryHint") : ""));
 const loadAllToolbarState = computed(() => ({
   visible: props.paginationEnabled && props.loadAllRowsEnabled,
   disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0,
@@ -15648,6 +15650,7 @@ defineExpose({
   copyActiveResult,
   exportMenuItems,
   exportWarning,
+  exportAllResultsHint,
   selectExportMenuItem,
   loadAllToolbarState,
   loadAllRowsAndGoToLast,
@@ -18673,6 +18676,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :page-size-menu-items="pageSizeMenuItems"
         :export-menu-items="exportMenuItems"
         :export-warning="exportWarning"
+        :export-all-results-hint="exportAllResultsHint"
         :current-page="currentPage"
         :max-page="maximumPage"
         :can-go-next-page="canGoNextPage"

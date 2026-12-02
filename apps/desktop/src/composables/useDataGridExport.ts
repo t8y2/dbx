@@ -229,6 +229,7 @@ export interface UseDataGridExportOptions {
     rowsExported: number;
     totalRows: number | null;
     status: string;
+    runningMessage?: string;
     errorMessage: string | null;
     filePath: string | null;
     startedAt?: number;
@@ -464,7 +465,11 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     };
   }
 
-  function showXlsxHeaderDialog(showExecutionMode = false): Promise<XlsxExportOptions | null> {
+  function exportProgressTitle(): string {
+    return context.value === "results" ? t("exportProgress.queryResultTitle") : t("exportProgress.title");
+  }
+
+  function showXlsxHeaderDialog(showExecutionMode = false, dialogOptions?: { showExportScope?: boolean; loadedRowCount?: number }): Promise<XlsxExportOptions | null> {
     if (typeof document === "undefined") return Promise.resolve({ headerMode: "name", autoFilter: false });
 
     return new Promise((resolve) => {
@@ -474,6 +479,8 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         open: true,
         showExecutionMode,
         initialExecutionMode: showExecutionMode ? getDefaultExportExecutionMode() : "immediate",
+        showExportScope: dialogOptions?.showExportScope ?? false,
+        loadedRowCount: dialogOptions?.loadedRowCount ?? 0,
         showHeaderOptions: hasXlsxHeaderComments(allXlsxColumnComments.value) || hasXlsxHeaderComments(visibleXlsxColumnComments.value),
         onConfirm: (exportOptions: XlsxExportOptions) => {
           resolve(exportOptions);
@@ -1538,6 +1545,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       mode,
       openAfterExport: exportOptions.openAfterExport === true,
       initialTotalRows: prepared?.rows.length ?? null,
+      runningMessage: needsFullRead && context.value === "results" ? t("exportProgress.executingQuery") : undefined,
       cancelDuringWrite: false,
       ...(readFull
         ? {
@@ -1595,12 +1603,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
         const needsFullExport = rowIds === undefined && !!fullExportResult && !hasCompleteLocalResult?.value;
         if (needsFullExport && exportProgressDialog && exportProgressState) {
           exportProgressState.value = {
-            title: t("exportProgress.title"),
+            title: exportProgressTitle(),
             tableName: tableMeta.value?.tableName || "",
             format: "csv",
             rowsExported: 0,
             totalRows: null,
             status: "Running",
+            runningMessage: context.value === "results" ? t("exportProgress.executingQuery") : undefined,
             errorMessage: null,
             filePath: null,
             startedAt: Date.now(),
@@ -1893,18 +1902,25 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
   async function exportXlsxResult(target?: ExportTargetParam, includeSqlSheet = false, openAfterExport = false, columnIndexesParam?: number[]) {
     const { rowIds, columnIndexes } = normalizeExportTarget(target, columnIndexesParam);
     const isSourceCurrent = captureExportConfirmationSource();
-    const exportOptions = await showXlsxHeaderDialog(isTauriRuntime() && !openAfterExport);
+    const loadedRowCount = rowsToExport().length;
+    const canRequeryQueryResult =
+      rowIds === undefined && context.value === "results" && !hasCompleteLocalResult?.value && loadedRowCount > 0 && ((columnIndexes === undefined && !hasActiveColumnFormatters(columnIndexes) && databaseType.value !== "mongodb" && Boolean(queryResultExportRequest)) || Boolean(fullExportResult));
+    const exportOptions = await showXlsxHeaderDialog(isTauriRuntime() && !openAfterExport, canRequeryQueryResult ? { showExportScope: true, loadedRowCount } : undefined);
     if (exportOptions === null) return;
+    const exportLoadedOnly = canRequeryQueryResult && exportOptions.exportScope === "loaded";
 
     await runExclusiveExport(async () => {
       try {
         if (isTauriRuntime() && !isSourceCurrent()) throw new Error("Export result context changed");
-        if (await exportQueryResultViaBackend("xlsx", rowIds, includeSqlSheet, exportOptions.headerMode, exportOptions.autoFilter, undefined, openAfterExport, columnIndexes, exportOptions.executionMode)) return;
-        if (await exportFullTableDataViaBackend("xlsx", rowIds, exportOptions.headerMode, exportOptions.autoFilter, undefined, openAfterExport, columnIndexes, exportOptions.executionMode)) return;
-        if (await exportLocalSnapshot("xlsx", rowIds, columnIndexes, true, { xlsx: exportOptions, includeSqlSheet, openAfterExport })) return;
-        if (await exportMemoryDataFile("xlsx", rowIds, columnIndexes, true, { xlsx: exportOptions, includeSqlSheet, openAfterExport })) return;
+        if (!exportLoadedOnly) {
+          if (await exportQueryResultViaBackend("xlsx", rowIds, includeSqlSheet, exportOptions.headerMode, exportOptions.autoFilter, undefined, openAfterExport, columnIndexes, exportOptions.executionMode)) return;
+          if (await exportFullTableDataViaBackend("xlsx", rowIds, exportOptions.headerMode, exportOptions.autoFilter, undefined, openAfterExport, columnIndexes, exportOptions.executionMode)) return;
+        }
+        const fullScope = !exportLoadedOnly;
+        if (await exportLocalSnapshot("xlsx", rowIds, columnIndexes, fullScope, { xlsx: exportOptions, includeSqlSheet, openAfterExport })) return;
+        if (await exportMemoryDataFile("xlsx", rowIds, columnIndexes, fullScope, { xlsx: exportOptions, includeSqlSheet, openAfterExport })) return;
 
-        let outputPath = exportFileName("export", "xlsx");
+        let outputPath = exportFileName(fullScope ? "export" : "export-page", "xlsx", { page: !fullScope });
         if (isTauriRuntime()) {
           if (openAfterExport) outputPath = await api.createQueryResultTempFile("xlsx");
           else {
@@ -1917,15 +1933,16 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             outputPath = path;
           }
         }
-        const needsFullExport = rowIds === undefined && !!fullExportResult && !hasCompleteLocalResult?.value;
+        const needsFullExport = fullScope && rowIds === undefined && !!fullExportResult && !hasCompleteLocalResult?.value;
         if (needsFullExport && exportProgressDialog && exportProgressState) {
           exportProgressState.value = {
-            title: t("exportProgress.title"),
+            title: exportProgressTitle(),
             tableName: tableMeta.value?.tableName || "",
             format: "xlsx",
             rowsExported: 0,
             totalRows: null,
             status: "Running",
+            runningMessage: context.value === "results" ? t("exportProgress.executingQuery") : undefined,
             errorMessage: null,
             filePath: outputPath,
             startedAt: Date.now(),
@@ -1945,7 +1962,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
               };
             }
           },
-          true,
+          fullScope,
           true,
           exportOptions.headerMode,
         );
@@ -1957,7 +1974,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
             totalRows: result.rows.length,
           };
         }
-        await writeXlsxResult(outputPath, result, includeSqlSheet, exportOptions.autoFilter, undefined, xlsxHeaderUsesCommentRows(exportOptions.headerMode));
+        await writeXlsxResult(outputPath, result, includeSqlSheet, exportOptions.autoFilter, fullScope ? undefined : currentPageExportSql(), xlsxHeaderUsesCommentRows(exportOptions.headerMode));
         if (needsFullExport && exportProgressState) {
           exportProgressState.value = {
             ...exportProgressState.value,
@@ -2604,6 +2621,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     mode,
     openAfterExport,
     initialTotalRows = null,
+    runningMessage,
     prepare,
     start,
     cancel,
@@ -2616,6 +2634,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     mode: ManualExportMode;
     openAfterExport: boolean;
     initialTotalRows?: number | null;
+    runningMessage?: string;
     prepare?: () => Promise<void>;
     start: (onProgress: (progress: api.TableExportProgress) => void) => Promise<api.TableExportProgress>;
     cancel?: () => Promise<void>;
@@ -2625,12 +2644,13 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
 
     if (exportProgressState) {
       exportProgressState.value = {
-        title: t("exportProgress.title"),
+        title: exportProgressTitle(),
         tableName,
         format,
         rowsExported: 0,
         totalRows: initialTotalRows,
         status: "Running",
+        runningMessage,
         errorMessage: null,
         filePath: outputPath,
         startedAt: Date.now(),
@@ -2838,6 +2858,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       mode,
       openAfterExport,
       initialTotalRows: request?.totalRows ?? null,
+      runningMessage: t("exportProgress.executingQuery"),
       prepare:
         mode === "queued"
           ? async () => {

@@ -3684,23 +3684,24 @@ fn postgres_connection_url(url: &str) -> Result<PostgresConnectionUrl, String> {
                 verifies_hostname = true;
             }
         } else if key.eq_ignore_ascii_case("sslmode") {
-            match value.to_ascii_lowercase().as_str() {
+            let decoded = percent_decode_str(value).decode_utf8_lossy().to_ascii_lowercase();
+            match decoded.as_str() {
                 "verify-ca" => {
+                    require_tls = true;
                     accepts_invalid_certs = false;
                     kept_params.push("sslmode=require".to_string());
                 }
                 "verify-full" | "verify_identity" | "verify-identity" => {
+                    require_tls = true;
                     accepts_invalid_certs = false;
                     verifies_hostname = true;
                     kept_params.push("sslmode=require".to_string());
                 }
-                "disable" => {
-                    accepts_invalid_certs = false;
+                "require" => {
+                    require_tls = true;
                     kept_params.push(param.to_string());
                 }
-                "prefer" | "require" => {
-                    // Never turn verification back on here: an earlier flag in the
-                    // same URL may have asked for it, and order must not decide.
+                "disable" | "allow" | "prefer" => {
                     kept_params.push(param.to_string());
                 }
                 _ => kept_params.push(param.to_string()),
@@ -3712,15 +3713,24 @@ fn postgres_connection_url(url: &str) -> Result<PostgresConnectionUrl, String> {
         }
     }
 
-    let existing_sslmode = kept_params.iter().find_map(|param| {
-        let (raw_key, value) = param.split_once('=')?;
-        percent_decode_str(raw_key)
-            .decode_utf8_lossy()
-            .eq_ignore_ascii_case("sslmode")
-            .then(|| percent_decode_str(value).decode_utf8_lossy().into_owned())
-    });
-    let existing_sslmode = existing_sslmode.as_deref().map(str::to_ascii_lowercase);
-    if require_tls && !matches!(existing_sslmode.as_deref(), Some("require" | "verify-ca" | "verify-full")) {
+    let mut sslmode_count = 0usize;
+    let mut all_sslmodes_require = true;
+    let mut has_invalid_sslmode = false;
+    for param in &kept_params {
+        if let Some((raw_key, value)) = param.split_once('=') {
+            if percent_decode_str(raw_key).decode_utf8_lossy().eq_ignore_ascii_case("sslmode") {
+                sslmode_count += 1;
+                let mode = percent_decode_str(value).decode_utf8_lossy().to_ascii_lowercase();
+                if mode != "require" {
+                    all_sslmodes_require = false;
+                }
+                if !matches!(mode.as_str(), "disable" | "allow" | "prefer" | "require" | "verify-ca" | "verify-full") {
+                    has_invalid_sslmode = true;
+                }
+            }
+        }
+    }
+    if require_tls && !has_invalid_sslmode && !(sslmode_count == 1 && all_sslmodes_require) {
         kept_params.retain(|param| {
             !param
                 .split_once('=')
@@ -3728,7 +3738,7 @@ fn postgres_connection_url(url: &str) -> Result<PostgresConnectionUrl, String> {
                 .unwrap_or(false)
         });
         kept_params.push("sslmode=require".to_string());
-    } else if require_no_tls && !require_tls && existing_sslmode.is_none() {
+    } else if require_no_tls && !require_tls && sslmode_count == 0 {
         kept_params.push("sslmode=disable".to_string());
     }
 

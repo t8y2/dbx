@@ -11,6 +11,7 @@ import { consul } from "./consulZhCN";
 import { meilisearchManagementZhCN } from "./meilisearchManagement";
 import { mongodbDatabaseDumpZhCN as mongoDump } from "./mongodbDatabaseDump";
 import { damengDumpZhCN as damengDump } from "./damengDump";
+import { oracleDatapumpZhCN as oracleDatapump } from "./oracleDatapump";
 
 export default withEnglishFallback({
   postgresSequence,
@@ -2378,6 +2379,9 @@ export default withEnglishFallback({
     sshHopName: "连接层名称",
     sshHopNamePlaceholder: "堡垒机、跳板机、生产网关",
     sshHopDefaultName: "第 {index} 层",
+    transportRouteDirect: "本次为直连 —— 已配置 {count} 层传输，但都未启用。",
+    transportRoutePath: "路由：{path}",
+    transportRoutePathPartial: "路由：{path} —— 另有 {disabled} 层已配置但未启用。",
     sshHopInvalidHost: "{hop}：SSH 主机不能为空",
     sshHopInvalidPort: "{hop}：SSH 端口必须在 1 到 65535 之间",
     sshUseAgent: "使用 ssh-agent",
@@ -7688,6 +7692,30 @@ export default withEnglishFallback({
     mysqlTableEngineLoadFailed: "加载存储引擎失败：{message}",
     transwarpPartitionColumns: "分区列",
     transwarpBucketColumns: "分桶列",
+    addProperty: "添加属性",
+    removeProperty: "删除属性",
+    tableNameConflict: "{name} 已存在，请修改表名。",
+    partitionSource: "源字段",
+    partitionModes: { value: "原值", day: "按日", month: "按月", year: "按年", group: "指定值分组" },
+    partitionMethod: "分区方式",
+    partitionTarget: "目标分区列名",
+    partitionMapping: "每行一组，格式为 组名=值1,值2",
+    immutableProperty: "当前表不支持原地修改 {key}。可在下方指定新表名，按当前属性创建副本。需要保留数据时，请勾选复制数据。",
+    saveProperties: "保存到当前表",
+    invalidPropertyKey: "属性名为空、重复或由表结构管理：{key}",
+    partitionGeneratedRejected: "当前 Catalog 拒绝了生成列。已切换为写入时计算分区值，请检查新的 SQL 预览后再次执行。",
+    partitionGenerateTypeHint: "源字段类型为 {type}。生成列模式支持 DATE 和 TIMESTAMP_NTZ。请取消勾选「使用生成列」，并在写入时按下方表达式填写分区值。",
+    partitionGenerate: "使用生成列（需要连接器支持）",
+    partitionManualHint: "分组/范围分区由用户手动维护，不会保存或自动应用映射与范围规则。每次新增行必须填写分区值；修改源值时也需自行维护。",
+    partitionConfiguredGroup: "枚举分区",
+    partitionGroupWriteHint: "枚举规则随表保存。数据网格新增行时会填写空的分区值，未匹配的值归入 OTHER。",
+    partitionConfiguredRange: "范围分区",
+    partitionRangeWriteHint: "范围规则随表保存。数据网格新增行时会填写空的分区值。范围含下限、不含上限，未匹配的值归入 OTHER。",
+    partitionManualCopyHint: "这些规则仅用于本次复制。复制完成后，分组/范围分区值需自行填写和维护。",
+    partitionWrite: "写入时计算",
+    partitionSettings: "分区设置",
+    partitionByValue: "按所选列的值自动分区",
+    noPartitionSelected: "未分区",
     transwarpBucketCount: "桶数",
     transwarpStorageFormat: "存储格式",
     transwarpTransactional: "事务表",
@@ -8692,6 +8720,7 @@ export default withEnglishFallback({
   },
   mongoDump,
   damengDump,
+  oracleDatapump,
   mongo: {
     documents: "{count} 个文档",
     addField: "添加字段",

@@ -4,6 +4,7 @@ import { oceanbaseCloneDialogJa as oceanbaseCloneDialog } from "./oceanbaseClone
 import { withEnglishFallback } from "./fallback";
 import { mongodbDatabaseDumpJa as mongoDump } from "./mongodbDatabaseDump";
 import { damengDumpJa as damengDump } from "./damengDump";
+import { oracleDatapumpJa as oracleDatapump } from "./oracleDatapump";
 import docs from "./docs/ja";
 import { dataDictionaryJa as dataDictionary } from "./dataDictionaryMessages";
 import { consulJaMessages } from "./consulJa";
@@ -656,6 +657,7 @@ export default withEnglishFallback({
   },
   mongoDump,
   damengDump,
+  oracleDatapump,
   cellTransform: {
     title: "変換プレビュー",
     description: "現在の値を変換して表示またはコピーします。元の値と編集中の内容は変更されません。",
@@ -2018,6 +2020,9 @@ export default withEnglishFallback({
     sshHopName: "階層名",
     sshHopNamePlaceholder: "踏み台ホスト、ジャンプホスト、本番ゲートウェイ",
     sshHopDefaultName: "階層 {index}",
+    transportRouteDirect: "今回は直接接続です — 設定済みの転送層 {count} 件はすべて無効です。",
+    transportRoutePath: "経路: {path}",
+    transportRoutePathPartial: "経路: {path} — 設定済みの {disabled} 層が無効です。",
     sshHopInvalidHost: "{hop}: SSHホストは必須です",
     sshHopInvalidPort: "{hop}: SSHポートは1～65535の範囲で指定してください",
     sshUseAgent: "ssh-agentを使用",
@@ -6930,6 +6935,8 @@ export default withEnglishFallback({
     defaultAction: "既定",
     transwarpPartitionColumns: "パーティション列",
     transwarpBucketColumns: "バケット列",
+    addProperty: "プロパティを追加",
+    removeProperty: "プロパティを削除",
     transwarpBucketCount: "バケット数",
     transwarpStorageFormat: "保存形式",
     transwarpTransactional: "トランザクションテーブル",
@@ -7039,6 +7046,34 @@ export default withEnglishFallback({
     notNull: "NOT NULL",
     unsetDefault: "既定値を設定しない",
     title: "テーブル構造を編集",
+    tableNameConflict: "{name} は既に存在します。テーブル名を変更してください。",
+    partitionSource: "ソースフィールド",
+    partitionModes: {
+      value: "元の値",
+      day: "日単位",
+      month: "月単位",
+      year: "年単位",
+      group: "指定値でグループ化",
+    },
+    partitionMethod: "パーティション方式",
+    partitionTarget: "ターゲットパーティション列名",
+    partitionMapping: "1行ごとに1グループ、形式は グループ名=値1,値2",
+    immutableProperty: "現在のテーブルでは {key} をその場で変更できません。下で新しいテーブル名を指定し、現在の属性でコピーを作成できます。データを保持する必要がある場合は、「データをコピー」にチェックを入れてください。",
+    saveProperties: "現在のテーブルに保存",
+    invalidPropertyKey: "属性名が空、重複、またはテーブル構造で管理されています：{key}",
+    partitionGeneratedRejected: "現在の Catalog は生成列を拒否しました。書き込み時にパーティション値を計算する方式に切り替えました。新しい SQL プレビューを確認してから再実行してください。",
+    partitionGenerateTypeHint: "ソースフィールドの型は {type} です。生成列モードは DATE と TIMESTAMP_NTZ をサポートしています。「生成列を使用」のチェックを外し、書き込み時に下の式に従ってパーティション値を入力してください。",
+    partitionGenerate: "生成列を使用（コネクタのサポートが必要）",
+    partitionWrite: "書き込み時に計算",
+    partitionSettings: "パーティション設定",
+    partitionByValue: "選択した列の値で自動的にパーティション化",
+    noPartitionSelected: "パーティションなし",
+    partitionManualHint: "グループ/範囲パーティションはユーザーが手動で管理します。マッピングと範囲ルールは保存されず、自動適用もされません。行を追加するたびにパーティション値を入力する必要があり、ソース値を変更する場合も自身で管理する必要があります。",
+    partitionManualCopyHint: "これらのルールは今回のコピーにのみ使用されます。コピー完了後、グループ/範囲パーティション値は自身で入力および管理する必要があります。",
+    partitionConfiguredGroup: "列挙パーティション",
+    partitionGroupWriteHint: "列挙ルールはテーブルとともに保存されます。データグリッドで行を追加すると、空のパーティション値が入力されます。一致しない値は OTHER に分類されます。",
+    partitionConfiguredRange: "範囲パーティション",
+    partitionRangeWriteHint: "範囲ルールはテーブルとともに保存されます。データグリッドで行を追加すると、空のパーティション値が入力されます。範囲は下限を含み、上限は含みません。一致しない値は OTHER に分類されます。",
   },
   diagram: {
     addTables: "テーブルを追加",

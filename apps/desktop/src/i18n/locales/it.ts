@@ -4,6 +4,7 @@ import { oceanbaseCloneDialogIt as oceanbaseCloneDialog } from "./oceanbaseClone
 import { withEnglishFallback } from "./fallback";
 import { mongodbDatabaseDumpIt as mongoDump } from "./mongodbDatabaseDump";
 import { damengDumpIt as damengDump } from "./damengDump";
+import { oracleDatapumpIt as oracleDatapump } from "./oracleDatapump";
 import { meilisearchManagementIt } from "./meilisearchManagement";
 import docs from "./docs/it";
 import { dataDictionaryIt as dataDictionary } from "./dataDictionaryMessages";
@@ -480,6 +481,7 @@ export default withEnglishFallback({
   },
   mongoDump,
   damengDump,
+  oracleDatapump,
   cellTransform: {
     title: "Anteprima conversione",
     description: "Converte il valore corrente per visualizzarlo o copiarlo. Il valore originale e la bozza restano invariati.",
@@ -1867,6 +1869,9 @@ export default withEnglishFallback({
     sshHopName: "Nome livello",
     sshHopNamePlaceholder: "Bastion, jump host, gateway di produzione",
     sshHopDefaultName: "Livello {index}",
+    transportRouteDirect: "Questo tentativo è stato diretto: i {count} livelli di trasporto configurati sono disattivati.",
+    transportRoutePath: "Percorso: {path}",
+    transportRoutePathPartial: "Percorso: {path} — {disabled} livelli configurati sono disattivati.",
     sshHopInvalidHost: "{hop}: Host SSH richiesto",
     sshHopInvalidPort: "{hop}: La porta SSH deve essere compresa tra 1 e 65535",
     sshUseAgent: "Usa ssh-agent",
@@ -6533,6 +6538,8 @@ export default withEnglishFallback({
     defaultAction: "Predefinito",
     transwarpPartitionColumns: "Colonne di partizione",
     transwarpBucketColumns: "Colonne di distribuzione",
+    addProperty: "Aggiungi proprietà",
+    removeProperty: "Rimuovi proprietà",
     transwarpBucketCount: "Numero di bucket",
     transwarpStorageFormat: "Formato di archiviazione",
     transwarpTransactional: "Tabella transazionale",
@@ -6637,6 +6644,36 @@ export default withEnglishFallback({
     notNull: "Non NULL",
     unsetDefault: "Nessun valore predefinito",
     title: "Modifica struttura della tabella",
+    tableNameConflict: "{name} esiste già, modificare il nome della tabella.",
+    partitionSource: "Campo di origine",
+    partitionModes: {
+      value: "Valore originale",
+      day: "Per giorno",
+      month: "Per mese",
+      year: "Per anno",
+      group: "Raggruppa per valori specificati",
+    },
+    partitionMethod: "Metodo di partizionamento",
+    partitionTarget: "Nome della colonna di partizione di destinazione",
+    partitionMapping: "Un gruppo per riga, nel formato nomeGruppo=valore1,valore2",
+    immutableProperty: "La tabella corrente non supporta la modifica in-place di {key}. Specifica un nuovo nome tabella qui sotto per creare una copia con le proprietà correnti. Se devi conservare i dati, seleziona Copia dati.",
+    saveProperties: "Salva nella tabella corrente",
+    invalidPropertyKey: "Il nome della proprietà è vuoto, duplicato o gestito dalla struttura della tabella: {key}",
+    partitionGeneratedRejected: "Il Catalog corrente ha rifiutato le colonne generate. È stato impostato il calcolo dei valori di partizione in fase di scrittura; controlla la nuova anteprima SQL e riprova.",
+    partitionGenerateTypeHint: "Il tipo del campo di origine è {type}. La modalità colonna generata supporta DATE e TIMESTAMP_NTZ. Deseleziona «Usa colonna generata» e inserisci i valori di partizione in fase di scrittura secondo l'espressione riportata di seguito.",
+    partitionGenerate: "Usa colonna generata (richiede supporto del connettore)",
+    partitionWrite: "Calcolo in fase di scrittura",
+    partitionSettings: "Impostazioni di partizione",
+    partitionByValue: "Partiziona automaticamente in base ai valori delle colonne selezionate",
+    noPartitionSelected: "Nessuna partizione",
+    partitionManualHint:
+      "Le partizioni di gruppo/intervallo sono gestite manualmente dall'utente; le regole di mapping e di intervallo non vengono salvate né applicate automaticamente. A ogni inserimento di riga è necessario inserire il valore di partizione; anche quando si modifica il valore di origine, la manutenzione è a carico dell'utente.",
+    partitionManualCopyHint: "Queste regole valgono solo per questa copia. Una volta completata la copia, i valori delle partizioni di gruppo/intervallo devono essere inseriti e mantenuti manualmente.",
+    partitionConfiguredGroup: "Partizione per enumerazione",
+    partitionGroupWriteHint: "Le regole di enumerazione vengono salvate con la tabella. Quando si aggiungono nuove righe nella griglia dati, i valori di partizione vuoti vengono compilati; i valori non corrispondenti vengono assegnati a OTHER.",
+    partitionConfiguredRange: "Partizione per intervallo",
+    partitionRangeWriteHint:
+      "Le regole di intervallo vengono salvate con la tabella. Quando si aggiungono nuove righe nella griglia dati, i valori di partizione vuoti vengono compilati. L'intervallo include il limite inferiore ed esclude quello superiore; i valori non corrispondenti vengono assegnati a OTHER.",
   },
   diagram: {
     addTables: "Aggiungi tabelle",

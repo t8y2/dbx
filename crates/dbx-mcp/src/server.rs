@@ -2592,7 +2592,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_list_tables",
-        description = "List tables and views for a database connection",
+        description = "List tables and views, or collections for a MongoDB database",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
     )]
     async fn list_tables(&self, Parameters(request): Parameters<ListTablesRequest>) -> CallToolResult {
@@ -6291,7 +6291,7 @@ impl ServerHandler for DbxMcpServer {
             resource_templates.push(
                 ResourceTemplate::new(TABLES_RESOURCE_TEMPLATE, "dbx_connection_tables")
                     .with_title("DBX connection tables")
-                    .with_description("Tables and views visible through a DBX connection and optional database/schema")
+                    .with_description("Tables, views, or MongoDB collections visible through a DBX connection and optional database/schema")
                     .with_mime_type("text/markdown"),
             );
         }
@@ -11018,6 +11018,23 @@ mod tests {
 
         let result = server.list_connections(Parameters(ListConnectionsRequest {})).await;
         assert!(result_text(&result).contains("MCP_READ_ONLY"), "{}", result_text(&result));
+    }
+
+    #[tokio::test]
+    async fn mongodb_only_workspace_advertises_collection_metadata() {
+        let backend = Arc::new(FakeBackend {
+            connections: vec![connection("mongo", "Mongo", "mongodb", "app")],
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+        let tools = server.policy_filtered_tools().await;
+        let names = tools.iter().map(|tool| tool.name.as_ref()).collect::<HashSet<_>>();
+        for name in ["dbx_list_tables", "dbx_describe_table", "dbx_get_schema_context"] {
+            assert!(names.contains(name), "missing {name}");
+        }
+        for name in ["dbx_list_routines", "dbx_execute_batch", "dbx_open_session"] {
+            assert!(!names.contains(name), "unexpected {name}");
+        }
     }
 
     #[tokio::test]

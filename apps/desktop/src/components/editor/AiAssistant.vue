@@ -59,6 +59,7 @@ import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, re
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import { deferUntilPanelResizeEnd, isPanelResizing } from "@/lib/app/panelResizeState";
 import {
   ArrowDown,
@@ -2950,7 +2951,7 @@ async function changeConnection(connectionId: string) {
     }
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e);
-    toast(t("connection.connectFailed", { message: translateBackendError(t, message) }), 5000);
+    toast(t("connection.connectFailed", { message: appendConnectionErrorHints(conn, translateBackendError(t, message), t) }), 5000);
   }
   await rebindConversation(conn, database, schema);
 }

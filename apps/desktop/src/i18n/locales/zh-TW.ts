@@ -7,6 +7,7 @@ import { redisGroupingZhTW as redisGrouping } from "./redisGrouping";
 import { withEnglishFallback } from "./fallback";
 import { mongodbDatabaseDumpZhTW as mongoDump } from "./mongodbDatabaseDump";
 import { damengDumpZhTW as damengDump } from "./damengDump";
+import { oracleDatapumpZhTW as oracleDatapump } from "./oracleDatapump";
 import { meilisearchManagementZhTW } from "./meilisearchManagement";
 import docs from "./docs/zh-TW";
 import { dataDictionaryZhTW as dataDictionary } from "./dataDictionaryMessages";
@@ -464,6 +465,7 @@ export default withEnglishFallback({
   },
   mongoDump,
   damengDump,
+  oracleDatapump,
   cellTransform: {
     title: "轉換預覽",
     description: "將目前內容轉換後檢視或複製，不改變原值和編輯草稿。",
@@ -1856,6 +1858,9 @@ export default withEnglishFallback({
     sshHopName: "連線層名稱",
     sshHopNamePlaceholder: "堡壘機、跳板機、生產閘道器",
     sshHopDefaultName: "第 {index} 層",
+    transportRouteDirect: "本次為直連 —— 已設定 {count} 層傳輸，但都未啟用。",
+    transportRoutePath: "路由：{path}",
+    transportRoutePathPartial: "路由：{path} —— 另有 {disabled} 層已設定但未啟用。",
     sshHopInvalidHost: "{hop}：SSH 主機不能為空",
     sshHopInvalidPort: "{hop}：SSH 埠必須在 1 到 65535 之間",
     sshUseAgent: "使用 ssh-agent",
@@ -6038,6 +6043,30 @@ export default withEnglishFallback({
     defaultAction: "預設",
     transwarpPartitionColumns: "分區欄位",
     transwarpBucketColumns: "分桶欄位",
+    addProperty: "新增屬性",
+    removeProperty: "刪除屬性",
+    tableNameConflict: "{name} 已存在，請修改資料表名稱。",
+    partitionSource: "來源欄位",
+    partitionModes: { value: "原值", day: "按日", month: "按月", year: "按年", group: "指定值分組" },
+    partitionMethod: "分區方式",
+    partitionTarget: "目標分區欄名",
+    partitionMapping: "每行一組，格式為 組名=值1,值2",
+    immutableProperty: "目前資料表不支援直接修改 {key}。可在下方指定新表名，以目前屬性建立副本。如需保留資料，請勾選複製資料。",
+    saveProperties: "儲存至目前資料表",
+    invalidPropertyKey: "屬性名稱空白、重複或由資料表結構管理：{key}",
+    partitionGeneratedRejected: "目前 Catalog 拒絕了產生欄位。已切換為寫入時計算分區值，請檢查新的 SQL 預覽後再次執行。",
+    partitionGenerateTypeHint: "來源欄位類型為 {type}。產生欄位模式支援 DATE 和 TIMESTAMP_NTZ。請取消勾選「使用產生欄位」，寫入時依下方運算式填入分區值。",
+    partitionGenerate: "使用產生欄位（需要連接器支援）",
+    partitionManualHint: "分組／範圍分區由使用者手動維護，不會儲存或自動套用映射與範圍規則。每次新增列必須填寫分區值；修改來源值時也需自行維護。",
+    partitionConfiguredGroup: "枚舉分區",
+    partitionGroupWriteHint: "枚舉規則隨資料表儲存。資料網格新增列時會填入空白分區值，未符合的值歸入 OTHER。",
+    partitionConfiguredRange: "範圍分區",
+    partitionRangeWriteHint: "範圍規則隨資料表儲存。資料網格新增列時會填入空白分區值。範圍包含下限、不包含上限，未符合的值歸入 OTHER。",
+    partitionManualCopyHint: "這些規則僅用於本次複製。複製完成後，分組／範圍分區值需自行填寫和維護。",
+    partitionWrite: "寫入時計算",
+    partitionSettings: "分區設定",
+    partitionByValue: "依所選欄位的值自動分區",
+    noPartitionSelected: "未分區",
     transwarpBucketCount: "桶數",
     transwarpStorageFormat: "儲存格式",
     transwarpTransactional: "交易資料表",

@@ -4,6 +4,7 @@ import { oceanbaseCloneDialogKo as oceanbaseCloneDialog } from "./oceanbaseClone
 import { withEnglishFallback } from "./fallback";
 import { mongodbDatabaseDumpKo as mongoDump } from "./mongodbDatabaseDump";
 import { damengDumpKo as damengDump } from "./damengDump";
+import { oracleDatapumpKo as oracleDatapump } from "./oracleDatapump";
 import { meilisearchManagementKo } from "./meilisearchManagement";
 import docs from "./docs/ko";
 import { dataDictionaryKo as dataDictionary } from "./dataDictionaryMessages";
@@ -479,6 +480,7 @@ export default withEnglishFallback({
   },
   mongoDump,
   damengDump,
+  oracleDatapump,
   cellTransform: {
     title: "변환 미리보기",
     description: "현재 값을 변환하여 보거나 복사합니다. 원래 값과 편집 초안은 변경되지 않습니다.",
@@ -1994,6 +1996,9 @@ export default withEnglishFallback({
     sshHopName: "계층 이름",
     sshHopNamePlaceholder: "배스천, 점프 호스트, 프로덕션 게이트웨이",
     sshHopDefaultName: "계층 {index}",
+    transportRouteDirect: "이번에는 직접 연결되었습니다 — 구성된 전송 계층 {count}개가 모두 비활성 상태입니다.",
+    transportRoutePath: "경로: {path}",
+    transportRoutePathPartial: "경로: {path} — 구성된 계층 {disabled}개가 비활성 상태입니다.",
     sshHopInvalidHost: "{hop}: SSH 호스트는 필수입니다",
     sshHopInvalidPort: "{hop}: SSH 포트는 1에서 65535 사이여야 합니다",
     sshUseAgent: "ssh-agent 사용",
@@ -6807,6 +6812,8 @@ export default withEnglishFallback({
     defaultAction: "기본",
     transwarpPartitionColumns: "파티션 열",
     transwarpBucketColumns: "버킷 열",
+    addProperty: "속성 추가",
+    removeProperty: "속성 삭제",
     transwarpBucketCount: "버킷 수",
     transwarpStorageFormat: "저장 형식",
     transwarpTransactional: "트랜잭션 테이블",
@@ -6911,6 +6918,34 @@ export default withEnglishFallback({
     notNull: "NOT NULL",
     unsetDefault: "기본값 설정 안 함",
     title: "테이블 구조 편집",
+    tableNameConflict: "{name}이(가) 이미 존재합니다. 테이블 이름을 수정하세요.",
+    partitionSource: "소스 필드",
+    partitionModes: {
+      value: "원본 값",
+      day: "일별",
+      month: "월별",
+      year: "연도별",
+      group: "지정 값 그룹",
+    },
+    partitionMethod: "파티션 방식",
+    partitionTarget: "대상 파티션 컬럼 이름",
+    partitionMapping: "각 줄에 하나의 그룹, 형식: 그룹명=값1,값2",
+    immutableProperty: "현재 테이블에서는 {key} 속성을 직접 수정할 수 없습니다. 아래에서 새 테이블 이름을 지정해 현재 속성으로 복사본을 만들 수 있습니다. 데이터를 유지하려면 데이터 복사를 선택하세요.",
+    saveProperties: "현재 테이블에 저장",
+    invalidPropertyKey: "속성 이름이 비어 있거나, 중복되었거나, 테이블 구조에서 관리됩니다: {key}",
+    partitionGeneratedRejected: "현재 Catalog에서 생성 열을 거부했습니다. 쓰기 시 파티션 값 계산으로 전환되었습니다. 새 SQL 미리보기를 확인한 후 다시 실행하세요.",
+    partitionGenerateTypeHint: "원본 필드 유형은 {type}입니다. 생성 열 모드는 DATE 및 TIMESTAMP_NTZ를 지원합니다. '생성 열 사용'을 선택 해제하고, 쓰기 시 아래 표현식에 따라 파티션 값을 입력하세요.",
+    partitionGenerate: "생성 열 사용(커넥터 지원 필요)",
+    partitionWrite: "쓰기 시 계산",
+    partitionSettings: "파티션 설정",
+    partitionByValue: "선택한 열의 값을 기준으로 자동 파티션",
+    noPartitionSelected: "파티션 없음",
+    partitionManualHint: "그룹/범위 파티션은 사용자가 수동으로 관리하며, 매핑 및 범위 규칙을 저장하거나 자동으로 적용하지 않습니다. 새 행을 추가할 때마다 파티션 값을 입력해야 하며, 원본 값을 수정할 때도 직접 관리해야 합니다.",
+    partitionManualCopyHint: "이 규칙은 이번 복사에만 사용됩니다. 복사가 완료된 후 그룹/범위 파티션 값은 직접 입력하고 관리해야 합니다.",
+    partitionConfiguredGroup: "열거형 파티션",
+    partitionGroupWriteHint: "열거형 규칙은 테이블과 함께 저장됩니다. 데이터 그리드에서 새 행을 추가할 때 빈 파티션 값이 입력되며, 일치하지 않는 값은 OTHER에 속합니다.",
+    partitionConfiguredRange: "범위 파티션",
+    partitionRangeWriteHint: "범위 규칙은 테이블과 함께 저장됩니다. 데이터 그리드에서 새 행을 추가할 때 빈 파티션 값이 입력됩니다. 범위는 하한을 포함하고 상한은 포함하지 않으며, 일치하지 않는 값은 OTHER에 속합니다.",
   },
   diagram: {
     addTables: "테이블 추가",

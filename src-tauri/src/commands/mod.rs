@@ -41,6 +41,8 @@ pub mod mq_cmd;
 #[cfg(feature = "mq-admin")]
 pub mod mqtt_cmd;
 pub mod nacos_cmd;
+pub mod oracle_datapump;
+||||||| 54bc06515
 pub mod observability;
 pub mod pl_debug;
 pub mod plugin_download;

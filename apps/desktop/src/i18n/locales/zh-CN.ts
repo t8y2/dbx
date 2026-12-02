@@ -5436,6 +5436,8 @@ export default withEnglishFallback({
     closeFixedTab: "关闭固定标签页",
     closeLeftTabs: "关闭左侧标签页",
     closeRightTabs: "关闭右侧标签页",
+    closeTabsAbove: "关闭上方标签页",
+    closeTabsBelow: "关闭下方标签页",
     closeOtherTabs: "关闭其他标签页",
     closeOtherRegularTabs: "关闭其他普通标签页",
     closeOtherFixedTabs: "关闭其他固定标签页",

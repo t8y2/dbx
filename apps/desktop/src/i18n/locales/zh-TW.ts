@@ -5379,6 +5379,8 @@ export default withEnglishFallback({
     changeOpenMode: "修改開啟方式",
     closeLeftTabs: "關閉左側標籤頁",
     closeRightTabs: "關閉右側標籤頁",
+    closeTabsAbove: "關閉上方標籤頁",
+    closeTabsBelow: "關閉下方標籤頁",
     viewObject: "View",
     eventEditorTitle: "MySQL Event",
     eventDefinition: "Definition",

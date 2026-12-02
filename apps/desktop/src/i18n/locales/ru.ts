@@ -5587,6 +5587,8 @@ export default withEnglishFallback({
     showProcedureTabSignatures: "Показать параметры хранимой процедуры в заголовке вкладки",
     ddlCopyOptions: "Параметры копирования DDL",
     copyDdlWithoutAutoIncrement: "Копировать DDL без начального значения AUTO_INCREMENT",
+    closeTabsAbove: "Закрыть вкладки выше",
+    closeTabsBelow: "Закрыть вкладки ниже",
   },
   visibleDatabases: {
     title: "Видимые базы данных",

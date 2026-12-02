@@ -3943,6 +3943,8 @@ export default withEnglishFallback({
     closeFixedTab: "Sabit vərəqi bağla",
     closeLeftTabs: "Soldakı vərəqləri bağla",
     closeRightTabs: "Sağdakı vərəqləri bağla",
+    closeTabsAbove: "Yuxarıdakı vərəqləri bağla",
+    closeTabsBelow: "Aşağıdakı vərəqləri bağla",
     closeOtherTabs: "Digər vərəqləri bağla",
     closeOtherRegularTabs: "Digər adi vərəqləri bağla",
     closeOtherFixedTabs: "Digər sabit vərəqləri bağla",

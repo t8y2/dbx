@@ -5462,6 +5462,8 @@ export default withEnglishFallback({
     showProcedureTabSignatures: "Mostra i parametri delle stored procedure nel titolo della scheda",
     ddlCopyOptions: "Opzioni di copia DDL",
     copyDdlWithoutAutoIncrement: "Copia DDL e ometti il valore iniziale di AUTO_INCREMENT",
+    closeTabsAbove: "Chiudi schede sopra",
+    closeTabsBelow: "Chiudi schede sotto",
   },
   visibleDatabases: {
     title: "Database Visibili",

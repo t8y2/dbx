@@ -5659,6 +5659,8 @@ export default withEnglishFallback({
     showProcedureTabSignatures: "Mostrar los parámetros del procedimiento almacenado en los títulos de las pestañas",
     ddlCopyOptions: "Opciones de copia de DDL",
     copyDdlWithoutAutoIncrement: "Copiar DDL y omitir el valor inicial de AUTO_INCREMENT",
+    closeTabsAbove: "Cerrar pestañas superiores",
+    closeTabsBelow: "Cerrar pestañas inferiores",
   },
   visibleDatabases: {
     title: "Bases de datos visibles",

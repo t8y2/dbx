@@ -4258,6 +4258,8 @@ export default withEnglishFallback({
     closeFixedTab: "Tutup Tab Tetap",
     closeLeftTabs: "Tutup Tab di Kiri",
     closeRightTabs: "Tutup Tab di Kanan",
+    closeTabsAbove: "Tutup Tab di Atas",
+    closeTabsBelow: "Tutup Tab di Bawah",
     closeOtherTabs: "Tutup Tab Lainnya",
     closeOtherRegularTabs: "Tutup Tab Reguler Lainnya",
     closeOtherFixedTabs: "Tutup Tab Tetap Lainnya",

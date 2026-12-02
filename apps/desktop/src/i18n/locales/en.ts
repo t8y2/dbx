@@ -5515,6 +5515,8 @@ export default {
     closeFixedTab: "Close Fixed Tab",
     closeLeftTabs: "Close Tabs to the Left",
     closeRightTabs: "Close Tabs to the Right",
+    closeTabsAbove: "Close Tabs Above",
+    closeTabsBelow: "Close Tabs Below",
     closeOtherTabs: "Close Other Tabs",
     closeOtherRegularTabs: "Close Other Regular Tabs",
     closeOtherFixedTabs: "Close Other Fixed Tabs",

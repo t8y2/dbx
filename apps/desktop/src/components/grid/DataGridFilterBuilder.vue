@@ -150,10 +150,15 @@ function restoreExpandedValueFocus(event: Event) {
   const target = expandedValueReturnTarget;
   expandedValueReturnTarget = undefined;
   if (!target) return;
-  const editor = target.button.isConnected ? target.button : filterRuleElements.get(target.ruleId)?.querySelector<HTMLInputElement>("[data-filter-value-editor]");
-  if (!editor?.isConnected) return;
-  event.preventDefault();
-  editor.focus({ preventScroll: true });
+  const editor = filterRuleElements.get(target.ruleId)?.querySelector<HTMLElement>("[data-filter-value-editor]");
+  for (const candidate of [target.button, editor]) {
+    if (!candidate?.isConnected || candidate.matches(":disabled")) continue;
+    candidate.focus({ preventScroll: true });
+    if (document.activeElement === candidate) {
+      event.preventDefault();
+      return;
+    }
+  }
 }
 
 function currentLocalDateKey() {
@@ -577,7 +582,7 @@ function blurValueRule(id: string) {
 </script>
 
 <template>
-  <div ref="filterBuilderRootRef" class="w-fit max-w-full" :class="props.layout === 'text' ? 'w-full space-y-0' : [props.layout === 'panel' ? '!w-full' : '', 'space-y-2']" :style="filterBuilderStyle">
+  <div ref="filterBuilderRootRef" :data-filter-value-dialog-open="expandedValue ? '' : undefined" class="w-fit max-w-full" :class="props.layout === 'text' ? 'w-full space-y-0' : [props.layout === 'panel' ? '!w-full' : '', 'space-y-2']" :style="filterBuilderStyle">
     <div v-if="props.showHeader !== false" class="flex items-center justify-between gap-2">
       <div class="text-xs font-medium text-foreground">{{ t("grid.filter") }}</div>
       <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="emit('clear')"> <Trash2 class="mr-1 h-3.5 w-3.5" />{{ t("grid.clearFilter") }} </Button>
@@ -988,8 +993,7 @@ function blurValueRule(id: string) {
         }
       "
     >
-      <!-- The quick filter is itself in a floating popover; the modal must cover it. -->
-      <DialogContent class="sm:max-w-[600px]" overlay-class="!z-[calc(var(--dbx-floating-layer-z-index)+1)]" portal-class="!z-[calc(var(--dbx-floating-layer-z-index)+1)]" @close-auto-focus="restoreExpandedValueFocus" @click.stop>
+      <DialogContent class="sm:max-w-[600px]" @close-auto-focus="restoreExpandedValueFocus" @click.stop>
         <DialogHeader>
           <DialogTitle>{{ t("grid.editValue") }}</DialogTitle>
           <p v-if="expandedValue?.columnName" class="break-words text-sm text-muted-foreground">{{ expandedValue.columnName }}</p>
@@ -1011,6 +1015,11 @@ function blurValueRule(id: string) {
 </template>
 
 <style scoped>
+/* Keep the still-mounted filter popover behind the dialog opened from it. */
+:global([data-dbx-floating-layer]:has([data-filter-value-dialog-open])) {
+  z-index: 0 !important;
+}
+
 .filter-rule-row[data-connected] {
   margin-top: 16px;
 }

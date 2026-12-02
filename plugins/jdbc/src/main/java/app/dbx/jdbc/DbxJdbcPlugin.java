@@ -3207,6 +3207,9 @@ public final class DbxJdbcPlugin {
         if (result.isEmpty() && quirks.useCatalogFallbackSql()) {
             addDatabasesFromShowDatabases(conn, result);
         }
+        if (result.isEmpty() && isSqliteMetadataUrl(metadata)) {
+            addDatabasesFromSqlitePragma(conn, result);
+        }
         if (catalogFailure != null && result.isEmpty()) {
             // Only tolerate getCatalogs failures when the SHOW DATABASES fallback recovered them.
             throw catalogFailure;
@@ -3240,6 +3243,29 @@ public final class DbxJdbcPlugin {
             try (ResultSet rs = statement.executeQuery("SHOW DATABASES")) {
                 while (rs.next()) {
                     addDatabase(result, rs.getString(1));
+                }
+            }
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+        }
+    }
+
+    private static void addDatabasesFromSqlitePragma(Connection conn, ArrayNode result) {
+        try (Statement statement = conn.createStatement()) {
+            if (statement == null) {
+                // Proxied or broken drivers may return null; let the schemas fallback take over.
+                return;
+            }
+
+            try (ResultSet rs = statement.executeQuery("PRAGMA database_list")) {
+                while (rs.next()) {
+                    // PRAGMA database_list columns:
+                    // 1 = seq
+                    // 2 = name
+                    // 3 = file
+                    String dbName = rs.getString(2);
+                    if (dbName != null && !"temp".equalsIgnoreCase(dbName.trim())) {
+                        addDatabase(result, dbName);
+                    }
                 }
             }
         } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
@@ -5357,7 +5383,15 @@ public final class DbxJdbcPlugin {
     }
 
     private static boolean isSqliteUrl(String url) {
-        return url.regionMatches(true, 0, "jdbc:sqlite:", 0, 12);
+        return url != null && url.regionMatches(true, 0, "jdbc:sqlite:", 0, 12);
+    }
+
+    private static boolean isSqliteMetadataUrl(DatabaseMetaData metadata) {
+        try {
+            return metadata != null && isSqliteUrl(metadata.getURL());
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+            return false;
+        }
     }
 
     private static boolean urlHasQueryParam(String url, String key) {

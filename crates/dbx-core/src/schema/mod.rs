@@ -4917,9 +4917,13 @@ done
         assert!(dameng.iter().all(|(_, _, accept_empty)| *accept_empty));
 
         let kingbase = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Kingbase, "public");
-        assert_eq!(kingbase.len(), 2);
-        assert!(kingbase[1].1.contains("current_setting('block_size')"));
+        assert_eq!(
+            kingbase.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
+            vec!["catalog", "estimated-pages", "live-tuples"]
+        );
         assert!(kingbase[0].1.contains("sys_catalog.sys_class"));
+        assert!(kingbase[1].1.contains("current_setting('block_size')"));
+        assert!(kingbase[2].1.contains("sys_catalog.sys_stat_get_live_tuples(c.oid)"));
     }
 
     #[test]

@@ -7061,6 +7061,8 @@ export default withEnglishFallback({
     partitionSettings: "パーティション設定",
     partitionByValue: "選択した列の値で自動的にパーティション化",
     noPartitionSelected: "パーティションなし",
+    partitionManualHint: "グループ/範囲パーティションはユーザーが手動で管理します。マッピングと範囲ルールは保存されず、自動適用もされません。行を追加するたびにパーティション値を入力する必要があり、ソース値を変更する場合も自身で管理する必要があります。",
+    partitionManualCopyHint: "これらのルールは今回のコピーにのみ使用されます。コピー完了後、グループ/範囲パーティション値は自身で入力および管理する必要があります。",
   },
   diagram: {
     addTables: "テーブルを追加",

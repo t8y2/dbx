@@ -6933,6 +6933,8 @@ export default withEnglishFallback({
     partitionSettings: "파티션 설정",
     partitionByValue: "선택한 열의 값을 기준으로 자동 파티션",
     noPartitionSelected: "파티션 없음",
+    partitionManualHint: "그룹/범위 파티션은 사용자가 수동으로 관리하며, 매핑 및 범위 규칙을 저장하거나 자동으로 적용하지 않습니다. 새 행을 추가할 때마다 파티션 값을 입력해야 하며, 원본 값을 수정할 때도 직접 관리해야 합니다.",
+    partitionManualCopyHint: "이 규칙은 이번 복사에만 사용됩니다. 복사가 완료된 후 그룹/범위 파티션 값은 직접 입력하고 관리해야 합니다.",
   },
   diagram: {
     addTables: "테이블 추가",

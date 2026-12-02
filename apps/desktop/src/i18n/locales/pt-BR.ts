@@ -6954,6 +6954,8 @@ export default withEnglishFallback({
     partitionSettings: "Configurações de particionamento",
     partitionByValue: "Particionar automaticamente pelos valores das colunas selecionadas",
     noPartitionSelected: "Não particionado",
+    partitionManualHint: "As partições de lista/intervalo são mantidas manualmente pelo usuário; as regras de mapeamento e de intervalo não são salvas nem aplicadas automaticamente. Sempre que uma linha for adicionada, o valor da partição deverá ser preenchido; ao alterar o valor de origem, ele também deverá ser mantido manualmente.",
+    partitionManualCopyHint: "Estas regras se aplicam apenas a esta cópia. Após a conclusão da cópia, os valores das partições de lista/intervalo deverão ser preenchidos e mantidos manualmente.",
   },
   diagram: {
     addTables: "Adicionar tabelas",

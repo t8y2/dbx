@@ -6862,6 +6862,8 @@ export default withEnglishFallback({
     partitionSettings: "Configuración de particiones",
     partitionByValue: "Particionar automáticamente por los valores de las columnas seleccionadas",
     noPartitionSelected: "Sin particiones",
+    partitionManualHint: "El usuario mantiene manualmente las particiones por grupos/rangos; las reglas de mapeo y rango no se guardan ni se aplican automáticamente. Cada vez que se añade una fila, debe indicarse el valor de partición; al modificar el valor de origen, también debe mantenerse manualmente.",
+    partitionManualCopyHint: "Estas reglas solo se usan para esta copia. Una vez completada la copia, los valores de partición por grupos/rangos deben rellenarse y mantenerse manualmente.",
   },
   diagram: {
     addTables: "Añadir tablas",

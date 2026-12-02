@@ -3665,6 +3665,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "清除搜索后可调整字段顺序。",
     searchColumns: "搜索字段...",
     dragColumnToReorder: "拖拽列头调整顺序",
+    selectAllColumns: "全选",
+    selectAllMatchedColumns: "全选匹配项",
     invertColumnVisibility: "反选",
     resetColumnOrder: "重置顺序",
     confirmColumnHeaderReorder: "拖动表头后确认保存",

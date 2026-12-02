@@ -3739,6 +3739,8 @@ export default {
     columnReorderSearchHint: "Clear the search to reorder columns.",
     searchColumns: "Search columns...",
     dragColumnToReorder: "Drag column header to reorder",
+    selectAllColumns: "Select all",
+    selectAllMatchedColumns: "Select matched",
     invertColumnVisibility: "Invert",
     resetColumnOrder: "Reset order",
     confirmColumnHeaderReorder: "Confirm header drag",

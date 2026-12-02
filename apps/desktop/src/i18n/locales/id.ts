@@ -2667,6 +2667,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "Hapus pencarian untuk mengurutkan ulang kolom.",
     searchColumns: "Cari kolom...",
     dragColumnToReorder: "Seret header kolom untuk mengurutkan ulang",
+    selectAllColumns: "Pilih semua",
+    selectAllMatchedColumns: "Pilih yang cocok",
     invertColumnVisibility: "Balikkan",
     resetColumnOrder: "Atur ulang urutan",
     confirmColumnHeaderReorder: "Konfirmasi setelah menyeret judul kolom",

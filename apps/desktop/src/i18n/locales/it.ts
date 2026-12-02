@@ -3182,6 +3182,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "Cancella la ricerca per riordinare le colonne.",
     searchColumns: "Cerca colonne...",
     dragColumnToReorder: "Trascina l'intestazione per riordinare",
+    selectAllColumns: "Seleziona tutto",
+    selectAllMatchedColumns: "Seleziona corrispondenze",
     invertColumnVisibility: "Inverti",
     resetColumnOrder: "Reimposta ordine",
     confirmColumnHeaderReorder: "Conferma dopo aver trascinato un'intestazione",

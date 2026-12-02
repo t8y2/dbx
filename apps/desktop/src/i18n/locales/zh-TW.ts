@@ -3169,6 +3169,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "清除搜尋後可調整欄位順序。",
     searchColumns: "搜尋欄位……",
     dragColumnToReorder: "拖曳欄位標題調整順序",
+    selectAllColumns: "全選",
+    selectAllMatchedColumns: "全選符合項",
     invertColumnVisibility: "反選",
     resetColumnOrder: "重設順序",
     confirmColumnHeaderReorder: "拖曳欄位標題後確認儲存",

@@ -2368,6 +2368,8 @@ export default withEnglishFallback({
     columnReorderSearchHint: "Sütunları yeniden sıralamak için aramayı temizleyin.",
     searchColumns: "Sütunlarda ara...",
     dragColumnToReorder: "Yeniden sıralamak için sütun başlığını sürükleyin",
+    selectAllColumns: "Tümünü seç",
+    selectAllMatchedColumns: "Eşleşenleri seç",
     invertColumnVisibility: "Tersine çevir",
     resetColumnOrder: "Sıralamayı sıfırla",
     confirmColumnHeaderReorder: "Sütun başlığını sürükledikten sonra onayla",

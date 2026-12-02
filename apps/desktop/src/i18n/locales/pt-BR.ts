@@ -3744,6 +3744,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "{format} (com cabeçalhos)",
     copyExtractorOneRow: "CSV de linha única",
     copyExtractorJsonArray: "Array JSON",
+    copySelectedValuesInList: "Copiar valores selecionados como lista SQL IN",
     copyExtractorSqlInList: "Lista SQL IN",
     copyExtractorSqlInserts: "Instruções SQL INSERT",
     copyExtractorSqlDeletes: "Instruções SQL DELETE",

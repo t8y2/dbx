@@ -1997,6 +1997,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "Başlıklarla {format}",
     copyExtractorOneRow: "Tek satır",
     copyExtractorJsonArray: "JSON Dizisi",
+    copySelectedValuesInList: "Seçili değerleri SQL IN listesi olarak kopyala",
     copyExtractorSqlInList: "SQL IN Listesi",
     copyExtractorSqlInserts: "SQL Insert",
     copyExtractorSqlDeletes: "SQL DELETE",

@@ -1,9 +1,15 @@
 import type { RedisValue } from "@/lib/backend/api";
+import { escapeCsvField } from "@/lib/export/csvQuoteMode";
 import { isRedisBlob, redisBlobRawText } from "./redisValuePresentation";
 
 function csvCell(input: unknown): string {
   const value = input === null || input === undefined ? "" : isRedisBlob(input) ? redisBlobRawText(input) : typeof input === "string" ? input : (JSON.stringify(input) ?? "");
-  return '"' + value.replace(/"/g, '""') + '"';
+  const text = /^[\t\r\n]|^\s*[=+@＝＋＠－-]/.test(value) ? "'" + value : value;
+  return escapeCsvField(text, "all");
+}
+
+function csvScore(score: string): string {
+  return /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(score) ? escapeCsvField(score, "all") : csvCell(score);
 }
 
 function csvRow(values: unknown[]): string {
@@ -19,7 +25,7 @@ export function buildRedisKeyCsv(entry: RedisValue): string {
     case "set":
       return ["value", ...entry.data.items.map((item) => csvRow([item.member]))].join("\r\n");
     case "zset":
-      return ["member,score", ...entry.data.items.map((item) => csvRow([item.member, item.score]))].join("\r\n");
+      return ["member,score", ...entry.data.items.map((item) => [csvCell(item.member), csvScore(item.score)].join(","))].join("\r\n");
     case "stream":
       return ["id,fields", ...entry.data.entries.map((streamEntry) => csvRow([streamEntry.id, streamEntry.fields]))].join("\r\n");
     case "string":

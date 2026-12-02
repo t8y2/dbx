@@ -86,6 +86,17 @@ describe("buildRedisKeyCsv", () => {
     ).toBe('id,fields\r\n"1710000000000-0","[{""field"":""name"",""value"":""Ada""},{""field"":""city"",""value"":""New York""}]"');
   });
 
+  it("keeps formula-like Redis text literal when opened in a spreadsheet", () => {
+    const hash = value({ kind: "hash", items: [{ field: blob("=1+1"), value: blob(' \t+"text"') }], total: 1 });
+    expect(buildRedisKeyCsv(hash)).toBe('field,value\r\n"\'=1+1","\' \t+""text"""');
+    expect(buildRedisKeyCsv(value({ kind: "string", content: blob("\tplain text") }))).toBe('value\r\n"\'\tplain text"');
+  });
+
+  it("preserves negative sorted-set scores as numbers while protecting member text", () => {
+    const sortedSet = value({ kind: "zset", items: [{ member: blob("-123"), score: "-4.5e-2" }], total: 1 });
+    expect(buildRedisKeyCsv(sortedSet)).toBe('member,score\r\n"\'-123","-4.5e-2"');
+  });
+
   it("exports scalar Redis values through the same CSV cell encoding", () => {
     expect(buildRedisKeyCsv(value({ kind: "string", content: blob("raw value") }))).toBe('value\r\n"raw value"');
     expect(buildRedisKeyCsv(value({ kind: "json", value: '{"ok":true}' }))).toBe('value\r\n"{""ok"":true}"');

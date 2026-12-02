@@ -92,6 +92,7 @@ afterEach(() => {
     unmount();
     host.remove();
   }
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -689,7 +690,7 @@ describe("Redis collection member search", () => {
     expect(document.body.textContent).not.toContain("/ 100 members loaded");
   });
 
-  it("loads more hash fields when clicking load more in hash viewer", async () => {
+  it("exports every loaded hash page even while collection search is active", async () => {
     mocks.redisGetValue.mockResolvedValue({
       key_display: "key",
       key_raw: "key",
@@ -716,6 +717,37 @@ describe("Redis collection member search", () => {
     expect(mocks.redisLoadMore).toHaveBeenCalledWith("connection", 0, "key", "hash", 1234, 200, undefined, undefined);
     expect(document.body.textContent).toContain("f1");
     expect(document.body.textContent).toContain("f2");
+
+    mocks.redisLoadMore.mockResolvedValueOnce({ kind: "hash", items: [{ field: blob("f1"), value: blob("v1") }] });
+    await typeSearch("f1");
+    expect(document.body.textContent).not.toContain("f2");
+
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:redis-export");
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    for (const format of ["json", "csv"]) {
+      document.querySelector<HTMLButtonElement>("[data-redis-export-open]")!.click();
+      await settle();
+      const select = document.querySelector<HTMLSelectElement>("[data-redis-export-format]")!;
+      select.value = format;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      await nextTick();
+      document.querySelector<HTMLButtonElement>("[data-redis-export-apply]")!.click();
+      await settle();
+    }
+
+    expect(createUrl).toHaveBeenCalledTimes(2);
+    const [jsonFile, csvFile] = createUrl.mock.calls.map(([file]) => file as Blob);
+    expect(JSON.parse(await jsonFile!.text())).toMatchObject({
+      data: {
+        items: [
+          { field: blob("f1"), value: blob("v1") },
+          { field: blob("f2"), value: blob("v2") },
+        ],
+        scan_cursor: 5678,
+      },
+    });
+    expect(await csvFile!.text()).toBe('field,value\r\n"f1","v1"\r\n"f2","v2"');
   });
 
   it("shows error toast when ordinary hash load more fails", async () => {

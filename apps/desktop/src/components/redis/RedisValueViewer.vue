@@ -2090,12 +2090,32 @@ function buildExportFileName(format: "json" | "csv"): string {
   return `${safeConn}-db${props.db}-${safeKey}.${format}`;
 }
 
+function snapshotLoadedRedisValue(value: RedisValue): RedisValue {
+  const data = value.data;
+  const { items, cursor } = collectionBrowseSnapshot ?? { items: collectionItems.value, cursor: scanCursor.value };
+  switch (data.kind) {
+    case "hash":
+      return { ...value, data: { ...data, items: items as RedisHashItem[], scan_cursor: cursor } };
+    case "list":
+      return { ...value, data: { ...data, items: items as RedisListItem[], scan_cursor: cursor } };
+    case "set":
+      return { ...value, data: { ...data, items: items as RedisSetItem[], scan_cursor: cursor } };
+    case "zset":
+      return { ...value, data: { ...data, items: items as RedisZsetItem[], scan_cursor: cursor } };
+    case "stream":
+      return { ...value, data: { ...data, entries: streamEntries.value, next_cursor: streamEntriesCursor.value } };
+    default:
+      return value;
+  }
+}
+
 async function runExport() {
   if (!data.value) return;
   const format = exportFormat.value;
-  const body = format === "csv" ? buildRedisKeyCsv(data.value) : JSON.stringify(data.value, null, 2);
-  const filename = buildExportFileName(format);
   try {
+    const value = snapshotLoadedRedisValue(data.value);
+    const body = format === "csv" ? buildRedisKeyCsv(value) : JSON.stringify(value, null, 2);
+    const filename = buildExportFileName(format);
     if (isTauriRuntime()) {
       // Tauri's webview silently drops `<a download>`, so a click looks like
       // nothing happens; go through the native save dialog + fs write instead,

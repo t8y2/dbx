@@ -1027,7 +1027,7 @@ fn redact_url_userinfo(value: &str) -> String {
 
 fn sensitive_key_name(key: &str) -> bool {
     let key = key.chars().filter(|ch| ch.is_ascii_alphanumeric()).map(|ch| ch.to_ascii_lowercase()).collect::<String>();
-    matches!(
+    if matches!(
         key.as_str(),
         "password"
             | "passwd"
@@ -1051,7 +1051,27 @@ fn sensitive_key_name(key: &str) -> bool {
             | "agentsessionid"
             | "jwt"
             | "cookie"
-    )
+    ) {
+        return true;
+    }
+    // JDBC 属性常带前缀（`sslTrustStorePassword`、`sslKeyStorePassword`、`db.password`…），
+    // 精确列举只能覆盖已知拼法，漏一个就把口令明文写进日志。改成后缀匹配后，
+    // 任何以这些词结尾的键都会被掩码。
+    const SENSITIVE_SUFFIXES: &[&str] = &[
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "token",
+        "accesstoken",
+        "refreshtoken",
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "storepassword",
+        "storepass",
+    ];
+    SENSITIVE_SUFFIXES.iter().any(|suffix| key.ends_with(suffix))
 }
 
 fn next_sensitive_assignment(value: &str, from: usize) -> Option<(usize, usize)> {
@@ -1430,6 +1450,20 @@ mod tests {
         for message in ["DROP TABLE users", "SELECT password FROM users", "CALL refresh_cache()"] {
             assert_eq!(bounded_detail(message).as_deref(), Some(message));
         }
+        // JDBC 属性常带前缀，精确列举会漏。这里锁死后缀匹配：任何以 password/passwd/
+        // storepass 结尾的键都必须掩码，否则 DB2 JCC 的异常信息会把存储口令明文打出来。
+        for message in [
+            "jdbc:db2://h:50001/S:sslTrustStorePassword=Walmart@123cert;",
+            "jdbc:db2://h:50001/S:sslKeyStorePassword=Walmart@123cert;",
+            "jdbc:db2://h:50001/S:db.password=hunter2;",
+            "jdbc:oracle:thin:@h:1521:S?oracle.net.wallet_password=abc",
+        ] {
+            let redacted = bounded_detail(message).unwrap_or_default();
+            assert!(
+                !redacted.contains("Walmart@123cert") && !redacted.contains("hunter2") && !redacted.contains("abc\""),
+                "SSL 存储口令泄漏: {message} -> {redacted}"
+            );
+        }
         for message in
             ["Bearer token-value", "Authorization: Bearer token-value", "password = secret", "password: secret"]
         {
@@ -1450,6 +1484,27 @@ mod tests {
         assert!(value.get("sessionDisposition").is_none());
         assert!(value.get("agentSessionId").is_none());
         assert_eq!(value["detail"], "jdbc:postgresql://host/db?password=[redacted]");
+    }
+
+    #[test]
+    fn public_detail_redacts_jcc_ssl_store_passwords() {
+        // JCC 的 -4461 异常会把整条 JDBC URL 原样抛出，SSL 存储口令就在里面。
+        let message = concat!(
+            "com.ibm.db2.jcc.am.SqlSyntaxErrorException: [jcc][10214][10050][4.33.31] ",
+            "jdbc:db2://DSN4DRDA.Wal-Mart.com:59854/DSN4:securityMechanism=18;sslConnection=true;",
+            "user=DB2ITMCN;sslKeyStoreType=PKCS12;sslKeyStorePassword=Walmart@123cert;",
+            "sslTrustStoreLocation=C:/Soft/u/app/DB2ITMCN.jks;",
+            "sslTrustStorePassword=trust-secret;sslKeyStoreLocation=C:/Soft/u/app/DB2ITMCN.pfx;"
+        );
+
+        let detail = bounded_detail(message).expect("diagnostic context should remain");
+        for secret in ["Walmart@123cert", "trust-secret"] {
+            assert!(!detail.contains(secret), "ssl store password leaked: {secret}; detail={detail}");
+        }
+        // 非敏感部分必须保留，否则错误信息就失去诊断价值了。
+        assert!(detail.contains("com.ibm.db2.jcc.am.SqlSyntaxErrorException"));
+        assert!(detail.contains("DSN4DRDA.Wal-Mart.com"));
+        assert!(detail.contains("C:/Soft/u/app/DB2ITMCN.jks"));
     }
 
     #[test]

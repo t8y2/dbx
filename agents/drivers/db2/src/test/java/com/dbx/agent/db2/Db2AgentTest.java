@@ -18,6 +18,9 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.sql.Connection;
 import java.sql.Blob;
 import java.sql.PreparedStatement;
@@ -36,6 +39,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -60,6 +64,252 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
         params.setUrl_params("sslConnection=true");
 
         assertEquals("jdbc:db2://db.example.com:50000/SAMPLE:sslConnection=true;", Db2Agent.buildUrl(params));
+    }
+
+    @Test
+    void enablesSslFromConnectionParams() {
+        ConnectParams params = new ConnectParams();
+        params.setHost("db.example.com");
+        params.setPort(50001);
+        params.setDatabase("SAMPLE");
+        params.setSsl(true);
+
+        Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+        assertEquals("true", properties.getProperty("sslConnection"));
+        assertNull(properties.getProperty("sslTrustStoreLocation"));
+    }
+
+    @Test
+    void leavesSslOffWhenNotRequested() {
+        ConnectParams params = new ConnectParams();
+        params.setHost("db.example.com");
+        params.setPort(50000);
+        params.setDatabase("SAMPLE");
+
+        Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+        assertNull(properties.getProperty("sslConnection"));
+    }
+
+    @Test
+    void sslUrlParamsWinOverConnectionParams() {
+        ConnectParams params = new ConnectParams();
+        params.setUrl_params("sslConnection=false");
+        params.setSsl(true);
+
+        Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+        assertNull(properties.getProperty("sslConnection"));
+    }
+
+    @Test
+    void dropsUserAndPasswordWhenUrlDeclaresThem() {
+        ConnectParams params = new ConnectParams();
+        params.setHost("DSN4DRDA.Wal-Mart.com");
+        params.setPort(59854);
+        params.setDatabase("DSN4");
+        params.setUsername("DB2ITMCN");
+        params.setPassword("secret");
+        params.setUrl_params("securityMechanism=18;sslConnection=true;user=DB2ITMCN");
+
+        Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+        // 只有 URL 里出现的键才丢弃；password 未在 URL 中出现，仍走 Properties。
+        assertNull(properties.getProperty("user"));
+        assertEquals("secret", properties.getProperty("password"));
+    }
+
+    @Test
+    void keepsUserAndPasswordWhenUrlDoesNotDeclareThem() {
+        ConnectParams params = new ConnectParams();
+        params.setUsername("DB2ITMCN");
+        params.setPassword("secret");
+        params.setUrl_params("sslConnection=true");
+
+        Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+        assertEquals("DB2ITMCN", properties.getProperty("user"));
+        assertEquals("secret", properties.getProperty("password"));
+    }
+
+    @Test
+    void dropsDuplicatedPropertiesWhenConnectionStringDeclaresThem() {
+        ConnectParams params = new ConnectParams();
+        params.setUsername("DB2ITMCN");
+        params.setPassword("secret");
+        params.setConnection_string(
+            "jdbc:db2://host:50001/SAMPLE:user=DB2ITMCN;password=secret;sslConnection=true;");
+
+        Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+        assertNull(properties.getProperty("user"));
+        assertNull(properties.getProperty("password"));
+    }
+
+    @Test
+    void dropsSslPropertiesWhenConnectionStringDeclaresThem() {
+        ConnectParams params = new ConnectParams();
+        params.setSsl(true);
+        params.setConnection_string(
+            "jdbc:db2://host:50001/SAMPLE:sslConnection=true;sslTrustStoreLocation=C:/t.jks;");
+
+        Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+        assertNull(properties.getProperty("sslConnection"));
+    }
+
+    @Test
+    void buildsTrustStoreFromPemCaCertificate() throws Exception {
+        Path pem = writeTempFile("ca", PEM_CERT);
+        try {
+            ConnectParams params = new ConnectParams();
+            params.setSsl(true);
+            params.setCa_cert_path(pem.toString());
+
+            Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+            assertEquals("true", properties.getProperty("sslConnection"));
+            assertEquals("PKCS12", properties.getProperty("sslTrustStoreType"));
+            String location = properties.getProperty("sslTrustStoreLocation");
+            assertNotNull(location);
+            assertTrue(Files.exists(Paths.get(location)));
+            assertNotNull(properties.getProperty("sslTrustStorePassword"));
+        } finally {
+            Files.deleteIfExists(pem);
+        }
+    }
+
+    @Test
+    void buildsKeyStoreFromPemClientCertificateAndKey() throws Exception {
+        Path cert = writeTempFile("client-cert", PEM_CERT);
+        Path key = writeTempFile("client-key", PEM_KEY);
+        try {
+            ConnectParams params = new ConnectParams();
+            params.setSsl(true);
+            params.setClient_cert_path(cert.toString());
+            params.setClient_key_path(key.toString());
+
+            Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+            assertEquals("true", properties.getProperty("sslConnection"));
+            assertEquals("PKCS12", properties.getProperty("sslKeyStoreType"));
+            String location = properties.getProperty("sslKeyStoreLocation");
+            assertNotNull(location);
+            assertTrue(Files.exists(Paths.get(location)));
+            assertNotNull(properties.getProperty("sslKeyStorePassword"));
+        } finally {
+            Files.deleteIfExists(cert);
+            Files.deleteIfExists(key);
+        }
+    }
+
+    @Test
+    void rejectsNonPemCaCertificateWithHint() throws Exception {
+        Path binary = writeTempFile("ca", "not a pem file");
+        try {
+            ConnectParams params = new ConnectParams();
+            params.setSsl(true);
+            params.setCa_cert_path(binary.toString());
+
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new Db2Agent().buildConnectionProperties(params));
+            assertTrue(error.getMessage().contains("sslTrustStoreLocation"));
+        } finally {
+            Files.deleteIfExists(binary);
+        }
+    }
+
+    @Test
+    void requiresClientCertificateAndKeyTogether() throws Exception {
+        Path pem = writeTempFile("ca", PEM_CERT);
+        try {
+            ConnectParams params = new ConnectParams();
+            params.setSsl(true);
+            params.setClient_cert_path(pem.toString());
+
+            IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> new Db2Agent().buildConnectionProperties(params));
+            assertTrue(error.getMessage().contains("must be provided together"));
+        } finally {
+            Files.deleteIfExists(pem);
+        }
+    }
+
+    @Test
+    void skipsTrustStoreWhenUrlParamsDeclareOne() throws Exception {
+        Path pem = writeTempFile("ca", PEM_CERT);
+        try {
+            ConnectParams params = new ConnectParams();
+            params.setSsl(true);
+            params.setCa_cert_path(pem.toString());
+            params.setUrl_params("sslTrustStoreLocation=C:/certs/custom.jks");
+
+            Properties properties = new Db2Agent().buildConnectionProperties(params);
+
+            assertNull(properties.getProperty("sslTrustStoreLocation"));
+        } finally {
+            Files.deleteIfExists(pem);
+        }
+    }
+
+    private static final String PEM_CERT = """
+        -----BEGIN CERTIFICATE-----
+        MIIDDTCCAfWgAwIBAgIUDSvCm7ksP7wBduSaJbdfsUPzKGMwDQYJKoZIhvcNAQEL
+        BQAwFjEUMBIGA1UEAwwLZGJ4LXRlc3QtY2EwHhcNMjYxMTI1MDE0OTQ5WhcNMzYx
+        MTIyMDE0OTQ5WjAWMRQwEgYDVQQDDAtkYngtdGVzdC1jYTCCASIwDQYJKoZIhvcN
+        AQEBBQADggEPADCCAQoCggEBALCaWb2rYFIjyJX/J75X94HlB50eXkTB/eSWrrA+
+        8KnarR7Dell09zLkqIJr7k66hq8Xu+vac0K4VMdgENu7LZ1J44pnnsf4PbwHDSSn
+        4nxked9trji321ymNj7/lGb1oGwYRQy34NEhRfaHA2khgb0iX59GFWsKB0Sooa5r
+        LQeN5MN4Zdue2n6X1GUFPxvuTXF+Mywk3bUDuerotsbSG0WrWYV6R+E83JfSDa8C
+        bQUH2RjyvLqcEKgWCEruukn83KEdd0+41pqjLqKbHjso8vJ2CUqS22e/DwHwz94r
+        tg2Zji+6wPqEGy+cvwBWWijgQ3ejEyiL3dN5XCjjhnoK+XkCAwEAAaNTMFEwHQYD
+        VR0OBBYEFLOVrVpaslMnGcTS38BXkblQ5I05MB8GA1UdIwQYMBaAFLOVrVpaslMn
+        GcTS38BXkblQ5I05MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggEB
+        ACjck4TfCD5DHd/Tb2kssVd1CDvQj6X48J4IcERkJy6189qr2LM46tQYF5ZFs2ZF
+        YeK57GguZrLZ/FqVdhwgca+N37i1kV81A7bLaA2CDeP9vyJKionpnl3zEGJ0Ai2h
+        fyQwSaq18x/iLQawK/Cd0WgLYOMfnnsq1Pf9XmgKbcpBvXBD8BSCZZHK8Ndjk53M
+        8XCjn0ey8kyn7ySBYunIkNqsokRy2nMp7WTvxKTb/a6oaGw/ZeD5ztZT/aDOn7LH
+        yaSWivTyYGn/5lQBAG34dVov9DMY4/JU5/c2tW197MIRu7Uwn+XU9448u2longP9
+        xjexeqiSgHCcU1IZZvKni+w=
+        -----END CERTIFICATE-----
+        """;
+
+    private static final String PEM_KEY = """
+        -----BEGIN PRIVATE KEY-----
+        MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCwmlm9q2BSI8iV
+        /ye+V/eB5QedHl5Ewf3klq6wPvCp2q0ew3pZdPcy5KiCa+5OuoavF7vr2nNCuFTH
+        YBDbuy2dSeOKZ57H+D28Bw0kp+J8ZHnfba44t9tcpjY+/5Rm9aBsGEUMt+DRIUX2
+        hwNpIYG9Il+fRhVrCgdEqKGuay0HjeTDeGXbntp+l9RlBT8b7k1xfjMsJN21A7nq
+        6LbG0htFq1mFekfhPNyX0g2vAm0FB9kY8ry6nBCoFghK7rpJ/NyhHXdPuNaaoy6i
+        mx47KPLydglKkttnvw8B8M/eK7YNmY4vusD6hBsvnL8AVloo4EN3oxMoi93TeVwo
+        44Z6Cvl5AgMBAAECggEAAVXRauEyU7yohhXNR5+jo+xG3/W8UbnDwSgwfu2i5S3d
+        lDd3I9kCC3T2HzJQtXCslwNPbOuUZoM9RNqhlf+2yxMlcMTyyuFCGjtVapsIV9ds
+        ondSU2R0eKFbFKPbC+I8icSvNPbo8LvXKxN/P5q8v+DUJ0Cg5dPIFUlPG6H8z6tM
+        PEgZGKNdc8CQ2hT2V98ugwbLCKIcuAE0p/fZO0+PP6nxcWtvzCG8BX0rYzTnhjOv
+        dhCkwpjEGdDPRQlNZhAqw79VdI3L5/cIAdxI+gL00xpCMqYJc/rjzoryWVom+H/p
+        ECKCUAN59HTsA/s9NTlS4aep0C2YGDXebeB0tIfQjwKBgQDu7TYwqZEG7dqnC7tY
+        ts0AMEYf2WCXBVLm6BD1Ad0EfAT/cnMI7LQdAgYNvjdgJS2C9m2VK36IN9Hw4dfu
+        JaP6NmR0wxK+aC4+Fqe53avMSVd3mIG6POvQJHYDgFQxb/8bQsl6CHZmm4GoWL3e
+        LpcA00JVkR1waFK3ITe5SyQjqwKBgQC9OQZW6gBYzOtdEAU5Zy8NmWicA+b31jhc
+        m8TLwv+mTQnAcR7mUHs8f72Y7tWFtzAEHdDvHrsCU2E88nsPomA03eJ+3Jl1Dxk/
+        pmg9NHMpNqNzhP9ArJXf1h2ZUnmUS4R1fEaNMr5qeU28CFX/OdFX1fQAlGEcqfFb
+        ie0dh38zawKBgCdb1E134XguvpI+EIKwulyJl0Ov34WBTwLSv9hckjgm5fvesqyJ
+        sbIFn1GsQBsKhNDKH4svOwzdhSwVSCjm8nhJdYr2h6PuLY/003R+28ovWsVMzjIL
+        zxzepMI25aevN2saOW5s7nRAsb81vzFWo3FzW74UxbC6vsWEJ1XS1wU5AoGAbml0
+        4og+VZKVD8OGWN11nkjSup6oShtM3fTim0cYZ5ByTUF0l02E62NaXX+XRiQDN5Oy
+        U6Up2AyRI8AVwKSt4ItMW1wbiyuZPwO5tWUCgZzpOUH0s2dBONA2iz2NxdNe4jL2
+        8/MVGwnXKw3uKDQzjD5C14e9Nr2PISvVGTL0LSsCgYEAnUTstTJO8a94hehieydO
+        gRO39Z966Tu33q+e51i7KspbQidtemgRlgDudwl5q2Ul5D9GRxX78L6HyC7EJBQK
+        alrvdlZpqxsDgTukNLfd4YxOSbypcpssIb+Wl1q1YunZoWdnd5tHnc/0bc9jexBX
+        iVoQuQuLC+vUZmooBAEkuvE=
+        -----END PRIVATE KEY-----
+        """;
+
+    private static Path writeTempFile(String prefix, String content) throws Exception {
+        Path file = Files.createTempFile(prefix, ".pem");
+        Files.writeString(file, content);
+        return file;
     }
 
     @Test

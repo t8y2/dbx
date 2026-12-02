@@ -1,0 +1,26 @@
+{
+  "name": "dbx",
+  "owner": {
+    "name": "t8y2",
+    "url": "https://github.com/t8y2"
+  },
+  "description": "Agent skills for the DBX database client, CLI, and MCP server.",
+  "interface": {
+    "displayName": "DBX"
+  },
+  "plugins": [
+    {
+      "name": "dbx",
+      "description": "Use DBX-managed database connections from coding agents via the DBX CLI and MCP server.",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Coding"
+    }
+  ]
+}

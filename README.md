@@ -359,6 +359,14 @@ The CLI includes the official DBX Agent Skill. `dbx agent setup` installs or upd
 
 See the [MCP server README](packages/mcp-server/README.md) and [CLI README](packages/cli/README.md) for details.
 
+## Agent skills
+
+This repository is an agent-agnostic skills marketplace for DBX. Skills live under [`skills/`](skills/) and teach agents how to install DBX, use the CLI, and operate the MCP server against connections you already configured.
+
+Agents that support `.agents/plugins` can add this repository as a marketplace and enable the `dbx` plugin (source: repository root). The listing is [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json).
+
+Other hosts can load the same plugin adapters when needed: Claude Code via [`.claude-plugin/`](.claude-plugin/), Codex via [`.codex-plugin/`](.codex-plugin/). Both reference root [`.mcp.json`](.mcp.json) (`npx -y @dbx-app/mcp-server`). You can still install only the CLI skill with `dbx agent setup` without using a marketplace.
+
 ## Install
 
 Download the latest release from the [Releases](https://github.com/t8y2/dbx/releases/latest) page.

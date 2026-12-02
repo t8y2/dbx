@@ -4206,6 +4206,7 @@ impl DbxMcpServer {
                 timestamp: None,
                 end_timestamp: None,
                 sort_order: None,
+                search_query: None,
             };
             match self.backend.peek_messages(&resolved.connection, topic, count, options).await {
                 Ok(result) => text(format_peek_messages_result(result, count as usize)),
@@ -8890,6 +8891,7 @@ mod tests {
                     ..Default::default()
                 }],
                 incomplete: true,
+                ..Default::default()
             })
         }
 

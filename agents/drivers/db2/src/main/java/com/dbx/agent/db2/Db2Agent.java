@@ -61,6 +61,42 @@ public final class Db2Agent extends AbstractJdbcAgent {
     private static final Set<String> CHARACTER_LENGTH_TYPES = Set.of("VARCHAR", "CHAR", "CLOB", "GRAPHIC", "VARGRAPHIC");
     private final Set<String> deferredQuerySessions = ConcurrentHashMap.newKeySet();
     private final Set<String> deferredTableReadSessions = ConcurrentHashMap.newKeySet();
+    /**
+     * DB2 ships two incompatible catalog layouts. LUW (Linux/Unix/Windows) exposes
+     * the SYSCAT views; z/OS only has the SYSIBM base tables, and their column
+     * names differ (CREATOR vs TABSCHEMA, NAME vs TABNAME). Querying the wrong
+     * one fails with SQLCODE=-204 (object not found) or -206 (column not found),
+     * so the layout is detected once per connection and every metadata method
+     * branches on it.
+     */
+    private volatile boolean zosCatalog;
+
+    @Override
+    protected void afterConnect(ConnectParams params, java.sql.Connection connection) throws Exception {
+        super.afterConnect(params, connection);
+        zosCatalog = detectZosCatalog(connection);
+    }
+
+    /**
+     * z/OS reports its release through SYSIBM.SYSDUMMY1 only in the SYSIBM
+     * flavor; probe the catalog instead. `SYSIBM.SYSSCHEMATA` exists on LUW
+     * (as a compatibility view) and not on z/OS, which is the cheapest
+     * discriminator that does not require privileges.
+     */
+    private static boolean detectZosCatalog(java.sql.Connection connection) {
+        try (java.sql.Statement stmt = connection.createStatement()) {
+            stmt.executeQuery("SELECT 1 FROM SYSIBM.SYSSCHEMATA FETCH FIRST 1 ROWS ONLY").close();
+            return false;
+        } catch (SQLException notLuw) {
+            // Fall through: check that the z/OS base table is there before trusting it.
+        }
+        try (java.sql.Statement stmt = connection.createStatement()) {
+            stmt.executeQuery("SELECT NAME FROM SYSIBM.SYSTABLES FETCH FIRST 1 ROWS ONLY").close();
+            return true;
+        } catch (SQLException notZos) {
+            return false;
+        }
+    }
 
     @Override
     protected String driverClass() {
@@ -106,7 +142,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<DatabaseInfo> listDatabases() {
         return unchecked(() -> {
             List<DatabaseInfo> result = new ArrayList<>();
-            String sql = "SELECT CURRENT_SERVER FROM SYSIBM.SYSDUMMY1";
+            // DB2 special registers take a space, not an underscore:
+            // `CURRENT SERVER`, like `CURRENT SCHEMA` in Db2ExplainPlan. The
+            // underscored form is parsed as a column and fails with
+            // SQLCODE=-206 / SQLSTATE=42703.
+            String sql = "SELECT CURRENT SERVER FROM SYSIBM.SYSDUMMY1";
             try (java.sql.Statement stmt = requireConnected().createStatement();
                  ResultSet rs = stmt.executeQuery(sql)) {
                 while (rs.next()) {
@@ -121,7 +161,10 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<String> listSchemas() {
         return unchecked(() -> {
             List<String> result = new ArrayList<>();
-            String sql = "SELECT SCHEMANAME FROM SYSCAT.SCHEMATA ORDER BY SCHEMANAME";
+            // z/OS has no schema object: a schema is just the CREATOR of a table.
+            String sql = zosCatalog
+                ? "SELECT DISTINCT CREATOR FROM SYSIBM.SYSTABLES ORDER BY CREATOR"
+                : "SELECT SCHEMANAME FROM SYSCAT.SCHEMATA ORDER BY SCHEMANAME";
             try (java.sql.Statement stmt = requireConnected().createStatement();
                  ResultSet rs = stmt.executeQuery(sql)) {
                 while (rs.next()) {
@@ -136,6 +179,20 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<TableInfo> listTables(String schema) {
         return unchecked(() -> {
             List<TableInfo> result = new ArrayList<>();
+            if (zosCatalog) {
+                // z/OS keeps the table type in TYPE; remarks live in a separate
+                // table, so they are not fetched here.
+                String zosSql = "SELECT NAME, TYPE FROM SYSIBM.SYSTABLES WHERE CREATOR = ? AND TYPE IN ('T','V','A','M','X') ORDER BY NAME";
+                try (PreparedStatement stmt = requireConnected().prepareStatement(zosSql)) {
+                    stmt.setString(1, schema);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        while (rs.next()) {
+                            result.add(new TableInfo(rs.getString(1).trim(), zosTableType(rs.getString(2)), null));
+                        }
+                    }
+                }
+                return result;
+            }
             String sql = "SELECT TABNAME, TYPE, REMARKS FROM SYSCAT.TABLES WHERE TABSCHEMA = ? AND TYPE IN ('T','V') ORDER BY TABNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
@@ -163,6 +220,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
         }
         if (!normalized.includesTableLikeTypes()) {
             return List.of();
+        }
+        // The z/OS catalog uses different column names and has no REMARKS, so
+        // the LUW pushdown SQL does not apply. Filter the full list instead.
+        if (zosCatalog) {
+            return normalized.filterTables(listTables(schema));
         }
         try {
             return queryConstrainedTables(schema, normalized);
@@ -201,7 +263,9 @@ public final class Db2Agent extends AbstractJdbcAgent {
                 result.add(new ObjectInfo(table.getName(), table.getTable_type(), schema, table.getComment(), table.getValid()));
             }
 
-            String sql = "SELECT PROCNAME, 'PROCEDURE' FROM SYSCAT.PROCEDURES WHERE PROCSCHEMA = ? ORDER BY PROCNAME";
+            String sql = zosCatalog
+                ? "SELECT NAME, 'PROCEDURE' FROM SYSIBM.SYSROUTINES WHERE SCHEMA = ? ORDER BY NAME"
+                : "SELECT PROCNAME, 'PROCEDURE' FROM SYSCAT.PROCEDURES WHERE PROCSCHEMA = ? ORDER BY PROCNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
                 try (ResultSet rs = stmt.executeQuery()) {
@@ -222,6 +286,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
         }
         if (!includesSupportedObjects(normalized)) {
             return List.of();
+        }
+        // Same reason as listTables: the LUW pushdown SQL does not match the
+        // z/OS catalog column names, so filter the full list instead.
+        if (zosCatalog) {
+            return normalized.filterObjects(listObjects(schema));
         }
         try {
             return queryConstrainedObjects(schema, normalized);
@@ -276,9 +345,17 @@ public final class Db2Agent extends AbstractJdbcAgent {
         return unchecked(() -> {
             String normalizedType = objectType == null ? "" : objectType.trim().toUpperCase(Locale.ROOT);
             // View definitions live in SYSCAT.VIEWS; SYSCAT.ROUTINES only covers procedures and functions.
-            String sql = "VIEW".equals(normalizedType)
-                ? "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA = ? AND VIEWNAME = ?"
-                : "SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ?";
+            // z/OS uses SYSIBM.SYSVIEWS / SYSIBM.SYSROUTINES with NAME+CREATOR / NAME+SCHEMA.
+            String sql;
+            if (zosCatalog) {
+                sql = "VIEW".equals(normalizedType)
+                    ? "SELECT TEXT FROM SYSIBM.SYSVIEWS WHERE CREATOR = ? AND NAME = ?"
+                    : "SELECT TEXT FROM SYSIBM.SYSROUTINES WHERE SCHEMA = ? AND NAME = ?";
+            } else {
+                sql = "VIEW".equals(normalizedType)
+                    ? "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA = ? AND VIEWNAME = ?"
+                    : "SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ?";
+            }
             String source;
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
@@ -294,6 +371,9 @@ public final class Db2Agent extends AbstractJdbcAgent {
     @Override
     public List<ColumnInfo> getColumns(String schema, String table) {
         return unchecked(() -> {
+            if (zosCatalog) {
+                return zosColumns(schema, table);
+            }
             Set<String> pkColumns = new java.util.HashSet<>();
             String pkSql = """
                 SELECT kc.COLNAME FROM SYSCAT.KEYCOLUSE kc
@@ -347,10 +427,133 @@ public final class Db2Agent extends AbstractJdbcAgent {
         });
     }
 
+    /**
+     * z/OS column metadata. SYSIBM.SYSCOLUMNS uses NAME/TBNAME/TBCREATOR and
+     * COLTYPE instead of COLNAME/TABNAME/TABSCHEMA and TYPENAME, and it has no
+     * DEFAULT or REMARKS column, so those come back null.
+     *
+     * Aliases (TYPE='A') have no local column rows: the catalog only describes
+     * the remote object. For those, ask the server to describe the object via
+     * ResultSetMetaData, which resolves the alias to its base table.
+     */
+    private List<ColumnInfo> zosColumns(String schema, String table) throws SQLException {
+        List<ColumnInfo> result = new ArrayList<>();
+        String sql = "SELECT NAME, COLTYPE, LENGTH, SCALE, NULLS FROM SYSIBM.SYSCOLUMNS "
+            + "WHERE TBCREATOR = ? AND TBNAME = ? ORDER BY COLNO";
+        try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+            stmt.setString(1, schema);
+            stmt.setString(2, table);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1).trim();
+                    String typeName = trimToEmpty(rs.getString(2)).trim();
+                    int rawLength = rs.getInt(3);
+                    Integer length = rs.wasNull() ? null : rawLength;
+                    int rawScale = rs.getInt(4);
+                    Integer scale = rs.wasNull() ? null : rawScale;
+                    result.add(new ColumnInfo(
+                        name,
+                        formatDataType(typeName, length, scale),
+                        "Y".equals(trimToEmpty(rs.getString(5)).trim()),
+                        null,
+                        false,
+                        null,
+                        null,
+                        NUMERIC_PRECISION_TYPES.contains(typeName) ? length : null,
+                        NUMERIC_SCALE_TYPES.contains(typeName) ? scale : null,
+                        CHARACTER_LENGTH_TYPES.contains(typeName) ? length : null
+                    ));
+                }
+            }
+        }
+        if (result.isEmpty()) {
+            result.addAll(columnsFromDatabaseMetadata(schema, table));
+        }
+        return result;
+    }
+
+    /**
+     * Describe an object the catalog has no column rows for. On z/OS an alias
+     * (TYPE='A') only records where the remote table lives, so its columns are
+     * absent from SYSIBM.SYSCOLUMNS; JDBC's own metadata resolves the alias
+     * server-side without fetching any rows, which avoids decoding data in a
+     * character set the connection may not support.
+     */
+    private List<ColumnInfo> columnsFromDatabaseMetadata(String schema, String table) throws SQLException {
+        List<ColumnInfo> result = new ArrayList<>();
+        java.sql.DatabaseMetaData meta = requireConnected().getMetaData();
+        try (ResultSet rs = meta.getColumns(null, schema, table, null)) {
+            while (rs.next()) {
+                String name = trimToEmpty(rs.getString("COLUMN_NAME")).trim();
+                if (name.isEmpty()) {
+                    continue;
+                }
+                String typeName = trimToEmpty(rs.getString("TYPE_NAME")).trim();
+                Integer length = nullableInt(rs, "COLUMN_SIZE");
+                Integer scale = nullableInt(rs, "DECIMAL_DIGITS");
+                boolean nullable = rs.getInt("NULLABLE") != java.sql.DatabaseMetaData.columnNoNulls;
+                String remarks = trimToEmpty(rs.getString("REMARKS"));
+                result.add(new ColumnInfo(
+                    name,
+                    formatDataType(typeName, length, scale),
+                    nullable,
+                    null,
+                    false,
+                    null,
+                    remarks.isEmpty() ? null : remarks,
+                    NUMERIC_PRECISION_TYPES.contains(typeName) ? length : null,
+                    NUMERIC_SCALE_TYPES.contains(typeName) ? scale : null,
+                    CHARACTER_LENGTH_TYPES.contains(typeName) ? length : null
+                ));
+            }
+        }
+        return result;
+    }
+
+    private static Integer nullableInt(ResultSet rs, String column) throws SQLException {
+        int value = rs.getInt(column);
+        return rs.wasNull() ? null : value;
+    }
+
     @Override
     public List<IndexInfo> listIndexes(String schema, String table) {
         return unchecked(() -> {
             List<IndexInfo> result = new ArrayList<>();
+            if (zosCatalog) {
+                // z/OS keeps one row per index column and has no COLNAMES column.
+                String zosSql = "SELECT i.NAME, c.COLNAME, i.UNIQUERULE FROM SYSIBM.SYSINDEXES i "
+                    + "JOIN SYSIBM.SYSKEYS c ON c.IXNAME = i.NAME AND c.IXCREATOR = i.CREATOR "
+                    + "WHERE i.TBCREATOR = ? AND i.TBNAME = ? ORDER BY i.NAME, c.COLSEQ";
+                java.util.Map<String, IndexInfo> byName = new java.util.LinkedHashMap<>();
+                java.util.Map<String, List<String>> colsByName = new java.util.LinkedHashMap<>();
+                java.util.Map<String, String> ruleByName = new java.util.LinkedHashMap<>();
+                try (PreparedStatement stmt = requireConnected().prepareStatement(zosSql)) {
+                    stmt.setString(1, schema);
+                    stmt.setString(2, table);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        while (rs.next()) {
+                            String indexName = rs.getString(1).trim();
+                            colsByName.computeIfAbsent(indexName, k -> new ArrayList<>()).add(rs.getString(2).trim());
+                            ruleByName.put(indexName, trimToEmpty(rs.getString(3)));
+                        }
+                    }
+                }
+                for (java.util.Map.Entry<String, List<String>> entry : colsByName.entrySet()) {
+                    String uniqueRule = ruleByName.getOrDefault(entry.getKey(), "");
+                    byName.put(entry.getKey(), new IndexInfo(
+                        entry.getKey(),
+                        entry.getValue(),
+                        "U".equals(uniqueRule) || "P".equals(uniqueRule),
+                        "P".equals(uniqueRule),
+                        null,
+                        null,
+                        null,
+                        null
+                    ));
+                }
+                result.addAll(byName.values());
+                return result;
+            }
             String sql = "SELECT INDNAME, COLNAMES, UNIQUERULE FROM SYSCAT.INDEXES WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY INDNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
@@ -381,6 +584,47 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<ForeignKeyInfo> listForeignKeys(String schema, String table) {
         return unchecked(() -> {
             List<ForeignKeyInfo> result = new ArrayList<>();
+            // z/OS describes relationships in SYSIBM.SYSRELS / SYSIBM.SYSFOREIGNKEYS,
+            // one row per column pair. The referenced columns are resolved by
+            // position against the referenced table's key index, so the join is
+            // done in Java rather than with a fragile five-table SQL join.
+            if (zosCatalog) {
+                String relSql = "SELECT RELNAME, REFTBNAME, REFTBCREATOR FROM SYSIBM.SYSRELS "
+                    + "WHERE TBCREATOR = ? AND TBNAME = ? ORDER BY RELNAME";
+                String fkSql = "SELECT COLNAME FROM SYSIBM.SYSFOREIGNKEYS "
+                    + "WHERE RELNAME = ? AND CREATOR = ? ORDER BY COLSEQ";
+                try (PreparedStatement relStmt = requireConnected().prepareStatement(relSql)) {
+                    relStmt.setString(1, schema);
+                    relStmt.setString(2, table);
+                    List<Object[]> relationships = new ArrayList<>();
+                    try (ResultSet rs = relStmt.executeQuery()) {
+                        while (rs.next()) {
+                            relationships.add(new Object[] {
+                                rs.getString(1).trim(), rs.getString(2).trim(), rs.getString(3).trim()
+                            });
+                        }
+                    }
+                    try (PreparedStatement fkStmt = requireConnected().prepareStatement(fkSql)) {
+                        for (Object[] rel : relationships) {
+                            String relName = (String) rel[0];
+                            String refTable = (String) rel[1];
+                            fkStmt.setString(1, relName);
+                            fkStmt.setString(2, schema);
+                            try (ResultSet rs = fkStmt.executeQuery()) {
+                                while (rs.next()) {
+                                    result.add(new ForeignKeyInfo(
+                                        relName,
+                                        trimToEmpty(rs.getString(1)).trim(),
+                                        refTable,
+                                        ""
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                return result;
+            }
             String sql = "SELECT CONSTNAME, FK_COLNAMES, REFTABNAME, PK_COLNAMES FROM SYSCAT.REFERENCES WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY CONSTNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
@@ -410,7 +654,9 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<TriggerInfo> listTriggers(String schema, String table) {
         return unchecked(() -> {
             List<TriggerInfo> result = new ArrayList<>();
-            String sql = "SELECT TRIGNAME, TRIGEVENT, TRIGTIME FROM SYSCAT.TRIGGERS WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY TRIGNAME";
+            String sql = zosCatalog
+                ? "SELECT NAME, TRIGEVENT, TRIGTIME FROM SYSIBM.SYSTRIGGERS WHERE TBCREATOR = ? AND TBNAME = ? ORDER BY NAME"
+                : "SELECT TRIGNAME, TRIGEVENT, TRIGTIME FROM SYSCAT.TRIGGERS WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY TRIGNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
                 stmt.setString(2, table);
@@ -679,9 +925,10 @@ public final class Db2Agent extends AbstractJdbcAgent {
     private static final String SSL_STORE_DIR = "dbx-db2-ssl";
 
     /**
-     * JCC 11.5 只接受 JKS/PKCS12 形式的信任库和密钥库，不能直接读 PEM。
-     * 这里把表单里给的 PEM 证书/私钥落成临时 PKCS12，再把路径塞进连接属性。
-     * 用户若已在附加参数里显式写了同名属性，一律以附加参数为准。
+     * JCC 11.5 only accepts JKS or PKCS12 stores and cannot read PEM directly.
+     * The PEM certificate and key from the form are written to a temporary
+     * PKCS12 store and its path is passed as a connection property. Properties
+     * the user already declared in the extra URL parameters always win.
      */
     private static void applySslProperties(ConnectParams params, Properties properties) {
         if (!params.isSsl()) {
@@ -713,9 +960,10 @@ public final class Db2Agent extends AbstractJdbcAgent {
     }
 
     /**
-     * URL 里是否已经声明了某个连接属性。url_params 会被 {@link #buildUrl} 拼到 URL 尾部，
-     * connection_string 本身就是完整 URL，两者都要检查，否则同一属性会重复出现在
-     * URL 与 Properties 中，JCC 直接报 -4461 / SQLSTATE=42815。
+     * Whether the URL already declares a connection property. url_params is
+     * appended by {@link #buildUrl}, and connection_string is a complete URL,
+     * so both must be checked. Otherwise the same property appears in the URL
+     * and in the Properties object, which JCC rejects with -4461 / SQLSTATE=42815.
      */
     private static boolean urlDeclaresParam(ConnectParams params, String key) {
         return declaresInParams(params.getUrl_params(), key)
@@ -729,8 +977,9 @@ public final class Db2Agent extends AbstractJdbcAgent {
         for (String part : raw.split("[;&?]")) {
             int equals = part.indexOf('=');
             String name = (equals < 0 ? part : part.substring(0, equals)).trim();
-            // connection_string 形如 jdbc:db2://host:50001/SAMPLE:user=xxx，
-            // 切分后参数名仍粘着 URL 前缀，取最后一个 ':' 之后的部分才是真正的属性名。
+            // connection_string looks like jdbc:db2://host:50001/SAMPLE:user=xxx,
+            // so the key still carries the URL prefix. Only the part after the
+            // last ':' is the real property name.
             int colon = name.lastIndexOf(':');
             if (colon >= 0) {
                 name = name.substring(colon + 1).trim();
@@ -923,6 +1172,22 @@ public final class Db2Agent extends AbstractJdbcAgent {
             case "T" -> "TABLE";
             case "V" -> "VIEW";
             default -> db2Type;
+        };
+    }
+
+    /**
+     * z/OS SYSIBM.SYSTABLES.TYPE codes that DBX surfaces. `A` and `M` are
+     * aliases (z/OS has no separate alias catalog view), which is how most
+     * federated or remote tables appear, so they must not be dropped.
+     */
+    private static String zosTableType(String value) {
+        String zosType = value == null ? "" : value.trim();
+        return switch (zosType) {
+            case "T" -> "TABLE";
+            case "V" -> "VIEW";
+            case "A", "M" -> "ALIAS";
+            case "X" -> "AUXILIARY TABLE";
+            default -> zosType;
         };
     }
 

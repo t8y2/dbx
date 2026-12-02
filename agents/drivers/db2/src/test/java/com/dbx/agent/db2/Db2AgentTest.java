@@ -115,7 +115,7 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
 
         Properties properties = new Db2Agent().buildConnectionProperties(params);
 
-        // 只有 URL 里出现的键才丢弃；password 未在 URL 中出现，仍走 Properties。
+        // Only keys the URL declares are dropped; password stays in Properties.
         assertNull(properties.getProperty("user"));
         assertEquals("secret", properties.getProperty("password"));
     }
@@ -423,6 +423,20 @@ class Db2AgentTest extends JdbcFakeExecutionBehaviorTest {
             ),
             result.getRows()
         );
+    }
+
+    @Test
+    void listDatabasesUsesCurrentServerSpecialRegister() {
+        Db2Agent agent = new Db2Agent();
+        AtomicReference<String> executedSql = new AtomicReference<>();
+        TestSupport.setPrivateConnection(agent, connection(executedSql, rows(row("1", "DSN4"))));
+
+        List<com.dbx.agent.DatabaseInfo> databases = agent.listDatabases();
+
+        assertEquals(1, databases.size());
+        // DB2 special registers take a space, not an underscore. The underscored
+        // form is parsed as a column and fails with SQLCODE=-206 / SQLSTATE=42703.
+        assertEquals("SELECT CURRENT SERVER FROM SYSIBM.SYSDUMMY1", executedSql.get());
     }
 
     @Test

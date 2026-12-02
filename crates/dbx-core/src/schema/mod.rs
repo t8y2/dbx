@@ -7922,6 +7922,38 @@ done
     }
 
     #[tokio::test]
+    async fn kingbase_object_statistics_falls_back_on_sqlserver_cast_errors() {
+        let mut queries = Vec::new();
+        let stats = super::object_statistics_from_query_plan(
+            "Kingbase",
+            "dbo",
+            super::kingbase::object_statistics_query_plan("dbo"),
+            |sql| {
+                queries.push(sql.clone());
+                async move {
+                    if sql.contains("c.reltuples") || sql.contains("c.relpages") {
+                        return Err("cannot cast type float4 to bigint".to_string());
+                    }
+                    Ok(statistics_query_result(vec![vec![
+                        serde_json::json!("orders"),
+                        serde_json::json!("dbo"),
+                        serde_json::json!("362"),
+                        serde_json::json!("188416"),
+                    ]]))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(queries.len(), 3);
+        assert!(queries[2].contains("sys_catalog.sys_stat_get_live_tuples(c.oid) AS estimated_rows"));
+        assert!(queries[2].contains("pg_catalog.pg_total_relation_size(c.oid)"));
+        assert_eq!(stats[0].name, "orders");
+        assert_eq!(stats[0].estimated_rows, Some(362));
+        assert_eq!(stats[0].total_bytes, Some(188416));
+    }
+
+    #[tokio::test]
     async fn kingbase_object_statistics_keeps_successful_size_results() {
         for bytes in [None, Some(0), Some(8192)] {
             let mut calls = 0;
@@ -7952,7 +7984,7 @@ done
     }
 
     #[tokio::test]
-    async fn kingbase_object_statistics_reports_error_when_both_queries_fail() {
+    async fn kingbase_object_statistics_reports_error_when_all_queries_fail() {
         let mut calls = 0;
         let result = super::object_statistics_from_query_plan(
             "Kingbase",
@@ -7964,7 +7996,7 @@ done
             },
         )
         .await;
-        assert_eq!(calls, 2);
+        assert_eq!(calls, 3);
         assert_eq!(result.unwrap_err(), "permission denied");
     }
 

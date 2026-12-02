@@ -6659,6 +6659,8 @@ export default withEnglishFallback({
     partitionSettings: "Impostazioni di partizione",
     partitionByValue: "Partiziona automaticamente in base ai valori delle colonne selezionate",
     noPartitionSelected: "Nessuna partizione",
+    partitionManualHint: "Le partizioni di gruppo/intervallo sono gestite manualmente dall'utente; le regole di mapping e di intervallo non vengono salvate né applicate automaticamente. A ogni inserimento di riga è necessario inserire il valore di partizione; anche quando si modifica il valore di origine, la manutenzione è a carico dell'utente.",
+    partitionManualCopyHint: "Queste regole valgono solo per questa copia. Una volta completata la copia, i valori delle partizioni di gruppo/intervallo devono essere inseriti e mantenuti manualmente.",
   },
   diagram: {
     addTables: "Aggiungi tabelle",

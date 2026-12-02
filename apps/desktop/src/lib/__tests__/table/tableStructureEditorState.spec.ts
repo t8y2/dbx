@@ -13,6 +13,7 @@ import {
   dataTypeLengthUnitValue,
   DATA_TYPE_OPTIONS,
   defaultNewColumnDataType,
+  displayColumnNameWithInvisibleCharacters,
   draftColumnNameForSql,
   getDataTypeLengthUnitOptions,
   getDefaultLengthForType,
@@ -1220,5 +1221,26 @@ describe("draftColumnNameForSql", () => {
     expect(draftColumnNameForSql("  content1", "  content1")).toBe("  content1");
     expect(draftColumnNameForSql("content1 ", "content1 ")).toBe("content1 ");
     expect(draftColumnNameForSql("plain", "plain")).toBe("plain");
+  });
+});
+
+describe("displayColumnNameWithInvisibleCharacters", () => {
+  it("leaves ordinary names untouched", () => {
+    expect(displayColumnNameWithInvisibleCharacters("order_id")).toBe("order_id");
+    expect(displayColumnNameWithInvisibleCharacters("金额 amount")).toBe("金额 amount");
+  });
+
+  it("spells out control, format and non-ASCII space characters", () => {
+    expect(displayColumnNameWithInvisibleCharacters("id\u200B")).toBe("id\\u200B");
+    expect(displayColumnNameWithInvisibleCharacters("a\u00A0b")).toBe("a\\u00A0b");
+    expect(displayColumnNameWithInvisibleCharacters("a\u3000b")).toBe("a\\u3000b");
+    expect(displayColumnNameWithInvisibleCharacters("a\tb")).toBe("a\\u0009b");
+    expect(displayColumnNameWithInvisibleCharacters("a\uFEFFb")).toBe("a\\uFEFFb");
+  });
+
+  it("reveals leading and trailing ASCII spaces but keeps inner spaces", () => {
+    expect(displayColumnNameWithInvisibleCharacters("currency ")).toBe("currency\\u0020");
+    expect(displayColumnNameWithInvisibleCharacters(" currency")).toBe("\\u0020currency");
+    expect(displayColumnNameWithInvisibleCharacters("first name")).toBe("first name");
   });
 });

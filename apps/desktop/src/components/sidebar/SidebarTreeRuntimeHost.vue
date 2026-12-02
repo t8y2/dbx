@@ -709,6 +709,13 @@ const {
   cloneMongoCollectionName,
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
+  canCreateMongoCollection,
+  prepareCreateMongoCollectionDialog,
+  confirmCreateMongoCollection,
+  showCreateMongoCollectionDialog,
+  createMongoCollectionName,
+  createMongoCollectionError,
+  createMongoCollectionLoading,
   mongoIndexNameForNode,
   canDropMongoIndexNode,
   canDropMongoIndex,
@@ -7687,6 +7694,11 @@ function databaseSpecificDialogCapabilities() {
     cloneMongoCollectionError,
     cloneMongoCollectionLoading,
     confirmCloneMongoCollection,
+    showCreateMongoCollectionDialog,
+    createMongoCollectionName,
+    createMongoCollectionError,
+    createMongoCollectionLoading,
+    confirmCreateMongoCollection,
     showCreateMongoIndexDialog,
     showCreateMeilisearchIndexDialog,
     meilisearchCreateIndexUid,
@@ -8554,6 +8566,9 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
 
   if (node.type === "redis-db" || node.type === "mongo-db" || node.type === "vector-database") {
     items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+    if (canCreateMongoCollection.value) {
+      items.push({ label: t("contextMenu.createCollection"), action: prepareCreateMongoCollectionDialog, icon: Plus });
+    }
     if (canCreateDatabaseFromNode(node)) items.push(createDatabaseMenuItem(node));
     if (node.type === "mongo-db" && canOpenObjectBrowser.value) {
       items.push({ label: t("contextMenu.openObjectBrowser"), action: openObjectBrowser, icon: TableProperties });

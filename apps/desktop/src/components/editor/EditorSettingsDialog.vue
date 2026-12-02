@@ -827,6 +827,7 @@ const editPreferredTableAlias = ref(settingsStore.editorSettings.preferredTableA
 const preferredTableAliasInvalid = computed(() => Boolean(editPreferredTableAlias.value.trim()) && !normalizePreferredTableAlias(editPreferredTableAlias.value));
 const editQualifyColumnCompletions = ref(settingsStore.editorSettings.qualifyColumnCompletions);
 const editBatchColumnSelectionIncludeComments = ref(settingsStore.editorSettings.batchColumnSelectionIncludeComments);
+const editBatchColumnSelectionEnabled = ref(settingsStore.editorSettings.batchColumnSelectionEnabled);
 const editTableCompletionSchemaQualification = ref<SqlTableCompletionSchemaQualification>(settingsStore.editorSettings.tableCompletionSchemaQualification);
 const tableCompletionSchemaQualificationDescription = computed(() => {
   const key = {
@@ -1399,6 +1400,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     preferredTableAlias: editPreferredTableAlias.value.trim(),
     qualifyColumnCompletions: editQualifyColumnCompletions.value,
     batchColumnSelectionIncludeComments: editBatchColumnSelectionIncludeComments.value,
+    batchColumnSelectionEnabled: editBatchColumnSelectionEnabled.value,
     tableCompletionSchemaQualification: editTableCompletionSchemaQualification.value,
     insertSpaceAfterCompletion: editInsertSpaceAfterCompletion.value,
     sqlServerSpaceConfirmsCompletion: editSqlServerSpaceConfirmsCompletion.value,
@@ -2256,6 +2258,7 @@ function syncEditorSettingsDraftFromStore() {
   editPreferredTableAlias.value = settingsStore.editorSettings.preferredTableAlias;
   editQualifyColumnCompletions.value = settingsStore.editorSettings.qualifyColumnCompletions;
   editBatchColumnSelectionIncludeComments.value = settingsStore.editorSettings.batchColumnSelectionIncludeComments;
+  editBatchColumnSelectionEnabled.value = settingsStore.editorSettings.batchColumnSelectionEnabled;
   editTableCompletionSchemaQualification.value = settingsStore.editorSettings.tableCompletionSchemaQualification;
   editInsertSpaceAfterCompletion.value = settingsStore.editorSettings.insertSpaceAfterCompletion;
   editSqlServerSpaceConfirmsCompletion.value = settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion;
@@ -2461,6 +2464,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   preferredTableAlias: editPreferredTableAlias,
   qualifyColumnCompletions: editQualifyColumnCompletions,
   batchColumnSelectionIncludeComments: editBatchColumnSelectionIncludeComments,
+  batchColumnSelectionEnabled: editBatchColumnSelectionEnabled,
   tableCompletionSchemaQualification: editTableCompletionSchemaQualification,
   insertSpaceAfterCompletion: editInsertSpaceAfterCompletion,
   sqlServerSpaceConfirmsCompletion: editSqlServerSpaceConfirmsCompletion,
@@ -3111,6 +3115,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
     editQualifyColumnCompletions.value = DEFAULT_EDITOR_SETTINGS.qualifyColumnCompletions;
     editBatchColumnSelectionIncludeComments.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionIncludeComments;
+    editBatchColumnSelectionEnabled.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled;
     editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
     editInsertSpaceAfterCompletion.value = DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion;
     editSqlServerSpaceConfirmsCompletion.value = DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion;
@@ -3340,6 +3345,7 @@ function resetAllDefaults() {
   editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
   editQualifyColumnCompletions.value = DEFAULT_EDITOR_SETTINGS.qualifyColumnCompletions;
   editBatchColumnSelectionIncludeComments.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionIncludeComments;
+  editBatchColumnSelectionEnabled.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled;
   editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
   editInsertSpaceAfterCompletion.value = DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion;
   editSqlServerSpaceConfirmsCompletion.value = DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion;
@@ -9225,6 +9231,14 @@ onUnmounted(() => {
                     <p class="text-xs text-muted-foreground">{{ t("settings.qualifyColumnCompletionsDescription") }}</p>
                   </div>
                   <Switch id="editor-qualify-column-completions" v-model="editQualifyColumnCompletions" class="mt-0.5" />
+                </div>
+
+                <div data-settings-search-id="editor-batch-column-selection" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-batch-column-selection-enabled">{{ t("settings.batchColumnSelectionEnabled") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.batchColumnSelectionEnabledDescription") }}</p>
+                  </div>
+                  <Switch id="editor-batch-column-selection-enabled" v-model="editBatchColumnSelectionEnabled" class="mt-0.5" />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -15248,14 +15262,14 @@ LIMIT 100;</pre>
     <!-- AI Config Delete Confirmation -->
     <DangerConfirmDialog v-model:open="aiDeleteConfirmOpen" :title="t('ai.deleteConfigTitle')" :message="t('ai.deleteConfigConfirm')" :confirm-label="t('common.delete')" @confirm="aiConfirmDeleteConfig" />
     <Dialog :open="aiImportDialogOpen" @update:open="(open) => !open && closeAiImportDialog()">
-      <DialogContent class="max-h-[min(82vh,760px)] sm:max-w-[680px]">
-        <DialogHeader>
+      <DialogContent class="flex max-h-[min(82vh,760px)] flex-col sm:max-w-[680px]">
+        <DialogHeader class="shrink-0">
           <DialogTitle>{{ t("ai.aiImportSelectTitle", { source: aiImportMeta?.sourceName ?? "" }) }}</DialogTitle>
           <p class="text-sm text-muted-foreground">{{ t("ai.aiImportSelectDescription") }}</p>
           <p class="text-xs text-muted-foreground">{{ t("ai.aiImportSourceContentsNote") }}</p>
           <p v-if="aiImportMeta?.sourceName === 'Magpie'" class="text-xs text-muted-foreground">{{ t("ai.aiImportMagpieDefaultModelNote") }}</p>
         </DialogHeader>
-        <div class="flex items-center justify-between gap-3 border-b pb-3">
+        <div class="flex shrink-0 items-center justify-between gap-3 border-b pb-3">
           <div class="flex items-center gap-2">
             <Button type="button" variant="outline" size="sm" :disabled="aiImportRefreshing || aiImportSaving" @click="refreshAiImportSources">
               <RefreshCw class="mr-1.5 h-3.5 w-3.5" :class="{ 'animate-spin': aiImportRefreshing }" />
@@ -15267,10 +15281,10 @@ LIMIT 100;</pre>
           </div>
           <span class="text-xs text-muted-foreground">{{ t("ai.aiImportSelectedCount", { count: aiImportSelectedCount }) }}</span>
         </div>
-        <div v-if="aiImportDrafts.length === 0 && aiImportSkipped.length === 0" class="py-8 text-center text-sm text-muted-foreground">
+        <div v-if="aiImportDrafts.length === 0 && aiImportSkipped.length === 0" class="min-h-0 overflow-y-auto py-8 text-center text-sm text-muted-foreground">
           {{ t("ai.aiImportNoEntries") }}
         </div>
-        <div v-else class="max-h-[48vh] space-y-2 overflow-y-auto pr-1">
+        <div v-else class="min-h-0 space-y-2 overflow-y-auto pr-1">
           <div
             v-for="draft in aiImportDrafts"
             :key="draft.config.id"
@@ -15321,7 +15335,7 @@ LIMIT 100;</pre>
             </div>
           </div>
         </div>
-        <DialogFooter>
+        <DialogFooter class="shrink-0">
           <Button type="button" variant="outline" :disabled="aiImportSaving || aiImportRefreshing" @click="closeAiImportDialog">{{ t("common.cancel") }}</Button>
           <Button type="button" :disabled="aiImportSaving || aiImportRefreshing || aiImportSelectedCount === 0" @click="confirmAiImportSelection">
             <Loader2 v-if="aiImportSaving" class="mr-1.5 h-3.5 w-3.5 animate-spin" />

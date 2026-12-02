@@ -2880,11 +2880,55 @@ fn xlsx_datetime_label(value: &ExcelDateTime, temporal_kind: Option<XlsxTemporal
     }
 }
 
-fn xlsx_string_value(value: &str, empty_string_as_null: bool) -> serde_json::Value {
+fn xlsx_escape_code_unit(value: &str) -> Option<u16> {
+    let digits = value.strip_prefix("_x")?.get(..5)?.strip_suffix('_')?;
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(digits, 16).ok()
+}
+
+fn xlsx_escaped_character(value: &str) -> Option<(char, usize)> {
+    let first = xlsx_escape_code_unit(value)?;
+    if let Some(character) = char::from_u32(first.into()) {
+        return Some((character, 7));
+    }
+    let second = xlsx_escape_code_unit(value.get(7..)?)?;
+    let character = char::decode_utf16([first, second]).next()?.ok()?;
+    Some((character, 14))
+}
+
+/// Decode SpreadsheetML ST_Xstring escapes in one pass over the original text.
+/// The underscore in `_x005F_x000D_` protects the literal `_x000D_`.
+fn decode_xlsx_text(value: &str) -> Cow<'_, str> {
+    let mut decoded = None;
+    let mut copied = 0;
+    for (start, _) in value.match_indices("_x") {
+        if start < copied {
+            continue;
+        }
+        let Some((character, length)) = xlsx_escaped_character(&value[start..]) else {
+            continue;
+        };
+        let output = decoded.get_or_insert_with(|| String::with_capacity(value.len()));
+        output.push_str(&value[copied..start]);
+        output.push(character);
+        copied = start + length;
+    }
+    match decoded {
+        Some(mut output) => {
+            output.push_str(&value[copied..]);
+            Cow::Owned(output)
+        }
+        None => Cow::Borrowed(value),
+    }
+}
+
+fn xlsx_string_value(value: Cow<'_, str>, empty_string_as_null: bool) -> serde_json::Value {
     if empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
     } else {
-        serde_json::Value::String(value.to_string())
+        serde_json::Value::String(value.into_owned())
     }
 }
 
@@ -2905,7 +2949,7 @@ fn xlsx_cell_value_with_temporal_kind(
 ) -> serde_json::Value {
     match cell {
         Data::Empty => serde_json::Value::Null,
-        Data::String(s) => xlsx_string_value(s, empty_string_as_null),
+        Data::String(s) => xlsx_string_value(s.as_str().into(), empty_string_as_null),
         Data::Float(n) => xlsx_number_value(*n),
         Data::Int(n) => serde_json::Value::Number((*n).into()),
         Data::Bool(v) => serde_json::Value::Bool(*v),
@@ -2984,8 +3028,8 @@ fn xlsx_cell_ref_value_with_temporal_kind(
 ) -> serde_json::Value {
     match cell {
         DataRef::Empty => serde_json::Value::Null,
-        DataRef::String(s) => xlsx_string_value(s, empty_string_as_null),
-        DataRef::SharedString(s) => xlsx_string_value(s, empty_string_as_null),
+        DataRef::String(s) => xlsx_string_value(decode_xlsx_text(s), empty_string_as_null),
+        DataRef::SharedString(s) => xlsx_string_value(decode_xlsx_text(s), empty_string_as_null),
         DataRef::Float(n) => xlsx_number_value(*n),
         DataRef::Int(n) => serde_json::Value::Number((*n).into()),
         DataRef::Bool(v) => serde_json::Value::Bool(*v),
@@ -2999,8 +3043,8 @@ fn xlsx_cell_ref_value_with_temporal_kind(
 fn xlsx_cell_ref_label_with_temporal_kind(cell: &DataRef<'_>, temporal_kind: Option<XlsxTemporalKind>) -> String {
     match cell {
         DataRef::Empty => String::new(),
-        DataRef::String(s) => s.clone(),
-        DataRef::SharedString(s) => (*s).to_string(),
+        DataRef::String(s) => decode_xlsx_text(s).into_owned(),
+        DataRef::SharedString(s) => decode_xlsx_text(s).into_owned(),
         DataRef::Float(n) => n.to_string(),
         DataRef::Int(n) => n.to_string(),
         DataRef::Bool(v) => v.to_string(),
@@ -3386,7 +3430,7 @@ fn read_xlsx_shared_strings(
             }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
                 if needed.contains(&index) {
-                    strings.insert(index, current.clone());
+                    strings.insert(index, decode_xlsx_text(&current).into_owned());
                 }
                 if index >= max_needed && strings.len() == needed.len() {
                     break;
@@ -3578,7 +3622,7 @@ fn open_xlsx_shared_strings_with_control(
                 phonetic_depth = phonetic_depth.saturating_sub(1);
             }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                strings.push(&current)?;
+                strings.push(&decode_xlsx_text(&current))?;
                 in_item = false;
                 phonetic_depth = 0;
             }
@@ -3611,10 +3655,12 @@ fn xlsx_preview_cell_value(
             .parse::<usize>()
             .ok()
             .and_then(|index| shared_strings.get(&index))
-            .map_or(serde_json::Value::Null, |value| xlsx_string_value(value, empty_string_as_null)),
-        "inlineStr" if cell.has_inline_value => xlsx_string_value(&cell.inline_value, empty_string_as_null),
+            .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.as_str().into(), empty_string_as_null)),
+        "inlineStr" if cell.has_inline_value => {
+            xlsx_string_value(decode_xlsx_text(&cell.inline_value), empty_string_as_null)
+        }
         "inlineStr" => serde_json::Value::Null,
-        "str" if cell.has_value => xlsx_string_value(&cell.value, empty_string_as_null),
+        "str" if cell.has_value => xlsx_string_value(decode_xlsx_text(&cell.value), empty_string_as_null),
         "str" => serde_json::Value::Null,
         "d" | "e" => csv_value(&cell.value),
         "b" => serde_json::Value::Bool(matches!(cell.value.trim(), "1" | "true" | "TRUE")),
@@ -4093,7 +4139,7 @@ fn xlsx_stream_cell_value(
     };
     Ok(shared_strings
         .get(index)?
-        .map_or(serde_json::Value::Null, |value| xlsx_string_value(&value, empty_string_as_null)))
+        .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.into(), empty_string_as_null)))
 }
 
 fn xlsx_cell_ref_text_value(cell: &DataRef<'_>, style: Option<&XlsxCellStyle>) -> Option<String> {
@@ -10408,6 +10454,88 @@ mod tests {
     #[test]
     fn xlsx_defaults_explicit_empty_strings_to_null() {
         assert_xlsx_empty_string_option(TableImportParseOptions::default(), vec![serde_json::Value::Null; 5]);
+    }
+
+    #[test]
+    fn xlsx_text_escape_decoder_preserves_invalid_and_protected_sequences() {
+        for (encoded, expected) in [
+            ("a_x000D_\nb", "a\r\nb"),
+            ("a_x000d__x000A_b", "a\r\nb"),
+            ("_x005F_x000D_", "_x000D_"),
+            ("_x005f__x000D_", "_\r"),
+            ("你好_xD83D__xDE00_", "你好😀"),
+            ("_xD83D__x0041__xDE00_", "_xD83D_A_xDE00_"),
+            ("_x+001_ _x000G_ _x0好_ _x000D", "_x+001_ _x000G_ _x0好_ _x000D"),
+        ] {
+            assert_eq!(decode_xlsx_text(encoded), expected);
+        }
+        assert!(matches!(decode_xlsx_text("a\nb"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn xlsx_text_escapes_decode_in_preview_parse_and_streaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("escaped-text.xlsx");
+        let sheet_xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:E2"/>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>2</v></c>
+      <c r="B1" t="inlineStr"><is><t>inline</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>formula</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>literal</t></is></c>
+      <c r="E1" t="inlineStr"><is><t>lf</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="s"><v>0</v></c>
+      <c r="B2" t="inlineStr"><is><t xml:space="preserve">first_x000D_
+second</t></is></c>
+      <c r="C2" t="str"><f>"first"&amp;CHAR(13)&amp;"second"</f><v>first_x000D_second</v></c>
+      <c r="D2" t="s"><v>1</v></c>
+      <c r="E2" t="inlineStr"><is><t xml:space="preserve">first
+second</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+        let shared_strings_xml = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <si><t xml:space="preserve">first_x000d_
+second</t></si>
+  <si><t>_x005F_x000D_</t></si>
+  <si><t>shared_x005F_x000D_</t></si>
+</sst>"#;
+        std::fs::write(&path, build_preview_test_xlsx(sheet_xml, Some(shared_strings_xml))).unwrap();
+        let path = path.to_str().unwrap();
+        let options = TableImportParseOptions::default();
+        let expected_columns = ["shared_x000D_", "inline", "formula", "literal", "lf"];
+        let expected_rows =
+            serde_json::json!([["first\r\nsecond", "first\r\nsecond", "first\rsecond", "_x000D_", "first\nsecond"]]);
+
+        let parsed = parse_xlsx_file_with_options(path, &options, 10).unwrap();
+        let (preview, _) = parse_xlsx_preview_file_with_options(path, &options, 10).unwrap();
+        assert_eq!(parsed.columns, expected_columns);
+        assert_eq!(serde_json::json!(parsed.rows), expected_rows);
+        assert_eq!(preview.columns, parsed.columns);
+        assert_eq!(preview.rows, parsed.rows);
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        stream_xlsx_rows_to_channel(path, &options, 500, None, HashSet::new(), false, sender).unwrap();
+        let mut streamed_columns = Vec::new();
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(columns) => streamed_columns = columns,
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_columns, parsed.columns);
+        assert_eq!(streamed_rows, parsed.rows);
+
+        let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let mut disk_strings = open_xlsx_shared_strings(&mut zip, 0).unwrap();
+        assert!(matches!(disk_strings, XlsxSharedStrings::Disk(_)));
+        assert_eq!(disk_strings.get(0).unwrap().as_deref(), Some("first\r\nsecond"));
+        assert_eq!(disk_strings.get(1).unwrap().as_deref(), Some("_x000D_"));
     }
 
     /// Excel/LibreOffice keep style-only cells behind when a user inserts a row and leaves it

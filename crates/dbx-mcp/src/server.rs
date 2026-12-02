@@ -569,6 +569,7 @@ pub struct AddConnectionRequest {
     /// `namespace`, `auth`, …). Omitted Nacos fields are filled from
     /// host/port/username/password/database with the desktop defaults
     /// (`implementation=nacos`, `versionMode=v2`, `contextPath=/nacos`).
+    #[schemars(extend("type" = "object"))]
     pub external_config: Option<serde_json::Value>,
 }
 

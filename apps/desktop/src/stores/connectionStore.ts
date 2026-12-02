@@ -1572,12 +1572,12 @@ export const useConnectionStore = defineStore("connection", () => {
     const message = connectionErrorWithDriverUpdateHint(config, baseMessage);
     if (message !== baseMessage) {
       updateConnectionErrorPresentation(connectionId, baseMessage, message);
-      return;
     }
+    const expected = message !== baseMessage ? message : baseMessage;
     void refreshAgentDriversForErrorHint().then(() => {
-      if (connectionErrors.value[connectionId] !== baseMessage) return;
+      if (connectionErrors.value[connectionId] !== expected) return;
       const refreshedMessage = connectionErrorWithDriverUpdateHint(config, baseMessage);
-      if (refreshedMessage !== baseMessage) updateConnectionErrorPresentation(connectionId, baseMessage, refreshedMessage);
+      if (refreshedMessage !== expected) updateConnectionErrorPresentation(connectionId, expected, refreshedMessage);
     });
   }
 
@@ -1878,8 +1878,8 @@ export const useConnectionStore = defineStore("connection", () => {
       (error) => {
         if (!timedOut) return;
         const current = connectionErrors.value[config.id];
-        if (current !== timeoutMessage) return;
-        setConnectionError(config.id, connectionAttemptOriginalErrorMessage(timeoutMessage, connectionErrorMessage(error)));
+        if (!current || (current !== timeoutMessage && !current.startsWith(`${timeoutMessage}\n\n`))) return;
+        recordConnectionError(config.id, connectionAttemptOriginalErrorMessage(timeoutMessage, connectionErrorMessage(error)));
       },
     );
     try {

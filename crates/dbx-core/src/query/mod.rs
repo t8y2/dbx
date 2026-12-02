@@ -5539,9 +5539,8 @@ fn mysql_cleanup_rollback_is_noop(
 fn mysql_session_lost_message(statement_error: Option<&str>, rollback_error: &str) -> String {
     match statement_error {
         Some(statement_error) => format!(
-            "MYSQL_CLIENT_SESSION_LOST: The connection was closed while the statement was running: \
-             {statement_error}. The follow-up ROLLBACK could not run either: {rollback_error}. \
-             The transaction outcome may be unknown."
+            "MYSQL_CLIENT_SESSION_LOST: {statement_error}. The MySQL session state could not be verified \
+             afterwards ({rollback_error}). The transaction outcome may be unknown."
         ),
         None => format!(
             "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {rollback_error}"
@@ -5794,7 +5793,9 @@ async fn execute_multi_mysql(
                 log::warn!("[query][mysql-batch] trace_id={} open_txn_rollback_failed error={}", trace_id, error);
                 let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                 state.remove_pool_by_key(pool_key).await;
-                return Err(format!("MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {error}"));
+                let statement_error =
+                    results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
+                return Err(mysql_session_lost_message(statement_error, &error));
             }
         }
     }
@@ -9001,7 +9002,10 @@ mod tests {
             message.contains("Input/output error: Driver error: Connection to the server is closed."),
             "the statement error must survive the failed rollback: {message}"
         );
-        assert!(message.contains("could not run"), "the rollback failure must still be named: {message}");
+        assert!(
+            message.contains("could not be verified afterwards"),
+            "the rollback failure must still be named: {message}"
+        );
     }
 
     #[test]

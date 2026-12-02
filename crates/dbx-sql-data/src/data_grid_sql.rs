@@ -3589,7 +3589,7 @@ fn is_sqlserver_binary_literal_column(
         && column_info.is_some_and(|column| {
             let normalized = column.data_type.trim().trim_matches('"').to_ascii_lowercase();
             let base = normalized.split(['(', ' ', '\t', '\n']).next().unwrap_or("");
-            matches!(base, "binary" | "varbinary" | "timestamp" | "rowversion")
+            matches!(base, "binary" | "varbinary" | "image" | "timestamp" | "rowversion")
         })
 }
 
@@ -7333,6 +7333,22 @@ mod tests {
             Some(
                 "SET IDENTITY_INSERT [dbx_test].[dbo].[gen_table] ON;\nINSERT INTO [dbx_test].[dbo].[gen_table] ([table_id], [table_name]) VALUES (1, N't_destype');\nSET IDENTITY_INSERT [dbx_test].[dbo].[gen_table] OFF;"
             )
+        );
+    }
+
+    #[test]
+    fn sqlserver_copy_insert_preserves_image_bytes_with_primary_keys() {
+        let mut options = sqlserver_identity_copy_insert_options(
+            vec![vec![json!(1), json!("0x")], vec![json!(2), json!("0x00aBff")], vec![json!(3), Value::Null]],
+            DataGridCopyInsertMode::Merged,
+        );
+        options.columns[1] = "picture".into();
+        options.table_meta.as_mut().unwrap().columns =
+            Some(vec![column("table_id", "int", false, None), column("picture", "image", true, None)]);
+        let statement = build_data_grid_copy_insert_statement(options).unwrap();
+        assert_eq!(
+            statement,
+            "INSERT INTO [dbx_test].[dbo].[gen_table] ([table_id], [picture]) VALUES\n(1, 0x),\n(2, 0x00aBff),\n(3, NULL);"
         );
     }
 

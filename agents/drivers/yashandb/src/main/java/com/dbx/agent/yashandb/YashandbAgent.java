@@ -19,7 +19,7 @@ import java.util.Set;
 
 public final class YashandbAgent extends ConfiguredJdbcAgent {
     private static final int MAX_STRUCT_DEPTH = 8;
-    private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss");
+    private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT);
     static final String OBJECT_SOURCE_SQL = """
         SELECT TEXT
         FROM ALL_SOURCE

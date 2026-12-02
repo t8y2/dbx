@@ -201,12 +201,7 @@ pub const TOOLS: &[McpToolDescriptor] = &[
     tool("dbx_consul_list_nodes", "consul.service", Read, CONSUL),
     tool("dbx_consul_service_health", "consul.service", Read, CONSUL),
     tool("dbx_consul_set_maintenance", "consul.service", Write, CONSUL),
-    tool(
-        "dbx_open_table",
-        "workbench",
-        Read,
-        McpCoverage::Capability { include: &[], capability: DatabaseCapability::MetadataBrowse, exclude: &[] },
-    ),
+    tool("dbx_open_table", "workbench", Read, TABLE_METADATA),
     classified(
         "dbx_execute_and_show",
         "workbench",

@@ -11454,6 +11454,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabetically: "Ordenar colunas do autocompletar em ordem alfabética",
     sortCompletionColumnsAlphabeticallyDescription: "Desative para manter os campos da tabela na ordem original do banco de dados",
     mcpToolQuery: "Executar consulta SQL somente leitura",
+    tableExportStreamingEnabled: "Exportação em streaming (experimental)",
+    tableExportStreamingEnabledDescription: "Ao exportar um conjunto de resultados, executa a consulta apenas uma vez e busca os dados em lotes por meio de um cursor no servidor, evitando reexecutar o SQL página por página; é mais rápido para grandes volumes de dados. Atualmente, aplica-se apenas ao HighGo; em caso de problemas, desative esta opção para voltar ao método anterior.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

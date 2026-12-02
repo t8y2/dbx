@@ -155,13 +155,14 @@ FROM USER_MVIEWS mv
 const oracleListTablesOrderSQL = `ORDER BY OBJECT_NAME`
 const oracleListTablesSQL = oracleListTablesBaseSQL + "\n" + oracleListTablesOrderSQL
 const oracleListObjectsBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM ALL_TABLES t
 WHERE t.OWNER = :1
   AND t.NESTED = 'NO'
@@ -181,7 +182,8 @@ SELECT o.OBJECT_NAME,
        END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
-       i.TABLE_NAME AS PARENT_NAME
+       i.TABLE_NAME AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS
 FROM ALL_OBJECTS o
 LEFT JOIN ALL_INDEXES i
   ON o.OBJECT_TYPE = 'INDEX' AND i.OWNER = o.OWNER AND i.INDEX_NAME = o.OBJECT_NAME
@@ -192,18 +194,20 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        'SYNONYM' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM ALL_SYNONYMS s
 WHERE s.OWNER = :3
 )`
 const oracleListObjectsSessionUserBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM USER_TABLES t
 WHERE t.NESTED = 'NO'
   AND NOT EXISTS (
@@ -222,7 +226,8 @@ SELECT o.OBJECT_NAME,
        END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
-       i.TABLE_NAME AS PARENT_NAME
+       i.TABLE_NAME AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS
 FROM USER_OBJECTS o
 LEFT JOIN USER_INDEXES i ON o.OBJECT_TYPE = 'INDEX' AND i.INDEX_NAME = o.OBJECT_NAME
 WHERE o.OBJECT_TYPE IN ('VIEW', 'MATERIALIZED VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY')
@@ -231,7 +236,8 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        'SYNONYM' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM USER_SYNONYMS s
 )`
 const oracleListObjectsOrderSQL = `ORDER BY CASE OBJECT_TYPE
@@ -339,6 +345,12 @@ type completionAssistantCandidate struct {
 	Comment      *string `json:"comment"`
 	DataType     *string `json:"data_type"`
 	Signature    *string `json:"signature"`
+	// A synonym candidate names the object the synonym resolves to. The editor
+	// needs the target identity so right-click on the synonym opens the real
+	// view/table instead of treating the synonym itself as a table.
+	TargetSchema *string `json:"target_schema"`
+	TargetName   *string `json:"target_name"`
+	TargetType   *string `json:"target_type"`
 }
 
 type completionAssistantResponse struct {
@@ -2210,7 +2222,8 @@ SELECT o.OBJECT_NAME,
        CASE o.OBJECT_TYPE WHEN 'TYPE BODY' THEN 'TYPE_BODY' ELSE o.OBJECT_TYPE END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS
 FROM ALL_OBJECTS o
 WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	if constraints.Exact {
@@ -2218,7 +2231,7 @@ WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		[]any{schema, schema, schema, typeOwner},
@@ -2236,7 +2249,7 @@ func oracleListSessionUserObjectsQuery(constraints metadataListConstraints) orac
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		nil,
@@ -2381,9 +2394,11 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 	var result []objectInfo
 	for rows.Next() {
 		var item objectInfo
-		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName); err != nil {
+		var status sql.NullString
+		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName, &status); err != nil {
 			return nil, err
 		}
+		item.Valid = oracleObjectValidStatus(status)
 		item.Schema = schema
 		if strings.EqualFold(item.ObjectType, "TYPE") || strings.EqualFold(item.ObjectType, "TYPE_BODY") {
 			item.Schema = rawTypeOwner
@@ -2505,24 +2520,33 @@ func (s *server) completionAssistantTables(request completionAssistantRequest, p
 	}
 	candidates := make([]completionAssistantCandidate, 0, limit+1)
 	for _, row := range rawRows {
+		var targetSchema, targetName, targetType *string
 		if strings.EqualFold(row.objectType, "SYNONYM") {
 			if !row.targetOwner.Valid || !row.targetName.Valid {
 				continue
 			}
-			if _, ok := validTargets[oracleCompletionSynonymTargetKey(row.targetOwner.String, row.targetName.String)]; !ok {
+			key := oracleCompletionSynonymTargetKey(row.targetOwner.String, row.targetName.String)
+			targetObjectType, ok := validTargets[key]
+			if !ok {
 				continue
 			}
+			targetSchema = stringPointer(row.targetOwner.String)
+			targetName = stringPointer(row.targetName.String)
+			targetType = stringPointer(targetObjectType)
 		}
 		kind := "table"
 		if strings.EqualFold(row.objectType, "VIEW") {
 			kind = "view"
 		}
 		candidates = append(candidates, completionAssistantCandidate{
-			Name:     row.name,
-			Kind:     kind,
-			Database: stringPointer(request.Database),
-			Schema:   stringPointer(row.owner),
-			DataType: stringPointer(row.objectType),
+			Name:         row.name,
+			Kind:         kind,
+			Database:     stringPointer(request.Database),
+			Schema:       stringPointer(row.owner),
+			DataType:     stringPointer(row.objectType),
+			TargetSchema: targetSchema,
+			TargetName:   targetName,
+			TargetType:   targetType,
 		})
 	}
 	incomplete := len(candidates) > limit || len(rawRows) > scanLimit
@@ -2543,7 +2567,9 @@ func oracleCompletionSynonymTargetKey(owner, name string) string {
 	return owner + "\x00" + name
 }
 
-func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionSynonymTarget, objectTypes []string) (map[string]struct{}, error) {
+// oracleCompletionValidSynonymTargets returns the resolved object type for each
+// synonym target, so synonyms of views and tables keep their real nature.
+func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionSynonymTarget, objectTypes []string) (map[string]string, error) {
 	unique := make([]oracleCompletionSynonymTarget, 0, len(targets))
 	seen := make(map[string]struct{}, len(targets))
 	for _, target := range targets {
@@ -2555,7 +2581,7 @@ func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionS
 		unique = append(unique, target)
 	}
 
-	valid := make(map[string]struct{}, len(unique))
+	valid := make(map[string]string, len(unique))
 	const batchSize = 100
 	for start := 0; start < len(unique); start += batchSize {
 		end := start + batchSize
@@ -2568,12 +2594,12 @@ func (s *server) oracleCompletionValidSynonymTargets(targets []oracleCompletionS
 			return nil, err
 		}
 		for rows.Next() {
-			var owner, name string
-			if err := rows.Scan(&owner, &name); err != nil {
+			var owner, name, objectType string
+			if err := rows.Scan(&owner, &name, &objectType); err != nil {
 				s.closeRows(rows)
 				return nil, err
 			}
-			valid[oracleCompletionSynonymTargetKey(owner, name)] = struct{}{}
+			valid[oracleCompletionSynonymTargetKey(owner, name)] = objectType
 		}
 		rowsErr := rows.Err()
 		closeErr := s.closeRows(rows)
@@ -2893,7 +2919,7 @@ func oracleCompletionSynonymTargetsQuery(targets []oracleCompletionSynonymTarget
 		predicates = append(predicates, fmt.Sprintf("(o.OWNER = :%d AND o.OBJECT_NAME = :%d)", len(args)-1, len(args)))
 	}
 	return oracleMetadataListQuery{
-		SQL:  fmt.Sprintf("SELECT DISTINCT o.OWNER, o.OBJECT_NAME\nFROM ALL_OBJECTS o\nWHERE o.OBJECT_TYPE IN (%s)\n  AND (%s)", strings.Join(objectTypes, ","), strings.Join(predicates, " OR ")),
+		SQL:  fmt.Sprintf("SELECT DISTINCT o.OWNER, o.OBJECT_NAME, o.OBJECT_TYPE\nFROM ALL_OBJECTS o\nWHERE o.OBJECT_TYPE IN (%s)\n  AND (%s)", strings.Join(objectTypes, ","), strings.Join(predicates, " OR ")),
 		Args: args,
 	}
 }
@@ -3672,6 +3698,24 @@ func oracleTriggerEnabled(status sql.NullString) *bool {
 	case "DISABLED":
 		enabled := false
 		return &enabled
+	}
+	return nil
+}
+
+// oracleObjectValidStatus maps ALL_OBJECTS.STATUS to the tri-state validity the
+// object browser understands. Unknown or absent values stay nil so the UI omits
+// the badge instead of showing a false INVALID mark.
+func oracleObjectValidStatus(status sql.NullString) *bool {
+	if !status.Valid {
+		return nil
+	}
+	switch strings.ToUpper(strings.TrimSpace(status.String)) {
+	case "VALID":
+		valid := true
+		return &valid
+	case "INVALID":
+		invalid := false
+		return &invalid
 	}
 	return nil
 }

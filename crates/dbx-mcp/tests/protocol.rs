@@ -472,6 +472,14 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     let client = ().serve(client_transport).await.expect("initialize MCP client");
 
     let tools = client.peer().list_tools(None).await.expect("list tools");
+    let add_connection = tools
+        .tools
+        .iter()
+        .find(|tool| tool.name == "dbx_add_connection")
+        .expect("add connection tool should be advertised");
+    assert_eq!(add_connection.input_schema["properties"]["external_config"]["type"], "object");
+    assert!(!add_connection.input_schema["required"].as_array().unwrap().contains(&json!("external_config")));
+
     let nacos_registration = tools
         .tools
         .iter()

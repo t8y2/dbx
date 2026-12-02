@@ -368,10 +368,29 @@ pub async fn list_collections(
 
 pub async fn create_database(
     State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
     Json(req): Json<MongoCollectionRequest>,
 ) -> Result<Json<serde_json::Value>, AppError> {
+    let database = super::mcp_policy::resolve_database(&state, &headers, &req.connection_id, &req.database).await?;
+    super::mcp_policy::ensure_dangerous_write(&state, &headers, &req.connection_id, &database, "Create database")
+        .await?;
     ensure_writable(&state.app, &req.connection_id, "Create database").await?;
-    dbx_core::mongo_ops::mongo_create_database_core(&state.app, &req.connection_id, &req.database)
+    dbx_core::mongo_ops::mongo_create_database_core(&state.app, &req.connection_id, &database)
+        .await
+        .map_err(AppError::from)?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn create_collection(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(req): Json<MongoCollectionNameRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let database = super::mcp_policy::resolve_database(&state, &headers, &req.connection_id, &req.database).await?;
+    super::mcp_policy::ensure_dangerous_write(&state, &headers, &req.connection_id, &database, "Create collection")
+        .await?;
+    ensure_writable(&state.app, &req.connection_id, "Create collection").await?;
+    dbx_core::mongo_ops::mongo_create_collection_core(&state.app, &req.connection_id, &database, &req.collection)
         .await
         .map_err(AppError::from)?;
     Ok(Json(serde_json::json!({ "ok": true })))
@@ -1021,8 +1040,8 @@ async fn ensure_find_one_write_policy(
 #[cfg(test)]
 mod tests {
     use super::{
-        clone_collection, drop_database, ensure_find_one_write_policy, MongoCloneCollectionRequest,
-        MongoCollectionRequest,
+        clone_collection, create_collection, drop_database, ensure_find_one_write_policy, MongoCloneCollectionRequest,
+        MongoCollectionNameRequest, MongoCollectionRequest,
     };
     use crate::state::WebState;
     use axum::{
@@ -1195,6 +1214,42 @@ mod tests {
         .await
         .unwrap_err();
         assert!(error.message.starts_with("SQL_BLOCKED:"), "{}", error.message);
+
+        drop(state);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn create_collection_rejects_read_only_connections() {
+        let (state, dir) = test_web_state().await;
+        let connection: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "mongo-policy-test",
+            "name": "Mongo policy test",
+            "db_type": "mongodb",
+            "host": "localhost",
+            "port": 27017,
+            "username": "tester",
+            "password": "",
+            "database": "app",
+            "read_only": true
+        }))
+        .unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&connection)).await.unwrap();
+        // `connection_readonly_name` reads the in-memory runtime configs, not storage.
+        state.app.configs.write().await.insert(connection.id.clone(), connection.clone());
+
+        let error = create_collection(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(MongoCollectionNameRequest {
+                connection_id: connection.id.clone(),
+                database: "app".to_string(),
+                collection: "logs".to_string(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.message.starts_with("Read-only mode:"), "{}", error.message);
 
         drop(state);
         let _ = std::fs::remove_dir_all(dir);

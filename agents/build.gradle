@@ -18,20 +18,6 @@ allprojects {
     repositories {
         mavenCentral()
     }
-
-    // 源码里有中文注释（dameng / databend / kafka 等 9 个驱动），而 javac 默认按
-    // 平台编码读取源文件。Windows 中文环境下平台编码是 GBK，读 UTF-8 源码会报
-    // "unmappable character"，且只在文件被改动触发重新编译时才暴露——缓存过的
-    // 模块看起来一切正常，问题被推迟到别人改代码时才爆发。
-    //
-    // 钉死 UTF-8 而不是把注释改成英文：源码已经是 UTF-8，改注释只是把同一个问题
-    // 推给下一个写中文注释的人。
-    tasks.withType(JavaCompile).configureEach {
-        options.encoding = 'UTF-8'
-    }
-    tasks.withType(Javadoc).configureEach {
-        options.encoding = 'UTF-8'
-    }
 }
 
 subprojects {
@@ -63,9 +49,6 @@ configure(agentProjects) {
     tasks.named('shadowJar') {
         archiveBaseName = "dbx-agent-${project.name}"
         archiveClassifier = ''
-        // Agents may contribute SPI files (java.sql.Driver, charset providers).
-        // Without this the shaded jar keeps only one copy of each path.
-        mergeServiceFiles()
     }
 }
 

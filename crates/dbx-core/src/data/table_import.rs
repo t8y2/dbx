@@ -25,6 +25,7 @@ use sqlparser::dialect::{GenericDialect, MsSqlDialect, MySqlDialect, OracleDiale
 use sqlparser::parser::Parser;
 
 use crate::connection::{task_client_session_id, AppState, PoolKind};
+#[cfg(feature = "duckdb-sidecar")]
 use crate::db;
 use crate::models::connection::{ConnectionConfig, DatabaseType};
 use crate::sql::SqlParsingOptions;
@@ -34,6 +35,9 @@ use crate::transfer::{
     normalize_integer_literal, normalize_thousands_numeric_literal, qualified_table, quote_identifier,
     supports_primary_key_upsert, SqlBatchLimits,
 };
+
+mod delimited_reader;
+use delimited_reader::DelimitedReader;
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 50;
 pub const DEFAULT_BATCH_SIZE: usize = 500;
@@ -761,10 +765,12 @@ async fn duckdb_import_context_for_source(
     }
 }
 
+#[cfg(feature = "duckdb-sidecar")]
 fn duckdb_sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+#[cfg(feature = "duckdb-sidecar")]
 fn duckdb_parquet_scan_sql(path: &str, limit: usize, offset: Option<usize>) -> String {
     let mut sql = format!("SELECT * FROM read_parquet({}) LIMIT {}", duckdb_sql_string_literal(path), limit);
     if let Some(offset) = offset {
@@ -773,10 +779,12 @@ fn duckdb_parquet_scan_sql(path: &str, limit: usize, offset: Option<usize>) -> S
     sql
 }
 
+#[cfg(feature = "duckdb-sidecar")]
 fn duckdb_parquet_count_sql(path: &str) -> String {
     format!("SELECT COUNT(*) AS dbx_total_rows FROM read_parquet({})", duckdb_sql_string_literal(path))
 }
 
+#[cfg(feature = "duckdb-sidecar")]
 fn duckdb_count_result(result: &db::QueryResult) -> Result<usize, String> {
     let value = result
         .rows
@@ -826,7 +834,7 @@ fn unique_import_headers(headers: impl IntoIterator<Item = String>) -> Vec<Strin
 
 #[derive(Debug, Clone)]
 pub struct DelimitedParseConfig {
-    pub delimiter: u8,
+    pub delimiter: Vec<u8>,
     pub decimal_separator: char,
     pub trim_values: bool,
     pub empty_string_as_null: bool,
@@ -878,20 +886,17 @@ pub fn effective_delimited_config(
     options: &TableImportParseOptions,
 ) -> Result<DelimitedParseConfig, String> {
     let default_delimiter = match source_format {
-        TableImportSourceFormat::Tsv => b'\t',
-        _ => b',',
+        TableImportSourceFormat::Tsv => b"\t",
+        _ => b",",
     };
-    let delimiter = match options.delimiter.as_deref() {
+    let delimiter: &[u8] = match options.delimiter.as_deref() {
         None | Some("") => default_delimiter,
-        Some("\\t") | Some("tab") | Some("TAB") => b'\t',
-        Some(value) => {
-            let bytes = value.as_bytes();
-            if bytes.len() != 1 {
-                return Err("Delimiter must be a single-byte character".to_string());
-            }
-            bytes[0]
-        }
+        Some("\\t") | Some("tab") | Some("TAB") => b"\t",
+        Some(value) => value.as_bytes(),
     };
+    if delimiter.len() > 1 && delimiter.iter().any(|byte| matches!(byte, b'"' | b'\r' | b'\n')) {
+        return Err("A multi-character delimiter cannot contain a double quote or a line break".to_string());
+    }
 
     let null_literal = effective_delimited_null_literal(options.null_literal.as_deref());
     let decimal_separator = match options.decimal_separator.as_deref() {
@@ -901,7 +906,7 @@ pub fn effective_delimited_config(
     };
 
     Ok(DelimitedParseConfig {
-        delimiter,
+        delimiter: delimiter.to_vec(),
         decimal_separator,
         trim_values: options.trim_values.unwrap_or(false),
         // 配了 NULL 字面量时空字段一律是空串：否则字面量刚把 NULL 和空串分开，
@@ -958,7 +963,7 @@ pub fn csv_value(value: &str) -> serde_json::Value {
     csv_value_with_config(
         value,
         &DelimitedParseConfig {
-            delimiter: b',',
+            delimiter: b",".to_vec(),
             decimal_separator: '.',
             trim_values: false,
             empty_string_as_null: true,
@@ -1287,15 +1292,14 @@ fn open_delimited_csv_reader_with_progress(
     source_format: TableImportSourceFormat,
     options: &TableImportParseOptions,
     on_encoding_progress: impl FnMut(u64),
-) -> Result<(csv::Reader<StrictTranscodingReader<File>>, DelimitedParseConfig, TableImportTextEncoding), String> {
+) -> Result<(DelimitedReader<StrictTranscodingReader<File>>, DelimitedParseConfig, TableImportTextEncoding), String> {
     let config = effective_delimited_config(source_format, options)?;
     let (encoding, bom_len) =
         resolve_text_encoding_from_file_with_progress(path, options.encoding, on_encoding_progress)?;
     let mut file = File::open(path).map_err(|error| error.to_string())?;
     file.seek(SeekFrom::Start(bom_len as u64)).map_err(|error| error.to_string())?;
     let transcoded = StrictTranscodingReader::new(file, encoding)?;
-    let reader =
-        csv::ReaderBuilder::new().delimiter(config.delimiter).has_headers(false).flexible(true).from_reader(transcoded);
+    let reader = DelimitedReader::new(transcoded, &config.delimiter);
     Ok((reader, config, encoding))
 }
 
@@ -1313,8 +1317,7 @@ fn parse_decoded_delimited_reader<R: IoRead>(
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
 ) -> Result<ParsedImportFile, String> {
-    let reader =
-        csv::ReaderBuilder::new().delimiter(config.delimiter).has_headers(false).flexible(true).from_reader(reader);
+    let reader = DelimitedReader::new(reader, &config.delimiter);
     parse_csv_reader(reader, config, preview_limit, effective_encoding)
 }
 
@@ -1371,7 +1374,7 @@ pub fn parse_delimited_file_with_options(
 }
 
 fn parse_csv_reader<R: IoRead>(
-    mut reader: csv::Reader<R>,
+    mut reader: DelimitedReader<R>,
     config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
@@ -1380,16 +1383,16 @@ fn parse_csv_reader<R: IoRead>(
 }
 
 fn parse_csv_reader_bounded<R: IoRead>(
-    mut reader: csv::Reader<R>,
+    reader: impl Into<DelimitedReader<R>>,
     config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
 ) -> Result<ParsedImportFile, String> {
-    parse_csv_reader_inner(&mut reader, config, preview_limit.max(1), effective_encoding, false)
+    parse_csv_reader_inner(&mut reader.into(), config, preview_limit.max(1), effective_encoding, false)
 }
 
 fn parse_csv_reader_inner<R: IoRead>(
-    reader: &mut csv::Reader<R>,
+    reader: &mut DelimitedReader<R>,
     config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
@@ -1400,7 +1403,7 @@ fn parse_csv_reader_inner<R: IoRead>(
     let mut columns = Vec::new();
     let mut record = csv::StringRecord::new();
     let mut index = 0usize;
-    while reader.read_record(&mut record).map_err(|e| e.to_string())? {
+    while reader.read_record(&mut record)? {
         index += 1;
         let row_number = index;
         if config.row_range.title_row == Some(row_number) {
@@ -1982,6 +1985,10 @@ fn sql_import_number_value(raw: &str, context: &str) -> Result<serde_json::Value
     Err(format!("{context}: unsupported numeric literal '{raw}'"))
 }
 
+fn sql_import_is_bit_literal(raw: &str) -> bool {
+    !raw.is_empty() && raw.bytes().all(|byte| byte == b'0' || byte == b'1')
+}
+
 // SQL imports round-trip rows through the preview and prepared-source JSON. Keep
 // allowlisted server-evaluated expressions as a fixed marker so the SQL builder
 // can emit only its own canonical expression, never arbitrary frontend text.
@@ -2025,6 +2032,13 @@ fn sql_import_expr_value(expr: &Expr, context: &str) -> Result<serde_json::Value
             SqlValue::Number(raw, _) => sql_import_number_value(raw.as_str(), context),
             SqlValue::Boolean(flag) => Ok(serde_json::Value::Bool(*flag)),
             SqlValue::Null => Ok(serde_json::Value::Null),
+            // 位串字面量（如 MySQL/Postgres 的 b'0'、b'1'、B'101'）：由 0 与 1 构成，
+            // 能够无损作为文本导入并在写入目标列（如 bit/bit(1)）时还原为位字面量。
+            SqlValue::SingleQuotedByteStringLiteral(raw) | SqlValue::DoubleQuotedByteStringLiteral(raw)
+                if sql_import_is_bit_literal(raw.as_str()) =>
+            {
+                Ok(serde_json::Value::String(raw.clone()))
+            }
             // 二进制/十六进制字面量无法无损地作为文本导入，明确拒绝而非静默改写。
             SqlValue::HexStringLiteral(_)
             | SqlValue::SingleQuotedByteStringLiteral(_)
@@ -2663,6 +2677,9 @@ impl ImportRowSource {
         first_batch_rows: usize,
         duckdb_context: Option<DuckDbImportContext>,
     ) -> Result<Self, String> {
+        // Parquet 导入仅在 duckdb-sidecar 构建下读取该上下文。
+        #[cfg(not(feature = "duckdb-sidecar"))]
+        let _ = duckdb_context;
         if source_format == TableImportSourceFormat::Sql {
             let bytes_read = Arc::new(AtomicU64::new(0));
             let mut stream = SqlImportRowStream::open(file_path, parse_options, Some(bytes_read.clone())).await?;
@@ -2863,11 +2880,55 @@ fn xlsx_datetime_label(value: &ExcelDateTime, temporal_kind: Option<XlsxTemporal
     }
 }
 
-fn xlsx_string_value(value: &str, empty_string_as_null: bool) -> serde_json::Value {
+fn xlsx_escape_code_unit(value: &str) -> Option<u16> {
+    let digits = value.strip_prefix("_x")?.get(..5)?.strip_suffix('_')?;
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(digits, 16).ok()
+}
+
+fn xlsx_escaped_character(value: &str) -> Option<(char, usize)> {
+    let first = xlsx_escape_code_unit(value)?;
+    if let Some(character) = char::from_u32(first.into()) {
+        return Some((character, 7));
+    }
+    let second = xlsx_escape_code_unit(value.get(7..)?)?;
+    let character = char::decode_utf16([first, second]).next()?.ok()?;
+    Some((character, 14))
+}
+
+/// Decode SpreadsheetML ST_Xstring escapes in one pass over the original text.
+/// The underscore in `_x005F_x000D_` protects the literal `_x000D_`.
+fn decode_xlsx_text(value: &str) -> Cow<'_, str> {
+    let mut decoded = None;
+    let mut copied = 0;
+    for (start, _) in value.match_indices("_x") {
+        if start < copied {
+            continue;
+        }
+        let Some((character, length)) = xlsx_escaped_character(&value[start..]) else {
+            continue;
+        };
+        let output = decoded.get_or_insert_with(|| String::with_capacity(value.len()));
+        output.push_str(&value[copied..start]);
+        output.push(character);
+        copied = start + length;
+    }
+    match decoded {
+        Some(mut output) => {
+            output.push_str(&value[copied..]);
+            Cow::Owned(output)
+        }
+        None => Cow::Borrowed(value),
+    }
+}
+
+fn xlsx_string_value(value: Cow<'_, str>, empty_string_as_null: bool) -> serde_json::Value {
     if empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
     } else {
-        serde_json::Value::String(value.to_string())
+        serde_json::Value::String(value.into_owned())
     }
 }
 
@@ -2888,7 +2949,7 @@ fn xlsx_cell_value_with_temporal_kind(
 ) -> serde_json::Value {
     match cell {
         Data::Empty => serde_json::Value::Null,
-        Data::String(s) => xlsx_string_value(s, empty_string_as_null),
+        Data::String(s) => xlsx_string_value(s.as_str().into(), empty_string_as_null),
         Data::Float(n) => xlsx_number_value(*n),
         Data::Int(n) => serde_json::Value::Number((*n).into()),
         Data::Bool(v) => serde_json::Value::Bool(*v),
@@ -2967,8 +3028,8 @@ fn xlsx_cell_ref_value_with_temporal_kind(
 ) -> serde_json::Value {
     match cell {
         DataRef::Empty => serde_json::Value::Null,
-        DataRef::String(s) => xlsx_string_value(s, empty_string_as_null),
-        DataRef::SharedString(s) => xlsx_string_value(s, empty_string_as_null),
+        DataRef::String(s) => xlsx_string_value(decode_xlsx_text(s), empty_string_as_null),
+        DataRef::SharedString(s) => xlsx_string_value(decode_xlsx_text(s), empty_string_as_null),
         DataRef::Float(n) => xlsx_number_value(*n),
         DataRef::Int(n) => serde_json::Value::Number((*n).into()),
         DataRef::Bool(v) => serde_json::Value::Bool(*v),
@@ -2982,8 +3043,8 @@ fn xlsx_cell_ref_value_with_temporal_kind(
 fn xlsx_cell_ref_label_with_temporal_kind(cell: &DataRef<'_>, temporal_kind: Option<XlsxTemporalKind>) -> String {
     match cell {
         DataRef::Empty => String::new(),
-        DataRef::String(s) => s.clone(),
-        DataRef::SharedString(s) => (*s).to_string(),
+        DataRef::String(s) => decode_xlsx_text(s).into_owned(),
+        DataRef::SharedString(s) => decode_xlsx_text(s).into_owned(),
         DataRef::Float(n) => n.to_string(),
         DataRef::Int(n) => n.to_string(),
         DataRef::Bool(v) => v.to_string(),
@@ -3369,7 +3430,7 @@ fn read_xlsx_shared_strings(
             }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
                 if needed.contains(&index) {
-                    strings.insert(index, current.clone());
+                    strings.insert(index, decode_xlsx_text(&current).into_owned());
                 }
                 if index >= max_needed && strings.len() == needed.len() {
                     break;
@@ -3561,7 +3622,7 @@ fn open_xlsx_shared_strings_with_control(
                 phonetic_depth = phonetic_depth.saturating_sub(1);
             }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                strings.push(&current)?;
+                strings.push(&decode_xlsx_text(&current))?;
                 in_item = false;
                 phonetic_depth = 0;
             }
@@ -3594,10 +3655,12 @@ fn xlsx_preview_cell_value(
             .parse::<usize>()
             .ok()
             .and_then(|index| shared_strings.get(&index))
-            .map_or(serde_json::Value::Null, |value| xlsx_string_value(value, empty_string_as_null)),
-        "inlineStr" if cell.has_inline_value => xlsx_string_value(&cell.inline_value, empty_string_as_null),
+            .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.as_str().into(), empty_string_as_null)),
+        "inlineStr" if cell.has_inline_value => {
+            xlsx_string_value(decode_xlsx_text(&cell.inline_value), empty_string_as_null)
+        }
         "inlineStr" => serde_json::Value::Null,
-        "str" if cell.has_value => xlsx_string_value(&cell.value, empty_string_as_null),
+        "str" if cell.has_value => xlsx_string_value(decode_xlsx_text(&cell.value), empty_string_as_null),
         "str" => serde_json::Value::Null,
         "d" | "e" => csv_value(&cell.value),
         "b" => serde_json::Value::Bool(matches!(cell.value.trim(), "1" | "true" | "TRUE")),
@@ -4076,7 +4139,7 @@ fn xlsx_stream_cell_value(
     };
     Ok(shared_strings
         .get(index)?
-        .map_or(serde_json::Value::Null, |value| xlsx_string_value(&value, empty_string_as_null)))
+        .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.into(), empty_string_as_null)))
 }
 
 fn xlsx_cell_ref_text_value(cell: &DataRef<'_>, style: Option<&XlsxCellStyle>) -> Option<String> {
@@ -7107,13 +7170,14 @@ fn delimited_record_to_row(
 }
 
 fn delimited_columns_and_first_record<R: std::io::Read>(
-    reader: &mut csv::Reader<R>,
+    reader: &mut DelimitedReader<R>,
     config: &DelimitedParseConfig,
 ) -> Result<(Vec<String>, Option<csv::StringRecord>), String> {
     let mut columns = Vec::new();
-    for (index, record) in reader.records().enumerate() {
-        let record = record.map_err(|e| e.to_string())?;
-        let row_number = index + 1;
+    let mut record = csv::StringRecord::new();
+    let mut row_number = 0;
+    while reader.read_record(&mut record)? {
+        row_number += 1;
         if config.row_range.title_row == Some(row_number) {
             columns = unique_import_headers(
                 record
@@ -7171,7 +7235,7 @@ fn stream_delimited_rows_to_channel(
             record
         } else {
             let mut record = csv::StringRecord::new();
-            if !reader.read_record(&mut record).map_err(|error| error.to_string())? {
+            if !reader.read_record(&mut record)? {
                 break;
             }
             record
@@ -9350,6 +9414,7 @@ mod tests {
         assert_eq!(import_file_kind("sales.parquet").unwrap(), ImportFileKind::Parquet);
     }
 
+    #[cfg(feature = "duckdb-sidecar")]
     #[test]
     fn parquet_scan_sql_escapes_paths_and_adds_offset_after_limit() {
         let sql = duckdb_parquet_scan_sql(r"C:\data\customer's.parquet", 250, Some(500));
@@ -10389,6 +10454,88 @@ mod tests {
     #[test]
     fn xlsx_defaults_explicit_empty_strings_to_null() {
         assert_xlsx_empty_string_option(TableImportParseOptions::default(), vec![serde_json::Value::Null; 5]);
+    }
+
+    #[test]
+    fn xlsx_text_escape_decoder_preserves_invalid_and_protected_sequences() {
+        for (encoded, expected) in [
+            ("a_x000D_\nb", "a\r\nb"),
+            ("a_x000d__x000A_b", "a\r\nb"),
+            ("_x005F_x000D_", "_x000D_"),
+            ("_x005f__x000D_", "_\r"),
+            ("你好_xD83D__xDE00_", "你好😀"),
+            ("_xD83D__x0041__xDE00_", "_xD83D_A_xDE00_"),
+            ("_x+001_ _x000G_ _x0好_ _x000D", "_x+001_ _x000G_ _x0好_ _x000D"),
+        ] {
+            assert_eq!(decode_xlsx_text(encoded), expected);
+        }
+        assert!(matches!(decode_xlsx_text("a\nb"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn xlsx_text_escapes_decode_in_preview_parse_and_streaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("escaped-text.xlsx");
+        let sheet_xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:E2"/>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>2</v></c>
+      <c r="B1" t="inlineStr"><is><t>inline</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>formula</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>literal</t></is></c>
+      <c r="E1" t="inlineStr"><is><t>lf</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="s"><v>0</v></c>
+      <c r="B2" t="inlineStr"><is><t xml:space="preserve">first_x000D_
+second</t></is></c>
+      <c r="C2" t="str"><f>"first"&amp;CHAR(13)&amp;"second"</f><v>first_x000D_second</v></c>
+      <c r="D2" t="s"><v>1</v></c>
+      <c r="E2" t="inlineStr"><is><t xml:space="preserve">first
+second</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+        let shared_strings_xml = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <si><t xml:space="preserve">first_x000d_
+second</t></si>
+  <si><t>_x005F_x000D_</t></si>
+  <si><t>shared_x005F_x000D_</t></si>
+</sst>"#;
+        std::fs::write(&path, build_preview_test_xlsx(sheet_xml, Some(shared_strings_xml))).unwrap();
+        let path = path.to_str().unwrap();
+        let options = TableImportParseOptions::default();
+        let expected_columns = ["shared_x000D_", "inline", "formula", "literal", "lf"];
+        let expected_rows =
+            serde_json::json!([["first\r\nsecond", "first\r\nsecond", "first\rsecond", "_x000D_", "first\nsecond"]]);
+
+        let parsed = parse_xlsx_file_with_options(path, &options, 10).unwrap();
+        let (preview, _) = parse_xlsx_preview_file_with_options(path, &options, 10).unwrap();
+        assert_eq!(parsed.columns, expected_columns);
+        assert_eq!(serde_json::json!(parsed.rows), expected_rows);
+        assert_eq!(preview.columns, parsed.columns);
+        assert_eq!(preview.rows, parsed.rows);
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        stream_xlsx_rows_to_channel(path, &options, 500, None, HashSet::new(), false, sender).unwrap();
+        let mut streamed_columns = Vec::new();
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(columns) => streamed_columns = columns,
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_columns, parsed.columns);
+        assert_eq!(streamed_rows, parsed.rows);
+
+        let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let mut disk_strings = open_xlsx_shared_strings(&mut zip, 0).unwrap();
+        assert!(matches!(disk_strings, XlsxSharedStrings::Disk(_)));
+        assert_eq!(disk_strings.get(0).unwrap().as_deref(), Some("first\r\nsecond"));
+        assert_eq!(disk_strings.get(1).unwrap().as_deref(), Some("_x000D_"));
     }
 
     /// Excel/LibreOffice keep style-only cells behind when a user inserts a row and leaves it
@@ -11556,6 +11703,48 @@ mod tests {
     #[test]
     fn sql_import_rejects_binary_literals() {
         let error = parse_sql_bytes(b"INSERT INTO t (a) VALUES (X'1A2B');", 10).unwrap_err();
+        assert!(error.contains("binary/hex"));
+    }
+
+    #[test]
+    fn sql_import_supports_bit_literals() {
+        let script = b"INSERT INTO t_calendar (id, workday) VALUES (1, b'1'), (2, b'0'), (3, B'1'), (4, b'101');";
+        let options = sql_import_options(DatabaseType::Mysql);
+        let parsed = parse_sql_bytes_with_options(script, &options, 10).unwrap();
+        assert_eq!(parsed.columns, vec!["id", "workday"]);
+        assert_eq!(parsed.rows[0], vec![serde_json::json!(1), serde_json::json!("1")]);
+        assert_eq!(parsed.rows[1], vec![serde_json::json!(2), serde_json::json!("0")]);
+        assert_eq!(parsed.rows[2], vec![serde_json::json!(3), serde_json::json!("1")]);
+        assert_eq!(parsed.rows[3], vec![serde_json::json!(4), serde_json::json!("101")]);
+
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "id".to_string(),
+                target_column: "id".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "workday".to_string(),
+                target_column: "workday".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+        let target_types = vec![("id".to_string(), "int".to_string()), ("workday".to_string(), "bit(8)".to_string())];
+        let batches =
+            build_import_insert_batches(&parsed, &mappings, &target_types, "t_calendar", "", &DatabaseType::Mysql, 500)
+                .unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].sql,
+            "INSERT INTO `t_calendar` (`id`, `workday`) VALUES\n(1, b'1'),\n(2, b'0'),\n(3, b'1'),\n(4, b'101')"
+        );
+    }
+
+    #[test]
+    fn sql_import_rejects_non_bit_byte_literals() {
+        let error = parse_sql_bytes(b"INSERT INTO t (a) VALUES (B'xyz');", 10).unwrap_err();
         assert!(error.contains("binary/hex"));
     }
 

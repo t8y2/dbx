@@ -8,12 +8,16 @@ import type { DataGridFilterEditorView } from "@/stores/settingsStore";
 import type { QueryResult } from "@/types/database";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { clearDataGridStructuredFilterStates } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
+import { clearDataGridSortBuilderMemoryCache } from "@/composables/useDataGridSortBuilder";
 
 const backendMocks = vi.hoisted(() => ({
-  buildTableSelectSql: vi.fn(async ({ tableName, whereInput }: { tableName: string; whereInput?: string }) => `SELECT * FROM ${tableName}${whereInput ? ` WHERE ${whereInput}` : ""}`),
+  buildTableSelectSql: vi.fn(async ({ tableName, whereInput, orderBy }: { tableName: string; whereInput?: string; orderBy?: string }) => `SELECT * FROM ${tableName}${whereInput ? ` WHERE ${whereInput}` : ""}${orderBy ? ` ORDER BY ${orderBy}` : ""}`),
   loadEditorSettings: vi.fn().mockResolvedValue({}),
   saveEditorSettings: vi.fn().mockResolvedValue(undefined),
-  buildDataGridContextFilterCondition: vi.fn(async ({ columnName, value }: { columnName: string; value: unknown }) => `\`${columnName}\` = ${String(value)}`),
+  buildDataGridContextFilterCondition: vi.fn(async ({ columnName, value, mode, values }: { columnName: string; value: unknown; mode?: string; values?: unknown[] }) => {
+    if (mode === "in") return `\`${columnName}\` IN (${values?.join(", ")})`;
+    return `\`${columnName}\` = ${String(value)}`;
+  }),
 }));
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
@@ -99,7 +103,40 @@ function applyButton(host: HTMLElement, view: DataGridFilterEditorView): HTMLBut
   return button;
 }
 
-function mountGrid(view: DataGridFilterEditorView, keepExpanded: boolean) {
+function sortApplyButton(host: HTMLElement, view: DataGridFilterEditorView): HTMLButtonElement {
+  const panel = host.querySelector(sortPanelSelector(view));
+  const button = [...(panel?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((candidate) => candidate.textContent?.trim() === "Apply Sort");
+  if (!button) throw new Error("Sort editor apply button not found");
+  return button;
+}
+
+async function selectSortColumn(workbench: Element, columnName: string) {
+  const trigger = workbench.querySelector<HTMLElement>('[data-slot="select-trigger"]');
+  if (!trigger) throw new Error("Sort column select trigger not found");
+  trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  await settle();
+
+  const search = document.querySelector<HTMLInputElement>("[data-sort-column-search] input");
+  if (!search) throw new Error("Sort column search input not found");
+  search.value = columnName;
+  search.dispatchEvent(new Event("input", { bubbles: true }));
+  await settle();
+  search.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  await settle();
+}
+
+function mountGrid(
+  view: DataGridFilterEditorView,
+  keepExpanded: boolean,
+  options: {
+    dataGridOrderByVisible?: boolean;
+    initialOrderByInput?: string;
+    sortColumn?: string;
+    sortColumnIndex?: number;
+    sortDirection?: "asc" | "desc";
+    sortMode?: "database" | "local";
+  } = {},
+) {
   const pinia = createPinia();
   setActivePinia(pinia);
   const settingsStore = useSettingsStore();
@@ -107,6 +144,7 @@ function mountGrid(view: DataGridFilterEditorView, keepExpanded: boolean) {
     dataGridRenderMode: "canvas",
     dataGridFilterEditorView: view,
     dataGridKeepFilterEditorExpanded: keepExpanded,
+    dataGridOrderByVisible: options.dataGridOrderByVisible ?? true,
   });
   const result = markRaw<QueryResult>({
     columns: ["id"],
@@ -115,6 +153,7 @@ function mountGrid(view: DataGridFilterEditorView, keepExpanded: boolean) {
     execution_time_ms: 0,
   });
   const onExecuteSql = vi.fn().mockResolvedValue(undefined);
+  const onSort = vi.fn();
   const host = document.createElement("div");
   document.body.append(host);
   const Root = defineComponent({
@@ -129,12 +168,18 @@ function mountGrid(view: DataGridFilterEditorView, keepExpanded: boolean) {
                 result,
                 databaseType: "mysql",
                 context: "table-data",
+                initialOrderByInput: options.initialOrderByInput,
+                sortColumn: options.sortColumn,
+                sortColumnIndex: options.sortColumnIndex,
+                sortDirection: options.sortDirection,
+                sortMode: options.sortMode,
                 tableMeta: {
                   tableName: "items",
                   columns: [{ name: "id", data_type: "int" }],
                   primaryKeys: ["id"],
                 },
                 onExecuteSql,
+                onSort,
               }),
           },
         );
@@ -145,7 +190,7 @@ function mountGrid(view: DataGridFilterEditorView, keepExpanded: boolean) {
   app.use(i18n);
   app.mount(host);
   mountedApps.push({ app, host });
-  return { host, onExecuteSql };
+  return { host, onExecuteSql, onSort };
 }
 
 async function settle() {
@@ -181,6 +226,7 @@ afterEach(() => {
     host.remove();
   }
   document.querySelectorAll("[data-dbx-context-menu]").forEach((menu) => menu.remove());
+  clearDataGridSortBuilderMemoryCache();
   clearDataGridStructuredFilterStates();
 });
 
@@ -201,6 +247,99 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
     filterToggle(host).click();
     await settle();
     expect(host.querySelector(panelSelector(view))).toBeNull();
+  });
+
+  it("previews WHERE edits in the open panel before running a query", async () => {
+    const { host, onExecuteSql } = mountGrid(view, true);
+    await settle();
+
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]');
+    if (!where) throw new Error("WHERE input not found");
+    const ruleValue = () => host.querySelector<HTMLInputElement | HTMLTextAreaElement>(`${panelSelector(view)} [data-filter-value-editor]`);
+    async function enterWhere(value: string) {
+      where!.value = value;
+      where!.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+    }
+
+    await enterWhere("id = 1");
+    expect(ruleValue()?.value).toBe("1");
+    expect(onExecuteSql).not.toHaveBeenCalled();
+
+    await enterWhere("id = ");
+    expect(ruleValue()?.value).toBe("");
+    applyButton(host, view).click();
+    await settle();
+    expect(onExecuteSql).not.toHaveBeenCalled();
+
+    await enterWhere("WHERE (`id`>=2)");
+    expect(ruleValue()?.value).toBe("2");
+    const field = ruleValue();
+    if (!field) throw new Error("Filter rule value not found");
+    field.value = "3";
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(where.value).toBe("`id` = 3"));
+    expect(onExecuteSql).not.toHaveBeenCalled();
+    applyButton(host, view).click();
+
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE `id` = 3"));
+    expect(where.value).toBe("`id` = 3");
+  });
+
+  it("syncs a MySQL numeric NOT LIKE predicate without adding wildcards", async () => {
+    backendMocks.buildDataGridContextFilterCondition.mockImplementationOnce(async ({ columnName, value }) => `\`${columnName}\` NOT LIKE '${String(value)}'`);
+    const { host, onExecuteSql } = mountGrid(view, true);
+    await settle();
+
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')!;
+    where.value = "`id` NOT LIKE  1";
+    where.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const value = host.querySelector<HTMLInputElement>(`${panelSelector(view)} [data-filter-value-editor]`)!;
+    expect(value.value).toBe("1");
+    expect(host.querySelector(panelSelector(view))?.textContent).toContain("Does not match LIKE pattern");
+    expect(onExecuteSql).not.toHaveBeenCalled();
+
+    value.value = "11";
+    value.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(where.value).toBe("`id` NOT LIKE '11'"));
+    expect(onExecuteSql).not.toHaveBeenCalled();
+    applyButton(host, view).click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE `id` NOT LIKE '11'"));
+  });
+
+  it("reparses the whole WHERE after out-of-order edits and multiline pastes", async () => {
+    const { host, onExecuteSql } = mountGrid(view, true);
+    await settle();
+
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')!;
+    const multiline = "`id` IN (\n  1,\n  11\n)";
+    const drafts: Array<[string, string[]]> = [
+      ["11", []],
+      ["`id` 11", []],
+      ["`id` >= 11", ["11"]],
+      ["`id` >= 11 AND `id`", []],
+      ["`id` >= 11 AND `id` NOT LIKE ", []],
+      ["`id` >= 11 AND `id` NOT LIKE 1", ["11", "1"]],
+      ["`id` >= 11 OR `id` NOT LIKE 1 AND `id` = 2", []],
+      ["`id` IN (\n  1,\n  11", []],
+      [multiline, ["1, 11"]],
+    ];
+
+    for (const [draft, expectedValues] of drafts) {
+      where.value = draft;
+      where.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+
+      const editorValues = [...host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(`${panelSelector(view)} [data-filter-value-editor]`)].map((editor) => editor.value).filter(Boolean);
+      expect(editorValues, draft).toEqual(expectedValues);
+      expect(where.value).toBe(draft);
+      expect(onExecuteSql).not.toHaveBeenCalled();
+    }
+
+    applyButton(host, view).click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE `id` IN (1, 11)"));
   });
 
   it("uses the persisted expansion preference only as the initial state", async () => {
@@ -237,6 +376,73 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
     expect(host.querySelector(sortPanelSelector(view))).toBeNull();
     expect(host.querySelector(panelSelector(view))).not.toBeNull();
   });
+
+  it("closes and removes the sort workbench when dataGridOrderByVisible is toggled off", async () => {
+    const { host } = mountGrid(view, false);
+    await settle();
+
+    expect(host.querySelector(sortPanelSelector(view))).toBeNull();
+    const toggle = sortToggle(host);
+    toggle.click();
+    await settle();
+    expect(host.querySelector(sortPanelSelector(view))).not.toBeNull();
+    expect(sortToggle(host).getAttribute("aria-expanded")).toBe("true");
+
+    useSettingsStore().updateEditorSettings({ dataGridOrderByVisible: false });
+    await settle();
+
+    expect(host.querySelector(sortPanelSelector(view))).toBeNull();
+    // Column-header sorting remains available when the toolbar editor is hidden.
+    expect(toggle.isConnected).toBe(false);
+  });
+
+  it("deactivates active structured sort and re-queries without ORDER BY when dataGridOrderByVisible is toggled off", async () => {
+    const { host, onExecuteSql, onSort } = mountGrid(view, false);
+    await settle();
+
+    sortToggle(host).click();
+    await settle();
+    const workbench = host.querySelector(sortPanelSelector(view));
+    if (!workbench) throw new Error("Sort workbench not found");
+    await selectSortColumn(workbench, "id");
+
+    sortApplyButton(host, view).click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledTimes(1));
+    expect(onExecuteSql.mock.calls[0][0]).toContain("ORDER BY `id` ASC");
+
+    useSettingsStore().updateEditorSettings({ dataGridOrderByVisible: false });
+    await settle();
+
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledTimes(2));
+    expect(onExecuteSql.mock.calls[1][0]).not.toContain("ORDER BY");
+    expect(host.querySelector(sortPanelSelector(view))).toBeNull();
+
+    // Subsequent column sort when ORDER BY is hidden does not stack with previous structured sort
+    const sortBtn = host.querySelector<HTMLButtonElement>('button[title="Sort"]');
+    if (sortBtn) {
+      sortBtn.click();
+      await settle();
+      const ascItem = [...document.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("Sort Database Ascending"));
+      ascItem?.click();
+      await settle();
+      expect(onSort).toHaveBeenCalledWith("id", 0, "asc", undefined, "database", "`id` ASC");
+    }
+  });
+
+  it("clears restored column and manual sorts when mounted with ORDER BY hidden", async () => {
+    const { onExecuteSql, onSort } = mountGrid(view, false, {
+      dataGridOrderByVisible: false,
+      initialOrderByInput: "`id` ASC",
+      sortColumn: "id",
+      sortColumnIndex: 0,
+      sortDirection: "asc",
+      sortMode: "database",
+    });
+    await settle();
+
+    expect(onSort).toHaveBeenCalledWith("id", 0, null, undefined, "database", "");
+    expect(onExecuteSql).not.toHaveBeenCalled();
+  });
 });
 
 describe("DataGrid custom filter menu", () => {
@@ -251,6 +457,90 @@ describe("DataGrid custom filter menu", () => {
     expect(valueEditor, "seeded value editor").toBeDefined();
     await vi.waitFor(() => expect(document.activeElement).toBe(valueEditor));
     await vi.waitFor(() => expect(host.querySelector("[data-grid-filter-workbench]")?.textContent).toContain("`id` = 1"));
+  });
+});
+
+describe("DataGrid structured filter apply ordering", () => {
+  // Conditions resolve only when the test releases them, keyed by the rule value.
+  function deferConditionsByValue() {
+    const pending = new Map<string, { promise: Promise<string>; resolve: (value: string) => void }>();
+    const entry = (value: string) => {
+      let item = pending.get(value);
+      if (!item) {
+        let resolve!: (condition: string) => void;
+        const promise = new Promise<string>((done) => (resolve = done));
+        item = { promise, resolve };
+        pending.set(value, item);
+      }
+      return item;
+    };
+    backendMocks.buildDataGridContextFilterCondition.mockImplementation(({ columnName, value }: { columnName: string; value: unknown }) => entry(String(value)).promise.then(() => `\`${columnName}\` = ${String(value)}`));
+    return { release: (value: string) => entry(value).resolve(value) };
+  }
+
+  async function seedRule(host: HTMLElement) {
+    await openCellCustomFilter(host);
+    const editor = [...host.querySelectorAll<HTMLInputElement>("[data-filter-value-editor]")].find((input) => input.value === "1");
+    if (!editor) throw new Error("Seeded value editor not found");
+    return editor;
+  }
+
+  // Lets any stale continuation run to completion before asserting nothing happened.
+  const flushPendingWork = () => new Promise<void>((resolve) => setTimeout(resolve, 30));
+
+  function setValue(input: HTMLInputElement, value: string) {
+    input.value = value;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function workbenchButton(host: HTMLElement, label: string): HTMLButtonElement {
+    const button = [...(host.querySelector("[data-grid-filter-workbench]")?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((candidate) => candidate.textContent?.trim() === label);
+    if (!button) throw new Error(`Filter workbench button not found: ${label}`);
+    return button;
+  }
+
+  afterEach(() => {
+    backendMocks.buildDataGridContextFilterCondition.mockImplementation(async ({ columnName, value }: { columnName: string; value: unknown }) => `\`${columnName}\` = ${String(value)}`);
+  });
+
+  it("keeps the newest apply when an older apply resolves last", async () => {
+    const { host, onExecuteSql } = mountGrid("conditions", false);
+    await settle();
+    const conditions = deferConditionsByValue();
+    const editor = await seedRule(host);
+
+    workbenchButton(host, "Apply Filter").click();
+    await settle();
+    setValue(editor, "2");
+    await settle();
+    workbenchButton(host, "Apply Filter").click();
+    await settle();
+
+    conditions.release("2");
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledOnce());
+    conditions.release("1");
+    await flushPendingWork();
+
+    expect(onExecuteSql).toHaveBeenCalledOnce();
+    expect(onExecuteSql.mock.calls[0][0]).toContain("`id` = 2");
+  });
+
+  it("does not restore a cleared filter when an earlier apply resolves afterwards", async () => {
+    const { host, onExecuteSql } = mountGrid("conditions", false);
+    await settle();
+    const conditions = deferConditionsByValue();
+    await seedRule(host);
+
+    workbenchButton(host, "Apply Filter").click();
+    await settle();
+    workbenchButton(host, "Clear Filter").click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledOnce());
+    expect(onExecuteSql.mock.calls[0][0]).not.toContain("WHERE");
+
+    conditions.release("1");
+    await flushPendingWork();
+
+    expect(onExecuteSql).toHaveBeenCalledOnce();
   });
 });
 

@@ -25,6 +25,8 @@ mod agent_pg_sequences;
 #[cfg(all(test, unix))]
 mod external_table_filter_tests;
 mod kingbase;
+mod postgres_view_comments;
+pub(crate) use postgres_view_comments::enrich_postgres_view_ddl_with_comments;
 mod mongodb_columns;
 mod oracle_ddl_indexes;
 pub mod oracle_routines;
@@ -780,7 +782,7 @@ async fn list_databases_once(state: &AppState, connection_id: &str) -> Result<Ve
 fn uses_shared_database_comments(config: &ConnectionConfig) -> bool {
     match config.db_type {
         DatabaseType::Postgres => {
-            matches!(config.driver_profile.as_deref(), None | Some("postgres" | "opengauss" | "gaussdb"))
+            matches!(config.driver_profile.as_deref(), None | Some("postgres" | "greenplum" | "opengauss" | "gaussdb"))
         }
         DatabaseType::OpenGauss | DatabaseType::Gaussdb => true,
         _ => false,
@@ -1087,6 +1089,7 @@ pub async fn list_tables_core(
         object_types,
         table_name_filter,
         false,
+        None,
     )
     .await
 }
@@ -1117,8 +1120,44 @@ pub async fn list_table_roots_page_core(
         object_types,
         table_name_filter,
         true,
+        None,
     )
     .await
+}
+
+/// Child tables of one parent table (TDengine: the child tables of a super
+/// table), paged by `limit`/`offset`. Lets the sidebar load a super table's
+/// children on demand instead of listing every child table up front.
+///
+/// Agents that predate this scope ignore it and answer with the unscoped list;
+/// the post-filter keeps that answer from leaking unrelated tables.
+pub async fn list_table_children_core(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    parent_name: &str,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<Vec<db::TableInfo>, String> {
+    let tables = list_tables_core_impl(
+        state,
+        connection_id,
+        database,
+        schema,
+        None,
+        limit,
+        offset,
+        None,
+        None,
+        false,
+        Some(parent_name),
+    )
+    .await?;
+    Ok(tables
+        .into_iter()
+        .filter(|table| table.parent_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(parent_name)))
+        .collect())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1133,6 +1172,7 @@ async fn list_tables_core_impl(
     object_types: Option<&[String]>,
     table_name_filter: Option<&TableNameFilter>,
     page_table_roots: bool,
+    parent_table: Option<&str>,
 ) -> Result<Vec<db::TableInfo>, String> {
     let db_config = connection_config(state, connection_id).await;
     if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::OceanbaseOracle) {
@@ -1160,6 +1200,7 @@ async fn list_tables_core_impl(
                 table_name_filter,
                 metadata_session.client_session_id(),
                 page_table_roots,
+                parent_table,
             )
         },
     )
@@ -1924,7 +1965,11 @@ impl OracleMetadataQuery<'_> {
                             sql,
                             if database.is_empty() { None } else { Some(*database) },
                             schema,
-                            QueryExecutionOptions { max_rows: Some(max_rows), ..Default::default() },
+                            QueryExecutionOptions {
+                                skip_server_output: true,
+                                max_rows: Some(max_rows),
+                                ..Default::default()
+                            },
                         ),
                         *timeout_duration,
                     )
@@ -1991,7 +2036,30 @@ async fn external_driver_oracle_columns_via_sql(
     oracle_columns_via_metadata_query(&mut query, schema, table).await
 }
 
+fn oracle_column_lookup_table_candidates(table: &str) -> Vec<String> {
+    let exact = table.to_string();
+    let uppercase = table.trim().to_uppercase();
+    if uppercase.is_empty() || uppercase == exact {
+        return vec![exact];
+    }
+    vec![exact, uppercase]
+}
+
 async fn oracle_columns_via_metadata_query(
+    query: &mut OracleMetadataQuery<'_>,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<db::ColumnInfo>, String> {
+    for candidate in oracle_column_lookup_table_candidates(table) {
+        let columns = oracle_columns_via_metadata_query_exact(query, schema, &candidate).await?;
+        if !columns.is_empty() {
+            return Ok(columns);
+        }
+    }
+    Ok(Vec::new())
+}
+
+async fn oracle_columns_via_metadata_query_exact(
     query: &mut OracleMetadataQuery<'_>,
     schema: &str,
     table: &str,
@@ -2391,7 +2459,11 @@ async fn oracle_table_comments_for_names(
                     &sql,
                     if database.is_empty() { None } else { Some(database) },
                     if schema.is_empty() { None } else { Some(schema) },
-                    QueryExecutionOptions { max_rows: Some(chunk.len()), ..Default::default() },
+                    QueryExecutionOptions {
+                        skip_server_output: true,
+                        max_rows: Some(chunk.len()),
+                        ..Default::default()
+                    },
                 ),
                 timeout_duration,
             )
@@ -2489,7 +2561,7 @@ async fn load_oracle_exact_table_comments_for_objects(
             &sql,
             (!database.is_empty()).then_some(database),
             None,
-            QueryExecutionOptions { max_rows: Some(chunk.len()), ..Default::default() },
+            QueryExecutionOptions { skip_server_output: true, max_rows: Some(chunk.len()), ..Default::default() },
         );
         match client.execute_query_with_timeout::<db::QueryResult>(params, timeout_duration).await {
             Ok(result) => comments.extend(table_comments_from_query_result(result)),
@@ -2701,7 +2773,7 @@ async fn agent_object_statistics_query(
                 sql,
                 if database.is_empty() { None } else { Some(database) },
                 if schema.is_empty() { None } else { Some(schema) },
-                QueryExecutionOptions { max_rows: Some(10_000), ..Default::default() },
+                QueryExecutionOptions { skip_server_output: true, max_rows: Some(10_000), ..Default::default() },
             ),
             timeout_duration,
         )
@@ -2736,6 +2808,7 @@ async fn list_tables_once(
     table_name_filter: Option<&TableNameFilter>,
     client_session_id: Option<&str>,
     page_table_roots: bool,
+    parent_table: Option<&str>,
 ) -> Result<Vec<db::TableInfo>, String> {
     let pool_key =
         state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
@@ -2929,14 +3002,22 @@ async fn list_tables_once(
             } else {
                 None
             };
+            // Only the TDengine agent understands the hierarchy scope; do not leak
+            // the extra fields to agents that never defined them.
+            let agent_scope = if is_tdengine {
+                db::agent_driver::AgentTableScope { page_table_roots, parent_name: parent_table }
+            } else {
+                db::agent_driver::AgentTableScope::default()
+            };
             match client
-                .list_tables_constrained::<Vec<db::TableInfo>>(
+                .list_tables_scoped::<Vec<db::TableInfo>>(
                     database,
                     schema,
                     agent_filter,
                     agent_limit,
                     agent_offset,
                     object_types,
+                    agent_scope,
                     timeout_duration,
                 )
                 .await
@@ -3131,7 +3212,28 @@ async fn list_tables_once(
             }
         }
         PoolKind::Postgres(p) => {
-            if requests_table_objects_only(object_types) && table_name_filter.is_none_or(TableNameFilter::is_empty) {
+            if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await {
+                if requests_table_objects_only(object_types) && table_name_filter.is_none_or(TableNameFilter::is_empty)
+                {
+                    if page_table_roots {
+                        db::greenplum::list_table_roots_page_filtered(p, &gp_caps, schema, filter, limit, offset, true)
+                            .await
+                    } else {
+                        db::greenplum::list_tables_filtered(p, &gp_caps, schema, filter, limit, offset, true).await
+                    }
+                } else if object_types.is_some() || table_name_filter.is_some_and(|filter| !filter.is_empty()) {
+                    db::greenplum::list_tables_filtered(p, &gp_caps, schema, filter, None, None, false).await.map(
+                        |tables| filter_table_infos(tables, filter, limit, offset, object_types, table_name_filter),
+                    )
+                } else if page_table_roots {
+                    db::greenplum::list_table_roots_page_filtered(p, &gp_caps, schema, filter, limit, offset, false)
+                        .await
+                } else {
+                    db::greenplum::list_tables_filtered(p, &gp_caps, schema, filter, limit, offset, false).await
+                }
+            } else if requests_table_objects_only(object_types)
+                && table_name_filter.is_none_or(TableNameFilter::is_empty)
+            {
                 if page_table_roots {
                     db::postgres::list_table_roots_page_filtered(p, schema, filter, limit, offset, true).await
                 } else {
@@ -3882,6 +3984,7 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
             idle_disconnect_secs: 0,
@@ -3922,6 +4025,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -4715,6 +4819,16 @@ done
                 std::fs::remove_dir_all(dir).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn only_a_missing_object_ddl_error_triggers_the_oracle_synonym_lookup() {
+        assert!(crate::schema::oracle_ddl_error_is_missing_object("object not found: HR.ORDERS_SYN"));
+        assert!(crate::schema::oracle_ddl_error_is_missing_object(
+            "ORA-31603: object \"ORDERS_SYN\" of type TABLE not found"
+        ));
+        assert!(!crate::schema::oracle_ddl_error_is_missing_object("source denied"));
+        assert!(!crate::schema::oracle_ddl_error_is_missing_object("ORA-01031: insufficient privileges"));
     }
 
     #[test]
@@ -7007,6 +7121,13 @@ for line in sys.stdin:
     }
 
     #[test]
+    fn oracle_column_lookup_table_candidates_try_exact_then_uppercase_fallback() {
+        assert_eq!(super::oracle_column_lookup_table_candidates("EMP"), vec!["EMP"]);
+        assert_eq!(super::oracle_column_lookup_table_candidates("emp"), vec!["emp", "EMP"]);
+        assert_eq!(super::oracle_column_lookup_table_candidates("MixedCase"), vec!["MixedCase", "MIXEDCASE"]);
+    }
+
+    #[test]
     fn oracle_columns_sql_first_handles_explicit_schema_editor_sessions() {
         assert!(should_query_oracle_columns_via_sql_first(&DatabaseType::Oracle, Some("tab-1")));
         assert!(!should_query_oracle_columns_via_sql_first(&DatabaseType::Oracle, None));
@@ -7415,6 +7536,134 @@ done
         // One probe for the alias, one for the resolved target: the plain table must not
         // reach the Oracle metadata SQL at all.
         assert_eq!(calls.matches("ALL_TAB_COLUMNS").count(), 2, "{calls}");
+
+        state.shutdown(Duration::from_secs(1)).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `DBMS_METADATA` has no table DDL for a synonym, so the table DDL of a synonym comes
+    /// from the object the column reader resolved it to (t8y2/dbx#14733). A synonym whose
+    /// target cannot be resolved keeps the driver error.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn jdbc_oracle_table_ddl_of_a_synonym_renders_the_resolved_target() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("dbx-jdbc-oracle-synonym-ddl-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let executable = dir.join("plugin.sh");
+        let calls = dir.join("calls.log");
+        std::fs::write(
+            &executable,
+            format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{}'
+  id=$(printf '%s' "$line" | sed -E 's/.*"id":([0-9]+).*/\1/')
+  case "$line" in
+    *'"method":"getObjectSource"'*)
+      case "$line" in
+        *'"name":"ORDERS"'*'"schema":"SYSTEM"'*|*'"schema":"SYSTEM"'*'"name":"ORDERS"'*)
+          printf '{{"id":%s,"result":{{"schema":"SYSTEM","source":"CREATE TABLE \\"SYSTEM\\".\\"ORDERS\\" (\\"ID\\" NUMBER(10,0))"}}}}\n' "$id"
+          ;;
+        *)
+          printf '{{"id":%s,"error":{{"message":"object not found"}}}}\n' "$id"
+          ;;
+      esac
+      ;;
+    *'"method":"getColumns"'*)
+      printf '{{"id":%s,"result":[]}}\n' "$id"
+      ;;
+    *'"method":"executeQuery"'*)
+      case "$line" in
+        *'FROM ALL_SYNONYMS s'*'ORDERS_ALIAS'*)
+          printf '{{"id":%s,"result":{{"columns":["TABLE_OWNER","TABLE_NAME"],"rows":[["SYSTEM","ORDERS"]],"affected_rows":1,"execution_time_ms":1}}}}\n' "$id"
+          ;;
+        *"c.OWNER = 'SYSTEM' AND c.TABLE_NAME = 'ORDERS'"*)
+          printf '{{"id":%s,"result":{{"columns":["COLUMN_NAME","DATA_TYPE","NULLABLE","DATA_DEFAULT","DATA_LENGTH","DATA_PRECISION","DATA_SCALE","COLUMN_ID","IS_PK","COMMENTS"],"rows":[["ID","NUMBER","N",null,"22","10","0","1","1",null]],"affected_rows":1,"execution_time_ms":1}}}}\n' "$id"
+          ;;
+        *'FROM ALL_OBJECTS'*)
+          printf '{{"id":%s,"result":{{"columns":["OBJECT_TYPE"],"rows":[["TABLE"]],"affected_rows":1,"execution_time_ms":1}}}}\n' "$id"
+          ;;
+        *)
+          printf '{{"id":%s,"result":{{"columns":[],"rows":[],"affected_rows":0,"execution_time_ms":0}}}}\n' "$id"
+          ;;
+      esac
+      ;;
+    *)
+      printf '{{"id":%s,"result":{{}}}}\n' "$id"
+      ;;
+  esac
+done
+"#,
+                calls.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let plugin = InstalledPlugin {
+            manifest: PluginManifest {
+                id: "jdbc".to_string(),
+                name: "JDBC".to_string(),
+                version: "test".to_string(),
+                protocol_version: 1,
+                description: String::new(),
+                executable: Some("plugin.sh".to_string()),
+                drivers: vec![PluginDriverManifest {
+                    id: "jdbc".to_string(),
+                    label: "JDBC".to_string(),
+                    kind: "external".to_string(),
+                    database_type: Some("jdbc".to_string()),
+                }],
+                ..PluginManifest::default()
+            },
+            path: dir.clone(),
+            compatibility: crate::plugins::PluginCompatibility {
+                compatible: true,
+                backend_executable: Some(dir.join("plugin.sh")),
+                ..Default::default()
+            },
+            provenance: None,
+        };
+        let session = std::sync::Arc::new(
+            PluginDriverSession::start_for_test(plugin, "jdbc".to_string(), PluginRuntimeEnv::default()).await.unwrap(),
+        );
+        let state = AppState::new(crate::persistence::test_storage::open(&dir.join("storage.db")).await.unwrap());
+        let mut config = test_connection_config(DatabaseType::Jdbc);
+        config.id = "jdbc-oracle-synonym-ddl".to_string();
+        config.database = Some("demo".to_string());
+        config.connection_string = Some("jdbc:oracle:thin:@127.0.0.1:1521/demo".to_string());
+        config.jdbc_driver_class = Some("oracle.jdbc.OracleDriver".to_string());
+        state.configs.write().await.insert(config.id.clone(), config.clone());
+        state
+            .update_connection_pools(|connections| {
+                connections.insert(
+                    config.id.clone(),
+                    PoolKind::ExternalDriver {
+                        driver_id: "jdbc".to_string(),
+                        config: std::sync::Arc::new(config),
+                        session,
+                    },
+                );
+            })
+            .await;
+
+        let ddl =
+            super::get_table_ddl_core(&state, "jdbc-oracle-synonym-ddl", "demo", "DBX_TEST", "ORDERS_ALIAS", None)
+                .await
+                .unwrap();
+        assert!(ddl.contains(r#"CREATE TABLE "SYSTEM"."ORDERS""#), "{ddl}");
+
+        let missing =
+            super::get_table_ddl_core(&state, "jdbc-oracle-synonym-ddl", "demo", "DBX_TEST", "MISSING_ALIAS", None)
+                .await
+                .unwrap_err();
+        assert!(missing.contains("object not found"), "{missing}");
+
+        let calls = std::fs::read_to_string(&calls).unwrap();
+        assert!(calls.contains(r#""name":"ORDERS_ALIAS""#), "{calls}");
+        assert!(calls.contains("FROM ALL_SYNONYMS s"), "{calls}");
 
         state.shutdown(Duration::from_secs(1)).await;
         let _ = std::fs::remove_dir_all(dir);
@@ -8321,6 +8570,10 @@ pub async fn completion_assistant_search_core(
                 PoolKind::Mysql(pool, mode) if *mode != MysqlMode::OceanBaseOracle => Some(pool.clone()),
                 _ => None,
             }) {
+                let db_config = connection_config(state, &request.connection_id).await;
+                if db_config.as_ref().is_some_and(db::doris::is_config) {
+                    pool.set_doris_metadata_defaults();
+                }
                 return db::mysql::completion_assistant_search(&pool, &request).await;
             }
         }
@@ -8448,7 +8701,10 @@ async fn completion_assistant_fallback_core(
         )
         .await?;
         for table in tables {
-            let kind = if table.table_type.to_uppercase().contains("VIEW") {
+            let normalized_table_type = table.table_type.to_ascii_uppercase().replace(' ', "_");
+            let kind = if normalized_table_type == "MATERIALIZED_VIEW" {
+                db::CompletionAssistantCandidateKind::MaterializedView
+            } else if normalized_table_type.contains("VIEW") {
                 db::CompletionAssistantCandidateKind::View
             } else {
                 db::CompletionAssistantCandidateKind::Table
@@ -9089,6 +9345,17 @@ async fn list_objects_once(
                     include_custom_types,
                 )
                 .await?
+            } else if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await
+            {
+                db::greenplum::list_objects(
+                    p,
+                    &gp_caps,
+                    schema,
+                    include_relations,
+                    include_routines,
+                    include_custom_types,
+                )
+                .await?
             } else {
                 db::postgres::list_objects(p, schema, include_relations, include_routines, include_custom_types).await?
             };
@@ -9247,7 +9514,11 @@ async fn list_completion_objects_once(
             Ok(filter_completion_objects_with_packages(objects))
         }
         PoolKind::Postgres(p) => {
-            db::postgres::list_objects(p, schema, true, true, false).await.map(filter_completion_objects)
+            if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await {
+                db::greenplum::list_objects(p, &gp_caps, schema, true, true, false).await.map(filter_completion_objects)
+            } else {
+                db::postgres::list_objects(p, schema, true, true, false).await.map(filter_completion_objects)
+            }
         }
         PoolKind::SqlServer(_) => {
             let outcome = list_objects_once(
@@ -10575,6 +10846,16 @@ pub async fn table_partition_status_core(
         let pool_handle = state.pool_handle(&pool_key).await;
         match pool_handle.as_ref() {
             Some(PoolKind::Postgres(pool)) => {
+                let db_config = connection_config(state, connection_id).await;
+                if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, pool, db_config.as_ref()).await
+                {
+                    let status = db::greenplum::get_table_partition_status(pool, &gp_caps, schema, table).await?;
+                    return Ok(TablePartitionStatus {
+                        is_partitioned_parent: status.is_partitioned_parent,
+                        is_partition: status.is_partition,
+                        is_foreign: status.is_foreign,
+                    });
+                }
                 let info = db::postgres::get_table_partition_info(pool, schema, table).await?;
                 Ok(TablePartitionStatus {
                     is_partitioned_parent: info.key.is_some(),
@@ -10627,7 +10908,14 @@ pub async fn get_table_partitioning_core(
         let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
         let pool_handle = state.pool_handle(&pool_key).await;
         match pool_handle.as_ref() {
-            Some(PoolKind::Postgres(pool)) => db::postgres::get_table_partitioning(pool, schema, table).await,
+            Some(PoolKind::Postgres(pool)) => {
+                let db_config = connection_config(state, connection_id).await;
+                if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, pool, db_config.as_ref()).await
+                {
+                    return db::greenplum::get_table_partitioning(pool, &gp_caps, schema, table).await;
+                }
+                db::postgres::get_table_partitioning(pool, schema, table).await
+            }
             Some(PoolKind::Agent(client)) => {
                 // Resolve the config once: it gates the arm and feeds the RPC
                 // timeout.
@@ -11340,6 +11628,18 @@ async fn get_table_ddl_core_with_options(
                 .await,
             ));
         }
+        if database_type == Some(DatabaseType::Postgres) {
+            return enrich_postgres_view_ddl_with_comments(
+                state,
+                connection_id,
+                database,
+                schema,
+                table,
+                &sanitize_ddl_string(ddl),
+                client_session_id,
+            )
+            .await;
+        }
         return Ok(sanitize_ddl_string(ddl));
     }
     if matches!(object_type, Some(db::ObjectSourceKind::MaterializedView)) {
@@ -11354,7 +11654,21 @@ async fn get_table_ddl_core_with_options(
             None,
         )
         .await?;
-        return Ok(sanitize_ddl_string(source.source));
+        let ddl = sanitize_ddl_string(source.source);
+        if connection_config(state, connection_id).await.is_some_and(|config| config.db_type == DatabaseType::Postgres)
+        {
+            return enrich_postgres_view_ddl_with_comments(
+                state,
+                connection_id,
+                database,
+                schema,
+                table,
+                &ddl,
+                client_session_id,
+            )
+            .await;
+        }
+        return Ok(ddl);
     }
     if let Some(kind) = object_type.clone().filter(ddl_kind_uses_object_source) {
         // Routines, packages, triggers, types and the other schema objects have no
@@ -11373,10 +11687,56 @@ async fn get_table_ddl_core_with_options(
         }
     }
 
-    let ddl = retry_metadata_connection_for_session(state, connection_id, Some(database), client_session_id, || {
-        get_table_ddl_once(state, connection_id, database, schema, table, options, client_session_id)
-    })
-    .await?;
+    // A synonym has no table DDL of its own, so a table request that names one renders the
+    // table or view behind it. The resolved target is never a synonym, so the call below
+    // recurses at most once.
+    if object_type.is_none() {
+        if let Some(target) =
+            sqlserver_table_ddl_synonym_target(state, connection_id, database, schema, table, client_session_id).await
+        {
+            return Box::pin(get_table_ddl_core_with_options(
+                state,
+                connection_id,
+                database,
+                &target.schema,
+                &target.name,
+                target.object_type,
+                options,
+                client_session_id,
+            ))
+            .await;
+        }
+    }
+
+    let ddl =
+        match retry_metadata_connection_for_session(state, connection_id, Some(database), client_session_id, || {
+            get_table_ddl_once(state, connection_id, database, schema, table, options, client_session_id)
+        })
+        .await
+        {
+            Ok(ddl) => ddl,
+            Err(error) if object_type.is_none() && oracle_ddl_error_is_missing_object(&error) => {
+                match oracle_table_ddl_synonym_target(state, connection_id, database, schema, table, client_session_id)
+                    .await
+                {
+                    Some(target) => {
+                        return Box::pin(get_table_ddl_core_with_options(
+                            state,
+                            connection_id,
+                            database,
+                            &target.schema,
+                            &target.name,
+                            target.object_type,
+                            options,
+                            client_session_id,
+                        ))
+                        .await;
+                    }
+                    None => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
 
     let db_config = connection_config(state, connection_id).await;
     if should_append_oracle_style_comment_ddl(db_config.as_ref()) {
@@ -11398,6 +11758,94 @@ async fn get_table_ddl_core_with_options(
     } else {
         Ok(sanitize_ddl_string(ddl))
     }
+}
+
+/// Whether a table DDL failure says the name matched no table, view or materialized view, the
+/// only failure a synonym can explain. Denied access, a missing source and every other error
+/// are returned without further metadata calls. The Oracle agent reports a dictionary miss as
+/// `object not found`, and `DBMS_METADATA` reports one as `ORA-31603`.
+fn oracle_ddl_error_is_missing_object(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("object not found") || error.contains("ora-31603")
+}
+
+/// The object whose DDL stands in for a synonym's.
+#[derive(Debug, Clone)]
+struct SynonymDdlTarget {
+    schema: String,
+    name: String,
+    object_type: Option<db::ObjectSourceKind>,
+}
+
+/// SQL Server keeps synonyms in the same namespace as tables and views, so a synonym never
+/// hides a table of the same name and the lookup can run before the table DDL. A failed
+/// lookup keeps the previous behaviour.
+async fn sqlserver_table_ddl_synonym_target(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    client_session_id: Option<&str>,
+) -> Option<SynonymDdlTarget> {
+    if connection_config(state, connection_id).await?.db_type != DatabaseType::SqlServer {
+        return None;
+    }
+    let pool_key =
+        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await.ok()?;
+    let pool_handle = state.pool_handle(&pool_key).await;
+    let client = extract_pool!(pool_handle.as_ref(), SqlServer)?;
+    let mut client = lock_sqlserver_metadata_client(&client).await.ok()?;
+    match db::sqlserver::resolve_synonym_target(&mut client, schema, table).await {
+        Ok(target) => target.map(|target| SynonymDdlTarget {
+            schema: target.schema,
+            name: target.name,
+            object_type: target.is_view.then_some(db::ObjectSourceKind::View),
+        }),
+        Err(error) => {
+            log::debug!(
+                "[schema][sqlserver:get_table_ddl:synonym-lookup-failed] connection_id={connection_id} database={database} schema={schema} table={table} error={error}"
+            );
+            None
+        }
+    }
+}
+
+/// Oracle resolves a name to the requested schema's own object before any private or PUBLIC
+/// synonym, so the synonym is only looked up once the table DDL fails. The column reader
+/// already follows synonym chains and reports the local object it reached; a database link
+/// target, a missing target, or an object that is not a table, view or materialized view
+/// resolves to nothing and the original error stands.
+async fn oracle_table_ddl_synonym_target(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    client_session_id: Option<&str>,
+) -> Option<SynonymDdlTarget> {
+    let config = connection_config(state, connection_id).await?;
+    if config.db_type != DatabaseType::Oracle && !is_oracle_external_driver_config(&config) {
+        return None;
+    }
+    let columns =
+        get_columns_core_for_session(state, connection_id, database, schema, table, client_session_id).await.ok()?;
+    let column = columns.first()?;
+    let (Some(target_schema), Some(target_name)) =
+        (column.resolved_schema.as_deref(), column.resolved_table.as_deref())
+    else {
+        return None;
+    };
+    if target_schema.eq_ignore_ascii_case(schema) && target_name == table {
+        return None;
+    }
+    let object_type = match column.resolved_object_type.as_deref() {
+        Some("TABLE") => None,
+        Some("VIEW") => Some(db::ObjectSourceKind::View),
+        Some("MATERIALIZED VIEW") => Some(db::ObjectSourceKind::MaterializedView),
+        _ => return None,
+    };
+    Some(SynonymDdlTarget { schema: target_schema.to_string(), name: target_name.to_string(), object_type })
 }
 
 pub(crate) fn sanitize_ddl_string(mut ddl: String) -> String {
@@ -11576,12 +12024,16 @@ async fn get_table_ddl_once(
         PoolKind::Postgres(p) if db_config.as_ref().is_some_and(db::opentenbase::is_config) => {
             opentenbase_ddl(p, schema, table, options.include_partitions).await
         }
-        PoolKind::Postgres(p)
-            if options.include_postgres_access && db_config.as_ref().is_some_and(is_native_postgres_config) =>
-        {
-            pg_display_ddl(p, schema, table).await
+        PoolKind::Postgres(p) => {
+            if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, p, db_config.as_ref()).await {
+                greenplum_ddl(p, &gp_caps, schema, table, options.include_partitions, options.include_postgres_access)
+                    .await
+            } else if options.include_postgres_access && db_config.as_ref().is_some_and(is_native_postgres_config) {
+                pg_display_ddl(p, schema, table).await
+            } else {
+                pg_ddl_for_options(p, schema, table, options.include_partitions).await
+            }
         }
-        PoolKind::Postgres(p) => pg_ddl_for_options(p, schema, table, options.include_partitions).await,
         PoolKind::Sqlite(p) => sqlite_ddl(p, schema, table).await,
         PoolKind::Rqlite(client) => db::rqlite_driver::table_ddl(client, table).await,
         PoolKind::Turso(client) => db::turso_driver::table_ddl(client, table).await,
@@ -11761,7 +12213,7 @@ fn uses_oracle_metadata_object_source(config: Option<&ConnectionConfig>, object_
 
 fn supports_agent_table_paging(config: &ConnectionConfig) -> bool {
     // Keep paging opt-in until each legacy agent is known to apply metadata constraints server-side.
-    matches!(config.db_type, DatabaseType::Tdengine | DatabaseType::OceanbaseOracle)
+    matches!(config.db_type, DatabaseType::Tdengine | DatabaseType::Cnosdb | DatabaseType::OceanbaseOracle)
         || crate::agent_catalog::agent_key(&config.db_type, config.driver_profile.as_deref()) == Some("cache")
         || is_default_oracle_agent_config(config)
 }
@@ -12515,7 +12967,13 @@ fn postgres_object_source_sql_inner(
                 "SELECT concat_ws(E'\\n\\n', \
                    '-- auto-generated definition' || E'\\n' || \
                    'create sequence ' || quote_ident(c.relname) || E'\\n' || \
-                   '    as ' || pg_catalog.format_type(s.seqtypid, NULL) || ';', \
+                   '    as ' || pg_catalog.format_type(s.seqtypid, NULL) || E'\\n' || \
+                   '    increment by ' || s.seqincrement || E'\\n' || \
+                   '    minvalue ' || s.seqmin || E'\\n' || \
+                   '    maxvalue ' || s.seqmax || E'\\n' || \
+                   '    start with ' || s.seqstart || E'\\n' || \
+                   '    cache ' || s.seqcache || E'\\n' || \
+                   CASE WHEN s.seqcycle THEN '    cycle;' ELSE '    no cycle;' END, \
                    'alter sequence ' || quote_ident(c.relname) || ' owner to ' || quote_ident(pg_get_userbyid(c.relowner)) || ';', \
                    CASE WHEN owned.relname IS NOT NULL AND a.attname IS NOT NULL \
                      THEN 'alter sequence ' || quote_ident(c.relname) || ' owned by ' || quote_ident(owned.relname) || '.' || quote_ident(a.attname) || ';' \
@@ -12562,7 +13020,12 @@ pub fn oracle_object_source_sql(schema: &str, name: &str, kind: &db::ObjectSourc
         db::ObjectSourceKind::Sequence => "SEQUENCE",
         db::ObjectSourceKind::Synonym => "SYNONYM",
         db::ObjectSourceKind::Job => "",
-        db::ObjectSourceKind::Package => "PACKAGE",
+        // `PACKAGE` makes DBMS_METADATA emit the specification *and* the body as two
+        // CREATE statements. The editor would then hold two objects, which every later
+        // step treats as one: saving failed with "must contain exactly one complete
+        // object definition", and the readback comparison could never match.
+        // `PACKAGE_SPEC` is the specification alone, matching `source_integrity_sql`.
+        db::ObjectSourceKind::Package => "PACKAGE_SPEC",
         db::ObjectSourceKind::PackageBody => "PACKAGE_BODY",
         db::ObjectSourceKind::Type => "TYPE",
         db::ObjectSourceKind::TypeBody => "TYPE_BODY",
@@ -12959,6 +13422,7 @@ pub async fn get_oracle_type_management_snapshot_with_objects_core(
                         schema: Some(object_owner.clone()),
                         name: object_name.clone(),
                         source: source.clone(),
+                        identifier_quote: None,
                     },
                 )
                 .ok()
@@ -13155,6 +13619,7 @@ pub fn build_oracle_type_management_sql(
             schema: Some(owner.clone()),
             name: name.clone(),
             source,
+            identifier_quote: None,
         };
         let (sql, fingerprint) = if object_type == db::ObjectSourceKind::Trigger {
             dbx_sql::object_source_sql::build_oracle_type_management_trigger_source(
@@ -13196,6 +13661,7 @@ pub fn build_oracle_type_management_sql(
                 schema: Some(input.owner.clone()),
                 name: input.name.clone(),
                 source,
+                identifier_quote: None,
             })?;
             let quoted = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
             return Ok(db::OracleTypeManagementSqlResult {
@@ -13773,12 +14239,23 @@ pub fn oracle_list_objects_sql(schema: &str) -> String {
 fn oracle_list_objects_sql_for_owner(owner: &str, type_owner: &str) -> String {
     format!(
         "SELECT o.object_name, CASE o.object_type WHEN 'PACKAGE BODY' THEN 'PACKAGE_BODY' WHEN 'TYPE BODY' THEN 'TYPE_BODY' ELSE o.object_type END AS object_type, o.owner, \
-         i.table_owner AS parent_schema, i.table_name AS parent_name \
+         i.table_owner AS parent_schema, i.table_name AS parent_name, o.status AS object_status \
          FROM all_objects o LEFT JOIN all_indexes i ON o.object_type = 'INDEX' AND i.owner = o.owner AND i.index_name = o.object_name \
          WHERE ((o.owner = {owner} AND o.object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX')) \
             OR (o.owner = {type_owner} AND o.object_type IN ('TYPE', 'TYPE BODY'))) \
          ORDER BY CASE o.object_type WHEN 'TABLE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'PROCEDURE' THEN 2 WHEN 'FUNCTION' THEN 3 WHEN 'SEQUENCE' THEN 4 WHEN 'PACKAGE' THEN 5 WHEN 'PACKAGE BODY' THEN 6 ELSE 7 END, o.object_name, o.object_type"
     )
+}
+
+/// Maps Oracle's `ALL_OBJECTS.STATUS` to the tri-state validity the object browser
+/// renders. Unknown or absent values stay `None` so unsupported dictionaries and
+/// non-code objects degrade to no badge instead of a false INVALID marker.
+pub(crate) fn oracle_object_validity(status: Option<&str>) -> Option<bool> {
+    match status.map(|value| value.trim().to_ascii_uppercase()).as_deref() {
+        Some("VALID") => Some(true),
+        Some("INVALID") => Some(false),
+        _ => None,
+    }
 }
 
 /// Oracle synonym names whose target is a table or a view, for table-name completion.
@@ -13850,7 +14327,7 @@ async fn oracle_agent_list_objects(
         oracle_list_objects_sql(schema)
     };
     if index_only {
-        sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name FROM ({sql}) WHERE object_type = 'INDEX'");
+        sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status FROM ({sql}) WHERE object_type = 'INDEX'");
         if let Some(filter) = filter.map(str::trim).filter(|value| !value.is_empty()) {
             let pattern = crate::sql::fuzzy_like_pattern_with_escape(&filter.to_lowercase(), |value| {
                 value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
@@ -13867,12 +14344,12 @@ async fn oracle_agent_list_objects(
     while objects.len() < requested {
         let page_size = PAGE_SIZE.min(requested - objects.len());
         let end = start.checked_add(page_size).ok_or("Oracle metadata page overflow")?;
-        let page_sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name FROM (SELECT dbx_objects.*, ROWNUM dbx_row_number FROM ({sql}) dbx_objects WHERE ROWNUM <= {end}) WHERE dbx_row_number > {start}");
+        let page_sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status FROM (SELECT dbx_objects.*, ROWNUM dbx_row_number FROM ({sql}) dbx_objects WHERE ROWNUM <= {end}) WHERE dbx_row_number > {start}");
         let params = agent_execute_query_params(
             &page_sql,
             (!database.is_empty()).then_some(database),
             None,
-            QueryExecutionOptions { max_rows: Some(page_size), ..Default::default() },
+            QueryExecutionOptions { skip_server_output: true, max_rows: Some(page_size), ..Default::default() },
         );
         let result: db::QueryResult = client.execute_query_with_timeout(params, timeout_duration).await?;
         if (result.truncated || result.has_more) && result.rows.is_empty() {
@@ -13887,7 +14364,7 @@ async fn oracle_agent_list_objects(
                 name,
                 object_type,
                 schema,
-                valid: None,
+                valid: oracle_object_validity(row.get(5).and_then(|value| value.as_str())),
                 signature: None,
                 custom_type_kind: None,
                 has_members: None,
@@ -13922,7 +14399,7 @@ async fn oracle_agent_object_source(
         &sql,
         if database.is_empty() { None } else { Some(database) },
         if schema.is_empty() { None } else { Some(schema) },
-        QueryExecutionOptions { max_rows: Some(1), ..Default::default() },
+        QueryExecutionOptions { skip_server_output: true, max_rows: Some(1), ..Default::default() },
     );
     let mut client = client.lock().await;
     let result: db::QueryResult = client.execute_query_with_timeout(params, timeout_duration).await?;
@@ -15132,9 +15609,16 @@ mod object_source_tests {
             oracle_object_source_sql("HR", "PAYROLL", &ObjectSourceKind::PackageBody),
             "SELECT DBMS_METADATA.GET_DDL('PACKAGE_BODY', 'PAYROLL', 'HR') FROM DUAL"
         );
+        // A package specification must be fetched as PACKAGE_SPEC: plain `PACKAGE`
+        // returns the specification and the body together, which the editor and the
+        // save path both treat as a single object.
         assert_eq!(
             oracle_object_source_sql("", "PAYROLL", &ObjectSourceKind::Package),
-            "SELECT DBMS_METADATA.GET_DDL('PACKAGE', 'PAYROLL') FROM DUAL"
+            "SELECT DBMS_METADATA.GET_DDL('PACKAGE_SPEC', 'PAYROLL') FROM DUAL"
+        );
+        assert_eq!(
+            oracle_object_source_sql("HR", "PAYROLL", &ObjectSourceKind::Package),
+            "SELECT DBMS_METADATA.GET_DDL('PACKAGE_SPEC', 'PAYROLL', 'HR') FROM DUAL"
         );
         assert_eq!(
             oracle_object_source_sql("HR", "ORDER_SEQ", &ObjectSourceKind::Sequence),
@@ -15154,6 +15638,18 @@ mod object_source_tests {
         assert!(sql.contains("owner = 'HR'"));
         assert!(sql.contains("'INDEX'"));
         assert!(sql.contains("i.table_owner AS parent_schema, i.table_name AS parent_name"));
+        assert!(sql.contains("o.status AS object_status"));
+    }
+
+    #[test]
+    fn oracle_object_validity_maps_dictionary_status() {
+        assert_eq!(oracle_object_validity(Some("VALID")), Some(true));
+        assert_eq!(oracle_object_validity(Some("INVALID")), Some(false));
+        assert_eq!(oracle_object_validity(Some(" valid ")), Some(true));
+        assert_eq!(oracle_object_validity(Some("invalid")), Some(false));
+        assert_eq!(oracle_object_validity(Some("UNUSABLE")), None);
+        assert_eq!(oracle_object_validity(Some("")), None);
+        assert_eq!(oracle_object_validity(None), None);
     }
 
     #[test]
@@ -15162,13 +15658,13 @@ mod object_source_tests {
         // kind or a widened owner predicate cannot silently empty the transfer list.
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE all_objects (owner TEXT, object_name TEXT, object_type TEXT);
+            "CREATE TABLE all_objects (owner TEXT, object_name TEXT, object_type TEXT, status TEXT);
              CREATE TABLE all_indexes (owner TEXT, index_name TEXT, table_owner TEXT, table_name TEXT, generated TEXT);
              INSERT INTO all_objects VALUES
-               ('APP', 'QR_CODE_MAIL_TEMPLATE', 'TABLE'),
-               ('APP', 'SEQ_QR_CODE_MAIL_TEMPLATE', 'SEQUENCE'),
-               ('APP', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER'),
-               ('OTHER', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER');",
+               ('APP', 'QR_CODE_MAIL_TEMPLATE', 'TABLE', 'VALID'),
+               ('APP', 'SEQ_QR_CODE_MAIL_TEMPLATE', 'SEQUENCE', 'VALID'),
+               ('APP', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID'),
+               ('OTHER', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID');",
         )
         .unwrap();
 
@@ -17544,6 +18040,21 @@ fn postgres_pool_serves_one_request_at_a_time(pool: &deadpool_postgres::Pool) ->
 /// 与并发执行的端到端耗时相同（一条连接本来也只能串行处理），但不会产生排队
 /// 导致的 checkout 超时。
 macro_rules! postgres_metadata_batch {
+    // Labeled form first: `("columns", future)` is also a valid tuple expression,
+    // so the unlabeled arm below would otherwise swallow it. A vendor kernel can
+    // reject one facet with an opaque message (`db error`), and an unlabeled batch
+    // gives the user nothing to act on.
+    ($pool:expr, $(($facet:literal, $call:expr)),+ $(,)?) => {{
+        if postgres_pool_serves_one_request_at_a_time($pool) {
+            Ok(($(
+                $call.await.map_err(|error| format!("{}: {error}", $facet))?,
+            )+))
+        } else {
+            tokio::try_join!($(
+                async { $call.await.map_err(|error| format!("{}: {error}", $facet)) }
+            ),+)
+        }
+    }};
     ($pool:expr, $($call:expr),+ $(,)?) => {{
         if postgres_pool_serves_one_request_at_a_time($pool) {
             Ok(($($call.await?,)+))
@@ -17562,14 +18073,14 @@ pub async fn pg_ddl(pool: &deadpool_postgres::Pool, schema: &str, table: &str) -
     let (columns, indexes, fkeys, constraints, table_comment, partition_info, trigger_definitions, check_constraints) =
         postgres_metadata_batch!(
             pool,
-            db::postgres::get_columns(pool, schema, table),
-            db::postgres::list_indexes(pool, schema, table),
-            db::postgres::list_foreign_keys(pool, schema, table),
-            db::postgres::list_constraints(pool, schema, table),
-            db::postgres::get_table_comment(pool, schema, table),
-            db::postgres::get_table_partition_info(pool, schema, table),
-            db::postgres::list_trigger_definitions(pool, schema, table),
-            db::postgres::list_check_constraints(pool, schema, table),
+            ("columns", db::postgres::get_columns(pool, schema, table)),
+            ("indexes", db::postgres::list_indexes(pool, schema, table)),
+            ("foreign keys", db::postgres::list_foreign_keys(pool, schema, table)),
+            ("constraints", db::postgres::list_constraints(pool, schema, table)),
+            ("table comment", db::postgres::get_table_comment(pool, schema, table)),
+            ("partition info", db::postgres::get_table_partition_info(pool, schema, table)),
+            ("triggers", db::postgres::list_trigger_definitions(pool, schema, table)),
+            ("check constraints", db::postgres::list_check_constraints(pool, schema, table)),
         )?;
     let partition_local_objects = if partition_info.is_partition {
         db::postgres::get_table_partition_local_objects(pool, schema, table).await?
@@ -17645,13 +18156,13 @@ pub async fn pg_ddl_with_partitions(
         local_objects_by_oid,
     ) = postgres_metadata_batch!(
         pool,
-        db::postgres::get_columns_for_relations(pool, &relations),
-        db::postgres::list_indexes_for_relations(pool, &relations),
-        db::postgres::list_foreign_keys_for_relations(pool, &relation_pairs),
-        db::postgres::get_table_comments_for_relations(pool, &oids),
-        db::postgres::list_trigger_definitions_for_relations(pool, &oids),
-        db::postgres::list_check_constraints_for_relations(pool, &oids),
-        db::postgres::get_table_partition_local_objects_for_relations(pool, &oids),
+        ("columns", db::postgres::get_columns_for_relations(pool, &relations)),
+        ("indexes", db::postgres::list_indexes_for_relations(pool, &relations)),
+        ("foreign keys", db::postgres::list_foreign_keys_for_relations(pool, &relation_pairs)),
+        ("table comment", db::postgres::get_table_comments_for_relations(pool, &oids)),
+        ("triggers", db::postgres::list_trigger_definitions_for_relations(pool, &oids)),
+        ("check constraints", db::postgres::list_check_constraints_for_relations(pool, &oids)),
+        ("partition info", db::postgres::get_table_partition_local_objects_for_relations(pool, &oids)),
     )?;
 
     // `list_foreign_keys_for_relations` is keyed by (schema, table) since its
@@ -18306,6 +18817,134 @@ pub async fn opentenbase_ddl(
             Ok(ddl)
         }
     }
+}
+
+/// Greenplum DDL renderer supporting both Greenplum 6 (classic `pg_partition` /
+/// `pg_exttable` / `reloptions` / `pg_attribute_encoding`) and Greenplum 7
+/// (declarative partitions + `USING ao_row|ao_column` + `reloptions` +
+/// `DISTRIBUTED BY`). Any Greenplum-specific catalog lookup error degrades
+/// softly to the already-rendered PostgreSQL base DDL instead of failing the
+/// whole DDL view.
+pub async fn greenplum_ddl(
+    pool: &deadpool_postgres::Pool,
+    caps: &db::greenplum::GreenplumCapabilities,
+    schema: &str,
+    table: &str,
+    include_partitions: bool,
+    include_postgres_access: bool,
+) -> Result<String, String> {
+    let (ddl, is_external) = if caps.is_classic_gp6() {
+        let base_ddl = pg_ddl(pool, schema, table).await?;
+        match db::greenplum::table_modifiers(pool, caps, schema, table, include_partitions).await {
+            Ok(modifiers) => {
+                let is_external = modifiers.is_external();
+                let rendered = match db::greenplum::apply_table_modifiers(&base_ddl, &modifiers) {
+                    Ok(rendered) => rendered,
+                    Err(error) => {
+                        log::warn!(
+                            "[schema][greenplum:gp6-ddl-render-fallback] schema={} table={} error={}",
+                            schema,
+                            table,
+                            error
+                        );
+                        base_ddl
+                    }
+                };
+                (rendered, is_external)
+            }
+            Err(error) => {
+                log::warn!(
+                    "[schema][greenplum:gp6-modifiers-fallback] schema={} table={} error={}",
+                    schema,
+                    table,
+                    error
+                );
+                (base_ddl, false)
+            }
+        }
+    } else {
+        let base_ddl = pg_ddl_for_options(pool, schema, table, include_partitions).await?;
+        if include_partitions {
+            let relations: Vec<(String, String)> = db::ddl_scan::top_level_statement_ranges(&base_ddl)
+                .into_iter()
+                .filter_map(|range| db::ddl_scan::parse_create_table_relation(&base_ddl[range]))
+                .collect();
+            match db::greenplum::table_modifiers_for_relations(pool, caps, &relations).await {
+                Ok(modifiers_by_relation) => {
+                    let root_key = (
+                        if schema.trim().is_empty() { "public".to_string() } else { schema.to_string() },
+                        table.to_string(),
+                    );
+                    let is_external = modifiers_by_relation.get(&root_key).is_some_and(|m| m.is_external());
+                    let rendered = match db::greenplum::apply_tree_table_modifiers(&base_ddl, &modifiers_by_relation) {
+                        Ok(rendered) => rendered,
+                        Err(error) => {
+                            log::warn!(
+                                "[schema][greenplum:gp7-tree-render-fallback] schema={} table={} error={}",
+                                schema,
+                                table,
+                                error
+                            );
+                            base_ddl
+                        }
+                    };
+                    (rendered, is_external)
+                }
+                Err(error) => {
+                    log::warn!(
+                        "[schema][greenplum:gp7-tree-modifiers-fallback] schema={} table={} error={}",
+                        schema,
+                        table,
+                        error
+                    );
+                    (base_ddl, false)
+                }
+            }
+        } else {
+            match db::greenplum::table_modifiers(pool, caps, schema, table, false).await {
+                Ok(modifiers) => {
+                    let is_external = modifiers.is_external();
+                    let rendered = match db::greenplum::apply_table_modifiers(&base_ddl, &modifiers) {
+                        Ok(rendered) => rendered,
+                        Err(error) => {
+                            log::warn!(
+                                "[schema][greenplum:gp7-ddl-render-fallback] schema={} table={} error={}",
+                                schema,
+                                table,
+                                error
+                            );
+                            base_ddl
+                        }
+                    };
+                    (rendered, is_external)
+                }
+                Err(error) => {
+                    log::warn!(
+                        "[schema][greenplum:gp7-modifiers-fallback] schema={} table={} error={}",
+                        schema,
+                        table,
+                        error
+                    );
+                    (base_ddl, false)
+                }
+            }
+        }
+    };
+
+    if include_postgres_access && !is_external {
+        match db::postgres::get_table_access(pool, schema, table).await {
+            Ok(access) => return Ok(append_postgres_access_ddl(ddl, schema, table, &access)),
+            Err(error) => {
+                log::warn!(
+                    "[schema][greenplum:table-access-ddl-fallback] schema={} table={} error={}",
+                    schema,
+                    table,
+                    error
+                );
+            }
+        }
+    }
+    Ok(ddl)
 }
 
 /// Whether a `nextval` sequence is the standard `<table>_<column>_seq` serial

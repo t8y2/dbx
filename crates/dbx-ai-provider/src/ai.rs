@@ -723,6 +723,25 @@ pub struct AiConversation {
     /// [`AiConversation::assistant_mode`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_action: Option<String>,
+    /// Plugin connections the user attached to this conversation's AI runs.
+    ///
+    /// Plugin tools are scoped to these connections (plus the target when it is
+    /// itself a plugin connection); a running connection that is not listed
+    /// contributes nothing. Absent/empty for legacy records means "nothing
+    /// attached", which is the safe default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plugin_connection_ids: Vec<String>,
+    /// Whether the user pinned this conversation to the top of the history list
+    /// (#14226).
+    ///
+    /// `pinned_at` is deliberately separate from `updated_at`: pinning must not
+    /// change which conversation counts as "most recently used" (the
+    /// `restoreLastConversation` target), and it leaves room for a future
+    /// pin-order sort. Both fields default, so legacy rows load as unpinned.
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_at: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1027,6 +1046,10 @@ pub fn resolve_endpoint(config: &AiConfig) -> String {
 pub fn uses_anthropic_messages_api(config: &AiConfig) -> bool {
     matches!(config.provider, AiProvider::Claude | AiProvider::AnthropicCompatible)
         || matches!(config.provider, AiProvider::Custom) && config.api_style == AiApiStyle::AnthropicMessages
+}
+
+pub(crate) fn supports_openai_compatible_effort_levels(config: &AiConfig) -> bool {
+    matches!(config.provider, AiProvider::Custom | AiProvider::OpenaiCompatible) && !uses_anthropic_messages_api(config)
 }
 
 /// Whether the request route is derived from `api_style` (`/chat/completions`
@@ -1880,16 +1903,6 @@ fn normalized_api_key(config: &AiConfig) -> &str {
     config.api_key.trim()
 }
 
-fn is_jalapeno_config(config: &AiConfig) -> bool {
-    if !matches!(config.provider, AiProvider::OpenaiCompatible) {
-        return false;
-    }
-    reqwest::Url::parse(config.endpoint.trim())
-        .ok()
-        .and_then(|url| url.host_str().map(|host| host.eq_ignore_ascii_case("api.jalapeno-cloud.ai")))
-        .unwrap_or(false)
-}
-
 fn validate_config(config: &AiConfig) -> Result<(), String> {
     crate::ai_effort::validate_runtime_effort(config)?;
     if is_cli_provider(&config.provider) {
@@ -1924,9 +1937,6 @@ fn validate_model_list_config(config: &AiConfig) -> Result<(), String> {
 pub fn maybe_bearer_headers(config: &AiConfig) -> Result<HeaderMap, String> {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-    if is_jalapeno_config(config) {
-        headers.insert("HTTP-Referer", HeaderValue::from_static("https://dbxio.com"));
-    }
     let api_key = normalized_api_key(config);
     if !api_key.is_empty() {
         headers.insert(AUTHORIZATION, HeaderValue::from_str(&format!("Bearer {api_key}")).map_err(|e| e.to_string())?);
@@ -2089,7 +2099,7 @@ fn parse_dynamic_effort_capability(
             return Some(capability);
         }
     }
-    let levels = effort
+    let declared_effort = effort
         .and_then(|value| {
             value
                 .get("supported_effort_levels")
@@ -2098,9 +2108,28 @@ fn parse_dynamic_effort_capability(
                 .or_else(|| value.get("levels"))
         })
         .or_else(|| model.get("supported_effort_levels"))
-        .or_else(|| model.get("supportedEffortLevels"))
-        .and_then(serde_json::Value::as_array)?;
-    crate::ai_effort::dynamic_enum_capability(levels.iter().filter_map(serde_json::Value::as_str), source)
+        .or_else(|| model.get("supportedEffortLevels"));
+    if let Some(capability) = declared_effort.and_then(serde_json::Value::as_array).and_then(|levels| {
+        crate::ai_effort::dynamic_enum_capability(levels.iter().filter_map(serde_json::Value::as_str), source.clone())
+    }) {
+        return Some(capability);
+    }
+
+    let reasoning_fields =
+        ["supported_reasoning_levels", "supportedReasoningLevels", "reasoning_levels", "reasoningLevels"];
+    let declared_reasoning = [effort, Some(model)]
+        .into_iter()
+        .flatten()
+        .flat_map(|metadata| reasoning_fields.iter().filter_map(|field| metadata.get(field)));
+    declared_reasoning.filter_map(serde_json::Value::as_array).find_map(|levels| {
+        let values = levels
+            .iter()
+            .filter_map(|level| level.as_str().or_else(|| level.get("effort").and_then(serde_json::Value::as_str)));
+        crate::ai_effort::dynamic_enum_capability(
+            values.filter(|value| crate::ai_effort::valid_custom_effort(value)),
+            source.clone(),
+        )
+    })
 }
 
 fn decorate_model_capabilities(config: &AiConfig, models: &mut [AiModelInfo]) {
@@ -2427,6 +2456,17 @@ pub async fn resolve_model_effort_core(config: &AiConfig, model_id: &str) -> Res
             .find(|model| model.id == model_id)
             .and_then(|model| model.effort_capability)
             .unwrap_or(AiEffortCapability::Unsupported));
+    }
+
+    if supports_openai_compatible_effort_levels(config) {
+        let capability = list_models_core(config)
+            .await
+            .ok()
+            .and_then(|models| models.into_iter().find(|model| model.id == model_id))
+            .and_then(|model| model.effort_capability);
+        if let Some(capability) = capability {
+            return Ok(capability);
+        }
     }
 
     if matches!(config.provider, AiProvider::Claude) {
@@ -7342,22 +7382,6 @@ mod tests {
     }
 
     #[test]
-    fn jalapeno_requests_include_dbx_referer() {
-        let mut config = test_config(AiProvider::OpenaiCompatible);
-        config.endpoint = "https://api.jalapeno-cloud.ai/v1".to_string();
-
-        let headers = maybe_bearer_headers(&config).unwrap();
-        assert_eq!(headers.get("HTTP-Referer").unwrap(), "https://dbxio.com");
-
-        config.endpoint = "https://api.jalapeno-cloud.ai.example.com/v1".to_string();
-        assert!(maybe_bearer_headers(&config).unwrap().get("HTTP-Referer").is_none());
-
-        config.endpoint = "https://api.jalapeno-cloud.ai/v1".to_string();
-        config.provider = AiProvider::Custom;
-        assert!(maybe_bearer_headers(&config).unwrap().get("HTTP-Referer").is_none());
-    }
-
-    #[test]
     fn claude_system_prompt_substitutes_default_when_empty() {
         // Empty or whitespace-only prompts must fall back to a non-empty value,
         // otherwise Anthropic rejects the request with
@@ -10085,5 +10109,28 @@ mod tests {
         assert!(error.contains("without text"), "unexpected error: {error}");
         assert!(error.contains("[emptyResponse]"), "unexpected category: {error}");
         assert_eq!(requests, 3, "expected 1 attempt + 2 retries, got {requests}");
+    }
+
+    #[test]
+    fn parse_dynamic_effort_capability_reads_reasoning_levels_and_objects() {
+        let model = serde_json::json!({
+            "id": "gateway-model",
+            "supported_reasoning_levels": [
+                { "effort": "low" },
+                "medium",
+                { "effort": "high" },
+                "bad\nvalue",
+                "high"
+            ]
+        });
+        let cap = parse_dynamic_effort_capability(&model, AiCapabilitySource::ProviderApi)
+            .expect("expected reasoning levels capability");
+        match cap {
+            AiEffortCapability::Enum { options, .. } => {
+                let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, vec!["low", "medium", "high"]);
+            }
+            other => panic!("expected Enum capability, got {other:?}"),
+        }
     }
 }

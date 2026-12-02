@@ -179,26 +179,27 @@ describe("isLargeEditorSelection", () => {
 });
 
 describe("keepNativeSelectionParkedDuringDrag", () => {
-  it("parks once the gesture has dragged out enough lines to be worth it", () => {
+  it("parks as soon as the gesture has selected anything, however short", () => {
     const frames = manualFrames();
-    const { view, contentDOM, setSelection } = fakeView(0, 4);
+    const { view, contentDOM, setSelection, publishSelection } = fakeView(0, 0);
     const park = keepNativeSelectionParkedDuringDrag(view);
 
     expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
 
-    setSelection(0, NATIVE_SELECTION_PARK_MIN_CHARS);
+    // A few highlighted lines already cost a serialization per pointer move on macOS 26/27.
+    setSelection(0, 40);
+    publishSelection();
     frames.runFrame();
     expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
 
     park.release();
   });
 
-  it("leaves a gesture that never grows past a few lines alone", () => {
+  it("leaves a click that never selects anything alone", () => {
     const frames = manualFrames();
-    const { view, contentDOM, setSelection, publishSelection } = fakeView(0, 4);
+    const { view, contentDOM, publishSelection } = fakeView(4, 4);
     const park = keepNativeSelectionParkedDuringDrag(view);
 
-    setSelection(0, 40);
     publishSelection();
     frames.runFrame();
     frames.runFrame();
@@ -334,6 +335,39 @@ describe("drag park selection-write suppression", () => {
     // The parked selection is gone, so there is nothing to put back.
     expect(document.getSelection()!.anchorOffset).toBe(7);
     expect(contentDOM.contains(document.getSelection()!.anchorNode)).toBe(true);
+  });
+
+  it("restores a selection the platform moved off the park coordinates but still outside the content", () => {
+    const frames = manualFrames();
+    const { view, contentDOM, selectedText } = fakeView(0, 40, { withSelectionInternals: true });
+    const park = keepNativeSelectionParkedDuringDrag(view);
+    frames.runFrame();
+    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
+
+    // WebKit may report a collapse on the editor chrome at another offset than the one it was given;
+    // the restore must key on "outside the content", not on the exact parked coordinates.
+    document.getSelection()!.collapse(view.dom, 1);
+    park.release();
+    frames.runFrame();
+
+    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(true);
+    expect(selectedText()).toBe(DOC.slice(0, 40));
+  });
+
+  it("does not pull a selection held by a field inside the editor chrome into the content", () => {
+    const frames = manualFrames();
+    const { view, contentDOM } = fakeView(0, 40, { withSelectionInternals: true });
+    const panelInput = document.createElement("input");
+    view.dom.appendChild(panelInput);
+    const park = keepNativeSelectionParkedDuringDrag(view);
+    frames.runFrame();
+
+    panelInput.focus();
+    document.getSelection()!.collapse(view.dom, 1);
+    park.release();
+    frames.runFrame();
+
+    expect(contentDOM.contains(document.getSelection()?.anchorNode ?? null)).toBe(false);
   });
 
   it("still restores the menu park inside release, before the caller's next task", () => {

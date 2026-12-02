@@ -3,7 +3,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use deadpool_postgres::{ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime};
 use futures::{SinkExt, StreamExt};
 use openssl::ssl::{SslConnector, SslFiletype, SslMethod, SslVerifyMode};
-use percent_encoding::percent_decode_str;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::verify_server_cert_signed_by_trust_anchor;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
@@ -3525,6 +3525,54 @@ fn inject_postgres_keepalive_params(url: &str) -> String {
     }
 }
 
+/// Parameters that only exist on other database drivers. A saved connection
+/// imported from MySQL or JDBC can still carry them, PostgreSQL has no use for
+/// them, and the driver would reject the whole URL as an "unknown option".
+/// Drop exactly the ones we know about; any other unknown option is still
+/// reported, so a typo in a real option keeps surfacing instead of being
+/// silently ignored. Keys are percent-decoded before comparison, the same way
+/// the rest of the connection layer compares query keys.
+// Connection options other drivers accept but PostgreSQL has no use for. The
+// `dbx-types` normaliser already drops some of these for the main connect path;
+// this list covers the ones it misses and keeps a direct call to
+// `postgres_connection_url` working. `TimeZone`/`timezone` are deliberately not
+// listed: the normaliser translates them into `options=-c TimeZone=...`, so
+// dropping them here would silently lose the setting instead.
+const IGNORED_POSTGRES_URL_PARAMS: &[&str] = &[
+    "allowPublicKeyRetrieval",
+    "autoReconnect",
+    "characterEncoding",
+    "characterSetResults",
+    "charset",
+    "connectionCollation",
+    "serverTimezone",
+    "stringtype",
+    "useUnicode",
+    "zeroDateTimeBehavior",
+];
+
+fn postgres_param_is_ignored(raw_key: &str) -> bool {
+    let key = percent_decode_str(raw_key).decode_utf8_lossy();
+    IGNORED_POSTGRES_URL_PARAMS.iter().any(|ignored| key.eq_ignore_ascii_case(ignored))
+}
+
+fn postgres_flag_is_on(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
+fn postgres_url_with_params(prefix: &str, params: &[String], fragment: &str) -> String {
+    let mut url = prefix.to_string();
+    if !params.is_empty() {
+        url.push('?');
+        url.push_str(&params.join("&"));
+    }
+    if !fragment.is_empty() {
+        url.push('#');
+        url.push_str(fragment);
+    }
+    url
+}
+
 fn postgres_connection_url(url: &str) -> Result<PostgresConnectionUrl, String> {
     let Some(query_start) = url.find('?') else {
         let pg_config =
@@ -3549,16 +3597,38 @@ fn postgres_connection_url(url: &str) -> Result<PostgresConnectionUrl, String> {
     let mut legacy_tls = false;
     let mut client_encoding = None;
     let mut server_encoding = None;
+    let mut timezone: Option<String> = None;
+    let mut require_tls = false;
+    let mut require_no_tls = false;
 
     for param in query_string.split('&') {
         if param.is_empty() {
             continue;
         }
 
-        let Some((key, value)) = param.split_once('=') else {
-            kept_params.push(param.to_string());
+        let Some((raw_key, value)) = param.split_once('=') else {
+            // A bare `charset` with no value is still a leftover from another driver.
+            if postgres_param_is_ignored(param) {
+                log::warn!("Ignoring PostgreSQL URL parameter `{param}` left over from another database driver");
+            } else {
+                kept_params.push(param.to_string());
+            }
             continue;
         };
+
+        // Match the key the same way the driver does: decode it before comparing,
+        // so `%54imeZone` is recognised just like `TimeZone`.
+        let key = percent_decode_str(raw_key).decode_utf8_lossy().into_owned();
+
+        if key.eq_ignore_ascii_case("timezone") || key.eq_ignore_ascii_case("time_zone") {
+            // Same translation the dbx-types normaliser applies, so a direct call
+            // honours the setting instead of dropping it or failing the parse.
+            let decoded = percent_decode_str(value).decode_utf8_lossy().trim().to_string();
+            if !decoded.is_empty() {
+                timezone = Some(decoded);
+            }
+            continue;
+        }
 
         if key.eq_ignore_ascii_case("clientEncoding") || key.eq_ignore_ascii_case("serverEncoding") {
             let decoded = percent_decode_str(value)
@@ -3598,41 +3668,125 @@ fn postgres_connection_url(url: &str) -> Result<PostgresConnectionUrl, String> {
                 "require" => kept_params.push("channel_binding=prefer".to_string()),
                 _ => kept_params.push(param.to_string()),
             }
+        } else if key.eq_ignore_ascii_case("useSSL")
+            || key.eq_ignore_ascii_case("require_ssl")
+            || key.eq_ignore_ascii_case("requireSSL")
+        {
+            // JDBC "use TLS" flags keep their intent instead of being dropped.
+            // They never relax a stricter flag set earlier in the same URL.
+            if postgres_flag_is_on(value) {
+                require_tls = true;
+            } else if key.eq_ignore_ascii_case("useSSL") {
+                // JDBC `useSSL=false` means "do not use TLS", not "do not insist".
+                require_no_tls = true;
+            }
+        } else if key.eq_ignore_ascii_case("verify_ca")
+            || key.eq_ignore_ascii_case("verifyServerCertificate")
+            || key.eq_ignore_ascii_case("verifyServerCert")
+        {
+            if postgres_flag_is_on(value) {
+                require_tls = true;
+                accepts_invalid_certs = false;
+            }
+        } else if key.eq_ignore_ascii_case("verify_identity") {
+            if postgres_flag_is_on(value) {
+                require_tls = true;
+                accepts_invalid_certs = false;
+                verifies_hostname = true;
+            }
         } else if key.eq_ignore_ascii_case("sslmode") {
-            match value.to_ascii_lowercase().as_str() {
+            let decoded = percent_decode_str(value).decode_utf8_lossy().to_ascii_lowercase();
+            match decoded.as_str() {
                 "verify-ca" => {
+                    require_tls = true;
                     accepts_invalid_certs = false;
                     kept_params.push("sslmode=require".to_string());
                 }
                 "verify-full" | "verify_identity" | "verify-identity" => {
+                    require_tls = true;
                     accepts_invalid_certs = false;
                     verifies_hostname = true;
                     kept_params.push("sslmode=require".to_string());
                 }
-                "disable" => {
-                    accepts_invalid_certs = false;
+                "require" => {
+                    require_tls = true;
                     kept_params.push(param.to_string());
                 }
-                "prefer" | "require" => {
-                    accepts_invalid_certs = true;
+                "disable" | "allow" | "prefer" => {
                     kept_params.push(param.to_string());
                 }
                 _ => kept_params.push(param.to_string()),
             }
+        } else if postgres_param_is_ignored(&key) {
+            log::warn!("Ignoring PostgreSQL URL parameter `{key}` left over from another database driver");
         } else {
             kept_params.push(param.to_string());
         }
     }
 
-    let mut sanitized_url = prefix.to_string();
-    if !kept_params.is_empty() {
-        sanitized_url.push('?');
-        sanitized_url.push_str(&kept_params.join("&"));
+    let mut sslmode_count = 0usize;
+    let mut all_sslmodes_require = true;
+    let mut has_invalid_sslmode = false;
+    for param in &kept_params {
+        if let Some((raw_key, value)) = param.split_once('=') {
+            if percent_decode_str(raw_key).decode_utf8_lossy().eq_ignore_ascii_case("sslmode") {
+                sslmode_count += 1;
+                let mode = percent_decode_str(value).decode_utf8_lossy().to_ascii_lowercase();
+                if mode != "require" {
+                    all_sslmodes_require = false;
+                }
+                if !matches!(mode.as_str(), "disable" | "allow" | "prefer" | "require" | "verify-ca" | "verify-full") {
+                    has_invalid_sslmode = true;
+                }
+            }
+        }
     }
-    if !fragment.is_empty() {
-        sanitized_url.push('#');
-        sanitized_url.push_str(fragment);
+    if require_tls && !has_invalid_sslmode && !(sslmode_count == 1 && all_sslmodes_require) {
+        kept_params.retain(|param| {
+            !param
+                .split_once('=')
+                .map(|(raw_key, _)| percent_decode_str(raw_key).decode_utf8_lossy().eq_ignore_ascii_case("sslmode"))
+                .unwrap_or(false)
+        });
+        kept_params.push("sslmode=require".to_string());
+    } else if require_no_tls && !require_tls && sslmode_count == 0 {
+        kept_params.push("sslmode=disable".to_string());
     }
+
+    if let Some(timezone) = timezone {
+        let option = format!("-c TimeZone={timezone}");
+        let options_already_sets_timezone = kept_params.iter().any(|param| {
+            param
+                .split_once('=')
+                .map(|(raw_key, value)| {
+                    percent_decode_str(raw_key).decode_utf8_lossy().eq_ignore_ascii_case("options")
+                        && percent_decode_str(value).decode_utf8_lossy().to_ascii_lowercase().contains("timezone=")
+                })
+                .unwrap_or(false)
+        });
+        // The existing options may already pin the timezone; leave it alone then.
+        if !options_already_sets_timezone {
+            let options_index = kept_params.iter().position(|param| {
+                param
+                    .split_once('=')
+                    .map(|(raw_key, _)| percent_decode_str(raw_key).decode_utf8_lossy().eq_ignore_ascii_case("options"))
+                    .unwrap_or(false)
+            });
+            match options_index {
+                Some(index) => {
+                    let (_, value) = kept_params[index].split_once('=').unwrap_or(("options", ""));
+                    let value = percent_decode_str(value).decode_utf8_lossy().trim().to_string();
+                    let joined = if value.is_empty() { option } else { format!("{value} {option}") };
+                    kept_params[index] = format!("options={}", utf8_percent_encode(&joined, NON_ALPHANUMERIC));
+                }
+                None => {
+                    kept_params.push(format!("options={}", utf8_percent_encode(&option, NON_ALPHANUMERIC)));
+                }
+            }
+        }
+    }
+
+    let sanitized_url = postgres_url_with_params(prefix, &kept_params, fragment);
 
     let text_encoding = TextEncoding::from_params(client_encoding.as_deref(), server_encoding.as_deref())?;
     Ok(PostgresConnectionUrl {
@@ -15042,6 +15196,176 @@ mod tests {
 
         assert_eq!(parsed.url, "postgres://localhost/db?channel_binding=prefer");
         tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_drops_a_leftover_from_another_driver() {
+        // A MySQL-era parameter left behind by a migrated connection used to make
+        // the driver reject the whole URL ("invalid connection string: unknown
+        // option `characterEncoding`"). Neither PostgreSQL nor the driver ignores
+        // unknown options, so the known leftovers have to be dropped here.
+        let parsed = postgres_connection_url("postgres://localhost/db?characterEncoding=utf8&sslmode=require").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?sslmode=require");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_drops_every_leftover() {
+        let parsed = postgres_connection_url(
+            "postgres://localhost/db?characterEncoding=utf8&stringtype=unspecified&serverTimezone=UTC&application_name=dbx",
+        )
+        .unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?application_name=dbx");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_keeps_a_real_option_with_an_invalid_value() {
+        // Dropping unknown options must not hide genuine mistakes: an invalid
+        // value for an option the driver understands still fails its parse.
+        let parsed = postgres_connection_url("postgres://localhost/db?port=not-a-port").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?port=not-a-port");
+        assert!(tokio_postgres::Config::from_str(&parsed.url).is_err());
+    }
+
+    #[test]
+    fn postgres_connection_url_drops_a_percent_encoded_ignored_option() {
+        // Keys are percent-decoded before comparison, so an encoded leftover
+        // (`%63` is `c`) is still recognised and dropped.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?%63haracterEncoding=utf8&application_name=dbx").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?application_name=dbx");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_drops_a_valueless_ignored_option() {
+        // `?charset` without a value never reaches the key/value split, so the
+        // ignore list has to be consulted before pushing it back.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?charset&autoReconnect&application_name=dbx").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?application_name=dbx");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_translates_the_ssl_flags_other_drivers_use() {
+        // JDBC-style TLS flags must keep their meaning: dropping them would let a
+        // migrated connection fall back to `sslmode=prefer` instead of requiring
+        // TLS, so they are translated into `sslmode=require`.
+        let use_ssl = postgres_connection_url("postgres://localhost/db?useSSL=true&application_name=dbx").unwrap();
+        assert_eq!(use_ssl.url, "postgres://localhost/db?application_name=dbx&sslmode=require");
+        assert!(use_ssl.accepts_invalid_certs);
+        tokio_postgres::Config::from_str(&use_ssl.url).unwrap();
+
+        let verify = postgres_connection_url("postgres://localhost/db?verify_identity=true").unwrap();
+        assert_eq!(verify.url, "postgres://localhost/db?sslmode=require");
+        assert!(!verify.accepts_invalid_certs);
+        assert!(verify.verifies_hostname);
+        tokio_postgres::Config::from_str(&verify.url).unwrap();
+
+        // A "use TLS" flag must never relax a stricter flag or mode set in the
+        // same URL: verification has to stay on.
+        let strict = postgres_connection_url("postgres://localhost/db?sslmode=verify-full&useSSL=true").unwrap();
+        assert_eq!(strict.url, "postgres://localhost/db?sslmode=require");
+        assert!(!strict.accepts_invalid_certs);
+        assert!(strict.verifies_hostname);
+        tokio_postgres::Config::from_str(&strict.url).unwrap();
+
+        // `requireSSL` / `verifyServerCertificate` are the JDBC spellings and
+        // must not reach the driver as unknown options.
+        let jdbc = postgres_connection_url(
+            "postgres://localhost/db?requireSSL=true&verifyServerCertificate=true&application_name=dbx",
+        )
+        .unwrap();
+        assert_eq!(jdbc.url, "postgres://localhost/db?application_name=dbx&sslmode=require");
+        assert!(!jdbc.accepts_invalid_certs);
+        tokio_postgres::Config::from_str(&jdbc.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_keeps_verification_when_a_weak_mode_comes_last() {
+        // Order must not decide: a strict flag first and a weaker mode later
+        // still has to verify the certificate and the host name.
+        let ca = postgres_connection_url("postgres://localhost/db?verify_ca=true&require_ssl=true").unwrap();
+        assert_eq!(ca.url, "postgres://localhost/db?sslmode=require");
+        assert!(!ca.accepts_invalid_certs);
+
+        let server_cert =
+            postgres_connection_url("postgres://localhost/db?verifyServerCertificate=true&useSSL=true").unwrap();
+        assert_eq!(server_cert.url, "postgres://localhost/db?sslmode=require");
+        assert!(!server_cert.accepts_invalid_certs);
+
+        let prefer = postgres_connection_url("postgres://localhost/db?sslmode=prefer&verify_identity=true").unwrap();
+        assert_eq!(prefer.url, "postgres://localhost/db?sslmode=require");
+        assert!(!prefer.accepts_invalid_certs);
+        assert!(prefer.verifies_hostname);
+        tokio_postgres::Config::from_str(&prefer.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_honours_a_disabled_jdbc_ssl_flag() {
+        // JDBC `useSSL=false` means "do not use TLS", not "do not insist".
+        let parsed = postgres_connection_url("postgres://localhost/db?useSSL=false").unwrap();
+        assert_eq!(parsed.url, "postgres://localhost/db?sslmode=disable");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_keeps_a_timezone_already_set_by_options() {
+        // An explicit `-c TimeZone=` in options wins over the legacy query key,
+        // matching how the connection-level normaliser behaves.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?options=-c%20TimeZone%3DUTC&timezone=Asia/Shanghai")
+                .unwrap();
+
+        assert_eq!(parsed.url.matches("options=").count(), 1, "url: {}", parsed.url);
+        let decoded = percent_decode_str(&parsed.url).decode_utf8_lossy().into_owned();
+        assert!(decoded.contains("TimeZone=UTC"), "url: {decoded}");
+        assert!(!decoded.contains("Asia/Shanghai"), "url: {decoded}");
+    }
+
+    #[test]
+    fn postgres_connection_url_merges_a_timezone_into_an_existing_options_param() {
+        // Only one `options` parameter may survive; the translated timezone has to
+        // be appended to the existing one instead of producing a second `options`.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?options=-c%20search_path%3Dpublic&TimeZone=Asia/Shanghai")
+                .unwrap();
+
+        assert_eq!(parsed.url.matches("options=").count(), 1, "url: {}", parsed.url);
+        let decoded = percent_decode_str(&parsed.url).decode_utf8_lossy().into_owned();
+        assert!(decoded.contains("search_path=public"), "url: {decoded}");
+        assert!(decoded.contains("-c TimeZone=Asia/Shanghai"), "url: {decoded}");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_translates_a_timezone_into_options() {
+        // `TimeZone` is not a PostgreSQL URL keyword but the dbx-types normaliser
+        // maps it to `options=-c TimeZone=...`; a direct call must do the same
+        // instead of dropping the setting or failing the parse.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?TimeZone=Asia%2FShanghai&sslmode=require").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?sslmode=require&options=%2Dc%20TimeZone%3DAsia%2FShanghai");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_keeps_a_typo_of_a_real_option() {
+        // Only the known migration leftovers are ignored. A typo of a real
+        // option is left in place so the driver keeps reporting it instead of
+        // silently connecting with a weaker setting.
+        let parsed = postgres_connection_url("postgres://localhost/db?sslmod=require").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?sslmod=require");
+        assert!(tokio_postgres::Config::from_str(&parsed.url).is_err());
     }
 
     #[test]

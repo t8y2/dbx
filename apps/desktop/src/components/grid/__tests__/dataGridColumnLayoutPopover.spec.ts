@@ -482,12 +482,12 @@ describe("search-scoped column batch actions", () => {
     expect(host.querySelector<HTMLButtonElement>("[data-column-invert]")!.disabled).toBe(true);
   });
 
-  it("marks a partially selected match set as not fully selected", async () => {
+  it("marks a partially selected match set as mixed", async () => {
     const { host } = await mountPopover(4, [2]);
     await setColumnSearch(host, "column_");
 
     const selectAll = host.querySelector<HTMLButtonElement>("[data-column-select-all]")!;
-    expect(selectAll.getAttribute("aria-pressed")).toBe("false");
+    expect(selectAll.getAttribute("aria-pressed")).toBe("mixed");
     expect(selectAll.textContent).toContain("3/4");
   });
 });

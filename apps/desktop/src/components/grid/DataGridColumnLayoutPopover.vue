@@ -354,7 +354,7 @@ onBeforeUnmount(resetColumnDragState);
         </div>
       </div>
       <div class="flex items-center justify-between gap-2 border-b bg-muted/30 px-2 py-1" data-column-batch-actions>
-        <button type="button" data-column-select-all class="flex min-w-0 items-center gap-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50" :disabled="matchedBatchDisabled" :aria-pressed="allMatchedColumnsVisible" @click="toggleAllMatchedColumns">
+        <button type="button" data-column-select-all class="flex min-w-0 items-center gap-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50" :disabled="matchedBatchDisabled" :aria-pressed="someMatchedColumnsVisible ? 'mixed' : allMatchedColumnsVisible" @click="toggleAllMatchedColumns">
           <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border" :class="allMatchedColumnsVisible ? 'border-primary bg-primary text-primary-foreground' : someMatchedColumnsVisible ? 'border-primary bg-background text-primary' : 'border-border bg-background text-transparent'">
             <Minus v-if="someMatchedColumnsVisible" class="h-3 w-3 stroke-[3]" />
             <Check v-else class="h-3 w-3 stroke-[3]" />

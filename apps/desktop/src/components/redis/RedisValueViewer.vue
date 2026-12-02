@@ -70,6 +70,7 @@ import {
   type RedisValueCodec,
   type RedisValueFormat,
 } from "@/lib/redis/redisValuePresentation";
+import { buildRedisKeyCsv } from "@/lib/redis/redisExport";
 import { decompressRedisValue, decodeBase64RedisValue, decodePickle, decodeProtobuf, isGzipMagic, type RedisDecompressAlgorithm } from "@/lib/redis/codec";
 import { nextRedisSearchMatchIndex, REDIS_VALUE_SEARCH_MATCH_LIMIT, redisValueSearchStatus } from "@/lib/redis/redisValueSearch";
 import TextContentSearchBar from "@/components/common/TextContentSearchBar.vue";
@@ -2080,60 +2081,17 @@ function openExportDialog() {
   showExportDialog.value = true;
 }
 
-/** RFC 4180 CSV cell: wrap in quotes, double any interior quote. */
-function csvCell(input: unknown): string {
-  const s = input === null || input === undefined ? "" : typeof input === "string" ? input : JSON.stringify(input);
-  return `"${s.replace(/"/g, '""')}"`;
-}
-
-/** Shapes the currently-loaded key as CSV. Flat types (string) become one row
- * with a `value` column; collection types (hash/list/set/zset/stream) emit one
- * row per element with type-appropriate columns so the file is useful to open
- * in a spreadsheet instead of just repacking the JSON blob. */
-function buildKeyCsv(entry: RedisValue): string {
-  const d = entry.data as { kind: string } & Record<string, unknown>;
-  const kind = d?.kind ?? entry.redis_type;
-  switch (kind) {
-    case "hash": {
-      const items = (d.items as Array<{ field: unknown; value: unknown }> | undefined) ?? [];
-      return ["field,value", ...items.map((it) => `${csvCell(it.field)},${csvCell(it.value)}`)].join("\r\n");
-    }
-    case "list": {
-      const items = (d.items as Array<{ index?: number; value: unknown }> | undefined) ?? [];
-      return ["index,value", ...items.map((it, i) => `${csvCell(it.index ?? i)},${csvCell(it.value)}`)].join("\r\n");
-    }
-    case "set": {
-      const items = (d.items as Array<{ value: unknown }> | undefined) ?? [];
-      return ["value", ...items.map((it) => csvCell(it.value))].join("\r\n");
-    }
-    case "zset": {
-      const items = (d.items as Array<{ member: unknown; score: unknown }> | undefined) ?? [];
-      return ["member,score", ...items.map((it) => `${csvCell(it.member)},${csvCell(it.score)}`)].join("\r\n");
-    }
-    case "stream": {
-      const items = (d.items as Array<{ id: unknown; fields?: Record<string, unknown> }> | undefined) ?? [];
-      return ["id,fields", ...items.map((it) => `${csvCell(it.id)},${csvCell(it.fields ?? {})}`)].join("\r\n");
-    }
-    default: {
-      // string / json / bitmap / hyperloglog / unknown — one row, raw payload as JSON.
-      const value = kind === "string" ? (d.content ?? "") : d;
-      return `value\r\n${csvCell(value)}`;
-    }
-  }
-}
-
 function buildExportFileName(format: "json" | "csv"): string {
   const connName = connectionStore?.getConfig(props.connectionId)?.name?.trim() || props.connectionId;
-  // keyDisplay already escapes binary bytes, so only Windows-invalid filename chars need stripping.
-  const safeConn = connName.replace(/[<>:"/\\|?*]+/g, "_").slice(0, 40) || "redis";
-  const safeKey = (props.keyDisplay || "key").replace(/[<>:"/\\|?*]+/g, "_").slice(0, 60);
+  const safeConn = connName.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "_").slice(0, 40) || "redis";
+  const safeKey = (props.keyDisplay || "key").replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "_").slice(0, 60);
   return `${safeConn}-db${props.db}-${safeKey}.${format}`;
 }
 
 async function runExport() {
   if (!data.value) return;
   const format = exportFormat.value;
-  const body = format === "csv" ? buildKeyCsv(data.value) : JSON.stringify(data.value, null, 2);
+  const body = format === "csv" ? buildRedisKeyCsv(data.value) : JSON.stringify(data.value, null, 2);
   const filename = buildExportFileName(format);
   try {
     if (isTauriRuntime()) {

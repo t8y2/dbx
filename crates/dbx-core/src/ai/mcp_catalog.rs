@@ -160,6 +160,12 @@ pub const TOOLS: &[McpToolDescriptor] = &[
     tool("dbx_list_tables", "sql.schema", Read, TABLE_METADATA),
     tool("dbx_describe_table", "sql.schema", Read, TABLE_METADATA),
     tool(
+        "dbx_search_schema",
+        "sql.schema",
+        Read,
+        McpCoverage::Capability { capability: DatabaseCapability::MetadataBrowse, exclude: NON_SQL_SESSION },
+    ),
+    tool(
         "dbx_list_routines",
         "sql.schema",
         Read,

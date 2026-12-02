@@ -125,6 +125,14 @@ END pkg_utils;`;
     expect(writeTimeoutSecsForConnection({ write_timeout_secs: undefined })).toBe(DEFAULT_WRITE_TIMEOUT_SECS);
     expect(writeTimeoutSecsForConnection({ write_timeout_secs: 15 })).toBe(15);
     expect(writeTimeoutSecsForConnection({ write_timeout_secs: -1 })).toBe(DEFAULT_WRITE_TIMEOUT_SECS);
+    expect(writeTimeoutSecsForConnection({ write_timeout_inherit: true, write_timeout_secs: 15 }, 45)).toBe(45);
+    expect(writeTimeoutSecsForConnection({ write_timeout_inherit: false, write_timeout_secs: 15 }, 45)).toBe(15);
+  });
+
+  it("falls back to the materialized write timeout when inherit is set but no global is passed", () => {
+    expect(writeTimeoutSecsForConnection({ write_timeout_inherit: true, write_timeout_secs: 45 })).toBe(45);
+    expect(writeTimeoutSecsForConnection({ write_timeout_inherit: true, write_timeout_secs: 45 }, 0)).toBe(0);
+    expect(writeTimeoutSecsForConnection({ write_timeout_inherit: true })).toBe(DEFAULT_WRITE_TIMEOUT_SECS);
   });
 
   it("derives the deadline from a connection", () => {
@@ -140,6 +148,11 @@ END pkg_utils;`;
       afterSecs: 0,
       cancelOnTimeout: false,
     });
+  });
+
+  it("honors inherited write timeouts for write deadlines even without an explicit global argument", () => {
+    expect(frontendDeadlineForConnection("INSERT INTO t VALUES (1)", "mysql", { query_timeout_secs: 45, write_timeout_secs: 12, write_timeout_inherit: true }, 60)).toEqual({ afterSecs: 12, cancelOnTimeout: false });
+    expect(frontendDeadlineForConnection("INSERT INTO t VALUES (1)", "mysql", { query_timeout_secs: 45, write_timeout_secs: 12, write_timeout_inherit: true }, 60, 30)).toEqual({ afterSecs: 30, cancelOnTimeout: false });
   });
 
   it("keeps the existing frontend guard for other database types", () => {

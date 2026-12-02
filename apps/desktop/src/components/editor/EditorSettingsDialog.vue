@@ -10,7 +10,7 @@ import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useI18n } from "vue-i18n";
 import SidebarActivationSettings from "@/components/editor/SidebarActivationSettings.vue";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { MAX_CONNECT_TIMEOUT_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
+import { MAX_CONNECT_TIMEOUT_SECS, MAX_IDLE_DISCONNECT_SECS, MAX_KEEPALIVE_INTERVAL_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -808,6 +808,9 @@ const editKeepExplicitTransactionInAutoCommit = ref(settingsStore.editorSettings
 // 全局连接/查询超时（秒）：与连接编辑对话框「全局」档共用同一落盘字段，查询超时 0 表示不限制（#13233）。
 const editGlobalConnectTimeoutSecs = ref(settingsStore.editorSettings.globalConnectTimeoutSecs);
 const editGlobalQueryTimeoutSecs = ref(settingsStore.editorSettings.globalQueryTimeoutSecs);
+const editGlobalWriteTimeoutSecs = ref(settingsStore.editorSettings.globalWriteTimeoutSecs);
+const editGlobalIdleDisconnectSecs = ref(settingsStore.editorSettings.globalIdleDisconnectSecs);
+const editGlobalKeepaliveIntervalSecs = ref(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
 const editShortcuts = ref(normalizeShortcutSettings(settingsStore.editorSettings.shortcuts));
 function translateWithExecuteShortcut(key: string): string {
   return t(key, { shortcut: formatShortcutDisplay(editShortcuts.value.executeSql) });
@@ -1388,6 +1391,9 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     keepExplicitTransactionInAutoCommit: editKeepExplicitTransactionInAutoCommit.value,
     globalConnectTimeoutSecs: editGlobalConnectTimeoutSecs.value,
     globalQueryTimeoutSecs: editGlobalQueryTimeoutSecs.value,
+    globalWriteTimeoutSecs: editGlobalWriteTimeoutSecs.value,
+    globalIdleDisconnectSecs: editGlobalIdleDisconnectSecs.value,
+    globalKeepaliveIntervalSecs: editGlobalKeepaliveIntervalSecs.value,
     executeAllOnBlankLine: editExecuteAllOnBlankLine.value,
     showExecutionTargetPicker: editShowExecutionTargetPicker.value,
     showStatementRunButtons: editShowStatementRunButtons.value,
@@ -2246,6 +2252,9 @@ function syncEditorSettingsDraftFromStore() {
   editKeepExplicitTransactionInAutoCommit.value = settingsStore.editorSettings.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
   editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+  editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+  editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+  editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
   editExecuteAllOnBlankLine.value = settingsStore.editorSettings.executeAllOnBlankLine;
   editShowExecutionTargetPicker.value = settingsStore.editorSettings.showExecutionTargetPicker;
   editShowStatementRunButtons.value = settingsStore.editorSettings.showStatementRunButtons;
@@ -2635,6 +2644,9 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   keepExplicitTransactionInAutoCommit: editKeepExplicitTransactionInAutoCommit,
   globalConnectTimeoutSecs: editGlobalConnectTimeoutSecs,
   globalQueryTimeoutSecs: editGlobalQueryTimeoutSecs,
+  globalWriteTimeoutSecs: editGlobalWriteTimeoutSecs,
+  globalIdleDisconnectSecs: editGlobalIdleDisconnectSecs,
+  globalKeepaliveIntervalSecs: editGlobalKeepaliveIntervalSecs,
   tableColumnTemplateFields: editTableColumnTemplateRows,
   modelGenerationTemplates: editModelGenerationTemplates,
 };
@@ -2997,6 +3009,26 @@ async function persistSettings() {
     // 全局超时同样会被落盘口径截断（连接 1~300、查询 0~3600），回填避免输入框残留越界值（#13233）。
     editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
     editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
+    // Propagate changed globals onto connections that inherit them, matching
+    // ConnectionDialog.persistGlobalTimeoutDrafts.
+    if (
+      editorSettingsPatch.globalConnectTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalQueryTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalWriteTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalIdleDisconnectSecs !== undefined ||
+      editorSettingsPatch.globalKeepaliveIntervalSecs !== undefined
+    ) {
+      await connectionStore.applyGlobalTimeouts({
+        connectTimeoutSecs: editorSettingsPatch.globalConnectTimeoutSecs,
+        queryTimeoutSecs: editorSettingsPatch.globalQueryTimeoutSecs,
+        writeTimeoutSecs: editorSettingsPatch.globalWriteTimeoutSecs,
+        idleDisconnectSecs: editorSettingsPatch.globalIdleDisconnectSecs,
+        keepaliveIntervalSecs: editorSettingsPatch.globalKeepaliveIntervalSecs,
+      });
+    }
   }
   if (pendingBackgroundImageCleanup) {
     const cleanupPath = pendingBackgroundImageCleanup;
@@ -3103,6 +3135,9 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
     editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
     editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
     editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
     editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
     editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
@@ -3333,6 +3368,9 @@ function resetAllDefaults() {
   editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
   editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
+  editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
+  editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
+  editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
   editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
   editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
   editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
@@ -9051,6 +9089,36 @@ onUnmounted(() => {
                     </p>
                   </div>
                   <Input id="editor-global-query-timeout" v-model.number="editGlobalQueryTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-write-timeout>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-write-timeout">{{ t("connection.writeTimeout") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalWriteTimeoutHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-write-timeout" v-model.number="editGlobalWriteTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-idle-disconnect>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-idle-disconnect">{{ t("connection.idleDisconnect") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalIdleDisconnectHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-idle-disconnect" v-model.number="editGlobalIdleDisconnectSecs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-keepalive-interval>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-keepalive-interval">{{ t("connection.keepaliveInterval") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalKeepaliveIntervalHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-keepalive-interval" v-model.number="editGlobalKeepaliveIntervalSecs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
                 </div>
               </div>
 

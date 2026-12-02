@@ -2576,6 +2576,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "Geçerli Unix Zaman Damgası (Milisaniye)",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4 (tiresiz)",
+    generateUuidV7Compact: "UUID v7 (tiresiz)",
     generateIncrementId: "Artan Kimlik",
     generateSnowflakeId: "Snowflake Kimliği",
     generateSequenceDescription: "Seçili {count} hücre için ardışık değerler üretin. Başlangıç değerini girin.",

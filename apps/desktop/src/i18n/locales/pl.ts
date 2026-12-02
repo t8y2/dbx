@@ -2942,6 +2942,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "Bieżący znacznik czasu Unix (milisekundy)",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4 (bez myślników)",
+    generateUuidV7Compact: "UUID v7 (bez myślników)",
     generateIncrementId: "Zwiększ identyfikator",
     generateSnowflakeId: "Snowflake ID",
     generateSequenceDescription: "Wygeneruj kolejne wartości dla {count} zaznaczonych komórek. Wpisz wartość początkową.",

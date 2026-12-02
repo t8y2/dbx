@@ -2582,6 +2582,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "Cari Unix vaxt nişanı (millisaniyə)",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4 (tiresiz)",
+    generateUuidV7Compact: "UUID v7 (tiresiz)",
     generateIncrementId: "Artan ID",
     generateSnowflakeId: "Snowflake ID",
     generateSequenceDescription: "Seçilmiş {count} xana üçün ardıcıl dəyərlər yaradın. Başlanğıc dəyəri daxil edin.",

@@ -3775,6 +3775,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "Timestamp Unix ปัจจุบัน (มิลลิวินาที)",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4 (ไม่มียัติภังค์)",
+    generateUuidV7Compact: "UUID v7 (ไม่มียัติภังค์)",
     generateIncrementId: "เพิ่มค่า ID",
     generateSnowflakeId: "ID Snowflake",
     generateSequenceDescription: "สร้างค่าต่อเนื่องสำหรับเซลล์ที่เลือก {count} รายการ ป้อนค่าเริ่มต้น",

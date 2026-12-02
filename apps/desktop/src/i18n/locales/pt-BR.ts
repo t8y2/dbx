@@ -3468,6 +3468,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "Timestamp Unix atual (milissegundos)",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4 (sem hífens)",
+    generateUuidV7Compact: "UUID v7 (sem hífens)",
     generateIncrementId: "ID incremental",
     generateSnowflakeId: "ID Snowflake",
     generateSequenceDescription: "Gere valores consecutivos para {count} célula(s) selecionada(s). Informe o valor inicial.",

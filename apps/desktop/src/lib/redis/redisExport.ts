@@ -3,7 +3,7 @@ import { isRedisBlob, redisBlobRawText } from "./redisValuePresentation";
 
 function csvCell(input: unknown): string {
   const value = input === null || input === undefined ? "" : isRedisBlob(input) ? redisBlobRawText(input) : typeof input === "string" ? input : (JSON.stringify(input) ?? "");
-  return '"' + value.replace(/\"/g, '\"\"') + '"';
+  return '"' + value.replace(/"/g, '""') + '"';
 }
 
 function csvRow(values: unknown[]): string {

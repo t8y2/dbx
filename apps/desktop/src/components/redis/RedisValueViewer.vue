@@ -2083,8 +2083,10 @@ function openExportDialog() {
 
 function buildExportFileName(format: "json" | "csv"): string {
   const connName = connectionStore?.getConfig(props.connectionId)?.name?.trim() || props.connectionId;
-  const safeConn = connName.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "_").slice(0, 40) || "redis";
-  const safeKey = (props.keyDisplay || "key").replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "_").slice(0, 60);
+  // eslint-disable-next-line no-control-regex -- control characters are invalid in file names
+  const unsafeFileNameChars = /[<>:"/\\|?*\u0000-\u001f]+/g;
+  const safeConn = connName.replace(unsafeFileNameChars, "_").slice(0, 40) || "redis";
+  const safeKey = (props.keyDisplay || "key").replace(unsafeFileNameChars, "_").slice(0, 60);
   return `${safeConn}-db${props.db}-${safeKey}.${format}`;
 }
 

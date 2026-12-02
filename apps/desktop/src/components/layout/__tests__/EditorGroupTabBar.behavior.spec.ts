@@ -939,9 +939,9 @@ describe("EditorGroupTabBar behavior", () => {
     host.remove();
   });
 
-  it("uses above/below wording for batch close in a vertical tab strip (#16111)", async () => {
+  it.each(["left", "right"] as const)("uses above/below wording for batch close with the tab strip on the %s (#16111)", async (placement) => {
     const store = useQueryStore();
-    useSettingsStore().editorSettings.tabPlacement = "left";
+    useSettingsStore().editorSettings.tabPlacement = placement;
     const firstId = store.createTab("pg-1", "app", "Query 1", "query");
     const secondId = store.createTab("pg-1", "app", "Query 2", "query");
     const { app, host } = mountBar(store.groups[0].id, [firstId, secondId], firstId, pinia);

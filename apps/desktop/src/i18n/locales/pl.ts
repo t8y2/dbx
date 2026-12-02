@@ -4300,6 +4300,8 @@ export default withEnglishFallback({
     closeFixedTab: "Zamknij przypiętą kartę",
     closeLeftTabs: "Zamknij karty po lewej",
     closeRightTabs: "Zamknij karty po prawej",
+    closeTabsAbove: "Zamknij karty powyżej",
+    closeTabsBelow: "Zamknij karty poniżej",
     closeOtherTabs: "Zamknij pozostałe karty",
     closeOtherRegularTabs: "Zamknij pozostałe zwykłe karty",
     closeOtherFixedTabs: "Zamknij pozostałe przypięte karty",

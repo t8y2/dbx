@@ -77,6 +77,8 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
       "closeRightTabs",
       "closeTab",
       "closeTabGroup",
+      "closeTabsAbove",
+      "closeTabsBelow",
       "compactTabTitle",
       "copyName",
       "editTabGroup",

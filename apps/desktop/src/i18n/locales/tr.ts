@@ -3908,6 +3908,8 @@ export default withEnglishFallback({
     closeFixedTab: "Sabit Sekmeyi Kapat",
     closeLeftTabs: "Soldaki Sekmeleri Kapat",
     closeRightTabs: "Sağdaki Sekmeleri Kapat",
+    closeTabsAbove: "Yukarıdaki Sekmeleri Kapat",
+    closeTabsBelow: "Aşağıdaki Sekmeleri Kapat",
     closeOtherTabs: "Diğer Sekmeleri Kapat",
     closeOtherRegularTabs: "Diğer Normal Sekmeleri Kapat",
     closeOtherFixedTabs: "Diğer Sabit Sekmeleri Kapat",

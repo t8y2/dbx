@@ -2546,9 +2546,7 @@ public final class DbxJdbcPlugin {
 
             try {
                 try (Statement stmt = conn.createStatement()) {
-                    if (timeoutSecs >= 0) {
-                        try { stmt.setQueryTimeout(timeoutSecs); } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {}
-                    }
+                    applyQueryTimeout(stmt, timeoutSecs);
                     boolean hasResultSet = stmt.execute(trimStatementSql(sql));
                     if (hasResultSet) {
                         try (ResultSet rs = stmt.getResultSet()) {
@@ -2638,14 +2636,14 @@ public final class DbxJdbcPlugin {
             try (PreparedStatement explain = connection.prepareStatement(
                 "EXPLAIN PLAN SET STATEMENT_ID = '" + statementId + "' FOR " + statementSql
             )) {
-                applyExplainTimeout(explain, timeoutSecs);
+                applyQueryTimeout(explain, timeoutSecs);
                 nullBindExplainParameters(explain, statementSql);
                 explain.execute();
             }
             try (PreparedStatement read = connection.prepareStatement(
                 "SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY('" + displayTable + "', ?, 'TYPICAL +PREDICATE'))"
             )) {
-                applyExplainTimeout(read, timeoutSecs);
+                applyQueryTimeout(read, timeoutSecs);
                 read.setString(1, statementId);
                 try (ResultSet rows = read.executeQuery()) {
                     while (rows.next()) {
@@ -2659,7 +2657,7 @@ public final class DbxJdbcPlugin {
             try (PreparedStatement cleanup = connection.prepareStatement(
                 "DELETE FROM " + displayTable + " WHERE STATEMENT_ID = ?"
             )) {
-                applyExplainTimeout(cleanup, timeoutSecs);
+                applyQueryTimeout(cleanup, timeoutSecs);
                 cleanup.setString(1, statementId);
                 cleanup.executeUpdate();
             } catch (SQLException ignored) {}
@@ -2890,11 +2888,18 @@ public final class DbxJdbcPlugin {
         return end < 0 ? sql.length() - 1 : end + 1;
     }
 
-    private static void applyExplainTimeout(Statement statement, int timeoutSecs) throws SQLException {
-        if (timeoutSecs >= 0) {
-            try {
-                statement.setQueryTimeout(timeoutSecs);
-            } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {}
+    private static void applyQueryTimeout(Statement statement, int timeoutSecs) throws SQLException {
+        if (timeoutSecs < 0) return;
+        try {
+            statement.setQueryTimeout(timeoutSecs);
+        } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
+        } catch (SQLException error) {
+            // Some drivers report an optional JDBC feature through a plain SQLException.
+            String state = error.getSQLState();
+            if (state != null && state.startsWith("0A")) return;
+            String message = error.getMessage();
+            if (message != null && message.toLowerCase(Locale.ROOT).contains("unsupported feature - setquerytimeout()")) return;
+            throw error;
         }
     }
 
@@ -2915,12 +2920,7 @@ public final class DbxJdbcPlugin {
             } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
             }
         }
-        if (timeoutSecs >= 0) {
-            try {
-                statement.setQueryTimeout(timeoutSecs);
-            } catch (SQLFeatureNotSupportedException | UnsupportedOperationException ignored) {
-            }
-        }
+        applyQueryTimeout(statement, timeoutSecs);
     }
 
     private static String trimStatementSql(String sql) {

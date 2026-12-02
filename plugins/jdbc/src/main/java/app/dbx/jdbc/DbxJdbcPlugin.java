@@ -3207,6 +3207,9 @@ public final class DbxJdbcPlugin {
         if (result.isEmpty() && quirks.useCatalogFallbackSql()) {
             addDatabasesFromShowDatabases(conn, result);
         }
+        if (result.isEmpty() && isSqliteUrl(metadata.getURL())) {
+            addDatabasesFromSqlitePragma(conn, result);
+        }
         if (catalogFailure != null && result.isEmpty()) {
             // Only tolerate getCatalogs failures when the SHOW DATABASES fallback recovered them.
             throw catalogFailure;
@@ -3240,6 +3243,26 @@ public final class DbxJdbcPlugin {
             try (ResultSet rs = statement.executeQuery("SHOW DATABASES")) {
                 while (rs.next()) {
                     addDatabase(result, rs.getString(1));
+                }
+            }
+        } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {
+        }
+    }
+
+    private static void addDatabasesFromSqlitePragma(Connection conn, ArrayNode result) {
+        try (Statement statement = conn.createStatement()) {
+            if (statement == null) {
+                // Proxied or broken drivers may return null; let the schemas fallback take over.
+                return;
+            }
+
+            try (ResultSet rs = statement.executeQuery("PRAGMA database_list")) {
+                while (rs.next()) {
+                    // PRAGMA database_list columns:
+                    // 1 = seq
+                    // 2 = name
+                    // 3 = file
+                    addDatabase(result, rs.getString(2));
                 }
             }
         } catch (SQLException | AbstractMethodError | UnsupportedOperationException ignored) {

@@ -3625,6 +3625,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "Текущая Unix-метка (миллисекунды)",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4 (без дефисов)",
+    generateUuidV7Compact: "UUID v7 (без дефисов)",
     generateIncrementId: "Инкрементный ID",
     generateSnowflakeId: "Snowflake ID",
     generateSequenceDescription: "Сгенерировать последовательные значения для {count} выбранных ячеек. Введите начальное значение.",

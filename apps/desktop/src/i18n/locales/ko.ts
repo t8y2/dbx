@@ -3506,6 +3506,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "현재 Unix 타임스탬프(밀리초)",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4 (하이픈 없음)",
+    generateUuidV7Compact: "UUID v7 (하이픈 없음)",
     generateIncrementId: "증가 ID",
     generateSnowflakeId: "Snowflake ID",
     generateSequenceDescription: "선택한 {count}개 셀에 연속 값을 생성합니다. 시작 값을 입력하세요.",

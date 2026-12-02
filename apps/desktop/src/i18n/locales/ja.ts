@@ -3632,6 +3632,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "現在のUnixタイムスタンプ（ミリ秒）",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4（ハイフンなし）",
+    generateUuidV7Compact: "UUID v7（ハイフンなし）",
     generateIncrementId: "連番ID",
     generateSnowflakeId: "Snowflake ID",
     generateSequenceDescription: "選択した{count}セルに連続値を生成します。開始値を入力してください。",

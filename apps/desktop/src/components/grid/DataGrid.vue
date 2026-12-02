@@ -12139,6 +12139,16 @@ function generateSelectionMenuItems(disabled: boolean): ContextMenuItem[] {
       disabled,
     },
     {
+      label: t("grid.generateUuidV4Compact"),
+      action: () => applyGeneratedSelectionValue("uuid-compact"),
+      disabled,
+    },
+    {
+      label: t("grid.generateUuidV7Compact"),
+      action: () => applyGeneratedSelectionValue("uuid-v7-compact"),
+      disabled,
+    },
+    {
       label: t("grid.generateSnowflakeId"),
       action: () => applyGeneratedSelectionValue("snowflake"),
       disabled,
@@ -18545,6 +18555,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       <DropdownMenuItem @click="applyGeneratedDetailValue('timestamp-ms')">{{ t("grid.generateCurrentTimestampMilliseconds") }}</DropdownMenuItem>
                       <DropdownMenuItem @click="applyGeneratedDetailValue('uuid')">{{ t("grid.generateUuidV4") }}</DropdownMenuItem>
                       <DropdownMenuItem @click="applyGeneratedDetailValue('uuid-v7')">{{ t("grid.generateUuidV7") }}</DropdownMenuItem>
+                      <DropdownMenuItem @click="applyGeneratedDetailValue('uuid-compact')">{{ t("grid.generateUuidV4Compact") }}</DropdownMenuItem>
+                      <DropdownMenuItem @click="applyGeneratedDetailValue('uuid-v7-compact')">{{ t("grid.generateUuidV7Compact") }}</DropdownMenuItem>
                       <DropdownMenuItem @click="applyGeneratedDetailValue('snowflake')">{{ t("grid.generateSnowflakeId") }}</DropdownMenuItem>
                       <DropdownMenuItem @click="openGenerateIncrementDialog('detail')">{{ t("grid.generateIncrementId") }}</DropdownMenuItem>
                     </DropdownMenuContent>

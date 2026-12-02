@@ -3975,6 +3975,8 @@ export default {
     generateCurrentTimestampMilliseconds: "Current Unix Timestamp (Milliseconds)",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4 (No Hyphens)",
+    generateUuidV7Compact: "UUID v7 (No Hyphens)",
     generateIncrementId: "Increment ID",
     generateSnowflakeId: "Snowflake ID",
     generateSequenceDescription: "Generate consecutive values for {count} selected cell(s). Enter the start value.",

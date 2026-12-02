@@ -3365,6 +3365,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "目前Unix時間戳（毫秒）",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4（無連字號）",
+    generateUuidV7Compact: "UUID v7（無連字號）",
     generateIncrementId: "遞增 ID",
     generateSnowflakeId: "雪花 ID",
     generateSequenceDescription: "為已選 {count} 個儲存格產生連續值，請輸入起始值。",

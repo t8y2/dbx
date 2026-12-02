@@ -3901,6 +3901,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "当前Unix时间戳（毫秒）",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4（无横杠）",
+    generateUuidV7Compact: "UUID v7（无横杠）",
     generateIncrementId: "递增 ID",
     generateSnowflakeId: "雪花 ID",
     generateSequenceDescription: "为已选 {count} 个单元格生成连续值，请输入起始值。",

@@ -2887,6 +2887,8 @@ export default withEnglishFallback({
     generateCurrentTimestampMilliseconds: "Timestamp Unix Saat Ini (Milidetik)",
     generateUuidV4: "UUID v4",
     generateUuidV7: "UUID v7",
+    generateUuidV4Compact: "UUID v4 (tanpa tanda hubung)",
+    generateUuidV7Compact: "UUID v7 (tanpa tanda hubung)",
     generateIncrementId: "ID Increment",
     generateSnowflakeId: "ID Snowflake",
     generateSequenceDescription: "Hasilkan nilai berurutan untuk {count} sel terpilih. Masukkan nilai awal.",

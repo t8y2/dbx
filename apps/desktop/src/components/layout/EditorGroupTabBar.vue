@@ -222,6 +222,9 @@ function specialPageTabStyle(active: boolean) {
   return { "--app-tab-background": appTabActiveBackground(), boxShadow: appTabActiveIndicator() };
 }
 const isVerticalLayout = computed(() => settingsStore.editorSettings.tabPlacement === "left" || settingsStore.editorSettings.tabPlacement === "right");
+// Vertical strips stack tabs from top to bottom, so "side" wording is wrong (#16111).
+const closeTabsBeforeLabel = computed(() => t(isVerticalLayout.value ? "contextMenu.closeTabsAbove" : "contextMenu.closeLeftTabs"));
+const closeTabsAfterLabel = computed(() => t(isVerticalLayout.value ? "contextMenu.closeTabsBelow" : "contextMenu.closeRightTabs"));
 // Master-detail grouped strip: a rail of semantic groups on its own row, and
 // the strip below rendering only the selected group's tabs (issue #10034).
 // Meaningless without grouping, so it silently falls back to the single row.
@@ -1841,7 +1844,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
           onClose: () => queryStore.closeOtherTabsInGroup(props.groupId, tab.id),
         }),
         createCloseLeftTabMenuItem({
-          label: t("contextMenu.closeLeftTabs"),
+          label: closeTabsBeforeLabel.value,
           disabled: !hasTabsToLeft(tab),
           onClose: () => {
             const tabsToClose = tabsToLeftInDisplayOrder(tab).map((item) => item.id);
@@ -1850,7 +1853,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
           },
         }),
         createCloseRightTabMenuItem({
-          label: t("contextMenu.closeRightTabs"),
+          label: closeTabsAfterLabel.value,
           disabled: !hasTabsToRight(tab),
           onClose: () => {
             const tabsToClose = tabsToRightInDisplayOrder(tab).map((item) => item.id);

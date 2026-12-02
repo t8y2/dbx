@@ -839,7 +839,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         toast(t("grid.sortUnsupported"), 5000);
         return;
       }
-      queryStore.updateSql(tab.id, sortedSql);
+      // 排序只作用于当前结果集，经 resultSortedSql 传给翻页/刷新/导出；
+      // 不得写回编辑器，否则会覆盖 SQL Library 中的多语句脚本（#16040）。
       await queryStore.executeTabSql(tab.id, sortedSql, {
         ...activeQueryTargetOptions(tab),
         ...refreshActiveResultRunOptions(tab),

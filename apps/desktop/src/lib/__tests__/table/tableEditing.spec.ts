@@ -172,6 +172,20 @@ describe("tableEditing", () => {
     expect(editableRowIdentifierColumns("postgres", columns, [index(["missing"])])).toEqual([]);
   });
 
+  it("uses the complete StarRocks DDL primary key despite incomplete column flags", () => {
+    const primary = { ...index(["id", "partition_day"]), name: "PRIMARY", index_type: "PRIMARY KEY", is_primary: true };
+    const columns = [column("id", true), column("partition_day"), column("name")];
+    expect(editableRowIdentifierColumns("starrocks", columns, [primary], "TABLE")).toEqual(["id", "partition_day"]);
+    expect(
+      editableRowIdentifierColumns(
+        "starrocks",
+        columns.filter((col) => col.name !== "partition_day"),
+        [primary],
+        "TABLE",
+      ),
+    ).toEqual([]);
+  });
+
   it("recognizes Doris/StarRocks composite unique keys with nullable columns as row identifier", () => {
     // In Doris/StarRocks, UNIQUE KEY columns default to nullable in DDL
     const columns = [column("id"), column("data_type"), column("name")];

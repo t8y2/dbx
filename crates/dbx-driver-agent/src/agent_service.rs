@@ -3179,14 +3179,19 @@ fn validate_tar_zstd_package_entries(
 fn open_offline_zip(zip_path: &Path) -> Result<zip::ZipArchive<std::fs::File>, String> {
     let file = std::fs::File::open(zip_path)
         .map_err(|e| format!("Failed to open ZIP file {}: {}", zip_path.display(), describe_error(&e)))?;
-    let size = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
-    zip::ZipArchive::new(file).map_err(|e| {
-        format!(
-            "Invalid ZIP file {} ({size} bytes): {}. The package is most likely truncated or corrupted \
-             while being copied; export it again and check that the copied file size matches the original.",
-            zip_path.display(),
-            describe_error(&e)
-        )
+    // Only the file name is reported: the directory is a private per-user or
+    // server-side temporary location that means nothing to the person reading it.
+    let file_name = zip_path.file_name().map(|name| name.to_string_lossy().to_string()).unwrap_or_default();
+    let size = file.metadata().ok().map(|metadata| metadata.len());
+    zip::ZipArchive::new(file).map_err(|error| match &error {
+        zip::result::ZipError::InvalidArchive(detail) => {
+            let size = size.map(|size| format!(" ({size} bytes)")).unwrap_or_default();
+            format!(
+                "Invalid ZIP file {file_name}{size}: {detail}. The package is most likely truncated or corrupted \
+                 while being copied; export it again and check that the copied file size matches the original."
+            )
+        }
+        _ => format!("Invalid ZIP file {file_name}: {}", describe_error(&error)),
     })
 }
 

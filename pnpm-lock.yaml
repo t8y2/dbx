@@ -384,7 +384,16 @@ importers:
 
   packages/plugin-cli:
     optionalDependencies:
+      '@dbx-app/plugin-cli-darwin-arm64':
+        specifier: 0.1.11
+        version: 0.1.11
+      '@dbx-app/plugin-cli-darwin-x64':
+        specifier: 0.1.11
+        version: 0.1.11
       '@dbx-app/plugin-cli-linux-arm64-gnu':
+        specifier: 0.1.11
+        version: 0.1.11
+      '@dbx-app/plugin-cli-linux-x64-gnu':
         specifier: 0.1.11
         version: 0.1.11
       '@dbx-app/plugin-cli-win32-arm64':
@@ -532,9 +541,28 @@ packages:
   '@codemirror/view@6.43.0':
     resolution: {integrity: sha512-V7ZCLQO3Jus9hzh2jVCCPW3mO4IBMr43O37PqSUYautJSnnJF41YlgLw21x0fLJTYvJ+Vkm6Gp+qKGH9pltgXA==}
 
+  '@dbx-app/plugin-cli-darwin-arm64@0.1.11':
+    resolution: {integrity: sha512-QfzGnXgWvcs77NiWvxu1swUv/nRbvA96dLGo1LsdFrxKppZx27pSvawrD9KLTVnnxqEeEt2lEh/IHzCw/kQN3A==}
+    cpu: [arm64]
+    os: [darwin]
+    hasBin: true
+
+  '@dbx-app/plugin-cli-darwin-x64@0.1.11':
+    resolution: {integrity: sha512-MEhtlzGjOn43q8IbKTPdXYu5/R4unRboi0M8QqIpRMZ+wx7oD2Gcm/GIw2yzROyxYRRzf6XhtwdspFRAg5mkwQ==}
+    cpu: [x64]
+    os: [darwin]
+    hasBin: true
+
   '@dbx-app/plugin-cli-linux-arm64-gnu@0.1.11':
     resolution: {integrity: sha512-trAl7ypAGZb1L9d1FcY2oE83GWY/5Hk8qXGN+8rKoWlkc5ui50Sn+A5eQ6qSFNMADA3+/KlGp1e26538LGUMMQ==}
     cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+    hasBin: true
+
+  '@dbx-app/plugin-cli-linux-x64-gnu@0.1.11':
+    resolution: {integrity: sha512-+41pjZnYggz5PzkV7i3oy9szRScdx8ZAT673wDRqX3B9wCH7e7oOjj9bPSCwRNKM1ys0VRvFz7czqoNv632sxA==}
+    cpu: [x64]
     os: [linux]
     libc: [glibc]
     hasBin: true
@@ -4115,7 +4143,16 @@ snapshots:
       style-mod: 4.1.4
       w3c-keyname: 2.2.8
 
+  '@dbx-app/plugin-cli-darwin-arm64@0.1.11':
+    optional: true
+
+  '@dbx-app/plugin-cli-darwin-x64@0.1.11':
+    optional: true
+
   '@dbx-app/plugin-cli-linux-arm64-gnu@0.1.11':
+    optional: true
+
+  '@dbx-app/plugin-cli-linux-x64-gnu@0.1.11':
     optional: true
 
   '@dbx-app/plugin-cli-win32-arm64@0.1.11':

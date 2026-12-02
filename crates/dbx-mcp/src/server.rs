@@ -4522,9 +4522,9 @@ impl DbxMcpServer {
             Ok(tables) => tables,
             Err(error) => return tool_error("SCHEMA_SEARCH_ERROR", error),
         };
-        if let Some(requested) = request.tables.as_ref() {
-            let names = requested.iter().map(String::as_str).collect::<HashSet<_>>();
-            tables.retain(|table| names.contains(table.name.as_str()));
+        if let Some(requested) = request.tables.as_ref().filter(|items| !items.is_empty()) {
+            let names = requested.iter().map(|name| name.to_ascii_lowercase()).collect::<HashSet<_>>();
+            tables.retain(|table| names.contains(&table.name.to_ascii_lowercase()));
         }
         tables.sort_unstable_by(|left, right| left.name.cmp(&right.name));
 
@@ -4549,12 +4549,7 @@ impl DbxMcpServer {
             }
             let columns = match self.backend.get_columns(connection, &database, &schema, &table.name).await {
                 Ok(columns) => columns,
-                Err(error) => {
-                    return tool_error(
-                        "SCHEMA_SEARCH_ERROR",
-                        format!("Could not read columns for {:?}: {error}", table.name),
-                    )
-                }
+                Err(_) => continue,
             };
             for column in columns {
                 append_schema_search_matches(

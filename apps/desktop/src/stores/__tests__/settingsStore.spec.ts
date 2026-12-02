@@ -1033,6 +1033,17 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ globalQueryTimeoutSecs: 3601 }).globalQueryTimeoutSecs).toBe(3600);
     expect(normalizeEditorSettings({ connectTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).connectTimeoutInheritConnectionIds).toEqual(["one", "two"]);
     expect(normalizeEditorSettings({ queryTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).queryTimeoutInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({}).globalWriteTimeoutSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalWriteTimeoutSecs: -1 }).globalWriteTimeoutSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalWriteTimeoutSecs: 3601 }).globalWriteTimeoutSecs).toBe(3600);
+    expect(normalizeEditorSettings({}).globalIdleDisconnectSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalIdleDisconnectSecs: 90_000 }).globalIdleDisconnectSecs).toBe(86400);
+    expect(normalizeEditorSettings({}).globalKeepaliveIntervalSecs).toBe(30);
+    expect(normalizeEditorSettings({ globalKeepaliveIntervalSecs: 0 }).globalKeepaliveIntervalSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalKeepaliveIntervalSecs: 9999 }).globalKeepaliveIntervalSecs).toBe(3600);
+    expect(normalizeEditorSettings({ writeTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).writeTimeoutInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({ idleDisconnectInheritConnectionIds: ["one", "one", " ", "two"] }).idleDisconnectInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({ keepaliveIntervalInheritConnectionIds: ["one", "one", " ", "two"] }).keepaliveIntervalInheritConnectionIds).toEqual(["one", "two"]);
     expect(normalizeEditorSettings({}).timeoutInheritanceMigrationVersion).toBe(0);
     expect(normalizeEditorSettings({ queryTimeoutInheritanceMigrationVersion: 1 } as any).timeoutInheritanceMigrationVersion).toBe(1);
     expect(normalizeEditorSettings({ timeoutInheritanceMigrationVersion: 2 }).timeoutInheritanceMigrationVersion).toBe(2);

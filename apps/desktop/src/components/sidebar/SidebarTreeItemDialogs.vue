@@ -150,6 +150,11 @@ const {
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
   confirmCloneMongoCollection,
+  showCreateMongoCollectionDialog,
+  createMongoCollectionName,
+  createMongoCollectionError,
+  createMongoCollectionLoading,
+  confirmCreateMongoCollection,
   showCreateMongoIndexDialog,
   showCreateMeilisearchIndexDialog,
   meilisearchCreateIndexUid,
@@ -226,6 +231,10 @@ function preventDeleteGroupDialogDismiss(event: Event) {
   if (deletingConnectionGroups.value) event.preventDefault();
 }
 
+function preventCreateMongoCollectionDialogDismiss(event: Event) {
+  if (createMongoCollectionLoading.value) event.preventDefault();
+}
+
 const mongoIndexCollectionName = computed(() => node.value.tableName || node.value.label);
 
 function mongoIndexTypeLabel(type: string): string {
@@ -252,6 +261,7 @@ watch(
     showDeleteNacosNamespaceConfirm,
     showRenameMongoCollectionDialog,
     showCloneMongoCollectionDialog,
+    showCreateMongoCollectionDialog,
     showCreateMongoIndexDialog,
     showCreateMeilisearchIndexDialog,
     showMongoIndexManagerDialog,
@@ -430,6 +440,23 @@ watch(
         <Button :disabled="cloneMongoCollectionLoading || !cloneMongoCollectionName || cloneMongoCollectionName === node.label" @click="confirmCloneMongoCollection">
           <Loader2 v-if="cloneMongoCollectionLoading" class="mr-2 h-4 w-4 animate-spin" />
           {{ t("dangerDialog.confirm") }}
+        </Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
+
+  <Dialog v-model:open="showCreateMongoCollectionDialog">
+    <DialogContent class="sm:max-w-[400px]" :show-close-button="!createMongoCollectionLoading" @escape-key-down="preventCreateMongoCollectionDialogDismiss" @interact-outside="preventCreateMongoCollectionDialogDismiss">
+      <DialogHeader>
+        <DialogTitle>{{ t("contextMenu.createCollection") }}</DialogTitle>
+      </DialogHeader>
+      <Input v-model="createMongoCollectionName" :placeholder="t('contextMenu.createCollectionNamePlaceholder')" :disabled="createMongoCollectionLoading" @keydown.enter.prevent="confirmCreateMongoCollection" />
+      <p v-if="createMongoCollectionError" class="min-w-0 max-w-full overflow-x-auto text-sm text-destructive">{{ createMongoCollectionError }}</p>
+      <DialogFooter>
+        <Button variant="outline" :disabled="createMongoCollectionLoading" @click="showCreateMongoCollectionDialog = false">{{ t("dangerDialog.cancel") }}</Button>
+        <Button :disabled="createMongoCollectionLoading || !createMongoCollectionName" @click="confirmCreateMongoCollection">
+          <Loader2 v-if="createMongoCollectionLoading" class="mr-2 h-4 w-4 animate-spin" />
+          {{ t("contextMenu.createCollection") }}
         </Button>
       </DialogFooter>
     </DialogContent>

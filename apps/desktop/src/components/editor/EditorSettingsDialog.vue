@@ -10,7 +10,7 @@ import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useI18n } from "vue-i18n";
 import SidebarActivationSettings from "@/components/editor/SidebarActivationSettings.vue";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { MAX_CONNECT_TIMEOUT_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
+import { MAX_CONNECT_TIMEOUT_SECS, MAX_IDLE_DISCONNECT_SECS, MAX_KEEPALIVE_INTERVAL_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -808,6 +808,9 @@ const editKeepExplicitTransactionInAutoCommit = ref(settingsStore.editorSettings
 // 全局连接/查询超时（秒）：与连接编辑对话框「全局」档共用同一落盘字段，查询超时 0 表示不限制（#13233）。
 const editGlobalConnectTimeoutSecs = ref(settingsStore.editorSettings.globalConnectTimeoutSecs);
 const editGlobalQueryTimeoutSecs = ref(settingsStore.editorSettings.globalQueryTimeoutSecs);
+const editGlobalWriteTimeoutSecs = ref(settingsStore.editorSettings.globalWriteTimeoutSecs);
+const editGlobalIdleDisconnectSecs = ref(settingsStore.editorSettings.globalIdleDisconnectSecs);
+const editGlobalKeepaliveIntervalSecs = ref(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
 const editShortcuts = ref(normalizeShortcutSettings(settingsStore.editorSettings.shortcuts));
 function translateWithExecuteShortcut(key: string): string {
   return t(key, { shortcut: formatShortcutDisplay(editShortcuts.value.executeSql) });
@@ -827,6 +830,7 @@ const editPreferredTableAlias = ref(settingsStore.editorSettings.preferredTableA
 const preferredTableAliasInvalid = computed(() => Boolean(editPreferredTableAlias.value.trim()) && !normalizePreferredTableAlias(editPreferredTableAlias.value));
 const editQualifyColumnCompletions = ref(settingsStore.editorSettings.qualifyColumnCompletions);
 const editBatchColumnSelectionIncludeComments = ref(settingsStore.editorSettings.batchColumnSelectionIncludeComments);
+const editBatchColumnSelectionEnabled = ref(settingsStore.editorSettings.batchColumnSelectionEnabled);
 const editTableCompletionSchemaQualification = ref<SqlTableCompletionSchemaQualification>(settingsStore.editorSettings.tableCompletionSchemaQualification);
 const tableCompletionSchemaQualificationDescription = computed(() => {
   const key = {
@@ -1387,6 +1391,9 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     keepExplicitTransactionInAutoCommit: editKeepExplicitTransactionInAutoCommit.value,
     globalConnectTimeoutSecs: editGlobalConnectTimeoutSecs.value,
     globalQueryTimeoutSecs: editGlobalQueryTimeoutSecs.value,
+    globalWriteTimeoutSecs: editGlobalWriteTimeoutSecs.value,
+    globalIdleDisconnectSecs: editGlobalIdleDisconnectSecs.value,
+    globalKeepaliveIntervalSecs: editGlobalKeepaliveIntervalSecs.value,
     executeAllOnBlankLine: editExecuteAllOnBlankLine.value,
     showExecutionTargetPicker: editShowExecutionTargetPicker.value,
     showStatementRunButtons: editShowStatementRunButtons.value,
@@ -1399,6 +1406,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     preferredTableAlias: editPreferredTableAlias.value.trim(),
     qualifyColumnCompletions: editQualifyColumnCompletions.value,
     batchColumnSelectionIncludeComments: editBatchColumnSelectionIncludeComments.value,
+    batchColumnSelectionEnabled: editBatchColumnSelectionEnabled.value,
     tableCompletionSchemaQualification: editTableCompletionSchemaQualification.value,
     insertSpaceAfterCompletion: editInsertSpaceAfterCompletion.value,
     sqlServerSpaceConfirmsCompletion: editSqlServerSpaceConfirmsCompletion.value,
@@ -2244,6 +2252,9 @@ function syncEditorSettingsDraftFromStore() {
   editKeepExplicitTransactionInAutoCommit.value = settingsStore.editorSettings.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
   editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+  editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+  editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+  editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
   editExecuteAllOnBlankLine.value = settingsStore.editorSettings.executeAllOnBlankLine;
   editShowExecutionTargetPicker.value = settingsStore.editorSettings.showExecutionTargetPicker;
   editShowStatementRunButtons.value = settingsStore.editorSettings.showStatementRunButtons;
@@ -2256,6 +2267,7 @@ function syncEditorSettingsDraftFromStore() {
   editPreferredTableAlias.value = settingsStore.editorSettings.preferredTableAlias;
   editQualifyColumnCompletions.value = settingsStore.editorSettings.qualifyColumnCompletions;
   editBatchColumnSelectionIncludeComments.value = settingsStore.editorSettings.batchColumnSelectionIncludeComments;
+  editBatchColumnSelectionEnabled.value = settingsStore.editorSettings.batchColumnSelectionEnabled;
   editTableCompletionSchemaQualification.value = settingsStore.editorSettings.tableCompletionSchemaQualification;
   editInsertSpaceAfterCompletion.value = settingsStore.editorSettings.insertSpaceAfterCompletion;
   editSqlServerSpaceConfirmsCompletion.value = settingsStore.editorSettings.sqlServerSpaceConfirmsCompletion;
@@ -2461,6 +2473,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   preferredTableAlias: editPreferredTableAlias,
   qualifyColumnCompletions: editQualifyColumnCompletions,
   batchColumnSelectionIncludeComments: editBatchColumnSelectionIncludeComments,
+  batchColumnSelectionEnabled: editBatchColumnSelectionEnabled,
   tableCompletionSchemaQualification: editTableCompletionSchemaQualification,
   insertSpaceAfterCompletion: editInsertSpaceAfterCompletion,
   sqlServerSpaceConfirmsCompletion: editSqlServerSpaceConfirmsCompletion,
@@ -2631,6 +2644,9 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   keepExplicitTransactionInAutoCommit: editKeepExplicitTransactionInAutoCommit,
   globalConnectTimeoutSecs: editGlobalConnectTimeoutSecs,
   globalQueryTimeoutSecs: editGlobalQueryTimeoutSecs,
+  globalWriteTimeoutSecs: editGlobalWriteTimeoutSecs,
+  globalIdleDisconnectSecs: editGlobalIdleDisconnectSecs,
+  globalKeepaliveIntervalSecs: editGlobalKeepaliveIntervalSecs,
   tableColumnTemplateFields: editTableColumnTemplateRows,
   modelGenerationTemplates: editModelGenerationTemplates,
 };
@@ -2993,6 +3009,26 @@ async function persistSettings() {
     // 全局超时同样会被落盘口径截断（连接 1~300、查询 0~3600），回填避免输入框残留越界值（#13233）。
     editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
     editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
+    // Propagate changed globals onto connections that inherit them, matching
+    // ConnectionDialog.persistGlobalTimeoutDrafts.
+    if (
+      editorSettingsPatch.globalConnectTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalQueryTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalWriteTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalIdleDisconnectSecs !== undefined ||
+      editorSettingsPatch.globalKeepaliveIntervalSecs !== undefined
+    ) {
+      await connectionStore.applyGlobalTimeouts({
+        connectTimeoutSecs: editorSettingsPatch.globalConnectTimeoutSecs,
+        queryTimeoutSecs: editorSettingsPatch.globalQueryTimeoutSecs,
+        writeTimeoutSecs: editorSettingsPatch.globalWriteTimeoutSecs,
+        idleDisconnectSecs: editorSettingsPatch.globalIdleDisconnectSecs,
+        keepaliveIntervalSecs: editorSettingsPatch.globalKeepaliveIntervalSecs,
+      });
+    }
   }
   if (pendingBackgroundImageCleanup) {
     const cleanupPath = pendingBackgroundImageCleanup;
@@ -3099,6 +3135,9 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
     editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
     editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
     editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
     editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
     editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
@@ -3111,6 +3150,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
     editQualifyColumnCompletions.value = DEFAULT_EDITOR_SETTINGS.qualifyColumnCompletions;
     editBatchColumnSelectionIncludeComments.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionIncludeComments;
+    editBatchColumnSelectionEnabled.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled;
     editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
     editInsertSpaceAfterCompletion.value = DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion;
     editSqlServerSpaceConfirmsCompletion.value = DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion;
@@ -3328,6 +3368,9 @@ function resetAllDefaults() {
   editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
   editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
+  editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
+  editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
+  editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
   editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
   editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
   editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
@@ -3340,6 +3383,7 @@ function resetAllDefaults() {
   editPreferredTableAlias.value = DEFAULT_EDITOR_SETTINGS.preferredTableAlias;
   editQualifyColumnCompletions.value = DEFAULT_EDITOR_SETTINGS.qualifyColumnCompletions;
   editBatchColumnSelectionIncludeComments.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionIncludeComments;
+  editBatchColumnSelectionEnabled.value = DEFAULT_EDITOR_SETTINGS.batchColumnSelectionEnabled;
   editTableCompletionSchemaQualification.value = DEFAULT_EDITOR_SETTINGS.tableCompletionSchemaQualification;
   editInsertSpaceAfterCompletion.value = DEFAULT_EDITOR_SETTINGS.insertSpaceAfterCompletion;
   editSqlServerSpaceConfirmsCompletion.value = DEFAULT_EDITOR_SETTINGS.sqlServerSpaceConfirmsCompletion;
@@ -9046,6 +9090,36 @@ onUnmounted(() => {
                   </div>
                   <Input id="editor-global-query-timeout" v-model.number="editGlobalQueryTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
                 </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-write-timeout>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-write-timeout">{{ t("connection.writeTimeout") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalWriteTimeoutHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-write-timeout" v-model.number="editGlobalWriteTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-idle-disconnect>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-idle-disconnect">{{ t("connection.idleDisconnect") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalIdleDisconnectHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-idle-disconnect" v-model.number="editGlobalIdleDisconnectSecs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-keepalive-interval>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-keepalive-interval">{{ t("connection.keepaliveInterval") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalKeepaliveIntervalHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-keepalive-interval" v-model.number="editGlobalKeepaliveIntervalSecs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
               </div>
 
               <Separator />
@@ -9225,6 +9299,14 @@ onUnmounted(() => {
                     <p class="text-xs text-muted-foreground">{{ t("settings.qualifyColumnCompletionsDescription") }}</p>
                   </div>
                   <Switch id="editor-qualify-column-completions" v-model="editQualifyColumnCompletions" class="mt-0.5" />
+                </div>
+
+                <div data-settings-search-id="editor-batch-column-selection" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <div class="space-y-1">
+                    <Label for="editor-batch-column-selection-enabled">{{ t("settings.batchColumnSelectionEnabled") }}</Label>
+                    <p class="text-xs text-muted-foreground">{{ t("settings.batchColumnSelectionEnabledDescription") }}</p>
+                  </div>
+                  <Switch id="editor-batch-column-selection-enabled" v-model="editBatchColumnSelectionEnabled" class="mt-0.5" />
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -15248,14 +15330,14 @@ LIMIT 100;</pre>
     <!-- AI Config Delete Confirmation -->
     <DangerConfirmDialog v-model:open="aiDeleteConfirmOpen" :title="t('ai.deleteConfigTitle')" :message="t('ai.deleteConfigConfirm')" :confirm-label="t('common.delete')" @confirm="aiConfirmDeleteConfig" />
     <Dialog :open="aiImportDialogOpen" @update:open="(open) => !open && closeAiImportDialog()">
-      <DialogContent class="max-h-[min(82vh,760px)] sm:max-w-[680px]">
-        <DialogHeader>
+      <DialogContent class="flex max-h-[min(82vh,760px)] flex-col sm:max-w-[680px]">
+        <DialogHeader class="shrink-0">
           <DialogTitle>{{ t("ai.aiImportSelectTitle", { source: aiImportMeta?.sourceName ?? "" }) }}</DialogTitle>
           <p class="text-sm text-muted-foreground">{{ t("ai.aiImportSelectDescription") }}</p>
           <p class="text-xs text-muted-foreground">{{ t("ai.aiImportSourceContentsNote") }}</p>
           <p v-if="aiImportMeta?.sourceName === 'Magpie'" class="text-xs text-muted-foreground">{{ t("ai.aiImportMagpieDefaultModelNote") }}</p>
         </DialogHeader>
-        <div class="flex items-center justify-between gap-3 border-b pb-3">
+        <div class="flex shrink-0 items-center justify-between gap-3 border-b pb-3">
           <div class="flex items-center gap-2">
             <Button type="button" variant="outline" size="sm" :disabled="aiImportRefreshing || aiImportSaving" @click="refreshAiImportSources">
               <RefreshCw class="mr-1.5 h-3.5 w-3.5" :class="{ 'animate-spin': aiImportRefreshing }" />
@@ -15267,10 +15349,10 @@ LIMIT 100;</pre>
           </div>
           <span class="text-xs text-muted-foreground">{{ t("ai.aiImportSelectedCount", { count: aiImportSelectedCount }) }}</span>
         </div>
-        <div v-if="aiImportDrafts.length === 0 && aiImportSkipped.length === 0" class="py-8 text-center text-sm text-muted-foreground">
+        <div v-if="aiImportDrafts.length === 0 && aiImportSkipped.length === 0" class="min-h-0 overflow-y-auto py-8 text-center text-sm text-muted-foreground">
           {{ t("ai.aiImportNoEntries") }}
         </div>
-        <div v-else class="max-h-[48vh] space-y-2 overflow-y-auto pr-1">
+        <div v-else class="min-h-0 space-y-2 overflow-y-auto pr-1">
           <div
             v-for="draft in aiImportDrafts"
             :key="draft.config.id"
@@ -15321,7 +15403,7 @@ LIMIT 100;</pre>
             </div>
           </div>
         </div>
-        <DialogFooter>
+        <DialogFooter class="shrink-0">
           <Button type="button" variant="outline" :disabled="aiImportSaving || aiImportRefreshing" @click="closeAiImportDialog">{{ t("common.cancel") }}</Button>
           <Button type="button" :disabled="aiImportSaving || aiImportRefreshing || aiImportSelectedCount === 0" @click="confirmAiImportSelection">
             <Loader2 v-if="aiImportSaving" class="mr-1.5 h-3.5 w-3.5 animate-spin" />

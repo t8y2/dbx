@@ -278,7 +278,7 @@ import { completeOracleInvalidObjectCompile, type OracleInvalidObjectCompileScop
 import { oracleCompileUnsupportedReason, oracleInvalidObjectSourceKind } from "@/lib/database/oracleInvalidObjects";
 import { eventEditorInstanceKey, resolveInitialEventEditorRequest } from "@/lib/table/eventEditorRequest";
 import { createLocateTabMenuItem } from "@/lib/tabs/tabMenu";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 
 type ObjectFilter = ObjectBrowserFilter;
 type ObjectBrowserColumnKey = "select" | "name" | "type" | "engine" | "estimatedRows" | "totalBytes" | "autoIncrement" | "characterSet" | "collation" | "created_at" | "updated_at" | "comment";
@@ -1066,6 +1066,25 @@ const isListView = computed(() => viewMode.value === "list");
 const isGridView = computed(() => viewMode.value === "grid");
 const isCompactView = computed(() => viewMode.value === "compact");
 const compactCardWidth = computed(() => normalizeObjectBrowserCompactWidth(settingsStore.editorSettings.objectBrowserCompactWidth));
+const objectToolbarOverflowRef = ref<HTMLElement>();
+let openObjectColumnConfigAfterOverflow = false;
+
+function onObjectToolbarOverflowCloseAutoFocus(event: Event) {
+  if (!openObjectColumnConfigAfterOverflow) return;
+  openObjectColumnConfigAfterOverflow = false;
+  if (!isListView.value || isEventEditor.value) return;
+  // Let the menu finish closing before transferring focus to the popover.
+  event.preventDefault();
+  objectColumnConfigOpen.value = true;
+}
+
+function onObjectColumnConfigEscape() {
+  if (showToolbarOverflow.value) void nextTick(() => objectToolbarOverflowRef.value?.querySelector("button")?.focus());
+}
+
+watch([isListView, isEventEditor], ([listView, eventEditor]) => {
+  if (!listView || eventEditor) objectColumnConfigOpen.value = false;
+});
 
 function setCompactCardWidth(width: ObjectBrowserCompactWidth) {
   settingsStore.updateEditorSettings({ objectBrowserCompactWidth: width });
@@ -7146,6 +7165,49 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           <option v-for="width in OBJECT_BROWSER_COMPACT_WIDTHS" :key="width" :value="width" class="bg-background text-foreground">{{ width }}px</option>
         </select>
       </div>
+      <Popover v-if="isListView" v-model:open="objectColumnConfigOpen">
+        <PopoverTrigger v-if="!showToolbarOverflow" as-child>
+          <Button type="button" variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-muted-foreground" :title="t('objects.configureColumns')" :aria-label="t('objects.configureColumns')">
+            <Settings2 class="h-3.5 w-3.5" />
+          </Button>
+        </PopoverTrigger>
+        <PopoverAnchor v-else-if="objectToolbarOverflowRef" as="span" class="hidden" :reference="objectToolbarOverflowRef" />
+        <PopoverContent align="end" class="w-64 p-1" :aria-label="t('objects.configureColumns')" @escape-key-down="onObjectColumnConfigEscape">
+          <div class="px-2 py-1.5 text-xs font-medium text-foreground">{{ t("objects.configureColumns") }}</div>
+          <div ref="objectColumnListRef">
+            <div v-for="column in objectColumnDefinitions" :key="column.key" :data-object-column-key="column.key" class="relative flex select-none items-center gap-1" :class="{ 'opacity-40': objectColumnDrag?.active && objectColumnDrag.key === column.key }">
+              <span v-if="objectColumnDropTarget?.key === column.key" class="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-primary" :class="objectColumnDropTarget.after ? 'bottom-0' : 'top-0'" />
+              <button type="button" class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent" :disabled="column.key === 'name'" @click="toggleObjectColumnVisibility(column.key)">
+                <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border" :class="isObjectColumnVisible(column.key) ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-transparent'"><Check class="h-3 w-3 stroke-[3]" /></span>
+                <span class="truncate">{{ column.label }}</span>
+              </button>
+              <button
+                type="button"
+                class="flex h-7 w-7 shrink-0 touch-none items-center justify-center rounded text-muted-foreground hover:bg-accent"
+                :class="objectColumnDrag?.active ? 'cursor-grabbing' : 'cursor-grab'"
+                :title="t('objects.columnReorder', { column: column.label })"
+                :aria-label="t('objects.columnReorder', { column: column.label })"
+                @pointerdown.stop.prevent="startObjectColumnDrag($event, column.key)"
+                @pointermove.stop="updateObjectColumnDrag"
+                @pointerup.stop.prevent="finishObjectColumnDrag"
+                @pointercancel="cancelObjectColumnDrag"
+                @lostpointercapture="cancelObjectColumnDrag"
+                @keydown.esc="cancelObjectColumnDrag"
+                @keydown.up.stop.prevent="moveObjectColumn(column.key, -1)"
+                @keydown.down.stop.prevent="moveObjectColumn(column.key, 1)"
+                @click.stop
+              >
+                <GripVertical class="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+          <div class="mt-1 flex justify-end border-t pt-1">
+            <Button type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="objectColumnOrder.length === 0" @click="resetObjectColumnOrder">
+              {{ t("grid.resetColumnOrder") }}
+            </Button>
+          </div>
+        </PopoverContent>
+      </Popover>
       <Button v-if="showInlineCheckboxToggle && supportsBatchTableActions" variant="ghost" size="icon" class="h-7 w-7" :class="{ 'text-primary': settingsStore.editorSettings.objectBrowserShowCheckbox }" :title="t('objects.toggleCheckbox')" @click="toggleCheckboxColumn">
         <CheckSquare v-if="settingsStore.editorSettings.objectBrowserShowCheckbox" class="h-3.5 w-3.5" />
         <Square v-else class="h-3.5 w-3.5" />
@@ -7199,61 +7261,70 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
-      <ToolbarOverflowMenu v-if="showToolbarOverflow" :label="t('toolbar.moreActions')" button-class="h-7 w-7">
-        <DropdownMenuSub v-if="!usesServerObjectPaging">
-          <DropdownMenuSubTrigger>
-            <ArrowDown class="h-3.5 w-3.5" />
-            {{ t("objects.sortBy") }}
-          </DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            <DropdownMenuItem v-for="key in sortKeyOptions" :key="key" @select="onSortKeyChange(key)">
-              <Check v-if="sortKey === key" class="h-3.5 w-3.5" />
-              {{ sortKeyLabel(key) }}
-            </DropdownMenuItem>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        <DropdownMenuItem v-if="!usesServerObjectPaging" @select="sortDirection = sortDirection === 'asc' ? 'desc' : 'asc'">
-          <ArrowUp v-if="sortDirection === 'asc'" class="h-3.5 w-3.5" />
-          <ArrowDown v-else class="h-3.5 w-3.5" />
-          {{ sortDirection === "asc" ? t("objects.sortDesc") : t("objects.sortAsc") }}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem @select="setViewMode('list')">
-          <List class="h-3.5 w-3.5" />
-          {{ t("objects.viewList") }}
-        </DropdownMenuItem>
-        <DropdownMenuItem @select="setViewMode('grid')">
-          <LayoutGrid class="h-3.5 w-3.5" />
-          {{ t("objects.viewGrid") }}
-        </DropdownMenuItem>
-        <DropdownMenuItem @select="setViewMode('compact')">
-          <Grid3X3 class="h-3.5 w-3.5" />
-          {{ t("objects.viewCompact") }}
-        </DropdownMenuItem>
-        <DropdownMenuSub v-if="isCompactView">
-          <DropdownMenuSubTrigger>{{ t("objects.compactCardWidth") }}</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            <DropdownMenuItem v-for="width in OBJECT_BROWSER_COMPACT_WIDTHS" :key="width" @select="setCompactCardWidth(width)">
-              <Check v-if="compactCardWidth === width" class="h-3.5 w-3.5" />
-              {{ width }}px
-            </DropdownMenuItem>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        <DropdownMenuCheckboxItem v-if="supportsBatchTableActions" :model-value="settingsStore.editorSettings.objectBrowserShowCheckbox" @select.prevent @update:model-value="toggleCheckboxColumn()">{{ t("objects.toggleCheckbox") }}</DropdownMenuCheckboxItem>
-        <DropdownMenuItem @select="toggleSidePanel">
-          <PanelRight class="h-3.5 w-3.5" />
-          {{ isSidePanelOpen ? t("objects.closeDetailPanel") : t("objects.openDetailPanel") }}
-        </DropdownMenuItem>
-        <DropdownMenuCheckboxItem :model-value="settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel !== false" @select.prevent @update:model-value="toggleAutoOpenDetailPanel()">{{ t("objects.autoOpenDetailPanel") }}</DropdownMenuCheckboxItem>
-        <template v-if="showObjectFilter && toolbarTier >= 2">
+      <div v-if="showToolbarOverflow" ref="objectToolbarOverflowRef" class="shrink-0">
+        <ToolbarOverflowMenu :label="t('toolbar.moreActions')" button-class="h-7 w-7" @close-auto-focus="onObjectToolbarOverflowCloseAutoFocus">
+          <DropdownMenuSub v-if="!usesServerObjectPaging">
+            <DropdownMenuSubTrigger>
+              <ArrowDown class="h-3.5 w-3.5" />
+              {{ t("objects.sortBy") }}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuItem v-for="key in sortKeyOptions" :key="key" @select="onSortKeyChange(key)">
+                <Check v-if="sortKey === key" class="h-3.5 w-3.5" />
+                {{ sortKeyLabel(key) }}
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuItem v-if="!usesServerObjectPaging" @select="sortDirection = sortDirection === 'asc' ? 'desc' : 'asc'">
+            <ArrowUp v-if="sortDirection === 'asc'" class="h-3.5 w-3.5" />
+            <ArrowDown v-else class="h-3.5 w-3.5" />
+            {{ sortDirection === "asc" ? t("objects.sortDesc") : t("objects.sortAsc") }}
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
-          <DropdownMenuCheckboxItem v-for="filter in objectFilters" :key="filter" :model-value="displayedObjectFilter === filter" @select.prevent @update:model-value="selectObjectFilter(filter)">{{ filterLabel(filter) }} </DropdownMenuCheckboxItem>
-        </template>
-        <template v-else-if="singleKindFilter && toolbarTier >= 2">
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel data-object-filter-count>{{ filterLabel(singleKindFilter) }}</DropdownMenuLabel>
-        </template>
-      </ToolbarOverflowMenu>
+          <DropdownMenuItem @select="setViewMode('list')">
+            <List class="h-3.5 w-3.5" />
+            {{ t("objects.viewList") }}
+          </DropdownMenuItem>
+          <DropdownMenuItem @select="setViewMode('grid')">
+            <LayoutGrid class="h-3.5 w-3.5" />
+            {{ t("objects.viewGrid") }}
+          </DropdownMenuItem>
+          <DropdownMenuItem @select="setViewMode('compact')">
+            <Grid3X3 class="h-3.5 w-3.5" />
+            {{ t("objects.viewCompact") }}
+          </DropdownMenuItem>
+          <DropdownMenuSub v-if="isCompactView">
+            <DropdownMenuSubTrigger>{{ t("objects.compactCardWidth") }}</DropdownMenuSubTrigger>
+            <DropdownMenuSubContent>
+              <DropdownMenuItem v-for="width in OBJECT_BROWSER_COMPACT_WIDTHS" :key="width" @select="setCompactCardWidth(width)">
+                <Check v-if="compactCardWidth === width" class="h-3.5 w-3.5" />
+                {{ width }}px
+              </DropdownMenuItem>
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+          <DropdownMenuItem v-if="isListView" @select="openObjectColumnConfigAfterOverflow = true">
+            <Settings2 class="h-3.5 w-3.5" />
+            {{ t("objects.configureColumns") }}
+          </DropdownMenuItem>
+          <DropdownMenuCheckboxItem v-if="supportsBatchTableActions" :model-value="settingsStore.editorSettings.objectBrowserShowCheckbox" @select.prevent @update:model-value="toggleCheckboxColumn()">
+            <Square class="h-3.5 w-3.5" />
+            {{ t("objects.toggleCheckbox") }}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuItem @select="toggleSidePanel">
+            <PanelRight class="h-3.5 w-3.5" />
+            {{ isSidePanelOpen ? t("objects.closeDetailPanel") : t("objects.openDetailPanel") }}
+          </DropdownMenuItem>
+          <DropdownMenuCheckboxItem :model-value="settingsStore.editorSettings.objectBrowserAutoOpenDetailPanel !== false" @select.prevent @update:model-value="toggleAutoOpenDetailPanel()">{{ t("objects.autoOpenDetailPanel") }}</DropdownMenuCheckboxItem>
+          <template v-if="showObjectFilter && toolbarTier >= 2">
+            <DropdownMenuSeparator />
+            <DropdownMenuCheckboxItem v-for="filter in objectFilters" :key="filter" :model-value="displayedObjectFilter === filter" @select.prevent @update:model-value="selectObjectFilter(filter)">{{ filterLabel(filter) }} </DropdownMenuCheckboxItem>
+          </template>
+          <template v-else-if="singleKindFilter && toolbarTier >= 2">
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel data-object-filter-count>{{ filterLabel(singleKindFilter) }}</DropdownMenuLabel>
+          </template>
+        </ToolbarOverflowMenu>
+      </div>
     </div>
     <div v-if="selectedTableCount > 0 && supportsBatchTableActions" class="flex h-9 shrink-0 items-center gap-2 overflow-x-auto border-b bg-muted/30 px-3 text-xs">
       <div class="min-w-0 flex-1 truncate text-muted-foreground">
@@ -7487,54 +7558,10 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
                 </template>
               </div>
             </div>
-            <div class="flex w-8 shrink-0 items-center justify-center border-l">
-              <Popover v-if="filteredRows.length > 0" v-model:open="objectColumnConfigOpen">
-                <PopoverTrigger as-child>
-                  <button type="button" class="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground" :title="t('objects.configureColumns')" :aria-label="t('objects.configureColumns')">
-                    <Settings2 class="h-3.5 w-3.5" />
-                  </button>
-                </PopoverTrigger>
-                <PopoverContent align="end" class="w-64 p-1">
-                  <div class="px-2 py-1.5 text-xs font-medium text-foreground">{{ t("objects.configureColumns") }}</div>
-                  <div ref="objectColumnListRef">
-                    <div v-for="column in objectColumnDefinitions" :key="column.key" :data-object-column-key="column.key" class="relative flex select-none items-center gap-1" :class="{ 'opacity-40': objectColumnDrag?.active && objectColumnDrag.key === column.key }">
-                      <span v-if="objectColumnDropTarget?.key === column.key" class="pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-primary" :class="objectColumnDropTarget.after ? 'bottom-0' : 'top-0'" />
-                      <button type="button" class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent" :disabled="column.key === 'name'" @click="toggleObjectColumnVisibility(column.key)">
-                        <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border" :class="isObjectColumnVisible(column.key) ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-transparent'"><Check class="h-3 w-3 stroke-[3]" /></span>
-                        <span class="truncate">{{ column.label }}</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="flex h-7 w-7 shrink-0 touch-none items-center justify-center rounded text-muted-foreground hover:bg-accent"
-                        :class="objectColumnDrag?.active ? 'cursor-grabbing' : 'cursor-grab'"
-                        :title="t('objects.columnReorder', { column: column.label })"
-                        :aria-label="t('objects.columnReorder', { column: column.label })"
-                        @pointerdown.stop.prevent="startObjectColumnDrag($event, column.key)"
-                        @pointermove.stop="updateObjectColumnDrag"
-                        @pointerup.stop.prevent="finishObjectColumnDrag"
-                        @pointercancel="cancelObjectColumnDrag"
-                        @lostpointercapture="cancelObjectColumnDrag"
-                        @keydown.esc="cancelObjectColumnDrag"
-                        @keydown.up.stop.prevent="moveObjectColumn(column.key, -1)"
-                        @keydown.down.stop.prevent="moveObjectColumn(column.key, 1)"
-                        @click.stop
-                      >
-                        <GripVertical class="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                  <div class="mt-1 flex justify-end border-t pt-1">
-                    <Button type="button" variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="objectColumnOrder.length === 0" @click="resetObjectColumnOrder">
-                      {{ t("grid.resetColumnOrder") }}
-                    </Button>
-                  </div>
-                </PopoverContent>
-              </Popover>
-            </div>
           </div>
           <RecycleScroller
             ref="listScrollerRef"
-            class="object-browser-scroller mr-8 min-h-0 flex-1"
+            class="object-browser-scroller min-h-0 flex-1"
             :style="{ '--dbx-object-grid-min-width': `${objectGridMinWidth}px` }"
             :items="filteredRows"
             :item-size="34"

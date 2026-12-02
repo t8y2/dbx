@@ -36,7 +36,6 @@ const wholeWord = ref(false);
 const matchCount = ref(0);
 const currentMatchIndex = ref(0);
 const searchInputRef = ref<HTMLInputElement>();
-const replaceInputRef = ref<HTMLInputElement>();
 const selectionLimitReached = ref(false);
 
 // Scoped search: restrict find/replace to the original selection range
@@ -318,10 +317,6 @@ function openSearch(): boolean {
 function openReplace(): boolean {
   openSearch();
   showReplace.value = true;
-  nextTick(() => {
-    replaceInputRef.value?.focus();
-    replaceInputRef.value?.select();
-  });
   return true;
 }
 
@@ -611,7 +606,6 @@ defineExpose({
         <div class="h-7 w-7 shrink-0" />
         <div class="flex h-8 w-64 items-center rounded-md border border-input bg-background focus-within:bg-background-solid focus-within:border-ring focus-within:ring-1 focus-within:ring-ring">
           <input
-            ref="replaceInputRef"
             v-model="replaceText"
             v-naming-style-support
             autocapitalize="off"

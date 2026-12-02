@@ -990,6 +990,7 @@ async fn serve() -> Result<(), String> {
         .route("/query/rewrite-oracle-routine-references", post(routes::query::rewrite_oracle_routine_references))
         .route("/query/rewrite-oracle-table-references", post(routes::query::rewrite_oracle_table_references))
         .route("/query/build-view-ddl-sql", post(routes::query::build_view_ddl_sql))
+        .route("/query/plan-postgres-view-save", post(routes::query::plan_postgres_view_save))
         .route("/query/parse-oracle-object-name", post(routes::query::parse_oracle_object_name))
         .route("/query/build-oracle-view-rename-source", post(routes::query::build_oracle_view_rename_source))
         .route("/query/review-oracle-view-rename-source", post(routes::query::review_oracle_view_rename_source))

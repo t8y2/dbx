@@ -15,6 +15,7 @@ pub use oracle_trigger::{
     OracleTriggerSqlPurpose, PreparedOracleTriggerSql,
 };
 mod oracle_routines;
+pub mod postgres_view_rebuild;
 pub use oracle_indexes::{
     extract_oracle_table_triggers, oracle_index_ddl_sources, oracle_table_created_index_identities,
     oracle_trigger_ddl_sources, oracle_trigger_ddl_sources_with_table_owner, oracle_trigger_definitions_match,

@@ -382,6 +382,7 @@ export const parseOracleObjectName = forward("parseOracleObjectName");
 export const buildOracleViewRenameSource = forward("buildOracleViewRenameSource");
 export const reviewOracleViewRenameSource = forward("reviewOracleViewRenameSource");
 export const buildViewDdlSql = forward("buildViewDdlSql");
+export const planPostgresViewSave = forward("planPostgresViewSave");
 export const buildTableStructureChangeSql = forward("buildTableStructureChangeSql");
 export const buildTableOwnerChangeSql = forward("buildTableOwnerChangeSql");
 export const buildTablePartitionOperationSql = forward("buildTablePartitionOperationSql");

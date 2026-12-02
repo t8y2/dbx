@@ -49,6 +49,20 @@ function installLocalStorage(setItem: (key: string, value: string) => void) {
   });
 }
 
+function installSharedLocalStorage() {
+  const entries = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    get length() {
+      return entries.size;
+    },
+    key: (index: number) => [...entries.keys()][index] ?? null,
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+  });
+  return entries;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -56,6 +70,106 @@ afterEach(() => {
 });
 
 describe("saveBrowserAppState", () => {
+  it.each(["newer-first", "older-first"])("retains an explicit clear across concurrent fallback windows (%s)", async (order) => {
+    vi.stubGlobal("indexedDB", undefined);
+    vi.stubGlobal("navigator", {});
+    installSharedLocalStorage();
+    const firstWindow = await import("@/lib/backend/browserAppStateStorage");
+    await firstWindow.saveBrowserAppState("document", { updatedAt: 1, bookmarks: [1] });
+    vi.resetModules();
+    const secondWindow = await import("@/lib/backend/browserAppStateStorage");
+    const latest = { updatedAt: 20, bookmarks: [] };
+    const older = { updatedAt: 10, bookmarks: [2] };
+    await Promise.all([firstWindow.saveBrowserAppStateIfNewer("document", order === "newer-first" ? latest : older), secondWindow.saveBrowserAppStateIfNewer("document", order === "newer-first" ? older : latest)]);
+    vi.resetModules();
+    const reopened = await import("@/lib/backend/browserAppStateStorage");
+    expect(await reopened.loadBrowserAppState("document")).toEqual(latest);
+  });
+
+  it("preserves newer legacy records and keeps fallback document keys separate", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    vi.stubGlobal("navigator", {});
+    installSharedLocalStorage();
+    const api = await import("@/lib/backend/browserAppStateStorage");
+    const legacy = { updatedAt: 30, bookmarks: [] };
+    await api.saveBrowserAppState("document", legacy);
+    await api.saveBrowserAppStateIfNewer("document", { updatedAt: 20, bookmarks: [1] });
+    await api.saveBrowserAppStateIfNewer("document:40", { updatedAt: 50, bookmarks: [2] });
+    await api.saveBrowserAppStateIfNewer("document%3A40", { updatedAt: 60, bookmarks: [3] });
+    expect(await api.loadBrowserAppState("document")).toEqual(legacy);
+    expect(await api.loadBrowserAppState("document:40")).toEqual({ updatedAt: 50, bookmarks: [2] });
+    expect(await api.loadBrowserAppState("document%3A40")).toEqual({ updatedAt: 60, bookmarks: [3] });
+  });
+
+  it("prunes older fallback revisions only after publishing a new one", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    vi.stubGlobal("navigator", {});
+    const entries = installSharedLocalStorage();
+    const api = await import("@/lib/backend/browserAppStateStorage");
+    for (let updatedAt = 1; updatedAt <= 20; updatedAt++) {
+      await api.saveBrowserAppStateIfNewer("document", { updatedAt });
+    }
+    expect(entries.size).toBe(1);
+    // A delayed older window may publish after cleanup; it cannot replace 20.
+    vi.resetModules();
+    const otherWindow = await import("@/lib/backend/browserAppStateStorage");
+    await otherWindow.saveBrowserAppStateIfNewer("document", { updatedAt: 10 });
+    expect(await api.loadBrowserAppState("document")).toEqual({ updatedAt: 20 });
+    await api.saveBrowserAppStateIfNewer("document", { updatedAt: 21 });
+    expect(entries.size).toBe(1);
+    expect(await otherWindow.loadBrowserAppState("document")).toEqual({ updatedAt: 21 });
+  });
+
+  it("preserves the previous fallback record when a newer write exceeds quota", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    vi.stubGlobal("navigator", {});
+    const entries = installSharedLocalStorage();
+    const api = await import("@/lib/backend/browserAppStateStorage");
+    const previous = { updatedAt: 10, bookmarks: [2] };
+    await api.saveBrowserAppStateIfNewer("document", previous);
+    const snapshot = new Map(entries);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("quota exceeded");
+    });
+    await expect(api.saveBrowserAppStateIfNewer("document", { updatedAt: 20, bookmarks: [] })).rejects.toThrow("Failed to persist browser app state: document");
+    expect(entries).toEqual(snapshot);
+    expect(await api.loadBrowserAppState("document")).toEqual(previous);
+  });
+
+  it.each(["legacy", "revisioned"])("retains a %s fallback clear when IndexedDB becomes available again", async (format) => {
+    const indexedDB = new IDBFactory();
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("navigator", {});
+    installSharedLocalStorage();
+    const originalWindow = await import("@/lib/backend/browserAppStateStorage");
+    await originalWindow.saveBrowserAppStateIfNewer("document", { updatedAt: 5, bookmarks: [1] });
+    vi.stubGlobal("indexedDB", undefined);
+    vi.resetModules();
+    const fallbackWindow = await import("@/lib/backend/browserAppStateStorage");
+    const clear = { updatedAt: 20, bookmarks: [] };
+    if (format === "legacy") await fallbackWindow.saveBrowserAppState("document", clear);
+    else await fallbackWindow.saveBrowserAppStateIfNewer("document", clear);
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.resetModules();
+    const recoveredWindow = await import("@/lib/backend/browserAppStateStorage");
+    expect(await recoveredWindow.loadBrowserAppState("document")).toEqual(clear);
+    await recoveredWindow.saveBrowserAppStateIfNewer("document", { updatedAt: 10, bookmarks: [2] });
+    expect(await recoveredWindow.loadBrowserAppState("document")).toEqual(clear);
+    await recoveredWindow.saveBrowserAppStateIfNewer("document", { updatedAt: 30, bookmarks: [3] });
+    expect(await recoveredWindow.loadBrowserAppState("document")).toEqual({ updatedAt: 30, bookmarks: [3] });
+  });
+
+  it("keeps last-write behavior for equal fallback revisions, including legacy revision zero", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    vi.stubGlobal("navigator", {});
+    installSharedLocalStorage();
+    const api = await import("@/lib/backend/browserAppStateStorage");
+    await api.saveBrowserAppStateIfNewer("document", { bookmarks: [2] } as { updatedAt?: number });
+    await api.saveBrowserAppStateIfNewer("document", { bookmarks: [] } as { updatedAt?: number });
+    expect(await api.loadBrowserAppState("document")).toEqual({ bookmarks: [] });
+  });
+
   it("atomically retains newer document records across competing window writes", async () => {
     vi.stubGlobal("indexedDB", new IDBFactory());
     installLocalStorage(() => undefined);
@@ -67,8 +181,7 @@ describe("saveBrowserAppState", () => {
 
   it("retains a newer localStorage document when IndexedDB is unavailable", async () => {
     vi.stubGlobal("indexedDB", undefined);
-    const storage = new Map<string, string>();
-    vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key), setItem: (key: string, value: string) => storage.set(key, value), removeItem: (key: string) => storage.delete(key) });
+    installSharedLocalStorage();
     const { loadBrowserAppState, saveBrowserAppStateIfNewer } = await import("@/lib/backend/browserAppStateStorage");
     await saveBrowserAppStateIfNewer("document", { updatedAt: 20 });
     await saveBrowserAppStateIfNewer("document", { updatedAt: 10 });

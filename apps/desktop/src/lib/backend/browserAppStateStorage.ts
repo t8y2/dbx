@@ -1,9 +1,10 @@
-import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
+import { safeLocalStorageGet, safeLocalStorageKeys, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 
 const DB_NAME = "dbx-app-state";
 const DB_VERSION = 1;
 const STORE_NAME = "state";
 const LOCAL_STORAGE_PREFIX = "dbx-app-state:";
+const VERSIONED_LOCAL_STORAGE_PREFIX = "dbx-app-state-versioned:";
 
 function indexedDb(): IDBFactory | undefined {
   return typeof globalThis.indexedDB === "undefined" ? undefined : globalThis.indexedDB;
@@ -48,6 +49,35 @@ function fallbackKey(key: string) {
   return `${LOCAL_STORAGE_PREFIX}${key}`;
 }
 
+function revision(value: unknown): number {
+  const stamp = value && typeof value === "object" && "updatedAt" in value ? value.updatedAt : undefined;
+  return typeof stamp === "number" && Number.isSafeInteger(stamp) && stamp >= 0 ? stamp : 0;
+}
+
+function versionedFallbackPrefix(key: string): string {
+  return `${VERSIONED_LOCAL_STORAGE_PREFIX}${encodeURIComponent(key)}:`;
+}
+
+function versionedFallbackKeys(key: string): { key: string; updatedAt: number }[] {
+  const prefix = versionedFallbackPrefix(key);
+  return safeLocalStorageKeys().flatMap((storageKey) => {
+    if (!storageKey.startsWith(prefix)) return [];
+    const suffix = storageKey.slice(prefix.length);
+    const updatedAt = Number(suffix);
+    return Number.isSafeInteger(updatedAt) && updatedAt >= 0 && String(updatedAt) === suffix ? [{ key: storageKey, updatedAt }] : [];
+  });
+}
+
+function readLocalState(storageKey: string): unknown | null {
+  const raw = safeLocalStorageGet(storageKey);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
 async function withStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
   const db = await openDb();
   if (!db) return null;
@@ -71,15 +101,17 @@ async function withStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStor
 
 export async function loadBrowserAppState(key: string): Promise<unknown | null> {
   const value = await withStore("readonly", (store) => store.get(key));
-  if (value !== null && value !== undefined) return value;
-
-  const fallback = safeLocalStorageGet(fallbackKey(key));
-  if (!fallback) return null;
-  try {
-    return JSON.parse(fallback);
-  } catch {
-    return null;
+  const fallback = readLocalState(fallbackKey(key));
+  const versions = versionedFallbackKeys(key);
+  // A recovered IndexedDB connection or legacy fallback must not hide a newer
+  // version written while IndexedDB was unavailable.
+  let newest = value ?? fallback;
+  if (revision(fallback) > revision(newest)) newest = fallback;
+  for (const entry of versions) {
+    const candidate = readLocalState(entry.key);
+    if (candidate !== null && revision(candidate) === entry.updatedAt && (newest == null || entry.updatedAt >= revision(newest))) newest = candidate;
   }
+  return newest;
 }
 
 /**
@@ -111,7 +143,7 @@ export async function saveBrowserAppState(key: string, value: unknown): Promise<
   throw new Error(`Failed to persist browser app state: ${key}`);
 }
 
-/** Atomically reject older document snapshots from another browser window. */
+/** Retain the newest document snapshot across competing browser windows. */
 export async function saveBrowserAppStateIfNewer(key: string, value: { updatedAt?: number }): Promise<void> {
   const stored = toStorableValue(value) as { updatedAt?: number };
   const db = await openDb();
@@ -125,13 +157,18 @@ export async function saveBrowserAppStateIfNewer(key: string, value: { updatedAt
     };
     // Fail explicitly rather than hiding a newer value behind stale IndexedDB.
     await done;
-    safeLocalStorageRemove(fallbackKey(key));
+    // Retain fallback records: a different window may still be using that
+    // backend, and its revision can be newer than this transaction's snapshot.
     return;
   }
-  const save = async () => {
-    const previous = (await loadBrowserAppState(key)) as { updatedAt?: number } | null;
-    if ((stored.updatedAt ?? 0) >= (previous?.updatedAt ?? 0)) await saveBrowserAppState(key, stored);
-  };
-  if (typeof navigator !== "undefined" && navigator.locks) await navigator.locks.request(`${LOCAL_STORAGE_PREFIX}${key}`, save);
-  else await save();
+  // localStorage has no cross-window compare-and-swap. Separate revision keys
+  // keep a delayed older writer from overwriting a newer snapshot or clear,
+  // even without Web Locks. Equal revisions retain the existing last-write rule.
+  const updatedAt = revision(stored);
+  if (!safeLocalStorageSet(`${versionedFallbackPrefix(key)}${updatedAt}`, JSON.stringify(stored))) throw new Error(`Failed to persist browser app state: ${key}`);
+  // Publish before pruning. Only remove strictly older revisions of this key;
+  // concurrent writers can leave extra old entries but cannot delete a newer one.
+  for (const entry of versionedFallbackKeys(key)) {
+    if (entry.updatedAt < updatedAt) safeLocalStorageRemove(entry.key);
+  }
 }

@@ -1110,6 +1110,16 @@ pub fn build_view_ddl_sql(input: dbx_core::object_source_sql::BuildViewDdlInput)
     Ok(dbx_core::object_source_sql::build_view_ddl_sql(input))
 }
 
+/// Plans a PostgreSQL view save: reads the current columns and what a rebuild would cost
+/// before the editor decides between `CREATE OR REPLACE` and a full rebuild (#15981).
+#[tauri::command]
+pub async fn plan_postgres_view_save(
+    state: State<'_, Arc<AppState>>,
+    input: dbx_core::schema::PlanPostgresViewSaveInput,
+) -> Result<dbx_core::schema::PostgresViewSavePlan, String> {
+    dbx_core::schema::plan_postgres_view_save(&state, &input).await
+}
+
 #[tauri::command]
 pub fn parse_oracle_object_name(input: String) -> Result<String, String> {
     dbx_core::oracle_view_rename::parse_oracle_object_name(&input)

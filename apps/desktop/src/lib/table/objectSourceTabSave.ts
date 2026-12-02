@@ -5,7 +5,21 @@ import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilit
 import { executeWithProductionSqlGuard } from "@/lib/database/productionExecutionGuard";
 import { assertSourceIdentity, beginSourceSave } from "@/lib/table/objectSourceIdentity";
 import { buildExecutableObjectSourceStatements, objectSourceSaveSuccessMessage, prepareObjectSourceSave } from "@/lib/table/objectSourceEditor";
+import { buildPostgresViewRebuildRequest, planPostgresViewRebuild } from "@/lib/table/postgresViewRebuild";
 import { requestOracleTypeManagement } from "@/lib/table/oracleTypeManagementRequest";
+import { executeInTransaction } from "@/lib/backend/api";
+import i18n from "@/i18n";
+
+/** Shown when the edited view changes an existing column and the user declines the rebuild. */
+export function postgresViewRebuildDeclinedMessage(): string {
+  return String(i18n.global.t("objects.postgresViewRebuildDeclined"));
+}
+
+interface ConfirmPostgresViewRebuildInput {
+  title: string;
+  message: string;
+  confirmLabel: string;
+}
 
 interface ObjectSourceTabSaveContext {
   connection?: ConnectionConfig;
@@ -13,12 +27,18 @@ interface ObjectSourceTabSaveContext {
   t: (key: string, values?: Record<string, unknown>) => string;
   toast: (message: string, duration?: number) => void;
   /** Quote character reported by the connected server, for types whose quote is not fixed by the
-   * database type alone (GaussDB M/B/MYSQL mode reports a backtick). */
+   * database type alone (GaussDB M/B/M/MySQL mode reports a backtick). */
   identifierQuote?: string;
+  /**
+   * Asks the user to confirm dropping and recreating a PostgreSQL view whose columns changed
+   * shape. Without it the save refuses the change instead of sending a statement PostgreSQL
+   * is known to reject (#15981).
+   */
+  confirmPostgresViewRebuild?: (input: ConfirmPostgresViewRebuildInput) => Promise<boolean>;
 }
 
 /** App's source-tab Save/Save-and-close handler, including confirmation and clean timing. */
-export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStore, t, toast, identifierQuote }: ObjectSourceTabSaveContext): Promise<boolean> {
+export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStore, t, toast, identifierQuote, confirmPostgresViewRebuild }: ObjectSourceTabSaveContext): Promise<boolean> {
   const source = tab.objectSource;
   if (!connection || !source) return false;
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;
@@ -47,10 +67,41 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     const schema = source.schema || tab.schema || database;
     const sql = tab.sql;
     if (source.objectType === "TRIGGER" && ["oracle", "oceanbase-oracle", "dameng"].includes(databaseType)) return await queryStore.runOracleTriggerSourceAction(tab.id);
+
+    // PostgreSQL only accepts CREATE OR REPLACE VIEW while the existing columns keep their
+    // name, order and type; anything else needs the view rebuilt, which drops its owner,
+    // grants and dependents. Ask before destroying them (#15981).
+    const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
+    const viewPlan = await planPostgresViewRebuild({
+      connectionId,
+      database,
+      databaseType,
+      objectType: source.objectType,
+      schema,
+      name: source.name,
+      source: sql,
+    });
+    if (viewPlan?.needsRebuild) {
+      const confirmed = confirmPostgresViewRebuild ? await confirmPostgresViewRebuild(buildPostgresViewRebuildRequest(viewPlan, source.name)) : false;
+      if (!confirmed) {
+        toast(postgresViewRebuildDeclinedMessage(), 5000);
+        return false;
+      }
+      const release = beginSourceSave(identity);
+      try {
+        if (targetIsCurrent()) await executeInTransaction(connectionId, database, viewPlan.rebuildSql, schema);
+      } finally {
+        release();
+      }
+      if (!targetIsCurrent()) return false;
+      if (tab.sql === sql) queryStore.markTabClean(tab);
+      toast(t("objects.sourceSaved"), 2000);
+      return true;
+    }
+
     const statements = await buildExecutableObjectSourceStatements({ databaseType, objectType: source.objectType, schema, name: source.name, source: sql, identifierQuote });
     save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
     const preparedSave = save;
-    const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
     const execute = async () => {
       if (!targetIsCurrent()) return;
       const release = beginSourceSave(identity);

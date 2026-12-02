@@ -13,6 +13,7 @@ import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAcc
 import { executeWithProductionContextGuard } from "@/lib/database/productionExecutionGuard";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import * as api from "@/lib/backend/api";
+import { translateBackendError } from "@/i18n/backend-errors";
 
 const props = defineProps<{ connectionId: string; database: string; mode: "export" | "import" }>();
 const open = defineModel<boolean>("open", { default: false });
@@ -473,7 +474,7 @@ const elapsedSeconds = computed(() => (progress.value?.elapsedMs != null ? `${(p
           </dl>
           <div v-if="progress?.errorText" class="max-h-40 overflow-y-auto whitespace-pre-wrap break-words border-l-2 border-amber-500 pl-3 text-xs" role="note">{{ progress.errorText }}</div>
         </template>
-        <div v-if="error" class="break-words border-l-2 border-destructive pl-3 text-xs text-destructive" role="alert">{{ error }}</div>
+        <div v-if="error" class="break-words border-l-2 border-destructive pl-3 text-xs text-destructive" role="alert">{{ translateBackendError(t, error) }}</div>
       </div>
       <DialogFooter class="shrink-0"
         ><Button v-if="running" variant="destructive" :disabled="cancelling" @click="cancel"><Square class="mr-1.5 h-4 w-4" />{{ t("oracleDatapump.cancel") }}</Button

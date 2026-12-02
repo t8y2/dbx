@@ -668,6 +668,7 @@ type server struct {
 	manualConn             *sql.Conn
 	manualTx               *sql.Tx
 	legacyJob              *legacyJobSession
+	datapumpMu             sync.Mutex
 	datapumps              map[string]*datapumpEntry
 	sessions               map[string]*querySession
 	tableReadSessions      map[string]*querySession

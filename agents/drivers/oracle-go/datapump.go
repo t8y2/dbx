@@ -114,11 +114,14 @@ func (s *server) startDatapump(request datapumpStartRequest) datapumpStartResult
 	if reason, field := request.validate(); reason != "" {
 		return datapumpStartResult{OperationID: request.OperationID, State: "failed", Reason: reason, Context: map[string]string{"field": field}}
 	}
+	s.datapumpMu.Lock()
 	// 幂等：同一 operationId 重试返回当前状态。
 	if existing, ok := s.datapumps[request.OperationID]; ok {
 		existing.mu.Lock()
-		defer existing.mu.Unlock()
-		return datapumpStartResult{OperationID: request.OperationID, JobName: existing.jobName, State: existing.state, Reason: existing.reason, VendorCode: existing.vendorCode}
+		s.datapumpMu.Unlock()
+		state, reason, vendorCode, jobName := existing.state, existing.reason, existing.vendorCode, existing.jobName
+		existing.mu.Unlock()
+		return datapumpStartResult{OperationID: request.OperationID, JobName: jobName, State: state, Reason: reason, VendorCode: vendorCode}
 	}
 	// 惰性清理：只删"已终态且超过保留期"的 entry。刚完成的任务必须保留，
 	// 否则前端还在轮询旧任务时会拿到 session_unavailable（任务其实成功了）。
@@ -130,6 +133,7 @@ func (s *server) startDatapump(request datapumpStartRequest) datapumpStartResult
 			delete(s.datapumps, id)
 		}
 	}
+	s.datapumpMu.Unlock()
 	db, err := s.requireDB()
 	if err != nil {
 		return datapumpStartResult{OperationID: request.OperationID, State: "failed", Reason: "datapump_connection_missing"}
@@ -183,7 +187,9 @@ func (s *server) startDatapump(request datapumpStartRequest) datapumpStartResult
 	}
 	pollCtx, cancel := context.WithCancel(context.Background())
 	entry.pollCancel = cancel
+	s.datapumpMu.Lock()
 	s.datapumps[request.OperationID] = entry
+	s.datapumpMu.Unlock()
 	// go 关键字：把 poll 丢进一个新 goroutine 跑（≈ 提交线程任务但不等），
 	// 当前函数立刻往下走并返回。
 	go entry.poll(pollCtx, usesOCIProfile(s.params))
@@ -438,7 +444,9 @@ func (e *datapumpEntry) discardConnection() {
 
 // datapumpStatusResultFor 是 status RPC 的实现：续租 + 返回快照。
 func (s *server) datapumpStatusResultFor(operationID string) datapumpStatusResult {
+	s.datapumpMu.Lock()
 	entry, ok := s.datapumps[operationID]
+	s.datapumpMu.Unlock()
 	if !ok {
 		return datapumpStatusResult{OperationID: operationID, State: "failed", Reason: "datapump_session_unavailable"}
 	}
@@ -452,7 +460,9 @@ func (s *server) datapumpStatusResultFor(operationID string) datapumpStatusResul
 
 // stopDatapump 是 stop RPC 的实现：只翻标志位 + 等轮询循环干完活。
 func (s *server) stopDatapump(operationID string) datapumpStatusResult {
+	s.datapumpMu.Lock()
 	entry, ok := s.datapumps[operationID]
+	s.datapumpMu.Unlock()
 	if !ok {
 		return datapumpStatusResult{OperationID: operationID, State: "failed", Reason: "datapump_session_unavailable"}
 	}
@@ -483,7 +493,11 @@ var datapumpStopWait = 10 * time.Second
 
 // closeDatapump 是会话关闭路径：停掉在途任务 → 等轮询退出（超时强杀）→ 清掉 entry。
 func (s *server) closeDatapump() {
-	for _, entry := range s.datapumps {
+	s.datapumpMu.Lock()
+	pending := s.datapumps
+	s.datapumps = make(map[string]*datapumpEntry)
+	s.datapumpMu.Unlock()
+	for _, entry := range pending {
 		entry.mu.Lock()
 		stopped := entry.terminalLocked()
 		if !stopped {
@@ -504,5 +518,4 @@ func (s *server) closeDatapump() {
 			}
 		}
 	}
-	s.datapumps = make(map[string]*datapumpEntry)
 }

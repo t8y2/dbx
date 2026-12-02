@@ -147,6 +147,7 @@ import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDete
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { consulAgentAddressesMatch } from "@/lib/consul/agentTarget";
 import { appendConnectionErrorHints, isJdbcMissingRuntimeDependencyError } from "@/lib/connection/connectionErrorHints";
+import { transportLayerDefaultName as sharedTransportLayerDefaultName, transportRouteSegments } from "@/lib/connection/transportRoute";
 import { buildCassandraExternalConfig, cassandraTlsConfigFromExternalConfig, type CassandraTlsConfig } from "@/lib/connection/cassandraTlsOptions";
 import { savedMysqlTlsFormFields, supportsMysqlTlsOptions as mysqlTlsOptionsSupported, supportsMysqlTlsTab } from "@/lib/connection/mysqlTlsCapabilities";
 import { copyDialogPasswordFieldValue, preventDialogDocumentSelectAll } from "@/lib/connection/dialogTextSelection";
@@ -3651,9 +3652,7 @@ function applyTunnelProfileSelection(value: unknown) {
 }
 
 function transportLayerDefaultName(layer: TransportLayerConfig, index: number): string {
-  if (layer.type === "proxy") return `Proxy ${index + 1}`;
-  if (layer.type === "http_tunnel") return t("connection.httpTunnelDefaultName", { index: index + 1 });
-  return t("connection.sshHopDefaultName", { index: index + 1 });
+  return sharedTransportLayerDefaultName(layer, index, t);
 }
 
 function transportLayerDisplayName(layer: TransportLayerConfig, index: number): string {
@@ -3666,10 +3665,7 @@ function transportLayerDisplayName(layer: TransportLayerConfig, index: number): 
   return layer.name?.trim() || target || transportLayerDefaultName(layer, index);
 }
 
-const transportPathSegments = computed(() => {
-  const layers = transportLayers.value.filter((layer) => layer.enabled !== false);
-  return ["DBX", ...layers.map(transportLayerDisplayName), form.value.host || "Database"];
-});
+const transportPathSegments = computed(() => transportRouteSegments({ transport_layers: transportLayers.value, host: form.value.host }, t, transportLayerDisplayName));
 
 function defaultDatabaseForProfile() {
   if (form.value.db_type === "redshift") return "dev";
@@ -7172,7 +7168,7 @@ function startSavedConnection(config: ConnectionConfig) {
         void queryStore.openPluginConnection(config.id).catch((e: any) => {
           const message = String(e?.message || e);
           if (message.includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE)) return;
-          toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+          toast(t("connection.connectFailed", { message: appendConnectionErrorHints(config, translateBackendError(t, e), t) }), 5000);
         });
       }
     })

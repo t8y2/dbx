@@ -2356,6 +2356,16 @@ fn writable_transfer_columns(
         .collect()
 }
 
+/// PostgreSQL `GENERATED ALWAYS AS (...) STORED/VIRTUAL` columns are computed by the
+/// target and cannot be inserted into. Identity columns (`GENERATED ALWAYS AS IDENTITY`)
+/// declare no expression and stay writable with `OVERRIDING SYSTEM VALUE`.
+fn is_postgres_generated_column(column: &db::ColumnInfo) -> bool {
+    column
+        .extra
+        .as_deref()
+        .is_some_and(|extra| extra.trim_start().to_ascii_lowercase().starts_with("generated always as ("))
+}
+
 fn mysql_generated_only_transfer(
     columns: &[db::ColumnInfo],
     source_db_type: &DatabaseType,
@@ -14215,31 +14225,36 @@ where
 
     // PostgreSQL computes generated expressions at the target. Filter the
     // resolved target names so a computed source stays writable into a plain target.
-    let postgres_generated_columns: HashSet<&str> = if *target_db_type == DatabaseType::Postgres {
+    let postgres_generated_columns: Vec<String> = if *target_db_type == DatabaseType::Postgres {
         target_columns
             .iter()
-            .filter(|column| {
-                column
-                    .extra
-                    .as_deref()
-                    .is_some_and(|extra| extra.trim_start().to_ascii_lowercase().starts_with("generated always as ("))
-            })
-            .map(|column| column.name.as_str())
+            .filter(|column| is_postgres_generated_column(column))
+            .map(|column| column.name.clone())
             .collect()
     } else {
-        HashSet::new()
+        Vec::new()
     };
-    if write_col_names.iter().any(|name| postgres_generated_columns.contains(name.as_str())) {
-        (writable_columns, write_col_names) = writable_columns
-            .into_iter()
-            .zip(write_col_names)
-            .filter(|(_, name)| !postgres_generated_columns.contains(name.as_str()))
-            .unzip();
+    if write_col_names
+        .iter()
+        .any(|name| postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
+    {
+        let keep =
+            |name: &str| !postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name));
+        let mut kept_columns = Vec::with_capacity(writable_columns.len());
+        let mut kept_names = Vec::with_capacity(write_col_names.len());
+        let mut kept_types = Vec::with_capacity(col_types.len());
+        for ((column, name), column_type) in writable_columns.into_iter().zip(write_col_names).zip(col_types) {
+            if keep(&name) {
+                kept_columns.push(column);
+                kept_names.push(name);
+                kept_types.push(column_type);
+            }
+        }
+        (writable_columns, write_col_names, col_types) = (kept_columns, kept_names, kept_types);
         if writable_columns.is_empty() {
             return Err(format!("No writable columns found for table {target_table}"));
         }
         col_names = writable_columns.iter().map(|column| column.name.clone()).collect();
-        col_types = writable_columns.iter().map(|column| Some(column.data_type.clone())).collect();
     }
 
     if *target_db_type == DatabaseType::Db2 {
@@ -14294,7 +14309,7 @@ where
             let pks: Vec<String> = transfer_key_columns(&target_columns, target_db_type)
                 .into_iter()
                 .filter(|name| {
-                    postgres_generated_columns.contains(name.as_str())
+                    postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name))
                         || col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name))
                 })
                 .collect();
@@ -19123,6 +19138,18 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
                 ("INSERT INTO \"APP\".\"VERSIONS\" DEFAULT VALUES".into(), 1),
             ]
         );
+    }
+
+    #[test]
+    fn postgres_generated_columns_are_detected_but_identity_columns_stay_writable() {
+        let generated =
+            |name: &str, extra: &str| db::ColumnInfo { extra: Some(extra.into()), ..test_column(name, "int") };
+        assert!(is_postgres_generated_column(&generated("a", "GENERATED ALWAYS AS (b + 1) STORED")));
+        assert!(is_postgres_generated_column(&generated("a", "generated always as (b + 1) virtual")));
+        assert!(is_postgres_generated_column(&generated("a", "  GENERATED ALWAYS AS (b * 2) STORED")));
+        assert!(!is_postgres_generated_column(&generated("id", "GENERATED ALWAYS AS IDENTITY")));
+        assert!(!is_postgres_generated_column(&generated("id", "auto_increment")));
+        assert!(!is_postgres_generated_column(&db::ColumnInfo { extra: None, ..test_column("plain", "int") }));
     }
 
     #[test]

@@ -423,24 +423,27 @@ pub async fn connect_with_port_explicit(
 ) -> Result<SqlServerClient, String> {
     let host = sqlserver_host_with_url_instance(host, port, port_explicit, url_params)?;
     let host = host.as_ref();
+    if let Some(method) = crate::entra::entra_auth(url_params)? {
+        return connect_with_entra(method, host, port, port_explicit, user, database, url_params, timeout).await;
+    }
+    let auth = &AuthMethod::sql_server(user, pass);
     if let Some(verification) = sqlserver_certificate_verification(url_params)? {
         // A verified connection must never fall back to an unverified or unencrypted transport.
         let encryption = tiberius::EncryptionLevel::Required;
-        return try_connect(host, port, port_explicit, user, pass, database, encryption, Some(&verification), timeout)
-            .await;
+        return try_connect(host, port, port_explicit, auth, database, encryption, Some(&verification), timeout).await;
     }
     if sqlserver_native_encryption_disabled(url_params) {
         let skipped = "encryption was disabled by encrypt=false / sqlserverEncryption=disabled".to_string();
-        return try_connect_legacy_sqlserver_encryption(host, port, port_explicit, user, pass, database, timeout)
+        return try_connect_legacy_sqlserver_encryption(host, port, port_explicit, auth, database, timeout)
             .await
             .map_err(|fallback_errors| sqlserver_connect_failure_message(&skipped, &fallback_errors));
     }
 
     let encryption = tiberius::EncryptionLevel::Required;
-    match try_connect(host, port, port_explicit, user, pass, database, encryption, None, timeout).await {
+    match try_connect(host, port, port_explicit, auth, database, encryption, None, timeout).await {
         Ok(client) => Ok(client),
         Err(encrypted_error) => {
-            try_connect_legacy_sqlserver_encryption(host, port, port_explicit, user, pass, database, timeout)
+            try_connect_legacy_sqlserver_encryption(host, port, port_explicit, auth, database, timeout)
                 .await
                 .map_err(|fallback_errors| sqlserver_connect_failure_message(&encrypted_error, &fallback_errors))
         }
@@ -559,20 +562,48 @@ async fn try_connect_legacy_sqlserver_encryption(
     host: &str,
     port: u16,
     port_explicit: bool,
-    user: &str,
-    pass: &str,
+    auth: &AuthMethod,
     database: Option<&str>,
     timeout: Duration,
 ) -> Result<SqlServerClient, Vec<(&'static str, String)>> {
     let mut errors = Vec::new();
     for (label, encryption) in SQLSERVER_LEGACY_ENCRYPTION_FALLBACKS {
-        match try_connect(host, port, port_explicit, user, pass, database, encryption, None, timeout).await {
+        match try_connect(host, port, port_explicit, auth, database, encryption, None, timeout).await {
             Ok(client) => return Ok(client),
             Err(error) => errors.push((label, error)),
         }
     }
 
     Err(errors)
+}
+
+/// Signs in with a Microsoft Entra token from `az`/`azd` (`ActiveDirectoryDefault`) or the browser
+/// (`ActiveDirectoryInteractive`, where `user` is only the login hint).
+#[allow(clippy::too_many_arguments)]
+async fn connect_with_entra(
+    method: crate::entra::EntraAuth,
+    host: &str,
+    port: u16,
+    port_explicit: bool,
+    user: &str,
+    database: Option<&str>,
+    url_params: Option<&str>,
+    timeout: Duration,
+) -> Result<SqlServerClient, String> {
+    if sqlserver_native_encryption_disabled(url_params) {
+        return Err("Microsoft Entra authentication requires encryption; remove encrypt=false".into());
+    }
+    let token = match method {
+        crate::entra::EntraAuth::Default => crate::entra::entra_default_token(timeout).await?,
+        crate::entra::EntraAuth::Interactive => {
+            crate::entra_interactive::entra_interactive_token(user, timeout).await?
+        }
+    };
+    let auth = AuthMethod::aad_token(token);
+    let verification = sqlserver_certificate_verification(url_params)?;
+    // The access token must never travel over a downgraded or unencrypted connection.
+    let encryption = tiberius::EncryptionLevel::Required;
+    try_connect(host, port, port_explicit, &auth, database, encryption, verification.as_ref(), timeout).await
 }
 
 pub fn sqlserver_native_encryption_disabled(url_params: Option<&str>) -> bool {
@@ -633,8 +664,7 @@ async fn try_connect(
     host: &str,
     port: u16,
     port_explicit: bool,
-    user: &str,
-    pass: &str,
+    auth: &AuthMethod,
     database: Option<&str>,
     encryption: tiberius::EncryptionLevel,
     verification: Option<&SqlServerCertificateVerification>,
@@ -657,7 +687,7 @@ async fn try_connect(
         } else {
             config.port(current_port);
         }
-        config.authentication(AuthMethod::sql_server(user, pass));
+        config.authentication(auth.clone());
         if let Some(db) = database {
             config.database(db);
         }
@@ -5820,8 +5850,7 @@ mod tests {
             "127.0.0.1",
             hop1_port,
             true,
-            "sa",
-            "password",
+            &tiberius::AuthMethod::sql_server("sa", "password"),
             None,
             tiberius::EncryptionLevel::NotSupported,
             None,
@@ -5882,8 +5911,7 @@ mod tests {
             "127.0.0.1",
             port1,
             true,
-            "sa",
-            "password",
+            &tiberius::AuthMethod::sql_server("sa", "password"),
             None,
             tiberius::EncryptionLevel::NotSupported,
             None,
@@ -5925,8 +5953,7 @@ mod tests {
             "127.0.0.1",
             hop1_port,
             true,
-            "sa",
-            "password",
+            &tiberius::AuthMethod::sql_server("sa", "password"),
             None,
             tiberius::EncryptionLevel::NotSupported,
             None,

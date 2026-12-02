@@ -72,7 +72,8 @@ class SparkAgentTest {
             List.of(
                 "SHOW CREATE TABLE `default`.`events`",
                 "USE `default`",
-                "DESCRIBE `events`"
+                "DESCRIBE `events`",
+                "SHOW TBLPROPERTIES `default`.`events`"
             ),
             sql
         );
@@ -94,6 +95,19 @@ class SparkAgentTest {
             "DESCRIBE `lake`.`analytics`.`events`",
             "SHOW TBLPROPERTIES `lake`.`analytics`.`events`"
         ), sql);
+    }
+
+    @Test
+    void readsCompositePaimonPrimaryKeyWithoutAnExplicitCatalog() {
+        List<String> sql = new ArrayList<>();
+        SparkAgent agent = new SparkAgent();
+        TestSupport.setPrivateConnection(agent, connection(sql, null, false));
+
+        var columns = agent.getColumns("ods", "events");
+
+        Assertions.assertEquals(2, columns.size());
+        Assertions.assertTrue(columns.stream().allMatch(column -> column.getIs_primary_key()));
+        Assertions.assertEquals(List.of("USE `ods`", "DESCRIBE `events`", "SHOW TBLPROPERTIES `ods`.`events`"), sql);
     }
 
     @Test
@@ -134,7 +148,7 @@ class SparkAgentTest {
                     );
                 }
                 if (query.startsWith("SHOW TBLPROPERTIES")) {
-                    return resultSet(new String[]{"key", "value"}, new Object[][]{{"primary-key", "id"}});
+                    return resultSet(new String[]{"key", "value"}, failShowCreate ? new Object[][]{} : new Object[][]{{"primary-key", sql.contains("USE `ods`") ? "id, name" : "id"}});
                 }
                 if (query.startsWith("DESCRIBE")) {
                     return resultSet(

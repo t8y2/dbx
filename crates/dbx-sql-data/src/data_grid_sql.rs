@@ -5336,6 +5336,21 @@ fn spark_partition_values_equal(left: &Value, right: &Value) -> bool {
     left == right || left.as_i64().is_some_and(|n| right.as_str().and_then(|s| s.parse::<i64>().ok()) == Some(n))
 }
 
+fn spark_range_partition_value(ranges: &[(String, i64, i64)], value: &Value) -> Result<Value, String> {
+    if value.is_null() {
+        return Ok(Value::String("OTHER".into()));
+    }
+    let number = value
+        .as_i64()
+        .or_else(|| value.as_str().and_then(|text| text.trim().parse().ok()))
+        .ok_or_else(|| "Enter an integer value for the Spark/Paimon range source.".to_string())?;
+    let label = ranges
+        .iter()
+        .find(|(_, lower, upper)| *lower <= number && number < *upper)
+        .map_or("OTHER", |(name, _, _)| name.as_str());
+    Ok(Value::String(label.into()))
+}
+
 fn prepare_spark_partition_values(options: &mut DataGridSaveStatementOptions) -> Result<(), String> {
     if options.database_type != Some(DatabaseType::Spark) {
         return Ok(());
@@ -5345,7 +5360,55 @@ fn prepare_spark_partition_values(options: &mut DataGridSaveStatementOptions) ->
     for target in info {
         let manual = target.extra.as_deref().is_some_and(|extra| extra.starts_with("dbx:manual-partition:"));
         let rule = spark_time_partition_rule(target);
-        if !manual && rule.is_none() {
+        let range_rule = target
+            .extra
+            .as_deref()
+            .and_then(|extra| extra.strip_prefix("dbx:range-partition:"))
+            .map(serde_json::from_str::<(String, Vec<(String, i64, i64)>)>)
+            .transpose()
+            .map_err(|_| format!("Invalid range partition metadata for '{}'.", target.name))?;
+        let group_rule = target
+            .extra
+            .as_deref()
+            .and_then(|extra| extra.strip_prefix("dbx:group-partition:"))
+            .map(serde_json::from_str::<(String, Vec<(String, Vec<String>)>)>)
+            .transpose()
+            .map_err(|_| format!("Invalid group partition metadata for '{}'.", target.name))?;
+        let source = range_rule
+            .as_ref()
+            .map(|(source, _)| source.as_str())
+            .or_else(|| group_rule.as_ref().map(|(source, _)| source.as_str()))
+            .or_else(|| rule.map(|(_, source)| source));
+        let source_type =
+            source.and_then(|source| column_info_for(info, source)).map(|column| column.data_type.to_ascii_lowercase());
+        let derive = |value: &Value| {
+            if let Some((_, ranges)) = &range_rule {
+                return spark_range_partition_value(ranges, value);
+            }
+            if let Some((_, groups)) = &group_rule {
+                let label = if value.is_null() {
+                    "OTHER"
+                } else {
+                    let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+                    let text = match source_type.as_deref() {
+                        Some("tinyint" | "smallint" | "int" | "integer" | "bigint") => text
+                            .trim()
+                            .parse::<i64>()
+                            .map_err(|_| "Enter an integer value for the Spark/Paimon group source.".to_string())?
+                            .to_string(),
+                        Some("bool" | "boolean") => text.trim().to_ascii_lowercase(),
+                        _ => text,
+                    };
+                    groups
+                        .iter()
+                        .find(|(_, values)| values.contains(&text))
+                        .map_or("OTHER", |(label, _)| label.as_str())
+                };
+                return Ok(Value::String(label.into()));
+            }
+            spark_partition_value(rule.unwrap().0, value)
+        };
+        if !manual && source.is_none() {
             continue;
         }
         let target_index = find_column_index(options.database_type, &columns, &target.name);
@@ -5360,11 +5423,11 @@ fn prepare_spark_partition_values(options: &mut DataGridSaveStatementOptions) ->
             if manual {
                 return Err(format!("Partition column '{}' is manually maintained. Supply its value before saving; group/range rules are not applied automatically.", target.name));
             }
-            let (mode, source) = rule.unwrap();
+            let source = source.unwrap();
             let source_index = find_column_index(options.database_type, &columns, source).ok_or_else(|| {
                 format!("Include partition source column '{source}' in the grid before inserting rows.")
             })?;
-            let value = spark_partition_value(mode, row.get(source_index).unwrap_or(&Value::Null))?;
+            let value = derive(row.get(source_index).unwrap_or(&Value::Null))?;
             row.resize(row.len().max(index + 1), Value::Null);
             row[index] = value;
         }
@@ -5380,12 +5443,12 @@ fn prepare_spark_partition_values(options: &mut DataGridSaveStatementOptions) ->
                     return Err(error());
                 }
             }
-            if let Some((mode, source)) = rule {
+            if let Some(source) = source {
                 if let Some(index) = find_column_index(options.database_type, &columns, source) {
                     if let Some((_, value)) =
                         changes.iter().find(|(changed, value)| *changed == index && row.get(index) != Some(value))
                     {
-                        let derived = spark_partition_value(mode, value)?;
+                        let derived = derive(value)?;
                         let current = target_index.and_then(|index| row.get(index)).ok_or_else(error)?;
                         if !spark_partition_values_equal(&derived, current) {
                             return Err(error());
@@ -5704,6 +5767,50 @@ mod tests {
             new_rows: vec![],
             include_database_name: false,
         }
+    }
+
+    #[test]
+    fn spark_applies_persisted_range_bounds_before_checking_keys() {
+        let mut options = spark_partition_options("month");
+        let columns = options.table_meta.columns.as_mut().unwrap();
+        columns[1].data_type = "bigint".into();
+        columns[2].data_type = "string".into();
+        columns[2].extra = Some(r#"dbx:range-partition:["created",[["small",0,10],["large",10,20]]]"#.into());
+        options.new_rows = vec![
+            vec![json!(1), json!(0), Value::Null],
+            vec![json!(1), json!("10"), Value::Null],
+            vec![json!(1), json!(20), Value::Null],
+        ];
+        let plan = prepare_data_grid_save(options.clone());
+        assert_eq!(plan.validation_error, None);
+        for (sql, label) in plan.statements.iter().zip(["'small'", "'large'", "'OTHER'"]) {
+            assert!(sql.contains(label), "{sql}");
+        }
+        options.new_rows.push(vec![json!(1), json!(9), Value::Null]);
+        assert!(prepare_data_grid_save(options.clone()).validation_error.unwrap().contains("duplicates"));
+        options.new_rows.clear();
+        options.rows = vec![vec![json!(1), json!(0), json!("small")]];
+        options.dirty_rows = vec![(0, vec![(1, json!(9))])];
+        assert_eq!(prepare_data_grid_save(options.clone()).validation_error, None);
+        options.dirty_rows = vec![(0, vec![(1, json!(10))])];
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("Cannot move"));
+    }
+
+    #[test]
+    fn spark_applies_persisted_groups_before_checking_keys() {
+        let mut options = spark_partition_options("month");
+        let columns = options.table_meta.columns.as_mut().unwrap();
+        columns[1].data_type = "string".into();
+        columns[2].data_type = "string".into();
+        columns[2].extra = Some(r#"dbx:group-partition:["created",[["north",["Beijing","Tianjin"]]]]"#.into());
+        options.new_rows =
+            vec![vec![json!(1), json!("Beijing"), Value::Null], vec![json!(1), json!("Shanghai"), Value::Null]];
+        let plan = prepare_data_grid_save(options.clone());
+        assert_eq!(plan.validation_error, None);
+        assert!(plan.statements[0].contains("'north'"));
+        assert!(plan.statements[1].contains("'OTHER'"));
+        options.new_rows.push(vec![json!(1), json!("Tianjin"), Value::Null]);
+        assert!(prepare_data_grid_save(options).validation_error.unwrap().contains("duplicates"));
     }
 
     #[test]

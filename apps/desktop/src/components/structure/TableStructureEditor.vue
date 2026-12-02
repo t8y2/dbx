@@ -3841,6 +3841,8 @@ async function refreshSqlPreview() {
                         paimon: {
                           partitionMode: physicalOptions.value.partitionMode,
                           partitionTarget: physicalOptions.value.partitionTarget,
+                          partitionRanges: physicalOptions.value.partitionRanges,
+                          partitionGroups: physicalOptions.value.partitionGroups,
                           generatePartition: physicalOptions.value.generatePartition,
                           partitionColumnIds: physicalOptions.value.partitionColumnIds,
                           bucketColumnIds: physicalOptions.value.distributionColumnIds,

@@ -11,7 +11,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-async function mount(mode: "group" | "range", copyWriteExpressions = false) {
+async function mount(mode: "group" | "range") {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp({
@@ -20,7 +20,6 @@ async function mount(mode: "group" | "range", copyWriteExpressions = false) {
         config: PAIMON_PHYSICAL_OPTIONS,
         columns: [{ id: "id", name: "id", dataType: "INT" }],
         modelValue: { ...emptyTablePhysicalOptions(), partitionMode: mode, partitionColumnIds: ["id"], partitionGroups: "small=1,2", partitionRanges: [{ name: "small", lower: "0", upper: "10" }] },
-        copyWriteExpressions,
       }),
   });
   apps.push(app);
@@ -29,18 +28,14 @@ async function mount(mode: "group" | "range", copyWriteExpressions = false) {
   return host;
 }
 
-describe("Paimon manually maintained partitions", () => {
-  it.each(["group", "range"] as const)("does not advertise unsaved %s rules during creation", async (mode) => {
+describe("Paimon persisted partition rules", () => {
+  it.each([
+    ["group", "partitionGroupWriteHint", " IN ("],
+    ["range", "partitionRangeWriteHint", ">= 0"],
+  ] as const)("allows configuring %s rules when creating tables", async (mode, hint, expression) => {
     const host = await mount(mode);
-    expect(host.querySelector('[role="note"]')?.textContent).toContain("structureEditor.partitionManualHint");
-    expect(host.textContent).not.toContain("CASE");
-    expect(host.textContent).not.toContain("starrocksLayout.addPartition");
-    expect(host.textContent).not.toContain("structureEditor.partitionGenerate");
-  });
-  it.each(["group", "range"] as const)("keeps %s expressions for a one-time layout copy", async (mode) => {
-    const host = await mount(mode, true);
-    expect(host.querySelector('[role="note"]')?.textContent).toContain("structureEditor.partitionManualCopyHint");
-    expect(host.textContent).toContain("CASE");
+    expect(host.querySelector('[role="note"]')?.textContent).toContain("structureEditor." + hint);
     expect(host.textContent).toContain("starrocksLayout.addPartition");
+    expect(host.textContent).toContain(expression);
   });
 });

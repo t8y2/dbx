@@ -18,12 +18,21 @@ pub struct CreateTableDialectOptions {
 pub struct PaimonCreateOptions {
     pub partition_mode: String,
     pub partition_target: String,
+    pub partition_groups: String,
+    pub partition_ranges: Vec<PaimonPartitionRange>,
     pub generate_partition: bool,
     pub partition_column_ids: Vec<String>,
     pub bucket_column_ids: Vec<String>,
     pub bucket_count: String,
     pub properties: String,
     pub property_rows: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaimonPartitionRange {
+    pub name: String,
+    pub lower: String,
+    pub upper: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -179,9 +188,50 @@ pub(super) fn paimon_create_suffix(
         } else if matches!(mode, "day" | "month" | "year") {
             let rule = format!("dbx:time-partition:{mode}:{}", source_column.name.trim());
             definition.push_str(&format!(" COMMENT {}", spark_string(&rule)));
+        } else if mode == "range" {
+            let mut ranges: Vec<(&str, i64, i64)> = Vec::new();
+            for range in &options.partition_ranges {
+                let name = range.name.trim();
+                let bounds = || -> Option<(i64, i64)> {
+                    Some((range.lower.trim().parse().ok()?, range.upper.trim().parse().ok()?))
+                };
+                let Some((lower, upper)) = bounds() else {
+                    return Err("Enter integer bounds for each Paimon partition range.".into());
+                };
+                if name.is_empty()
+                    || lower >= upper
+                    || ranges
+                        .iter()
+                        .any(|(label, low, high)| label.eq_ignore_ascii_case(name) || (lower < *high && upper > *low))
+                {
+                    return Err("Enter uniquely named, non-overlapping ranges with lower < upper.".into());
+                }
+                ranges.push((name, lower, upper));
+            }
+            if ranges.is_empty() {
+                return Err("Add at least one Paimon partition range.".into());
+            }
+            let rule =
+                serde_json::to_string(&(source_column.name.trim(), ranges)).map_err(|error| error.to_string())?;
+            definition.push_str(&format!(" COMMENT {}", spark_string(&format!("dbx:range-partition:{rule}"))));
         } else {
-            let rule = format!("dbx:manual-partition:{mode}:{}", source_column.name.trim());
-            definition.push_str(&format!(" COMMENT {}", spark_string(&rule)));
+            let mut seen = std::collections::HashSet::new();
+            let mut groups = Vec::new();
+            for line in options.partition_groups.lines().filter(|line| !line.trim().is_empty()) {
+                let (name, values) = line.split_once('=').ok_or("Enter each group as NAME=value1,value2.")?;
+                let name = name.trim();
+                let values: Vec<_> = values.split(',').map(str::trim).collect();
+                if name.is_empty() || values.iter().any(|value| value.is_empty() || !seen.insert(*value)) {
+                    return Err("Enter a group name and non-empty, unique partition values.".into());
+                }
+                groups.push((name, values));
+            }
+            if groups.is_empty() {
+                return Err("Add at least one Paimon partition group.".into());
+            }
+            let rule =
+                serde_json::to_string(&(source_column.name.trim(), groups)).map_err(|error| error.to_string())?;
+            definition.push_str(&format!(" COMMENT {}", spark_string(&format!("dbx:group-partition:{rule}"))));
         }
         definitions.push(definition);
         partitions = vec![target.as_str()];

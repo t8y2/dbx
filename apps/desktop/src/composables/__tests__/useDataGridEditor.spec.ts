@@ -1778,6 +1778,20 @@ describe("useDataGridEditor saveChanges reload", () => {
     );
   });
 
+  it("executes a Spark insert after the duplicate-key check passes", async () => {
+    const insert = "INSERT INTO orders_test VALUES (3, 'new')";
+    mocks.prepareDataGridSave.mockResolvedValue({ statements: [insert], rollbackStatements: [], keylessGuards: [{ sql: "SELECT COUNT(*) FROM orders_test WHERE id=3", maxMatchedRows: 0, message: "Duplicate Paimon key" }] });
+    mocks.executeQuery.mockResolvedValue({ columns: ["count"], rows: [[0]] });
+    mocks.executeBatch.mockResolvedValue({ affected_rows: 1 });
+    const { editor } = createSaveTestEditor({ databaseType: "spark", partitionComment: "dbx:time-partition:month:id" });
+    editor.newRows.value.push([3, "new"]);
+    await editor.saveChanges();
+    expect(mocks.executeQuery).toHaveBeenCalledOnce();
+    expect(mocks.executeBatch).toHaveBeenCalledWith("connection-1", "app", [insert], undefined);
+    expect(editor.saveError.value).toBe("");
+    expect(editor.newRows.value).toHaveLength(0);
+  });
+
   it("blocks a Spark insert when the server finds a key outside the loaded page", async () => {
     mocks.prepareDataGridSave.mockResolvedValue({ statements: ["INSERT INTO orders_test VALUES (3, 'new')"], rollbackStatements: [], keylessGuards: [{ sql: "SELECT COUNT(*) FROM orders_test WHERE id=3", maxMatchedRows: 0, message: "Duplicate Paimon key" }] });
     mocks.executeQuery.mockResolvedValue({ columns: ["count"], rows: [[1]] });

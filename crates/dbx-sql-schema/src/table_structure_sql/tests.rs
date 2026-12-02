@@ -484,12 +484,47 @@ fn saphana_table_structure_uses_add_drop_and_alter_syntax() {
 }
 
 #[test]
+fn spark_paimon_persists_range_rules_and_rejects_overlap() {
+    use super::create_options::{PaimonCreateOptions, PaimonPartitionRange};
+    let mut source = column("score");
+    source.data_type = "BIGINT".into();
+    let options = structure_change_options(DatabaseType::Spark, Some("ods"), "events", vec![source]);
+    let range = |name: &str, lower: &str, upper: &str| PaimonPartitionRange {
+        name: name.into(),
+        lower: lower.into(),
+        upper: upper.into(),
+    };
+    let build = |ranges| {
+        build_create_table_sql_with_dialect_options(
+            options.clone(),
+            None,
+            CreateTableDialectOptions {
+                paimon: Some(PaimonCreateOptions {
+                    partition_mode: "range".into(),
+                    partition_column_ids: vec!["score".into()],
+                    partition_ranges: ranges,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    let result = build(vec![range("low", "0", "10"), range("high", "10", "20")]);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert!(result.statements[0].contains(r#"dbx:range-partition:["score",[["low",0,10],["high",10,20]]]"#));
+    assert!(result.statements[0].contains("PARTITIONED BY (`p_range`)"));
+    let overlap = build(vec![range("low", "0", "10"), range("high", "9", "20")]);
+    assert!(overlap.statements.is_empty());
+    assert!(overlap.warnings.iter().any(|warning| warning.contains("non-overlapping")));
+}
+
+#[test]
 fn spark_paimon_derived_partitions() {
     for (mode, definition) in [
         ("day", "DATE GENERATED ALWAYS AS (CAST(`ts` AS DATE))"),
         ("month", "DATE GENERATED ALWAYS AS (TRUNC(CAST(`ts` AS DATE), 'MONTH'))"),
         ("year", "INT GENERATED ALWAYS AS (YEAR(`ts`))"),
-        ("group", "STRING COMMENT 'dbx:manual-partition:group:ts'"),
+        ("group", r#"STRING COMMENT 'dbx:group-partition:["ts",[["sample",["first","second"]]]]'"#),
     ] {
         let mut source = column("ts");
         source.data_type = "TIMESTAMP_NTZ".into();
@@ -500,6 +535,7 @@ fn spark_paimon_derived_partitions() {
             CreateTableDialectOptions {
                 paimon: Some(super::create_options::PaimonCreateOptions {
                     partition_mode: mode.into(),
+                    partition_groups: "sample=first,second".into(),
                     partition_column_ids: vec!["ts".into()],
                     generate_partition: true,
                     ..Default::default()

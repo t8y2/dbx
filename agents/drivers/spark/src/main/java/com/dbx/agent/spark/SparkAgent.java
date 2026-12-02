@@ -170,15 +170,15 @@ public final class SparkAgent extends AbstractJdbcAgent {
         return unchecked(() -> {
             try {
                 List<ColumnInfo> columns = getColumnsFromDescribe(schema, table);
-                if (configuredCatalog != null) {
-                    readPrimaryKeys(schema, table, columns);
-                }
+                readPrimaryKeys(schema, table, columns);
                 return columns;
             } catch (Exception describeError) {
                 if (configuredCatalog != null) {
                     throw describeError;
                 }
-                return getColumnsFromMetadata(requireConnected(), schema, table);
+                List<ColumnInfo> columns = getColumnsFromMetadata(requireConnected(), schema, table);
+                readPrimaryKeys(schema, table, columns);
+                return columns;
             }
         });
     }
@@ -303,7 +303,7 @@ public final class SparkAgent extends AbstractJdbcAgent {
                     true,
                     null,
                     false,
-                    comment != null && (comment.startsWith("dbx:time-partition:") || comment.startsWith("dbx:manual-partition:")) ? comment : null,
+                    comment != null && (comment.startsWith("dbx:time-partition:") || comment.startsWith("dbx:manual-partition:") || comment.startsWith("dbx:range-partition:") || comment.startsWith("dbx:group-partition:")) ? comment : null,
                     comment,
                     null,
                     null,

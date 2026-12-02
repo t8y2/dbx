@@ -102,8 +102,9 @@ export function buildInceptorCreateOptions(draft: TablePhysicalOptionsDraft, col
   };
 }
 
+const literalSparkString = (value: string) => "'" + value.replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "'";
+
 export function paimonGroupExpression(mapping: string, source: string): string {
-  const literal = (value: string) => "'" + value.replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "'";
   const seen = new Set<string>();
   const clauses = mapping
     .split(/\r?\n/)
@@ -120,7 +121,7 @@ export function paimonGroupExpression(mapping: string, source: string): string {
         if (seen.has(value)) throw new Error("Duplicate partition value: " + value);
         seen.add(value);
       }
-      return "WHEN CAST(" + source + " AS STRING) IN (" + values.map(literal).join(", ") + ") THEN " + literal(group);
+      return "WHEN CAST(" + source + " AS STRING) IN (" + values.map(literalSparkString).join(", ") + ") THEN " + literalSparkString(group);
     });
   if (!clauses.length) throw new Error("Group mapping: NAME=value1,value2");
   return "CASE " + clauses.join(" ") + " ELSE 'OTHER' END";
@@ -139,14 +140,20 @@ export function paimonWriteExpression(draft: TablePhysicalOptionsDraft, source: 
     case "range": {
       const rows = draft.partitionRanges ?? [];
       if (!rows.length) throw new Error("Add a numeric partition range.");
-      const ranges: { low: number; high: number }[] = [];
+      const ranges: { name: string; low: bigint; high: bigint }[] = [];
       const clauses = rows.map(({ name, lower, upper }) => {
-        const low = Number(lower),
-          high = Number(upper);
-        if (!name.trim() || !/^-?\d+$/.test(lower) || !/^-?\d+$/.test(upper) || !Number.isSafeInteger(low) || !Number.isSafeInteger(high) || low >= high || ranges.some((r) => low < r.high && high > r.low)) throw new Error("Enter named, non-overlapping integer ranges [lower, upper).");
-        ranges.push({ low, high });
-        const label = name.replaceAll("\\", "\\\\").replaceAll("'", "\\'");
-        return `WHEN ${source} >= ${low} AND ${source} < ${high} THEN '${label}'`;
+        const normalizedName = name.trim();
+        const min = lower.trim();
+        const max = upper.trim();
+        if (!normalizedName || !/^-?\d+$/.test(min) || !/^-?\d+$/.test(max)) throw new Error("Enter named integer ranges [lower, upper).");
+        const low = BigInt(min);
+        const high = BigInt(max);
+        if (low < -(2n ** 63n) || high >= 2n ** 63n || low >= high || ranges.some((r) => r.name.toLowerCase() === normalizedName.toLowerCase() || (low < r.high && high > r.low))) {
+          throw new Error("Enter uniquely named, non-overlapping 64-bit integer ranges [lower, upper).");
+        }
+        ranges.push({ name: normalizedName, low, high });
+        const label = literalSparkString(normalizedName);
+        return `WHEN ${source} >= ${low} AND ${source} < ${high} THEN ${label}`;
       });
       return "CASE " + clauses.join(" ") + " ELSE 'OTHER' END";
     }

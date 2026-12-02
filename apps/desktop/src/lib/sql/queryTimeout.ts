@@ -2,7 +2,7 @@ import { splitSqlStatementRanges, sqlStatementParameterOptionsForCompatibility }
 import type { SqlParameterOptions } from "@/lib/sql/sqlParameters";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { classifySqlRisk } from "@/lib/sql/sqlRisk";
-import { DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_WRITE_TIMEOUT_SECS, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
+import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import type { ConnectionConfig, DatabaseType } from "@/types/database";
 
 export { DEFAULT_QUERY_TIMEOUT_SECS, DEFAULT_WRITE_TIMEOUT_SECS, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";

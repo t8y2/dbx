@@ -11067,7 +11067,9 @@ function openExternalUrl(url: string) {
                     </div>
                   </div>
                   <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-4">
-                    <Label :class="connectionLabelSmallClass">{{ t("connection.writeTimeout") }}</Label>
+                    <Label :class="connectionLabelSmallClass">
+                      <span class="inline-flex items-center gap-1">{{ t("connection.writeTimeout") }} <HelpTooltip :label="t('connection.writeTimeoutHint')" content-class="max-w-[280px]" /></span>
+                    </Label>
                     <div class="connection-timeout-options col-span-3 grid gap-2">
                       <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.write_timeout_inherit === true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
                         <div class="flex min-w-0 flex-auto items-center gap-2">
@@ -11088,7 +11090,6 @@ function openExternalUrl(url: string) {
                         </div>
                         <Input v-model.number="form.write_timeout_secs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.write_timeout_inherit === true" @input="clampWriteTimeoutInput($event, 'connection')" />
                       </div>
-                      <p class="text-xs leading-5 text-muted-foreground">{{ t("connection.writeTimeoutHint") }}</p>
                     </div>
                   </div>
                   <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">

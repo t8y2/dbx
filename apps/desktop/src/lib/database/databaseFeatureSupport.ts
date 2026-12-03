@@ -341,9 +341,10 @@ const ORACLE_STICKY_TRANSACTION_TYPES: ReadonlySet<string> = new Set(["oracle", 
  *  Every member must also be in TRANSACTION_SUPPORTED_TYPES above: a database
  *  cannot reach manual mode (and this UX) without explicit transaction control
  *  (#9018). The PostgreSQL family (PostgreSQL, GaussDB, openGauss, Kingbase) and
- *  MySQL use the strict `sql_risk` proof; Oracle keeps its lexical classifier.
+ *  MySQL use the strict `sql_risk` proof; Oracle keeps its lexical classifier;
+ *  Dameng shares the Oracle-like proof but fails closed on unparseable SQL.
  *  Family members like doris join only when their transaction support lands. */
-const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "kingbase"]);
+const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "kingbase", "dameng"]);
 
 /**
  * Returns true if the given database type supports explicit transaction control

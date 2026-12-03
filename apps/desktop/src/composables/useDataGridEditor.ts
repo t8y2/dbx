@@ -1993,11 +1993,22 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
   function saveStatementOptions(snapshot = snapshotPendingSaveChanges()) {
     if (!tableMeta.value) return null;
+    const meta = tableMeta.value;
+    // Older Spark agents expose the partition rule only through DESCRIBE's comment.
+    const saveMeta =
+      resolvedDatabaseType.value === "spark"
+        ? {
+            ...meta,
+            columns: meta.columns.map((column) =>
+              !column.extra && (column.comment?.startsWith("dbx:time-partition:") || column.comment?.startsWith("dbx:manual-partition:") || column.comment?.startsWith("dbx:range-partition:") || column.comment?.startsWith("dbx:group-partition:")) ? { ...column, extra: column.comment } : column,
+            ),
+          }
+        : meta;
     return {
       databaseType: resolvedDatabaseType.value,
       serverVersion: connectionStore.getConfig(connectionId.value ?? "")?.database_info?.productVersion,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId.value),
-      tableMeta: tableMeta.value,
+      tableMeta: saveMeta,
       columns: result.value.columns,
       sourceColumns: sourceColumns.value,
       rows: result.value.rows,
@@ -2615,6 +2626,9 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       await finishInterruptedSaveChanges(snapshot, saveRecord);
       return;
     }
+    // SQL preparation may enrich a copy of the table metadata (Spark partition
+    // comments). Track the original table to detect a target change while saving.
+    const saveTarget = tableMeta.value;
     const stmtOptions = saveStatementOptions(snapshot);
     let preparedSave: Awaited<ReturnType<typeof api.prepareDataGridSave>> | undefined;
     if (stmtOptions) {
@@ -2710,7 +2724,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         return;
       }
     }
-    if (!editable.value || stmtOptions?.tableMeta !== tableMeta.value) {
+    if (!editable.value || saveTarget !== tableMeta.value) {
       await finishInterruptedSaveChanges(snapshot, saveRecord);
       return;
     }

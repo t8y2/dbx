@@ -133,6 +133,10 @@ export const showCloneMongoCollectionDialog = ref(false);
 export const cloneMongoCollectionName = ref("");
 export const cloneMongoCollectionError = ref("");
 export const cloneMongoCollectionLoading = ref(false);
+export const showCreateMongoCollectionDialog = ref(false);
+export const createMongoCollectionName = ref("");
+export const createMongoCollectionError = ref("");
+export const createMongoCollectionLoading = ref(false);
 export const showDropMongoIndexConfirm = ref(false);
 export const dropMongoIndexLoading = ref(false);
 export const showDropAllMongoIndexesConfirm = ref(false);
@@ -241,6 +245,7 @@ const openFlags = [
   showDropMongoCollectionConfirm,
   showRenameMongoCollectionDialog,
   showCloneMongoCollectionDialog,
+  showCreateMongoCollectionDialog,
   showDropMongoIndexConfirm,
   showDropAllMongoIndexesConfirm,
   showCreateMongoIndexDialog,
@@ -278,6 +283,9 @@ export function resetSidebarTreeDialogState() {
   cloneMongoCollectionName.value = "";
   cloneMongoCollectionError.value = "";
   cloneMongoCollectionLoading.value = false;
+  createMongoCollectionName.value = "";
+  createMongoCollectionError.value = "";
+  createMongoCollectionLoading.value = false;
   resetMongoCreateIndexForm();
   meilisearchCreateIndexUid.value = "";
   meilisearchCreateIndexPrimaryKey.value = "";

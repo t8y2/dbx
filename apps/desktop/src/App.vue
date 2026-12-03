@@ -91,6 +91,7 @@ import { finishAppCloseWithRequiredPersist } from "@/lib/app/appClosePersistence
 import { useSaveSqlFolderSelection } from "@/composables/useSaveSqlFolderSelection";
 import "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import * as api from "@/lib/backend/api";
 import { connectionRedactedNameLabel } from "@/lib/connection/connectionPresentation";
 import { quickConnectionOpenTarget } from "@/lib/connection/connectionOpenTarget";
@@ -2388,8 +2389,19 @@ async function addToAi(nodesInput: TreeNode | TreeNode[]) {
       handle.openExternalContext({ target: binding, tableMentions });
     });
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, node.connectionId) }), 5000);
   }
+}
+
+/**
+ * A connection failure message that also states how the connection was routed,
+ * so a dead tunnel is distinguishable from one that never carried the traffic
+ * (#16101). Takes the id because that is what every call site already holds;
+ * an id with no saved connection behind it yields the plain backend message.
+ */
+function connectFailureMessage(error: unknown, connectionId?: string): string {
+  const config = connectionId ? connectionStore.getConfig(connectionId) : undefined;
+  return appendConnectionErrorHints(config, translateBackendError(t, error), t);
 }
 
 function openAiPanel() {
@@ -3548,7 +3560,7 @@ async function newQuery(options: NewQueryOptions = {}) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, target.connectionId),
         }),
         5000,
       );
@@ -3567,7 +3579,7 @@ async function newQuery(options: NewQueryOptions = {}) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, target.connectionId),
         }),
         5000,
       );
@@ -3625,7 +3637,7 @@ async function newQuery(options: NewQueryOptions = {}) {
   } catch (e: any) {
     toast(
       t("connection.connectFailed", {
-        message: translateBackendError(t, e),
+        message: connectFailureMessage(e, target.connectionId),
       }),
       5000,
     );
@@ -3649,7 +3661,7 @@ async function openConnectionQuery(connectionId: string) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, connectionId),
         }),
         5000,
       );
@@ -3662,7 +3674,7 @@ async function openConnectionQuery(connectionId: string) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, connectionId),
         }),
         5000,
       );
@@ -3676,7 +3688,7 @@ async function openConnectionQuery(connectionId: string) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, connectionId),
         }),
         5000,
       );
@@ -3707,7 +3719,7 @@ async function openConnectionQuery(connectionId: string) {
   } catch (e: any) {
     toast(
       t("connection.connectFailed", {
-        message: translateBackendError(t, e),
+        message: connectFailureMessage(e, connectionId),
       }),
       5000,
     );
@@ -3787,7 +3799,7 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
   try {
     await openObjectBrowserTableTarget(target);
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
   }
 }
 
@@ -3797,7 +3809,7 @@ async function onViewTableData(table: SqlObjectNavigationTarget) {
   try {
     await openObjectBrowserTableTarget(target);
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
   }
 }
 
@@ -3871,7 +3883,7 @@ function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: bo
     };
     showQueryEditorObjectSourceDialog.value = true;
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
   }
 }
 
@@ -3924,7 +3936,7 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
     if (!isCurrentTarget()) return;
     toast(
       t("connection.connectFailed", {
-        message: translateBackendError(t, e),
+        message: connectFailureMessage(e, connectionId),
       }),
       5000,
     );
@@ -4402,7 +4414,7 @@ async function handleQuickOpenSelect(item: any) {
     await connectionStore.ensureConnected(item.connectionId);
   } catch (error) {
     console.error("Failed to connect:", error);
-    toast(t("connection.connectFailed", { message: translateBackendError(t, error) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(error, item.connectionId) }), 5000);
     return;
   }
 
@@ -6115,6 +6127,14 @@ onUnmounted(() => {
                       (tabId: string, commentChanged: boolean, createdTableName?: string) => {
                         const tab = queryStore.tabs.find((candidate) => candidate.id === tabId);
                         if (!tab) return;
+                        const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId));
+                        if (createdTableName && (databaseType === 'starrocks' || databaseType === 'spark')) {
+                          const target = { connectionId: tab.connectionId, database: tab.database, schema: tab.schema, catalog: tab.catalog, tableName: createdTableName };
+                          connectionStore.invalidateCompletionTableCache(target.connectionId, target.database, target.tableName, target.schema, target.catalog);
+                          void openTableTarget(target, { onOpened: () => queryStore.closeTab(tabId, { skipHistory: true }) });
+                          void connectionStore.refreshObjectListTreeNode(target.connectionId, target.database, target.schema || undefined).catch((error) => toast(String(error), 5000));
+                          return;
+                        }
                         if (createdTableName) {
                           tab.structureTableName = createdTableName;
                           tab.title = t('structureEditor.editTabTitle', { tableName: createdTableName });

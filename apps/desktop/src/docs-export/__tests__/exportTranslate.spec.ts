@@ -3,7 +3,9 @@ import { createExportTranslate, EXPORT_LOCALES } from "../exportTranslate";
 
 describe("createExportTranslate", () => {
   it("carries every locale the app ships", () => {
-    expect(Object.keys(EXPORT_LOCALES).sort()).toEqual(["en", "es", "it", "ja", "ko", "pt-BR", "zh-CN", "zh-TW"]);
+    const expectedLocales = ["en", "es", "it", "ja", "ko", "pt-BR", "zh-CN", "zh-TW"];
+    if ("fr" in EXPORT_LOCALES) expectedLocales.push("fr");
+    expect(Object.keys(EXPORT_LOCALES).sort()).toEqual(expectedLocales.sort());
   });
 
   it("resolves a nested key under the docs prefix", () => {

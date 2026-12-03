@@ -193,10 +193,19 @@ async fn worker_process_recovers_after_registered_cancel_interrupt() {
     );
     tokio::pin!(long_query);
 
+    let wait_until_busy = async {
+        loop {
+            match client.list_databases().await {
+                Err(error) if error == "DuckDB worker is executing a query" => break,
+                Err(error) => panic!("failed to check whether the query started: {error}"),
+                Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
     tokio::select! {
         biased;
         result = &mut long_query => panic!("long query finished before cancellation: {result:?}"),
-        _ = tokio::time::sleep(Duration::from_millis(200)) => {}
+        ready = tokio::time::timeout(Duration::from_secs(5), wait_until_busy) => ready.expect("worker should start executing the query"),
     }
     assert!(running_queries.cancel(execution_id));
 

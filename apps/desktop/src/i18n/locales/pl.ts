@@ -3716,7 +3716,7 @@ export default withEnglishFallback({
       "    Oficjalny przekaźnik modeli dla zaawansowanych programistów AI! W 100% autentyczne serie Codex i Claude z weryfikowalnym rozliczaniem na poziomie tokenów, umowami korporacyjnymi i fakturami.\n Zarejestruj się z kodem promocyjnym DBX&HUALONG, aby otrzymać 2 $ darmowego kredytu!",
     x6aiSponsored: "kupon -20%",
     x6aiDescription:
-      "x6.ai łączy Claude, GPT, Gemini, Grok i ponad 100 popularnych modeli, w tym wiodące modele chińskie, jednym kluczem, z gwarantowanym współczynnikiem trafień w pamięć podręczną na poziomie co najmniej 91%. Klient pobiera się i loguje jednym kliknięciem, bez konfiguracji; abonament od 5 USD miesięcznie, obsługa Alipay, Visa i Mastercard.\n🎁 Zarejestruj się przez ten link i odbierz kupony -20% oraz -10%.",
+      "x6.ai łączy Claude, GPT, Gemini, Grok i ponad 100 popularnych modeli, w tym wiodące modele chińskie, jednym kluczem, z gwarantowanym współczynnikiem trafień w pamięć podręczną na poziomie co najmniej 91%. Klient pobiera się i loguje jednym kliknięciem, bez konfiguracji; abonament od 5 USD miesięcznie, obsługa Alipay, Visa i Mastercard.\n🎁 Zarejestruj się przez ten link i odbierz kupony -20% oraz -10%. Napisz „dbx” prywatnie do obsługi klienta, aby odebrać 1 USD.",
     astraflowDescription: "AstraFlow firmy UCloud udostępnia ponad 200 popularnych modeli AI za pomocą jednego klucza API zgodnego z OpenAI API.",
     astraflowSponsored: "¥50 bezpłatnych środków",
     visitPartner: "Odwiedź stronę partnera",
@@ -12767,6 +12767,8 @@ export default withEnglishFallback({
     launching: "Uruchamianie DBX…",
     deleteBackup: "Usuń kopię zapasową",
     exportDiagnostic: "Eksportuj zredagowaną diagnostykę",
+    copyAgentPrompt: "Kopiuj prompt dla agenta AI",
+    agentPromptCopied: "Skopiowano. Wklej go lokalnemu agentowi AI (Claude Code, Codex…), aby wykonał diagnostykę tylko do odczytu.",
     openDataDir: "Otwórz katalog danych",
     openBackupDir: "Otwórz lokalizację kopii",
     exit: "Zamknij DBX",
@@ -12778,6 +12780,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Sprawdź uprawnienia do katalogu kopii zapasowych i ponów próbę usunięcia kopii. Twoje zmigrowane dane są gotowe do użycia.",
       genericAdvice: "Rozwiąż powyższy problem i ponów próbę. Twoje oryginalne dane są nadal bezpieczne.",
       keyProviderAdvice: "Sprawdź, czy DBX ma dostęp do magazynu poświadczeń. Jeśli dostęp nadal zawodzi, skonfiguruj trwały plik DBX_SECRET_KEY_FILE. Nie usuwaj istniejącego wpisu klucza DBX.",
+      macKeychainAdvice:
+        "macOS: zamknij DBX, uruchom w Terminalu `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` i zezwól na dostęp do Pęku kluczy. Jeśli wyświetli się 43-znakowy klucz, zapisz go w ~/Library/Application Support/dbx/secret.key (uprawnienia 600) i spróbuj ponownie. Jeśli pojawi się błąd, wyeksportuj diagnostykę i zgłoś ją na GitHub. Nigdy nie usuwaj elementu z Pęku kluczy.",
       backupAdvice: "Upewnij się, że katalog danych ma prawa do zapisu i wystarczająco dużo wolnego miejsca na dysku.",
       jsonAdvice: "Napraw wskazany starszy plik JSON, a następnie ponów migrację.",
       verifyAdvice: "Zachowaj kopię zapasową i spróbuj ponownie. Nie usuwaj kopii migracyjnych, dopóki weryfikacja nie zakończy się powodzeniem.",

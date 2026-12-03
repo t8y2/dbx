@@ -4834,7 +4834,7 @@ export default {
     hualongDescription: "🐉 Official-source model relay for heavy AI developers! 100% genuine Codex and Claude series with verifiable token-level billing, enterprise contracts, and invoicing.\n🎉Sign up with promo code DBX&HUALONG for $2 free credit!",
     x6aiSponsored: "20% off coupon",
     x6aiDescription:
-      "x6.ai connects Claude, GPT, Gemini, Grok, and 100+ mainstream models with a single API key, with a guaranteed cache hit rate of at least 91%. The client downloads and signs in in one click with no setup; membership starts at $5/month and supports Alipay, Visa, and Mastercard.\n🎁 Register through this link to get 20%-off and 10%-off coupons.",
+      'x6.ai connects Claude, GPT, Gemini, Grok, and 100+ mainstream models with a single API key, with a guaranteed cache hit rate of at least 91%. The client downloads and signs in in one click with no setup; membership starts at $5/month and supports Alipay, Visa, and Mastercard.\n🎁 Register through this link to get 20%-off and 10%-off coupons. Message customer service "dbx" to claim $1.',
     astraflowDescription: "AstraFlow by UCloud provides access to 200+ mainstream AI models with a single API key, compatible with the OpenAI API.\n🎁 ¥50 free credit — [claim it now](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "¥50 free credit",
     packyapiSponsored: "$1 free credit",
@@ -14948,6 +14948,8 @@ export default {
     launching: "Starting DBX…",
     deleteBackup: "Delete backup",
     exportDiagnostic: "Export redacted diagnostics",
+    copyAgentPrompt: "Copy prompt for AI agent",
+    agentPromptCopied: "Copied. Paste it into a local AI agent (Claude Code, Codex, …) for read-only diagnosis.",
     openDataDir: "Open data directory",
     openBackupDir: "Open backup location",
     exit: "Exit DBX",
@@ -14959,6 +14961,8 @@ export default {
       cleanupAdvice: "Check backup directory permissions and retry deleting the backup. Your migrated data is ready to use.",
       genericAdvice: "Fix the issue above and retry. Your original data is still available.",
       keyProviderAdvice: "Check that DBX can access its credential store. If access still fails, configure a persistent DBX_SECRET_KEY_FILE. Do not delete the existing DBX key item.",
+      macKeychainAdvice:
+        "macOS: quit DBX, run `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` in Terminal and allow the Keychain prompt. If it prints a 43-character key, save it to ~/Library/Application Support/dbx/secret.key (permission 600) and retry. If it prints an error, export the diagnostic and report it on GitHub. Never delete the Keychain item.",
       backupAdvice: "Check that the data directory is writable and has enough free space.",
       jsonAdvice: "Repair the reported legacy JSON file, then retry the migration.",
       verifyAdvice: "Keep the backup and retry. Do not delete migration backups until verification succeeds.",

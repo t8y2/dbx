@@ -215,6 +215,14 @@ describe("KafkaMessagesPanel", () => {
     results.querySelector<HTMLButtonElement>('button[aria-pressed="false"]')?.click();
     await flushUi();
     expect(value()).toBe(json);
+    const payload = results.querySelector<HTMLElement>('[data-testid="kafka-message-value"]')!;
+    expect(payload.tabIndex).toBe(0);
+    const selectAll = new KeyboardEvent("keydown", { key: "a", metaKey: true, bubbles: true, cancelable: true });
+    payload.dispatchEvent(selectAll);
+    expect(selectAll.defaultPrevented).toBe(true);
+    expect(window.getSelection()?.toString()).toBe(json);
+    window.getSelection()?.removeAllRanges();
+
     rows[1].click();
     await flushUi();
     expect(rows[1].dataset.selected).toBe("true");

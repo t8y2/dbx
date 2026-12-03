@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Copy } from "@lucide/vue";
 import { SplitterGroup, SplitterPanel, SplitterResizeHandle, TabsContent, TabsList, TabsRoot, TabsTrigger } from "reka-ui";
 import { Button } from "@/components/ui/button";
+import { isPlainClipboardShortcut } from "@/lib/common/clipboard";
 import { formatJsonSource } from "@/lib/common/safeJsonFormat";
 import type { PeekedMessage } from "@/types/mq";
 
@@ -65,6 +66,28 @@ watch([selectedId, activeTab, showRaw], async () => {
 function selectRow(event: MouseEvent, message: PeekedMessage) {
   selectedId.value = messageId(message);
   (event.currentTarget as HTMLTableRowElement).querySelector("input")?.focus({ preventScroll: true });
+}
+
+function handleDetailKeydown(event: KeyboardEvent) {
+  const selectAll = isPlainClipboardShortcut(event, "a");
+  const copy = isPlainClipboardShortcut(event, "c");
+  if (!selectAll && !copy) return;
+  const payload = detailContent.value?.querySelector('[data-state="active"] [data-native-clipboard]');
+  const selection = window.getSelection();
+  if (!payload || !selection) return;
+
+  if (selectAll) {
+    event.preventDefault();
+    event.stopPropagation();
+    const range = document.createRange();
+    range.selectNodeContents(payload);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  } else if (!selection.isCollapsed && payload.contains(selection.anchorNode) && payload.contains(selection.focusNode)) {
+    event.preventDefault();
+    event.stopPropagation();
+    emit("copy", selection.toString());
+  }
 }
 
 function preview(text?: string): string {
@@ -139,17 +162,17 @@ function preview(text?: string): string {
             </Button>
           </div>
         </div>
-        <div ref="detailContent" class="detail-scroll">
+        <div ref="detailContent" class="detail-scroll" @keydown="handleDetailKeydown">
           <TabsContent value="key">
-            <pre v-if="selected.key" data-testid="kafka-message-key" data-native-clipboard>{{ selected.key }}</pre>
+            <pre v-if="selected.key" data-testid="kafka-message-key" tabindex="0" data-native-clipboard>{{ selected.key }}</pre>
             <p v-else class="detail-empty">—</p>
           </TabsContent>
           <TabsContent value="value">
-            <pre v-if="displayedValue" data-testid="kafka-message-value" data-native-clipboard>{{ displayedValue }}</pre>
+            <pre v-if="displayedValue" data-testid="kafka-message-value" tabindex="0" data-native-clipboard>{{ displayedValue }}</pre>
             <p v-else class="detail-empty">—</p>
           </TabsContent>
           <TabsContent value="headers">
-            <dl v-if="headerEntries.length" class="headers-list" data-native-clipboard>
+            <dl v-if="headerEntries.length" class="headers-list" tabindex="0" data-native-clipboard>
               <template v-for="[key, value] in headerEntries" :key="key">
                 <dt>{{ key }}</dt>
                 <dd>{{ value }}</dd>

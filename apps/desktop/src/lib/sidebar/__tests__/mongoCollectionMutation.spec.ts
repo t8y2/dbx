@@ -8,6 +8,7 @@ import {
   mongoCollectionKindFromNode,
   mongoCollectionTableTypeFromNode,
   mongoCloneCollectionPreview,
+  mongoCreateCollectionPreview,
   mongoCreateDatabasePreview,
   mongoCreateIndexFormFromRow,
   mongoCreateIndexRequestFromSpec,
@@ -121,6 +122,12 @@ describe("isProtectedMongoIndex", () => {
 describe("mongo shell previews", () => {
   it("shows the initialization collection used to materialize a database", () => {
     expect(mongoCreateDatabasePreview('app "primary"')).toBe('db.getSiblingDB("app \\"primary\\"").createCollection("dbx_init");');
+  });
+
+  it("previews createCollection with exact JSON quoting for special characters", () => {
+    expect(mongoCreateCollectionPreview("app", "logs")).toBe('db.getSiblingDB("app").createCollection("logs");');
+    expect(mongoCreateCollectionPreview('ap"p', ' log"s ')).toBe('db.getSiblingDB("ap\\"p").createCollection(" log\\"s ");');
+    expect(mongoCreateCollectionPreview("应用", "订单.明细")).toBe('db.getSiblingDB("应用").createCollection("订单.明细");');
   });
 
   it("preserves identifier whitespace in rename preview", () => {

@@ -1,3 +1,4 @@
+use std::time::Duration;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -617,6 +618,7 @@ pub trait DbxBackend: Send + Sync {
 pub struct LocalBackend {
     state: Arc<AppState>,
     data_dir: std::path::PathBuf,
+    wait_for_writes: bool,
     transaction_owners: Arc<TransactionOwnerRegistry>,
     transaction_owner_config: TransactionOwnerConfig,
 }
@@ -899,6 +901,7 @@ impl LocalBackend {
         Self {
             state,
             data_dir,
+            wait_for_writes: false,
             transaction_owners: Arc::new(TransactionOwnerRegistry::default()),
             transaction_owner_config: TransactionOwnerConfig::from_env(),
         }
@@ -963,9 +966,31 @@ impl LocalBackend {
         Ok(Self {
             state,
             data_dir,
+            wait_for_writes: false,
             transaction_owners: Arc::new(TransactionOwnerRegistry::default()),
             transaction_owner_config: TransactionOwnerConfig::from_env(),
         })
+    }
+
+    /// One-shot CLI commands must keep their runtime alive until writes finish.
+    pub fn wait_for_writes(mut self) -> Self {
+        self.wait_for_writes = true;
+        self
+    }
+
+    async fn detached_write_wait(
+        &self,
+        connection_id: &str,
+        sql: &str,
+        read_override: Option<u64>,
+    ) -> Option<Duration> {
+        if self.wait_for_writes {
+            return None;
+        }
+        match dbx_core::query::connection_statement_timeout(&self.state, connection_id, sql, read_override).await {
+            dbx_core::query::StatementTimeout::Detach(wait) => Some(wait),
+            _ => None,
+        }
     }
 
     #[cfg(feature = "transaction-test-hooks")]
@@ -1580,6 +1605,28 @@ impl DbxBackend for LocalBackend {
         max_rows: Option<usize>,
         timeout_secs: Option<u64>,
     ) -> Result<dbx_core::db::QueryResult, String> {
+        let options = dbx_core::query::QueryExecutionOptions { max_rows, timeout_secs, ..Default::default() };
+        // A configured write limit only stops the wait; it must never cancel the
+        // server statement, because then the caller cannot tell whether the rows
+        // landed.
+        if let Some(wait) = self.detached_write_wait(&connection.id, sql, timeout_secs).await {
+            let detached = dbx_core::query::spawn_detached_statement(
+                self.state.clone(),
+                connection.id.clone(),
+                database.to_string(),
+                sql.to_string(),
+                None,
+                None,
+                options,
+                (),
+                None,
+            );
+            return match tokio::time::timeout(wait, detached).await {
+                Ok(Ok(result)) => result.map_err(dbx_core::query::QueryExecutionError::into_legacy_string),
+                Ok(Err(_)) => Err("Statement task stopped unexpectedly".to_string()),
+                Err(_) => Err(dbx_core::query::detached_write_timeout_message(wait)),
+            };
+        }
         dbx_core::query::execute_sql_statement_with_options(
             &self.state,
             &connection.id,
@@ -1587,7 +1634,7 @@ impl DbxBackend for LocalBackend {
             sql,
             None,
             None,
-            dbx_core::query::QueryExecutionOptions { max_rows, timeout_secs, ..Default::default() },
+            options,
         )
         .await
     }
@@ -1600,6 +1647,30 @@ impl DbxBackend for LocalBackend {
         sql: &str,
         options: dbx_core::query::QueryExecutionOptions,
     ) -> Result<Vec<BatchStatementResult>, String> {
+        if let Some(wait) = self.detached_write_wait(&connection.id, sql, options.timeout_secs).await {
+            let state = self.state.clone();
+            let connection_id = connection.id.clone();
+            let database = database.to_owned();
+            let schema = schema.map(str::to_owned);
+            let sql = sql.to_owned();
+            let task = tokio::spawn(async move {
+                Box::pin(dbx_core::query::execute_multi_core_with_options_for_client(
+                    &state,
+                    &connection_id,
+                    &database,
+                    &sql,
+                    schema.as_deref(),
+                    None,
+                    options,
+                ))
+                .await
+            });
+            return match tokio::time::timeout(wait, task).await {
+                Ok(Ok(result)) => result.map(|rows| rows.into_iter().map(BatchStatementResult::from).collect()),
+                Ok(Err(_)) => Err("Statement task stopped unexpectedly".to_string()),
+                Err(_) => Err(dbx_core::query::detached_write_timeout_message(wait)),
+            };
+        }
         // The multi-statement executor dispatches across every database engine
         // and produces a very large future. Boxing it keeps the async-trait
         // implementation below Rust's type-layout recursion limit (query depth
@@ -4382,6 +4453,83 @@ mod tests {
         assert_eq!(result.messages[0].payload_base64, "/w==");
         assert_eq!(result.messages[0].message_id.as_deref(), Some("2:17"));
         assert_eq!(result.messages[0].headers.get("type").map(String::as_str), Some("binary"));
+        server.join().unwrap();
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn web_peek_messages_forwards_rabbitmq_namespace_and_preserves_delivery_metadata() {
+        use dbx_core::mq::{PeekMessagesOptions, TopicRef};
+        use std::io::BufRead;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = std::io::BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "POST /api/mq/subscriptions/peek-messages HTTP/1.1");
+            let mut content_length = 0;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["connectionId"], "rabbit-peek");
+            assert_eq!(body["topic"]["tenant"], "_rabbitmq");
+            assert_eq!(body["topic"]["namespace"], "/orders");
+            assert_eq!(body["topic"]["topic"], "orders.dlq");
+            assert_eq!(body["count"], 5);
+            let response = r#"{"messages":[{"position":1,"messageId":"42","key":"orders.failed","exchange":"orders.dlx","redelivered":true,"payloadBase64":"e30=","payloadText":"{}"}],"incomplete":false}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+        });
+        let backend =
+            WebBackend::new_with_config(format!("http://{address}"), String::new(), None, None, None, false, None)
+                .unwrap();
+        backend.auth.lock().await.checked = true;
+        let connection = new_connection_config(
+            "rabbit-peek".into(),
+            "RabbitMQ".into(),
+            DatabaseType::MessageQueue,
+            "localhost".into(),
+            5672,
+            String::new(),
+            String::new(),
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let result = backend
+            .peek_messages(
+                &connection,
+                TopicRef {
+                    tenant: "_rabbitmq".into(),
+                    namespace: "/orders".into(),
+                    topic: "orders.dlq".into(),
+                    ..Default::default()
+                },
+                5,
+                PeekMessagesOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(!result.incomplete);
+        assert_eq!(result.messages[0].exchange.as_deref(), Some("orders.dlx"));
+        assert_eq!(result.messages[0].redelivered, Some(true));
+        assert_eq!(result.messages[0].key.as_deref(), Some("orders.failed"));
+        assert_eq!(result.messages[0].payload_text.as_deref(), Some("{}"));
         server.join().unwrap();
     }
 

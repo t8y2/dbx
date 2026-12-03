@@ -962,6 +962,7 @@ const MYSQL_PROOF_SAFE_FUNCTIONS: &[&str] = &[
     "current_date",
     "current_time",
     "current_timestamp",
+    "date",
     "date_format",
     "datediff",
     "dayname",
@@ -971,6 +972,7 @@ const MYSQL_PROOF_SAFE_FUNCTIONS: &[&str] = &[
     "exp",
     "floor",
     "format",
+    "from_unixtime",
     "greatest",
     "hex",
     "hour",
@@ -1216,23 +1218,25 @@ const ORACLE_PROOF_SAFE_FUNCTIONS: &[&str] = &[
 
 /// Prove that a single SQL statement is, by DBX's strict heuristic, an
 /// ordinary read. MySQL, the PostgreSQL family (PostgreSQL, GaussDB, openGauss,
-/// Kingbase) and Oracle/OceanBase-Oracle take part in this proof; every other
-/// database type is Unproven so its manual-transaction toolbar keeps the legacy
-/// behavior.
+/// Kingbase) and the Oracle-like family (Oracle, OceanBase Oracle, Dameng) take
+/// part in this proof; every other database type is Unproven so its
+/// manual-transaction toolbar keeps the legacy behavior.
 ///
 /// Oracle used to keep a purely lexical classifier in `query_execution_sql`
 /// that rejected *any* `(` after comment/literal stripping, which is why
 /// `SELECT LENGTH(1) FROM dual` showed commit/rollback buttons (#11788). It now
 /// shares this proof's mechanism, keeping the Oracle-specific lexical guard
-/// rails in `prove_oracle_read_only_statement` — see the comment there for why
-/// those guards are load-bearing and cannot be replaced by the AST walk.
+/// rails in `prove_oracle_like_read_only_statement` — see the comment there for
+/// why those guards are load-bearing and cannot be replaced by the AST walk.
 pub fn prove_read_only_for_database(sql: &str, database_type: DatabaseType) -> ReadProof {
     match database_type {
         DatabaseType::Mysql => prove_read_only_statement(sql, "mysql", MYSQL_PROOF_SAFE_FUNCTIONS),
         DatabaseType::Postgres | DatabaseType::Gaussdb | DatabaseType::OpenGauss | DatabaseType::Kingbase => {
             prove_read_only_statement(sql, "postgres", POSTGRES_PROOF_SAFE_FUNCTIONS)
         }
-        DatabaseType::Oracle | DatabaseType::OceanbaseOracle => prove_oracle_read_only_statement(sql),
+        DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng => {
+            prove_oracle_like_read_only_statement(sql, database_type)
+        }
         _ => ReadProof::Unproven,
     }
 }
@@ -1289,10 +1293,12 @@ const ORACLE_PROOF_FORBIDDEN_WORDS: &[&str] = &[
     "into",
 ];
 
-/// Oracle has no keyword fallback either: the lexical guard rails below must
-/// hold *and* the statement must parse as exactly one `Statement::Query` under
-/// `OracleDialect`, with no disallowed function call. A statement that does not
-/// parse at all is judged by the guard rails alone (see the parse-failure branch).
+/// Oracle and the Oracle-like family (OceanBase Oracle, Dameng) have no keyword
+/// fallback either: the lexical guard rails below must hold *and* the statement
+/// must parse as exactly one `Statement::Query` under `OracleDialect`, with no
+/// disallowed function call. A statement that does not parse at all is judged by
+/// the guard rails alone for Oracle (see the parse-failure branch); Dameng fails
+/// closed there because it has no pre-#11788 verdicts to preserve.
 ///
 /// The guard rails are load-bearing, not belt-and-braces: sqlparser happily
 /// parses `SELECT * FROM t@dblink` and `SELECT seq.NEXTVAL FROM dual` as plain
@@ -1305,7 +1311,7 @@ const ORACLE_PROOF_FORBIDDEN_WORDS: &[&str] = &[
 /// dialect there would move Oracle's risk tiers — out of scope for a
 /// toolbar-metadata fix. `OracleDialect` (not `GenericDialect`, today's fallback)
 /// is what parses `(+)` outer joins and the rest of the Oracle corpus.
-fn prove_oracle_read_only_statement(sql: &str) -> ReadProof {
+fn prove_oracle_like_read_only_statement(sql: &str, database_type: DatabaseType) -> ReadProof {
     use crate::query_execution_sql::{
         contains_word, starts_with_keyword, strip_sql_comments_and_literals_keeping_hash,
     };
@@ -1332,7 +1338,14 @@ fn prove_oracle_read_only_statement(sql: &str) -> ReadProof {
     // line comment (the MySQL rule) while Oracle allows `#` inside identifiers,
     // so a `#` would hide a following statement from it. The splitter models that
     // per dialect (`sql::SqlDialectProfile::supports_hash_line_comments`).
-    if crate::sql::split_sql_statements_for_database(sql, DatabaseType::Oracle).len() != 1 {
+    // Oracle and Dameng share the same `oracle_like` splitting profile; OceanBase
+    // Oracle keeps the Oracle profile it has always been classified with so no
+    // existing verdict moves.
+    let split_database_type = match database_type {
+        DatabaseType::OceanbaseOracle => DatabaseType::Oracle,
+        database_type => database_type,
+    };
+    if crate::sql::split_sql_statements_for_database(sql, split_database_type).len() != 1 {
         return ReadProof::Unproven;
     }
     let lower = cleaned.to_lowercase();
@@ -1353,7 +1366,15 @@ fn prove_oracle_read_only_statement(sql: &str) -> ReadProof {
         // nothing call-shaped is visible at all. This never proves more than the
         // old classifier did, and it is the only reason a statement without an
         // AST can still be proven.
-        return if lower.contains('(') { ReadProof::Unproven } else { ReadProof::ProvenReadOnly };
+        //
+        // Dameng has no such history — this proof is its first read-only
+        // classifier — so an unparseable Dameng statement stays Unproven (fail
+        // closed) instead of inheriting Oracle's legacy fallback.
+        return if database_type == DatabaseType::Dameng || lower.contains('(') {
+            ReadProof::Unproven
+        } else {
+            ReadProof::ProvenReadOnly
+        };
     };
     let [statement] = statements.as_slice() else {
         return ReadProof::Unproven;
@@ -1477,6 +1498,7 @@ mod tests {
             "SELECT a FROM t UNION ALL SELECT b FROM u",
             "WITH totals AS (SELECT COUNT(*) AS n FROM orders) SELECT n FROM totals",
             "SELECT CONCAT(first_name, ' ', last_name) AS full_name FROM users",
+            "SELECT DATE(FROM_UNIXTIME(ts)) FROM events WHERE ts >= @start_time UNION ALL SELECT DATE(FROM_UNIXTIME(ts)) FROM archived_events WHERE ts >= @start_time",
             "SELECT id FROM users ORDER BY rand() LIMIT 1",
             "SHOW TABLES",
             "SHOW CREATE TABLE users",
@@ -1626,7 +1648,7 @@ mod tests {
     #[test]
     fn proof_only_applies_to_enabled_dialects() {
         // Oracle/OceanBase-Oracle share this proof since #11788; their
-        // Oracle-specific guard rails live in `prove_oracle_read_only_statement`.
+        // Oracle-specific guard rails live in `prove_oracle_like_read_only_statement`.
         assert_eq!(prove_read_only_for_database("SELECT 1", DatabaseType::Oracle), ReadProof::ProvenReadOnly);
         assert_eq!(
             prove_read_only_for_database("SELECT LENGTH(1) FROM dual", DatabaseType::OceanbaseOracle),
@@ -1773,6 +1795,63 @@ mod tests {
             prove_read_only_for_database("SELECT COUNT(*) FROM emp#1", DatabaseType::Oracle),
             ReadProof::ProvenReadOnly
         );
+    }
+
+    /// #15251: Dameng joins the Oracle-like proof so its manual-transaction
+    /// toolbar hides Commit/Rollback for ordinary reads.
+    #[test]
+    fn dameng_proof_accepts_reviewed_builtins_only() {
+        for sql in [
+            "SELECT * FROM users",
+            "SELECT COUNT(*) FROM users",
+            "SELECT LENGTH(name) FROM users",
+            "SELECT SUM(amount) FROM orders",
+            "SELECT UPPER(name), NVL(name, 'x') FROM users",
+            "SELECT * FROM t WHERE id IN (1, 2, 3)",
+            "SELECT * FROM (SELECT * FROM users)",
+            "SELECT SYSDATE, ROWNUM, USER FROM dual",
+            // DM8's SQL Server compatible row limiter is still a plain read and
+            // the shared parser models it as a query.
+            "SELECT TOP 5 * FROM t",
+            // DM8's Oracle-compatible hierarchical query.
+            "SELECT LEVEL, id FROM t START WITH parent_id IS NULL CONNECT BY PRIOR id = parent_id",
+        ] {
+            assert_eq!(
+                prove_read_only_for_database(sql, DatabaseType::Dameng),
+                ReadProof::ProvenReadOnly,
+                "expected proven: {sql}"
+            );
+        }
+    }
+
+    /// Dameng has no pre-#11788 verdicts to preserve, so it fails closed where
+    /// Oracle keeps the lexical-only fallback (e.g. `AS OF TIMESTAMP`).
+    #[test]
+    fn dameng_proof_rejects_writes_sequences_links_and_unknown_calls() {
+        for sql in [
+            "SELECT * FROM t FOR UPDATE",
+            "SELECT seq.NEXTVAL FROM dual",
+            "SELECT seq.CURRVAL FROM dual",
+            "SELECT * FROM t@dblink",
+            "SELECT my_udf(a) FROM t",
+            "SELECT my_pkg.fn(a) FROM t",
+            "SELECT COUNT(*) INTO v FROM t",
+            "SELECT 1; SELECT 2",
+            "SELECT 1 FROM dual UNION SELECT 2 FROM dual",
+            "WITH cte AS (SELECT 1 FROM dual) SELECT * FROM cte",
+            "UPDATE users SET age = 20",
+            "DELETE FROM users",
+            "CALL p()",
+            // Flashback syntax parses only through Oracle's legacy fallback; a
+            // Dameng statement without an AST must stay Unproven.
+            "SELECT * FROM t AS OF TIMESTAMP SYSTIMESTAMP - INTERVAL '1' HOUR",
+        ] {
+            assert_eq!(
+                prove_read_only_for_database(sql, DatabaseType::Dameng),
+                ReadProof::Unproven,
+                "expected unproven: {sql}"
+            );
+        }
     }
 
     #[test]

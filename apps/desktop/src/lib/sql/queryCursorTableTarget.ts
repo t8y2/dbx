@@ -113,11 +113,15 @@ export function resolveQueryContextObjectTarget(candidate: QueryCursorTableCandi
     : preferredSchema
       ? (nameMatches.find((table) => sameIdentifier(table.schema, preferredSchema)) ?? nameMatches.find((table) => !table.schema) ?? nameMatches[0])
       : nameMatches[0];
+  // Oracle synonyms complete under their own name but navigate to the object
+  // they resolve to; otherwise a synonym of a view would offer table actions and
+  // "edit view" would query the synonym as if it were a view (#15752).
+  const resolvedTarget = match?.target;
   return sqlObjectNavigationTarget({
-    name: match?.name ?? candidate.tableName,
+    name: resolvedTarget?.name ?? match?.name ?? candidate.tableName,
     database: candidate.database,
-    schema: match?.schema ?? candidate.schema,
-    type: match?.type,
+    schema: resolvedTarget?.schema ?? match?.schema ?? candidate.schema,
+    type: resolvedTarget?.type ?? match?.type,
   });
 }
 

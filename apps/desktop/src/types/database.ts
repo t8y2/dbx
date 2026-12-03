@@ -130,6 +130,10 @@ export interface CompletionAssistantCandidate {
   data_type?: string | null;
   signature?: string | null;
   routine_id?: string | null;
+  /** For synonyms: the object the synonym resolves to. */
+  target_schema?: string | null;
+  target_name?: string | null;
+  target_type?: string | null;
 }
 
 export interface CompletionAssistantResponse {
@@ -178,6 +182,9 @@ export interface ConnectionConfig {
   connect_timeout_secs?: number;
   connect_timeout_inherit?: boolean;
   query_timeout_secs?: number;
+  /** Timeout for data writes. 0 (default) means unlimited; schema changes ignore it. */
+  write_timeout_secs?: number;
+  write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
   idle_timeout_secs?: number;
   /** Seconds a manual transaction may sit idle before DBX rolls it back. */
@@ -190,7 +197,9 @@ export interface ConnectionConfig {
    * 不会关闭整个连接池；本字段关闭的是整个连接池。所有方言均适用（与方言无关）。
    */
   idle_disconnect_secs?: number;
+  idle_disconnect_inherit?: boolean;
   keepalive_interval_secs?: number;
+  keepalive_interval_inherit?: boolean;
   ssl?: boolean;
   ca_cert_path?: string;
   client_cert_path?: string;
@@ -244,8 +253,18 @@ export interface ConnectionConfig {
   production_databases?: string[];
   /** Sidebar presentation only; absent means database/schema rows plus sticky context. */
   production_badge_scope?: ProductionBadgeScope;
+  watermark?: ConnectionWatermarkConfig;
   /** Metadata captured from the latest successful connection test for the saved config. */
   database_info?: DatabaseConnectionInfo;
+}
+
+export type ConnectionWatermarkMode = "auto" | "custom" | "off";
+
+export interface ConnectionWatermarkConfig {
+  mode: ConnectionWatermarkMode;
+  text?: string;
+  font_size?: number;
+  color?: string;
 }
 
 export type ProductionBadgeScope = "connection" | "database" | "table";
@@ -405,7 +424,7 @@ export interface HttpTunnelConfig {
   enabled?: boolean;
   url: string;
   token?: string;
-  protocol?: "dbx_tcp" | "navicat_mysql";
+  protocol?: "dbx_tcp" | "navicat_mysql" | "sqlyog_mysql";
   connect_timeout_secs?: number;
   /** See {@link SshTunnelConfig.profile_id}. */
   profile_id?: string;
@@ -617,13 +636,25 @@ export interface PluginFilesystemMutationResult {
   entry?: PluginFilesystemEntry;
 }
 
-export type PluginContextMenuTarget = "connection" | "table";
+export type PluginContextMenuTarget = "connection" | "table" | "routine";
 
 export interface PluginTableContext {
   connectionId: string;
   database?: string;
   schema?: string;
   table: string;
+}
+
+export type PluginRoutineType = "PROCEDURE" | "FUNCTION";
+
+export interface PluginRoutineContext {
+  connectionId: string;
+  database?: string;
+  schema?: string;
+  routine: string;
+  routineType: PluginRoutineType;
+  packageName?: string;
+  dbType?: string;
 }
 
 export interface PluginContextMenuContribution {
@@ -1164,6 +1195,16 @@ export interface ObjectStatistics {
 }
 
 export type ObjectSourceKind = "VIEW" | "MATERIALIZED_VIEW" | "PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT" | "SEQUENCE" | "SYNONYM" | "JOB" | "PACKAGE" | "PACKAGE_BODY" | "TYPE" | "TYPE_BODY";
+
+/**
+ * 包内某个子程序的身份：打开包源码后用它把光标定位到该子程序上。
+ * `signature` 是数据字典给出的形参文本，仅用于重载消歧。
+ */
+export interface PackageMemberFocus {
+  name: string;
+  kind: "procedure" | "function";
+  signature?: string;
+}
 
 export type RoutineParameterMetadataMode = "IN" | "OUT" | "INOUT" | "RETURN" | "UNKNOWN";
 
@@ -2487,6 +2528,9 @@ export interface TableStructureEditorDraft {
   createPartitioningKind?: import("@/types/database").PgPartitionKind;
   createPartitioningColumns?: string[];
   createPartitioningExpression?: string;
+  createPartitioningMysqlMethod?: import("@/lib/table/tableStructureEditorSql").MySqlPartitionMethod;
+  createPartitioningCount?: string;
+  createPartitioningInitialPartitions?: Array<{ id: string; name: string; boundExpression: string }>;
   loadedMetadataFacets?: import("@/lib/metadata/objectMetadataCache").ObjectMetadataFacet[];
   /** A failed index read must keep restored index edits blocked until an explicit reload succeeds. */
   indexMetadataReadError?: string;
@@ -2651,6 +2695,8 @@ export interface QueryTab {
   sql: string;
   savedSqlId?: string;
   externalSqlPath?: string;
+  /** An explicit tab rename takes precedence over the external file display name. */
+  externalSqlCustomTitle?: boolean;
   externalSqlEncoding?: "auto" | "utf8" | "utf8Bom" | "utf16le" | "utf16be" | "gbk";
   externalSqlFileVersion?: ExternalSqlFileVersion;
   externalSqlIgnoredFileVersion?: ExternalSqlFileVersion;
@@ -2734,6 +2780,8 @@ export interface QueryTab {
   };
   /** One-based bookmarked lines, saved with the open SQL tab. */
   editorBookmarks?: number[];
+  /** Last actual document/bookmark edit; passive workspace saves preserve it. */
+  editorBookmarksUpdatedAt?: number;
   /** Runtime-only document associated with mapped bookmark lines; not session data. */
   editorBookmarksDocument?: string;
   editorSelection?: {
@@ -2862,7 +2910,7 @@ export interface QueryTab {
     eventOpenRequestId?: number;
     /** 显式的"新建事件"请求：单调递增，用于让已复用 tab 也能重复进入 CREATE 编辑器 */
     eventCreateRequestId?: number;
-    initialObjectFilter?: "tables" | "events" | "indexes";
+    initialObjectFilter?: ObjectBrowserFilter;
     indexRequestSequence?: number;
     indexCreateRequestId?: number;
     initialViewTarget?: SchemaIndexIdentity;
@@ -2911,6 +2959,14 @@ export interface QueryTab {
     objectType: ObjectSourceKind;
     signature?: string;
   };
+  /**
+   * 源码落地后要把光标定位到的包成员（树上点中某个子程序时写入）。编辑区解析出
+   * 它在源码里的偏移、移动光标后立刻清空：这是一次导航意图，不是 tab 的状态，
+   * 留着会让后续的刷新/切回重新跳一次，把用户自己挪过的光标又拽走。
+   *
+   * 纯运行期字段，刻意不进 openTabsPersistence 的落盘白名单。
+   */
+  objectSourceFocusMember?: PackageMemberFocus;
   /** Durable TYPE definitions and step records; restored plans require fresh verification. */
   typeManagementDraft?: import("@/lib/table/oracleTypeManagement").OracleTypeManagementDraft;
   /** Explicit edit mode; TYPE source opens read-only and restores read-only. */

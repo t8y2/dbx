@@ -1,5 +1,6 @@
 use crate::ai::{
-    AiApiStyle, AiCapabilitySource, AiConfig, AiEffortCapability, AiEffortOption, AiEffortSelection, AiProvider,
+    supports_openai_compatible_effort_levels, AiApiStyle, AiCapabilitySource, AiConfig, AiEffortCapability,
+    AiEffortOption, AiEffortSelection, AiProvider,
 };
 use serde_json::{json, Map, Value};
 
@@ -268,9 +269,13 @@ pub fn validate_runtime_effort(config: &AiConfig) -> Result<(), String> {
         AiEffortCapability::Boolean { .. } => {
             matches!(selection, AiEffortSelection::Boolean(_) | AiEffortSelection::Disabled)
         }
-        AiEffortCapability::FreeText { .. } => {
-            matches!(selection, AiEffortSelection::Text(value) if valid_custom_effort(value))
-        }
+        AiEffortCapability::FreeText { .. } => match selection {
+            AiEffortSelection::Text(value) => valid_custom_effort(value),
+            AiEffortSelection::Enum(value) => {
+                supports_openai_compatible_effort_levels(config) && valid_custom_effort(value)
+            }
+            _ => false,
+        },
         AiEffortCapability::Unsupported => false,
     };
 
@@ -430,7 +435,7 @@ fn apply_qwen_effort(object: &mut Map<String, Value>, selection: &AiEffortSelect
     }
 }
 
-fn valid_custom_effort(value: &str) -> bool {
+pub(crate) fn valid_custom_effort(value: &str) -> bool {
     let value = value.trim();
     !value.is_empty() && value.chars().count() <= 64 && !value.chars().any(char::is_control)
 }
@@ -831,5 +836,18 @@ mod tests {
 
         config.runtime_effort = Some(AiEffortSelection::Text("invalid\nvalue".to_string()));
         assert!(validate_runtime_effort(&config).is_err());
+    }
+
+    #[test]
+    fn validate_runtime_effort_accepts_enum_for_openai_compatible_gateways() {
+        let mut cfg = config(AiProvider::OpenaiCompatible, "custom-model");
+        cfg.api_style = AiApiStyle::Completions;
+        cfg.runtime_effort = Some(AiEffortSelection::Enum("high".to_string()));
+        assert!(validate_runtime_effort(&cfg).is_ok());
+
+        let mut anthropic_cfg = config(AiProvider::Custom, "custom-model");
+        anthropic_cfg.api_style = AiApiStyle::AnthropicMessages;
+        anthropic_cfg.runtime_effort = Some(AiEffortSelection::Enum("high".to_string()));
+        assert!(validate_runtime_effort(&anthropic_cfg).is_err());
     }
 }

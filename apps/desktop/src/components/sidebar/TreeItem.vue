@@ -1286,20 +1286,10 @@ function updateTreeDragTarget(event: MouseEvent) {
   if (activeNode.value.vgroupKind === "databases") return;
   updateTarget(event, activeNode.value.id, activeNode.value.type);
   // While the list is display-sorted, the underlying manual order used for
-  // before/after positioning is invisible, so a before/after drop is only
-  // coherent when it changes the dragged row's parent group: moving it into
-  // a different group, or back out to the root level. A same-parent
-  // before/after drop would only reorder the invisible manual order, so it
-  // stays blocked; dropping inside a group was never blocked.
+  // before/after positioning is invisible, so only moving into a different
+  // group (a display-order-independent operation) is a coherent drop.
   if (props.moveToGroupOnly && dragState.dropPosition !== "inside") {
-    const draggedId = dragState.draggedId;
-    if (draggedId !== null) {
-      const draggedParentGroupId = connectionStore.parentGroupIdForSidebarEntry(draggedId);
-      const targetParentGroupId = connectionStore.parentGroupIdForSidebarEntry(activeNode.value.id);
-      if (draggedParentGroupId === targetParentGroupId) {
-        clearTarget(activeNode.value.id);
-      }
-    }
+    clearTarget(activeNode.value.id);
   }
 }
 
@@ -1585,7 +1575,8 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
-  const tableClickNavigation = event.detail > 0 && props.node.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation;
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  const tableClickNavigation = event.detail > 0 && props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure");
   if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
     showDatabaseLinks.value = true;
@@ -1599,7 +1590,8 @@ function onClick(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
-  if (props.node.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  if (props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure") && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
   if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
     showDatabaseLinks.value = true;
     return;

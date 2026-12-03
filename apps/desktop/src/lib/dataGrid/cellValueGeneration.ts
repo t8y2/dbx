@@ -1,6 +1,6 @@
 import { uuid } from "@/lib/common/utils";
 
-export type CellValueGenerationKind = "empty" | "null" | "datetime" | "datetime-ms" | "date" | "timestamp-seconds" | "timestamp-ms" | "uuid" | "uuid-v7" | "increment" | "snowflake";
+export type CellValueGenerationKind = "empty" | "null" | "datetime" | "datetime-ms" | "date" | "timestamp-seconds" | "timestamp-ms" | "uuid" | "uuid-v7" | "uuid-compact" | "uuid-v7-compact" | "increment" | "snowflake";
 
 export interface SnowflakeIdGenerator {
   next(nowMs?: number): string;
@@ -62,12 +62,18 @@ export function generateCellValues(kind: CellValueGenerationKind, count: number,
     if (kind === "date") return localDateText(now);
     if (kind === "timestamp-seconds") return Math.floor(now.getTime() / 1000).toString();
     if (kind === "timestamp-ms") return now.getTime().toString();
-    if (kind === "uuid") return uuidFactory();
-    if (kind === "uuid-v7") {
+    // Issue #16036: 32-hex columns (MySQL CHAR(32), legacy IDs) reuse the canonical UUID,
+    // so the compact variants only change the output format and keep v7 time ordering intact.
+    if (kind === "uuid" || kind === "uuid-compact") {
+      const value = uuidFactory();
+      return kind === "uuid-compact" ? compactUuid(value) : value;
+    }
+    if (kind === "uuid-v7" || kind === "uuid-v7-compact") {
       // RFC 9562: 48-bit Unix milliseconds, version 7, then 74 random bits and the UUID variant.
       // A v4 UUID already supplies the random bits and variant in the same positions.
       const timestamp = now.getTime().toString(16).padStart(12, "0");
-      return `${timestamp.slice(0, 8)}-${timestamp.slice(8)}-7${uuidFactory().slice(15)}`;
+      const value = `${timestamp.slice(0, 8)}-${timestamp.slice(8)}-7${uuidFactory().slice(15)}`;
+      return kind === "uuid-v7-compact" ? compactUuid(value) : value;
     }
     if (kind === "increment") {
       const num = (options.startValue ?? 1n) + BigInt(index);
@@ -83,6 +89,10 @@ export function generateCellValues(kind: CellValueGenerationKind, count: number,
     }
     return snowflakeGenerator.next(now.getTime());
   });
+}
+
+function compactUuid(value: string): string {
+  return value.replace(/-/g, "").toLowerCase();
 }
 
 function padDatePart(value: number): string {

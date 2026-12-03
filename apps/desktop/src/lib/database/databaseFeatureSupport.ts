@@ -318,6 +318,15 @@ export function pagesTablePartitionsWithRootPage(connection?: Pick<ConnectionCon
   return !(connection.db_type === "gaussdb" && connection.driver_profile?.toLowerCase() === "gaussdb-m");
 }
 
+/**
+ * TDengine's sidebar table group lists only super tables and ordinary tables. A
+ * super table can own a huge number of child tables, so those are paged in when
+ * the super table is expanded instead of being part of the database-level list.
+ */
+export function loadsChildTablesOnDemand(connection?: Pick<ConnectionConfig, "db_type"> | null): boolean {
+  return connection?.db_type === "tdengine";
+}
+
 const TRANSACTION_SUPPORTED_TYPES: readonly string[] = ["postgres", "gaussdb", "opengauss", "mysql", "oracle", "jdbc", "oceanbase-oracle", "dameng", "sqlserver", "kingbase"];
 
 /** Oracle-family databases, kept ONLY for the Oracle-specific ALTER SESSION SET
@@ -332,9 +341,10 @@ const ORACLE_STICKY_TRANSACTION_TYPES: ReadonlySet<string> = new Set(["oracle", 
  *  Every member must also be in TRANSACTION_SUPPORTED_TYPES above: a database
  *  cannot reach manual mode (and this UX) without explicit transaction control
  *  (#9018). The PostgreSQL family (PostgreSQL, GaussDB, openGauss, Kingbase) and
- *  MySQL use the strict `sql_risk` proof; Oracle keeps its lexical classifier.
+ *  MySQL use the strict `sql_risk` proof; Oracle keeps its lexical classifier;
+ *  Dameng shares the Oracle-like proof but fails closed on unparseable SQL.
  *  Family members like doris join only when their transaction support lands. */
-const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "kingbase"]);
+const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "kingbase", "dameng"]);
 
 /**
  * Returns true if the given database type supports explicit transaction control

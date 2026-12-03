@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { qualifiedTableQueryMatchesScope, splitQualifiedTableQuery } from "@/lib/sidebar/sidebarSearchTree";
 import { computed, createApp, defineComponent, h, nextTick, reactive, ref } from "vue";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
@@ -52,6 +53,8 @@ function mountSearch() {
     useSidebarRemoteSearch,
     runSidebarSearchTasks,
     collectSidebarRemoteSearchResults,
+    qualifiedTableQueryMatchesScope,
+    splitQualifiedTableQuery,
     findNodePathByIdentity,
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,

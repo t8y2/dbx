@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { RefreshCw, Loader2, Search, ChevronDown, ChevronRight, Clock, Info, HardDrive, Activity, Target, Database, Users, Terminal, AlertCircle } from "@lucide/vue";
+import { RefreshCcw, Loader2, Search, ChevronDown, ChevronRight, Clock, Info, HardDrive, Activity, Target, Database, Users, Terminal, AlertCircle } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import * as api from "@/lib/backend/api";
 import type { RedisNodeEndpoint, RedisCommandResult } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -381,31 +380,27 @@ function copyEntryValue(entry: InfoEntry) {
             </Select>
           </div>
         </div>
-        <div class="flex items-center gap-1 shrink-0">
+        <div class="flex items-center gap-2 shrink-0">
           <!-- Auto-refresh select -->
           <Select v-model="autoRefreshInterval">
-            <SelectTrigger class="h-7 w-auto min-w-[80px] text-xs">
-              <Clock class="mr-1 h-3 w-3" />
+            <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
+              <Clock class="mr-1 size-3" />
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem :value="0" class="text-xs">{{ t("redis.dashboard.off") }}</SelectItem>
-              <SelectItem :value="1" class="text-xs">1s</SelectItem>
-              <SelectItem :value="5" class="text-xs">5s</SelectItem>
-              <SelectItem :value="15" class="text-xs">15s</SelectItem>
-              <SelectItem :value="30" class="text-xs">30s</SelectItem>
+              <SelectItem :value="0">{{ t("redis.dashboard.off") }}</SelectItem>
+              <SelectItem :value="1">1s</SelectItem>
+              <SelectItem :value="5">5s</SelectItem>
+              <SelectItem :value="15">15s</SelectItem>
+              <SelectItem :value="30">30s</SelectItem>
             </SelectContent>
           </Select>
           <!-- Refresh button -->
-          <Tooltip>
-            <TooltipTrigger as-child>
-              <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="loading" @click="handleRefresh">
-                <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
-                <RefreshCw v-else class="h-3.5 w-3.5" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{{ t("redis.dashboard.refresh") }}</TooltipContent>
-          </Tooltip>
+          <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="loading" @click="handleRefresh">
+            <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
+            <RefreshCcw v-else class="h-3.5 w-3.5" />
+            {{ t("grid.refresh") }}
+          </Button>
         </div>
       </div>
     </div>

@@ -610,19 +610,8 @@ fn sort_export_views_by_dependencies<'a>(
     sorted_names.iter().filter_map(|name| views_by_name.get(name.as_str()).copied()).collect()
 }
 
-/// Views and materialized views that read one of the exported tables, directly
-/// or through another view. A PostgreSQL `DROP TABLE` is rejected while such a
-/// view exists, so the export has to drop them before the table DDL whenever it
-/// recreates them (#14178).
-///
-/// The walk is recursive because a view that reads another view inherits the
-/// dependency: `v2 -> v -> table` is removed by `DROP VIEW v CASCADE` just like
-/// `v`, so leaving `v2` out of the list would let an excluded view disappear
-/// without a warning.
-///
-/// The relation kind is returned as `v`/`m` instead of a boolean so the legacy
-/// text-row client stays usable, and the schema column lets the caller separate
-/// views it exports from views owned by another schema.
+/// Find views that read any selected table or materialized view, including
+/// dependencies through other views and schemas.
 const POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL: &str = "WITH RECURSIVE seeds(relid) AS ( \
        SELECT to_regclass(ref_name) FROM unnest($1::text[]) AS ref_name \
        WHERE to_regclass(ref_name) IS NOT NULL \
@@ -641,128 +630,89 @@ const POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL: &str = "WITH RECURSIVE seeds(re
          AND dep.refobjid = dependents.view_oid \
        JOIN pg_catalog.pg_rewrite rewrite ON rewrite.oid = dep.objid \
      ) \
-     SELECT DISTINCT src_ns.nspname, src.relname, \
-       CASE src.relkind WHEN 'm' THEN 'm' ELSE 'v' END AS view_kind \
+     SELECT DISTINCT src_ns.nspname, src.relname \
      FROM dependents \
      JOIN pg_catalog.pg_class src ON src.oid = dependents.view_oid \
      JOIN pg_catalog.pg_namespace src_ns ON src_ns.oid = src.relnamespace \
      WHERE src.relkind IN ('v', 'm') \
-     ORDER BY view_kind, src_ns.nspname, src.relname";
+     ORDER BY src_ns.nspname, src.relname";
 
-/// A view or materialized view that depends on one of the exported tables.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct PostgresExportDependentView {
-    schema: String,
-    name: String,
-    materialized: bool,
-}
-
-async fn list_postgres_export_table_dependent_views(
+async fn list_postgres_export_dependent_views(
     state: &crate::connection::AppState,
-    pool_key: &str,
-    schema: &str,
-    table_names: &[String],
-) -> Result<Vec<PostgresExportDependentView>, String> {
+    request: &DatabaseExportRequest,
+    relation_refs: &[String],
+) -> Result<HashSet<PostgresExportRelation>, String> {
+    let session_id = database_export_client_session_id(&request.export_id);
+    let pool_key = Box::pin(state.get_or_create_pool_for_session(
+        &request.connection_id,
+        Some(&request.database),
+        Some(&session_id),
+    ))
+    .await?;
     let pool = {
-        let pool_handle = state.pool_handle(pool_key).await;
+        let pool_handle = state.pool_handle(&pool_key).await;
         match pool_handle.as_ref() {
             Some(crate::connection::PoolKind::Postgres(pool)) => pool.clone(),
-            _ => return Ok(Vec::new()),
+            _ => return Err("PostgreSQL pool unavailable while listing export dependencies".to_string()),
         }
     };
-    let table_refs = table_names
-        .iter()
-        .map(|table| crate::transfer::qualified_table(table, schema, &DatabaseType::Postgres, None))
-        .collect::<Vec<_>>();
-    let client = pool.get().await.map_err(|e| e.to_string())?;
+    let client = pool.get().await.map_err(|error| error.to_string())?;
     let client = crate::db::postgres::PostgresTextClient::new(&client);
     let rows = client
-        .query(POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL, &[&table_refs])
+        .query(POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL, &[&relation_refs])
         .await
-        .map_err(|e| format!("listing dependent views: {e}"))?;
+        .map_err(|error| format!("listing dependent views: {error}"))?;
     Ok(rows
         .into_iter()
-        .map(|row| PostgresExportDependentView {
-            schema: row.get::<_, String>(0),
-            name: row.get::<_, String>(1),
-            materialized: row.get::<_, String>(2) == "m",
-        })
+        .map(|row| PostgresExportRelation { schema: row.get::<_, String>(0), name: row.get::<_, String>(1) })
         .collect())
 }
 
-/// What the pre-cleanup block may say about one group of dependent views.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PostgresDependentViewNotice {
-    /// The export recreates them, so dropping them first is lossless.
-    Recreated,
-    /// The export does not recreate them; the table cascade removes them.
-    NotExported,
-    /// They live in another schema and only survive when that schema is part of
-    /// the same export.
-    OtherSchema,
-}
-
-/// Renders the PostgreSQL pre-cleanup block written near the top of an export.
-///
-/// The views that depend on the exported tables are dropped before any table is
-/// touched, which is the ordering `pg_dump --clean` uses. `CASCADE` belongs on
-/// the view drops rather than the table drops: on a view it can only remove
-/// dependent views, so tables, sequences and routines stay untouched.
-///
-/// Views that are not part of the export must not be dropped -- there is no
-/// definition in the file to recreate them with. Then the block only documents
-/// the collateral damage of the `DROP TABLE ... CASCADE` statements that follow.
-fn postgres_export_dependent_views_sql(
-    views: &[PostgresExportDependentView],
-    notice: PostgresDependentViewNotice,
-) -> String {
-    if views.is_empty() {
-        return String::new();
+/// One statement makes the cleanup atomic, including on an autocommit client.
+/// Retry the explicit view drops in the target's dependency order, since it can
+/// differ from the source. A remaining dependency is reported by PostgreSQL
+/// itself. A single multi-table drop handles foreign keys within the drop set.
+fn postgres_restore_cleanup_sql(tables: &[String], view_drops: &[String]) -> Option<String> {
+    if tables.is_empty() && view_drops.is_empty() {
+        return None;
     }
-    let qualified = |view: &PostgresExportDependentView| {
-        crate::transfer::qualified_table(&view.name, &view.schema, &DatabaseType::Postgres, None)
-    };
-    let mut sql = String::new();
-    match notice {
-        PostgresDependentViewNotice::Recreated => {
-            sql.push_str(
-                "-- Drop views before the tables they depend on: PostgreSQL rejects\n\
-                 -- DROP TABLE while a view depends on it. CASCADE is scoped to views, so\n\
-                 -- tables, sequences and routines stay untouched. Every object dropped\n\
-                 -- here is recreated later in this file.\n",
-            );
-            for view in views {
-                let keyword = if view.materialized { "MATERIALIZED VIEW" } else { "VIEW" };
-                sql.push_str(&format!("DROP {keyword} IF EXISTS {} CASCADE;\n", qualified(view)));
-            }
-        }
-        PostgresDependentViewNotice::NotExported => {
-            sql.push_str(
-                "-- WARNING: the views below depend on tables exported here but are NOT\n\
-                 -- part of this export, so they are not recreated. The DROP TABLE ...\n\
-                 -- CASCADE statements in this file remove them and their definitions are\n\
-                 -- lost. Enable views/procedures/functions/sequences in the export\n\
-                 -- options to keep them, or recreate them manually after restoring.\n",
-            );
-            for view in views {
-                let kind = if view.materialized { "materialized view" } else { "view" };
-                sql.push_str(&format!("--   {kind} {}\n", qualified(view)));
-            }
-        }
-        PostgresDependentViewNotice::OtherSchema => {
-            sql.push_str(
-                "-- NOTE: these views in other schemas also depend on the exported tables.\n\
-                 -- They are removed by the CASCADE above and are only recreated when this\n\
-                 -- export contains their schema as well.\n",
-            );
-            for view in views {
-                let kind = if view.materialized { "materialized view" } else { "view" };
-                sql.push_str(&format!("--   {kind} {}\n", qualified(view)));
-            }
-        }
+    let view_statements = view_drops
+        .iter()
+        .map(|statement| format!("E'{}'", statement.replace('\\', "\\\\").replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",\n    ");
+    let mut body = format!(
+        r#"
+DECLARE
+    pending text[] := ARRAY[{view_statements}]::text[];
+    deferred text[];
+    drop_sql text;
+BEGIN
+    WHILE cardinality(pending) > 0 LOOP
+        deferred := ARRAY[]::text[];
+        FOREACH drop_sql IN ARRAY pending LOOP
+            BEGIN
+                EXECUTE drop_sql;
+            EXCEPTION WHEN dependent_objects_still_exist THEN
+                deferred := array_append(deferred, drop_sql);
+            END;
+        END LOOP;
+        IF cardinality(deferred) = cardinality(pending) THEN
+            EXECUTE deferred[1];
+        END IF;
+        pending := deferred;
+    END LOOP;
+"#
+    );
+    if !tables.is_empty() {
+        body.push_str(&format!("    DROP TABLE IF EXISTS {} RESTRICT;\n", tables.join(", ")));
     }
-    sql.push('\n');
-    sql
+    body.push_str("END;\n");
+    let mut tag = "$dbx_cleanup$".to_string();
+    while body.contains(&tag) {
+        tag.insert(tag.len() - 1, '_');
+    }
+    Some(format!("-- Clean up exported PostgreSQL objects atomically. Stop the restore if this statement fails.\nDO {tag}{body}{tag};\n"))
 }
 
 fn mysql_database_export_preamble(database: &str, charset: Option<&str>, collation: Option<&str>) -> String {
@@ -4716,12 +4666,14 @@ pub async fn export_database_sql_core(
     // Keep the large export state machine on the heap. Besides making the
     // caller future small, this prevents the metadata-prefetch locals from
     // exhausting the bounded stack used by test and runtime worker threads.
-    let result =
-        if matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) && request.schema.trim().is_empty() {
-            Box::pin(export_postgres_all_schemas_sql_core(state, request, &on_progress)).await
-        } else {
-            Box::pin(export_database_sql_core_inner(state, request, &on_progress)).await
-        };
+    let result = if (matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss)
+        && request.schema.trim().is_empty())
+        || postgres_restore_cleanup_requested(db_type, request)
+    {
+        Box::pin(export_postgres_schemas_sql_core(state, request, db_type, &on_progress)).await
+    } else {
+        Box::pin(export_database_sql_core_inner(state, request, &on_progress)).await
+    };
     let metadata_session_id = database_export_client_session_id(&request.export_id);
     if let Err(error) =
         state.close_metadata_session_pool(&request.connection_id, Some(&request.database), &metadata_session_id).await
@@ -4892,6 +4844,12 @@ async fn create_database_export_writer(
 struct PostgresExportRelation {
     schema: String,
     name: String,
+}
+
+impl PostgresExportRelation {
+    fn qualified(&self) -> String {
+        crate::transfer::qualified_table(&self.name, &self.schema, &DatabaseType::Postgres, None)
+    }
 }
 
 struct PostgresExportView {
@@ -5153,21 +5111,26 @@ fn combine_schema_sql_export<W: Write>(source: &mut dyn BufRead, destination: &m
     Ok(())
 }
 
-async fn export_postgres_all_schemas_sql_core(
+fn postgres_restore_cleanup_requested(db_type: DatabaseType, request: &DatabaseExportRequest) -> bool {
+    db_type == DatabaseType::Postgres && request.include_structure && request.drop_table_if_exists
+}
+
+async fn export_postgres_schemas_sql_core(
     state: &Arc<crate::connection::AppState>,
     request: &DatabaseExportRequest,
+    db_type: DatabaseType,
     on_progress: impl Fn(ExportProgress) + Sync,
 ) -> Result<(), String> {
-    let collect_phases = request.include_objects
-        && state
-            .configs
-            .read()
-            .await
-            .get(&request.connection_id)
-            .is_some_and(|config| config.db_type == DatabaseType::Postgres);
-    let schemas = postgres_export_schema_names(
-        crate::schema::list_schemas_core(state, &request.connection_id, &request.database).await?,
-    );
+    let all_schemas = request.schema.trim().is_empty();
+    let restore_cleanup = postgres_restore_cleanup_requested(db_type, request);
+    let collect_phases = db_type == DatabaseType::Postgres && (request.include_objects || restore_cleanup);
+    let schemas = if all_schemas {
+        postgres_export_schema_names(
+            crate::schema::list_schemas_core(state, &request.connection_id, &request.database).await?,
+        )
+    } else {
+        vec![request.schema.clone()]
+    };
     if schemas.is_empty() {
         return Err(format!("No exportable schemas found in database '{}'.", request.database));
     }
@@ -5259,6 +5222,38 @@ async fn export_postgres_all_schemas_sql_core(
             .filter_map(|(_, _, phases)| phases.as_ref())
             .flat_map(|phases| phases.table_structures.iter().cloned())
             .collect();
+        let cleanup_sql = if restore_cleanup {
+            let tables: Vec<_> = table_structures.iter().map(PostgresExportRelation::qualified).collect();
+            let mut seeds = tables.clone();
+            seeds.extend(view_records.iter().filter_map(|(_, view)| {
+                matches!(view.kind, ObjectSourceKind::MaterializedView).then(|| view.relation.qualified())
+            }));
+            let dependents = if seeds.is_empty() || view_records.is_empty() {
+                HashSet::new()
+            } else {
+                await_export_operation(
+                    &request.export_id,
+                    Box::pin(list_postgres_export_dependent_views(state, request, &seeds)),
+                )
+                .await?
+            };
+            let view_drops: Vec<_> = view_records
+                .iter()
+                .filter_map(|(_, view)| {
+                    let kind = if matches!(view.kind, ObjectSourceKind::MaterializedView) {
+                        "MATERIALIZED VIEW"
+                    } else if dependents.contains(&view.relation) {
+                        "VIEW"
+                    } else {
+                        return None;
+                    };
+                    Some(format!("DROP {kind} IF EXISTS {} RESTRICT", view.relation.qualified()))
+                })
+                .collect();
+            postgres_restore_cleanup_sql(&tables, &view_drops)
+        } else {
+            None
+        };
         // Even one view may read a table in a later schema. Data-only/omitted
         // relations are absent from table_structures and cannot trigger reordering.
         let dependencies = if !view_records.is_empty() && schemas.len() > 1 {
@@ -5291,14 +5286,18 @@ async fn export_postgres_all_schemas_sql_core(
         writeln!(file, "-- Database export: {}", request.database).map_err(|e| format!("Failed to write file: {e}"))?;
         writeln!(file, "-- Date: {timestamp}").map_err(|e| format!("Failed to write file: {e}"))?;
         writeln!(file, "-- Generated by DBX").map_err(|e| format!("Failed to write file: {e}"))?;
-        writeln!(file, "-- PostgreSQL schemas: {}", schemas.join(", "))
-            .map_err(|e| format!("Failed to write file: {e}"))?;
-        writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
-        for schema_name in &schemas {
-            writeln!(file, "{}", postgres_create_schema_sql(schema_name))
+        if all_schemas {
+            writeln!(file, "-- PostgreSQL schemas: {}", schemas.join(", "))
                 .map_err(|e| format!("Failed to write file: {e}"))?;
+            for schema_name in &schemas {
+                writeln!(file, "{}", postgres_create_schema_sql(schema_name))
+                    .map_err(|e| format!("Failed to write file: {e}"))?;
+            }
         }
         writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
+        if let Some(sql) = cleanup_sql {
+            file.write_sql_unit(sql.as_bytes()).map_err(|e| format!("Failed to write PostgreSQL cleanup: {e}"))?;
+        }
 
         let mut ordering_errors = LenientExportErrors::default();
         let order = postgres_view_order_or_fallback(
@@ -5666,67 +5665,8 @@ async fn export_database_sql_core_inner_with_phases(
             Vec::new()
         };
 
-    // PostgreSQL rejects `DROP TABLE` while a view depends on it, so resolve the
-    // dependent views before anything is written: the pre-cleanup block belongs
-    // ahead of the table DDL, and the table drops only skip CASCADE when that
-    // block recreates every view they rely on (see `postgres_views_precleaned`).
-    let postgres_dependent_views = if db_type == DatabaseType::Postgres
-        && request.include_structure
-        && request.drop_table_if_exists
-        && !tables.is_empty()
-    {
-        let table_names: Vec<String> = tables.iter().map(|table| table.name.clone()).collect();
-        match await_export_operation(
-            &request.export_id,
-            Box::pin(list_postgres_export_table_dependent_views(state, &pool_key, &request.schema, &table_names)),
-        )
-        .await
-        {
-            Ok(views) => views,
-            Err(error) if error == EXPORT_CANCELLED_ERROR => return Err(EXPORT_CANCELLED_ERROR.to_string()),
-            Err(error) => {
-                record_export_error(
-                    &mut file,
-                    request.fail_on_error,
-                    format!("resolving dependent views: {error}"),
-                    &mut lenient_errors,
-                )?;
-                Vec::new()
-            }
-        }
-    } else {
-        Vec::new()
-    };
-    // Only views this export recreates may be dropped up front. A dependent view
-    // that was excluded -- or never selected because `include_objects` is off --
-    // has to stay untouched: dropping it would delete the object with no
-    // definition in the file to restore. Views owned by another schema travel the
-    // same way: they are only recreated when that schema is exported too.
-    let exported_view_names: HashSet<&str> =
-        if request.include_objects { views.iter().map(|view| view.name.as_str()).collect() } else { HashSet::new() };
-    let (postgres_views_to_recreate, postgres_views_other): (Vec<_>, Vec<_>) = postgres_dependent_views
-        .into_iter()
-        .partition(|view| view.schema == request.schema && exported_view_names.contains(view.name.as_str()));
-    let (postgres_views_other_schema, postgres_views_outside_export): (Vec<_>, Vec<_>) =
-        postgres_views_other.into_iter().partition(|view| view.schema != request.schema);
-    // Views owned by another schema still depend on the exported tables, so their
-    // mere existence blocks a CASCADE-less `DROP TABLE`. Keep the cascade unless
-    // every dependent view is dropped and recreated by this export.
-    let postgres_views_precleaned = db_type == DatabaseType::Postgres
-        && !postgres_views_to_recreate.is_empty()
-        && postgres_views_outside_export.is_empty()
-        && postgres_views_other_schema.is_empty();
-
-    // Table order serves two opposite needs. Creating tables wants parents first;
-    // dropping them without CASCADE wants children first, because a parent cannot
-    // be dropped while another table's foreign key still references it
-    // (`2BP01`). Create order does not constrain us: PostgreSQL foreign keys are
-    // extracted into the file tail, so every table is created without them.
-    // MySQL exports always emit `SET FOREIGN_KEY_CHECKS = 0`, so both the
-    // generated DDL and any INSERTs already tolerate child-before-parent
-    // ordering; reordering away from the alphabetical listing there only makes
-    // the output look shuffled to users without providing any correctness
-    // benefit. The same is true everywhere while the table drops keep CASCADE.
+    // Keep parent tables first for engines that restore inline foreign keys.
+    // PostgreSQL cleanup is grouped separately and its foreign keys are deferred.
     if tables.len() > 1 && db_type != DatabaseType::Mysql {
         let table_names: Vec<String> = tables.iter().map(|t| t.name.clone()).collect();
         match crate::transfer::sort_tables_by_fk_dependency(
@@ -5735,7 +5675,7 @@ async fn export_database_sql_core_inner_with_phases(
             &request.database,
             &request.schema,
             &table_names,
-            !postgres_views_precleaned,
+            true,
         )
         .await
         {
@@ -6022,17 +5962,6 @@ async fn export_database_sql_core_inner_with_phases(
         }
     }
 
-    for (views, notice) in [
-        (&postgres_views_to_recreate, PostgresDependentViewNotice::Recreated),
-        (&postgres_views_outside_export, PostgresDependentViewNotice::NotExported),
-        (&postgres_views_other_schema, PostgresDependentViewNotice::OtherSchema),
-    ] {
-        let block = postgres_export_dependent_views_sql(views, notice);
-        if !block.is_empty() {
-            writeln!(file, "{block}").map_err(|e| format!("Failed to write file: {e}"))?;
-        }
-    }
-
     for extension in &postgres_extensions {
         if is_export_cancelled(&request.export_id).await {
             return Err("Export cancelled".to_string());
@@ -6184,13 +6113,9 @@ async fn export_database_sql_core_inner_with_phases(
 
         // Export structure
         if request.include_structure {
-            if request.drop_table_if_exists {
-                writeln!(
-                    file,
-                    "{}",
-                    drop_table_if_exists_sql(table_name, &request.schema, &db_type, !postgres_views_precleaned)
-                )
-                .map_err(|e| format!("Failed to write file: {e}"))?;
+            if request.drop_table_if_exists && db_type != DatabaseType::Postgres {
+                writeln!(file, "{}", drop_table_if_exists_sql(table_name, &request.schema, &db_type))
+                    .map_err(|e| format!("Failed to write file: {e}"))?;
             }
             for sequence in postgres_sequences.iter().filter(|sequence| {
                 !sequence.created_by_table && sequence.owner_table.as_deref() == Some(table_name.as_str())
@@ -7033,16 +6958,8 @@ fn filter_export_table_infos(
         .collect()
 }
 
-/// `DROP TABLE IF EXISTS` for one exported table.
-///
-/// PostgreSQL needs `CASCADE` only while something still depends on the table.
-/// Once the export drops the dependent views ahead of the table DDL (see
-/// [`postgres_export_dependent_views_sql`]) the cascade is dropped as well: a
-/// stray `CASCADE` on the table is what silently removes views that live in the
-/// target database but outside the export.
-fn drop_table_if_exists_sql(table_name: &str, schema: &str, db_type: &DatabaseType, cascade: bool) -> String {
-    let cascade = if cascade && db_type == &DatabaseType::Postgres { " CASCADE" } else { "" };
-    format!("DROP TABLE IF EXISTS {}{};", crate::transfer::qualified_table(table_name, schema, db_type, None), cascade)
+fn drop_table_if_exists_sql(table_name: &str, schema: &str, db_type: &DatabaseType) -> String {
+    format!("DROP TABLE IF EXISTS {};", crate::transfer::qualified_table(table_name, schema, db_type, None))
 }
 
 /// 构建写入导出文件的对象 DDL。
@@ -7114,16 +7031,6 @@ fn build_database_export_object_source_sql_unwrapped(
     } else {
         source
     };
-    if is_postgres_export_materialized_view(&source) {
-        // Materialized views have no `CREATE OR REPLACE`, and a plain `CREATE
-        // MATERIALIZED VIEW` fails with `relation already exists` when the
-        // restore target still has it. Dropping it first is the only executable
-        // shape; the CREATE below rebuilds the data.
-        return format!(
-            "DROP MATERIALIZED VIEW IF EXISTS {} CASCADE;\n{source}",
-            crate::transfer::qualified_table(object_name, schema, &database_type, None)
-        );
-    }
     if source.is_empty() || !drop_if_exists || database_type != DatabaseType::Mysql {
         return source;
     }
@@ -7142,13 +7049,6 @@ fn build_database_export_object_source_sql_unwrapped(
 
 /// Whether an object source begins a materialized view definition.
 ///
-/// PostgreSQL has no `CREATE OR REPLACE MATERIALIZED VIEW`, so the keyword
-/// sequence is the only kind marker the source text carries.
-fn is_postgres_export_materialized_view(source: &str) -> bool {
-    let source = source.trim_start();
-    let upper = source.get(..64).unwrap_or(source).to_ascii_uppercase();
-    upper.starts_with("CREATE MATERIALIZED VIEW") || upper.starts_with("CREATE OR REPLACE MATERIALIZED VIEW")
-}
 
 /// agent 序列源以空行分块（create sequence / alter ... owner to / alter ... owned by），
 /// 导出时整块剔除 `owned by` 语句，其余内容原样保留。
@@ -7178,16 +7078,15 @@ mod tests {
         format_sqlserver_spatial_export_literal, format_xugu_spatial_export_literal, generate_postgres_enum_ddl,
         generate_postgres_extension_ddl, generate_postgres_sequence_create_ddl,
         generate_postgres_sequence_post_table_ddl, generate_postgres_sequence_setval_sql, is_dameng_auto_increment_ddl,
-        is_postgres_export_materialized_view, is_postgres_extension_member_routine, linux_f_type_is_network_filesystem,
-        linux_mount_source_from_mountinfo, linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo,
-        mysql_database_export_preamble, mysql_view_dependencies_from_rows, mysql_view_dependencies_sql,
-        normalize_export_table_ddl, postgres_export_dependent_views_sql, record_export_destination_identity,
-        record_export_error, remaining_rows_under_limit, replace_database_export_select_list,
-        sort_export_views_by_dependencies, sorted_cap_order_expression, split_postgres_export_table_ddl,
-        write_database_export_rows, write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment,
-        BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions,
-        DatabaseExportObjectCounts, DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions,
-        ExportDestinationIdentity, ExportedTableSql, PostgresDependentViewNotice, PostgresExportDependentView,
+        is_postgres_extension_member_routine, linux_f_type_is_network_filesystem, linux_mount_source_from_mountinfo,
+        linux_mount_source_from_proc, linux_network_file_identity_from_mountinfo, mysql_database_export_preamble,
+        mysql_view_dependencies_from_rows, mysql_view_dependencies_sql, normalize_export_table_ddl,
+        postgres_restore_cleanup_sql, record_export_destination_identity, record_export_error,
+        remaining_rows_under_limit, replace_database_export_select_list, sort_export_views_by_dependencies,
+        sorted_cap_order_expression, split_postgres_export_table_ddl, write_database_export_rows,
+        write_database_export_rows_with_mode, write_row_limit_sort_fallback_comment, BuildDatabaseSqlExportOptions,
+        BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions, DatabaseExportObjectCounts,
+        DatabaseExportRequest, DatabaseExportWriter, DdlNormalizeOptions, ExportDestinationIdentity, ExportedTableSql,
         PostgresExportEnum, PostgresExportExtension, PostgresExportSequence, PostgresExtensionMembers,
         SqlInsertDialect, SqlInsertMode, DATABASE_EXPORT_INSERT_BATCH_SIZE, DATABASE_EXPORT_ROW_LIMIT,
         POSTGRES_EXPORT_SEQUENCES_COMPAT_SQL, POSTGRES_EXPORT_SEQUENCES_SQL, POSTGRES_EXPORT_TABLE_DEPENDENT_VIEWS_SQL,
@@ -8783,72 +8682,29 @@ mod tests {
 
     #[test]
     fn builds_drop_table_if_exists_with_qualified_mysql_name() {
-        let sql = drop_table_if_exists_sql("users", "app", &DatabaseType::Mysql, true);
+        let sql = drop_table_if_exists_sql("users", "app", &DatabaseType::Mysql);
 
         assert_eq!(sql, "DROP TABLE IF EXISTS `users`;");
     }
 
     #[test]
-    fn builds_drop_table_if_exists_without_empty_schema() {
-        let sql = drop_table_if_exists_sql("users", "", &DatabaseType::Postgres, true);
-
-        assert_eq!(sql, "DROP TABLE IF EXISTS \"users\" CASCADE;");
-    }
-
-    #[test]
-    fn postgres_table_drop_skips_cascade_once_views_are_precleaned() {
-        let sql = drop_table_if_exists_sql("users", "public", &DatabaseType::Postgres, false);
-
-        assert_eq!(sql, "DROP TABLE IF EXISTS \"public\".\"users\";");
-    }
-
-    #[test]
-    fn postgres_precleanup_drops_dependent_views_before_tables() {
-        let views = vec![
-            PostgresExportDependentView {
-                schema: "public".to_string(),
-                name: "active_users".to_string(),
-                materialized: false,
-            },
-            PostgresExportDependentView {
-                schema: "public".to_string(),
-                name: "user_rollup".to_string(),
-                materialized: true,
-            },
-        ];
-
-        let sql = postgres_export_dependent_views_sql(&views, PostgresDependentViewNotice::Recreated);
-
-        assert!(sql.contains("DROP VIEW IF EXISTS \"public\".\"active_users\" CASCADE;"), "{sql}");
-        assert!(sql.contains("DROP MATERIALIZED VIEW IF EXISTS \"public\".\"user_rollup\" CASCADE;"), "{sql}");
-        // Views are the only cascade target: the table drops that follow carry no CASCADE.
-        assert!(!sql.lines().any(|line| line.trim_start().starts_with("DROP TABLE")), "{sql}");
-    }
-
-    #[test]
-    fn postgres_precleanup_warns_when_views_are_not_exported() {
-        let views = vec![PostgresExportDependentView {
-            schema: "public".to_string(),
-            name: "active_users".to_string(),
-            materialized: false,
-        }];
-
-        let sql = postgres_export_dependent_views_sql(&views, PostgresDependentViewNotice::NotExported);
-
-        assert!(sql.starts_with("-- WARNING:"), "{sql}");
-        assert!(sql.contains("--   view \"public\".\"active_users\""), "{sql}");
-        assert!(!sql.contains("DROP VIEW"), "{sql}");
-    }
-
-    #[test]
-    fn postgres_precleanup_is_empty_without_dependent_views() {
-        for notice in [
-            PostgresDependentViewNotice::Recreated,
-            PostgresDependentViewNotice::NotExported,
-            PostgresDependentViewNotice::OtherSchema,
-        ] {
-            assert_eq!(postgres_export_dependent_views_sql(&[], notice), "");
-        }
+    fn postgres_cleanup_is_one_statement_with_restrict_and_grouped_tables() {
+        let sql = postgres_restore_cleanup_sql(
+            &[r#""public"."children""#.to_string(), r#""public"."parents""#.to_string()],
+            &[r#"DROP VIEW IF EXISTS "public"."it's $dbx_cleanup$" RESTRICT"#.to_string()],
+        )
+        .unwrap();
+        assert!(sql.contains("it''s $dbx_cleanup$"));
+        assert!(sql.contains("DO $dbx_cleanup_$"));
+        assert!(sql.contains(r#"DROP TABLE IF EXISTS "public"."children", "public"."parents" RESTRICT;"#));
+        assert!(!sql.contains("CASCADE"));
+        let mut splitter = super::SqlStatementSplitter::with_options(super::SqlParsingOptions::for_database_type(
+            DatabaseType::Postgres,
+        ));
+        let mut statements = splitter.push_chunk(&sql);
+        statements.extend(splitter.finish());
+        assert_eq!(statements.len(), 1);
+        assert!(postgres_restore_cleanup_sql(&[], &[]).is_none());
     }
 
     #[test]
@@ -8863,35 +8719,19 @@ mod tests {
     }
 
     #[test]
-    fn postgres_precleanup_notes_cross_schema_views() {
-        let views = vec![PostgresExportDependentView {
-            schema: "reporting".to_string(),
-            name: "daily_totals".to_string(),
-            materialized: false,
-        }];
-
-        let sql = postgres_export_dependent_views_sql(&views, PostgresDependentViewNotice::OtherSchema);
-
-        assert!(sql.contains("--   view \"reporting\".\"daily_totals\""), "{sql}");
-        assert!(!sql.lines().any(|line| line.trim_start().starts_with("DROP ")), "{sql}");
-    }
-
-    #[test]
-    fn postgres_materialized_view_export_drops_before_create() {
-        let sql = build_database_export_object_source_sql(
-            DatabaseType::Postgres,
-            &ObjectSourceKind::View,
-            "user_rollup",
-            "CREATE MATERIALIZED VIEW public.user_rollup AS SELECT 1",
-            "public",
-            false,
-        );
-
-        assert_eq!(
-            sql,
-            "DROP MATERIALIZED VIEW IF EXISTS \"public\".\"user_rollup\" CASCADE;\n\
-             CREATE MATERIALIZED VIEW public.user_rollup AS SELECT 1;"
-        );
+    fn postgres_materialized_view_definition_does_not_include_a_drop() {
+        let source = "CREATE MATERIALIZED VIEW public.user_rollup AS SELECT 1";
+        for drop_if_exists in [false, true] {
+            let sql = build_database_export_object_source_sql(
+                DatabaseType::Postgres,
+                &ObjectSourceKind::View,
+                "user_rollup",
+                source,
+                "public",
+                drop_if_exists,
+            );
+            assert_eq!(sql, format!("{source};"));
+        }
     }
 
     #[test]
@@ -8906,7 +8746,6 @@ mod tests {
         );
 
         assert_eq!(sql, "CREATE OR REPLACE VIEW public.active_users AS SELECT 1;");
-        assert!(!is_postgres_export_materialized_view(&sql));
     }
 
     #[test]

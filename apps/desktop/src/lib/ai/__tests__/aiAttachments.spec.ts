@@ -4,10 +4,12 @@ import {
   AI_SELECTION_CONTEXT_MAX_CHARS,
   AI_SELECTION_CONTEXT_MAX_COUNT,
   AI_SELECTION_CONTEXT_MAX_TOTAL_CHARS,
+  AI_TEXT_ATTACHMENT_EXTENSIONS,
   AI_TEXT_ATTACHMENT_MAX_BYTES,
   AI_TEXT_ATTACHMENT_MAX_CHARS,
   AI_TEXT_ATTACHMENT_MAX_COUNT,
   AI_TEXT_ATTACHMENT_MAX_TOTAL_CHARS,
+  attachmentExtension,
   buildAiModelInstruction,
   cloneTextAttachmentForEdit,
   createSelectionContext,
@@ -28,6 +30,13 @@ import {
 } from "@/lib/ai/aiAttachments";
 
 describe("AI attachment policy", () => {
+  it("accepts SQL scripts as text attachments", () => {
+    expect(AI_TEXT_ATTACHMENT_EXTENSIONS.has("sql")).toBe(true);
+    expect(attachmentExtension("report.SQL")).toBe("sql");
+    expect(attachmentExtension("schema.v2.sql")).toBe("sql");
+    expect(AI_TEXT_ATTACHMENT_EXTENSIONS.has("exe")).toBe(false);
+  });
+
   it("builds model instructions without attachment metadata", () => {
     expect(
       buildAiModelInstruction({

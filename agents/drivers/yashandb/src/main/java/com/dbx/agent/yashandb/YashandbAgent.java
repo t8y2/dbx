@@ -13,6 +13,8 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Struct;
 import java.sql.Types;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Locale;
@@ -28,6 +30,7 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
      * values keep the pre-existing struct-text fallback.
      */
     private static final long MAX_GEOMETRY_BYTES = 64L * 1024 * 1024;
+    private static final DateTimeFormatter DATE_FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT);
     static final String OBJECT_SOURCE_SQL = """
         SELECT TEXT
         FROM ALL_SOURCE
@@ -54,6 +57,11 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
     }
 
     private Object readYashandbValue(ResultSet resultSet, int index, int sqlType, String columnTypeName) throws SQLException {
+        // YashanDB DATE has second precision, but the default JDBC getString omits the time.
+        if (sqlType == Types.DATE) {
+            LocalDateTime value = resultSet.getObject(index, LocalDateTime.class);
+            return value == null ? null : DATE_FORMAT.format(value);
+        }
         if (isStGeometryType(columnTypeName)) {
             return readGeometryValue(resultSet, index);
         }

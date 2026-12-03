@@ -72,4 +72,42 @@ describe("EditorSearchPanel openSearch selection seeding (issue #5435)", () => {
 
     view.destroy();
   });
+
+  it("focuses the find input when opening replace", async () => {
+    const editorHost = document.createElement("div");
+    const host = document.createElement("div");
+    document.body.appendChild(editorHost);
+    document.body.appendChild(host);
+
+    const view = new EditorView({
+      parent: editorHost,
+      state: EditorState.create({ doc: "SELECT id FROM users;" }),
+    });
+
+    let instance: { openReplace: () => boolean } | null = null;
+    const app = createApp(
+      defineComponent({
+        setup() {
+          return () =>
+            h(EditorSearchPanel, {
+              view,
+              ref: (el) => {
+                instance = el as unknown as { openReplace: () => boolean };
+              },
+            });
+        },
+      }),
+    );
+    app.mount(host);
+    mountedApps.push({ app, host });
+
+    instance!.openReplace();
+    await nextTick();
+
+    const inputs = host.querySelectorAll("input");
+    expect(inputs.length).toBeGreaterThanOrEqual(2);
+    expect(document.activeElement).toBe(inputs[0]);
+
+    view.destroy();
+  });
 });

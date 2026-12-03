@@ -304,9 +304,8 @@ pub fn analyze_sql_references(sql: &str, dialect: Option<&str>) -> Result<SqlRef
     Ok(analysis)
 }
 
-/// sqlparser 0.62 does not implement MySQL's ALTER TABLE COMMENT table option.
-/// Validate only that complete statement form, then leave all other statements
-/// to the normal parser. Original token spans (including later statements) survive.
+/// Recover MySQL syntax gaps after normal parsing fails. Keep original token
+/// spans so diagnostics still point into the user's unchanged SQL.
 fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
     let dialect = MySqlDialect {};
     match Parser::parse_sql(&dialect, sql) {
@@ -326,6 +325,13 @@ fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
                     changed = true;
                 } else if is_mysql_table_comment(statement) {
                     changed = true;
+                } else if let Some(comma) = mysql_update_table_list_separator(statement) {
+                    remaining.extend_from_slice(&statement[..comma]);
+                    // The parser's UPDATE ... FROM ... SET grammar can validate a
+                    // comma-separated table list. This token is for diagnostics only.
+                    remaining.push(TokenWithSpan::new(Token::make_keyword("FROM"), statement[comma].span));
+                    remaining.extend_from_slice(&statement[comma + 1..]);
+                    changed = true;
                 } else {
                     remaining.extend_from_slice(statement);
                 }
@@ -340,6 +346,49 @@ fn parse_mysql(sql: &str) -> Result<Vec<Statement>, ParserError> {
             Parser::new(&dialect).with_tokens_with_locations(remaining).parse_statements()
         }
     }
+}
+
+fn mysql_update_table_list_separator(tokens: &[TokenWithSpan]) -> Option<usize> {
+    let first = next_significant_token_index(tokens, 0)?;
+    if !matches!(unquoted_token_keyword(&tokens[first]), Some(Keyword::UPDATE | Keyword::WITH)) {
+        return None;
+    }
+
+    let mut parser = Parser::new(&MySqlDialect {}).with_tokens_with_locations(tokens.to_vec());
+    if parser.parse_keyword(Keyword::WITH) {
+        let _ = parser.parse_keyword(Keyword::RECURSIVE);
+        parser.parse_comma_separated(Parser::parse_cte).ok()?;
+    }
+    if !parser.parse_keyword(Keyword::UPDATE) {
+        return None;
+    }
+    parser.parse_table_and_joins().ok()?;
+    let separator = parser.peek_token_ref();
+    if separator.token != Token::Comma {
+        return None;
+    }
+    let comma_index = tokens.iter().position(|token| token.span == separator.span)?;
+    // Only a real table-list separator is rewritten. A stray comma before SET,
+    // FROM or WHERE stays a syntax error instead of becoming a valid statement.
+    let next = next_significant_token_index(tokens, comma_index + 1)?;
+    if matches!(
+        unquoted_token_keyword(&tokens[next]),
+        Some(
+            Keyword::SET
+                | Keyword::FROM
+                | Keyword::WHERE
+                | Keyword::JOIN
+                | Keyword::INNER
+                | Keyword::LEFT
+                | Keyword::RIGHT
+                | Keyword::CROSS
+                | Keyword::STRAIGHT_JOIN
+        )
+    ) || tokens[next].token == Token::Comma
+    {
+        return None;
+    }
+    Some(comma_index)
 }
 
 fn strip_mysql_table_comment_if_parseable(tokens: &[TokenWithSpan]) -> Option<Vec<TokenWithSpan>> {
@@ -2546,6 +2595,47 @@ mod mysql_table_comment_tests {
             assert!(analyze_sql_references(sql, Some("mysql")).is_err(), "{sql}");
         }
         assert!(analyze_sql_references("ALTER TABLE t COMMENT 'x'", Some("postgres")).is_err());
+    }
+
+    #[test]
+    fn accepts_mysql_multi_table_update() {
+        for sql in [
+            "UPDATE t1, t2 SET t1.a = t2.b",
+            "UPDATE t1 a, t2 b SET a.x = b.y WHERE a.id = b.id",
+            "UPDATE t1 JOIN t2 ON t1.id = t2.id, t3 SET t1.a = 1",
+            "WITH c AS (SELECT id FROM t) UPDATE t1, c SET t1.a = c.id",
+            "UPDATE t1, (SELECT id FROM t2) AS d SET t1.a = d.id",
+            "UPDATE db.t1, db.t2 SET db.t1.a = 1",
+        ] {
+            assert!(analyze_sql_references(sql, Some("mysql")).is_ok(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn keeps_invalid_mysql_multi_table_update_errors() {
+        for sql in [
+            "UPDATE t1, SET a = 1",
+            "UPDATE t1, FROM t2 SET t1.a = 1",
+            "UPDATE t1, SET SET a = 1",
+            "UPDATE t1,, t2 SET t1.a = 1",
+            "UPDATE t1, WHERE a = 1",
+        ] {
+            assert!(analyze_sql_references(sql, Some("mysql")).is_err(), "{sql}");
+        }
+        assert!(analyze_sql_references("UPDATE t1, t2 SET t1.a = t2.b", Some("postgres")).is_err());
+    }
+
+    #[test]
+    fn preserves_spans_after_mysql_multi_table_update() {
+        let sql = "UPDATE t1, t2 SET t1.a = t2.b;\nSELECT u.id FROM users u";
+        let analysis = analyze_sql_references(sql, Some("mysql")).unwrap();
+        let users = analysis
+            .tables
+            .iter()
+            .find(|table| table.name.eq_ignore_ascii_case("users"))
+            .expect("users must be reported");
+        assert_eq!(users.span.start_line, 2);
+        assert_eq!(analysis.columns[0].span.start_line, 2);
     }
 
     #[test]

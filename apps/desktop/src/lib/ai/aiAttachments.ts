@@ -266,7 +266,4 @@ export function physicalDropPositionInsideRect(position: DropPosition | undefine
   return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
 
-export const AI_ATTACHMENT_ACCEPT = [
-  ...Array.from(AI_IMAGE_ATTACHMENT_TYPES),
-  ...Array.from(AI_TEXT_ATTACHMENT_EXTENSIONS, (ext) => `.${ext}`),
-].join(",");
+export const AI_ATTACHMENT_ACCEPT = [...Array.from(AI_IMAGE_ATTACHMENT_TYPES), ...Array.from(AI_TEXT_ATTACHMENT_EXTENSIONS, (ext) => `.${ext}`)].join(",");

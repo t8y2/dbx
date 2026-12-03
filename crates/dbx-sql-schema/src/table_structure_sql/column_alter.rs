@@ -46,7 +46,13 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
             warnings.push("Manticore Search id column cannot be dropped from this editor.".to_string());
             return TableStructureSqlResult { statements, warnings };
         }
-        statements.extend(build_drop_column_sql(dialect, &table, original));
+        statements.extend(build_drop_column_sql(
+            dialect,
+            options.database_type,
+            options.schema.as_deref(),
+            &options.table_name,
+            original,
+        ));
         return TableStructureSqlResult { statements, warnings };
     }
 
@@ -151,6 +157,7 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
     }
 
     match dialect {
+        StructureDialect::Spark => statements.extend(build_spark_column_sql(&table, &options.column, &mut warnings)),
         StructureDialect::Mysql => statements.extend(build_mysql_existing_column_sql(&table, &options.column, "")),
         StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, &options.column, "")),
         StructureDialect::Postgres => statements.extend(build_postgres_existing_column_sql(&table, &options.column)),
@@ -168,7 +175,9 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
                 ))
             }
         }
-        StructureDialect::SapHana => statements.extend(build_saphana_existing_column_sql(&table, &options.column)),
+        StructureDialect::SapHana => {
+            statements.extend(build_saphana_existing_column_sql(&table, &options.column, false))
+        }
         StructureDialect::Dameng => {
             statements.extend(build_dameng_existing_column_sql(&table, &options.column, true, &mut warnings))
         }
@@ -501,6 +510,39 @@ pub(super) fn build_mysql_existing_column_clause(column: &EditableStructureColum
     format!("{operation}{position_clause}")
 }
 
+pub(super) fn build_spark_column_sql(
+    table: &str,
+    column: &EditableStructureColumn,
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
+    let Some(original) = &column.original else { return Vec::new() };
+    if column.is_nullable != original.is_nullable
+        || normalize_default(Some(&column.default_value)) != original_default(column)
+    {
+        warnings.push(format!(
+            "Spark table editing cannot change nullability or the default for column {}.",
+            original.name
+        ));
+        return Vec::new();
+    }
+    let dialect = StructureDialect::Spark;
+    let name = quote_ident(dialect, column.name.trim());
+    let mut statements = Vec::new();
+    if column.name.trim() != original.name {
+        let old = quote_ident(dialect, &original.name);
+        statements.push(format!("ALTER TABLE {table} RENAME COLUMN {old} TO {name};"));
+    }
+    if column.data_type.trim() != original.data_type.trim() {
+        let data_type = column_data_type(dialect, column, Some(crate::models::connection::DatabaseType::Spark));
+        statements.push(format!("ALTER TABLE {table} ALTER COLUMN {name} TYPE {data_type};"));
+    }
+    if clean(&column.comment) != original_comment(column) {
+        let comment = super::util::spark_string(&clean(&column.comment));
+        statements.push(format!("ALTER TABLE {table} ALTER COLUMN {name} COMMENT {comment};"));
+    }
+    statements
+}
+
 pub(super) fn build_transwarp_existing_column_clause(column: &EditableStructureColumn) -> String {
     let original_name = column.original.as_ref().map(|original| original.name.as_str()).unwrap_or(&column.name);
     format!(
@@ -803,7 +845,11 @@ pub(super) fn build_oracle_like_existing_column_sql(
     statements
 }
 
-pub(super) fn build_saphana_existing_column_sql(table: &str, column: &EditableStructureColumn) -> Vec<String> {
+pub(super) fn build_saphana_existing_column_sql(
+    table: &str,
+    column: &EditableStructureColumn,
+    defer_primary_key_nullability: bool,
+) -> Vec<String> {
     let Some(original) = &column.original else {
         return Vec::new();
     };
@@ -819,7 +865,11 @@ pub(super) fn build_saphana_existing_column_sql(table: &str, column: &EditableSt
     }
 
     let type_changed = column.data_type.trim() != original.data_type.trim();
-    let nullable_changed = column.is_nullable != original.is_nullable;
+    // ADD PRIMARY KEY enforces NOT NULL on success. A separate ALTER could
+    // leave the column changed if the key fails validation on existing rows.
+    let primary_key_sets_not_null =
+        defer_primary_key_nullability && column.is_primary_key && !original.is_primary_key && !column.is_nullable;
+    let nullable_changed = column.is_nullable != original.is_nullable && !primary_key_sets_not_null;
     let default_changed = normalize_default(Some(&column.default_value)) != original_default(column);
     let comment_changed = clean(&column.comment) != original_comment(column);
     if type_changed || nullable_changed || default_changed {

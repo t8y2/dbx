@@ -1,8 +1,18 @@
 package com.dbx.agent.sundb;
 
 import com.dbx.agent.ConfiguredJdbcAgent;
+import com.dbx.agent.ColumnInfo;
+import com.dbx.agent.DdlBuilder;
+import com.dbx.agent.ForeignKeyInfo;
+import com.dbx.agent.IndexInfo;
 import com.dbx.agent.JdbcAgentProfile;
+import com.dbx.agent.MetadataListConstraints;
 import com.dbx.agent.MultiSessionJsonRpcServer;
+import com.dbx.agent.ObjectInfo;
+import com.dbx.agent.ObjectSource;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
 
 /**
  * 科蓝 SUNDB Agent。
@@ -28,6 +38,50 @@ public final class SundbAgent extends ConfiguredJdbcAgent {
 
     public SundbAgent() {
         super(SUNDB_PROFILE);
+    }
+
+    @Override
+    protected String renderTableDdl(
+        String schema, String table, List<ColumnInfo> columns, List<IndexInfo> indexes,
+        List<ForeignKeyInfo> foreignKeys, String tableComment
+    ) {
+        return unchecked(() -> {
+            SundbDdlMetadata metadata = new SundbDdlMetadata(requireConnection());
+            String owner = metadata.resolveSchema(schema);
+            String comment = metadata.enrichTable(owner, table, columns, indexes, tableComment);
+            return DdlBuilder.buildTableDdl(
+                owner, table, columns, indexes, foreignKeys, List.of(), false, true, comment, true
+            );
+        });
+    }
+
+    @Override
+    public List<ObjectInfo> listObjects(String schema, MetadataListConstraints constraints) {
+        MetadataListConstraints scope = MetadataListConstraints.orNone(constraints);
+        List<String> kinds = scope.getObjectTypes();
+        if (kinds == null || !scope.objectTypeAllowed("SEQUENCE")) {
+            return super.listObjects(schema, scope);
+        }
+        return unchecked(() -> {
+            SundbDdlMetadata metadata = new SundbDdlMetadata(requireConnection());
+            List<ObjectInfo> objects = new ArrayList<>(metadata.listSequences(metadata.resolveSchema(schema)));
+            if (kinds.size() > 1) {
+                objects.addAll(super.listObjects(schema, scope.withoutPaging()));
+                objects.sort(Comparator.comparing(ObjectInfo::getName));
+            }
+            return scope.filterObjects(objects);
+        });
+    }
+
+    @Override
+    public ObjectSource getObjectSource(String schema, String name, String objectType) {
+        if (!"SEQUENCE".equalsIgnoreCase(objectType)) {
+            return super.getObjectSource(schema, name, objectType);
+        }
+        return unchecked(() -> {
+            SundbDdlMetadata metadata = new SundbDdlMetadata(requireConnection());
+            return metadata.getSequenceSource(metadata.resolveSchema(schema), name);
+        });
     }
 
     public static void main(String[] args) {

@@ -965,6 +965,15 @@ test("normalizeRustMongoCommand passes a replace command through unchanged", () 
   });
 });
 
+test("preserves strict JSON number spellings and still normalizes mixed shell batches", () => {
+  const batch = '[{"id":9007199254740993,"text":"ObjectId() // data"}]';
+  assert.equal(normalizeJsonArgument(batch), batch);
+  const mixed = normalizeJsonArgument('[{"id":NumberLong("9007199254740993")}, {id: 2},]');
+  assert.ok(mixed);
+  assert.deepEqual(JSON.parse(mixed), [{ id: { $numberLong: "9007199254740993" } }, { id: 2 }]);
+  assert.equal(normalizeJsonArgument('[{"id":}]'), null);
+});
+
 test("parseMongoWriteCommand unwraps EJSON.deserialize values", () => {
   assert.deepEqual(parseMongoWriteCommand('db.products.updateOne({_id: ObjectId("507f1f77bcf86cd799439011")}, {$set: {price: EJSON.deserialize({"$numberDecimal":"12.34"}), payload: EJSON.deserialize({"$binary":{"base64":"AQI=","subType":"00"}})}})'), {
     kind: "update",

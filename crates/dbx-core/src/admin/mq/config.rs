@@ -103,6 +103,15 @@ pub struct MqAdminConfig {
 }
 
 impl MqAdminConfig {
+    /// The default virtual host passed to the RabbitMQ agent.
+    pub fn rabbitmq_virtual_host(&self) -> &str {
+        ["virtualHost", "virtual_host"]
+            .into_iter()
+            .filter_map(|key| self.extra.get(key).and_then(serde_json::Value::as_str))
+            .find(|name| !name.trim().is_empty())
+            .unwrap_or("/")
+    }
+
     /// Decode the MQ admin config from a connection's `external_config` slot.
     pub fn from_connection(cfg: &ConnectionConfig) -> Result<Self, String> {
         let mut normalized = cfg.clone();
@@ -284,6 +293,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         };
         cfg.redis_key_separator = ":".to_string();

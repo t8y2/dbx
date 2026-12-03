@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
+import type { TreeNode } from "@/types/database";
 import {
   copyNameForTreeNode,
   isDirectNavigationTreeNode,
   isRepeatableNavigationTreeNode,
+  normalizeSidebarTableDoubleClickAction,
   objectBrowserFilterForGroupNode,
   objectSourceKindForTreeNode,
   objectSourceTargetForTreeNode,
+  packageMemberFocusForTreeNode,
   shouldActivateTreeNodeOnSingleClick,
   shouldBrowseObjectsOnDatabaseActivation,
   shouldOpenQueryOnTreeNodeActivation,
@@ -219,9 +222,29 @@ describe("treeNodeClick", () => {
     ).toEqual({
       name: "business_api",
       schema: "app_schema",
-      objectType: "PACKAGE",
-      signature: "p_value IN INT",
+      objectType: "PACKAGE_BODY",
     });
+  });
+
+  it("keeps the member signature out of the package body source identity", () => {
+    const member: TreeNode = {
+      id: "pkg:member",
+      label: "calculate(p_value IN INT)",
+      type: "function",
+      objectName: "calculate",
+      parentName: "business_api",
+      parentSchema: "app_schema",
+      parentType: "package",
+      schema: "ignored_schema",
+      signature: "p_value IN INT",
+    };
+    // Same package body for every member: one tab, not one per overload.
+    expect(objectSourceTargetForTreeNode(member)?.signature).toBeUndefined();
+    expect(packageMemberFocusForTreeNode(member)).toEqual({ name: "calculate", kind: "function", signature: "p_value IN INT" });
+  });
+
+  it("reports no package member focus for a standalone routine", () => {
+    expect(packageMemberFocusForTreeNode({ id: "proc", label: "standalone_proc", type: "procedure", schema: "app" })).toBeNull();
   });
 
   it("routes the package body action to the owning package source", () => {
@@ -286,5 +309,17 @@ describe("treeNodeClick", () => {
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "table", connectionId: "c1" }, "postgres", true)).toBe(false);
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "nacos-namespace" }, "nacos", true)).toBe(false);
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "connection" }, undefined, true)).toBe(false);
+  });
+
+  it("normalizes the sidebar table double-click action and its legacy boolean", () => {
+    expect(normalizeSidebarTableDoubleClickAction("default")).toBe("default");
+    expect(normalizeSidebarTableDoubleClickAction("new-tab")).toBe("new-tab");
+    expect(normalizeSidebarTableDoubleClickAction("structure")).toBe("structure");
+    expect(normalizeSidebarTableDoubleClickAction(undefined, true)).toBe("new-tab");
+    expect(normalizeSidebarTableDoubleClickAction(undefined, false)).toBe("default");
+    expect(normalizeSidebarTableDoubleClickAction("structure", true)).toBe("structure");
+    for (const invalid of ["open", "", 0, 1, null, {}]) {
+      expect(normalizeSidebarTableDoubleClickAction(invalid)).toBe("default");
+    }
   });
 });

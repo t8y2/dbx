@@ -2,6 +2,7 @@ import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from
 import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import type { DatabaseType } from "@/types/database";
+import { normalizeDataGridColumnColors, type DataGridColumnColors } from "@/lib/dataGrid/dataGridColumnColor";
 
 const STORAGE_PREFIX = "dbx-data-grid-column-layout:";
 const TABLE_STORAGE_PREFIX = "dbx-data-grid-table-column-order:";
@@ -257,4 +258,44 @@ export function saveDataGridColumnFrozenCount(scopeKey: string, frozenCount: num
 
 export function removeDataGridColumnFrozenCount(scopeKey: string) {
   safeLocalStorageRemove(`${FROZEN_STORAGE_PREFIX}${scopeKey}`);
+}
+
+const COLUMN_COLOR_STORAGE_PREFIX = "dbx-data-grid-column-colors:";
+
+interface StoredDataGridColumnColors {
+  version: number;
+  colors: DataGridColumnColors;
+}
+
+/**
+ * Manual per-column background colors for a scope (table tab or query result),
+ * keyed by the same column keys as the layout order. Unknown or malformed
+ * entries are dropped on load so a stale palette id can never break painting.
+ */
+export function loadDataGridColumnColors(scopeKey: string): DataGridColumnColors {
+  const raw = safeLocalStorageGet(`${COLUMN_COLOR_STORAGE_PREFIX}${scopeKey}`);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as Partial<StoredDataGridColumnColors>;
+    if (parsed.version !== STORAGE_VERSION) return {};
+    return normalizeDataGridColumnColors(parsed.colors);
+  } catch (error) {
+    console.warn(`[DBX][data-grid-column-colors:parse] ${scopeKey}`, error);
+    return {};
+  }
+}
+
+/** Saves the colors, or removes the entry when the map is empty. */
+export function saveDataGridColumnColors(scopeKey: string, colors: Readonly<DataGridColumnColors>) {
+  const normalized = normalizeDataGridColumnColors(colors);
+  if (Object.keys(normalized).length === 0) {
+    safeLocalStorageRemove(`${COLUMN_COLOR_STORAGE_PREFIX}${scopeKey}`);
+    return;
+  }
+  const payload: StoredDataGridColumnColors = { version: STORAGE_VERSION, colors: normalized };
+  safeLocalStorageSet(`${COLUMN_COLOR_STORAGE_PREFIX}${scopeKey}`, JSON.stringify(payload));
+}
+
+export function removeDataGridColumnColors(scopeKey: string) {
+  safeLocalStorageRemove(`${COLUMN_COLOR_STORAGE_PREFIX}${scopeKey}`);
 }

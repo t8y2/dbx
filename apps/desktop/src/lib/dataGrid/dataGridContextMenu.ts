@@ -1,4 +1,6 @@
 import type { Component } from "vue";
+import { DATA_GRID_COLUMN_COLOR_IDS, dataGridColumnColorSwatch, sameDataGridColumnColor, type DataGridColumnColor, type DataGridColumnColorId } from "@/lib/dataGrid/dataGridColumnColor";
+import { dataGridColumnColorSwatchIcon } from "@/lib/dataGrid/dataGridColumnColorSwatchIcon";
 
 export type DataGridColumnMenuItem = {
   label: string;
@@ -113,6 +115,52 @@ export function createDataGridHighlightSubmenu(options: {
   };
 }
 
+export function createDataGridColumnColorSubmenu(options: {
+  label: string;
+  icon: Component;
+  labels: {
+    palette: Record<DataGridColumnColorId, string>;
+    custom: string;
+    clear: string;
+    clearAll: string;
+  };
+  /** Color shared by every targeted column, `null` when they differ or have none. */
+  activeColor: DataGridColumnColor | null;
+  canClear: boolean;
+  canClearAll: boolean;
+  apply: (color: DataGridColumnColor) => void;
+  pickCustom: () => void;
+  clear: () => void;
+  clearAll: () => void;
+}): DataGridContextMenuItem {
+  const paletteItems: DataGridContextMenuItem[] = DATA_GRID_COLUMN_COLOR_IDS.map((id) => {
+    const color: DataGridColumnColor = { kind: "palette", id };
+    return {
+      label: options.labels.palette[id],
+      icon: dataGridColumnColorSwatchIcon(dataGridColumnColorSwatch(color)),
+      checked: sameDataGridColumnColor(options.activeColor, color),
+      action: () => options.apply(color),
+    };
+  });
+  const customActive = options.activeColor?.kind === "custom";
+  return {
+    label: options.label,
+    icon: options.icon,
+    children: [
+      ...paletteItems,
+      {
+        label: options.labels.custom,
+        icon: customActive && options.activeColor ? dataGridColumnColorSwatchIcon(dataGridColumnColorSwatch(options.activeColor)) : undefined,
+        checked: customActive,
+        action: options.pickCustom,
+      },
+      { label: "", separator: true },
+      { label: options.labels.clear, disabled: !options.canClear, action: options.clear },
+      { label: options.labels.clearAll, disabled: !options.canClearAll, action: options.clearAll },
+    ],
+  };
+}
+
 export function createDataGridColumnContextMenuItems(options: {
   headerColumn: boolean;
   contextColumn: boolean;
@@ -165,6 +213,7 @@ export function createDataGridColumnContextMenuItems(options: {
   };
   filterSubmenu: DataGridContextMenuItem;
   highlightSubmenu?: DataGridContextMenuItem;
+  columnColorSubmenu?: DataGridContextMenuItem;
 }): DataGridContextMenuItem[] {
   const items: DataGridContextMenuItem[] = [];
   if (options.headerColumn) {
@@ -176,6 +225,7 @@ export function createDataGridColumnContextMenuItems(options: {
     items.push({ label: options.labels.details, action: options.actions.details, icon: options.icons.columnDetails });
     if (options.canCopyAlterSql) items.push({ label: options.labels.copyAlterSql, action: options.actions.copyAlterSql, icon: options.icons.copy });
     if (options.highlightSubmenu) items.push({ label: "", separator: true }, options.highlightSubmenu);
+    if (options.columnColorSubmenu) items.push(...(options.highlightSubmenu ? [] : [{ label: "", separator: true }]), options.columnColorSubmenu);
   }
   if (!options.contextColumn && !options.headerColumn) return items;
   if (options.contextColumn) {
@@ -190,6 +240,7 @@ export function createDataGridColumnContextMenuItems(options: {
     if (options.hasSort) items.push({ label: options.labels.clearSort, action: () => options.actions.sort(null, options.sortMode), icon: options.icons.clearSort });
     if (options.canFilter) items.push({ label: "", separator: true }, options.filterSubmenu);
     if (!options.headerColumn && options.highlightSubmenu) items.push({ label: "", separator: true }, options.highlightSubmenu);
+    if (!options.headerColumn && options.columnColorSubmenu) items.push(...(options.highlightSubmenu ? [] : [{ label: "", separator: true }]), options.columnColorSubmenu);
   }
   if (options.contextVisibleColIdx !== undefined) {
     items.push({ label: "", separator: true });

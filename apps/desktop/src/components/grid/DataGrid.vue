@@ -66,6 +66,7 @@ import {
   FileSpreadsheet,
   Globe2,
   Highlighter,
+  Palette,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -350,7 +351,7 @@ import { continuousQueryResultMaxRows, effectiveQueryResultMaxRows } from "@/lib
 import { allNullColumnIndexes, identicalValueColumnIndexes } from "@/lib/dataGrid/dataGridColumnVisibility";
 import { buildDataGridColumnLookupItems, dataGridColumnCommentFor, filterDataGridColumnLookupItems, type DataGridColumnLookupMatchMode } from "@/lib/dataGrid/dataGridColumnLookup";
 import { columnNamesInIndexOrder, moveDisplayableColumnIndex, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
-import { dataGridColumnLayoutScopeKey, TABLE_DATA_GRID_COLUMN_ORDER_CHANGED_EVENT, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
+import { dataGridColumnLayoutScopeKey, loadDataGridColumnColors, saveDataGridColumnColors, TABLE_DATA_GRID_COLUMN_ORDER_CHANGED_EVENT, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
 import { createPendingSelectionSummary, formatSelectionAggregate, formatSelectionAverage, summarizeSelection, type SelectionSummaryOptions } from "@/lib/dataGrid/gridSelection";
 import { captureDataGridSelection, restoreDataGridSelection, type CaptureDataGridSelectionOptions, type PersistedDataGridSelection } from "@/lib/dataGrid/dataGridSelectionPersistence";
 import { buildDataGridViewProbe, clampDataGridViewSelection, DATA_GRID_VIEW_SNAPSHOT_RESTORE, consumeDataGridViewSnapshot, peekDataGridViewSnapshot, saveDataGridViewSnapshot, shouldNotifyOverBudgetSelection, type DataGridViewSelectionSnapshot } from "@/lib/dataGrid/dataGridViewStateCache";
@@ -361,6 +362,7 @@ import {
   createDataGridCompactColumnActionItems,
   createDataGridContextMenuItems,
   createDataGridFilterSubmenu,
+  createDataGridColumnColorSubmenu,
   createDataGridHighlightSubmenu,
   createDataGridRowContextMenuItems,
   createDataGridSortMenuItems,
@@ -368,6 +370,7 @@ import {
   type DataGridColumnSortState,
 } from "@/lib/dataGrid/dataGridContextMenu";
 import { clearAllColumnHighlights, clearColumnHighlight, computeColumnHighlightMatchKeys, hasColumnHighlight, isColumnDuplicateHighlightActive, isColumnNullHighlightActive, setColumnDuplicateHighlight, setColumnNullHighlight, type ColumnHighlightRule } from "@/lib/dataGrid/dataGridColumnHighlight";
+import { resolveDataGridColumnColorFills, sameDataGridColumnColor, withDataGridColumnColors, type DataGridColumnColor, type DataGridColumnColors } from "@/lib/dataGrid/dataGridColumnColor";
 import { buildColumnForeignKeyMap, combineForeignKeyConditions, foreignKeyAssociationCells, foreignKeyNavigationTarget, foreignKeySourceColumnName, type ForeignKeyAssociation } from "@/lib/dataGrid/dataGridForeignKeyNavigation";
 import {
   collectForeignKeyDisplayValues,
@@ -558,6 +561,7 @@ const columnHeaderLabels = computed(() => ({
   regularIndex: t("grid.columnRegularIndex"),
   formatterActive: t("grid.columnFormatterActive"),
   highlightActive: t("grid.highlightActive"),
+  columnColorActive: t("grid.columnColorActive"),
   filterActive: t("grid.filterActive"),
   sort: t("grid.sort"),
   columnActions: t("grid.columnActions"),
@@ -6793,6 +6797,122 @@ const columnHighlightMatches = computed(() => {
 const duplicateHighlightKeys = computed(() => columnHighlightMatches.value.duplicateKeys);
 const nullHighlightKeys = computed(() => columnHighlightMatches.value.nullKeys);
 
+// Column colors: manual per-scope colors (column header menu) plus structural
+// rules from Settings → Grid. Resolved once per theme into a fill map shared by
+// the canvas renderer and the DOM header.
+const columnColorScopeKey = computed(() => tableColumnOrderScopeKey.value || resolvedColumnLayoutScopeKey.value);
+const manualColumnColors = ref<DataGridColumnColors>({});
+watch(
+  columnColorScopeKey,
+  (scopeKey) => {
+    manualColumnColors.value = scopeKey ? loadDataGridColumnColors(scopeKey) : {};
+  },
+  { immediate: true },
+);
+
+function columnColorKey(actualColIdx: number): string | undefined {
+  return columnOrderKeys.value[actualColIdx];
+}
+
+const columnColorFills = computed(() =>
+  resolveDataGridColumnColorFills({
+    columnCount: props.result.columns.length,
+    columnKeyAt: columnColorKey,
+    manualColors: manualColumnColors.value,
+    rules: {
+      primaryKeyEnabled: settingsStore.editorSettings.dataGridPrimaryKeyColumnColorEnabled,
+      primaryKeyColor: settingsStore.editorSettings.dataGridPrimaryKeyColumnColor,
+      notNullEnabled: settingsStore.editorSettings.dataGridNotNullColumnColorEnabled,
+      notNullColor: settingsStore.editorSettings.dataGridNotNullColumnColor,
+    },
+    isPrimaryKeyColumn: (actualColIdx) => primaryKeyColumnNames.value.includes(props.result.columns[actualColIdx] ?? ""),
+    isNotNullColumn: (actualColIdx) => headerColumnNullability(actualColIdx) === "required",
+    isDark: isDark.value,
+  }),
+);
+
+function columnColorFor(actualColIdx: number): string | undefined {
+  return columnColorFills.value.get(actualColIdx);
+}
+
+function updateManualColumnColors(next: DataGridColumnColors) {
+  manualColumnColors.value = next;
+  if (columnColorScopeKey.value) saveDataGridColumnColors(columnColorScopeKey.value, next);
+}
+
+function targetColumnColorKeys(): string[] {
+  return targetHighlightColumnIndexes()
+    .map(columnColorKey)
+    .filter((key): key is string => !!key);
+}
+
+function setTargetColumnColor(color: DataGridColumnColor | null) {
+  const keys = targetColumnColorKeys();
+  if (keys.length === 0) return;
+  updateManualColumnColors(withDataGridColumnColors(manualColumnColors.value, keys, color));
+}
+
+function clearAllColumnColors() {
+  updateManualColumnColors({});
+}
+
+/** The native color input stays hidden; the menu action opens it and the pick applies to the columns captured at that moment. */
+const columnColorPickerInput = ref<HTMLInputElement | null>(null);
+let pendingCustomColumnColorKeys: string[] = [];
+
+function pickCustomColumnColor() {
+  pendingCustomColumnColorKeys = targetColumnColorKeys();
+  const input = columnColorPickerInput.value;
+  if (pendingCustomColumnColorKeys.length === 0 || !input) return;
+  const current = manualColumnColors.value[pendingCustomColumnColorKeys[0]!];
+  input.value = current?.kind === "custom" ? current.hex : "#3b82f6";
+  input.click();
+}
+
+function onCustomColumnColorPicked(event: Event) {
+  const hex = (event.target as HTMLInputElement).value;
+  if (pendingCustomColumnColorKeys.length === 0 || !hex) return;
+  updateManualColumnColors(withDataGridColumnColors(manualColumnColors.value, pendingCustomColumnColorKeys, { kind: "custom", hex }));
+}
+
+/** Color shared by every targeted column, or `null` when they differ or have none. */
+function activeTargetColumnColor(): DataGridColumnColor | null {
+  const keys = targetColumnColorKeys();
+  const first = keys.length > 0 ? (manualColumnColors.value[keys[0]!] ?? null) : null;
+  if (!first) return null;
+  return keys.every((key) => sameDataGridColumnColor(manualColumnColors.value[key], first)) ? first : null;
+}
+
+function columnColorSubmenu(): ContextMenuItem {
+  const keys = targetColumnColorKeys();
+  return createDataGridColumnColorSubmenu({
+    label: t("grid.columnColor"),
+    icon: Palette,
+    labels: {
+      palette: {
+        red: t("grid.columnColorRed"),
+        orange: t("grid.columnColorOrange"),
+        yellow: t("grid.columnColorYellow"),
+        green: t("grid.columnColorGreen"),
+        teal: t("grid.columnColorTeal"),
+        blue: t("grid.columnColorBlue"),
+        purple: t("grid.columnColorPurple"),
+        gray: t("grid.columnColorGray"),
+      },
+      custom: t("grid.columnColorCustom"),
+      clear: t("grid.columnColorClear"),
+      clearAll: t("grid.columnColorClearAll"),
+    },
+    activeColor: activeTargetColumnColor(),
+    canClear: keys.some((key) => !!manualColumnColors.value[key]),
+    canClearAll: Object.keys(manualColumnColors.value).length > 0,
+    apply: setTargetColumnColor,
+    pickCustom: pickCustomColumnColor,
+    clear: () => setTargetColumnColor(null),
+    clearAll: clearAllColumnColors,
+  });
+}
+
 function columnHasHighlight(colIdx: number): boolean {
   return hasColumnHighlight(columnHighlightRules.value, colIdx);
 }
@@ -10076,6 +10196,7 @@ function drawCanvasGrid() {
     currentSearchMatch: currentSearchMatch.value,
     duplicateHighlightKeys: duplicateHighlightKeys.value,
     nullHighlightKeys: nullHighlightKeys.value,
+    columnColorFills: columnColorFills.value,
     formatCell: (_value, columnIndex, row) => formatGridItemCell(row, columnIndex, false),
     isNullValue: (value) => value === null || (usesMongoDocumentGridValues.value && value === MONGO_DOCUMENT_GRID_NULL),
     newRowCellPlaceholder,
@@ -10150,6 +10271,7 @@ watch(
     isSelectingAll,
     searchMatchSet,
     currentSearchMatch,
+    columnColorFills,
     isDark,
     canvasRenderStyleKey,
     canvasDevicePixelRatio,
@@ -16297,6 +16419,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
       deferDeleteToDangerousMenu: true,
       filterSubmenu: filterSubmenu(),
       highlightSubmenu: highlightSubmenu(),
+      columnColorSubmenu: columnColorSubmenu(),
     }),
     createDataGridCellContextMenuItems({
       hasCell: !!contextCell.value,
@@ -17277,6 +17400,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     #
                   </div>
                   <div class="shrink-0" :style="{ width: `${horizontalColumnWindowBeforeWidth}px` }" />
+                  <input ref="columnColorPickerInput" type="color" class="sr-only" tabindex="-1" aria-hidden="true" data-column-color-picker @input="onCustomColumnColorPicked" @change="onCustomColumnColorPicked" />
                   <DataGridColumnHeader
                     v-for="col in renderedGridColumns"
                     :key="`${col.name}-${col.actualColIdx}`"
@@ -17319,6 +17443,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                     :formatter-label="columnHeaderLabels.formatterActive"
                     :highlight-active="columnHasHighlight(col.actualColIdx)"
                     :highlight-label="columnHeaderLabels.highlightActive"
+                    :column-color="columnColorFor(col.actualColIdx)"
+                    :column-color-label="columnHeaderLabels.columnColorActive"
                     :filter-active="columnHasStructuredFilter(col.name)"
                     :filter-label="columnHeaderLabels.filterActive"
                     @pointerdown="startColumnHeaderDrag(col.visibleColIdx, $event)"

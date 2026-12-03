@@ -526,6 +526,10 @@ function handleValueEditorKeydown(event: KeyboardEvent, editorKey: string, rule?
 }
 
 function focusValueRule(id: string, index: number, mode: DataGridContextFilterMode) {
+  const rule = props.rules.find((item) => item.id === id);
+  if (rule?.disabled) {
+    return;
+  }
   focusedValueRuleId.value = id;
   valueShortcutHintRuleId.value = undefined;
   if (index === 0 || !filterModeNeedsValue(mode) || filterModeUsesList(mode)) return;

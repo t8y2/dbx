@@ -3199,6 +3199,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "{format}（含表头）",
     copyExtractorOneRow: "单行 CSV",
     copyExtractorJsonArray: "JSON 数组",
+    copySelectedValuesInList: "复制选中值为 SQL IN 列表",
     copyExtractorSqlInList: "SQL IN 列表",
     copyExtractorSqlInserts: "SQL INSERT 语句",
     copyExtractorSqlDeletes: "SQL DELETE 语句",

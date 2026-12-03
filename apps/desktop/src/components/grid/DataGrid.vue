@@ -15911,6 +15911,8 @@ function buildExtractorContextItems(destination: "copy" | "export" = "copy"): Co
     if (descriptor.separatorBefore) {
       separatorPending = items.length > 0;
     }
+    // The Copy menu presents the IN-list action beside the cell and row actions.
+    if (destination === "copy" && extractor === "sql-in-list") continue;
     const selected = extractor === selectedCopyPreference.value;
     const extractorItems: ContextMenuItem[] = [];
     if (extractor === "sql-inserts") {
@@ -15952,7 +15954,7 @@ function defaultCopyPreferenceContextItem(): ContextMenuItem {
   const extractorOptions = preference === "sql-inserts" ? sqlInsertExtractorOptions(settingsStore.editorSettings.dataGridExtractorOptions.sql.primaryKeyMode) : undefined;
   const disabled = preference === "smart" ? !canCopyWithExtractor("raw", extractorOptions) && !canCopyWithExtractor("tsv", extractorOptions) : !canCopyWithExtractor(preference, extractorOptions);
   return {
-    label: defaultCopyPreferenceLabel.value,
+    label: preference === "sql-in-list" ? t("grid.copySelectedValuesInList") : defaultCopyPreferenceLabel.value,
     action: () => void copyWithPreference(preference, extractorOptions),
     disabled,
     checked: true,
@@ -15983,6 +15985,13 @@ function copySubmenu(): ContextMenuItem {
     action: copyRow,
     disabled: () => !canCopyRow.value,
   });
+  if (!compatibilityReadOnly.value && selectedCopyPreference.value !== "sql-in-list" && settingsStore.editorSettings.dataGridVisibleCopyExtractors.includes("sql-in-list")) {
+    items.push({
+      label: t("grid.copySelectedValuesInList"),
+      action: () => void copyWithExtractor("sql-in-list"),
+      disabled: !canCopyWithExtractor("sql-in-list"),
+    });
+  }
   items.push({ label: "", separator: true });
   items.push(...buildExtractorContextItems());
   items.push({ label: "", separator: true });

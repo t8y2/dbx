@@ -2971,6 +2971,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "{format} с заголовками",
     copyExtractorOneRow: "Одна строка",
     copyExtractorJsonArray: "Массив JSON",
+    copySelectedValuesInList: "Копировать выбранные значения как список SQL IN",
     copyExtractorSqlInList: "Список SQL IN",
     copyExtractorSqlInserts: "SQL INSERT",
     copyExtractorSqlDeletes: "SQL DELETE",

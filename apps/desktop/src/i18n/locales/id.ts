@@ -2296,6 +2296,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "{format} dengan Header",
     copyExtractorOneRow: "Satu baris",
     copyExtractorJsonArray: "Larik JSON",
+    copySelectedValuesInList: "Salin nilai yang dipilih sebagai daftar SQL IN",
     copyExtractorSqlInList: "Daftar IN SQL",
     copyExtractorSqlInserts: "SQL Insert",
     copyExtractorSqlDeletes: "SQL DELETE",

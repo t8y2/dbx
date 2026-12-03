@@ -3931,6 +3931,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "{format}（ヘッダー付き）",
     copyExtractorOneRow: "単一行 CSV",
     copyExtractorJsonArray: "JSON 配列",
+    copySelectedValuesInList: "選択した値を SQL IN リストとしてコピー",
     copyExtractorSqlInList: "SQL IN リスト",
     copyExtractorSqlInserts: "SQL INSERT 文",
     copyExtractorSqlDeletes: "SQL DELETE 文",

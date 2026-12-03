@@ -3796,6 +3796,7 @@ export default withEnglishFallback({
     copyExtractorTemporalNative: "Formato nativo de la base de datos",
     copyExtractorTemporalString: "Cadena entrecomillada (YYYY-MM-DD HH:mm:ss)",
     copyExtractorTemporalStringHint: "Conserva la fecha y hora de origen con precisión de segundos, sin fracciones de segundo ni zona horaria.",
+    copySelectedValuesInList: "Copiar los valores seleccionados como lista SQL IN",
     copyExtractorSqlInList: "Lista SQL IN",
     copyExtractorSqlInserts: "Sentencias SQL INSERT",
     copyExtractorSqlDeletes: "Sentencias SQL DELETE",

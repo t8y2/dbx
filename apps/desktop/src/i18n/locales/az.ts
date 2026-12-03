@@ -2003,6 +2003,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "Başlıqlarla {format}",
     copyExtractorOneRow: "Bir sətir",
     copyExtractorJsonArray: "JSON massivi",
+    copySelectedValuesInList: "Seçilmiş dəyərləri SQL IN siyahısı kimi kopyala",
     copyExtractorSqlInList: "SQL IN siyahısı",
     copyExtractorSqlInserts: "SQL INSERT əmrləri",
     copyExtractorSqlDeletes: "SQL DELETE əmrləri",

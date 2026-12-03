@@ -3127,6 +3127,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "{format} พร้อมส่วนหัว",
     copyExtractorOneRow: "หนึ่งแถว",
     copyExtractorJsonArray: "Array JSON",
+    copySelectedValuesInList: "คัดลอกค่าที่เลือกเป็นรายการ SQL IN",
     copyExtractorSqlInList: "รายการ SQL IN",
     copyExtractorSqlInserts: "SQL Inserts",
     copyExtractorSqlDeletes: "SQL DELETE",

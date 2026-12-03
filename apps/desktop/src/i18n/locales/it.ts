@@ -3658,6 +3658,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "{format} (con intestazione)",
     copyExtractorOneRow: "CSV a riga singola",
     copyExtractorJsonArray: "Array JSON",
+    copySelectedValuesInList: "Copia i valori selezionati come lista SQL IN",
     copyExtractorSqlInList: "Lista SQL IN",
     copyExtractorSqlInserts: "Istruzioni SQL INSERT",
     copyExtractorSqlDeletes: "Istruzioni SQL DELETE",

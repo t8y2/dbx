@@ -2887,6 +2887,7 @@ export default withEnglishFallback({
     copyExtractorWithHeaders: "머리글 포함 {format}",
     copyExtractorOneRow: "단일 행",
     copyExtractorJsonArray: "JSON 배열",
+    copySelectedValuesInList: "선택한 값을 SQL IN 목록으로 복사",
     copyExtractorSqlInList: "SQL IN 목록",
     copyExtractorSqlInserts: "SQL INSERT",
     copyExtractorSqlDeletes: "SQL DELETE",

@@ -3274,6 +3274,7 @@ export default {
     copyExtractorWithHeaders: "{format} with Headers",
     copyExtractorOneRow: "One-row",
     copyExtractorJsonArray: "JSON Array",
+    copySelectedValuesInList: "Copy selected values as SQL IN list",
     copyExtractorSqlInList: "SQL IN List",
     copyExtractorSqlInserts: "SQL Inserts",
     copyExtractorSqlDeletes: "SQL DELETE statements",

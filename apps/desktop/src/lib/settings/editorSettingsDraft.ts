@@ -137,7 +137,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarPinDefaultDatabase",
   "sidebarBrowseObjectsOnDatabaseActivation",
   "sidebarAutoExpandOnDatabaseActivation",
-  "sidebarTableClickNavigation",
+  "sidebarTableDoubleClickAction",
   "openTabsRestoreMode",
   "autoReloadRestoredDataTabsOnOpen",
   "disconnectTabHandlingMode",

@@ -34,6 +34,24 @@ describe("settingsTransfer", () => {
     }
   });
 
+  it("round-trips the sidebar table double-click action and migrates the legacy boolean", () => {
+    for (const action of ["default", "new-tab", "structure"] as const) {
+      const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarTableDoubleClickAction: action }));
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.value.editorSettings.sidebarTableDoubleClickAction).toBe(action);
+      expect(transferCategoryForKey("sidebarTableDoubleClickAction")).toBe("navigation");
+    }
+    // Files exported before the enum existed carried the boolean.
+    const legacyTrue = parseSettingsTransferFile(fileWith({ sidebarTableClickNavigation: true, fontSize: 14 }));
+    expect(legacyTrue.ok).toBe(true);
+    if (legacyTrue.ok) expect(legacyTrue.value.editorSettings.sidebarTableDoubleClickAction).toBe("new-tab");
+    const legacyFalse = parseSettingsTransferFile(fileWith({ sidebarTableClickNavigation: false, fontSize: 14 }));
+    expect(legacyFalse.ok).toBe(true);
+    if (legacyFalse.ok) expect(legacyFalse.value.editorSettings.sidebarTableDoubleClickAction).toBe("default");
+    expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: "open" })).ok).toBe(false);
+    expect(parseSettingsTransferFile(fileWith({ sidebarTableDoubleClickAction: true })).ok).toBe(false);
+  });
+
   it("round-trips sidebar hover preferences in navigation and rejects invalid values", () => {
     const result = parseSettingsTransferFile(serializeSettingsTransfer({ ...DEFAULT_EDITOR_SETTINGS, sidebarHoverEnabled: false, sidebarHoverDelay: 750 }));
     expect(result.ok).toBe(true);

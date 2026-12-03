@@ -9940,8 +9940,11 @@ export default withEnglishFallback({
     sidebarPinDefaultDatabase: "Fijar base de datos predeterminada arriba",
     sidebarPinDefaultDatabaseDescription: "Cuando está habilitado, la base de datos predeterminada se muestra en la parte superior de la lista. Cuando está deshabilitado, se ordena alfabéticamente.",
     sidebarBrowseObjectsOnDatabaseActivation: "Explorar objetos al activar una base de datos",
-    sidebarTableClickNavigation: "Enfocar tablas con un clic y abrir pestañas nuevas con doble clic",
-    sidebarTableClickNavigationDescription: "Un clic activa una pestaña abierta de la misma tabla. Un doble clic siempre abre otra pestaña de datos. Solo se aplica a las tablas de la barra lateral.",
+    sidebarTableDoubleClickAction: "Acción del doble clic en nodos de tabla",
+    sidebarTableDoubleClickActionDescription: "Un clic activa una pestaña abierta de la misma tabla. Elige qué hace el doble clic en las tablas de la barra lateral. Solo se aplica a las tablas de la barra lateral.",
+    sidebarTableDoubleClickDefault: "Comportamiento predeterminado (seguir el modo de apertura lateral y la reutilización de pestañas de datos)",
+    sidebarTableDoubleClickNewTab: "Enfocar con un clic, abrir una pestaña de datos nueva con doble clic",
+    sidebarTableDoubleClickStructure: "Enfocar con un clic, editar la estructura de la tabla con doble clic",
     sidebarBrowseObjectsOnDatabaseActivationDescription: 'Si está activado, al activar un nodo de base de datos o esquema con el modo seleccionado de uno o dos clics también se abre la pestaña "Explorar objetos".',
     sidebarAutoExpandOnDatabaseActivation: "Expandir automáticamente la barra lateral al activar una base de datos",
     sidebarAutoExpandOnDatabaseActivationDescription:

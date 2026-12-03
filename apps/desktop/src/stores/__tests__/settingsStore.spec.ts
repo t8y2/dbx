@@ -118,6 +118,21 @@ describe("normalizeEditorSettings", () => {
     expect(settings.editorSettings).not.toHaveProperty("excludeDdlStorage");
   });
 
+  it("migrates the legacy sidebar table click boolean in partial patches", async () => {
+    setActivePinia(createPinia());
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const settings = useSettingsStore();
+    settings.updateEditorSettings({ sidebarTableClickNavigation: true } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("new-tab");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
+    settings.updateEditorSettings({ sidebarTableClickNavigation: false } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("default");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
+    settings.updateEditorSettings({ sidebarTableDoubleClickAction: "structure", sidebarTableClickNavigation: true } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("structure");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
+  });
+
   it("migrates DDL storage choices to positive settings without retaining the legacy key", () => {
     const defaults = normalizeEditorSettings({});
     expect(defaults).toMatchObject({ includeDdlStorage: false, compactDdlSql: true, separateDdlIndexes: false });

@@ -4,6 +4,7 @@ import {
   copyNameForTreeNode,
   isDirectNavigationTreeNode,
   isRepeatableNavigationTreeNode,
+  normalizeSidebarTableDoubleClickAction,
   objectBrowserFilterForGroupNode,
   objectSourceKindForTreeNode,
   objectSourceTargetForTreeNode,
@@ -308,5 +309,17 @@ describe("treeNodeClick", () => {
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "table", connectionId: "c1" }, "postgres", true)).toBe(false);
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "nacos-namespace" }, "nacos", true)).toBe(false);
     expect(shouldOpenQueryOnTreeNodeActivation({ type: "connection" }, undefined, true)).toBe(false);
+  });
+
+  it("normalizes the sidebar table double-click action and its legacy boolean", () => {
+    expect(normalizeSidebarTableDoubleClickAction("default")).toBe("default");
+    expect(normalizeSidebarTableDoubleClickAction("new-tab")).toBe("new-tab");
+    expect(normalizeSidebarTableDoubleClickAction("structure")).toBe("structure");
+    expect(normalizeSidebarTableDoubleClickAction(undefined, true)).toBe("new-tab");
+    expect(normalizeSidebarTableDoubleClickAction(undefined, false)).toBe("default");
+    expect(normalizeSidebarTableDoubleClickAction("structure", true)).toBe("structure");
+    for (const invalid of ["open", "", 0, 1, null, {}]) {
+      expect(normalizeSidebarTableDoubleClickAction(invalid)).toBe("default");
+    }
   });
 });

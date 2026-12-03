@@ -621,8 +621,8 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
                 throw new UnsupportedOperationException(method.getName());
             }
         );
-        assertEquals("2026-12-01 14:35:59", agent.resultValue(rs, 1, Types.DATE, "DATE"));
-        assertEquals("2026-12-01 00:00:00", agent.resultValue(rs, 2, Types.DATE, "DATE"));
-        assertNull(agent.resultValue(rs, 3, Types.DATE, "DATE"));
+        Assertions.assertEquals("2026-12-01 14:35:59", agent.resultValue(rs, 1, Types.DATE, "DATE"));
+        Assertions.assertEquals("2026-12-01 00:00:00", agent.resultValue(rs, 2, Types.DATE, "DATE"));
+        Assertions.assertNull(agent.resultValue(rs, 3, Types.DATE, "DATE"));
     }
 }

@@ -6504,6 +6504,7 @@ export interface TableImportPreview {
   sizeBytes: number;
   columns: string[];
   rows: unknown[][];
+  additionalInferenceRows?: unknown[][];
   totalRows: number;
   totalRowsExact?: boolean;
   sourceFingerprint: string;

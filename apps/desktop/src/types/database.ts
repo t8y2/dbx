@@ -2768,6 +2768,8 @@ export interface QueryTab {
   };
   /** One-based bookmarked lines, saved with the open SQL tab. */
   editorBookmarks?: number[];
+  /** Last actual document/bookmark edit; passive workspace saves preserve it. */
+  editorBookmarksUpdatedAt?: number;
   /** Runtime-only document associated with mapped bookmark lines; not session data. */
   editorBookmarksDocument?: string;
   editorSelection?: {

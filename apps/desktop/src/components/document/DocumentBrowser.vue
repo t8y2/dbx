@@ -24,6 +24,8 @@ import * as api from "@/lib/backend/api";
 import { SnapshotCompletionError, type ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { DynamoDbIndexInfo, DynamoDbTableDescription } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { executeWithProductionContextGuard } from "@/lib/database/productionExecutionGuard";
+import { formatMongoQueryResultOperationPreview } from "@/lib/mongo/mongoQueryResultEditing";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
 import { getDataGridConditionSuggestionPosition, type DataGridConditionSuggestionPosition } from "@/lib/dataGrid/dataGridConditionSuggestionPosition";
 import { clampSearchSplitWidth } from "@/lib/dataGrid/dataGridSearchSplit";
@@ -123,7 +125,20 @@ import DocumentQueryCompletionMenu from "./DocumentQueryCompletionMenu.vue";
 import JsonEditNode from "./JsonEditNode.vue";
 import MongoDocumentTreeView from "./MongoDocumentTreeView.vue";
 import MongoNestedFieldsPopover from "./MongoNestedFieldsPopover.vue";
-import { buildMongoFlatColumns, buildMongoIndexLabels, hasNestedMongoColumns, listExpandableMongoColumns, mergeMongoFilterText, mongoCanonicalToBrowserValue, mongoPathToDotted, projectMongoDocument, setMongoPathValue, type MongoFieldPath, type MongoFlatColumn } from "@/lib/mongo/mongoDocumentTree";
+import {
+  mongoBrowserToCanonicalValue,
+  buildMongoFlatColumns,
+  buildMongoIndexLabels,
+  hasNestedMongoColumns,
+  listExpandableMongoColumns,
+  mergeMongoFilterText,
+  mongoCanonicalToBrowserValue,
+  mongoPathToDotted,
+  projectMongoDocument,
+  setMongoPathValue,
+  type MongoFieldPath,
+  type MongoFlatColumn,
+} from "@/lib/mongo/mongoDocumentTree";
 
 import type { EditNode } from "@/types/editor";
 import type { ColumnInfo, DatabaseType, QueryResult, QueryTab } from "@/types/database";
@@ -734,7 +749,12 @@ const gridResult = computed<QueryResult>(() => {
 });
 
 /** Documents shown by the Tree view: canonical BSON when available so types are exact. */
-const treeDocuments = computed(() => (documentStoreProvider.value.kind === "mongodb" && mongoCopyDocumentsAvailable.value && copyDocuments.value.length === documents.value.length ? copyDocuments.value : documents.value));
+const treeDocuments = computed(() => {
+  if (documentStoreProvider.value.kind !== "mongodb") return documents.value;
+  if (mongoCopyDocumentsAvailable.value && copyDocuments.value.length === documents.value.length) return copyDocuments.value;
+  // Browser form spells BSON values as shell-literal text; lift it so real strings stay strings.
+  return documents.value.map((document) => mongoBrowserToCanonicalValue(document) as JsonRecord);
+});
 
 // Index labels such as "(asc index)" next to indexed fields in the Tree view.
 const mongoIndexLabels = shallowRef<Map<string, string>>(new Map());
@@ -774,13 +794,25 @@ function showTreeFieldAsColumn(path: string, isSubdocument: boolean) {
 }
 
 /** Tree view inline edit: `$set` one field, then patch the loaded copy in place (no reload, expansion kept). */
-async function saveTreeValue(request: { documentIndex: number; path: MongoFieldPath; value: unknown }) {
+async function saveTreeValue(request: { documentIndex: number; path: MongoFieldPath; value: unknown }): Promise<void | false> {
   if (!documentStoreEditable.value) throw new Error(documentStoreEditDisabledReason.value);
   const index = request.documentIndex;
   const document = documents.value[index];
   if (!document || document._id === undefined) throw new Error("No _id field");
   const dotted = mongoPathToDotted(request.path);
-  await api.documentUpdateDocument(props.connectionId, props.database, props.collection, serializeMongoDocumentId(document._id), JSON.stringify({ $set: { [dotted]: request.value } }));
+  const update = { $set: { [dotted]: request.value } };
+  // Same read-only unlock and production confirmation the grid editor applies before writing.
+  const saved = await executeWithProductionContextGuard({
+    connection: connectionStore.getConfig(props.connectionId),
+    database: props.database,
+    reviewText: formatMongoQueryResultOperationPreview(props.collection, { kind: "update", rowIndex: index, id: document._id, update }),
+    source: t("readOnlyUnlock.sourceDataEditor"),
+    execute: async () => {
+      await api.documentUpdateDocument(props.connectionId, props.database, props.collection, serializeMongoDocumentId(document._id), JSON.stringify(update));
+      return true;
+    },
+  });
+  if (!saved) return false;
   const nextDocuments = [...documents.value];
   nextDocuments[index] = setMongoPathValue(document, request.path, mongoCanonicalToBrowserValue(request.value));
   documents.value = nextDocuments;

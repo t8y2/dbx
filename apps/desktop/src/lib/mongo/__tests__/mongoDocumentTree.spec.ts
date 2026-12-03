@@ -7,6 +7,8 @@ import {
   hasNestedMongoColumns,
   isMongoSubdocument,
   listExpandableMongoColumns,
+  mongoBrowserToCanonicalValue,
+  mongoTreeEditText,
   mongoTreeRowId,
   mongoValueDisplay,
   mongoValuePreviewText,
@@ -42,7 +44,7 @@ describe("mongo value helpers", () => {
     expect(mongoValueTypeLabel({ $oid: "65f0c0ffee0000000000aaaa" })).toBe("ObjectId");
     expect(mongoValueTypeLabel({ $date: "2026-01-01T00:00:00Z" })).toBe("Date");
     expect(mongoValueTypeLabel({ $numberLong: "1" })).toBe("Int64");
-    expect(mongoValueTypeLabel('ISODate("2026-01-01T00:00:00Z")')).toBe("Date");
+    expect(mongoValueTypeLabel('ISODate("2026-01-01T00:00:00Z")')).toBe("String");
     expect(mongoValueTypeLabel("hello")).toBe("String");
     expect(mongoValueTypeLabel(1)).toBe("Int32");
     expect(mongoValueTypeLabel(1.5)).toBe("Double");
@@ -353,5 +355,33 @@ describe("parseMongoTreeEditValue: strict numbers (review #15616)", () => {
     expect(await parse("2.75", 0.5)).toEqual({ ok: false });
     expect(isMongoTreeEditable({ path: ["age"], expandable: false, value: 31, key: "age" })).toBe(false);
     expect(isMongoTreeEditable({ path: ["age"], expandable: false, value: { $numberInt: "31" }, key: "age" })).toBe(true);
+  });
+});
+
+describe("real strings that look like shell literals", () => {
+  const text = 'ISODate("2026-01-01T00:00:00Z")';
+
+  it("stays a string in type, display, filter and edit text", async () => {
+    const { buildMongoValueFilter } = await import("../mongoDocumentTree");
+    const doc = { _id: { $oid: "65f0c0ffee0000000000aaaa" }, note: text, id: 'ObjectId("65f0c0ffee0000000000aaaa")' };
+    expect(mongoValueTypeLabel(text)).toBe("String");
+    expect(mongoValueDisplay(text).text).toBe(text);
+    expect(buildMongoValueFilter(doc, ["note"])).toEqual({ note: text });
+    expect(buildMongoValueFilter(doc, ["id"])).toEqual({ id: 'ObjectId("65f0c0ffee0000000000aaaa")' });
+    expect(mongoTreeEditText(text)).toBe(text);
+  });
+
+  it("still reads canonical date wrappers as dates", () => {
+    expect(mongoValueTypeLabel({ $date: "2026-01-01T00:00:00Z" })).toBe("Date");
+    expect(mongoTreeEditText({ $date: "2026-01-01T00:00:00Z" })).toBe("2026-01-01T00:00:00.000Z");
+  });
+
+  it("lifts browser-form shell literals to canonical wrappers", () => {
+    expect(mongoBrowserToCanonicalValue({ at: text, ref: { id: 'ObjectId("65f0c0ffee0000000000aaaa")' }, list: ['NumberLong("5")', "plain"], n: 1 })).toEqual({
+      at: { $date: "2026-01-01T00:00:00Z" },
+      ref: { id: { $oid: "65f0c0ffee0000000000aaaa" } },
+      list: [{ $numberLong: "5" }, "plain"],
+      n: 1,
+    });
   });
 });

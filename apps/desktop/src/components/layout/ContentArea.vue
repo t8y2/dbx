@@ -87,8 +87,9 @@ import ResultSetNavigator from "@/components/layout/ResultSetNavigator.vue";
 import QueryResultViewSwitcher from "@/components/layout/QueryResultViewSwitcher.vue";
 import MongoDocumentTreeView from "@/components/document/MongoDocumentTreeView.vue";
 import MongoNestedFieldsPopover from "@/components/document/MongoNestedFieldsPopover.vue";
-import { buildMongoFlatColumns, buildMongoIndexLabels, hasNestedMongoColumns, listExpandableMongoColumns, mongoCanonicalToBrowserValue, mongoPathToDotted, setMongoPathValue, type MongoFieldPath } from "@/lib/mongo/mongoDocumentTree";
+import { mongoBrowserToCanonicalValue, buildMongoFlatColumns, buildMongoIndexLabels, hasNestedMongoColumns, listExpandableMongoColumns, mongoCanonicalToBrowserValue, mongoPathToDotted, setMongoPathValue, type MongoFieldPath } from "@/lib/mongo/mongoDocumentTree";
 import { flattenMongoQueryResult, mongoQueryResultRowFromDocument } from "@/lib/mongo/mongoShellCommand";
+import { executeWithProductionContextGuard } from "@/lib/database/productionExecutionGuard";
 import ConnectionWatermark from "@/components/common/ConnectionWatermark.vue";
 import { resolveConnectionWatermark } from "@/lib/connection/connectionWatermark";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
@@ -467,6 +468,8 @@ const activeResultErrorPosition = computed(() => {
   return sqlErrorDisplayPosition(activeResultErrorOffsetOptions());
 });
 const activeResultDatabase = computed(() => activeResultExecutionTarget.value?.database ?? props.activeTab.database);
+/** Database the result was read from; edits must write back there, not to the tab's database (`use other`, `getSiblingDB`). */
+const mongoResultEditDatabase = computed(() => props.activeTab.result?.sourceQualifier || activeResultDatabase.value);
 const activeResultSchema = computed(() => activeResultExecutionTarget.value?.schema ?? props.activeTab.schema);
 const graphViewKey = computed(() => JSON.stringify([props.activeTab.id, props.activeTab.resultViewGeneration, props.activeTab.activeResultRunId, props.activeTab.activeResultIndex, activeResultConnectionId.value, activeResultDatabase.value]));
 const activeEffectiveDatabaseType = computed(() => effectiveDatabaseTypeForConnection(activeResultConnection.value));
@@ -903,8 +906,13 @@ const mongoTreeDocuments = computed(() => {
   const result = props.activeTab.result;
   const documents = result?.mongo_documents ?? [];
   const canonical = result?.mongo_copy_documents;
-  const source = canonical?.length === documents.length ? canonical : documents;
-  return source.map((document) => (document && typeof document === "object" && !Array.isArray(document) ? (document as Record<string, unknown>) : { value: document }));
+  const hasCanonical = canonical?.length === documents.length;
+  const source = hasCanonical ? canonical : documents;
+  return source.map((document) => {
+    const record = document && typeof document === "object" && !Array.isArray(document) ? (document as Record<string, unknown>) : { value: document };
+    // Canonical documents keep real strings as strings; only the lossy browser form needs lifting.
+    return hasCanonical ? record : (mongoBrowserToCanonicalValue(record) as Record<string, unknown>);
+  });
 });
 const mongoExpandedColumns = computed(() => mongoExpandedColumnsByTab.value.get(props.activeTab.id) ?? []);
 const mongoFlattenAll = computed({
@@ -965,7 +973,7 @@ const mongoTreeIndexLabels = shallowRef<Map<string, string>>(new Map());
 const mongoTreeIndexScope = computed(() => {
   const result = props.activeTab.result;
   const collection = props.activeTab.mongoEditTarget?.collection ?? result?.sourceName;
-  const database = result?.sourceQualifier || activeResultDatabase.value;
+  const database = mongoResultEditDatabase.value;
   const connectionId = activeResultConnectionId.value;
   return mongoTreeActive.value && collection && database && connectionId ? { connectionId, database, collection } : undefined;
 });
@@ -1002,7 +1010,18 @@ const saveMongoTreeValue = computed(() => {
     const document = result.mongo_documents?.[index] as Record<string, unknown> | undefined;
     const id = document?._id;
     if (id === undefined) throw new Error("No _id field");
-    await api.mongoUpdateDocument(activeResultConnectionId.value, activeResultDatabase.value, target.collection, serializeMongoDocumentId(id), JSON.stringify({ $set: { [mongoPathToDotted(request.path)]: request.value } }));
+    const update = { $set: { [mongoPathToDotted(request.path)]: request.value } };
+    const saved = await executeWithProductionContextGuard({
+      connection: activeResultConnection.value,
+      database: mongoResultEditDatabase.value,
+      reviewText: formatMongoQueryResultOperationPreview(target.collection, { kind: "update", rowIndex: index, id, update }),
+      source: t("readOnlyUnlock.sourceDataEditor"),
+      execute: async () => {
+        await api.mongoUpdateDocument(activeResultConnectionId.value, mongoResultEditDatabase.value, target.collection, serializeMongoDocumentId(id), JSON.stringify(update));
+        return true;
+      },
+    });
+    if (!saved) return false;
     if (tab.result !== result) return;
     const documents = [...(result.mongo_documents ?? [])];
     documents[index] = setMongoPathValue(document, request.path, mongoCanonicalToBrowserValue(request.value));
@@ -1301,7 +1320,7 @@ type MongoQueryGridChanges = {
 const mongoQueryResultSaveHandler = computed<CustomSaveHandler | undefined>(() => {
   const tab = props.activeTab;
   const target = tab.mongoEditTarget;
-  if (tab.mode !== "query" || activeEffectiveDatabaseType.value !== "mongodb" || !target || !activeResultConnectionId.value || !activeResultDatabase.value || !tab.result) return undefined;
+  if (tab.mode !== "query" || activeEffectiveDatabaseType.value !== "mongodb" || !target || !activeResultConnectionId.value || !mongoResultEditDatabase.value || !tab.result) return undefined;
   if (!tab.result.columns.includes(target.idColumn)) return undefined;
 
   const editTarget = { idColumn: target.idColumn, documentAt: (rowIdx: number) => tab.result?.mongo_documents?.[rowIdx] };
@@ -1317,9 +1336,9 @@ const mongoQueryResultSaveHandler = computed<CustomSaveHandler | undefined>(() =
     if (!changes.columns.includes(target.idColumn)) throw new Error("No _id column");
     for (const operation of buildMongoQueryResultOperations(changes, editTarget)) {
       if (operation.kind === "delete") {
-        await api.mongoDeleteDocument(activeResultConnectionId.value, activeResultDatabase.value, target.collection, deleteIdForRow(operation.id, operation.rowIndex));
+        await api.mongoDeleteDocument(activeResultConnectionId.value, mongoResultEditDatabase.value, target.collection, deleteIdForRow(operation.id, operation.rowIndex));
       } else {
-        await api.mongoUpdateDocument(activeResultConnectionId.value, activeResultDatabase.value, target.collection, serializeMongoDocumentId(operation.id), JSON.stringify(operation.update));
+        await api.mongoUpdateDocument(activeResultConnectionId.value, mongoResultEditDatabase.value, target.collection, serializeMongoDocumentId(operation.id), JSON.stringify(operation.update));
       }
     }
   };

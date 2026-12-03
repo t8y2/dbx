@@ -70,8 +70,21 @@ vi.mock("@/lib/backend/api", () => ({
   mongoListIndexSpecs: backend.mongoListIndexSpecs,
 }));
 
+const writeGuard = vi.hoisted(() => ({
+  allow: true,
+  run: vi.fn(),
+}));
+
 vi.mock("@/stores/connectionStore", () => ({
-  useConnectionStore: () => ({ ensureConnected: backend.ensureConnected }),
+  useConnectionStore: () => ({ ensureConnected: backend.ensureConnected, getConfig: () => ({ id: "conn-1", name: "Prod" }) }),
+}));
+
+vi.mock("@/lib/database/productionExecutionGuard", () => ({
+  executeWithProductionContextGuard: async (options: { execute: () => Promise<unknown> }) => {
+    writeGuard.run(options);
+    return writeGuard.allow ? options.execute() : undefined;
+  },
+  executeWithProductionSqlGuard: async (options: { execute: () => Promise<unknown> }) => options.execute(),
 }));
 
 vi.mock("@/stores/settingsStore", () => ({
@@ -212,6 +225,8 @@ beforeEach(() => {
   backend.mongoListIndexSpecs.mockReset();
   backend.mongoListIndexSpecs.mockResolvedValue([{ name: "name_1", keys: [{ field: "name", direction: "1" }], is_unique: true }]);
   backend.documentUpdateDocument.mockReset();
+  writeGuard.allow = true;
+  writeGuard.run.mockReset();
   backend.documentUpdateDocument.mockResolvedValue(1);
   settings.editorSettings.mongoViewMode = "table";
   settings.editorSettings.mongoFlattenNestedFields = false;
@@ -342,6 +357,26 @@ describe("DocumentBrowser nested MongoDB views", () => {
     expect(JSON.parse(update as string)).toEqual({ $set: { name: "Annie" } });
     expect(tree.querySelector("[data-tree-edit-input]")).toBeNull();
     expect(rowByKey(tree, "name").textContent).toContain("Annie");
+  });
+
+  it("routes a tree edit through the read-only / production write guard and keeps the edit open when declined", async () => {
+    writeGuard.allow = false;
+    const tree = await mountTree();
+    await menuAction(rowByKey(tree, "name"), "edit-value");
+    const input = tree.querySelector<HTMLInputElement>("[data-tree-edit-input]")!;
+    input.value = "Annie";
+    input.dispatchEvent(new Event("input"));
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
+    await flushUi();
+    expect(writeGuard.run).toHaveBeenCalledTimes(1);
+    const options = writeGuard.run.mock.calls[0]![0] as { database: string; reviewText: string; connection: { id: string } };
+    expect(options.database).toBe("test");
+    expect(options.connection.id).toBe("conn-1");
+    expect(options.reviewText).toContain("updateOne");
+    expect(options.reviewText).toContain("Annie");
+    expect(backend.documentUpdateDocument).not.toHaveBeenCalled();
+    expect(tree.querySelector("[data-tree-edit-input]")).not.toBeNull();
+    expect(rowByKey(tree, "name").textContent).not.toContain("Annie");
   });
 
   it.each(["dynamodb", "elasticsearch", "solr"])("never shows the MongoDB Tree view on %s pages, even with a saved tree preference", async (databaseType) => {

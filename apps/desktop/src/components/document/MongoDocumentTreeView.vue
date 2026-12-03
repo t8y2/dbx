@@ -30,8 +30,8 @@ const props = withDefaults(
     canFilter?: boolean;
     /** Show "Show as column" (switches to the Table view with the field expanded). */
     canShowColumn?: boolean;
-    /** Saves an inline edit; omit to make values read-only. Rejects with a message on failure. */
-    saveValue?: (request: { documentIndex: number; path: MongoFieldPath; value: unknown }) => Promise<void>;
+    /** Saves an inline edit; omit to make values read-only. Rejects with a message on failure; resolves `false` when the user declined a guard prompt (the edit stays open). */
+    saveValue?: (request: { documentIndex: number; path: MongoFieldPath; value: unknown }) => Promise<void | false>;
   }>(),
   { indexOffset: 0, selectedIndex: null, fontStyle: () => ({}), editable: false, emptyText: "", indexLabels: undefined, canFilter: false, canShowColumn: false, saveValue: undefined },
 );
@@ -411,7 +411,11 @@ async function commitEdit(row: MongoTreeRow) {
   }
   state.saving = true;
   try {
-    await props.saveValue({ documentIndex: row.documentIndex, path: row.path, value: parsed.value });
+    const saved = await props.saveValue({ documentIndex: row.documentIndex, path: row.path, value: parsed.value });
+    if (saved === false) {
+      state.saving = false;
+      return;
+    }
     editing.value = null;
     toast(t("mongo.treeEditSaved", { path: mongoPathToDotted(row.path) }), 1500);
     void nextTick(() => scrollRef.value?.focus());

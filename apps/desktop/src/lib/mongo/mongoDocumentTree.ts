@@ -33,15 +33,39 @@ export interface MongoFlatColumnOptions {
 export const MONGO_FLATTEN_DEFAULT_MAX_DEPTH = 6;
 export const MONGO_FLATTEN_DEFAULT_MAX_COLUMNS = 400;
 
-const MONGO_SHELL_LITERAL_TYPES: Array<[RegExp, string]> = [
-  [/^(?:ISODate|new Date)\(/, "Date"],
-  [/^(?:ObjectId|new ObjectId)\(/, "ObjectId"],
-  [/^NumberLong\(/, "Int64"],
-  [/^NumberInt\(/, "Int32"],
-  [/^NumberDouble\(/, "Double"],
-  [/^NumberDecimal\(/, "Decimal128"],
+// Shell-literal text (`ISODate("…")`) only exists in the lossy "browser" document form, where a real
+// string with the same text is indistinguishable. Everything in this file reads canonical extended
+// JSON, so a string is always a string; `mongoBrowserToCanonicalValue` bridges the browser form.
+const MONGO_SHELL_LITERAL_WRAPPERS: Array<[RegExp, string]> = [
+  [/^(?:ISODate|new Date)\(\s*(["'])(.*)\1\s*\)$/, "$date"],
+  [/^(?:ObjectId|new ObjectId)\(\s*(["'])([a-fA-F0-9]{24})\1\s*\)$/, "$oid"],
+  [/^NumberLong\(\s*(["'])(-?\d+)\1\s*\)$/, "$numberLong"],
+  [/^NumberInt\(\s*(["'])(-?\d+)\1\s*\)$/, "$numberInt"],
+  [/^NumberDouble\(\s*(["'])(.*)\1\s*\)$/, "$numberDouble"],
+  [/^NumberDecimal\(\s*(["'])(.*)\1\s*\)$/, "$numberDecimal"],
 ];
-const MONGO_SHELL_LITERAL_PATTERN = /^(?:ISODate|new Date|ObjectId|new ObjectId|NumberLong|NumberInt|NumberDouble|NumberDecimal)\(\s*(["']).*\1\s*\)$/;
+
+/**
+ * Lifts browser-form documents (BSON values spelled as shell-literal strings) to canonical
+ * extended JSON so the Tree view can tell real strings from typed values. Only for documents
+ * without a canonical copy; canonical documents must be passed through untouched.
+ */
+export function mongoBrowserToCanonicalValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(mongoBrowserToCanonicalValue);
+  if (typeof value === "string") {
+    const text = value.trim();
+    for (const [pattern, key] of MONGO_SHELL_LITERAL_WRAPPERS) {
+      const match = pattern.exec(text);
+      if (match) return { [key]: match[2] ?? "" };
+    }
+    return value;
+  }
+  if (value && typeof value === "object") {
+    if (mongoExtendedJsonValueType(value) !== undefined) return value;
+    return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, mongoBrowserToCanonicalValue(item)]));
+  }
+  return value;
+}
 
 const EXTENDED_JSON_TYPE_LABELS: Record<string, string> = {
   binary: "Binary",
@@ -75,12 +99,7 @@ export function mongoValueTypeLabel(value: unknown): string {
   if (typeof value === "boolean") return "Bool";
   if (typeof value === "number") return Number.isInteger(value) ? "Int32" : "Double";
   if (typeof value === "bigint") return "Int64";
-  if (typeof value === "string") {
-    if (MONGO_SHELL_LITERAL_PATTERN.test(value.trim())) {
-      for (const [pattern, label] of MONGO_SHELL_LITERAL_TYPES) if (pattern.test(value.trim())) return label;
-    }
-    return "String";
-  }
+  if (typeof value === "string") return "String";
   if (typeof value === "object") {
     const ejsonType = mongoExtendedJsonValueType(value);
     if (ejsonType === "binary") {
@@ -203,12 +222,6 @@ const DEFAULT_COUNT_LABELS = {
 
 /** Milliseconds since epoch for any BSON date spelling, or undefined. */
 export function mongoDateMillis(value: unknown): number | undefined {
-  if (typeof value === "string") {
-    const match = /^(?:ISODate|new Date)\(\s*(["'])(.+)\1\s*\)$/.exec(value.trim());
-    if (!match) return undefined;
-    const parsed = Date.parse(match[2] ?? "");
-    return Number.isNaN(parsed) ? undefined : parsed;
-  }
   if (mongoExtendedJsonValueType(value) !== "date") return undefined;
   const inner = (value as Record<string, unknown>).$date;
   let millis: number | undefined;
@@ -223,10 +236,6 @@ export function mongoDateMillis(value: unknown): number | undefined {
 
 /** 24-hex ObjectId string, or undefined. */
 export function mongoObjectIdHex(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    const match = /^(?:new )?ObjectId\(\s*["']?([a-fA-F0-9]{24})["']?\s*\)$/.exec(value.trim());
-    return match?.[1];
-  }
   if (mongoExtendedJsonValueType(value) !== "objectId") return undefined;
   const hex = (value as Record<string, unknown>).$oid;
   return typeof hex === "string" && /^[a-fA-F0-9]{24}$/.test(hex) ? hex : undefined;
@@ -275,11 +284,7 @@ function safeDateTimeFormat(locale: string | undefined): Intl.DateTimeFormat {
 
 /** Compact one-line form used inside document/array previews. */
 function inlinePreview(value: unknown, locale: string | undefined): string {
-  if (typeof value === "string") {
-    const millis = mongoDateMillis(value);
-    if (millis !== undefined) return safeDateTimeFormat(locale).format(millis);
-    return JSON.stringify(value.length > 40 ? `${value.slice(0, 40)}…` : value);
-  }
+  if (typeof value === "string") return JSON.stringify(value.length > 40 ? `${value.slice(0, 40)}…` : value);
   const hex = mongoObjectIdHex(value);
   if (hex) return hex;
   const millis = mongoDateMillis(value);
@@ -628,12 +633,6 @@ export function mongoFilterValue(value: unknown): unknown {
     if (type) return value;
     return Object.fromEntries(Object.entries(object).map(([key, item]) => [key, mongoFilterValue(item)]));
   }
-  if (typeof value === "string") {
-    const millis = mongoDateMillis(value);
-    if (millis !== undefined) return { $date: new Date(millis).toISOString() };
-    const hex = mongoObjectIdHex(value);
-    if (hex) return { $oid: hex };
-  }
   return value;
 }
 
@@ -700,10 +699,7 @@ export function buildMongoIndexLabels(specs: readonly MongoIndexSpecLike[]): Map
 
 /** Text placed in the inline editor for a scalar value. */
 export function mongoTreeEditText(value: unknown): string {
-  if (typeof value === "string") {
-    const millis = mongoDateMillis(value);
-    return millis !== undefined ? new Date(millis).toISOString() : value;
-  }
+  if (typeof value === "string") return value;
   const millis = mongoDateMillis(value);
   if (millis !== undefined) return new Date(millis).toISOString();
   const hex = mongoObjectIdHex(value);

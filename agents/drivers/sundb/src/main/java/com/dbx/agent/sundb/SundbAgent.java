@@ -2,6 +2,7 @@ package com.dbx.agent.sundb;
 
 import com.dbx.agent.ConfiguredJdbcAgent;
 import com.dbx.agent.ColumnInfo;
+import com.dbx.agent.DatabaseAgent;
 import com.dbx.agent.DdlBuilder;
 import com.dbx.agent.ForeignKeyInfo;
 import com.dbx.agent.IndexInfo;
@@ -41,14 +42,32 @@ public final class SundbAgent extends ConfiguredJdbcAgent {
     }
 
     @Override
-    protected String renderTableDdl(
-        String schema, String table, List<ColumnInfo> columns, List<IndexInfo> indexes,
-        List<ForeignKeyInfo> foreignKeys, String tableComment
-    ) {
+    public List<ColumnInfo> getColumns(String schema, String table) {
+        List<ColumnInfo> columns = super.getColumns(schema, table);
+        if (columns.stream().anyMatch(column -> DatabaseAgent.nonBlankComment(column.getComment()) == null)) {
+            SundbDdlMetadata metadata = new SundbDdlMetadata(requireConnection());
+            metadata.fillMissingColumnComments(schema, table, columns);
+        }
+        return columns;
+    }
+
+    @Override
+    public String getTableComment(String schema, String table) {
+        SundbDdlMetadata metadata = new SundbDdlMetadata(requireConnection());
+        String comment = metadata.tableComment(schema, table);
+        return comment == null ? super.getTableComment(schema, table) : comment;
+    }
+
+    @Override
+    protected String renderTableDdl(String schema, String table, List<IndexInfo> indexes, List<ForeignKeyInfo> foreignKeys) {
         return unchecked(() -> {
             SundbDdlMetadata metadata = new SundbDdlMetadata(requireConnection());
             String owner = metadata.resolveSchema(schema);
-            String comment = metadata.enrichTable(owner, table, columns, indexes, tableComment);
+            List<ColumnInfo> columns = super.getColumns(schema, table);
+            String comment = metadata.enrichTable(owner, table, columns, indexes);
+            if (comment == null) {
+                comment = super.getTableComment(owner, table);
+            }
             return DdlBuilder.buildTableDdl(
                 owner, table, columns, indexes, foreignKeys, List.of(), false, true, comment, true
             );

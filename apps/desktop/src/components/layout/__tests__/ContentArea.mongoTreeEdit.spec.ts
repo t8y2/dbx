@@ -10,6 +10,7 @@ const backend = vi.hoisted(() => ({
   mongoListIndexSpecs: vi.fn(),
 }));
 const writeGuard = vi.hoisted(() => ({ allow: true, run: vi.fn() }));
+const grid = vi.hoisted(() => ({ handler: undefined as undefined | { save: (changes: unknown) => Promise<void> } }));
 
 vi.mock("@/lib/backend/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/backend/api")>()),
@@ -34,13 +35,16 @@ vi.mock("@/lib/tabs/tabResultCache", async (importOriginal) => ({
 }));
 vi.mock("@/components/grid/DataGrid.vue", () => ({
   __esModule: true,
-  // Render the toolbar slot so the result view switcher (and its Tree button) is reachable.
+  // Render the toolbar slot so the result view switcher (and its Tree button) is reachable,
+  // and keep the save handler the grid would call so the grid edit path can be exercised.
   default: {
     inheritAttrs: false,
     setup:
-      (_props: unknown, { slots }: { slots: Record<string, ((arg: unknown) => unknown) | undefined> }) =>
-      () =>
-        h("div", { "data-test": "grid" }, slots["result-toolbar-leading"]?.({ compact: false }) as never),
+      (_props: unknown, { slots, attrs }: { slots: Record<string, ((arg: unknown) => unknown) | undefined>; attrs: Record<string, unknown> }) =>
+      () => {
+        grid.handler = (attrs.customSaveHandler ?? attrs["custom-save-handler"]) as typeof grid.handler;
+        return h("div", { "data-test": "grid" }, slots["result-toolbar-leading"]?.({ compact: false }) as never);
+      },
   },
 }));
 import ContentArea from "../ContentArea.vue";
@@ -53,6 +57,7 @@ beforeEach(() => {
   backend.mongoListIndexSpecs.mockReset().mockResolvedValue([]);
   writeGuard.allow = true;
   writeGuard.run.mockReset();
+  grid.handler = undefined;
 });
 afterEach(async () => {
   await vi.dynamicImportSettled();
@@ -170,5 +175,19 @@ describe("ContentArea Mongo Tree inline edit on a query result", () => {
     await expandFirstDocument(host);
     await editTitle(host, "New");
     expect(backend.mongoUpdateDocument.mock.calls[0]!.slice(0, 3)).toEqual(["mongo", "demo", "posts"]);
+  });
+
+  it("grid edits of a query result also write to the result's source database", async () => {
+    await mountTree("other");
+    expect(grid.handler).toBeDefined();
+    await grid.handler!.save({
+      dirtyRows: new Map([[0, new Map([[1, "New"]])]]),
+      deletedRows: new Set<number>(),
+      newRows: [],
+      columns: ["_id", "title"],
+      rows: [['ObjectId("65f0c0ffee0000000000aaaa")', "Old"]],
+    });
+    expect(backend.mongoUpdateDocument).toHaveBeenCalledTimes(1);
+    expect(backend.mongoUpdateDocument.mock.calls[0]!.slice(0, 3)).toEqual(["mongo", "other", "posts"]);
   });
 });

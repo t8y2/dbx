@@ -345,6 +345,12 @@ pub struct BuildViewDdlRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PlanPostgresViewSaveRequest {
+    pub input: dbx_core::schema::PlanPostgresViewSaveInput,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BuildTableStructureSqlRequest {
     #[serde(default)]
     pub starrocks: Option<dbx_core::table_structure_sql::StarRocksAlterOptions>,
@@ -1493,6 +1499,13 @@ pub async fn rewrite_oracle_table_references(
 
 pub async fn build_view_ddl_sql(Json(req): Json<BuildViewDdlRequest>) -> Json<String> {
     Json(dbx_core::object_source_sql::build_view_ddl_sql(req.input))
+}
+
+pub async fn plan_postgres_view_save(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<PlanPostgresViewSaveRequest>,
+) -> Result<Json<dbx_core::schema::PostgresViewSavePlan>, AppError> {
+    dbx_core::schema::plan_postgres_view_save(&state.app, &req.input).await.map(Json).map_err(AppError::from)
 }
 
 pub async fn parse_oracle_object_name(Json(req): Json<ParseOracleObjectNameRequest>) -> Result<Json<String>, AppError> {

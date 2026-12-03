@@ -2,7 +2,7 @@
 import { blockingDesktopAiRunsForUpdate } from "@/lib/ai/desktopAiRunRegistry";
 import { setupUpdatePreparation, prepareUpdateWithDraftRecovery, isUpdatePreparationActive, UpdatePreparationError } from "@/lib/app/updatePreparation";
 import { describeConfigUpdateBlock, type UpdateBlockingConfigState, type UpdateConfigTranslator } from "@/lib/app/updatePreparationSurfaces";
-import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent, provide } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent, provide, reactive } from "vue";
 import { MCP_CALL_HISTORY_OPEN_EVENT, type McpCallHistoryRequest } from "@/lib/mcp/mcpCallHistory";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import { checkStartupAuthentication, logoutWeb, type StartupAuthentication } from "@/lib/startup/startupAuthentication";
@@ -259,6 +259,7 @@ import type { HistoryEntry } from "@/lib/backend/tauri";
 import { resolveDefaultAiSchema, type AiAction } from "@/lib/ai/ai";
 import { useBackgroundImage } from "@/composables/useBackgroundImage";
 import ExternalSqlFileChangeDialog from "@/components/editor/ExternalSqlFileChangeDialog.vue";
+import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 import { resolveWindowContext } from "@/lib/app/windowContext";
 import { openDetachedTabWindow } from "@/lib/app/detachedTabWindow";
 import { DETACH_TAB_REQUEST_EVENT, type DetachTabRequestDetail } from "@/lib/tabs/detachedTableOpen";
@@ -3049,7 +3050,32 @@ async function openSaveSqlDialog(tabId?: string) {
 }
 
 async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
-  return saveObjectSourceTab(tab, { connection: connectionStore.getConfig(tab.connectionId), queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId) });
+  return saveObjectSourceTab(tab, { connection: connectionStore.getConfig(tab.connectionId), queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId), confirmPostgresViewRebuild: askPostgresViewRebuild });
+}
+
+/** Promise wrapper around the rebuild confirmation so the save flow can await the dialog. */
+const postgresViewRebuildDialog = reactive({
+  open: false,
+  title: "",
+  message: "",
+  confirmLabel: "",
+  resolve: undefined as ((confirmed: boolean) => void) | undefined,
+});
+
+function askPostgresViewRebuild(request: { title: string; message: string; confirmLabel: string }): Promise<boolean> {
+  postgresViewRebuildDialog.title = request.title;
+  postgresViewRebuildDialog.message = request.message;
+  postgresViewRebuildDialog.confirmLabel = request.confirmLabel;
+  postgresViewRebuildDialog.open = true;
+  return new Promise((resolve) => {
+    postgresViewRebuildDialog.resolve = resolve;
+  });
+}
+
+function settlePostgresViewRebuild(confirmed: boolean) {
+  postgresViewRebuildDialog.open = false;
+  postgresViewRebuildDialog.resolve?.(confirmed);
+  postgresViewRebuildDialog.resolve = undefined;
 }
 
 function saveSqlFolderDisplayName(id: string) {
@@ -6413,6 +6439,20 @@ onUnmounted(() => {
           @update-all="updateAllAvailable"
         />
         <ExternalSqlFileChangeDialog :prompt="externalSqlFilePrompt" @decide="externalSqlFileChanges.resolvePrompt" />
+        <DangerConfirmDialog
+          :open="postgresViewRebuildDialog.open"
+          :title="postgresViewRebuildDialog.title"
+          :message="postgresViewRebuildDialog.message"
+          :confirm-label="postgresViewRebuildDialog.confirmLabel"
+          show-cancel
+          close-on-confirm
+          @confirm="settlePostgresViewRebuild(true)"
+          @update:open="
+            (open: boolean) => {
+              if (!open) settlePostgresViewRebuild(false);
+            }
+          "
+        />
         <CloseActionPromptDialog v-if="isDesktop && showCloseActionPrompt" :open="showCloseActionPrompt" @update:open="handleCloseActionPromptOpenChange" @quit="chooseQuit" @minimize="chooseMinimize" />
         <AiRunsClosePromptDialog v-if="isDesktop && showAiRunsClosePrompt" v-model:open="showAiRunsClosePrompt" :count="blockingAiRunCount" @cancel="cancelPendingAppClose" @quit="confirmQuitWithActiveAiRuns" />
         <BackgroundTasksClosePromptDialog v-if="isDesktop && showBackgroundTasksClosePrompt" v-model:open="showBackgroundTasksClosePrompt" :count="activeBackgroundTaskCount" @cancel="cancelPendingAppClose" @quit="confirmQuitWithActiveBackgroundTasks" />

@@ -317,7 +317,7 @@ import type { DatabaseStructureSearchSql, DatabaseStructureSearchSqlOptions } fr
 import type { BuildEditableObjectSourceSqlInput, BuildRoutineRenameObjectSourceInput, FingerprintOracleRoutineObjectSourceInput, RewriteOracleRoutineReferencesInput, ValidateOracleExecutableObjectSourceInput } from "@/lib/table/objectSourceEditor";
 import type { OracleTriggerSqlInput, PreparedOracleTriggerSql } from "@/lib/database/oracleTriggerSql";
 import type { OracleTableReferenceRewriteInput, OracleViewRenameSource, OracleViewRenameSourceInput, OracleViewRenameSourceReview } from "@/types/database";
-import type { BuildViewDdlInput } from "@/lib/table/viewDdl";
+import type { BuildViewDdlInput, PlanPostgresViewSaveInput, PostgresViewSavePlan } from "@/lib/table/viewDdl";
 import type { BuildRenameObjectSqlOptions, MysqlRenameDatabaseSqlOptions, MysqlRenameDatabaseStatements } from "@/lib/table/objectRenameSql";
 import type { CreateDatabaseSqlOptions } from "@/lib/database/createDatabaseSql";
 import type {
@@ -2272,6 +2272,10 @@ export async function rewriteOracleTableReferences(input: OracleTableReferenceRe
 
 export async function buildViewDdlSql(input: BuildViewDdlInput): Promise<string> {
   return post("/api/query/build-view-ddl-sql", { input });
+}
+
+export async function planPostgresViewSave(input: PlanPostgresViewSaveInput): Promise<PostgresViewSavePlan> {
+  return post("/api/query/plan-postgres-view-save", { input });
 }
 
 export async function parseOracleObjectName(input: string): Promise<string> {

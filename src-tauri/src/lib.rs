@@ -2948,6 +2948,7 @@ pub fn run() {
             commands::query::build_oracle_view_rename_source,
             commands::query::review_oracle_view_rename_source,
             commands::query::build_view_ddl_sql,
+            commands::query::plan_postgres_view_save,
             commands::query::build_table_structure_change_sql,
             commands::query::build_table_owner_change_sql,
             commands::query::preview_sqlite_table_structure_change,

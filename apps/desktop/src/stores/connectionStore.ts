@@ -5552,7 +5552,7 @@ export const useConnectionStore = defineStore("connection", () => {
     await reloadSchemaChildren(connectionId, database);
   }
 
-  async function applyVisibleSchemasToDatabases(connectionId: string, database: string, schemaNames: string[]) {
+  async function applyVisibleSchemasToDatabases(connectionId: string, database: string, schemaNames: string[], currentAction: "none" | "clear" | "set" = "set") {
     const config = getConfig(connectionId);
     if (!config || !schemaNames.length) return;
     const revision = connectionStateRevision(connectionId);
@@ -5561,7 +5561,12 @@ export const useConnectionStore = defineStore("connection", () => {
       databases.map(({ name }) => name),
       config,
     );
-    const selections = new Map([[database, schemaNames]]);
+    const selections = new Map<string, string[] | undefined>();
+    if (currentAction === "clear") {
+      selections.set(database, undefined);
+    } else if (currentAction === "set") {
+      selections.set(database, schemaNames);
+    }
     for (const name of new Set(visibleDatabases)) {
       if (name === database) continue;
       const schemas = await withMetadataLoadTimeout(connectionId, api.listSchemas(connectionId, name), `schemas for ${name}`);

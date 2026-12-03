@@ -183,11 +183,12 @@ async function saveSelection() {
   }
   const config = connectionStore.getConfig(props.connectionId);
   const database = props.database || config?.database || "";
+  const action = resolveVisibleSchemaSaveAction(selectedNames.value, names, config?.visible_schemas?.[database || ""]);
   if (showDatabaseScope.value && applyToOtherDatabases.value) {
     isSaving.value = true;
     batchSaveError.value = "";
     try {
-      await connectionStore.applyVisibleSchemasToDatabases(props.connectionId, database, normalized);
+      await connectionStore.applyVisibleSchemasToDatabases(props.connectionId, database, normalized, action.type);
       emit("update:open", false);
     } catch (error) {
       batchSaveError.value = error instanceof Error ? error.message : String(error);
@@ -196,7 +197,6 @@ async function saveSelection() {
     }
     return;
   }
-  const action = resolveVisibleSchemaSaveAction(selectedNames.value, names, config?.visible_schemas?.[database || ""]);
   emit("update:open", false);
   if (action.type === "none") return;
 

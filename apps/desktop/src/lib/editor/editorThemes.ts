@@ -921,7 +921,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       userSelect: "none",
     },
     ".cm-foldGutter": {
-      width: "16px",
+      minWidth: "16px",
     },
     ".cm-foldGutter .cm-gutterElement": {
       alignItems: "center",
@@ -935,6 +935,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       alignItems: "center",
       color: "var(--muted-foreground)",
       display: "inline-flex",
+      flexShrink: "0",
       height: "16px",
       justifyContent: "center",
       opacity: "0.65",

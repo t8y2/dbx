@@ -104,9 +104,88 @@ describe.each([
     expect(confirmed).toHaveLength(1);
     expect(isProxy(confirmed[0])).toBe(false);
     expect(() => structuredClone(confirmed[0])).not.toThrow();
-    expect(confirmed[0]).toMatchObject({ connections: ["connection-1"] });
+    // Selecting every item in a category emits `undefined` ("whole category") so full syncs propagate deletions.
+    expect(confirmed[0].connections).toBeUndefined();
     expect(openUpdates).toEqual([false]);
     expect(root.textContent).not.toContain(actionLabel);
+  });
+
+  it("emits an explicit subset array when only some connections are selected and an empty array when unchecked", async () => {
+    const confirmed: SyncSelection[] = [];
+    const multiCatalog: SyncSnapshotCatalog = {
+      ...catalog,
+      connections: [
+        { id: "connection-1", label: "Primary" },
+        { id: "connection-2", label: "Secondary" },
+      ],
+      hasSidebarLayout: true,
+    };
+
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(CloudSyncSelectionDialog, {
+      open: true,
+      mode,
+      catalog: multiCatalog,
+      onConfirm: (selection: SyncSelection) => confirmed.push(selection),
+    });
+    app.mount(root);
+    await nextTick();
+
+    const connectionsSection = root.querySelectorAll("details")[0];
+    const children = Array.from(connectionsSection.querySelectorAll<HTMLInputElement>("label input"));
+    children[1].click();
+    await nextTick();
+
+    const confirmButton = Array.from(root.querySelectorAll("button")).find((button) => button.textContent?.trim() === actionLabel)!;
+    confirmButton.click();
+    await nextTick();
+    expect(confirmed[0].connections).toEqual(["connection-1"]);
+
+    // Unchecking the entire category keeps an explicit empty array so local connections are preserved.
+    connectionsSection.querySelector<HTMLInputElement>("summary input")!.click();
+    await nextTick();
+    connectionsSection.querySelector<HTMLInputElement>("summary input")!.click();
+    await nextTick();
+    confirmButton.click();
+    await nextTick();
+    expect(confirmed[1].connections).toEqual([]);
+  });
+
+  it("omits empty categories after Deselect all while keeping default empty categories as whole-category", async () => {
+    const confirmed: SyncSelection[] = [];
+    const emptyConnectionsCatalog: SyncSnapshotCatalog = {
+      ...catalog,
+      connections: [],
+      hasSidebarLayout: true,
+    };
+
+    root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(CloudSyncSelectionDialog, {
+      open: true,
+      mode,
+      catalog: emptyConnectionsCatalog,
+      onConfirm: (selection: SyncSelection) => confirmed.push(selection),
+    });
+    app.mount(root);
+    await nextTick();
+
+    const confirmButton = () => Array.from(root!.querySelectorAll("button")).find((button) => button.textContent?.trim() === actionLabel)!;
+    confirmButton().click();
+    await nextTick();
+    expect(confirmed[0].connections).toBeUndefined();
+
+    const deselectAll = Array.from(root.querySelectorAll("button")).find((button) => button.textContent?.trim() === "settings.syncSelectionDeselectAll")!;
+    deselectAll.click();
+    await nextTick();
+    const workspaceSection = root.querySelectorAll("details")[5];
+    workspaceSection.querySelector<HTMLInputElement>("summary input")!.click();
+    await nextTick();
+
+    confirmButton().click();
+    await nextTick();
+    expect(confirmed[1].connections).toEqual([]);
   });
 });
 

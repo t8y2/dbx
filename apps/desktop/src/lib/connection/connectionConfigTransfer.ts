@@ -13,6 +13,9 @@ export interface ConnectionConfigBundle {
 export interface ConnectionConfigSnapshotOptions {
   connectTimeoutSecs: (connection: ConnectionConfig) => number;
   queryTimeoutSecs: (connection: ConnectionConfig) => number;
+  writeTimeoutSecs?: (connection: ConnectionConfig) => number;
+  idleDisconnectSecs?: (connection: ConnectionConfig) => number;
+  keepaliveIntervalSecs?: (connection: ConnectionConfig) => number;
 }
 
 export function selectedConnectionIdSet(connectionIds: Iterable<string> | undefined): Set<string> | undefined {
@@ -58,6 +61,9 @@ export function snapshotConnectionsForExport(connections: ConnectionConfig[], op
     ...connection,
     connect_timeout_secs: connection.connect_timeout_inherit === true ? options.connectTimeoutSecs(connection) : connection.connect_timeout_secs,
     query_timeout_secs: connection.query_timeout_inherit === true ? options.queryTimeoutSecs(connection) : connection.query_timeout_secs,
+    write_timeout_secs: connection.write_timeout_inherit === true && options.writeTimeoutSecs ? options.writeTimeoutSecs(connection) : connection.write_timeout_secs,
+    idle_disconnect_secs: connection.idle_disconnect_inherit === true && options.idleDisconnectSecs ? options.idleDisconnectSecs(connection) : connection.idle_disconnect_secs,
+    keepalive_interval_secs: connection.keepalive_interval_inherit === true && options.keepaliveIntervalSecs ? options.keepaliveIntervalSecs(connection) : connection.keepalive_interval_secs,
   }));
 }
 

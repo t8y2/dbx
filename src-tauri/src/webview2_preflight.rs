@@ -186,7 +186,8 @@ pub(crate) struct Diagnostics {
 ///
 /// Distinguishing these three states is what keeps DBX from blaming security
 /// software for a broken runtime installation:
-/// - [`Available`](WebView2RuntimeHealth::Available): Tauri can create a window.
+/// - [`Available`](WebView2RuntimeHealth::Available): the runtime files were
+///   found or the installation check was bypassed. Window creation is untested.
 /// - [`Missing`](WebView2RuntimeHealth::Missing): nothing registered; Tauri would
 ///   show its generic English dialog and fail. Show install guidance.
 /// - [`RegisteredButDamaged`](WebView2RuntimeHealth::RegisteredButDamaged): a
@@ -235,6 +236,19 @@ fn evergreen_application_roots() -> Vec<(std::path::PathBuf, &'static str)> {
         ));
     }
     roots
+}
+
+/// Use the same bundled runtime path as Tauri's builder before probing the
+/// runtime. On machines with an old system runtime, querying it before Tauri
+/// selects the bundle would incorrectly reject the dedicated installer.
+pub(crate) fn configure_bundled_runtime(install_mode: &tauri::utils::config::WebviewInstallMode) {
+    if let tauri::utils::config::WebviewInstallMode::FixedRuntime { path } = install_mode {
+        if let Ok(executable) = tauri::utils::platform::current_exe() {
+            if let Some(exe_dir) = executable.parent() {
+                std::env::set_var(BROWSER_EXE_FOLDER_ENV, exe_dir.join(path));
+            }
+        }
+    }
 }
 
 /// Fixed runtime folder: `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`, or the folder
@@ -294,6 +308,22 @@ pub(crate) fn runtime_health() -> WebView2RuntimeHealth {
     } else {
         WebView2RuntimeHealth::RegisteredButDamaged
     }
+}
+
+// Keep aligned with the fatal CSS @layer probe in apps/desktop/index.html.
+// Chromium 99 introduced cascade layers. The fixed WebView2 109 bundle passes.
+pub(crate) const MIN_WEBVIEW2_MAJOR: u32 = 99;
+
+/// Return the numeric portion of a loader-reported version below the UI's floor.
+/// The loader may append a channel name. Ignore unrecognized version formats.
+pub(crate) fn outdated_runtime_version(version: &str) -> Option<&str> {
+    let version = version.split_ascii_whitespace().next()?;
+    let mut parts = version.split('.');
+    let major = parts.next()?.parse::<u32>().ok()?;
+    for _ in 0..3 {
+        parts.next()?.parse::<u32>().ok()?;
+    }
+    (major > 0 && major < MIN_WEBVIEW2_MAJOR && parts.next().is_none()).then_some(version)
 }
 
 /// Collect the startup diagnostics snapshot. Best-effort: this never panics and
@@ -1323,6 +1353,17 @@ fn reg_read_string_value(root: HKEY, path: &str, value: &str, access: u32) -> Op
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn outdated_runtime_version_respects_the_frontend_floor() {
+        use super::outdated_runtime_version;
+
+        assert_eq!(outdated_runtime_version("90.0.818.66"), Some("90.0.818.66"));
+        assert_eq!(outdated_runtime_version("98.0.1108.56 beta"), Some("98.0.1108.56"));
+        for version in ["99.0.1150.0", "109.0.1518.140", "150.0.0.0", "", "90", "90.0.bad.1", "0.0.0.0"] {
+            assert_eq!(outdated_runtime_version(version), None, "{version}");
+        }
+    }
+
     use super::*;
 
     #[test]

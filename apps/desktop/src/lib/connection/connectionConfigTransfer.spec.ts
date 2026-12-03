@@ -71,15 +71,40 @@ describe("connectionConfigTransfer", () => {
   });
 
   it("snapshots inherited timeouts before filtering", () => {
-    const exported = snapshotConnectionsForExport([conn("a", "A", { connect_timeout_inherit: true, connect_timeout_secs: 99, query_timeout_inherit: true, query_timeout_secs: 99 })], {
-      connectTimeoutSecs: () => 7,
-      queryTimeoutSecs: () => 12,
-    });
+    const exported = snapshotConnectionsForExport(
+      [
+        conn("a", "A", {
+          connect_timeout_inherit: true,
+          connect_timeout_secs: 99,
+          query_timeout_inherit: true,
+          query_timeout_secs: 99,
+          write_timeout_inherit: true,
+          write_timeout_secs: 99,
+          idle_disconnect_inherit: true,
+          idle_disconnect_secs: 99,
+          keepalive_interval_inherit: true,
+          keepalive_interval_secs: 99,
+        }),
+      ],
+      {
+        connectTimeoutSecs: () => 7,
+        queryTimeoutSecs: () => 12,
+        writeTimeoutSecs: () => 15,
+        idleDisconnectSecs: () => 120,
+        keepaliveIntervalSecs: () => 45,
+      },
+    );
     expect(exported[0]).toMatchObject({
       connect_timeout_secs: 7,
       connect_timeout_inherit: true,
       query_timeout_secs: 12,
       query_timeout_inherit: true,
+      write_timeout_secs: 15,
+      write_timeout_inherit: true,
+      idle_disconnect_secs: 120,
+      idle_disconnect_inherit: true,
+      keepalive_interval_secs: 45,
+      keepalive_interval_inherit: true,
     });
   });
 

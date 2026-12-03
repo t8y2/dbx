@@ -13923,6 +13923,8 @@ export default withEnglishFallback({
     enter: "Entra in DBX",
     deleteBackup: "Elimina backup",
     exportDiagnostic: "Esporta diagnostica",
+    copyAgentPrompt: "Copia il prompt per l'agente IA",
+    agentPromptCopied: "Copiato. Incollalo in un agente IA locale (Claude Code, Codex…) per una diagnosi in sola lettura.",
     openDataDir: "Apri directory dati",
     exit: "Esci da DBX",
     confirmDelete: "Eliminare il backup della migrazione?",
@@ -13937,6 +13939,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Controlla i permessi della directory e riprova.",
       genericAdvice: "Risolvi il problema e riprova.",
       keyProviderAdvice: "Verifica che DBX possa accedere al proprio archivio delle credenziali. Se l'errore persiste, configura DBX_SECRET_KEY_FILE. Non eliminare la chiave DBX esistente.",
+      macKeychainAdvice:
+        "macOS: chiudi DBX, esegui `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` nel Terminale e consenti l'accesso al portachiavi. Se viene stampata una chiave di 43 caratteri, salvala in ~/Library/Application Support/dbx/secret.key (permesso 600) e riprova. Se compare un errore, esporta la diagnostica e segnalalo su GitHub. Non eliminare mai l'elemento del portachiavi.",
       backupAdvice: "Controlla i permessi di scrittura e lo spazio disponibile.",
       jsonAdvice: "Ripara il file indicato e riprova.",
       verifyAdvice: "Conserva il backup finché la verifica non riesce.",

@@ -14898,6 +14898,8 @@ export default withEnglishFallback({
     launching: "正在启动 DBX…",
     deleteBackup: "删除备份",
     exportDiagnostic: "导出脱敏诊断",
+    copyAgentPrompt: "复制给 AI 助手排查",
+    agentPromptCopied: "已复制。粘贴给本机 AI 助手（Claude Code、Codex 等），它只会做只读排查。",
     openDataDir: "打开数据目录",
     openBackupDir: "打开备份位置",
     exit: "退出 DBX",
@@ -14909,6 +14911,8 @@ export default withEnglishFallback({
       cleanupAdvice: "请检查备份目录权限后重试删除备份，迁移后的数据可正常使用。",
       genericAdvice: "请修复上述问题后重试，原始数据仍然保留。",
       keyProviderAdvice: "请检查 DBX 是否能够访问其密钥存储；如果仍然失败，请配置持久化的 DBX_SECRET_KEY_FILE。不要删除已有的 DBX 密钥项。",
+      macKeychainAdvice:
+        "macOS：请先退出 DBX，在终端运行 `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` 并允许钥匙串授权。若输出一行 43 个字符的密钥，将其保存到 ~/Library/Application Support/dbx/secret.key（权限 600）后重试；若输出报错，请导出诊断并反馈到 GitHub。切勿删除钥匙串中的该项。",
       backupAdvice: "请确认数据目录可写且有足够的剩余空间。",
       jsonAdvice: "请修复提示的历史 JSON 文件后重试迁移。",
       verifyAdvice: "请保留备份并重试，验证成功前不要删除迁移备份。",

@@ -259,6 +259,35 @@ describe("ConnectionDialog save-password checkbox", () => {
     expect(savePasswordCheckbox(), "Salesforce token form should render the save-password checkbox").toBeTruthy();
   });
 
+  it("tests and saves an ActiveMQ Classic connection with the full Jolokia URL", async () => {
+    const adminUrl = "http://broker.example/proxy/api/jolokia";
+    const external = { systemKind: "activemq", adminUrl, auth: { kind: "basic", username: "dbx", password: "viewer-pass" } };
+    await mountDialog({
+      id: "active-1",
+      name: "ActiveMQ",
+      db_type: "mq",
+      driver_profile: "activemq",
+      host: "broker.example",
+      port: 80,
+      username: "",
+      password: "",
+      save_password: true,
+      external_config: external,
+    } as ConnectionConfig);
+
+    expect(document.querySelector<HTMLInputElement>("#connection-mq-admin-url")?.value).toBe(adminUrl);
+    expect(document.querySelector<HTMLInputElement>("#connection-mq-basic-username")?.value).toBe("dbx");
+    savePasswordCheckbox()!.click();
+    await settle();
+    buttonNamed("Test").click();
+    await settle();
+    const expected = expect.objectContaining({ driver_profile: "activemq", host: "broker.example", port: 80, password: "", save_password: false, read_only: true, external_config: expect.objectContaining(external) });
+    expect(backend.testConnectionWithInfo).toHaveBeenCalledWith(expected);
+    buttonNamed("Save").click();
+    await settle();
+    expect(store.updateConnection).toHaveBeenCalledWith(expected);
+  });
+
   it("does not render when the connection has no password field", async () => {
     await mountDialog({
       id: "spanner-1",

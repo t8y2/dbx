@@ -49,6 +49,7 @@ const kafkaMessageDisplayOrder = ref<KafkaMessageDisplayOrder>("newest");
 let messageRequestVersion = 0;
 
 const isKafka = computed(() => props.mqSystemKind === "kafka");
+const isActiveMq = computed(() => props.mqSystemKind === "activemq");
 const isKafkaOffsetMode = computed(() => kafkaStartPosition.value === "offset");
 const isKafkaTimestampMode = computed(() => kafkaStartPosition.value === "timestamp");
 const isMonitoring = computed(() => props.appearance === "monitoring");
@@ -67,6 +68,7 @@ const filteredMessages = computed(() => {
 const displayedMessages = computed(() => (isKafka.value ? sortKafkaMessagesByPublishTime(filteredMessages.value, kafkaMessageDisplayOrder.value) : filteredMessages.value));
 
 function peekGroupName(): string {
+  if (isActiveMq.value) return "";
   if (props.mqSystemKind === "rocketmq") return "__dbx_rocketmq_viewer__";
   return "__dbx_kafka_viewer__";
 }
@@ -230,6 +232,7 @@ watch(kafkaStartPosition, () => {
         {{ t("mqMessages.kafkaOffsetHint") }}
       </template>
     </p>
+    <p v-else-if="isActiveMq" class="peek-default-hint">{{ t("mqMessages.peekQueueHint") }}</p>
     <p v-else class="peek-default-hint">{{ t("mqMessages.peekDefaultHint") }}</p>
     <p v-if="incomplete" class="peek-incomplete" role="status" data-testid="peek-incomplete">
       {{ t("mqMessages.peekIncomplete") }}
@@ -288,7 +291,7 @@ watch(kafkaStartPosition, () => {
       </label>
     </div>
 
-    <template v-if="!isKafka">
+    <template v-if="!isKafka && !isActiveMq">
       <button type="button" class="collapse-toggle peek-advanced-toggle" @click="advancedExpanded = !advancedExpanded">
         <span class="collapse-arrow" :class="{ expanded: advancedExpanded }">&#9654;</span>
         <span>{{ t("mqMessages.advancedFilter") }}</span>
@@ -322,7 +325,8 @@ watch(kafkaStartPosition, () => {
         <div class="message-meta">
           <span>#{{ message.position }}</span>
           <span v-if="message.properties?.partition != null">{{ t("mqMessages.metaPartition", { partition: message.properties.partition }) }}</span>
-          <span>{{ t("mqMessages.metaOffset", { offset: message.messageId || "-" }) }}</span>
+          <span v-if="isActiveMq">{{ t("mqMessages.tableMessageId") }} {{ message.messageId || "-" }}</span>
+          <span v-else>{{ t("mqMessages.metaOffset", { offset: message.messageId || "-" }) }}</span>
           <span v-if="message.key">{{ t("mqMessages.metaKey", { key: message.key }) }}</span>
           <span>{{ formatMessageTimestamp(message.publishTime) }}</span>
         </div>
@@ -348,7 +352,7 @@ watch(kafkaStartPosition, () => {
             <span v-for="(value, key) in message.headers" :key="key">{{ key }}: {{ value }}</span>
           </div>
         </div>
-        <div v-if="mqSystemKind === 'rabbitmq' && Object.keys(message.properties || {}).length" class="message-headers" data-testid="message-properties">
+        <div v-if="(mqSystemKind === 'rabbitmq' || isActiveMq) && Object.keys(message.properties || {}).length" class="message-headers" data-testid="message-properties">
           <div class="message-headers-heading">
             <span>{{ t("mqMessages.messageProperties") }}</span>
             <Button type="button" variant="outline" size="sm" class="message-copy-action h-7 gap-1.5 px-2 text-xs" :aria-label="`${t('grid.copy')} ${t('mqMessages.messageProperties')}`" data-testid="copy-message-properties" @click="copyMessageProperties(message)">

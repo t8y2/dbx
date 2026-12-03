@@ -711,6 +711,14 @@ profiles:
     user: ""
     host: 127.0.0.1
     category: mq
+  - id: activemq
+    dbType: mq
+    label: ActiveMQ Classic
+    icon: activemq
+    port: 8161
+    user: ""
+    host: localhost
+    category: mq
   - id: nacos
     dbType: nacos
     label: Nacos

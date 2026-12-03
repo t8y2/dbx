@@ -223,7 +223,7 @@ import { limitRedisDatabaseList, normalizeRedisDatabaseAliases, redisDatabaseAli
 import { normalizeRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, hasInstalledAgentVersion, type AgentDriverInstallState } from "@/lib/connection/agentDriverInstallHint";
 import { appendConnectionErrorHints, isMysqlMissingPasswordFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
-import { connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt } from "@/lib/connection/connectionPassword";
+import { activeMqBasicPassword, connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt, withConnectionPassword } from "@/lib/connection/connectionPassword";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { appendVisibleDatabaseSelection } from "@/lib/connection/connectionVisibleDatabases";
@@ -252,8 +252,7 @@ import { TreeNodeLoadRegistry, type TreeNodeLoadHandle } from "@/lib/metadata/tr
 import { buildXuguTablespaceChildren } from "@/lib/sidebar/xuguTablespaces";
 import i18n, { currentLocale } from "@/i18n";
 import { useToast } from "@/composables/useToast";
-import type { MqAdminConfig } from "@/types/mq";
-import { RABBITMQ_MQ_TENANT, resolveMqSystemKindFromConnection } from "@/lib/mq/mqConsoleDefaults";
+import { isFlatMqSystemKind, RABBITMQ_MQ_TENANT, resolveMqSystemKindFromConnection } from "@/lib/mq/mqConsoleDefaults";
 import { applySidebarDatabaseStorage, applySidebarTableStorage, sidebarDatabaseNames, supportsSidebarDatabaseStorage, supportsSidebarTableStorage, type SidebarTableStorageScope } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { connectionHasConfiguredSidebarVisibleFilter, nacosVisibleNamespaceSummary, sidebarVisibleFilterSummary } from "@/lib/sidebar/sidebarVisibleFilterSummary";
 import { connectionCanConfigureSidebarVisibleDatabases } from "@/lib/sidebar/sidebarVisibleFilterMenu";
@@ -377,13 +376,6 @@ function sidebarObjectGroupPageSize(): number {
  * the query reaches later tables.
  */
 export const SIDEBAR_TABLE_SEARCH_RESULT_BUDGET = 2000;
-
-function isFlatMqConnection(config: ConnectionConfig | undefined): boolean {
-  if (!config || config.db_type !== "mq") return false;
-  if (config.driver_profile === "kafka" || config.driver_profile === "rocketmq" || config.driver_profile === "rabbitmq") return true;
-  const kind = (config.external_config as Partial<MqAdminConfig> | undefined)?.systemKind;
-  return kind === "kafka" || kind === "rocketmq" || kind === "rabbitmq";
-}
 
 type ImportSource = "dbx" | "navicat" | "dbeaver" | "datagrip" | "sqlark" | "rdm" | "another-redis";
 
@@ -4891,9 +4883,9 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function addConnection(config: ConnectionConfig, targetGroupId?: string | null) {
-    const normalized = normalizeConnection(config);
+    let normalized = normalizeConnection(config);
     sidebarTableSearchIndexDeletedConnections.delete(normalized.id);
-    if (normalized.save_password === false) normalized.password = "";
+    if (normalized.save_password === false) normalized = withConnectionPassword(normalized, "");
     const isNewConnection = !connections.value.some((c) => c.id === normalized.id);
     // 新建同名同类型连接时回填「记住的数据库」，让删除连接后重建的流程少一步手选。
     if (isNewConnection && !normalized.database?.trim()) {
@@ -5182,7 +5174,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function updateConnection(config: ConnectionConfig) {
     config = normalizeConnection(config);
-    if (config.save_password === false) config.password = "";
+    if (config.save_password === false) config = withConnectionPassword(config, "");
     const idx = connections.value.findIndex((c) => c.id === config.id);
     if (idx < 0) return;
     const previousConfig = normalizeConnection(connections.value[idx]);
@@ -5753,7 +5745,7 @@ export const useConnectionStore = defineStore("connection", () => {
       connectionName: config.name,
     });
     if (!result) throw new Error(CONNECTION_PASSWORD_REQUIRED_MESSAGE);
-    return { config: { ...config, password: result.password }, rememberPassword: result.rememberPassword };
+    return { config: withConnectionPassword(config, result.password), rememberPassword: result.rememberPassword };
   }
 
   /**
@@ -5787,7 +5779,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (index < 0) return;
     if (connectionConfigFingerprint(connections.value[index]) !== expectedConfigFingerprint) return;
     const nextConnections = [...connections.value];
-    nextConnections[index] = { ...nextConnections[index], password: config.password, save_password: true };
+    nextConnections[index] = { ...withConnectionPassword(nextConnections[index], activeMqBasicPassword(config) ?? config.password), save_password: true };
     await persistConnections(nextConnections);
     const current = getConfig(config.id);
     if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !current || connectionConfigFingerprint(current) !== expectedConfigFingerprint) {
@@ -6207,7 +6199,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const originalConfig = getConfig(connectionId);
     if (expectedConfigFingerprint && (!originalConfig || connectionConfigFingerprint(originalConfig) !== expectedConfigFingerprint)) return { status: "skipped" };
     passwordChangeReconnectRequired.set(connectionId, "retiring");
-    connections.value = connections.value.map((config) => (config.id === connectionId ? { ...config, password: "", save_password: false } : config));
+    connections.value = connections.value.map((config) => (config.id === connectionId ? { ...withConnectionPassword(config, ""), save_password: false } : config));
     const retiredConfigFingerprint = connectionConfigFingerprint(getConfig(connectionId)!);
     const isRetiredConfigCurrent = () => {
       const current = getConfig(connectionId);
@@ -7093,17 +7085,18 @@ export const useConnectionStore = defineStore("connection", () => {
       if (useCachedChildren(node!, options, load)) return;
 
       const config = getConfig(connectionId);
-      if (isFlatMqConnection(config)) {
-        // Kafka/RocketMQ have no tenant/namespace concept; RabbitMQ pins a synthetic
+      const systemKind = resolveMqSystemKindFromConnection(config);
+      if (isFlatMqSystemKind(config?.driver_profile) || isFlatMqSystemKind(systemKind)) {
+        // Flat brokers have no tenant/namespace concept; RabbitMQ pins a synthetic
         // tenant and exposes virtual hosts as namespaces inside the console. Create a
         // synthetic child that opens the MQ admin console directly when clicked.
-        const mqTenant = resolveMqSystemKindFromConnection(config) === "rabbitmq" ? RABBITMQ_MQ_TENANT : "_flat_mq";
+        const mqTenant = systemKind === "rabbitmq" ? RABBITMQ_MQ_TENANT : "_flat_mq";
         const targetNode = treeNodeLoadTarget(load);
         if (!targetNode) return;
         setChildren(targetNode, [
           {
             id: schemaCacheKey(connectionId, "mq-tenant", mqTenant),
-            label: "Topics",
+            label: systemKind === "activemq" ? i18n.global.t("mqTopics.tabQueues") : "Topics",
             type: "mq-tenant" as const,
             connectionId,
             mqTenant,

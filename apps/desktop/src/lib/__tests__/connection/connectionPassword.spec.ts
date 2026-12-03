@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionNeedsPasswordPrompt, connectionUsesPasswordlessAuthentication } from "@/lib/connection/connectionPassword";
+import { connectionNeedsPasswordPrompt, connectionUsesPasswordlessAuthentication, withConnectionPassword } from "@/lib/connection/connectionPassword";
 import type { ConnectionConfig } from "@/types/database";
 
 function connection(overrides: Partial<ConnectionConfig> = {}): ConnectionConfig {
@@ -17,6 +17,17 @@ function connection(overrides: Partial<ConnectionConfig> = {}): ConnectionConfig
 }
 
 describe("connection password prompting", () => {
+  it("stores transient ActiveMQ credentials in the Basic auth block", () => {
+    const base = { systemKind: "activemq", adminUrl: "http://localhost:8161/api/jolokia" };
+    const broker = connection({ db_type: "mq", driver_profile: "activemq", external_config: { ...base, auth: { kind: "basic", username: "viewer" } } });
+    expect(connectionNeedsPasswordPrompt(broker)).toBe(true);
+    const prompted = withConnectionPassword(broker, "session-pass");
+    expect(prompted.password).toBe("");
+    expect(prompted.external_config).toEqual({ ...base, auth: { kind: "basic", username: "viewer", password: "session-pass" } });
+    expect(connectionNeedsPasswordPrompt(prompted)).toBe(false);
+    expect(connectionNeedsPasswordPrompt(withConnectionPassword(prompted, ""))).toBe(true);
+    expect(connectionNeedsPasswordPrompt({ ...broker, external_config: { ...base, auth: { kind: "none" } } })).toBe(false);
+  });
   it("treats Impala's default and explicit NOSASL modes as passwordless", () => {
     expect(connectionUsesPasswordlessAuthentication(connection())).toBe(true);
     expect(connectionUsesPasswordlessAuthentication(connection({ url_params: "transportMode=binary;auth=noSasl" }))).toBe(true);

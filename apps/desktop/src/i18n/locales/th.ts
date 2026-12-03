@@ -4668,7 +4668,8 @@ export default withEnglishFallback({
     hualongSponsored: "เครดิตฟรี $2",
     hualongDescription: "🐉 บริการ Model Relay จากแหล่งทางการสำหรับนักพัฒนาที่ใช้งาน AI จำนวนมาก! Codex และ Claude Series ของแท้ 100% พร้อมการเรียกเก็บเงินระดับ Token ที่ตรวจสอบได้ สัญญาองค์กร และใบแจ้งหนี้\n🎉สมัครด้วย Promo Code DBX&HUALONG รับเครดิตฟรี $2!",
     x6aiSponsored: "คูปองลด 20%",
-    x6aiDescription: "x6.ai เชื่อมต่อ Claude, GPT, Gemini, Grok และโมเดลยอดนิยมกว่า 100 รุ่น (รวมถึงโมเดลจีนชั้นนำ) ด้วยคีย์เดียว รับประกันอัตราแคชฮิตอย่างน้อย 91% ไคลเอนต์ดาวน์โหลดและเข้าสู่ระบบได้ในคลิกเดียวโดยไม่ต้องตั้งค่า สมาชิกราคาเริ่มต้น $5/เดือน รองรับ Alipay, Visa และ Mastercard\n🎁 ลงทะเบียนผ่านลิงก์นี้รับคูปองส่วนลด 20% และ 10%",
+    x6aiDescription:
+      'x6.ai เชื่อมต่อ Claude, GPT, Gemini, Grok และโมเดลยอดนิยมกว่า 100 รุ่น (รวมถึงโมเดลจีนชั้นนำ) ด้วยคีย์เดียว รับประกันอัตราแคชฮิตอย่างน้อย 91% ไคลเอนต์ดาวน์โหลดและเข้าสู่ระบบได้ในคลิกเดียวโดยไม่ต้องตั้งค่า สมาชิกราคาเริ่มต้น $5/เดือน รองรับ Alipay, Visa และ Mastercard\n🎁 ลงทะเบียนผ่านลิงก์นี้รับคูปองส่วนลด 20% และ 10% ส่งข้อความส่วนตัวถึงฝ่ายบริการลูกค้าว่า "dbx" เพื่อรับ $1',
     astraflowDescription: "AstraFlow by UCloud ให้เข้าถึงโมเดล AI กระแสหลักกว่า 200 รายการด้วย API Key เดียว และเข้ากันได้กับ OpenAI API\n🎁 เครดิตฟรี ¥50 [รับเลยตอนนี้](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "เครดิตฟรี ¥50",
     packyapiSponsored: "เครดิตฟรี $1",

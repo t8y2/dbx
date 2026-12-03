@@ -93,6 +93,7 @@ describe("migration failure actions", () => {
       backupRequired: false,
       errorCode: "KEYRING_ACCESS_FAILED",
       errorMessage: "The platform credential store refused access",
+      errorDetail: "Platform secure storage failure: User interaction is not allowed.",
     };
     const backend = {
       migrationStatus: vi.fn().mockResolvedValue(recoveryStatus),
@@ -113,6 +114,8 @@ describe("migration failure actions", () => {
       expect(labels).not.toContain("migration.start");
       expect(labels).not.toContain("migration.retryMigration");
       expect(root.querySelector("textarea")?.value).toContain('"keyRecoveryRequired": true');
+      expect(root.textContent).toContain("User interaction is not allowed.");
+      expect(root.querySelector("textarea")?.value).toContain("User interaction is not allowed.");
     } finally {
       app.unmount();
     }

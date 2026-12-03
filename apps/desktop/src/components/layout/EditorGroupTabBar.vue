@@ -1382,6 +1382,10 @@ const stripSections = computed(() => {
   return settingsStore.editorSettings.tabPlacement === "top" ? [regular, fixed] : [fixed, regular];
 });
 
+const tabIdsInDisplayOrder = computed(() => stripSections.value.flatMap(({ entries }) => entries.flatMap((entry) => (entry.kind === "tab" && !(entry.grouping && isEntryHidden(entry)) ? [entry.tab.id] : []))));
+
+defineExpose({ tabIdsInDisplayOrder });
+
 function tabColorStyle(tab: QueryTab): CSSProperties | undefined {
   // Grouped sidebar tabs rely on the tree rails; ungrouped ones keep a
   // connection-colored wash (configured or generated), with a stronger border

@@ -5147,6 +5147,8 @@ export default withEnglishFallback({
     closeFixedTab: "Fermer l'onglet fixe",
     closeLeftTabs: "Fermer les onglets à gauche",
     closeRightTabs: "Fermer les onglets à droite",
+    closeTabsAbove: "Fermer les onglets au-dessus",
+    closeTabsBelow: "Fermer les onglets en dessous",
     closeOtherTabs: "Fermer les autres onglets",
     closeOtherRegularTabs: "Fermer les autres onglets normaux",
     closeOtherFixedTabs: "Fermer les autres onglets fixes",

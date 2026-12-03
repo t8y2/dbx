@@ -11809,6 +11809,8 @@ export default withEnglishFallback({
     enter: "DBX-ə daxil ol",
     deleteBackup: "Ehtiyat nüsxəni sil",
     exportDiagnostic: "Diaqnostikanı ixrac et",
+    copyAgentPrompt: "AI agenti üçün promptu kopyala",
+    agentPromptCopied: "Kopyalandı. Yalnız oxuma diaqnostikası üçün lokal AI agentinə (Claude Code, Codex…) yapışdırın.",
     openDataDir: "Məlumat qovluğunu aç",
     exit: "DBX-dən çıx",
     confirmDelete: "Köçürmə ehtiyat nüsxəsi silinsin?",
@@ -11823,6 +11825,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Ehtiyat qovluğunun icazələrini yoxlayın və yenidən cəhd edin.",
       genericAdvice: "Problemi həll edib yenidən cəhd edin.",
       keyProviderAdvice: "DBX-in etimadnamə yaddaşına daxil ola bildiyini yoxlayın. Problem davam edərsə DBX_SECRET_KEY_FILE qurun. Mövcud DBX açarını silməyin.",
+      macKeychainAdvice:
+        "macOS: DBX-i bağlayın, Terminal-da `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` əmrini icra edin və Keychain girişinə icazə verin. 43 simvollu açar çıxarsa, onu ~/Library/Application Support/dbx/secret.key faylına (icazə 600) yazıb yenidən cəhd edin. Xəta çıxarsa, diaqnostikanı ixrac edib GitHub-da bildirin. Keychain elementini heç vaxt silməyin.",
       backupAdvice: "Məlumat qovluğunun yazıla bildiyini və boş yer olduğunu yoxlayın.",
       jsonAdvice: "Göstərilən faylı düzəldib yenidən cəhd edin.",
       verifyAdvice: "Yoxlama uğurlu olana qədər ehtiyat nüsxəni saxlayın.",

@@ -14269,6 +14269,8 @@ export default withEnglishFallback({
     launching: "Démarrage de DBX…",
     deleteBackup: "Supprimer la sauvegarde",
     exportDiagnostic: "Exporter les diagnostics expurgés",
+    copyAgentPrompt: "Copier le prompt pour un agent IA",
+    agentPromptCopied: "Copié. Collez-le dans un agent IA local (Claude Code, Codex…) pour un diagnostic en lecture seule.",
     openDataDir: "Ouvrir le répertoire de données",
     openBackupDir: "Ouvrir l'emplacement de la sauvegarde",
     exit: "Quitter DBX",
@@ -14280,6 +14282,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Vérifiez les permissions du répertoire de sauvegarde et réessayez de supprimer la sauvegarde. Vos données migrées sont prêtes à l'emploi.",
       genericAdvice: "Corrigez le problème ci-dessus et réessayez. Vos données d'origine sont toujours disponibles.",
       keyProviderAdvice: "Vérifiez que DBX peut accéder à son magasin d'identifiants. Si l'accès échoue toujours, configurez un DBX_SECRET_KEY_FILE persistant. Ne supprimez pas l'élément de clé DBX existant.",
+      macKeychainAdvice:
+        "macOS : quittez DBX, exécutez `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` dans le Terminal et autorisez l'accès au trousseau. Si une clé de 43 caractères s'affiche, enregistrez-la dans ~/Library/Application Support/dbx/secret.key (permission 600) puis réessayez. En cas d'erreur, exportez le diagnostic et signalez-le sur GitHub. Ne supprimez jamais l'élément du trousseau.",
       backupAdvice: "Vérifiez que le répertoire de données est accessible en écriture et dispose de suffisamment d'espace libre.",
       jsonAdvice: "Réparez le fichier JSON hérité signalé, puis réessayez la migration.",
       verifyAdvice: "Conservez la sauvegarde et réessayez. Ne supprimez pas les sauvegardes de migration tant que la vérification n'a pas réussi.",

@@ -135,6 +135,7 @@ import { uuid } from "@/lib/common/utils";
 import { generateCellValues, type CellValueGenerationKind, type CellValueGenerationOptions } from "@/lib/dataGrid/cellValueGeneration";
 import { MONGO_DOCUMENT_GRID_NULL, mongoDocumentGridClipboardText, mongoDocumentGridDisplayText, mongoDocumentGridEditorText, mongoDocumentGridExternalValue, mongoDocumentGridInputValue, mongoDocumentGridNumericValue, mongoDocumentRelaxedExtendedJson } from "@/lib/mongo/mongoDocumentValues";
 import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
 import { dataGridCellTextClass, dataGridTypeVisualClass } from "@/lib/dataGrid/dataGridCellTextVisual";
 import { DATA_GRID_TYPE_COLOR_KEYS, resolveActiveDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
@@ -1103,17 +1104,19 @@ function shortTypeName(t: string): string {
       return gaussdbMTypeDisplayName(t);
     }
   }
-  return shortHeaderTypeName(t);
+  // PostgreSQL metadata reports format_type() spellings; show pg_type.typname
+  // (udt_name) so headers agree with query-result types (#15861).
+  return shortHeaderTypeName(displayColumnDataType(resolvedDatabaseType.value, t));
 }
 
-function gaussdbMColumnType(dataType: string): string {
+function tableInfoColumnType(dataType: string): string {
   if (resolvedDatabaseType.value === "gaussdb") {
     const conn = resolvedConnectionConfig.value;
     if (conn?.driver_profile?.toLowerCase() === "gaussdb-m") {
       return gaussdbMTypeDisplayName(dataType);
     }
   }
-  return dataType;
+  return displayColumnDataType(resolvedDatabaseType.value, dataType);
 }
 
 function headerColumnSortable(actualColIdx: number): boolean {
@@ -18454,7 +18457,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               :partitions-loading="partitioningLoading"
               :partitions-error="partitioningError"
               :is-protected-mongo-index="isProtectedMongoIndex"
-              :format-column-type="gaussdbMColumnType"
+              :format-column-type="tableInfoColumnType"
               @table-info-column-click="onTableInfoColumnClick"
               @scroll-to-table-info-column="scrollToTableInfoColumn"
               @request-drop-mongo-index="requestDropMongoIndex"

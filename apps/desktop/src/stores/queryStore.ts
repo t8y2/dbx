@@ -7511,6 +7511,7 @@ export const useQueryStore = defineStore("query", () => {
               characterMaximumLength: column.character_maximum_length,
               numericPrecision: column.numeric_precision,
               numericScale: column.numeric_scale,
+              databaseType: dbType,
             }) || undefined
           : undefined,
       );

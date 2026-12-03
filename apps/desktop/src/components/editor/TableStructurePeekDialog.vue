@@ -31,6 +31,8 @@ const props = defineProps<{
    * advertised.
    */
   insertEnabled?: boolean;
+  /** Enables display-only type spelling normalization (PostgreSQL udt names). */
+  databaseType?: string;
 }>();
 
 const emit = defineEmits<{
@@ -127,6 +129,7 @@ function formatColumnType(column: ColumnInfo): string {
     characterMaximumLength: column.character_maximum_length,
     numericPrecision: column.numeric_precision,
     numericScale: column.numeric_scale,
+    databaseType: props.databaseType,
   });
 }
 

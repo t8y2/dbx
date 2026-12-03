@@ -334,6 +334,7 @@ import {
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
   mcpWebBackendUrl,
+  type McpHttpClientTab,
   type McpLaunchConfig,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
@@ -382,6 +383,7 @@ import { editableDatabaseAccess, mergeDatabaseAccess, type McpDatabaseAccess } f
 import McpAccessTree from "@/components/settings/McpAccessTree.vue";
 import McpCallSafetyPanel from "@/components/settings/McpCallSafetyPanel.vue";
 import McpDefaultAccessPanel from "@/components/settings/McpDefaultAccessPanel.vue";
+import McpHttpClientConfigPanel from "@/components/settings/McpHttpClientConfigPanel.vue";
 import { buildMcpResourceTree } from "@/lib/mcp/mcpAccessTree";
 import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDatabaseBackupSettings.vue";
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
@@ -4674,7 +4676,7 @@ async function exportDebugLogs() {
 
 // ---------- MCP Server ----------
 type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity";
-type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `${McpConfigTab}-config`;
+type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
 type McpTransportTab = "stdio" | "http";
 type McpManagementTab = "access" | "capabilities" | "permissions";
 
@@ -4688,6 +4690,7 @@ const mcpKeychainMessageError = ref(false);
 const mcpKeychainNeedsAuthorization = computed(() => mcpKeychainAccess.value === "needs_authorization");
 const mcpCopied = ref<"" | McpCopyKind>("");
 const mcpConfigTab = ref<McpConfigTab>("claude");
+const mcpHttpConfigTab = ref<McpHttpClientTab>("claude");
 const mcpTransportTab = ref<McpTransportTab>("stdio");
 const mcpManagementTab = ref<McpManagementTab>("access");
 const formatterMode = ref<"form" | "json">("form");
@@ -4828,18 +4831,14 @@ const mcpPolicyControlsDisabled = computed(() =>
   }),
 );
 
-const mcpHttpClientConfig = computed(() => {
-  if (!mcpHttpStatus.value?.endpoint || !mcpHttpStatus.value.accessToken) return "";
-  return JSON.stringify(
-    {
-      type: "http",
-      url: mcpHttpStatus.value.endpoint,
-      headers: { Authorization: `Bearer ${mcpHttpStatus.value.accessToken}` },
-    },
-    null,
-    2,
-  );
+const mcpHttpCopiedTab = computed<McpHttpClientTab | "">(() => {
+  if (!mcpCopied.value.startsWith("http-") || !mcpCopied.value.endsWith("-config")) return "";
+  return mcpCopied.value.slice("http-".length, -"-config".length) as McpHttpClientTab;
 });
+
+function onCopyMcpHttpClientConfig(payload: { tab: McpHttpClientTab; text: string }) {
+  void copyMcpText(`http-${payload.tab}-config`, payload.text);
+}
 
 const mcpHttpDraftValidationError = computed(() => {
   const host = mcpHttpSettings.value.host.trim();
@@ -14024,6 +14023,7 @@ LIMIT 100;</pre>
                                   <Button type="button" size="sm" :disabled="webMcpSaving || (webMcpEnabledDraft && !mcpHttpList(webMcpAllowedHostsText).length)" @click="saveWebMcpSettings">{{ t("settings.mcpHttpWebSave") }}</Button>
                                 </div>
                               </template>
+                              <McpHttpClientConfigPanel v-if="webMcpHttpStatus.enabled && webMcpEndpoint" v-model:tab="mcpHttpConfigTab" :endpoint="webMcpEndpoint" :access-token="webMcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             </template>
                             <Button v-if="!webMcpHttpStatus || webMcpHttpStatus.deploymentManaged" type="button" variant="outline" size="sm" :disabled="mcpHttpLoading" @click="loadMcpHttpSettings">{{ t("settings.mcpHttpReloadStatus") }}</Button>
                           </div>
@@ -14157,20 +14157,7 @@ LIMIT 100;</pre>
                               </div>
                               <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpTokenHintPrefix") }}<code>Authorization: Bearer</code>{{ t("settings.mcpHttpTokenHintSuffix") }}</p>
                             </div>
-                            <details v-if="mcpHttpClientConfig" class="rounded border bg-muted/20 p-3 text-xs">
-                              <summary class="cursor-pointer font-medium">{{ t("settings.mcpHttpClientConfigTitle") }}</summary>
-                              <div class="mt-3 space-y-2">
-                                <div class="flex justify-end">
-                                  <Button type="button" variant="outline" size="sm" :title="t('common.copy')" @click="copyMcpText('http-config', mcpHttpClientConfig)">
-                                    <CheckCircle2 v-if="mcpCopied === 'http-config'" class="mr-1 h-3.5 w-3.5 text-green-500" />
-                                    <Copy v-else class="mr-1 h-3.5 w-3.5" />
-                                    {{ t("common.copy") }}
-                                  </Button>
-                                </div>
-                                <pre class="max-h-48 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ mcpHttpClientConfig }}</pre>
-                                <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpClientConfigHint") }}</p>
-                              </div>
-                            </details>
+                            <McpHttpClientConfigPanel v-if="mcpHttpStatus.endpoint" v-model:tab="mcpHttpConfigTab" :endpoint="mcpHttpStatus.endpoint" :access-token="mcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             <details v-if="mcpHttpStatus.recentLogs.length" class="text-xs">
                               <summary class="cursor-pointer text-muted-foreground">{{ t("settings.mcpHttpLogsTitle") }}</summary>
                               <pre class="mt-2 max-h-40 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ mcpHttpStatus.recentLogs.join("\n") }}</pre>

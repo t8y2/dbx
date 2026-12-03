@@ -10,7 +10,7 @@ import type { EditorView as EditorViewType } from "@codemirror/view";
 import { useI18n } from "vue-i18n";
 import SidebarActivationSettings from "@/components/editor/SidebarActivationSettings.vue";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { MAX_CONNECT_TIMEOUT_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
+import { MAX_CONNECT_TIMEOUT_SECS, MAX_IDLE_DISCONNECT_SECS, MAX_KEEPALIVE_INTERVAL_SECS, MAX_QUERY_TIMEOUT_SECS } from "@/lib/connection/timeoutLimits";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -334,6 +334,7 @@ import {
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
   mcpWebBackendUrl,
+  type McpHttpClientTab,
   type McpLaunchConfig,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
@@ -382,6 +383,7 @@ import { editableDatabaseAccess, mergeDatabaseAccess, type McpDatabaseAccess } f
 import McpAccessTree from "@/components/settings/McpAccessTree.vue";
 import McpCallSafetyPanel from "@/components/settings/McpCallSafetyPanel.vue";
 import McpDefaultAccessPanel from "@/components/settings/McpDefaultAccessPanel.vue";
+import McpHttpClientConfigPanel from "@/components/settings/McpHttpClientConfigPanel.vue";
 import { buildMcpResourceTree } from "@/lib/mcp/mcpAccessTree";
 import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDatabaseBackupSettings.vue";
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
@@ -808,6 +810,9 @@ const editKeepExplicitTransactionInAutoCommit = ref(settingsStore.editorSettings
 // 全局连接/查询超时（秒）：与连接编辑对话框「全局」档共用同一落盘字段，查询超时 0 表示不限制（#13233）。
 const editGlobalConnectTimeoutSecs = ref(settingsStore.editorSettings.globalConnectTimeoutSecs);
 const editGlobalQueryTimeoutSecs = ref(settingsStore.editorSettings.globalQueryTimeoutSecs);
+const editGlobalWriteTimeoutSecs = ref(settingsStore.editorSettings.globalWriteTimeoutSecs);
+const editGlobalIdleDisconnectSecs = ref(settingsStore.editorSettings.globalIdleDisconnectSecs);
+const editGlobalKeepaliveIntervalSecs = ref(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
 const editShortcuts = ref(normalizeShortcutSettings(settingsStore.editorSettings.shortcuts));
 function translateWithExecuteShortcut(key: string): string {
   return t(key, { shortcut: formatShortcutDisplay(editShortcuts.value.executeSql) });
@@ -1071,7 +1076,7 @@ const editAutoSelectActiveSidebarNode = ref(settingsStore.editorSettings.autoSel
 const editSidebarPinDefaultDatabase = ref(settingsStore.editorSettings.sidebarPinDefaultDatabase);
 const editSidebarBrowseObjectsOnDatabaseActivation = ref(settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation);
 const editSidebarAutoExpandOnDatabaseActivation = ref(settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation);
-const editSidebarTableClickNavigation = ref(settingsStore.editorSettings.sidebarTableClickNavigation);
+const editSidebarTableDoubleClickAction = ref(settingsStore.editorSettings.sidebarTableDoubleClickAction);
 const editOpenTabsRestoreMode = ref<OpenTabsRestoreMode>(settingsStore.editorSettings.openTabsRestoreMode);
 const editAutoReloadRestoredDataTabsOnOpen = ref(settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen);
 const editDisconnectTabHandlingMode = ref<DisconnectTabHandlingMode>(settingsStore.editorSettings.disconnectTabHandlingMode);
@@ -1391,6 +1396,9 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     keepExplicitTransactionInAutoCommit: editKeepExplicitTransactionInAutoCommit.value,
     globalConnectTimeoutSecs: editGlobalConnectTimeoutSecs.value,
     globalQueryTimeoutSecs: editGlobalQueryTimeoutSecs.value,
+    globalWriteTimeoutSecs: editGlobalWriteTimeoutSecs.value,
+    globalIdleDisconnectSecs: editGlobalIdleDisconnectSecs.value,
+    globalKeepaliveIntervalSecs: editGlobalKeepaliveIntervalSecs.value,
     executeAllOnBlankLine: editExecuteAllOnBlankLine.value,
     showExecutionTargetPicker: editShowExecutionTargetPicker.value,
     showStatementRunButtons: editShowStatementRunButtons.value,
@@ -1507,7 +1515,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarPinDefaultDatabase: editSidebarPinDefaultDatabase.value,
     sidebarBrowseObjectsOnDatabaseActivation: editSidebarBrowseObjectsOnDatabaseActivation.value,
     sidebarAutoExpandOnDatabaseActivation: editSidebarAutoExpandOnDatabaseActivation.value,
-    sidebarTableClickNavigation: editSidebarTableClickNavigation.value,
+    sidebarTableDoubleClickAction: editSidebarTableDoubleClickAction.value,
     openTabsRestoreMode: editOpenTabsRestoreMode.value,
     autoReloadRestoredDataTabsOnOpen: editAutoReloadRestoredDataTabsOnOpen.value,
     disconnectTabHandlingMode: editDisconnectTabHandlingMode.value,
@@ -2251,6 +2259,9 @@ function syncEditorSettingsDraftFromStore() {
   editKeepExplicitTransactionInAutoCommit.value = settingsStore.editorSettings.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
   editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+  editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+  editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+  editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
   editExecuteAllOnBlankLine.value = settingsStore.editorSettings.executeAllOnBlankLine;
   editShowExecutionTargetPicker.value = settingsStore.editorSettings.showExecutionTargetPicker;
   editShowStatementRunButtons.value = settingsStore.editorSettings.showStatementRunButtons;
@@ -2369,7 +2380,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarPinDefaultDatabase.value = settingsStore.editorSettings.sidebarPinDefaultDatabase;
   editSidebarBrowseObjectsOnDatabaseActivation.value = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation;
   editSidebarAutoExpandOnDatabaseActivation.value = settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation;
-  editSidebarTableClickNavigation.value = settingsStore.editorSettings.sidebarTableClickNavigation;
+  editSidebarTableDoubleClickAction.value = settingsStore.editorSettings.sidebarTableDoubleClickAction;
   editOpenTabsRestoreMode.value = settingsStore.editorSettings.openTabsRestoreMode;
   editAutoReloadRestoredDataTabsOnOpen.value = settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen;
   editDisconnectTabHandlingMode.value = settingsStore.editorSettings.disconnectTabHandlingMode;
@@ -2567,7 +2578,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarPinDefaultDatabase: editSidebarPinDefaultDatabase,
   sidebarBrowseObjectsOnDatabaseActivation: editSidebarBrowseObjectsOnDatabaseActivation,
   sidebarAutoExpandOnDatabaseActivation: editSidebarAutoExpandOnDatabaseActivation,
-  sidebarTableClickNavigation: editSidebarTableClickNavigation,
+  sidebarTableDoubleClickAction: editSidebarTableDoubleClickAction,
   openTabsRestoreMode: editOpenTabsRestoreMode,
   autoReloadRestoredDataTabsOnOpen: editAutoReloadRestoredDataTabsOnOpen,
   disconnectTabHandlingMode: editDisconnectTabHandlingMode,
@@ -2642,6 +2653,9 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   keepExplicitTransactionInAutoCommit: editKeepExplicitTransactionInAutoCommit,
   globalConnectTimeoutSecs: editGlobalConnectTimeoutSecs,
   globalQueryTimeoutSecs: editGlobalQueryTimeoutSecs,
+  globalWriteTimeoutSecs: editGlobalWriteTimeoutSecs,
+  globalIdleDisconnectSecs: editGlobalIdleDisconnectSecs,
+  globalKeepaliveIntervalSecs: editGlobalKeepaliveIntervalSecs,
   hideCommonColumns: editHideCommonColumns,
   hiddenCommonColumnNames: editHiddenCommonColumnNames,
   tableColumnTemplateFields: editTableColumnTemplateRows,
@@ -3007,6 +3021,26 @@ async function persistSettings() {
     // 全局超时同样会被落盘口径截断（连接 1~300、查询 0~3600），回填避免输入框残留越界值（#13233）。
     editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
     editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
+    // Propagate changed globals onto connections that inherit them, matching
+    // ConnectionDialog.persistGlobalTimeoutDrafts.
+    if (
+      editorSettingsPatch.globalConnectTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalQueryTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalWriteTimeoutSecs !== undefined ||
+      editorSettingsPatch.globalIdleDisconnectSecs !== undefined ||
+      editorSettingsPatch.globalKeepaliveIntervalSecs !== undefined
+    ) {
+      await connectionStore.applyGlobalTimeouts({
+        connectTimeoutSecs: editorSettingsPatch.globalConnectTimeoutSecs,
+        queryTimeoutSecs: editorSettingsPatch.globalQueryTimeoutSecs,
+        writeTimeoutSecs: editorSettingsPatch.globalWriteTimeoutSecs,
+        idleDisconnectSecs: editorSettingsPatch.globalIdleDisconnectSecs,
+        keepaliveIntervalSecs: editorSettingsPatch.globalKeepaliveIntervalSecs,
+      });
+    }
   }
   if (pendingBackgroundImageCleanup) {
     const cleanupPath = pendingBackgroundImageCleanup;
@@ -3113,6 +3147,9 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
     editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
     editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
+    editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
+    editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
+    editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
     editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
     editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
     editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
@@ -3207,7 +3244,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarPinDefaultDatabase.value = DEFAULT_EDITOR_SETTINGS.sidebarPinDefaultDatabase;
     editSidebarBrowseObjectsOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarBrowseObjectsOnDatabaseActivation;
     editSidebarAutoExpandOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarAutoExpandOnDatabaseActivation;
-    editSidebarTableClickNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarTableClickNavigation;
+    editSidebarTableDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarTableDoubleClickAction;
     editOpenTabsRestoreMode.value = DEFAULT_EDITOR_SETTINGS.openTabsRestoreMode;
     editAutoReloadRestoredDataTabsOnOpen.value = DEFAULT_EDITOR_SETTINGS.autoReloadRestoredDataTabsOnOpen;
     editDisconnectTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.disconnectTabHandlingMode;
@@ -3345,6 +3382,9 @@ function resetAllDefaults() {
   editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
   editGlobalConnectTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalConnectTimeoutSecs;
   editGlobalQueryTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalQueryTimeoutSecs;
+  editGlobalWriteTimeoutSecs.value = DEFAULT_EDITOR_SETTINGS.globalWriteTimeoutSecs;
+  editGlobalIdleDisconnectSecs.value = DEFAULT_EDITOR_SETTINGS.globalIdleDisconnectSecs;
+  editGlobalKeepaliveIntervalSecs.value = DEFAULT_EDITOR_SETTINGS.globalKeepaliveIntervalSecs;
   editExecuteAllOnBlankLine.value = DEFAULT_EDITOR_SETTINGS.executeAllOnBlankLine;
   editShowExecutionTargetPicker.value = DEFAULT_EDITOR_SETTINGS.showExecutionTargetPicker;
   editShowStatementRunButtons.value = DEFAULT_EDITOR_SETTINGS.showStatementRunButtons;
@@ -3458,7 +3498,7 @@ function resetAllDefaults() {
   editSidebarPinDefaultDatabase.value = DEFAULT_EDITOR_SETTINGS.sidebarPinDefaultDatabase;
   editSidebarBrowseObjectsOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarBrowseObjectsOnDatabaseActivation;
   editSidebarAutoExpandOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarAutoExpandOnDatabaseActivation;
-  editSidebarTableClickNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarTableClickNavigation;
+  editSidebarTableDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarTableDoubleClickAction;
   editOpenTabsRestoreMode.value = DEFAULT_EDITOR_SETTINGS.openTabsRestoreMode;
   editAutoReloadRestoredDataTabsOnOpen.value = DEFAULT_EDITOR_SETTINGS.autoReloadRestoredDataTabsOnOpen;
   editDisconnectTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.disconnectTabHandlingMode;
@@ -4099,6 +4139,10 @@ function setSidebarColumnDoubleClickAction(value: "structure" | "query") {
   editSidebarColumnDoubleClickAction.value = value;
 }
 
+function setSidebarTableDoubleClickAction(value: unknown) {
+  editSidebarTableDoubleClickAction.value = value === "new-tab" || value === "structure" ? value : "default";
+}
+
 // Custom AI skill root (read-only SKILL.md discovery; desktop-only, prd 09-21-public-skill-loader).
 const customSkillRootDraft = ref("");
 watch(
@@ -4646,7 +4690,7 @@ async function exportDebugLogs() {
 
 // ---------- MCP Server ----------
 type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity";
-type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `${McpConfigTab}-config`;
+type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
 type McpTransportTab = "stdio" | "http";
 type McpManagementTab = "access" | "capabilities" | "permissions";
 
@@ -4660,6 +4704,7 @@ const mcpKeychainMessageError = ref(false);
 const mcpKeychainNeedsAuthorization = computed(() => mcpKeychainAccess.value === "needs_authorization");
 const mcpCopied = ref<"" | McpCopyKind>("");
 const mcpConfigTab = ref<McpConfigTab>("claude");
+const mcpHttpConfigTab = ref<McpHttpClientTab>("claude");
 const mcpTransportTab = ref<McpTransportTab>("stdio");
 const mcpManagementTab = ref<McpManagementTab>("access");
 const formatterMode = ref<"form" | "json">("form");
@@ -4800,18 +4845,14 @@ const mcpPolicyControlsDisabled = computed(() =>
   }),
 );
 
-const mcpHttpClientConfig = computed(() => {
-  if (!mcpHttpStatus.value?.endpoint || !mcpHttpStatus.value.accessToken) return "";
-  return JSON.stringify(
-    {
-      type: "http",
-      url: mcpHttpStatus.value.endpoint,
-      headers: { Authorization: `Bearer ${mcpHttpStatus.value.accessToken}` },
-    },
-    null,
-    2,
-  );
+const mcpHttpCopiedTab = computed<McpHttpClientTab | "">(() => {
+  if (!mcpCopied.value.startsWith("http-") || !mcpCopied.value.endsWith("-config")) return "";
+  return mcpCopied.value.slice("http-".length, -"-config".length) as McpHttpClientTab;
 });
+
+function onCopyMcpHttpClientConfig(payload: { tab: McpHttpClientTab; text: string }) {
+  void copyMcpText(`http-${payload.tab}-config`, payload.text);
+}
 
 const mcpHttpDraftValidationError = computed(() => {
   const host = mcpHttpSettings.value.host.trim();
@@ -9066,6 +9107,36 @@ onUnmounted(() => {
                   </div>
                   <Input id="editor-global-query-timeout" v-model.number="editGlobalQueryTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
                 </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-write-timeout>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-write-timeout">{{ t("connection.writeTimeout") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalWriteTimeoutHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-write-timeout" v-model.number="editGlobalWriteTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-idle-disconnect>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-idle-disconnect">{{ t("connection.idleDisconnect") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalIdleDisconnectHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-idle-disconnect" v-model.number="editGlobalIdleDisconnectSecs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
+
+                <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2 md:col-span-2" data-editor-global-keepalive-interval>
+                  <div class="min-w-0 space-y-1">
+                    <Label for="editor-global-keepalive-interval">{{ t("connection.keepaliveInterval") }}</Label>
+                    <p class="text-xs text-muted-foreground">
+                      {{ t("connection.globalKeepaliveIntervalHint") }}
+                    </p>
+                  </div>
+                  <Input id="editor-global-keepalive-interval" v-model.number="editGlobalKeepaliveIntervalSecs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-8 w-24 shrink-0 text-right" />
+                </div>
               </div>
 
               <Separator />
@@ -10342,14 +10413,23 @@ onUnmounted(() => {
                 </div>
                 <Switch id="sidebar-auto-expand-on-database-activation" v-model="editSidebarAutoExpandOnDatabaseActivation" :disabled="!editSidebarBrowseObjectsOnDatabaseActivation" />
               </div>
-              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+              <div class="settings-item flex flex-col gap-2 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
-                  <Label for="sidebar-table-click-navigation">{{ t("settings.sidebarTableClickNavigation") }}</Label>
-                  <HelpTooltip :label="t('settings.sidebarTableClickNavigation')">
-                    {{ t("settings.sidebarTableClickNavigationDescription") }}
+                  <Label for="sidebar-table-double-click-action">{{ t("settings.sidebarTableDoubleClickAction") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarTableDoubleClickAction')">
+                    {{ t("settings.sidebarTableDoubleClickActionDescription") }}
                   </HelpTooltip>
                 </div>
-                <Switch id="sidebar-table-click-navigation" v-model="editSidebarTableClickNavigation" />
+                <Select :model-value="editSidebarTableDoubleClickAction" @update:model-value="setSidebarTableDoubleClickAction">
+                  <SelectTrigger id="sidebar-table-double-click-action" class="w-full sm:w-72">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="default">{{ t("settings.sidebarTableDoubleClickDefault") }}</SelectItem>
+                    <SelectItem value="new-tab">{{ t("settings.sidebarTableDoubleClickNewTab") }}</SelectItem>
+                    <SelectItem value="structure">{{ t("settings.sidebarTableDoubleClickStructure") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
@@ -13973,6 +14053,7 @@ LIMIT 100;</pre>
                                   <Button type="button" size="sm" :disabled="webMcpSaving || (webMcpEnabledDraft && !mcpHttpList(webMcpAllowedHostsText).length)" @click="saveWebMcpSettings">{{ t("settings.mcpHttpWebSave") }}</Button>
                                 </div>
                               </template>
+                              <McpHttpClientConfigPanel v-if="webMcpHttpStatus.enabled && webMcpEndpoint" v-model:tab="mcpHttpConfigTab" :endpoint="webMcpEndpoint" :access-token="webMcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             </template>
                             <Button v-if="!webMcpHttpStatus || webMcpHttpStatus.deploymentManaged" type="button" variant="outline" size="sm" :disabled="mcpHttpLoading" @click="loadMcpHttpSettings">{{ t("settings.mcpHttpReloadStatus") }}</Button>
                           </div>
@@ -14106,20 +14187,7 @@ LIMIT 100;</pre>
                               </div>
                               <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpTokenHintPrefix") }}<code>Authorization: Bearer</code>{{ t("settings.mcpHttpTokenHintSuffix") }}</p>
                             </div>
-                            <details v-if="mcpHttpClientConfig" class="rounded border bg-muted/20 p-3 text-xs">
-                              <summary class="cursor-pointer font-medium">{{ t("settings.mcpHttpClientConfigTitle") }}</summary>
-                              <div class="mt-3 space-y-2">
-                                <div class="flex justify-end">
-                                  <Button type="button" variant="outline" size="sm" :title="t('common.copy')" @click="copyMcpText('http-config', mcpHttpClientConfig)">
-                                    <CheckCircle2 v-if="mcpCopied === 'http-config'" class="mr-1 h-3.5 w-3.5 text-green-500" />
-                                    <Copy v-else class="mr-1 h-3.5 w-3.5" />
-                                    {{ t("common.copy") }}
-                                  </Button>
-                                </div>
-                                <pre class="max-h-48 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ mcpHttpClientConfig }}</pre>
-                                <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpClientConfigHint") }}</p>
-                              </div>
-                            </details>
+                            <McpHttpClientConfigPanel v-if="mcpHttpStatus.endpoint" v-model:tab="mcpHttpConfigTab" :endpoint="mcpHttpStatus.endpoint" :access-token="mcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             <details v-if="mcpHttpStatus.recentLogs.length" class="text-xs">
                               <summary class="cursor-pointer text-muted-foreground">{{ t("settings.mcpHttpLogsTitle") }}</summary>
                               <pre class="mt-2 max-h-40 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ mcpHttpStatus.recentLogs.join("\n") }}</pre>

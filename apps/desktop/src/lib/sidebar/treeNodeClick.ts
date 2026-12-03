@@ -21,6 +21,21 @@ export type TreeNodeRowDoubleClickAction =
 export type SidebarSelectionCopyAction = "copy-name" | "none";
 export type SidebarActivation = "single" | "double";
 
+/** Sidebar table double-click preference: follow defaults, always new data tab, or structure editor. */
+export type SidebarTableDoubleClickAction = "default" | "new-tab" | "structure";
+
+/**
+ * Normalize the persisted/imported preference. Older builds stored the same
+ * preference as the boolean `sidebarTableClickNavigation`, where `true` meant
+ * "single click locates, double click opens a new data tab". Accept both
+ * shapes so existing settings files keep importing.
+ */
+export function normalizeSidebarTableDoubleClickAction(value: unknown, legacyValue?: unknown): SidebarTableDoubleClickAction {
+  if (value === "default" || value === "new-tab" || value === "structure") return value;
+  if (legacyValue === true) return "new-tab";
+  return "default";
+}
+
 const dataNodeTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
 const documentBrowserNodeTypes = new Set<TreeNodeType>(["mongo-collection", "mongo-bucket", "dynamodb-table"]);
 const toggleLeafNodeTypes = new Set<TreeNodeType>([

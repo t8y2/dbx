@@ -109,8 +109,27 @@ pub fn format_markdown(data: &QueryResultTextExportData) -> String {
 /// Write the selected records as value columns without allocating a transposed
 /// matrix or padding every field to the longest value in a record.
 pub fn format_transposed_markdown(data: &QueryResultTextExportData, field_label: &str, data_label: &str) -> String {
+    format_transposed_markdown_with_comments(data, field_label, data_label, None)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct MarkdownColumnComments {
+    pub label: String,
+    pub values: Vec<Option<String>>,
+}
+
+pub fn format_transposed_markdown_with_comments(
+    data: &QueryResultTextExportData,
+    field_label: &str,
+    data_label: &str,
+    comments: Option<&MarkdownColumnComments>,
+) -> String {
     use std::fmt::Write;
     let mut output = format!("| {}", compact_markdown_cell(field_label));
+    if let Some(comments) = comments {
+        output.push_str(" | ");
+        output.push_str(&compact_markdown_cell(&comments.label));
+    }
     let data_label = compact_markdown_cell(data_label);
     for i in 0..data.rows.len() {
         output.push_str(" | ");
@@ -120,6 +139,9 @@ pub fn format_transposed_markdown(data: &QueryResultTextExportData, field_label:
         }
     }
     output.push_str(" |\n| ---");
+    if comments.is_some() {
+        output.push_str(" | ---");
+    }
     for _ in &data.rows {
         output.push_str(" | ---");
     }
@@ -127,6 +149,12 @@ pub fn format_transposed_markdown(data: &QueryResultTextExportData, field_label:
     for (index, column) in data.columns.iter().enumerate() {
         output.push_str("| ");
         output.push_str(&compact_markdown_cell(column));
+        if let Some(comments) = comments {
+            output.push_str(" | ");
+            if let Some(Some(comment)) = comments.values.get(index) {
+                output.push_str(&compact_markdown_cell(comment));
+            }
+        }
         for row in &data.rows {
             output.push_str(" | ");
             match row.get(index) {
@@ -497,8 +525,9 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{
-        format_html, format_json, format_markdown, format_transposed_markdown, normalize_nebula_export_rows,
-        normalize_neo4j_export_rows, QueryResultTextExportData,
+        format_html, format_json, format_markdown, format_transposed_markdown,
+        format_transposed_markdown_with_comments, normalize_nebula_export_rows, normalize_neo4j_export_rows,
+        MarkdownColumnComments, QueryResultTextExportData,
     };
 
     #[test]
@@ -850,5 +879,29 @@ mod tests {
         assert!((2020..=2100).contains(&year), "year out of range: {year}");
         assert!((1..=12).contains(&month), "month out of range: {month}");
         assert!((1..=31).contains(&day), "day out of range: {day}");
+    }
+
+    #[test]
+    fn transposed_markdown_with_comments_appends_comment_column() {
+        let data = QueryResultTextExportData {
+            title: None,
+            columns: vec!["id".into(), "name".into()],
+            rows: vec![vec![json!(1), json!("Ada")], vec![json!(2), json!("Bob")]],
+        };
+        let comments =
+            MarkdownColumnComments { label: "Comment".into(), values: vec![Some("primary key".into()), None] };
+        let md = format_transposed_markdown_with_comments(&data, "Field", "Record", Some(&comments));
+        assert!(md.contains("| Field | Comment | Record 1 | Record 2 |"), "{md}");
+        assert!(md.contains("| id | primary key | 1 | 2 |"), "{md}");
+        assert!(md.contains("| name |  | Ada | Bob |"), "{md}");
+    }
+
+    #[test]
+    fn transposed_markdown_without_comments_keeps_two_columns() {
+        let data = QueryResultTextExportData { title: None, columns: vec!["id".into()], rows: vec![vec![json!(1)]] };
+        let md = format_transposed_markdown_with_comments(&data, "Field", "Record", None);
+        assert!(md.contains("| Field | Record |"), "{md}");
+        assert!(md.contains("| id | 1 |"), "{md}");
+        assert!(!md.contains("| Comment |"), "{md}");
     }
 }

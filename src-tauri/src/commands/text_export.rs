@@ -1,6 +1,7 @@
 use dbx_core::data_grid_extractors::DataGridTransposedMarkdownLabels;
 use dbx_core::text_export::{
-    format_html, format_json, format_markdown, format_transposed_markdown, QueryResultTextExportData,
+    format_html, format_json, format_markdown, format_transposed_markdown_with_comments, MarkdownColumnComments,
+    QueryResultTextExportData,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -37,13 +38,18 @@ pub async fn export_query_result_json(request: QueryResultTextExportRequest) -> 
 }
 
 #[tauri::command]
-pub async fn export_query_result_markdown(mut request: QueryResultTextExportRequest) -> Result<(), String> {
+pub async fn export_query_result_markdown(
+    mut request: QueryResultTextExportRequest,
+    column_comments: Option<MarkdownColumnComments>,
+) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let file_path = request.file_path.clone();
         let labels = request.transposed_markdown.take();
         let data = request.into_data();
         let content = match labels {
-            Some(labels) => format_transposed_markdown(&data, &labels.field, &labels.data),
+            Some(labels) => {
+                format_transposed_markdown_with_comments(&data, &labels.field, &labels.data, column_comments.as_ref())
+            }
             None => format_markdown(&data),
         };
         std::fs::write(file_path, format!("\u{FEFF}{content}")).map_err(|err| err.to_string())

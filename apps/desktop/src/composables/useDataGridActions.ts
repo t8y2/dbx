@@ -217,7 +217,9 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
     // 复用共享表元数据缓存（30s TTL + in-flight 去重），多个入口对同一张表
     // 不再各自往返 getColumns/listIndexes。跨连接生命周期的强制重建走 force，
     // 避免同一共享缓存把断链前的旧列再次交回本次 reload。
-    const loaded: { columns: TableMetadataColumns; primaryKeys: string[]; virtualPrimaryKeys?: string[]; rowIdentityResolved: boolean } = options.columnsOnly
+    // StarRocks may expose its key only through the DDL-backed index lookup.
+    const columnsOnly = options.columnsOnly && effectiveDbType !== "starrocks";
+    const loaded: { columns: TableMetadataColumns; primaryKeys: string[]; virtualPrimaryKeys?: string[]; rowIdentityResolved: boolean } = columnsOnly
       ? await (async () => {
           const { columns } = await loadTableColumns({
             connectionId: target.connectionId,
@@ -839,7 +841,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         toast(t("grid.sortUnsupported"), 5000);
         return;
       }
-      queryStore.updateSql(tab.id, sortedSql);
+      // 排序只作用于当前结果集，经 resultSortedSql 传给翻页/刷新/导出；
+      // 不得写回编辑器，否则会覆盖 SQL Library 中的多语句脚本（#16040）。
       await queryStore.executeTabSql(tab.id, sortedSql, {
         ...activeQueryTargetOptions(tab),
         ...refreshActiveResultRunOptions(tab),

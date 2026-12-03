@@ -199,7 +199,9 @@
  * (canNewQuery), NOT only while the arrow shows. Gating the action slot on
  * showOverflowControl made the button jump between flow and an absolute
  * overlay, which changed the strip width by 16px and rebuilt the same loop for
- * any tab row whose content landed in that band (#16019). */
+ * any tab row whose content landed in that band (#16019). Two-row mode keeps
+ * the arrow visible even with wrap enabled, so the action slot also stays
+ * reserved there — the button would otherwise sit in flow under the arrow. */
 .app-tab-bar:not(.horizontal-fixed-tabs):not(.vertical-tab-layout):is(:not(.tab-wrap-mode), .tab-two-row-groups) .app-tab-strip {
   padding-inline-end: 2.5rem;
 }
@@ -243,7 +245,9 @@
  * The frame's reservation is applied unconditionally to that first row (not
  * only while the arrow is visible) for the same reason as the single-row
  * reservation above — a state-dependent frame padding is itself a measurement
- * feedback loop (#16019). */
+ * feedback loop (#16019). Wrap mode renders neither the arrow nor the overlay
+ * button, so it never carries this class: the gutter would only steal width
+ * from the row. */
 .horizontal-fixed-tabs .has-tab-overflow-control .app-tab-strip {
   padding-inline-end: 0;
 }

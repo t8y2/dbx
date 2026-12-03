@@ -168,7 +168,7 @@ import type { AiExternalContextRequest } from "@/lib/ai/aiExternalContext";
 import {
   AI_IMAGE_ATTACHMENT_MAX_BYTES,
   AI_IMAGE_ATTACHMENT_TYPES_BY_EXTENSION,
-  AI_TEXT_ATTACHMENT_EXTENSIONS,
+  AI_ATTACHMENT_ACCEPT, AI_TEXT_ATTACHMENT_EXTENSIONS,
   AI_TEXT_ATTACHMENT_MAX_BYTES,
   attachmentExtension,
   buildAiModelInstruction,

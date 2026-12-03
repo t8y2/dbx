@@ -9047,7 +9047,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const isGaussdbM = databaseType === "gaussdb" && connConfig?.driver_profile?.toLowerCase() === "gaussdb-m";
       const columnNodes: TreeNode[] = columns.map((col) => ({
         id: `${parentId}:${col.name}`,
-        label: `${col.name} (${isGaussdbM ? gaussdbMTypeDisplayName(col.data_type) : col.data_type})`,
+        label: `${col.name} (${displayColumnDataType(databaseType, col.data_type)})`,
         type: "column",
         connectionId,
         database,

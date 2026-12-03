@@ -270,6 +270,7 @@ const STRING_COLUMN_TYPE_BASES = new Set([
   "nvarchar2",
   "text",
   "char",
+  "bpchar",
   "nchar",
   "ntext",
   "string",
@@ -361,7 +362,7 @@ export function resolveDataGridTypeVisualKind(dataType: string | undefined, data
   const { base, array } = dataGridColumnTypeBase(dataType);
   if (array) return "structured";
   if (databaseType === "sqlserver" && (base === "timestamp" || base === "rowversion")) return "binary";
-  if (databaseType === "postgres" && (base === "bit" || base === "bit varying")) return "binary";
+  if (databaseType === "postgres" && (base === "bit" || base === "bit varying" || base === "varbit")) return "binary";
   if ((isElasticsearchCompatibleDatabaseType(databaseType) || isSolrDatabaseType(databaseType)) && ELASTICSEARCH_ONLY_INTEGER_COLUMN_TYPE_BASES.has(base)) return "integer";
   if (INTEGER_COLUMN_TYPE_BASES.has(base)) return "integer";
   if (isSolrDatabaseType(databaseType)) {

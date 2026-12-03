@@ -16,6 +16,11 @@ export function postgresViewRebuildDeclinedMessage(): string {
   return String(i18n.global.t("objects.postgresViewRebuildDeclined"));
 }
 
+/** Shown when a materialized view depends on the view, which a rebuild cannot recreate safely. */
+export function postgresViewRebuildBlockedMessage(blockers: string[]): string {
+  return String(i18n.global.t("objects.postgresViewRebuildBlocked", { objects: blockers.join(", ") }));
+}
+
 interface ConfirmPostgresViewRebuildInput {
   title: string;
   message: string;
@@ -86,19 +91,42 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
       source: sql,
     });
     if (viewPlan?.needsRebuild) {
+      // A materialized view blocks `DROP VIEW`, and recreating one means re-running its query
+      // inside the rebuild transaction — a lock hold DBX cannot size up front. Refuse before
+      // asking for confirmation rather than failing halfway through the rebuild.
+      if (viewPlan.blockers.length) {
+        toast(postgresViewRebuildBlockedMessage(viewPlan.blockers), 8000);
+        return false;
+      }
       const confirmed = confirmPostgresViewRebuild ? await confirmPostgresViewRebuild(buildPostgresViewRebuildRequest(viewPlan, source.name)) : false;
       if (!confirmed) {
         toast(postgresViewRebuildDeclinedMessage(), 5000);
         return false;
       }
-      const release = beginSourceSave(identity);
-      try {
-        queryStore.setObjectSourceSaveStage(tab.id, "executing");
-        if (targetIsCurrent()) await executeInTransaction(connectionId, database, viewPlan.rebuildSql, schema);
-      } finally {
-        release();
-      }
-      if (!targetIsCurrent()) return false;
+      const rebuildSql = viewPlan.rebuildSql.join(";\n");
+      // A rebuild drops and recreates the view, so it must pass the same production
+      // write review as the ordinary source-save path below.
+      const executeRebuild = async () => {
+        if (!targetIsCurrent()) return false;
+        const release = beginSourceSave(identity);
+        try {
+          // The production guard may hold the draft at a confirmation dialog, so the
+          // executing phase starts here rather than before it.
+          queryStore.setObjectSourceSaveStage(tab.id, "executing");
+          await executeInTransaction(connectionId, database, viewPlan.rebuildSql, schema);
+        } finally {
+          release();
+        }
+        return targetIsCurrent();
+      };
+      const rebuilt = await executeWithProductionSqlGuard({
+        connection,
+        database,
+        sql: rebuildSql,
+        source: t("production.sourceObjectSource"),
+        execute: executeRebuild,
+      });
+      if (!rebuilt) return false;
       if (tab.sql === sql) queryStore.markTabClean(tab);
       toast(t("objects.sourceSaved"), 2000);
       return true;

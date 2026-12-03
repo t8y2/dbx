@@ -37,6 +37,7 @@ function plan(overrides: Partial<PostgresViewSavePlan> = {}): PostgresViewSavePl
     changes: [],
     impact: { grants: [], columnComments: [], rules: [] },
     dependents: [],
+    blockers: [],
     rebuildSql: [],
     replaceSql: "",
     ...overrides,

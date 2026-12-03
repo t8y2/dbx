@@ -40,8 +40,13 @@ export type PostgresViewSavePlan = {
   needsRebuild: boolean;
   changes: PostgresViewColumnChange[];
   impact: PostgresViewRebuildImpact;
-  /** `schema.view` entries that select from this view. */
+  /** `schema.view` entries that select from this view; they are dropped and recreated. */
   dependents: string[];
+  /**
+   * Materialized views that select from this view. A rebuild cannot recreate them safely, so the
+   * save is refused while any is present.
+   */
+  blockers: string[];
   /** Statements that rebuild the view in one transaction; empty when no rebuild is needed. */
   rebuildSql: string[];
   replaceSql: string;

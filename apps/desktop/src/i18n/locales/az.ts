@@ -2091,6 +2091,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "Status göstəricisi",
     selectionStatisticsSum: "Cəm",
     selectionStatisticsAverage: "Orta",
+    selectionStatisticsMedian: "Median",
     selectionStatisticsMin: "Minimum",
     selectionStatisticsMax: "Maksimum",
     selectionStatisticsCount: "Ədədlərin sayı",

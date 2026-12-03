@@ -3266,6 +3266,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "สถิติในแถบสถานะ",
     selectionStatisticsSum: "ผลรวม",
     selectionStatisticsAverage: "ค่าเฉลี่ย",
+    selectionStatisticsMedian: "มัธยฐาน",
     selectionStatisticsMin: "ค่าต่ำสุด",
     selectionStatisticsMax: "ค่าสูงสุด",
     selectionStatisticsCount: "จำนวนตัวเลข",

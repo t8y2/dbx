@@ -2091,6 +2091,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "Durum çubuğu ölçümü",
     selectionStatisticsSum: "Toplam",
     selectionStatisticsAverage: "Ortalama",
+    selectionStatisticsMedian: "Medyan",
     selectionStatisticsMin: "En küçük",
     selectionStatisticsMax: "En büyük",
     selectionStatisticsCount: "Sayı adedi",

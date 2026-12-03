@@ -3159,6 +3159,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "ステータスバー表示",
     selectionStatisticsSum: "合計",
     selectionStatisticsAverage: "平均",
+    selectionStatisticsMedian: "中央値",
     selectionStatisticsMin: "最小値",
     selectionStatisticsMax: "最大値",
     selectionStatisticsCount: "数値の個数",

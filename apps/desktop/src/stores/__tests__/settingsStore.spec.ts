@@ -75,7 +75,7 @@ describe("normalizeEditorSettings", () => {
     expect(DEFAULT_EDITOR_SETTINGS.dataGridSelectionSummaryMetric).toBe("sum");
     expect(normalizeEditorSettings({}).dataGridSelectionSummaryMetric).toBe("sum");
     expect(normalizeEditorSettings({ dataGridSelectionSummaryMetric: "unknown" as any }).dataGridSelectionSummaryMetric).toBe("sum");
-    for (const metric of ["sum", "average", "min", "max", "count", "distinct", "cells", "rows"] as const) {
+    for (const metric of ["sum", "average", "median", "min", "max", "count", "distinct", "cells", "rows"] as const) {
       expect(normalizeEditorSettings({ dataGridSelectionSummaryMetric: metric }).dataGridSelectionSummaryMetric).toBe(metric);
     }
   });

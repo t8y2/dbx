@@ -2453,6 +2453,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "Wskaźnik na pasku",
     selectionStatisticsSum: "Suma",
     selectionStatisticsAverage: "Średnia",
+    selectionStatisticsMedian: "Mediana",
     selectionStatisticsMin: "Minimum",
     selectionStatisticsMax: "Maksimum",
     selectionStatisticsCount: "Liczba wartości liczbowych",

@@ -531,8 +531,8 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
             }
         );
         JdbcExecutor.ColumnAwareResultValueReader reader = (JdbcExecutor.ColumnAwareResultValueReader) agent.resultValueReader();
-        assertEquals("2026-12-01 14:35:59", reader.read(rs, 1, Types.DATE, "DATE"));
-        assertEquals("2026-12-01 00:00:00", reader.read(rs, 2, Types.DATE, "DATE"));
-        assertNull(reader.read(rs, 3, Types.DATE, "DATE"));
+        Assertions.assertEquals("2026-12-01 14:35:59", reader.read(rs, 1, Types.DATE, "DATE"));
+        Assertions.assertEquals("2026-12-01 00:00:00", reader.read(rs, 2, Types.DATE, "DATE"));
+        Assertions.assertNull(reader.read(rs, 3, Types.DATE, "DATE"));
     }
 }

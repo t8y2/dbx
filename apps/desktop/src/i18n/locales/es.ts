@@ -3000,6 +3000,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "Métrica visible",
     selectionStatisticsSum: "Suma",
     selectionStatisticsAverage: "Promedio",
+    selectionStatisticsMedian: "Mediana",
     selectionStatisticsMin: "Mínimo",
     selectionStatisticsMax: "Máximo",
     selectionStatisticsCount: "Cantidad de números",

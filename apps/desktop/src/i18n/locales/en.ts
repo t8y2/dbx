@@ -3417,6 +3417,7 @@ export default {
     selectionStatisticsDisplayLabel: "Status bar metric",
     selectionStatisticsSum: "Sum",
     selectionStatisticsAverage: "Average",
+    selectionStatisticsMedian: "Median",
     selectionStatisticsMin: "Minimum",
     selectionStatisticsMax: "Maximum",
     selectionStatisticsCount: "Numeric count",

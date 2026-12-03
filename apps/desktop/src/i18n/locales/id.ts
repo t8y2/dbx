@@ -2383,6 +2383,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "Metrik bilah status",
     selectionStatisticsSum: "Jumlah",
     selectionStatisticsAverage: "Rata-rata",
+    selectionStatisticsMedian: "Median",
     selectionStatisticsMin: "Minimum",
     selectionStatisticsMax: "Maksimum",
     selectionStatisticsCount: "Jumlah angka",

@@ -3916,6 +3916,7 @@ export default withEnglishFallback({
     selectionMin: "MIN : {value}",
     selectionStatistics: "Statistiques de la sélection",
     selectionStatisticsAverage: "Moyenne",
+    selectionStatisticsMedian: "Médiane",
     selectionStatisticsCells: "Cellules",
     selectionStatisticsCount: "Comptage numérique",
     selectionStatisticsDisplayLabel: "Mesure de la barre d'état",

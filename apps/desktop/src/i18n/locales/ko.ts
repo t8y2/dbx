@@ -3020,6 +3020,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "상태 표시줄 항목",
     selectionStatisticsSum: "합계",
     selectionStatisticsAverage: "평균",
+    selectionStatisticsMedian: "중앙값",
     selectionStatisticsMin: "최솟값",
     selectionStatisticsMax: "최댓값",
     selectionStatisticsCount: "숫자 개수",

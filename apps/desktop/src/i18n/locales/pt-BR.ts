@@ -2998,6 +2998,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "Métrica exibida",
     selectionStatisticsSum: "Soma",
     selectionStatisticsAverage: "Média",
+    selectionStatisticsMedian: "Mediana",
     selectionStatisticsMin: "Mínimo",
     selectionStatisticsMax: "Máximo",
     selectionStatisticsCount: "Contagem numérica",

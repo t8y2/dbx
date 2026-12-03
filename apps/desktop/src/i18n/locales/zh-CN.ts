@@ -3342,6 +3342,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "底栏显示",
     selectionStatisticsSum: "求和",
     selectionStatisticsAverage: "平均值",
+    selectionStatisticsMedian: "中位数",
     selectionStatisticsMin: "最小值",
     selectionStatisticsMax: "最大值",
     selectionStatisticsCount: "数值计数",

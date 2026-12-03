@@ -2876,6 +2876,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "底欄顯示",
     selectionStatisticsSum: "總和",
     selectionStatisticsAverage: "平均值",
+    selectionStatisticsMedian: "中位數",
     selectionStatisticsMin: "最小值",
     selectionStatisticsMax: "最大值",
     selectionStatisticsCount: "數值計數",

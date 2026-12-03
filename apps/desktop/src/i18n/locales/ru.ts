@@ -3105,6 +3105,7 @@ export default withEnglishFallback({
     selectionStatisticsDisplayLabel: "Показатель в строке",
     selectionStatisticsSum: "Сумма",
     selectionStatisticsAverage: "Среднее",
+    selectionStatisticsMedian: "Медиана",
     selectionStatisticsMin: "Минимум",
     selectionStatisticsMax: "Максимум",
     selectionStatisticsCount: "Количество чисел",

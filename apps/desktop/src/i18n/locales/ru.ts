@@ -5615,6 +5615,9 @@ export default withEnglishFallback({
     loadFailed: "Не удалось загрузить базы данных: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "Применить к другим видимым базам данных",
+    applyToOtherDatabasesHint: "Заменяет фильтры видимых баз данных этого подключения, в которых есть хотя бы одна выбранная схема.",
+    batchSaveFailed: "Не удалось применить фильтры схем: {message}",
     title: "Фильтр схем",
     detailLabel: "Видимые схемы",
     detailActionLabel: "Настроить видимые схемы для «{connection}»",

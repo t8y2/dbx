@@ -5490,6 +5490,9 @@ export default withEnglishFallback({
     loadFailed: "Impossibile caricare i database: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "Applica agli altri database visibili",
+    applyToOtherDatabasesHint: "Sostituisce i filtri dei database visibili di questa connessione che contengono almeno uno degli schemi selezionati.",
+    batchSaveFailed: "Impossibile applicare i filtri degli schemi: {message}",
     title: "Filtro Schema",
     detailLabel: "Schema visibili",
     detailActionLabel: 'Configura gli schema visibili per "{connection}"',

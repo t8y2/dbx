@@ -5428,6 +5428,9 @@ export default withEnglishFallback({
     loadFailed: "데이터베이스를 불러오는 데 실패했습니다: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "다른 표시 데이터베이스에도 적용",
+    applyToOtherDatabasesHint: "이 연결의 표시 데이터베이스 중 선택한 스키마가 있는 데이터베이스의 필터를 바꿉니다.",
+    batchSaveFailed: "스키마 필터를 적용할 수 없습니다: {message}",
     title: "스키마 필터",
     detailLabel: "표시할 스키마",
     detailActionLabel: '"{connection}"의 표시할 스키마 구성',

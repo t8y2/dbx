@@ -206,7 +206,10 @@ async fn restores_circular_foreign_keys_and_views_across_schemas() {
     result.unwrap_or_else(|error| panic!("{error}:\n{sql}"));
     assert_eq!(sql.matches("DROP TABLE IF EXISTS").count(), 1, "{sql}");
     assert!(!sql.contains(" CASCADE"), "{sql}");
-    assert_eq!(rows, vec![vec![1.into(), 2.into(), 1.into(), 2.into()]]);
+    assert_eq!(
+        rows,
+        vec![vec![serde_json::json!(1), serde_json::json!(2), serde_json::json!(1), serde_json::json!(2)]]
+    );
 }
 
 #[tokio::test]
@@ -239,7 +242,10 @@ async fn target_only_dependency_rolls_back_the_entire_cleanup() {
     let rows = fixture.run("target", "SELECT (SELECT id FROM public.items), to_regclass('public.item_view') IS NOT NULL, to_regclass('public.item_copy') IS NOT NULL, to_regclass('reporting.target_only') IS NOT NULL").await;
     fixture.cleanup().await;
     assert!(result.is_err(), "{sql}");
-    assert_eq!(rows, vec![vec![42.into(), true.into(), true.into(), true.into()]]);
+    assert_eq!(
+        rows,
+        vec![vec![serde_json::json!(42), serde_json::json!(true), serde_json::json!(true), serde_json::json!(true)]]
+    );
 }
 
 #[tokio::test]
@@ -269,7 +275,7 @@ async fn excluded_view_blocks_table_drop_and_preserves_existing_objects() {
         fixture.cleanup().await;
         assert!(result.is_err(), "{sql}");
         assert!(!sql.contains("DROP VIEW IF EXISTS \"public\".\"excluded\""), "{sql}");
-        assert_eq!(rows, vec![vec![true.into(), true.into(), true.into()]]);
+        assert_eq!(rows, vec![vec![serde_json::json!(true), serde_json::json!(true), serde_json::json!(true)]]);
     }
 }
 
@@ -287,5 +293,5 @@ async fn drop_option_off_never_drops_materialized_views() {
     assert!(result.is_err(), "{sql}");
     assert!(sql.contains("CREATE MATERIALIZED VIEW"), "{sql}");
     assert!(!sql.contains("DROP MATERIALIZED VIEW"), "{sql}");
-    assert_eq!(rows, vec![vec![1.into()]]);
+    assert_eq!(rows, vec![vec![serde_json::json!(1)]]);
 }

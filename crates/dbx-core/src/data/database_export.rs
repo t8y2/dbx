@@ -5225,9 +5225,12 @@ async fn export_postgres_schemas_sql_core(
         let cleanup_sql = if restore_cleanup {
             let tables: Vec<_> = table_structures.iter().map(PostgresExportRelation::qualified).collect();
             let mut seeds = tables.clone();
-            seeds.extend(view_records.iter().filter_map(|(_, view)| {
-                matches!(view.kind, ObjectSourceKind::MaterializedView).then(|| view.relation.qualified())
-            }));
+            seeds.extend(
+                view_records
+                    .iter()
+                    .filter(|(_, view)| matches!(view.kind, ObjectSourceKind::MaterializedView))
+                    .map(|(_, view)| view.relation.qualified()),
+            );
             let dependents = if seeds.is_empty() || view_records.is_empty() {
                 HashSet::new()
             } else {
@@ -11588,7 +11591,7 @@ mod tests {
     #[test]
     fn all_schemas_combine_keeps_split_part_boundaries_statement_safe() {
         // Mirror of the per-schema temporary files that
-        // `export_postgres_all_schemas_sql_core` combines: whole SQL
+        // `export_postgres_schemas_sql_core` combines: whole SQL
         // statements, one per line, each newline-terminated.
         let directory = tempfile::tempdir().unwrap();
         let schema_path = directory.path().join("schema-0.sql");

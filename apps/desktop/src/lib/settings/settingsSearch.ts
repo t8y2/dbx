@@ -418,7 +418,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "navigation-sidebar-pin-default-database", category: "navigation", titleKey: "settings.sidebarPinDefaultDatabase", descriptionKey: "settings.sidebarPinDefaultDatabaseDescription", targetId: "navigation" },
   { id: "navigation-browse-objects-on-database-activation", category: "navigation", titleKey: "settings.sidebarBrowseObjectsOnDatabaseActivation", descriptionKey: "settings.sidebarBrowseObjectsOnDatabaseActivationDescription", targetId: "navigation" },
   { id: "navigation-auto-expand-on-database-activation", category: "navigation", titleKey: "settings.sidebarAutoExpandOnDatabaseActivation", descriptionKey: "settings.sidebarAutoExpandOnDatabaseActivationDescription", targetId: "navigation" },
-  { id: "navigation-table-click-navigation", category: "navigation", titleKey: "settings.sidebarTableClickNavigation", descriptionKey: "settings.sidebarTableClickNavigationDescription", targetId: "navigation" },
+  { id: "navigation-table-double-click-action", category: "navigation", titleKey: "settings.sidebarTableDoubleClickAction", descriptionKey: "settings.sidebarTableDoubleClickActionDescription", targetId: "navigation" },
   {
     id: "navigation-tabs-restore",
     category: "navigation",
@@ -565,6 +565,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "data-export-keyset", category: "data", titleKey: "settings.queryExportKeysetOptimizationEnabled", descriptionKey: "settings.queryExportKeysetOptimizationEnabledDescription", targetId: "data" },
   { id: "data-performance", category: "data", titleKey: "settings.performanceSection", targetId: "data-performance" },
   { id: "data-metadata-cache", category: "data", titleKey: "settings.metadataCacheMemoryLimit", descriptionKey: "settings.metadataCacheMemoryLimitDescription", targetId: "data-performance" },
+  {
+    id: "hide-common-columns",
+    category: "data",
+    titleKey: "structureEditor.hideCommonColumns",
+    descriptionKey: "structureEditor.hideCommonColumnsDescription",
+    targetId: "hide-common-columns",
+    keywordKeys: ["structureEditor.commonColumnFilterList", "structureEditor.resetCommonColumnFilter"],
+  },
   {
     id: "data-table-template",
     category: "data",
@@ -952,7 +960,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
     keywordKeys: ["settings.mcpHttpWebOriginsHint", "settings.mcpHttpOriginsHintPrefix", "settings.mcpHttpOriginsHintSuffix"],
   },
   { id: "mcp-http-endpoint-label", category: "mcp", titleKey: "settings.mcpHttpEndpointLabel", targetId: "mcp-http", route: { mcpManagementTab: "access", mcpTransportTab: "http" }, visible: desktopOnly },
-  { id: "mcp-http-client-config-title", category: "mcp", titleKey: "settings.mcpHttpClientConfigTitle", targetId: "mcp-http", route: { mcpManagementTab: "access", mcpTransportTab: "http" }, visible: desktopOnly },
+  { id: "mcp-http-client-config-title", category: "mcp", titleKey: "settings.mcpHttpClientConfigTitle", targetId: "mcp-http", route: { mcpManagementTab: "access", mcpTransportTab: "http" } },
   { id: "mcp-query-timeout", category: "mcp", titleKey: "settings.mcpQueryTimeout", descriptionKey: "settings.mcpQueryTimeoutDescription", targetId: "mcp-query-timeout", route: { mcpManagementTab: "access" } },
   {
     id: "mcp-prompt-high-risk-sql",

@@ -855,7 +855,7 @@ pub struct PluginContextMenuContribution {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    /// Menu surface the item belongs to: `connection` or `table`.
+    /// Menu surface the item belongs to: `connection`, `table`, or `routine`.
     #[serde(default)]
     pub menu: String,
     /// Resolve native items through `contextMenu/resolve/<id>` on each menu open.
@@ -1586,9 +1586,9 @@ fn validate_contributions(
             PluginContribution::ContextMenu(menu) => {
                 validate_required_text(&menu.label, &format!("Context menu '{id}' label"), errors);
                 validate_declared_icon(plugin_dir, &format!("Context menu '{id}' icon"), menu.icon.as_deref(), errors);
-                if menu.menu != "connection" && menu.menu != "table" {
+                if menu.menu != "connection" && menu.menu != "table" && menu.menu != "routine" {
                     errors.push(format!(
-                        "Context menu '{id}' declares unsupported menu '{}'; only 'connection' and 'table' are available",
+                        "Context menu '{id}' declares unsupported menu '{}'; only 'connection', 'table', and 'routine' are available",
                         menu.menu
                     ));
                 }
@@ -3023,8 +3023,8 @@ mod tests {
     }
 
     #[test]
-    fn accepts_connection_and_table_context_menu_targets() -> Result<(), Box<dyn std::error::Error>> {
-        for menu in ["connection", "table"] {
+    fn accepts_connection_table_and_routine_context_menu_targets() -> Result<(), Box<dyn std::error::Error>> {
+        for menu in ["connection", "table", "routine"] {
             let (dir, manifest) = context_menu_manifest(menu)?;
             let compatibility = manifest.compatibility(dir.path(), "0.1.0");
             assert!(compatibility.compatible, "{menu}: {:?}", compatibility.errors);
@@ -3151,7 +3151,7 @@ mod tests {
         let compatibility = manifest.compatibility(dir.path(), "0.1.0");
         assert!(!compatibility.compatible);
         assert!(compatibility.errors.iter().any(|error| {
-            error == "Context menu 'io.dbx.example.inspect' declares unsupported menu 'schema'; only 'connection' and 'table' are available"
+            error == "Context menu 'io.dbx.example.inspect' declares unsupported menu 'schema'; only 'connection', 'table', and 'routine' are available"
         }));
         Ok(())
     }
@@ -3218,7 +3218,7 @@ mod tests {
             .map(|value| value.as_str().unwrap().to_string())
             .collect::<Vec<_>>();
 
-        assert_eq!(declared, ["connection", "table"]);
+        assert_eq!(declared, ["connection", "table", "routine"]);
         assert_eq!(
             schema["$defs"]["contextMenuContribution"]["properties"]["action"]["$ref"],
             "#/$defs/contextMenuAction"

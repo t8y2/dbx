@@ -636,13 +636,25 @@ export interface PluginFilesystemMutationResult {
   entry?: PluginFilesystemEntry;
 }
 
-export type PluginContextMenuTarget = "connection" | "table";
+export type PluginContextMenuTarget = "connection" | "table" | "routine";
 
 export interface PluginTableContext {
   connectionId: string;
   database?: string;
   schema?: string;
   table: string;
+}
+
+export type PluginRoutineType = "PROCEDURE" | "FUNCTION";
+
+export interface PluginRoutineContext {
+  connectionId: string;
+  database?: string;
+  schema?: string;
+  routine: string;
+  routineType: PluginRoutineType;
+  packageName?: string;
+  dbType?: string;
 }
 
 export interface PluginContextMenuContribution {
@@ -2520,6 +2532,9 @@ export interface TableStructureEditorDraft {
   createPartitioningKind?: import("@/types/database").PgPartitionKind;
   createPartitioningColumns?: string[];
   createPartitioningExpression?: string;
+  createPartitioningMysqlMethod?: import("@/lib/table/tableStructureEditorSql").MySqlPartitionMethod;
+  createPartitioningCount?: string;
+  createPartitioningInitialPartitions?: Array<{ id: string; name: string; boundExpression: string }>;
   loadedMetadataFacets?: import("@/lib/metadata/objectMetadataCache").ObjectMetadataFacet[];
   /** A failed index read must keep restored index edits blocked until an explicit reload succeeds. */
   indexMetadataReadError?: string;
@@ -2769,6 +2784,8 @@ export interface QueryTab {
   };
   /** One-based bookmarked lines, saved with the open SQL tab. */
   editorBookmarks?: number[];
+  /** Last actual document/bookmark edit; passive workspace saves preserve it. */
+  editorBookmarksUpdatedAt?: number;
   /** Runtime-only document associated with mapped bookmark lines; not session data. */
   editorBookmarksDocument?: string;
   editorSelection?: {

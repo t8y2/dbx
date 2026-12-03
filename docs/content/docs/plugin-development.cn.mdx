@@ -261,7 +261,7 @@ if (window.dbxPlugin.capabilities?.openUrl) {
 | --------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
 | `workbench`           | `type`, `id`, `label`                                                   | 注册可从侧边栏或插件入口打开的工作台。                                                                   |
 | `filesystem-provider` | `type`, `id`, `label`, `schemes`                                        | 注册虚拟文件系统；`root_uri` 例如 `s3://bucket`，能力可选 `read`、`write`、`delete`、`rename`、`mkdir`。 |
-| `context-menu`        | `type`、`id`、`label`、`menu: "connection"` 或 `"table"`、可选 `action` | 向 Sidebar Tree 的连接或 table 右键菜单增加后端动作，或打开已声明的 Workbench。                          |
+| `context-menu`        | `type`、`id`、`label`、`menu: "connection"`、`"table"` 或 `"routine"`、可选 `action` | 向 Sidebar Tree 的连接、table 或存储过程/函数右键菜单增加后端动作，或打开已声明的 Workbench。             |
 | `result-view`         | `type`, `id`, `label`                                                   | 注册查询或任务结果视图。                                                                                 |
 
 `menu: "table"` contribution 当前只在用户对 Sidebar Tree 中的具体 table 节点打开右键菜单时生效。未声明 `action` 的旧式 contribution 会通过必需的 backend entrypoint 调用 `contextMenu/<contribution-id>`，并传递 table identity：
@@ -291,7 +291,7 @@ context-menu 也可以声明由 Host 处理的 Workbench action：
 }
 ```
 
-`action.workbench` 必须引用同一插件 manifest 中声明的 `workbench`。Host 会直接打开该 Workbench，不调用 sidecar，并将当前 invocation context 作为 Workbench context 传入。`menu: "table"` 传入上面的 `TableContext` 对象本身（不是 backend 的 `{ "table": ... }` envelope）；`menu: "connection"` 传入现有的非敏感 connection summary（`id`、`dbType`、`name`、`database`）。Host 还可能提供用于 tab 关联的标准 `connectionId`。两者都不会暴露 host、port、username、password、connection string 或原始连接配置。再次打开同一个 Workbench 时会用最新 invocation context 刷新其 context。
+`action.workbench` 必须引用同一插件 manifest 中声明的 `workbench`。Host 会直接打开该 Workbench，不调用 sidecar，并将当前 invocation context 作为 Workbench context 传入。`menu: "table"` 传入上面的 `TableContext` 对象本身（不是 backend 的 `{ "table": ... }` envelope）；`menu: "routine"` 传入规范的 `RoutineContext`（`connectionId`、`routine`、`routineType` 以及可选的 `database`、`schema`、`packageName`、`dbType`）；`menu: "connection"` 传入现有的非敏感 connection summary（`id`、`dbType`、`name`、`database`）。Host 还可能提供用于 tab 关联的标准 `connectionId`。这些路径都不会暴露 host、port、username、password、connection string 或原始连接配置。再次打开同一个 Workbench 时会用最新 invocation context 刷新其 context。
 
 只有未声明 `action` 的旧式 context-menu 才要求 backend entrypoint；其返回的 `{ "message": "..." }` 仍会显示为 toast。
 

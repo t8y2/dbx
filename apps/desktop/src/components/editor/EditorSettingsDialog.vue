@@ -309,7 +309,7 @@ import { aiImportSelectableModels, createAiImportDrafts, normalizeAiImportSource
 import type { CcSwitchImportSkipped } from "@/types/ai";
 import { currentExecutableStatementRange, type SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 import { executableStatementRangeCacheForDoc, executableStatementRangeStartingAt, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
-import { EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE, parseTableColumnTemplateFields, TABLE_COLUMN_TEMPLATE_DATABASE_TYPES, tableColumnTemplateRowsToSettings } from "@/lib/table/tableColumnTemplates";
+import { EMPTY_TABLE_COLUMN_TEMPLATE_DATA_TYPE, normalizeHiddenCommonColumnNames, parseTableColumnTemplateFields, resolveHiddenCommonColumnNames, TABLE_COLUMN_TEMPLATE_DATABASE_TYPES, tableColumnTemplateRowsToSettings } from "@/lib/table/tableColumnTemplates";
 import {
   isModeDependentSubstitutionDatabase,
   normalizeSqlVariableSyntaxOverrides,
@@ -334,6 +334,7 @@ import {
   buildMcpWorkBuddyConfig,
   buildMcpAntigravityConfig,
   mcpWebBackendUrl,
+  type McpHttpClientTab,
   type McpLaunchConfig,
   preferMcpNativeLaunch,
 } from "@/lib/mcp/mcpConfigTemplates";
@@ -382,6 +383,7 @@ import { editableDatabaseAccess, mergeDatabaseAccess, type McpDatabaseAccess } f
 import McpAccessTree from "@/components/settings/McpAccessTree.vue";
 import McpCallSafetyPanel from "@/components/settings/McpCallSafetyPanel.vue";
 import McpDefaultAccessPanel from "@/components/settings/McpDefaultAccessPanel.vue";
+import McpHttpClientConfigPanel from "@/components/settings/McpHttpClientConfigPanel.vue";
 import { buildMcpResourceTree } from "@/lib/mcp/mcpAccessTree";
 import ScheduledDatabaseBackupSettings from "@/components/backup/ScheduledDatabaseBackupSettings.vue";
 import SqlFormatterSettingsPanel from "./SqlFormatterSettingsPanel.vue";
@@ -958,6 +960,8 @@ const editAutoCalculateTotalRows = ref(settingsStore.editorSettings.autoCalculat
 const editFlatteningMultiLineText = ref(settingsStore.editorSettings.flatteningMultiLineText);
 const editDataGridShowWhitespace = ref(settingsStore.editorSettings.dataGridShowWhitespace);
 const editModelGenerationTemplates = ref(settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template })));
+const editHideCommonColumns = ref(settingsStore.editorSettings.hideCommonColumns);
+const editHiddenCommonColumnNames = ref(settingsStore.editorSettings.hiddenCommonColumnNames?.join("\n") ?? null);
 const editTableColumnTemplateRows = ref<TableColumnTemplateGridRow[]>(tableColumnTemplateRowsFromSettings(settingsStore.editorSettings.tableColumnTemplateFields));
 const editTableColumnTemplateDatabaseType = ref<DatabaseType>(TABLE_COLUMN_TEMPLATE_DATABASE_TYPES[0] ?? "mysql");
 const editSqlVariableSubstitutionEnabled = ref(settingsStore.editorSettings.sqlVariableSubstitutionEnabled);
@@ -1072,7 +1076,7 @@ const editAutoSelectActiveSidebarNode = ref(settingsStore.editorSettings.autoSel
 const editSidebarPinDefaultDatabase = ref(settingsStore.editorSettings.sidebarPinDefaultDatabase);
 const editSidebarBrowseObjectsOnDatabaseActivation = ref(settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation);
 const editSidebarAutoExpandOnDatabaseActivation = ref(settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation);
-const editSidebarTableClickNavigation = ref(settingsStore.editorSettings.sidebarTableClickNavigation);
+const editSidebarTableDoubleClickAction = ref(settingsStore.editorSettings.sidebarTableDoubleClickAction);
 const editOpenTabsRestoreMode = ref<OpenTabsRestoreMode>(settingsStore.editorSettings.openTabsRestoreMode);
 const editAutoReloadRestoredDataTabsOnOpen = ref(settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen);
 const editDisconnectTabHandlingMode = ref<DisconnectTabHandlingMode>(settingsStore.editorSettings.disconnectTabHandlingMode);
@@ -1214,6 +1218,7 @@ const deepLinkConnectionConfirmModeDescriptionKey = computed(() => {
 });
 const duplicateTabTitleModeDescriptionKey = computed(() => (editDuplicateTabTitleMode.value === "connection" ? "duplicateTabTitleModeConnectionDescription" : "duplicateTabTitleModeOrdinalDescription"));
 const normalizedEditTableColumnTemplateFields = computed(() => tableColumnTemplateRowsToSettings(editTableColumnTemplateRows.value));
+const presetHiddenCommonColumnNames = computed(() => resolveHiddenCommonColumnNames({ tableColumnTemplateFields: normalizedEditTableColumnTemplateFields.value }).join("\n"));
 const visibleTableColumnTemplateRows = computed(() =>
   editTableColumnTemplateRows.value.filter((row) => {
     if (row.overrides.length === 0) return true;
@@ -1494,6 +1499,8 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     infiniteScroll: editInfiniteScroll.value,
     regexMaxMatchCount: editRegexMaxMatchCount.value,
     autoCalculateTotalRows: editAutoCalculateTotalRows.value,
+    hideCommonColumns: editHideCommonColumns.value,
+    hiddenCommonColumnNames: normalizeHiddenCommonColumnNames(editHiddenCommonColumnNames.value?.split("\n")),
     tableColumnTemplateFields: normalizedEditTableColumnTemplateFields.value,
     shortcuts: editShortcuts.value,
     sqlFormatter: normalizeSqlFormatterSettings(editSqlFormatter.value),
@@ -1508,7 +1515,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarPinDefaultDatabase: editSidebarPinDefaultDatabase.value,
     sidebarBrowseObjectsOnDatabaseActivation: editSidebarBrowseObjectsOnDatabaseActivation.value,
     sidebarAutoExpandOnDatabaseActivation: editSidebarAutoExpandOnDatabaseActivation.value,
-    sidebarTableClickNavigation: editSidebarTableClickNavigation.value,
+    sidebarTableDoubleClickAction: editSidebarTableDoubleClickAction.value,
     openTabsRestoreMode: editOpenTabsRestoreMode.value,
     autoReloadRestoredDataTabsOnOpen: editAutoReloadRestoredDataTabsOnOpen.value,
     disconnectTabHandlingMode: editDisconnectTabHandlingMode.value,
@@ -2356,6 +2363,8 @@ function syncEditorSettingsDraftFromStore() {
   editInfiniteScroll.value = settingsStore.editorSettings.infiniteScroll;
   editRegexMaxMatchCount.value = settingsStore.editorSettings.regexMaxMatchCount;
   editAutoCalculateTotalRows.value = settingsStore.editorSettings.autoCalculateTotalRows;
+  editHideCommonColumns.value = settingsStore.editorSettings.hideCommonColumns;
+  editHiddenCommonColumnNames.value = settingsStore.editorSettings.hiddenCommonColumnNames?.join("\n") ?? null;
   editTableColumnTemplateRows.value = tableColumnTemplateRowsFromSettings(settingsStore.editorSettings.tableColumnTemplateFields);
   editShortcuts.value = normalizeShortcutSettings(settingsStore.editorSettings.shortcuts);
   editSqlFormatter.value = normalizeSqlFormatterSettings(settingsStore.editorSettings.sqlFormatter);
@@ -2371,7 +2380,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarPinDefaultDatabase.value = settingsStore.editorSettings.sidebarPinDefaultDatabase;
   editSidebarBrowseObjectsOnDatabaseActivation.value = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation;
   editSidebarAutoExpandOnDatabaseActivation.value = settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation;
-  editSidebarTableClickNavigation.value = settingsStore.editorSettings.sidebarTableClickNavigation;
+  editSidebarTableDoubleClickAction.value = settingsStore.editorSettings.sidebarTableDoubleClickAction;
   editOpenTabsRestoreMode.value = settingsStore.editorSettings.openTabsRestoreMode;
   editAutoReloadRestoredDataTabsOnOpen.value = settingsStore.editorSettings.autoReloadRestoredDataTabsOnOpen;
   editDisconnectTabHandlingMode.value = settingsStore.editorSettings.disconnectTabHandlingMode;
@@ -2569,7 +2578,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarPinDefaultDatabase: editSidebarPinDefaultDatabase,
   sidebarBrowseObjectsOnDatabaseActivation: editSidebarBrowseObjectsOnDatabaseActivation,
   sidebarAutoExpandOnDatabaseActivation: editSidebarAutoExpandOnDatabaseActivation,
-  sidebarTableClickNavigation: editSidebarTableClickNavigation,
+  sidebarTableDoubleClickAction: editSidebarTableDoubleClickAction,
   openTabsRestoreMode: editOpenTabsRestoreMode,
   autoReloadRestoredDataTabsOnOpen: editAutoReloadRestoredDataTabsOnOpen,
   disconnectTabHandlingMode: editDisconnectTabHandlingMode,
@@ -2647,6 +2656,8 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   globalWriteTimeoutSecs: editGlobalWriteTimeoutSecs,
   globalIdleDisconnectSecs: editGlobalIdleDisconnectSecs,
   globalKeepaliveIntervalSecs: editGlobalKeepaliveIntervalSecs,
+  hideCommonColumns: editHideCommonColumns,
+  hiddenCommonColumnNames: editHiddenCommonColumnNames,
   tableColumnTemplateFields: editTableColumnTemplateRows,
   modelGenerationTemplates: editModelGenerationTemplates,
 };
@@ -2655,6 +2666,7 @@ function applyEditorSettingsKeysToRefs(draft: EditorSettingsDraft, keys: readonl
   applyEditorSettingsDraftToRefs(draft, keys, editorSettingsDraftRefs, {
     customThemes: (value) => [...(value as CustomTheme[])],
     dataGridTypeColorSchemes: (value) => cloneDataGridTypeColorSchemes(value as DataGridTypeColorScheme[]),
+    hiddenCommonColumnNames: (value) => (value as string[] | null)?.join("\n") ?? null,
     tableColumnTemplateFields: (value) => tableColumnTemplateRowsFromSettings(value as string[]),
     modelGenerationTemplates: (value) => (value as EditorSettings["modelGenerationTemplates"]).map((template) => ({ ...template })),
     shortcuts: (value) => normalizeShortcutSettings(value as Parameters<typeof normalizeShortcutSettings>[0]),
@@ -3232,7 +3244,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarPinDefaultDatabase.value = DEFAULT_EDITOR_SETTINGS.sidebarPinDefaultDatabase;
     editSidebarBrowseObjectsOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarBrowseObjectsOnDatabaseActivation;
     editSidebarAutoExpandOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarAutoExpandOnDatabaseActivation;
-    editSidebarTableClickNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarTableClickNavigation;
+    editSidebarTableDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarTableDoubleClickAction;
     editOpenTabsRestoreMode.value = DEFAULT_EDITOR_SETTINGS.openTabsRestoreMode;
     editAutoReloadRestoredDataTabsOnOpen.value = DEFAULT_EDITOR_SETTINGS.autoReloadRestoredDataTabsOnOpen;
     editDisconnectTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.disconnectTabHandlingMode;
@@ -3313,6 +3325,8 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editAutoCalculateTotalRows.value = DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows;
     editDuckDbWorkerProcessIsolation.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_process_isolation;
     editDuckDbWorkerMaxProcesses.value = DEFAULT_DESKTOP_SETTINGS.duckdb_worker_max_processes;
+    editHideCommonColumns.value = DEFAULT_EDITOR_SETTINGS.hideCommonColumns;
+    editHiddenCommonColumnNames.value = null;
     editTableColumnTemplateRows.value = tableColumnTemplateRowsFromSettings(DEFAULT_EDITOR_SETTINGS.tableColumnTemplateFields);
     editRedisKeyTemplates.value = normalizeRedisKeyTemplates(DEFAULT_EDITOR_SETTINGS.redisKeyTemplates).join("\n");
     editRedisDatabaseDisplayLimit.value = DEFAULT_EDITOR_SETTINGS.redisDatabaseDisplayLimit;
@@ -3467,6 +3481,8 @@ function resetAllDefaults() {
   editInfiniteScroll.value = DEFAULT_EDITOR_SETTINGS.infiniteScroll;
   editRegexMaxMatchCount.value = DEFAULT_EDITOR_SETTINGS.regexMaxMatchCount;
   editAutoCalculateTotalRows.value = DEFAULT_EDITOR_SETTINGS.autoCalculateTotalRows;
+  editHideCommonColumns.value = DEFAULT_EDITOR_SETTINGS.hideCommonColumns;
+  editHiddenCommonColumnNames.value = null;
   editTableColumnTemplateRows.value = tableColumnTemplateRowsFromSettings(DEFAULT_EDITOR_SETTINGS.tableColumnTemplateFields);
   editShortcuts.value = normalizeShortcutSettings(DEFAULT_EDITOR_SETTINGS.shortcuts);
   editSqlFormatter.value = normalizeSqlFormatterSettings(DEFAULT_EDITOR_SETTINGS.sqlFormatter);
@@ -3482,7 +3498,7 @@ function resetAllDefaults() {
   editSidebarPinDefaultDatabase.value = DEFAULT_EDITOR_SETTINGS.sidebarPinDefaultDatabase;
   editSidebarBrowseObjectsOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarBrowseObjectsOnDatabaseActivation;
   editSidebarAutoExpandOnDatabaseActivation.value = DEFAULT_EDITOR_SETTINGS.sidebarAutoExpandOnDatabaseActivation;
-  editSidebarTableClickNavigation.value = DEFAULT_EDITOR_SETTINGS.sidebarTableClickNavigation;
+  editSidebarTableDoubleClickAction.value = DEFAULT_EDITOR_SETTINGS.sidebarTableDoubleClickAction;
   editOpenTabsRestoreMode.value = DEFAULT_EDITOR_SETTINGS.openTabsRestoreMode;
   editAutoReloadRestoredDataTabsOnOpen.value = DEFAULT_EDITOR_SETTINGS.autoReloadRestoredDataTabsOnOpen;
   editDisconnectTabHandlingMode.value = DEFAULT_EDITOR_SETTINGS.disconnectTabHandlingMode;
@@ -4123,6 +4139,10 @@ function setSidebarColumnDoubleClickAction(value: "structure" | "query") {
   editSidebarColumnDoubleClickAction.value = value;
 }
 
+function setSidebarTableDoubleClickAction(value: unknown) {
+  editSidebarTableDoubleClickAction.value = value === "new-tab" || value === "structure" ? value : "default";
+}
+
 // Custom AI skill root (read-only SKILL.md discovery; desktop-only, prd 09-21-public-skill-loader).
 const customSkillRootDraft = ref("");
 watch(
@@ -4670,7 +4690,7 @@ async function exportDebugLogs() {
 
 // ---------- MCP Server ----------
 type McpConfigTab = "claude" | "cursor" | "codebuddy" | "zcode" | "trae" | "vscode" | "windsurf" | "codex" | "deepseek-harness" | "opencode" | "pi" | "cherry-studio" | "qoder" | "workbuddy" | "antigravity";
-type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `${McpConfigTab}-config`;
+type McpCopyKind = "install" | "uninstall" | "http-endpoint" | "http-token" | "http-config" | `http-${McpHttpClientTab}-config` | `${McpConfigTab}-config`;
 type McpTransportTab = "stdio" | "http";
 type McpManagementTab = "access" | "capabilities" | "permissions";
 
@@ -4684,6 +4704,7 @@ const mcpKeychainMessageError = ref(false);
 const mcpKeychainNeedsAuthorization = computed(() => mcpKeychainAccess.value === "needs_authorization");
 const mcpCopied = ref<"" | McpCopyKind>("");
 const mcpConfigTab = ref<McpConfigTab>("claude");
+const mcpHttpConfigTab = ref<McpHttpClientTab>("claude");
 const mcpTransportTab = ref<McpTransportTab>("stdio");
 const mcpManagementTab = ref<McpManagementTab>("access");
 const formatterMode = ref<"form" | "json">("form");
@@ -4824,18 +4845,14 @@ const mcpPolicyControlsDisabled = computed(() =>
   }),
 );
 
-const mcpHttpClientConfig = computed(() => {
-  if (!mcpHttpStatus.value?.endpoint || !mcpHttpStatus.value.accessToken) return "";
-  return JSON.stringify(
-    {
-      type: "http",
-      url: mcpHttpStatus.value.endpoint,
-      headers: { Authorization: `Bearer ${mcpHttpStatus.value.accessToken}` },
-    },
-    null,
-    2,
-  );
+const mcpHttpCopiedTab = computed<McpHttpClientTab | "">(() => {
+  if (!mcpCopied.value.startsWith("http-") || !mcpCopied.value.endsWith("-config")) return "";
+  return mcpCopied.value.slice("http-".length, -"-config".length) as McpHttpClientTab;
 });
+
+function onCopyMcpHttpClientConfig(payload: { tab: McpHttpClientTab; text: string }) {
+  void copyMcpText(`http-${payload.tab}-config`, payload.text);
+}
 
 const mcpHttpDraftValidationError = computed(() => {
   const host = mcpHttpSettings.value.host.trim();
@@ -10396,14 +10413,23 @@ onUnmounted(() => {
                 </div>
                 <Switch id="sidebar-auto-expand-on-database-activation" v-model="editSidebarAutoExpandOnDatabaseActivation" :disabled="!editSidebarBrowseObjectsOnDatabaseActivation" />
               </div>
-              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+              <div class="settings-item flex flex-col gap-2 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="flex items-center gap-2">
-                  <Label for="sidebar-table-click-navigation">{{ t("settings.sidebarTableClickNavigation") }}</Label>
-                  <HelpTooltip :label="t('settings.sidebarTableClickNavigation')">
-                    {{ t("settings.sidebarTableClickNavigationDescription") }}
+                  <Label for="sidebar-table-double-click-action">{{ t("settings.sidebarTableDoubleClickAction") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarTableDoubleClickAction')">
+                    {{ t("settings.sidebarTableDoubleClickActionDescription") }}
                   </HelpTooltip>
                 </div>
-                <Switch id="sidebar-table-click-navigation" v-model="editSidebarTableClickNavigation" />
+                <Select :model-value="editSidebarTableDoubleClickAction" @update:model-value="setSidebarTableDoubleClickAction">
+                  <SelectTrigger id="sidebar-table-double-click-action" class="w-full sm:w-72">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="default">{{ t("settings.sidebarTableDoubleClickDefault") }}</SelectItem>
+                    <SelectItem value="new-tab">{{ t("settings.sidebarTableDoubleClickNewTab") }}</SelectItem>
+                    <SelectItem value="structure">{{ t("settings.sidebarTableDoubleClickStructure") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
               <div class="space-y-2">
                 <div class="flex items-center gap-2">
@@ -12048,6 +12074,22 @@ onUnmounted(() => {
               <div class="space-y-3">
                 <div class="text-sm font-medium text-muted-foreground">
                   {{ t("settings.tableStructureSection") }}
+                </div>
+                <div data-settings-search-id="hide-common-columns" :class="['settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('hide-common-columns')]">
+                  <div class="flex items-start justify-between gap-3">
+                    <div class="space-y-1">
+                      <Label for="hide-common-columns">{{ t("structureEditor.hideCommonColumns") }}</Label>
+                      <p class="text-xs text-muted-foreground">{{ t("structureEditor.hideCommonColumnsDescription") }}</p>
+                    </div>
+                    <Switch id="hide-common-columns" v-model="editHideCommonColumns" size="sm" />
+                  </div>
+                  <div v-if="editHideCommonColumns" class="space-y-2">
+                    <Label for="hidden-common-column-names">{{ t("structureEditor.commonColumnFilterList") }}</Label>
+                    <textarea id="hidden-common-column-names" :value="editHiddenCommonColumnNames ?? presetHiddenCommonColumnNames" rows="4" class="w-full rounded-md border bg-background px-2 py-1 text-sm" @input="editHiddenCommonColumnNames = ($event.target as HTMLTextAreaElement).value" />
+                    <Button type="button" variant="outline" size="sm" @click="editHiddenCommonColumnNames = null">
+                      {{ t("structureEditor.resetCommonColumnFilter") }}
+                    </Button>
+                  </div>
                 </div>
                 <div ref="tableColumnTemplateSectionRef" data-settings-search-id="table-column-templates" :class="['settings-item space-y-2 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('table-column-templates')]">
                   <div class="flex items-start justify-between gap-3">
@@ -14011,6 +14053,7 @@ LIMIT 100;</pre>
                                   <Button type="button" size="sm" :disabled="webMcpSaving || (webMcpEnabledDraft && !mcpHttpList(webMcpAllowedHostsText).length)" @click="saveWebMcpSettings">{{ t("settings.mcpHttpWebSave") }}</Button>
                                 </div>
                               </template>
+                              <McpHttpClientConfigPanel v-if="webMcpHttpStatus.enabled && webMcpEndpoint" v-model:tab="mcpHttpConfigTab" :endpoint="webMcpEndpoint" :access-token="webMcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             </template>
                             <Button v-if="!webMcpHttpStatus || webMcpHttpStatus.deploymentManaged" type="button" variant="outline" size="sm" :disabled="mcpHttpLoading" @click="loadMcpHttpSettings">{{ t("settings.mcpHttpReloadStatus") }}</Button>
                           </div>
@@ -14144,20 +14187,7 @@ LIMIT 100;</pre>
                               </div>
                               <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpTokenHintPrefix") }}<code>Authorization: Bearer</code>{{ t("settings.mcpHttpTokenHintSuffix") }}</p>
                             </div>
-                            <details v-if="mcpHttpClientConfig" class="rounded border bg-muted/20 p-3 text-xs">
-                              <summary class="cursor-pointer font-medium">{{ t("settings.mcpHttpClientConfigTitle") }}</summary>
-                              <div class="mt-3 space-y-2">
-                                <div class="flex justify-end">
-                                  <Button type="button" variant="outline" size="sm" :title="t('common.copy')" @click="copyMcpText('http-config', mcpHttpClientConfig)">
-                                    <CheckCircle2 v-if="mcpCopied === 'http-config'" class="mr-1 h-3.5 w-3.5 text-green-500" />
-                                    <Copy v-else class="mr-1 h-3.5 w-3.5" />
-                                    {{ t("common.copy") }}
-                                  </Button>
-                                </div>
-                                <pre class="max-h-48 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ mcpHttpClientConfig }}</pre>
-                                <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpHttpClientConfigHint") }}</p>
-                              </div>
-                            </details>
+                            <McpHttpClientConfigPanel v-if="mcpHttpStatus.endpoint" v-model:tab="mcpHttpConfigTab" :endpoint="mcpHttpStatus.endpoint" :access-token="mcpHttpStatus.accessToken" :copied-tab="mcpHttpCopiedTab" @copy="onCopyMcpHttpClientConfig" />
                             <details v-if="mcpHttpStatus.recentLogs.length" class="text-xs">
                               <summary class="cursor-pointer text-muted-foreground">{{ t("settings.mcpHttpLogsTitle") }}</summary>
                               <pre class="mt-2 max-h-40 overflow-auto rounded border bg-background p-2 text-[11px] whitespace-pre-wrap">{{ mcpHttpStatus.recentLogs.join("\n") }}</pre>

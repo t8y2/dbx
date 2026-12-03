@@ -71,7 +71,7 @@ const settingsStore = {
     sidebarActivation: "single" as "single" | "double",
     sidebarBrowseObjectsOnDatabaseActivation: false,
     sidebarAutoExpandOnDatabaseActivation: false,
-    sidebarTableClickNavigation: false,
+    sidebarTableDoubleClickAction: "default",
     shortcuts: { openDataInNewTab: "" },
   },
 };
@@ -128,7 +128,7 @@ afterEach(() => {
   settingsStore.editorSettings.sidebarActivation = "single";
   settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = false;
   settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation = false;
-  settingsStore.editorSettings.sidebarTableClickNavigation = false;
+  settingsStore.editorSettings.sidebarTableDoubleClickAction = "default";
   vi.clearAllMocks();
   connectionStore.canUseLoadedTreeNodeToggle.mockReturnValue(true);
   connectionStore.getConfig.mockReturnValue({ db_type: "mysql", name: "connection" });
@@ -253,7 +253,7 @@ describe("SidebarTreeRuntimeHost expansion", () => {
     const database: TreeNode = { id: "mysql:inventory", label: "inventory", type: "database", connectionId: "mysql", database: "inventory", isExpanded, children: [] };
     settingsStore.editorSettings.sidebarActivation = activation;
     settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = true;
-    settingsStore.editorSettings.sidebarTableClickNavigation = true;
+    settingsStore.editorSettings.sidebarTableDoubleClickAction = "new-tab";
     const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
     const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: database, depth: 0 }) }));
     mountedApps.push(app);

@@ -333,7 +333,7 @@ import type {
   VacuumTableSqlOptions,
 } from "@/lib/database/dbAdminSql";
 import type { BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions } from "@/lib/export/databaseExport";
-import { loadBrowserAppState, saveBrowserAppState } from "@/lib/backend/browserAppStateStorage";
+import { loadBrowserAppState, saveBrowserAppState, saveBrowserAppStateIfNewer } from "@/lib/backend/browserAppStateStorage";
 import type { DataCompareFromTablesOptions, DataCompareFromTablesPreparation, DataCompareSyncPlan, DataCompareSyncPlanOptions, DataComparePreparation, DataComparePreparationOptions } from "@/lib/dataGrid/dataCompare";
 import { apiUrl, apiWebSocketUrl } from "@/lib/common/webPath";
 import type {
@@ -2893,6 +2893,14 @@ export async function approveDetachedWindowClose(): Promise<void> {}
 export async function loadSavedSqlEditorPositions(): Promise<unknown[] | null> {
   const value = await loadBrowserAppState("saved_sql_editor_positions");
   return Array.isArray(value) ? value : null;
+}
+
+export async function loadSqlDocumentBookmarks(documentKey: string): Promise<unknown | null> {
+  return loadBrowserAppState(`sql_document_bookmarks:${documentKey}`);
+}
+
+export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: unknown): Promise<void> {
+  await saveBrowserAppStateIfNewer(`sql_document_bookmarks:${documentKey}`, bookmarks as { updatedAt?: number });
 }
 
 export async function saveSavedSqlEditorPositions(positions: unknown[]): Promise<void> {

@@ -738,8 +738,40 @@ export async function listLocalSshKeys(): Promise<LocalSshKey[]> {
   return [];
 }
 
-export async function listPlugins(): Promise<InstalledPlugin[]> {
-  return get("/api/plugins");
+const PLUGIN_LIST_TIMEOUT_MS = 8_000;
+let pendingPluginList: Promise<InstalledPlugin[]> | undefined;
+
+async function fetchPluginList(): Promise<InstalledPlugin[]> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PLUGIN_LIST_TIMEOUT_MS);
+  try {
+    const response = await fetch(apiUrl("/api/plugins"), { signal: controller.signal });
+    if (!response.ok) throw await backendResponseError(response);
+    return await response.json();
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("Plugin list request timed out", { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function listPlugins(): Promise<InstalledPlugin[]> {
+  if (pendingPluginList) return pendingPluginList;
+  // The sidebar, tab headers and shortcuts all ask for this list on startup.
+  // A slow response should occupy only one browser connection, even with caching disabled.
+  const request = fetchPluginList().finally(() => {
+    if (pendingPluginList === request) pendingPluginList = undefined;
+  });
+  pendingPluginList = request;
+  return request;
+}
+
+async function afterPluginListChange<T>(result: Promise<T>): Promise<T> {
+  const value = await result;
+  // A subsequent refresh must start after the mutation instead of joining an older read.
+  pendingPluginList = undefined;
+  return value;
 }
 
 export async function listPluginTrustedKeys(): Promise<PluginTrustedKey[]> {
@@ -771,7 +803,7 @@ export async function fetchPluginMarketplaceCatalogs(): Promise<PluginRepository
 }
 
 export async function installMarketplacePlugin(request: PluginMarketplaceInstallRequest): Promise<PluginInstallResult> {
-  return post("/api/plugins/marketplace/install", request);
+  return afterPluginListChange(post("/api/plugins/marketplace/install", request));
 }
 
 export async function installPluginPackage(pathOrFile: string | File, allowUnsigned = false): Promise<PluginInstallResult> {
@@ -788,7 +820,7 @@ export async function installPluginPackage(pathOrFile: string | File, allowUnsig
   formData.append("file", blob, fileName);
   const response = await fetch(apiUrl(`/api/plugins/install?allow_unsigned=${allowUnsigned}`), { method: "POST", body: formData });
   if (!response.ok) throw new Error(await response.text());
-  return response.json();
+  return afterPluginListChange(response.json());
 }
 
 export async function installPluginPackageFromUrl(url: string, allowUnsigned = false): Promise<PluginInstallResult> {
@@ -804,15 +836,15 @@ export async function installPluginPackageFromUrl(url: string, allowUnsigned = f
   formData.append("file", blob, fileName);
   const response = await fetch(apiUrl(`/api/plugins/install?allow_unsigned=${allowUnsigned}&from_url=true`), { method: "POST", body: formData });
   if (!response.ok) throw new Error(await response.text());
-  return response.json();
+  return afterPluginListChange(response.json());
 }
 
 export async function rollbackPlugin(pluginId: string): Promise<PluginRollbackResult> {
-  return post("/api/plugins/rollback", { plugin_id: pluginId });
+  return afterPluginListChange(post("/api/plugins/rollback", { plugin_id: pluginId }));
 }
 
 export async function uninstallPlugin(pluginId: string): Promise<InstalledPlugin[]> {
-  return post("/api/plugins/uninstall", { plugin_id: pluginId });
+  return afterPluginListChange(post("/api/plugins/uninstall", { plugin_id: pluginId }));
 }
 
 export async function activatePlugin(pluginId: string): Promise<ActivePluginSession[]> {

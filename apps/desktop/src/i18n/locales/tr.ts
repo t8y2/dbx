@@ -11714,6 +11714,8 @@ export default withEnglishFallback({
     enter: "DBX'e gir",
     deleteBackup: "Yedeği sil",
     exportDiagnostic: "Tanılamayı dışa aktar",
+    copyAgentPrompt: "Yapay zekâ ajanı için istemi kopyala",
+    agentPromptCopied: "Kopyalandı. Salt okunur tanı için yerel bir yapay zekâ ajanına (Claude Code, Codex…) yapıştırın.",
     openDataDir: "Veri dizinini aç",
     exit: "DBX'ten çık",
     confirmDelete: "Taşıma yedeği silinsin mi?",
@@ -11728,6 +11730,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Yedek dizini izinlerini kontrol edip yeniden deneyin.",
       genericAdvice: "Sorunu düzeltip yeniden deneyin.",
       keyProviderAdvice: "DBX'in kimlik bilgileri deposuna erişebildiğini kontrol edin. Sorun sürerse DBX_SECRET_KEY_FILE yapılandırın. Mevcut DBX anahtarını silmeyin.",
+      macKeychainAdvice:
+        "macOS: DBX'i kapatın, Terminal'de `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` komutunu çalıştırın ve Anahtar Zinciri erişimine izin verin. 43 karakterlik bir anahtar yazdırırsa ~/Library/Application Support/dbx/secret.key dosyasına (izin 600) kaydedip yeniden deneyin. Hata verirse tanılamayı dışa aktarıp GitHub'da bildirin. Anahtar Zinciri öğesini asla silmeyin.",
       backupAdvice: "Veri dizininin yazılabilir olduğunu ve yeterli alan bulunduğunu kontrol edin.",
       jsonAdvice: "Belirtilen dosyayı düzeltip yeniden deneyin.",
       verifyAdvice: "Doğrulama başarılı olana kadar yedeği saklayın.",

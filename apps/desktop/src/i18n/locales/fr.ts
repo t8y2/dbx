@@ -5058,7 +5058,7 @@ export default withEnglishFallback({
     skillsSelectedCount: "{count} compétences sélectionnées",
     unpinConversation: "Désépingler la conversation",
     x6aiDescription:
-      "x6.ai connecte Claude, GPT, Gemini, Grok et plus de 100 modèles grand public avec une seule clé API, avec un taux de cache garanti d'au moins 91 %. Le client se télécharge et se connecte en un clic, sans configuration ; l'abonnement démarre à 5 $/mois et prend en charge Alipay, Visa et Mastercard.\n🎁 Inscrivez-vous via ce lien pour obtenir des réductions de 20 % et des coupons de 10 %.",
+      "x6.ai connecte Claude, GPT, Gemini, Grok et plus de 100 modèles grand public avec une seule clé API, avec un taux de cache garanti d'au moins 91 %. Le client se télécharge et se connecte en un clic, sans configuration ; l'abonnement démarre à 5 $/mois et prend en charge Alipay, Visa et Mastercard.\n🎁 Inscrivez-vous via ce lien pour obtenir des réductions de 20 % et des coupons de 10 %. Envoyez \"dbx\" en message privé au service client pour obtenir 1 $.",
     x6aiSponsored: "Coupon de -20 %",
   },
   contextMenu: {
@@ -10900,6 +10900,11 @@ export default withEnglishFallback({
     shortcutViewTableDdl: "Afficher le DDL de la table",
     shortcutEditSidebarTableStructure: "Modifier la structure de la table",
     shortcutSendSelectionToAi: "Envoyer la sélection à l’IA",
+    sidebarTableDoubleClickAction: "Action du double-clic sur une table",
+    sidebarTableDoubleClickActionDescription: "Un simple clic localise l’onglet ouvert de la même table. Choisissez ce que fait un double-clic sur une table de la barre latérale. Ne s’applique qu’aux tables de la barre latérale.",
+    sidebarTableDoubleClickDefault: "Comportement par défaut (suivre le mode d’ouverture de la barre latérale et la réutilisation de l’onglet de données)",
+    sidebarTableDoubleClickNewTab: "Localiser au clic, ouvrir un nouvel onglet de données au double-clic",
+    sidebarTableDoubleClickStructure: "Localiser au clic, modifier la structure de la table au double-clic",
     shortcutToggleAiPanel: "Basculer le panneau IA",
     shortcutSqlIntentionActions: "Actions d’intention SQL (développer * / qualifier l’identifiant)",
     intentionExpandWildcard: "Développer * en liste de colonnes",
@@ -14269,6 +14274,8 @@ export default withEnglishFallback({
     launching: "Démarrage de DBX…",
     deleteBackup: "Supprimer la sauvegarde",
     exportDiagnostic: "Exporter les diagnostics expurgés",
+    copyAgentPrompt: "Copier le prompt pour un agent IA",
+    agentPromptCopied: "Copié. Collez-le dans un agent IA local (Claude Code, Codex…) pour un diagnostic en lecture seule.",
     openDataDir: "Ouvrir le répertoire de données",
     openBackupDir: "Ouvrir l'emplacement de la sauvegarde",
     exit: "Quitter DBX",
@@ -14280,6 +14287,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Vérifiez les permissions du répertoire de sauvegarde et réessayez de supprimer la sauvegarde. Vos données migrées sont prêtes à l'emploi.",
       genericAdvice: "Corrigez le problème ci-dessus et réessayez. Vos données d'origine sont toujours disponibles.",
       keyProviderAdvice: "Vérifiez que DBX peut accéder à son magasin d'identifiants. Si l'accès échoue toujours, configurez un DBX_SECRET_KEY_FILE persistant. Ne supprimez pas l'élément de clé DBX existant.",
+      macKeychainAdvice:
+        "macOS : quittez DBX, exécutez `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` dans le Terminal et autorisez l'accès au trousseau. Si une clé de 43 caractères s'affiche, enregistrez-la dans ~/Library/Application Support/dbx/secret.key (permission 600) puis réessayez. En cas d'erreur, exportez le diagnostic et signalez-le sur GitHub. Ne supprimez jamais l'élément du trousseau.",
       backupAdvice: "Vérifiez que le répertoire de données est accessible en écriture et dispose de suffisamment d'espace libre.",
       jsonAdvice: "Réparez le fichier JSON hérité signalé, puis réessayez la migration.",
       verifyAdvice: "Conservez la sauvegarde et réessayez. Ne supprimez pas les sauvegardes de migration tant que la vérification n'a pas réussi.",

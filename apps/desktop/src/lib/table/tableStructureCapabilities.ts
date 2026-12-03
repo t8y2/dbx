@@ -395,7 +395,7 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   doris: dorisCapabilities,
   starrocks: starrocksCapabilities,
   goldendb: mysqlCapabilities,
-  sundb: mysqlCapabilities,
+  sundb: { ...mysqlCapabilities, reorderColumn: false, indexType: false },
   oscar: damengCapabilities,
   databend: mysqlCapabilities,
   gbase: gbaseCapabilities,

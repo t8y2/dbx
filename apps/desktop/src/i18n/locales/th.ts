@@ -4668,7 +4668,8 @@ export default withEnglishFallback({
     hualongSponsored: "เครดิตฟรี $2",
     hualongDescription: "🐉 บริการ Model Relay จากแหล่งทางการสำหรับนักพัฒนาที่ใช้งาน AI จำนวนมาก! Codex และ Claude Series ของแท้ 100% พร้อมการเรียกเก็บเงินระดับ Token ที่ตรวจสอบได้ สัญญาองค์กร และใบแจ้งหนี้\n🎉สมัครด้วย Promo Code DBX&HUALONG รับเครดิตฟรี $2!",
     x6aiSponsored: "คูปองลด 20%",
-    x6aiDescription: "x6.ai เชื่อมต่อ Claude, GPT, Gemini, Grok และโมเดลยอดนิยมกว่า 100 รุ่น (รวมถึงโมเดลจีนชั้นนำ) ด้วยคีย์เดียว รับประกันอัตราแคชฮิตอย่างน้อย 91% ไคลเอนต์ดาวน์โหลดและเข้าสู่ระบบได้ในคลิกเดียวโดยไม่ต้องตั้งค่า สมาชิกราคาเริ่มต้น $5/เดือน รองรับ Alipay, Visa และ Mastercard\n🎁 ลงทะเบียนผ่านลิงก์นี้รับคูปองส่วนลด 20% และ 10%",
+    x6aiDescription:
+      'x6.ai เชื่อมต่อ Claude, GPT, Gemini, Grok และโมเดลยอดนิยมกว่า 100 รุ่น (รวมถึงโมเดลจีนชั้นนำ) ด้วยคีย์เดียว รับประกันอัตราแคชฮิตอย่างน้อย 91% ไคลเอนต์ดาวน์โหลดและเข้าสู่ระบบได้ในคลิกเดียวโดยไม่ต้องตั้งค่า สมาชิกราคาเริ่มต้น $5/เดือน รองรับ Alipay, Visa และ Mastercard\n🎁 ลงทะเบียนผ่านลิงก์นี้รับคูปองส่วนลด 20% และ 10% ส่งข้อความส่วนตัวถึงฝ่ายบริการลูกค้าว่า "dbx" เพื่อรับ $1',
     astraflowDescription: "AstraFlow by UCloud ให้เข้าถึงโมเดล AI กระแสหลักกว่า 200 รายการด้วย API Key เดียว และเข้ากันได้กับ OpenAI API\n🎁 เครดิตฟรี ¥50 [รับเลยตอนนี้](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "เครดิตฟรี ¥50",
     packyapiSponsored: "เครดิตฟรี $1",
@@ -15493,6 +15494,8 @@ export default withEnglishFallback({
     launching: "กำลังเริ่ม DBX…",
     deleteBackup: "ลบข้อมูลสำรอง",
     exportDiagnostic: "ส่งออก Diagnostics ที่ปกปิดข้อมูลแล้ว",
+    copyAgentPrompt: "คัดลอกพรอมต์สำหรับเอเจนต์ AI",
+    agentPromptCopied: "คัดลอกแล้ว นำไปวางในเอเจนต์ AI บนเครื่อง (Claude Code, Codex ฯลฯ) เพื่อตรวจสอบแบบอ่านอย่างเดียว",
     openDataDir: "เปิด Directory ข้อมูล",
     openBackupDir: "เปิดตำแหน่ง Backup",
     exit: "ออกจาก DBX",
@@ -15504,6 +15507,8 @@ export default withEnglishFallback({
       cleanupAdvice: "ตรวจสอบสิทธิ์ Directory Backup แล้วลองลบ Backup อีกครั้ง ข้อมูลที่ Migrate พร้อมใช้งานแล้ว",
       genericAdvice: "แก้ปัญหาด้านบนแล้วลองอีกครั้ง ข้อมูลเดิมยังใช้ได้",
       keyProviderAdvice: "ตรวจสอบว่า DBX เข้าถึง Credential Store ได้ หากยังล้มเหลว ให้กำหนด DBX_SECRET_KEY_FILE แบบถาวร อย่าลบ Key Item ของ DBX ที่มีอยู่",
+      macKeychainAdvice:
+        "macOS: ปิด DBX แล้วรัน `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` ใน Terminal และอนุญาตการเข้าถึง Keychain หากแสดงคีย์ 43 ตัวอักษร ให้บันทึกไว้ที่ ~/Library/Application Support/dbx/secret.key (สิทธิ์ 600) แล้วลองใหม่ หากแสดงข้อผิดพลาด ให้ส่งออกข้อมูลวินิจฉัยและรายงานบน GitHub ห้ามลบรายการใน Keychain เด็ดขาด",
       backupAdvice: "ตรวจสอบว่า Directory ข้อมูลเขียนได้และมีพื้นที่ว่างเพียงพอ",
       jsonAdvice: "ซ่อมไฟล์ JSON Legacy ที่รายงานแล้วลอง Migration อีกครั้ง",
       verifyAdvice: "เก็บ Backup ไว้แล้วลองอีกครั้ง อย่าลบ Backup ของ Migration จนกว่าการตรวจสอบจะสำเร็จ",

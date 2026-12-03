@@ -26,7 +26,8 @@ use crate::models::connection::DatabaseType;
 use crate::query::{
     await_stream_with_progress_timeout, canceled_error, close_manual_transaction_query_session, close_query_session,
     execute_in_manual_transaction_with_options, execute_sql_statement_with_options, operation_budget_for_pool_key,
-    ManualTransactionExecutionOptions, QueryExecutionOptions, StreamProgressClock, QUERY_CANCELED,
+    query_pool_database, wait_for_result_opt, ManualTransactionExecutionOptions, QueryExecutionOptions,
+    StreamProgressClock, QUERY_CANCELED,
 };
 use crate::query_result_sql::{
     build_query_pagination_execution_plan, has_top_level_top, top_level_rownum_row_count, top_level_top_row_count,
@@ -41,8 +42,8 @@ use crate::xlsx_export::{
 use mysql_async::prelude::Queryable;
 use serde_json::Value;
 use sqlparser::ast::{
-    Expr, GroupByExpr, ObjectName, ObjectNamePart, ObjectType, OrderByKind, SelectItem, Set, SetExpr, Statement,
-    TableFactor,
+    Expr, FunctionArg, FunctionArgExpr, FunctionArguments, GroupByExpr, ObjectName, ObjectNamePart, ObjectType,
+    OrderByKind, SelectItem, Set, SetExpr, Statement, TableFactor,
 };
 use sqlparser::dialect::{GenericDialect, MySqlDialect, PostgreSqlDialect};
 use sqlparser::parser::Parser;
@@ -290,41 +291,69 @@ fn safe_postgres_temp_setup_sql(setup_sql: &[String]) -> Option<Vec<String>> {
     Some(setup_sql.to_vec())
 }
 
-/// MySQL setup statements an export may replay: only `SET @user_var = <literal>`.
-///
-/// Exports run on a dedicated session, so user variables set earlier in the same batch
-/// (`SET @id = '123'; SELECT ... WHERE id = @id`) are NULL there and the export comes back
-/// empty (#13111). Literal user-variable assignments have no side effects and do not depend
-/// on the statements skipped around them, so they are the only ones replayed.
+/// Restore user variables from earlier in the batch when the export uses a separate
+/// session (#13111, #16046). Accept literals and the date conversions used to build
+/// timestamp filters, without replaying expressions that read data or other variables.
 fn mysql_user_variable_setup_sql(setup_sql: &[String]) -> Vec<String> {
     let is_user_variable = |name: &ObjectName| {
         let name = name.to_string();
         name.starts_with('@') && !name.starts_with("@@")
     };
-    let is_literal = |expr: &Expr| match expr {
-        Expr::Value(_) => true,
-        Expr::UnaryOp { expr, .. } => matches!(expr.as_ref(), Expr::Value(_)),
-        _ => false,
-    };
     let dialect = MySqlDialect {};
     setup_sql
         .iter()
         .filter(|sql| {
+            if crate::query_execution_sql::has_dialect_specific_write(sql, DatabaseType::Mysql) {
+                return false;
+            }
             let Ok(statements) = Parser::parse_sql(&dialect, sql) else {
                 return false;
             };
             match statements.as_slice() {
                 [Statement::Set(Set::SingleAssignment { scope: None, hivevar: false, variable, values })] => {
-                    is_user_variable(variable) && values.len() == 1 && is_literal(&values[0])
+                    is_user_variable(variable) && values.len() == 1 && mysql_user_variable_setup_value(&values[0])
                 }
                 [Statement::Set(Set::MultipleAssignments { assignments })] => assignments.iter().all(|assignment| {
-                    assignment.scope.is_none() && is_user_variable(&assignment.name) && is_literal(&assignment.value)
+                    assignment.scope.is_none()
+                        && is_user_variable(&assignment.name)
+                        && mysql_user_variable_setup_value(&assignment.value)
                 }),
                 _ => false,
             }
         })
         .cloned()
         .collect()
+}
+
+fn mysql_user_variable_setup_value(expr: &Expr) -> bool {
+    match expr {
+        Expr::Value(_) => true,
+        Expr::UnaryOp { expr, .. } => matches!(expr.as_ref(), Expr::Value(_)),
+        Expr::Nested(expr) => mysql_user_variable_setup_value(expr),
+        Expr::Function(function) => {
+            let arity = match function.name.to_string().to_ascii_lowercase().as_str() {
+                "unix_timestamp" => 1,
+                "str_to_date" => 2,
+                _ => return false,
+            };
+            let FunctionArguments::List(args) = &function.args else {
+                return false;
+            };
+            !function.uses_odbc_syntax
+                && function.parameters == FunctionArguments::None
+                && function.filter.is_none()
+                && function.null_treatment.is_none()
+                && function.over.is_none()
+                && function.within_group.is_empty()
+                && args.duplicate_treatment.is_none()
+                && args.clauses.is_empty()
+                && args.args.len() == arity
+                && args.args.iter().all(|arg| {
+                    matches!(arg, FunctionArg::Unnamed(FunctionArgExpr::Expr(expr)) if mysql_user_variable_setup_value(expr))
+                })
+        }
+        _ => false,
+    }
 }
 
 fn split_excel_cell_text(value: &str) -> Vec<String> {
@@ -1156,7 +1185,7 @@ pub async fn export_query_result_with_cleanup(
                 &request.database,
                 &session_id,
                 request.client_session_id.as_deref(),
-                None,
+                request.catalog.as_deref(),
             )
             .await
             .map(|_| ()),
@@ -1166,8 +1195,7 @@ pub async fn export_query_result_with_cleanup(
         }
     }
     if let Some(client_session_id) = request.client_session_id.as_deref() {
-        let database = request.database.trim();
-        let database = if database.is_empty() { None } else { Some(database) };
+        let database = query_pool_database(request.database.trim(), request.catalog.as_deref());
         if report_completion {
             let pool_close = state
                 .close_client_session_pool_with_completion(&request.connection_id, database, client_session_id)
@@ -1679,18 +1707,10 @@ async fn try_export_postgres_query_result_stream(
         return Ok(false);
     }
 
-    let database = request.database.trim();
-    let pool_key = if database.is_empty() {
-        state.get_or_create_pool_for_session(&request.connection_id, None, request.client_session_id.as_deref()).await?
-    } else {
-        state
-            .get_or_create_pool_for_session(
-                &request.connection_id,
-                Some(database),
-                request.client_session_id.as_deref(),
-            )
-            .await?
-    };
+    let database = query_pool_database(request.database.trim(), request.catalog.as_deref());
+    let pool_key = state
+        .get_or_create_pool_for_session(&request.connection_id, database, request.client_session_id.as_deref())
+        .await?;
     let pool_handle = state.pool_handle(&pool_key).await;
     let Some(pool) = pool_handle.as_ref().and_then(|pool| match pool {
         PoolKind::Postgres(pool) => Some(pool.clone()),
@@ -1878,9 +1898,11 @@ async fn try_export_mysql_query_result_stream(
     }
 
     let database = request.database.trim();
-    let database_scope = (!database.is_empty()).then_some(database);
+    let catalog = request.catalog.as_deref();
+    let database_scope = query_pool_database(database, catalog);
     let source = if let Some(session_id) = source_client_session_id.filter(|id| {
         !id.trim().is_empty()
+            && catalog.is_none()
             && request.database_type == DatabaseType::Mysql
             && crate::sql_risk::prove_read_only_for_database(&request.sql, DatabaseType::Mysql)
                 == crate::sql_risk::ReadProof::ProvenReadOnly
@@ -1925,12 +1947,16 @@ async fn try_export_mysql_query_result_stream(
     state.touch_pool_activity(&pool_key).await;
     let _activity_touch = state.pool_activity_touch(&pool_key);
 
-    let mysql_dialect = {
+    let (mysql_dialect, catalog_dialect) = {
         let configs = state.configs.read().await;
         configs
             .get(&request.connection_id)
             .map(|config| {
-                crate::db::mysql::MySqlQueryDialect::for_connection(config.db_type, config.driver_profile.as_deref())
+                let profile = config.driver_profile.as_deref();
+                (
+                    crate::db::mysql::MySqlQueryDialect::for_connection(config.db_type, profile),
+                    crate::db::mysql::mysql_catalog_dialect(config.db_type, profile),
+                )
             })
             .unwrap_or_default()
     };
@@ -1976,6 +2002,31 @@ async fn try_export_mysql_query_result_stream(
             return Err("MYSQL_CLIENT_SESSION_LOST: The source MySQL session is no longer available for export.".into());
         }
     } else {
+        if let Some(catalog) = catalog {
+            // The database name may exist only in this catalog. Select the catalog first, as in normal queries.
+            let context_result = wait_for_result_opt(
+                cancel_token.clone(),
+                operation_budget.query_timeout,
+                crate::db::mysql::apply_catalog_database_context(&mut conn, catalog_dialect, Some(catalog), database),
+            )
+            .await;
+            if let Err(error) = context_result {
+                if stream_export_was_cancelled(
+                    &error,
+                    cancel_token.as_ref().is_some_and(|token| token.is_cancelled()),
+                    is_export_cancelled(&request.export_id).await,
+                ) {
+                    on_progress(progress(
+                        request,
+                        rows_exported,
+                        ExportStatus::Cancelled,
+                        Some("Export cancelled".to_string()),
+                    ));
+                    return Ok(true);
+                }
+                return Err(error);
+            }
+        }
         for setup in mysql_user_variable_setup_sql(&request.setup_sql) {
             conn.query_drop(setup)
                 .await
@@ -3011,20 +3062,26 @@ mod tests {
     }
 
     #[test]
-    fn mysql_setup_replays_only_literal_user_variable_assignments() {
+    fn mysql_setup_replays_only_supported_user_variable_assignments() {
+        let start = "SET @start_time = UNIX_TIMESTAMP(STR_TO_DATE('2026-11-01', '%Y-%m-%d'))";
+        let end = "SET @end_time = unix_timestamp(str_to_date('2026-12-01', '%Y-%m-%d'))";
         let setup = vec![
             "SET @ID = '123'".to_string(),
             "SET @a = 1, @b = -2".to_string(),
+            start.to_string(),
+            end.to_string(),
             "UPDATE orders SET status = 'x'".to_string(),
             "SET @@session.sql_mode = ''".to_string(),
             "SET SESSION wait_timeout = 10".to_string(),
             "SET @n = (SELECT COUNT(*) FROM orders)".to_string(),
-            "SET @f = my_function()".to_string(),
+            "SET @n = UNIX_TIMESTAMP((SELECT MAX(ts) FROM orders))".to_string(),
+            "SET @n = UNIX_TIMESTAMP(@other)".to_string(),
+            "SET @n = UNIX_TIMESTAMP()".to_string(),
+            "SET @n = UNIX_TIMESTAMP(my_function())".to_string(),
+            "SET @n = app.UNIX_TIMESTAMP('2026-11-01')".to_string(),
+            "SET @n = 1 /*! + SLEEP(1) */".to_string(),
         ];
-        assert_eq!(
-            mysql_user_variable_setup_sql(&setup),
-            vec!["SET @ID = '123'".to_string(), "SET @a = 1, @b = -2".to_string()]
-        );
+        assert_eq!(mysql_user_variable_setup_sql(&setup), ["SET @ID = '123'", "SET @a = 1, @b = -2", start, end]);
         assert!(mysql_user_variable_setup_sql(&[]).is_empty());
     }
 

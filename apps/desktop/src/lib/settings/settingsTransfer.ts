@@ -7,6 +7,7 @@ import { EDITOR_MAX_FONT_SIZE, EDITOR_MIN_FONT_SIZE } from "@/lib/editor/editorZ
 import { DATA_GRID_TYPE_COLOR_KEYS, DATA_GRID_TYPE_COLOR_SCHEME_AUTO_ID } from "@/lib/dataGrid/dataGridTypeColorScheme";
 import { SHORTCUT_DEFINITIONS } from "@/lib/editor/shortcutRegistry";
 import { DEFAULT_SQL_FORMATTER_RULE_SETTINGS, DEFAULT_SQL_FORMATTER_SETTINGS, isCompleteSqlFormatterSettings, type SqlFormatterOptionSettings, type SqlFormatterRuleSettings } from "@/lib/sql/sqlFormatterConfig";
+import { normalizePreferredTableAlias } from "@/lib/sql/sqlIdentifier";
 import { SQL_VARIABLE_SYNTAX_KEYS } from "@/lib/sql/sqlVariableSyntax";
 
 /**
@@ -166,8 +167,10 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "showInsertValueHints",
     "showConnectionGroupPath",
     "autoAliasTables",
+    "preferredTableAlias",
     "qualifyColumnCompletions",
     "batchColumnSelectionIncludeComments",
+    "batchColumnSelectionEnabled",
     "tableCompletionSchemaQualification",
     "insertSpaceAfterCompletion",
     "sqlServerSpaceConfirmsCompletion",
@@ -229,7 +232,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarPinDefaultDatabase",
     "sidebarBrowseObjectsOnDatabaseActivation",
     "sidebarAutoExpandOnDatabaseActivation",
-    "sidebarTableClickNavigation",
+    "sidebarTableDoubleClickAction",
     "openTabsRestoreMode",
     "autoReloadRestoredDataTabsOnOpen",
     "disconnectTabHandlingMode",
@@ -303,6 +306,8 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "regexMaxMatchCount",
     "autoCalculateTotalRows",
     "modelGenerationTemplates",
+    "hideCommonColumns",
+    "hiddenCommonColumnNames",
     "tableColumnTemplateFields",
     "redisKeyTemplates",
     "redisDatabaseDisplayLimit",
@@ -324,6 +329,9 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "globalDateTimeImportFormat",
     "globalConnectTimeoutSecs",
     "globalQueryTimeoutSecs",
+    "globalWriteTimeoutSecs",
+    "globalIdleDisconnectSecs",
+    "globalKeepaliveIntervalSecs",
   ],
   shortcuts: ["shortcuts", "sqlShortcuts"],
   snippets: ["snippets", "snippetTriggerKey"],
@@ -404,7 +412,6 @@ const EXPECTED_JSON_KINDS = new Map<string, string>(EDITOR_SETTINGS_DRAFT_KEYS.m
  * enum or a non-boolean flag refuses the whole file instead.
  */
 const PASS_THROUGH_BOOLEAN_KEYS = [
-  "sidebarTableClickNavigation",
   "wordWrap",
   "showWhitespace",
   "showExecutionTargetPicker",
@@ -683,6 +690,7 @@ const NESTED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (value: un
  * inside `customThemes`).
  */
 const RAW_STRUCTURED_FIELD_VALIDATORS: Partial<Record<EditorSettingsDraftKey, (value: unknown) => boolean>> = {
+  preferredTableAlias: (value) => typeof value === "string" && (!value.trim() || !!normalizePreferredTableAlias(value)),
   customThemes: (value) => isArrayOfShape(value, isCustomThemeItem),
   dataGridTypeColorSchemes: (value) => isArrayOfShape(value, isDataGridTypeColorSchemeItem),
   tableColumnTemplateFields: isStringArray,
@@ -789,6 +797,12 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
   if (isPlainObject(editor) && !("dataGridKeepFilterEditorExpanded" in editor) && typeof editor.dataGridAutoHideFilterBuilder === "boolean") {
     editor.dataGridKeepFilterEditorExpanded = !editor.dataGridAutoHideFilterBuilder;
   }
+  // The sidebar table double-click preference used to be the boolean
+  // `sidebarTableClickNavigation` (true = 单击定位/双击新开). Translate it before
+  // the strict whitelist so exports from older builds keep importing.
+  if (isPlainObject(editor) && !("sidebarTableDoubleClickAction" in editor) && typeof editor.sidebarTableClickNavigation === "boolean") {
+    editor.sidebarTableDoubleClickAction = editor.sidebarTableClickNavigation ? "new-tab" : "default";
+  }
 
   const editorObject = isPlainObject(editor) ? editor : {};
   const presentKeys = EDITOR_SETTINGS_DRAFT_KEYS.filter((key) => key in editorObject);
@@ -802,7 +816,7 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
   const invalidKeys: string[] = [];
   for (const key of presentKeys) {
     const raw = editorObject[key];
-    if (jsonKindOf(raw) !== EXPECTED_JSON_KINDS.get(key)) {
+    if (key === "hiddenCommonColumnNames" ? raw !== null && !isStringArray(raw) : jsonKindOf(raw) !== EXPECTED_JSON_KINDS.get(key)) {
       invalidKeys.push(key);
       continue;
     }
@@ -841,6 +855,10 @@ export function parseSettingsTransferFile(text: string, options: SettingsTransfe
     }
     if (key === "toolbarItemOrder") {
       imported[key] = normalizeImportedToolbarItemOrder(raw) as never;
+      continue;
+    }
+    if (key === "hiddenCommonColumnNames" && raw === null) {
+      imported.hiddenCommonColumnNames = null;
       continue;
     }
     if (typeof raw === "boolean" || typeof raw === "number" || typeof raw === "string") {

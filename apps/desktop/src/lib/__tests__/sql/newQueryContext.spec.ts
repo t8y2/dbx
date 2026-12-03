@@ -298,26 +298,20 @@ describe("buildSelectAllSql", () => {
     expect(buildSelectAllSql("jdbc", { schema: "APP", tableName: "USERS" }, '"', "phoenix")).toBe('SELECT * FROM "USERS"');
   });
 
-  it("scopes InfluxDB 1.x / 2.x prefill to a rolling InfluxQL window", () => {
-    // Without a time predicate the InfluxQL query would scan every shard
-    // for the measurement before LIMIT clips the tail; the 5-minute
-    // window matches the sidebar quick-open default so users can run
-    // the prefill safely.
-    expect(buildSelectAllSql("influxdb", { tableName: "cpu" })).toBe('SELECT * FROM "cpu" WHERE time > now() - 5m ORDER BY time DESC LIMIT 100');
-  });
-
-  it("scopes InfluxDB 3.x prefill to a rolling DataFusion INTERVAL window", () => {
-    // v3 goes through DataFusion SQL and needs an ANSI INTERVAL literal
-    // rather than the InfluxQL Go-duration form used by v1 / v2.
-    expect(buildSelectAllSql("influxdb3", { tableName: "cpu" })).toBe(`SELECT * FROM "cpu" WHERE time > now() - INTERVAL '5 minutes' ORDER BY time DESC LIMIT 100`);
+  it("prefills InfluxDB without a hidden time window", () => {
+    // A prefill that claims `SELECT *` must not silently filter out rows
+    // older than five minutes; users add their own `time` predicate when
+    // they want a narrower scan.
+    expect(buildSelectAllSql("influxdb", { tableName: "cpu" })).toBe('SELECT * FROM "cpu"');
+    expect(buildSelectAllSql("influxdb3", { tableName: "cpu" })).toBe('SELECT * FROM "cpu"');
   });
 
   it("honors lower keywordCase for new-query SQL prefill (#12933)", () => {
     expect(buildSelectAllSql("postgres", { schema: "public", tableName: "users" }, undefined, undefined, false, true, "lower")).toBe('select * from "users"');
     expect(buildSelectAllSql("postgres", { schema: "public", tableName: "users" }, undefined, undefined, false, true, "upper")).toBe('SELECT * FROM "users"');
     expect(buildSelectAllSql("postgres", { schema: "public", tableName: "users" }, undefined, undefined, false, true, "preserve")).toBe('SELECT * FROM "users"');
-    expect(buildSelectAllSql("influxdb", { tableName: "cpu" }, undefined, undefined, false, true, "lower")).toBe('select * from "cpu" where time > now() - 5m order by time desc limit 100');
-    expect(buildSelectAllSql("influxdb3", { tableName: "cpu" }, undefined, undefined, false, true, "lower")).toBe(`select * from "cpu" where time > now() - interval '5 minutes' order by time desc limit 100`);
+    expect(buildSelectAllSql("influxdb", { tableName: "cpu" }, undefined, undefined, false, true, "lower")).toBe('select * from "cpu"');
+    expect(buildSelectAllSql("influxdb3", { tableName: "cpu" }, undefined, undefined, false, true, "lower")).toBe('select * from "cpu"');
   });
 
   it("bracket-quotes a SQL Server table", () => {

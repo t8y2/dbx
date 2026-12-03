@@ -126,6 +126,8 @@ function mountBar(
             closeOtherTabs: "Close other tabs",
             closeLeftTabs: "Close left tabs",
             closeRightTabs: "Close right tabs",
+            closeTabsAbove: "Close tabs above",
+            closeTabsBelow: "Close tabs below",
             closeAllTabs: "Close all tabs",
             saveAllTabs: "Save all tabs",
             pinTab: "Pin",
@@ -932,6 +934,22 @@ describe("EditorGroupTabBar behavior", () => {
     tabPill(host, secondId).querySelector<HTMLButtonElement>("button[aria-label='Close']")!.click();
     await settle();
     expect(store.tabs.some((tab) => tab.id === secondId)).toBe(false);
+
+    app.unmount();
+    host.remove();
+  });
+
+  it.each(["left", "right"] as const)("uses above/below wording for batch close with the tab strip on the %s (#16111)", async (placement) => {
+    const store = useQueryStore();
+    useSettingsStore().editorSettings.tabPlacement = placement;
+    const firstId = store.createTab("pg-1", "app", "Query 1", "query");
+    const secondId = store.createTab("pg-1", "app", "Query 2", "query");
+    const { app, host } = mountBar(store.groups[0].id, [firstId, secondId], firstId, pinia);
+    await settle();
+
+    const items = (tabPill(host, secondId).closest(".ctx-menu-stub") as any).__ctxMenuItems;
+    const batchClose = items.find((item: any) => item.label === "Close multiple tabs");
+    expect(batchClose.children.filter((item: any) => item.visible !== false).map((item: any) => item.label)).toEqual(["Close other tabs", "Close tabs above", "Close tabs below", "Close all tabs"]);
 
     app.unmount();
     host.remove();

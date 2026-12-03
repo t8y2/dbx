@@ -1069,6 +1069,7 @@ defineExpose({ focusSearch, refresh });
       :columns="tableStructureColumns"
       :loading="tableStructureLoading"
       :error="tableStructureError"
+      :database-type="connection.db_type"
       :insert-enabled="false"
       @close="closeTableStructurePeek"
     />

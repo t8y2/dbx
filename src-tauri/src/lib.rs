@@ -987,6 +987,7 @@ enum LocaleFamily {
     Spanish,
     Indonesian,
     Italian,
+    French,
     Portuguese,
     Polish,
     Russian,
@@ -1024,6 +1025,8 @@ fn locale_family(locale: &str) -> LocaleFamily {
         LocaleFamily::Turkish
     } else if is_language("it") {
         LocaleFamily::Italian
+    } else if is_language("fr") {
+        LocaleFamily::French
     } else if is_language("pt") {
         LocaleFamily::Portuguese
     } else if is_language("pl") {
@@ -1046,6 +1049,7 @@ fn tray_menu_labels_for_locale(locale: &str) -> (&'static str, &'static str) {
         LocaleFamily::Spanish => ("Mostrar DBX", "Salir de DBX"),
         LocaleFamily::Indonesian => ("Tampilkan DBX", "Keluar dari DBX"),
         LocaleFamily::Italian => ("Mostra DBX", "Esci da DBX"),
+        LocaleFamily::French => ("Afficher DBX", "Quitter DBX"),
         LocaleFamily::Turkish => ("DBX'i Göster", "DBX'ten Çık"),
         LocaleFamily::Portuguese => ("Mostrar DBX", "Sair do DBX"),
         LocaleFamily::Russian => ("Показать DBX", "Выйти из DBX"),
@@ -1067,6 +1071,7 @@ fn app_menu_copy_support_info_label(locale: &str) -> &'static str {
         LocaleFamily::Spanish => "Copiar información",
         LocaleFamily::Indonesian => "Salin Info Dukungan",
         LocaleFamily::Italian => "Copia informazioni",
+        LocaleFamily::French => "Copier les infos de support",
         LocaleFamily::Turkish => "Destek bilgilerini kopyala",
         LocaleFamily::Portuguese => "Copiar informações",
         LocaleFamily::Russian => "Копировать сведения о поддержке",
@@ -1087,6 +1092,7 @@ fn app_menu_close_tab_label(locale: &str) -> &'static str {
         LocaleFamily::Spanish => "Cerrar pestaña",
         LocaleFamily::Indonesian => "Tutup Tab",
         LocaleFamily::Italian => "Chiudi scheda",
+        LocaleFamily::French => "Fermer l’onglet",
         LocaleFamily::Turkish => "Sekmeyi kapat",
         LocaleFamily::Portuguese => "Fechar aba",
         LocaleFamily::Russian => "Закрыть вкладку",
@@ -1106,6 +1112,7 @@ fn app_menu_quit_label(locale: &str, app_name: &str) -> String {
         LocaleFamily::Spanish => format!("Salir de {app_name}"),
         LocaleFamily::Indonesian => format!("Keluar dari {app_name}"),
         LocaleFamily::Italian => format!("Esci da {app_name}"),
+        LocaleFamily::French => format!("Quitter {app_name}"),
         LocaleFamily::Turkish => format!("{app_name} Uygulamasından Çık"),
         LocaleFamily::Portuguese => format!("Sair do {app_name}"),
         LocaleFamily::Russian => format!("Выйти из {app_name}"),
@@ -1210,27 +1217,39 @@ fn apply_macos_app_icon_theme(
         let app_bundle_path = NSBundle::mainBundle().bundlePath();
         let data = NSData::with_bytes(icon_bytes);
         if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
-            unsafe { application.setApplicationIconImage(Some(&icon)) };
-
-            // NSApplication only changes the icon for this process lifetime.
-            // Persist the selected icon on the app bundle so Finder and the
-            // Dock keep showing it after DBX exits. A nil image removes the
-            // custom icon and restores the bundle's packaged default.
-            if persist_bundle_icon {
+            // Persist the selection for Finder and the Dock after DBX exits.
+            // A nil image removes the custom icon from the app bundle.
+            let restored_bundle_default = if persist_bundle_icon
+                && app_bundle_path.hasSuffix(&NSString::from_str(".app"))
+            {
                 let persistent_icon = match icon_theme {
                     DesktopIconTheme::Default => None,
                     DesktopIconTheme::Black => Some(&*icon),
                 };
-                if app_bundle_path.hasSuffix(&NSString::from_str(".app"))
-                    && !workspace.setIcon_forFile_options(
+                let has_custom_icon =
+                    std::path::Path::new(&app_bundle_path.to_string()).join("Icon\r").try_exists().unwrap_or(true);
+                if persistent_icon.is_none() && !has_custom_icon {
+                    true
+                } else {
+                    let updated = workspace.setIcon_forFile_options(
                         persistent_icon,
                         &app_bundle_path,
                         NSWorkspaceIconCreationOptions::empty(),
-                    )
-                {
-                    log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
+                    );
+                    if !updated {
+                        log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
+                    }
+                    updated && persistent_icon.is_none()
                 }
-            }
+            } else {
+                false
+            };
+
+            // Resetting the runtime override lets AppKit use the bundled
+            // default at its native Dock scale. Keep an explicit image for
+            // custom icons, unbundled builds, and failed bundle updates.
+            let runtime_icon = (!restored_bundle_default).then_some(&*icon);
+            unsafe { application.setApplicationIconImage(runtime_icon) };
         } else {
             log::warn!("Failed to decode the selected macOS application icon");
         }
@@ -1553,6 +1572,7 @@ mod tests {
         assert_eq!(tray_menu_labels_for_locale("es-ES"), ("Mostrar DBX", "Salir de DBX"));
         assert_eq!(tray_menu_labels_for_locale("id-ID"), ("Tampilkan DBX", "Keluar dari DBX"));
         assert_eq!(tray_menu_labels_for_locale("it-IT"), ("Mostra DBX", "Esci da DBX"));
+        assert_eq!(tray_menu_labels_for_locale("fr-FR"), ("Afficher DBX", "Quitter DBX"));
         assert_eq!(tray_menu_labels_for_locale("pt-BR"), ("Mostrar DBX", "Sair do DBX"));
         assert_eq!(tray_menu_labels_for_locale("tr-TR"), ("DBX'i Göster", "DBX'ten Çık"));
         assert_eq!(tray_menu_labels_for_locale("ru-RU"), ("Показать DBX", "Выйти из DBX"));
@@ -1574,6 +1594,7 @@ mod tests {
         assert_eq!(app_menu_quit_label("ko-KR", "DBX"), "DBX 종료");
         assert_eq!(app_menu_quit_label("tr-TR", "DBX"), "DBX Uygulamasından Çık");
         assert_eq!(app_menu_quit_label("ru-RU", "DBX"), "Выйти из DBX");
+        assert_eq!(app_menu_quit_label("fr-FR", "DBX"), "Quitter DBX");
         assert_eq!(app_menu_quit_label("az-AZ", "DBX"), "DBX-dən çıx");
         assert_eq!(app_menu_quit_label("id-ID", "DBX"), "Keluar dari DBX");
         assert_eq!(app_menu_quit_label("en-US", "DBX"), "Quit DBX");
@@ -1584,12 +1605,14 @@ mod tests {
         assert_eq!(app_menu_copy_support_info_label("ko-KR"), "지원 정보 복사");
         assert_eq!(app_menu_copy_support_info_label("tr-TR"), "Destek bilgilerini kopyala");
         assert_eq!(app_menu_copy_support_info_label("ru-RU"), "Копировать сведения о поддержке");
+        assert_eq!(app_menu_copy_support_info_label("fr-FR"), "Copier les infos de support");
         assert_eq!(app_menu_copy_support_info_label("az-AZ"), "Dəstək məlumatlarını kopyala");
         assert_eq!(app_menu_copy_support_info_label("id-ID"), "Salin Info Dukungan");
         assert_eq!(app_menu_copy_support_info_label("en-US"), "Copy Support Info");
         assert_eq!(app_menu_close_tab_label("zh-CN"), "关闭标签页");
         assert_eq!(app_menu_close_tab_label("zh-TW"), "關閉分頁");
         assert_eq!(app_menu_close_tab_label("ja-JP"), "タブを閉じる");
+        assert_eq!(app_menu_close_tab_label("fr-FR"), "Fermer l’onglet");
         assert_eq!(app_menu_close_tab_label("th-TH"), "ปิดแท็บ");
         assert_eq!(app_menu_close_tab_label("en-US"), "Close Tab");
     }
@@ -2689,6 +2712,8 @@ pub fn run() {
             commands::app_settings::delete_detached_tab_handoff,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,
+            commands::app_settings::load_sql_document_bookmarks,
+            commands::app_settings::save_sql_document_bookmarks,
             commands::app_settings::save_saved_sql_editor_positions,
             commands::app_settings::load_transfer_task_library,
             commands::app_settings::save_transfer_task_library,
@@ -2997,6 +3022,11 @@ pub fn run() {
             commands::mongodb_dump::inspect_mongodb_database_dump,
             commands::mongodb_dump::prepare_mongodb_restore_source,
             commands::mongodb_dump::release_mongodb_restore_source,
+            commands::oracle_datapump::start_oracle_datapump,
+            commands::oracle_datapump::cancel_oracle_datapump,
+            commands::oracle_datapump::list_oracle_datapump_directories,
+            commands::oracle_datapump::create_oracle_datapump_directory,
+            commands::oracle_datapump::drop_oracle_datapump_directory,
             commands::mongodb_dump::dump_mongodb_database,
             commands::mongodb_dump::restore_mongodb_database,
             commands::mongodb_dump::cancel_mongodb_database_dump,
@@ -3134,6 +3164,7 @@ pub fn run() {
             commands::mongo_cmd::mongo_list_collections,
             commands::vector_cmd::vector_collection_detail,
             commands::mongo_cmd::mongo_create_database,
+            commands::mongo_cmd::mongo_create_collection,
             commands::mongo_cmd::mongo_drop_database,
             commands::mongo_cmd::mongo_drop_collection,
             commands::vector_cmd::vector_drop_database,

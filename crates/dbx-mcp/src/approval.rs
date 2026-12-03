@@ -20,6 +20,8 @@ pub enum ToolApprovalKind {
     RedisCommand,
     /// A MongoDB command requiring Full access.
     MongoCommand,
+    /// A RabbitMQ peek that can affect message delivery state.
+    RabbitMqPeek,
     /// A product-provider tool declared `full` (Nacos config delete, …).
     ProductTool,
     /// A destructive host operation such as removing a connection.

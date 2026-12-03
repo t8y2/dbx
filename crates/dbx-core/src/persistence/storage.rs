@@ -6241,6 +6241,33 @@ impl Storage {
         self.load_app_state_value(APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY).await
     }
 
+    /// Keep closed documents independently of the current workspace snapshot.
+    /// One row per document also avoids lost updates between unrelated windows.
+    pub async fn save_sql_document_bookmarks(
+        &self,
+        document_key: &str,
+        bookmarks: &serde_json::Value,
+    ) -> Result<(), String> {
+        let key = format!("sql_document_bookmarks:{document_key}");
+        let value_json = serde_json::to_string(bookmarks).map_err(|e| e.to_string())?;
+        self.with_conn(move |conn| {
+            conn.execute(
+                "INSERT INTO app_state (key, value_json) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+                 WHERE COALESCE(json_extract(excluded.value_json, '$.updatedAt'), 0)
+                    >= COALESCE(json_extract(app_state.value_json, '$.updatedAt'), 0)",
+                params![key, value_json],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn load_sql_document_bookmarks(&self, document_key: &str) -> Result<Option<serde_json::Value>, String> {
+        self.load_app_state_value(&format!("sql_document_bookmarks:{document_key}")).await
+    }
+
     /// Persist the saved data-transfer task library (folders + task configs) as
     /// one JSON document, mirroring the editor-settings app-state pattern.
     pub async fn save_transfer_task_library(&self, library: &serde_json::Value) -> Result<(), String> {

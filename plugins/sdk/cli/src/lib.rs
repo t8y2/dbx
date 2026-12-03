@@ -267,6 +267,8 @@ impl Drop for CleanupDirectory {
 }
 
 const SHARED_TEMPLATES: &[TemplateFile] = &[
+    TemplateFile { path: ".gitattributes", content: include_str!("../templates/common/gitattributes") },
+    TemplateFile { path: ".dbx-store.json", content: include_str!("../templates/common/dbx-store.json") },
     TemplateFile { path: ".gitignore", content: include_str!("../templates/common/gitignore") },
     TemplateFile { path: "assets/plugin.svg", content: include_str!("../templates/common/assets/plugin.svg") },
 ];
@@ -955,7 +957,17 @@ pub fn package_project(options: &PackageOptions) -> Result<(PathBuf, PathBuf), S
     let package_path = output_directory.join(&package_name);
     let metadata_path = output_directory.join(package_name.replace(".dbxp", ".artifact.json"));
     let artifact_url = options.artifact_url.clone().unwrap_or(package_name);
-    let packager_arguments = vec![
+    for warning in native_dialog_warnings(stage.path()) {
+        println!("{} {warning}", styled_stdout("Warning:", ANSI_WARNING));
+    }
+    let source = source_revision(&project);
+    if source.as_ref().is_some_and(|source| source.dirty) {
+        println!(
+            "{} the git working tree has uncommitted or untracked changes; the artifact metadata records source.dirty=true",
+            styled_stdout("Warning:", ANSI_WARNING)
+        );
+    }
+    let mut packager_arguments = vec![
         stage.path().to_string_lossy().into_owned(),
         package_path.to_string_lossy().into_owned(),
         "--artifact-metadata".to_string(),
@@ -965,6 +977,12 @@ pub fn package_project(options: &PackageOptions) -> Result<(PathBuf, PathBuf), S
         "--artifact-url".to_string(),
         artifact_url,
     ];
+    if let Some(source) = &source {
+        packager_arguments.extend(["--source-revision".to_string(), source.commit.clone()]);
+        if source.dirty {
+            packager_arguments.push("--source-dirty".to_string());
+        }
+    }
     println!("{} {}", styled_stdout("Packaging:", ANSI_PROMPT), package_path.display());
     dbx_plugin_packager::run_cli_silent(packager_arguments)?;
     println!("{} Built {}", styled_stdout("Success:", ANSI_SUCCESS), package_path.display());
@@ -1244,6 +1262,273 @@ fn copy_path(source: &Path, destination: &Path) -> Result<(), String> {
         copy_path(&entry.path(), &destination.join(entry.file_name()))?;
     }
     Ok(())
+}
+
+const NATIVE_DIALOG_WARNING: &str = "DBX renders plugin UIs in a sandboxed iframe where alert(), confirm() and prompt() never show a dialog; use an in-page dialog instead";
+/// Files larger than this are skipped by the native dialog scan.
+const MAX_SCANNED_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+struct SourceRevision {
+    commit: String,
+    dirty: bool,
+}
+
+/// Git provenance of the packaged sources. Projects that are not inside a git
+/// working tree (exports, other version control systems) record none.
+fn source_revision(project: &Path) -> Option<SourceRevision> {
+    let git =
+        |arguments: &[&str]| Command::new("git").current_dir(project).args(arguments).stdin(Stdio::null()).output();
+    let head = git(&["rev-parse", "--verify", "HEAD"]).ok()?;
+    if !head.status.success() {
+        return None;
+    }
+    let commit = String::from_utf8(head.stdout).ok()?;
+    let commit = commit.trim().to_ascii_lowercase();
+    let hexdigest = commit.len() == 40 || commit.len() == 64;
+    if !hexdigest || !commit.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let status = git(&["status", "--porcelain"]).ok()?;
+    let dirty = status.status.success() && status.stdout.iter().any(|byte| !byte.is_ascii_whitespace());
+    Some(SourceRevision { commit, dirty })
+}
+
+/// Human-readable warnings for native dialog calls in the staged UI. The host
+/// sandbox has no `allow-modals`, so these calls silently do nothing there.
+fn native_dialog_warnings(stage: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    collect_script_files(stage, &mut files);
+    let mut warnings = Vec::new();
+    for file in files {
+        let Ok(metadata) = fs::metadata(&file) else { continue };
+        if metadata.len() > MAX_SCANNED_FILE_BYTES {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&file) else { continue };
+        let html = matches!(file.extension().and_then(OsStr::to_str), Some("html" | "htm"));
+        let calls = find_native_dialog_calls(&blank_non_code(&content, html));
+        if calls.is_empty() {
+            continue;
+        }
+        let relative = file.strip_prefix(stage).unwrap_or(&file).to_string_lossy().replace('\\', "/");
+        let shown = calls
+            .iter()
+            .take(5)
+            .map(|call| format!("{}() on line {}", call.name, call.line))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let remaining = calls.len().saturating_sub(5);
+        let suffix = if remaining > 0 { format!(" and {remaining} more") } else { String::new() };
+        warnings.push(format!("{relative} calls {shown}{suffix} — {NATIVE_DIALOG_WARNING}"));
+    }
+    warnings
+}
+
+fn collect_script_files(directory: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(directory) else { return };
+    let mut entries: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();
+    entries.sort();
+    for path in entries {
+        let Ok(metadata) = fs::metadata(&path) else { continue };
+        if metadata.is_dir() {
+            collect_script_files(&path, files);
+        } else if matches!(
+            path.extension().and_then(OsStr::to_str),
+            Some("js" | "mjs" | "cjs" | "html" | "htm" | "vue" | "ts")
+        ) {
+            files.push(path);
+        }
+    }
+}
+
+struct NativeDialogCall {
+    name: &'static str,
+    line: usize,
+}
+
+/// Finds calls to the native `alert`, `confirm` and `prompt` dialogs in code
+/// that went through [`blank_non_code`]: bare calls and calls through `window`
+/// or `globalThis`. A member call on any other object is a different function.
+fn find_native_dialog_calls(code: &str) -> Vec<NativeDialogCall> {
+    let bytes = code.as_bytes();
+    let mut calls = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if !is_identifier_byte(bytes[index]) {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < bytes.len() && is_identifier_byte(bytes[index]) {
+            index += 1;
+        }
+        let name = match &bytes[start..index] {
+            b"alert" => "alert",
+            b"confirm" => "confirm",
+            b"prompt" => "prompt",
+            _ => continue,
+        };
+        let mut after = index;
+        while after < bytes.len() && is_space_byte(bytes[after]) {
+            after += 1;
+        }
+        if bytes.get(after) != Some(&b'(') {
+            continue;
+        }
+        if let Some(before) = previous_non_space(bytes, start) {
+            if bytes[before] == b'.' {
+                let object_end = previous_non_space(bytes, before).map_or(0, |position| position + 1);
+                let mut object_start = object_end;
+                while object_start > 0 && is_identifier_byte(bytes[object_start - 1]) {
+                    object_start -= 1;
+                }
+                if &bytes[object_start..object_end] != b"window" && &bytes[object_start..object_end] != b"globalThis" {
+                    continue;
+                }
+            } else if is_identifier_byte(bytes[before]) {
+                continue;
+            } else {
+                let mut keyword_start = before + 1;
+                while keyword_start > 0 && is_identifier_byte(bytes[keyword_start - 1]) {
+                    keyword_start -= 1;
+                }
+                if &bytes[keyword_start..before + 1] == b"function" {
+                    continue;
+                }
+            }
+        }
+        let line = code[..start].bytes().filter(|&byte| byte == b'\n').count() + 1;
+        calls.push(NativeDialogCall { name, line });
+    }
+    calls
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ScanState {
+    OutsideScript,
+    Code,
+    SingleQuoted,
+    DoubleQuoted,
+    Template,
+    LineComment,
+    BlockComment,
+}
+
+/// Replaces string contents and comments with spaces so a scan only sees code,
+/// while keeping every byte position (and therefore line number) unchanged.
+/// For HTML only `<script>` elements count as code.
+fn blank_non_code(source: &str, html: bool) -> String {
+    let bytes = source.as_bytes();
+    let mut out = bytes.to_vec();
+    let mut state = if html { ScanState::OutsideScript } else { ScanState::Code };
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        let next = bytes.get(index + 1).copied().unwrap_or(b'\0');
+        match state {
+            ScanState::OutsideScript => {
+                if starts_with_ignore_case(bytes, index, b"<script") {
+                    // Attributes of the opening tag are not code.
+                    match bytes[index..].iter().position(|&candidate| candidate == b'>') {
+                        Some(offset) => {
+                            index += offset + 1;
+                            state = ScanState::Code;
+                            continue;
+                        }
+                        None => break,
+                    }
+                }
+                blank(&mut out, index);
+            }
+            ScanState::Code => {
+                if html && starts_with_ignore_case(bytes, index, b"</script") {
+                    state = ScanState::OutsideScript;
+                    blank(&mut out, index);
+                } else {
+                    match byte {
+                        b'\'' => state = ScanState::SingleQuoted,
+                        b'"' => state = ScanState::DoubleQuoted,
+                        b'`' => state = ScanState::Template,
+                        b'/' if next == b'/' => {
+                            blank(&mut out, index);
+                            blank(&mut out, index + 1);
+                            state = ScanState::LineComment;
+                            index += 1;
+                        }
+                        b'/' if next == b'*' => {
+                            blank(&mut out, index);
+                            blank(&mut out, index + 1);
+                            state = ScanState::BlockComment;
+                            index += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ScanState::SingleQuoted | ScanState::DoubleQuoted | ScanState::Template => {
+                if byte == b'\\' {
+                    blank(&mut out, index);
+                    blank(&mut out, index + 1);
+                    index += 1;
+                } else if matches!(
+                    (state, byte),
+                    (ScanState::SingleQuoted, b'\'') | (ScanState::DoubleQuoted, b'"') | (ScanState::Template, b'`')
+                ) {
+                    state = ScanState::Code;
+                } else {
+                    blank(&mut out, index);
+                }
+            }
+            ScanState::LineComment => {
+                if byte == b'\n' {
+                    state = ScanState::Code;
+                } else {
+                    blank(&mut out, index);
+                }
+            }
+            ScanState::BlockComment => {
+                if byte == b'*' && next == b'/' {
+                    blank(&mut out, index);
+                    blank(&mut out, index + 1);
+                    state = ScanState::Code;
+                    index += 1;
+                } else {
+                    blank(&mut out, index);
+                }
+            }
+        }
+        index += 1;
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
+fn blank(out: &mut [u8], index: usize) {
+    // Line breaks survive so line numbers still point at the original source.
+    match out.get_mut(index) {
+        None => {}
+        Some(byte) if *byte == b'\n' || *byte == b'\r' => {}
+        Some(byte) => *byte = b' ',
+    }
+}
+
+fn starts_with_ignore_case(bytes: &[u8], index: usize, marker: &[u8]) -> bool {
+    bytes.len() >= index + marker.len() && bytes[index..index + marker.len()].eq_ignore_ascii_case(marker)
+}
+
+fn previous_non_space(bytes: &[u8], before: usize) -> Option<usize> {
+    let mut index = before;
+    while index > 0 && is_space_byte(bytes[index - 1]) {
+        index -= 1;
+    }
+    index.checked_sub(1)
+}
+
+fn is_space_byte(byte: u8) -> bool {
+    byte == b' ' || (0x09..=0x0d).contains(&byte)
+}
+
+fn is_identifier_byte(byte: u8) -> bool {
+    byte == b'$' || byte == b'_' || byte.is_ascii_alphanumeric()
 }
 
 fn template_values(
@@ -1627,12 +1912,13 @@ fn keygen_usage() -> String {
 mod tests {
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
+    use std::process::{Command, Stdio};
 
     use super::{
-        color_enabled_with, create_project, executable_name, generate_signing_key_file, package_manifest,
-        package_project, resolve_create_options, run_cli, rust_backend_binary_path, styled, title_from_slug,
-        validate_manifest_assets, validate_semver, BackendConfig, CreateInputs, CreateOptions, PackageOptions,
-        ProjectTemplate, ANSI_ACCENT, CLI_VERSION,
+        blank_non_code, color_enabled_with, create_project, executable_name, find_native_dialog_calls,
+        generate_signing_key_file, native_dialog_warnings, package_manifest, package_project, resolve_create_options,
+        run_cli, rust_backend_binary_path, styled, title_from_slug, validate_manifest_assets, validate_semver,
+        BackendConfig, CreateInputs, CreateOptions, PackageOptions, ProjectTemplate, ANSI_ACCENT, CLI_VERSION,
     };
 
     #[test]
@@ -1884,6 +2170,130 @@ mod tests {
         }));
     }
     #[test]
+    fn native_dialog_scan_sees_only_native_dialog_calls() {
+        let code = r#"
+          // confirm("in a comment")
+          const text = "alert(1) prompt(2)"; /* confirm('x') */
+          const tpl = `window.alert(3)`;
+          dialog.confirm("member call"); ui.prompt(); notifier.alert();
+          window.confirm("Delete?"); globalThis . alert (1);
+          if (confirm("Sure?")) ok();
+          function alert() {}
+          const name = window.prompt('name');
+        "#;
+        let calls = find_native_dialog_calls(&blank_non_code(code, false));
+        assert_eq!(
+            calls.iter().map(|call| (call.name, call.line)).collect::<Vec<_>>(),
+            [("confirm", 6), ("alert", 6), ("confirm", 7), ("prompt", 9)]
+        );
+
+        // Only <script> elements of an HTML document are code.
+        let html =
+            "<p>Don't confirm(1) here</p><script>var s = 'x'; window.alert(1);</script><SCRIPT>confirm(2)</SCRIPT>";
+        let calls = find_native_dialog_calls(&blank_non_code(html, true));
+        assert_eq!(calls.iter().map(|call| call.name).collect::<Vec<_>>(), ["alert", "confirm"]);
+
+        // Blanking keeps byte positions and line breaks, and tolerates unterminated input.
+        assert_eq!(blank_non_code("const a = 'b';\n// c\nd;", false), "const a = ' ';\n    \nd;");
+        assert_eq!(blank_non_code("'a\\", false), "'  ");
+        assert_eq!(blank_non_code("/* open", false), "       ");
+    }
+
+    #[test]
+    fn packaged_ui_with_native_dialogs_produces_warnings() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("ui")).unwrap();
+        std::fs::create_dir_all(root.path().join("assets")).unwrap();
+        std::fs::write(root.path().join("manifest.json"), "{}").unwrap();
+        std::fs::write(root.path().join("assets/logo.svg"), "<svg onload='alert(1)'/>").unwrap();
+        std::fs::write(root.path().join("ui/app.js"), "alert(1);\nconst x = 'confirm(2)';\n").unwrap();
+        std::fs::write(
+            root.path().join("ui/index.html"),
+            "<p>Nothing to confirm(1)</p>\n<script>\n  window.confirm('Delete?');\n</script>\n",
+        )
+        .unwrap();
+
+        let warnings = native_dialog_warnings(root.path());
+        assert_eq!(warnings.len(), 2, "{warnings:#?}");
+        assert!(warnings[0].starts_with("ui/app.js calls alert() on line 1 — "), "{}", warnings[0]);
+        assert!(warnings[1].starts_with("ui/index.html calls confirm() on line 3 — "), "{}", warnings[1]);
+        assert!(warnings[1].contains("never show a dialog"));
+    }
+
+    #[test]
+    fn artifact_metadata_records_git_provenance() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("plugin");
+        create_project(&CreateOptions {
+            directory: project.clone(),
+            template: ProjectTemplate::Frontend,
+            plugin_id: "com.example.provenance".to_string(),
+            name: "Provenance".to_string(),
+            publisher: "example".to_string(),
+            description: "Provenance package".to_string(),
+            version: "1.0.0".to_string(),
+            sdk_root: None,
+            force: false,
+        })
+        .unwrap();
+        let package = || {
+            let (_, metadata) = package_project(&PackageOptions {
+                project: project.clone(),
+                target: None,
+                output_directory: None,
+                artifact_url: None,
+            })
+            .unwrap();
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(metadata).unwrap()).unwrap()
+        };
+        let git = |arguments: &[&str]| {
+            let output = Command::new("git")
+                .current_dir(&project)
+                .args(arguments)
+                .stdin(Stdio::null())
+                .output()
+                .expect("git starts");
+            assert!(output.status.success(), "git {arguments:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+
+        // Outside a working tree no provenance is recorded.
+        assert!(package().get("source").is_none());
+
+        if Command::new("git").current_dir(&project).args(["init", "-q"]).stdin(Stdio::null()).output().is_err() {
+            return;
+        }
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+
+        // The ignored dist/ output of the earlier package run does not make the tree dirty.
+        let head = git(&["rev-parse", "HEAD"]);
+        assert_eq!(package()["source"], serde_json::json!({ "revision": head, "dirty": false }));
+
+        let entry = std::fs::read(project.join("ui/index.html")).unwrap();
+        std::fs::write(project.join("ui/index.html"), "changed").unwrap();
+        assert_eq!(package()["source"], serde_json::json!({ "revision": head, "dirty": true }));
+
+        std::fs::write(project.join("ui/index.html"), entry).unwrap();
+        assert_eq!(package()["source"]["dirty"], false);
+
+        // Untracked files can end up in the package, so they count as dirty too.
+        std::fs::write(project.join("ui/extra.js"), "window.prompt('name')").unwrap();
+        assert_eq!(package()["source"], serde_json::json!({ "revision": head, "dirty": true }));
+    }
+
+    #[test]
     fn creates_frontend_rust_and_go_projects() {
         let root = tempfile::tempdir().unwrap();
         let sdk_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -1917,9 +2327,25 @@ mod tests {
             assert!(std::fs::read_to_string(directory.join(".gitignore"))
                 .unwrap()
                 .contains(".dbx-repository-signing-key.env"));
+            assert!(std::fs::read_to_string(directory.join(".gitignore"))
+                .unwrap()
+                .contains("/release-candidates.json"));
+            assert!(std::fs::read_to_string(directory.join(".gitattributes")).unwrap().contains("* text=auto eol=lf"));
+            assert!(readme.contains(".dbx-store.json"));
+            assert!(readme.contains("`window.alert`, `window.confirm` and `window.prompt` never open a dialog"));
             let manifest: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(directory.join("manifest.json")).unwrap()).unwrap();
             assert_eq!(manifest["version"], "1.2.3");
+            // Store listing metadata follows the manifest identity and never carries a version,
+            // so it stays valid for every later release.
+            let store: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(directory.join(".dbx-store.json")).unwrap()).unwrap();
+            assert_eq!(store["name"], manifest["name"]);
+            assert_eq!(store["description"], manifest["description"]);
+            assert_eq!(store["localizations"]["zh-CN"]["name"], manifest["name"]);
+            assert_eq!(store["icon"], "assets/plugin.svg");
+            assert_eq!(store["license"], "Apache-2.0");
+            assert!(store.get("version").is_none());
             let config: toml::Value =
                 toml::from_str(&std::fs::read_to_string(directory.join("dbx-plugin.toml")).unwrap()).unwrap();
             let workflow = std::fs::read_to_string(directory.join(".github/workflows/plugin-release.yml")).unwrap();

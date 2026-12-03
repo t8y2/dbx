@@ -4,7 +4,7 @@ import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
 import { ref, computed, watch, markRaw, reactive } from "vue";
-import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeManualTransactionTimeoutSecs } from "@/lib/connection/timeoutLimits";
+import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeManualTransactionTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { gaussdbConnectionMode } from "@/lib/database/jdbcDialect";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions, oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
@@ -259,7 +259,6 @@ const CONNECTION_HEALTH_CHECK_TIMEOUT_MS = 5000;
  * activation warms the same pool target again. */
 const CONNECTION_PREWARM_TTL_MS = 30_000;
 const DISCONNECT_REQUEST_TIMEOUT_MS = 5_000;
-const DEFAULT_KEEPALIVE_INTERVAL_SECS = 30;
 /**
  * 被动重连退避/熔断（只作用于显式标了 `passive: true` 的后台路径，用户操作永远不拦）。
  * 企业零信任/安全接入客户端会为每一次到受保护数据库的**新建连接**做一次授权检查，
@@ -722,6 +721,7 @@ export const useConnectionStore = defineStore("connection", () => {
   } | null>(null);
   const mongoDatabaseDumpSource = ref<{ connectionId: string; database: string; mode: "dump" | "restore" } | null>(null);
   const damengDumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
+  const oracleDatapumpSource = ref<{ connectionId: string; database: string; mode: "export" | "import" } | null>(null);
   const mongoImportSource = ref<{
     connectionId: string;
     database: string;
@@ -1572,12 +1572,12 @@ export const useConnectionStore = defineStore("connection", () => {
     const message = connectionErrorWithDriverUpdateHint(config, baseMessage);
     if (message !== baseMessage) {
       updateConnectionErrorPresentation(connectionId, baseMessage, message);
-      return;
     }
+    const expected = message !== baseMessage ? message : baseMessage;
     void refreshAgentDriversForErrorHint().then(() => {
-      if (connectionErrors.value[connectionId] !== baseMessage) return;
+      if (connectionErrors.value[connectionId] !== expected) return;
       const refreshedMessage = connectionErrorWithDriverUpdateHint(config, baseMessage);
-      if (refreshedMessage !== baseMessage) updateConnectionErrorPresentation(connectionId, baseMessage, refreshedMessage);
+      if (refreshedMessage !== expected) updateConnectionErrorPresentation(connectionId, expected, refreshedMessage);
     });
   }
 
@@ -1878,8 +1878,8 @@ export const useConnectionStore = defineStore("connection", () => {
       (error) => {
         if (!timedOut) return;
         const current = connectionErrors.value[config.id];
-        if (current !== timeoutMessage) return;
-        setConnectionError(config.id, connectionAttemptOriginalErrorMessage(timeoutMessage, connectionErrorMessage(error)));
+        if (!current || (current !== timeoutMessage && !current.startsWith(`${timeoutMessage}\n\n`))) return;
+        recordConnectionError(config.id, connectionAttemptOriginalErrorMessage(timeoutMessage, connectionErrorMessage(error)));
       },
     );
     try {
@@ -1902,6 +1902,11 @@ export const useConnectionStore = defineStore("connection", () => {
     migrateSqlServerLegacyCompatibilityConfig(config);
     const connectTimeoutInherit = config.connect_timeout_inherit ?? settingsStore.editorSettings.connectTimeoutInheritConnectionIds.includes(config.id);
     const queryTimeoutInherit = config.query_timeout_inherit ?? settingsStore.editorSettings.queryTimeoutInheritConnectionIds.includes(config.id);
+    // New inherit flags default false when absent so upgrading does not force existing
+    // connections onto the global write/idle-disconnect/keepalive values.
+    const writeTimeoutInherit = config.write_timeout_inherit ?? settingsStore.editorSettings.writeTimeoutInheritConnectionIds.includes(config.id);
+    const idleDisconnectInherit = config.idle_disconnect_inherit ?? settingsStore.editorSettings.idleDisconnectInheritConnectionIds.includes(config.id);
+    const keepaliveIntervalInherit = config.keepalive_interval_inherit ?? settingsStore.editorSettings.keepaliveIntervalInheritConnectionIds.includes(config.id);
     const labelMap: Record<string, string> = {
       mysql: "MySQL",
       postgres: "PostgreSQL",
@@ -2008,11 +2013,15 @@ export const useConnectionStore = defineStore("connection", () => {
       connect_timeout_inherit: connectTimeoutInherit,
       query_timeout_secs: queryTimeoutInherit ? settingsStore.editorSettings.globalQueryTimeoutSecs : (config.query_timeout_secs ?? DEFAULT_QUERY_TIMEOUT_SECS),
       query_timeout_inherit: queryTimeoutInherit,
+      write_timeout_secs: writeTimeoutInherit ? settingsStore.editorSettings.globalWriteTimeoutSecs : normalizeWriteTimeoutSecs(config.write_timeout_secs),
+      write_timeout_inherit: writeTimeoutInherit,
       idle_timeout_secs: config.idle_timeout_secs ?? 60,
       manual_transaction_timeout_secs: normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs),
       // 空闲自动断开默认不启用（0），落盘时同样补默认值。
-      idle_disconnect_secs: config.idle_disconnect_secs ?? 0,
-      keepalive_interval_secs: config.keepalive_interval_secs ?? DEFAULT_KEEPALIVE_INTERVAL_SECS,
+      idle_disconnect_secs: idleDisconnectInherit ? settingsStore.editorSettings.globalIdleDisconnectSecs : normalizeIdleDisconnectSecs(config.idle_disconnect_secs),
+      idle_disconnect_inherit: idleDisconnectInherit,
+      keepalive_interval_secs: keepaliveIntervalInherit ? settingsStore.editorSettings.globalKeepaliveIntervalSecs : normalizeKeepaliveIntervalSecs(config.keepalive_interval_secs),
+      keepalive_interval_inherit: keepaliveIntervalInherit,
       redis_database_aliases: normalizeRedisDatabaseAliases(config.redis_database_aliases),
       redis_key_filter: dbType === "redis" && typeof config.redis_key_filter === "string" ? config.redis_key_filter.trim() || undefined : undefined,
       redis_key_templates: (() => {
@@ -4882,7 +4891,13 @@ export const useConnectionStore = defineStore("connection", () => {
       const remembered = settingsStore.rememberedDatabaseForConnection(normalized.name, normalized.db_type);
       if (remembered) normalized.database = remembered;
     }
-    await persistTimeoutInheritance(normalized.id, normalized.connect_timeout_inherit === true, normalized.query_timeout_inherit === true);
+    await persistTimeoutInheritance(normalized.id, {
+      connect: normalized.connect_timeout_inherit === true,
+      query: normalized.query_timeout_inherit === true,
+      write: normalized.write_timeout_inherit === true,
+      idleDisconnect: normalized.idle_disconnect_inherit === true,
+      keepalive: normalized.keepalive_interval_inherit === true,
+    });
     const existing = connections.value.findIndex((c) => c.id === normalized.id);
     const nextConnections = [...connections.value];
     if (existing >= 0) {
@@ -5179,7 +5194,13 @@ export const useConnectionStore = defineStore("connection", () => {
     const shouldReconnectPlugin = runtimeConfigChanged && previousConfig.db_type === "plugin" && config.db_type === "plugin" && connectedIds.value.has(config.id);
     const nextConnections = [...connections.value];
     nextConnections[idx] = config;
-    await persistTimeoutInheritance(config.id, config.connect_timeout_inherit === true, config.query_timeout_inherit === true);
+    await persistTimeoutInheritance(config.id, {
+      connect: config.connect_timeout_inherit === true,
+      query: config.query_timeout_inherit === true,
+      write: config.write_timeout_inherit === true,
+      idleDisconnect: config.idle_disconnect_inherit === true,
+      keepalive: config.keepalive_interval_inherit === true,
+    });
     await persistConnections(nextConnections);
     connections.value = nextConnections;
     syncTimeoutInheritanceBackup();
@@ -9047,7 +9068,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const isGaussdbM = databaseType === "gaussdb" && connConfig?.driver_profile?.toLowerCase() === "gaussdb-m";
       const columnNodes: TreeNode[] = columns.map((col) => ({
         id: `${parentId}:${col.name}`,
-        label: `${col.name} (${isGaussdbM ? gaussdbMTypeDisplayName(col.data_type) : col.data_type})`,
+        label: `${col.name} (${displayColumnDataType(connConfig?.db_type, col.data_type)})`,
         type: "column",
         connectionId,
         database,
@@ -11426,22 +11447,62 @@ export const useConnectionStore = defineStore("connection", () => {
     return left.length === right.length && left.every((id, index) => id === right[index]);
   }
 
-  async function persistTimeoutInheritanceIds(connectIds: string[], queryIds: string[]) {
-    if (sameIds(connectIds, settingsStore.editorSettings.connectTimeoutInheritConnectionIds) && sameIds(queryIds, settingsStore.editorSettings.queryTimeoutInheritConnectionIds)) return;
+  type TimeoutInheritIdLists = {
+    connectIds: string[];
+    queryIds: string[];
+    writeIds: string[];
+    idleDisconnectIds: string[];
+    keepaliveIds: string[];
+  };
+
+  function currentTimeoutInheritIdLists(): TimeoutInheritIdLists {
+    return {
+      connectIds: [...settingsStore.editorSettings.connectTimeoutInheritConnectionIds],
+      queryIds: [...settingsStore.editorSettings.queryTimeoutInheritConnectionIds],
+      writeIds: [...settingsStore.editorSettings.writeTimeoutInheritConnectionIds],
+      idleDisconnectIds: [...settingsStore.editorSettings.idleDisconnectInheritConnectionIds],
+      keepaliveIds: [...settingsStore.editorSettings.keepaliveIntervalInheritConnectionIds],
+    };
+  }
+
+  function timeoutInheritIdListsEqual(left: TimeoutInheritIdLists, right: TimeoutInheritIdLists) {
+    return sameIds(left.connectIds, right.connectIds) && sameIds(left.queryIds, right.queryIds) && sameIds(left.writeIds, right.writeIds) && sameIds(left.idleDisconnectIds, right.idleDisconnectIds) && sameIds(left.keepaliveIds, right.keepaliveIds);
+  }
+
+  async function persistTimeoutInheritanceIds(ids: TimeoutInheritIdLists) {
+    if (timeoutInheritIdListsEqual(ids, currentTimeoutInheritIdLists())) return;
     await settingsStore.updateEditorSettingsAndPersist({
-      connectTimeoutInheritConnectionIds: connectIds,
-      queryTimeoutInheritConnectionIds: queryIds,
+      connectTimeoutInheritConnectionIds: ids.connectIds,
+      queryTimeoutInheritConnectionIds: ids.queryIds,
+      writeTimeoutInheritConnectionIds: ids.writeIds,
+      idleDisconnectInheritConnectionIds: ids.idleDisconnectIds,
+      keepaliveIntervalInheritConnectionIds: ids.keepaliveIds,
     });
   }
 
-  async function persistTimeoutInheritance(connectionId: string, connectInherit: boolean, queryInherit: boolean) {
+  async function persistTimeoutInheritance(connectionId: string, flags: { connect: boolean; query: boolean; write: boolean; idleDisconnect: boolean; keepalive: boolean }) {
     const connectIds = new Set(settingsStore.editorSettings.connectTimeoutInheritConnectionIds);
     const queryIds = new Set(settingsStore.editorSettings.queryTimeoutInheritConnectionIds);
-    if (connectInherit) connectIds.add(connectionId);
+    const writeIds = new Set(settingsStore.editorSettings.writeTimeoutInheritConnectionIds);
+    const idleDisconnectIds = new Set(settingsStore.editorSettings.idleDisconnectInheritConnectionIds);
+    const keepaliveIds = new Set(settingsStore.editorSettings.keepaliveIntervalInheritConnectionIds);
+    if (flags.connect) connectIds.add(connectionId);
     else connectIds.delete(connectionId);
-    if (queryInherit) queryIds.add(connectionId);
+    if (flags.query) queryIds.add(connectionId);
     else queryIds.delete(connectionId);
-    await persistTimeoutInheritanceIds([...connectIds], [...queryIds]);
+    if (flags.write) writeIds.add(connectionId);
+    else writeIds.delete(connectionId);
+    if (flags.idleDisconnect) idleDisconnectIds.add(connectionId);
+    else idleDisconnectIds.delete(connectionId);
+    if (flags.keepalive) keepaliveIds.add(connectionId);
+    else keepaliveIds.delete(connectionId);
+    await persistTimeoutInheritanceIds({
+      connectIds: [...connectIds],
+      queryIds: [...queryIds],
+      writeIds: [...writeIds],
+      idleDisconnectIds: [...idleDisconnectIds],
+      keepaliveIds: [...keepaliveIds],
+    });
   }
 
   function syncTimeoutInheritanceBackup(source: ConnectionConfig[] = connections.value) {
@@ -11466,16 +11527,20 @@ export const useConnectionStore = defineStore("connection", () => {
   async function persistConnectionDeletion(nextConnections: ConnectionConfig[], applyLayout: (layout: SidebarLayout) => SidebarLayout): Promise<SidebarLayout> {
     const previousConnections = connections.value;
     const previousLayout = sidebarLayout.value;
-    const previousConnectTimeoutIds = [...settingsStore.editorSettings.connectTimeoutInheritConnectionIds];
-    const previousQueryTimeoutIds = [...settingsStore.editorSettings.queryTimeoutInheritConnectionIds];
-    const nextConnectTimeoutIds = previousConnectTimeoutIds.filter((id) => nextConnections.some((connection) => connection.id === id));
-    const nextQueryTimeoutIds = previousQueryTimeoutIds.filter((id) => nextConnections.some((connection) => connection.id === id));
+    const previousTimeoutInheritIds = currentTimeoutInheritIdLists();
+    const nextTimeoutInheritIds: TimeoutInheritIdLists = {
+      connectIds: previousTimeoutInheritIds.connectIds.filter((id) => nextConnections.some((connection) => connection.id === id)),
+      queryIds: previousTimeoutInheritIds.queryIds.filter((id) => nextConnections.some((connection) => connection.id === id)),
+      writeIds: previousTimeoutInheritIds.writeIds.filter((id) => nextConnections.some((connection) => connection.id === id)),
+      idleDisconnectIds: previousTimeoutInheritIds.idleDisconnectIds.filter((id) => nextConnections.some((connection) => connection.id === id)),
+      keepaliveIds: previousTimeoutInheritIds.keepaliveIds.filter((id) => nextConnections.some((connection) => connection.id === id)),
+    };
     const connectionsChanged = nextConnections.length !== previousConnections.length || nextConnections.some((connection, index) => connection !== previousConnections[index]);
     // Deletion is explicit: the backend upserts whatever the save carries, so the
     // ids this client dropped from its list have to be named in the request.
     const nextConnectionIds = new Set(nextConnections.map((connection) => connection.id));
     const removedConnectionIds = previousConnections.filter((connection) => !nextConnectionIds.has(connection.id)).map((connection) => connection.id);
-    const timeoutSettingsChanged = !sameIds(nextConnectTimeoutIds, previousConnectTimeoutIds) || !sameIds(nextQueryTimeoutIds, previousQueryTimeoutIds);
+    const timeoutSettingsChanged = !timeoutInheritIdListsEqual(nextTimeoutInheritIds, previousTimeoutInheritIds);
     let appliedLayout = previousLayout;
     let connectionsPersisted = false;
     let timeoutSettingsPersisted = false;
@@ -11504,7 +11569,7 @@ export const useConnectionStore = defineStore("connection", () => {
         connectionsPersisted = true;
       }
       if (timeoutSettingsChanged) {
-        await persistTimeoutInheritanceIds(nextConnectTimeoutIds, nextQueryTimeoutIds);
+        await persistTimeoutInheritanceIds(nextTimeoutInheritIds);
         timeoutSettingsPersisted = true;
       }
       if (layoutSaveResult) {
@@ -11531,7 +11596,7 @@ export const useConnectionStore = defineStore("connection", () => {
       }
       if (timeoutSettingsPersisted) {
         try {
-          await persistTimeoutInheritanceIds(previousConnectTimeoutIds, previousQueryTimeoutIds);
+          await persistTimeoutInheritanceIds(previousTimeoutInheritIds);
         } catch (rollbackError) {
           rollbackErrors.push(rollbackError);
         }
@@ -11556,12 +11621,24 @@ export const useConnectionStore = defineStore("connection", () => {
     return appliedLayout;
   }
 
-  async function applyGlobalTimeouts({ connectTimeoutSecs, queryTimeoutSecs }: { connectTimeoutSecs?: number; queryTimeoutSecs?: number }) {
+  async function applyGlobalTimeouts({ connectTimeoutSecs, queryTimeoutSecs, writeTimeoutSecs, idleDisconnectSecs, keepaliveIntervalSecs }: { connectTimeoutSecs?: number; queryTimeoutSecs?: number; writeTimeoutSecs?: number; idleDisconnectSecs?: number; keepaliveIntervalSecs?: number }) {
     const nextConnections = connections.value.map((connection) => {
       const nextConnectTimeout = connectTimeoutSecs !== undefined && connection.connect_timeout_inherit === true ? connectTimeoutSecs : connection.connect_timeout_secs;
       const nextQueryTimeout = queryTimeoutSecs !== undefined && connection.query_timeout_inherit === true ? queryTimeoutSecs : connection.query_timeout_secs;
-      if (nextConnectTimeout === connection.connect_timeout_secs && nextQueryTimeout === connection.query_timeout_secs) return connection;
-      return { ...connection, connect_timeout_secs: nextConnectTimeout, query_timeout_secs: nextQueryTimeout };
+      const nextWriteTimeout = writeTimeoutSecs !== undefined && connection.write_timeout_inherit === true ? writeTimeoutSecs : connection.write_timeout_secs;
+      const nextIdleDisconnect = idleDisconnectSecs !== undefined && connection.idle_disconnect_inherit === true ? idleDisconnectSecs : connection.idle_disconnect_secs;
+      const nextKeepalive = keepaliveIntervalSecs !== undefined && connection.keepalive_interval_inherit === true ? keepaliveIntervalSecs : connection.keepalive_interval_secs;
+      if (nextConnectTimeout === connection.connect_timeout_secs && nextQueryTimeout === connection.query_timeout_secs && nextWriteTimeout === connection.write_timeout_secs && nextIdleDisconnect === connection.idle_disconnect_secs && nextKeepalive === connection.keepalive_interval_secs) {
+        return connection;
+      }
+      return {
+        ...connection,
+        connect_timeout_secs: nextConnectTimeout,
+        query_timeout_secs: nextQueryTimeout,
+        write_timeout_secs: nextWriteTimeout,
+        idle_disconnect_secs: nextIdleDisconnect,
+        keepalive_interval_secs: nextKeepalive,
+      };
     });
     if (nextConnections.some((connection, index) => connection !== connections.value[index])) {
       await persistConnections(nextConnections);
@@ -11601,14 +11678,27 @@ export const useConnectionStore = defineStore("connection", () => {
 
     const connectIds = saved.filter((connection) => resolveInheritance(connection, "connect")).map((connection) => connection.id);
     const queryIds = saved.filter((connection) => resolveInheritance(connection, "query")).map((connection) => connection.id);
+    const resolveSimpleInheritance = (explicit: boolean | undefined, ids: Set<string>, connectionId: string) => {
+      if (explicit === true || explicit === false) return explicit;
+      return ids.has(connectionId);
+    };
+    const writeIdsBefore = new Set(settingsStore.editorSettings.writeTimeoutInheritConnectionIds);
+    const idleDisconnectIdsBefore = new Set(settingsStore.editorSettings.idleDisconnectInheritConnectionIds);
+    const keepaliveIdsBefore = new Set(settingsStore.editorSettings.keepaliveIntervalInheritConnectionIds);
+    const writeIds = saved.filter((connection) => resolveSimpleInheritance(connection.write_timeout_inherit, writeIdsBefore, connection.id)).map((connection) => connection.id);
+    const idleDisconnectIds = saved.filter((connection) => resolveSimpleInheritance(connection.idle_disconnect_inherit, idleDisconnectIdsBefore, connection.id)).map((connection) => connection.id);
+    const keepaliveIds = saved.filter((connection) => resolveSimpleInheritance(connection.keepalive_interval_inherit, keepaliveIdsBefore, connection.id)).map((connection) => connection.id);
     settingsStore.updateEditorSettings({
       globalConnectTimeoutSecs,
       connectTimeoutInheritConnectionIds: connectIds,
       globalQueryTimeoutSecs,
       queryTimeoutInheritConnectionIds: queryIds,
+      writeTimeoutInheritConnectionIds: writeIds,
+      idleDisconnectInheritConnectionIds: idleDisconnectIds,
+      keepaliveIntervalInheritConnectionIds: keepaliveIds,
       timeoutInheritanceMigrationVersion: 2,
     });
-    if (migrationVersion !== 2 || !sameIds(connectIds, [...connectIdsBefore]) || !sameIds(queryIds, [...queryIdsBefore])) {
+    if (migrationVersion !== 2 || !sameIds(connectIds, [...connectIdsBefore]) || !sameIds(queryIds, [...queryIdsBefore]) || !sameIds(writeIds, [...writeIdsBefore]) || !sameIds(idleDisconnectIds, [...idleDisconnectIdsBefore]) || !sameIds(keepaliveIds, [...keepaliveIdsBefore])) {
       await settingsStore.persistEditorSettings();
     }
   }
@@ -12084,6 +12174,9 @@ export const useConnectionStore = defineStore("connection", () => {
     const exportedConnections = snapshotConnectionsForExport(connections.value, {
       connectTimeoutSecs: () => settingsStore.editorSettings.globalConnectTimeoutSecs,
       queryTimeoutSecs: () => settingsStore.editorSettings.globalQueryTimeoutSecs,
+      writeTimeoutSecs: () => settingsStore.editorSettings.globalWriteTimeoutSecs,
+      idleDisconnectSecs: () => settingsStore.editorSettings.globalIdleDisconnectSecs,
+      keepaliveIntervalSecs: () => settingsStore.editorSettings.globalKeepaliveIntervalSecs,
     });
     const exportData = buildConnectionConfigBundle(exportedConnections, sidebarLayout.value, tunnelProfileStore.profiles, selectedConnectionIds);
     const json = JSON.stringify(exportData);
@@ -12536,7 +12629,16 @@ export const useConnectionStore = defineStore("connection", () => {
         // (for example, the scheduled-backup poll) completes while they are open.
         const runtimeOneTimeConnections = connections.value.filter((connection) => connection.one_time === true && !loadedIds.has(connection.id));
         connections.value = [...loadedConnections, ...runtimeOneTimeConnections];
-        if (loadedConnections.some((connection, index) => (connection.connect_timeout_inherit === true && connection.connect_timeout_secs !== saved[index]?.connect_timeout_secs) || (connection.query_timeout_inherit === true && connection.query_timeout_secs !== saved[index]?.query_timeout_secs))) {
+        if (
+          loadedConnections.some(
+            (connection, index) =>
+              (connection.connect_timeout_inherit === true && connection.connect_timeout_secs !== saved[index]?.connect_timeout_secs) ||
+              (connection.query_timeout_inherit === true && connection.query_timeout_secs !== saved[index]?.query_timeout_secs) ||
+              (connection.write_timeout_inherit === true && connection.write_timeout_secs !== saved[index]?.write_timeout_secs) ||
+              (connection.idle_disconnect_inherit === true && connection.idle_disconnect_secs !== saved[index]?.idle_disconnect_secs) ||
+              (connection.keepalive_interval_inherit === true && connection.keepalive_interval_secs !== saved[index]?.keepalive_interval_secs),
+          )
+        ) {
           await persistConnections();
         }
         syncTimeoutInheritanceBackup();
@@ -12829,6 +12931,7 @@ export const useConnectionStore = defineStore("connection", () => {
     tableImportSource,
     mongoDatabaseDumpSource,
     damengDumpSource,
+    oracleDatapumpSource,
     mongoImportSource,
     mongoImportCompleted,
     tableDataGenerateSource,

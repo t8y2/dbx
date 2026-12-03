@@ -150,8 +150,12 @@ jobs:
           # agents/common changes trigger a parallel mass rebuild of every
           # packaged module; the Gradle daemon default heap is too small for
           # ~25 shadowJar fat jars at once on a 16 GB runner.
+          # -Dorg.gradle.internal.repository.* retries dependency resolution
+          # when Maven Central rate-limits CI builds.
           ./gradlew "${TASKS[@]}" --parallel \
-            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g"
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" \
+            -Dorg.gradle.internal.repository.max.retries=3 \
+            -Dorg.gradle.internal.repository.initial.delay=250
         working-directory: agents
       - run: python3 scripts/validate_agent_jars.py
         working-directory: agents

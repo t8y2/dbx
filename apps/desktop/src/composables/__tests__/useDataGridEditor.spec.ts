@@ -1560,6 +1560,7 @@ describe("useDataGridEditor saveChanges reload", () => {
       connectionId?: string;
       databaseType?: import("@/types/database").DatabaseType;
       primaryKeys?: string[];
+      partitionComment?: string;
       onExecuteSql?: (sql: string) => Promise<void>;
       prepareSaveBaseline?: import("@/composables/useDataGridEditor").UseDataGridEditorOptions["prepareSaveBaseline"];
     } = {},
@@ -1585,7 +1586,7 @@ describe("useDataGridEditor saveChanges reload", () => {
         tableName: "orders_test",
         columns: [
           { name: "id", data_type: "int" },
-          { name: "status", data_type: "varchar" },
+          { name: "status", data_type: "varchar", comment: options.partitionComment },
         ],
         primaryKeys: options.primaryKeys ?? ["id"],
       })),
@@ -1809,6 +1810,44 @@ describe("useDataGridEditor saveChanges reload", () => {
     expect(mocks.executeInManualTransaction).not.toHaveBeenCalled();
     expect(editor.dirtyRows.value.get(0)!.get(1)).toBeNull();
     expect(editor.saveError.value).toContain("LOB snapshot expired");
+  });
+
+  it("forwards Spark partition comments on update-only saves with older agents", async () => {
+    const rule = "dbx:time-partition:month:id";
+    const { editor } = createSaveTestEditor({ databaseType: "spark", partitionComment: rule });
+    editor.dirtyRows.value.set(0, new Map([[1, "changed"]]));
+    await editor.previewChanges();
+    expect(mocks.prepareDataGridSave).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tableMeta: expect.objectContaining({ columns: expect.arrayContaining([expect.objectContaining({ name: "status", extra: rule })]) }),
+      }),
+      undefined,
+    );
+  });
+
+  it("executes a Spark insert after the duplicate-key check passes", async () => {
+    const insert = "INSERT INTO orders_test VALUES (3, 'new')";
+    mocks.prepareDataGridSave.mockResolvedValue({ statements: [insert], rollbackStatements: [], keylessGuards: [{ sql: "SELECT COUNT(*) FROM orders_test WHERE id=3", maxMatchedRows: 0, message: "Duplicate Paimon key" }] });
+    mocks.executeQuery.mockResolvedValue({ columns: ["count"], rows: [[0]] });
+    mocks.executeBatch.mockResolvedValue({ affected_rows: 1 });
+    const { editor } = createSaveTestEditor({ databaseType: "spark", partitionComment: "dbx:time-partition:month:id" });
+    editor.newRows.value.push([3, "new"]);
+    await editor.saveChanges();
+    expect(mocks.executeQuery).toHaveBeenCalledOnce();
+    expect(mocks.executeBatch).toHaveBeenCalledWith("connection-1", "app", [insert], undefined);
+    expect(editor.saveError.value).toBe("");
+    expect(editor.newRows.value).toHaveLength(0);
+  });
+
+  it("blocks a Spark insert when the server finds a key outside the loaded page", async () => {
+    mocks.prepareDataGridSave.mockResolvedValue({ statements: ["INSERT INTO orders_test VALUES (3, 'new')"], rollbackStatements: [], keylessGuards: [{ sql: "SELECT COUNT(*) FROM orders_test WHERE id=3", maxMatchedRows: 0, message: "Duplicate Paimon key" }] });
+    mocks.executeQuery.mockResolvedValue({ columns: ["count"], rows: [[1]] });
+    const { editor } = createSaveTestEditor({ databaseType: "spark" });
+    editor.newRows.value.push([3, "new"]);
+    await editor.saveChanges();
+    expect(editor.saveError.value).toContain("Duplicate Paimon key");
+    expect(mocks.executeBatch).not.toHaveBeenCalled();
+    expect(editor.newRows.value).toHaveLength(1);
   });
 
   // https://github.com/t8y2/dbx/issues/8321: without a primary key the row is

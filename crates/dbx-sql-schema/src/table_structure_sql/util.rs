@@ -60,8 +60,12 @@ pub(super) fn quote_ident(dialect: StructureDialect, name: &str) -> String {
         }
         StructureDialect::SqlServer => format!("[{}]", name.replace(']', "]]")),
         StructureDialect::Informix if is_simple_informix_identifier(name) => name.to_string(),
-        _ => format!("\"{}\"", name.replace('"', "\"\"")),
+        _ => quote_ansi_ident(name),
     }
+}
+
+pub(super) fn quote_ansi_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn is_simple_informix_identifier(name: &str) -> bool {

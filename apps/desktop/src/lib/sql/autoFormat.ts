@@ -1,7 +1,7 @@
 import { formatJsonSource } from "@/lib/common/safeJsonFormat";
 import { XML_NAME_START_CHARS, formatXmlSource } from "@/lib/common/xmlFormat";
 
-const XML_TAG_START_RE = new RegExp(`^<\/?[${XML_NAME_START_CHARS}]`, "u");
+const XML_TAG_START_RE = new RegExp(`^</?[${XML_NAME_START_CHARS}]`, "u");
 
 /** Structured (non-SQL) content types the auto-format can recognise. */
 export type AutoDetectedStructuredType = "json" | "xml";

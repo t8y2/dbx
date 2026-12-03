@@ -46,7 +46,23 @@ cat >"$work_dir/pom.xml" <<EOF
 </project>
 EOF
 
-mvn -q -f "$work_dir/pom.xml" dependency:copy-dependencies -DoutputDirectory="$work_dir/lib"
+# Pin the fully-qualified plugin version: the "dependency:" prefix form makes
+# Maven resolve the prefix through the plugin-group metadata on Central first,
+# and a transient metadata failure aborts the whole integration run.
+# Retry the download as well, since Central occasionally rejects or drops
+# runner requests (HTTP 429/5xx or connection resets).
+for attempt in 1 2 3; do
+  if mvn -B -ntp -f "$work_dir/pom.xml" \
+    -Daether.transport.http.retryHandler.count=5 \
+    org.apache.maven.plugins:maven-dependency-plugin:3.8.0:copy-dependencies \
+    -DoutputDirectory="$work_dir/lib"; then
+    break
+  fi
+  if [ "$attempt" -eq 3 ]; then
+    exit 1
+  fi
+  sleep $((attempt * 15))
+done
 
 mkdir -p "$work_dir/conf"
 for component in namesrv broker; do

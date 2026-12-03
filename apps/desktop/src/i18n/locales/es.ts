@@ -6948,6 +6948,7 @@ export default withEnglishFallback({
     noJoinSql: "No hay SQL de relación para copiar",
     refreshConfirm: "Al actualizar se recargará la estructura de las tablas y se restablecerá el diseño del lienzo y el historial de deshacer. Las relaciones de modelado guardadas localmente no se verán afectadas. ¿Desea continuar?",
     layers: "Capas",
+    noLayersYet: "Aún no hay capas. Haz clic en + para crear una.",
     autoLayout: "Diseño automático",
     matchRelationshipsCount: "{count} coincidencias",
     cardinalityDirected: "Origen {source} · Destino {target}",

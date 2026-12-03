@@ -5224,6 +5224,7 @@ export default withEnglishFallback({
     engineeringMode: "Mühendislik ER",
     modelRelationships: "İlişkileri Modelle",
     layers: "Katmanlar",
+    noLayersYet: "Henüz katman yok. Oluşturmak için + simgesine tıklayın.",
     autoLayout: "Otomatik Düzen",
     matchRelationshipsCount: "{count} eşleşme",
     copyJoinSql: "SQL Kopyala",

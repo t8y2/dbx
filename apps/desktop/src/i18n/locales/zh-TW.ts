@@ -6247,6 +6247,7 @@ export default withEnglishFallback({
     noJoinSql: "沒有可複製的關係 SQL",
     refreshConfirm: "重新整理將重新載入表結構並重設畫布佈局與復原歷史，本機已儲存的建模關係不受影響。確定繼續？",
     layers: "圖層",
+    noLayersYet: "目前沒有圖層。點擊 + 建立圖層。",
     autoLayout: "自動佈局",
     matchRelationshipsCount: "{count} 條匹配",
     cardinalityDirected: "來源 {source} · 目標 {target}",

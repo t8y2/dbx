@@ -7486,6 +7486,7 @@ export default withEnglishFallback({
     engineeringMode: "Инженерная ER",
     modelRelationships: "Моделировать связи",
     layers: "Слои",
+    noLayersYet: "Слоёв пока нет. Нажмите +, чтобы создать слой.",
     autoLayout: "Авторасположение",
     matchRelationshipsCount: "Совпадений: {count}",
     copyJoinSql: "Копировать SQL",

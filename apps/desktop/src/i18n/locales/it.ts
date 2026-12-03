@@ -6746,6 +6746,7 @@ export default withEnglishFallback({
     zoomOut: "Rimpicciolisci",
     refreshConfirm: "L'aggiornamento ricaricherà la struttura delle tabelle e reimposterà il layout della tela e la cronologia delle azioni annullate; le relazioni di modellazione salvate localmente non saranno influenzate. Continuare?",
     layers: "Livelli",
+    noLayersYet: "Nessun livello. Fai clic su + per crearne uno.",
     autoLayout: "Layout automatico",
     matchRelationshipsCount: "{count} corrispondenze",
     cardinalityDirected: "Origine {source} · Destinazione {target}",

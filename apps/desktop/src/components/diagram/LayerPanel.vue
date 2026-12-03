@@ -328,7 +328,7 @@ function getLayerColor(layerId: string): string {
     </div>
 
     <div class="flex-1 overflow-y-auto p-2 space-y-1">
-      <div v-if="store.layers.length === 0" class="text-xs text-muted-foreground text-center py-4">No layers yet. Click + to create one.</div>
+      <div v-if="store.layers.length === 0" class="text-xs text-muted-foreground text-center py-4">{{ t("diagram.noLayersYet") }}</div>
 
       <div v-for="layer in store.layers" :key="layer.id" class="rounded-md border transition-all" :class="store.activeLayerId === layer.id ? 'border-primary bg-primary/5' : 'border-border hover:border-muted-foreground/50'">
         <div class="flex items-center gap-1 px-2 py-1.5 cursor-pointer" @click="handleSetActiveLayer(layer.id)">

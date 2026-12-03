@@ -5993,6 +5993,7 @@ export default withEnglishFallback({
     engineeringMode: "ER Rekayasa",
     modelRelationships: "Model Relasi",
     layers: "Layer",
+    noLayersYet: "Belum ada layer. Klik + untuk membuatnya.",
     autoLayout: "Tata Letak Otomatis",
     matchRelationshipsCount: "{count} kecocokan",
     copyJoinSql: "Salin SQL",

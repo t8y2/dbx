@@ -82,4 +82,18 @@ describe("foreign key generator schema defaults (#13879)", () => {
     await chooseOption(columnOptions[0]);
     expect(params.fkField).toBe("id");
   });
+
+  it.each([0, 1])("preserves the referenced table and column when reselecting option %i", async (index) => {
+    const params = mountPanel({ fkSchema: "ecommerce", fkTable: "orders", fkField: "id" });
+    await flush();
+    vi.clearAllMocks();
+
+    const options = await openOptions(index);
+    await chooseOption(options[0]);
+
+    expect(params.fkTable).toBe("orders");
+    expect(params.fkField).toBe("id");
+    expect(api.listTables).not.toHaveBeenCalled();
+    expect(api.getColumns).not.toHaveBeenCalled();
+  });
 });

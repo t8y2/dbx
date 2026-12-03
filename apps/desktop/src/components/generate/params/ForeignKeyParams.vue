@@ -73,6 +73,8 @@ async function loadColumns() {
 }
 
 function onSchemaChange(val: string) {
+  // Select can emit again when the current option is chosen; keep its dependents.
+  if (val === props.params.fkSchema) return;
   props.params.fkSchema = val;
   props.params.fkTable = undefined;
   props.params.fkField = undefined;
@@ -82,6 +84,7 @@ function onSchemaChange(val: string) {
 }
 
 function onTableChange(val: string) {
+  if (val === props.params.fkTable) return;
   props.params.fkTable = val;
   props.params.fkField = undefined;
   columns.value = [];

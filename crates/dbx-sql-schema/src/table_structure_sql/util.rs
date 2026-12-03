@@ -8,6 +8,7 @@ fn is_schema_qualifying_dialect(dialect: StructureDialect) -> bool {
     matches!(
         dialect,
         StructureDialect::Postgres
+            | StructureDialect::Sundb
             | StructureDialect::Oracle
             | StructureDialect::Dameng
             | StructureDialect::Oscar
@@ -249,7 +250,7 @@ pub(super) fn is_temporal_type_for_default(dialect: StructureDialect, base_type:
         StructureDialect::Mysql | StructureDialect::Doris => {
             matches!(normalized.as_str(), "date" | "datetime" | "timestamp" | "time" | "year")
         }
-        StructureDialect::Postgres => {
+        StructureDialect::Postgres | StructureDialect::Sundb => {
             matches!(
                 normalized.as_str(),
                 "date"
@@ -429,7 +430,7 @@ pub(super) fn is_string_type_for_default(dialect: StructureDialect, base_type: &
             normalized.as_str(),
             "char" | "nchar" | "varchar2" | "nvarchar2" | "clob" | "nclob" | "long" | "raw" | "long raw" | "bfile"
         ),
-        StructureDialect::H2 => matches!(
+        StructureDialect::H2 | StructureDialect::Sundb => matches!(
             normalized.as_str(),
             "char"
                 | "character"

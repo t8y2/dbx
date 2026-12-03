@@ -50,6 +50,7 @@ pub(super) fn build_table_comment_sql(options: &TableStructureSqlOptions, warnin
             vec![format!("COMMENT ON VIEW {table} IS {quoted};")]
         }
         StructureDialect::Postgres
+        | StructureDialect::Sundb
         | StructureDialect::Oracle
         | StructureDialect::Dameng
         | StructureDialect::Oscar

@@ -10985,7 +10985,7 @@ export default withEnglishFallback({
     mcpToolSalesforceCurrentUser: "Utente Salesforce corrente",
     mcpToolSalesforcePrepareWrite: "Prepara scrittura Salesforce",
     mcpToolSalesforceApplyWrite: "Applica scrittura Salesforce",
-    mcpToolPeekMessages: "Leggi messaggi Kafka",
+    mcpToolPeekMessages: "Leggi messaggi Kafka / RabbitMQ",
     mcpToolSendMessage: "Invia messaggio in coda",
     mcpToolAddConnection: "Aggiungi connessione",
     mcpToolDuplicateConnection: "Duplica connessione",

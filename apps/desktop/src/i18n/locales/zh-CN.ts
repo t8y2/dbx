@@ -12490,7 +12490,7 @@ export default withEnglishFallback({
     mcpToolSalesforceCurrentUser: "Salesforce 当前用户",
     mcpToolSalesforcePrepareWrite: "准备 Salesforce 写入",
     mcpToolSalesforceApplyWrite: "应用 Salesforce 写入",
-    mcpToolPeekMessages: "读取 Kafka 消息",
+    mcpToolPeekMessages: "读取 Kafka / RabbitMQ 消息",
     mcpToolSendMessage: "发送消息队列消息",
     mcpToolAddConnection: "新增连接",
     mcpToolDuplicateConnection: "复制连接",

@@ -4456,6 +4456,83 @@ mod tests {
         server.join().unwrap();
     }
 
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn web_peek_messages_forwards_rabbitmq_namespace_and_preserves_delivery_metadata() {
+        use dbx_core::mq::{PeekMessagesOptions, TopicRef};
+        use std::io::BufRead;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = std::io::BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "POST /api/mq/subscriptions/peek-messages HTTP/1.1");
+            let mut content_length = 0;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["connectionId"], "rabbit-peek");
+            assert_eq!(body["topic"]["tenant"], "_rabbitmq");
+            assert_eq!(body["topic"]["namespace"], "/orders");
+            assert_eq!(body["topic"]["topic"], "orders.dlq");
+            assert_eq!(body["count"], 5);
+            let response = r#"{"messages":[{"position":1,"messageId":"42","key":"orders.failed","exchange":"orders.dlx","redelivered":true,"payloadBase64":"e30=","payloadText":"{}"}],"incomplete":false}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+        });
+        let backend =
+            WebBackend::new_with_config(format!("http://{address}"), String::new(), None, None, None, false, None)
+                .unwrap();
+        backend.auth.lock().await.checked = true;
+        let connection = new_connection_config(
+            "rabbit-peek".into(),
+            "RabbitMQ".into(),
+            DatabaseType::MessageQueue,
+            "localhost".into(),
+            5672,
+            String::new(),
+            String::new(),
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let result = backend
+            .peek_messages(
+                &connection,
+                TopicRef {
+                    tenant: "_rabbitmq".into(),
+                    namespace: "/orders".into(),
+                    topic: "orders.dlq".into(),
+                    ..Default::default()
+                },
+                5,
+                PeekMessagesOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(!result.incomplete);
+        assert_eq!(result.messages[0].exchange.as_deref(), Some("orders.dlx"));
+        assert_eq!(result.messages[0].redelivered, Some(true));
+        assert_eq!(result.messages[0].key.as_deref(), Some("orders.failed"));
+        assert_eq!(result.messages[0].payload_text.as_deref(), Some("{}"));
+        server.join().unwrap();
+    }
+
     #[tokio::test]
     async fn web_execute_batch_hits_execute_multi_and_decodes_statement_results() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

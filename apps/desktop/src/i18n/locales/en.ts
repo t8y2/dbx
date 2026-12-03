@@ -12529,7 +12529,7 @@ export default {
     mcpToolSalesforceCurrentUser: "Salesforce current user",
     mcpToolSalesforcePrepareWrite: "Prepare Salesforce write",
     mcpToolSalesforceApplyWrite: "Apply Salesforce write",
-    mcpToolPeekMessages: "Read Kafka messages",
+    mcpToolPeekMessages: "Read Kafka / RabbitMQ messages",
     mcpToolSendMessage: "Send message queue message",
     mcpToolAddConnection: "Add connection",
     mcpToolDuplicateConnection: "Duplicate connection",

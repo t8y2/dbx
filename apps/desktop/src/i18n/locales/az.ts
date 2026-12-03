@@ -9520,7 +9520,7 @@ export default withEnglishFallback({
     mcpToolSalesforceCurrentUser: "Salesforce cari istifadəçisi",
     mcpToolSalesforcePrepareWrite: "Salesforce yazılışını hazırla",
     mcpToolSalesforceApplyWrite: "Salesforce yazılışını tətbiq et",
-    mcpToolPeekMessages: "Kafka mesajlarını oxu",
+    mcpToolPeekMessages: "Kafka / RabbitMQ mesajlarını oxu",
     mcpToolSendMessage: "Mesaj növbəsinə mesaj göndər",
     mcpToolAddConnection: "Əlaqə əlavə et",
     mcpToolDuplicateConnection: "Əlaqənin surətini yarat",

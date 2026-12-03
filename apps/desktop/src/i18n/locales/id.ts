@@ -10349,7 +10349,7 @@ export default withEnglishFallback({
     mcpToolSalesforceCurrentUser: "Pengguna Salesforce saat ini",
     mcpToolSalesforcePrepareWrite: "Siapkan penulisan Salesforce",
     mcpToolSalesforceApplyWrite: "Terapkan penulisan Salesforce",
-    mcpToolPeekMessages: "Baca pesan Kafka",
+    mcpToolPeekMessages: "Baca pesan Kafka / RabbitMQ",
     mcpToolSendMessage: "Kirim pesan antrean pesan",
     mcpToolAddConnection: "Tambah koneksi",
     mcpToolDuplicateConnection: "Duplikat koneksi",

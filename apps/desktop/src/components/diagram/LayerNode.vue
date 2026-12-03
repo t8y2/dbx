@@ -25,7 +25,7 @@ function isLocked(layer: DiagramLayer): boolean {
       height: '100%',
     }"
   >
-    <div class="layer-drag-handle absolute top-0 left-0 right-0 h-10 flex items-center gap-2 px-4 rounded-t-lg cursor-grab active:cursor-grabbing pointer-events-auto" :style="{ backgroundColor: data.layer.color + '33' }">
+    <div class="layer-drag-handle absolute top-0 left-0 right-0 h-10 flex items-center gap-2 px-4 cursor-grab active:cursor-grabbing pointer-events-auto" :style="{ backgroundColor: data.layer.color + '33' }">
       <span class="text-sm font-semibold truncate" :style="{ color: data.layer.color }">
         {{ data.layer.name }}
       </span>

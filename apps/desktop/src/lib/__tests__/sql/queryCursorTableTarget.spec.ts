@@ -45,6 +45,19 @@ describe("resolveQueryContextObjectTarget", () => {
     expect(first.schema).toBe("OTHER");
   });
 
+  it("navigates an Oracle synonym to the object it resolves to", () => {
+    const synonym: SqlCompletionTable = {
+      name: "ORDERS_VIEW_SYN",
+      schema: "APP",
+      type: "table",
+      target: { name: "ORDERS_VIEW", schema: "OTHER", type: "view" },
+    };
+    const target = resolveQueryContextObjectTarget({ connectionId: "conn-1", database: "APP", tableName: "ORDERS_VIEW_SYN" }, [synonym], "APP");
+
+    expect(target).toMatchObject({ name: "ORDERS_VIEW", schema: "OTHER", type: "view" });
+    expect(queryContextObjectActions(target.type)).toContain("edit-view");
+  });
+
   it("exposes view actions for a view target", () => {
     expect(queryContextObjectActions("view")).toEqual(expect.arrayContaining(["edit-view", "view-source", "view-ddl"]));
     expect(queryContextObjectActions("table")).not.toContain("edit-view");

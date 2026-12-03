@@ -1033,6 +1033,17 @@ describe("normalizeEditorSettings", () => {
     expect(normalizeEditorSettings({ globalQueryTimeoutSecs: 3601 }).globalQueryTimeoutSecs).toBe(3600);
     expect(normalizeEditorSettings({ connectTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).connectTimeoutInheritConnectionIds).toEqual(["one", "two"]);
     expect(normalizeEditorSettings({ queryTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).queryTimeoutInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({}).globalWriteTimeoutSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalWriteTimeoutSecs: -1 }).globalWriteTimeoutSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalWriteTimeoutSecs: 3601 }).globalWriteTimeoutSecs).toBe(3600);
+    expect(normalizeEditorSettings({}).globalIdleDisconnectSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalIdleDisconnectSecs: 90_000 }).globalIdleDisconnectSecs).toBe(86400);
+    expect(normalizeEditorSettings({}).globalKeepaliveIntervalSecs).toBe(30);
+    expect(normalizeEditorSettings({ globalKeepaliveIntervalSecs: 0 }).globalKeepaliveIntervalSecs).toBe(0);
+    expect(normalizeEditorSettings({ globalKeepaliveIntervalSecs: 9999 }).globalKeepaliveIntervalSecs).toBe(3600);
+    expect(normalizeEditorSettings({ writeTimeoutInheritConnectionIds: ["one", "one", " ", "two"] }).writeTimeoutInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({ idleDisconnectInheritConnectionIds: ["one", "one", " ", "two"] }).idleDisconnectInheritConnectionIds).toEqual(["one", "two"]);
+    expect(normalizeEditorSettings({ keepaliveIntervalInheritConnectionIds: ["one", "one", " ", "two"] }).keepaliveIntervalInheritConnectionIds).toEqual(["one", "two"]);
     expect(normalizeEditorSettings({}).timeoutInheritanceMigrationVersion).toBe(0);
     expect(normalizeEditorSettings({ queryTimeoutInheritanceMigrationVersion: 1 } as any).timeoutInheritanceMigrationVersion).toBe(1);
     expect(normalizeEditorSettings({ timeoutInheritanceMigrationVersion: 2 }).timeoutInheritanceMigrationVersion).toBe(2);
@@ -1643,6 +1654,31 @@ describe("settingsStore AI API key normalization", () => {
     expect(preset.models ?? []).toEqual([]);
     expect(getAiProviderPreset("openai-compatible", "https://www.packyapi.ai/v1")).toBe(preset);
     expect(getAiProviderPresetId("openai-compatible", " HTTPS://WWW.PACKYAPI.AI/v1/ ")).toBe("packyapi");
+  });
+
+  it("adds x6.ai as a sponsored partner preset above AstraFlow", () => {
+    const preset = getAiProviderPresetOption("x6ai");
+
+    expect(AI_PROVIDER_PARTNER_PRESETS.map((candidate) => candidate.id)).toEqual(["hualong-ai", "x6ai", "astraflow", "packyapi"]);
+    expect(preset).toMatchObject({
+      id: "x6ai",
+      label: "x6.ai",
+      iconPath: "/icons/ai/x6ai.png",
+      group: "partner",
+      provider: "openai-compatible",
+      endpoint: "https://api.x6.ai/v1",
+      model: "",
+      apiStyle: "completions",
+      authMethod: "bearer",
+      requiresApiKey: true,
+      websiteUrl: "https://console.x6.ai/register?code=EKNZzDPn",
+      apiKeyUrl: "https://console.x6.ai/register?code=EKNZzDPn",
+      descriptionKey: "ai.x6aiDescription",
+      badgeKey: "ai.x6aiSponsored",
+    });
+    expect(preset.models ?? []).toEqual([]);
+    expect(getAiProviderPreset("openai-compatible", "https://api.x6.ai/v1")).toBe(preset);
+    expect(getAiProviderPresetId("openai-compatible", " HTTPS://API.X6.AI/v1/ ")).toBe("x6ai");
   });
 
   it("uses the mainland MiniMax endpoint only for new zh-CN presets", () => {

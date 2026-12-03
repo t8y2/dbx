@@ -79,6 +79,17 @@ const canConfirmExpandedValue = computed(() => {
   return !!draft && !!current && !props.disabled && !current.disabled && current.columnName === draft.columnName && current.mode === draft.mode && current.rawValue === draft.original;
 });
 
+watch(
+  [() => !!expandedValue.value, filterBuilderRootRef],
+  ([open, root], _, onCleanup) => {
+    const floatingLayer = open ? root?.closest("[data-dbx-floating-layer]") : null;
+    if (!floatingLayer) return;
+    floatingLayer.setAttribute("data-filter-value-dialog-open", "");
+    onCleanup(() => floatingLayer.removeAttribute("data-filter-value-dialog-open"));
+  },
+  { flush: "post" },
+);
+
 const pendingValueFocus = new Set<string>();
 const pendingKeyboardAddFocus = new Set<string>();
 const openColumnSelectIds = ref(new Set<string>());
@@ -151,7 +162,7 @@ function restoreExpandedValueFocus(event: Event) {
   expandedValueReturnTarget = undefined;
   if (!target) return;
   const editor = filterRuleElements.get(target.ruleId)?.querySelector<HTMLElement>("[data-filter-value-editor]");
-  for (const candidate of [target.button, editor]) {
+  for (const candidate of [target.button, editor, filterBuilderRootRef.value]) {
     if (!candidate?.isConnected || candidate.matches(":disabled")) continue;
     candidate.focus({ preventScroll: true });
     if (document.activeElement === candidate) {
@@ -582,7 +593,7 @@ function blurValueRule(id: string) {
 </script>
 
 <template>
-  <div ref="filterBuilderRootRef" :data-filter-value-dialog-open="expandedValue ? '' : undefined" class="w-fit max-w-full" :class="props.layout === 'text' ? 'w-full space-y-0' : [props.layout === 'panel' ? '!w-full' : '', 'space-y-2']" :style="filterBuilderStyle">
+  <div ref="filterBuilderRootRef" tabindex="-1" class="w-fit max-w-full" :class="props.layout === 'text' ? 'w-full space-y-0' : [props.layout === 'panel' ? '!w-full' : '', 'space-y-2']" :style="filterBuilderStyle">
     <div v-if="props.showHeader !== false" class="flex items-center justify-between gap-2">
       <div class="text-xs font-medium text-foreground">{{ t("grid.filter") }}</div>
       <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="emit('clear')"> <Trash2 class="mr-1 h-3.5 w-3.5" />{{ t("grid.clearFilter") }} </Button>
@@ -1016,7 +1027,7 @@ function blurValueRule(id: string) {
 
 <style scoped>
 /* Keep the still-mounted filter popover behind the dialog opened from it. */
-:global([data-dbx-floating-layer]:has([data-filter-value-dialog-open])) {
+:global([data-dbx-floating-layer][data-filter-value-dialog-open]) {
   z-index: 0 !important;
 }
 

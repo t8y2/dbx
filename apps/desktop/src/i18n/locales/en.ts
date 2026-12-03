@@ -4956,6 +4956,8 @@ export default {
     maximize: "Maximize",
     restore: "Restore",
     welcome: "Tell me what you'd like to understand, and I'll help you analyze it",
+    sqlCommentGenerating: "Generating SQL from comment…",
+    sqlCommentEmpty: "No SQL was generated from the comment.",
     requestFailed: "AI request failed",
     requestCancelled: "Request cancelled",
     backgroundRunCompleted: "AI response completed in the background",

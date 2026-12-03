@@ -18,6 +18,7 @@ let vimClipboardConfigured = false;
 
 <script setup lang="ts">
 import { useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
+import { useQueryEditorAiComment } from "./useQueryEditorAiComment";
 import { useQueryEditorPointer } from "./useQueryEditorPointer";
 import { useQueryEditorTableDrop } from "./useQueryEditorTableDrop";
 import { createQueryEditorHoverContent } from "./queryEditorHoverContent";
@@ -295,7 +296,7 @@ function sqlStatementParameterOptions() {
 }
 const { isDark, themePalette, activeCustomUiColors } = useTheme();
 const { t } = useI18n();
-const { toast } = useToast();
+const { toast, dismissToast } = useToast();
 const sqlDriverProfile = computed(() => (props.connectionId ? connectionStore.getConfig(props.connectionId)?.driver_profile : undefined));
 const MAX_COMPLETION_TABLES = 200;
 const PRESTO_ON_DEMAND_TABLE_COMPLETION_MIN_PREFIX = 2;
@@ -2224,6 +2225,16 @@ const completion = useQueryEditorCompletion({
 });
 const { triggerSqlCompletion, shouldTriggerSqlCompletionForPosition, consumeSqlCompletionAutoStartSuppression, scheduleDeferredCompletionTrigger, clearDeferredCompletionTrigger } = completion;
 
+const aiComment = useQueryEditorAiComment({
+  props,
+  settingsStore,
+  connectionStore,
+  isSqlLanguage: () => queryEditorSelectionLanguage() === "sql",
+  getCurrentView: () => view.value,
+  t,
+  toast,
+  dismissToast,
+});
 const { editorIndentUnit, handleTab, handleEnter, acceptCompletionOrNextSnippetField, handleSpace, clearPendingCompletionEnter, clearPendingCompletionTab } = useQueryEditorCompletionKeys({
   props,
   settingsStore,
@@ -2231,6 +2242,7 @@ const { editorIndentUnit, handleTab, handleEnter, acceptCompletionOrNextSnippetF
   completion,
   batchSelection,
   isEditorComposing,
+  onAiCommentEnter: aiComment.tryGenerateOnEnter,
   retryDelayMs: COMPLETION_TAB_RETRY_DELAY_MS,
   tabMaxWaitMs: COMPLETION_TAB_MAX_WAIT_MS,
   enterMaxWaitMs: COMPLETION_ENTER_MAX_WAIT_MS,

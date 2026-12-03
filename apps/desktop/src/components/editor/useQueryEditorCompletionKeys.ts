@@ -22,13 +22,14 @@ interface QueryEditorCompletionKeysOptions {
   completion: Pick<ReturnType<typeof useQueryEditorCompletion>, "suppressAutoStartUntil">;
   batchSelection: Pick<ReturnType<typeof useQueryEditorBatchSelection>, "applySelectedBatchColumnSelection">;
   isEditorComposing: (view: EditorViewType) => boolean;
+  onAiCommentEnter?: (view: EditorViewType) => boolean | undefined;
   retryDelayMs: number;
   tabMaxWaitMs: number;
   enterMaxWaitMs: number;
 }
 
 export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysOptions) {
-  const { props, settingsStore, runtime: codeMirrorRuntime, completion, isEditorComposing } = options;
+  const { props, settingsStore, runtime: codeMirrorRuntime, completion, isEditorComposing, onAiCommentEnter } = options;
   const { applySelectedBatchColumnSelection } = options.batchSelection;
   const COMPLETION_TAB_RETRY_DELAY_MS = options.retryDelayMs;
   const COMPLETION_TAB_MAX_WAIT_MS = options.tabMaxWaitMs;
@@ -118,6 +119,7 @@ export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysO
         return true;
       }
     }
+    if (onAiCommentEnter?.(view) === true) return true;
     return insertNewlineWithoutCompletion(view);
   }
 

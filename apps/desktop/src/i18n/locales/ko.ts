@@ -13408,6 +13408,8 @@ export default withEnglishFallback({
     enter: "DBX 시작",
     deleteBackup: "백업 삭제",
     exportDiagnostic: "진단 정보 내보내기",
+    copyAgentPrompt: "AI 에이전트용 프롬프트 복사",
+    agentPromptCopied: "복사했습니다. 로컬 AI 에이전트(Claude Code, Codex 등)에 붙여넣으면 읽기 전용으로 진단합니다.",
     openDataDir: "데이터 디렉터리 열기",
     exit: "DBX 종료",
     confirmDelete: "마이그레이션 백업을 삭제할까요?",
@@ -13422,6 +13424,8 @@ export default withEnglishFallback({
       cleanupAdvice: "백업 디렉터리 권한을 확인한 후 다시 시도하세요.",
       genericAdvice: "문제를 해결한 후 다시 시도하세요.",
       keyProviderAdvice: "DBX가 자격 증명 저장소에 접근할 수 있는지 확인하세요. 계속 실패하면 DBX_SECRET_KEY_FILE을 설정하세요. 기존 DBX 키 항목을 삭제하지 마세요.",
+      macKeychainAdvice:
+        "macOS: DBX를 종료하고 터미널에서 `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` 를 실행한 뒤 키체인 접근을 허용하세요. 43자 키가 출력되면 ~/Library/Application Support/dbx/secret.key(권한 600)에 저장하고 다시 시도하세요. 오류가 출력되면 진단 정보를 내보내 GitHub에 보고하세요. 키체인 항목은 절대 삭제하지 마세요.",
       backupAdvice: "데이터 디렉터리의 쓰기 권한과 여유 공간을 확인하세요.",
       jsonAdvice: "표시된 파일을 수정한 후 다시 시도하세요.",
       verifyAdvice: "확인이 성공할 때까지 백업을 보관하세요.",

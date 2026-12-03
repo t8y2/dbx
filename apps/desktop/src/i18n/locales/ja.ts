@@ -14389,6 +14389,8 @@ export default withEnglishFallback({
     enter: "DBXを開始",
     deleteBackup: "バックアップを削除",
     exportDiagnostic: "機密情報を除いた診断情報をエクスポート",
+    copyAgentPrompt: "AI エージェント用プロンプトをコピー",
+    agentPromptCopied: "コピーしました。ローカルの AI エージェント（Claude Code、Codex など）に貼り付けると、読み取り専用で調査します。",
     openDataDir: "データディレクトリを開く",
     exit: "DBXを終了",
     confirmDelete: "移行バックアップを削除しますか？接続情報とパスワードはすでにこのデバイスに保存されているため、バックアップを削除しても失われません。ただし、このアップグレードのロールバックには使用できなくなります。",
@@ -14399,6 +14401,8 @@ export default withEnglishFallback({
       cleanupAdvice: "バックアップディレクトリの権限を確認して削除を再試行してください。移行済みデータは使用できます。",
       genericAdvice: "問題を解決してから再試行してください。元のデータは保持されています。",
       keyProviderAdvice: "DBX が資格情報ストアにアクセスできることを確認してください。それでも失敗する場合は DBX_SECRET_KEY_FILE を設定してください。既存の DBX 鍵を削除しないでください。",
+      macKeychainAdvice:
+        "macOS：DBX を終了し、ターミナルで `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` を実行してキーチェーンのアクセスを許可してください。43 文字のキーが表示されたら ~/Library/Application Support/dbx/secret.key（権限 600）に保存して再試行してください。エラーが表示された場合は診断をエクスポートして GitHub に報告してください。キーチェーンの項目は絶対に削除しないでください。",
       backupAdvice: "データディレクトリの書き込み権限と空き容量を確認してください。",
       jsonAdvice: "表示された旧形式のJSONファイルを修復してから移行を再試行してください。",
       verifyAdvice: "バックアップを保持したまま再試行してください。検証が成功するまで削除しないでください。",

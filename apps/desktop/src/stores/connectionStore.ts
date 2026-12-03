@@ -164,6 +164,7 @@ import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage,
 import { loadTimeoutInheritanceBackup, saveTimeoutInheritanceBackup } from "@/lib/connection/timeoutInheritanceBackup";
 import { migrateSqlServerLegacyCompatibilityConfig, requiresSqlServerLegacyCompatibilityComponent, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { deleteTabResultSnapshotsForOwner } from "@/lib/tabs/tabResultCache";
 import { deletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
 import { disposeSqlServerActivityTracesForConnection, hasSqlServerActivityTraceForConnection } from "@/lib/sqlserver/sqlServerActivityTraceRuntime";
@@ -5430,7 +5431,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!config || config.db_type !== "redis" || !Number.isInteger(index) || index < 0) return;
 
     const key = String(index);
-    const aliases = { ...(config.redis_database_aliases || {}) };
+    const aliases = { ...config.redis_database_aliases };
     const normalizedAlias = alias?.trim() || "";
     if (normalizedAlias) aliases[key] = normalizedAlias;
     else delete aliases[key];
@@ -7150,22 +7151,20 @@ export const useConnectionStore = defineStore("connection", () => {
         connectionId,
         namespaces.map((namespace) => namespace.namespace),
       );
-      const children: TreeNode[] = [
-        ...sorted.map((namespace) => {
-          const value = namespace.namespace || "";
-          const label = namespace.namespaceShowName || value || "public";
-          return {
-            id: schemaCacheKey(connectionId, "nacos-namespace", value || "public"),
-            label,
-            type: "nacos-namespace" as const,
-            connectionId,
-            nacosNamespace: value,
-            nacosNamespaceName: label,
-            comment: namespace.namespaceDesc || null,
-            objectCount: namespace.configCount,
-          };
-        }),
-      ];
+      const children: TreeNode[] = sorted.map((namespace) => {
+        const value = namespace.namespace || "";
+        const label = namespace.namespaceShowName || value || "public";
+        return {
+          id: schemaCacheKey(connectionId, "nacos-namespace", value || "public"),
+          label,
+          type: "nacos-namespace" as const,
+          connectionId,
+          nacosNamespace: value,
+          nacosNamespaceName: label,
+          comment: namespace.namespaceDesc || null,
+          objectCount: namespace.configCount,
+        };
+      });
       if (sidebarSnapshot.accessControl.listUsers.supported === true || sidebarSnapshot.accessControl.listRoleBindings.supported === true) {
         children.push({
           id: `${connectionId}:nacos-access-control`,
@@ -9103,7 +9102,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const isGaussdbM = databaseType === "gaussdb" && connConfig?.driver_profile?.toLowerCase() === "gaussdb-m";
       const columnNodes: TreeNode[] = columns.map((col) => ({
         id: `${parentId}:${col.name}`,
-        label: `${col.name} (${displayColumnDataType(connConfig?.db_type, col.data_type)})`,
+        label: `${col.name} (${isGaussdbM ? gaussdbMTypeDisplayName(col.data_type) : displayColumnDataType(connConfig?.db_type, col.data_type)})`,
         type: "column",
         connectionId,
         database,

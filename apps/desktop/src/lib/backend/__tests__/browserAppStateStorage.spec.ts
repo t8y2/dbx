@@ -70,6 +70,93 @@ afterEach(() => {
 });
 
 describe("saveBrowserAppState", () => {
+  it.each(["legacy", "revision-only", "revisioned"])("keeps an IndexedDB clear over an equal-revision %s fallback after reopening", async (format) => {
+    vi.stubGlobal("indexedDB", undefined);
+    vi.stubGlobal("navigator", {});
+    const entries = installSharedLocalStorage();
+    const fallbackWindow = await import("@/lib/backend/browserAppStateStorage");
+    const older = { updatedAt: 20, bookmarks: [2] };
+    if (format === "legacy") await fallbackWindow.saveBrowserAppState("document", older);
+    else if (format === "revision-only") entries.set("dbx-app-state-versioned:document:20", JSON.stringify(older));
+    else await fallbackWindow.saveBrowserAppStateIfNewer("document", older);
+    vi.stubGlobal("indexedDB", new IDBFactory());
+    vi.resetModules();
+    const indexedWindow = await import("@/lib/backend/browserAppStateStorage");
+    const clear = { updatedAt: 20, bookmarks: [] };
+    await indexedWindow.saveBrowserAppStateIfNewer("document", clear);
+    vi.resetModules();
+    const reopened = await import("@/lib/backend/browserAppStateStorage");
+    expect(await reopened.loadBrowserAppState("document")).toEqual(clear);
+    await reopened.saveBrowserAppStateIfNewer("document", older);
+    expect(await reopened.loadBrowserAppState("document")).toEqual(clear);
+    const added = { updatedAt: 21, bookmarks: [3] };
+    await reopened.saveBrowserAppStateIfNewer("document", added);
+    expect(await reopened.loadBrowserAppState("document")).toEqual(added);
+  });
+
+  it.each(["legacy", "revision-only", "revisioned"])("keeps an equal-revision %s fallback clear after IndexedDB recovery", async (format) => {
+    const indexedDB = new IDBFactory();
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.stubGlobal("navigator", {});
+    const entries = installSharedLocalStorage();
+    const indexedWindow = await import("@/lib/backend/browserAppStateStorage");
+    const older = { updatedAt: 20, bookmarks: [2] };
+    await indexedWindow.saveBrowserAppStateIfNewer("document", older);
+    vi.stubGlobal("indexedDB", undefined);
+    vi.resetModules();
+    const fallbackWindow = await import("@/lib/backend/browserAppStateStorage");
+    const clear = { updatedAt: 20, bookmarks: [] };
+    if (format === "legacy") await fallbackWindow.saveBrowserAppState("document", clear);
+    else if (format === "revision-only") entries.set("dbx-app-state-versioned:document:20", JSON.stringify(clear));
+    else await fallbackWindow.saveBrowserAppStateIfNewer("document", clear);
+    vi.stubGlobal("indexedDB", indexedDB);
+    vi.resetModules();
+    const reopened = await import("@/lib/backend/browserAppStateStorage");
+    expect(await reopened.loadBrowserAppState("document")).toEqual(clear);
+    await reopened.saveBrowserAppStateIfNewer("document", older);
+    expect(await reopened.loadBrowserAppState("document")).toEqual(clear);
+    const added = { updatedAt: 21, bookmarks: [3] };
+    await reopened.saveBrowserAppStateIfNewer("document", added);
+    expect(await reopened.loadBrowserAppState("document")).toEqual(added);
+  });
+
+  it.each([
+    ["IndexedDB", "clear-first"],
+    ["IndexedDB", "clear-last"],
+    ["localStorage", "clear-first"],
+    ["localStorage", "clear-last"],
+  ])("retains equal-revision clears across competing %s windows (%s)", async (backend, order) => {
+    vi.stubGlobal("indexedDB", backend === "IndexedDB" ? new IDBFactory() : undefined);
+    vi.stubGlobal("navigator", {});
+    const entries = installSharedLocalStorage();
+    const firstWindow = await import("@/lib/backend/browserAppStateStorage");
+    vi.resetModules();
+    const secondWindow = await import("@/lib/backend/browserAppStateStorage");
+    const clear = { updatedAt: 20, bookmarks: [] };
+    const older = { updatedAt: 20, bookmarks: [2] };
+    await Promise.all([firstWindow.saveBrowserAppStateIfNewer("document", order === "clear-first" ? clear : older), secondWindow.saveBrowserAppStateIfNewer("document", order === "clear-first" ? older : clear)]);
+    vi.resetModules();
+    const reopened = await import("@/lib/backend/browserAppStateStorage");
+    expect(await reopened.loadBrowserAppState("document")).toEqual(clear);
+    const added = { updatedAt: 21, bookmarks: [3] };
+    await reopened.saveBrowserAppStateIfNewer("document", added);
+    expect(await reopened.loadBrowserAppState("document")).toEqual(added);
+    if (backend === "localStorage") expect(entries.size).toBe(1);
+  });
+
+  it.each(["dbx-app-state:document", "dbx-app-state-versioned:document:20"])("preserves an equal-revision clear from the older key format %s", async (key) => {
+    vi.stubGlobal("indexedDB", undefined);
+    vi.stubGlobal("navigator", {});
+    const entries = installSharedLocalStorage();
+    const clear = { updatedAt: 20, bookmarks: [] };
+    entries.set(key, JSON.stringify(clear));
+    const api = await import("@/lib/backend/browserAppStateStorage");
+    await api.saveBrowserAppStateIfNewer("document", { updatedAt: 20, bookmarks: [2] });
+    vi.resetModules();
+    const reopened = await import("@/lib/backend/browserAppStateStorage");
+    expect(await reopened.loadBrowserAppState("document")).toEqual(clear);
+  });
+
   it.each(["newer-first", "older-first"])("retains an explicit clear across concurrent fallback windows (%s)", async (order) => {
     vi.stubGlobal("indexedDB", undefined);
     vi.stubGlobal("navigator", {});
@@ -160,13 +247,14 @@ describe("saveBrowserAppState", () => {
     expect(await recoveredWindow.loadBrowserAppState("document")).toEqual({ updatedAt: 30, bookmarks: [3] });
   });
 
-  it("keeps last-write behavior for equal fallback revisions, including legacy revision zero", async () => {
+  it("retains explicit fallback clears at legacy revision zero", async () => {
     vi.stubGlobal("indexedDB", undefined);
     vi.stubGlobal("navigator", {});
     installSharedLocalStorage();
     const api = await import("@/lib/backend/browserAppStateStorage");
     await api.saveBrowserAppStateIfNewer("document", { bookmarks: [2] } as { updatedAt?: number });
     await api.saveBrowserAppStateIfNewer("document", { bookmarks: [] } as { updatedAt?: number });
+    await api.saveBrowserAppStateIfNewer("document", { bookmarks: [2] } as { updatedAt?: number });
     expect(await api.loadBrowserAppState("document")).toEqual({ bookmarks: [] });
   });
 

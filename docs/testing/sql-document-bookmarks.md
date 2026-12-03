@@ -24,10 +24,15 @@ attempted independently, and failed document writes remain queued for retry.
 Browser persistence uses an IndexedDB transaction when available. Its localStorage
 fallback stores snapshots under separate revision keys, so an older window cannot
 overwrite a newer record even without Web Locks. Reads select the newest available
-revision across IndexedDB, legacy localStorage and revision-keyed records. Equal
-localStorage revisions share a key (last write wins). Cleanup removes only strictly
-older keys after a successful write; overlapping writers may leave extra old keys until the
-next save. A quota failure preserves the previous data and reports a write error.
+revision across IndexedDB, legacy localStorage and revision-keyed records. At the
+same revision, an explicit clear wins over a non-empty snapshot in reads and
+conditional writes. This applies regardless of which backend holds the clear or
+which window writes last. Adding bookmarks after a clear advances the revision.
+localStorage uses separate clear/value keys within each revision, while continuing
+to read both older key formats. Equal-revision writes within the same slot retain
+last-write behavior. Cleanup removes only strictly older revisions after a
+successful write; overlapping writers may leave extra old keys until the next
+save. A quota failure preserves the previous data and reports a write error.
 
 Truncated workspace previews keep their snapshot line numbers without matching
 or capturing document anchors. While `sqlTruncated` is set, neither passive
@@ -43,7 +48,9 @@ file outside DBX changes its identity and does not migrate its bookmarks.
 
 - `browserAppStateStorage.spec.ts`: competing fallback windows without IndexedDB
   or Web Locks, explicit clears, legacy records, document-key isolation, bounded
-  cleanup, quota failure, equal revisions and IndexedDB becoming available again.
+  cleanup, quota failure, equal-revision clears in either backend and either write
+  order, compatibility with older clear records, and IndexedDB becoming available
+  again. A higher revision can add bookmarks after a clear.
 - `sqlDocumentBookmarks.spec.ts`: document identity, line/context matching,
   explicit removal, write failure/retry, overlapping writes, stale asynchronous
   reads, valid Unicode context and unloaded saved-file placeholders.

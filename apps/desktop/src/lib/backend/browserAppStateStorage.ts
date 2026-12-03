@@ -54,6 +54,16 @@ function revision(value: unknown): number {
   return typeof stamp === "number" && Number.isSafeInteger(stamp) && stamp >= 0 ? stamp : 0;
 }
 
+function isBookmarkClear(value: unknown): boolean {
+  return !!value && typeof value === "object" && "bookmarks" in value && Array.isArray(value.bookmarks) && value.bookmarks.length === 0;
+}
+
+function compareSnapshots(candidate: unknown, previous: unknown): number {
+  // Same-millisecond edits have no reliable order across windows/backends.
+  // An explicit clear wins a revision tie; adding marks again advances it.
+  return revision(candidate) - revision(previous) || Number(isBookmarkClear(candidate)) - Number(isBookmarkClear(previous));
+}
+
 function versionedFallbackPrefix(key: string): string {
   return `${VERSIONED_LOCAL_STORAGE_PREFIX}${encodeURIComponent(key)}:`;
 }
@@ -62,7 +72,9 @@ function versionedFallbackKeys(key: string): { key: string; updatedAt: number }[
   const prefix = versionedFallbackPrefix(key);
   return safeLocalStorageKeys().flatMap((storageKey) => {
     if (!storageKey.startsWith(prefix)) return [];
-    const suffix = storageKey.slice(prefix.length);
+    // Also read the original revision-only keys written before clear/value
+    // slots were separated.
+    const suffix = storageKey.slice(prefix.length).replace(/:(?:clear|value)$/, "");
     const updatedAt = Number(suffix);
     return Number.isSafeInteger(updatedAt) && updatedAt >= 0 && String(updatedAt) === suffix ? [{ key: storageKey, updatedAt }] : [];
   });
@@ -106,10 +118,10 @@ export async function loadBrowserAppState(key: string): Promise<unknown | null> 
   // A recovered IndexedDB connection or legacy fallback must not hide a newer
   // version written while IndexedDB was unavailable.
   let newest = value ?? fallback;
-  if (revision(fallback) > revision(newest)) newest = fallback;
+  if (compareSnapshots(fallback, newest) > 0) newest = fallback;
   for (const entry of versions) {
     const candidate = readLocalState(entry.key);
-    if (candidate !== null && revision(candidate) === entry.updatedAt && (newest == null || entry.updatedAt >= revision(newest))) newest = candidate;
+    if (candidate !== null && revision(candidate) === entry.updatedAt && (newest == null || compareSnapshots(candidate, newest) >= 0)) newest = candidate;
   }
   return newest;
 }
@@ -153,7 +165,7 @@ export async function saveBrowserAppStateIfNewer(key: string, value: { updatedAt
     const store = transaction.objectStore(STORE_NAME);
     const request = store.get(key);
     request.onsuccess = () => {
-      if ((stored.updatedAt ?? 0) >= (request.result?.updatedAt ?? 0)) store.put(stored, key);
+      if (compareSnapshots(stored, request.result) >= 0) store.put(stored, key);
     };
     // Fail explicitly rather than hiding a newer value behind stale IndexedDB.
     await done;
@@ -163,9 +175,12 @@ export async function saveBrowserAppStateIfNewer(key: string, value: { updatedAt
   }
   // localStorage has no cross-window compare-and-swap. Separate revision keys
   // keep a delayed older writer from overwriting a newer snapshot or clear,
-  // even without Web Locks. Equal revisions retain the existing last-write rule.
+  // even without Web Locks. Separate clear/value slots also keep a same-revision
+  // non-empty write from erasing a clear before readers can compare them. Both
+  // use new keys so writes cannot overwrite a clear in a legacy revision key.
   const updatedAt = revision(stored);
-  if (!safeLocalStorageSet(`${versionedFallbackPrefix(key)}${updatedAt}`, JSON.stringify(stored))) throw new Error(`Failed to persist browser app state: ${key}`);
+  const slot = isBookmarkClear(stored) ? "clear" : "value";
+  if (!safeLocalStorageSet(`${versionedFallbackPrefix(key)}${updatedAt}:${slot}`, JSON.stringify(stored))) throw new Error(`Failed to persist browser app state: ${key}`);
   // Publish before pruning. Only remove strictly older revisions of this key;
   // concurrent writers can leave extra old entries but cannot delete a newer one.
   for (const entry of versionedFallbackKeys(key)) {

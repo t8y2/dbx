@@ -163,7 +163,11 @@ pub const TOOLS: &[McpToolDescriptor] = &[
         "dbx_search_schema",
         "sql.schema",
         Read,
-        McpCoverage::Capability { capability: DatabaseCapability::MetadataBrowse, exclude: NON_SQL_SESSION },
+        McpCoverage::Capability {
+            capability: DatabaseCapability::MetadataBrowse,
+            include: &[],
+            exclude: NON_SQL_SESSION,
+        },
     ),
     tool(
         "dbx_list_routines",

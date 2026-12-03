@@ -3665,7 +3665,7 @@ export default withEnglishFallback({
     hualongDescription: "🐉 Relay model sumber resmi untuk developer AI berat! Seri Codex dan Claude 100% asli dengan penagihan berbasis token yang dapat diverifikasi, kontrak enterprise, dan invoicing.\n🎉Daftar dengan kode promo DBX&HUALONG untuk kredit gratis $2!",
     x6aiSponsored: "kupon diskon 20%",
     x6aiDescription:
-      "x6.ai menghubungkan Claude, GPT, Gemini, Grok, dan 100+ model populer termasuk model utama Tiongkok dengan satu kunci, dengan tingkat cache hit yang dijamin minimal 91%. Klien diunduh dan masuk dengan sekali klik tanpa konfigurasi; keanggotaan mulai $5/bulan dan mendukung Alipay, Visa, serta Mastercard.\n🎁 Daftar melalui tautan ini untuk mendapatkan kupon diskon 20% dan 10%.",
+      'x6.ai menghubungkan Claude, GPT, Gemini, Grok, dan 100+ model populer termasuk model utama Tiongkok dengan satu kunci, dengan tingkat cache hit yang dijamin minimal 91%. Klien diunduh dan masuk dengan sekali klik tanpa konfigurasi; keanggotaan mulai $5/bulan dan mendukung Alipay, Visa, serta Mastercard.\n🎁 Daftar melalui tautan ini untuk mendapatkan kupon diskon 20% dan 10%. Kirim pesan pribadi "dbx" ke layanan pelanggan untuk mengklaim $1.',
     astraflowDescription: "AstraFlow dari UCloud menyediakan akses ke lebih dari 200 model AI populer dengan satu API key, kompatibel dengan API OpenAI.\n🎁 Kredit gratis ¥50, [klaim sekarang](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
     astraflowSponsored: "Kredit gratis ¥50",
     packyapiSponsored: "Kredit gratis $1",
@@ -12713,6 +12713,8 @@ export default withEnglishFallback({
     launching: "Memulai DBX…",
     deleteBackup: "Hapus cadangan",
     exportDiagnostic: "Ekspor diagnostik tersamarkan",
+    copyAgentPrompt: "Salin prompt untuk agen AI",
+    agentPromptCopied: "Tersalin. Tempel ke agen AI lokal (Claude Code, Codex…) untuk diagnosis hanya-baca.",
     openDataDir: "Buka direktori data",
     openBackupDir: "Buka lokasi cadangan",
     exit: "Keluar dari DBX",
@@ -12724,6 +12726,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Periksa izin direktori cadangan dan coba lagi menghapus cadangan. Data Anda yang telah dimigrasikan siap digunakan.",
       genericAdvice: "Perbaiki masalah di atas dan coba lagi. Data asli Anda masih tersedia.",
       keyProviderAdvice: "Periksa apakah DBX dapat mengakses credential store-nya. Jika akses masih gagal, konfigurasikan DBX_SECRET_KEY_FILE persisten. Jangan hapus item kunci DBX yang ada.",
+      macKeychainAdvice:
+        "macOS: tutup DBX, jalankan `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` di Terminal dan izinkan akses Keychain. Jika menampilkan kunci 43 karakter, simpan ke ~/Library/Application Support/dbx/secret.key (izin 600) lalu coba lagi. Jika menampilkan error, ekspor diagnostik dan laporkan di GitHub. Jangan pernah menghapus item Keychain.",
       backupAdvice: "Periksa apakah direktori data dapat ditulis dan memiliki cukup ruang kosong.",
       jsonAdvice: "Perbaiki file JSON lama yang dilaporkan, lalu coba lagi migrasi.",
       verifyAdvice: "Simpan cadangan dan coba lagi. Jangan hapus cadangan migrasi sampai verifikasi berhasil.",

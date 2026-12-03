@@ -6501,6 +6501,36 @@ fn sqlserver_uncheck_primary_key_and_drop_column_does_not_emit_drop_column() {
 }
 
 #[test]
+fn sundb_drop_column_uses_set_unused_in_both_editors() {
+    let mut dropped = existing_pk_column("Old\"Code", "VARCHAR(30)", false, false);
+    dropped.marked_for_drop = true;
+    dropped.name = "unapplied rename".to_string();
+
+    for (schema, expected) in [
+        (None, "ALTER TABLE \"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+        (Some("Sales\"Team"), "ALTER TABLE \"Sales\"\"Team\".\"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+    ] {
+        let batch = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Sundb,
+            schema,
+            "Sales Data",
+            vec![dropped.clone()],
+        ));
+        let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+            database_type: Some(DatabaseType::Sundb),
+            driver_profile: None,
+            schema: schema.map(str::to_string),
+            table_name: "Sales Data".to_string(),
+            column: dropped.clone(),
+        });
+        for result in [batch, single] {
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            assert_eq!(result.statements, [expected]);
+        }
+    }
+}
+
+#[test]
 fn sqlserver_drop_column_removes_default_constraint_first() {
     let cases = [
         (Some("dbo"), Some("((0))"), "[dbo].[orders]", true),

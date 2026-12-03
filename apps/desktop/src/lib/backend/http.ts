@@ -749,7 +749,7 @@ async function fetchPluginList(): Promise<InstalledPlugin[]> {
     if (!response.ok) throw await backendResponseError(response);
     return await response.json();
   } catch (error) {
-    if (controller.signal.aborted) throw new Error("Plugin list request timed out", { cause: error });
+    if (controller.signal.aborted) throw Object.assign(new Error("Plugin list request timed out"), { cause: error });
     throw error;
   } finally {
     clearTimeout(timeout);

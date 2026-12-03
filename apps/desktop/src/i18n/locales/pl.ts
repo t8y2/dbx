@@ -12767,6 +12767,8 @@ export default withEnglishFallback({
     launching: "Uruchamianie DBX…",
     deleteBackup: "Usuń kopię zapasową",
     exportDiagnostic: "Eksportuj zredagowaną diagnostykę",
+    copyAgentPrompt: "Kopiuj prompt dla agenta AI",
+    agentPromptCopied: "Skopiowano. Wklej go lokalnemu agentowi AI (Claude Code, Codex…), aby wykonał diagnostykę tylko do odczytu.",
     openDataDir: "Otwórz katalog danych",
     openBackupDir: "Otwórz lokalizację kopii",
     exit: "Zamknij DBX",
@@ -12778,6 +12780,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Sprawdź uprawnienia do katalogu kopii zapasowych i ponów próbę usunięcia kopii. Twoje zmigrowane dane są gotowe do użycia.",
       genericAdvice: "Rozwiąż powyższy problem i ponów próbę. Twoje oryginalne dane są nadal bezpieczne.",
       keyProviderAdvice: "Sprawdź, czy DBX ma dostęp do magazynu poświadczeń. Jeśli dostęp nadal zawodzi, skonfiguruj trwały plik DBX_SECRET_KEY_FILE. Nie usuwaj istniejącego wpisu klucza DBX.",
+      macKeychainAdvice:
+        "macOS: zamknij DBX, uruchom w Terminalu `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` i zezwól na dostęp do Pęku kluczy. Jeśli wyświetli się 43-znakowy klucz, zapisz go w ~/Library/Application Support/dbx/secret.key (uprawnienia 600) i spróbuj ponownie. Jeśli pojawi się błąd, wyeksportuj diagnostykę i zgłoś ją na GitHub. Nigdy nie usuwaj elementu z Pęku kluczy.",
       backupAdvice: "Upewnij się, że katalog danych ma prawa do zapisu i wystarczająco dużo wolnego miejsca na dysku.",
       jsonAdvice: "Napraw wskazany starszy plik JSON, a następnie ponów migrację.",
       verifyAdvice: "Zachowaj kopię zapasową i spróbuj ponownie. Nie usuwaj kopii migracyjnych, dopóki weryfikacja nie zakończy się powodzeniem.",

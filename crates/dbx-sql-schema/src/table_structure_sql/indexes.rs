@@ -568,6 +568,7 @@ pub(super) fn build_drop_index_sql(
     if matches!(
         dialect,
         StructureDialect::Postgres
+            | StructureDialect::Sundb
             | StructureDialect::Oracle
             | StructureDialect::Dameng
             | StructureDialect::Oscar
@@ -747,7 +748,9 @@ pub(super) fn build_create_index_statements(
     let where_clause = if !filter.is_empty() && supports_where { format!(" WHERE {filter}") } else { String::new() };
     let quoted_index_name =
         if for_new_table { quote_new_ident(database_type, dialect, &name) } else { quote_ident(dialect, &name) };
-    let index_name = if dialect == StructureDialect::Sqlite && schema.is_some_and(|schema| !schema.trim().is_empty()) {
+    let index_name = if matches!(dialect, StructureDialect::Sqlite | StructureDialect::Sundb)
+        && schema.is_some_and(|schema| !schema.trim().is_empty())
+    {
         format!("{}.{}", quote_ident(dialect, schema.unwrap()), quoted_index_name)
     } else {
         quoted_index_name
@@ -768,7 +771,9 @@ pub(super) fn build_create_index_statements(
     };
     let mut statements = vec![create_sql];
 
-    if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::Postgres {
+    if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::Sundb {
+        statements.push(format!("COMMENT ON INDEX {index_name} IS {};", quote_string(&comment)));
+    } else if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::Postgres {
         statements.push(format!("COMMENT ON INDEX {} IS {};", quote_ident(dialect, &name), quote_string(&comment)));
     } else if !comment.is_empty() && capabilities.index_comment && dialect == StructureDialect::SqlServer {
         statements.extend(build_sqlserver_index_comment_sql_for_profile(

@@ -5422,7 +5422,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!config || config.db_type !== "redis" || !Number.isInteger(index) || index < 0) return;
 
     const key = String(index);
-    const aliases = { ...(config.redis_database_aliases || {}) };
+    const aliases = { ...config.redis_database_aliases };
     const normalizedAlias = alias?.trim() || "";
     if (normalizedAlias) aliases[key] = normalizedAlias;
     else delete aliases[key];

@@ -6447,7 +6447,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function setTabSql(tab: QueryTab, sql: string, source: "replacement" | "editor" = "replacement") {
-    const changed = tab.sql !== sql && tab.editorBookmarks !== undefined && !(tab.savedSqlId && tab.sql === "" && tab.originalSql === undefined);
+    const changed = tab.sql !== sql && !!tab.editorBookmarks?.length && !(tab.savedSqlId && tab.sql === "" && tab.originalSql === undefined);
     // Store-driven replacements must update inactive panel/reveal positions too.
     // CodeMirror transactions already map markers and publish bookmarksChange
     // immediately after the SQL event; diffing those again is both redundant

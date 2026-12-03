@@ -108,7 +108,11 @@ export function useQueryEditorCompletionKeys(options: QueryEditorCompletionKeysO
         retryDelayMs: COMPLETION_TAB_RETRY_DELAY_MS,
         maxWaitMs: COMPLETION_ENTER_MAX_WAIT_MS,
         isComposing: () => isEditorComposing(view),
-        onUnavailable: () => insertNewlineWithoutCompletion(view),
+        onUnavailable: () => {
+          // A stale AI comment on this line still owns the Enter before the plain-newline fallback.
+          if (onAiCommentEnter?.(view) === true) return;
+          insertNewlineWithoutCompletion(view);
+        },
         onSettled: () => {
           if (cancelPendingCompletionEnter === cancelRetry) cancelPendingCompletionEnter = null;
         },

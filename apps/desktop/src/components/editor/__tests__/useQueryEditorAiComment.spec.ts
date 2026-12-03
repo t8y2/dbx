@@ -1,11 +1,10 @@
 // @vitest-environment happy-dom
 
-import { EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { createApp, h, reactive } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { aiCancelStream } from "@/lib/backend/api";
-import { buildAiContext, runAgentStream, type AiContext } from "@/lib/ai/ai";
+import type { AiContext } from "@/lib/ai/ai";
 import type { ConnectionConfig } from "@/types/database";
 import type { AiConfigItem } from "@/types/ai";
 import { useQueryEditorAiComment } from "../useQueryEditorAiComment";
@@ -180,5 +179,85 @@ describe("useQueryEditorAiComment", () => {
     expect(harness.state.tryGenerateOnEnter(harness.view)).toBe(true);
     await vi.waitFor(() => expect(harness.toast).toHaveBeenCalledWith("ai.sqlCommentEmpty"));
     expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it("接受方言标签代码块（postgres）", async () => {
+    const text = "```postgres\nSELECT 8;\n```";
+    runAgentStreamMock.mockImplementation(async (_input, _history, onEvent) => {
+      onEvent({ type: "text_delta", delta: text });
+      onEvent({ type: "agent_end" });
+      return text;
+    });
+    const harness = createHarness();
+    harness.setDoc("-- ? 指令");
+    expect(harness.state.tryGenerateOnEnter(harness.view)).toBe(true);
+    await vi.waitFor(() => expect(harness.view.state.doc.toString()).toBe("-- ? 指令\nSELECT 8;"));
+  });
+
+  it("澄清式纯文本回复不插入编辑器并提示空结果", async () => {
+    const clarification = "您想统计哪个表？可以补充时间范围。";
+    runAgentStreamMock.mockImplementation(async (_input, _history, onEvent) => {
+      onEvent({ type: "text_delta", delta: clarification });
+      onEvent({ type: "agent_end" });
+      return clarification;
+    });
+    const harness = createHarness();
+    harness.setDoc("-- ? 指令");
+    const dispatchSpy = vi.spyOn(harness.view, "dispatch");
+    expect(harness.state.tryGenerateOnEnter(harness.view)).toBe(true);
+    await vi.waitFor(() => expect(harness.toast).toHaveBeenCalledWith("ai.sqlCommentEmpty"));
+    expect(dispatchSpy).not.toHaveBeenCalled();
+  });
+
+  it("流式期间文档被清空时静默丢弃结果，不报错也不插入", async () => {
+    const gate = Promise.withResolvers<string>();
+    runAgentStreamMock.mockImplementation(async (_input, _history, onEvent) => {
+      onEvent({ type: "text_delta", delta: "```sql\nSELECT 9;\n```" });
+      return await gate.promise;
+    });
+    const harness = createHarness();
+    harness.setDoc("SELECT 0;\n-- ? 指令");
+    expect(harness.state.tryGenerateOnEnter(harness.view)).toBe(true);
+    await vi.waitFor(() => expect(gate.resolve).toBeDefined());
+    // 行外缩短文档：lineFrom 越过新文档长度，历史上会触发 lineAt 的 RangeError。
+    harness.setDoc("SELECT");
+    const dispatchSpy = vi.spyOn(harness.view, "dispatch");
+    gate.resolve("```sql\nSELECT 9;\n```");
+    await vi.waitFor(() => expect(harness.state.isGenerating.value).toBe(false));
+    expect(dispatchSpy).not.toHaveBeenCalled();
+    expect(harness.toast).not.toHaveBeenCalledWith(expect.stringContaining("ai.requestFailed"));
+  });
+
+  it("切换 Tab 取消生成中的请求并清理提示", async () => {
+    const gate = Promise.withResolvers<string>();
+    runAgentStreamMock.mockImplementation(() => gate.promise);
+    const harness = createHarness();
+    harness.setDoc("-- ? 指令");
+    expect(harness.state.tryGenerateOnEnter(harness.view)).toBe(true);
+    await vi.waitFor(() => expect(runAgentStreamMock).toHaveBeenCalled());
+
+    harness.props.tabId = "tab-b";
+    await vi.waitFor(() => expect(aiCancelStream).toHaveBeenCalledTimes(1));
+    expect(harness.dismissToast).toHaveBeenCalledWith(1);
+    expect(harness.state.isGenerating.value).toBe(false);
+    gate.resolve("```sql\nSELECT 10;\n```");
+  });
+
+  it("多光标与非空选区时不消费 Enter", () => {
+    const harness = createHarness();
+    harness.setDoc("-- ? 指令");
+    harness.view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), EditorSelection.cursor(7)]) });
+    expect(harness.state.tryGenerateOnEnter(harness.view)).toBe(false);
+    harness.view.dispatch({ selection: { anchor: 2, head: 6 } });
+    expect(harness.state.tryGenerateOnEnter(harness.view)).toBe(false);
+    expect(runAgentStreamMock).not.toHaveBeenCalled();
+  });
+
+  it("光标在 -- 之前不消费 Enter", () => {
+    const harness = createHarness();
+    harness.setDoc("-- ? 指令");
+    harness.view.dispatch({ selection: { anchor: 0 } });
+    expect(harness.state.tryGenerateOnEnter(harness.view)).toBe(false);
+    expect(runAgentStreamMock).not.toHaveBeenCalled();
   });
 });

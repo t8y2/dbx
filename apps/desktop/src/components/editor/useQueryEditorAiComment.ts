@@ -1,14 +1,14 @@
-import { onBeforeUnmount, ref, type Ref } from "vue";
+import { onBeforeUnmount, ref, watch, type Ref } from "vue";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import * as api from "@/lib/backend/api";
 import type { AgentEvent } from "@/lib/backend/tauri";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
-import { buildAiContext, extractSql, runAgentStream } from "@/lib/ai/ai";
+import { buildAiContext, runAgentStream } from "@/lib/ai/ai";
 import { isAiConfigModelCandidate } from "@/lib/ai/aiConfigCandidates";
 import { runtimeEffortFromPreference } from "@/lib/ai/aiEffortPreference";
 import { uuid } from "@/lib/common/utils";
 import { translateBackendError, type BackendErrorTranslate } from "@/i18n/backend-errors";
-import { parseAiCommentTrigger } from "@/lib/editor/sqlAiComment";
+import { extractGeneratedSql, parseAiCommentTrigger } from "@/lib/editor/sqlAiComment";
 import { getAiProviderPreset, normalizeAiConfig, useSettingsStore } from "@/stores/settingsStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useToast } from "@/composables/useToast";
@@ -63,7 +63,7 @@ export function useQueryEditorAiComment(options: QueryEditorAiCommentOptions): {
   /** Cancel the in-flight generation, if any. Safe to call repeatedly. */
   function cancel(): void {
     if (!target) return;
-    api.aiCancelStream(target.sessionId);
+    void api.aiCancelStream(target.sessionId).catch(() => {});
     finish();
   }
 
@@ -89,9 +89,13 @@ export function useQueryEditorAiComment(options: QueryEditorAiCommentOptions): {
         if (event.type === "text_delta") text += event.delta;
       };
       await runAgentStream({ config, action: "generate", mode: "ask", instruction, taskContractUserRequest: instruction, context }, undefined, onEvent, sessionId);
-      if (target?.sessionId !== sessionId || props.tabId !== tabId || view.state.doc.lineAt(lineFrom).from !== lineFrom || view.state.doc.lineAt(lineFrom).text !== commentText) return;
+      if (target?.sessionId !== sessionId || props.tabId !== tabId || props.readOnly) return;
+      // The document may have shrunk while the stream was in flight; lineAt would throw a RangeError, so drop stale results silently.
+      if (lineFrom > view.state.doc.length) return;
+      const commentLine = view.state.doc.lineAt(lineFrom);
+      if (commentLine.from !== lineFrom || commentLine.text !== commentText) return;
       if (options.getCurrentView && options.getCurrentView() !== view) return;
-      const sql = extractSql(text).trim();
+      const sql = extractGeneratedSql(text);
       if (!sql) {
         toast(t("ai.sqlCommentEmpty"));
         return;
@@ -112,7 +116,10 @@ export function useQueryEditorAiComment(options: QueryEditorAiCommentOptions): {
    */
   function tryGenerateOnEnter(view: EditorViewType): boolean {
     if (!options.isSqlLanguage() || props.readOnly || props.hideExecutionControls || !props.connectionId) return false;
-    const head = view.state.selection.main.head;
+    // Only a single collapsed caret qualifies; multi-cursor and selected text stay with the normal newline flow.
+    const { ranges, main } = view.state.selection;
+    if (ranges.length !== 1 || !main.empty) return false;
+    const head = main.head;
     const line = view.state.doc.lineAt(head);
     const parsed = parseAiCommentTrigger(line, head);
     if (!parsed) return false;
@@ -132,6 +139,10 @@ export function useQueryEditorAiComment(options: QueryEditorAiCommentOptions): {
     return true;
   }
 
+  // QueryEditor instances are reused across tab switches without unmounting; a
+  // tab or connection change must release the in-flight stream and its toast,
+  // or the stale generation would swallow the next Enter on the new tab.
+  watch([() => props.tabId, () => props.connectionId], () => cancel());
   onBeforeUnmount(() => cancel());
 
   return { tryGenerateOnEnter, isGenerating, cancel };

@@ -151,8 +151,15 @@ public abstract class ConfiguredJdbcAgent extends AbstractJdbcAgent {
             // Table comment is optional; DDL generation should still succeed without it.
         }
 
+        return renderTableDdl(schema, table, getColumns(schema, table), indexes, foreignKeys, tableComment);
+    }
+
+    protected String renderTableDdl(
+        String schema, String table, List<ColumnInfo> columns, List<IndexInfo> indexes,
+        List<ForeignKeyInfo> foreignKeys, String tableComment
+    ) {
         return DdlBuilder.buildTableDdl(
-            schema, table, getColumns(schema, table), indexes, foreignKeys,
+            schema, table, columns, indexes, foreignKeys,
             Collections.emptyList(), false, includeColumnCommentsInTableDdl(), tableComment,
             defaultBeforeNotNullInTableDdl()
         );

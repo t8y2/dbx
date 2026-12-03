@@ -7050,9 +7050,6 @@ fn build_database_export_object_source_sql_unwrapped(
     format!("DROP {object_type} IF EXISTS {object_name};\n{source}")
 }
 
-/// Whether an object source begins a materialized view definition.
-///
-
 /// agent 序列源以空行分块（create sequence / alter ... owner to / alter ... owned by），
 /// 导出时整块剔除 `owned by` 语句，其余内容原样保留。
 fn strip_agent_sequence_owned_by(source: &str) -> String {

@@ -84,6 +84,7 @@ export const databaseSupport: DatabaseSupportItem[] = [
   { id: "oscar", name: "OSCAR", icon: "/icons/database/oscar.png", tone: "#1b8dff" },
   { id: "influxdb", name: "InfluxDB", icon: "/icons/database/influxdb.svg", tone: "#22adf6" },
   { id: "influxdb3", name: "InfluxDB 3", icon: "/icons/database/influxdb.svg", tone: "#22adf6" },
+  { id: "cnosdb", name: "CnosDB", icon: "/icons/database/cnosdb.svg", tone: "#0b5fff" },
   { id: "victoriametrics", name: "VictoriaMetrics", icon: "/icons/database/victoriametrics.png", tone: "#f97316" },
   { id: "questdb", name: "QuestDB", icon: "/icons/database/questdb.svg", tone: "#dc2626" },
   { id: "iotdb", name: "IoTDB", icon: "/icons/database/iotdb.svg", tone: "#3cb371" },

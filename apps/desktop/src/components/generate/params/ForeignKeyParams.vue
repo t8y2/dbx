@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from "vue";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { GeneratorParams } from "@/lib/dataGrid/dataGenerate";
 import * as api from "@/lib/backend/api";
 import { useI18n } from "vue-i18n";
@@ -93,24 +94,30 @@ function onTableChange(val: string) {
     <div class="rounded-md border bg-muted/10 p-3 space-y-2">
       <div class="grid grid-cols-[60px_1fr] items-center gap-2 text-xs">
         <Label class="text-muted-foreground">{{ t("dataGenerate.schema") }}</Label>
-        <select v-model="props.params.fkSchema" class="h-7 rounded border bg-background px-2 text-xs" @change="onSchemaChange(($event.target as HTMLSelectElement).value)">
-          <option v-if="loadingSchemas" disabled>{{ t("dataGenerate.loading") }}</option>
-          <option v-for="s in schemas" :key="s" :value="s">{{ s }}</option>
-        </select>
+        <Select :model-value="params.fkSchema" :disabled="loadingSchemas" @update:model-value="onSchemaChange(String($event))">
+          <SelectTrigger size="sm" class="w-full min-w-0 text-xs" :aria-label="t('dataGenerate.schema')"><SelectValue :placeholder="loadingSchemas ? t('dataGenerate.loading') : undefined" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="s in schemas" :key="s" :value="s">{{ s }}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
       <div class="grid grid-cols-[60px_1fr] items-center gap-2 text-xs">
         <Label class="text-muted-foreground">{{ t("dataGenerate.tableLabel") }}</Label>
-        <select v-model="props.params.fkTable" class="h-7 rounded border bg-background px-2 text-xs" @change="onTableChange(($event.target as HTMLSelectElement).value)">
-          <option v-if="loadingTables" disabled>{{ t("dataGenerate.loading") }}</option>
-          <option v-for="tbl in tables" :key="tbl.name" :value="tbl.name">{{ tbl.name }}</option>
-        </select>
+        <Select :model-value="params.fkTable" :disabled="loadingTables" @update:model-value="onTableChange(String($event))">
+          <SelectTrigger size="sm" class="w-full min-w-0 text-xs" :aria-label="t('dataGenerate.tableLabel')"><SelectValue :placeholder="loadingTables ? t('dataGenerate.loading') : undefined" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="tbl in tables" :key="tbl.name" :value="tbl.name">{{ tbl.name }}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
       <div class="grid grid-cols-[60px_1fr] items-center gap-2 text-xs">
         <Label class="text-muted-foreground">{{ t("dataGenerate.columnLabel") }}</Label>
-        <select v-model="props.params.fkField" class="h-7 rounded border bg-background px-2 text-xs">
-          <option v-if="loadingColumns" disabled>{{ t("dataGenerate.loading") }}</option>
-          <option v-for="c in columns" :key="c.name" :value="c.name">{{ c.name }}</option>
-        </select>
+        <Select v-model="params.fkField" :disabled="loadingColumns">
+          <SelectTrigger size="sm" class="w-full min-w-0 text-xs" :aria-label="t('dataGenerate.columnLabel')"><SelectValue :placeholder="loadingColumns ? t('dataGenerate.loading') : undefined" /></SelectTrigger>
+          <SelectContent>
+            <SelectItem v-for="c in columns" :key="c.name" :value="c.name">{{ c.name }}</SelectItem>
+          </SelectContent>
+        </Select>
       </div>
     </div>
 

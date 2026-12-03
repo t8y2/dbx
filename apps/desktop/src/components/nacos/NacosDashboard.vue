@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
-import { Activity, Boxes, Braces, Cpu, Gauge, HardDrive, Layers3, Loader2, Network, RefreshCw, Server, Users } from "@lucide/vue";
+import { Activity, Boxes, Braces, Clock, Cpu, HardDrive, Layers3, Loader2, Network, RefreshCcw, Server, Users } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
 import MetricCard from "@/components/common/MetricCard.vue";
 import MetricLineChart from "@/components/chart/MetricLineChart.vue";
+import { connectionIconType, serverIdentityLabel } from "@/lib/connection/connectionPresentation";
 import * as api from "@/lib/backend/api";
 import { formatBytes, formatNumber, formatRate } from "@/lib/database/serverMetrics";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -47,13 +49,24 @@ let latestRequestId = 0;
 trackUiState(() => ({ autoRefreshInterval: autoRefreshInterval.value }));
 
 const latest = computed(() => samples.value[samples.value.length - 1]);
+const connection = computed(() => connectionStore.getConfig(props.connectionId));
+const connectionName = computed(() => connection.value?.name ?? "");
+
+// Server identity in the shared dashboard header style: product artwork plus a
+// "Product Version" badge. The Nacos dashboard snapshot exposes no server
+// version, so saved connection metadata is the only version source.
+const serverIdentity = computed(() => {
+  const info = connection.value?.database_info;
+  const name = info?.productName?.trim() || "Nacos";
+  const versionText = info?.productVersion || "";
+  return { iconType: connectionIconType(connection.value), label: serverIdentityLabel(name, versionText) };
+});
 const snapshot = computed(() => latest.value?.snapshot);
 const metrics = computed(() => snapshot.value?.metrics);
 const prometheus = computed(() => snapshot.value?.prometheus);
 const namespaceLabel = computed(() => dashboardNamespaceLabel(snapshot.value?.namespace, props.namespace));
 const healthyNodes = computed(() => snapshot.value?.nodes.filter(isHealthyNacosNode).length ?? 0);
 const chartLabels = computed(() => samples.value.map((sample) => formatClock(sample.at)));
-const lastUpdated = computed(() => (latest.value ? formatClock(latest.value.at) : "—"));
 type ChartSeries = { name: string; data: NullableMetric[]; color?: string };
 
 function hasSeries(series: readonly ChartSeries[]): boolean {
@@ -333,9 +346,11 @@ onUnmounted(() => {
 
 <template>
   <div class="flex h-full min-h-0 flex-col">
-    <div class="flex h-10 shrink-0 items-center gap-2 border-b px-3">
-      <Gauge class="h-4 w-4 text-primary" />
-      <span class="text-xs font-medium">{{ t("nacos.dashboardTitle") }}</span>
+    <!-- Header toolbar: server identity on the left, refresh controls on the right -->
+    <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
+      <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <Badge variant="outline" class="h-5 rounded-md px-1.5 text-[11px]">{{ namespaceLabel }}</Badge>
       <Badge v-if="metrics?.status" :variant="metrics.status.toUpperCase() === 'UP' ? 'secondary' : 'destructive'" class="h-5 rounded-md px-1.5 text-[11px]">
         {{ metrics.status }}
@@ -343,25 +358,26 @@ onUnmounted(() => {
       <Badge variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="prometheus?.source.endpoint">
         {{ prometheus ? "OpenAPI + Prometheus" : "OpenAPI" }}
       </Badge>
-      <span class="ml-auto text-[11px] text-muted-foreground">{{ t("nacos.dashboardUpdatedAt", { time: lastUpdated }) }}</span>
-      <span class="text-xs text-muted-foreground">{{ t("nacos.dashboardAutoRefresh") }}</span>
-      <Select :model-value="String(autoRefreshInterval)" @update:model-value="onIntervalChange">
-        <SelectTrigger class="h-7 w-24 text-xs">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="0">{{ t("nacos.dashboardOff") }}</SelectItem>
-          <SelectItem value="5">5s</SelectItem>
-          <SelectItem value="10">10s</SelectItem>
-          <SelectItem value="30">30s</SelectItem>
-          <SelectItem value="60">60s</SelectItem>
-        </SelectContent>
-      </Select>
-      <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="loading" @click="fetchSnapshot()">
-        <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
-        <RefreshCw v-else class="h-3.5 w-3.5" />
-        {{ t("nacos.refresh") }}
-      </Button>
+      <div class="ml-auto flex items-center gap-2">
+        <Select :model-value="String(autoRefreshInterval)" @update:model-value="onIntervalChange">
+          <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
+            <Clock class="mr-1 size-3" />
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="0">{{ t("nacos.dashboardOff") }}</SelectItem>
+            <SelectItem value="5">5s</SelectItem>
+            <SelectItem value="10">10s</SelectItem>
+            <SelectItem value="30">30s</SelectItem>
+            <SelectItem value="60">60s</SelectItem>
+          </SelectContent>
+        </Select>
+        <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs" :disabled="loading" @click="fetchSnapshot()">
+          <Loader2 v-if="loading" class="h-3.5 w-3.5 animate-spin" />
+          <RefreshCcw v-else class="h-3.5 w-3.5" />
+          {{ t("nacos.refresh") }}
+        </Button>
+      </div>
     </div>
 
     <div v-if="error" class="shrink-0 border-b bg-destructive/10 px-3 py-2 text-xs text-destructive">{{ error }}</div>

@@ -222,6 +222,9 @@ function specialPageTabStyle(active: boolean) {
   return { "--app-tab-background": appTabActiveBackground(), boxShadow: appTabActiveIndicator() };
 }
 const isVerticalLayout = computed(() => settingsStore.editorSettings.tabPlacement === "left" || settingsStore.editorSettings.tabPlacement === "right");
+// Vertical strips stack tabs from top to bottom, so "side" wording is wrong (#16111).
+const closeTabsBeforeLabel = computed(() => t(isVerticalLayout.value ? "contextMenu.closeTabsAbove" : "contextMenu.closeLeftTabs"));
+const closeTabsAfterLabel = computed(() => t(isVerticalLayout.value ? "contextMenu.closeTabsBelow" : "contextMenu.closeRightTabs"));
 // Master-detail grouped strip: a rail of semantic groups on its own row, and
 // the strip below rendering only the selected group's tabs (issue #10034).
 // Meaningless without grouping, so it silently falls back to the single row.
@@ -316,8 +319,14 @@ const tabScrollbarThumbStyle = computed<CSSProperties>(() => ({
   width: `${scrollThumbWidthPercent.value}%`,
 }));
 
-// Overflow search lists this group's tabs (mirrors the legacy AppTabBar
-// overflow popover, scoped to the group that owns the strip).
+// Overflow search lists the tabs behind the strip it belongs to. In two-row
+// mode the detail strip represents the rail's selected group, so the list must
+// mirror that group instead of reaching into the pane's other groups (#15821).
+// Other layouts have no selected group and keep the whole pane's tabs.
+const overflowScopeTabs = computed(() => {
+  if (!isTwoRowLayout.value || twoRowSelectedKey.value === null) return props.tabs;
+  return props.tabs.filter((tab) => tabGroupKey(tab) === twoRowSelectedKey.value);
+});
 const tabOverflowOpen = ref(false);
 const tabLayoutRevision = ref(0);
 // The overflow popover's "search opened tabs" query is scoped to the popover
@@ -331,9 +340,9 @@ const tabSearchQuery = ref("");
 const filteredGroupTabs = computed(() => {
   const query = tabOverflowSearchQuery.value.trim().toLocaleLowerCase();
   if (!query) {
-    return props.tabs;
+    return overflowScopeTabs.value;
   }
-  return props.tabs.filter((tab) => tabTitleText(tab).toLocaleLowerCase().includes(query) || tab.title.toLocaleLowerCase().includes(query));
+  return overflowScopeTabs.value.filter((tab) => tabTitleText(tab).toLocaleLowerCase().includes(query) || tab.title.toLocaleLowerCase().includes(query));
 });
 
 watch(tabOverflowOpen, (open) => {
@@ -1373,6 +1382,10 @@ const stripSections = computed(() => {
   return settingsStore.editorSettings.tabPlacement === "top" ? [regular, fixed] : [fixed, regular];
 });
 
+const tabIdsInDisplayOrder = computed(() => stripSections.value.flatMap(({ entries }) => entries.flatMap((entry) => (entry.kind === "tab" && !(entry.grouping && isEntryHidden(entry)) ? [entry.tab.id] : []))));
+
+defineExpose({ tabIdsInDisplayOrder });
+
 function tabColorStyle(tab: QueryTab): CSSProperties | undefined {
   // Grouped sidebar tabs rely on the tree rails; ungrouped ones keep a
   // connection-colored wash (configured or generated), with a stronger border
@@ -1835,7 +1848,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
           onClose: () => queryStore.closeOtherTabsInGroup(props.groupId, tab.id),
         }),
         createCloseLeftTabMenuItem({
-          label: t("contextMenu.closeLeftTabs"),
+          label: closeTabsBeforeLabel.value,
           disabled: !hasTabsToLeft(tab),
           onClose: () => {
             const tabsToClose = tabsToLeftInDisplayOrder(tab).map((item) => item.id);
@@ -1844,7 +1857,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
           },
         }),
         createCloseRightTabMenuItem({
-          label: t("contextMenu.closeRightTabs"),
+          label: closeTabsAfterLabel.value,
           disabled: !hasTabsToRight(tab),
           onClose: () => {
             const tabsToClose = tabsToRightInDisplayOrder(tab).map((item) => item.id);
@@ -2634,6 +2647,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                 <div
                   class="group flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
                   :class="isTabActive(tab) ? 'bg-accent/70 text-accent-foreground' : ''"
+                  :data-overflow-tab-id="tab.id"
                   :title="tabTitleText(tab)"
                   role="menuitem"
                   tabindex="0"

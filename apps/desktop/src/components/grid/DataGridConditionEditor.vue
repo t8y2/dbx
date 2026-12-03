@@ -41,7 +41,6 @@ const modelValue = defineModel<string>({ default: "" });
 const emit = defineEmits<{
   apply: [value: string];
   clear: [];
-  acceptHistory: [value: string];
 }>();
 
 const inputRef = ref<HTMLTextAreaElement>();
@@ -87,7 +86,6 @@ const editor = useDataGridConditionEditor({
   databaseType: () => props.databaseType,
   columns: () => props.columns,
   historyScope: () => props.historyScope,
-  onAcceptHistory: (value) => emit("acceptHistory", value),
   suggestionProvider: props.suggestionProvider,
   suggestionDebounceMs: props.suggestionDebounceMs,
   suggestionsEnabled: editorFocused,

@@ -46,7 +46,6 @@ export interface UseDataGridConditionEditorOptions {
   identifierQuote?: MaybeRefOrGetter<string | undefined>;
   columns?: MaybeRefOrGetter<readonly DataGridConditionColumnOption[] | undefined>;
   historyScope: MaybeRefOrGetter<DataGridConditionHistoryScope>;
-  onAcceptHistory?: (value: string) => void;
   suggestionProvider?: DataGridConditionSuggestionProvider;
   suggestionDebounceMs?: number;
   suggestionLimit?: number;
@@ -645,7 +644,6 @@ export function useDataGridConditionEditor(options: UseDataGridConditionEditorOp
     if (!suggestion) return false;
     let caret: number;
     if (suggestion.kind === "history") {
-      options.onAcceptHistory?.(suggestion.value);
       options.value.value = suggestion.value;
       caret = suggestion.value.length;
     } else {

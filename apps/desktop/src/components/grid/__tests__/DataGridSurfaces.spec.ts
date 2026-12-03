@@ -209,6 +209,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "10",
       selectionSummaryAverageText: "2.5",
+      selectionSummaryMedianText: "2.5",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -233,6 +234,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "10",
       selectionSummaryAverageText: "2.5",
+      selectionSummaryMedianText: "2.5",
       selectionSummaryMinText: "1",
       selectionSummaryMaxText: "4",
       loadAllRowsActive: false,
@@ -271,6 +273,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "10",
       selectionSummaryAverageText: "2.5",
+      selectionSummaryMedianText: "2.5",
       selectionSummaryMinText: "1",
       selectionSummaryMaxText: "4",
       selectionSummaryCount: 4,
@@ -299,6 +302,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -338,6 +342,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -383,6 +388,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -426,6 +432,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -476,6 +483,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -504,6 +512,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -526,6 +535,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "10",
       selectionSummaryAverageText: "2.5",
+      selectionSummaryMedianText: "2.5",
       selectionSummaryMinText: "1",
       selectionSummaryMaxText: "4",
       selectionSummaryCount: 4,
@@ -552,19 +562,19 @@ describe("DataGridPagination", () => {
     expect(sum.props.title).toBe("grid.copyValue: grid.selectionStatisticsSum: 10");
     expect(hostText(sum)).toContain("grid.copyValue");
 
-    const expectedValues = { sum: "10", average: "2.5", min: "1", max: "4", count: "4", distinct: "3", cells: "4", rows: "2" };
+    const expectedValues = { sum: "10", average: "2.5", median: "2.5", min: "1", max: "4", count: "4", distinct: "3", cells: "4", rows: "2" };
     for (const [key, value] of Object.entries(expectedValues)) {
       const row = findOne(mounted.root, (node) => node.props["data-selection-summary-copy"] === key);
       expect(row.type).toBe("button");
       dispatch(row, "click");
       expect(copySelectionSummary).toHaveBeenLastCalledWith(value);
     }
-    expect(copySelectionSummary).toHaveBeenCalledTimes(8);
+    expect(copySelectionSummary).toHaveBeenCalledTimes(9);
     expect(findAll(mounted.root, (node) => node.props.type === "radio")).toHaveLength(0);
     const displaySelect = findOne(mounted.root, (node) => node.props["data-selection-summary-display-control"] === "");
     expect(findAll(mounted.root, (node) => node.type === "select")).toHaveLength(0);
     displaySelect.props["onUpdate:modelValue"]("sum");
-    expect(copySelectionSummary).toHaveBeenCalledTimes(8);
+    expect(copySelectionSummary).toHaveBeenCalledTimes(9);
   });
 
   it("caps the chosen aggregate width and keeps full values readable in the popover (#13468)", () => {
@@ -573,6 +583,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 1, rowCount: 1 },
       selectionSummarySumText: longValue,
       selectionSummaryAverageText: longValue,
+      selectionSummaryMedianText: longValue,
       selectionSummaryMinText: longValue,
       selectionSummaryMaxText: longValue,
       selectionSummaryCount: 1,
@@ -598,9 +609,9 @@ describe("DataGridPagination", () => {
 
     const details = findOne(mounted.root, (node) => node.props["data-selection-summary-details"] === "");
     expect(details.props.side).toBe("top");
-    expect(findAll(details, (node) => node.type === "dt")).toHaveLength(8);
-    expect(findAll(details, (node) => node.type === "dd")).toHaveLength(8);
-    const aggregates = ["sum", "average", "min", "max"].map((key) => findOne(details, (node) => node.props[`data-selection-summary-${key}`] === ""));
+    expect(findAll(details, (node) => node.type === "dt")).toHaveLength(9);
+    expect(findAll(details, (node) => node.type === "dd")).toHaveLength(9);
+    const aggregates = ["sum", "average", "median", "min", "max"].map((key) => findOne(details, (node) => node.props[`data-selection-summary-${key}`] === ""));
     for (const aggregate of aggregates) {
       expect(hostText(aggregate)).toContain(longValue);
     }
@@ -615,6 +626,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "…",
       selectionSummaryAverageText: "…",
+      selectionSummaryMedianText: "…",
       selectionSummaryPending: true,
       loading: false,
       infiniteScrollEnabled: false,
@@ -860,6 +872,62 @@ describe("DataGridFilterBuilder", () => {
     expect(applyOnly).toHaveBeenCalledTimes(2);
     await mounted.setProps({ disabled: true });
     expect(buttons()[0].props.disabled).toBe(true);
+  });
+
+  // #16039: a disabled rule's value editors used to be `disabled`, so clicking
+  // them could not move focus and typing kept landing in the grid's active cell
+  // editor below, silently editing query results. They must stay focusable but
+  // readonly instead, and their Enter shortcuts must stay inert.
+  it.each(["popover", "panel", "text"])("keeps a disabled rule's value editor focusable but inert (%s layout)", async (layout) => {
+    const apply = vi.fn();
+    const mounted = mountComponent(DataGridFilterBuilder, {
+      rules: [
+        { id: "off", columnName: "id", mode: "equals", rawValue: "7", rawEndValue: "", conjunction: "AND", disabled: true },
+        { id: "on", columnName: "id", mode: "equals", rawValue: "8", rawEndValue: "", conjunction: "AND" },
+      ],
+      columns: ["id"],
+      filteredColumns: ["id"],
+      modeOptions: [{ value: "equals", labelKey: "equals" }],
+      columnSearch: "",
+      layout,
+      onApply: apply,
+    });
+    // DOM order follows the rules array: the disabled rule is rendered first.
+    const editors = () => findAll(mounted.root, (node) => node.props["data-filter-value-editor"] === "");
+    const offEditor = editors()[0];
+    const onEditor = editors()[1];
+
+    expect(offEditor.props.readonly).toBe(true);
+    expect(offEditor.props.disabled).toBeFalsy();
+    expect(offEditor.props["aria-disabled"]).toBe(true);
+    expect(onEditor.props.readonly).toBeFalsy();
+
+    dispatch(offEditor, "keydown", { key: "Enter" });
+    expect(apply).not.toHaveBeenCalled();
+    dispatch(onEditor, "keydown", { key: "Enter" });
+    expect(apply).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the disabled list editor a readonly textarea (panel layout)", async () => {
+    const apply = vi.fn();
+    const mounted = mountComponent(DataGridFilterBuilder, {
+      rules: [{ id: "off", columnName: "id", mode: "in", rawValue: "1, 2", rawEndValue: "", conjunction: "AND", disabled: true }],
+      columns: ["id"],
+      filteredColumns: ["id"],
+      modeOptions: [{ value: "in", labelKey: "in" }],
+      columnSearch: "",
+      layout: "panel",
+      onApply: apply,
+    });
+    const textarea = findOne(mounted.root, (node) => node.type === "textarea");
+
+    expect(textarea.props.readonly).toBe(true);
+    expect(textarea.props.disabled).toBeFalsy();
+    expect(textarea.props["aria-disabled"]).toBe(true);
+    dispatch(textarea, "keydown", { key: "Enter", ctrlKey: true });
+    expect(apply).not.toHaveBeenCalled();
+    dispatch(textarea, "keydown", { key: "Enter", metaKey: true });
+    expect(apply).not.toHaveBeenCalled();
   });
 
   it("labels panel rule actions and allows removing the final rule", async () => {
@@ -1588,8 +1656,7 @@ describe("DataGridQueryControls", () => {
     expect(popoverContent.props["collision-padding"]).toBe(8);
   });
 
-  it("summarizes complete structured rules per field and drops one from its × (#14969)", async () => {
-    const removeRule = vi.fn();
+  it("shows editable rules without repeating them in the quick filter popover", () => {
     const mounted = mountComponent(DataGridQueryControls, {
       whereInput: "",
       orderByInput: "",
@@ -1609,9 +1676,7 @@ describe("DataGridQueryControls", () => {
       rules: [
         { id: "r1", columnName: "order_no", mode: "equals", rawValue: "1001", rawEndValue: "", conjunction: "AND" },
         { id: "r2", columnName: "status", mode: "between", rawValue: "1", rawEndValue: "9", conjunction: "AND" },
-        // An incomplete rule (no value yet) must not show up in the summary.
         { id: "r3", columnName: "status", mode: "equals", rawValue: "", rawEndValue: "", conjunction: "AND" },
-        // A disabled rule is not part of the active filter either.
         { id: "r4", columnName: "order_no", mode: "equals", rawValue: "x", rawEndValue: "", conjunction: "AND", disabled: true },
       ],
       filteredColumns: ["order_no", "status"],
@@ -1623,22 +1688,10 @@ describe("DataGridQueryControls", () => {
       applyWhere: vi.fn(),
       applyOrderBy: vi.fn(),
       clearOrderBy: vi.fn(),
-      onRemoveRule: removeRule,
     });
 
-    expect(hostText(mounted.root)).toContain("grid.structuredFiltersActive");
-    expect(hostText(mounted.root)).toContain("order_no");
-    expect(hostText(mounted.root)).toContain("grid.filterBuilderEquals");
-    expect(hostText(mounted.root)).toContain("1001");
-    // Range conditions summarize both bounds.
-    expect(hostText(mounted.root)).toContain("1 ~ 9");
-
-    // Each field row's × removes exactly that rule.
-    const fieldRows = findAll(mounted.root, (node) => node.type === "div" && String(node.props.class ?? "").includes("border-sky-500/10"));
-    expect(fieldRows).toHaveLength(2);
-    const dropButton = findOne(fieldRows[0], (node) => node.type === "button");
-    dispatch(dropButton, "click");
-    expect(removeRule).toHaveBeenCalledExactlyOnceWith("r1");
+    expect(hostText(mounted.root)).not.toContain("grid.structuredFiltersActive");
+    expect(findAll(mounted.root, (node) => node.props["data-filter-rule-item"] === "")).toHaveLength(4);
   });
 
   it("omits the structured summary block when no rule is active (#14969)", () => {

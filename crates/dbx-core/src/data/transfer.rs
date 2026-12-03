@@ -2356,6 +2356,16 @@ fn writable_transfer_columns(
         .collect()
 }
 
+/// PostgreSQL `GENERATED ALWAYS AS (...) STORED/VIRTUAL` columns are computed by the
+/// target and cannot be inserted into. Identity columns (`GENERATED ALWAYS AS IDENTITY`)
+/// declare no expression and stay writable with `OVERRIDING SYSTEM VALUE`.
+fn is_postgres_generated_column(column: &db::ColumnInfo) -> bool {
+    column
+        .extra
+        .as_deref()
+        .is_some_and(|extra| extra.trim_start().to_ascii_lowercase().starts_with("generated always as ("))
+}
+
 fn mysql_generated_only_transfer(
     columns: &[db::ColumnInfo],
     source_db_type: &DatabaseType,
@@ -3186,12 +3196,32 @@ fn looks_like_numeric_literal(raw: &str) -> bool {
         || trimmed.parse::<f64>().is_ok_and(|value| value.is_finite())
 }
 
+fn is_mysql_bit_literal(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if let Some(bits) = trimmed.strip_prefix("0b").or_else(|| trimmed.strip_prefix("0B")) {
+        return !bits.is_empty() && bits.bytes().all(|byte| byte == b'0' || byte == b'1');
+    }
+    let bytes = trimmed.as_bytes();
+    bytes.len() >= 3
+        && (bytes[0] == b'b' || bytes[0] == b'B')
+        && bytes[1] == b'\''
+        && bytes[bytes.len() - 1] == b'\''
+        && bytes[2..bytes.len() - 1].iter().all(|byte| *byte == b'0' || *byte == b'1')
+}
+
 fn format_mysql_default_literal(raw: &str, data_type: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.eq_ignore_ascii_case("NULL") {
         return "NULL".to_string();
     }
     if is_mysql_function_default(trimmed) {
+        return trimmed.to_string();
+    }
+    // OceanBase (MySQL mode) reports BIT defaults as native bit literals such as
+    // b'0'. Quoting them as strings produced a doubly escaped string literal,
+    // which MySQL rejects for a BIT column (#15604). Keep bit literal syntax
+    // for BIT columns; a string column with the same text still gets quoted.
+    if is_mysql_bit_type(data_type) && is_mysql_bit_literal(trimmed) {
         return trimmed.to_string();
     }
     if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
@@ -13903,7 +13933,7 @@ where
     )
     .await?;
 
-    let writable_columns = writable_transfer_columns(&columns, source_db_type, target_db_type);
+    let mut writable_columns = writable_transfer_columns(&columns, source_db_type, target_db_type);
     let xugu_clob_indexes = xugu_transfer_clob_indexes(&writable_columns, source_db_type, target_db_type);
     let default_rows_only = mysql_generated_only_transfer(&columns, source_db_type, target_db_type)
         || xugu_rowversion_only_transfer(&columns, source_db_type, target_db_type);
@@ -14184,7 +14214,7 @@ where
 
     // Read SQL keeps the source names (the source table is untouched); write SQL
     // has to use the names the target table actually declares.
-    let write_col_names = if target_table_preexisting && !target_columns.is_empty() {
+    let mut write_col_names = if target_table_preexisting && !target_columns.is_empty() {
         // A preexisting target keeps its own declared spelling (exact, then
         // case-insensitive match against the source name); only columns it does not
         // declare fall back to the requested case.
@@ -14192,6 +14222,40 @@ where
     } else {
         target_col_names
     };
+
+    // PostgreSQL computes generated expressions at the target. Filter the
+    // resolved target names so a computed source stays writable into a plain target.
+    let postgres_generated_columns: Vec<String> = if *target_db_type == DatabaseType::Postgres {
+        target_columns
+            .iter()
+            .filter(|column| is_postgres_generated_column(column))
+            .map(|column| column.name.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if write_col_names
+        .iter()
+        .any(|name| postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name)))
+    {
+        let keep =
+            |name: &str| !postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name));
+        let mut kept_columns = Vec::with_capacity(writable_columns.len());
+        let mut kept_names = Vec::with_capacity(write_col_names.len());
+        let mut kept_types = Vec::with_capacity(col_types.len());
+        for ((column, name), column_type) in writable_columns.into_iter().zip(write_col_names).zip(col_types) {
+            if keep(&name) {
+                kept_columns.push(column);
+                kept_names.push(name);
+                kept_types.push(column_type);
+            }
+        }
+        (writable_columns, write_col_names, col_types) = (kept_columns, kept_names, kept_types);
+        if writable_columns.is_empty() {
+            return Err(format!("No writable columns found for table {target_table}"));
+        }
+        col_names = writable_columns.iter().map(|column| column.name.clone()).collect();
+    }
 
     if *target_db_type == DatabaseType::Db2 {
         let sql = db2::generated_columns_sql(&request.target_schema, &target_table, &write_col_names);
@@ -14244,7 +14308,10 @@ where
         } else {
             let pks: Vec<String> = transfer_key_columns(&target_columns, target_db_type)
                 .into_iter()
-                .filter(|name| col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name)))
+                .filter(|name| {
+                    postgres_generated_columns.iter().any(|generated| generated.eq_ignore_ascii_case(name))
+                        || col_names.iter().any(|column_name| column_name.eq_ignore_ascii_case(name))
+                })
                 .collect();
             if pks.is_empty() {
                 log::warn!("[transfer] table {} has no primary key, falling back to append", table);
@@ -19074,6 +19141,18 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
     }
 
     #[test]
+    fn postgres_generated_columns_are_detected_but_identity_columns_stay_writable() {
+        let generated =
+            |name: &str, extra: &str| db::ColumnInfo { extra: Some(extra.into()), ..test_column(name, "int") };
+        assert!(is_postgres_generated_column(&generated("a", "GENERATED ALWAYS AS (b + 1) STORED")));
+        assert!(is_postgres_generated_column(&generated("a", "generated always as (b + 1) virtual")));
+        assert!(is_postgres_generated_column(&generated("a", "  GENERATED ALWAYS AS (b * 2) STORED")));
+        assert!(!is_postgres_generated_column(&generated("id", "GENERATED ALWAYS AS IDENTITY")));
+        assert!(!is_postgres_generated_column(&generated("id", "auto_increment")));
+        assert!(!is_postgres_generated_column(&db::ColumnInfo { extra: None, ..test_column("plain", "int") }));
+    }
+
+    #[test]
     fn mysql_generated_only_transfer_requires_nonempty_same_engine_generated_metadata() {
         let generated = vec![
             db::ColumnInfo { extra: Some("STORED GENERATED".into()), ..test_column("a", "int") },
@@ -19264,6 +19343,21 @@ CREATE TABLE "Other"."prefix""Source"."NAME" ("ID" INT);"#;
         assert_eq!(
             missing_transfer_target_columns(&target_columns, &col_names, &DatabaseType::Gaussdb, true),
             vec!["USER_ID".to_string()]
+        );
+    }
+
+    #[test]
+    fn mysql_bit_default_literals_keep_their_literal_syntax() {
+        assert_eq!(format_mysql_default_literal("b'0'", "bit(1)"), "b'0'");
+        assert_eq!(format_mysql_default_literal("B'01'", "BIT(2)"), "B'01'");
+        assert_eq!(format_mysql_default_literal("0b1", "bit(1)"), "0b1");
+        // A string column whose default merely looks like a bit literal is still a string.
+        assert_eq!(format_mysql_default_literal("b'0'", "varchar(8)"), "'b''0'''");
+
+        let column = db::ColumnInfo { column_default: Some("b'0'".to_string()), ..test_column("deleted", "bit(1)") };
+        assert_eq!(
+            column_default_clause(&column, "app", "app", &DatabaseType::Mysql, &DatabaseType::Mysql, "bit(1)"),
+            Some("DEFAULT b'0'".to_string())
         );
     }
 

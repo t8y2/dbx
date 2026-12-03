@@ -17,17 +17,23 @@ import java.nio.charset.Charset;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Properties;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 import org.firebirdsql.jdbc.FBDriver;
 
 public final class FirebirdAgent extends ConfiguredJdbcAgent {
+    private static final Logger LOGGER = Logger.getLogger(FirebirdAgent.class.getName());
     private static final String COMMON_OBJECTS_SQL = """
         SELECT TRIM(RDB$GENERATOR_NAME) AS OBJECT_NAME, 'SEQUENCE' AS OBJECT_TYPE, NULL AS OBJECT_COMMENT
           FROM RDB$GENERATORS WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0
@@ -37,6 +43,29 @@ public final class FirebirdAgent extends ConfiguredJdbcAgent {
         UNION ALL
         SELECT TRIM(RDB$INDEX_NAME), 'INDEX', TRIM(RDB$RELATION_NAME)
           FROM RDB$INDICES WHERE COALESCE(RDB$SYSTEM_FLAG, 0) = 0
+        """.stripIndent().trim();
+
+    // Firebird identity and computed columns are not exposed by the generic JDBC metadata path:
+    // StandardJdbcMetadata always reports extra = null, so the data grid treats them as ordinary
+    // NOT NULL columns. Enrich them here with the same extra conventions used by PostgreSQL and H2
+    // ("generated ... as identity" / "generated always as") so empty new-row values, clones and
+    // exports can skip them. RDB$IDENTITY_TYPE exists since Firebird 3; 2.5 still supports computed
+    // columns.
+    private static final String GENERATED_COLUMNS_SQL = """
+        SELECT TRIM(TRAILING FROM RF.RDB$FIELD_NAME) AS FIELD_NAME,
+               RF.RDB$IDENTITY_TYPE AS IDENTITY_TYPE,
+               CASE WHEN F.RDB$COMPUTED_BLR IS NULL THEN 0 ELSE 1 END AS IS_COMPUTED
+          FROM RDB$RELATION_FIELDS RF
+          INNER JOIN RDB$FIELDS F ON RF.RDB$FIELD_SOURCE = F.RDB$FIELD_NAME
+         WHERE TRIM(TRAILING FROM RF.RDB$RELATION_NAME) = ?
+        """.stripIndent().trim();
+    private static final String GENERATED_COLUMNS_SQL_LEGACY = """
+        SELECT TRIM(TRAILING FROM RF.RDB$FIELD_NAME) AS FIELD_NAME,
+               CAST(NULL AS SMALLINT) AS IDENTITY_TYPE,
+               CASE WHEN F.RDB$COMPUTED_BLR IS NULL THEN 0 ELSE 1 END AS IS_COMPUTED
+          FROM RDB$RELATION_FIELDS RF
+          INNER JOIN RDB$FIELDS F ON RF.RDB$FIELD_SOURCE = F.RDB$FIELD_NAME
+         WHERE TRIM(TRAILING FROM RF.RDB$RELATION_NAME) = ?
         """.stripIndent().trim();
 
     static String catalogObjectsSql(int majorVersion) {
@@ -59,18 +88,14 @@ public final class FirebirdAgent extends ConfiguredJdbcAgent {
 
     @Override
     public List<TriggerInfo> listTriggers(String schema, String table) {
-        if (table == null || table.isBlank()) {
+        String searchTable = normalizeTableName(table);
+        if (searchTable == null) {
             return Collections.emptyList();
         }
-        String normalizedTable = table.trim();
-        if (normalizedTable.startsWith("\"") && normalizedTable.endsWith("\"") && normalizedTable.length() > 1) {
-            normalizedTable = normalizedTable.substring(1, normalizedTable.length() - 1);
-        }
-        final String searchTable = normalizedTable;
         return unchecked(() -> {
             List<TriggerInfo> triggers = new ArrayList<>();
             try (PreparedStatement statement = requireConnection().prepareStatement(
-                "SELECT TRIM(RDB$TRIGGER_NAME), RDB$TRIGGER_TYPE FROM RDB$TRIGGERS WHERE (TRIM(RDB$RELATION_NAME) = ? OR TRIM(RDB$RELATION_NAME) = UPPER(?)) AND COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY RDB$TRIGGER_NAME")) {
+                "SELECT TRIM(TRAILING FROM RDB$TRIGGER_NAME), RDB$TRIGGER_TYPE FROM RDB$TRIGGERS WHERE (TRIM(TRAILING FROM RDB$RELATION_NAME) = ? OR TRIM(TRAILING FROM RDB$RELATION_NAME) = UPPER(?)) AND COALESCE(RDB$SYSTEM_FLAG,0)=0 ORDER BY RDB$TRIGGER_NAME")) {
                 statement.setString(1, searchTable);
                 statement.setString(2, searchTable);
                 try (ResultSet result = statement.executeQuery()) {
@@ -177,7 +202,73 @@ public final class FirebirdAgent extends ConfiguredJdbcAgent {
     public List<ColumnInfo> getColumns(String schema, String table) {
         List<ColumnInfo> columns = super.getColumns(schema, table);
         for (ColumnInfo column : columns) column.setComment(decodeLegacyText(column.getComment()));
+        applyGeneratedColumnMetadata(columns, table);
         return columns;
+    }
+
+    /**
+     * Marks Firebird identity and computed columns in {@link ColumnInfo#getExtra()}. The generic JDBC
+     * metadata reader never populates extra, and these columns are NOT NULL, so without this marker the
+     * grid would try to write them like ordinary columns.
+     */
+    private void applyGeneratedColumnMetadata(List<ColumnInfo> columns, String table) {
+        String tableName = normalizeTableName(table);
+        if (tableName == null || columns.isEmpty()) {
+            return;
+        }
+        try {
+            Connection connection = requireConnection();
+            int majorVersion = connection.getMetaData().getDatabaseMajorVersion();
+            String sql = majorVersion >= 3 ? GENERATED_COLUMNS_SQL : GENERATED_COLUMNS_SQL_LEGACY;
+            Map<String, ColumnInfo> columnsByName = new HashMap<>();
+            for (ColumnInfo column : columns) {
+                if (column.getName() != null) columnsByName.put(column.getName(), column);
+            }
+            try (PreparedStatement statement = connection.prepareStatement(sql)) {
+                // Match the same exact metadata name as JDBC; case variants can be distinct tables.
+                statement.setString(1, tableName);
+                try (ResultSet result = statement.executeQuery()) {
+                    while (result.next()) {
+                        String fieldName = emptyToNull(result.getString("FIELD_NAME"));
+                        ColumnInfo column = fieldName == null ? null : columnsByName.get(fieldName);
+                        if (column == null) continue;
+                        String extra = generatedColumnExtra(
+                            nullableInt(result, "IDENTITY_TYPE"),
+                            result.getInt("IS_COMPUTED") != 0
+                        );
+                        if (extra != null) column.setExtra(extra);
+                    }
+                }
+            }
+        } catch (SQLException error) {
+            // Best-effort enrichment: legacy servers or restricted catalogs must still list columns.
+            LOGGER.log(Level.WARNING, "Failed to read Firebird identity/computed metadata for table " + tableName, error);
+        }
+    }
+
+    private static String generatedColumnExtra(Integer identityType, boolean computed) {
+        if (identityType != null) {
+            // RDB$IDENTITY_TYPE: 0 = GENERATED ALWAYS, 1 = GENERATED BY DEFAULT (Firebird 3+).
+            return switch (identityType) {
+                case 0 -> "generated always as identity";
+                case 1 -> "generated by default as identity";
+                // Unknown future identity kinds stay generated rather than becoming writable.
+                default -> "identity";
+            };
+        }
+        return computed ? "generated always as" : null;
+    }
+
+    private static String normalizeTableName(String table) {
+        // Firebird only strips trailing padding from identifiers; leading spaces are significant.
+        if (table == null || table.isBlank()) {
+            return null;
+        }
+        String normalized = table;
+        if (normalized.length() > 1 && normalized.startsWith("\"") && normalized.endsWith("\"")) {
+            normalized = normalized.substring(1, normalized.length() - 1);
+        }
+        return normalized;
     }
 
     @Override
@@ -502,7 +593,12 @@ public final class FirebirdAgent extends ConfiguredJdbcAgent {
         return value.trim();
     }
 
-    private static Integer nullableInt(ResultSet resultSet, String column) throws Exception {
+    /** Firebird identifiers may start with spaces; only null/empty names are unusable. */
+    private static String emptyToNull(String value) {
+        return value == null || value.isEmpty() ? null : value;
+    }
+
+    private static Integer nullableInt(ResultSet resultSet, String column) throws SQLException {
         int value = resultSet.getInt(column);
         return resultSet.wasNull() ? null : value;
     }

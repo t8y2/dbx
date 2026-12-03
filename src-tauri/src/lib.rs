@@ -987,6 +987,7 @@ enum LocaleFamily {
     Spanish,
     Indonesian,
     Italian,
+    French,
     Portuguese,
     Polish,
     Russian,
@@ -1024,6 +1025,8 @@ fn locale_family(locale: &str) -> LocaleFamily {
         LocaleFamily::Turkish
     } else if is_language("it") {
         LocaleFamily::Italian
+    } else if is_language("fr") {
+        LocaleFamily::French
     } else if is_language("pt") {
         LocaleFamily::Portuguese
     } else if is_language("pl") {
@@ -1046,6 +1049,7 @@ fn tray_menu_labels_for_locale(locale: &str) -> (&'static str, &'static str) {
         LocaleFamily::Spanish => ("Mostrar DBX", "Salir de DBX"),
         LocaleFamily::Indonesian => ("Tampilkan DBX", "Keluar dari DBX"),
         LocaleFamily::Italian => ("Mostra DBX", "Esci da DBX"),
+        LocaleFamily::French => ("Afficher DBX", "Quitter DBX"),
         LocaleFamily::Turkish => ("DBX'i Göster", "DBX'ten Çık"),
         LocaleFamily::Portuguese => ("Mostrar DBX", "Sair do DBX"),
         LocaleFamily::Russian => ("Показать DBX", "Выйти из DBX"),
@@ -1067,6 +1071,7 @@ fn app_menu_copy_support_info_label(locale: &str) -> &'static str {
         LocaleFamily::Spanish => "Copiar información",
         LocaleFamily::Indonesian => "Salin Info Dukungan",
         LocaleFamily::Italian => "Copia informazioni",
+        LocaleFamily::French => "Copier les infos de support",
         LocaleFamily::Turkish => "Destek bilgilerini kopyala",
         LocaleFamily::Portuguese => "Copiar informações",
         LocaleFamily::Russian => "Копировать сведения о поддержке",
@@ -1087,6 +1092,7 @@ fn app_menu_close_tab_label(locale: &str) -> &'static str {
         LocaleFamily::Spanish => "Cerrar pestaña",
         LocaleFamily::Indonesian => "Tutup Tab",
         LocaleFamily::Italian => "Chiudi scheda",
+        LocaleFamily::French => "Fermer l’onglet",
         LocaleFamily::Turkish => "Sekmeyi kapat",
         LocaleFamily::Portuguese => "Fechar aba",
         LocaleFamily::Russian => "Закрыть вкладку",
@@ -1106,6 +1112,7 @@ fn app_menu_quit_label(locale: &str, app_name: &str) -> String {
         LocaleFamily::Spanish => format!("Salir de {app_name}"),
         LocaleFamily::Indonesian => format!("Keluar dari {app_name}"),
         LocaleFamily::Italian => format!("Esci da {app_name}"),
+        LocaleFamily::French => format!("Quitter {app_name}"),
         LocaleFamily::Turkish => format!("{app_name} Uygulamasından Çık"),
         LocaleFamily::Portuguese => format!("Sair do {app_name}"),
         LocaleFamily::Russian => format!("Выйти из {app_name}"),
@@ -1210,27 +1217,39 @@ fn apply_macos_app_icon_theme(
         let app_bundle_path = NSBundle::mainBundle().bundlePath();
         let data = NSData::with_bytes(icon_bytes);
         if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
-            unsafe { application.setApplicationIconImage(Some(&icon)) };
-
-            // NSApplication only changes the icon for this process lifetime.
-            // Persist the selected icon on the app bundle so Finder and the
-            // Dock keep showing it after DBX exits. A nil image removes the
-            // custom icon and restores the bundle's packaged default.
-            if persist_bundle_icon {
+            // Persist the selection for Finder and the Dock after DBX exits.
+            // A nil image removes the custom icon from the app bundle.
+            let restored_bundle_default = if persist_bundle_icon
+                && app_bundle_path.hasSuffix(&NSString::from_str(".app"))
+            {
                 let persistent_icon = match icon_theme {
                     DesktopIconTheme::Default => None,
                     DesktopIconTheme::Black => Some(&*icon),
                 };
-                if app_bundle_path.hasSuffix(&NSString::from_str(".app"))
-                    && !workspace.setIcon_forFile_options(
+                let has_custom_icon =
+                    std::path::Path::new(&app_bundle_path.to_string()).join("Icon\r").try_exists().unwrap_or(true);
+                if persistent_icon.is_none() && !has_custom_icon {
+                    true
+                } else {
+                    let updated = workspace.setIcon_forFile_options(
                         persistent_icon,
                         &app_bundle_path,
                         NSWorkspaceIconCreationOptions::empty(),
-                    )
-                {
-                    log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
+                    );
+                    if !updated {
+                        log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
+                    }
+                    updated && persistent_icon.is_none()
                 }
-            }
+            } else {
+                false
+            };
+
+            // Resetting the runtime override lets AppKit use the bundled
+            // default at its native Dock scale. Keep an explicit image for
+            // custom icons, unbundled builds, and failed bundle updates.
+            let runtime_icon = (!restored_bundle_default).then_some(&*icon);
+            unsafe { application.setApplicationIconImage(runtime_icon) };
         } else {
             log::warn!("Failed to decode the selected macOS application icon");
         }
@@ -1553,6 +1572,7 @@ mod tests {
         assert_eq!(tray_menu_labels_for_locale("es-ES"), ("Mostrar DBX", "Salir de DBX"));
         assert_eq!(tray_menu_labels_for_locale("id-ID"), ("Tampilkan DBX", "Keluar dari DBX"));
         assert_eq!(tray_menu_labels_for_locale("it-IT"), ("Mostra DBX", "Esci da DBX"));
+        assert_eq!(tray_menu_labels_for_locale("fr-FR"), ("Afficher DBX", "Quitter DBX"));
         assert_eq!(tray_menu_labels_for_locale("pt-BR"), ("Mostrar DBX", "Sair do DBX"));
         assert_eq!(tray_menu_labels_for_locale("tr-TR"), ("DBX'i Göster", "DBX'ten Çık"));
         assert_eq!(tray_menu_labels_for_locale("ru-RU"), ("Показать DBX", "Выйти из DBX"));
@@ -1574,6 +1594,7 @@ mod tests {
         assert_eq!(app_menu_quit_label("ko-KR", "DBX"), "DBX 종료");
         assert_eq!(app_menu_quit_label("tr-TR", "DBX"), "DBX Uygulamasından Çık");
         assert_eq!(app_menu_quit_label("ru-RU", "DBX"), "Выйти из DBX");
+        assert_eq!(app_menu_quit_label("fr-FR", "DBX"), "Quitter DBX");
         assert_eq!(app_menu_quit_label("az-AZ", "DBX"), "DBX-dən çıx");
         assert_eq!(app_menu_quit_label("id-ID", "DBX"), "Keluar dari DBX");
         assert_eq!(app_menu_quit_label("en-US", "DBX"), "Quit DBX");
@@ -1584,12 +1605,14 @@ mod tests {
         assert_eq!(app_menu_copy_support_info_label("ko-KR"), "지원 정보 복사");
         assert_eq!(app_menu_copy_support_info_label("tr-TR"), "Destek bilgilerini kopyala");
         assert_eq!(app_menu_copy_support_info_label("ru-RU"), "Копировать сведения о поддержке");
+        assert_eq!(app_menu_copy_support_info_label("fr-FR"), "Copier les infos de support");
         assert_eq!(app_menu_copy_support_info_label("az-AZ"), "Dəstək məlumatlarını kopyala");
         assert_eq!(app_menu_copy_support_info_label("id-ID"), "Salin Info Dukungan");
         assert_eq!(app_menu_copy_support_info_label("en-US"), "Copy Support Info");
         assert_eq!(app_menu_close_tab_label("zh-CN"), "关闭标签页");
         assert_eq!(app_menu_close_tab_label("zh-TW"), "關閉分頁");
         assert_eq!(app_menu_close_tab_label("ja-JP"), "タブを閉じる");
+        assert_eq!(app_menu_close_tab_label("fr-FR"), "Fermer l’onglet");
         assert_eq!(app_menu_close_tab_label("th-TH"), "ปิดแท็บ");
         assert_eq!(app_menu_close_tab_label("en-US"), "Close Tab");
     }
@@ -2012,6 +2035,10 @@ pub fn run() {
         return;
     }
 
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    webview2_preflight::configure_bundled_runtime(&context.config().bundle.windows.webview_install_mode);
+
     // Metadata/completion command chains nest very large async futures and can
     // exhaust tokio's default 2 MiB worker stack, which aborts the process with
     // STATUS_STACK_OVERFLOW. Share the roomier stack the backup worker and Web
@@ -2024,61 +2051,65 @@ pub fn run() {
     startup_recovery::initialize();
     rustls::crypto::aws_lc_rs::default_provider().install_default().expect("Failed to install rustls crypto provider");
     append_startup_probe("runtime prerequisites configured");
-    // Record the WebView2 / security-software environment before any window is
-    // created. This is the first thing to look at when a startup recovery chain
-    // fails: it distinguishes a missing/hooked WebView2 runtime from an AV
-    // product that blocks the child browser process.
-    #[cfg(target_os = "windows")]
-    let webview2_runtime_health = webview2_preflight::runtime_health();
-    #[cfg(target_os = "windows")]
-    append_startup_probe(format!("webview2 runtime_health={}", webview2_runtime_health.as_str()));
-
     #[cfg(target_os = "windows")]
     {
-        // Collect WebView2/AV diagnostics on a worker thread with a hard deadline:
-        // on machines where a security product hooks the WebView2 loader (the very
-        // machines this diagnostics targets) the version query must never be able
-        // to delay the real startup path. A timed-out worker is abandoned and dies
-        // with the process.
+        use webview2_preflight::WebView2RuntimeHealth;
+
+        let health = webview2_preflight::runtime_health();
+        append_startup_probe(format!("webview2 runtime_health={}", health.as_str()));
+
+        let skip_runtime_check = std::env::var_os("DBX_SKIP_WEBVIEW2_RUNTIME_CHECK").is_some_and(|value| value == "1");
+        let force_compat = std::env::var_os("DBX_TRY_COMPAT_ON_BROKEN_WEBVIEW2").is_some_and(|value| value == "1");
+        let check_version = health == WebView2RuntimeHealth::Available && !skip_runtime_check && !force_compat;
+
+        // Keep diagnostics and the additional loader query off the startup thread.
+        // Use the same runtime selection as wry, since the registry entry alone
+        // may be stale or point at a different runtime than the one in use.
         let (diagnostics_tx, diagnostics_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let diagnostics = webview2_preflight::collect_diagnostics();
-            let _ = diagnostics_tx.send(webview2_preflight::format_diagnostics(&diagnostics));
+            let effective_version = if check_version { wry::webview_version().ok() } else { None };
+            let _ = diagnostics_tx.send((diagnostics, effective_version));
         });
-        match diagnostics_rx.recv_timeout(std::time::Duration::from_secs(3)) {
-            Ok(lines) => {
-                for line in lines {
+        let (diagnostics, effective_version) = match diagnostics_rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok((diagnostics, effective_version)) => {
+                for line in webview2_preflight::format_diagnostics(&diagnostics) {
                     append_startup_probe(line);
                 }
+                (Some(diagnostics), effective_version)
             }
-            Err(_) => append_startup_probe("webview2 diagnostics timed out after 3s; continuing startup"),
-        }
-    }
-    // A missing/damaged WebView2 runtime is the #1 cause of "the window never
-    // appears" on enterprise Windows machines, and it used to be misdiagnosed as a
-    // security product blocking WebView2 (the compatibility ladder then retried for
-    // minutes). Detect it before Tauri tries to create the window and show one
-    // clear, actionable message instead.
-    #[cfg(target_os = "windows")]
-    {
-        // Diagnostic escape hatch: a user who wants the AV compatibility ladder to
-        // run even though the WebView2 runtime is missing/damaged can force it.
-        // This makes no difference on a healthy runtime but lets support reproduce
-        // "try everything" behaviour on a broken machine.
-        let force_compat_on_broken_runtime =
-            std::env::var_os("DBX_TRY_COMPAT_ON_BROKEN_WEBVIEW2").is_some_and(|value| value == "1");
-        match webview2_runtime_health {
-            webview2_preflight::WebView2RuntimeHealth::Missing if !force_compat_on_broken_runtime => {
-                startup_recovery::handle_missing_webview2_runtime();
-                return;
+            Err(_) => {
+                append_startup_probe("webview2 diagnostics timed out after 3s; continuing startup");
+                (None, None)
             }
-            webview2_preflight::WebView2RuntimeHealth::RegisteredButDamaged if !force_compat_on_broken_runtime => {
-                startup_recovery::handle_damaged_webview2_runtime(
-                    webview2_preflight::collect_diagnostics().runtime_version.as_deref(),
-                );
-                return;
+        };
+
+        // Runtime installation and version failures need their own guidance
+        // before Tauri builds the window and the compatibility ladder starts.
+        if !force_compat {
+            match health {
+                WebView2RuntimeHealth::Missing => {
+                    startup_recovery::handle_missing_webview2_runtime();
+                    return;
+                }
+                WebView2RuntimeHealth::RegisteredButDamaged => {
+                    startup_recovery::handle_damaged_webview2_runtime(
+                        diagnostics.as_ref().and_then(|diagnostics| diagnostics.runtime_version.as_deref()),
+                    );
+                    return;
+                }
+                WebView2RuntimeHealth::Available => {
+                    if let Some(version) =
+                        effective_version.as_deref().and_then(webview2_preflight::outdated_runtime_version)
+                    {
+                        startup_recovery::handle_outdated_webview2_runtime(
+                            version,
+                            webview2_preflight::MIN_WEBVIEW2_MAJOR,
+                        );
+                        return;
+                    }
+                }
             }
-            _ => {}
         }
     }
 
@@ -2091,7 +2122,6 @@ pub fn run() {
 
     let startup_begin = Instant::now();
 
-    let context = tauri::generate_context!();
     let default_data_dir = dirs::data_dir().expect("Failed to resolve app data dir").join(&context.config().identifier);
     let mut data_dir_resolution = data_dir::resolve_data_dir_with_mode(default_data_dir);
     data_dir_resolution.prepare().expect("Failed to prepare app data dir");
@@ -2197,6 +2227,17 @@ pub fn run() {
         // setup and reads it to render the About panel.
         .manage(promoted_build::PromotedBuildState::new())
         .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                // A renderer that loads a page again (including a WebView2 crash
+                // recovery reload) never runs the previous renderer's unmount
+                // cleanup, so its observation interest is released here before
+                // the new page registers its own. Without this a dead renderer
+                // would keep the host building observation payloads for the
+                // rest of the process lifetime.
+                if let Some(state) = webview.app_handle().try_state::<Arc<AppState>>() {
+                    commands::plugins::release_webview_observation_interest(state.inner(), webview.label());
+                }
+            }
             if payload.event() == PageLoadEvent::Started && is_workspace_window_label(webview.label()) {
                 let sessions = webview.app_handle().state::<workspace_session::WorkspaceSessionState>();
                 sessions.set_ready(webview.label(), false);
@@ -2388,6 +2429,7 @@ pub fn run() {
             let state = Arc::new(state);
             app.manage(state.clone());
             commands::plugins::install_plugin_event_bridge(app.handle(), state.clone());
+            commands::plugins::install_host_observation_bridge(app.handle(), state.clone());
             commands::connection::install_connection_liveness_bridge(app.handle(), state.clone());
             commands::connection::install_connection_idle_closed_bridge(app.handle(), state.clone());
             let app_identifier = app.config().identifier.clone();
@@ -2505,6 +2547,12 @@ pub fn run() {
                 if let Some(state) = window.try_state::<commands::plugin_file::PluginFileState>() {
                     state.clear_dropped_paths(window.label());
                 }
+                // Same for observation interest: the destroyed renderer cannot
+                // run its unmount cleanup, and a leaked owner would keep the
+                // host building payloads for the rest of the process lifetime.
+                if let Some(state) = window.app_handle().try_state::<Arc<AppState>>() {
+                    commands::plugins::release_webview_observation_interest(state.inner(), window.label());
+                }
                 if let Some(tab_id) = window.label().strip_prefix("detached-tab-") {
                     let _ = window.emit("dbx:detached-tab-lost", serde_json::json!({ "tabId": tab_id }));
                 }
@@ -2585,6 +2633,7 @@ pub fn run() {
             commands::ai::save_ai_chat_selection,
             commands::ai::load_ai_chat_selection,
             commands::ai::save_ai_conversation,
+            commands::ai::update_ai_conversation_plugin_connections,
             commands::ai::save_ai_conversation_pin,
             commands::ai::load_ai_conversations,
             commands::ai::delete_ai_conversation,
@@ -2663,6 +2712,8 @@ pub fn run() {
             commands::app_settings::delete_detached_tab_handoff,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,
+            commands::app_settings::load_sql_document_bookmarks,
+            commands::app_settings::save_sql_document_bookmarks,
             commands::app_settings::save_saved_sql_editor_positions,
             commands::app_settings::load_transfer_task_library,
             commands::app_settings::save_transfer_task_library,
@@ -2685,6 +2736,13 @@ pub fn run() {
             commands::cloud_sync::webdav_sync_upload,
             commands::cloud_sync::webdav_sync_download,
             commands::cloud_sync::webdav_sync_inspect,
+            commands::cloud_sync::s3_sync_test,
+            commands::cloud_sync::s3_secret_status,
+            commands::cloud_sync::save_s3_saved_secret,
+            commands::cloud_sync::forget_s3_saved_secret,
+            commands::cloud_sync::s3_sync_upload,
+            commands::cloud_sync::s3_sync_download,
+            commands::cloud_sync::s3_sync_inspect,
             commands::cloud_sync::cloud_sync_local_catalog,
             commands::cloud_sync::snippet_sync_test,
             commands::cloud_sync::snippet_token_status,
@@ -2779,6 +2837,8 @@ pub fn run() {
             commands::plugins::read_plugin_ui_entry,
             commands::plugins::read_plugin_asset,
             commands::plugins::read_plugin_ui_asset,
+            commands::plugins::set_plugin_observation_interest,
+            commands::plugins::clear_plugin_observation_interest,
             commands::plugins::list_jdbc_drivers,
             commands::plugins::list_jdbc_maven_bundles,
             commands::plugins::list_jdbc_local_bundles,
@@ -2858,6 +2918,7 @@ pub fn run() {
             commands::query::build_rename_object_sql,
             commands::query::build_rename_database_sql,
             commands::query::build_rename_database_preflight_sql,
+            commands::query::build_mysql_rename_database_sql,
             commands::query::build_create_database_sql,
             #[cfg(feature = "duckdb-sidecar")]
             commands::query::build_duckdb_attach_database_sql,
@@ -2961,6 +3022,11 @@ pub fn run() {
             commands::mongodb_dump::inspect_mongodb_database_dump,
             commands::mongodb_dump::prepare_mongodb_restore_source,
             commands::mongodb_dump::release_mongodb_restore_source,
+            commands::oracle_datapump::start_oracle_datapump,
+            commands::oracle_datapump::cancel_oracle_datapump,
+            commands::oracle_datapump::list_oracle_datapump_directories,
+            commands::oracle_datapump::create_oracle_datapump_directory,
+            commands::oracle_datapump::drop_oracle_datapump_directory,
             commands::mongodb_dump::dump_mongodb_database,
             commands::mongodb_dump::restore_mongodb_database,
             commands::mongodb_dump::cancel_mongodb_database_dump,
@@ -3098,6 +3164,7 @@ pub fn run() {
             commands::mongo_cmd::mongo_list_collections,
             commands::vector_cmd::vector_collection_detail,
             commands::mongo_cmd::mongo_create_database,
+            commands::mongo_cmd::mongo_create_collection,
             commands::mongo_cmd::mongo_drop_database,
             commands::mongo_cmd::mongo_drop_collection,
             commands::vector_cmd::vector_drop_database,
@@ -3383,6 +3450,7 @@ pub fn run() {
             commands::update::fetch_changelog_release,
             commands::update::get_system_proxy_url,
             commands::update::get_downloaded_update,
+            commands::update::get_update_download_state,
             commands::update::discard_downloaded_update,
             commands::update::download_update,
             commands::update::cancel_update_download,

@@ -244,6 +244,7 @@ profiles:
   - id: polardb
     dbType: mysql
     label: PolarDB
+    pickerLabel: PolarDB (MySQL)
     icon: polardb
     port: 3306
     user: root
@@ -634,6 +635,13 @@ profiles:
     label: TDengine
     icon: tdengine
     port: 6041
+    user: root
+    category: timeseries
+  - id: cnosdb
+    dbType: cnosdb
+    label: CnosDB
+    icon: cnosdb
+    port: 8902
     user: root
     category: timeseries
   - id: xugu

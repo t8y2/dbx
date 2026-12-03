@@ -75,8 +75,10 @@ const surfaceBindings = computed(() => ({ ...surfaceProps.value, ...contentEmits
 
 const activeSurfaceRef = ref<QueryEditorSurfaceHandle | null>(null);
 const toolbarRef = ref<InstanceType<typeof EditorToolbar> | null>(null);
+const tabBarRef = ref<InstanceType<typeof EditorGroupTabBar> | null>(null);
 
 defineExpose({
+  tabIdsInDisplayOrder: () => tabBarRef.value?.tabIdsInDisplayOrder ?? props.tabIds,
   focusSqlEditor: () => activeSurfaceRef.value?.focusSqlEditor() ?? false,
   focusSearch: (target: Element | null = null) => activeSurfaceRef.value?.focusSearch(target) ?? false,
   openConnectionPicker: () => toolbarRef.value?.openConnectionPicker() ?? false,
@@ -195,6 +197,7 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
   <div class="editor-group flex min-h-0 min-w-0 overflow-hidden" :class="[contentSuppressed ? '' : 'h-full', groupClass, groupLayoutClass]" :data-group-id="groupId" @pointerdown.capture="$emit('focus-group', groupId)" @focusin="$emit('focus-group', groupId)">
     <Teleport defer v-if="showTabNavigation !== false" :to="tabBarTarget" :disabled="!tabBarPortal?.active.value || !tabBarTarget">
       <EditorGroupTabBar
+        ref="tabBarRef"
         :group-id="groupId"
         :tabs="groupTabs"
         :active-tab-id="activeTabId"

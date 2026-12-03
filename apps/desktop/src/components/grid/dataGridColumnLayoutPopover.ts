@@ -14,10 +14,17 @@ export interface DataGridColumnLayoutHandle {
   filteredColumnLayoutOptions: (search: string) => DataGridColumnLayoutOption[];
   toggleColumnVisibility: (columnIndex: number) => void;
   hideColumns: (columnIndexes: number[]) => void;
+  /** Batch unhide; optional so grids that only hide columns keep working. */
+  showColumns?: (columnIndexes: number[]) => void;
   showAllColumns: () => void;
   showOnlyColumns?: (columnIndexes: number[]) => void;
-  invertColumnVisibility: () => void;
+  /** Without arguments inverts every displayable column; with arguments only the given indexes. */
+  invertColumnVisibility: (columnIndexes?: number[]) => void;
   hasCustomColumnOrder: boolean;
+  hasTemporaryColumnOrder?: boolean;
+  confirmColumnHeaderReorder?: boolean;
+  setConfirmColumnHeaderReorder?: (value: boolean) => void;
+  savePreviewColumnOrder?: () => void;
   moveDisplayableColumn: (fromDisplayableIndex: number, toDisplayableIndex: number) => void;
   resetColumnOrder: () => void;
   /** Fit every visible column to its content (#9813). Optional so grids that

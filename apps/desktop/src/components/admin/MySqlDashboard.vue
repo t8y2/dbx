@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Activity, ArrowDownUp, ChevronRight, Database, Gauge, Loader2, RefreshCcw, Search, Timer, TriangleAlert, Users } from "@lucide/vue";
+import { Activity, ArrowDownUp, ChevronRight, Clock, Database, Gauge, Loader2, RefreshCcw, Search, Timer, TriangleAlert, Users } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useConnectionStore } from "@/stores/connectionStore";
 import MetricCard from "@/components/common/MetricCard.vue";
 import MetricLineChart from "@/components/chart/MetricLineChart.vue";
+import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import { connectionIconType, serverIdentityLabel } from "@/lib/connection/connectionPresentation";
 import * as api from "@/lib/backend/api";
 import { computeQps, computeRate, formatBytes, formatBytesPerSec, formatNumber, formatRate, formatUptime, GLOBAL_STATUS_SQL, GLOBAL_VARIABLES_SQL, innodbBufferHitRatio, MAX_SAMPLES, parseStatusResult, statusEntries, statusNumber, type StatusSample } from "@/lib/database/mysqlServerStatus";
 import { useVerticalOverlayScrollbar } from "@/composables/useVerticalOverlayScrollbar";
@@ -46,7 +48,8 @@ let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 trackUiState(() => ({ autoRefreshInterval: autoRefreshInterval.value, statusSearch: statusSearch.value, showStatusTable: showStatusTable.value }));
 
-const connectionName = computed(() => connectionStore.getConfig(props.connectionId)?.name ?? "");
+const connection = computed(() => connectionStore.getConfig(props.connectionId));
+const connectionName = computed(() => connection.value?.name ?? "");
 const latest = computed(() => samples.value[samples.value.length - 1]);
 const previous = computed(() => (samples.value.length >= 2 ? samples.value[samples.value.length - 2] : undefined));
 
@@ -64,6 +67,18 @@ const qps = computed(() => {
 
 const maxConnections = computed(() => statusNumber(variables.value, "max_connections"));
 const serverVersion = computed(() => variables.value.version ?? "");
+
+// Server identity in the redis/valkey dashboard header style: product artwork
+// plus a "Product Version" badge. MariaDB/TiDB/OceanBase ride the mysql db_type
+// via a driver profile, so the profile decides icon and fallback name.
+const serverIdentity = computed(() => {
+  const info = connection.value?.database_info;
+  const iconType = connectionIconType(connection.value);
+  const fallbackName = iconType === "mariadb" ? "MariaDB" : iconType === "tidb" ? "TiDB" : iconType === "oceanbase" ? "OceanBase" : "MySQL";
+  const name = info?.productName?.trim() || fallbackName;
+  const version = serverVersion.value || info?.productVersion || "";
+  return { iconType, label: serverIdentityLabel(name, version) };
+});
 const threadsConnected = computed(() => (latest.value ? statusNumber(latest.value.status, "Threads_connected") : 0));
 const threadsRunning = computed(() => (latest.value ? statusNumber(latest.value.status, "Threads_running") : 0));
 const slowQueries = computed(() => (latest.value ? statusNumber(latest.value.status, "Slow_queries") : 0));
@@ -184,15 +199,15 @@ onUnmounted(stopAutoRefresh);
 
 <template>
   <div class="flex h-full min-h-0 flex-col bg-background">
+    <!-- Header toolbar: server identity on the left, refresh controls on the right -->
     <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
-      <Gauge class="h-4 w-4 text-primary" />
-      <div class="truncate text-sm font-semibold">{{ t("serverDashboard.title") }}</div>
-      <Badge variant="outline" class="h-5 rounded-md px-1.5 text-[11px]">{{ connectionName }}</Badge>
-      <Badge v-if="serverVersion" variant="secondary" class="h-5 rounded-md px-1.5 text-[11px]">{{ serverVersion }}</Badge>
+      <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
       <div class="ml-auto flex items-center gap-2">
-        <span class="text-xs text-muted-foreground">{{ t("serverDashboard.autoRefresh") }}</span>
         <Select :model-value="String(autoRefreshInterval)" @update:model-value="onIntervalChange">
-          <SelectTrigger class="h-7 w-24 text-xs">
+          <SelectTrigger class="h-7 w-auto min-w-24 text-xs">
+            <Clock class="mr-1 size-3" />
             <SelectValue />
           </SelectTrigger>
           <SelectContent>

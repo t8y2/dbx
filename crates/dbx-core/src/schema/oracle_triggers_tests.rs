@@ -130,8 +130,8 @@ async fn legacy_schema_discovery_filters_then_pages_and_enriches_only_the_page()
         recorded.lock().unwrap().push(sql.to_string());
         if sql.contains("FROM ALL_OBJECTS o LEFT JOIN ALL_TAB_COMMENTS") {
             return Ok(result(
-                &["OBJECT_NAME", "OBJECT_TYPE", "OWNER", "COMMENTS"],
-                json!([[" Trigger ", "TRIGGER", " Owner ", null]]),
+                &["OBJECT_NAME", "OBJECT_TYPE", "OWNER", "COMMENTS", "OBJECT_STATUS"],
+                json!([[" Trigger ", "TRIGGER", " Owner ", null, "VALID"]]),
             ));
         }
         assert!(sql.contains("t.OWNER=' Owner ' AND t.TRIGGER_NAME IN (' Trigger ')"), "{sql}");
@@ -144,6 +144,8 @@ async fn legacy_schema_discovery_filters_then_pages_and_enriches_only_the_page()
     assert_eq!(objects[0].parent_schema.as_deref(), Some(" Parent Owner "));
     let trigger = objects[0].trigger.as_ref().unwrap();
     assert_eq!((trigger.enabled, trigger.valid), (Some(false), Some(false)));
+    // The trigger summary validity overrides the ALL_OBJECTS status read for the list.
+    assert_eq!(objects[0].valid, Some(false));
     assert_eq!(trigger.oracle_metadata.as_ref().unwrap().object_id.as_deref(), Some("9007199254740993"));
     let calls = calls.lock().unwrap();
     assert_eq!(calls.len(), 2);
@@ -164,11 +166,11 @@ async fn mixed_and_default_exact_lists_keep_type_specs_and_bodies_in_the_same_pa
                 assert!(sql.contains("'TYPE'") && sql.contains("'TYPE BODY'") && sql.contains("'TRIGGER'"), "{sql}");
                 assert!(sql.contains("ROWNUM <= 5") && sql.contains("DBX_RN > 2"), "{sql}");
                 return Ok(result(
-                    &["OBJECT_NAME", "OBJECT_TYPE", "OWNER", "COMMENTS"],
+                    &["OBJECT_NAME", "OBJECT_TYPE", "OWNER", "COMMENTS", "OBJECT_STATUS"],
                     json!([
-                        [" Trigger ", "TRIGGER", " Owner ", null],
-                        [" Type ", "TYPE", " Owner ", null],
-                        [" Type ", "TYPE_BODY", " Owner ", null]
+                        [" Trigger ", "TRIGGER", " Owner ", null, "INVALID"],
+                        [" Type ", "TYPE", " Owner ", null, "VALID"],
+                        [" Type ", "TYPE_BODY", " Owner ", null, null]
                     ]),
                 ));
             }
@@ -189,6 +191,8 @@ async fn mixed_and_default_exact_lists_keep_type_specs_and_bodies_in_the_same_pa
             assert_eq!(object.schema.as_deref(), Some(" Owner "));
             assert!(object.trigger.is_none());
         }
+        assert_eq!(objects[1].valid, Some(true));
+        assert_eq!(objects[2].valid, None);
     }
 }
 
@@ -200,14 +204,16 @@ async fn legacy_exact_lists_preserve_indexes_and_parent_identity_before_paging()
             assert!(sql.contains("i.OWNER=o.OWNER AND i.INDEX_NAME=o.OBJECT_NAME"), "{sql}");
             assert!(sql.contains("i.GENERATED='N' OR i.GENERATED IS NULL"), "{sql}");
             assert!(
-                sql.starts_with("SELECT OBJECT_NAME,OBJECT_TYPE,OWNER,COMMENTS,PARENT_SCHEMA,PARENT_NAME"),
+                sql.starts_with(
+                    "SELECT OBJECT_NAME,OBJECT_TYPE,OWNER,COMMENTS,PARENT_SCHEMA,PARENT_NAME,OBJECT_STATUS"
+                ),
                 "{sql}"
             );
             assert!(sql.find("LIKE").unwrap() < sql.find("ORDER BY").unwrap(), "{sql}");
             assert!(sql.contains("ROWNUM <= 3") && sql.contains("DBX_RN > 2"), "{sql}");
             Ok(result(
-                &["OBJECT_NAME", "OBJECT_TYPE", "OWNER", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME"],
-                json!([[" Index ", "INDEX", " Owner ", null, " Parent Owner ", " Parent "]]),
+                &["OBJECT_NAME", "OBJECT_TYPE", "OWNER", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS"],
+                json!([[" Index ", "INDEX", " Owner ", null, " Parent Owner ", " Parent ", "INVALID"]]),
             ))
         });
         let objects =
@@ -217,6 +223,7 @@ async fn legacy_exact_lists_preserve_indexes_and_parent_identity_before_paging()
         assert_eq!(objects[0].schema.as_deref(), Some(" Owner "));
         assert_eq!(objects[0].parent_schema.as_deref(), Some(" Parent Owner "));
         assert_eq!(objects[0].parent_name.as_deref(), Some(" Parent "));
+        assert_eq!(objects[0].valid, Some(false));
         assert!(objects[0].trigger.is_none());
     }
 }

@@ -564,6 +564,8 @@ const MYSQL_SQL_KEYWORDS = [
   // pattern operators (issue #13008).
   "BINARY LOGS",
   "BINLOG EVENTS",
+  // `SHOW [FULL] PROCESSLIST` (#16112).
+  "PROCESSLIST",
   "REGEXP",
   "RLIKE",
 ];
@@ -1712,6 +1714,8 @@ export interface SqlCompletionTable {
   database?: string;
   schema?: string;
   type?: SqlObjectNavigationType;
+  /** Synonym resolution target; navigation and object actions use this identity. */
+  target?: { schema?: string; name: string; type?: SqlObjectNavigationType };
   tableType?: string;
   detail?: string;
   applyName?: string;

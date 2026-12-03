@@ -1619,8 +1619,7 @@ a {
     scrollbar-width: none;
   }
 
-  .landing-testimonial-marquee::-webkit-scrollbar,
-  .landing-sponsor-grid::-webkit-scrollbar {
+  .landing-testimonial-marquee::-webkit-scrollbar {
     display: none;
   }
 
@@ -1653,25 +1652,6 @@ a {
 
   .landing-contributor-tooltip {
     display: none;
-  }
-
-  .landing-sponsor-grid {
-    display: flex;
-    gap: 12px;
-    margin-right: -18px;
-    margin-left: -18px;
-    padding-right: 18px;
-    padding-left: 18px;
-    overflow-x: auto;
-    overscroll-behavior-inline: contain;
-    scroll-padding-inline: 18px;
-    scroll-snap-type: inline mandatory;
-    scrollbar-width: none;
-  }
-
-  .landing-sponsor-card {
-    flex: 0 0 min(84vw, 330px);
-    scroll-snap-align: center;
   }
 
   .landing-final-link {

@@ -482,6 +482,8 @@ export const listDetachedTabHandoffs = forward("listDetachedTabHandoffs");
 export const deleteDetachedTabHandoff = forward("deleteDetachedTabHandoff");
 export const approveDetachedWindowClose = forward("approveDetachedWindowClose");
 export const loadSavedSqlEditorPositions = forward("loadSavedSqlEditorPositions");
+export const loadSqlDocumentBookmarks = forward("loadSqlDocumentBookmarks");
+export const saveSqlDocumentBookmarks = forward("saveSqlDocumentBookmarks");
 export const saveSavedSqlEditorPositions = forward("saveSavedSqlEditorPositions");
 export const loadTransferTaskLibrary = forward("loadTransferTaskLibrary");
 export const saveTransferTaskLibrary = forward("saveTransferTaskLibrary");
@@ -503,6 +505,13 @@ export const localBackupImport = forward("localBackupImport");
 export const webdavSyncInspect = forward("webdavSyncInspect");
 export const webdavSyncUpload = forward("webdavSyncUpload");
 export const webdavSyncDownload = forward("webdavSyncDownload");
+export const s3SyncTest = forward("s3SyncTest");
+export const s3SecretStatus = forward("s3SecretStatus");
+export const saveS3SavedSecret = forward("saveS3SavedSecret");
+export const forgetS3SavedSecret = forward("forgetS3SavedSecret");
+export const s3SyncInspect = forward("s3SyncInspect");
+export const s3SyncUpload = forward("s3SyncUpload");
+export const s3SyncDownload = forward("s3SyncDownload");
 export const snippetSyncTest = forward("snippetSyncTest");
 export const snippetTokenStatus = forward("snippetTokenStatus");
 export const saveSnippetSavedToken = forward("saveSnippetSavedToken");
@@ -676,6 +685,14 @@ export const startDamengDump = forward("startDamengDump");
 export const cancelDamengDump = forward("cancelDamengDump");
 export const resolveDamengDumpTool = forward("resolveDamengDumpTool");
 export type { DamengDumpKind, DamengDumpRequest, DamengDumpProgress } from "./damengDumpTypes";
+
+// Oracle Data Pump（agent 调 DBMS_DATAPUMP）
+export const startOracleDatapump = forward("startOracleDatapump");
+export const cancelOracleDatapump = forward("cancelOracleDatapump");
+export const listOracleDatapumpDirectories = forward("listOracleDatapumpDirectories");
+export const createOracleDatapumpDirectory = forward("createOracleDatapumpDirectory");
+export const dropOracleDatapumpDirectory = forward("dropOracleDatapumpDirectory");
+export type { OracleDatapumpRequest, OracleDatapumpProgress, OracleDatapumpDirectory } from "./oracleDatapumpTypes";
 
 // Redis
 export const redisListDatabases = forward("redisListDatabases");
@@ -957,6 +974,7 @@ export const vectorDropDatabase = forward("vectorDropDatabase");
 export const vectorDropCollection = forward("vectorDropCollection");
 export const vectorRenameCollection = forward("vectorRenameCollection");
 export const mongoCreateDatabase = forward("mongoCreateDatabase");
+export const mongoCreateCollection = forward("mongoCreateCollection");
 export const mongoDropDatabase = forward("mongoDropDatabase");
 export const mongoDropCollection = forward("mongoDropCollection");
 export const mongoRenameCollection = forward("mongoRenameCollection");
@@ -1120,12 +1138,17 @@ export type {
   DriverStorePathInfo,
   WebDavConfig,
   WebDavPasswordStatus,
+  WebDavSyncSecretsStatus,
   WebDavSyncSummary,
   SyncCatalogItem,
   PluginUiStorageItemRef,
   SyncSelection,
   SyncSnapshotCatalog,
   WebDavDownloadResult,
+  S3Config,
+  S3DownloadResult,
+  S3SecretStatus,
+  S3SyncSummary,
   SnippetProvider,
   SnippetSyncConfig,
   SnippetSyncSettings,

@@ -4388,7 +4388,8 @@ fn column_modifier_tail(
                     value,
                     declared_type,
                     effective_source_dialect(source_dialect, db_type),
-                    col.extra.as_deref()
+                    col.extra.as_deref(),
+                    col.is_nullable
                 )
             )
         })
@@ -5048,7 +5049,24 @@ fn effective_source_dialect(source_dialect: Option<DialectKind>, db_type: Databa
 /// `table_structure_sql::util::format_default_for_sql` and
 /// `transfer::format_mysql_default_literal` do the same job on their own paths;
 /// both are private to their modules.
-fn default_literal(default: &str, data_type: &str, source: DialectKind, extra: Option<&str>) -> String {
+///
+/// A bare `NULL` token is ambiguous on MySQL-family metadata, and the metadata
+/// alone cannot settle it: MariaDB reports `DEFAULT NULL` as the text `NULL`,
+/// while MySQL reports the string default `DEFAULT 'NULL'` the same way because
+/// it strips the quotes. The column's nullability only breaks the tie in one
+/// direction: `DEFAULT NULL` is illegal on a `NOT NULL` column, so there the
+/// token has to be the string. On a nullable column both readings remain legal
+/// and the two servers are indistinguishable here, so this function reads the
+/// token as SQL `NULL`; the alternative would break the MariaDB case that
+/// #15829 reports. Ruling out the remaining ambiguity needs the flavor or the
+/// server version (`@@version`), which never reaches `ColumnInfo`.
+fn default_literal(
+    default: &str,
+    data_type: &str,
+    source: DialectKind,
+    extra: Option<&str>,
+    column_is_nullable: bool,
+) -> String {
     let normalized = default.trim();
 
     // Every dialect except MySQL returns a string default already quoted, cast
@@ -5080,6 +5098,22 @@ fn default_literal(default: &str, data_type: &str, source: DialectKind, extra: O
     let lowered = normalized.to_ascii_lowercase();
     if normalized.starts_with('\'') || QUOTED_LITERAL_PREFIXES.iter().any(|prefix| lowered.starts_with(prefix)) {
         return normalized.to_string();
+    }
+
+    // `DEFAULT NULL` has no value at all, but MariaDB reports it as the bare text
+    // `NULL` instead of a SQL NULL. Quoting it would turn `DEFAULT NULL` into the
+    // four character string, so the keyword has to stay unquoted. Only a
+    // nullable column can mean that: `DEFAULT NULL` is not legal on a `NOT NULL`
+    // column, so on one the same token is the string default that MySQL reports
+    // without its quotes, and it falls through to the quoting branch below. A
+    // quoted `'NULL'` is caught above and never reaches here.
+    //
+    // Known limit: a nullable column on MySQL (not MariaDB) whose string default
+    // is `'NULL'` reports the same bare token, so it is read as SQL `NULL` too.
+    // Nothing in `ColumnInfo` separates the two, and preferring the string would
+    // bring back #15829 on every MariaDB nullable column.
+    if column_is_nullable && normalized.eq_ignore_ascii_case("null") {
+        return "NULL".to_string();
     }
 
     let base_type = data_type.split('(').next().unwrap_or(data_type).trim().to_ascii_lowercase();
@@ -5523,7 +5557,7 @@ fn sqlserver_default_literal(
     source_dialect: Option<DialectKind>,
     extra: Option<&str>,
 ) -> String {
-    sqlserver_default_literal_for_schema(default, mapped_type, source_dialect, extra, None)
+    sqlserver_default_literal_for_schema(default, mapped_type, source_dialect, extra, true, None)
 }
 
 fn sqlserver_default_literal_for_schema(
@@ -5531,10 +5565,11 @@ fn sqlserver_default_literal_for_schema(
     mapped_type: &str,
     source_dialect: Option<DialectKind>,
     extra: Option<&str>,
+    column_is_nullable: bool,
     target_schema: Option<&str>,
 ) -> String {
     let source = effective_source_dialect(source_dialect, DatabaseType::SqlServer);
-    let mut value = default_literal(default, mapped_type, source, extra);
+    let mut value = default_literal(default, mapped_type, source, extra, column_is_nullable);
     if source == DialectKind::SqlServer {
         return value;
     }
@@ -5674,6 +5709,7 @@ fn sqlserver_column_definition(
                     mapped_type,
                     source_dialect,
                     col.extra.as_deref(),
+                    col.is_nullable,
                     target_schema,
                 )
             ));
@@ -5714,6 +5750,7 @@ fn sqlserver_add_default_constraint_sql(
             mapped_type,
             source_dialect,
             source.extra.as_deref(),
+            source.is_nullable,
             target_schema,
         ),
         quote_id(column_name, DatabaseType::SqlServer)
@@ -7085,7 +7122,8 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
                                                 default,
                                                 &mapped.data_type,
                                                 effective_source_dialect(source_dialect, db_type),
-                                                source.extra.as_deref()
+                                                source.extra.as_deref(),
+                                                source.is_nullable
                                             )
                                         )
                                     } else {
@@ -7513,6 +7551,13 @@ fn generate_schema_sync_sql_inner_with_oracle_ddl(
 
 #[cfg(test)]
 mod tests {
+
+    /// Call `default_literal` for a nullable column, which is what every case
+    /// below except the ones about `NOT NULL` columns actually describes.
+    fn lit(default: &str, data_type: &str, source: DialectKind, extra: Option<&str>) -> String {
+        default_literal(default, data_type, source, extra, true)
+    }
+
     use super::*;
 
     fn index(overrides: IndexInfo) -> IndexInfo {
@@ -12826,22 +12871,84 @@ mod tests {
     }
 
     #[test]
+    fn mysql_modify_column_keeps_a_null_default_unquoted() {
+        // MariaDB reports `null_varchar VARCHAR(30) DEFAULT NULL` as the text
+        // `NULL` in COLUMN_DEFAULT, so a comment-only edit used to deploy
+        // `DEFAULT 'NULL'` and turn the column's default into a string
+        // (#15829). Both sides carry the same default here, which is exactly
+        // why the change list only mentions the comment.
+        let mut source = column("null_varchar", "varchar(30)", Some("new comment only"));
+        source.column_default = Some("NULL".to_string());
+        source.is_nullable = true;
+        let mut target = source.clone();
+        target.comment = Some("old comment only".to_string());
+        let diff = ColumnDiff {
+            diff_type: "modified".to_string(),
+            name: "null_varchar".to_string(),
+            source: Some(source),
+            target: Some(target),
+            changes: vec!["comment: old comment only → new comment only".to_string()],
+            add_position: None,
+        };
+
+        let sql = gen_sql(wrap_table_diff("t_null_demo", vec![diff]), DatabaseType::Mysql, Some(DialectKind::Mysql));
+
+        assert!(
+            sql.contains("MODIFY COLUMN `null_varchar` varchar(30) DEFAULT NULL COMMENT 'new comment only';"),
+            "the null default must stay unquoted: {sql}"
+        );
+        assert!(!sql.contains("DEFAULT 'NULL'"), "the null default must not become a string: {sql}");
+    }
+
+    #[test]
+    fn mysql_not_null_column_keeps_a_null_default_quoted() {
+        // The same bare token means the opposite on a NOT NULL column: MySQL
+        // strips the quotes from the string default `'NULL'`, and `DEFAULT NULL`
+        // is illegal there in the first place, so the token has to stay a
+        // string. Reading it as SQL NULL would emit an ALTER the server rejects.
+        let mut source = column("null_varchar", "varchar(30)", Some("new comment only"));
+        source.column_default = Some("NULL".to_string());
+        source.is_nullable = false;
+        let mut target = source.clone();
+        target.comment = Some("old comment only".to_string());
+        let diff = ColumnDiff {
+            diff_type: "modified".to_string(),
+            name: "null_varchar".to_string(),
+            source: Some(source),
+            target: Some(target),
+            changes: vec!["comment: old comment only → new comment only".to_string()],
+            add_position: None,
+        };
+
+        let sql = gen_sql(wrap_table_diff("t_null_demo", vec![diff]), DatabaseType::Mysql, Some(DialectKind::Mysql));
+
+        assert!(sql.contains("DEFAULT 'NULL'"), "a NOT NULL column must keep the string default: {sql}");
+        assert!(!sql.contains("DEFAULT NULL"), "a NOT NULL column cannot default to NULL: {sql}");
+    }
+
+    #[test]
     fn default_literal_only_quotes_bare_values_that_need_it() {
         use DialectKind::Mysql;
 
         // MySQL strips the quotes from a string default, which is the whole
         // reason this function exists.
-        assert_eq!(default_literal("THE_VALUE", "varchar(64)", Mysql, None), "'THE_VALUE'");
-        assert_eq!(default_literal("it's", "text", Mysql, None), "'it''s'");
-        assert_eq!(default_literal("2024-01-01", "date", Mysql, None), "'2024-01-01'");
+        assert_eq!(lit("THE_VALUE", "varchar(64)", Mysql, None), "'THE_VALUE'");
+        assert_eq!(lit("it's", "text", Mysql, None), "'it''s'");
+        assert_eq!(lit("2024-01-01", "date", Mysql, None), "'2024-01-01'");
         // `DEFAULT ''` previously emitted a bare `DEFAULT `.
-        assert_eq!(default_literal("", "varchar(20)", Mysql, None), "''");
+        assert_eq!(lit("", "varchar(20)", Mysql, None), "''");
         // Untouched on MySQL: already quoted and numeric values.
-        assert_eq!(default_literal("'guest'", "varchar(50)", Mysql, None), "'guest'");
-        assert_eq!(default_literal("0", "bigint", Mysql, None), "0");
-        assert_eq!(default_literal("NULL", "varchar(10)", Mysql, None), "'NULL'");
-        assert_eq!(default_literal("null", "text", Mysql, None), "'null'");
-        assert_eq!(default_literal("  spaced  ", "varchar(32)", Mysql, None), "'  spaced  '");
+        assert_eq!(lit("'guest'", "varchar(50)", Mysql, None), "'guest'");
+        assert_eq!(lit("0", "bigint", Mysql, None), "0");
+        assert_eq!(lit("  spaced  ", "varchar(32)", Mysql, None), "'  spaced  '");
+        // MariaDB reports the SQL NULL default of a column as the bare token
+        // `NULL`, which is the null value and not the four character string
+        // (#15829). Quoting it silently changes the meaning of the column.
+        assert_eq!(lit("NULL", "varchar(10)", Mysql, None), "NULL");
+        assert_eq!(lit("null", "text", Mysql, None), "NULL");
+        // A column declared `DEFAULT 'NULL'` comes back quoted and must keep the
+        // quotes, so the token check above cannot be a general string rewrite.
+        assert_eq!(lit("'NULL'", "varchar(10)", Mysql, None), "'NULL'");
     }
 
     #[test]
@@ -12852,26 +12959,21 @@ mod tests {
         // it. Without the marker the value is a string, parentheses and all,
         // so a column declared `DEFAULT 'a(b)'` stops emitting invalid
         // `DEFAULT a(b)`.
-        assert_eq!(default_literal("a(b)", "varchar(32)", Mysql, None), "'a(b)'");
-        assert_eq!(default_literal("uuid()", "varchar(36)", Mysql, Some("DEFAULT_GENERATED")), "(uuid())");
+        assert_eq!(lit("a(b)", "varchar(32)", Mysql, None), "'a(b)'");
+        assert_eq!(lit("uuid()", "varchar(36)", Mysql, Some("DEFAULT_GENERATED")), "(uuid())");
         // DDL-derived metadata may preserve an expression's parentheses, so the
         // wrapping identifies it even when EXTRA is missing. That is
         // a different question from whether the value contains a parenthesis,
         // which is what `a(b)` above turns on.
-        assert_eq!(default_literal("(uuid())", "varchar(36)", Mysql, None), "(uuid())");
-        assert_eq!(default_literal("(now())", "datetime", Mysql, None), "(now())");
+        assert_eq!(lit("(uuid())", "varchar(36)", Mysql, None), "(uuid())");
+        assert_eq!(lit("(now())", "datetime", Mysql, None), "(now())");
         assert_eq!(
-            default_literal(
-                "CURRENT_TIMESTAMP",
-                "datetime",
-                Mysql,
-                Some("DEFAULT_GENERATED on update CURRENT_TIMESTAMP")
-            ),
+            lit("CURRENT_TIMESTAMP", "datetime", Mysql, Some("DEFAULT_GENERATED on update CURRENT_TIMESTAMP")),
             "CURRENT_TIMESTAMP"
         );
         // Before 8.0.13 there is no marker, and a temporal column was the only
         // place an expression default could appear.
-        assert_eq!(default_literal("CURRENT_TIMESTAMP", "datetime", Mysql, None), "CURRENT_TIMESTAMP");
+        assert_eq!(lit("CURRENT_TIMESTAMP", "datetime", Mysql, None), "CURRENT_TIMESTAMP");
     }
 
     #[test]
@@ -12882,16 +12984,16 @@ mod tests {
         // older than 8.0.13 it arrives with no EXTRA marker, so the fallback has
         // to accept the precision argument or the column is deployed with a
         // quoted string where an expression belongs.
-        assert_eq!(default_literal("CURRENT_TIMESTAMP(6)", "timestamp(6)", Mysql, None), "CURRENT_TIMESTAMP(6)");
-        assert_eq!(default_literal("NOW()", "datetime", Mysql, None), "NOW()");
-        assert_eq!(default_literal("LOCALTIME(3)", "datetime(3)", Mysql, None), "LOCALTIME(3)");
-        assert_eq!(default_literal("LOCALTIMESTAMP(3)", "timestamp(3)", Mysql, None), "LOCALTIMESTAMP(3)");
-        assert_eq!(default_literal("current_timestamp(6)", "timestamp(6)", Mysql, None), "current_timestamp(6)");
+        assert_eq!(lit("CURRENT_TIMESTAMP(6)", "timestamp(6)", Mysql, None), "CURRENT_TIMESTAMP(6)");
+        assert_eq!(lit("NOW()", "datetime", Mysql, None), "NOW()");
+        assert_eq!(lit("LOCALTIME(3)", "datetime(3)", Mysql, None), "LOCALTIME(3)");
+        assert_eq!(lit("LOCALTIMESTAMP(3)", "timestamp(3)", Mysql, None), "LOCALTIMESTAMP(3)");
+        assert_eq!(lit("current_timestamp(6)", "timestamp(6)", Mysql, None), "current_timestamp(6)");
 
         // The precision form must not become a general "contains a parenthesis"
         // rule again: a string default keeps its quotes.
-        assert_eq!(default_literal("a(b)", "varchar(32)", Mysql, None), "'a(b)'");
-        assert_eq!(default_literal("CURRENT_TIMESTAMPX(6)", "varchar(64)", Mysql, None), "'CURRENT_TIMESTAMPX(6)'");
+        assert_eq!(lit("a(b)", "varchar(32)", Mysql, None), "'a(b)'");
+        assert_eq!(lit("CURRENT_TIMESTAMPX(6)", "varchar(64)", Mysql, None), "'CURRENT_TIMESTAMPX(6)'");
     }
 
     #[test]
@@ -12901,16 +13003,16 @@ mod tests {
         // These dialects return a string default already quoted, so a bare token
         // is an expression. Quoting it would silently turn a per-row value into
         // a fixed string.
-        assert_eq!(default_literal("CURRENT_USER", "text", Postgres, None), "CURRENT_USER");
-        assert_eq!(default_literal("USER", "varchar2(30)", Oracle, None), "USER");
-        assert_eq!(default_literal("'new'::text", "text", Postgres, None), "'new'::text");
-        assert_eq!(default_literal("nextval('s'::regclass)", "integer", Postgres, None), "nextval('s'::regclass)");
-        assert_eq!(default_literal("N'guest'", "nvarchar(50)", SqlServer, None), "N'guest'");
-        assert_eq!(default_literal("('x')", "varchar(10)", SqlServer, None), "('x')");
-        assert_eq!(default_literal("NULL", "text", Postgres, None), "NULL");
+        assert_eq!(lit("CURRENT_USER", "text", Postgres, None), "CURRENT_USER");
+        assert_eq!(lit("USER", "varchar2(30)", Oracle, None), "USER");
+        assert_eq!(lit("'new'::text", "text", Postgres, None), "'new'::text");
+        assert_eq!(lit("nextval('s'::regclass)", "integer", Postgres, None), "nextval('s'::regclass)");
+        assert_eq!(lit("N'guest'", "nvarchar(50)", SqlServer, None), "N'guest'");
+        assert_eq!(lit("('x')", "varchar(10)", SqlServer, None), "('x')");
+        assert_eq!(lit("NULL", "text", Postgres, None), "NULL");
         // The same bare token on MySQL is a string, which is why the rule has to
         // follow the source dialect rather than the value.
-        assert_eq!(default_literal("CURRENT_USER", "text", DialectKind::Mysql, None), "'CURRENT_USER'");
+        assert_eq!(lit("CURRENT_USER", "text", DialectKind::Mysql, None), "'CURRENT_USER'");
     }
 
     #[test]
@@ -12993,6 +13095,7 @@ mod tests {
                 "BIGINT",
                 Some(DialectKind::Postgres),
                 None,
+                true,
                 Some("sales")
             ),
             "NEXT VALUE FOR [sales].[order_seq]"
@@ -13067,15 +13170,15 @@ mod tests {
         use DialectKind::Mysql;
 
         // A SET default is a bare comma-separated string.
-        assert_eq!(default_literal("a,b", "set('a','b')", Mysql, None), "'a,b'");
-        assert_eq!(default_literal("", "set('a','b')", Mysql, None), "''");
+        assert_eq!(lit("a,b", "set('a','b')", Mysql, None), "'a,b'");
+        assert_eq!(lit("", "set('a','b')", Mysql, None), "''");
         // Binary defaults arrive as a hex literal, which is already valid
         // unquoted; a bare string on the same column still needs quoting.
-        assert_eq!(default_literal("0x61", "varbinary(16)", Mysql, None), "0x61");
-        assert_eq!(default_literal("abc", "binary(3)", Mysql, None), "'abc'");
-        assert_eq!(default_literal("x'1f'", "blob", Mysql, None), "x'1f'");
+        assert_eq!(lit("0x61", "varbinary(16)", Mysql, None), "0x61");
+        assert_eq!(lit("abc", "binary(3)", Mysql, None), "'abc'");
+        assert_eq!(lit("x'1f'", "blob", Mysql, None), "x'1f'");
         // Not hex, so not a hex literal.
-        assert_eq!(default_literal("0xzz", "varbinary(8)", Mysql, None), "'0xzz'");
+        assert_eq!(lit("0xzz", "varbinary(8)", Mysql, None), "'0xzz'");
     }
 
     // -- 35. Column order changes --

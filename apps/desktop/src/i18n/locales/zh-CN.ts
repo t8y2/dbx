@@ -7537,7 +7537,7 @@ export default withEnglishFallback({
     configureColumnTemplates: "配置预设字段",
     presetFieldsTemplate: "预设字段组合",
     hideCommonColumns: "隐藏公共字段",
-    hideCommonColumnsDescription: "按字段名过滤当前列表，不会修改表结构或生成的 SQL。",
+    hideCommonColumnsDescription: "保存要隐藏的字段名（每行一个），在所有数据库的表结构编辑器和侧边栏中生效。",
     commonColumnFilterList: "要隐藏的字段",
     commonColumnsHiddenCount: "已隐藏 {hidden}/{total} 个字段",
     resetCommonColumnFilter: "恢复为预设字段",

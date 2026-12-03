@@ -30,6 +30,9 @@ import {
 } from "@/lib/sidebar/sidebarSearchTree";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
 import { filterConnectionIndexes, hideSimpleSidebarIndexes, insertConnectionIndexSearchControls } from "@/lib/sidebar/sidebarIndexSearch";
+import { hideSidebarCommonColumns } from "@/lib/sidebar/sidebarCommonColumns";
+import { resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
+import { tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
 import { firstSidebarSearchMatchDataNode, hasActiveSidebarSearch } from "@/lib/sidebar/sidebarSearchEnter";
 import { collectSidebarRegexIndexScopes } from "@/lib/sidebar/sidebarRegexSearchIndex";
 import { createSidebarTableCommentUpdates, patchSidebarTableComments } from "@/lib/sidebar/sidebarTableCommentUpdates";
@@ -898,6 +901,12 @@ const filteredNodes = computed(() => {
   const literalConnectionMatches = qualified && (!searchableNodeTypes.value || searchableNodeTypes.value.has("connection")) ? filterSidebarTree(nodes, deferredSearchQuery.value, searchCollapsedIds.value, connectionSearchNodeTypes, treeSearchOptions) : [];
   nodes = filterGloballyIndexedTables(nodes, literalConnectionMatches);
   nodes = mergeSidebarRemoteSearchResults(nodes, remoteSearchResults.value);
+  if (settingsStore.editorSettings.hideCommonColumns) {
+    nodes = hideSidebarCommonColumns(nodes, resolveHiddenCommonColumnNames(settingsStore.editorSettings), (name, connectionId) => {
+      const config = store.getConfig(connectionId);
+      return tableStructureIdentifierComparisonKey(name, effectiveDatabaseTypeForConnection(config), config?.database_info);
+    });
+  }
   if (settingsStore.editorSettings.sidebarObjectDisplay === "simple" && settingsStore.editorSettings.sidebarSimpleHideIndexes) nodes = hideSimpleSidebarIndexes(nodes);
 
   // Qualified matches have already been filtered by name and namespace.

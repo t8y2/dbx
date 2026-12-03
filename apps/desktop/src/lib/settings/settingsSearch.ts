@@ -566,6 +566,14 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   { id: "data-performance", category: "data", titleKey: "settings.performanceSection", targetId: "data-performance" },
   { id: "data-metadata-cache", category: "data", titleKey: "settings.metadataCacheMemoryLimit", descriptionKey: "settings.metadataCacheMemoryLimitDescription", targetId: "data-performance" },
   {
+    id: "hide-common-columns",
+    category: "data",
+    titleKey: "structureEditor.hideCommonColumns",
+    descriptionKey: "structureEditor.hideCommonColumnsDescription",
+    targetId: "hide-common-columns",
+    keywordKeys: ["structureEditor.commonColumnFilterList", "structureEditor.resetCommonColumnFilter"],
+  },
+  {
     id: "data-table-template",
     category: "data",
     titleKey: "settings.tableColumnTemplateFields",

@@ -123,6 +123,8 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "flatteningMultiLineText",
   "dataGridShowWhitespace",
   "modelGenerationTemplates",
+  "hideCommonColumns",
+  "hiddenCommonColumnNames",
   "tableColumnTemplateFields",
   "shortcuts",
   "sqlFormatter",

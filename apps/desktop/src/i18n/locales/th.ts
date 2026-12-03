@@ -7428,7 +7428,7 @@ export default withEnglishFallback({
     configureColumnTemplates: "กำหนดค่า Fields ที่ตั้งไว้ล่วงหน้า",
     presetFieldsTemplate: "ชุด Field ที่ตั้งไว้ล่วงหน้า",
     hideCommonColumns: "ซ่อน Field ทั่วไป",
-    hideCommonColumnsDescription: "กรองรายการนี้ตามชื่อ Field โดยไม่เปลี่ยนโครงสร้างตารางหรือ SQL ที่สร้างขึ้น",
+    hideCommonColumnsDescription: "บันทึกชื่อฟิลด์ที่ต้องการซ่อน (หนึ่งชื่อต่อบรรทัด) ในตัวแก้ไขโครงสร้างตารางและแถบด้านข้างของทุกฐานข้อมูล",
     commonColumnFilterList: "Field ที่จะซ่อน",
     commonColumnsHiddenCount: "ซ่อนแล้ว {hidden} จาก {total} Field",
     resetCommonColumnFilter: "รีเซ็ตเป็น Fields ที่ตั้งไว้ล่วงหน้า",

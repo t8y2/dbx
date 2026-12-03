@@ -7569,7 +7569,7 @@ export default {
     configureColumnTemplates: "Configure Preset Fields",
     presetFieldsTemplate: "Preset Field Set",
     hideCommonColumns: "Hide Common Fields",
-    hideCommonColumnsDescription: "Filter this field list by name. The table structure and generated SQL are unchanged.",
+    hideCommonColumnsDescription: "Save a shared list of field names (one per line) to hide in the table structure editor and sidebar across all databases.",
     commonColumnFilterList: "Fields to hide",
     commonColumnsHiddenCount: "{hidden} of {total} fields hidden",
     resetCommonColumnFilter: "Reset to preset fields",

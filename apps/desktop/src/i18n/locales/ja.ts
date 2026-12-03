@@ -6848,7 +6848,7 @@ export default withEnglishFallback({
     configureColumnTemplates: "プリセット列を設定",
     presetFieldsTemplate: "プリセット列セット",
     hideCommonColumns: "共通フィールドを非表示",
-    hideCommonColumnsDescription: "フィールド名で現在の一覧を絞り込みます。テーブル構造と生成される SQL は変更されません。",
+    hideCommonColumnsDescription: "非表示にするフィールド名を 1 行に 1 つずつ保存し、すべてのデータベースのテーブル構造エディターとサイドバーに適用します。",
     commonColumnFilterList: "非表示にするフィールド",
     commonColumnsHiddenCount: "{total} 個中 {hidden} 個のフィールドを非表示",
     resetCommonColumnFilter: "プリセットフィールドに戻す",

@@ -6625,7 +6625,7 @@ export default withEnglishFallback({
     configureColumnTemplates: "미리 정의된 필드 설정",
     presetFieldsTemplate: "미리 정의된 필드 세트",
     hideCommonColumns: "공통 필드 숨기기",
-    hideCommonColumnsDescription: "필드 이름으로 현재 목록을 필터링합니다. 테이블 구조와 생성되는 SQL은 변경되지 않습니다.",
+    hideCommonColumnsDescription: "숨길 필드 이름을 한 줄에 하나씩 저장하여 모든 데이터베이스의 테이블 구조 편집기와 사이드바에 적용합니다.",
     commonColumnFilterList: "숨길 필드",
     commonColumnsHiddenCount: "필드 {total}개 중 {hidden}개 숨김",
     resetCommonColumnFilter: "미리 정의된 필드로 재설정",

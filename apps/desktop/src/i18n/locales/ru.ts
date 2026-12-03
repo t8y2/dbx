@@ -7164,7 +7164,7 @@ export default withEnglishFallback({
     configureColumnTemplates: "Настроить предустановленные поля",
     presetFieldsTemplate: "Набор предустановленных полей",
     hideCommonColumns: "Скрыть общие поля",
-    hideCommonColumnsDescription: "Фильтрует список по имени поля. Структура таблицы и создаваемый SQL не изменяются.",
+    hideCommonColumnsDescription: "Сохраните имена скрываемых полей (по одному на строку) для редактора структуры таблиц и боковой панели всех баз данных.",
     commonColumnFilterList: "Скрываемые поля",
     commonColumnsHiddenCount: "Скрыто полей: {hidden} из {total}",
     resetCommonColumnFilter: "Сбросить на предустановленные поля",

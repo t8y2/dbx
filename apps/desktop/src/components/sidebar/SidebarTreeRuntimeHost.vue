@@ -9586,7 +9586,7 @@ function appendPluginRoutineMenuItems(items: ContextMenuItem[], node: TreeNode) 
   const pluginItems = sidebarPluginRegistry.value.listContextMenuItems("routine");
   if (pluginItems.length === 0) return;
 
-  const dbType = node.connectionId ? connectionStore.getConfig(node.connectionId)?.db_type : undefined;
+  const dbType = databaseTypeForNode(node);
   const routineItems: ContextMenuItem[] = [];
   for (const { plugin, contribution } of pluginItems) {
     if (contribution.dynamic) continue;
@@ -9617,7 +9617,7 @@ function resolveContextMenu(node: TreeNode, staticItems: ContextMenuItem[]): Pro
           : null
         : menuTarget === "table"
           ? buildPluginTableContextMenuInvocation(contribution.id, node)
-          : buildPluginRoutineContextMenuInvocation(contribution.id, node, connectionConfig?.db_type);
+          : buildPluginRoutineContextMenuInvocation(contribution.id, node, databaseTypeForNode(node));
     if (!target) return [];
     try {
       const ownerPluginId = menuTarget === "connection" ? connectionConfig?.plugin_id : undefined;

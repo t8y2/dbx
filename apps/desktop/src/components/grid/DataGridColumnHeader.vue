@@ -51,6 +51,8 @@ const props = defineProps<{
   /** 该列存在生效中的结构化筛选规则（#14969）。 */
   filterActive?: boolean;
   filterLabel?: string;
+  /** Resolved CSS background for a structural column color (primary key / NOT NULL); painted as an overlay under the content. */
+  columnColor?: string;
 }>();
 
 function columnIndexText(kind: ColumnIndexKind): string {
@@ -84,7 +86,9 @@ const emit = defineEmits<{
     @click="emit('click', $event)"
     @contextmenu="emit('contextmenu', $event)"
   >
-    <span class="flex min-w-0 items-center gap-1 overflow-hidden">
+    <!-- Column color tint: selection and search marks keep their own backgrounds, so the tint steps aside for them. -->
+    <span v-if="columnColor && !selected && !searchMatch" data-column-color-tint aria-hidden="true" class="pointer-events-none absolute inset-0" :style="{ backgroundColor: columnColor }" />
+    <span class="relative flex min-w-0 items-center gap-1 overflow-hidden">
       <!-- 索引标识：显示在列名左侧 -->
       <KeyRound v-if="columnIndexKind === 'primary'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />
       <Hash v-else-if="columnIndexKind && columnIndexKind !== 'none'" class="h-3 w-3 shrink-0" :class="columnIndexColorClass(columnIndexKind)" :title="columnIndexText(columnIndexKind)" />

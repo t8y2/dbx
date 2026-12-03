@@ -164,10 +164,20 @@ import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage,
 import { loadTimeoutInheritanceBackup, saveTimeoutInheritanceBackup } from "@/lib/connection/timeoutInheritanceBackup";
 import { migrateSqlServerLegacyCompatibilityConfig, requiresSqlServerLegacyCompatibilityComponent, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { deleteTabResultSnapshotsForOwner } from "@/lib/tabs/tabResultCache";
 import { deletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
 import { disposeSqlServerActivityTracesForConnection, hasSqlServerActivityTraceForConnection } from "@/lib/sqlserver/sqlServerActivityTraceRuntime";
-import { connectionUsesVisibleSchemaFilter, filterDatabaseNamesForConnection, filterSchemaNamesForConnection, filterVisibleDatabaseNames, isDraftVisibleSchemasConnectionId, normalizeVisibleDatabaseSelection, visibleDatabasePatternsAreEnabled } from "@/lib/database/visibleDatabases";
+import {
+  connectionUsesVisibleSchemaFilter,
+  filterDatabaseNamesForConnection,
+  filterSchemaNamesForConnection,
+  filterVisibleDatabaseNames,
+  isDraftVisibleSchemasConnectionId,
+  normalizeVisibleDatabaseSelection,
+  normalizeVisibleSchemaSelection,
+  visibleDatabasePatternsAreEnabled,
+} from "@/lib/database/visibleDatabases";
 import {
   buildObjectGroupPlaceholderNodes,
   buildGroupedObjectTreeNodes,
@@ -5421,7 +5431,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!config || config.db_type !== "redis" || !Number.isInteger(index) || index < 0) return;
 
     const key = String(index);
-    const aliases = { ...(config.redis_database_aliases || {}) };
+    const aliases = { ...config.redis_database_aliases };
     const normalizedAlias = alias?.trim() || "";
     if (normalizedAlias) aliases[key] = normalizedAlias;
     else delete aliases[key];
@@ -5552,7 +5562,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const config = getConfig(connectionId);
     if (!config) return;
     const key = database || "";
-    await updateVisibleSchemasConfig(connectionId, key, schemaNames);
+    await updateVisibleSchemasConfig(connectionId, new Map([[key, schemaNames]]));
     await reloadSchemaChildren(connectionId, database);
   }
 
@@ -5560,26 +5570,52 @@ export const useConnectionStore = defineStore("connection", () => {
     const config = getConfig(connectionId);
     if (!config || !config.visible_schemas) return;
     const key = database || "";
-    await updateVisibleSchemasConfig(connectionId, key, undefined);
+    await updateVisibleSchemasConfig(connectionId, new Map([[key, undefined]]));
     await reloadSchemaChildren(connectionId, database);
   }
 
-  async function updateVisibleSchemasConfig(connectionId: string, database: string, schemaNames: string[] | undefined) {
+  async function applyVisibleSchemasToDatabases(connectionId: string, database: string, schemaNames: string[], currentAction: "none" | "clear" | "set" = "set") {
+    const config = getConfig(connectionId);
+    if (!config || !schemaNames.length) return;
+    const revision = connectionStateRevision(connectionId);
+    const databases = await withMetadataLoadTimeout(connectionId, api.listDatabases(connectionId), "databases");
+    const visibleDatabases = filterDatabaseNamesForConnection(
+      databases.map(({ name }) => name),
+      config,
+    );
+    const selections = new Map<string, string[] | undefined>();
+    if (currentAction === "clear") {
+      selections.set(database, undefined);
+    } else if (currentAction === "set") {
+      selections.set(database, schemaNames);
+    }
+    for (const name of new Set(visibleDatabases)) {
+      if (name === database) continue;
+      const schemas = await withMetadataLoadTimeout(connectionId, api.listSchemas(connectionId, name), `schemas for ${name}`);
+      const matching = normalizeVisibleSchemaSelection(schemaNames, schemas);
+      if (matching.length) selections.set(name, matching);
+    }
+    if (getConfig(connectionId) !== config || !isCurrentConnectionStateRevision(connectionId, revision)) {
+      throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+    }
+
+    // Resolve the whole selection before persisting so metadata errors cannot leave a partial update.
+    await updateVisibleSchemasConfig(connectionId, selections);
+    await reloadSchemaChildren(connectionId, ...selections.keys());
+  }
+
+  async function updateVisibleSchemasConfig(connectionId: string, selections: ReadonlyMap<string, string[] | undefined>) {
     const idx = connections.value.findIndex((connection) => connection.id === connectionId);
     if (idx < 0) return;
-    const existing = connections.value[idx].visible_schemas;
-    let nextSchemas: Record<string, string[]> | undefined;
-    if (schemaNames) {
-      nextSchemas = { ...existing, [database]: schemaNames };
-    } else if (existing) {
-      nextSchemas = { ...existing };
-      delete nextSchemas[database];
-      if (Object.keys(nextSchemas).length === 0) nextSchemas = undefined;
+    const nextSchemas = new Map(Object.entries(connections.value[idx].visible_schemas ?? {}));
+    for (const [database, schemaNames] of selections) {
+      if (schemaNames) nextSchemas.set(database, schemaNames);
+      else nextSchemas.delete(database);
     }
     const nextConnections = [...connections.value];
     nextConnections[idx] = {
       ...nextConnections[idx],
-      visible_schemas: nextSchemas,
+      visible_schemas: nextSchemas.size ? Object.fromEntries(nextSchemas) : undefined,
     };
     await persistConnections(nextConnections);
     connections.value = nextConnections;
@@ -5623,20 +5659,20 @@ export const useConnectionStore = defineStore("connection", () => {
     if (liveNode) liveNode.isExpanded = true;
   }
 
-  async function reloadSchemaChildren(connectionId: string, database?: string) {
+  async function reloadSchemaChildren(connectionId: string, ...databases: string[]) {
     const config = getConfig(connectionId);
     if (!config) return;
-    const db = database || config.database || "";
+    const databaseKeys = new Set(databases.map((database) => database || config.database || ""));
     clearLoadedChildrenCache(connectionId);
-    clearLoadedChildrenCache(`${connectionId}:${db}`);
+    for (const database of databaseKeys) clearLoadedChildrenCache(`${connectionId}:${database}`);
     await loadDatabases(connectionId, { force: true });
-    // After saving schema filter, force-refresh database node's schema children
-    // to avoid stale children from previously expanded nodes. Catalog-less JDBC
-    // connections (Oracle/Zenith via generic JDBC) keep their schemas under the
-    // default database node, whose id ends with an empty database name.
-    const dbNode = findNode(treeNodes.value, `${connectionId}:${db}`);
-    if (dbNode) {
-      await loadTreeNodeChildren(dbNode, { force: true });
+    // Filtered schemas must be refreshed for the current database and any open siblings.
+    // Collapsed siblings use their invalidated cache when the user opens them later.
+    for (const [index, database] of [...databaseKeys].entries()) {
+      const dbNode = findNode(treeNodes.value, `${connectionId}:${database}`);
+      if (dbNode && (index === 0 || dbNode.isExpanded)) {
+        await loadTreeNodeChildren(dbNode, { force: true });
+      }
     }
   }
 
@@ -7115,22 +7151,20 @@ export const useConnectionStore = defineStore("connection", () => {
         connectionId,
         namespaces.map((namespace) => namespace.namespace),
       );
-      const children: TreeNode[] = [
-        ...sorted.map((namespace) => {
-          const value = namespace.namespace || "";
-          const label = namespace.namespaceShowName || value || "public";
-          return {
-            id: schemaCacheKey(connectionId, "nacos-namespace", value || "public"),
-            label,
-            type: "nacos-namespace" as const,
-            connectionId,
-            nacosNamespace: value,
-            nacosNamespaceName: label,
-            comment: namespace.namespaceDesc || null,
-            objectCount: namespace.configCount,
-          };
-        }),
-      ];
+      const children: TreeNode[] = sorted.map((namespace) => {
+        const value = namespace.namespace || "";
+        const label = namespace.namespaceShowName || value || "public";
+        return {
+          id: schemaCacheKey(connectionId, "nacos-namespace", value || "public"),
+          label,
+          type: "nacos-namespace" as const,
+          connectionId,
+          nacosNamespace: value,
+          nacosNamespaceName: label,
+          comment: namespace.namespaceDesc || null,
+          objectCount: namespace.configCount,
+        };
+      });
       if (sidebarSnapshot.accessControl.listUsers.supported === true || sidebarSnapshot.accessControl.listRoleBindings.supported === true) {
         children.push({
           id: `${connectionId}:nacos-access-control`,
@@ -9068,7 +9102,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const isGaussdbM = databaseType === "gaussdb" && connConfig?.driver_profile?.toLowerCase() === "gaussdb-m";
       const columnNodes: TreeNode[] = columns.map((col) => ({
         id: `${parentId}:${col.name}`,
-        label: `${col.name} (${displayColumnDataType(connConfig?.db_type, col.data_type)})`,
+        label: `${col.name} (${isGaussdbM ? gaussdbMTypeDisplayName(col.data_type) : displayColumnDataType(connConfig?.db_type, col.data_type)})`,
         type: "column",
         connectionId,
         database,
@@ -12791,6 +12825,7 @@ export const useConnectionStore = defineStore("connection", () => {
     setVisibleSchemas,
     updateSidebarPreferencesAfterSchemaRename,
     clearVisibleSchemas,
+    applyVisibleSchemasToDatabases,
     recordPrimaryVisibleObjectNames,
     getSidebarVisibleFilterSummary,
     removeConnection,

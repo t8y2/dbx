@@ -5975,6 +5975,9 @@ export default {
     loadFailed: "Failed to load databases: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "Apply to other visible databases",
+    applyToOtherDatabasesHint: "Replace filters in visible databases on this connection that contain any selected schema.",
+    batchSaveFailed: "Could not apply schema filters: {message}",
     title: "Schema Filter",
     detailLabel: "Visible schemas",
     detailActionLabel: 'Configure visible schemas for "{connection}"',
@@ -14943,6 +14946,8 @@ export default {
     launching: "Starting DBX…",
     deleteBackup: "Delete backup",
     exportDiagnostic: "Export redacted diagnostics",
+    copyAgentPrompt: "Copy prompt for AI agent",
+    agentPromptCopied: "Copied. Paste it into a local AI agent (Claude Code, Codex, …) for read-only diagnosis.",
     openDataDir: "Open data directory",
     openBackupDir: "Open backup location",
     exit: "Exit DBX",
@@ -14954,6 +14959,8 @@ export default {
       cleanupAdvice: "Check backup directory permissions and retry deleting the backup. Your migrated data is ready to use.",
       genericAdvice: "Fix the issue above and retry. Your original data is still available.",
       keyProviderAdvice: "Check that DBX can access its credential store. If access still fails, configure a persistent DBX_SECRET_KEY_FILE. Do not delete the existing DBX key item.",
+      macKeychainAdvice:
+        "macOS: quit DBX, run `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` in Terminal and allow the Keychain prompt. If it prints a 43-character key, save it to ~/Library/Application Support/dbx/secret.key (permission 600) and retry. If it prints an error, export the diagnostic and report it on GitHub. Never delete the Keychain item.",
       backupAdvice: "Check that the data directory is writable and has enough free space.",
       jsonAdvice: "Repair the reported legacy JSON file, then retry the migration.",
       verifyAdvice: "Keep the backup and retry. Do not delete migration backups until verification succeeds.",

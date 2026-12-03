@@ -5687,6 +5687,9 @@ export default withEnglishFallback({
     loadFailed: "No se pudieron cargar las bases de datos: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "Aplicar a otras bases de datos visibles",
+    applyToOtherDatabasesHint: "Reemplaza los filtros de las bases de datos visibles de esta conexión que contengan algún esquema seleccionado.",
+    batchSaveFailed: "No se pudieron aplicar los filtros de esquemas: {message}",
     title: "Filtro de Schema",
     detailLabel: "Schemas visibles",
     detailActionLabel: 'Configurar schemas visibles para "{connection}"',
@@ -14613,6 +14616,8 @@ export default withEnglishFallback({
     enter: "Entrar en DBX",
     deleteBackup: "Eliminar copia",
     exportDiagnostic: "Exportar diagnóstico",
+    copyAgentPrompt: "Copiar prompt para agente de IA",
+    agentPromptCopied: "Copiado. Pégalo en un agente de IA local (Claude Code, Codex…) para un diagnóstico de solo lectura.",
     openDataDir: "Abrir directorio de datos",
     exit: "Salir de DBX",
     confirmDelete: "¿Eliminar la copia de migración?",
@@ -14627,6 +14632,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Comprueba los permisos del directorio y vuelve a intentarlo.",
       genericAdvice: "Soluciona el problema y vuelve a intentarlo.",
       keyProviderAdvice: "Comprueba que DBX pueda acceder a su almacén de credenciales. Si sigue fallando, configura DBX_SECRET_KEY_FILE. No elimines la clave existente de DBX.",
+      macKeychainAdvice:
+        "macOS: cierra DBX, ejecuta `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` en Terminal y permite el acceso al llavero. Si muestra una clave de 43 caracteres, guárdala en ~/Library/Application Support/dbx/secret.key (permiso 600) y reinténtalo. Si muestra un error, exporta el diagnóstico e infórmalo en GitHub. No elimines nunca el elemento del llavero.",
       backupAdvice: "Comprueba que el directorio permite escribir y tiene espacio suficiente.",
       jsonAdvice: "Repara el archivo indicado y vuelve a intentarlo.",
       verifyAdvice: "Conserva la copia hasta que la verificación sea correcta.",

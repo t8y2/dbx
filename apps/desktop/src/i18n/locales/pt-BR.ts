@@ -5686,6 +5686,9 @@ export default withEnglishFallback({
     loadFailed: "Falha ao carregar bancos de dados: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "Aplicar a outros bancos de dados visíveis",
+    applyToOtherDatabasesHint: "Substitui os filtros dos bancos de dados visíveis nesta conexão que contêm algum esquema selecionado.",
+    batchSaveFailed: "Não foi possível aplicar os filtros de esquema: {message}",
     title: "Filtro de Schema",
     detailLabel: "Schemas visíveis",
     detailActionLabel: 'Configurar schemas visíveis para "{connection}"',
@@ -14370,6 +14373,8 @@ export default withEnglishFallback({
     enter: "Entrar no DBX",
     deleteBackup: "Excluir backup",
     exportDiagnostic: "Exportar diagnóstico",
+    copyAgentPrompt: "Copiar prompt para agente de IA",
+    agentPromptCopied: "Copiado. Cole em um agente de IA local (Claude Code, Codex…) para um diagnóstico somente leitura.",
     openDataDir: "Abrir diretório de dados",
     exit: "Sair do DBX",
     confirmDelete: "Excluir o backup da migração?",
@@ -14384,6 +14389,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Verifique as permissões do diretório e tente novamente.",
       genericAdvice: "Resolva o problema e tente novamente.",
       keyProviderAdvice: "Verifique se o DBX consegue acessar seu armazenamento de credenciais. Se continuar falhando, configure DBX_SECRET_KEY_FILE. Não exclua a chave DBX existente.",
+      macKeychainAdvice:
+        "macOS: feche o DBX, execute `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` no Terminal e permita o acesso ao Chaveiro. Se exibir uma chave de 43 caracteres, salve-a em ~/Library/Application Support/dbx/secret.key (permissão 600) e tente novamente. Se exibir um erro, exporte o diagnóstico e relate no GitHub. Nunca exclua o item do Chaveiro.",
       backupAdvice: "Verifique as permissões de gravação e o espaço disponível.",
       jsonAdvice: "Corrija o arquivo indicado e tente novamente.",
       verifyAdvice: "Mantenha o backup até a verificação ser concluída.",

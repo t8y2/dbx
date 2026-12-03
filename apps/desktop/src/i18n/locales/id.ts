@@ -12715,6 +12715,8 @@ export default withEnglishFallback({
     launching: "Memulai DBX…",
     deleteBackup: "Hapus cadangan",
     exportDiagnostic: "Ekspor diagnostik tersamarkan",
+    copyAgentPrompt: "Salin prompt untuk agen AI",
+    agentPromptCopied: "Tersalin. Tempel ke agen AI lokal (Claude Code, Codex…) untuk diagnosis hanya-baca.",
     openDataDir: "Buka direktori data",
     openBackupDir: "Buka lokasi cadangan",
     exit: "Keluar dari DBX",
@@ -12726,6 +12728,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Periksa izin direktori cadangan dan coba lagi menghapus cadangan. Data Anda yang telah dimigrasikan siap digunakan.",
       genericAdvice: "Perbaiki masalah di atas dan coba lagi. Data asli Anda masih tersedia.",
       keyProviderAdvice: "Periksa apakah DBX dapat mengakses credential store-nya. Jika akses masih gagal, konfigurasikan DBX_SECRET_KEY_FILE persisten. Jangan hapus item kunci DBX yang ada.",
+      macKeychainAdvice:
+        "macOS: tutup DBX, jalankan `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` di Terminal dan izinkan akses Keychain. Jika menampilkan kunci 43 karakter, simpan ke ~/Library/Application Support/dbx/secret.key (izin 600) lalu coba lagi. Jika menampilkan error, ekspor diagnostik dan laporkan di GitHub. Jangan pernah menghapus item Keychain.",
       backupAdvice: "Periksa apakah direktori data dapat ditulis dan memiliki cukup ruang kosong.",
       jsonAdvice: "Perbaiki file JSON lama yang dilaporkan, lalu coba lagi migrasi.",
       verifyAdvice: "Simpan cadangan dan coba lagi. Jangan hapus cadangan migrasi sampai verifikasi berhasil.",

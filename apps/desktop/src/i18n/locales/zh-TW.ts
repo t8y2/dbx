@@ -5468,6 +5468,9 @@ export default withEnglishFallback({
     loadFailed: "載入資料庫失敗：{message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "套用至其他可見資料庫",
+    applyToOtherDatabasesHint: "覆寫同一連線下包含所選 Schema 的可見資料庫的現有篩選。",
+    batchSaveFailed: "無法套用 Schema 篩選：{message}",
     title: "Schema 過濾器",
     detailLabel: "可見 Schema",
     detailActionLabel: "設定「{connection}」的可見 Schema",
@@ -13894,6 +13897,8 @@ export default withEnglishFallback({
     enter: "進入 DBX",
     deleteBackup: "刪除備份",
     exportDiagnostic: "匯出診斷資訊",
+    copyAgentPrompt: "複製給 AI 助理排查",
+    agentPromptCopied: "已複製。貼給本機 AI 助理（Claude Code、Codex 等），它只會進行唯讀排查。",
     openDataDir: "開啟資料目錄",
     openBackupDir: "開啟備份位置",
     exit: "退出 DBX",
@@ -13909,6 +13914,8 @@ export default withEnglishFallback({
       cleanupAdvice: "請檢查備份目錄權限後重試。",
       genericAdvice: "請修正問題後重試。",
       keyProviderAdvice: "請檢查 DBX 是否能夠存取其憑證儲存；如果仍然失敗，請設定持久化的 DBX_SECRET_KEY_FILE。請勿刪除現有的 DBX 金鑰項目。",
+      macKeychainAdvice:
+        "macOS：請先結束 DBX，在終端機執行 `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` 並允許鑰匙圈授權。若輸出一行 43 個字元的金鑰，請將其儲存到 ~/Library/Application Support/dbx/secret.key（權限 600）後重試；若輸出錯誤，請匯出診斷並回報到 GitHub。切勿刪除鑰匙圈中的該項目。",
       backupAdvice: "請確認資料目錄可寫入且有足夠空間。",
       jsonAdvice: "請修復提示的檔案後重試。",
       verifyAdvice: "驗證成功前請保留備份。",

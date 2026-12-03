@@ -3,6 +3,7 @@ package com.dbx.agent.yashandb;
 import com.dbx.agent.DatabaseAgent;
 import com.dbx.agent.ExecuteQueryOptions;
 import com.dbx.agent.JdbcAgentProfile;
+import com.dbx.agent.JdbcExecutor;
 import com.dbx.agent.ObjectSource;
 import com.dbx.agent.QueryPageOptions;
 import com.dbx.agent.QueryPageResult;
@@ -529,8 +530,9 @@ class YashandbAgentTest extends JdbcFakeExecutionBehaviorTest {
                 throw new UnsupportedOperationException(method.getName());
             }
         );
-        assertEquals("2026-12-01 14:35:59", agent.resultValue(rs, 1, Types.DATE, "DATE"));
-        assertEquals("2026-12-01 00:00:00", agent.resultValue(rs, 2, Types.DATE, "DATE"));
-        assertNull(agent.resultValue(rs, 3, Types.DATE, "DATE"));
+        JdbcExecutor.ColumnAwareResultValueReader reader = (JdbcExecutor.ColumnAwareResultValueReader) agent.resultValueReader();
+        assertEquals("2026-12-01 14:35:59", reader.read(rs, 1, Types.DATE, "DATE"));
+        assertEquals("2026-12-01 00:00:00", reader.read(rs, 2, Types.DATE, "DATE"));
+        assertNull(reader.read(rs, 3, Types.DATE, "DATE"));
     }
 }

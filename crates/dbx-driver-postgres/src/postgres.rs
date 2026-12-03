@@ -3,7 +3,7 @@ use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use deadpool_postgres::{ManagerConfig, Pool, PoolError, RecyclingMethod, Runtime};
 use futures::{SinkExt, StreamExt};
 use openssl::ssl::{SslConnector, SslFiletype, SslMethod, SslVerifyMode};
-use percent_encoding::percent_decode_str;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, NON_ALPHANUMERIC};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::verify_server_cert_signed_by_trust_anchor;
 use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, CryptoProvider};
@@ -761,7 +761,19 @@ fn pg_json_array_values_to_json(values: Vec<Option<serde_json::Value>>) -> serde
 }
 
 fn pg_float_number(v: f64) -> serde_json::Value {
-    serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
+    serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or_else(|| pg_non_finite_float_text(v))
+}
+
+// JSON has no NaN or infinities; keep PostgreSQL's own spelling, as numeric does.
+fn pg_non_finite_float_text(v: f64) -> serde_json::Value {
+    let text = if v.is_nan() {
+        "NaN"
+    } else if v > 0.0 {
+        "Infinity"
+    } else {
+        "-Infinity"
+    };
+    serde_json::Value::String(text.to_string())
 }
 
 fn decode_pg_network_address_bytes(raw: &[u8], force_cidr_output: bool) -> Option<String> {
@@ -1468,6 +1480,9 @@ fn is_recognizable_wkt(value: &str) -> bool {
 
 /// Preserve the shortest decimal representation that round-trips to the stored float4.
 fn pg_float4_number(v: f32) -> serde_json::Value {
+    if !v.is_finite() {
+        return pg_non_finite_float_text(v.into());
+    }
     v.to_string().parse().map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
 }
 
@@ -1489,11 +1504,7 @@ fn pg_fallback_value_to_json(row: &impl ValueRow, idx: usize) -> serde_json::Val
         .or_else(|_| row.try_get::<_, i16>(idx).map(|v| serde_json::Value::Number(v.into())))
         .or_else(|_| row.try_get::<_, i8>(idx).map(|v| serde_json::Value::Number(v.into())))
         .or_else(|e| pg_array_to_json_value(row, idx).ok_or(e))
-        .or_else(|_| {
-            row.try_get::<_, f64>(idx).map(|v| {
-                serde_json::Number::from_f64(v).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null)
-            })
-        })
+        .or_else(|_| row.try_get::<_, f64>(idx).map(pg_float_number))
         .or_else(|_| row.try_get::<_, f32>(idx).map(pg_float4_number))
         .or_else(|_| row.try_get::<_, bool>(idx).map(serde_json::Value::Bool))
         .or_else(|_| row.try_get::<_, uuid::Uuid>(idx).map(|v| serde_json::Value::String(v.to_string())))
@@ -3514,6 +3525,54 @@ fn inject_postgres_keepalive_params(url: &str) -> String {
     }
 }
 
+/// Parameters that only exist on other database drivers. A saved connection
+/// imported from MySQL or JDBC can still carry them, PostgreSQL has no use for
+/// them, and the driver would reject the whole URL as an "unknown option".
+/// Drop exactly the ones we know about; any other unknown option is still
+/// reported, so a typo in a real option keeps surfacing instead of being
+/// silently ignored. Keys are percent-decoded before comparison, the same way
+/// the rest of the connection layer compares query keys.
+// Connection options other drivers accept but PostgreSQL has no use for. The
+// `dbx-types` normaliser already drops some of these for the main connect path;
+// this list covers the ones it misses and keeps a direct call to
+// `postgres_connection_url` working. `TimeZone`/`timezone` are deliberately not
+// listed: the normaliser translates them into `options=-c TimeZone=...`, so
+// dropping them here would silently lose the setting instead.
+const IGNORED_POSTGRES_URL_PARAMS: &[&str] = &[
+    "allowPublicKeyRetrieval",
+    "autoReconnect",
+    "characterEncoding",
+    "characterSetResults",
+    "charset",
+    "connectionCollation",
+    "serverTimezone",
+    "stringtype",
+    "useUnicode",
+    "zeroDateTimeBehavior",
+];
+
+fn postgres_param_is_ignored(raw_key: &str) -> bool {
+    let key = percent_decode_str(raw_key).decode_utf8_lossy();
+    IGNORED_POSTGRES_URL_PARAMS.iter().any(|ignored| key.eq_ignore_ascii_case(ignored))
+}
+
+fn postgres_flag_is_on(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+}
+
+fn postgres_url_with_params(prefix: &str, params: &[String], fragment: &str) -> String {
+    let mut url = prefix.to_string();
+    if !params.is_empty() {
+        url.push('?');
+        url.push_str(&params.join("&"));
+    }
+    if !fragment.is_empty() {
+        url.push('#');
+        url.push_str(fragment);
+    }
+    url
+}
+
 fn postgres_connection_url(url: &str) -> Result<PostgresConnectionUrl, String> {
     let Some(query_start) = url.find('?') else {
         let pg_config =
@@ -3538,16 +3597,38 @@ fn postgres_connection_url(url: &str) -> Result<PostgresConnectionUrl, String> {
     let mut legacy_tls = false;
     let mut client_encoding = None;
     let mut server_encoding = None;
+    let mut timezone: Option<String> = None;
+    let mut require_tls = false;
+    let mut require_no_tls = false;
 
     for param in query_string.split('&') {
         if param.is_empty() {
             continue;
         }
 
-        let Some((key, value)) = param.split_once('=') else {
-            kept_params.push(param.to_string());
+        let Some((raw_key, value)) = param.split_once('=') else {
+            // A bare `charset` with no value is still a leftover from another driver.
+            if postgres_param_is_ignored(param) {
+                log::warn!("Ignoring PostgreSQL URL parameter `{param}` left over from another database driver");
+            } else {
+                kept_params.push(param.to_string());
+            }
             continue;
         };
+
+        // Match the key the same way the driver does: decode it before comparing,
+        // so `%54imeZone` is recognised just like `TimeZone`.
+        let key = percent_decode_str(raw_key).decode_utf8_lossy().into_owned();
+
+        if key.eq_ignore_ascii_case("timezone") || key.eq_ignore_ascii_case("time_zone") {
+            // Same translation the dbx-types normaliser applies, so a direct call
+            // honours the setting instead of dropping it or failing the parse.
+            let decoded = percent_decode_str(value).decode_utf8_lossy().trim().to_string();
+            if !decoded.is_empty() {
+                timezone = Some(decoded);
+            }
+            continue;
+        }
 
         if key.eq_ignore_ascii_case("clientEncoding") || key.eq_ignore_ascii_case("serverEncoding") {
             let decoded = percent_decode_str(value)
@@ -3587,41 +3668,125 @@ fn postgres_connection_url(url: &str) -> Result<PostgresConnectionUrl, String> {
                 "require" => kept_params.push("channel_binding=prefer".to_string()),
                 _ => kept_params.push(param.to_string()),
             }
+        } else if key.eq_ignore_ascii_case("useSSL")
+            || key.eq_ignore_ascii_case("require_ssl")
+            || key.eq_ignore_ascii_case("requireSSL")
+        {
+            // JDBC "use TLS" flags keep their intent instead of being dropped.
+            // They never relax a stricter flag set earlier in the same URL.
+            if postgres_flag_is_on(value) {
+                require_tls = true;
+            } else if key.eq_ignore_ascii_case("useSSL") {
+                // JDBC `useSSL=false` means "do not use TLS", not "do not insist".
+                require_no_tls = true;
+            }
+        } else if key.eq_ignore_ascii_case("verify_ca")
+            || key.eq_ignore_ascii_case("verifyServerCertificate")
+            || key.eq_ignore_ascii_case("verifyServerCert")
+        {
+            if postgres_flag_is_on(value) {
+                require_tls = true;
+                accepts_invalid_certs = false;
+            }
+        } else if key.eq_ignore_ascii_case("verify_identity") {
+            if postgres_flag_is_on(value) {
+                require_tls = true;
+                accepts_invalid_certs = false;
+                verifies_hostname = true;
+            }
         } else if key.eq_ignore_ascii_case("sslmode") {
-            match value.to_ascii_lowercase().as_str() {
+            let decoded = percent_decode_str(value).decode_utf8_lossy().to_ascii_lowercase();
+            match decoded.as_str() {
                 "verify-ca" => {
+                    require_tls = true;
                     accepts_invalid_certs = false;
                     kept_params.push("sslmode=require".to_string());
                 }
                 "verify-full" | "verify_identity" | "verify-identity" => {
+                    require_tls = true;
                     accepts_invalid_certs = false;
                     verifies_hostname = true;
                     kept_params.push("sslmode=require".to_string());
                 }
-                "disable" => {
-                    accepts_invalid_certs = false;
+                "require" => {
+                    require_tls = true;
                     kept_params.push(param.to_string());
                 }
-                "prefer" | "require" => {
-                    accepts_invalid_certs = true;
+                "disable" | "allow" | "prefer" => {
                     kept_params.push(param.to_string());
                 }
                 _ => kept_params.push(param.to_string()),
             }
+        } else if postgres_param_is_ignored(&key) {
+            log::warn!("Ignoring PostgreSQL URL parameter `{key}` left over from another database driver");
         } else {
             kept_params.push(param.to_string());
         }
     }
 
-    let mut sanitized_url = prefix.to_string();
-    if !kept_params.is_empty() {
-        sanitized_url.push('?');
-        sanitized_url.push_str(&kept_params.join("&"));
+    let mut sslmode_count = 0usize;
+    let mut all_sslmodes_require = true;
+    let mut has_invalid_sslmode = false;
+    for param in &kept_params {
+        if let Some((raw_key, value)) = param.split_once('=') {
+            if percent_decode_str(raw_key).decode_utf8_lossy().eq_ignore_ascii_case("sslmode") {
+                sslmode_count += 1;
+                let mode = percent_decode_str(value).decode_utf8_lossy().to_ascii_lowercase();
+                if mode != "require" {
+                    all_sslmodes_require = false;
+                }
+                if !matches!(mode.as_str(), "disable" | "allow" | "prefer" | "require" | "verify-ca" | "verify-full") {
+                    has_invalid_sslmode = true;
+                }
+            }
+        }
     }
-    if !fragment.is_empty() {
-        sanitized_url.push('#');
-        sanitized_url.push_str(fragment);
+    if require_tls && !has_invalid_sslmode && !(sslmode_count == 1 && all_sslmodes_require) {
+        kept_params.retain(|param| {
+            !param
+                .split_once('=')
+                .map(|(raw_key, _)| percent_decode_str(raw_key).decode_utf8_lossy().eq_ignore_ascii_case("sslmode"))
+                .unwrap_or(false)
+        });
+        kept_params.push("sslmode=require".to_string());
+    } else if require_no_tls && !require_tls && sslmode_count == 0 {
+        kept_params.push("sslmode=disable".to_string());
     }
+
+    if let Some(timezone) = timezone {
+        let option = format!("-c TimeZone={timezone}");
+        let options_already_sets_timezone = kept_params.iter().any(|param| {
+            param
+                .split_once('=')
+                .map(|(raw_key, value)| {
+                    percent_decode_str(raw_key).decode_utf8_lossy().eq_ignore_ascii_case("options")
+                        && percent_decode_str(value).decode_utf8_lossy().to_ascii_lowercase().contains("timezone=")
+                })
+                .unwrap_or(false)
+        });
+        // The existing options may already pin the timezone; leave it alone then.
+        if !options_already_sets_timezone {
+            let options_index = kept_params.iter().position(|param| {
+                param
+                    .split_once('=')
+                    .map(|(raw_key, _)| percent_decode_str(raw_key).decode_utf8_lossy().eq_ignore_ascii_case("options"))
+                    .unwrap_or(false)
+            });
+            match options_index {
+                Some(index) => {
+                    let (_, value) = kept_params[index].split_once('=').unwrap_or(("options", ""));
+                    let value = percent_decode_str(value).decode_utf8_lossy().trim().to_string();
+                    let joined = if value.is_empty() { option } else { format!("{value} {option}") };
+                    kept_params[index] = format!("options={}", utf8_percent_encode(&joined, NON_ALPHANUMERIC));
+                }
+                None => {
+                    kept_params.push(format!("options={}", utf8_percent_encode(&option, NON_ALPHANUMERIC)));
+                }
+            }
+        }
+    }
+
+    let sanitized_url = postgres_url_with_params(prefix, &kept_params, fragment);
 
     let text_encoding = TextEncoding::from_params(client_encoding.as_deref(), server_encoding.as_deref())?;
     Ok(PostgresConnectionUrl {
@@ -6648,6 +6813,12 @@ fn like_fuzzy_pattern(value: &str) -> String {
     })
 }
 
+/// Relation branch of the object list.
+///
+/// The timestamp variant calls `pg_stat_file` in `FROM` without the explicit
+/// `LATERAL` keyword: a function call can reference earlier `FROM` items
+/// implicitly, and the shorter form is also accepted by PostgreSQL-compatible
+/// kernels that only parse that form (#15965).
 fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
     if include_timestamps {
         return "SELECT c.relname AS object_name, \
@@ -6673,7 +6844,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
      LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid \
      LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
      LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
-     LEFT JOIN LATERAL pg_stat_file( \
+     LEFT JOIN pg_stat_file( \
        CASE WHEN c.relkind IN ('r','m','f','p') THEN pg_relation_filepath(c.oid) END, true \
      ) stat ON true \
      WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S')";
@@ -6897,6 +7068,10 @@ pub fn redshift_procedure_source_sql(schema: &str, name: &str, signature: Option
 /// the nested two-argument form rather than variadic `concat(a, b, c)` for the
 /// same reason as #13873/#14875: an Oracle-compatible GaussDB A mode exposes
 /// only the two-argument Oracle CONCAT. `concat()` always returns `text`.
+///
+/// The `CASE` result is cast to `text` explicitly because some PostgreSQL 9.4
+/// compatible kernels expose only `concat(text, text)` and cannot resolve the
+/// untyped `unknown` result (`concat(text, unknown) does not exist`, #15965).
 fn list_object_custom_types_sql() -> &'static str {
     "SELECT t.typname AS object_name, \
        'TYPE' AS object_type, \
@@ -6905,7 +7080,7 @@ fn list_object_custom_types_sql() -> &'static str {
        NULL::text AS updated_at, \
        NULL::text AS parent_schema, \
        NULL::text AS parent_name, \
-       concat(concat(t.typtype::text, ':'), CASE \
+       concat(concat(t.typtype::text, ':'), (CASE \
          WHEN t.typtype = 'c' THEN CASE WHEN EXISTS ( \
            SELECT 1 FROM pg_catalog.pg_attribute a \
            WHERE a.attrelid = t.typrelid AND a.attnum > 0 AND NOT a.attisdropped \
@@ -6914,7 +7089,7 @@ fn list_object_custom_types_sql() -> &'static str {
            SELECT 1 FROM pg_catalog.pg_enum e WHERE e.enumtypid = t.oid \
          ) THEN '1' ELSE '0' END \
          ELSE '0' \
-       END)::text AS signature, \
+       END)::text) AS signature, \
        5 AS sort_order \
      FROM pg_catalog.pg_type t \
      JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace \
@@ -6941,6 +7116,29 @@ fn is_postgres_system_schema(schema: &str) -> bool {
         || schema.starts_with("pg_temp")
 }
 
+/// Timestamp columns that the object list may read from a server's catalog.
+///
+/// `pg_stat_file(text, boolean)` arrived in PostgreSQL 9.5,
+/// `current_setting(text, boolean)` in 9.6 and `pg_xact_commit_timestamp()` in
+/// 9.5, so a PostgreSQL 9.4 server (and several compatible kernels) rejects the
+/// whole query when any of them is missing. Probing once per listing keeps the
+/// schema browser usable there instead of relying on the failed-query fallback,
+/// which repeated the round-trip and still failed on stricter `concat()`
+/// overloads (#15965).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ObjectTimestampSupport {
+    relations: bool,
+    routines: bool,
+}
+
+#[cfg(test)]
+impl ObjectTimestampSupport {
+    fn uniform(enabled: bool) -> Self {
+        Self { relations: enabled, routines: enabled }
+    }
+}
+
+#[cfg(test)]
 fn list_objects_sql(
     include_timestamps: bool,
     has_proc_prokind: bool,
@@ -6951,12 +7149,34 @@ fn list_objects_sql(
     include_custom_types: bool,
     exclude_package_members: bool,
 ) -> String {
+    list_objects_sql_with_timestamps(
+        ObjectTimestampSupport::uniform(include_timestamps),
+        has_proc_prokind,
+        has_proc_prosp,
+        has_function_identity_arguments,
+        include_relations,
+        include_routines,
+        include_custom_types,
+        exclude_package_members,
+    )
+}
+
+fn list_objects_sql_with_timestamps(
+    timestamps: ObjectTimestampSupport,
+    has_proc_prokind: bool,
+    has_proc_prosp: bool,
+    has_function_identity_arguments: bool,
+    include_relations: bool,
+    include_routines: bool,
+    include_custom_types: bool,
+    exclude_package_members: bool,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     if include_relations {
-        parts.push(list_object_relations_sql(include_timestamps).to_string());
+        parts.push(list_object_relations_sql(timestamps.relations).to_string());
     }
     if include_routines {
-        let mut routine = list_object_routines_sql(include_timestamps, has_proc_prokind, has_proc_prosp).to_string();
+        let mut routine = list_object_routines_sql(timestamps.routines, has_proc_prokind, has_proc_prosp).to_string();
         // openGauss stores package members in pg_proc (propackage/propackageid).
         // They are listed under their PACKAGE nodes by list_opengauss_packages, so
         // exclude them from the top-level routine list to avoid duplicate entries.
@@ -6983,6 +7203,44 @@ fn list_objects_sql(
         // overloads instead of making the whole schema browser unavailable.
         sql.replace("pg_get_function_identity_arguments(p.oid)", "pg_get_function_arguments(p.oid)")
     }
+}
+
+fn postgres_object_timestamp_support_sql() -> &'static str {
+    "SELECT \
+       (EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'pg_stat_file' AND pronargs = 2 \
+        ) AND EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'current_setting' AND pronargs = 2 \
+        ) AND EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'pg_xact_commit_timestamp' AND pronargs = 1 \
+        )) AS relation_timestamps, \
+       (EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'current_setting' AND pronargs = 2 \
+        ) AND EXISTS ( \
+          SELECT 1 FROM pg_catalog.pg_proc \
+          WHERE proname = 'pg_xact_commit_timestamp' AND pronargs = 1 \
+        )) AS routine_timestamps"
+}
+
+/// Probes the optional catalog functions used for created/updated timestamps.
+///
+/// A probe failure is not fatal: the caller falls back to the timestamp-free
+/// query that every PostgreSQL-compatible kernel can serve.
+async fn postgres_object_timestamp_support(
+    client: &deadpool_postgres::Client,
+) -> Result<ObjectTimestampSupport, String> {
+    let client = &EncodingClient::new(client);
+    let row = postgres_query_one_cached(client, postgres_object_timestamp_support_sql(), &[])
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(ObjectTimestampSupport {
+        relations: pg_row_try_bool(&row, 0).unwrap_or(false),
+        routines: pg_row_try_bool(&row, 1).unwrap_or(false),
+    })
 }
 
 fn postgres_has_function_identity_arguments_sql() -> &'static str {
@@ -7061,7 +7319,7 @@ async fn postgres_proc_has_prosp(client: &deadpool_postgres::Client) -> Result<b
 async fn list_objects_rows(
     client: &deadpool_postgres::Client,
     schema: &str,
-    include_timestamps: bool,
+    timestamps: ObjectTimestampSupport,
     has_proc_prokind: bool,
     has_proc_prosp: bool,
     has_function_identity_arguments: bool,
@@ -7071,8 +7329,8 @@ async fn list_objects_rows(
     exclude_package_members: bool,
 ) -> Result<Vec<Row>, String> {
     let client = &EncodingClient::new(client);
-    let sql = list_objects_sql(
-        include_timestamps,
+    let sql = list_objects_sql_with_timestamps(
+        timestamps,
         has_proc_prokind,
         has_proc_prosp,
         has_function_identity_arguments,
@@ -7092,6 +7350,63 @@ async fn list_objects_rows(
     // error` instead of e.g. `UNION types text and boolean cannot be matched`
     // (#15128). No cursor marker here — this SQL is not the user's statement.
     postgres_query_cached(client, &sql, &[&schema]).await.map_err(pg_error_to_string_plain)
+}
+
+/// Runs the object-list query and retries without timestamps when a server
+/// rejects the timestamp expressions.
+///
+/// The capability probe normally selects the timestamp-free query up front, so
+/// this fallback only covers kernels that advertise the catalog functions but
+/// still reject the expression. When no timestamps were requested the query is
+/// already the fallback, so it is not executed twice.
+#[allow(clippy::too_many_arguments)]
+async fn list_objects_rows_with_timestamp_fallback(
+    client: &deadpool_postgres::Client,
+    schema: &str,
+    timestamps: ObjectTimestampSupport,
+    has_proc_prokind: bool,
+    has_proc_prosp: bool,
+    has_function_identity_arguments: bool,
+    include_relations: bool,
+    include_routines: bool,
+    include_custom_types: bool,
+    exclude_package_members: bool,
+    fallback_label: &str,
+) -> Result<Vec<Row>, String> {
+    match list_objects_rows(
+        client,
+        schema,
+        timestamps,
+        has_proc_prokind,
+        has_proc_prosp,
+        has_function_identity_arguments,
+        include_relations,
+        include_routines,
+        include_custom_types,
+        exclude_package_members,
+    )
+    .await
+    {
+        Ok(rows) => Ok(rows),
+        Err(primary_error) if timestamps != ObjectTimestampSupport::default() => {
+            log::debug!("[postgres][{fallback_label}:timestamp-fallback] primary_error={primary_error}");
+            list_objects_rows(
+                client,
+                schema,
+                ObjectTimestampSupport::default(),
+                has_proc_prokind,
+                has_proc_prosp,
+                has_function_identity_arguments,
+                include_relations,
+                include_routines,
+                include_custom_types,
+                exclude_package_members,
+            )
+            .await
+            .map_err(|fallback_error| format!("{primary_error}; timestamp fallback failed: {fallback_error}"))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub async fn list_objects(
@@ -7120,10 +7435,23 @@ pub async fn list_objects(
     } else {
         (false, false, false)
     };
-    let rows = match list_objects_rows(
+    let timestamps = if include_relations || include_routines {
+        match postgres_object_timestamp_support(client).await {
+            Ok(support) => support,
+            Err(error) => {
+                // A probe must never take the schema page down; the
+                // timestamp-free query is valid on every kernel.
+                log::debug!("[postgres][list_objects:timestamp-probe] error={error}");
+                ObjectTimestampSupport::default()
+            }
+        }
+    } else {
+        ObjectTimestampSupport::default()
+    };
+    let rows = list_objects_rows_with_timestamp_fallback(
         client,
         schema,
-        true,
+        timestamps,
         has_proc_prokind,
         has_proc_prosp,
         has_function_identity_arguments,
@@ -7131,33 +7459,9 @@ pub async fn list_objects(
         include_routines,
         include_custom_types,
         false,
+        "list_objects",
     )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(primary_error) => {
-            log::debug!("[postgres][list_objects:timestamp-fallback] primary_error={}", primary_error);
-            match list_objects_rows(
-                client,
-                schema,
-                false,
-                has_proc_prokind,
-                has_proc_prosp,
-                has_function_identity_arguments,
-                include_relations,
-                include_routines,
-                include_custom_types,
-                false,
-            )
-            .await
-            {
-                Ok(rows) => rows,
-                Err(fallback_error) => {
-                    return Err(format!("{primary_error}; timestamp fallback failed: {fallback_error}"));
-                }
-            }
-        }
-    };
+    .await?;
 
     Ok(object_rows_to_infos(&rows, schema))
 }
@@ -7183,10 +7487,21 @@ pub async fn list_opengauss_objects(
     } else {
         (false, false, false)
     };
-    let rows = match list_objects_rows(
+    let timestamps = if include_relations || include_routines {
+        match postgres_object_timestamp_support(client).await {
+            Ok(support) => support,
+            Err(error) => {
+                log::debug!("[postgres][list_opengauss_objects:timestamp-probe] error={error}");
+                ObjectTimestampSupport::default()
+            }
+        }
+    } else {
+        ObjectTimestampSupport::default()
+    };
+    let rows = list_objects_rows_with_timestamp_fallback(
         client,
         schema,
-        true,
+        timestamps,
         has_proc_prokind,
         has_proc_prosp,
         has_function_identity_arguments,
@@ -7194,33 +7509,9 @@ pub async fn list_opengauss_objects(
         include_routines,
         include_custom_types,
         true,
+        "list_opengauss_objects",
     )
-    .await
-    {
-        Ok(rows) => rows,
-        Err(primary_error) => {
-            log::debug!("[postgres][list_opengauss_objects:timestamp-fallback] primary_error={}", primary_error);
-            match list_objects_rows(
-                client,
-                schema,
-                false,
-                has_proc_prokind,
-                has_proc_prosp,
-                has_function_identity_arguments,
-                include_relations,
-                include_routines,
-                include_custom_types,
-                true,
-            )
-            .await
-            {
-                Ok(rows) => rows,
-                Err(fallback_error) => {
-                    return Err(format!("{primary_error}; timestamp fallback failed: {fallback_error}"));
-                }
-            }
-        }
-    };
+    .await?;
 
     Ok(object_rows_to_infos(&rows, schema))
 }
@@ -7595,7 +7886,19 @@ pub async fn list_redshift_objects(
     if include_relations {
         // Redshift does not support PostgreSQL's generic file, object-location,
         // or transaction-ID helpers, so skip the timestamp variant entirely.
-        rows = list_objects_rows(client, schema, false, false, false, false, true, false, false, false).await?;
+        rows = list_objects_rows(
+            client,
+            schema,
+            ObjectTimestampSupport::default(),
+            false,
+            false,
+            false,
+            true,
+            false,
+            false,
+            false,
+        )
+        .await?;
     }
 
     if include_routines {
@@ -14515,6 +14818,63 @@ mod tests {
     }
 
     #[test]
+    fn pg_non_finite_floats_keep_their_postgres_spelling_instead_of_null() {
+        assert_eq!(pg_float_number(f64::NAN), serde_json::json!("NaN"));
+        assert_eq!(pg_float_number(f64::INFINITY), serde_json::json!("Infinity"));
+        assert_eq!(pg_float_number(f64::NEG_INFINITY), serde_json::json!("-Infinity"));
+        assert_eq!(pg_float4_number(f32::NAN), serde_json::json!("NaN"));
+        assert_eq!(pg_float4_number(f32::INFINITY), serde_json::json!("Infinity"));
+        assert_eq!(pg_float4_number(f32::NEG_INFINITY), serde_json::json!("-Infinity"));
+        assert_eq!(pg_float_number(1.5).to_string(), "1.5");
+        assert_eq!(pg_float4_number(-0.25).to_string(), "-0.25");
+
+        assert_eq!(pg_ndim_array_element_json(Some(&Type::FLOAT8), &f64::NAN.to_be_bytes()), serde_json::json!("NaN"));
+        assert_eq!(
+            pg_ndim_array_element_json(Some(&Type::FLOAT4), &f32::NEG_INFINITY.to_be_bytes()),
+            serde_json::json!("-Infinity")
+        );
+    }
+
+    struct BinaryCell {
+        ty: Type,
+        raw: Vec<u8>,
+    }
+
+    impl ValueRow for BinaryCell {
+        fn columns(&self) -> &[tokio_postgres::Column] {
+            &[]
+        }
+
+        fn try_get<'a, I, T>(&'a self, _idx: I) -> Result<T, PgError>
+        where
+            I: tokio_postgres::row::RowIndex + std::fmt::Display,
+            T: FromSql<'a>,
+        {
+            if !T::accepts(&self.ty) {
+                return Err(PgError::Encoding(format!("Cannot decode PostgreSQL type {}", self.ty.name())));
+            }
+            T::from_sql_nullable(&self.ty, Some(&self.raw)).map_err(|e| PgError::Encoding(e.to_string()))
+        }
+    }
+
+    #[test]
+    fn pg_float_columns_return_non_finite_values_instead_of_null() {
+        let value = |type_name: &str, ty: Type, raw: Vec<u8>| {
+            pg_value_to_json_classified(&BinaryCell { ty, raw }, 0, classify_pg_type(type_name))
+        };
+
+        assert_eq!(value("float8", Type::FLOAT8, f64::NAN.to_be_bytes().to_vec()), serde_json::json!("NaN"));
+        assert_eq!(value("float8", Type::FLOAT8, f64::INFINITY.to_be_bytes().to_vec()), serde_json::json!("Infinity"));
+        assert_eq!(
+            value("float4", Type::FLOAT4, f32::NEG_INFINITY.to_be_bytes().to_vec()),
+            serde_json::json!("-Infinity")
+        );
+        assert_eq!(value("float4", Type::FLOAT4, f32::NAN.to_be_bytes().to_vec()), serde_json::json!("NaN"));
+        assert_eq!(value("float8", Type::FLOAT8, 1.5f64.to_be_bytes().to_vec()).to_string(), "1.5");
+        assert_eq!(value("float4", Type::FLOAT4, 0.1f32.to_be_bytes().to_vec()).to_string(), "0.1");
+    }
+
+    #[test]
     fn pgvector_binary_to_json_preserves_component_precision() {
         let values = [0.12345679f32, 1.2345679e-5f32, -2.5f32];
         let decoded = decode_pgvector_bytes(&encode_pgvector_bytes(&values)).expect("decode vector");
@@ -14836,6 +15196,176 @@ mod tests {
 
         assert_eq!(parsed.url, "postgres://localhost/db?channel_binding=prefer");
         tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_drops_a_leftover_from_another_driver() {
+        // A MySQL-era parameter left behind by a migrated connection used to make
+        // the driver reject the whole URL ("invalid connection string: unknown
+        // option `characterEncoding`"). Neither PostgreSQL nor the driver ignores
+        // unknown options, so the known leftovers have to be dropped here.
+        let parsed = postgres_connection_url("postgres://localhost/db?characterEncoding=utf8&sslmode=require").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?sslmode=require");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_drops_every_leftover() {
+        let parsed = postgres_connection_url(
+            "postgres://localhost/db?characterEncoding=utf8&stringtype=unspecified&serverTimezone=UTC&application_name=dbx",
+        )
+        .unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?application_name=dbx");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_keeps_a_real_option_with_an_invalid_value() {
+        // Dropping unknown options must not hide genuine mistakes: an invalid
+        // value for an option the driver understands still fails its parse.
+        let parsed = postgres_connection_url("postgres://localhost/db?port=not-a-port").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?port=not-a-port");
+        assert!(tokio_postgres::Config::from_str(&parsed.url).is_err());
+    }
+
+    #[test]
+    fn postgres_connection_url_drops_a_percent_encoded_ignored_option() {
+        // Keys are percent-decoded before comparison, so an encoded leftover
+        // (`%63` is `c`) is still recognised and dropped.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?%63haracterEncoding=utf8&application_name=dbx").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?application_name=dbx");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_drops_a_valueless_ignored_option() {
+        // `?charset` without a value never reaches the key/value split, so the
+        // ignore list has to be consulted before pushing it back.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?charset&autoReconnect&application_name=dbx").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?application_name=dbx");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_translates_the_ssl_flags_other_drivers_use() {
+        // JDBC-style TLS flags must keep their meaning: dropping them would let a
+        // migrated connection fall back to `sslmode=prefer` instead of requiring
+        // TLS, so they are translated into `sslmode=require`.
+        let use_ssl = postgres_connection_url("postgres://localhost/db?useSSL=true&application_name=dbx").unwrap();
+        assert_eq!(use_ssl.url, "postgres://localhost/db?application_name=dbx&sslmode=require");
+        assert!(use_ssl.accepts_invalid_certs);
+        tokio_postgres::Config::from_str(&use_ssl.url).unwrap();
+
+        let verify = postgres_connection_url("postgres://localhost/db?verify_identity=true").unwrap();
+        assert_eq!(verify.url, "postgres://localhost/db?sslmode=require");
+        assert!(!verify.accepts_invalid_certs);
+        assert!(verify.verifies_hostname);
+        tokio_postgres::Config::from_str(&verify.url).unwrap();
+
+        // A "use TLS" flag must never relax a stricter flag or mode set in the
+        // same URL: verification has to stay on.
+        let strict = postgres_connection_url("postgres://localhost/db?sslmode=verify-full&useSSL=true").unwrap();
+        assert_eq!(strict.url, "postgres://localhost/db?sslmode=require");
+        assert!(!strict.accepts_invalid_certs);
+        assert!(strict.verifies_hostname);
+        tokio_postgres::Config::from_str(&strict.url).unwrap();
+
+        // `requireSSL` / `verifyServerCertificate` are the JDBC spellings and
+        // must not reach the driver as unknown options.
+        let jdbc = postgres_connection_url(
+            "postgres://localhost/db?requireSSL=true&verifyServerCertificate=true&application_name=dbx",
+        )
+        .unwrap();
+        assert_eq!(jdbc.url, "postgres://localhost/db?application_name=dbx&sslmode=require");
+        assert!(!jdbc.accepts_invalid_certs);
+        tokio_postgres::Config::from_str(&jdbc.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_keeps_verification_when_a_weak_mode_comes_last() {
+        // Order must not decide: a strict flag first and a weaker mode later
+        // still has to verify the certificate and the host name.
+        let ca = postgres_connection_url("postgres://localhost/db?verify_ca=true&require_ssl=true").unwrap();
+        assert_eq!(ca.url, "postgres://localhost/db?sslmode=require");
+        assert!(!ca.accepts_invalid_certs);
+
+        let server_cert =
+            postgres_connection_url("postgres://localhost/db?verifyServerCertificate=true&useSSL=true").unwrap();
+        assert_eq!(server_cert.url, "postgres://localhost/db?sslmode=require");
+        assert!(!server_cert.accepts_invalid_certs);
+
+        let prefer = postgres_connection_url("postgres://localhost/db?sslmode=prefer&verify_identity=true").unwrap();
+        assert_eq!(prefer.url, "postgres://localhost/db?sslmode=require");
+        assert!(!prefer.accepts_invalid_certs);
+        assert!(prefer.verifies_hostname);
+        tokio_postgres::Config::from_str(&prefer.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_honours_a_disabled_jdbc_ssl_flag() {
+        // JDBC `useSSL=false` means "do not use TLS", not "do not insist".
+        let parsed = postgres_connection_url("postgres://localhost/db?useSSL=false").unwrap();
+        assert_eq!(parsed.url, "postgres://localhost/db?sslmode=disable");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_keeps_a_timezone_already_set_by_options() {
+        // An explicit `-c TimeZone=` in options wins over the legacy query key,
+        // matching how the connection-level normaliser behaves.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?options=-c%20TimeZone%3DUTC&timezone=Asia/Shanghai")
+                .unwrap();
+
+        assert_eq!(parsed.url.matches("options=").count(), 1, "url: {}", parsed.url);
+        let decoded = percent_decode_str(&parsed.url).decode_utf8_lossy().into_owned();
+        assert!(decoded.contains("TimeZone=UTC"), "url: {decoded}");
+        assert!(!decoded.contains("Asia/Shanghai"), "url: {decoded}");
+    }
+
+    #[test]
+    fn postgres_connection_url_merges_a_timezone_into_an_existing_options_param() {
+        // Only one `options` parameter may survive; the translated timezone has to
+        // be appended to the existing one instead of producing a second `options`.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?options=-c%20search_path%3Dpublic&TimeZone=Asia/Shanghai")
+                .unwrap();
+
+        assert_eq!(parsed.url.matches("options=").count(), 1, "url: {}", parsed.url);
+        let decoded = percent_decode_str(&parsed.url).decode_utf8_lossy().into_owned();
+        assert!(decoded.contains("search_path=public"), "url: {decoded}");
+        assert!(decoded.contains("-c TimeZone=Asia/Shanghai"), "url: {decoded}");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_translates_a_timezone_into_options() {
+        // `TimeZone` is not a PostgreSQL URL keyword but the dbx-types normaliser
+        // maps it to `options=-c TimeZone=...`; a direct call must do the same
+        // instead of dropping the setting or failing the parse.
+        let parsed =
+            postgres_connection_url("postgres://localhost/db?TimeZone=Asia%2FShanghai&sslmode=require").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?sslmode=require&options=%2Dc%20TimeZone%3DAsia%2FShanghai");
+        tokio_postgres::Config::from_str(&parsed.url).unwrap();
+    }
+
+    #[test]
+    fn postgres_connection_url_keeps_a_typo_of_a_real_option() {
+        // Only the known migration leftovers are ignored. A typo of a real
+        // option is left in place so the driver keeps reporting it instead of
+        // silently connecting with a weaker setting.
+        let parsed = postgres_connection_url("postgres://localhost/db?sslmod=require").unwrap();
+
+        assert_eq!(parsed.url, "postgres://localhost/db?sslmod=require");
+        assert!(tokio_postgres::Config::from_str(&parsed.url).is_err());
     }
 
     #[test]
@@ -16197,6 +16727,51 @@ mod tests {
         assert!(!demo_seq.cycle);
     }
 
+    /// PostgreSQL 9.4 only exposes the one-argument `pg_stat_file`, has no
+    /// `pg_xact_commit_timestamp` and no two-argument `current_setting`; the
+    /// object list must still load instead of returning a catalog error (#15965).
+    #[tokio::test]
+    async fn list_objects_works_on_postgres_9_4_without_timestamp_catalog_helpers() {
+        let Some(container) = start_docker_postgres_image("postgres:9.4", &["--platform", "linux/amd64"]).await else {
+            return;
+        };
+
+        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres 9.4");
+        execute_query(&pool, "CREATE TABLE legacy_objects (id integer PRIMARY KEY)").await.expect("create table");
+        execute_query(&pool, "CREATE FUNCTION legacy_double(integer) RETURNS integer AS 'SELECT $1 * 2' LANGUAGE sql")
+            .await
+            .expect("create function");
+        execute_query(&pool, "CREATE TYPE legacy_mood AS ENUM ('ok', 'bad')").await.expect("create enum");
+
+        let objects = list_objects(&pool, "public", true, true, true).await.expect("list_objects on PG 9.4");
+
+        for (name, object_type) in [("legacy_objects", "TABLE"), ("legacy_double", "FUNCTION"), ("legacy_mood", "TYPE")]
+        {
+            let object = objects
+                .iter()
+                .find(|object| object.name == name)
+                .unwrap_or_else(|| panic!("{name} missing from {objects:?}"));
+            assert_eq!(object.object_type, object_type, "{name}");
+        }
+    }
+
+    /// The timestamp branch relies on an implicit lateral function call; this
+    /// pins that the `FROM pg_stat_file(...)` form still returns file metadata
+    /// on a modern server.
+    #[tokio::test]
+    async fn list_objects_reads_timestamps_on_modern_postgres() {
+        let Some(container) = start_docker_postgres().await else {
+            return;
+        };
+        let pool = connect(&container.url(), Duration::from_secs(5)).await.expect("connect postgres");
+        execute_query(&pool, "CREATE TABLE timestamped_objects (id integer)").await.expect("create table");
+
+        let objects = list_objects(&pool, "public", true, false, false).await.expect("list_objects");
+
+        let table = objects.iter().find(|object| object.name == "timestamped_objects").expect("table present");
+        assert!(table.updated_at.is_some(), "updated_at should come from pg_stat_file: {table:?}");
+    }
+
     #[test]
     fn extension_member_query_filters_only_owned_relations_and_routines() {
         let sql = list_extension_member_objects_sql();
@@ -17213,7 +17788,7 @@ mod tests {
         assert!(sql.contains("t.typrelid = 0 OR c.relkind = 'c'"));
         assert!(sql.contains("FROM pg_catalog.pg_attribute a"));
         assert!(sql.contains("FROM pg_catalog.pg_enum e"));
-        assert!(sql.contains("END)::text AS signature"));
+        assert!(sql.contains("END)::text) AS signature"));
         assert!(sql.contains("'TYPE' AS object_type"));
         assert!(sql.contains("5 AS sort_order"));
         assert!(sql.contains("n.nspname = $1"));
@@ -17303,8 +17878,8 @@ mod tests {
         assert!(sql.contains("NULL::text AS updated_at"));
         assert!(sql.contains("NULL::text AS parent_schema"));
         assert!(sql.contains("NULL::text AS parent_name"));
-        assert!(sql.contains("concat(concat(t.typtype::text, ':'), CASE"));
-        assert!(sql.contains("END)::text AS signature"));
+        assert!(sql.contains("concat(concat(t.typtype::text, ':'), (CASE"));
+        assert!(sql.contains("END)::text) AS signature"));
     }
 
     /// KingbaseES V8R6 resolves `x || CASE ... END` as a logical OR over boolean
@@ -17316,8 +17891,8 @@ mod tests {
     fn list_objects_sql_custom_types_signature_avoids_the_boolean_or_reading() {
         let sql = list_objects_sql(true, true, false, true, false, false, true, false);
         assert!(!sql.contains("|| ':'"), "the `||` concatenation is read as boolean OR on Kingbase: {sql}");
-        assert!(sql.contains("concat(concat(t.typtype::text, ':'), CASE"), "{sql}");
-        assert!(sql.contains("END)::text AS signature"), "{sql}");
+        assert!(sql.contains("concat(concat(t.typtype::text, ':'), (CASE"), "{sql}");
+        assert!(sql.contains("END)::text) AS signature"), "{sql}");
     }
 
     #[test]
@@ -17326,6 +17901,68 @@ mod tests {
         assert!(!sql.contains("pg_stat_file"));
         assert!(sql.contains("NULL::text AS created_at"));
         assert!(sql.contains("NULL::text AS updated_at"));
+    }
+
+    #[test]
+    fn object_timestamp_probe_requires_the_optional_catalog_overloads() {
+        let sql = postgres_object_timestamp_support_sql();
+        assert!(sql.contains("proname = 'pg_stat_file' AND pronargs = 2"));
+        assert!(sql.contains("proname = 'current_setting' AND pronargs = 2"));
+        assert!(sql.contains("proname = 'pg_xact_commit_timestamp' AND pronargs = 1"));
+    }
+
+    /// PostgreSQL 9.4 has only the one-argument `pg_stat_file` and has no
+    /// `pg_xact_commit_timestamp`; probing must skip every timestamp expression
+    /// instead of letting the whole object list fail (#15965).
+    #[test]
+    fn list_objects_sql_omits_every_timestamp_function_when_unsupported() {
+        let sql = list_objects_sql_with_timestamps(
+            ObjectTimestampSupport::default(),
+            true,
+            false,
+            true,
+            true,
+            true,
+            true,
+            false,
+        );
+        assert!(!sql.contains("pg_stat_file"), "{sql}");
+        assert!(!sql.contains("current_setting"), "{sql}");
+        assert!(!sql.contains("pg_xact_commit_timestamp"), "{sql}");
+        assert!(sql.contains("pg_catalog.pg_class"));
+        assert!(sql.contains("NULL::text AS created_at"));
+        // The custom-type branch still runs and keeps its explicit text cast.
+        assert!(sql.contains("concat(concat(t.typtype::text, ':'), (CASE"));
+    }
+
+    #[test]
+    fn list_objects_sql_keeps_relation_and_routine_timestamps_independently() {
+        let relations_only = list_objects_sql_with_timestamps(
+            ObjectTimestampSupport { relations: true, routines: false },
+            true,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+        );
+        assert!(relations_only.contains("pg_stat_file"), "{relations_only}");
+        assert!(relations_only.contains("pg_xact_commit_timestamp"), "{relations_only}");
+        assert!(!relations_only.contains("p.xmin"), "{relations_only}");
+
+        let routines_only = list_objects_sql_with_timestamps(
+            ObjectTimestampSupport { relations: false, routines: true },
+            true,
+            false,
+            true,
+            false,
+            true,
+            false,
+            false,
+        );
+        assert!(!routines_only.contains("pg_stat_file"), "{routines_only}");
+        assert!(routines_only.contains("pg_xact_commit_timestamp(p.xmin)"), "{routines_only}");
     }
 
     #[test]

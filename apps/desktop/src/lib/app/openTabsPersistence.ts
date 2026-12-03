@@ -59,6 +59,7 @@ export interface SavedOpenTab {
   editorViewport?: QueryTab["editorViewport"];
   editorSelection?: QueryTab["editorSelection"];
   editorBookmarks?: number[];
+  editorBookmarksUpdatedAt?: number;
   editorFolds?: QueryTab["editorFolds"];
   originalSql?: string;
   savedSqlId?: string;
@@ -240,6 +241,7 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.editorViewport ? { editorViewport: tab.editorViewport } : {}),
       ...(tab.editorSelection ? { editorSelection: tab.editorSelection } : {}),
       ...(tab.editorBookmarks?.length ? { editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks) } : {}),
+      ...(tab.editorBookmarksUpdatedAt !== undefined ? { editorBookmarksUpdatedAt: tab.editorBookmarksUpdatedAt } : {}),
       ...(tab.savedSqlId && tab.editorFolds ? { editorFolds: tab.editorFolds } : {}),
       // File-backed drafts retain their baseline, including when the edited SQL is empty.
       // Clean file-backed tabs omit it so startup can hydrate the current file content.
@@ -382,6 +384,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         editorViewport: restoredEditorViewport(tab),
         editorSelection: restoredEditorSelection(tab, sql.length),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),
+        editorBookmarksUpdatedAt: Number.isSafeInteger(tab.editorBookmarksUpdatedAt) && tab.editorBookmarksUpdatedAt! >= 0 ? tab.editorBookmarksUpdatedAt : undefined,
         editorFolds,
         isExplaining: false,
         originalSql: restoredOriginalSql(tab, mode, sql),

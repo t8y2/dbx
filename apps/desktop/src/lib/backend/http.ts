@@ -1,4 +1,4 @@
-import type { TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
+import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
 import type { SqlFileEncoding } from "./tauri";
@@ -7,6 +7,7 @@ import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOpt
 import type { MongoDumpFormat, MongoDumpSourceInput, MongoDumpCatalog, MongoRestoreSourcePreview, MongoDatabaseDumpRequest, MongoDatabaseRestoreRequest, MongoDatabaseDumpProgress } from "./mongodbDumpTypes";
 import type { MongoRestoreUpload, MongoSourceReadOptions } from "./mongodbDumpTypes";
 import type { DamengDumpKind, DamengDumpRequest, DamengDumpProgress } from "./damengDumpTypes";
+import type { OracleDatapumpRequest, OracleDatapumpProgress, OracleDatapumpDirectory } from "./oracleDatapumpTypes";
 import type { UserSkillRootSettings, UserSkillsListResult, UserSkillsReadResult } from "@/types/userSkills";
 import type { McpAccessPolicy, McpAccessRule, McpSubScopeMode, McpToolCatalog, PluginMcpGrant, PluginMcpView } from "@/types/mcpCatalog";
 import type { DatabaseBackupCommand, DatabaseBackupBackgroundStatus } from "@/lib/backup/backgroundDatabaseBackup";
@@ -332,7 +333,7 @@ import type {
   VacuumTableSqlOptions,
 } from "@/lib/database/dbAdminSql";
 import type { BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions } from "@/lib/export/databaseExport";
-import { loadBrowserAppState, loadUpdatedBrowserAppState, saveBrowserAppState, updateBrowserAppState } from "@/lib/backend/browserAppStateStorage";
+import { loadBrowserAppState, loadUpdatedBrowserAppState, saveBrowserAppState, saveBrowserAppStateIfNewer, updateBrowserAppState } from "@/lib/backend/browserAppStateStorage";
 import { applySavedSqlEditorPositionsUpdate, type SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { DataCompareFromTablesOptions, DataCompareFromTablesPreparation, DataCompareSyncPlan, DataCompareSyncPlanOptions, DataComparePreparation, DataComparePreparationOptions } from "@/lib/dataGrid/dataCompare";
 import { apiUrl, apiWebSocketUrl } from "@/lib/common/webPath";
@@ -2895,6 +2896,14 @@ export async function loadSavedSqlEditorPositions(): Promise<unknown[] | null> {
   return Array.isArray(value) ? value : null;
 }
 
+export async function loadSqlDocumentBookmarks(documentKey: string): Promise<unknown | null> {
+  return loadBrowserAppState(`sql_document_bookmarks:${documentKey}`);
+}
+
+export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: unknown): Promise<void> {
+  await saveBrowserAppStateIfNewer(`sql_document_bookmarks:${documentKey}`, bookmarks as { updatedAt?: number });
+}
+
 export async function saveSavedSqlEditorPositions(update: SavedSqlEditorPositionsUpdate): Promise<void> {
   await updateBrowserAppState("saved_sql_editor_positions", (current) => applySavedSqlEditorPositionsUpdate(current, update));
 }
@@ -4052,6 +4061,29 @@ export async function resolveDamengDumpTool(_binDir: string, _kind: DamengDumpKi
   throw new Error(DAMENG_DUMP_WEB_UNSUPPORTED);
 }
 
+// 数据泵依赖桌面端的本地 Oracle agent；Web 部署按设计没有 agent 宿主。
+const ORACLE_DATAPUMP_WEB_UNSUPPORTED = "Oracle Data Pump export/import requires the desktop application.";
+
+export async function startOracleDatapump(_request: OracleDatapumpRequest, _onProgress: (progress: OracleDatapumpProgress) => void): Promise<OracleDatapumpProgress> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
+}
+
+export async function cancelOracleDatapump(_taskId: string): Promise<void> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
+}
+
+export async function listOracleDatapumpDirectories(_connectionId: string, _database: string | null): Promise<OracleDatapumpDirectory[]> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
+}
+
+export async function createOracleDatapumpDirectory(_connectionId: string, _database: string | null, _name: string, _path: string): Promise<void> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
+}
+
+export async function dropOracleDatapumpDirectory(_connectionId: string, _database: string | null, _name: string): Promise<void> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
+}
+
 export async function cancelTableExport(exportId: string): Promise<void> {
   return post("/api/export/table/cancel", { exportId });
 }
@@ -4220,10 +4252,10 @@ export async function exportQueryResultJson(filePath: string, columns: string[],
   downloadTextFile(filePath, "export.json", result.content, "application/json;charset=utf-8");
 }
 
-export async function exportQueryResultMarkdown(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], transposedMarkdown?: TransposedMarkdownLabels): Promise<void> {
+export async function exportQueryResultMarkdown(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], transposedMarkdown?: TransposedMarkdownLabels, columnComments?: MarkdownColumnComments): Promise<void> {
   // Layout belongs in the URL so the same records fit the same upload limit in either orientation.
   const query = transposedMarkdown ? "?" + new URLSearchParams({ field: transposedMarkdown.field, data: transposedMarkdown.data }) : "";
-  const result = await post<{ content: string }>(`/api/export/query-result-markdown${query}`, { columns, rows });
+  const result = await post<{ content: string }>(`/api/export/query-result-markdown${query}`, { columns, rows, ...(columnComments && { columnComments }) });
   downloadTextFile(filePath, "export.md", result.content, "text/markdown;charset=utf-8");
 }
 
@@ -5342,6 +5374,10 @@ export async function mongoListCollections(connectionId: string, database: strin
 
 export async function mongoCreateDatabase(connectionId: string, database: string): Promise<void> {
   await post("/api/mongo/create-database", { connectionId, database });
+}
+
+export async function mongoCreateCollection(connectionId: string, database: string, collection: string): Promise<void> {
+  await post("/api/mongo/create-collection", { connectionId, database, collection });
 }
 
 export async function mongoDropDatabase(connectionId: string, database: string): Promise<void> {

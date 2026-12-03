@@ -16,6 +16,7 @@ import { useToast } from "@/composables/useToast";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { sanitizeTabPageUiState } from "@/lib/tabs/tabUiState";
 import { mapPersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
+import { flushSqlDocumentBookmarks, markSqlDocumentBookmarksChanged, queueSqlDocumentBookmarks, restoreSqlDocumentBookmarks } from "@/lib/editor/sqlDocumentBookmarks";
 import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
 import type { DeletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
 import type {
@@ -3013,8 +3014,19 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function saveWorkspaceTabs(): Promise<void> {
-    return saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value);
+  async function saveWorkspaceTabs(): Promise<void> {
+    tabs.value.forEach(queueSqlDocumentBookmarks);
+    await persistWorkspaceAndBookmarks(() => saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value));
+  }
+
+  async function persistWorkspaceAndBookmarks(saveWorkspace: () => Promise<void>): Promise<void> {
+    // Both writes must be attempted: a bookmark error must not starve drafts.
+    const results = await Promise.allSettled([Promise.resolve().then(saveWorkspace), flushSqlDocumentBookmarks()]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  }
+
+  async function reconcileDocumentBookmarks(restoredTabs: QueryTab[]): Promise<void> {
+    await Promise.all(restoredTabs.map((tab) => restoreSqlDocumentBookmarks(tab, () => true, true).catch((error) => console.warn("[DBX][bookmarks:restore]", error))));
   }
 
   async function initOpenTabs(options: { validConnectionIds?: Iterable<string>; skipRestore?: boolean } = {}) {
@@ -3029,6 +3041,7 @@ export const useQueryStore = defineStore("query", () => {
     if (saved?.tabs && Array.isArray(saved.tabs)) {
       const restoreWorkspace = !!ownSaved && isDetachedTabWindow();
       const restored = restoreSavedTabsFromPayload(saved, { ...options, restoreWorkspace });
+      await reconcileDocumentBookmarks(restored.tabs);
       applyRestoredOpenTabs(restored);
       restoreClosedQueryDrafts(saved, options.validConnectionIds);
       notifyTruncatedRestoredTabs(restored.tabs);
@@ -3049,6 +3062,7 @@ export const useQueryStore = defineStore("query", () => {
     const legacy = loadLegacySavedTabs();
     if (legacy.rawTabs || legacy.rawActiveTabId) {
       const restored = restoreLegacySavedTabs(options);
+      await reconcileDocumentBookmarks(restored.tabs);
       applyRestoredOpenTabs(restored);
       notifyTruncatedRestoredTabs(restored.tabs);
       if (safeLocalStorageGet(UPDATE_RESTORE_KEY) !== "1" && useSettingsStore().editorSettings.openTabsRestoreMode === "none") {
@@ -3087,6 +3101,7 @@ export const useQueryStore = defineStore("query", () => {
       editorViewport: t.editorViewport,
       editorSelection: t.editorSelection,
       editorBookmarks: t.editorBookmarks,
+      editorBookmarksUpdatedAt: t.editorBookmarksUpdatedAt,
       editorFolds: t.editorFolds,
       savedSqlId: t.savedSqlId,
       isDefaultQuery: t.isDefaultQuery,
@@ -3282,8 +3297,11 @@ export const useQueryStore = defineStore("query", () => {
 
   async function flushDetachedTabPersistence(tabId?: string, runtime: DetachedTabRuntimeState = {}): Promise<void> {
     if (!isDetachedWindow() || !tabId) return;
-    const handoff = await prepareDetachedTab(tabId, runtime);
-    await api.saveDetachedTabHandoff(tabId, handoff);
+    tabs.value.forEach(queueSqlDocumentBookmarks);
+    await persistWorkspaceAndBookmarks(async () => {
+      const handoff = await prepareDetachedTab(tabId, runtime);
+      await api.saveDetachedTabHandoff(tabId, handoff);
+    });
   }
 
   /**
@@ -3312,6 +3330,7 @@ export const useQueryStore = defineStore("query", () => {
     const restored = restoreOpenTabsPayload({ tabs: [handoff.tab], activeTabId: handoff.tabId });
     const restoredTab = restored.tabs[0];
     if (!restoredTab) throw new Error("Unable to restore detached tab");
+    await reconcileDocumentBookmarks([restoredTab]);
     // serializeOpenTabs() blanks `sql` for a clean saved-SQL-library tab to avoid
     // duplicating on-disk state across app restarts, relying on hydrateSavedSqlTabs()
     // to refill it afterwards. The detach handoff goes through the same serialization
@@ -4062,6 +4081,7 @@ export const useQueryStore = defineStore("query", () => {
     };
     registerOpenTab(tab);
     refreshExternalSqlFileTitles();
+    restoreDocumentBookmarks(id);
     return id;
   }
 
@@ -5151,7 +5171,10 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function markTabClean(tab: QueryTab | undefined) {
-    if (tab) tab.originalSql = tab.sql;
+    if (tab) {
+      tab.originalSql = tab.sql;
+      queueSqlDocumentBookmarks(tab);
+    }
   }
 
   function applyExternalSqlFileSnapshot(id: string, sql: string, version: NonNullable<QueryTab["externalSqlFileVersion"]>) {
@@ -5530,6 +5553,7 @@ export const useQueryStore = defineStore("query", () => {
     }
     const idx = tabs.value.findIndex((t) => t.id === id);
     if (idx < 0) return;
+    queueSqlDocumentBookmarks(tabs.value[idx]);
     persistSavedSqlEditorPosition(tabs.value[idx]);
     if (tab.mode === "sqlserver-trace") void disposeSqlServerActivityTrace(tab.id);
     clearDataGridPendingSnapshotsForTab(id);
@@ -6428,6 +6452,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function setTabSql(tab: QueryTab, sql: string, source: "replacement" | "editor" = "replacement") {
+    const changed = tab.sql !== sql && !!tab.editorBookmarks?.length && !(tab.savedSqlId && tab.sql === "" && tab.originalSql === undefined);
     // Store-driven replacements must update inactive panel/reveal positions too.
     // CodeMirror transactions already map markers and publish bookmarksChange
     // immediately after the SQL event; diffing those again is both redundant
@@ -6438,6 +6463,8 @@ export const useQueryStore = defineStore("query", () => {
     }
     if (tab.sql !== sql) tab.editorFolds = undefined;
     tab.sql = sql;
+    if (changed) markSqlDocumentBookmarksChanged(tab);
+    else queueSqlDocumentBookmarks(tab);
   }
 
   function updateSql(id: string, sql: string, source: "replacement" | "editor" = "replacement") {
@@ -6449,12 +6476,15 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function updateEditorBookmarks(id: string, lines: number[]) {
+  function updateEditorBookmarks(id: string, lines: number[], source: "explicit" | "editor" = "explicit") {
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab) return;
+    // QueryEditor also emits [] on ordinary typing before async restoration.
+    if (source === "editor" && tab.editorBookmarks === undefined && lines.length === 0) return;
     tab.editorBookmarksDocument = tab.sql;
     if (tab.editorBookmarks?.length === lines.length && tab.editorBookmarks.every((line, index) => line === lines[index])) return;
     tab.editorBookmarks = [...lines];
+    markSqlDocumentBookmarksChanged(tab);
   }
 
   function revealBookmark(id: string, line: number): boolean {
@@ -6940,6 +6970,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.title = title;
       tab.customTitle = true;
     }
+    queueSqlDocumentBookmarks(tab);
   }
 
   function linkExternalSqlPath(id: string, path: string, title?: string, version?: QueryTab["externalSqlFileVersion"], encoding: QueryTab["externalSqlEncoding"] = "auto") {
@@ -7001,6 +7032,14 @@ export const useQueryStore = defineStore("query", () => {
     return id;
   }
 
+  function restoreDocumentBookmarks(id: string) {
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    if (!tab) return;
+    void restoreSqlDocumentBookmarks(tab, () => tabs.value.includes(tab)).catch((error) => {
+      console.warn("[DBX][bookmarks:restore]", error);
+    });
+  }
+
   function openSavedSql(file: SavedSqlFile, options: OpenSavedSqlOptions = {}) {
     const targetMode = file.isDefaultQuery ? "saved" : (options.targetMode ?? useSettingsStore().editorSettings.savedSqlOpenTargetMode);
     const currentTarget = currentSavedSqlExecutionTarget();
@@ -7049,7 +7088,9 @@ export const useQueryStore = defineStore("query", () => {
       editorViewport: restoredPosition.viewport,
       editorFolds: restoredPosition.folds,
     };
-    return registerOpenTab(tab);
+    registerOpenTab(tab);
+    restoreDocumentBookmarks(id);
+    return id;
   }
 
   function hydrateSavedSqlTab(tab: QueryTab, file: SavedSqlFile) {
@@ -7057,6 +7098,8 @@ export const useQueryStore = defineStore("query", () => {
     const folds = restoreSavedSqlEditorFoldSnapshot(tab.editorFolds, file.sql) ?? restored.folds;
     setTabSql(tab, file.sql);
     tab.originalSql = file.sql;
+    queueSqlDocumentBookmarks(tab);
+    restoreDocumentBookmarks(tab.id);
     tab.editorSelection = restored.selection;
     tab.editorViewport = restored.viewport;
     tab.editorFolds = folds;
@@ -7530,6 +7573,7 @@ export const useQueryStore = defineStore("query", () => {
               characterMaximumLength: column.character_maximum_length,
               numericPrecision: column.numeric_precision,
               numericScale: column.numeric_scale,
+              databaseType: dbType,
             }) || undefined
           : undefined,
       );
@@ -9865,7 +9909,7 @@ export const useQueryStore = defineStore("query", () => {
       // DDL and writes must not be abandoned by the client: a production
       // partition rebuild legitimately outlives any read budget, and giving up
       // halfway leaves the server rolling back while it holds metadata locks.
-      const frontendDeadline = frontendDeadlineForConnection(sqlToExecute, effectiveDbType, conn, settingsStore.editorSettings.globalQueryTimeoutSecs, sqlStatementParameterOptions);
+      const frontendDeadline = frontendDeadlineForConnection(sqlToExecute, effectiveDbType, conn, settingsStore.editorSettings.globalQueryTimeoutSecs, settingsStore.editorSettings.globalWriteTimeoutSecs, sqlStatementParameterOptions);
       const frontendTimeoutSecs = frontendDeadline.afterSecs;
       const transactionReadTimeoutSecs = frontendDeadline.cancelOnTimeout ? frontendTimeoutSecs : 0;
       if (tab.mode === "data" && effectiveDbType === "oceanbase-oracle") {

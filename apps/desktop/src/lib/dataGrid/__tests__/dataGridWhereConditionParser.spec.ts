@@ -113,13 +113,120 @@ describe("parseDataGridWhereCondition (#15320)", () => {
     // 文本列：正常导入（含否定形态）
     expect(parseTyped("name LIKE 'abc%'")).toEqual([{ columnName: "name", mode: "begins-with" }]);
     expect(parseTyped("name NOT LIKE '%abc%'")).toEqual([{ columnName: "name", mode: "not-like" }]);
-    // 非文本列：LIKE 依赖方言隐式转换，拒绝导入（整句回退原 WHERE）
-    expect(parseTyped("amount LIKE '1%'")).toBeNull();
+    expect(parseTyped("amount LIKE '1%'")).toEqual([{ columnName: "amount", mode: "begins-with" }]);
+    expect(parseDataGridWhereCondition("amount LIKE '1%'", typedColumns, { columnTypes, databaseType: "postgres" })).toBeNull();
     // 非 LIKE 条件不受列类型门控影响
     expect(parseTyped("amount = 100")).toEqual([{ columnName: "amount", mode: "equals" }]);
     expect(parseTyped("amount IS NULL")).toEqual([{ columnName: "amount", mode: "is-null" }]);
     // 不传 columnTypes 时保持旧行为（无法判断类型不做门控）
     expect(parseDataGridWhereCondition("amount LIKE '1%'", typedColumns, () => "id-1")?.[0]?.mode).toBe("begins-with");
+  });
+
+  it.each(["", " ESCAPE '~'"])("reimports the MySQL integer NOT LIKE contains rule with suffix %j", (suffix) => {
+    const rules = parseDataGridWhereCondition("`id` NOT LIKE '%1%'" + suffix, ["id"], { databaseType: "mysql", columnTypes: ["int"] });
+    expect(rules?.[0]).toMatchObject({ columnName: "id", mode: "not-like", rawValue: "1" });
+  });
+
+  it.each([
+    ["`id` NOT LIKE '1' ESCAPE '~'", "not-like-pattern"],
+    ["`id` LIKE '1' ESCAPE '~'", "like-pattern"],
+  ])("imports an exact MySQL pattern with an unused ESCAPE clause: %s", (where, mode) => {
+    const rules = parseDataGridWhereCondition(where, ["id"], { databaseType: "mysql", columnTypes: ["int"] });
+    expect(rules?.[0]).toMatchObject({ columnName: "id", mode, rawValue: "1" });
+  });
+
+  it("preserves the wildcard shape and literal escapes generated for MySQL", () => {
+    const parsePattern = (condition: string) => parseDataGridWhereCondition(condition, ["name"], { databaseType: "mysql", columnTypes: ["varchar(100)"] })?.[0];
+    expect(parsePattern("name NOT LIKE '%a~_~%~~%' ESCAPE '~'")).toMatchObject({ mode: "not-like", rawValue: "a_%~" });
+    expect(parsePattern("name LIKE '%a~%' ESCAPE '~'")).toMatchObject({ mode: "ends-with", rawValue: "a%" });
+    expect(parsePattern("name LIKE 'a~~%' ESCAPE '~'")).toMatchObject({ mode: "begins-with", rawValue: "a~" });
+    expect(parsePattern("name NOT LIKE '%a~_%'")).toMatchObject({ mode: "not-like-pattern", rawValue: "%a~_%" });
+    expect(parsePattern("name NOT LIKE '%a~_%' ESCAPE '!'")).toBeUndefined();
+    expect(parsePattern("name NOT LIKE '%a~x%' ESCAPE '~'")).toBeUndefined();
+    expect(parsePattern("name NOT LIKE 'a~%' ESCAPE '~'")).toBeUndefined();
+    expect(parsePattern("name NOT LIKE 'a~~' ESCAPE '~'")).toBeUndefined();
+    expect(parsePattern("name NOT LIKE 'a~b' ESCAPE '~'")).toBeUndefined();
+  });
+
+  it("imports an exact MySQL LIKE pattern against a numeric column", () => {
+    const options = { databaseType: "mysql", columnTypes: ["int", "varchar(100)"] } as const;
+    const columns = ["id", "name"];
+    expect(parseDataGridWhereCondition("`id` NOT LIKE  1", columns, options)?.[0]).toMatchObject({ columnName: "id", mode: "not-like-pattern", rawValue: "1" });
+    expect(parseDataGridWhereCondition("`id` LIKE '1'", columns, options)?.[0]).toMatchObject({ columnName: "id", mode: "like-pattern", rawValue: "1" });
+    expect(parseDataGridWhereCondition("`id` NOT LIKE 1 AND name = 'Alice'", columns, options)).toHaveLength(2);
+    expect(parseDataGridWhereCondition("`id` NOT LIKE 01", columns, options)).toBeNull();
+    expect(parseDataGridWhereCondition("`id` NOT LIKE 1 + 0", columns, options)).toBeNull();
+    expect(parseDataGridWhereCondition("id NOT LIKE 1", columns, { ...options, databaseType: "postgres" })).toBeNull();
+  });
+
+  it.each([
+    ["`id` IN (\n  1,\n  11\n)", "id", "in", "1, 11"],
+    ["`order id` >= 11", "order id", "greater-than-or-equal", "11"],
+    ["`order id` IS NULL", "order id", "is-null", ""],
+    ["`a``b` = 11", "a`b", "equals", "11"],
+    ["`NOT LIKE status` NOT\n LIKE 1", "NOT LIKE status", "not-like-pattern", "1"],
+  ])("imports complete SQL regardless of formatting: %s", (sql, columnName, mode, rawValue) => {
+    const columns = ["id", "order id", "a`b", "NOT LIKE status"];
+    const rules = parseDataGridWhereCondition(sql, columns, { databaseType: "mysql", columnTypes: columns.map(() => "int") });
+    expect(rules).toHaveLength(1);
+    expect(rules?.[0]).toMatchObject({ columnName, mode, rawValue });
+  });
+
+  it("keeps MySQL session-dependent double quotes in WHERE", () => {
+    expect(parseDataGridWhereCondition('"order id" >= 11', ["order id"], { databaseType: "mysql", columnTypes: ["int"] })).toBeNull();
+    expect(parseDataGridWhereCondition('"order id" >= 11', ["order id"], { databaseType: "postgres", columnTypes: ["int"] })?.[0]?.columnName).toBe("order id");
+  });
+
+  it("normalizes IN list separators without changing quoted commas or logical words", () => {
+    expect(parse("name IN (\n 'a,b',\n 'A  AND  B',\n 'O''Brien'\n)")?.[0]?.rawValue).toBe("'a,b', 'A  AND  B', 'O''Brien'");
+    expect(parse("name IN ('line\nbreak', 'other')")).toBeNull();
+    expect(parse("name = 'line\nbreak'")).toBeNull();
+  });
+
+  const mysqlColumns = ["id", "name"];
+  const mysqlOptions = { databaseType: "mysql", columnTypes: ["int", "varchar(100)"] } as const;
+
+  it.each([
+    ["`id` = 1", "equals", "1", ""],
+    ["`id` <> 1", "not-equals", "1", ""],
+    ["`id` > 1", "greater-than", "1", ""],
+    ["`id` >= 1", "greater-than-or-equal", "1", ""],
+    ["`id` < 1", "less-than", "1", ""],
+    ["`id` <= 1", "less-than-or-equal", "1", ""],
+    ["`id` IS NULL", "is-null", "", ""],
+    ["`id` IS NOT NULL", "is-not-null", "", ""],
+    ["(`name` IS NULL OR `name` = '')", "is-blank", "", ""],
+    ["(`name` IS NOT NULL AND `name` <> '')", "is-not-blank", "", ""],
+    ["`id` LIKE '%1%' ESCAPE '~'", "like", "1", ""],
+    ["`id` NOT LIKE '%1%' ESCAPE '~'", "not-like", "1", ""],
+    ["`id` LIKE '1%' ESCAPE '~'", "begins-with", "1", ""],
+    ["`id` LIKE '%1' ESCAPE '~'", "ends-with", "1", ""],
+    ["`id` NOT LIKE '1%' ESCAPE '~'", "not-begins-with", "1", ""],
+    ["`id` NOT LIKE '%1' ESCAPE '~'", "not-ends-with", "1", ""],
+    ["`id` LIKE '1_%'", "like-pattern", "1_%", ""],
+    ["`name` NOT LIKE 'a%b_c'", "not-like-pattern", "a%b_c", ""],
+    ["`id` IN (1, 11)", "in", "1, 11", ""],
+    ["(`id` IS NULL OR `id` IN (1, 11))", "in", "NULL, 1, 11", ""],
+    ["(`id` IS NOT NULL AND `id` NOT IN (1, 11))", "not-in", "1, 11", ""],
+    ["`id` BETWEEN 1 AND 11", "between", "1", "11"],
+    ["`id` NOT BETWEEN 1 AND 11", "not-between", "1", "11"],
+    ["`name` BETWEEN 'a AND b' AND 'z'", "between", "'a AND b'", "'z'"],
+    ["`name` LIKE '%O''Brien%' ESCAPE '~'", "like", "O'Brien", ""],
+  ])("reimports MySQL panel SQL %s", (sql, mode, rawValue, rawEndValue) => {
+    const rules = parseDataGridWhereCondition(sql, mysqlColumns, mysqlOptions);
+    expect(rules).toHaveLength(1);
+    expect(rules?.[0]).toMatchObject({ mode, rawValue, rawEndValue });
+  });
+
+  it("keeps range bounds and compound conditions together in a chain", () => {
+    const sql = "id NOT BETWEEN 1 AND 11 AND (name IS NULL OR name IN (' Alice ', 'x')) AND id BETWEEN 12 AND 21";
+    expect(parseDataGridWhereCondition(sql, mysqlColumns, mysqlOptions)?.map((rule) => rule.mode)).toEqual(["not-between", "in", "between"]);
+    const orSql = "id BETWEEN 1 AND 11 OR id BETWEEN 50 AND 99";
+    expect(parseDataGridWhereCondition(orSql, mysqlColumns, mysqlOptions)?.map((rule) => rule.conjunction)).toEqual(["AND", "OR"]);
+  });
+
+  it.each(["id BETWEEN 1 AND", "id BETWEEN 1 AND id", "id BETWEEN 1 + 2 AND 11", "id BETWEEN 1 AND 11 OR id = 21 AND id = 2", "id NOT IN (1, NULL)", "id IN (1, NULL)", "name NOT LIKE 'a!_%' ESCAPE '!'", String.raw`name LIKE 'a\%'`])("leaves unrepresentable MySQL SQL intact: %s", (sql) => {
+    expect(parseDataGridWhereCondition(sql, mysqlColumns, mysqlOptions)).toBeNull();
   });
 
   it("maps selected columns to the driver-reported declared types by name (#15448)", () => {

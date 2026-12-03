@@ -14,7 +14,10 @@ const backendMocks = vi.hoisted(() => ({
   buildTableSelectSql: vi.fn(async ({ tableName, whereInput, orderBy }: { tableName: string; whereInput?: string; orderBy?: string }) => `SELECT * FROM ${tableName}${whereInput ? ` WHERE ${whereInput}` : ""}${orderBy ? ` ORDER BY ${orderBy}` : ""}`),
   loadEditorSettings: vi.fn().mockResolvedValue({}),
   saveEditorSettings: vi.fn().mockResolvedValue(undefined),
-  buildDataGridContextFilterCondition: vi.fn(async ({ columnName, value }: { columnName: string; value: unknown }) => `\`${columnName}\` = ${String(value)}`),
+  buildDataGridContextFilterCondition: vi.fn(async ({ columnName, value, mode, values }: { columnName: string; value: unknown; mode?: string; values?: unknown[] }) => {
+    if (mode === "in") return `\`${columnName}\` IN (${values?.join(", ")})`;
+    return `\`${columnName}\` = ${String(value)}`;
+  }),
 }));
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
@@ -281,6 +284,62 @@ describe.each(["conditions", "text"] as const)("DataGrid %s filter editor state"
 
     await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE `id` = 3"));
     expect(where.value).toBe("`id` = 3");
+  });
+
+  it("syncs a MySQL numeric NOT LIKE predicate without adding wildcards", async () => {
+    backendMocks.buildDataGridContextFilterCondition.mockImplementationOnce(async ({ columnName, value }) => `\`${columnName}\` NOT LIKE '${String(value)}'`);
+    const { host, onExecuteSql } = mountGrid(view, true);
+    await settle();
+
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')!;
+    where.value = "`id` NOT LIKE  1";
+    where.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+
+    const value = host.querySelector<HTMLInputElement>(`${panelSelector(view)} [data-filter-value-editor]`)!;
+    expect(value.value).toBe("1");
+    expect(host.querySelector(panelSelector(view))?.textContent).toContain("Does not match LIKE pattern");
+    expect(onExecuteSql).not.toHaveBeenCalled();
+
+    value.value = "11";
+    value.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(where.value).toBe("`id` NOT LIKE '11'"));
+    expect(onExecuteSql).not.toHaveBeenCalled();
+    applyButton(host, view).click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE `id` NOT LIKE '11'"));
+  });
+
+  it("reparses the whole WHERE after out-of-order edits and multiline pastes", async () => {
+    const { host, onExecuteSql } = mountGrid(view, true);
+    await settle();
+
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]')!;
+    const multiline = "`id` IN (\n  1,\n  11\n)";
+    const drafts: Array<[string, string[]]> = [
+      ["11", []],
+      ["`id` 11", []],
+      ["`id` >= 11", ["11"]],
+      ["`id` >= 11 AND `id`", []],
+      ["`id` >= 11 AND `id` NOT LIKE ", []],
+      ["`id` >= 11 AND `id` NOT LIKE 1", ["11", "1"]],
+      ["`id` >= 11 OR `id` NOT LIKE 1 AND `id` = 2", []],
+      ["`id` IN (\n  1,\n  11", []],
+      [multiline, ["1, 11"]],
+    ];
+
+    for (const [draft, expectedValues] of drafts) {
+      where.value = draft;
+      where.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+
+      const editorValues = [...host.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(`${panelSelector(view)} [data-filter-value-editor]`)].map((editor) => editor.value).filter(Boolean);
+      expect(editorValues, draft).toEqual(expectedValues);
+      expect(where.value).toBe(draft);
+      expect(onExecuteSql).not.toHaveBeenCalled();
+    }
+
+    applyButton(host, view).click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE `id` IN (1, 11)"));
   });
 
   it("uses the persisted expansion preference only as the initial state", async () => {

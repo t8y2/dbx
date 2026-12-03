@@ -504,12 +504,15 @@ function handleColumnSearchKeydown(event: KeyboardEvent, rule: DataGridStructure
   if (!event.ctrlKey && !event.metaKey && !event.altKey && (event.key.length === 1 || event.key === "Backspace" || event.key === "Delete")) event.stopPropagation();
 }
 
-function handleValueEditorKeydown(event: KeyboardEvent, editorKey: string) {
+function handleValueEditorKeydown(event: KeyboardEvent, editorKey: string, rule?: { disabled?: boolean }) {
   if (isImeCompositionKey(event, editorKey)) {
     event.stopPropagation();
     return;
   }
   if (event.key !== "Enter") return;
+  // A disabled rule's editor is readonly (kept focusable so typing cannot leak
+  // into the grid's cell editor, #16039): its Enter shortcuts stay inert.
+  if (rule?.disabled) return;
   event.preventDefault();
   if (!event.shiftKey) {
     emit("apply");
@@ -523,6 +526,10 @@ function handleValueEditorKeydown(event: KeyboardEvent, editorKey: string) {
 }
 
 function focusValueRule(id: string, index: number, mode: DataGridContextFilterMode) {
+  const rule = props.rules.find((item) => item.id === id);
+  if (rule?.disabled) {
+    return;
+  }
   focusedValueRuleId.value = id;
   valueShortcutHintRuleId.value = undefined;
   if (index === 0 || !filterModeNeedsValue(mode) || filterModeUsesList(mode)) return;
@@ -661,10 +668,12 @@ function blurValueRule(id: string) {
                 data-filter-value-editor
                 :model-value="rule.rawValue"
                 class="h-6 min-w-0 flex-1 rounded-none border-0 border-b border-transparent bg-transparent px-1 text-xs shadow-none focus-visible:border-primary focus-visible:ring-0"
-                :disabled="rule.disabled"
+                :class="rule.disabled ? 'opacity-50' : ''"
+                :readonly="rule.disabled"
+                :aria-disabled="rule.disabled || undefined"
                 :placeholder="t('grid.filterBuilderRangeStart')"
                 @update:model-value="(value) => emit('updateRule', rule.id, { rawValue: String(value ?? '') })"
-                @keydown="handleValueEditorKeydown($event, `value-start:${rule.id}`)"
+                @keydown="handleValueEditorKeydown($event, `value-start:${rule.id}`, rule)"
               />
               <DataGridDistinctValuePopover
                 v-if="canSuggestValues(rule) && props.valueSuggestions"
@@ -687,10 +696,12 @@ function blurValueRule(id: string) {
               <Input
                 :model-value="rule.rawEndValue"
                 class="h-6 min-w-0 flex-1 rounded-none border-0 border-b border-transparent bg-transparent px-1 text-xs shadow-none focus-visible:border-primary focus-visible:ring-0"
-                :disabled="rule.disabled"
+                :class="rule.disabled ? 'opacity-50' : ''"
+                :readonly="rule.disabled"
+                :aria-disabled="rule.disabled || undefined"
                 :placeholder="t('grid.filterBuilderRangeEnd')"
                 @update:model-value="(value) => emit('updateRule', rule.id, { rawEndValue: String(value ?? '') })"
-                @keydown="handleValueEditorKeydown($event, `value-end:${rule.id}`)"
+                @keydown="handleValueEditorKeydown($event, `value-end:${rule.id}`, rule)"
               />
               <DataGridDistinctValuePopover
                 v-if="canSuggestValues(rule) && props.valueSuggestions"
@@ -715,10 +726,12 @@ function blurValueRule(id: string) {
                 data-filter-value-editor
                 :model-value="rule.rawValue"
                 class="h-6 min-w-0 flex-1 rounded-none border-0 border-b border-transparent bg-transparent px-1 text-xs shadow-none focus-visible:border-primary focus-visible:ring-0"
-                :disabled="rule.disabled"
+                :class="rule.disabled ? 'opacity-50' : ''"
+                :readonly="rule.disabled"
+                :aria-disabled="rule.disabled || undefined"
                 :placeholder="t('grid.filterBuilderValues')"
                 @update:model-value="(value) => emit('updateRule', rule.id, { rawValue: String(value ?? '') })"
-                @keydown="handleValueEditorKeydown($event, `value-list:${rule.id}`)"
+                @keydown="handleValueEditorKeydown($event, `value-list:${rule.id}`, rule)"
               />
               <DataGridDistinctValuePopover
                 v-if="canSuggestValues(rule) && props.valueSuggestions"
@@ -747,10 +760,12 @@ function blurValueRule(id: string) {
                 data-filter-value-editor
                 :model-value="rule.rawValue"
                 class="h-6 min-w-0 flex-1 rounded-none border-0 border-b border-transparent bg-transparent px-1 text-xs shadow-none focus-visible:border-primary focus-visible:ring-0"
-                :disabled="rule.disabled"
+                :class="rule.disabled ? 'opacity-50' : ''"
+                :readonly="rule.disabled"
+                :aria-disabled="rule.disabled || undefined"
                 :placeholder="t('grid.filterBuilderTextValue')"
                 @update:model-value="(value) => emit('updateRule', rule.id, { rawValue: String(value ?? '') })"
-                @keydown="handleValueEditorKeydown($event, `value:${rule.id}`)"
+                @keydown="handleValueEditorKeydown($event, `value:${rule.id}`, rule)"
               />
               <DataGridDistinctValuePopover
                 v-if="canSuggestValues(rule) && props.valueSuggestions"
@@ -777,14 +792,16 @@ function blurValueRule(id: string) {
               data-filter-value-editor
               :model-value="rule.rawValue"
               class="h-7 min-w-0 flex-1 text-xs"
-              :disabled="rule.disabled"
+              :class="rule.disabled ? 'opacity-50' : ''"
+              :readonly="rule.disabled"
+              :aria-disabled="rule.disabled || undefined"
               :placeholder="t('grid.filterBuilderRangeStart')"
               @update:model-value="(value) => emit('updateRule', rule.id, { rawValue: String(value ?? '') })"
               @focus="focusValueRule(rule.id, index, rule.mode)"
               @blur="blurValueRule(rule.id)"
               @compositionend="endImeComposition(`value-start:${rule.id}`)"
               @compositionstart="startImeComposition(`value-start:${rule.id}`)"
-              @keydown="handleValueEditorKeydown($event, `value-start:${rule.id}`)"
+              @keydown="handleValueEditorKeydown($event, `value-start:${rule.id}`, rule)"
             />
             <DataGridDistinctValuePopover
               v-if="canSuggestValues(rule) && props.valueSuggestions"
@@ -805,14 +822,16 @@ function blurValueRule(id: string) {
             <Input
               :model-value="rule.rawEndValue"
               class="h-7 min-w-0 flex-1 text-xs"
-              :disabled="rule.disabled"
+              :class="rule.disabled ? 'opacity-50' : ''"
+              :readonly="rule.disabled"
+              :aria-disabled="rule.disabled || undefined"
               :placeholder="t('grid.filterBuilderRangeEnd')"
               @update:model-value="(value) => emit('updateRule', rule.id, { rawEndValue: String(value ?? '') })"
               @focus="focusValueRule(rule.id, index, rule.mode)"
               @blur="blurValueRule(rule.id)"
               @compositionend="endImeComposition(`value-end:${rule.id}`)"
               @compositionstart="startImeComposition(`value-end:${rule.id}`)"
-              @keydown="handleValueEditorKeydown($event, `value-end:${rule.id}`)"
+              @keydown="handleValueEditorKeydown($event, `value-end:${rule.id}`, rule)"
             />
             <DataGridDistinctValuePopover
               v-if="canSuggestValues(rule) && props.valueSuggestions"
@@ -837,11 +856,13 @@ function blurValueRule(id: string) {
               :value="rule.rawValue"
               rows="2"
               class="min-h-12 min-w-0 flex-1 resize-y rounded-md border bg-transparent px-2 py-1 text-xs outline-none"
-              :disabled="rule.disabled"
+              :class="rule.disabled ? 'opacity-50' : ''"
+              :readonly="rule.disabled"
+              :aria-disabled="rule.disabled || undefined"
               :placeholder="t('grid.filterBuilderValues')"
               @input="emit('updateRule', rule.id, { rawValue: ($event.target as HTMLTextAreaElement).value })"
-              @keydown.ctrl.enter.prevent="emit('apply')"
-              @keydown.meta.enter.prevent="emit('apply')"
+              @keydown.ctrl.enter.prevent="!rule.disabled && emit('apply')"
+              @keydown.meta.enter.prevent="!rule.disabled && emit('apply')"
             />
             <DataGridDistinctValuePopover
               v-if="canSuggestValues(rule) && props.valueSuggestions"
@@ -869,14 +890,16 @@ function blurValueRule(id: string) {
               data-filter-value-editor
               :model-value="rule.rawValue"
               class="h-7 min-w-0 flex-1 text-xs"
-              :disabled="rule.disabled"
+              :class="rule.disabled ? 'opacity-50' : ''"
+              :readonly="rule.disabled"
+              :aria-disabled="rule.disabled || undefined"
               :placeholder="t('grid.filterBuilderValue')"
               @update:model-value="(value) => emit('updateRule', rule.id, { rawValue: String(value ?? '') })"
               @focus="focusValueRule(rule.id, index, rule.mode)"
               @blur="blurValueRule(rule.id)"
               @compositionend="endImeComposition(`value:${rule.id}`)"
               @compositionstart="startImeComposition(`value:${rule.id}`)"
-              @keydown="handleValueEditorKeydown($event, `value:${rule.id}`)"
+              @keydown="handleValueEditorKeydown($event, `value:${rule.id}`, rule)"
             />
             <DataGridDistinctValuePopover
               v-if="canSuggestValues(rule) && props.valueSuggestions"

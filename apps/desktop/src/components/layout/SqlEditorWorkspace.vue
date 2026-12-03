@@ -61,6 +61,7 @@ const contentEmits = createContentSurfaceEventForwarders(emit);
 const editorGroupBindings = computed(() => ({ ...surfaceProps.value, ...contentEmits }));
 
 defineExpose({
+  tabIdsInDisplayOrder: () => queryStore.groups.flatMap((group) => groupRefs.get(group.id)?.tabIdsInDisplayOrder() ?? group.tabIds),
   copyActiveResult,
   focusResultGrid,
   focusSqlEditor,

@@ -12780,7 +12780,12 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
     await onToolbarRefresh();
     return;
   }
-  if (targetAllowsNativeClipboard) return;
+  if (
+    targetAllowsNativeClipboard ||
+    (event.target instanceof Element &&
+      Boolean(event.target.closest("[data-grid-filter-workbench], [data-grid-text-filter-workbench]")))
+  )
+    return;
   if (target === gridRef.value && props.context === "table-data" && !editingCell.value && !isTransposeMode.value) {
     const shortcuts = settingsStore.editorSettings.shortcuts;
     const direction = matchesShortcut(event, shortcuts.selectNextGridColumn) ? 1 : matchesShortcut(event, shortcuts.selectPreviousGridColumn) ? -1 : 0;

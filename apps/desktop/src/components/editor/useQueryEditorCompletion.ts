@@ -334,8 +334,6 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     });
   }
 
-  let completionDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-
   let typedCompletionActivationUntil = 0;
 
   let suppressNextSqlCompletionAutoStartUntil = 0;
@@ -1149,32 +1147,25 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         return null;
       }
 
-      // Cancel any pending debounced completion
-      if (completionDebounceTimer) {
-        clearTimeout(completionDebounceTimer);
-        completionDebounceTimer = null;
-      }
-
-      // Debounce the full async flow and return the promise to CodeMirror.
-      // This prevents wasted backend calls during rapid typing while still
-      // showing table/column names in the first popup.
+      // Give each request its own timer and resolver. Clearing a shared timer
+      // without resolving its request leaves CodeMirror waiting for stale results.
       return new Promise<ReturnType<typeof buildCompletionResult>>((resolve) => {
-        context.addEventListener("abort", () => {
-          if (epoch === completionEpoch) completionEpoch++;
-        });
-        completionDebounceTimer = setTimeout(async () => {
-          completionDebounceTimer = null;
+        const timer = setTimeout(async () => {
           if (epoch !== completionEpoch) {
             resolve(null);
             return;
           }
           try {
             const result = await performAsyncCompletionWithResult(epoch, completionContext, fullDoc, position, completionScope, localSchema);
-            resolve(result ?? localResult);
+            resolve(epoch === completionEpoch ? (result ?? localResult) : null);
           } catch {
-            resolve(localResult);
+            resolve(epoch === completionEpoch ? localResult : null);
           }
         }, COMPLETION_DEBOUNCE_DELAY_MS);
+        context.addEventListener("abort", () => {
+          clearTimeout(timer);
+          resolve(null);
+        });
       });
     } catch {
       return null;
@@ -1568,8 +1559,9 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       const crossSchemaSearch = searchesAcrossPostgresSchemas(completionContext, scope);
       const globalTableSearch = crossSchemaSearch || (isOracleCompletionDatabase(props.databaseType) && completionContext.suggestTables && !completionContext.qualifier);
       const qualifiedSchemaTableSearch = tableNameCompletion && !!completionContext.qualifier && !!tableLookupTarget.schema;
+      const dorisTableSearch = tableNameCompletion && (props.databaseType === "doris" || sqlDriverProfile.value?.toLowerCase() === "doris");
       const localTableKeys =
-        crossSchemaSearch || qualifiedSchemaTableSearch
+        crossSchemaSearch || qualifiedSchemaTableSearch || dorisTableSearch
           ? new Set(connectionStore.lookupLocalCompletionTables(connectionId, tableLookupTarget.database, tableLookupTarget.filter, MAX_COMPLETION_TABLES, tableLookupTarget.schema, props.catalog).map((table) => JSON.stringify([table.schema, table.name])))
           : undefined;
       const refreshEpoch = completionEpoch;

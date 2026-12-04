@@ -14,6 +14,8 @@ import { useDatabaseBrowserMutation } from "@/lib/database/databaseBrowserAction
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { scrollbarGutterWidth } from "@/lib/dataGrid/dataGridScrollGutter";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
+import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
+import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
 import { computed, createApp, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
 import { RecycleScroller } from "vue-virtual-scroller";
@@ -449,6 +451,10 @@ const compileErrorMessage = ref("");
 // --- Right-side panel state ---
 // Unified panel: either "table-info" (for tables) or "source" (for views/procedures/etc.)
 const sidePanelRow = ref<ObjectBrowserRow | null>(null);
+const { target: structurePeekTarget, columns: structurePeekColumns, loading: structurePeekLoading, error: structurePeekError, open: openStructurePeek, close: closeStructurePeek } = useTableStructurePeek();
+watch([() => props.connection.id, () => props.database, () => props.catalog, selectedSchema], closeStructurePeek);
+onDeactivated(closeStructurePeek);
+onBeforeUnmount(closeStructurePeek);
 const pendingArrowTable = shallowRef<ObjectBrowserRow | null>(null);
 const openedInitialEvent = ref("");
 const isEventEditor = computed(() => sidePanelMode.value === "event-editor");
@@ -3580,6 +3586,11 @@ function objectBrowserOpenTableType(row: ObjectBrowserRow): string {
 
 function openViewData(row: ObjectBrowserRow) {
   emit("openTable", { tableName: row.name, schema: row.schema, tableType: objectBrowserOpenTableType(row), catalog: props.catalog, comment: row.comment });
+}
+
+function peekTableStructure(row: ObjectBrowserRow) {
+  const { connectionId, database, schema, tableName, catalog } = tableMetadataRequest(row);
+  void openStructurePeek({ id: row.id, type: "table", label: tableName, connectionId, database, schema, catalog });
 }
 
 function openStructureEditor(row: ObjectBrowserRow) {
@@ -6789,6 +6800,7 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       action: () => openTableInfo(item, "ddl"),
       icon: FileCode,
     },
+    ...(tableMetadataCapabilities.value.columns ? [{ sidebarActionId: "contextMenu.peekStructure", label: t("contextMenu.peekStructure"), action: () => peekTableStructure(item), icon: ListTree }] : []),
     ...(canOpenStructureEditor.value ? [{ sidebarActionId: "contextMenu.editStructure", label: t("contextMenu.editStructure"), action: () => openStructureEditor(item), icon: PencilRuler }] : []),
     ...(canRename(item) ? [{ sidebarActionId: "contextMenu.renameObject", label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: () => openNewQuery(item), icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery },
@@ -8557,6 +8569,19 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       </DialogFooter>
     </DialogContent>
   </Dialog>
+
+  <TableStructurePeekDialog
+    v-if="structurePeekTarget"
+    :key="structurePeekTarget.id"
+    :table-name="structurePeekTarget.label"
+    :schema="structurePeekTarget.schema"
+    :columns="structurePeekColumns"
+    :loading="structurePeekLoading"
+    :error="structurePeekError"
+    :database-type="effectiveDatabaseType"
+    :insert-enabled="false"
+    @close="closeStructurePeek"
+  />
 </template>
 
 <style scoped>

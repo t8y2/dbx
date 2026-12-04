@@ -12,6 +12,8 @@ import { useI18n } from "vue-i18n";
 import { RecycleScroller } from "vue-virtual-scroller";
 import {
   ArrowUp,
+  Blocks,
+  MoreHorizontal,
   ArrowDown,
   ArrowUpDown,
   ArrowUpRight,
@@ -76,6 +78,7 @@ import DataGridBusyOverlay from "@/components/grid/DataGridBusyOverlay.vue";
 import { DATA_GRID_CLIPBOARD_BATCH_CHARS, DataGridClipboardCapacityError, dataGridPendingRowLimit, dataGridPreparationBatchSize, type DataGridRowPreparationOptions, type DataGridRowPreparationProgress } from "@/lib/dataGrid/dataGridRowPreparation";
 import ConnectionWatermark from "@/components/common/ConnectionWatermark.vue";
 import { resolveConnectionWatermark } from "@/lib/connection/connectionWatermark";
+import { applyCellMenuPreferences, cellMenuPreferenceModel, type CellMenuItem, type CellMenuPreferences } from "@/lib/dataGrid/cellMenuPreferences";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import LightDropdownMenu from "@/components/ui/LightDropdownMenu.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
@@ -135,6 +138,7 @@ import { uuid } from "@/lib/common/utils";
 import { generateCellValues, type CellValueGenerationKind, type CellValueGenerationOptions } from "@/lib/dataGrid/cellValueGeneration";
 import { MONGO_DOCUMENT_GRID_NULL, mongoDocumentGridClipboardText, mongoDocumentGridDisplayText, mongoDocumentGridEditorText, mongoDocumentGridExternalValue, mongoDocumentGridInputValue, mongoDocumentGridNumericValue, mongoDocumentRelaxedExtendedJson } from "@/lib/mongo/mongoDocumentValues";
 import { compactHeaderColumnType, formatMetadataColumnTypeLabel, isNumericColumnType, resolveDataGridTypeVisualKind, resolveHeaderColumnType, resolveResultColumnType, shortHeaderTypeName } from "@/lib/dataGrid/dataGridColumnType";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { dedupeResultColumnNames } from "@/lib/sql/resultColumnNames";
 import { dataGridCellTextClass, dataGridTypeVisualClass } from "@/lib/dataGrid/dataGridCellTextVisual";
 import { DATA_GRID_TYPE_COLOR_KEYS, resolveActiveDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
@@ -515,6 +519,7 @@ import { useDataGridLargeValues, type LargeValueSnapshotDownloadTarget } from "@
 import { useDataGridSaveConfirmation } from "@/composables/useDataGridSaveConfirmation";
 
 const SqlPreviewPanel = defineAsyncComponent(() => import("@/components/editor/SqlPreviewPanel.vue"));
+const MenuPreferencesDialog = defineAsyncComponent(() => import("@/components/ui/MenuPreferencesDialog.vue"));
 const ImagePreviewDialog = defineAsyncComponent(() => import("@/components/grid/ImagePreviewDialog.vue"));
 const DataGridCellDetailDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCellDetailDialog.vue"));
 const DataGridValueDiffDialog = defineAsyncComponent(() => import("@/components/grid/DataGridValueDiffDialog.vue"));
@@ -1103,17 +1108,19 @@ function shortTypeName(t: string): string {
       return gaussdbMTypeDisplayName(t);
     }
   }
-  return shortHeaderTypeName(t);
+  // PostgreSQL metadata reports format_type() spellings; show pg_type.typname
+  // (udt_name) so headers agree with query-result types (#15861).
+  return shortHeaderTypeName(displayColumnDataType(resolvedDatabaseType.value, t));
 }
 
-function gaussdbMColumnType(dataType: string): string {
+function tableInfoColumnType(dataType: string): string {
   if (resolvedDatabaseType.value === "gaussdb") {
     const conn = resolvedConnectionConfig.value;
     if (conn?.driver_profile?.toLowerCase() === "gaussdb-m") {
       return gaussdbMTypeDisplayName(dataType);
     }
   }
-  return dataType;
+  return displayColumnDataType(resolvedDatabaseType.value, dataType);
 }
 
 function headerColumnSortable(actualColIdx: number): boolean {
@@ -2807,9 +2814,10 @@ const {
   isColumnVisible,
   toggleColumnVisibility,
   hideColumns: hideColumnsInLayout,
+  showColumns: showColumnsInLayout,
   showAllColumns: showAllColumnsInLayout,
   showOnlyColumns: showOnlyColumnsInLayout,
-  invertColumnVisibility,
+  invertColumnVisibility: invertColumnVisibilityInLayout,
   showColumn,
   persistColumnOrder,
   previewColumnOrder,
@@ -3416,6 +3424,16 @@ function hideSelectedColumns() {
   hideColumns(actualColumnIndexes);
 }
 
+function showColumns(columnIndexes: number[]) {
+  if (columnIndexes.length === 0) return;
+  applyColumnOrderChange(() => showColumnsInLayout(columnIndexes));
+  clearCellSelection();
+  void nextTick(() => {
+    scheduleColumnLayoutRefresh();
+    clampGridHorizontalScroll();
+  });
+}
+
 function showAllColumns() {
   applyColumnOrderChange(showAllColumnsInLayout);
   void nextTick(scheduleColumnLayoutRefresh);
@@ -3424,6 +3442,17 @@ function showAllColumns() {
 function showOnlyColumns(columnIndexes: number[]) {
   if (columnIndexes.length === 0) return;
   applyColumnOrderChange(() => showOnlyColumnsInLayout(columnIndexes));
+  clearCellSelection();
+  void nextTick(() => {
+    scheduleColumnLayoutRefresh();
+    clampGridHorizontalScroll();
+  });
+}
+
+// 反选会改变可见列集合，必须与批量隐藏走同一套选择重映射 + 刷新收敛管线。
+function invertColumnVisibility(columnIndexes?: number[]) {
+  if (columnIndexes !== undefined && columnIndexes.length === 0) return;
+  applyColumnOrderChange(() => invertColumnVisibilityInLayout(columnIndexes));
   clearCellSelection();
   void nextTick(() => {
     scheduleColumnLayoutRefresh();
@@ -5550,6 +5579,7 @@ function canEditCellItem(item: RowItem | undefined, columnIndex: number): boolea
     // A new Salesforce record cannot carry non-createable fields (Id, CreatedDate, …).
     if (isSalesforceNewRowReadonlyColumn(props.databaseType, sourceColumn, props.tableMeta?.columns ?? [])) return false;
   } else {
+    if (props.databaseType === "spark" && props.tableMeta?.primaryKeys.some((key) => key.toLowerCase() === sourceColumn.toLowerCase())) return false;
     if (isClickHouseExistingRowReadonlyColumn(props.databaseType, sourceColumn, props.tableMeta?.primaryKeys ?? [], props.tableMeta?.columns ?? [])) return false;
     if (isTdengineExistingRowReadonlyColumn(props.databaseType, column, props.tableMeta?.columns ?? [])) return false;
     if (isSalesforceExistingRowReadonlyColumn(props.databaseType, sourceColumn, props.tableMeta?.primaryKeys ?? [], props.tableMeta?.columns ?? [])) return false;
@@ -5852,6 +5882,10 @@ function prepareFullReload() {
 }
 
 async function onToolbarRefresh() {
+  if (typedWhereDraft.value) {
+    beginStructuredFilterApply();
+    commitTypedWhereDraft();
+  }
   await reloadTableData("refresh");
 }
 
@@ -6430,6 +6464,11 @@ const saveToolbarCapability = computed<DataGridToolbarSaveCapability>(() => ({
   shortcutLabel: saveShortcutLabel.value,
   onTrigger: onToolbarCommit,
 }));
+const BULK_SAVE_PROGRESS_MIN_ROWS = 1000;
+const bulkSaveStatus = computed(() => {
+  if (!isSaving.value || pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
+  return t("grid.savingBulkChanges", { count: pendingChangeCount.value.toLocaleString() });
+});
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),
   visible: saveToolbarState.value.showActions,
@@ -7658,6 +7697,10 @@ const selectionSummaryAverageText = computed(() => {
   if (isSelectingCells.value) return "…";
   return formatSelectionAverage(selectionSummary.value?.average);
 });
+const selectionSummaryMedianText = computed(() => {
+  if (isSelectingCells.value) return "…";
+  return formatSelectionAverage(selectionSummary.value?.median);
+});
 const selectionSummaryMinText = computed(() => {
   if (isSelectingCells.value) return "…";
   const min = selectionSummary.value?.min;
@@ -7904,17 +7947,28 @@ function exportSelectedRowsJson() {
 function exportSelectedRowsMarkdown() {
   const rowIds = affectedRowIds();
   if (rowIds.length === 0) return;
-  let columnIndexes = hasSelectedColumns.value ? targetColumnIndexes() : undefined;
-  const transposeRecords = isTransposeMode.value;
-  if (transposeRecords) {
-    const visibleIndexBySource = new Map(visibleColumnIndexes.value.map((sourceIndex, visibleIndex) => [sourceIndex, visibleIndex]));
-    const selectedColumns = columnIndexes ? new Set(columnIndexes) : undefined;
-    columnIndexes = transposeRows.value.flatMap(({ columnIndex }) => {
-      const visibleIndex = visibleIndexBySource.get(columnIndex);
-      return visibleIndex === undefined || (selectedColumns && !selectedColumns.has(visibleIndex)) ? [] : [visibleIndex];
-    });
-  }
-  return exportMarkdown({ rowIds, columnIndexes, transposeRecords });
+  const columnIndexes = hasSelectedColumns.value ? targetColumnIndexes() : undefined;
+  return isTransposeMode.value ? exportTransposedRecordsMarkdown(rowIds, columnIndexes) : exportMarkdown({ rowIds, columnIndexes });
+}
+
+function exportTransposedRecordsMarkdown(rowIds: number[], selectedColumnIndexes?: number[]) {
+  if (!rowIds.length) return;
+  const visibleIndexBySource = new Map(visibleColumnIndexes.value.map((sourceIndex, visibleIndex) => [sourceIndex, visibleIndex]));
+  const selectedColumns = selectedColumnIndexes ? new Set(selectedColumnIndexes) : undefined;
+  const columnIndexes = transposeRows.value.flatMap(({ columnIndex }) => {
+    const visibleIndex = visibleIndexBySource.get(columnIndex);
+    return visibleIndex === undefined || (selectedColumns && !selectedColumns.has(visibleIndex)) ? [] : [visibleIndex];
+  });
+  return exportMarkdown({ rowIds, columnIndexes, transposeRecords: true });
+}
+
+function exportDisplayedMarkdown(currentPage = false) {
+  if (!isTransposeMode.value) return currentPage ? exportCurrentPageMarkdown() : exportMarkdown();
+  const rowIds = transposeScopeRecordIndexes.value.flatMap((index) => {
+    const item = displayItemAt(index);
+    return item && !item.isDraft ? [item.id] : [];
+  });
+  return exportTransposedRecordsMarkdown(rowIds);
 }
 
 function exportSelectedRowsHtml() {
@@ -8908,19 +8962,27 @@ function updateTypedWhereInput(value: string) {
   }
 }
 
-async function applyTypedWhereFilter() {
-  if (structuredWhereDraft.value) return applyStructuredFilters();
-  beginStructuredFilterApply();
-  if (!typedWhereDraft.value && appliedStructuredWhereInput.value) return applyWhereFilter();
+function commitTypedWhereDraft() {
   typedWhereDraft.value = undefined;
-  if (rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true)) {
-    appliedStructuredRules.value = cloneDataGridStructuredFilterRules(structuredFilterRules.value);
-    appliedStructuredWhereInput.value = "";
-  } else if (filterBuilder.importedWhereInput.value !== undefined) {
+  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true);
+  // The committed WHERE fully replaces the executed filter. When it cannot be
+  // imported as rules, a previously applied structured WHERE is dropped from
+  // execution too, so its rules must not stay active in the editor (#15694).
+  const hadAppliedStructuredWhere = Boolean(appliedStructuredWhereInput.value);
+  appliedStructuredWhereInput.value = "";
+  appliedStructuredRules.value = importedWhere ? cloneDataGridStructuredFilterRules(structuredFilterRules.value) : undefined;
+  if (!importedWhere && (hadAppliedStructuredWhere || filterBuilder.importedWhereInput.value !== undefined)) {
     filterBuilder.importedWhereInput.value = undefined;
     resetStructuredFilters();
   }
   persistStructuredFilterState();
+}
+
+async function applyTypedWhereFilter() {
+  if (structuredWhereDraft.value) return applyStructuredFilters();
+  beginStructuredFilterApply();
+  if (!typedWhereDraft.value && appliedStructuredWhereInput.value) return applyWhereFilter();
+  commitTypedWhereDraft();
   await applyWhereFilter();
 }
 
@@ -10283,6 +10345,7 @@ const exportProgressState = ref({
   rowsExported: 0,
   totalRows: null as number | null,
   status: "",
+  runningMessage: undefined as string | undefined,
   errorMessage: null as string | null,
   filePath: null as string | null,
   startedAt: undefined as number | undefined,
@@ -10938,6 +11001,7 @@ const exportWarning = computed(() => {
   const partial = props.result.truncated === true || props.result.has_more === true || props.result.page_has_more === true || (props.pageOffset ?? 0) > 0 || props.result.rows.length > count || (typeof total === "number" && total > count);
   return partial ? t("grid.incompleteExportWarning", { count }) : "";
 });
+const exportAllResultsHint = computed(() => (props.context === "results" && !hasCompleteLocalResult.value && (Boolean(props.queryResultExportRequest) || Boolean(props.fullExportResult)) ? t("grid.exportAllResultsRequeryHint") : ""));
 const loadAllToolbarState = computed(() => ({
   visible: props.paginationEnabled && props.loadAllRowsEnabled,
   disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0,
@@ -10951,7 +11015,7 @@ function selectExportMenuItem(value: string) {
     "page-xlsx": exportCurrentPageXlsx,
     "page-xlsx-with-sql": exportCurrentPageXlsxWithSql,
     "page-json": exportCurrentPageJson,
-    "page-markdown": exportCurrentPageMarkdown,
+    "page-markdown": () => exportDisplayedMarkdown(true),
     "page-html": exportCurrentPageHtml,
     "page-sql": exportCurrentPageSql,
     "page-txt": exportCurrentPageTxt,
@@ -10963,7 +11027,7 @@ function selectExportMenuItem(value: string) {
     "all-results-xlsx-single-sheet": exportAllResultsMergedXlsx,
     "all-results-xlsx-single-sheet-with-sql": exportAllResultsMergedXlsxWithSql,
     json: exportJson,
-    markdown: exportMarkdown,
+    markdown: () => (props.fullExportResult ? exportMarkdown() : exportDisplayedMarkdown()),
     html: exportHtml,
     sql: exportSql,
     txt: exportTxt,
@@ -12127,6 +12191,16 @@ function generateSelectionMenuItems(disabled: boolean): ContextMenuItem[] {
       disabled,
     },
     {
+      label: t("grid.generateUuidV4Compact"),
+      action: () => applyGeneratedSelectionValue("uuid-compact"),
+      disabled,
+    },
+    {
+      label: t("grid.generateUuidV7Compact"),
+      action: () => applyGeneratedSelectionValue("uuid-v7-compact"),
+      disabled,
+    },
+    {
       label: t("grid.generateSnowflakeId"),
       action: () => applyGeneratedSelectionValue("snowflake"),
       disabled,
@@ -12733,7 +12807,7 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
     await onToolbarRefresh();
     return;
   }
-  if (targetAllowsNativeClipboard) return;
+  if (targetAllowsNativeClipboard || (event.target instanceof Element && Boolean(event.target.closest("[data-grid-filter-workbench], [data-grid-text-filter-workbench]")))) return;
   if (target === gridRef.value && props.context === "table-data" && !editingCell.value && !isTransposeMode.value) {
     const shortcuts = settingsStore.editorSettings.shortcuts;
     const direction = matchesShortcut(event, shortcuts.selectNextGridColumn) ? 1 : matchesShortcut(event, shortcuts.selectPreviousGridColumn) ? -1 : 0;
@@ -15648,6 +15722,7 @@ defineExpose({
   copyActiveResult,
   exportMenuItems,
   exportWarning,
+  exportAllResultsHint,
   selectExportMenuItem,
   loadAllToolbarState,
   loadAllRowsAndGoToLast,
@@ -15689,6 +15764,7 @@ defineExpose({
   isColumnVisible,
   toggleColumnVisibility,
   hideColumns,
+  showColumns,
   showAllColumns,
   showOnlyColumns,
   invertColumnVisibility,
@@ -15866,6 +15942,8 @@ function buildExtractorContextItems(destination: "copy" | "export" = "copy"): Co
     if (descriptor.separatorBefore) {
       separatorPending = items.length > 0;
     }
+    // The Copy menu presents the IN-list action beside the cell and row actions.
+    if (destination === "copy" && extractor === "sql-in-list") continue;
     const selected = extractor === selectedCopyPreference.value;
     const extractorItems: ContextMenuItem[] = [];
     if (extractor === "sql-inserts") {
@@ -15907,7 +15985,7 @@ function defaultCopyPreferenceContextItem(): ContextMenuItem {
   const extractorOptions = preference === "sql-inserts" ? sqlInsertExtractorOptions(settingsStore.editorSettings.dataGridExtractorOptions.sql.primaryKeyMode) : undefined;
   const disabled = preference === "smart" ? !canCopyWithExtractor("raw", extractorOptions) && !canCopyWithExtractor("tsv", extractorOptions) : !canCopyWithExtractor(preference, extractorOptions);
   return {
-    label: defaultCopyPreferenceLabel.value,
+    label: preference === "sql-in-list" ? t("grid.copySelectedValuesInList") : defaultCopyPreferenceLabel.value,
     action: () => void copyWithPreference(preference, extractorOptions),
     disabled,
     checked: true,
@@ -15938,6 +16016,13 @@ function copySubmenu(): ContextMenuItem {
     action: copyRow,
     disabled: () => !canCopyRow.value,
   });
+  if (!compatibilityReadOnly.value && selectedCopyPreference.value !== "sql-in-list" && settingsStore.editorSettings.dataGridVisibleCopyExtractors.includes("sql-in-list")) {
+    items.push({
+      label: t("grid.copySelectedValuesInList"),
+      action: () => void copyWithExtractor("sql-in-list"),
+      disabled: !canCopyWithExtractor("sql-in-list"),
+    });
+  }
   items.push({ label: "", separator: true });
   items.push(...buildExtractorContextItems());
   items.push({ label: "", separator: true });
@@ -15974,7 +16059,7 @@ function exportSubmenu(): ContextMenuItem {
     { label: t("grid.exportCsv"), action: exportCsv },
     { label: t("grid.exportXlsx"), action: exportXlsx },
     { label: t("grid.exportJson"), action: exportJson },
-    { label: t("grid.exportMarkdown"), action: exportMarkdown },
+    { label: t("grid.exportMarkdown"), action: () => exportDisplayedMarkdown() },
     { label: t("grid.exportHtml"), action: exportHtml },
     { label: t("grid.exportSql"), action: exportSql },
     { label: t("grid.exportTxt"), action: exportTxt },
@@ -16089,7 +16174,13 @@ function exportSubmenu(): ContextMenuItem {
   return { label: t("grid.export"), icon: Upload, children: items };
 }
 
-const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
+const cellMenuPreferencesOpen = ref(false);
+
+function saveCellMenuPreferences(preferences: CellMenuPreferences) {
+  return settingsStore.updateEditorSettingsAndPersist({ cellMenuPreferences: preferences });
+}
+
+const gridContextMenuItems = computed<CellMenuItem[]>(() => {
   const row = contextRowItem.value;
   const cellColumn = contextCell.value?.col ?? -1;
   const rowLabels = rowActionLabels();
@@ -16099,7 +16190,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
   const selectedColumnCount = selectedVisibleColumnIndexes().length;
   const canShowContextDeleteColumn = !!contextHeaderColumn.value && deleteColumnToolbarCapability.value.visible;
   const gridSnapshotContext = contextHeaderColumn.value && hasColumnSelection.value ? "columns" : contextCell.value?.col === -1 && affectedRowIds().length > 0 ? "rows" : contextCell.value && hasCellSelection.value && selectedCellMatrix.value ? "cells" : null;
-  const previewItems: ContextMenuItem[] = [];
+  const previewItems: CellMenuItem[] = [];
   if (!contextHeaderColumn.value && contextCell.value) {
     const colIdx = contextCell.value.col;
     const colType = props.result.column_types?.[colIdx];
@@ -16113,6 +16204,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
         previewItems.push({ label: "", separator: true });
         for (const action of actions) {
           previewItems.push({
+            cellMenuActionId: "layerPreview",
             label: t("grid.layerPreview"),
             action: () => executePreviewAction(action),
             icon: action.icon,
@@ -16299,6 +16391,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
     [
       { label: "", separator: true, visible: gridSnapshotContext !== null },
       {
+        cellMenuActionId: "snapshot",
         label: t(gridSnapshotContext === "rows" ? "gridSnapshot.openRows" : gridSnapshotContext === "columns" ? "gridSnapshot.openColumns" : "gridSnapshot.open"),
         action: openGridSnapshot,
         icon: Camera,
@@ -16355,10 +16448,11 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
       },
     ],
     [
-      exportSubmenu(),
+      { ...exportSubmenu(), cellMenuActionId: "export" },
       ...(isTauriRuntime()
         ? [
             {
+              cellMenuActionId: "openWith" as const,
               label: t("tableToolbox.openWith"),
               icon: ExternalLink,
               children: [
@@ -16376,6 +16470,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
     [
       { label: "", separator: true },
       {
+        cellMenuActionId: "refresh",
         label: t("grid.refresh"),
         action: () => void onToolbarRefresh(),
         icon: RefreshCw,
@@ -16387,7 +16482,13 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
 });
 
 function currentGridContextMenuItems(): ContextMenuItem[] {
-  return gridContextMenuItems.value;
+  const items = gridContextMenuItems.value;
+  const cell = contextCell.value;
+  if (contextHeaderColumn.value || !cell || cell.col < 0) return items;
+  const arranged = applyCellMenuPreferences(items, settingsStore.editorSettings.cellMenuPreferences, { label: t("common.more"), icon: MoreHorizontal });
+  if (arranged.length) arranged.push({ label: "", separator: true });
+  arranged.push({ label: t("contextMenu.customizeCellMenu"), icon: Blocks, action: () => (cellMenuPreferencesOpen.value = true) });
+  return arranged;
 }
 
 function gridSnapshotVisibleColumnIndexes(): number[] {
@@ -16452,6 +16553,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     @focusout="onGridFocusOut"
   >
     <p v-if="compatibilityReadOnly" class="shrink-0 border-b px-3 py-1 text-xs text-muted-foreground" :title="t('connection.mysqlDataCharsetReadOnly')">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
+    <div v-if="bulkSaveStatus" class="flex shrink-0 items-center gap-3 border-b bg-muted/20 px-3 py-1.5 text-xs">
+      <span role="status">{{ bulkSaveStatus }}</span>
+      <div role="progressbar" :aria-label="bulkSaveStatus" class="h-1.5 min-w-12 max-w-44 flex-1 overflow-hidden rounded-full bg-muted">
+        <div class="data-grid-bulk-save-bar h-full w-2/5 rounded-full bg-primary" />
+      </div>
+    </div>
     <CustomContextMenu :items="currentGridContextMenuItems" @open="onGridContextMenuOpen" @close="onGridContextMenuClose" v-slot="{ onContextMenu }">
       <div v-if="hasData || canShowWhereSearch" class="flex-1 flex flex-col overflow-hidden" @contextmenu="onContextMenu">
         <!-- Search bar -->
@@ -16693,6 +16800,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
           :has-local-column-filters="hasLocalColumnFilters"
@@ -16732,6 +16840,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
           :has-local-column-filters="hasLocalColumnFilters"
@@ -18400,7 +18509,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               :partitions-loading="partitioningLoading"
               :partitions-error="partitioningError"
               :is-protected-mongo-index="isProtectedMongoIndex"
-              :format-column-type="gaussdbMColumnType"
+              :format-column-type="tableInfoColumnType"
               @table-info-column-click="onTableInfoColumnClick"
               @scroll-to-table-info-column="scrollToTableInfoColumn"
               @request-drop-mongo-index="requestDropMongoIndex"
@@ -18533,6 +18642,8 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
                       <DropdownMenuItem @click="applyGeneratedDetailValue('timestamp-ms')">{{ t("grid.generateCurrentTimestampMilliseconds") }}</DropdownMenuItem>
                       <DropdownMenuItem @click="applyGeneratedDetailValue('uuid')">{{ t("grid.generateUuidV4") }}</DropdownMenuItem>
                       <DropdownMenuItem @click="applyGeneratedDetailValue('uuid-v7')">{{ t("grid.generateUuidV7") }}</DropdownMenuItem>
+                      <DropdownMenuItem @click="applyGeneratedDetailValue('uuid-compact')">{{ t("grid.generateUuidV4Compact") }}</DropdownMenuItem>
+                      <DropdownMenuItem @click="applyGeneratedDetailValue('uuid-v7-compact')">{{ t("grid.generateUuidV7Compact") }}</DropdownMenuItem>
                       <DropdownMenuItem @click="applyGeneratedDetailValue('snowflake')">{{ t("grid.generateSnowflakeId") }}</DropdownMenuItem>
                       <DropdownMenuItem @click="openGenerateIncrementDialog('detail')">{{ t("grid.generateIncrementId") }}</DropdownMenuItem>
                     </DropdownMenuContent>
@@ -18654,6 +18765,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :selection-summary="selectionSummary"
         :selection-summary-sum-text="selectionSummarySumText"
         :selection-summary-average-text="selectionSummaryAverageText"
+        :selection-summary-median-text="selectionSummaryMedianText"
         :selection-summary-min-text="selectionSummaryMinText"
         :selection-summary-max-text="selectionSummaryMaxText"
         :selection-summary-count="selectionSummary?.numericCount ?? 0"
@@ -18673,6 +18785,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :page-size-menu-items="pageSizeMenuItems"
         :export-menu-items="exportMenuItems"
         :export-warning="exportWarning"
+        :export-all-results-hint="exportAllResultsHint"
         :current-page="currentPage"
         :max-page="maximumPage"
         :can-go-next-page="canGoNextPage"
@@ -18692,6 +18805,16 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         @copy-selection-summary="copyText"
       />
     </div>
+
+    <MenuPreferencesDialog
+      v-if="cellMenuPreferencesOpen"
+      v-model:open="cellMenuPreferencesOpen"
+      :title="t('contextMenu.customizeCellMenuTitle')"
+      :description="t('contextMenu.menuPreferencesDescription')"
+      :model="cellMenuPreferenceModel"
+      :preferences="settingsStore.editorSettings.cellMenuPreferences"
+      :save-preferences="saveCellMenuPreferences"
+    />
 
     <DataGridCellDetailDialog
       v-if="cellDetailDialogMounted"
@@ -19041,6 +19164,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 </template>
 
 <style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .data-grid-bulk-save-bar {
+    animation: data-grid-bulk-save-slide 1.15s ease-in-out infinite;
+  }
+}
+
+@keyframes data-grid-bulk-save-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
 @reference "../../styles/globals.css";
 
 [data-grid-root] {

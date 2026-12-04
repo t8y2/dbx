@@ -42,6 +42,21 @@ const t = (key: string) => {
 };
 
 describe("appendConnectionErrorHints", () => {
+  it("names the route a failed connection actually took, so a disabled tunnel is visible", () => {
+    const config: ConnectionConfig = {
+      ...mysqlConfig(undefined),
+      transport_layers: [{ type: "ssh", id: "ssh-1", host: "jump.example.com", port: 22, user: "ops", enabled: false }],
+    };
+    const message = appendConnectionErrorHints(config, "MySQL connection failed: dial tcp 10.0.0.5:3306: i/o timeout", t);
+    expect(message).toContain("dial tcp 10.0.0.5:3306: i/o timeout");
+    expect(message).toContain("connection.transportRouteDirect");
+  });
+
+  it("adds no route line to a connection that declares no transport layers", () => {
+    const plain = "MySQL connection failed: dial tcp 10.0.0.5:3306: i/o timeout";
+    expect(appendConnectionErrorHints(mysqlConfig(undefined), plain, t)).toBe(plain);
+  });
+
   const legacyTlsError = "MySQL connection failed: Input/output error: Input/output error: peer is incompatible: ServerDoesNotSupportTls12Or13";
   const accessDenied = "MySQL connection failed: Server error: `ERROR 1045 (28000): Access denied for user 'icc'@'127.0.0.1' (using password: YES)'";
 

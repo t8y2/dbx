@@ -55,12 +55,14 @@ import {
   ClipboardList,
   Copy,
   Database,
+  Eraser,
   Filter,
   Info,
   KeyRound,
   ListChevronsUpDown,
   Loader2,
   Maximize2,
+  Minus,
   Pencil,
   Plus,
   RefreshCw,
@@ -84,6 +86,7 @@ import StarRocksSortKeyEditor from "@/components/structure/StarRocksSortKeyEdito
 import StarRocksLayoutCopyDialog from "@/components/structure/StarRocksLayoutCopyDialog.vue";
 import StarRocksPhysicalOptionsEditor from "@/components/structure/StarRocksPhysicalOptionsEditor.vue";
 import { buildStarRocksDialectOptions, emptyStarRocksPhysicalOptions, hasStarRocksPhysicalOptions, restoreStarRocksPhysicalOptions } from "@/lib/table/starrocksPhysicalOptions";
+import StructureErrorBanner from "./StructureErrorBanner.vue";
 import TablePhysicalOptionsEditor from "@/components/structure/TablePhysicalOptionsEditor.vue";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import EditorSearchPanel from "@/components/editor/EditorSearchPanel.vue";
@@ -133,9 +136,11 @@ import {
   type EditableStructureIndex,
   type EditableStructureTrigger,
   type MysqlTableCharsetChange,
+  type MySqlPartitionMethod,
   type OracleConstraintChange,
   type OracleConstraintDefinition,
   type TablePartitionBoundDraft,
+  type TablePartitionDefinition,
   type TablePartitionOperation,
   type TablePartitionOperationKind,
   type TablePartitionSqlOptions,
@@ -143,8 +148,8 @@ import {
 import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCounter, refreshMysqlAutoIncrementCounterDraft, translateMysqlAutoIncrementWarning } from "@/lib/table/mysqlAutoIncrementCounter";
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
-import { INCEPTOR_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
-import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, tableColumnTemplateFieldNamesForDatabase } from "@/lib/table/tableColumnTemplates";
+import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
+import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
 import { getMysqlDataTypeHelp } from "@/lib/table/mysqlDataTypeHelp";
 import { getPostgresDataTypeHelp, gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { getSqliteDataTypeHelp } from "@/lib/table/sqliteDataTypeHelp";
@@ -159,9 +164,11 @@ import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, norma
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
 import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
 import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, ObjectSourceKind, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
 import {
+  displayColumnNameWithInvisibleCharacters,
   applyManticoreDdlColumnExtras,
   buildStructureTargetLabel,
   canEditStructuredTriggerDraft,
@@ -783,6 +790,49 @@ const createPartitioningEnabled = ref(false);
 const createPartitioningKind = ref<PgPartitionKind>("range");
 const createPartitioningColumns = ref<string[]>([]);
 const createPartitioningExpression = ref("");
+// GoldenDB / MySQL-family create-mode partition fields.
+const createPartitioningMysqlMethod = ref<MySqlPartitionMethod>("hash");
+const createPartitioningCount = ref("4");
+const createPartitioningInitialPartitions = ref<Array<{ id: string; name: string; boundExpression: string }>>([]);
+
+const isMysqlFamilyPartitionDialect = computed(() => databaseType.value === "goldendb");
+const createPartitioningMysqlColumnsOnly = computed(() => createPartitioningMysqlMethod.value === "key" || createPartitioningMysqlMethod.value === "range_columns" || createPartitioningMysqlMethod.value === "list_columns");
+const createPartitioningMysqlNeedsCount = computed(() => createPartitioningMysqlMethod.value === "hash" || createPartitioningMysqlMethod.value === "key");
+const createPartitioningMysqlIsRange = computed(() => createPartitioningMysqlMethod.value === "range" || createPartitioningMysqlMethod.value === "range_columns");
+
+function addCreateMysqlInitialPartition() {
+  const nextIndex = createPartitioningInitialPartitions.value.length;
+  createPartitioningInitialPartitions.value = [...createPartitioningInitialPartitions.value, { id: uuid(), name: `p${nextIndex}`, boundExpression: "" }];
+}
+
+function updateCreateMysqlInitialPartition(id: string, key: "name" | "boundExpression", value: string) {
+  createPartitioningInitialPartitions.value = createPartitioningInitialPartitions.value.map((row) => (row.id === id ? { ...row, [key]: value } : row));
+}
+
+function removeCreateMysqlInitialPartition(id: string) {
+  createPartitioningInitialPartitions.value = createPartitioningInitialPartitions.value.filter((row) => row.id !== id);
+}
+
+function buildCreatePartitionDefinition(): TablePartitionDefinition {
+  if (!isMysqlFamilyPartitionDialect.value) {
+    return {
+      kind: createPartitioningKind.value,
+      columns: createPartitioningColumns.value,
+      expression: createPartitioningExpression.value,
+    };
+  }
+  const method = createPartitioningMysqlMethod.value;
+  const kind: PgPartitionKind = method === "hash" || method === "key" ? "hash" : method === "range" || method === "range_columns" ? "range" : "list";
+  const parsedCount = Number.parseInt(createPartitioningCount.value.trim(), 10);
+  return {
+    kind,
+    columns: createPartitioningColumns.value,
+    expression: createPartitioningMysqlColumnsOnly.value ? "" : createPartitioningExpression.value,
+    mysqlMethod: method,
+    partitionCount: createPartitioningMysqlNeedsCount.value && Number.isInteger(parsedCount) && parsedCount > 0 ? parsedCount : undefined,
+    initialPartitions: createPartitioningMysqlNeedsCount.value ? [] : createPartitioningInitialPartitions.value.map(({ name, boundExpression }) => ({ name, boundExpression })),
+  };
+}
 
 const partitionTreeRows = computed(() =>
   flattenPgPartitionNodes(partitioning.value?.partitions ?? [], {
@@ -826,6 +876,8 @@ const partitionDialogBoundKind = ref<PgPartitionKind | "default">("range");
 const partitionDialogRangeFrom = ref("");
 const partitionDialogRangeTo = ref("");
 const partitionDialogListValues = ref("");
+const partitionDialogLessThan = ref("");
+const partitionDialogCount = ref("1");
 const partitionDialogModulus = ref("2");
 const partitionDialogRemainder = ref("0");
 const partitionDialogConcurrently = ref(false);
@@ -837,7 +889,11 @@ const canManagePartitions = computed(() => {
   return !!partitioning.value && (partitioning.value.isPartitioned || partitioning.value.isPartition);
 });
 const partitionSupportsConcurrentDetach = computed(() => databaseType.value === "postgres" && (partitioning.value?.serverVersionNum ?? 0) >= 140000 && !partitioning.value?.defaultPartition);
-const partitionDialogNeedsBound = computed(() => partitionDialogMode.value === "create" || partitionDialogMode.value === "attach");
+const partitionDialogUsesMysqlCount = computed(() => isMysqlFamilyPartitionDialect.value && (partitionDialogMode.value === "coalesce" || (partitionDialogMode.value === "create" && partitionDialogBoundKind.value === "hash")));
+const partitionDialogNeedsBound = computed(() => {
+  if (partitionDialogUsesMysqlCount.value) return false;
+  return partitionDialogMode.value === "create" || partitionDialogMode.value === "attach";
+});
 
 function resetPartitionDialog() {
   partitionDialogName.value = "";
@@ -848,6 +904,8 @@ function resetPartitionDialog() {
   partitionDialogRangeFrom.value = "";
   partitionDialogRangeTo.value = "";
   partitionDialogListValues.value = "";
+  partitionDialogLessThan.value = "";
+  partitionDialogCount.value = "1";
   partitionDialogModulus.value = "2";
   partitionDialogRemainder.value = "0";
   partitionDialogConcurrently.value = false;
@@ -884,6 +942,25 @@ function openDetachSelfPartitionDialog() {
  * still typing). */
 function partitionDialogBound(reportError: boolean): TablePartitionBoundDraft | undefined {
   const kind = partitionDialogBoundKind.value;
+  if (isMysqlFamilyPartitionDialect.value) {
+    if (kind === "range") {
+      const value = partitionDialogLessThan.value.trim();
+      if (!value) {
+        if (reportError) partitionDialogError.value = t("structureEditor.partitionLessThanInvalid");
+        return undefined;
+      }
+      return { kind: "lessThan", value };
+    }
+    if (kind === "list") {
+      const values = splitPgPartitionBoundValues(partitionDialogListValues.value);
+      if (!values.length) {
+        if (reportError) partitionDialogError.value = t("structureEditor.partitionListBoundInvalid");
+        return undefined;
+      }
+      return { kind: "list", values };
+    }
+    return undefined;
+  }
   if (kind === "default") return { kind: "default" };
   if (kind === "range") {
     const from = splitPgPartitionBoundValues(partitionDialogRangeFrom.value);
@@ -913,6 +990,23 @@ function partitionDialogBound(reportError: boolean): TablePartitionBoundDraft | 
 
 function partitionDialogOperation(reportError: boolean, id: string): TablePartitionOperation | undefined {
   const mode = partitionDialogMode.value;
+  if (partitionDialogUsesMysqlCount.value) {
+    const count = Number.parseInt(partitionDialogCount.value.trim(), 10);
+    if (!Number.isInteger(count) || count <= 0) {
+      if (reportError) partitionDialogError.value = t("structureEditor.partitionCountInvalid");
+      return undefined;
+    }
+    return {
+      id,
+      kind: mode,
+      parentSchema: partitionDialogParentSchema.value.trim(),
+      parentTable: partitionDialogParentTable.value.trim(),
+      schema: partitionDialogSchema.value.trim(),
+      name: "",
+      concurrently: false,
+      count,
+    };
+  }
   const name = partitionDialogName.value.trim();
   if (!name) {
     if (reportError) partitionDialogError.value = t("structureEditor.partitionNameRequired");
@@ -1003,6 +1097,8 @@ watch(
     partitionDialogRangeFrom,
     partitionDialogRangeTo,
     partitionDialogListValues,
+    partitionDialogLessThan,
+    partitionDialogCount,
     partitionDialogModulus,
     partitionDialogRemainder,
     partitionDialogConcurrently,
@@ -1021,10 +1117,17 @@ function partitionOperationLabel(kind: TablePartitionOperationKind): string {
       return t("structureEditor.partitionDetach");
     case "drop":
       return t("structureEditor.partitionDrop");
+    case "truncate":
+      return t("structureEditor.partitionTruncate");
+    case "coalesce":
+      return t("structureEditor.partitionCoalesce");
   }
 }
 
 function partitionOperationSummary(operation: TablePartitionOperation): string {
+  if (operation.count && !operation.name) {
+    return `${partitionOperationLabel(operation.kind)}: ${operation.count}`;
+  }
   return `${partitionOperationLabel(operation.kind)}: ${operation.name}`;
 }
 
@@ -2041,23 +2144,16 @@ function structureColumnComparisonKey(name: string): string {
   return tableStructureIdentifierComparisonKey(name, databaseType.value, connection.value?.database_info);
 }
 
-const commonColumnFilterEnabled = ref(false);
-const commonColumnFilterNames = ref<string[]>([]);
-const commonColumnFilterInitialized = ref(false);
-const commonColumnFilterNameKeys = computed(() => new Set(commonColumnFilterNames.value.filter(Boolean).map(structureColumnComparisonKey)));
-
-function presetCommonColumnFilterNames(): string[] {
-  return tableColumnTemplateFieldNamesForDatabase(settingsStore.editorSettings.tableColumnTemplateFields ?? [], databaseType.value);
-}
+const commonColumnFilterEnabled = computed(() => !isCreateMode.value && settingsStore.editorSettings.hideCommonColumns === true);
+const commonColumnFilterNames = computed(() => resolveHiddenCommonColumnNames(settingsStore.editorSettings));
+const commonColumnFilterNameKeys = computed(() => new Set(commonColumnFilterNames.value.map(structureColumnComparisonKey)));
 
 function resetCommonColumnFilterNames() {
-  commonColumnFilterNames.value = presetCommonColumnFilterNames();
-  commonColumnFilterInitialized.value = true;
+  settingsStore.updateEditorSettings({ hiddenCommonColumnNames: null });
 }
 
 function setCommonColumnFilterEnabled(enabled: boolean) {
-  if (enabled && !commonColumnFilterInitialized.value) resetCommonColumnFilterNames();
-  commonColumnFilterEnabled.value = enabled;
+  settingsStore.updateEditorSettings({ hideCommonColumns: enabled });
 }
 
 function isCommonColumnHidden(column: EditableStructureColumn): boolean {
@@ -2067,7 +2163,9 @@ function isCommonColumnHidden(column: EditableStructureColumn): boolean {
 function toggleCommonColumnFilterColumn(column: EditableStructureColumn) {
   if (!commonColumnFilterEnabled.value || !column.name.trim()) return;
   const key = structureColumnComparisonKey(column.name);
-  commonColumnFilterNames.value = commonColumnFilterNameKeys.value.has(key) ? commonColumnFilterNames.value.filter((name) => structureColumnComparisonKey(name) !== key) : [...commonColumnFilterNames.value, column.name];
+  settingsStore.updateEditorSettings({
+    hiddenCommonColumnNames: commonColumnFilterNameKeys.value.has(key) ? commonColumnFilterNames.value.filter((name) => structureColumnComparisonKey(name) !== key) : [...commonColumnFilterNames.value, column.name],
+  });
 }
 
 const visibleColumnEntries = computed(() => columns.value.flatMap((column, index) => (isCommonColumnHidden(column) ? [] : [{ column, index }])));
@@ -2428,9 +2526,6 @@ onBeforeUnmount(() => {
 watch(
   () => [props.connectionId, props.database, props.schema, props.tableName, props.catalog, props.exactIdentity],
   () => {
-    commonColumnFilterEnabled.value = false;
-    commonColumnFilterNames.value = [];
-    commonColumnFilterInitialized.value = false;
     ddlLoadRequestId += 1;
     ddlLoading.value = false;
     tableCommentLoadRequestId += 1;
@@ -3065,6 +3160,9 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     createPartitioningKind: createPartitioningKind.value,
     createPartitioningColumns: cloneDraftValue(createPartitioningColumns.value),
     createPartitioningExpression: createPartitioningExpression.value,
+    createPartitioningMysqlMethod: createPartitioningMysqlMethod.value,
+    createPartitioningCount: createPartitioningCount.value,
+    createPartitioningInitialPartitions: cloneDraftValue(createPartitioningInitialPartitions.value),
     loadedMetadataFacets: [...loadedMetadataFacets],
     indexMetadataReadError: indexMetadataReadError.value || undefined,
     scrollPositions: cloneDraftValue(structureScrollPositions),
@@ -3187,6 +3285,9 @@ function restoreDraft(draft: TableStructureEditorDraft) {
   createPartitioningKind.value = draft.createPartitioningKind ?? "range";
   createPartitioningColumns.value = cloneDraftValue(draft.createPartitioningColumns || []);
   createPartitioningExpression.value = draft.createPartitioningExpression ?? "";
+  createPartitioningMysqlMethod.value = draft.createPartitioningMysqlMethod ?? "hash";
+  createPartitioningCount.value = draft.createPartitioningCount ?? "4";
+  createPartitioningInitialPartitions.value = cloneDraftValue(draft.createPartitioningInitialPartitions || []);
   loadedMetadataFacets.clear();
   if (draft.loadedMetadataFacets) {
     for (const facet of draft.loadedMetadataFacets) loadedMetadataFacets.add(facet);
@@ -3711,7 +3812,7 @@ async function refreshSqlPreview() {
     };
     try {
       const options = { ...structureChangeOptions(), oracleForeignKeyChanges: foreignKeyChanges };
-      const partitioning = createPartitioningEnabled.value ? { kind: createPartitioningKind.value, columns: createPartitioningColumns.value, expression: createPartitioningExpression.value } : undefined;
+      const partitioning = createPartitioningEnabled.value ? buildCreatePartitionDefinition() : undefined;
       const plan = await prepareOracleForeignKeyCreatePlan(target, options, foreignKeyChanges, partitioning, connectionCurrent);
       if (requestId !== sqlPreviewRequestId || JSON.stringify(target) !== JSON.stringify({ ...primaryKeyTarget(), schema: metadataSchema.value, tableName: newTableName.value.trim(), databaseType: target.databaseType })) return;
       const currentConfig = store.getConfig(target.connectionId);
@@ -3826,7 +3927,7 @@ async function refreshSqlPreview() {
     const [result, ownerResult, mysqlAutoIncrementStatement, partitionResult] = await Promise.all([
       isCreateMode.value
         ? createPartitioningEnabled.value
-          ? api.buildCreatePartitionedTableSql({ options, partitioning: { kind: createPartitioningKind.value, columns: createPartitioningColumns.value, expression: createPartitioningExpression.value } })
+          ? api.buildCreatePartitionedTableSql({ options, partitioning: buildCreatePartitionDefinition() })
           : api.buildCreateTableSql(
               options,
               connection.value?.database_info?.productVersion,
@@ -3834,9 +3935,23 @@ async function refreshSqlPreview() {
                 ? { postgresForeignTable: buildPostgresForeignTableOptions(postgresForeignTable.value) }
                 : databaseType.value === "starrocks"
                   ? buildStarRocksDialectOptions(starrocksPhysicalOptions.value)
-                  : mysqlTableCharsetOption.value
-                    ? { mysqlTableCharset: mysqlTableCharsetOption.value }
-                    : undefined,
+                  : databaseType.value === "spark"
+                    ? {
+                        paimon: {
+                          partitionMode: physicalOptions.value.partitionMode,
+                          partitionTarget: physicalOptions.value.partitionTarget,
+                          partitionRanges: physicalOptions.value.partitionRanges,
+                          partitionGroups: physicalOptions.value.partitionGroups,
+                          generatePartition: physicalOptions.value.generatePartition,
+                          partitionColumnIds: physicalOptions.value.partitionColumnIds,
+                          bucketColumnIds: physicalOptions.value.distributionColumnIds,
+                          bucketCount: physicalOptions.value.bucketCount,
+                          propertyRows: physicalOptions.value.propertyRows ?? [],
+                        },
+                      }
+                    : mysqlTableCharsetOption.value
+                      ? { mysqlTableCharset: mysqlTableCharsetOption.value }
+                      : undefined,
             )
         : hasSqliteTypeChange.value
           ? api.previewSqliteTableStructureChange(props.connectionId, props.database, options)
@@ -4000,6 +4115,9 @@ function resetState() {
   createPartitioningKind.value = "range";
   createPartitioningColumns.value = [];
   createPartitioningExpression.value = "";
+  createPartitioningMysqlMethod.value = "hash";
+  createPartitioningCount.value = "4";
+  createPartitioningInitialPartitions.value = [];
   clearColumnSelection();
   rawDdlContent.value = "";
   ddlDraft.value = null;
@@ -4600,7 +4718,8 @@ async function loadStructure(
     if (!secondaryMetadataScheduled && requestId === structureLoadRequestId) {
       setSecondaryMetadataLoading(effectiveScope, false);
     }
-    if (!silent && requestId === structureLoadRequestId) loading.value = false;
+    // A background refresh can supersede the foreground load after CREATE.
+    if (requestId === structureLoadRequestId) loading.value = false;
     if (!options.preserveDraft && loadedSuccessfully && oracleIndexLoadIsCurrent(requestId, loadTargetIdentity, loadConnectionRevision, loadConfigFingerprint)) {
       markDraftHydratedAndSync();
     }
@@ -8297,6 +8416,9 @@ watch(
     createPartitioningKind,
     createPartitioningColumns,
     createPartitioningExpression,
+    createPartitioningMysqlMethod,
+    createPartitioningCount,
+    createPartitioningInitialPartitions,
   ],
   () => {
     scheduleSqlPreviewRefresh();
@@ -8469,7 +8591,8 @@ watch(
       </template>
     </DangerConfirmDialog>
     <StarRocksLayoutCopyDialog
-      v-if="!isCreateMode && databaseType === 'starrocks' && props.tableName"
+      v-if="!isCreateMode && (databaseType === 'starrocks' || databaseType === 'spark') && props.tableName"
+      :paimon="databaseType === 'spark'"
       v-model:open="starrocksLayoutCopyOpen"
       :connection-id="props.connectionId"
       :database="props.database"
@@ -8479,7 +8602,7 @@ watch(
       :server-version="connection?.database_info?.productVersion"
       :timeout-secs="queryTimeoutSecsForConnection(connection, settingsStore.editorSettings.globalQueryTimeoutSecs)"
       :authorize="authorizeStarRocksLayoutCopy"
-      @created="emit('saved', false)"
+      @created="(name, completed) => emit('saved', false, completed ? name : undefined, props.originTabId)"
     />
     <div class="flex shrink-0 items-center gap-2 rounded-md border bg-muted/20 px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]">
       <Database :class="[structureIconClass, 'text-muted-foreground']" />
@@ -8598,8 +8721,6 @@ watch(
         data-mysql-table-collation-select
       />
     </div>
-
-    <TablePhysicalOptionsEditor v-if="isCreateMode && databaseType === 'transwarp'" v-model="physicalOptions" :config="INCEPTOR_PHYSICAL_OPTIONS" :columns="columns.filter((column) => !column.markedForDrop && !!column.name.trim())" :disabled="saving" />
 
     <div v-if="supportsTableOwner" class="flex shrink-0 items-center gap-2">
       <label class="flex shrink-0 items-center gap-1 font-medium text-muted-foreground">
@@ -8792,7 +8913,7 @@ watch(
                 <TooltipContent side="bottom" class="font-mono font-medium" data-add-column-shortcut-content>Shift+Enter</TooltipContent>
               </Tooltip>
               <Button
-                v-if="activeTab === 'columns' && !isCreateMode && databaseType === 'starrocks'"
+                v-if="activeTab === 'columns' && !isCreateMode && (databaseType === 'starrocks' || databaseType === 'spark')"
                 variant="outline"
                 size="sm"
                 :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']"
@@ -8925,576 +9046,596 @@ watch(
             </div>
           </div>
 
-          <TabsContent v-if="tableMetadataCapabilities.columns" value="columns" class="col-start-1 row-start-2 m-0 min-h-0 flex-1 overflow-hidden p-0">
-            <CustomContextMenu :items="activeColumnContextMenuItems" @close="clearColumnContextMenuTarget" v-slot="columnContextMenuSlot">
-              <RecycleScroller
-                ref="columnsScrollerRef"
-                class="structure-column-virtual-scroller structure-table-scroller h-full overflow-auto outline-none"
-                :style="{
-                  '--structure-column-table-width': columnTableWidth + 'px',
-                  '--structure-column-row-height': structureColumnRowHeight + 'px',
-                }"
-                :items="columnVirtualRows"
-                :item-size="columnVirtualItemSize"
-                :min-item-size="structureColumnRowHeight"
-                size-field="size"
-                :buffer="STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX"
-                :prerender="STRUCTURE_COLUMN_VIRTUAL_PRERENDER_ROWS"
-                :emit-update="true"
-                :flow-mode="useColumnVirtualFlowMode"
-                :skip-hover="true"
-                key-field="id"
-                item-class="structure-column-virtual-row"
-                list-class="structure-column-virtual-list"
-                tabindex="-1"
-                @keydown="onColumnGridKeydown"
-                @paste="onColumnGridPaste"
-                @scroll.passive="onStructureContentScroll('columns', $event)"
-                @update="onColumnVirtualRowsUpdated"
-              >
-                <template #before>
-                  <table class="structure-column-virtual-header-table border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]">
-                    <colgroup>
-                      <col v-for="(width, index) in visibleColWidths" :key="index" :style="{ width: width + 'px' }" />
-                    </colgroup>
-                    <thead class="bg-background-solid">
-                      <tr>
-                        <th
-                          v-for="(columnLabel, i) in colLabels"
-                          :key="columnLabel.key"
-                          :class="[structureHeaderCellClass, 'bg-background-solid select-none', { 'text-center': columnLabel.key === 'primaryKey' || columnLabel.key === 'nullable' }]"
-                          :data-column-selected="columnLabel.key === 'actions' ? undefined : selectedStructureColumnKeys.has(columnLabel.key)"
-                          :style="{
-                            width: visibleColWidths[i] + 'px',
-                            minWidth: visibleColWidths[i] + 'px',
-                          }"
-                          @click="selectStructureColumnKey(columnLabel.key, $event)"
-                        >
-                          <template v-if="columnLabel.key === 'actions'">
-                            <div class="flex min-w-0 items-center">
-                              <span class="shrink-0 border-r pr-0.5 text-center text-muted-foreground" :style="{ width: columnOrdinalIndicatorWidth + 'px' }">#</span>
-                              <span class="min-w-0 flex-1 pl-0.5 text-center">{{ columnLabel.label }}</span>
-                            </div>
-                          </template>
-                          <template v-else>{{ columnLabel.label }}</template>
-                          <div
-                            v-if="columnLabel.key !== 'actions' && i < colLabels.length - 1"
-                            class="absolute right-0 top-0 z-20 h-full w-1 cursor-col-resize hover:bg-primary/30"
-                            :class="colResizing?.col === columnWidthIndex(i) ? 'bg-primary/30' : ''"
-                            @mousedown="onColResize($event, i)"
-                            @click.stop
-                          />
-                        </th>
-                      </tr>
-                    </thead>
-                  </table>
-                </template>
-                <template #default="{ item: { column, index, size }, active }">
-                  <table class="structure-column-virtual-row-table border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ height: (size || structureColumnRowHeight) + 'px' }">
-                    <colgroup>
-                      <col v-for="(width, columnIndex) in visibleColWidths" :key="columnIndex" :style="{ width: width + 'px' }" />
-                    </colgroup>
-                    <tbody class="structure-edit-grid">
-                      <tr
-                        :class="[columnRowClass(column, index), { 'structure-column-search-current': columnContextMenuSlot.isOpen && columnContextMenuTarget?.id === column.id && !column.markedForDrop && !selectedColumnIds.has(column.id) }]"
-                        :data-new-column-row="!column.original ? 'true' : undefined"
-                        :data-column-row-index="index"
-                        :data-column-id="column.id"
-                        :data-column-row-active="active ? 'true' : 'false'"
-                        :style="{ height: (size || structureColumnRowHeight) + 'px' }"
-                        @mousedown="onColumnRowMouseDown($event)"
-                        @click="onColumnRowClick(column, $event)"
-                        @focusin="onColumnRowActivate(column)"
-                        @contextmenu="openColumnContextMenu($event, column, columnContextMenuSlot.onContextMenu)"
-                        @dragover="onColumnDragOver(index, $event)"
-                        @drop="onColumnDrop(index, $event)"
-                      >
-                        <td :class="[structureCellClass, structureColumnSelectionClass('actions')]">
-                          <div class="flex min-w-0 items-center">
-                            <div class="flex shrink-0 items-center justify-center gap-1 border-r pr-0.5 text-muted-foreground" :style="{ width: columnOrdinalIndicatorWidth + 'px' }">
-                              <span class="tabular-nums">{{ index + 1 }}</span>
-                              <KeyRound v-for="indicator in columnIndexIndicators(column)" :key="indicator.kind" :class="[structureIconClass, indexIconClass(indicator.kind), 'shrink-0']" :title="indicator.title" :aria-label="indicator.title" :data-index-kind="indicator.kind" />
-                            </div>
-                            <div class="flex min-w-0 items-center gap-0.5 pl-0.5">
-                              <Button
-                                v-if="canShowColumnDragControls"
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                :class="[structureActionButtonClass, canDragColumn(index) ? 'cursor-grab active:cursor-grabbing' : 'cursor-not-allowed', hasLocalColumnOrderChange ? 'border-primary/30 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary' : '']"
-                                :disabled="!canDragColumn(index)"
-                                :title="t('structureEditor.dragColumn')"
-                                :aria-label="t('structureEditor.dragColumn')"
-                                :draggable="canDragColumn(index)"
-                                @pointerdown="onColumnDragPointerDown(index, $event)"
-                                @dragstart="onColumnDragStart(index, $event)"
-                                @dragend="onColumnDragEnd"
-                              >
-                                <ListChevronsUpDown :class="structureIconClass" />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                :class="structureActionButtonClass"
-                                :disabled="!canAddColumn || column.markedForDrop"
-                                :aria-label="t('structureEditor.copyColumn')"
-                                aria-keyshortcuts="Control+D Meta+D"
-                                :title="t('structureEditor.copyColumn') + ' ⌘/Ctrl+D'"
-                                data-copy-column-shortcut-button
-                                @click.stop="copyColumn(column)"
-                              >
-                                <Copy :class="structureIconClass" />
-                              </Button>
-                              <Button
-                                v-if="column.original"
-                                variant="ghost"
-                                size="icon"
-                                :class="structureActionButtonClass"
-                                :disabled="!canDropColumn(column)"
-                                :aria-label="column.markedForDrop ? t('structureEditor.restore') : t('structureEditor.drop')"
-                                :aria-keyshortcuts="column.markedForDrop ? undefined : 'Control+Delete Meta+Delete'"
-                                :title="deleteColumnActionLabel(column) + (column.markedForDrop ? '' : ' ⌘/Ctrl+Del')"
-                                data-delete-column-shortcut-button
-                                @click.stop="toggleDropColumn(column)"
-                              >
-                                <RefreshCw v-if="column.markedForDrop" :class="structureIconClass" />
-                                <Trash2 v-else :class="structureIconClass" />
-                              </Button>
-                              <Button
-                                v-else
-                                variant="ghost"
-                                size="icon"
-                                :class="structureActionButtonClass"
-                                :aria-label="t('structureEditor.remove')"
-                                aria-keyshortcuts="Control+Delete Meta+Delete"
-                                :title="t('structureEditor.remove') + ' ⌘/Ctrl+Del'"
-                                data-delete-column-shortcut-button
-                                @click.stop="removeNewColumn(column)"
-                              >
-                                <X :class="structureIconClass" />
-                              </Button>
-                            </div>
-                          </div>
-                        </td>
-                        <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[column.name, columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
-                          <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @blur="commitColumnNameInput(column)" />
-                        </td>
-                        <td :class="[structureCellClass, 'structure-column-data-type', structureDataTypeToneClass(column.dataType), structureColumnSelectionClass('type')]" :title="gaussdbMDataTypeDisplayName(column.dataType) || undefined">
-                          <SearchableSelect
-                            v-if="!isColumnTypeDisabled(column)"
-                            :model-value="dataTypeBaseInputValue(databaseType, column.dataType)"
-                            :options="dataTypeOptions"
-                            :placeholder="t('structureEditor.typePlaceholder')"
-                            :search-placeholder="t('structureEditor.typePlaceholder')"
-                            :empty-text="t('structureEditor.noMatchingType')"
-                            :loading-text="t('common.loading')"
-                            :allow-custom="true"
-                            :option-tooltip="dataTypeTooltip"
-                            :display-name="gaussdbMDataTypeDisplayName"
-                            :trigger-class="[structureControlClass, 'w-full']"
-                            :content-style="structureDensityStyle"
-                            item-class="text-[length:var(--structure-font-size)]"
-                            @update:model-value="(v: string) => updateColumnDataType(column, v)"
+          <TabsContent v-if="tableMetadataCapabilities.columns" value="columns" class="col-start-1 row-start-2 m-0 min-h-0 flex-1 overflow-hidden p-0 data-[state=active]:flex data-[state=active]:flex-col">
+            <div class="min-h-0 flex-1">
+              <CustomContextMenu :items="activeColumnContextMenuItems" @close="clearColumnContextMenuTarget" v-slot="columnContextMenuSlot">
+                <RecycleScroller
+                  ref="columnsScrollerRef"
+                  class="structure-column-virtual-scroller structure-table-scroller h-full overflow-auto outline-none"
+                  :style="{
+                    '--structure-column-table-width': columnTableWidth + 'px',
+                    '--structure-column-row-height': structureColumnRowHeight + 'px',
+                  }"
+                  :items="columnVirtualRows"
+                  :item-size="columnVirtualItemSize"
+                  :min-item-size="structureColumnRowHeight"
+                  size-field="size"
+                  :buffer="STRUCTURE_COLUMN_VIRTUAL_BUFFER_PX"
+                  :prerender="STRUCTURE_COLUMN_VIRTUAL_PRERENDER_ROWS"
+                  :emit-update="true"
+                  :flow-mode="useColumnVirtualFlowMode"
+                  :skip-hover="true"
+                  key-field="id"
+                  item-class="structure-column-virtual-row"
+                  list-class="structure-column-virtual-list"
+                  tabindex="-1"
+                  @keydown="onColumnGridKeydown"
+                  @paste="onColumnGridPaste"
+                  @scroll.passive="onStructureContentScroll('columns', $event)"
+                  @update="onColumnVirtualRowsUpdated"
+                >
+                  <template #before>
+                    <table class="structure-column-virtual-header-table border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]">
+                      <colgroup>
+                        <col v-for="(width, index) in visibleColWidths" :key="index" :style="{ width: width + 'px' }" />
+                      </colgroup>
+                      <thead class="bg-background-solid">
+                        <tr>
+                          <th
+                            v-for="(columnLabel, i) in colLabels"
+                            :key="columnLabel.key"
+                            :class="[structureHeaderCellClass, 'bg-background-solid select-none', { 'text-center': columnLabel.key === 'primaryKey' || columnLabel.key === 'nullable' }]"
+                            :data-column-selected="columnLabel.key === 'actions' ? undefined : selectedStructureColumnKeys.has(columnLabel.key)"
+                            :style="{
+                              width: visibleColWidths[i] + 'px',
+                              minWidth: visibleColWidths[i] + 'px',
+                            }"
+                            @click="selectStructureColumnKey(columnLabel.key, $event)"
                           >
-                            <template #option-label="{ option, label }">
-                              <span :class="['structure-data-type-option block truncate', structureDataTypeToneClass(option)]">{{ label }}</span>
+                            <template v-if="columnLabel.key === 'actions'">
+                              <div class="flex min-w-0 items-center">
+                                <span class="shrink-0 border-r pr-0.5 text-center text-muted-foreground" :style="{ width: columnOrdinalIndicatorWidth + 'px' }">#</span>
+                                <span class="min-w-0 flex-1 pl-0.5 text-center">{{ columnLabel.label }}</span>
+                              </div>
                             </template>
-                            <template #custom-option-label="{ value }">
-                              <span :class="['structure-data-type-option block truncate', structureDataTypeToneClass(value)]">{{ value }}</span>
-                            </template>
-                          </SearchableSelect>
-                          <Input v-else :model-value="gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType))" :class="[structureControlClass, 'w-full']" disabled />
-                        </td>
-                        <td v-if="columnEditorControls.length" :class="[structureCellClass, structureColumnSelectionClass('length')]" :title="structureColumnClipboardValue(column, 'length') || undefined">
-                          <Popover v-if="isMysqlEnumDataType(databaseType, column.dataType)">
-                            <PopoverTrigger as-child>
-                              <Button variant="outline" size="sm" :class="[structureControlClass, 'w-full justify-between px-2']" :disabled="isColumnTypeDisabled(column)">
-                                <span>{{ t("structureEditor.enumValueCount", { count: column.enumValues?.length ?? 0 }) }}</span>
-                                <ListChevronsUpDown :class="structureIconClass" />
-                              </Button>
-                            </PopoverTrigger>
-                            <PopoverContent class="w-80 p-3" align="start">
-                              <div class="mb-2 flex items-center justify-between gap-2">
-                                <span class="text-sm font-medium">{{ t("structureEditor.enumValues") }}</span>
-                                <Button variant="outline" size="sm" class="h-7 px-2" @click="addMysqlEnumValue(column)">
-                                  <Plus class="mr-1 h-3.5 w-3.5" />
-                                  {{ t("structureEditor.addEnumValue") }}
+                            <template v-else>{{ columnLabel.label }}</template>
+                            <div
+                              v-if="columnLabel.key !== 'actions' && i < colLabels.length - 1"
+                              class="absolute right-0 top-0 z-20 h-full w-1 cursor-col-resize hover:bg-primary/30"
+                              :class="colResizing?.col === columnWidthIndex(i) ? 'bg-primary/30' : ''"
+                              @mousedown="onColResize($event, i)"
+                              @click.stop
+                            />
+                          </th>
+                        </tr>
+                      </thead>
+                    </table>
+                  </template>
+                  <template #default="{ item: { column, index, size }, active }">
+                    <table class="structure-column-virtual-row-table border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ height: (size || structureColumnRowHeight) + 'px' }">
+                      <colgroup>
+                        <col v-for="(width, columnIndex) in visibleColWidths" :key="columnIndex" :style="{ width: width + 'px' }" />
+                      </colgroup>
+                      <tbody class="structure-edit-grid">
+                        <tr
+                          :class="[columnRowClass(column, index), { 'structure-column-search-current': columnContextMenuSlot.isOpen && columnContextMenuTarget?.id === column.id && !column.markedForDrop && !selectedColumnIds.has(column.id) }]"
+                          :data-new-column-row="!column.original ? 'true' : undefined"
+                          :data-column-row-index="index"
+                          :data-column-id="column.id"
+                          :data-column-row-active="active ? 'true' : 'false'"
+                          :style="{ height: (size || structureColumnRowHeight) + 'px' }"
+                          @mousedown="onColumnRowMouseDown($event)"
+                          @click="onColumnRowClick(column, $event)"
+                          @focusin="onColumnRowActivate(column)"
+                          @contextmenu="openColumnContextMenu($event, column, columnContextMenuSlot.onContextMenu)"
+                          @dragover="onColumnDragOver(index, $event)"
+                          @drop="onColumnDrop(index, $event)"
+                        >
+                          <td :class="[structureCellClass, structureColumnSelectionClass('actions')]">
+                            <div class="flex min-w-0 items-center">
+                              <div class="flex shrink-0 items-center justify-center gap-1 border-r pr-0.5 text-muted-foreground" :style="{ width: columnOrdinalIndicatorWidth + 'px' }">
+                                <span class="tabular-nums">{{ index + 1 }}</span>
+                                <KeyRound v-for="indicator in columnIndexIndicators(column)" :key="indicator.kind" :class="[structureIconClass, indexIconClass(indicator.kind), 'shrink-0']" :title="indicator.title" :aria-label="indicator.title" :data-index-kind="indicator.kind" />
+                              </div>
+                              <div class="flex min-w-0 items-center gap-0.5 pl-0.5">
+                                <Button
+                                  v-if="canShowColumnDragControls"
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  :class="[structureActionButtonClass, canDragColumn(index) ? 'cursor-grab active:cursor-grabbing' : 'cursor-not-allowed', hasLocalColumnOrderChange ? 'border-primary/30 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary' : '']"
+                                  :disabled="!canDragColumn(index)"
+                                  :title="t('structureEditor.dragColumn')"
+                                  :aria-label="t('structureEditor.dragColumn')"
+                                  :draggable="canDragColumn(index)"
+                                  @pointerdown="onColumnDragPointerDown(index, $event)"
+                                  @dragstart="onColumnDragStart(index, $event)"
+                                  @dragend="onColumnDragEnd"
+                                >
+                                  <ListChevronsUpDown :class="structureIconClass" />
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="icon"
+                                  :class="structureActionButtonClass"
+                                  :disabled="!canAddColumn || column.markedForDrop"
+                                  :aria-label="t('structureEditor.copyColumn')"
+                                  aria-keyshortcuts="Control+D Meta+D"
+                                  :title="t('structureEditor.copyColumn') + ' ⌘/Ctrl+D'"
+                                  data-copy-column-shortcut-button
+                                  @click.stop="copyColumn(column)"
+                                >
+                                  <Copy :class="structureIconClass" />
+                                </Button>
+                                <Button
+                                  v-if="column.original"
+                                  variant="ghost"
+                                  size="icon"
+                                  :class="structureActionButtonClass"
+                                  :disabled="!canDropColumn(column)"
+                                  :aria-label="column.markedForDrop ? t('structureEditor.restore') : t('structureEditor.drop')"
+                                  :aria-keyshortcuts="column.markedForDrop ? undefined : 'Control+Delete Meta+Delete'"
+                                  :title="deleteColumnActionLabel(column) + (column.markedForDrop ? '' : ' ⌘/Ctrl+Del')"
+                                  data-delete-column-shortcut-button
+                                  @click.stop="toggleDropColumn(column)"
+                                >
+                                  <RefreshCw v-if="column.markedForDrop" :class="structureIconClass" />
+                                  <Trash2 v-else :class="structureIconClass" />
+                                </Button>
+                                <Button
+                                  v-else
+                                  variant="ghost"
+                                  size="icon"
+                                  :class="structureActionButtonClass"
+                                  :aria-label="t('structureEditor.remove')"
+                                  aria-keyshortcuts="Control+Delete Meta+Delete"
+                                  :title="t('structureEditor.remove') + ' ⌘/Ctrl+Del'"
+                                  data-delete-column-shortcut-button
+                                  @click.stop="removeNewColumn(column)"
+                                >
+                                  <X :class="structureIconClass" />
                                 </Button>
                               </div>
-                              <div class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
-                                <div v-for="(value, valueIndex) in column.enumValues" :key="valueIndex" class="flex items-center gap-1.5">
-                                  <Input :model-value="value" :class="structureControlClass" :placeholder="t('structureEditor.enumValuePlaceholder')" @update:model-value="updateMysqlEnumValue(column, Number(valueIndex), $event)" />
-                                  <Button variant="ghost" size="icon" class="h-8 w-8 shrink-0" :disabled="(column.enumValues?.length ?? 0) <= 1" :title="t('structureEditor.removeEnumValue')" @click="removeMysqlEnumValue(column, Number(valueIndex))">
-                                    <Trash2 class="h-3.5 w-3.5" />
-                                  </Button>
-                                </div>
-                              </div>
-                            </PopoverContent>
-                          </Popover>
-                          <div v-else-if="isPostgresGeometryDataType(databaseType, column.dataType)" class="flex min-w-0 flex-col gap-0.5">
-                            <div class="flex min-w-0 items-center gap-1" :title="t('structureEditor.geometrySridHint')">
-                              <SearchableSelect
-                                :model-value="postgresGeometryTypeValue(column.dataType)"
-                                :options="[...POSTGRES_GEOMETRY_TYPES]"
-                                :allow-custom="true"
-                                :clearable="true"
-                                :placeholder="t('structureEditor.geometryTypePlaceholder')"
-                                :search-placeholder="t('structureEditor.geometryTypePlaceholder')"
-                                :empty-text="t('structureEditor.noMatchingType')"
-                                :trigger-class="[structureControlClass, 'min-w-0 flex-1']"
-                                :disabled="isColumnTypeDisabled(column)"
-                                @update:model-value="(v: string) => updatePostgresGeometryColumn(column, v, postgresGeometrySridValue(column.dataType))"
-                              />
-                              <Input
-                                :model-value="postgresGeometrySridValue(column.dataType)"
-                                :class="[structureControlClass, 'w-20 shrink-0']"
-                                type="number"
-                                min="0"
-                                max="999999"
-                                :placeholder="t('structureEditor.sridPlaceholder')"
-                                :disabled="isColumnTypeDisabled(column)"
-                                @update:model-value="(v: string | number) => updatePostgresGeometryColumn(column, postgresGeometryTypeValue(column.dataType), String(v))"
-                              />
                             </div>
-                            <!-- The virtual row reserves exactly one line for this hint, so it must not wrap (#13835). -->
-                            <p v-if="!postgresGeometryTypeValue(column.dataType) && postgresGeometrySridValue(column.dataType)" class="truncate text-[length:var(--structure-font-size)] text-muted-foreground leading-tight" :title="t('structureEditor.geometryEmptyTypeHint')">
-                              {{ t("structureEditor.geometryEmptyTypeHint") }}
-                            </p>
-                          </div>
-                          <div v-else class="flex min-w-0 items-center gap-1">
-                            <Input :model-value="dataTypeLengthInputValue(databaseType, column.dataType)" :class="[structureControlClass, 'min-w-0 flex-1']" :disabled="isColumnLengthDisabled(column)" @update:model-value="updateColumnDataTypeLength(column, $event)" />
-                            <Select v-if="columnLengthUnitOptions(column).length" :model-value="dataTypeLengthUnitValue(databaseType, column.dataType) || '__default'" :disabled="isColumnLengthUnitDisabled(column)" @update:model-value="updateColumnDataTypeLengthUnit(column, $event)">
-                              <SelectTrigger :aria-label="t('structureEditor.lengthUnit')" :title="t('structureEditor.lengthUnit')" size="sm" :class="[structureControlClass, 'w-16 shrink-0']">
-                                <SelectValue :placeholder="t('structureEditor.unitPlaceholder')" />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="__default">{{ t("structureEditor.defaultAction") }}</SelectItem>
-                                <SelectItem v-for="unit in columnLengthUnitOptions(column)" :key="unit" :value="unit">{{ unit }}</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        </td>
-                        <td v-if="columnEditorControls.nullable" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('nullable')]">
-                          <input v-model="column.isNullable" type="checkbox" :class="structureCheckboxClass" :disabled="isColumnNullableDisabled(column)" :aria-label="t('structureEditor.nullable')" />
-                        </td>
-                        <td v-if="columnEditorControls.primaryKey" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('primaryKey')]">
-                          <input
-                            v-model="column.isPrimaryKey"
-                            type="checkbox"
-                            :class="structureCheckboxClass"
-                            :disabled="isPrimaryKeyDisabled(column)"
-                            :aria-label="t('structureEditor.primaryKey')"
-                            @change="
-                              () => {
-                                if (column.isPrimaryKey) column.isNullable = false;
-                              }
-                            "
-                          />
-                        </td>
-                        <td v-if="columnEditorControls.defaultValue" :class="[structureCellClass, 'structure-column-default-value', structureDefaultValueToneClass(column.defaultValue, column.dataType), structureColumnSelectionClass('defaultValue')]" :title="column.defaultValue || undefined">
-                          <div class="flex min-w-0 items-center gap-1">
-                            <Input v-model="column.defaultValue" :class="[structureControlClass, 'flex-1']" :disabled="isColumnDefaultDisabled(column)" />
-                            <DropdownMenu>
-                              <DropdownMenuTrigger as-child>
-                                <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnDefaultDisabled(column)" :aria-label="t('structureEditor.defaultValuePresets')" :title="t('structureEditor.defaultValuePresets')">
-                                  <ChevronDown :class="structureIconClass" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" class="max-h-56 w-max min-w-36 max-w-[calc(100vw-1rem)] overflow-y-auto" :style="structureDensityStyle">
-                                <DropdownMenuItem v-for="preset in columnDefaultValuePresets(column)" :key="preset.value" @click="column.defaultValue = preset.value">
-                                  <code :class="['structure-data-type-option block truncate [font-family:inherit] text-[length:var(--structure-font-size)]', structureDefaultValueToneClass(preset.value, preset.dataType)]">{{ preset.label }}</code>
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </div>
-                        </td>
-                        <td v-if="columnEditorControls.comment" :class="[structureCellClass, structureColumnSelectionClass('comment')]" :title="column.comment || undefined">
-                          <div class="flex min-w-0 items-center gap-1">
-                            <Input v-model="column.comment" :class="[structureControlClass, 'flex-1', columnSearchFieldClass(column, column.comment)]" :disabled="isColumnCommentDisabled(column)" />
-                            <Popover>
+                          </td>
+                          <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[displayColumnNameWithInvisibleCharacters(column.name), columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
+                            <div class="flex min-w-0 items-center gap-1">
+                              <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @blur="commitColumnNameInput(column)" />
+                              <span
+                                v-if="displayColumnNameWithInvisibleCharacters(column.name) !== column.name"
+                                class="inline-flex shrink-0 cursor-help text-warning"
+                                role="img"
+                                :aria-label="t('structureEditor.columnName') + ' ' + displayColumnNameWithInvisibleCharacters(column.name)"
+                                :title="displayColumnNameWithInvisibleCharacters(column.name)"
+                                data-column-name-invisible-characters
+                              >
+                                <AlertTriangle :class="structureIconClass" aria-hidden="true" />
+                              </span>
+                            </div>
+                          </td>
+                          <td :class="[structureCellClass, 'structure-column-data-type', structureDataTypeToneClass(column.dataType), structureColumnSelectionClass('type')]" :title="gaussdbMDataTypeDisplayName(column.dataType) || undefined">
+                            <SearchableSelect
+                              v-if="!isColumnTypeDisabled(column)"
+                              :model-value="dataTypeBaseInputValue(databaseType, column.dataType)"
+                              :options="dataTypeOptions"
+                              :placeholder="t('structureEditor.typePlaceholder')"
+                              :search-placeholder="t('structureEditor.typePlaceholder')"
+                              :empty-text="t('structureEditor.noMatchingType')"
+                              :loading-text="t('common.loading')"
+                              :allow-custom="true"
+                              :option-tooltip="dataTypeTooltip"
+                              :display-name="gaussdbMDataTypeDisplayName"
+                              :trigger-class="[structureControlClass, 'w-full']"
+                              :content-style="structureDensityStyle"
+                              item-class="text-[length:var(--structure-font-size)]"
+                              @update:model-value="(v: string) => updateColumnDataType(column, v)"
+                            >
+                              <template #option-label="{ option, label }">
+                                <span :class="['structure-data-type-option block truncate', structureDataTypeToneClass(option)]">{{ label }}</span>
+                              </template>
+                              <template #custom-option-label="{ value }">
+                                <span :class="['structure-data-type-option block truncate', structureDataTypeToneClass(value)]">{{ value }}</span>
+                              </template>
+                            </SearchableSelect>
+                            <Input v-else :model-value="gaussdbMDataTypeDisplayName(dataTypeBaseInputValue(databaseType, column.dataType))" :class="[structureControlClass, 'w-full']" disabled />
+                          </td>
+                          <td v-if="columnEditorControls.length" :class="[structureCellClass, structureColumnSelectionClass('length')]" :title="structureColumnClipboardValue(column, 'length') || undefined">
+                            <Popover v-if="isMysqlEnumDataType(databaseType, column.dataType)">
                               <PopoverTrigger as-child>
-                                <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnCommentDisabled(column)" :aria-label="t('structureEditor.editComment')" :title="t('structureEditor.editComment')">
-                                  <Maximize2 :class="structureIconClass" />
+                                <Button variant="outline" size="sm" :class="[structureControlClass, 'w-full justify-between px-2']" :disabled="isColumnTypeDisabled(column)">
+                                  <span>{{ t("structureEditor.enumValueCount", { count: column.enumValues?.length ?? 0 }) }}</span>
+                                  <ListChevronsUpDown :class="structureIconClass" />
                                 </Button>
                               </PopoverTrigger>
-                              <PopoverContent align="end" class="w-[420px] p-2.5">
+                              <PopoverContent class="w-80 p-3" align="start">
                                 <div class="mb-2 flex items-center justify-between gap-2">
-                                  <span class="min-w-0 truncate text-xs font-medium">
-                                    {{ t("structureEditor.editComment") }}
-                                  </span>
-                                  <span class="max-w-44 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground">
-                                    {{ column.name || t("structureEditor.columnName") }}
-                                  </span>
+                                  <span class="text-sm font-medium">{{ t("structureEditor.enumValues") }}</span>
+                                  <Button variant="outline" size="sm" class="h-7 px-2" @click="addMysqlEnumValue(column)">
+                                    <Plus class="mr-1 h-3.5 w-3.5" />
+                                    {{ t("structureEditor.addEnumValue") }}
+                                  </Button>
                                 </div>
-                                <textarea
-                                  v-model="column.comment"
-                                  class="min-h-36 w-full resize-y rounded-[6px] border bg-background px-[var(--structure-control-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] leading-5 outline-none focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
-                                  :placeholder="t('structureEditor.commentPlaceholder')"
-                                  :disabled="isColumnCommentDisabled(column)"
-                                />
+                                <div class="max-h-64 space-y-1.5 overflow-y-auto pr-1">
+                                  <div v-for="(value, valueIndex) in column.enumValues" :key="valueIndex" class="flex items-center gap-1.5">
+                                    <Input :model-value="value" :class="structureControlClass" :placeholder="t('structureEditor.enumValuePlaceholder')" @update:model-value="updateMysqlEnumValue(column, Number(valueIndex), $event)" />
+                                    <Button variant="ghost" size="icon" class="h-8 w-8 shrink-0" :disabled="(column.enumValues?.length ?? 0) <= 1" :title="t('structureEditor.removeEnumValue')" @click="removeMysqlEnumValue(column, Number(valueIndex))">
+                                      <Trash2 class="h-3.5 w-3.5" />
+                                    </Button>
+                                  </div>
+                                </div>
                               </PopoverContent>
                             </Popover>
-                          </div>
-                        </td>
-                        <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('characterSet')]" :title="columnCharset(column) || undefined">
-                          <SearchableSelect
-                            :model-value="columnCharset(column)"
-                            :options="mysqlCharsetOptions"
-                            :placeholder="t('structureEditor.charsetPlaceholder')"
-                            :search-placeholder="t('structureEditor.charsetPlaceholder')"
-                            :empty-text="t('structureEditor.noMatchingType')"
-                            :allow-custom="true"
-                            :disabled="isColumnCharsetDisabled(column)"
-                            :trigger-class="[structureMonoControlClass, 'w-full']"
-                            @update:model-value="(v: string) => onCharsetChange(column, v)"
-                          />
-                        </td>
-                        <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('collation')]" :title="columnCollation(column) || undefined">
-                          <SearchableSelect
-                            :model-value="columnCollation(column)"
-                            :options="collationOptionsForCharset(columnCharset(column))"
-                            :placeholder="t('structureEditor.collationPlaceholder')"
-                            :search-placeholder="t('structureEditor.collationPlaceholder')"
-                            :empty-text="t('structureEditor.noMatchingType')"
-                            :allow-custom="true"
-                            :disabled="isColumnCharsetDisabled(column)"
-                            :trigger-class="[structureMonoControlClass, 'w-full']"
-                            @update:model-value="(v: string) => (column.collation = v)"
-                          />
-                        </td>
-                        <td v-if="showExtendedProperties" :class="[structureCellClass, structureColumnSelectionClass('extendedProperties')]">
-                          <div :class="structurePropertyListClass" data-structure-extended-properties>
-                            <!-- Manticore Search: character data type properties -->
-                            <template v-if="databaseType === 'manticoresearch'">
-                              <template v-if="isManticoreTextColumn(column)">
-                                <label :class="structurePropertyLabelClass" title="indexed">
-                                  <input :checked="!!column.extra.manticoreIndexed" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isManticoreColumnPropertyDisabled(column)" @change="column.extra.manticoreIndexed = ($event.target as HTMLInputElement).checked" />
-                                  <span class="min-w-0 truncate">indexed</span>
-                                </label>
-                                <label :class="structurePropertyLabelClass" title="stored">
-                                  <input :checked="!!column.extra.manticoreStored" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isManticoreColumnPropertyDisabled(column)" @change="column.extra.manticoreStored = ($event.target as HTMLInputElement).checked" />
-                                  <span class="min-w-0 truncate">stored</span>
-                                </label>
-                                <label :class="structurePropertyLabelClass" title="attribute">
-                                  <input :checked="!!column.extra.manticoreAttribute" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isManticoreColumnPropertyDisabled(column)" @change="column.extra.manticoreAttribute = ($event.target as HTMLInputElement).checked" />
-                                  <span class="min-w-0 truncate">attribute</span>
-                                </label>
-                              </template>
-                              <template v-else-if="isManticoreJsonColumn(column)">
-                                <label :class="structurePropertyLabelClass" title="secondary_index">
-                                  <input
-                                    :checked="!!column.extra.manticoreSecondaryIndex"
-                                    type="checkbox"
-                                    :class="[structureCheckboxClass, 'shrink-0']"
-                                    :disabled="isManticoreColumnPropertyDisabled(column)"
-                                    @change="column.extra.manticoreSecondaryIndex = ($event.target as HTMLInputElement).checked"
-                                  />
-                                  <span class="min-w-0 truncate">secondary_index</span>
-                                </label>
-                              </template>
-                            </template>
-                            <!-- MySQL: AUTO_INCREMENT + ON UPDATE CURRENT_TIMESTAMP -->
-                            <template v-else-if="structureDialect === 'sqlite'">
-                              <label :class="[structurePropertyLabelClass, 'shrink-0 pr-1']" :title="t('structureEditor.autoIncrement')">
-                                <input :checked="isSqliteAutoIncrement(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditSqliteAutoIncrement(column)" @change="setSqliteAutoIncrement(column, ($event.target as HTMLInputElement).checked)" />
-                                <span>{{ t("structureEditor.autoIncrement") }}</span>
-                              </label>
-                            </template>
-                            <template v-else-if="structureDialect === 'mysql'">
-                              <label :class="[structurePropertyLabelClass, 'shrink-0 pr-1']" :title="t('structureEditor.virtual')">
-                                <input :checked="isMysqlGeneratedChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" @change="setMysqlGenerated(column, ($event.target as HTMLInputElement).checked)" />
-                                <span>{{ t("structureEditor.virtual") }}</span>
-                              </label>
-                              <Popover v-if="isMysqlGeneratedChecked(column)">
-                                <PopoverTrigger as-child>
-                                  <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'mr-1 shrink-0']" :title="t('structureEditor.generatedExpression')" :aria-label="t('structureEditor.generatedExpression')" data-mysql-generated-expression-trigger>
-                                    <SquareFunction :class="structureIconClass" />
-                                  </Button>
-                                </PopoverTrigger>
-                                <PopoverContent align="start" class="w-96 space-y-2 p-3">
-                                  <label class="block text-xs font-medium text-foreground">{{ t("structureEditor.generatedExpression") }}</label>
-                                  <Input
-                                    :model-value="column.extra.generated?.expression ?? ''"
-                                    class="w-full font-mono"
-                                    :placeholder="t('structureEditor.generatedExpressionPlaceholder')"
-                                    data-mysql-generated-expression
-                                    :aria-label="t('structureEditor.generatedExpression')"
-                                    @update:model-value="(v) => updateMysqlGeneratedExpression(column, String(v ?? ''))"
-                                  />
-                                  <p v-if="!isMysqlGeneratedActive(column)" class="text-xs text-destructive">{{ t("structureEditor.generatedExpressionEmptyHint") }}</p>
-                                  <div class="flex items-center gap-2">
-                                    <label class="text-xs text-muted-foreground">{{ t("structureEditor.generatedStorage") }}</label>
-                                    <Select :model-value="column.extra.generated?.storage ?? 'VIRTUAL'" @update:model-value="(v) => updateMysqlGeneratedStorage(column, String(v ?? 'VIRTUAL'))">
-                                      <SelectTrigger class="h-[var(--structure-control-height)] w-28 rounded-[6px] px-[var(--structure-control-px)] text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25">
-                                        <SelectValue />
-                                      </SelectTrigger>
-                                      <SelectContent>
-                                        <SelectItem value="VIRTUAL">{{ t("structureEditor.generatedStorageVirtual") }}</SelectItem>
-                                        <SelectItem value="STORED">{{ t("structureEditor.generatedStorageStored") }}</SelectItem>
-                                      </SelectContent>
-                                    </Select>
-                                  </div>
-                                  <p class="text-xs leading-5 text-muted-foreground">{{ t("structureEditor.generatedExpressionHint") }}</p>
-                                </PopoverContent>
-                              </Popover>
-                              <label :class="[structurePropertyLabelClass, 'shrink-0 pr-1']" :title="t('structureEditor.autoIncrement')">
-                                <input :checked="column.extra.autoIncrement" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isMysqlGeneratedActive(column)" @change="setMysqlAutoIncrement(column, ($event.target as HTMLInputElement).checked)" />
-                                <span>{{ t("structureEditor.autoIncrement") }}</span>
-                              </label>
-                              <Popover v-if="isMysqlAutoIncrementCounterColumn(column)">
-                                <PopoverTrigger as-child>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    :class="[structureIconButtonClass, 'mr-1 shrink-0']"
-                                    :title="t(isCreateMode ? 'structureEditor.editMysqlAutoIncrementStartValue' : 'structureEditor.editMysqlAutoIncrementValue', { value: mysqlAutoIncrementValue || '—' })"
-                                    :aria-label="t(isCreateMode ? 'structureEditor.editMysqlAutoIncrementStartValue' : 'structureEditor.editMysqlAutoIncrementValue', { value: mysqlAutoIncrementValue || '—' })"
-                                    data-mysql-auto-increment-editor-trigger
-                                  >
-                                    <Loader2 v-if="mysqlAutoIncrementLoading" :class="[structureIconClass, 'animate-spin text-muted-foreground']" />
-                                    <AlertTriangle v-else-if="mysqlAutoIncrementLoadError" :class="[structureIconClass, 'text-destructive']" />
-                                    <Pencil v-else :class="structureIconClass" />
-                                  </Button>
-                                </PopoverTrigger>
-                                <PopoverContent align="start" class="w-80 space-y-2 p-3">
-                                  <label class="block text-xs font-medium text-foreground">{{ t(isCreateMode ? "structureEditor.mysqlAutoIncrementStartValue" : "structureEditor.mysqlAutoIncrementNextValue") }}</label>
-                                  <Input
-                                    :model-value="mysqlAutoIncrementValue"
-                                    inputmode="numeric"
-                                    pattern="[0-9]*"
-                                    autocomplete="off"
-                                    data-mysql-auto-increment-counter
-                                    :aria-label="t(isCreateMode ? 'structureEditor.mysqlAutoIncrementStartValue' : 'structureEditor.mysqlAutoIncrementNextValue')"
-                                    :placeholder="isCreateMode ? '1' : mysqlAutoIncrementLoading ? t('common.loading') : '—'"
-                                    :title="mysqlAutoIncrementLoadError || undefined"
-                                    class="w-full font-mono"
-                                    :disabled="(!isCreateMode && (mysqlAutoIncrementLoading || !!mysqlAutoIncrementLoadError || originalMysqlAutoIncrementValue === undefined)) || saving"
-                                    @input.capture="onMysqlAutoIncrementInput"
-                                  />
-                                  <p v-if="mysqlAutoIncrementLoadError" class="text-xs text-destructive">{{ mysqlAutoIncrementLoadError }}</p>
-                                  <p class="text-xs leading-5 text-muted-foreground">{{ t(isCreateMode ? "structureEditor.mysqlAutoIncrementStartHint" : "contextMenu.mysqlAutoIncrementNonemptyHint") }}</p>
-                                </PopoverContent>
-                              </Popover>
-                              <label :class="[structurePropertyLabelClass, 'shrink-0']" :title="t('structureEditor.onUpdateCurrentTimestamp')">
-                                <input v-model="column.extra.onUpdateCurrentTimestamp" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isMysqlGeneratedActive(column)" />
-                                <span>{{ t("structureEditor.onUpdateCurrentTimestamp") }}</span>
-                              </label>
-                            </template>
-                            <!-- Dameng: IDENTITY -->
-                            <template v-else-if="databaseType === 'dameng'">
-                              <label :class="structurePropertyLabelClass" :title="t('structureEditor.identity')">
-                                <input :checked="isDamengIdentityChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditDamengIdentity(column)" @change="setDamengIdentity(column, ($event.target as HTMLInputElement).checked)" />
-                                <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
-                              </label>
-                              <template v-if="isDamengIdentityChecked(column)">
-                                <Input
-                                  :model-value="column.extra.identity?.seed?.toString() ?? '1'"
-                                  type="number"
-                                  :class="[structureControlClass, 'w-14']"
-                                  :placeholder="t('structureEditor.identitySeed')"
-                                  :disabled="!canEditDamengIdentityParameters(column)"
-                                  @update:model-value="(v) => updateDamengIdentitySeed(column, v)"
+                            <div v-else-if="isPostgresGeometryDataType(databaseType, column.dataType)" class="flex min-w-0 flex-col gap-0.5">
+                              <div class="flex min-w-0 items-center gap-1" :title="t('structureEditor.geometrySridHint')">
+                                <SearchableSelect
+                                  :model-value="postgresGeometryTypeValue(column.dataType)"
+                                  :options="[...POSTGRES_GEOMETRY_TYPES]"
+                                  :allow-custom="true"
+                                  :clearable="true"
+                                  :placeholder="t('structureEditor.geometryTypePlaceholder')"
+                                  :search-placeholder="t('structureEditor.geometryTypePlaceholder')"
+                                  :empty-text="t('structureEditor.noMatchingType')"
+                                  :trigger-class="[structureControlClass, 'min-w-0 flex-1']"
+                                  :disabled="isColumnTypeDisabled(column)"
+                                  @update:model-value="(v: string) => updatePostgresGeometryColumn(column, v, postgresGeometrySridValue(column.dataType))"
                                 />
                                 <Input
-                                  :model-value="column.extra.identity?.increment?.toString() ?? '1'"
+                                  :model-value="postgresGeometrySridValue(column.dataType)"
+                                  :class="[structureControlClass, 'w-20 shrink-0']"
                                   type="number"
-                                  :class="[structureControlClass, 'w-14']"
-                                  :placeholder="t('structureEditor.identityIncrement')"
-                                  :disabled="!canEditDamengIdentityParameters(column)"
-                                  @update:model-value="(v) => updateDamengIdentityIncrement(column, v)"
+                                  min="0"
+                                  max="999999"
+                                  :placeholder="t('structureEditor.sridPlaceholder')"
+                                  :disabled="isColumnTypeDisabled(column)"
+                                  @update:model-value="(v: string | number) => updatePostgresGeometryColumn(column, postgresGeometryTypeValue(column.dataType), String(v))"
                                 />
-                              </template>
-                            </template>
-                            <!-- PostgreSQL: IDENTITY -->
-                            <template v-else-if="structureDialect === 'postgres'">
-                              <Select
-                                :model-value="column.extra.identity?.generation ?? 'none'"
-                                :disabled="isCreatingForeignTable"
-                                @update:model-value="
-                                  (value: any) => {
-                                    const generation = String(value ?? '');
-                                    if (generation && generation !== 'none') {
-                                      column.extra.identity = {
-                                        ...column.extra.identity,
-                                        generation: generation as 'BY DEFAULT' | 'ALWAYS',
-                                      };
-                                    } else {
-                                      column.extra.identity = undefined;
-                                    }
-                                  }
-                                "
-                              >
-                                <SelectTrigger size="sm" class="structure-grid-control h-[var(--structure-control-height)] w-28 rounded-[6px] px-[var(--structure-control-px)] py-0 text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25">
-                                  <SelectValue />
+                              </div>
+                              <!-- The virtual row reserves exactly one line for this hint, so it must not wrap (#13835). -->
+                              <p v-if="!postgresGeometryTypeValue(column.dataType) && postgresGeometrySridValue(column.dataType)" class="truncate text-[length:var(--structure-font-size)] text-muted-foreground leading-tight" :title="t('structureEditor.geometryEmptyTypeHint')">
+                                {{ t("structureEditor.geometryEmptyTypeHint") }}
+                              </p>
+                            </div>
+                            <div v-else class="flex min-w-0 items-center gap-1">
+                              <Input :model-value="dataTypeLengthInputValue(databaseType, column.dataType)" :class="[structureControlClass, 'min-w-0 flex-1']" :disabled="isColumnLengthDisabled(column)" @update:model-value="updateColumnDataTypeLength(column, $event)" />
+                              <Select v-if="columnLengthUnitOptions(column).length" :model-value="dataTypeLengthUnitValue(databaseType, column.dataType) || '__default'" :disabled="isColumnLengthUnitDisabled(column)" @update:model-value="updateColumnDataTypeLengthUnit(column, $event)">
+                                <SelectTrigger :aria-label="t('structureEditor.lengthUnit')" :title="t('structureEditor.lengthUnit')" size="sm" :class="[structureControlClass, 'w-16 shrink-0']">
+                                  <SelectValue :placeholder="t('structureEditor.unitPlaceholder')" />
                                 </SelectTrigger>
                                 <SelectContent>
-                                  <SelectItem value="none">{{ t("structureEditor.no") }}</SelectItem>
-                                  <SelectItem value="BY DEFAULT">BY DEFAULT</SelectItem>
-                                  <SelectItem value="ALWAYS">ALWAYS</SelectItem>
+                                  <SelectItem value="__default">{{ t("structureEditor.defaultAction") }}</SelectItem>
+                                  <SelectItem v-for="unit in columnLengthUnitOptions(column)" :key="unit" :value="unit">{{ unit }}</SelectItem>
                                 </SelectContent>
                               </Select>
-                              <template v-if="column.extra.identity?.generation">
-                                <Input
-                                  :model-value="column.extra.identity.seed?.toString() ?? ''"
-                                  type="number"
-                                  :class="[structureControlClass, 'w-14']"
-                                  :placeholder="t('structureEditor.identitySeed')"
+                            </div>
+                          </td>
+                          <td v-if="columnEditorControls.nullable" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('nullable')]">
+                            <input v-model="column.isNullable" type="checkbox" :class="structureCheckboxClass" :disabled="isColumnNullableDisabled(column)" :aria-label="t('structureEditor.nullable')" />
+                          </td>
+                          <td v-if="columnEditorControls.primaryKey" :class="[structureCellClass, 'text-center', structureColumnSelectionClass('primaryKey')]">
+                            <input
+                              v-model="column.isPrimaryKey"
+                              type="checkbox"
+                              :class="structureCheckboxClass"
+                              :disabled="isPrimaryKeyDisabled(column)"
+                              :aria-label="t('structureEditor.primaryKey')"
+                              @change="
+                                () => {
+                                  if (column.isPrimaryKey) column.isNullable = false;
+                                }
+                              "
+                            />
+                          </td>
+                          <td v-if="columnEditorControls.defaultValue" :class="[structureCellClass, 'structure-column-default-value', structureDefaultValueToneClass(column.defaultValue, column.dataType), structureColumnSelectionClass('defaultValue')]" :title="column.defaultValue || undefined">
+                            <div class="flex min-w-0 items-center gap-1">
+                              <Input v-model="column.defaultValue" :class="[structureControlClass, 'flex-1']" :disabled="isColumnDefaultDisabled(column)" />
+                              <DropdownMenu>
+                                <DropdownMenuTrigger as-child>
+                                  <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnDefaultDisabled(column)" :aria-label="t('structureEditor.defaultValuePresets')" :title="t('structureEditor.defaultValuePresets')">
+                                    <ChevronDown :class="structureIconClass" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" class="max-h-56 w-max min-w-36 max-w-[calc(100vw-1rem)] overflow-y-auto" :style="structureDensityStyle">
+                                  <DropdownMenuItem v-for="preset in columnDefaultValuePresets(column)" :key="preset.value" @click="column.defaultValue = preset.value">
+                                    <code :class="['structure-data-type-option block truncate [font-family:inherit] text-[length:var(--structure-font-size)]', structureDefaultValueToneClass(preset.value, preset.dataType)]">{{ preset.label }}</code>
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </div>
+                          </td>
+                          <td v-if="columnEditorControls.comment" :class="[structureCellClass, structureColumnSelectionClass('comment')]" :title="column.comment || undefined">
+                            <div class="flex min-w-0 items-center gap-1">
+                              <Input v-model="column.comment" :class="[structureControlClass, 'flex-1', columnSearchFieldClass(column, column.comment)]" :disabled="isColumnCommentDisabled(column)" />
+                              <Popover>
+                                <PopoverTrigger as-child>
+                                  <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'shrink-0']" :disabled="isColumnCommentDisabled(column)" :aria-label="t('structureEditor.editComment')" :title="t('structureEditor.editComment')">
+                                    <Maximize2 :class="structureIconClass" />
+                                  </Button>
+                                </PopoverTrigger>
+                                <PopoverContent align="end" class="w-[420px] p-2.5">
+                                  <div class="mb-2 flex items-center justify-between gap-2">
+                                    <span class="min-w-0 truncate text-xs font-medium">
+                                      {{ t("structureEditor.editComment") }}
+                                    </span>
+                                    <span class="max-w-44 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground">
+                                      {{ column.name || t("structureEditor.columnName") }}
+                                    </span>
+                                  </div>
+                                  <textarea
+                                    v-model="column.comment"
+                                    class="min-h-36 w-full resize-y rounded-[6px] border bg-background px-[var(--structure-control-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] leading-5 outline-none focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
+                                    :placeholder="t('structureEditor.commentPlaceholder')"
+                                    :disabled="isColumnCommentDisabled(column)"
+                                  />
+                                </PopoverContent>
+                              </Popover>
+                            </div>
+                          </td>
+                          <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('characterSet')]" :title="columnCharset(column) || undefined">
+                            <SearchableSelect
+                              :model-value="columnCharset(column)"
+                              :options="mysqlCharsetOptions"
+                              :placeholder="t('structureEditor.charsetPlaceholder')"
+                              :search-placeholder="t('structureEditor.charsetPlaceholder')"
+                              :empty-text="t('structureEditor.noMatchingType')"
+                              :allow-custom="true"
+                              :disabled="isColumnCharsetDisabled(column)"
+                              :trigger-class="[structureMonoControlClass, 'w-full']"
+                              @update:model-value="(v: string) => onCharsetChange(column, v)"
+                            />
+                          </td>
+                          <td v-if="showCharacterSet" :class="[structureCellClass, structureColumnSelectionClass('collation')]" :title="columnCollation(column) || undefined">
+                            <SearchableSelect
+                              :model-value="columnCollation(column)"
+                              :options="collationOptionsForCharset(columnCharset(column))"
+                              :placeholder="t('structureEditor.collationPlaceholder')"
+                              :search-placeholder="t('structureEditor.collationPlaceholder')"
+                              :empty-text="t('structureEditor.noMatchingType')"
+                              :allow-custom="true"
+                              :disabled="isColumnCharsetDisabled(column)"
+                              :trigger-class="[structureMonoControlClass, 'w-full']"
+                              @update:model-value="(v: string) => (column.collation = v)"
+                            />
+                          </td>
+                          <td v-if="showExtendedProperties" :class="[structureCellClass, structureColumnSelectionClass('extendedProperties')]">
+                            <div :class="structurePropertyListClass" data-structure-extended-properties>
+                              <!-- Manticore Search: character data type properties -->
+                              <template v-if="databaseType === 'manticoresearch'">
+                                <template v-if="isManticoreTextColumn(column)">
+                                  <label :class="structurePropertyLabelClass" title="indexed">
+                                    <input :checked="!!column.extra.manticoreIndexed" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isManticoreColumnPropertyDisabled(column)" @change="column.extra.manticoreIndexed = ($event.target as HTMLInputElement).checked" />
+                                    <span class="min-w-0 truncate">indexed</span>
+                                  </label>
+                                  <label :class="structurePropertyLabelClass" title="stored">
+                                    <input :checked="!!column.extra.manticoreStored" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isManticoreColumnPropertyDisabled(column)" @change="column.extra.manticoreStored = ($event.target as HTMLInputElement).checked" />
+                                    <span class="min-w-0 truncate">stored</span>
+                                  </label>
+                                  <label :class="structurePropertyLabelClass" title="attribute">
+                                    <input :checked="!!column.extra.manticoreAttribute" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isManticoreColumnPropertyDisabled(column)" @change="column.extra.manticoreAttribute = ($event.target as HTMLInputElement).checked" />
+                                    <span class="min-w-0 truncate">attribute</span>
+                                  </label>
+                                </template>
+                                <template v-else-if="isManticoreJsonColumn(column)">
+                                  <label :class="structurePropertyLabelClass" title="secondary_index">
+                                    <input
+                                      :checked="!!column.extra.manticoreSecondaryIndex"
+                                      type="checkbox"
+                                      :class="[structureCheckboxClass, 'shrink-0']"
+                                      :disabled="isManticoreColumnPropertyDisabled(column)"
+                                      @change="column.extra.manticoreSecondaryIndex = ($event.target as HTMLInputElement).checked"
+                                    />
+                                    <span class="min-w-0 truncate">secondary_index</span>
+                                  </label>
+                                </template>
+                              </template>
+                              <!-- MySQL: AUTO_INCREMENT + ON UPDATE CURRENT_TIMESTAMP -->
+                              <template v-else-if="structureDialect === 'sqlite'">
+                                <label :class="[structurePropertyLabelClass, 'shrink-0 pr-1']" :title="t('structureEditor.autoIncrement')">
+                                  <input :checked="isSqliteAutoIncrement(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditSqliteAutoIncrement(column)" @change="setSqliteAutoIncrement(column, ($event.target as HTMLInputElement).checked)" />
+                                  <span>{{ t("structureEditor.autoIncrement") }}</span>
+                                </label>
+                              </template>
+                              <template v-else-if="structureDialect === 'mysql'">
+                                <label :class="[structurePropertyLabelClass, 'shrink-0 pr-1']" :title="t('structureEditor.virtual')">
+                                  <input :checked="isMysqlGeneratedChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" @change="setMysqlGenerated(column, ($event.target as HTMLInputElement).checked)" />
+                                  <span>{{ t("structureEditor.virtual") }}</span>
+                                </label>
+                                <Popover v-if="isMysqlGeneratedChecked(column)">
+                                  <PopoverTrigger as-child>
+                                    <Button variant="ghost" size="icon" :class="[structureIconButtonClass, 'mr-1 shrink-0']" :title="t('structureEditor.generatedExpression')" :aria-label="t('structureEditor.generatedExpression')" data-mysql-generated-expression-trigger>
+                                      <SquareFunction :class="structureIconClass" />
+                                    </Button>
+                                  </PopoverTrigger>
+                                  <PopoverContent align="start" class="w-96 space-y-2 p-3">
+                                    <label class="block text-xs font-medium text-foreground">{{ t("structureEditor.generatedExpression") }}</label>
+                                    <Input
+                                      :model-value="column.extra.generated?.expression ?? ''"
+                                      class="w-full font-mono"
+                                      :placeholder="t('structureEditor.generatedExpressionPlaceholder')"
+                                      data-mysql-generated-expression
+                                      :aria-label="t('structureEditor.generatedExpression')"
+                                      @update:model-value="(v) => updateMysqlGeneratedExpression(column, String(v ?? ''))"
+                                    />
+                                    <p v-if="!isMysqlGeneratedActive(column)" class="text-xs text-destructive">{{ t("structureEditor.generatedExpressionEmptyHint") }}</p>
+                                    <div class="flex items-center gap-2">
+                                      <label class="text-xs text-muted-foreground">{{ t("structureEditor.generatedStorage") }}</label>
+                                      <Select :model-value="column.extra.generated?.storage ?? 'VIRTUAL'" @update:model-value="(v) => updateMysqlGeneratedStorage(column, String(v ?? 'VIRTUAL'))">
+                                        <SelectTrigger class="h-[var(--structure-control-height)] w-28 rounded-[6px] px-[var(--structure-control-px)] text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25">
+                                          <SelectValue />
+                                        </SelectTrigger>
+                                        <SelectContent>
+                                          <SelectItem value="VIRTUAL">{{ t("structureEditor.generatedStorageVirtual") }}</SelectItem>
+                                          <SelectItem value="STORED">{{ t("structureEditor.generatedStorageStored") }}</SelectItem>
+                                        </SelectContent>
+                                      </Select>
+                                    </div>
+                                    <p class="text-xs leading-5 text-muted-foreground">{{ t("structureEditor.generatedExpressionHint") }}</p>
+                                  </PopoverContent>
+                                </Popover>
+                                <label :class="[structurePropertyLabelClass, 'shrink-0 pr-1']" :title="t('structureEditor.autoIncrement')">
+                                  <input :checked="column.extra.autoIncrement" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isMysqlGeneratedActive(column)" @change="setMysqlAutoIncrement(column, ($event.target as HTMLInputElement).checked)" />
+                                  <span>{{ t("structureEditor.autoIncrement") }}</span>
+                                </label>
+                                <Popover v-if="isMysqlAutoIncrementCounterColumn(column)">
+                                  <PopoverTrigger as-child>
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      :class="[structureIconButtonClass, 'mr-1 shrink-0']"
+                                      :title="t(isCreateMode ? 'structureEditor.editMysqlAutoIncrementStartValue' : 'structureEditor.editMysqlAutoIncrementValue', { value: mysqlAutoIncrementValue || '—' })"
+                                      :aria-label="t(isCreateMode ? 'structureEditor.editMysqlAutoIncrementStartValue' : 'structureEditor.editMysqlAutoIncrementValue', { value: mysqlAutoIncrementValue || '—' })"
+                                      data-mysql-auto-increment-editor-trigger
+                                    >
+                                      <Loader2 v-if="mysqlAutoIncrementLoading" :class="[structureIconClass, 'animate-spin text-muted-foreground']" />
+                                      <AlertTriangle v-else-if="mysqlAutoIncrementLoadError" :class="[structureIconClass, 'text-destructive']" />
+                                      <Pencil v-else :class="structureIconClass" />
+                                    </Button>
+                                  </PopoverTrigger>
+                                  <PopoverContent align="start" class="w-80 space-y-2 p-3">
+                                    <label class="block text-xs font-medium text-foreground">{{ t(isCreateMode ? "structureEditor.mysqlAutoIncrementStartValue" : "structureEditor.mysqlAutoIncrementNextValue") }}</label>
+                                    <Input
+                                      :model-value="mysqlAutoIncrementValue"
+                                      inputmode="numeric"
+                                      pattern="[0-9]*"
+                                      autocomplete="off"
+                                      data-mysql-auto-increment-counter
+                                      :aria-label="t(isCreateMode ? 'structureEditor.mysqlAutoIncrementStartValue' : 'structureEditor.mysqlAutoIncrementNextValue')"
+                                      :placeholder="isCreateMode ? '1' : mysqlAutoIncrementLoading ? t('common.loading') : '—'"
+                                      :title="mysqlAutoIncrementLoadError || undefined"
+                                      class="w-full font-mono"
+                                      :disabled="(!isCreateMode && (mysqlAutoIncrementLoading || !!mysqlAutoIncrementLoadError || originalMysqlAutoIncrementValue === undefined)) || saving"
+                                      @input.capture="onMysqlAutoIncrementInput"
+                                    />
+                                    <p v-if="mysqlAutoIncrementLoadError" class="text-xs text-destructive">{{ mysqlAutoIncrementLoadError }}</p>
+                                    <p class="text-xs leading-5 text-muted-foreground">{{ t(isCreateMode ? "structureEditor.mysqlAutoIncrementStartHint" : "contextMenu.mysqlAutoIncrementNonemptyHint") }}</p>
+                                  </PopoverContent>
+                                </Popover>
+                                <label :class="[structurePropertyLabelClass, 'shrink-0']" :title="t('structureEditor.onUpdateCurrentTimestamp')">
+                                  <input v-model="column.extra.onUpdateCurrentTimestamp" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="isMysqlGeneratedActive(column)" />
+                                  <span>{{ t("structureEditor.onUpdateCurrentTimestamp") }}</span>
+                                </label>
+                              </template>
+                              <!-- Dameng: IDENTITY -->
+                              <template v-else-if="databaseType === 'dameng'">
+                                <label :class="structurePropertyLabelClass" :title="t('structureEditor.identity')">
+                                  <input :checked="isDamengIdentityChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditDamengIdentity(column)" @change="setDamengIdentity(column, ($event.target as HTMLInputElement).checked)" />
+                                  <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
+                                </label>
+                                <template v-if="isDamengIdentityChecked(column)">
+                                  <Input
+                                    :model-value="column.extra.identity?.seed?.toString() ?? '1'"
+                                    type="number"
+                                    :class="[structureControlClass, 'w-14']"
+                                    :placeholder="t('structureEditor.identitySeed')"
+                                    :disabled="!canEditDamengIdentityParameters(column)"
+                                    @update:model-value="(v) => updateDamengIdentitySeed(column, v)"
+                                  />
+                                  <Input
+                                    :model-value="column.extra.identity?.increment?.toString() ?? '1'"
+                                    type="number"
+                                    :class="[structureControlClass, 'w-14']"
+                                    :placeholder="t('structureEditor.identityIncrement')"
+                                    :disabled="!canEditDamengIdentityParameters(column)"
+                                    @update:model-value="(v) => updateDamengIdentityIncrement(column, v)"
+                                  />
+                                </template>
+                              </template>
+                              <!-- PostgreSQL: IDENTITY -->
+                              <template v-else-if="structureDialect === 'postgres'">
+                                <Select
+                                  :model-value="column.extra.identity?.generation ?? 'none'"
+                                  :disabled="isCreatingForeignTable"
                                   @update:model-value="
-                                    (v) => {
-                                      if (column.extra.identity) {
-                                        column.extra.identity.seed = v ? Number(v) : undefined;
+                                    (value: any) => {
+                                      const generation = String(value ?? '');
+                                      if (generation && generation !== 'none') {
+                                        column.extra.identity = {
+                                          ...column.extra.identity,
+                                          generation: generation as 'BY DEFAULT' | 'ALWAYS',
+                                        };
+                                      } else {
+                                        column.extra.identity = undefined;
                                       }
                                     }
                                   "
-                                />
-                                <Input
-                                  :model-value="column.extra.identity.increment?.toString() ?? ''"
-                                  type="number"
-                                  :class="[structureControlClass, 'w-14']"
-                                  :placeholder="t('structureEditor.identityIncrement')"
-                                  @update:model-value="
-                                    (v) => {
-                                      if (column.extra.identity) {
-                                        column.extra.identity.increment = v ? Number(v) : undefined;
+                                >
+                                  <SelectTrigger
+                                    size="sm"
+                                    class="structure-grid-control h-[var(--structure-control-height)] w-28 rounded-[6px] px-[var(--structure-control-px)] py-0 text-[length:var(--structure-font-size)] focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25"
+                                  >
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="none">{{ t("structureEditor.no") }}</SelectItem>
+                                    <SelectItem value="BY DEFAULT">BY DEFAULT</SelectItem>
+                                    <SelectItem value="ALWAYS">ALWAYS</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                                <template v-if="column.extra.identity?.generation">
+                                  <Input
+                                    :model-value="column.extra.identity.seed?.toString() ?? ''"
+                                    type="number"
+                                    :class="[structureControlClass, 'w-14']"
+                                    :placeholder="t('structureEditor.identitySeed')"
+                                    @update:model-value="
+                                      (v) => {
+                                        if (column.extra.identity) {
+                                          column.extra.identity.seed = v ? Number(v) : undefined;
+                                        }
                                       }
-                                    }
-                                  "
-                                />
+                                    "
+                                  />
+                                  <Input
+                                    :model-value="column.extra.identity.increment?.toString() ?? ''"
+                                    type="number"
+                                    :class="[structureControlClass, 'w-14']"
+                                    :placeholder="t('structureEditor.identityIncrement')"
+                                    @update:model-value="
+                                      (v) => {
+                                        if (column.extra.identity) {
+                                          column.extra.identity.increment = v ? Number(v) : undefined;
+                                        }
+                                      }
+                                    "
+                                  />
+                                </template>
                               </template>
-                            </template>
-                            <!-- SQL Server: IDENTITY -->
-                            <template v-else-if="structureDialect === 'sqlserver'">
-                              <label :class="structurePropertyLabelClass" :title="canEditSqlServerIdentity(column) || isSqlServerIdentityChecked(column) ? t('structureEditor.identity') : t('structureEditor.sqlServerIdentityTypeHint')">
-                                <input :checked="isSqlServerIdentityChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditSqlServerIdentity(column)" @change="setSqlServerIdentity(column, ($event.target as HTMLInputElement).checked)" />
-                                <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
-                              </label>
-                              <template v-if="isSqlServerIdentityChecked(column)">
-                                <Input
-                                  :model-value="column.extra.identity?.seed?.toString() ?? '1'"
-                                  type="number"
-                                  :class="[structureControlClass, 'w-14']"
-                                  :placeholder="t('structureEditor.identitySeed')"
-                                  :disabled="!canEditSqlServerIdentity(column)"
-                                  @update:model-value="(v) => updateSqlServerIdentitySeed(column, v)"
-                                />
-                                <Input
-                                  :model-value="column.extra.identity?.increment?.toString() ?? '1'"
-                                  type="number"
-                                  :class="[structureControlClass, 'w-14']"
-                                  :placeholder="t('structureEditor.identityIncrement')"
-                                  :disabled="!canEditSqlServerIdentity(column)"
-                                  @update:model-value="(v) => updateSqlServerIdentityIncrement(column, v)"
-                                />
+                              <!-- SQL Server: IDENTITY -->
+                              <template v-else-if="structureDialect === 'sqlserver'">
+                                <label :class="structurePropertyLabelClass" :title="canEditSqlServerIdentity(column) || isSqlServerIdentityChecked(column) ? t('structureEditor.identity') : t('structureEditor.sqlServerIdentityTypeHint')">
+                                  <input :checked="isSqlServerIdentityChecked(column)" type="checkbox" :class="[structureCheckboxClass, 'shrink-0']" :disabled="!canEditSqlServerIdentity(column)" @change="setSqlServerIdentity(column, ($event.target as HTMLInputElement).checked)" />
+                                  <span class="min-w-0 truncate">{{ t("structureEditor.autoIncrement") }}</span>
+                                </label>
+                                <template v-if="isSqlServerIdentityChecked(column)">
+                                  <Input
+                                    :model-value="column.extra.identity?.seed?.toString() ?? '1'"
+                                    type="number"
+                                    :class="[structureControlClass, 'w-14']"
+                                    :placeholder="t('structureEditor.identitySeed')"
+                                    :disabled="!canEditSqlServerIdentity(column)"
+                                    @update:model-value="(v) => updateSqlServerIdentitySeed(column, v)"
+                                  />
+                                  <Input
+                                    :model-value="column.extra.identity?.increment?.toString() ?? '1'"
+                                    type="number"
+                                    :class="[structureControlClass, 'w-14']"
+                                    :placeholder="t('structureEditor.identityIncrement')"
+                                    :disabled="!canEditSqlServerIdentity(column)"
+                                    @update:model-value="(v) => updateSqlServerIdentityIncrement(column, v)"
+                                  />
+                                </template>
                               </template>
-                            </template>
-                          </div>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </template>
-              </RecycleScroller>
-            </CustomContextMenu>
+                            </div>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </template>
+                </RecycleScroller>
+              </CustomContextMenu>
+            </div>
+            <div v-if="isCreateMode && (databaseType === 'transwarp' || databaseType === 'spark')" class="max-h-[45%] shrink-0 space-y-2 overflow-y-auto border-t p-2">
+              <TablePhysicalOptionsEditor v-model="physicalOptions" :config="databaseType === 'spark' ? PAIMON_PHYSICAL_OPTIONS : INCEPTOR_PHYSICAL_OPTIONS" :columns="columns.filter((column) => !column.markedForDrop && !!column.name.trim())" :disabled="saving" />
+            </div>
           </TabsContent>
 
           <TabsContent ref="indexesScrollerRef" v-if="tableMetadataCapabilities.indexes" value="indexes" class="col-start-1 row-start-2 structure-table-scroller m-0 min-h-0 flex-1 overflow-auto p-0" @scroll.passive="onStructureContentScroll('indexes', $event)">
@@ -10068,49 +10209,112 @@ watch(
                 {{ t("structureEditor.partitionEnable") }}
               </label>
               <template v-if="createPartitioningEnabled">
-                <div class="space-y-1">
-                  <label class="text-sm">{{ t("structureEditor.partitionKind") }}</label>
-                  <Select v-model="createPartitioningKind">
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
-                      <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
-                      <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div class="space-y-1">
-                  <label class="text-sm">{{ t("structureEditor.partitionKeyColumns") }}</label>
-                  <div class="flex flex-wrap gap-3">
-                    <label v-for="column in partitionCreatableColumns" :key="column" class="flex items-center gap-1 text-sm">
-                      <input v-model="createPartitioningColumns" type="checkbox" :value="column" :disabled="!!createPartitioningExpression.trim()" />
-                      <span class="font-mono">{{ column }}</span>
-                    </label>
+                <template v-if="isMysqlFamilyPartitionDialect">
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKind") }}</label>
+                    <Select v-model="createPartitioningMysqlMethod">
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="hash">HASH</SelectItem>
+                        <SelectItem value="key">KEY</SelectItem>
+                        <SelectItem value="range">RANGE</SelectItem>
+                        <SelectItem value="range_columns">RANGE COLUMNS</SelectItem>
+                        <SelectItem value="list">LIST</SelectItem>
+                        <SelectItem value="list_columns">LIST COLUMNS</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
-                  <p v-if="partitionCreatableColumns.length === 0" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionKeyNoColumns") }}</p>
-                </div>
-                <div class="space-y-1">
-                  <label class="text-sm">{{ t("structureEditor.partitionKeyExpression") }}</label>
-                  <Input v-model="createPartitioningExpression" class="font-mono" placeholder="date_trunc('month', ts)" />
-                </div>
-                <div class="flex items-center justify-between">
-                  <span class="text-[length:var(--structure-font-size)] font-medium">{{ t("structureEditor.partitionInitialPartitions") }}</span>
-                  <Button variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create', createPartitioningKind)">
-                    <Plus :class="[structureIconClass, 'mr-1']" />
-                    {{ t("structureEditor.partitionAdd") }}
-                  </Button>
-                </div>
-                <div v-if="partitionOperations.length" class="rounded-md border border-primary/40 bg-primary/5 px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]">
-                  <div v-for="operation in partitionOperations" :key="operation.id" class="flex items-center justify-between gap-2 py-0.5">
-                    <span class="truncate font-mono">{{ partitionOperationSummary(operation) }}</span>
-                    <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionRemoveOperation')" @click="removePartitionOperation(operation.id)">
-                      <Trash2 :class="structureIconClass" />
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyColumns") }}</label>
+                    <div class="flex flex-wrap gap-3">
+                      <label v-for="column in partitionCreatableColumns" :key="column" class="flex items-center gap-1 text-sm">
+                        <input v-model="createPartitioningColumns" type="checkbox" :value="column" :disabled="!createPartitioningMysqlColumnsOnly && !!createPartitioningExpression.trim()" />
+                        <span class="font-mono">{{ column }}</span>
+                      </label>
+                    </div>
+                    <p v-if="partitionCreatableColumns.length === 0" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionKeyNoColumns") }}</p>
+                  </div>
+                  <div v-if="!createPartitioningMysqlColumnsOnly" class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyExpression") }}</label>
+                    <Input v-model="createPartitioningExpression" class="font-mono" placeholder="YEAR(created_at)" />
+                  </div>
+                  <div v-if="createPartitioningMysqlNeedsCount" class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionCount") }}</label>
+                    <Input v-model="createPartitioningCount" class="max-w-36 font-mono" inputmode="numeric" placeholder="4" />
+                  </div>
+                  <template v-else>
+                    <div class="flex items-center justify-between">
+                      <span class="text-[length:var(--structure-font-size)] font-medium">{{ t("structureEditor.partitionInitialPartitions") }}</span>
+                      <Button variant="outline" size="sm" :class="structureToolbarButtonClass" @click="addCreateMysqlInitialPartition">
+                        <Plus :class="[structureIconClass, 'mr-1']" />
+                        {{ t("structureEditor.partitionAdd") }}
+                      </Button>
+                    </div>
+                    <div v-if="createPartitioningInitialPartitions.length" class="space-y-2">
+                      <div v-for="row in createPartitioningInitialPartitions" :key="row.id" class="flex flex-wrap items-center gap-2">
+                        <Input :model-value="row.name" class="h-8 w-36 font-mono text-xs" :placeholder="t('structureEditor.partitionNamePlaceholder')" @update:model-value="updateCreateMysqlInitialPartition(row.id, 'name', String($event ?? ''))" />
+                        <span class="text-xs text-muted-foreground">{{ createPartitioningMysqlIsRange ? "VALUES LESS THAN" : "VALUES IN" }}</span>
+                        <Input
+                          :model-value="row.boundExpression"
+                          class="h-8 min-w-48 flex-1 font-mono text-xs"
+                          :placeholder="createPartitioningMysqlIsRange ? '20260101 / MAXVALUE' : `'east', 'north'`"
+                          @update:model-value="updateCreateMysqlInitialPartition(row.id, 'boundExpression', String($event ?? ''))"
+                        />
+                        <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionRemoveOperation')" @click="removeCreateMysqlInitialPartition(row.id)">
+                          <Trash2 :class="structureIconClass" />
+                        </Button>
+                      </div>
+                    </div>
+                    <p v-else class="text-sm text-muted-foreground">{{ t("structureEditor.partitionInitialPartitionsEmpty") }}</p>
+                  </template>
+                </template>
+                <template v-else>
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKind") }}</label>
+                    <Select v-model="createPartitioningKind">
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
+                        <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
+                        <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyColumns") }}</label>
+                    <div class="flex flex-wrap gap-3">
+                      <label v-for="column in partitionCreatableColumns" :key="column" class="flex items-center gap-1 text-sm">
+                        <input v-model="createPartitioningColumns" type="checkbox" :value="column" :disabled="!!createPartitioningExpression.trim()" />
+                        <span class="font-mono">{{ column }}</span>
+                      </label>
+                    </div>
+                    <p v-if="partitionCreatableColumns.length === 0" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionKeyNoColumns") }}</p>
+                  </div>
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyExpression") }}</label>
+                    <Input v-model="createPartitioningExpression" class="font-mono" placeholder="date_trunc('month', ts)" />
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <span class="text-[length:var(--structure-font-size)] font-medium">{{ t("structureEditor.partitionInitialPartitions") }}</span>
+                    <Button variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create', createPartitioningKind)">
+                      <Plus :class="[structureIconClass, 'mr-1']" />
+                      {{ t("structureEditor.partitionAdd") }}
                     </Button>
                   </div>
-                </div>
-                <p v-else class="text-sm text-muted-foreground">{{ t("structureEditor.partitionInitialPartitionsEmpty") }}</p>
+                  <div v-if="partitionOperations.length" class="rounded-md border border-primary/40 bg-primary/5 px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]">
+                    <div v-for="operation in partitionOperations" :key="operation.id" class="flex items-center justify-between gap-2 py-0.5">
+                      <span class="truncate font-mono">{{ partitionOperationSummary(operation) }}</span>
+                      <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionRemoveOperation')" @click="removePartitionOperation(operation.id)">
+                        <Trash2 :class="structureIconClass" />
+                      </Button>
+                    </div>
+                  </div>
+                  <p v-else class="text-sm text-muted-foreground">{{ t("structureEditor.partitionInitialPartitionsEmpty") }}</p>
+                </template>
               </template>
             </div>
             <template v-else>
@@ -10133,18 +10337,30 @@ watch(
                       <span v-if="partitioning.keyDefinition" class="truncate font-mono">{{ partitioning.keyDefinition }}</span>
                     </div>
                     <div v-if="canManagePartitions" class="flex shrink-0 items-center gap-1.5">
-                      <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create')">
-                        <Plus :class="[structureIconClass, 'mr-1']" />
-                        {{ t("structureEditor.partitionAdd") }}
-                      </Button>
-                      <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('attach')">
-                        <ListChevronsUpDown :class="[structureIconClass, 'mr-1']" />
-                        {{ t("structureEditor.partitionAttach") }}
-                      </Button>
-                      <Button v-if="partitioning.isPartition" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openDetachSelfPartitionDialog">
-                        <X :class="[structureIconClass, 'mr-1']" />
-                        {{ t("structureEditor.partitionDetachSelf") }}
-                      </Button>
+                      <template v-if="isMysqlFamilyPartitionDialect">
+                        <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create', partitioning.strategy)">
+                          <Plus :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionAdd") }}
+                        </Button>
+                        <Button v-if="partitioning.isPartitioned && partitioning.strategy === 'hash'" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('coalesce', 'hash')">
+                          <Minus :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionCoalesce") }}
+                        </Button>
+                      </template>
+                      <template v-else>
+                        <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create')">
+                          <Plus :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionAdd") }}
+                        </Button>
+                        <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('attach')">
+                          <ListChevronsUpDown :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionAttach") }}
+                        </Button>
+                        <Button v-if="partitioning.isPartition" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openDetachSelfPartitionDialog">
+                          <X :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionDetachSelf") }}
+                        </Button>
+                      </template>
                     </div>
                   </div>
                   <div v-if="partitioning.parent" class="mt-1 truncate font-mono text-muted-foreground">{{ t("structureEditor.partitionsParent") }}: {{ partitioning.parent }}</div>
@@ -10188,12 +10404,22 @@ watch(
                           <Badge v-if="row.node.bound?.kind === 'default'" variant="outline" class="text-muted-foreground">{{ t("structureEditor.partitionBoundDefault") }}</Badge>
                         </div>
                         <div v-if="canManagePartitions && partitioning.isPartitioned" class="flex shrink-0 items-center gap-0.5">
-                          <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDetach')" @click="openPartitionRowOperation('detach', row)">
-                            <X :class="structureIconClass" />
-                          </Button>
-                          <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDrop')" @click="openPartitionRowOperation('drop', row)">
-                            <Trash2 :class="structureIconClass" />
-                          </Button>
+                          <template v-if="isMysqlFamilyPartitionDialect">
+                            <Button v-if="row.node.isLeaf" variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionTruncate')" @click="openPartitionRowOperation('truncate', row)">
+                              <Eraser :class="structureIconClass" />
+                            </Button>
+                            <Button v-if="partitioning.strategy !== 'hash' && row.depth === 0" variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDrop')" @click="openPartitionRowOperation('drop', row)">
+                              <Trash2 :class="structureIconClass" />
+                            </Button>
+                          </template>
+                          <template v-else>
+                            <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDetach')" @click="openPartitionRowOperation('detach', row)">
+                              <X :class="structureIconClass" />
+                            </Button>
+                            <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDrop')" @click="openPartitionRowOperation('drop', row)">
+                              <Trash2 :class="structureIconClass" />
+                            </Button>
+                          </template>
                         </div>
                       </div>
                       <div v-if="pgPartitionNodeBoundText(row.node)" class="mt-0.5 truncate font-mono text-muted-foreground">{{ pgPartitionNodeBoundText(row.node) }}</div>
@@ -10305,9 +10531,7 @@ watch(
       </div>
       <Button data-retry-oracle-index-refresh variant="outline" size="sm" :disabled="saving || postSaveRefreshing" @click="retryOracleIndexRefresh">{{ t("common.retry") }}</Button>
     </div>
-    <div v-if="errorMessage || draftHydrationError" class="shrink-0 rounded-md border border-destructive/30 bg-destructive/10 px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)] text-destructive">
-      {{ errorMessage || draftHydrationError }}
-    </div>
+    <StructureErrorBanner :message="errorMessage || draftHydrationError" />
 
     <div v-if="triggerStructureRecovery" class="flex shrink-0 items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-sm" role="status">
       <span class="min-w-0 flex-1">{{ t("oracleTrigger.reloadBaseline") }}</span>
@@ -10470,7 +10694,7 @@ watch(
                 <span class="min-w-0 flex-1">
                   <span class="flex min-w-0 items-center gap-2">
                     <span class="min-w-0 flex-1 truncate font-mono text-sm">{{ column.name }}</span>
-                    <span class="shrink-0 text-xs text-muted-foreground">{{ column.data_type }}</span>
+                    <span class="shrink-0 text-xs text-muted-foreground">{{ displayColumnDataType(databaseType, column.data_type) }}</span>
                   </span>
                   <span v-if="(columnEditorControls.defaultValue && details.defaultValue) || (columnEditorControls.comment && details.comment)" class="mt-0.5 flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
                     <span v-if="columnEditorControls.defaultValue && details.defaultValue" class="min-w-0 truncate" :title="`${t('structureEditor.defaultValue')}: ${details.defaultValue}`">{{ t("structureEditor.defaultValue") }}: {{ details.defaultValue }}</span>
@@ -10498,49 +10722,65 @@ watch(
           <DialogTitle>{{ partitionOperationLabel(partitionDialogMode) }}</DialogTitle>
         </DialogHeader>
         <div class="space-y-3">
-          <div class="space-y-1">
+          <div v-if="partitionDialogUsesMysqlCount" class="space-y-1">
+            <label class="text-sm">{{ t("structureEditor.partitionCount") }}</label>
+            <Input v-model="partitionDialogCount" class="font-mono" inputmode="numeric" placeholder="1" />
+          </div>
+          <div v-else class="space-y-1">
             <label class="text-sm">{{ t("structureEditor.partitionName") }}</label>
-            <Input v-model="partitionDialogName" class="font-mono" :disabled="partitionDialogMode === 'detach' || partitionDialogMode === 'drop'" :placeholder="t('structureEditor.partitionNamePlaceholder')" />
+            <Input v-model="partitionDialogName" class="font-mono" :disabled="partitionDialogMode === 'detach' || partitionDialogMode === 'drop' || partitionDialogMode === 'truncate'" :placeholder="t('structureEditor.partitionNamePlaceholder')" />
           </div>
           <template v-if="partitionDialogNeedsBound">
-            <div class="space-y-1">
-              <label class="text-sm">{{ t("structureEditor.partitionBoundKind") }}</label>
-              <Select v-model="partitionDialogBoundKind">
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
-                  <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
-                  <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
-                  <SelectItem value="default">{{ t("structureEditor.partitionBoundDefault") }}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <template v-if="partitionDialogBoundKind === 'range'">
-              <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundFrom") }}</label>
-                <Input v-model="partitionDialogRangeFrom" class="font-mono" placeholder="MINVALUE / '2025-01-01'" />
+            <template v-if="isMysqlFamilyPartitionDialect">
+              <div v-if="partitionDialogBoundKind === 'range'" class="space-y-1">
+                <label class="text-sm">{{ t("structureEditor.partitionBoundLessThan") }}</label>
+                <Input v-model="partitionDialogLessThan" class="font-mono" placeholder="20260101 / MAXVALUE" />
               </div>
-              <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundTo") }}</label>
-                <Input v-model="partitionDialogRangeTo" class="font-mono" placeholder="'2026-01-01' / MAXVALUE" />
+              <div v-else-if="partitionDialogBoundKind === 'list'" class="space-y-1">
+                <label class="text-sm">{{ t("structureEditor.partitionBoundValues") }}</label>
+                <Input v-model="partitionDialogListValues" class="font-mono" placeholder="1, 2, 3" />
               </div>
             </template>
-            <div v-else-if="partitionDialogBoundKind === 'list'" class="space-y-1">
-              <label class="text-sm">{{ t("structureEditor.partitionBoundValues") }}</label>
-              <Input v-model="partitionDialogListValues" class="font-mono" placeholder="1, 2, 3" />
-            </div>
-            <div v-else-if="partitionDialogBoundKind === 'hash'" class="grid grid-cols-2 gap-2">
+            <template v-else>
               <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundModulus") }}</label>
-                <Input v-model="partitionDialogModulus" class="font-mono" inputmode="numeric" />
+                <label class="text-sm">{{ t("structureEditor.partitionBoundKind") }}</label>
+                <Select v-model="partitionDialogBoundKind">
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
+                    <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
+                    <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
+                    <SelectItem value="default">{{ t("structureEditor.partitionBoundDefault") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
-              <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundRemainder") }}</label>
-                <Input v-model="partitionDialogRemainder" class="font-mono" inputmode="numeric" />
+              <template v-if="partitionDialogBoundKind === 'range'">
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundFrom") }}</label>
+                  <Input v-model="partitionDialogRangeFrom" class="font-mono" placeholder="MINVALUE / '2025-01-01'" />
+                </div>
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundTo") }}</label>
+                  <Input v-model="partitionDialogRangeTo" class="font-mono" placeholder="'2026-01-01' / MAXVALUE" />
+                </div>
+              </template>
+              <div v-else-if="partitionDialogBoundKind === 'list'" class="space-y-1">
+                <label class="text-sm">{{ t("structureEditor.partitionBoundValues") }}</label>
+                <Input v-model="partitionDialogListValues" class="font-mono" placeholder="1, 2, 3" />
               </div>
-            </div>
+              <div v-else-if="partitionDialogBoundKind === 'hash'" class="grid grid-cols-2 gap-2">
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundModulus") }}</label>
+                  <Input v-model="partitionDialogModulus" class="font-mono" inputmode="numeric" />
+                </div>
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundRemainder") }}</label>
+                  <Input v-model="partitionDialogRemainder" class="font-mono" inputmode="numeric" />
+                </div>
+              </div>
+            </template>
           </template>
           <label v-else-if="partitionDialogMode === 'detach' && partitionSupportsConcurrentDetach" class="flex items-center gap-2 text-sm">
             <input v-model="partitionDialogConcurrently" type="checkbox" />
@@ -10548,6 +10788,7 @@ watch(
           </label>
           <p v-if="partitionDialogMode === 'detach'" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionDetachWarning") }}</p>
           <p v-if="partitionDialogMode === 'drop'" class="text-sm text-destructive">{{ t("structureEditor.partitionDropWarning") }}</p>
+          <p v-if="partitionDialogMode === 'truncate'" class="text-sm text-destructive">{{ t("structureEditor.partitionTruncateWarning") }}</p>
           <div v-if="partitionDialogSql || partitionDialogSqlWarnings.length" class="space-y-1">
             <span class="text-sm text-muted-foreground">{{ t("structureEditor.partitionSqlPreview") }}</span>
             <pre v-if="partitionDialogSql" class="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs font-mono whitespace-pre-wrap break-all">{{ partitionDialogSql }}</pre>
@@ -10557,7 +10798,7 @@ watch(
         </div>
         <DialogFooter>
           <Button variant="outline" @click="partitionDialogOpen = false">{{ t("common.cancel") }}</Button>
-          <Button :variant="partitionDialogMode === 'drop' ? 'destructive' : 'default'" @click="confirmPartitionDialog">{{ t("common.confirm") }}</Button>
+          <Button :variant="partitionDialogMode === 'drop' || partitionDialogMode === 'truncate' ? 'destructive' : 'default'" @click="confirmPartitionDialog">{{ t("common.confirm") }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

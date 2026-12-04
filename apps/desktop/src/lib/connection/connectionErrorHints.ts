@@ -1,6 +1,10 @@
 import type { ConnectionConfig } from "@/types/database";
+import { connectionTransportRouteHint } from "@/lib/connection/transportRoute";
 
-type Translate = (key: string) => string;
+type Translate = {
+  (key: string): string;
+  (key: string, named: Record<string, unknown>): string;
+};
 
 function normalizeUrlParams(params: string | undefined): URLSearchParams {
   return new URLSearchParams((params || "").trim().replace(/^\?/, ""));
@@ -85,8 +89,27 @@ function appendHint(message: string, hint: string): string {
   return message.includes(hint) ? message : `${message}\n\n${hint}`;
 }
 
+/**
+ * Advice to add to a failed connection's message: driver-specific hints first,
+ * then one line naming the route the attempt actually took.
+ */
 export function appendConnectionErrorHints(config: ConnectionConfig | undefined, message: string, t: Translate): string {
   if (!config) return message;
+  return appendTransportRouteHint(config, appendDriverErrorHints(config, message, t), t);
+}
+
+/**
+ * A driver reports the address it dialled and nothing else, so a connection
+ * whose transport layers are all disabled fails exactly like one that never
+ * declared any — the message cannot distinguish a tunnel that died from a
+ * tunnel that was never in the path (#16101).
+ */
+function appendTransportRouteHint(config: ConnectionConfig, message: string, t: Translate): string {
+  const hint = connectionTransportRouteHint(config, t);
+  return hint ? appendHint(message, hint) : message;
+}
+
+function appendDriverErrorHints(config: ConnectionConfig, message: string, t: Translate): string {
   let result = message;
   if (config.db_type === "jdbc" && isJdbcMissingRuntimeDependencyError(message)) {
     result = appendHint(result, t("connection.jdbcMissingRuntimeDependencyHint"));

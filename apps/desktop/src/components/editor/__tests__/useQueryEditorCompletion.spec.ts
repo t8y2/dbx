@@ -106,6 +106,60 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
   return { props, currentView, view, store, settings, runtime, metadata, completion, provide, startCompletion };
 }
 
+it("settles a superseded table completion while opening the popup for the new prefix", async () => {
+  const sql = "SELECT * FROM repo";
+  const { currentView, provide, store } = createHarness({ databaseType: "doris", dialect: "doris", modelValue: sql });
+  store.listCompletionTables.mockResolvedValue([{ name: "report_zebra", type: "view" }]);
+  const superseded = vi.fn();
+  void provide().then(superseded);
+  await vi.advanceTimersByTimeAsync(1);
+
+  currentView.dispatch({ changes: { from: sql.length, insert: "rt_z" }, selection: { anchor: sql.length + 4 } });
+  const current = provide();
+  await vi.advanceTimersByTimeAsync(31);
+
+  expect(superseded).toHaveBeenCalledWith(null);
+  expect((await current)?.options.map((option) => option.label)).toContain("report_zebra");
+});
+
+describe.each([false, true])("MySQL-compatible table completion before LIMIT (semantic=%s)", (semanticCompletionEnabled) => {
+  const sql = "SELECT *\nFROM monthly\nLIMIT 100;";
+  const position = sql.indexOf("\nLIMIT");
+
+  it("keeps a partial popup open and adds newly loaded table matches", async () => {
+    const { currentView, provide, store, runtime, startCompletion } = createHarness({ modelValue: sql }, undefined, semanticCompletionEnabled);
+    currentView.dispatch({ selection: { anchor: position } });
+    runtime.codeMirrorCompletionStatus = () => "active";
+    const cached: SqlCompletionTable = { name: "archived_monthly_policy", type: "table" };
+    const target: SqlCompletionTable = { name: "monthly_policy", type: "table" };
+    store.lookupLocalCompletionTables.mockReturnValue([cached]);
+    store.refreshCompletionTables.mockImplementationOnce(async () => {
+      store.lookupLocalCompletionTables.mockReturnValue([target, cached]);
+      return [target, cached];
+    });
+
+    expect((await provide(false))?.options.map((option) => option.label)).toEqual([cached.name]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(startCompletion).toHaveBeenCalledExactlyOnceWith(currentView);
+    expect((await provide(false))?.options.map((option) => option.label)).toContain(target.name);
+  });
+
+  it("waits for remote candidates when the fuzzy cache cannot produce a visible match", async () => {
+    const { currentView, provide, store, settings } = createHarness({ modelValue: sql }, undefined, semanticCompletionEnabled);
+    currentView.dispatch({ selection: { anchor: position } });
+    Object.assign(settings.editorSettings, { completionMatchMode: "contains" });
+    store.lookupLocalCompletionTables.mockReturnValue([{ name: "m_onthly_archive", type: "table" }]);
+    store.listCompletionTables.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      return [{ name: "monthly_policy", type: "table" }];
+    });
+
+    const result = provide(false);
+    await vi.advanceTimersByTimeAsync(250);
+    expect((await result)?.options.map((option) => option.label)).toContain("monthly_policy");
+  });
+});
+
 describe.each([false, true])("OceanBase standalone routine completion (semantic=%s)", (semanticCompletionEnabled) => {
   beforeEach(() => vi.useRealTimers());
 
@@ -972,10 +1026,12 @@ describe("Oracle SQL column completion case-insensitivity and live refresh (#152
     const localResult = await provide(false);
     expect(localResult?.options.map((option) => option.label)).toContain("SYS_ROLE");
     await vi.waitFor(() => expect(resolveRefresh).toBeDefined());
-    resolveRefresh([
+    const refreshedTables: SqlCompletionTable[] = [
       { name: "SYS_ROLE", schema: "YJ1235", type: "table" },
       { name: "SYS_USER", schema: "YJ1235", type: "table" },
-    ]);
+    ];
+    store.lookupLocalCompletionTables.mockReturnValue(refreshedTables);
+    resolveRefresh(refreshedTables);
     await vi.waitFor(() => expect(startCompletion).toHaveBeenCalledWith(currentView));
   });
 

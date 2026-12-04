@@ -5878,6 +5878,10 @@ function prepareFullReload() {
 }
 
 async function onToolbarRefresh() {
+  if (typedWhereDraft.value) {
+    beginStructuredFilterApply();
+    commitTypedWhereDraft();
+  }
   await reloadTableData("refresh");
 }
 
@@ -8954,10 +8958,7 @@ function updateTypedWhereInput(value: string) {
   }
 }
 
-async function applyTypedWhereFilter() {
-  if (structuredWhereDraft.value) return applyStructuredFilters();
-  beginStructuredFilterApply();
-  if (!typedWhereDraft.value && appliedStructuredWhereInput.value) return applyWhereFilter();
+function commitTypedWhereDraft() {
   typedWhereDraft.value = undefined;
   const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true);
   // The committed WHERE fully replaces the executed filter. When it cannot be
@@ -8971,6 +8972,13 @@ async function applyTypedWhereFilter() {
     resetStructuredFilters();
   }
   persistStructuredFilterState();
+}
+
+async function applyTypedWhereFilter() {
+  if (structuredWhereDraft.value) return applyStructuredFilters();
+  beginStructuredFilterApply();
+  if (!typedWhereDraft.value && appliedStructuredWhereInput.value) return applyWhereFilter();
+  commitTypedWhereDraft();
   await applyWhereFilter();
 }
 

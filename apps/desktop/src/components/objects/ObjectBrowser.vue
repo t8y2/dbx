@@ -1416,6 +1416,7 @@ const gridRows = computed(() => {
   return rows;
 });
 const visibleSelectableRows = computed(() => filteredRows.value);
+const canSelectVisibleTables = computed(() => supportsBatchTableActions.value && visibleSelectableRows.value.length > 0);
 const selectedTableRows = computed(() => {
   const ids = selectedTableIds.value;
   return selectableRows.value.filter((row) => ids.has(row.id));
@@ -3769,14 +3770,27 @@ function toggleTableSelection(row: ObjectBrowserRow) {
   setSelectedTableIds(next);
 }
 
-function toggleVisibleTableSelection() {
+function selectVisibleTables() {
   const next = new Set(selectedTableIds.value);
-  if (allVisibleTablesSelected.value) {
-    for (const row of visibleSelectableRows.value) next.delete(row.id);
-  } else {
-    for (const row of visibleSelectableRows.value) next.add(row.id);
-  }
+  for (const row of visibleSelectableRows.value) next.add(row.id);
   setSelectedTableIds(next);
+}
+
+function toggleVisibleTableSelection() {
+  if (!allVisibleTablesSelected.value) {
+    selectVisibleTables();
+    return;
+  }
+  const next = new Set(selectedTableIds.value);
+  for (const row of visibleSelectableRows.value) next.delete(row.id);
+  setSelectedTableIds(next);
+}
+
+function onObjectListKeydown(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || !canSelectVisibleTables.value || !eventTargetAllowsAppClipboardShortcut(event, "a")) return;
+  event.preventDefault();
+  event.stopPropagation();
+  selectVisibleTables();
 }
 
 function clearTableSelection() {
@@ -7374,7 +7388,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       {{ t("objects.empty") }}
     </div>
     <div v-else class="flex min-h-0 min-w-0 flex-1" :class="{ 'event-editor-layout': isEventEditor }">
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div class="flex min-h-0 min-w-0 flex-1 flex-col outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring" :data-object-browser-select-all="canSelectVisibleTables ? '' : undefined" :tabindex="canSelectVisibleTables ? 0 : undefined" @keydown="onObjectListKeydown">
         <div v-if="isListView" class="object-browser-table flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div class="flex h-7 shrink-0 border-b bg-muted/40">
             <div ref="objectListHeaderRef" class="min-w-0 flex-1 overflow-hidden" :style="{ marginRight: `${objectListScrollbarWidth}px` }">

@@ -102,6 +102,7 @@ import SidebarTableVGroupDialog from "./SidebarTableVGroupDialog.vue";
 import InstallExtensionDialog from "@/components/objects/InstallExtensionDialog.vue";
 import ExtensionDetailsDialog from "@/components/objects/ExtensionDetailsDialog.vue";
 import EventTriggerDetailsDialog from "@/components/objects/EventTriggerDetailsDialog.vue";
+import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import LightDropdown from "@/components/ui/LightDropdown.vue";
@@ -196,6 +197,7 @@ const sidebarPostgresSequenceTarget = ref<TreeNode | null>(null);
 const sidebarPostgresSequenceOpen = ref(false);
 const sidebarProcedureTarget = ref<TreeNode | null>(null);
 const sidebarProcedureOpen = ref(false);
+const sidebarOracleDatabaseLinksTarget = shallowRef<{ connectionId: string; database: string; name?: string; owner?: string } | null>(null);
 const sidebarVisibleDatabasesTarget = ref<TreeNode | null>(null);
 const sidebarVisibleDatabasesOpen = ref(false);
 const sidebarVisibleSchemasTarget = ref<TreeNode | null>(null);
@@ -1758,6 +1760,7 @@ provide(sidebarTreeContextKey, {
   },
   getVisibleNodes: () => selectableVisibleNodes.value,
   getVisibleNodeIndex: (id: string) => selectableVisibleNodeIndexById.value.get(id) ?? -1,
+  openOracleDatabaseLinks: openSidebarOracleDatabaseLinks,
   getVisibleFlatNodes: () => flatNodes.value.filter((item) => !isSidebarTableSearchControlNode(item.node)),
   focusTreeNode: (nodeId: string) => {
     void focusSidebarTreeNode(nodeId);
@@ -2484,6 +2487,7 @@ function beginSidebarAction(): number {
   sidebarObjectSourceOpen.value = false;
   sidebarPostgresSequenceOpen.value = false;
   sidebarProcedureOpen.value = false;
+  sidebarOracleDatabaseLinksTarget.value = null;
   sidebarVisibleDatabasesOpen.value = false;
   sidebarVisibleSchemasOpen.value = false;
   sidebarVisibleNacosNamespacesOpen.value = false;
@@ -2583,6 +2587,12 @@ function openSidebarPostgresSequence(node: TreeNode) {
 
 function openSidebarSettings(initialTab: string) {
   emit("open-settings", initialTab);
+}
+
+function openSidebarOracleDatabaseLinks(node: TreeNode) {
+  if (!node.connectionId) return;
+  beginSidebarAction();
+  sidebarOracleDatabaseLinksTarget.value = { connectionId: node.connectionId, database: node.database || "", name: node.type === "oracle-db-link" ? node.label : undefined, owner: node.schema };
 }
 
 function openSidebarProcedure(node: TreeNode) {
@@ -3596,6 +3606,21 @@ defineExpose({
       :routine-name="sidebarProcedureTarget.label"
       @open-sql="openSidebarProcedureSql"
       @execute="executeSidebarProcedureSql"
+    />
+
+    <OracleDatabaseLinksDialog
+      v-if="sidebarOracleDatabaseLinksTarget"
+      :open="true"
+      :connection-id="sidebarOracleDatabaseLinksTarget.connectionId"
+      :database="sidebarOracleDatabaseLinksTarget.database"
+      :name="sidebarOracleDatabaseLinksTarget.name"
+      :owner="sidebarOracleDatabaseLinksTarget.owner"
+      @update:open="
+        (open) => {
+          if (!open) sidebarOracleDatabaseLinksTarget = null;
+        }
+      "
+      @changed="store.refreshOracleDatabaseLinks(sidebarOracleDatabaseLinksTarget.connectionId)"
     />
 
     <SidebarVisibleDatabasesDialog v-if="sidebarVisibleDatabasesTarget?.connectionId" v-model:open="sidebarVisibleDatabasesOpen" :connection-id="sidebarVisibleDatabasesTarget.connectionId" :connection-name="sidebarVisibleDatabasesTarget.label" />

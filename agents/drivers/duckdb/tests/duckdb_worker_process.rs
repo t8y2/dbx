@@ -178,24 +178,35 @@ async fn worker_process_recovers_after_registered_cancel_interrupt() {
     let execution_id = "duckdb-worker-cancel-test";
     let registered = running_queries
         .register_task(execution_id.to_string(), RunningTaskMetadata::query("duckdb-conn", "main", None));
-    let cancel_client = client.clone();
-    running_queries.register_interrupt(execution_id, move || {
-        let cancel_client = cancel_client.clone();
-        tokio::spawn(async move {
-            let _ = cancel_client.cancel().await;
-        });
-    });
+    // Query dispatch signals the operation token from the registry callback.
+    // A detached worker kill can arrive after the next query reconnects.
+    let operation_cancel = CancellationToken::new();
+    let interrupt_token = operation_cancel.clone();
+    running_queries.register_interrupt(execution_id, move || interrupt_token.cancel());
 
     let long_query = client.execute(
         None,
         "SELECT sum(sin(i::DOUBLE) * cos(i::DOUBLE / 3.0)) FROM range(100000000000) AS t(i)".to_string(),
         Some(10),
-        Some(registered.token()),
+        Some(operation_cancel),
         Some(Duration::from_secs(30)),
     );
     tokio::pin!(long_query);
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let wait_until_busy = async {
+        loop {
+            match client.list_databases().await {
+                Err(error) if error == "DuckDB worker is executing a query" => break,
+                Err(error) => panic!("failed to check whether the query started: {error}"),
+                Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        result = &mut long_query => panic!("long query finished before cancellation: {result:?}"),
+        ready = tokio::time::timeout(Duration::from_secs(5), wait_until_busy) => ready.expect("worker should start executing the query"),
+    }
     assert!(running_queries.cancel(execution_id));
 
     let cancelled = tokio::time::timeout(Duration::from_secs(5), &mut long_query)

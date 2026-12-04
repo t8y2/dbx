@@ -482,6 +482,8 @@ export const listDetachedTabHandoffs = forward("listDetachedTabHandoffs");
 export const deleteDetachedTabHandoff = forward("deleteDetachedTabHandoff");
 export const approveDetachedWindowClose = forward("approveDetachedWindowClose");
 export const loadSavedSqlEditorPositions = forward("loadSavedSqlEditorPositions");
+export const loadSqlDocumentBookmarks = forward("loadSqlDocumentBookmarks");
+export const saveSqlDocumentBookmarks = forward("saveSqlDocumentBookmarks");
 export const saveSavedSqlEditorPositions = forward("saveSavedSqlEditorPositions");
 export const loadTransferTaskLibrary = forward("loadTransferTaskLibrary");
 export const saveTransferTaskLibrary = forward("saveTransferTaskLibrary");
@@ -683,6 +685,14 @@ export const startDamengDump = forward("startDamengDump");
 export const cancelDamengDump = forward("cancelDamengDump");
 export const resolveDamengDumpTool = forward("resolveDamengDumpTool");
 export type { DamengDumpKind, DamengDumpRequest, DamengDumpProgress } from "./damengDumpTypes";
+
+// Oracle Data Pump（agent 调 DBMS_DATAPUMP）
+export const startOracleDatapump = forward("startOracleDatapump");
+export const cancelOracleDatapump = forward("cancelOracleDatapump");
+export const listOracleDatapumpDirectories = forward("listOracleDatapumpDirectories");
+export const createOracleDatapumpDirectory = forward("createOracleDatapumpDirectory");
+export const dropOracleDatapumpDirectory = forward("dropOracleDatapumpDirectory");
+export type { OracleDatapumpRequest, OracleDatapumpProgress, OracleDatapumpDirectory } from "./oracleDatapumpTypes";
 
 // Redis
 export const redisListDatabases = forward("redisListDatabases");
@@ -964,6 +974,7 @@ export const vectorDropDatabase = forward("vectorDropDatabase");
 export const vectorDropCollection = forward("vectorDropCollection");
 export const vectorRenameCollection = forward("vectorRenameCollection");
 export const mongoCreateDatabase = forward("mongoCreateDatabase");
+export const mongoCreateCollection = forward("mongoCreateCollection");
 export const mongoDropDatabase = forward("mongoDropDatabase");
 export const mongoDropCollection = forward("mongoDropCollection");
 export const mongoRenameCollection = forward("mongoRenameCollection");

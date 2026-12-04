@@ -6,6 +6,9 @@ import {
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
   cloneMongoCollectionName,
+  createMongoCollectionError,
+  createMongoCollectionLoading,
+  createMongoCollectionName,
   mongoCreateIndexError,
   mongoCreateIndexForm,
   mongoEditIndexOriginalName,
@@ -19,6 +22,7 @@ import {
   sidebarDangerTarget,
   sidebarFormTarget,
   showCloneMongoCollectionDialog,
+  showCreateMongoCollectionDialog,
   showCreateMongoIndexDialog,
   showDropAllMongoIndexesConfirm,
   showDropMongoCollectionConfirm,
@@ -39,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   removeTreeNode: vi.fn(),
   mongoCreateIndex: vi.fn().mockResolvedValue({ name: "email_1" }),
   mongoCloneCollection: vi.fn().mockResolvedValue({ documents_copied: 2, indexes_copied: 1 }),
+  mongoCreateCollection: vi.fn().mockResolvedValue(undefined),
   mongoDropCollection: vi.fn().mockResolvedValue(undefined),
   mongoDropDatabase: vi.fn().mockResolvedValue(undefined),
   mongoDropIndexes: vi.fn().mockResolvedValue({ dropped_names: ["email_1"], affected_rows: 1 }),
@@ -63,6 +68,7 @@ vi.mock("@/lib/backend/api", () => ({
   mongoListIndexSpecs: (...args: unknown[]) => mocks.mongoListIndexSpecs(...args),
   mongoCreateIndex: (...args: unknown[]) => mocks.mongoCreateIndex(...args),
   mongoCloneCollection: (...args: unknown[]) => mocks.mongoCloneCollection(...args),
+  mongoCreateCollection: (...args: unknown[]) => mocks.mongoCreateCollection(...args),
   mongoDropCollection: (...args: unknown[]) => mocks.mongoDropCollection(...args),
   mongoDropDatabase: (...args: unknown[]) => mocks.mongoDropDatabase(...args),
   vectorDropDatabase: (...args: unknown[]) => mocks.vectorDropDatabase(...args),
@@ -238,6 +244,11 @@ describe("MongoDB sidebar mutation runtime", () => {
     cloneMongoCollectionName.value = "";
     cloneMongoCollectionError.value = "";
     cloneMongoCollectionLoading.value = false;
+    mocks.mongoCreateCollection.mockResolvedValue(undefined);
+    showCreateMongoCollectionDialog.value = false;
+    createMongoCollectionName.value = "";
+    createMongoCollectionError.value = "";
+    createMongoCollectionLoading.value = false;
   });
 
   it("protects the built-in and configured Milvus databases from deletion", () => {
@@ -363,6 +374,66 @@ describe("MongoDB sidebar mutation runtime", () => {
     expect(mocks.loadMongoCollections).toHaveBeenCalledWith("conn-1", "app");
     expect(showCloneMongoCollectionDialog.value).toBe(true);
     expect(cloneMongoCollectionError.value).toContain("index build failed");
+  });
+
+  it("creates a collection from a mongo database node and refreshes the sidebar", async () => {
+    const node = mongoDatabaseNode();
+    const feature = runtime(node);
+    sidebarFormTarget.value = node;
+
+    expect(feature.canCreateMongoCollection.value).toBe(true);
+    feature.prepareCreateMongoCollectionDialog();
+    expect(showCreateMongoCollectionDialog.value).toBe(true);
+    createMongoCollectionName.value = "logs";
+
+    await feature.confirmCreateMongoCollection();
+
+    expect(mocks.ensureConnected).toHaveBeenCalledWith("conn-1");
+    expect(mocks.mongoCreateCollection).toHaveBeenCalledWith("conn-1", "app", "logs");
+    expect(mocks.loadMongoCollections).toHaveBeenCalledWith("conn-1", "app");
+    expect(showCreateMongoCollectionDialog.value).toBe(false);
+    expect(mocks.toast).toHaveBeenCalledWith('contextMenu.createCollectionSuccess:{"name":"logs"}', 3000);
+  });
+
+  it("keeps a completed creation successful when the sidebar refresh fails", async () => {
+    const node = mongoDatabaseNode();
+    const feature = runtime(node);
+    sidebarFormTarget.value = node;
+    mocks.loadMongoCollections.mockRejectedValueOnce(new Error("metadata unavailable"));
+
+    feature.prepareCreateMongoCollectionDialog();
+    createMongoCollectionName.value = "logs";
+    await feature.confirmCreateMongoCollection();
+
+    expect(mocks.mongoCreateCollection).toHaveBeenCalledWith("conn-1", "app", "logs");
+    expect(showCreateMongoCollectionDialog.value).toBe(false);
+    expect(mocks.toast).toHaveBeenCalledWith('contextMenu.createCollectionSuccess:{"name":"logs"}', 3000);
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("contextMenu.objectMutationRefreshFailed"), { persistent: true });
+    expect(mocks.toast).not.toHaveBeenCalledWith(expect.stringContaining("contextMenu.objectDropRefreshFailed"), { persistent: true });
+  });
+
+  it("keeps the dialog open with the backend error when creation fails", async () => {
+    const node = mongoDatabaseNode();
+    const feature = runtime(node);
+    sidebarFormTarget.value = node;
+    mocks.mongoCreateCollection.mockRejectedValue(new Error("Collection 'app.logs' already exists"));
+
+    feature.prepareCreateMongoCollectionDialog();
+    createMongoCollectionName.value = "logs";
+    await feature.confirmCreateMongoCollection();
+
+    expect(showCreateMongoCollectionDialog.value).toBe(true);
+    expect(createMongoCollectionError.value).toContain("already exists");
+  });
+
+  it("does not offer collection creation for read-only connections or non-database nodes", () => {
+    mocks.getConfig.mockReturnValue({ ...mongoConfig(), read_only: true });
+    const feature = runtime(mongoDatabaseNode());
+    expect(feature.canCreateMongoCollection.value).toBe(false);
+
+    mocks.getConfig.mockReturnValue(mongoConfig());
+    expect(feature.canCreateMongoCollectionNode(mongoCollectionNode())).toBe(false);
+    expect(feature.canCreateMongoCollectionNode({ ...mongoDatabaseNode(), database: undefined } as any)).toBe(false);
   });
 
   it("creates an index from the shared sidebar dialog state", async () => {

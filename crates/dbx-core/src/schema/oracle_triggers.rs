@@ -326,7 +326,7 @@ impl LegacyReader {
             let pattern = sql_string(&pattern);
             format!(" AND (UPPER(o.OBJECT_NAME) LIKE {pattern} ESCAPE '~' OR UPPER(c.COMMENTS) LIKE {pattern} ESCAPE '~')")
         }).unwrap_or_default();
-        let mut sql = format!("SELECT o.OBJECT_NAME, REPLACE(o.OBJECT_TYPE,' ','_') AS OBJECT_TYPE, o.OWNER, c.COMMENTS, i.TABLE_OWNER AS PARENT_SCHEMA, i.TABLE_NAME AS PARENT_NAME FROM ALL_OBJECTS o LEFT JOIN ALL_TAB_COMMENTS c ON c.OWNER=o.OWNER AND c.TABLE_NAME=o.OBJECT_NAME AND o.OBJECT_TYPE IN ('TABLE','VIEW') LEFT JOIN ALL_INDEXES i ON o.OBJECT_TYPE='INDEX' AND i.OWNER=o.OWNER AND i.INDEX_NAME=o.OBJECT_NAME WHERE o.OWNER={} AND o.OBJECT_TYPE IN ({types}) AND (o.OBJECT_TYPE<>'INDEX' OR i.GENERATED='N' OR i.GENERATED IS NULL){predicate} ORDER BY CASE o.OBJECT_TYPE WHEN 'TABLE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'MATERIALIZED VIEW' THEN 2 WHEN 'PROCEDURE' THEN 3 WHEN 'FUNCTION' THEN 4 WHEN 'SEQUENCE' THEN 5 WHEN 'SYNONYM' THEN 6 WHEN 'PACKAGE' THEN 7 ELSE 8 END,o.OBJECT_NAME,o.OWNER,o.OBJECT_ID", sql_string(owner));
+        let mut sql = format!("SELECT o.OBJECT_NAME, REPLACE(o.OBJECT_TYPE,' ','_') AS OBJECT_TYPE, o.OWNER, c.COMMENTS, i.TABLE_OWNER AS PARENT_SCHEMA, i.TABLE_NAME AS PARENT_NAME, o.STATUS AS OBJECT_STATUS FROM ALL_OBJECTS o LEFT JOIN ALL_TAB_COMMENTS c ON c.OWNER=o.OWNER AND c.TABLE_NAME=o.OBJECT_NAME AND o.OBJECT_TYPE IN ('TABLE','VIEW') LEFT JOIN ALL_INDEXES i ON o.OBJECT_TYPE='INDEX' AND i.OWNER=o.OWNER AND i.INDEX_NAME=o.OBJECT_NAME WHERE o.OWNER={} AND o.OBJECT_TYPE IN ({types}) AND (o.OBJECT_TYPE<>'INDEX' OR i.GENERATED='N' OR i.GENERATED IS NULL){predicate} ORDER BY CASE o.OBJECT_TYPE WHEN 'TABLE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'MATERIALIZED VIEW' THEN 2 WHEN 'PROCEDURE' THEN 3 WHEN 'FUNCTION' THEN 4 WHEN 'SEQUENCE' THEN 5 WHEN 'SYNONYM' THEN 6 WHEN 'PACKAGE' THEN 7 ELSE 8 END,o.OBJECT_NAME,o.OWNER,o.OBJECT_ID", sql_string(owner));
         if limit.is_some() || offset.is_some_and(|offset| offset > 0) {
             let offset = offset.unwrap_or(0);
             let bound = match limit {
@@ -335,7 +335,7 @@ impl LegacyReader {
                 }
                 None => String::new(),
             };
-            sql = format!("SELECT OBJECT_NAME,OBJECT_TYPE,OWNER,COMMENTS,PARENT_SCHEMA,PARENT_NAME FROM (SELECT dbx_page.*,ROWNUM DBX_RN FROM ({sql}) dbx_page{bound}) WHERE DBX_RN > {offset}");
+            sql = format!("SELECT OBJECT_NAME,OBJECT_TYPE,OWNER,COMMENTS,PARENT_SCHEMA,PARENT_NAME,OBJECT_STATUS FROM (SELECT dbx_page.*,ROWNUM DBX_RN FROM ({sql}) dbx_page{bound}) WHERE DBX_RN > {offset}");
         }
         let result = self.read(sql).await?;
         let mut objects = result
@@ -347,7 +347,7 @@ impl LegacyReader {
                     object_type: required(&result, row, "OBJECT_TYPE")?,
                     schema: Some(required(&result, row, "OWNER")?),
                     comment: cell(&result, row, "COMMENTS"),
-                    valid: None,
+                    valid: oracle_object_validity(cell(&result, row, "OBJECT_STATUS").as_deref()),
                     signature: None,
                     custom_type_kind: None,
                     has_members: None,

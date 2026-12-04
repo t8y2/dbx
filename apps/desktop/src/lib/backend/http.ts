@@ -3520,6 +3520,8 @@ export interface GlobalSearchSettings {
   matchMode?: "precise" | "enhanced";
   showQuickFilters?: boolean;
   itemTypes?: Record<string, boolean>;
+  indexMaxItems?: number;
+  indexColumns?: boolean;
 }
 
 export async function loadGlobalSearchSettings(): Promise<GlobalSearchSettings | null> {

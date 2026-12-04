@@ -146,10 +146,20 @@ function normalizedQuickSearchFields(result: QuickSearchResult & { filePath?: st
   };
 }
 
+function joinNonEmpty(parts: Array<string | undefined>): string {
+  let out = "";
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (!part) continue;
+    out = out ? `${out} ${part}` : part;
+  }
+  return out;
+}
+
 export function quickSearchFields(result: QuickSearchResult & { filePath?: string; fileName?: string }): QuickSearchFields {
-  const comment = [result.columnComment, result.tableComment].filter(Boolean).join(" ");
-  const context = [result.connectionName, result.catalog, result.database, result.schema, result.tableName, result.objectName].filter(Boolean).join(" ");
-  const path = [result.filePath, result.fileName, result.type === "sql_file" || result.type === "sql_library_file" ? result.label : ""].filter(Boolean).join(" ");
+  const comment = result.columnComment && result.tableComment ? `${result.columnComment} ${result.tableComment}` : result.columnComment || result.tableComment || "";
+  const context = joinNonEmpty([result.connectionName, result.catalog, result.database, result.schema, result.tableName, result.objectName]);
+  const path = result.filePath || result.fileName || result.type === "sql_file" || result.type === "sql_library_file" ? joinNonEmpty([result.filePath, result.fileName, result.type === "sql_file" || result.type === "sql_library_file" ? result.label : ""]) : "";
   return {
     name: result.label,
     comment,
@@ -191,6 +201,7 @@ export interface QuickSearchIndexEntry<T extends QuickSearchResult = QuickSearch
   fields: QuickSearchFields;
   normalized: QuickSearchNormalizedFields;
   source: QuickSearchSource;
+  dedupeKey?: string;
 }
 
 export interface QuickSearchIndex<T extends QuickSearchResult = QuickSearchResult> {
@@ -198,6 +209,24 @@ export interface QuickSearchIndex<T extends QuickSearchResult = QuickSearchResul
   byName: Map<string, QuickSearchIndexEntry<T>[]>;
   byComment: Map<string, QuickSearchIndexEntry<T>[]>;
   byCharacter: Map<string, Uint32Array>;
+}
+
+const ASCII_CHAR_STRINGS = Array.from({ length: 128 }, (_, code) => String.fromCharCode(code));
+let candidateMarksScratch = new Uint32Array(0);
+
+function isAsciiWhitespace(code: number): boolean {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 11 || code === 12;
+}
+
+export function createQuickSearchEntry<T extends QuickSearchResult & { filePath?: string; fileName?: string }>(result: T, dedupeKey?: string): QuickSearchIndexEntry<T> {
+  const fields = quickSearchFields(result);
+  return {
+    result,
+    fields,
+    normalized: normalizedQuickSearchFields(result, fields),
+    source: inferQuickSearchSource(result),
+    dedupeKey,
+  };
 }
 
 export function inferQuickSearchSource(result: QuickSearchResult): QuickSearchSource {
@@ -214,41 +243,83 @@ export function buildQuickSearchIndex<T extends QuickSearchResult & { filePath?:
 }
 
 /** Reuse unchanged entries when a reactive source publishes a new snapshot. */
-export function updateQuickSearchIndex<T extends QuickSearchResult & { filePath?: string; fileName?: string }>(previous: QuickSearchIndex<T> | undefined, results: T[]): QuickSearchIndex<T> {
-  const previousById = new Map((previous?.entries || []).map((entry) => [entry.result.id, entry]));
-  const entries = results.map((result) => {
-    const fields = quickSearchFields(result);
-    const source = inferQuickSearchSource(result);
-    const old = previousById.get(result.id);
-    if (old && old.source === source && old.fields.name === fields.name && old.fields.comment === fields.comment && old.fields.context === fields.context && old.fields.path === fields.path && old.normalized.searchText === result.searchText.toLowerCase()) {
-      old.result = result;
-      return old;
+export function updateQuickSearchIndex<T extends QuickSearchResult & { filePath?: string; fileName?: string }>(previous: QuickSearchIndex<T> | undefined, results: T[], keyFn?: (result: T) => string): QuickSearchIndex<T> {
+  const previousEntries = previous?.entries;
+  const previousById = previousEntries && previousEntries.length > 0 ? new Map(previousEntries.map((entry) => [entry.result.id, entry])) : null;
+  const entries: QuickSearchIndexEntry<T>[] = [];
+  for (let index = 0; index < results.length; index++) {
+    const result = results[index]!;
+    const old = previousById?.get(result.id);
+    if (old) {
+      const fields = quickSearchFields(result);
+      const source = inferQuickSearchSource(result);
+      if (old.source === source && old.fields.name === fields.name && old.fields.comment === fields.comment && old.fields.context === fields.context && old.fields.path === fields.path && old.normalized.searchText === result.searchText.toLowerCase()) {
+        old.result = result;
+        if (keyFn && old.dedupeKey === undefined) old.dedupeKey = keyFn(result);
+        entries.push(old);
+        continue;
+      }
+      entries.push({ result, fields, normalized: normalizedQuickSearchFields(result, fields), source, dedupeKey: keyFn?.(result) });
+      continue;
     }
-    return { result, fields, normalized: normalizedQuickSearchFields(result, fields), source };
-  });
-  const byName = new Map<string, QuickSearchIndexEntry<T>[]>();
-  const byComment = new Map<string, QuickSearchIndexEntry<T>[]>();
-  const characterPostings = new Map<string, number[]>();
-  for (const [entryIndex, entry] of entries.entries()) {
-    const nameKey = entry.normalized.name;
-    const nameEntries = byName.get(nameKey);
-    if (nameEntries) nameEntries.push(entry);
-    else byName.set(nameKey, [entry]);
-    for (const comment of entry.normalized.comment.split(/\s+/).filter(Boolean)) {
-      const commentEntries = byComment.get(comment);
-      if (commentEntries) commentEntries.push(entry);
-      else byComment.set(comment, [entry]);
-    }
-    const searchableCharacters = new Set(`${entry.normalized.name} ${entry.normalized.comment} ${entry.normalized.context} ${entry.normalized.path} ${entry.normalized.searchText} ${entry.normalized.pinyinName}`);
-    for (const character of searchableCharacters) {
-      if (/\s/u.test(character)) continue;
-      const characterEntries = characterPostings.get(character);
-      if (characterEntries) characterEntries.push(entryIndex);
-      else characterPostings.set(character, [entryIndex]);
-    }
+    entries.push(createQuickSearchEntry(result, keyFn?.(result)));
   }
-  const byCharacter = new Map([...characterPostings].map(([character, posting]) => [character, Uint32Array.from(posting)]));
-  return { entries, byName, byComment, byCharacter };
+
+  const characterPostings = new Map<string, number[]>();
+  const asciiPostings: Array<number[] | undefined> = Array.from({ length: 128 });
+  const asciiSeen = new Uint32Array(128);
+  const nonAsciiSeen = new Set<string>();
+
+  const indexString = (text: string, entryIndex: number, stamp: number): void => {
+    for (let index = 0; index < text.length; index++) {
+      const code = text.charCodeAt(index);
+      if (code < 128) {
+        if (isAsciiWhitespace(code) || asciiSeen[code] === stamp) continue;
+        asciiSeen[code] = stamp;
+        let posting = asciiPostings[code];
+        if (!posting) {
+          posting = [];
+          asciiPostings[code] = posting;
+        }
+        posting.push(entryIndex);
+        continue;
+      }
+      // Handle astral Unicode code points cleanly.
+      const codePoint = text.codePointAt(index)!;
+      const char = codePoint > 0xffff ? (index++, String.fromCodePoint(codePoint)) : text[index]!;
+      if (/\s/u.test(char)) continue;
+      if (nonAsciiSeen.has(char)) continue;
+      nonAsciiSeen.add(char);
+      let posting = characterPostings.get(char);
+      if (!posting) {
+        posting = [];
+        characterPostings.set(char, posting);
+      }
+      posting.push(entryIndex);
+    }
+  };
+
+  for (let entryIndex = 0; entryIndex < entries.length; entryIndex++) {
+    const normalized = entries[entryIndex]!.normalized;
+    const stamp = entryIndex + 1;
+    if (nonAsciiSeen.size > 0) nonAsciiSeen.clear();
+    if (normalized.name) indexString(normalized.name, entryIndex, stamp);
+    if (normalized.comment) indexString(normalized.comment, entryIndex, stamp);
+    if (normalized.context) indexString(normalized.context, entryIndex, stamp);
+    if (normalized.path) indexString(normalized.path, entryIndex, stamp);
+    if (normalized.searchText) indexString(normalized.searchText, entryIndex, stamp);
+    if (normalized.pinyinName) indexString(normalized.pinyinName, entryIndex, stamp);
+  }
+
+  const byCharacter = new Map<string, Uint32Array>();
+  for (let code = 0; code < 128; code++) {
+    const posting = asciiPostings[code];
+    if (posting) byCharacter.set(ASCII_CHAR_STRINGS[code]!, Uint32Array.from(posting));
+  }
+  for (const [character, posting] of characterPostings) {
+    byCharacter.set(character, Uint32Array.from(posting));
+  }
+  return { entries, byName: new Map(), byComment: new Map(), byCharacter };
 }
 
 /** Narrow the full index using characters that must occur in any literal or fuzzy match. */
@@ -264,18 +335,36 @@ export function quickSearchCandidateEntries<T extends QuickSearchResult>(index: 
     if (!smallest || entries.length < smallest.length) smallest = entries;
   }
   if (!smallest) return index.entries;
-  let candidates = Array.from(smallest);
-  const allowedMarks = new Uint32Array(index.entries.length);
+  if (characters.length === 1) {
+    const result: QuickSearchIndexEntry<T>[] = [];
+    for (let i = 0; i < smallest.length; i++) result.push(index.entries[smallest[i]!]!);
+    return result;
+  }
+
+  let candidates: number[] = Array.from(smallest);
+  if (candidateMarksScratch.length < index.entries.length) {
+    candidateMarksScratch = new Uint32Array(index.entries.length);
+  }
+  // Clear only the entries slice if needed, using a monotonically unique stamp per call avoids zeroing!
+  const allowedMarks = candidateMarksScratch;
+  allowedMarks.fill(0, 0, index.entries.length);
   let mark = 0;
   for (const character of characters) {
     const entries = index.byCharacter.get(character)!;
     if (entries === smallest) continue;
     mark += 1;
-    for (const entryIndex of entries) allowedMarks[entryIndex] = mark;
-    candidates = candidates.filter((entryIndex) => allowedMarks[entryIndex] === mark);
-    if (candidates.length === 0) return [];
+    for (let i = 0; i < entries.length; i++) allowedMarks[entries[i]!] = mark;
+    let write = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const entryIndex = candidates[i]!;
+      if (allowedMarks[entryIndex] === mark) candidates[write++] = entryIndex;
+    }
+    candidates.length = write;
+    if (write === 0) return [];
   }
-  return candidates.map((entryIndex) => index.entries[entryIndex]!);
+  const result: QuickSearchIndexEntry<T>[] = [];
+  for (let i = 0; i < candidates.length; i++) result.push(index.entries[candidates[i]!]!);
+  return result;
 }
 
 export function matchesIndexedQuickSearchQuery<T extends QuickSearchResult>(entry: QuickSearchIndexEntry<T>, query: QuickSearchQuery): boolean {

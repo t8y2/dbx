@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { matchQuickOpenText, useQuickOpen, type QuickOpenItem } from "@/composables/useQuickOpen";
 import * as api from "@/lib/backend/api";
 import { getSqlFileFilter, getSqlFileFolderPaths, sqlFileFoldersVersion } from "@/lib/sqlFile/sqlFileFolders";
-import { getGlobalSearchItemTypes, globalSearchSettingsVersion } from "@/lib/globalSearch/globalSearchSettings";
+import { getGlobalSearchIndexColumns, getGlobalSearchIndexMaxItems, getGlobalSearchItemTypes, globalSearchSettingsVersion } from "@/lib/globalSearch/globalSearchSettings";
 import { setQuickOpenScopeIds } from "@/lib/quickOpen/quickOpenScope";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
-import { encodeQuickOpenMetadataCache, quickOpenMetadataCacheKey, quickOpenMetadataConnectionFingerprint } from "@/lib/quickOpen/quickOpenMetadataCache";
+import { encodeQuickOpenMetadataCache, encodeQuickOpenMetadataStatusCache, quickOpenMetadataCacheKey, quickOpenMetadataConnectionFingerprint, quickOpenMetadataStatusKey } from "@/lib/quickOpen/quickOpenMetadataCache";
 import { matchesIndexedQuickSearchQuery, matchesQuickSearchQuery, parseQuickSearchQuery, quickSearchCandidateEntries, updateQuickSearchIndex } from "@/lib/quickOpen/quickSearch";
 
 vi.mock("@/stores/connectionStore", () => ({
@@ -39,6 +39,8 @@ vi.mock("@/lib/globalSearch/globalSearchSettings", async () => {
     composeGlobalSearchRoots: vi.fn(() => ["/sql"]),
     getGlobalSearchExtensions: vi.fn(() => ["sql"]),
     getGlobalSearchItemTypes: vi.fn(() => ({ connection: true, database: true, schema: true, table: true, view: true, routine: true, column: true, file: true, content: true, command: true })),
+    getGlobalSearchIndexColumns: vi.fn(() => true),
+    getGlobalSearchIndexMaxItems: vi.fn(() => 50_000),
     globalSearchSettingsVersion: ref(0),
   };
 });
@@ -345,6 +347,32 @@ describe("useQuickOpen", () => {
         second.resolve(undefined);
         await expect(build).resolves.toBe(!cancelled);
         expect(ensureConnected).toHaveBeenCalledTimes(cancelled ? 2 : 3);
+      } finally {
+        scope.stop();
+      }
+    });
+
+    it("restores previous index status immediately when cancelMetadataIndexBuilds stops an in-flight build", async () => {
+      const connection = { id: "slow-cancel", name: "Slow", db_type: "postgres", database: "app" } as const;
+      const pendingConnect = deferred<void>();
+      vi.mocked(useConnectionStore).mockReturnValue({
+        connections: [connection],
+        treeNodes: [],
+        connectedIds: new Set(),
+        ensureConnected: vi.fn().mockReturnValue(pendingConnect.promise),
+      } as any);
+      vi.mocked(api.loadSchemaCache).mockResolvedValue(null);
+      const scope = effectScope();
+      try {
+        const state = scope.run(() => useQuickOpen())!;
+        state.setQuery("users");
+        const build = state.rebuildMetadataIndex(connection.id);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("building");
+        state.cancelMetadataIndexBuilds();
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("not-built");
+        expect(state.searchQuery.value).toBe("users");
+        pendingConnect.resolve(undefined);
+        await expect(build).resolves.toBe(false);
       } finally {
         scope.stop();
       }
@@ -3116,6 +3144,178 @@ describe("useQuickOpen", () => {
       await flushAsyncWork();
       expect(listCompletionTables).toHaveBeenCalledTimes(8);
       expect(filteredItems.value).toHaveLength(100);
+    });
+  });
+
+  describe("large index pagination and top-K search", () => {
+    it("paginates large empty-query categories and resets page limit on query or category change", async () => {
+      const category = ref<"all" | "objects" | "fields">("objects");
+      vi.mocked(useConnectionStore).mockReturnValue({
+        connections: [{ id: "conn1", name: "Prod", db_type: "mysql" }],
+        connectedIds: new Set(["conn1"]),
+        treeNodes: Array.from({ length: 450 }, (_, index) => ({
+          connectionId: "conn1",
+          type: "table",
+          database: "app",
+          label: `orders_${index}`,
+        })),
+      } as any);
+
+      const { displayedFilteredItems, displayedCategoryTotal, hasMoreResults, loadMoreResults, setQuery, refreshDisplayedResults } = useQuickOpen({ category });
+      refreshDisplayedResults();
+
+      expect(displayedCategoryTotal.value).toBe(450);
+      expect(displayedFilteredItems.value).toHaveLength(200);
+      expect(hasMoreResults.value).toBe(true);
+
+      loadMoreResults();
+      expect(displayedFilteredItems.value).toHaveLength(400);
+      expect(hasMoreResults.value).toBe(true);
+
+      loadMoreResults();
+      expect(displayedFilteredItems.value).toHaveLength(450);
+      expect(hasMoreResults.value).toBe(false);
+
+      category.value = "all";
+      await nextTick();
+      expect(displayedFilteredItems.value).toHaveLength(200);
+      expect(hasMoreResults.value).toBe(true);
+
+      loadMoreResults();
+      expect(displayedFilteredItems.value).toHaveLength(400);
+
+      setQuery("orders_1");
+      refreshDisplayedResults();
+      expect(displayedFilteredItems.value.length).toBeLessThanOrEqual(200);
+    });
+
+    it("ranks exact and prefix matches accurately across 10,000 indexed columns", () => {
+      const columns = Array.from({ length: 10000 }, (_, index) => ({
+        connectionId: "conn1",
+        type: "column",
+        database: "warehouse",
+        tableName: `fact_${index % 100}`,
+        label: index === 7777 ? "user_id" : index === 3333 ? "user_id_ext" : `col_user_id_metric_${index}`,
+      }));
+      vi.mocked(useConnectionStore).mockReturnValue({
+        connections: [{ id: "conn1", name: "Warehouse", db_type: "postgres" }],
+        connectedIds: new Set(["conn1"]),
+        treeNodes: columns,
+      } as any);
+
+      const { filteredItems, setQuery } = useQuickOpen({ matchMode: ref("precise") });
+      setQuery("user_id");
+
+      expect(filteredItems.value).toHaveLength(200);
+      expect(filteredItems.value[0]?.label).toBe("user_id");
+      expect(filteredItems.value[1]?.label).toBe("user_id_ext");
+    });
+
+    it("caps indexed items per connection, prioritizes tables before columns, and stops extra column queries", async () => {
+      vi.mocked(getGlobalSearchIndexMaxItems).mockReturnValueOnce(25);
+      vi.mocked(getGlobalSearchIndexColumns).mockReturnValueOnce(true);
+      const savedCaches = new Map<string, unknown>();
+      vi.mocked(api.saveSchemaCache).mockImplementation(async (key, payload) => {
+        savedCaches.set(key, payload);
+      });
+      vi.mocked(api.loadSchemaCache).mockImplementation(async (key) => (savedCaches.get(key) as any) ?? null);
+      const tables = Array.from({ length: 10 }, (_, index) => ({ name: `tbl_${index}`, table_type: "TABLE" }));
+      vi.mocked(api.listTables).mockResolvedValueOnce(tables as any);
+      const listCompletionColumns = vi.fn().mockImplementation(async (_cid, _db, tableName) => Array.from({ length: 5 }, (_, colIndex) => ({ name: `${tableName}_col_${colIndex}`, dataType: "varchar" })));
+      const connection = { id: "capped-conn", name: "BigDB", db_type: "mysql", database: "app" } as any;
+      vi.mocked(useConnectionStore).mockReturnValue({
+        connections: [connection],
+        connectedIds: new Set([connection.id]),
+        treeNodes: [],
+        getConfig: () => connection,
+        ensureConnected: vi.fn().mockResolvedValue(undefined),
+        invalidateCompletionCache: vi.fn(),
+        listCompletionDatabases: vi.fn().mockResolvedValue(["app"]),
+        listCompletionObjects: vi.fn().mockResolvedValue([]),
+        listCompletionColumns,
+      } as any);
+
+      const { rebuildMetadataIndex, metadataIndexStatuses } = useQuickOpen();
+      await expect(rebuildMetadataIndex(connection.id)).resolves.toBe(true);
+
+      const status = metadataIndexStatuses.value[connection.id];
+      expect(status?.state).toBe("partial");
+      expect(status?.truncated).toBe(true);
+      expect(status?.maxItems).toBe(25);
+      expect(status?.itemCount).toBe(25);
+      expect(status?.error).toContain("25");
+      // 1 database + 10 tables = 11 objects; only 14 column slots remain, so column RPCs stop before scanning all 10 tables.
+      expect(listCompletionColumns.mock.calls.length).toBeLessThan(10);
+      const cached = savedCaches.get(quickOpenMetadataCacheKey(connection.id)) as { items: Array<{ type: string }> };
+      expect(cached.items).toHaveLength(25);
+      expect(cached.items.filter((item) => item.type === "table")).toHaveLength(10);
+    });
+
+    it("skips column indexing completely when indexColumns is disabled", async () => {
+      vi.mocked(getGlobalSearchIndexColumns).mockReturnValueOnce(false);
+      vi.mocked(getGlobalSearchIndexMaxItems).mockReturnValueOnce(50_000);
+      const savedCaches = new Map<string, unknown>();
+      vi.mocked(api.saveSchemaCache).mockImplementation(async (key, payload) => {
+        savedCaches.set(key, payload);
+      });
+      vi.mocked(api.loadSchemaCache).mockImplementation(async (key) => (savedCaches.get(key) as any) ?? null);
+      vi.mocked(api.listTables).mockResolvedValueOnce([
+        { name: "users", table_type: "TABLE" },
+        { name: "orders", table_type: "TABLE" },
+      ] as any);
+      const listCompletionColumns = vi.fn().mockResolvedValue([{ name: "id", dataType: "bigint" }]);
+      const connection = { id: "no-cols-conn", name: "NoColsDB", db_type: "mysql", database: "app" } as any;
+      vi.mocked(useConnectionStore).mockReturnValue({
+        connections: [connection],
+        connectedIds: new Set([connection.id]),
+        treeNodes: [],
+        getConfig: () => connection,
+        ensureConnected: vi.fn().mockResolvedValue(undefined),
+        invalidateCompletionCache: vi.fn(),
+        listCompletionDatabases: vi.fn().mockResolvedValue(["app"]),
+        listCompletionObjects: vi.fn().mockResolvedValue([]),
+        listCompletionColumns,
+      } as any);
+
+      const { rebuildMetadataIndex, metadataIndexStatuses } = useQuickOpen();
+      await expect(rebuildMetadataIndex(connection.id)).resolves.toBe(true);
+
+      expect(listCompletionColumns).not.toHaveBeenCalled();
+      expect(metadataIndexStatuses.value[connection.id]).toMatchObject({ state: "ready", itemCount: 3 });
+    });
+
+    it("does not inherit stale index status on refresh or passive write after connection endpoint changes", async () => {
+      const oldConn = { id: "edited-conn", name: "DB", db_type: "postgres", host: "old.example", port: 5432, database: "app" } as any;
+      const newConn = { ...oldConn, host: "new.example" } as any;
+      const oldFingerprint = quickOpenMetadataConnectionFingerprint(oldConn);
+      const staleStatus = encodeQuickOpenMetadataStatusCache(oldConn.id, oldFingerprint, 500, Date.now(), { state: "ready" });
+      const staleCache = encodeQuickOpenMetadataCache(oldConn.id, oldFingerprint, [{ type: "table", label: "old_tbl", tableName: "old_tbl", connectionId: oldConn.id, database: "app", schema: "public" }], Date.now(), { state: "ready" });
+      vi.mocked(api.loadSchemaCache).mockImplementation(async (key: string) => {
+        if (key === quickOpenMetadataStatusKey(oldConn.id)) return staleStatus as any;
+        if (key === quickOpenMetadataCacheKey(oldConn.id)) return staleCache as any;
+        return null;
+      });
+      const treeNodes = reactive([{ id: "new-tbl", type: "table", label: "new_tbl", connectionId: newConn.id, database: "app", schema: "public", children: [] }]);
+      vi.mocked(useConnectionStore).mockReturnValue({
+        connections: [newConn],
+        connectedIds: new Set([newConn.id]),
+        treeNodes,
+        getConfig: () => newConn,
+      } as any);
+
+      const scope = effectScope();
+      try {
+        const state = scope.run(() => useQuickOpen())!;
+        await state.refreshMetadataIndexStatuses();
+        expect(state.metadataIndexStatuses.value[newConn.id]).toEqual({ connectionId: newConn.id, state: "not-built", itemCount: 0 });
+        await vi.waitFor(() => {
+          const cacheCall = vi.mocked(api.saveSchemaCache).mock.calls.find(([key]) => key === quickOpenMetadataCacheKey(newConn.id));
+          expect(cacheCall).toBeTruthy();
+          expect((cacheCall![1] as { state?: string }).state).toBeUndefined();
+        });
+      } finally {
+        scope.stop();
+      }
     });
   });
 });

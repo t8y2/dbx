@@ -1,4 +1,4 @@
-import { decodeQuickOpenMetadataCache } from "@/lib/quickOpen/quickOpenMetadataCache";
+import { decodeQuickOpenMetadataStatusCache } from "@/lib/quickOpen/quickOpenMetadataCache";
 
 const QUICK_OPEN_METADATA_INDEX_UNSUPPORTED_TYPES = new Set([
   "redis",
@@ -9,6 +9,7 @@ const QUICK_OPEN_METADATA_INDEX_UNSUPPORTED_TYPES = new Set([
   "meilisearch",
   "solr",
   "couchdb",
+  "hbase",
   "qdrant",
   "weaviate",
   "chromadb",
@@ -34,23 +35,36 @@ export function isQuickOpenMetadataIndexSupported(dbType: string): boolean {
 
 export type QuickOpenIndexState = "not-built" | "ready" | "building" | "partial" | "failed";
 
+export interface QuickOpenIndexProgress {
+  scannedTables: number;
+  totalTables: number;
+  collectedItems: number;
+  currentScope?: string;
+}
+
 export interface QuickOpenIndexStatus {
   connectionId: string;
   state: QuickOpenIndexState;
   itemCount: number;
   capturedAt?: string;
   error?: string;
+  truncated?: boolean;
+  maxItems?: number;
+  progress?: QuickOpenIndexProgress;
 }
 
-export function quickOpenIndexStatus(connectionId: string, payload: unknown, nowMs = Date.now()): QuickOpenIndexStatus {
-  const cache = decodeQuickOpenMetadataCache(payload, nowMs);
+export function quickOpenIndexStatus(connectionId: string, payload: unknown, nowMs = Date.now(), expectedFingerprint?: string): QuickOpenIndexStatus {
+  const cache = decodeQuickOpenMetadataStatusCache(payload, nowMs);
   // Older and passively collected snapshots are usable for search without a recorded build.
   if (!cache?.state || cache.connectionId !== connectionId) return { connectionId, state: "not-built", itemCount: 0 };
+  if (expectedFingerprint !== undefined && cache.connectionFingerprint !== expectedFingerprint) return { connectionId, state: "not-built", itemCount: 0 };
   return {
     connectionId,
     state: cache.state,
-    itemCount: cache.items.length,
+    itemCount: cache.itemCount,
     capturedAt: cache.capturedAt,
     ...(cache.error ? { error: cache.error } : {}),
+    ...(cache.truncated ? { truncated: true } : {}),
+    ...(typeof cache.maxItems === "number" ? { maxItems: cache.maxItems } : {}),
   };
 }

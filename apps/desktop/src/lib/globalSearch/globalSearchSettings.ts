@@ -8,10 +8,17 @@ const EXTENSIONS_STORAGE_KEY = "dbx-global-search-extensions";
 const MATCH_MODE_STORAGE_KEY = "dbx-global-search-match-mode";
 const SHOW_QUICK_FILTERS_STORAGE_KEY = "dbx-global-search-show-quick-filters";
 const SEARCH_ITEM_TYPES_STORAGE_KEY = "dbx-global-search-item-types";
+const INDEX_MAX_ITEMS_STORAGE_KEY = "dbx-global-search-index-max-items";
+const INDEX_COLUMNS_STORAGE_KEY = "dbx-global-search-index-columns";
 export const DEFAULT_GLOBAL_SEARCH_EXTENSIONS = ["sql"];
 export type GlobalSearchMatchMode = "precise" | "enhanced";
 export const DEFAULT_GLOBAL_SEARCH_MATCH_MODE: GlobalSearchMatchMode = "precise";
 export const DEFAULT_GLOBAL_SEARCH_SHOW_QUICK_FILTERS = true;
+export const GLOBAL_SEARCH_INDEX_MAX_ITEMS_PRESETS = [10_000, 25_000, 50_000, 100_000] as const;
+export const MIN_GLOBAL_SEARCH_INDEX_MAX_ITEMS = 1_000;
+export const MAX_GLOBAL_SEARCH_INDEX_MAX_ITEMS = 200_000;
+export const DEFAULT_GLOBAL_SEARCH_INDEX_MAX_ITEMS = 50_000;
+export const DEFAULT_GLOBAL_SEARCH_INDEX_COLUMNS = true;
 export const GLOBAL_SEARCH_ITEM_TYPES = ["connection", "database", "schema", "table", "view", "routine", "column", "file", "content", "command"] as const;
 export type GlobalSearchItemType = "connection" | "database" | "schema" | "table" | "view" | "routine" | "column" | "file" | "content" | "command";
 export type GlobalSearchItemTypes = Record<string, boolean>;
@@ -99,8 +106,41 @@ export function getGlobalSearchItemTypes(): GlobalSearchItemTypes {
   }
 }
 
-function globalSearchSettingsPayload(): { roots: string[]; extensions: string[]; matchMode?: GlobalSearchMatchMode; showQuickFilters?: boolean; itemTypes?: GlobalSearchItemTypes } {
-  const payload: { roots: string[]; extensions: string[]; matchMode?: GlobalSearchMatchMode; showQuickFilters?: boolean; itemTypes?: GlobalSearchItemTypes } = {
+export function normalizeGlobalSearchIndexMaxItems(value: unknown): number {
+  const parsed = typeof value === "number" ? value : typeof value === "string" ? Number(value) : Number.NaN;
+  if (!Number.isFinite(parsed)) return DEFAULT_GLOBAL_SEARCH_INDEX_MAX_ITEMS;
+  const rounded = Math.round(parsed);
+  return Math.max(MIN_GLOBAL_SEARCH_INDEX_MAX_ITEMS, Math.min(MAX_GLOBAL_SEARCH_INDEX_MAX_ITEMS, rounded));
+}
+
+export function getGlobalSearchIndexMaxItems(): number {
+  const raw = safeLocalStorageGet(INDEX_MAX_ITEMS_STORAGE_KEY);
+  return raw == null ? DEFAULT_GLOBAL_SEARCH_INDEX_MAX_ITEMS : normalizeGlobalSearchIndexMaxItems(raw);
+}
+
+export function getGlobalSearchIndexColumns(): boolean {
+  const raw = safeLocalStorageGet(INDEX_COLUMNS_STORAGE_KEY);
+  return raw == null ? DEFAULT_GLOBAL_SEARCH_INDEX_COLUMNS : raw !== "false";
+}
+
+function globalSearchSettingsPayload(): {
+  roots: string[];
+  extensions: string[];
+  matchMode?: GlobalSearchMatchMode;
+  showQuickFilters?: boolean;
+  itemTypes?: GlobalSearchItemTypes;
+  indexMaxItems?: number;
+  indexColumns?: boolean;
+} {
+  const payload: {
+    roots: string[];
+    extensions: string[];
+    matchMode?: GlobalSearchMatchMode;
+    showQuickFilters?: boolean;
+    itemTypes?: GlobalSearchItemTypes;
+    indexMaxItems?: number;
+    indexColumns?: boolean;
+  } = {
     roots: getGlobalSearchRoots(),
     extensions: getGlobalSearchExtensions(),
   };
@@ -108,6 +148,8 @@ function globalSearchSettingsPayload(): { roots: string[]; extensions: string[];
   if (getGlobalSearchShowQuickFilters() !== DEFAULT_GLOBAL_SEARCH_SHOW_QUICK_FILTERS) payload.showQuickFilters = getGlobalSearchShowQuickFilters();
   const itemTypes = getGlobalSearchItemTypes();
   if (GLOBAL_SEARCH_ITEM_TYPES.some((type) => itemTypes[type] !== DEFAULT_GLOBAL_SEARCH_ITEM_TYPES[type])) payload.itemTypes = itemTypes;
+  if (getGlobalSearchIndexMaxItems() !== DEFAULT_GLOBAL_SEARCH_INDEX_MAX_ITEMS) payload.indexMaxItems = getGlobalSearchIndexMaxItems();
+  if (getGlobalSearchIndexColumns() !== DEFAULT_GLOBAL_SEARCH_INDEX_COLUMNS) payload.indexColumns = getGlobalSearchIndexColumns();
   return payload;
 }
 
@@ -149,6 +191,36 @@ export function saveGlobalSearchItemTypes(itemTypes: Partial<GlobalSearchItemTyp
   void persistGlobalSearchSettings();
 }
 
+export function saveGlobalSearchIndexMaxItems(limit: number): void {
+  safeLocalStorageSet(INDEX_MAX_ITEMS_STORAGE_KEY, String(normalizeGlobalSearchIndexMaxItems(limit)));
+  globalSearchSettingsVersion.value++;
+  void persistGlobalSearchSettings();
+}
+
+export function saveGlobalSearchIndexColumns(enabled: boolean): void {
+  safeLocalStorageSet(INDEX_COLUMNS_STORAGE_KEY, enabled ? "true" : "false");
+  globalSearchSettingsVersion.value++;
+  void persistGlobalSearchSettings();
+}
+
+export function resetGlobalSearchSettings(scope: "general" | "indexes" | "files" | "all" = "all"): void {
+  if (scope === "general" || scope === "all") {
+    safeLocalStorageSet(MATCH_MODE_STORAGE_KEY, DEFAULT_GLOBAL_SEARCH_MATCH_MODE);
+    safeLocalStorageSet(SHOW_QUICK_FILTERS_STORAGE_KEY, DEFAULT_GLOBAL_SEARCH_SHOW_QUICK_FILTERS ? "true" : "false");
+    safeLocalStorageSet(SEARCH_ITEM_TYPES_STORAGE_KEY, JSON.stringify({ ...DEFAULT_GLOBAL_SEARCH_ITEM_TYPES }));
+  }
+  if (scope === "indexes" || scope === "all") {
+    safeLocalStorageSet(INDEX_MAX_ITEMS_STORAGE_KEY, String(DEFAULT_GLOBAL_SEARCH_INDEX_MAX_ITEMS));
+    safeLocalStorageSet(INDEX_COLUMNS_STORAGE_KEY, DEFAULT_GLOBAL_SEARCH_INDEX_COLUMNS ? "true" : "false");
+  }
+  if (scope === "files" || scope === "all") {
+    safeLocalStorageSet(ROOTS_STORAGE_KEY, JSON.stringify([]));
+    safeLocalStorageSet(EXTENSIONS_STORAGE_KEY, JSON.stringify([...DEFAULT_GLOBAL_SEARCH_EXTENSIONS]));
+  }
+  globalSearchSettingsVersion.value++;
+  void persistGlobalSearchSettings();
+}
+
 /** Persist the current roots + extensions to disk (Tauri) for durable storage. */
 function persistGlobalSearchSettings(): void {
   globalSearchSettingsWriteQueue = globalSearchSettingsWriteQueue
@@ -173,6 +245,8 @@ export async function initializeGlobalSearchSettings(): Promise<void> {
   const initialMatchMode = getGlobalSearchMatchMode();
   const initialShowQuickFilters = getGlobalSearchShowQuickFilters();
   const initialItemTypes = getGlobalSearchItemTypes();
+  const initialIndexMaxItems = getGlobalSearchIndexMaxItems();
+  const initialIndexColumns = getGlobalSearchIndexColumns();
   const sameStrings = (left: string[], right: string[]): boolean => left.length === right.length && left.every((value, index) => value === right[index]);
   const sameItemTypes = (left: GlobalSearchItemTypes, right: GlobalSearchItemTypes): boolean => GLOBAL_SEARCH_ITEM_TYPES.every((type) => left[type] === right[type]);
 
@@ -186,6 +260,8 @@ export async function initializeGlobalSearchSettings(): Promise<void> {
     const currentMatchMode = getGlobalSearchMatchMode();
     const currentShowQuickFilters = getGlobalSearchShowQuickFilters();
     const currentItemTypes = getGlobalSearchItemTypes();
+    const currentIndexMaxItems = getGlobalSearchIndexMaxItems();
+    const currentIndexColumns = getGlobalSearchIndexColumns();
 
     if (Array.isArray(disk.roots) && disk.roots.length > 0 && (!localEditOccurred || sameStrings(currentRoots, initialRoots))) {
       const roots = normalizeRoots(disk.roots);
@@ -208,6 +284,14 @@ export async function initializeGlobalSearchSettings(): Promise<void> {
     if (disk.itemTypes && typeof disk.itemTypes === "object" && (!localEditOccurred || sameItemTypes(currentItemTypes, initialItemTypes))) {
       const itemTypes = Object.fromEntries(GLOBAL_SEARCH_ITEM_TYPES.map((type) => [type, (disk.itemTypes as Record<string, unknown>)[type] !== false])) as GlobalSearchItemTypes;
       safeLocalStorageSet(SEARCH_ITEM_TYPES_STORAGE_KEY, JSON.stringify(itemTypes));
+      hydrated = true;
+    }
+    if (typeof disk.indexMaxItems === "number" && (!localEditOccurred || currentIndexMaxItems === initialIndexMaxItems)) {
+      safeLocalStorageSet(INDEX_MAX_ITEMS_STORAGE_KEY, String(normalizeGlobalSearchIndexMaxItems(disk.indexMaxItems)));
+      hydrated = true;
+    }
+    if (typeof disk.indexColumns === "boolean" && (!localEditOccurred || currentIndexColumns === initialIndexColumns)) {
+      safeLocalStorageSet(INDEX_COLUMNS_STORAGE_KEY, disk.indexColumns ? "true" : "false");
       hydrated = true;
     }
     if (hydrated) {

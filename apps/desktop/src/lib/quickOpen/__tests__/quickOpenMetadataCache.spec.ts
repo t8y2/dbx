@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { decodeQuickOpenMetadataCache, encodeQuickOpenMetadataCache, invalidateQuickOpenMetadataCache, quickOpenMetadataCacheGeneration, quickOpenMetadataCacheKey, quickOpenMetadataConnectionFingerprint } from "@/lib/quickOpen/quickOpenMetadataCache";
+import {
+  decodeQuickOpenMetadataCache,
+  decodeQuickOpenMetadataStatusCache,
+  encodeQuickOpenMetadataCache,
+  encodeQuickOpenMetadataStatusCache,
+  invalidateQuickOpenMetadataCache,
+  quickOpenMetadataCacheGeneration,
+  quickOpenMetadataCacheKey,
+  quickOpenMetadataConnectionFingerprint,
+  quickOpenMetadataStatusKey,
+} from "@/lib/quickOpen/quickOpenMetadataCache";
 import { isQuickOpenMetadataIndexSupported, quickOpenIndexStatus } from "@/lib/quickOpen/quickOpenIndex";
 
 const items = [
@@ -38,6 +48,7 @@ describe("quick open metadata cache", () => {
     expect(isQuickOpenMetadataIndexSupported("postgres")).toBe(true);
     expect(isQuickOpenMetadataIndexSupported("redis")).toBe(false);
     expect(isQuickOpenMetadataIndexSupported("mongodb")).toBe(false);
+    expect(isQuickOpenMetadataIndexSupported("hbase")).toBe(false);
     expect(isQuickOpenMetadataIndexSupported("plugin")).toBe(false);
   });
 
@@ -69,5 +80,46 @@ describe("quick open metadata cache", () => {
     const before = quickOpenMetadataCacheGeneration(connectionId);
     expect(invalidateQuickOpenMetadataCache(connectionId)).toBe(before + 1);
     expect(quickOpenMetadataCacheGeneration(connectionId)).toBe(before + 1);
+  });
+
+  it("round-trips lightweight status cache payloads with cap metadata and shared connection prefix keys", () => {
+    const shortCacheKey = quickOpenMetadataCacheKey("a");
+    const shortStatusKey = quickOpenMetadataStatusKey("a");
+    const nestedStatusKey = quickOpenMetadataStatusKey("a:b");
+    expect(shortStatusKey).toBe("dbx:quick-open-metadata-v1:a:status");
+    // Shares the connection cache prefix so deleting quickOpenMetadataCacheKey(id) cleans both atomically.
+    expect(shortStatusKey.startsWith(shortCacheKey)).toBe(true);
+    expect(nestedStatusKey.startsWith(shortCacheKey)).toBe(false);
+
+    const capturedAt = "2026-05-10T12:00:00.000Z";
+    const now = Date.parse("2026-05-11T12:00:00.000Z");
+    const statusPayload = encodeQuickOpenMetadataStatusCache("conn/1", "fingerprint", 50_000, Date.parse(capturedAt), {
+      state: "partial",
+      error: "Index limit reached (50,000 items)",
+      truncated: true,
+      maxItems: 50_000,
+    });
+    expect(decodeQuickOpenMetadataStatusCache(statusPayload, now)).toMatchObject({
+      connectionId: "conn/1",
+      itemCount: 50_000,
+      state: "partial",
+      truncated: true,
+      maxItems: 50_000,
+    });
+    expect(quickOpenIndexStatus("conn/1", statusPayload, now, "fingerprint")).toEqual({
+      connectionId: "conn/1",
+      state: "partial",
+      itemCount: 50_000,
+      capturedAt,
+      error: "Index limit reached (50,000 items)",
+      truncated: true,
+      maxItems: 50_000,
+    });
+    // Rejects stale status payloads when the connection endpoint fingerprint has changed.
+    expect(quickOpenIndexStatus("conn/1", statusPayload, now, "different-fingerprint")).toEqual({
+      connectionId: "conn/1",
+      state: "not-built",
+      itemCount: 0,
+    });
   });
 });

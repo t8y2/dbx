@@ -33,17 +33,24 @@ class MemoryStorage {
 
 const {
   DEFAULT_GLOBAL_SEARCH_EXTENSIONS,
+  DEFAULT_GLOBAL_SEARCH_INDEX_COLUMNS,
+  DEFAULT_GLOBAL_SEARCH_INDEX_MAX_ITEMS,
   DEFAULT_GLOBAL_SEARCH_MATCH_MODE,
   getGlobalSearchExtensions,
+  getGlobalSearchIndexColumns,
+  getGlobalSearchIndexMaxItems,
   getGlobalSearchMatchMode,
   getGlobalSearchRoots,
   getGlobalSearchShowQuickFilters,
   getGlobalSearchItemTypes,
+  saveGlobalSearchIndexColumns,
+  saveGlobalSearchIndexMaxItems,
   saveGlobalSearchItemTypes,
   saveGlobalSearchExtensions,
   saveGlobalSearchMatchMode,
   saveGlobalSearchRoots,
   saveGlobalSearchShowQuickFilters,
+  resetGlobalSearchSettings,
   composeGlobalSearchRoots,
   globalSearchSettingsVersion,
   initializeGlobalSearchSettings,
@@ -93,6 +100,26 @@ describe("globalSearchSettings", () => {
     expect(getGlobalSearchMatchMode()).toBe("enhanced");
     expect(getGlobalSearchShowQuickFilters()).toBe(false);
     await vi.waitFor(() => expect(mocks.save).toHaveBeenLastCalledWith({ roots: [], extensions: ["sql"], matchMode: "enhanced", showQuickFilters: false }));
+  });
+
+  it("resets general and file search settings by scope", async () => {
+    saveGlobalSearchMatchMode("enhanced");
+    saveGlobalSearchShowQuickFilters(false);
+    saveGlobalSearchItemTypes({ table: false });
+    saveGlobalSearchRoots(["D:\\work\\sql"]);
+    saveGlobalSearchExtensions(["sql", "md"]);
+
+    resetGlobalSearchSettings("general");
+    expect(getGlobalSearchMatchMode()).toBe(DEFAULT_GLOBAL_SEARCH_MATCH_MODE);
+    expect(getGlobalSearchShowQuickFilters()).toBe(true);
+    expect(getGlobalSearchItemTypes().table).toBe(true);
+    expect(getGlobalSearchRoots()).toEqual(["D:\\work\\sql"]);
+    expect(getGlobalSearchExtensions()).toEqual(["sql", "md"]);
+
+    resetGlobalSearchSettings("files");
+    expect(getGlobalSearchRoots()).toEqual([]);
+    expect(getGlobalSearchExtensions()).toEqual(DEFAULT_GLOBAL_SEARCH_EXTENSIONS);
+    await vi.waitFor(() => expect(mocks.save).toHaveBeenLastCalledWith({ roots: [], extensions: ["sql"] }));
   });
 
   it("saves roots, dropping blank entries, and persists to disk", async () => {
@@ -170,5 +197,26 @@ describe("globalSearchSettings", () => {
     await initializeGlobalSearchSettings();
     expect(getGlobalSearchRoots()).toEqual([]);
     expect(getGlobalSearchExtensions()).toEqual(["sql"]);
+  });
+
+  it("persists, clamps, and resets index cap and column indexing preferences", async () => {
+    expect(getGlobalSearchIndexMaxItems()).toBe(DEFAULT_GLOBAL_SEARCH_INDEX_MAX_ITEMS);
+    expect(getGlobalSearchIndexColumns()).toBe(DEFAULT_GLOBAL_SEARCH_INDEX_COLUMNS);
+
+    saveGlobalSearchIndexMaxItems(25_000);
+    saveGlobalSearchIndexColumns(false);
+    expect(getGlobalSearchIndexMaxItems()).toBe(25_000);
+    expect(getGlobalSearchIndexColumns()).toBe(false);
+    await vi.waitFor(() => expect(mocks.save).toHaveBeenLastCalledWith(expect.objectContaining({ indexMaxItems: 25_000, indexColumns: false })));
+
+    // Clamps out-of-range limits cleanly.
+    saveGlobalSearchIndexMaxItems(50);
+    expect(getGlobalSearchIndexMaxItems()).toBe(1_000);
+    saveGlobalSearchIndexMaxItems(9_999_999);
+    expect(getGlobalSearchIndexMaxItems()).toBe(200_000);
+
+    resetGlobalSearchSettings("indexes");
+    expect(getGlobalSearchIndexMaxItems()).toBe(DEFAULT_GLOBAL_SEARCH_INDEX_MAX_ITEMS);
+    expect(getGlobalSearchIndexColumns()).toBe(DEFAULT_GLOBAL_SEARCH_INDEX_COLUMNS);
   });
 });

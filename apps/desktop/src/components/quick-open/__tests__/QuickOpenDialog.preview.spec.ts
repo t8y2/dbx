@@ -22,9 +22,16 @@ const mocks = vi.hoisted(() => ({
   pluginOpen: vi.fn(),
   matchMode: "precise" as "precise" | "enhanced",
   showQuickFilters: true,
+  indexColumns: true,
+  indexMaxItems: 50_000,
   itemTypes: { connection: true, database: true, schema: true, table: true, view: true, routine: true, column: true, file: true, content: true, command: true },
   saveMatchMode: vi.fn(),
   saveShowQuickFilters: vi.fn(),
+  saveItemTypes: vi.fn(),
+  saveIndexColumns: vi.fn(),
+  saveIndexMaxItems: vi.fn(),
+  saveExtensions: vi.fn(),
+  resetSettings: vi.fn(),
   ensureConnected: vi.fn(),
   loadDatabases: vi.fn(),
   loadTreeNodeChildren: vi.fn(),
@@ -66,18 +73,25 @@ vi.mock("@/lib/sqlFile/sqlFileFolders", async () => {
 vi.mock("@/lib/globalSearch/globalSearchSettings", async () => {
   const { ref } = await import("vue");
   return {
+    DEFAULT_GLOBAL_SEARCH_ITEM_TYPES: { connection: true, database: true, schema: true, table: true, view: true, routine: true, column: true, file: true, content: true, command: true },
+    GLOBAL_SEARCH_INDEX_MAX_ITEMS_PRESETS: [10_000, 25_000, 50_000, 100_000],
     composeGlobalSearchRoots: () => ["/sql"],
     getGlobalSearchRoots: () => ["/sql"],
     getGlobalSearchExtensions: () => ["sql"],
     getGlobalSearchMatchMode: () => mocks.matchMode,
     getGlobalSearchShowQuickFilters: () => mocks.showQuickFilters,
     getGlobalSearchItemTypes: () => mocks.itemTypes,
+    getGlobalSearchIndexColumns: () => mocks.indexColumns,
+    getGlobalSearchIndexMaxItems: () => mocks.indexMaxItems,
     globalSearchSettingsVersion: ref(0),
     saveGlobalSearchRoots: vi.fn(),
-    saveGlobalSearchExtensions: vi.fn(),
+    saveGlobalSearchExtensions: mocks.saveExtensions,
     saveGlobalSearchMatchMode: mocks.saveMatchMode,
     saveGlobalSearchShowQuickFilters: mocks.saveShowQuickFilters,
-    saveGlobalSearchItemTypes: vi.fn(),
+    saveGlobalSearchItemTypes: mocks.saveItemTypes,
+    saveGlobalSearchIndexColumns: mocks.saveIndexColumns,
+    saveGlobalSearchIndexMaxItems: mocks.saveIndexMaxItems,
+    resetGlobalSearchSettings: mocks.resetSettings,
   };
 });
 vi.mock("@/lib/backend/api", () => ({
@@ -112,6 +126,7 @@ vi.mock("@/components/ui/dialog", async () => {
 import QuickOpenDialog from "../QuickOpenDialog.vue";
 import i18n from "@/i18n";
 import { setQuickOpenScopeIds } from "@/lib/quickOpen/quickOpenScope";
+import { quickOpenMetadataConnectionFingerprint } from "@/lib/quickOpen/quickOpenMetadataCache";
 
 let app: App;
 let host: HTMLElement;
@@ -167,9 +182,16 @@ beforeEach(() => {
   mocks.toast.mockReset();
   mocks.matchMode = "precise";
   mocks.showQuickFilters = true;
+  mocks.indexColumns = true;
+  mocks.indexMaxItems = 50_000;
   mocks.itemTypes = { connection: true, database: true, schema: true, table: true, view: true, routine: true, column: true, file: true, content: true, command: true };
   mocks.saveMatchMode.mockReset();
   mocks.saveShowQuickFilters.mockReset();
+  mocks.saveItemTypes.mockReset();
+  mocks.saveIndexColumns.mockReset();
+  mocks.saveIndexMaxItems.mockReset();
+  mocks.saveExtensions.mockReset();
+  mocks.resetSettings.mockReset();
   vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
 });
 afterEach(() => {
@@ -211,13 +233,14 @@ describe("global search controls", () => {
     await nextTick();
     host.querySelector<HTMLButtonElement>('[title="Search settings"]')!.click();
     await nextTick();
+    const indexesTab = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Database indexes");
+    expect(indexesTab).toBeDefined();
+    indexesTab!.click();
+    await nextTick();
     expect(host.textContent).toContain("Overall progress");
     expect(host.textContent).toContain("Indexed items");
-    const infoButton = host.querySelector<HTMLButtonElement>('button[title="How indexing works"]');
+    const infoButton = host.querySelector<HTMLButtonElement>('button[aria-label="How indexing works"]');
     expect(infoButton).toBeDefined();
-    infoButton!.click();
-    await nextTick();
-    expect(host.textContent).toContain("Build all indexes attempts to connect to every supported database");
     const buildButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Build index");
     expect(buildButton).toBeDefined();
     buildButton!.click();
@@ -226,7 +249,72 @@ describe("global search controls", () => {
     expect(mocks.loadTreeNodeChildren).not.toHaveBeenCalled();
   });
 
-  it("supports matching mode and hiding quick filters from search settings", async () => {
+  it("shows failure details, offers Rebuild for partial indexes, and allows stopping an active build", async () => {
+    const partialConn = { id: "conn-partial", name: "Analytics", db_type: "postgres", database: "app" };
+    const slowConn = { id: "conn-slow", name: "SlowDB", db_type: "postgres", database: "app" };
+    let resolveConnect!: () => void;
+    mocks.connections = [partialConn, slowConn];
+    mocks.getConfig.mockImplementation((id: string) => mocks.connections.find((connection) => connection.id === id));
+    mocks.loadSchemaCache.mockImplementation(async (key: string) => {
+      if (key.includes("conn-partial")) {
+        return {
+          version: 1,
+          connectionId: "conn-partial",
+          connectionFingerprint: quickOpenMetadataConnectionFingerprint(partialConn as any),
+          capturedAt: new Date().toISOString(),
+          state: "partial",
+          error: "Failed scopes: app / private",
+          items: [{ type: "table", label: "users", connectionId: "conn-partial", database: "app", schema: "public", tableName: "users" }],
+        };
+      }
+      return null;
+    });
+    mocks.ensureConnected.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveConnect = resolve;
+        }),
+    );
+
+    const { props } = await mountSearch();
+    props.initialContentMode = false;
+    await nextTick();
+    host.querySelector<HTMLButtonElement>('[title="Search settings"]')!.click();
+    await nextTick();
+    const indexesTab = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Database indexes")!;
+    indexesTab.click();
+    await vi.waitFor(() => expect(host.textContent).toContain("Failed scopes: app / private"));
+    expect([...host.querySelectorAll<HTMLButtonElement>("button")].some((button) => button.textContent?.trim() === "Rebuild")).toBe(true);
+
+    // Status filter pills narrow the connection list by index state.
+    const attentionFilter = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.indexFilterAttention"))!;
+    attentionFilter.click();
+    await nextTick();
+    expect(host.textContent).toContain("Analytics");
+    expect(host.textContent).not.toContain("SlowDB");
+
+    const notBuiltFilter = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.indexFilterNotBuilt"))!;
+    notBuiltFilter.click();
+    await nextTick();
+    expect(host.textContent).toContain("SlowDB");
+    expect(host.textContent).not.toContain("Analytics");
+
+    const allFilter = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.indexFilterAll"))!;
+    allFilter.click();
+    await nextTick();
+
+    const buildAllButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Build all indexes")!;
+    buildAllButton.click();
+    await nextTick();
+    const stopButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Stop");
+    expect(stopButton).toBeDefined();
+    stopButton!.click();
+    await nextTick();
+    expect(mocks.toast).toHaveBeenCalledWith(i18n.global.t("quickOpen.indexBuildCancelled"), 3000);
+    resolveConnect?.();
+  });
+
+  it("supports matching mode, quick filter switch, and resetting defaults from search settings", async () => {
     const { props } = await mountSearch();
     props.initialContentMode = false;
     await nextTick();
@@ -234,14 +322,97 @@ describe("global search controls", () => {
     await nextTick();
     expect(host.textContent).toContain("Matching mode");
     expect(host.textContent).toContain("Show quick filters");
-    const enhanced = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Enhanced");
+    const enhanced = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes("Enhanced"));
+    expect(enhanced).toBeDefined();
     enhanced!.click();
     expect(mocks.saveMatchMode).toHaveBeenCalledWith("enhanced");
-    const checkbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
-    checkbox.click();
+    const quickFilterSwitch = host.querySelector<HTMLButtonElement>("#quick-open-show-quick-filters")!;
+    quickFilterSwitch.click();
     await nextTick();
     expect(mocks.saveShowQuickFilters).toHaveBeenCalledWith(false);
-    expect(host.textContent).not.toContain("kind:column");
+
+    const resetButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("settings.resetDefaults"));
+    expect(resetButton).toBeDefined();
+    resetButton!.click();
+    expect(mocks.resetSettings).toHaveBeenCalledWith("general");
+
+    // Disable one search item type, then verify Enable all re-enables everything.
+    const enableAllButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.itemTypesEnableAll"))!;
+    expect(enableAllButton.disabled).toBe(true);
+    host.querySelector<HTMLButtonElement>("#quick-open-item-type-table")!.click();
+    await nextTick();
+    expect(enableAllButton.disabled).toBe(false);
+    enableAllButton.click();
+    await nextTick();
+    expect(mocks.saveItemTypes).toHaveBeenLastCalledWith(expect.objectContaining({ table: true, column: true, file: true }));
+
+    // File search tab disables Apply until extensions are modified.
+    const filesTab = [...host.querySelectorAll<HTMLButtonElement>("nav button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.settingsFiles"))!;
+    filesTab.click();
+    await nextTick();
+    expect(host.textContent).toContain(i18n.global.t("quickOpen.searchExtensionsHint"));
+    const applyButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.apply"))!;
+    expect(applyButton.disabled).toBe(true);
+    const extInput = host.querySelector<HTMLInputElement>("#quick-open-extensions-input")!;
+    extInput.value = "sql, md";
+    extInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    expect(applyButton.disabled).toBe(false);
+    applyButton.click();
+    expect(mocks.saveExtensions).toHaveBeenCalledWith(["sql", "md"]);
+  });
+
+  it("ignores category shortcuts in settings and exits settings on Escape without closing the dialog", async () => {
+    const { props } = await mountSearch();
+    props.initialContentMode = false;
+    await nextTick();
+    host.querySelector<HTMLButtonElement>('[title="Search settings"]')!.click();
+    await nextTick();
+
+    const content = host.querySelector<HTMLElement>("[data-settings-content]")!;
+    const cmd2 = new KeyboardEvent("keydown", { key: "2", metaKey: true, bubbles: true, cancelable: true });
+    content.dispatchEvent(cmd2);
+    await nextTick();
+    expect(cmd2.defaultPrevented).toBe(false);
+
+    const esc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    content.dispatchEvent(esc);
+    await nextTick();
+    expect(esc.defaultPrevented).toBe(true);
+    expect(mocks.updateOpen).not.toHaveBeenCalledWith(false);
+    expect(host.querySelector("[data-settings-content]")).toBeNull();
+  });
+
+  it("virtualizes large content match lists inside a bounded scroll viewport", async () => {
+    mocks.globalSearch.mockResolvedValue({
+      matches: Array.from({ length: 500 }, (_, index) => ({
+        path: "/sql/large.sql",
+        fileName: "large.sql",
+        line: index + 1,
+        column: 1,
+        lineText: `SELECT needle_${index};`,
+        matchText: "needle",
+      })),
+      errors: [],
+    });
+
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    const props = reactive({ open: false, initialContentMode: true, onSelect: mocks.select, "onUpdate:open": mocks.updateOpen });
+    app = createApp({ render: () => h(QuickOpenDialog, props) });
+    app.use(i18n);
+    app.mount(host);
+    props.open = true;
+    await nextTick();
+
+    const input = host.querySelector<HTMLInputElement>("input")!;
+    input.value = "needle";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await vi.waitFor(() => expect(host.querySelector("[data-quick-open-virtual-list]")).not.toBeNull());
+
+    const virtualList = host.querySelector<HTMLElement>("[data-quick-open-virtual-list]")!;
+    expect(virtualList.className).toContain("h-[min(50vh,480px)]");
+    expect(virtualList.className).toContain("overflow-y-auto");
   });
 });
 
@@ -492,20 +663,53 @@ describe("search categories and connection scope", () => {
     expect(input.value).toBe("");
   });
 
-  it("keeps the settings header visible while navigating sections", async () => {
+  it("configures column indexing and per-connection index limits from the indexes settings tab", async () => {
+    mocks.connections = [{ id: "conn1", name: "Production", db_type: "postgres" }];
+    await mountObjects();
+    host.querySelector<HTMLButtonElement>(`button[title="${i18n.global.t("quickOpen.searchSettings")}"]`)!.click();
+    await nextTick();
+    const indexesTab = [...host.querySelectorAll<HTMLButtonElement>("nav button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.settingsIndexes"))!;
+    indexesTab.click();
+    await nextTick();
+
+    const limitBtn = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === (25_000).toLocaleString())!;
+    expect(limitBtn).toBeTruthy();
+    limitBtn.click();
+    await nextTick();
+    expect(mocks.saveIndexMaxItems).toHaveBeenCalledWith(25_000);
+
+    const columnsSwitch = host.querySelector<HTMLButtonElement>("#quick-open-index-columns")!;
+    expect(columnsSwitch).toBeTruthy();
+    columnsSwitch.click();
+    await nextTick();
+    expect(mocks.saveIndexColumns).toHaveBeenCalledWith(false);
+  });
+
+  it("switches settings tabs with primary navigation styling while keeping header and footer visible", async () => {
     const input = await mountObjects();
     host.querySelector<HTMLButtonElement>(`button[title="${i18n.global.t("quickOpen.searchSettings")}"]`)!.click();
     await nextTick();
 
-    const content = host.querySelector<HTMLElement>("[data-settings-content]")!;
-    const scrollTo = vi.spyOn(content, "scrollTo").mockImplementation(() => {});
-    const indexesButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.settingsIndexes"))!;
+    const generalButton = [...host.querySelectorAll<HTMLButtonElement>("nav button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.settingsGeneral"))!;
+    const indexesButton = [...host.querySelectorAll<HTMLButtonElement>("nav button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.settingsIndexes"))!;
+    const filesButton = [...host.querySelectorAll<HTMLButtonElement>("nav button")].find((button) => button.textContent?.trim() === i18n.global.t("quickOpen.settingsFiles"))!;
+
+    expect(generalButton.className).toContain("bg-primary");
+    expect(host.textContent).toContain(i18n.global.t("quickOpen.matchMode"));
+    expect(host.textContent).not.toContain(i18n.global.t("quickOpen.indexBuildAll"));
+
     indexesButton.click();
     await nextTick();
+    expect(indexesButton.className).toContain("bg-primary");
+    expect(host.textContent).toContain(i18n.global.t("quickOpen.indexManagement"));
+    expect(host.textContent).not.toContain(i18n.global.t("quickOpen.matchMode"));
 
-    expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: "smooth" }));
+    filesButton.click();
+    await nextTick();
+    expect(filesButton.className).toContain("bg-primary");
+    expect(host.textContent).toContain(i18n.global.t("quickOpen.searchRoots"));
     expect(host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("common.back")}"]`)).not.toBeNull();
-    expect(host.textContent).toContain(i18n.global.t("quickOpen.searchSettings"));
+    expect(host.textContent).toContain(i18n.global.t("quickOpen.backToSearch"));
     expect(input).toBeTruthy();
   });
 
@@ -591,8 +795,13 @@ describe("search categories and connection scope", () => {
     mocks.commands = [{ id: "command-needle", type: "plugin_command", label: "needle command", connectionId: "", searchText: "needle command", pluginId: "test", commandId: "needle" }];
     const input = await mountObjects();
     await search(input, "needle");
-    await vi.waitFor(() => expect(host.querySelectorAll("[data-selected]")).toHaveLength(200));
     const category = (key: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim().startsWith(i18n.global.t(key)))!;
+    await vi.waitFor(() => {
+      expect(host.querySelector("[data-quick-open-virtual-list]")).not.toBeNull();
+      expect(category("quickOpen.categoryObjects").textContent).toContain("200");
+    });
+    expect(host.querySelectorAll("[data-selected]").length).toBeLessThan(50);
+    expect(host.querySelector("[data-quick-open-load-more]")).not.toBeNull();
     expect(category("quickOpen.categoryFiles").textContent).toContain("1");
     expect(category("quickOpen.categoryCommands").textContent).toContain("1");
     category("quickOpen.categoryFiles").click();
@@ -605,6 +814,33 @@ describe("search categories and connection scope", () => {
     expect(host.querySelectorAll("[data-selected]")).toHaveLength(1);
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(mocks.pluginOpen).toHaveBeenCalledWith(expect.objectContaining({ commandId: "needle" }));
+  });
+
+  it("paginates and virtualizes large empty-query categories with load-more", async () => {
+    mocks.connections = [{ id: "conn1", name: "Production", db_type: "postgres" }];
+    mocks.treeNodes = Array.from({ length: 450 }, (_, index) => ({ connectionId: "conn1", type: "table", database: "analytics", label: `table_${index}` }));
+    await mountObjects();
+    const category = (key: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim().startsWith(i18n.global.t(key)))!;
+    await vi.waitFor(() => expect(category("quickOpen.categoryObjects").textContent).toContain("450"));
+    category("quickOpen.categoryObjects").click();
+    await nextTick();
+
+    expect(host.querySelector("[data-quick-open-virtual-list]")).not.toBeNull();
+    expect(host.querySelectorAll("[data-selected]").length).toBeLessThan(50);
+
+    const firstLoadMore = host.querySelector<HTMLButtonElement>("[data-quick-open-load-more] button");
+    expect(firstLoadMore).not.toBeNull();
+    expect(firstLoadMore!.textContent).toContain("200");
+    firstLoadMore!.click();
+    await nextTick();
+
+    const secondLoadMore = host.querySelector<HTMLButtonElement>("[data-quick-open-load-more] button");
+    expect(secondLoadMore).not.toBeNull();
+    expect(secondLoadMore!.textContent).toContain("50");
+    secondLoadMore!.click();
+    await nextTick();
+
+    expect(host.querySelector("[data-quick-open-load-more]")).toBeNull();
   });
 
   it("preserves keywords when selecting a connection with spaces and filters recent home targets", async () => {

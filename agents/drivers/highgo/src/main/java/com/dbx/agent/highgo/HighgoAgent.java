@@ -227,7 +227,9 @@ public final class HighgoAgent extends PostgresLikeAgent {
             return new ObjectSource(name, objectType, schema, "", false);
         }
         String qualified = unquotedQualifiedName(schema, name);
-        try (PreparedStatement stmt = conn.prepareStatement("SELECT pg_get_viewdef(to_regclass(?), true)")) {
+        String sql = "SELECT " + getProfile().catalogPrefixedFunction("get_viewdef") + "("
+            + getProfile().catalogBuiltinFunction("to_regclass") + "(?), true)";
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, qualified);
             try (ResultSet rs = stmt.executeQuery()) {
                 String source = rs.next() ? rs.getString(1) : null;

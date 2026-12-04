@@ -56,6 +56,17 @@ pub async fn mongo_create_database(
 }
 
 #[tauri::command]
+pub async fn mongo_create_collection(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: String,
+    collection: String,
+) -> Result<(), String> {
+    ensure_connection_writable(&state, &connection_id, "Create collection").await?;
+    dbx_core::mongo_ops::mongo_create_collection_core(&state, &connection_id, &database, &collection).await
+}
+
+#[tauri::command]
 pub async fn mongo_drop_database(
     state: State<'_, Arc<AppState>>,
     connection_id: String,

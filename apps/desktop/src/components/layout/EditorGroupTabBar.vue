@@ -27,7 +27,7 @@ const TAB_DRAG_HORIZONTAL_THRESHOLD = 24;
 </script>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, inject, nextTick, onUnmounted, ref, watch } from "vue";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -41,6 +41,7 @@ import {
   ChevronsRight,
   ChevronsUpDown,
   Clock3,
+  Blocks,
   Copy,
   Crosshair,
   Database,
@@ -50,6 +51,7 @@ import {
   ListOrdered,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Package,
   FilePlus2,
   PanelBottom,
@@ -86,7 +88,7 @@ import { EDITOR_TOOLBAR_ACTIONS } from "./editorToolbarActions";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { EditorSettings } from "@/stores/settingsStore";
+import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
 import { useTabScroll } from "@/composables/useTabScroll";
 import { TAB_WINDOW_TRANSFER } from "@/composables/useTabWindowTransfer";
 import { useTabTitleTruncation } from "@/composables/useTabTitleTruncation";
@@ -107,6 +109,7 @@ import {
   createReopenClosedTabMenuItem,
   createSaveAllTabsMenuItem,
 } from "@/lib/tabs/tabMenu";
+import { applyTabMenuPreferences, type TabMenuActionId, type TabMenuItem } from "@/lib/tabs/tabMenuPreferences";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import {
   connectionColor,
@@ -222,6 +225,9 @@ function specialPageTabStyle(active: boolean) {
   return { "--app-tab-background": appTabActiveBackground(), boxShadow: appTabActiveIndicator() };
 }
 const isVerticalLayout = computed(() => settingsStore.editorSettings.tabPlacement === "left" || settingsStore.editorSettings.tabPlacement === "right");
+// Vertical strips stack tabs from top to bottom, so "side" wording is wrong (#16111).
+const closeTabsBeforeLabel = computed(() => t(isVerticalLayout.value ? "contextMenu.closeTabsAbove" : "contextMenu.closeLeftTabs"));
+const closeTabsAfterLabel = computed(() => t(isVerticalLayout.value ? "contextMenu.closeTabsBelow" : "contextMenu.closeRightTabs"));
 // Master-detail grouped strip: a rail of semantic groups on its own row, and
 // the strip below rendering only the selected group's tabs (issue #10034).
 // Meaningless without grouping, so it silently falls back to the single row.
@@ -316,8 +322,14 @@ const tabScrollbarThumbStyle = computed<CSSProperties>(() => ({
   width: `${scrollThumbWidthPercent.value}%`,
 }));
 
-// Overflow search lists this group's tabs (mirrors the legacy AppTabBar
-// overflow popover, scoped to the group that owns the strip).
+// Overflow search lists the tabs behind the strip it belongs to. In two-row
+// mode the detail strip represents the rail's selected group, so the list must
+// mirror that group instead of reaching into the pane's other groups (#15821).
+// Other layouts have no selected group and keep the whole pane's tabs.
+const overflowScopeTabs = computed(() => {
+  if (!isTwoRowLayout.value || twoRowSelectedKey.value === null) return props.tabs;
+  return props.tabs.filter((tab) => tabGroupKey(tab) === twoRowSelectedKey.value);
+});
 const tabOverflowOpen = ref(false);
 const tabLayoutRevision = ref(0);
 // The overflow popover's "search opened tabs" query is scoped to the popover
@@ -331,9 +343,9 @@ const tabSearchQuery = ref("");
 const filteredGroupTabs = computed(() => {
   const query = tabOverflowSearchQuery.value.trim().toLocaleLowerCase();
   if (!query) {
-    return props.tabs;
+    return overflowScopeTabs.value;
   }
-  return props.tabs.filter((tab) => tabTitleText(tab).toLocaleLowerCase().includes(query) || tab.title.toLocaleLowerCase().includes(query));
+  return overflowScopeTabs.value.filter((tab) => tabTitleText(tab).toLocaleLowerCase().includes(query) || tab.title.toLocaleLowerCase().includes(query));
 });
 
 watch(tabOverflowOpen, (open) => {
@@ -468,7 +480,7 @@ const tabGroupRowsItems = computed(() => [
   { value: "two-row", label: t("settings.tabGroupRowsTwoRow") },
 ]);
 
-type TabPreferencePatch = Partial<Pick<EditorSettings, "tabPlacement" | "tabGroupMode" | "tabSortMode" | "tabGroupCustomizations" | "tabMaxWidth" | "tabGroupRows">>;
+type TabPreferencePatch = Partial<Pick<EditorSettings, "tabPlacement" | "tabGroupMode" | "tabSortMode" | "tabGroupCustomizations" | "tabGroupOrders" | "tabMaxWidth" | "tabGroupRows">>;
 
 async function persistTabPreferences(partial: TabPreferencePatch) {
   try {
@@ -526,11 +538,80 @@ function tabGroupKey(tab: QueryTab) {
   return connection?.driver_profile || connection?.db_type || tab.connectionId || "unknown";
 }
 
+const usesManualTabGroupOrder = computed(() => settingsStore.editorSettings.tabSortMode === "manual" && settingsStore.editorSettings.tabGroupMode !== "none");
+const canReorderTabGroups = computed(() => usesManualTabGroupOrder.value && !tabSearchQuery.value.trim());
+const tabGroupOrderRanks = computed(() => {
+  const keys = usesManualTabGroupOrder.value ? (settingsStore.editorSettings.tabGroupOrders?.[settingsStore.editorSettings.tabGroupMode] ?? []) : [];
+  return new Map(keys.map((key, index) => [key, index]));
+});
+
+function compareSavedTabGroupOrder(left: string, right: string) {
+  const ranks = tabGroupOrderRanks.value;
+  return (ranks.get(left) ?? ranks.size) - (ranks.get(right) ?? ranks.size);
+}
+
 function compareTabGroupKeys(left: string, right: string) {
   if (left === right) return 0;
   const localized = left.localeCompare(right, undefined, { sensitivity: "base", numeric: true });
   // Collation may consider case-distinct identities equal; the raw tie-break keeps clusters contiguous.
-  return localized || (left < right ? -1 : 1);
+  return compareSavedTabGroupOrder(left, right) || localized || (left < right ? -1 : 1);
+}
+
+const tabGroupReorderSource = ref<{ key: string; section: string; mode: TabGroupMode } | null>(null);
+const tabGroupReorderTarget = ref<{ key: string; section: string; before: boolean } | null>(null);
+
+function startTabGroupReorder(event: DragEvent, key: string, section: string) {
+  if (!canReorderTabGroups.value || !event.dataTransfer) return;
+  tabGroupReorderSource.value = { key, section, mode: settingsStore.editorSettings.tabGroupMode };
+  event.dataTransfer.effectAllowed = "move";
+  event.dataTransfer.setData("application/x-dbx-tab-group", "group");
+}
+
+function resetTabGroupReorder() {
+  tabGroupReorderSource.value = null;
+  tabGroupReorderTarget.value = null;
+}
+
+function isTabGroupReorderTarget(key: string, section: string) {
+  const source = tabGroupReorderSource.value;
+  return canReorderTabGroups.value && source?.mode === settingsStore.editorSettings.tabGroupMode && source.section === section && source.key !== key;
+}
+
+function dragOverTabGroup(event: DragEvent, key: string, section: string) {
+  if (!isTabGroupReorderTarget(key, section)) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+  const before = isVerticalLayout.value ? event.clientY < rect.top + rect.height / 2 : event.clientX < rect.left + rect.width / 2;
+  tabGroupReorderTarget.value = { key, section, before };
+}
+
+function leaveTabGroup(event: DragEvent, key: string, section: string) {
+  if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return;
+  if (tabGroupReorderTarget.value?.key === key && tabGroupReorderTarget.value.section === section) tabGroupReorderTarget.value = null;
+}
+
+function tabGroupReorderStyle(key: string, section: string): CSSProperties | undefined {
+  const target = tabGroupReorderTarget.value;
+  if (target?.key !== key || target.section !== section) return;
+  const offset = target.before ? "2px" : "-2px";
+  return { boxShadow: isVerticalLayout.value ? `inset 0 ${offset} var(--ring)` : `inset ${offset} 0 var(--ring)` };
+}
+
+function dropTabGroup(event: DragEvent, key: string, section: string) {
+  const source = tabGroupReorderSource.value;
+  const target = tabGroupReorderTarget.value;
+  if (!source || target?.key !== key || target.section !== section || !isTabGroupReorderTarget(key, section)) return;
+  event.preventDefault();
+  resetTabGroupReorder();
+  const currentKeys = [...new Set(props.tabs.map(tabGroupKey))].sort(compareTabGroupKeys);
+  if (!currentKeys.includes(source.key) || !currentKeys.includes(key)) return;
+  const orders = settingsStore.editorSettings.tabGroupOrders;
+  const order = [...new Set([...(orders?.[source.mode] ?? []), ...currentKeys])];
+  const next = order.filter((item) => item !== source.key);
+  next.splice(next.indexOf(key) + (target.before ? 0 : 1), 0, source.key);
+  if (next.every((item, index) => item === order[index])) return;
+  void persistTabPreferences({ tabGroupOrders: { ...orders, [source.mode]: next } });
 }
 
 // Numbered across every open tab (not just this group's) so a tab keeps the
@@ -1231,17 +1312,19 @@ const twoRowGroupItems = computed<TwoRowGroupItem[]>(() => {
     if (bucket) bucket.push(tab);
     else groups.set(key, [tab]);
   }
-  return [...groups.entries()].map(([key, tabs]) => {
-    const tab = tabs[0]!;
-    return {
-      key,
-      label: tabGroupLabel(tab) || (tabs.length === 1 ? tabTitleText(tab) : t("tabs.ungroupedTabs")),
-      count: tabs.length,
-      tab,
-      tabIds: tabs.map((item) => item.id),
-      colorStyle: tabGroupStyle(tab),
-    };
-  });
+  return [...groups.entries()]
+    .sort(([left], [right]) => compareSavedTabGroupOrder(left, right))
+    .map(([key, tabs]) => {
+      const tab = tabs[0]!;
+      return {
+        key,
+        label: tabGroupLabel(tab) || (tabs.length === 1 ? tabTitleText(tab) : t("tabs.ungroupedTabs")),
+        count: tabs.length,
+        tab,
+        tabIds: tabs.map((item) => item.id),
+        colorStyle: tabGroupStyle(tab),
+      };
+    });
 });
 
 // The group last picked on the rail. Kept as the fallback while a special
@@ -1372,6 +1455,10 @@ const stripSections = computed(() => {
   if (!hasHorizontalFixedRows.value) return [regular];
   return settingsStore.editorSettings.tabPlacement === "top" ? [regular, fixed] : [fixed, regular];
 });
+
+const tabIdsInDisplayOrder = computed(() => stripSections.value.flatMap(({ entries }) => entries.flatMap((entry) => (entry.kind === "tab" && !(entry.grouping && isEntryHidden(entry)) ? [entry.tab.id] : []))));
+
+defineExpose({ tabIdsInDisplayOrder });
 
 function tabColorStyle(tab: QueryTab): CSSProperties | undefined {
   // Grouped sidebar tabs rely on the tree rails; ungrouped ones keep a
@@ -1711,8 +1798,17 @@ async function openTabContextMenu(event: MouseEvent, open: (event: MouseEvent) =
   open(event);
 }
 
+const TabMenuPreferencesDialog = defineAsyncComponent(() => import("./TabMenuPreferencesDialog.vue"));
+const tabMenuPreferencesOpen = ref(false);
+
+function withTabAction(id: TabMenuActionId, item: ContextMenuItem): TabMenuItem {
+  return { ...item, tabActionId: id };
+}
+
 function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
-  const items: ContextMenuItem[] = [
+  const source = tab.objectSource ?? tab.sourceLoad?.request;
+  const hideProcedureTabSignatures = settingsStore.editorSettings.hideProcedureTabSignatures;
+  const items: TabMenuItem[] = [
     ...createRenameDuplicateTabItems({
       tab,
       t,
@@ -1721,12 +1817,14 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       onDuplicate: () => queryStore.duplicateTab(tab.id),
     }),
     {
+      tabActionId: "suffix",
       label: t("contextMenu.setTabSuffix"),
       action: () => openTabSuffixEditor(tab),
       icon: Tag,
       visible: canSetTabSuffix(tab),
     },
     {
+      tabActionId: "copyName",
       label: t("contextMenu.copyTabName"),
       action: async () => {
         try {
@@ -1739,6 +1837,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       icon: Copy,
     },
     {
+      tabActionId: "openInNewWindow",
       label: t("tabs.openInNewWindow"),
       action: () => (tabWindowTransfer ? void tabWindowTransfer.openTabInNewWindow(tab) : emit("detach-tab", tab)),
       icon: ExternalLink,
@@ -1762,12 +1861,14 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       icon: ArrowRight,
       children: [
         {
+          tabActionId: "splitRight",
           label: t("contextMenu.splitRight"),
           action: () => queryStore.splitTabRight(tab.id),
           disabled: splitUnavailable.value,
           icon: ArrowRight,
         },
         {
+          tabActionId: "splitDown",
           label: t("contextMenu.splitDown"),
           action: () => queryStore.splitTabDown(tab.id),
           disabled: splitUnavailable.value,
@@ -1776,6 +1877,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         ...(canChangeOrientation.value
           ? [
               {
+                tabActionId: "changeOrientation" as const,
                 label: t("contextMenu.changeOrientation"),
                 action: () => queryStore.setOrientation(queryStore.orientation === "vertical" ? "horizontal" : "vertical"),
                 icon: RotateCw,
@@ -1785,6 +1887,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         ...(isSecondaryGroup.value
           ? [
               {
+                tabActionId: "unsplit" as const,
                 label: t("contextMenu.unsplit"),
                 action: () => queryStore.unsplitTab(tab.id),
                 icon: ArrowRight,
@@ -1795,66 +1898,92 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       ],
     },
     { label: "", separator: true },
-    createPinTabMenuItem({
-      label: tab.pinned ? t("contextMenu.unpinTab") : t("contextMenu.pinTab"),
-      onToggle: () => queryStore.togglePinnedTab(tab.id),
-    }),
-    createSaveAllTabsMenuItem({
-      label: t("contextMenu.saveAllTabs"),
-      disabled: !queryStore.hasDirtyTabs,
-      shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.saveAllTabs ?? ""),
-      onSaveAll: () => handleSaveAllTabs(),
-    }),
-    createReopenClosedTabMenuItem({
-      label: t("contextMenu.reopenClosedTab"),
-      disabled: !queryStore.canReopenClosedTab,
-      shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.reopenClosedTab ?? "Shift+Mod+T"),
-      onReopen: () => queryStore.reopenClosedTab(),
-    }),
+    withTabAction(
+      "pin",
+      createPinTabMenuItem({
+        label: tab.pinned ? t("contextMenu.unpinTab") : t("contextMenu.pinTab"),
+        onToggle: () => queryStore.togglePinnedTab(tab.id),
+      }),
+    ),
+    withTabAction(
+      "saveAll",
+      createSaveAllTabsMenuItem({
+        label: t("contextMenu.saveAllTabs"),
+        disabled: !queryStore.hasDirtyTabs,
+        shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.saveAllTabs ?? ""),
+        onSaveAll: () => handleSaveAllTabs(),
+      }),
+    ),
+    withTabAction(
+      "reopen",
+      createReopenClosedTabMenuItem({
+        label: t("contextMenu.reopenClosedTab"),
+        disabled: !queryStore.canReopenClosedTab,
+        shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.reopenClosedTab ?? "Shift+Mod+T"),
+        onReopen: () => queryStore.reopenClosedTab(),
+      }),
+    ),
     ...(toolbar?.openRecentTables
       ? [
           {
+            tabActionId: "recentTables" as const,
             label: `${t("tabs.recentTablesTitle")}…`,
             shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.openRecentTables ?? ""),
             action: toolbar.openRecentTables,
           },
         ]
       : []),
-    createCloseTabMenuItem({
-      label: t("contextMenu.closeTab"),
-      onClose: () => closeTab(tab),
-    }),
+    withTabAction(
+      "close",
+      createCloseTabMenuItem({
+        label: t("contextMenu.closeTab"),
+        onClose: () => closeTab(tab),
+      }),
+    ),
     {
       label: t("contextMenu.batchCloseTabs"),
       icon: X,
       children: [
-        createCloseOtherTabMenuItem({
-          label: t("contextMenu.closeOtherTabs"),
-          onClose: () => queryStore.closeOtherTabsInGroup(props.groupId, tab.id),
-        }),
-        createCloseLeftTabMenuItem({
-          label: t("contextMenu.closeLeftTabs"),
-          disabled: !hasTabsToLeft(tab),
-          onClose: () => {
-            const tabsToClose = tabsToLeftInDisplayOrder(tab).map((item) => item.id);
-            const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : tab.id;
-            queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
-          },
-        }),
-        createCloseRightTabMenuItem({
-          label: t("contextMenu.closeRightTabs"),
-          disabled: !hasTabsToRight(tab),
-          onClose: () => {
-            const tabsToClose = tabsToRightInDisplayOrder(tab).map((item) => item.id);
-            const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : tab.id;
-            queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
-          },
-        }),
-        createCloseAllTabMenuItem({
-          label: t("contextMenu.closeAllTabs"),
-          onClose: () => queryStore.closeAllTabsInGroup(props.groupId, tab.id),
-        }),
+        withTabAction(
+          "closeOthers",
+          createCloseOtherTabMenuItem({
+            label: t("contextMenu.closeOtherTabs"),
+            onClose: () => queryStore.closeOtherTabsInGroup(props.groupId, tab.id),
+          }),
+        ),
+        withTabAction(
+          "closeBefore",
+          createCloseLeftTabMenuItem({
+            label: closeTabsBeforeLabel.value,
+            disabled: !hasTabsToLeft(tab),
+            onClose: () => {
+              const tabsToClose = tabsToLeftInDisplayOrder(tab).map((item) => item.id);
+              const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : tab.id;
+              queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
+            },
+          }),
+        ),
+        withTabAction(
+          "closeAfter",
+          createCloseRightTabMenuItem({
+            label: closeTabsAfterLabel.value,
+            disabled: !hasTabsToRight(tab),
+            onClose: () => {
+              const tabsToClose = tabsToRightInDisplayOrder(tab).map((item) => item.id);
+              const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : tab.id;
+              queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
+            },
+          }),
+        ),
+        withTabAction(
+          "closeAll",
+          createCloseAllTabMenuItem({
+            label: t("contextMenu.closeAllTabs"),
+            onClose: () => queryStore.closeAllTabsInGroup(props.groupId, tab.id),
+          }),
+        ),
         {
+          tabActionId: "closeGroup",
           label: t("contextMenu.closeTabGroup"),
           action: () => closeTabGroup(tab),
           visible: settingsStore.editorSettings.tabGroupMode !== "none",
@@ -1864,29 +1993,42 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
     },
     { label: "", separator: true },
     {
+      tabActionId: "compactTitle",
       label: compactTabTitle.value ? t("contextMenu.fullTabTitle") : t("contextMenu.compactTabTitle"),
       action: toggleCompactTabTitle,
       icon: compactTabTitle.value ? Maximize2 : Minimize2,
     },
-    createLocateTabMenuItem({
-      t,
-      visible: !!activeTabSidebarTarget(tab),
-      onLocate: () => emit("locate-tab", tab),
-    }),
     {
+      tabActionId: "procedureSignature",
+      label: hideProcedureTabSignatures ? t("contextMenu.showProcedureTabSignatures") : t("contextMenu.hideProcedureTabSignatures"),
+      action: () => settingsStore.updateEditorSettings({ hideProcedureTabSignatures: !hideProcedureTabSignatures }),
+      icon: hideProcedureTabSignatures ? Maximize2 : Minimize2,
+      visible: source?.objectType === "PROCEDURE" && !!source.signature,
+    },
+    withTabAction(
+      "locateObject",
+      createLocateTabMenuItem({
+        t,
+        visible: !!activeTabSidebarTarget(tab),
+        onLocate: () => emit("locate-tab", tab),
+      }),
+    ),
+    {
+      tabActionId: "locateFile",
       label: t("sidebar.locateSqlFile"),
       icon: Crosshair,
       visible: !!queryTabExternalFilePath(tab),
       action: () => emit("locate-sql-file", tab),
     },
     {
+      tabActionId: "locateLibraryFile",
       label: t("sqlFileTree.locateActiveFile"),
       icon: Crosshair,
       visible: !!tab.savedSqlId,
       action: () => emit("locate-sql-library-file", tab),
     },
   ];
-  return items;
+  return [...applyTabMenuPreferences(items, settingsStore.editorSettings.tabMenuPreferences, { label: t("common.more"), icon: MoreHorizontal }), { label: "", separator: true }, { label: t("contextMenu.customizeTabMenu"), icon: Blocks, action: () => (tabMenuPreferencesOpen.value = true) }];
 }
 
 function handleTabDoubleClick(tab: QueryTab, event: MouseEvent) {
@@ -2127,8 +2269,10 @@ watch(
     settingsStore.editorSettings.tabWrapMaxRows,
     settingsStore.editorSettings.tabGroupMode,
     settingsStore.editorSettings.tabGroupRows,
+    tabGroupOrderRanks.value,
     settingsStore.editorSettings.tabMaxWidth,
     compactTabTitle.value,
+    settingsStore.editorSettings.hideProcedureTabSignatures,
     Array.from(collapsedTabGroups.value).sort().join("|"),
   ],
   () => {
@@ -2261,11 +2405,17 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
               type="button"
               class="tab-group-header"
               :class="{ 'tab-group-header--active': twoRowSelectedKey === group.key }"
-              :style="group.colorStyle"
+              :style="[group.colorStyle, tabGroupReorderStyle(group.key, 'rail')]"
               :title="group.label"
               :aria-pressed="twoRowSelectedKey === group.key"
+              :draggable="canReorderTabGroups"
               @click="selectTwoRowGroup(group)"
               @contextmenu="openTabGroupContextMenu($event, onContextMenu)"
+              @dragstart="startTabGroupReorder($event, group.key, 'rail')"
+              @dragover="dragOverTabGroup($event, group.key, 'rail')"
+              @dragleave="leaveTabGroup($event, group.key, 'rail')"
+              @drop="dropTabGroup($event, group.key, 'rail')"
+              @dragend="resetTabGroupReorder"
             >
               <span class="tab-group-header-content">
                 <span class="tab-group-marker" aria-hidden="true" />
@@ -2380,12 +2530,18 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                       type="button"
                       class="tab-group-header"
                       :class="{ 'tab-group-header--collapsed': isGroupCollapsed(entry.groupId), 'tab-group-header--active': isGroupActive(entry.groupId), 'tab-group-header--hidden': isEntryHidden(entry) }"
-                      :style="[tabGroupStyleForEntry(entry), tabGroupHeaderDepthStyle(entry)]"
+                      :style="[tabGroupStyleForEntry(entry), tabGroupHeaderDepthStyle(entry), entry.level === 'connection' ? tabGroupReorderStyle(tabGroupKey(entry.tab), section.key) : undefined]"
                       :data-tree-level="settingsStore.editorSettings.tabGroupMode === 'sidebar' ? entry.level : undefined"
                       :aria-expanded="!isGroupCollapsed(entry.groupId)"
                       :title="entry.label"
+                      :draggable="canReorderTabGroups && entry.level === 'connection'"
                       @click="toggleTabGroupById(entry.groupId)"
                       @contextmenu="openTabGroupContextMenu($event, onContextMenu)"
+                      @dragstart="entry.level === 'connection' && startTabGroupReorder($event, tabGroupKey(entry.tab), section.key)"
+                      @dragover="entry.level === 'connection' && dragOverTabGroup($event, tabGroupKey(entry.tab), section.key)"
+                      @dragleave="entry.level === 'connection' && leaveTabGroup($event, tabGroupKey(entry.tab), section.key)"
+                      @drop="entry.level === 'connection' && dropTabGroup($event, tabGroupKey(entry.tab), section.key)"
+                      @dragend="resetTabGroupReorder"
                     >
                       <TabGroupTreeGuides v-if="showTabTreeGuides" :guides="entry.treeGuides ?? []" :expanded="!isGroupCollapsed(entry.groupId) || !!tabSearchQuery.trim()" />
                       <span class="tab-group-header-content">
@@ -2625,6 +2781,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                 <div
                   class="group flex w-full items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-sm outline-hidden hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:text-accent-foreground"
                   :class="isTabActive(tab) ? 'bg-accent/70 text-accent-foreground' : ''"
+                  :data-overflow-tab-id="tab.id"
                   :title="tabTitleText(tab)"
                   role="menuitem"
                   tabindex="0"
@@ -2672,6 +2829,8 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
     </div>
     <!-- Dragging any pane's handle resizes the shared vertical width; every pane follows. -->
     <div v-if="isVerticalLayout && !isTabBarCollapsed" class="panel-resize-handle" :class="settingsStore.editorSettings.tabPlacement === 'right' ? 'panel-resize-handle--left' : 'panel-resize-handle--right'" @pointerdown="emit('start-resize', $event)" />
+    <TabMenuPreferencesDialog v-if="tabMenuPreferencesOpen" v-model:open="tabMenuPreferencesOpen" :vertical="isVerticalLayout" />
+
     <Dialog v-model:open="tabGroupEditorOpen">
       <DialogContent class="sm:max-w-[400px]">
         <DialogHeader>

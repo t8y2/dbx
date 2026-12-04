@@ -630,6 +630,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         csvQuoteMode: target.csvQuoteMode,
         nullLiteral: target.nullLiteral,
         columns: queryColumns,
+        columnTypes: format === "xlsx" && target.databaseType === "postgres" ? exportColumnInfos?.map((column) => (column.data_type.trim().toLowerCase() === "bytea" ? column.data_type : undefined)) : undefined,
         columnComments,
         headerCommentRows: format === "xlsx" ? xlsxHeaderUsesCommentRows(headerMode) : undefined,
         autoFilter: format === "xlsx" ? autoFilter : undefined,

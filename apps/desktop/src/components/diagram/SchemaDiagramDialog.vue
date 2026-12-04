@@ -774,6 +774,7 @@ async function handleLayerLayoutModeChanged(payload: { layerId: string; layoutMo
       sizeLayerToFit(layer, positions.value, tableHeightsMap());
     }
     syncVueFlowNodes();
+    persistDraftAndLayers();
   }
 }
 

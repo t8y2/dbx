@@ -153,6 +153,7 @@ import {
   MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
 } from "@/stores/settingsStore";
 import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatementButtonDom, loadEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
+import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
 import { orderAiConfigsForDisplay } from "@/lib/ai/aiConfigOrdering";
 import { isAiConnectionTestConfigCurrent } from "@/lib/ai/aiConnectionTest";
 import { aiTestErrorPresentationOf } from "@/lib/ai/aiErrorPresentation";
@@ -789,6 +790,7 @@ function createEmptyTableColumnTemplateRow(): TableColumnTemplateGridRow {
 // Local edit state
 const editFontFamily = ref(settingsStore.editorSettings.fontFamily);
 const editFontSize = ref(settingsStore.editorSettings.fontSize);
+const editSqlLineHeight = ref(settingsStore.editorSettings.sqlLineHeight);
 const editAiFontFamily = ref(settingsStore.editorSettings.aiFontFamily);
 const editAiFontSize = ref<number | string>(settingsStore.editorSettings.aiFontSize);
 const aiTypographySaving = ref(false);
@@ -1389,6 +1391,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
   return {
     fontFamily: editFontFamily.value,
     fontSize: editFontSize.value,
+    sqlLineHeight: editSqlLineHeight.value,
     tableFontFamily: editTableFontFamily.value,
     uiFontFamily: editUiFontFamily.value,
     uiScale: editUiScale.value,
@@ -2250,6 +2253,7 @@ const hasImportedSettingsPendingApply = ref(false);
 function syncEditorSettingsDraftFromStore() {
   editFontFamily.value = settingsStore.editorSettings.fontFamily;
   editFontSize.value = settingsStore.editorSettings.fontSize;
+  editSqlLineHeight.value = settingsStore.editorSettings.sqlLineHeight;
   editAiFontFamily.value = settingsStore.editorSettings.aiFontFamily;
   editAiFontSize.value = settingsStore.editorSettings.aiFontSize;
   editTableFontFamily.value = settingsStore.editorSettings.tableFontFamily;
@@ -2469,6 +2473,7 @@ function syncEditorSettingsDraftFromStore() {
 const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   fontFamily: editFontFamily,
   fontSize: editFontSize,
+  sqlLineHeight: editSqlLineHeight,
   tableFontFamily: editTableFontFamily,
   uiFontFamily: editUiFontFamily,
   uiScale: editUiScale,
@@ -3151,6 +3156,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
   if (tab === "editor") {
     editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
     editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
+    editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
     editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;
     editDefaultTransactionMode.value = DEFAULT_EDITOR_SETTINGS.defaultTransactionMode;
     editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
@@ -3380,6 +3386,7 @@ function resetAllDefaults() {
   editingShortcutId.value = null;
   editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
   editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
+  editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
   editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
   editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
@@ -8389,6 +8396,7 @@ const previewSettings = computed<{
 const previewFontStyle = computed<Record<string, string>>(() => ({
   [EDITOR_FONT_SIZE_CSS_VAR]: `${editFontSize.value}px`,
   [EDITOR_FONT_FAMILY_CSS_VAR]: editFontFamily.value,
+  [SQL_EDITOR_LINE_HEIGHT_CSS_VAR]: String(editSqlLineHeight.value),
 }));
 
 const previewSqlNormal = `SELECT u.id, u.name
@@ -8572,9 +8580,7 @@ watch(
   { deep: true },
 );
 
-watch([editFontFamily, editFontSize], () => {
-  previewView.value?.requestMeasure();
-});
+watch([editFontFamily, editFontSize, editSqlLineHeight], () => previewView.value?.requestMeasure(), { flush: "post" });
 
 watch(editSqlSemanticDiagnosticsEnabled, () => {
   updatePreviewSqlDiagnostics();
@@ -8937,6 +8943,14 @@ onUnmounted(() => {
                   <span class="flex-1 border-b border-dashed border-muted-foreground/30" />
                   <span>24px</span>
                 </div>
+              </div>
+
+              <div data-settings-search-id="editor-line-height" :class="['space-y-2', settingsSearchTargetClass('editor-line-height')]">
+                <div class="flex items-center justify-between">
+                  <Label for="sql-editor-line-height">{{ t("settings.sqlLineHeight") }}</Label>
+                  <span class="text-xs text-muted-foreground tabular-nums">{{ editSqlLineHeight }}×</span>
+                </div>
+                <input id="sql-editor-line-height" v-model.number="editSqlLineHeight" type="range" :min="MIN_SQL_EDITOR_LINE_HEIGHT" :max="MAX_SQL_EDITOR_LINE_HEIGHT" step="0.1" class="w-full accent-primary" />
               </div>
 
               <div class="grid grid-cols-2 gap-2 lg:grid-cols-4" data-editor-preview-controls>

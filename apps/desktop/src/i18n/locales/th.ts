@@ -11391,6 +11391,7 @@ export default withEnglishFallback({
     useCustomFont: "ใช้ “{font}”",
     languageTitle: "ภาษา / 语言",
     fontSize: "ขนาดฟอนต์",
+    sqlLineHeight: "ความสูงของบรรทัด",
     toolbarTitle: "Toolbar",
     toolbarHiddenHint: 'ปุ่มที่ซ่อนหรือล้นจะแสดงในเมนู "เพิ่มเติม"',
     webLogoPosition: "ตำแหน่งโลโก้เว็บ",

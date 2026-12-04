@@ -9418,6 +9418,7 @@ export default withEnglishFallback({
     useCustomFont: "Usa “{font}”",
     languageTitle: "Lingua / Language",
     fontSize: "Dimensione Carattere",
+    sqlLineHeight: "Altezza della riga",
     toolbarTitle: "Barra degli strumenti",
     toolbarHiddenHint: "Alcuni pulsanti nascosti o in eccesso appariranno nel menu «Altro».",
     webLogoPosition: "Posizione logo Web",

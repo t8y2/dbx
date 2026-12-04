@@ -8708,6 +8708,7 @@ export default withEnglishFallback({
     useCustomFont: "Gunakan “{font}”",
     languageTitle: "Bahasa / 语言",
     fontSize: "Ukuran Font",
+    sqlLineHeight: "Tinggi Baris",
     toolbarTitle: "Bilah Alat",
     toolbarHiddenHint: 'Beberapa tombol yang tersembunyi atau meluap akan muncul di dropdown "Lainnya".',
     webLogoPosition: "Posisi Logo Web",

@@ -9820,6 +9820,7 @@ export default withEnglishFallback({
     useCustomFont: "「{font}」を使用",
     languageTitle: "言語 / Language",
     fontSize: "フォントサイズ",
+    sqlLineHeight: "行の高さ",
     toolbarTitle: "ツールバー",
     toolbarHiddenHint: "非表示または幅が足りない一部のボタンは、「もっと見る」ドロップダウン内に表示されます。",
     webLogoPosition: "Web版ロゴの位置",

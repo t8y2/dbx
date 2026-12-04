@@ -17,6 +17,7 @@ import { normalizeConnectTimeoutSecs, normalizeIdleDisconnectSecs, normalizeKeep
 export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "fontFamily",
   "fontSize",
+  "sqlLineHeight",
   "tableFontFamily",
   "uiFontFamily",
   "uiScale",

@@ -11012,6 +11012,7 @@ export default withEnglishFallback({
     useCustomFont: "Использовать «{font}»",
     languageTitle: "Язык / 语言",
     fontSize: "Размер шрифта",
+    sqlLineHeight: "Высота строки",
     toolbarTitle: "Панель инструментов",
     toolbarHiddenHint: "Некоторые скрытые или не поместившиеся кнопки отображаются в раскрывающемся меню «Ещё».",
     webLogoPosition: "Положение логотипа в Web",

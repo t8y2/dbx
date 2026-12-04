@@ -5258,9 +5258,7 @@ fn gauss_partition_nodes(
         return Vec::new();
     };
     let mut sorted: Vec<&GaussPartitionRow> = children.iter().collect();
-    sorted.sort_by(|left, right| {
-        left.partition_no.cmp(&right.partition_no).then_with(|| left.name.cmp(&right.name))
-    });
+    sorted.sort_by(|left, right| left.partition_no.cmp(&right.partition_no).then_with(|| left.name.cmp(&right.name)));
     let modulus = i32::try_from(sorted.len()).unwrap_or(i32::MAX);
     let arity = key_arity.max(1);
     // Range partitions store only their upper bound; each partition's lower
@@ -5286,16 +5284,21 @@ fn gauss_partition_nodes(
         };
         let (bound, bound_definition) = match parent_kind {
             PgPartitionKind::Range => {
-                let upper: Vec<String> = if row.boundaries.is_empty() {
-                    vec!["MAXVALUE".to_string(); arity]
-                } else {
-                    row.boundaries
-                        .iter()
-                        .map(|value| {
-                            if value.eq_ignore_ascii_case("NULL") { "MAXVALUE".to_string() } else { value.clone() }
-                        })
-                        .collect()
-                };
+                let upper: Vec<String> =
+                    if row.boundaries.is_empty() {
+                        vec!["MAXVALUE".to_string(); arity]
+                    } else {
+                        row.boundaries
+                            .iter()
+                            .map(|value| {
+                                if value.eq_ignore_ascii_case("NULL") {
+                                    "MAXVALUE".to_string()
+                                } else {
+                                    value.clone()
+                                }
+                            })
+                            .collect()
+                    };
                 let from = previous_range_end.clone();
                 previous_range_end = upper.clone();
                 let from_display = from.iter().map(|value| gauss_partition_literal(value)).collect::<Vec<_>>();
@@ -5306,13 +5309,15 @@ fn gauss_partition_nodes(
                 )
             }
             PgPartitionKind::List => {
-                if row.boundaries.is_empty()
-                    || row.boundaries.iter().all(|value| value.eq_ignore_ascii_case("NULL"))
-                {
+                if row.boundaries.is_empty() || row.boundaries.iter().all(|value| value.eq_ignore_ascii_case("NULL")) {
                     (Some(PgPartitionBound::Default), "DEFAULT".to_string())
                 } else {
-                    let values: Vec<String> = row.boundaries.iter().map(|value| gauss_partition_literal(value)).collect();
-                    (Some(PgPartitionBound::List { values: values.clone() }), format!("FOR VALUES IN ({})", values.join(", ")))
+                    let values: Vec<String> =
+                        row.boundaries.iter().map(|value| gauss_partition_literal(value)).collect();
+                    (
+                        Some(PgPartitionBound::List { values: values.clone() }),
+                        format!("FOR VALUES IN ({})", values.join(", ")),
+                    )
                 }
             }
             PgPartitionKind::Hash => {
@@ -5382,8 +5387,7 @@ pub async fn get_table_partitioning_gaussdb(
         return Ok(PgTablePartitioning::default());
     };
     let partkey = root.try_get::<_, String>(2).map(|value| parse_gauss_partkey(&value)).unwrap_or_default();
-    let key_expression =
-        root.try_get::<_, Option<String>>(3).ok().flatten().filter(|value| !value.trim().is_empty());
+    let key_expression = root.try_get::<_, Option<String>>(3).ok().flatten().filter(|value| !value.trim().is_empty());
 
     let column_rows = postgres_query_cached(
         client,
@@ -5426,11 +5430,7 @@ pub async fn get_table_partitioning_gaussdb(
                 .flatten()
                 .map(|value| parse_gauss_partkey(&value))
                 .unwrap_or_default(),
-            key_expression: row
-                .try_get::<_, Option<String>>(6)
-                .ok()
-                .flatten()
-                .filter(|value| !value.trim().is_empty()),
+            key_expression: row.try_get::<_, Option<String>>(6).ok().flatten().filter(|value| !value.trim().is_empty()),
             row_estimate: row
                 .try_get::<_, Option<f32>>(7)
                 .ok()
@@ -5451,10 +5451,8 @@ pub async fn get_table_partitioning_gaussdb(
         schema,
         &mut HashSet::new(),
     );
-    let default_partition = partitions
-        .iter()
-        .find(|node| node.bound == Some(PgPartitionBound::Default))
-        .map(|node| node.name.clone());
+    let default_partition =
+        partitions.iter().find(|node| node.bound == Some(PgPartitionBound::Default)).map(|node| node.name.clone());
     let key_columns = partkey.iter().filter_map(|attnum| columns.get(attnum).cloned()).collect();
     Ok(PgTablePartitioning {
         is_partitioned: true,
@@ -5464,12 +5462,7 @@ pub async fn get_table_partitioning_gaussdb(
         parent_table: None,
         own_bound: None,
         strategy: Some(kind),
-        key_definition: Some(gauss_partition_key_definition(
-            kind,
-            &partkey,
-            key_expression.as_deref(),
-            &columns,
-        )),
+        key_definition: Some(gauss_partition_key_definition(kind, &partkey, key_expression.as_deref(), &columns)),
         key_columns,
         key_expression,
         default_partition,
@@ -19666,10 +19659,7 @@ mod tests {
         assert_eq!(nodes[0].strategy, Some(PgPartitionKind::List));
         assert_eq!(nodes[0].key_definition.as_deref(), Some("LIST (region)"));
         assert_eq!(nodes[0].children.len(), 1);
-        assert_eq!(
-            nodes[0].children[0].bound,
-            Some(PgPartitionBound::List { values: vec!["1".into(), "2".into()] })
-        );
+        assert_eq!(nodes[0].children[0].bound, Some(PgPartitionBound::List { values: vec!["1".into(), "2".into()] }));
         assert_eq!(nodes[0].children[0].bound_definition.as_deref(), Some("FOR VALUES IN (1, 2)"));
         assert!(nodes[0].children[0].is_leaf);
         assert_eq!(
@@ -19713,10 +19703,7 @@ mod tests {
         let nodes = gauss_partition_nodes(7, PgPartitionKind::Hash, 1, &rows, &columns, "public", &mut HashSet::new());
         assert_eq!(nodes[0].bound, Some(PgPartitionBound::Hash { modulus: 2, remainder: 0 }));
         assert_eq!(nodes[1].bound, Some(PgPartitionBound::Hash { modulus: 2, remainder: 1 }));
-        assert_eq!(
-            nodes[1].bound_definition.as_deref(),
-            Some("FOR VALUES WITH (MODULUS 2, REMAINDER 1)")
-        );
+        assert_eq!(nodes[1].bound_definition.as_deref(), Some("FOR VALUES WITH (MODULUS 2, REMAINDER 1)"));
 
         let mut list_rows: HashMap<i64, Vec<GaussPartitionRow>> = HashMap::new();
         list_rows.insert(

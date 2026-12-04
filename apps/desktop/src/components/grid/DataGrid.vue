@@ -12,6 +12,8 @@ import { useI18n } from "vue-i18n";
 import { RecycleScroller } from "vue-virtual-scroller";
 import {
   ArrowUp,
+  Blocks,
+  MoreHorizontal,
   ArrowDown,
   ArrowUpDown,
   ArrowUpRight,
@@ -76,6 +78,7 @@ import DataGridBusyOverlay from "@/components/grid/DataGridBusyOverlay.vue";
 import { DATA_GRID_CLIPBOARD_BATCH_CHARS, DataGridClipboardCapacityError, dataGridPendingRowLimit, dataGridPreparationBatchSize, type DataGridRowPreparationOptions, type DataGridRowPreparationProgress } from "@/lib/dataGrid/dataGridRowPreparation";
 import ConnectionWatermark from "@/components/common/ConnectionWatermark.vue";
 import { resolveConnectionWatermark } from "@/lib/connection/connectionWatermark";
+import { applyCellMenuPreferences, cellMenuPreferenceModel, type CellMenuItem, type CellMenuPreferences } from "@/lib/dataGrid/cellMenuPreferences";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import LightDropdownMenu from "@/components/ui/LightDropdownMenu.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
@@ -516,6 +519,7 @@ import { useDataGridLargeValues, type LargeValueSnapshotDownloadTarget } from "@
 import { useDataGridSaveConfirmation } from "@/composables/useDataGridSaveConfirmation";
 
 const SqlPreviewPanel = defineAsyncComponent(() => import("@/components/editor/SqlPreviewPanel.vue"));
+const MenuPreferencesDialog = defineAsyncComponent(() => import("@/components/ui/MenuPreferencesDialog.vue"));
 const ImagePreviewDialog = defineAsyncComponent(() => import("@/components/grid/ImagePreviewDialog.vue"));
 const DataGridCellDetailDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCellDetailDialog.vue"));
 const DataGridValueDiffDialog = defineAsyncComponent(() => import("@/components/grid/DataGridValueDiffDialog.vue"));
@@ -16170,7 +16174,13 @@ function exportSubmenu(): ContextMenuItem {
   return { label: t("grid.export"), icon: Upload, children: items };
 }
 
-const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
+const cellMenuPreferencesOpen = ref(false);
+
+function saveCellMenuPreferences(preferences: CellMenuPreferences) {
+  return settingsStore.updateEditorSettingsAndPersist({ cellMenuPreferences: preferences });
+}
+
+const gridContextMenuItems = computed<CellMenuItem[]>(() => {
   const row = contextRowItem.value;
   const cellColumn = contextCell.value?.col ?? -1;
   const rowLabels = rowActionLabels();
@@ -16180,7 +16190,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
   const selectedColumnCount = selectedVisibleColumnIndexes().length;
   const canShowContextDeleteColumn = !!contextHeaderColumn.value && deleteColumnToolbarCapability.value.visible;
   const gridSnapshotContext = contextHeaderColumn.value && hasColumnSelection.value ? "columns" : contextCell.value?.col === -1 && affectedRowIds().length > 0 ? "rows" : contextCell.value && hasCellSelection.value && selectedCellMatrix.value ? "cells" : null;
-  const previewItems: ContextMenuItem[] = [];
+  const previewItems: CellMenuItem[] = [];
   if (!contextHeaderColumn.value && contextCell.value) {
     const colIdx = contextCell.value.col;
     const colType = props.result.column_types?.[colIdx];
@@ -16194,6 +16204,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
         previewItems.push({ label: "", separator: true });
         for (const action of actions) {
           previewItems.push({
+            cellMenuActionId: "layerPreview",
             label: t("grid.layerPreview"),
             action: () => executePreviewAction(action),
             icon: action.icon,
@@ -16380,6 +16391,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
     [
       { label: "", separator: true, visible: gridSnapshotContext !== null },
       {
+        cellMenuActionId: "snapshot",
         label: t(gridSnapshotContext === "rows" ? "gridSnapshot.openRows" : gridSnapshotContext === "columns" ? "gridSnapshot.openColumns" : "gridSnapshot.open"),
         action: openGridSnapshot,
         icon: Camera,
@@ -16436,10 +16448,11 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
       },
     ],
     [
-      exportSubmenu(),
+      { ...exportSubmenu(), cellMenuActionId: "export" },
       ...(isTauriRuntime()
         ? [
             {
+              cellMenuActionId: "openWith" as const,
               label: t("tableToolbox.openWith"),
               icon: ExternalLink,
               children: [
@@ -16457,6 +16470,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
     [
       { label: "", separator: true },
       {
+        cellMenuActionId: "refresh",
         label: t("grid.refresh"),
         action: () => void onToolbarRefresh(),
         icon: RefreshCw,
@@ -16468,7 +16482,13 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
 });
 
 function currentGridContextMenuItems(): ContextMenuItem[] {
-  return gridContextMenuItems.value;
+  const items = gridContextMenuItems.value;
+  const cell = contextCell.value;
+  if (contextHeaderColumn.value || !cell || cell.col < 0) return items;
+  const arranged = applyCellMenuPreferences(items, settingsStore.editorSettings.cellMenuPreferences, { label: t("common.more"), icon: MoreHorizontal });
+  if (arranged.length) arranged.push({ label: "", separator: true });
+  arranged.push({ label: t("contextMenu.customizeCellMenu"), icon: Blocks, action: () => (cellMenuPreferencesOpen.value = true) });
+  return arranged;
 }
 
 function gridSnapshotVisibleColumnIndexes(): number[] {
@@ -18785,6 +18805,16 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         @copy-selection-summary="copyText"
       />
     </div>
+
+    <MenuPreferencesDialog
+      v-if="cellMenuPreferencesOpen"
+      v-model:open="cellMenuPreferencesOpen"
+      :title="t('contextMenu.customizeCellMenuTitle')"
+      :description="t('contextMenu.menuPreferencesDescription')"
+      :model="cellMenuPreferenceModel"
+      :preferences="settingsStore.editorSettings.cellMenuPreferences"
+      :save-preferences="saveCellMenuPreferences"
+    />
 
     <DataGridCellDetailDialog
       v-if="cellDetailDialogMounted"

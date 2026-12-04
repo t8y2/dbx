@@ -27,7 +27,7 @@ const TAB_DRAG_HORIZONTAL_THRESHOLD = 24;
 </script>
 
 <script setup lang="ts">
-import { computed, inject, nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, inject, nextTick, onUnmounted, ref, watch } from "vue";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -41,6 +41,7 @@ import {
   ChevronsRight,
   ChevronsUpDown,
   Clock3,
+  Blocks,
   Copy,
   Crosshair,
   Database,
@@ -50,6 +51,7 @@ import {
   ListOrdered,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   Package,
   FilePlus2,
   PanelBottom,
@@ -107,6 +109,7 @@ import {
   createReopenClosedTabMenuItem,
   createSaveAllTabsMenuItem,
 } from "@/lib/tabs/tabMenu";
+import { applyTabMenuPreferences, type TabMenuActionId, type TabMenuItem } from "@/lib/tabs/tabMenuPreferences";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import {
   connectionColor,
@@ -1795,10 +1798,17 @@ async function openTabContextMenu(event: MouseEvent, open: (event: MouseEvent) =
   open(event);
 }
 
+const TabMenuPreferencesDialog = defineAsyncComponent(() => import("./TabMenuPreferencesDialog.vue"));
+const tabMenuPreferencesOpen = ref(false);
+
+function withTabAction(id: TabMenuActionId, item: ContextMenuItem): TabMenuItem {
+  return { ...item, tabActionId: id };
+}
+
 function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
   const source = tab.objectSource ?? tab.sourceLoad?.request;
   const hideProcedureTabSignatures = settingsStore.editorSettings.hideProcedureTabSignatures;
-  const items: ContextMenuItem[] = [
+  const items: TabMenuItem[] = [
     ...createRenameDuplicateTabItems({
       tab,
       t,
@@ -1807,12 +1817,14 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       onDuplicate: () => queryStore.duplicateTab(tab.id),
     }),
     {
+      tabActionId: "suffix",
       label: t("contextMenu.setTabSuffix"),
       action: () => openTabSuffixEditor(tab),
       icon: Tag,
       visible: canSetTabSuffix(tab),
     },
     {
+      tabActionId: "copyName",
       label: t("contextMenu.copyTabName"),
       action: async () => {
         try {
@@ -1825,6 +1837,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       icon: Copy,
     },
     {
+      tabActionId: "openInNewWindow",
       label: t("tabs.openInNewWindow"),
       action: () => (tabWindowTransfer ? void tabWindowTransfer.openTabInNewWindow(tab) : emit("detach-tab", tab)),
       icon: ExternalLink,
@@ -1848,12 +1861,14 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       icon: ArrowRight,
       children: [
         {
+          tabActionId: "splitRight",
           label: t("contextMenu.splitRight"),
           action: () => queryStore.splitTabRight(tab.id),
           disabled: splitUnavailable.value,
           icon: ArrowRight,
         },
         {
+          tabActionId: "splitDown",
           label: t("contextMenu.splitDown"),
           action: () => queryStore.splitTabDown(tab.id),
           disabled: splitUnavailable.value,
@@ -1862,6 +1877,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         ...(canChangeOrientation.value
           ? [
               {
+                tabActionId: "changeOrientation" as const,
                 label: t("contextMenu.changeOrientation"),
                 action: () => queryStore.setOrientation(queryStore.orientation === "vertical" ? "horizontal" : "vertical"),
                 icon: RotateCw,
@@ -1871,6 +1887,7 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         ...(isSecondaryGroup.value
           ? [
               {
+                tabActionId: "unsplit" as const,
                 label: t("contextMenu.unsplit"),
                 action: () => queryStore.unsplitTab(tab.id),
                 icon: ArrowRight,
@@ -1881,66 +1898,92 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
       ],
     },
     { label: "", separator: true },
-    createPinTabMenuItem({
-      label: tab.pinned ? t("contextMenu.unpinTab") : t("contextMenu.pinTab"),
-      onToggle: () => queryStore.togglePinnedTab(tab.id),
-    }),
-    createSaveAllTabsMenuItem({
-      label: t("contextMenu.saveAllTabs"),
-      disabled: !queryStore.hasDirtyTabs,
-      shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.saveAllTabs ?? ""),
-      onSaveAll: () => handleSaveAllTabs(),
-    }),
-    createReopenClosedTabMenuItem({
-      label: t("contextMenu.reopenClosedTab"),
-      disabled: !queryStore.canReopenClosedTab,
-      shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.reopenClosedTab ?? "Shift+Mod+T"),
-      onReopen: () => queryStore.reopenClosedTab(),
-    }),
+    withTabAction(
+      "pin",
+      createPinTabMenuItem({
+        label: tab.pinned ? t("contextMenu.unpinTab") : t("contextMenu.pinTab"),
+        onToggle: () => queryStore.togglePinnedTab(tab.id),
+      }),
+    ),
+    withTabAction(
+      "saveAll",
+      createSaveAllTabsMenuItem({
+        label: t("contextMenu.saveAllTabs"),
+        disabled: !queryStore.hasDirtyTabs,
+        shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.saveAllTabs ?? ""),
+        onSaveAll: () => handleSaveAllTabs(),
+      }),
+    ),
+    withTabAction(
+      "reopen",
+      createReopenClosedTabMenuItem({
+        label: t("contextMenu.reopenClosedTab"),
+        disabled: !queryStore.canReopenClosedTab,
+        shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.reopenClosedTab ?? "Shift+Mod+T"),
+        onReopen: () => queryStore.reopenClosedTab(),
+      }),
+    ),
     ...(toolbar?.openRecentTables
       ? [
           {
+            tabActionId: "recentTables" as const,
             label: `${t("tabs.recentTablesTitle")}…`,
             shortcut: formatShortcut(settingsStore.editorSettings.shortcuts?.openRecentTables ?? ""),
             action: toolbar.openRecentTables,
           },
         ]
       : []),
-    createCloseTabMenuItem({
-      label: t("contextMenu.closeTab"),
-      onClose: () => closeTab(tab),
-    }),
+    withTabAction(
+      "close",
+      createCloseTabMenuItem({
+        label: t("contextMenu.closeTab"),
+        onClose: () => closeTab(tab),
+      }),
+    ),
     {
       label: t("contextMenu.batchCloseTabs"),
       icon: X,
       children: [
-        createCloseOtherTabMenuItem({
-          label: t("contextMenu.closeOtherTabs"),
-          onClose: () => queryStore.closeOtherTabsInGroup(props.groupId, tab.id),
-        }),
-        createCloseLeftTabMenuItem({
-          label: closeTabsBeforeLabel.value,
-          disabled: !hasTabsToLeft(tab),
-          onClose: () => {
-            const tabsToClose = tabsToLeftInDisplayOrder(tab).map((item) => item.id);
-            const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : tab.id;
-            queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
-          },
-        }),
-        createCloseRightTabMenuItem({
-          label: closeTabsAfterLabel.value,
-          disabled: !hasTabsToRight(tab),
-          onClose: () => {
-            const tabsToClose = tabsToRightInDisplayOrder(tab).map((item) => item.id);
-            const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : tab.id;
-            queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
-          },
-        }),
-        createCloseAllTabMenuItem({
-          label: t("contextMenu.closeAllTabs"),
-          onClose: () => queryStore.closeAllTabsInGroup(props.groupId, tab.id),
-        }),
+        withTabAction(
+          "closeOthers",
+          createCloseOtherTabMenuItem({
+            label: t("contextMenu.closeOtherTabs"),
+            onClose: () => queryStore.closeOtherTabsInGroup(props.groupId, tab.id),
+          }),
+        ),
+        withTabAction(
+          "closeBefore",
+          createCloseLeftTabMenuItem({
+            label: closeTabsBeforeLabel.value,
+            disabled: !hasTabsToLeft(tab),
+            onClose: () => {
+              const tabsToClose = tabsToLeftInDisplayOrder(tab).map((item) => item.id);
+              const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : tab.id;
+              queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
+            },
+          }),
+        ),
+        withTabAction(
+          "closeAfter",
+          createCloseRightTabMenuItem({
+            label: closeTabsAfterLabel.value,
+            disabled: !hasTabsToRight(tab),
+            onClose: () => {
+              const tabsToClose = tabsToRightInDisplayOrder(tab).map((item) => item.id);
+              const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : tab.id;
+              queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
+            },
+          }),
+        ),
+        withTabAction(
+          "closeAll",
+          createCloseAllTabMenuItem({
+            label: t("contextMenu.closeAllTabs"),
+            onClose: () => queryStore.closeAllTabsInGroup(props.groupId, tab.id),
+          }),
+        ),
         {
+          tabActionId: "closeGroup",
           label: t("contextMenu.closeTabGroup"),
           action: () => closeTabGroup(tab),
           visible: settingsStore.editorSettings.tabGroupMode !== "none",
@@ -1950,35 +1993,42 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
     },
     { label: "", separator: true },
     {
+      tabActionId: "compactTitle",
       label: compactTabTitle.value ? t("contextMenu.fullTabTitle") : t("contextMenu.compactTabTitle"),
       action: toggleCompactTabTitle,
       icon: compactTabTitle.value ? Maximize2 : Minimize2,
     },
     {
+      tabActionId: "procedureSignature",
       label: hideProcedureTabSignatures ? t("contextMenu.showProcedureTabSignatures") : t("contextMenu.hideProcedureTabSignatures"),
       action: () => settingsStore.updateEditorSettings({ hideProcedureTabSignatures: !hideProcedureTabSignatures }),
       icon: hideProcedureTabSignatures ? Maximize2 : Minimize2,
       visible: source?.objectType === "PROCEDURE" && !!source.signature,
     },
-    createLocateTabMenuItem({
-      t,
-      visible: !!activeTabSidebarTarget(tab),
-      onLocate: () => emit("locate-tab", tab),
-    }),
+    withTabAction(
+      "locateObject",
+      createLocateTabMenuItem({
+        t,
+        visible: !!activeTabSidebarTarget(tab),
+        onLocate: () => emit("locate-tab", tab),
+      }),
+    ),
     {
+      tabActionId: "locateFile",
       label: t("sidebar.locateSqlFile"),
       icon: Crosshair,
       visible: !!queryTabExternalFilePath(tab),
       action: () => emit("locate-sql-file", tab),
     },
     {
+      tabActionId: "locateLibraryFile",
       label: t("sqlFileTree.locateActiveFile"),
       icon: Crosshair,
       visible: !!tab.savedSqlId,
       action: () => emit("locate-sql-library-file", tab),
     },
   ];
-  return items;
+  return [...applyTabMenuPreferences(items, settingsStore.editorSettings.tabMenuPreferences, { label: t("common.more"), icon: MoreHorizontal }), { label: "", separator: true }, { label: t("contextMenu.customizeTabMenu"), icon: Blocks, action: () => (tabMenuPreferencesOpen.value = true) }];
 }
 
 function handleTabDoubleClick(tab: QueryTab, event: MouseEvent) {
@@ -2779,6 +2829,8 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
     </div>
     <!-- Dragging any pane's handle resizes the shared vertical width; every pane follows. -->
     <div v-if="isVerticalLayout && !isTabBarCollapsed" class="panel-resize-handle" :class="settingsStore.editorSettings.tabPlacement === 'right' ? 'panel-resize-handle--left' : 'panel-resize-handle--right'" @pointerdown="emit('start-resize', $event)" />
+    <TabMenuPreferencesDialog v-if="tabMenuPreferencesOpen" v-model:open="tabMenuPreferencesOpen" :vertical="isVerticalLayout" />
+
     <Dialog v-model:open="tabGroupEditorOpen">
       <DialogContent class="sm:max-w-[400px]">
         <DialogHeader>

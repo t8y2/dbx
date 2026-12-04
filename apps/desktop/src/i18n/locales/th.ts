@@ -9776,6 +9776,7 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "เก็บตัวแทนที่ของเทมเพลตไว้ในสตริงที่อยู่ในเครื่องหมายคำพูดเดี่ยว",
   },
   transfer: {
+    preparingReview: "กำลังเตรียมแผนการถ่ายโอน",
     reviewBeforeStart: "เลือกเริ่มถ่ายโอนเพื่อตรวจสอบแผนและยืนยันก่อนเขียนข้อมูล",
     log: {
       title: "บันทึกการทำงาน",

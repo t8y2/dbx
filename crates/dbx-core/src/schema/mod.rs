@@ -10986,6 +10986,17 @@ pub async fn table_partition_status_core(
                         is_foreign: status.is_foreign,
                     });
                 }
+                if db_config
+                    .as_ref()
+                    .is_some_and(|config| matches!(config.db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss))
+                {
+                    let partitioned = db::postgres::gaussdb_table_is_partitioned(pool, schema, table).await?;
+                    return Ok(TablePartitionStatus {
+                        is_partitioned_parent: partitioned,
+                        is_partition: false,
+                        is_foreign: false,
+                    });
+                }
                 let info = db::postgres::get_table_partition_info(pool, schema, table).await?;
                 Ok(TablePartitionStatus {
                     is_partitioned_parent: info.key.is_some(),
@@ -11053,6 +11064,12 @@ pub async fn get_table_partitioning_core(
                 if let Some(gp_caps) = state.greenplum_capabilities_for_pool(&pool_key, pool, db_config.as_ref()).await
                 {
                     return db::greenplum::get_table_partitioning(pool, &gp_caps, schema, table).await;
+                }
+                if db_config
+                    .as_ref()
+                    .is_some_and(|config| matches!(config.db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss))
+                {
+                    return db::postgres::get_table_partitioning_gaussdb(pool, schema, table).await;
                 }
                 db::postgres::get_table_partitioning(pool, schema, table).await
             }

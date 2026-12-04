@@ -22,6 +22,9 @@ interface ObjectSourceTabSaveContext {
 export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStore, t, toast, identifierQuote }: ObjectSourceTabSaveContext): Promise<boolean> {
   const source = tab.objectSource;
   if (!connection || !source) return false;
+  const { connectionId, database, sql } = tab;
+  const schema = source.schema || tab.schema || database;
+  const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
   let save: Awaited<ReturnType<typeof prepareObjectSourceSave>> | undefined;
 
   try {
@@ -29,8 +32,7 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     if (isOracleFamilyTypeSource(databaseType, source.objectType)) {
       if (!tab.typeSourceEditing && (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete")) return false;
       if (!tab.typeManagementDraft || tab.typeManagementDraft.state === "complete") assertSourceIdentity(queryStore.getObjectSourceIdentitySnapshot(tab)!);
-      const { connectionId, database, sql } = tab;
-      const owner = source.schema || tab.schema || database;
+      const owner = schema;
       const result = await requestOracleTypeManagement({
         target: { connectionId, database, owner, name: source.name, databaseType: databaseType as "oracle" | "oceanbase-oracle" | "dameng" },
         operation: source.objectType === "TYPE_BODY" ? "save-body" : "save-spec",
@@ -44,9 +46,6 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     }
     const identity = queryStore.getObjectSourceIdentitySnapshot(tab)!;
     assertSourceIdentity(identity);
-    const { connectionId, database } = tab;
-    const schema = source.schema || tab.schema || database;
-    const sql = tab.sql;
     if (source.objectType === "TRIGGER" && ["oracle", "oceanbase-oracle", "dameng"].includes(databaseType)) return await queryStore.runOracleTriggerSourceAction(tab.id);
     // Each of these is a backend round trip; together they can run for seconds, so the
     // tab advertises the current phase instead of leaving the editor looking idle.
@@ -57,7 +56,6 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     queryStore.setObjectSourceSaveStage(tab.id, "preparing");
     save = await prepareObjectSourceSave(connectionId, database, databaseType, statements, schema, { objectType: source.objectType, name: source.name });
     const preparedSave = save;
-    const targetIsCurrent = () => queryStore.tabs.includes(tab) && tab.objectSource === source && tab.connectionId === connectionId && tab.database === database && (source.schema || tab.schema || database) === schema;
     const execute = async () => {
       if (!targetIsCurrent()) return;
       const release = beginSourceSave(identity);
@@ -85,11 +83,10 @@ export async function saveObjectSourceTab(tab: QueryTab, { connection, queryStor
     // Oracle accepts the DDL and then reports compilation errors with line/column
     // numbers. They used to survive only as one line of toast text; keeping them on
     // the tab lets the editor list them, jump to the offending line and hand them to AI.
-    if (error instanceof OracleRoutineWriteError && error.operation) {
+    if (error instanceof OracleRoutineWriteError && error.operation && targetIsCurrent() && tab.sql === sql) {
       const readback = error.operation.readback;
       const messages = [...(readback?.compilerMessages ?? []), ...(readback?.packageCompanion?.compilerMessages ?? [])];
-      const current = tab.objectSource;
-      if (current) queryStore.setObjectSourceCompileErrors(tab.id, { name: current.name, objectType: current.objectType, messages });
+      queryStore.setObjectSourceCompileErrors(tab.id, { name: source.name, objectType: source.objectType, messages });
     }
     const message = error && typeof error === "object" && "message" in error ? error.message : undefined;
     toast(t("objects.sourceSaveFailed", { message: message || String(error) }), 5000);

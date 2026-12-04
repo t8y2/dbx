@@ -38,7 +38,7 @@ const sqlPopoverOpen = ref(false);
             {{ t("diagram.copyJoinSql") }}
           </Button>
         </div>
-        <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded bg-muted p-2 font-mono text-[11px] leading-relaxed">{{ generatedJoinSql }}</pre>
+        <pre class="max-h-64 overflow-auto whitespace-pre-wrap wrap-break-word rounded bg-muted p-2 font-mono text-[11px] leading-relaxed">{{ generatedJoinSql }}</pre>
       </PopoverContent>
     </Popover>
 

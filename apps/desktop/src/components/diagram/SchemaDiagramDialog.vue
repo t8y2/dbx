@@ -766,16 +766,8 @@ async function handleFocusLayer(layerId: string) {
 async function handleLayerLayoutModeChanged(payload: { layerId: string; layoutMode: LayerLayoutMode }) {
   recordHistory();
   layerStore.setLayoutMode(payload.layerId, payload.layoutMode);
-  if (payload.layoutMode === "auto") {
-    await applyAutoLayout({ skipHistory: true });
-  } else {
-    const layer = layerStore.layers.find((l) => l.id === payload.layerId);
-    if (layer) {
-      sizeLayerToFit(layer, positions.value, tableHeightsMap());
-    }
-    syncVueFlowNodes();
-    persistDraftAndLayers();
-  }
+  syncVueFlowNodes();
+  persistDraftAndLayers();
 }
 
 function openTableData(tableName: string) {

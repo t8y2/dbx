@@ -200,7 +200,7 @@ const iconBtn = "inline-flex h-6 w-6 shrink-0 items-center justify-center rounde
       </button>
     </div>
 
-    <div class="min-h-0 flex-1 space-y-1 overflow-y-auto p-2">
+    <div class="min-h-0 flex-1 space-y-2 overflow-y-auto p-2">
       <div v-if="store.layers.length === 0" class="flex flex-col items-center gap-3 px-4 py-10 text-center">
         <Layers class="h-8 w-8 text-muted-foreground/50" />
         <p class="text-xs text-muted-foreground">{{ t("diagram.noLayersYet") }}</p>
@@ -228,7 +228,7 @@ const iconBtn = "inline-flex h-6 w-6 shrink-0 items-center justify-center rounde
             <button type="button" :class="iconBtn" :aria-label="t('diagram.renameLayer')" v-app-tooltip="t('diagram.renameLayer')" @click.stop="startRename(layer)">
               <Pencil class="h-3.5 w-3.5" />
             </button>
-            <button type="button" :class="[iconBtn, 'hover:!text-destructive']" :aria-label="t('diagram.deleteLayer')" v-app-tooltip="t('diagram.deleteLayer')" @click.stop="requestDeleteLayer(layer)">
+            <button type="button" :class="[iconBtn, 'hover:text-destructive!']" :aria-label="t('diagram.deleteLayer')" v-app-tooltip="t('diagram.deleteLayer')" @click.stop="requestDeleteLayer(layer)">
               <Trash2 class="h-3.5 w-3.5" />
             </button>
             <button type="button" :class="iconBtn" :aria-label="isLocked(layer) ? t('diagram.layerUnlock') : t('diagram.layerLock')" v-app-tooltip="isLocked(layer) ? t('diagram.layerUnlock') : t('diagram.layerLock')" @click.stop="toggleLock(layer)">
@@ -256,7 +256,7 @@ const iconBtn = "inline-flex h-6 w-6 shrink-0 items-center justify-center rounde
               </label>
               <button
                 type="button"
-                :class="[iconBtn, 'hover:!text-destructive']"
+                :class="[iconBtn, 'hover:text-destructive!']"
                 :aria-label="isDraftTable(table) ? t('diagram.deleteDraftTable') : t('diagram.deleteLiveTable')"
                 v-app-tooltip="isDraftTable(table) ? t('diagram.deleteDraftTable') : t('diagram.deleteLiveTable')"
                 @click="requestDeleteTable(table)"

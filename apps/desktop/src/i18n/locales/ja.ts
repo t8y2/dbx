@@ -3064,6 +3064,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "列名を横軸に表示",
   },
   grid: {
+    savingBulkChanges: "{count} 件の変更を保存中",
     setTablePageSizeDefault: "このテーブルの既定値に設定",
     resetTablePageSizeDefault: "全体の既定値を使用",
     exportSelectedRowsScope: "選択行",

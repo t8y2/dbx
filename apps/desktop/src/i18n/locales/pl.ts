@@ -2291,6 +2291,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nazwy kolumn na osi X",
   },
   grid: {
+    savingBulkChanges: "Zapisywanie {count} zmian",
     rows: "Wiersze: {count}",
     totalRows: "Łącznie {count} wierszy",
     loadedRows: "Wczytano {count} wierszy",

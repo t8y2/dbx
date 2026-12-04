@@ -3179,6 +3179,7 @@ export default {
     columnsAsXAxis: "Column names on X axis",
   },
   grid: {
+    savingBulkChanges: "Saving {count} changes",
     setTablePageSizeDefault: "Set default for this table",
     resetTablePageSizeDefault: "Use global default",
     exportSelectedRowsScope: "Selected rows",

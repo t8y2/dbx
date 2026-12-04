@@ -2222,6 +2222,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nama kolom pada sumbu X",
   },
   grid: {
+    savingBulkChanges: "Menyimpan {count} perubahan",
     showStatusSql: "Tampilkan SQL di Bagian Bawah",
     showStatusSqlHint: "Tampilkan SQL di bagian bawah semua hasil kueri dan data tabel.",
     rows: "{count} baris",

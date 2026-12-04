@@ -2889,6 +2889,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nomes das colunas no eixo X",
   },
   grid: {
+    savingBulkChanges: "Salvando {count} alterações",
     setTablePageSizeDefault: "Definir padrão para esta tabela",
     resetTablePageSizeDefault: "Usar padrão global",
     exportSelectedRowsScope: "Linhas selecionadas",

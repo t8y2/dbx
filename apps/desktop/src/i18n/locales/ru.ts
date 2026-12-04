@@ -2883,6 +2883,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Названия столбцов на оси X",
   },
   grid: {
+    savingBulkChanges: "Сохранение изменений ({count})",
     setTablePageSizeDefault: "Сохранить значение для этой таблицы",
     resetTablePageSizeDefault: "Использовать глобальное значение",
     exportSelectedRowsScope: "Выбранные строки",

@@ -1961,6 +1961,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    savingBulkChanges: "{count} dəyişiklik saxlanılır",
     showStatusSql: "Alt paneldə SQL göstər",
     showStatusSqlHint: "Bütün sorğu nəticələrinin və cədvəl məlumatlarının alt panelində SQL göstər.",
     rows: "{count} sətir",

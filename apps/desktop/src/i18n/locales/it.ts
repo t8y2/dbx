@@ -2789,6 +2789,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "Nomi delle colonne sull’asse X",
   },
   grid: {
+    savingBulkChanges: "Salvataggio di {count} modifiche",
     setTablePageSizeDefault: "Imposta come predefinito per questa tabella",
     resetTablePageSizeDefault: "Usa il valore predefinito globale",
     exportSelectedRowsScope: "Righe selezionate",

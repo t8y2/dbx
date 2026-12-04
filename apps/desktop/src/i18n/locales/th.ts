@@ -3035,6 +3035,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "ใช้ชื่อคอลัมน์บนแกน X",
   },
   grid: {
+    savingBulkChanges: "กำลังบันทึกการเปลี่ยนแปลง {count} รายการ",
     setTablePageSizeDefault: "ตั้งค่าเริ่มต้นสำหรับตารางนี้",
     resetTablePageSizeDefault: "ใช้ค่าเริ่มต้นส่วนกลาง",
     exportSelectedRowsScope: "แถวที่เลือก",

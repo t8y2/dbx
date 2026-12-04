@@ -752,7 +752,8 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
         const isOraclePlSql = typeof resolvedOraclePlSqlStatementEnd === "number";
         const isSapHanaScriptBlock = isSapHanaScriptBlockDatabase(databaseType) && statementStart !== -1 && startsWithSapHanaScriptBlock(sql.slice(statementStart, i));
         const isFirebirdRoutineBlock = isFirebirdRoutineBlockDatabase(databaseType) && statementStart !== -1 && startsWithFirebirdRoutineBlock(sql.slice(statementStart, i));
-        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock) {
+        const isDb2RoutineBlock = isDb2RoutineBlockDatabase(databaseType) && statementStart !== -1 && startsWithDb2RoutineBlock(sql.slice(statementStart, i));
+        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock || isDb2RoutineBlock) {
           markContent(i);
           if (isOraclePlSql && i + 1 < resolvedOraclePlSqlStatementEnd) {
             i += 1;
@@ -763,6 +764,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
             continue;
           }
           if (isFirebirdRoutineBlock && !firebirdRoutineBlockIsComplete(sql.slice(statementStart, i + 1))) {
+            i += 1;
+            continue;
+          }
+          if (isDb2RoutineBlock && !db2RoutineBlockIsComplete(sql.slice(statementStart, i + 1))) {
             i += 1;
             continue;
           }
@@ -893,6 +898,7 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
   if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) return [statement];
   if (isSapHanaScriptBlockStatement(statement.sql, databaseType)) return [statement];
   if (isFirebirdRoutineBlockStatement(statement.sql, databaseType)) return [statement];
+  if (isDb2RoutineBlockStatement(statement.sql, databaseType)) return [statement];
   // Routine bodies contain top-level-looking SET/INSERT/SELECT lines that are not independent statements.
   if (isMysqlRoutineBlockDatabase(databaseType) && startsWithMysqlRoutineBlock(statement.sql, parameterOptions)) return [statement];
   if (databaseType === "sqlserver" && startsWithSqlServerModuleDdl(sql, statement.from, parameterOptions)) return [statement];
@@ -2651,6 +2657,94 @@ function firebirdRoutineBlockIsComplete(sql: string): boolean {
   }
 
   return sawBegin && blockDepth === 0 && caseDepth === 0 && tokens[tokens.length - 1]?.kind === "semicolon";
+}
+
+const DB2_ROUTINE_OBJECT_TYPES = new Set(["PROCEDURE", "FUNCTION", "TRIGGER"]);
+// SQL PL control-flow openers tracked on the nesting stack. `FOR` is deliberately
+// absent: it also appears in `SELECT ... FOR UPDATE` and `DECLARE ... HANDLER FOR`,
+// so a `FOR ... DO` loop body is recognized by its `DO`. `REPEAT` is absent for the
+// same reason (it is also a scalar function name); an unmatched `END REPEAT` closer
+// is a harmless no-op on the stack.
+const DB2_ROUTINE_BLOCK_OPENERS = new Set(["BEGIN", "CASE", "IF", "LOOP", "WHILE"]);
+// Keywords that may directly follow `END` to name the block being closed. A bare
+// `END` — optionally followed by the compound's label — closes the innermost block.
+const DB2_ROUTINE_BLOCK_CLOSERS = new Set(["CASE", "FOR", "IF", "LOOP", "REPEAT", "WHILE"]);
+
+function isDb2RoutineBlockDatabase(databaseType?: DatabaseType): boolean {
+  return databaseType === "db2";
+}
+
+function isDb2RoutineBlockStatement(sql: string, databaseType?: DatabaseType): boolean {
+  return isDb2RoutineBlockDatabase(databaseType) && startsWithDb2RoutineBlock(sql);
+}
+
+/**
+ * DB2 SQL PL routines embed the body in the DDL text itself
+ * (`CREATE [OR REPLACE] PROCEDURE|FUNCTION|TRIGGER ... BEGIN ... END`), so every
+ * internal `;` must stay inside the statement instead of terminating it — otherwise
+ * the first `DECLARE x DATE;` fragment already fails on the server with SQLCODE -104.
+ * `CREATE FUNCTION ... RETURN <expr>;` has no `BEGIN` and keeps splitting normally.
+ */
+function startsWithDb2RoutineBlock(sql: string): boolean {
+  const words = oraclePlSqlWords(sql);
+  if (words[0] !== "CREATE") return false;
+  let index = 1;
+  if (words[index] === "OR" && words[index + 1] === "REPLACE") index += 2;
+  if (!DB2_ROUTINE_OBJECT_TYPES.has(words[index] ?? "")) return false;
+  return words.includes("BEGIN");
+}
+
+/** Token index of the `END` that closes a routine's outermost `BEGIN`, or -1 while
+ * the body is still open (mid-typing) or has no `BEGIN`. */
+function db2RoutineBlockClosureIndex(sql: string, tokens: readonly OraclePlSqlToken[]): number {
+  const stack: string[] = [];
+  let sawBegin = false;
+  let closedAt = -1;
+
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token.kind !== "word") continue;
+    const value = token.value;
+
+    if (value === "END") {
+      const next = nextAdjacentWord(sql, tokens, index);
+      if (next !== null && DB2_ROUTINE_BLOCK_CLOSERS.has(next)) {
+        // `END IF` / `END LOOP` / ... / `END FOR` closes the matching opener;
+        // tolerate a mismatched stack instead of corrupting it further.
+        const match = stack.lastIndexOf(next);
+        if (match !== -1) stack.length = match;
+      } else if (stack.length > 0) {
+        // Bare `END` (optionally `END <label>`) closes the innermost block.
+        stack.pop();
+      }
+      if (sawBegin && stack.length === 0 && closedAt === -1) closedAt = index;
+      continue;
+    }
+    // The `CASE` of `END CASE` was already consumed by the closer above.
+    if (previousAdjacentWord(sql, tokens, index) === "END") continue;
+    if (value === "DO") {
+      // `WHILE cond DO` already pushed WHILE; any other `DO` opens a FOR loop body.
+      if (stack[stack.length - 1] !== "WHILE") stack.push("FOR");
+      continue;
+    }
+    if (DB2_ROUTINE_BLOCK_OPENERS.has(value)) {
+      stack.push(value);
+      if (value === "BEGIN") sawBegin = true;
+    }
+  }
+
+  return sawBegin ? closedAt : -1;
+}
+
+/**
+ * Whether the buffered DB2 routine has closed its outermost `BEGIN`. Checked at every
+ * `;` (mirrors `firebirdRoutineBlockIsComplete`): internal semicolons arrive while the
+ * body is still open, and the statement ends at the `;` that follows the closing `END`.
+ * A final `END` without `;` (only legal as the script's last statement) is flushed by
+ * the end-of-input flush.
+ */
+function db2RoutineBlockIsComplete(sql: string): boolean {
+  return db2RoutineBlockClosureIndex(sql, oraclePlSqlTokens(sql)) !== -1;
 }
 
 function oraclePlSqlBlockEnd(sql: string): number | null {

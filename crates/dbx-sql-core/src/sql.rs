@@ -209,6 +209,10 @@ struct SqlDialectProfile {
     supports_postgres_dollar_quoted_routines: bool,
     supports_hana_script_blocks: bool,
     supports_firebird_routine_blocks: bool,
+    /// Whether DB2 SQL PL routines embed their body in the DDL text
+    /// (`CREATE [OR REPLACE] PROCEDURE|FUNCTION|TRIGGER ... BEGIN ... END`), so every
+    /// internal `;` stays inside the statement (see [`starts_with_db2_routine_block`]).
+    supports_db2_routine_blocks: bool,
     supports_go_batch_separator: bool,
     keeps_sqlserver_module_batch_at_cursor: bool,
     /// Whether a top-level T-SQL control-flow batch (`IF`/`WHILE` with a block
@@ -241,6 +245,7 @@ impl Default for SqlDialectProfile {
             supports_postgres_dollar_quoted_routines: false,
             supports_hana_script_blocks: false,
             supports_firebird_routine_blocks: false,
+            supports_db2_routine_blocks: false,
             supports_go_batch_separator: false,
             keeps_sqlserver_module_batch_at_cursor: false,
             keeps_sqlserver_control_flow_batches: false,
@@ -290,7 +295,11 @@ impl SqlDialectProfile {
         if matches!(db_type, DatabaseType::Db2) {
             // DB2 block comments nest; cursor extraction must skip the complete
             // leading comment before handing the query to the Explain gate.
-            return Self { supports_nested_block_comments: true, ..Self::default() };
+            return Self {
+                supports_nested_block_comments: true,
+                supports_db2_routine_blocks: true,
+                ..Self::default()
+            };
         }
 
         if matches!(db_type, DatabaseType::ClickHouse) {
@@ -989,6 +998,13 @@ impl SqlStatementSplitter {
                         if firebird_routine_block_is_complete(&self.buffer) {
                             self.push_current_statement(&mut statements);
                         }
+                    } else if self.options.profile.supports_db2_routine_blocks
+                        && starts_with_db2_routine_block(&self.buffer)
+                    {
+                        self.buffer.push(ch);
+                        if db2_routine_block_is_complete(&self.buffer) {
+                            self.push_current_statement(&mut statements);
+                        }
                     } else if keeps_sqlserver_control_flow_batch(self.options, &self.buffer) {
                         // T-SQL does not end a control-flow batch at a semicolon
                         // (#9336, #13051, #13514): the inner `;` stays in the
@@ -1501,6 +1517,9 @@ fn split_statement_range_at_blank_lines(
     if options.profile.supports_firebird_routine_blocks && starts_with_firebird_routine_block(&statement.text) {
         return vec![statement.clone()];
     }
+    if options.profile.supports_db2_routine_blocks && starts_with_db2_routine_block(&statement.text) {
+        return vec![statement.clone()];
+    }
 
     let mut ranges = Vec::new();
     let mut scanner = SqlScanner::with_profile(options.profile);
@@ -1773,6 +1792,14 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                         && starts_with_firebird_routine_block(&sql[start..i])
                     {
                         if !firebird_routine_block_is_complete(&sql[start..i + ch.len_utf8()]) {
+                            i += ch.len_utf8();
+                            continue;
+                        }
+                        push_statement_range(&mut ranges, sql, start, i + ch.len_utf8(), options);
+                    } else if options.profile.supports_db2_routine_blocks
+                        && starts_with_db2_routine_block(&sql[start..i])
+                    {
+                        if !db2_routine_block_is_complete(&sql[start..i + ch.len_utf8()]) {
                             i += ch.len_utf8();
                             continue;
                         }
@@ -4230,6 +4257,104 @@ impl FirebirdRoutineBlock {
     }
 }
 
+/// DB2 SQL PL routines embed the body in the DDL text itself
+/// (`CREATE [OR REPLACE] PROCEDURE|FUNCTION|TRIGGER ... BEGIN ... END`), so every
+/// internal `;` must stay inside the statement instead of terminating it — otherwise
+/// the first `DECLARE x DATE;` fragment already fails on the server with SQLCODE -104.
+/// `CREATE FUNCTION ... RETURN <expr>;` has no `BEGIN` and keeps splitting normally.
+fn starts_with_db2_routine_block(sql: &str) -> bool {
+    let tokens = oracle_plsql_tokens(sql);
+    let Some(first) = tokens.first().and_then(OraclePlSqlToken::as_word) else {
+        return false;
+    };
+    if first != "CREATE" {
+        return false;
+    }
+    let mut index = 1;
+    if tokens.get(index).is_some_and(|token| token.is_word("OR"))
+        && tokens.get(index + 1).is_some_and(|token| token.is_word("REPLACE"))
+    {
+        index += 2;
+    }
+    if !tokens.get(index).is_some_and(|token| token.is_any_word(&["PROCEDURE", "FUNCTION", "TRIGGER"])) {
+        return false;
+    }
+    tokens.iter().any(|token| token.is_word("BEGIN"))
+}
+
+/// SQL PL control-flow openers tracked on the nesting stack. `FOR` is deliberately
+/// absent: it also appears in `SELECT ... FOR UPDATE` and `DECLARE ... HANDLER FOR`,
+/// so a `FOR ... DO` loop body is recognized by its `DO`. `REPEAT` is absent for the
+/// same reason (it is also a scalar function name); an unmatched `END REPEAT` closer
+/// is a harmless no-op on the stack.
+const DB2_ROUTINE_BLOCK_OPENERS: &[&str] = &["BEGIN", "CASE", "IF", "LOOP", "WHILE"];
+/// Keywords that may directly follow `END` to name the block being closed. A bare
+/// `END` — optionally followed by the compound's label — closes the innermost block.
+const DB2_ROUTINE_BLOCK_CLOSERS: &[&str] = &["CASE", "FOR", "IF", "LOOP", "REPEAT", "WHILE"];
+
+/// Token index of the `END` that closes a routine's outermost `BEGIN`, or -1 while
+/// the body is still open (mid-typing) or has no `BEGIN`.
+fn db2_routine_block_closure_index(tokens: &[OraclePlSqlToken]) -> isize {
+    let mut stack: Vec<&str> = Vec::new();
+    let mut saw_begin = false;
+    let mut closed_at: isize = -1;
+
+    for (index, token) in tokens.iter().enumerate() {
+        let Some(value) = token.as_word() else {
+            continue;
+        };
+
+        if value == "END" {
+            let next = next_adjacent_word(tokens, index).filter(|next| DB2_ROUTINE_BLOCK_CLOSERS.contains(next));
+            match next {
+                // `END IF` / `END LOOP` / ... / `END FOR` closes the matching opener;
+                // tolerate a mismatched stack instead of corrupting it further.
+                Some(closer) => {
+                    if let Some(match_index) = stack.iter().rposition(|open| *open == closer) {
+                        stack.truncate(match_index);
+                    }
+                }
+                // Bare `END` (optionally `END <label>`) closes the innermost block.
+                None => {
+                    stack.pop();
+                }
+            }
+            if saw_begin && stack.is_empty() && closed_at == -1 {
+                closed_at = index as isize;
+            }
+            continue;
+        }
+        // The `CASE` of `END CASE` was already consumed by the closer above.
+        if previous_adjacent_word(tokens, index) == Some("END") {
+            continue;
+        }
+        if value == "DO" {
+            // `WHILE cond DO` already pushed WHILE; any other `DO` opens a FOR loop body.
+            if stack.last() != Some(&"WHILE") {
+                stack.push("FOR");
+            }
+            continue;
+        }
+        if DB2_ROUTINE_BLOCK_OPENERS.contains(&value) {
+            if value == "BEGIN" {
+                saw_begin = true;
+            }
+            stack.push(value);
+        }
+    }
+
+    if saw_begin { closed_at } else { -1 }
+}
+
+/// Whether the buffered DB2 routine has closed its outermost `BEGIN`. Checked at every
+/// `;` (mirrors `firebird_routine_block_is_complete`): internal semicolons arrive while
+/// the body is still open, and the statement ends at the `;` that follows the closing
+/// `END`. A final `END` without `;` (only legal as the script's last statement) is
+/// flushed by the end-of-input flush.
+fn db2_routine_block_is_complete(sql: &str) -> bool {
+    db2_routine_block_closure_index(&oracle_plsql_tokens(sql)) != -1
+}
+
 /// The BEGIN/END scope walk behind [`OraclePlSqlBlock::is_complete`], kept resumable so
 /// [`OraclePlSqlBlockTracker`] only walks the tokens added since its previous check.
 #[derive(Debug, Clone)]
@@ -4971,8 +5096,8 @@ mod tests {
         split_oversized_insert_statement, split_sql_script, split_sql_statement_ranges_with_options,
         split_sql_statements_for_database, starts_with_executable_sql_keyword,
         starts_with_executable_sql_keyword_for_database, starts_with_executable_sql_keyword_sequence,
-        starts_with_oracle_style_routine_body, SqlDialectProfile, SqlFileRequest, SqlFileStatementAction,
-        SqlParsingOptions, SqlStatementSplitter, SQL_FILE_INSERT_STATEMENT_MAX_BYTES,
+        starts_with_oracle_style_routine_body, statement_ranges_for_database, SqlDialectProfile, SqlFileRequest,
+        SqlFileStatementAction, SqlParsingOptions, SqlStatementSplitter, SQL_FILE_INSERT_STATEMENT_MAX_BYTES,
     };
 
     #[test]
@@ -6581,6 +6706,7 @@ SELECT 2;";
         assert!(!default.supports_oracle_style_routine_bodies);
         assert!(!default.supports_hana_script_blocks);
         assert!(!default.supports_firebird_routine_blocks);
+        assert!(!default.supports_db2_routine_blocks);
         assert!(!default.supports_slash_line_block_delimiter);
         assert!(!default.supports_go_batch_separator);
         assert!(!default.keeps_sqlserver_module_batch_at_cursor);
@@ -6662,6 +6788,19 @@ SELECT 2;";
         assert_eq!(firebird, SqlDialectProfile::firebird());
         assert!(firebird.supports_firebird_routine_blocks);
         assert!(!firebird.supports_backslash_escaped_quotes);
+
+        let db2 = SqlDialectProfile::for_database_type(DatabaseType::Db2);
+        assert_eq!(
+            db2,
+            SqlDialectProfile {
+                supports_nested_block_comments: true,
+                supports_db2_routine_blocks: true,
+                ..SqlDialectProfile::default()
+            }
+        );
+        assert!(db2.supports_db2_routine_blocks);
+        assert!(db2.supports_nested_block_comments);
+        assert!(!SqlDialectProfile::for_database_type(DatabaseType::Postgres).supports_db2_routine_blocks);
 
         for db_type in [DatabaseType::Jdbc, DatabaseType::Hive] {
             let profile = SqlDialectProfile::for_database_type(db_type);
@@ -6875,6 +7014,110 @@ SELECT 2 FROM RDB$DATABASE;";
         assert_eq!(
             find_statement_at_cursor_for_database(sql, cursor, DatabaseType::Firebird),
             "CREATE OR ALTER TRIGGER \"WL_FYD_TP_AU\" FOR \"WL_FYD\" ACTIVE\nAFTER UPDATE\nas\nbegin\n  /* Trigger text */\n  IF ( COALESCE(NEW.QSTPS,0) <> COALESCE(OLD.QSTPS,0) ) THEN\n  BEGIN\n    UPDATE WL_FYD SET ZT='完成' WHERE ID= NEW.ID;\n  END\nend;"
+        );
+    }
+
+    /// The offset-keeping splitter (`statement_ranges_for_database`) and the streaming
+    /// executor splitter must agree on the DB2 routine fragments they emit.
+    fn db2_statement_range_texts(sql: &str) -> Vec<String> {
+        statement_ranges_for_database(sql, DatabaseType::Db2).into_iter().map(|range| range.text).collect()
+    }
+
+    #[test]
+    fn db2_split_keeps_procedure_with_internal_declares_together() {
+        let procedure = "CREATE OR REPLACE PROCEDURE NRCBREPORT.P_XRXC (\n\tIN IN_DATE VARCHAR(20),\n\tOUT OUT_SQLCODE INTEGER,\n\tOUT OUT_MSG VARCHAR(255)\n)\n\tSPECIFIC XRXC\n\tLANGUAGE SQL\nBEGIN\n\tDECLARE ACCOUNTING_DATE DATE;\n\tDECLARE V_IDS BIGINT DEFAULT 1;\n\n\tSET ACCOUNTING_DATE = DATE(TO_DATE(IN_DATE,'yyyy-MM-dd'));\n\n\tDECLARE GLOBAL TEMPORARY TABLE SESSION.TEMP_X (\n\tCUSTNO INTEGER,\n\tLAST_FUNDVOL DECIMAL(16,2)\n\t) ON COMMIT PRESERVE ROWS;\n\n\tINSERT INTO SESSION.TEMP_X\n\tSELECT CUSTNO, LAST_FUNDVOL FROM FDS.FWS_BAL_FUND WHERE EFF_DT <= ACCOUNTING_DATE;\nEND;";
+        let sql = format!("{procedure}\nSELECT 1 FROM SYSIBM.SYSDUMMY1;");
+
+        assert_eq!(
+            split_sql_statements_for_database(&sql, DatabaseType::Db2),
+            vec![procedure.to_string(), "SELECT 1 FROM SYSIBM.SYSDUMMY1".to_string()]
+        );
+        assert_eq!(
+            db2_statement_range_texts(&sql),
+            vec![procedure.to_string(), "SELECT 1 FROM SYSIBM.SYSDUMMY1".to_string()]
+        );
+    }
+
+    #[test]
+    fn db2_split_keeps_routine_with_labeled_loops_and_case_together() {
+        let procedure = "CREATE PROCEDURE P_BALANCE ()\n\tDYNAMIC RESULT SETS 0\n\tMODIFIES SQL DATA\n\tLANGUAGE SQL\nBEGIN\n\tDECLARE V_IDS BIGINT DEFAULT 1;\n\tDECLARE V_TOTAL BIGINT DEFAULT 0;\n\tDECLARE V_VOL DECIMAL(16,2) DEFAULT 0;\n\tLOOP_DX_1:\n\tLOOP\n\t\tIF (V_IDS <= V_TOTAL) THEN\n\t\t\tSET V_VOL = (SELECT CASE WHEN V_IDS > 1 THEN LAST_FUNDVOL ELSE 0 END FROM SESSION.TEMP_BAL WHERE IDS = V_IDS);\n\t\t\tLOOP_DX_2:\n\t\t\tLOOP\n\t\t\t\tINSERT INTO SESSION.LICAI_MX SELECT * FROM SESSION.TEMP_BAL WHERE IDS = V_IDS;\n\t\t\t\tSET V_IDS = V_IDS + 1;\n\t\t\tEND LOOP LOOP_DX_2;\n\t\tELSE\n\t\t\tLEAVE LOOP_DX_1;\n\t\tEND IF;\n\tEND LOOP LOOP_DX_1;\n\tGOTO ERROR_RETURN;\n\tERROR_RETURN:\n\tROLLBACK;\nEND;";
+        let sql = format!("{procedure}\nSELECT 1 FROM SYSIBM.SYSDUMMY1;");
+
+        assert_eq!(
+            split_sql_statements_for_database(&sql, DatabaseType::Db2),
+            vec![procedure.to_string(), "SELECT 1 FROM SYSIBM.SYSDUMMY1".to_string()]
+        );
+        assert_eq!(
+            db2_statement_range_texts(&sql),
+            vec![procedure.to_string(), "SELECT 1 FROM SYSIBM.SYSDUMMY1".to_string()]
+        );
+    }
+
+    #[test]
+    fn db2_split_keeps_routine_closed_by_bare_end_without_semicolon() {
+        let procedure = "CREATE PROCEDURE P_NO_TRAILING ()\n\tLANGUAGE SQL\nBEGIN\n\tDELETE FROM NRCBREPORT.T_TARGET WHERE DATE_ID = '2026-01-01';\n\tINSERT INTO NRCBREPORT.T_TARGET SELECT * FROM NRCBREPORT.T_SOURCE;\nEND";
+        let sql = format!("{procedure}\n\n-- trailing script comment");
+
+        assert_eq!(split_sql_statements_for_database(&sql, DatabaseType::Db2), vec![sql.clone()]);
+        assert_eq!(db2_statement_range_texts(&sql), vec![sql.clone()]);
+    }
+
+    #[test]
+    fn db2_split_ends_routine_at_closing_end_semicolon_and_splits_following() {
+        let routine = "CREATE PROCEDURE P_TWO ()\n\tLANGUAGE SQL\nBEGIN\n\tINSERT INTO T_A VALUES (1);\nEND;";
+        let sql = format!("{routine}\nSELECT 1 FROM SYSIBM.SYSDUMMY1;\nSELECT 2 FROM SYSIBM.SYSDUMMY1;");
+
+        assert_eq!(
+            split_sql_statements_for_database(&sql, DatabaseType::Db2),
+            vec![
+                routine.to_string(),
+                "SELECT 1 FROM SYSIBM.SYSDUMMY1".to_string(),
+                "SELECT 2 FROM SYSIBM.SYSDUMMY1".to_string()
+            ]
+        );
+        assert_eq!(
+            db2_statement_range_texts(&sql),
+            vec![
+                routine.to_string(),
+                "SELECT 1 FROM SYSIBM.SYSDUMMY1".to_string(),
+                "SELECT 2 FROM SYSIBM.SYSDUMMY1".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn db2_split_still_splits_scalar_function_without_body_block() {
+        let sql = "CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42; SELECT 1 FROM SYSIBM.SYSDUMMY1;";
+
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::Db2),
+            vec![
+                "CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42".to_string(),
+                "SELECT 1 FROM SYSIBM.SYSDUMMY1".to_string()
+            ]
+        );
+        assert_eq!(
+            db2_statement_range_texts(sql),
+            vec![
+                "CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42".to_string(),
+                "SELECT 1 FROM SYSIBM.SYSDUMMY1".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn db2_split_leaves_non_routine_statements_and_other_dialects_unaffected() {
+        let sql = "ALTER TABLE T ADD COLUMN C INT; SELECT 1 FROM SYSIBM.SYSDUMMY1;";
+
+        assert_eq!(
+            split_sql_statements_for_database(sql, DatabaseType::Db2),
+            vec!["ALTER TABLE T ADD COLUMN C INT".to_string(), "SELECT 1 FROM SYSIBM.SYSDUMMY1".to_string()]
+        );
+
+        let procedure = "CREATE PROCEDURE P_BAD ()\n\tLANGUAGE SQL\nBEGIN\n\tINSERT INTO T_A VALUES (1);\nEND;\nSELECT 1 FROM SYSIBM.SYSDUMMY1;";
+        assert!(
+            split_sql_statements_for_database(procedure, DatabaseType::Postgres).len() > 1,
+            "DB2 routine-block handling must stay DB2-only"
         );
     }
 

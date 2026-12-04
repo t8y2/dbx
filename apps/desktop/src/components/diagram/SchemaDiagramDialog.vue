@@ -43,7 +43,7 @@ import { buildDiagramDbml, buildDiagramJson, buildDiagramMermaid, diagramExportF
 import { saveDiagramBinaryExport, saveDiagramTextExport } from "@/lib/export/saveDiagramExport";
 import { inferRelationships, filterByStorage } from "@/lib/diagram/match-engine";
 import { loadMatchConfirms, saveMatchConfirms, loadMatchIgnores, saveMatchIgnores, isAutoMatchEnabled } from "@/lib/diagram/match-storage";
-import { toVueFlowNodes, toVueFlowEdges, toDiagramEdges, toVueFlowLayerNodes, toAbsolutePosition, isTableCanvasVisible } from "@/lib/diagram/vue-flow-adapter";
+import { toVueFlowNodes, toVueFlowEdges, toDiagramEdges, toVueFlowLayerNodes, toAbsolutePosition, isTableCanvasVisible, selfRelationshipColumnHandle } from "@/lib/diagram/vue-flow-adapter";
 import {
   CARD_WIDTH,
   CARD_HEADER_HEIGHT,
@@ -610,11 +610,15 @@ const canvasSize = computed(() => {
 
 const ENGINEERING_POSITION_PREFIX = "__engineering_position__:";
 const engineeringDiagram = computed(() => {
-  const diagram = buildEngineeringDiagram(visibleTables.value, visibleRelationships.value, positions.value);
+  const diagram = buildEngineeringDiagram(
+    visibleTables.value.map((table) => ({ ...table, name: getTableKey(table) })),
+    visibleRelationships.value,
+    positions.value,
+  );
   const overrides = Object.fromEntries(
     visibleTables.value.flatMap((table) => {
       const position = positions.value[`${ENGINEERING_POSITION_PREFIX}${getTableKey(table)}`];
-      return position ? [[table.name, position] as const] : [];
+      return position ? [[getTableKey(table), position] as const] : [];
     }),
   );
   return applyEngineeringDiagramPositions(diagram, overrides);
@@ -1223,16 +1227,45 @@ function syncVueFlowNodes() {
   const tableNodes = toVueFlowNodes(visibleTables.value, positions.value, isMultiSchema.value);
   const layerNodes = toVueFlowLayerNodes(layerStore.layers);
   const vueEdges = toVueFlowEdges(visibleRelationships.value, positions.value, edgeWaypoints.value, heights, edgeHandleHints.value);
+  const selfEdgesByTable = new Map<string, typeof vueEdges>();
+  for (const edge of vueEdges) {
+    if (edge.source !== edge.target) continue;
+    const tableEdges = selfEdgesByTable.get(edge.source) ?? [];
+    tableEdges.push(edge);
+    selfEdgesByTable.set(edge.source, tableEdges);
+  }
+
   const displayNodes = tableNodes.map((node) => {
     const table = node.data!.table;
     const key = diagramIdentityKey(table);
     const expanded = expandedFields.value.has(key);
-    const { total, canToggle } = diagramCardColumns(table, expanded);
+    const { rows, total, canToggle } = diagramCardColumns(table, expanded);
+    const selfReferenceColumns = new Set<string>();
+    const selfEdges = selfEdgesByTable.get(node.id);
+    if (selfEdges) {
+      const visibleColumns = new Set(rows.map((column) => column.name));
+      for (const edge of selfEdges) {
+        const { sourceColumn, targetColumn } = edge.data!.relationship;
+        if (visibleColumns.has(sourceColumn)) {
+          selfReferenceColumns.add(sourceColumn);
+          edge.sourceHandle = selfRelationshipColumnHandle(sourceColumn, "source");
+        } else {
+          edge.sourceHandle = "right";
+        }
+        if (visibleColumns.has(targetColumn)) {
+          selfReferenceColumns.add(targetColumn);
+          edge.targetHandle = selfRelationshipColumnHandle(targetColumn, "target");
+        } else {
+          edge.targetHandle = "right-target";
+        }
+      }
+    }
     return {
       ...node,
       selected: selected.has(node.id),
       data: {
         ...node.data,
+        selfReferenceColumns,
         fieldsExpanded: expanded,
         fieldsToggleLabel: canToggle ? (expanded ? t("diagram.collapseFields") : t("diagram.showMoreFields", { count: total - COLLAPSED_DIAGRAM_COLUMNS })) : undefined,
         toggleFields: canToggle
@@ -2802,7 +2835,7 @@ onUnmounted(() => {
                   v-for="entity in engineeringRenderSlice.entities"
                   :key="entity.id"
                   class="absolute flex touch-none select-none items-center justify-center border-2 border-sky-700 bg-sky-100 px-3 text-center text-sm font-semibold text-sky-950 shadow-md dark:border-sky-400 dark:bg-sky-950 dark:text-sky-50"
-                  :class="[canMoveEngineeringEntity(entity.name) ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer', entity.name === focusTableName ? 'ring-2 ring-primary ring-offset-2 ring-offset-background' : '']"
+                  :class="[canMoveEngineeringEntity(entity.name) ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer', entity.name === focusTableName || tableMap.get(entity.name)?.name === focusTableName ? 'ring-2 ring-primary ring-offset-2 ring-offset-background' : '']"
                   :style="{ width: `${entity.width}px`, height: `${entity.height}px`, transform: `translate(${entity.x}px, ${entity.y}px)` }"
                   @pointerdown.stop="startEngineeringDrag($event, entity.name)"
                   @dblclick.stop="openTableData(entity.name)"

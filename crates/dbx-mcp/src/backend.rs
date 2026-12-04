@@ -58,6 +58,10 @@ impl From<&ConnectionConfig> for ConnectionSummary {
     }
 }
 
+/// `bridge_request` error when the desktop app cannot be reached. Any other
+/// bridge error is the app's own reply, e.g. a failed statement.
+pub const DBX_NOT_RUNNING_MESSAGE: &str = "DBX is not running. Please start DBX first.";
+
 pub(crate) fn legacy_mcp_allow_writes() -> Option<bool> {
     parse_legacy_mcp_allow_writes(&std::env::var("DBX_MCP_ALLOW_WRITES").ok()?)
 }
@@ -530,7 +534,7 @@ pub trait DbxBackend: Send + Sync {
     }
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let _ = (path, body);
-        Err("DBX is not running. Please start DBX first.".to_string())
+        Err(DBX_NOT_RUNNING_MESSAGE.to_string())
     }
     async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
         let _ = (connection_id, database, sql);
@@ -1878,13 +1882,13 @@ impl DbxBackend for LocalBackend {
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let port = tokio::fs::read_to_string(self.data_dir.join("mcp-bridge-port"))
             .await
-            .map_err(|_| "DBX is not running. Please start DBX first.".to_string())?;
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
         let response = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{}{}", port.trim(), path))
             .json(&body)
             .send()
             .await
-            .map_err(|_| "DBX is not running. Please start DBX first.".to_string())?;
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
         if response.status().is_success() {
             Ok(())
         } else {

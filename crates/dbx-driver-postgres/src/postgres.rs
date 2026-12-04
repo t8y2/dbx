@@ -6825,7 +6825,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        CASE c.relkind \
          WHEN 'v' THEN 'VIEW' \
          WHEN 'm' THEN 'MATERIALIZED_VIEW' \
-         WHEN 'S' THEN 'SEQUENCE' \
+         WHEN 'S' THEN 'SEQUENCE' WHEN 'z' THEN 'SEQUENCE' WHEN 'Z' THEN 'SEQUENCE' \
          ELSE 'TABLE' \
        END AS object_type, \
        obj_description(c.oid) AS object_comment, \
@@ -6838,7 +6838,7 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        CASE WHEN pc.relkind = 'p' THEN pn.nspname ELSE NULL END AS parent_schema, \
        CASE WHEN pc.relkind = 'p' THEN pc.relname ELSE NULL END AS parent_name, \
        NULL::text AS signature, \
-       CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 ELSE 0 END AS sort_order \
+       CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid \
@@ -6847,14 +6847,14 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
      LEFT JOIN pg_stat_file( \
        CASE WHEN c.relkind IN ('r','m','f','p') THEN pg_relation_filepath(c.oid) END, true \
      ) stat ON true \
-     WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S')";
+     WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S','z','Z')";
     }
 
     "SELECT c.relname AS object_name, \
        CASE c.relkind \
          WHEN 'v' THEN 'VIEW' \
          WHEN 'm' THEN 'MATERIALIZED_VIEW' \
-         WHEN 'S' THEN 'SEQUENCE' \
+         WHEN 'S' THEN 'SEQUENCE' WHEN 'z' THEN 'SEQUENCE' WHEN 'Z' THEN 'SEQUENCE' \
          ELSE 'TABLE' \
        END AS object_type, \
        obj_description(c.oid) AS object_comment, \
@@ -6863,13 +6863,13 @@ fn list_object_relations_sql(include_timestamps: bool) -> &'static str {
        CASE WHEN pc.relkind = 'p' THEN pn.nspname ELSE NULL END AS parent_schema, \
        CASE WHEN pc.relkind = 'p' THEN pc.relname ELSE NULL END AS parent_name, \
        NULL::text AS signature, \
-       CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 ELSE 0 END AS sort_order \
+       CASE c.relkind WHEN 'v' THEN 1 WHEN 'm' THEN 1 WHEN 'S' THEN 4 WHEN 'z' THEN 4 WHEN 'Z' THEN 4 ELSE 0 END AS sort_order \
      FROM pg_catalog.pg_class c \
      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
      LEFT JOIN pg_catalog.pg_inherits i ON i.inhrelid = c.oid \
      LEFT JOIN pg_catalog.pg_class pc ON pc.oid = i.inhparent \
      LEFT JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace \
-     WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S')"
+     WHERE n.nspname = $1 AND c.relkind IN ('r','v','m','f','p','S','z','Z')"
 }
 
 fn list_object_routines_sql(include_timestamps: bool, has_proc_prokind: bool, has_proc_prosp: bool) -> &'static str {
@@ -19252,3 +19252,7 @@ mod tests {
 #[cfg(test)]
 #[path = "postgres_text_encoding_tests.rs"]
 mod text_encoding_tests;
+
+#[cfg(test)]
+#[path = "opengauss_sequence_relkind_tests.rs"]
+mod opengauss_sequence_relkind_tests;

@@ -869,6 +869,11 @@ function handleCreateDraftTable(payload: { name: string; layerId: string | null;
   openInspectorForTable(draftKey);
 }
 
+function openCreateTableForLayer(layerId: string) {
+  layerStore.setActiveLayer(layerId);
+  showCreateTableDialog.value = true;
+}
+
 function handleInspectorUpdateTable(next: DiagramTable) {
   recordHistory();
   const targetName = inspectorTarget.value?.kind === "table" ? inspectorTarget.value.tableName : next.name;
@@ -2561,12 +2566,13 @@ onUnmounted(() => {
               :tables="tables"
               :record-history="recordHistory"
               :is-multi-schema="isMultiSchema"
+              :can-create-tables="canCreateDraftTable"
               class="h-full overflow-y-auto"
               @add-layer="handleAddLayer"
+              @create-table="openCreateTableForLayer"
               @layer-changed="handleLayerChanged"
               @layout-mode-changed="handleLayerLayoutModeChanged"
               @focus-layer="handleFocusLayer"
-              @create-draft-table="handleCreateDraftTable"
               @delete-table="deleteTableFromDiagram"
             />
           </div>

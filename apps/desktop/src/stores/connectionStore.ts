@@ -163,6 +163,7 @@ import { notifyConnectionStateChanged } from "@/lib/connection/connectionStateEv
 import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage, connectionAttemptTimeoutMs } from "@/lib/connection/connectionAttemptTimeout";
 import { loadTimeoutInheritanceBackup, saveTimeoutInheritanceBackup } from "@/lib/connection/timeoutInheritanceBackup";
 import { migrateSqlServerLegacyCompatibilityConfig, requiresSqlServerLegacyCompatibilityComponent, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
+import { sqlServerUsesWindowsAuthentication } from "@/lib/connection/sqlServerAuthentication";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { deleteTabResultSnapshotsForOwner } from "@/lib/tabs/tabResultCache";
@@ -4831,12 +4832,12 @@ export const useConnectionStore = defineStore("connection", () => {
 
   function collectPinnedTreeNodeReorderTargets(draggedKey: string): Set<string> {
     const dragged = findPinnedTreeNodeLocation(treeNodes.value, draggedKey);
-    if (!dragged || !isTreeNodePinned(dragged.node) || isFixedPriorityTreeNode(dragged.node)) return new Set();
+    if (!dragged || dragged.node.type === "oracle-db-links" || !isTreeNodePinned(dragged.node) || isFixedPriorityTreeNode(dragged.node)) return new Set();
 
     const targets = new Set<string>();
     for (const sibling of dragged.siblings) {
       const siblingKey = treeNodePinKey(sibling);
-      if (siblingKey === draggedKey || !isTreeNodePinned(sibling) || isFixedPriorityTreeNode(sibling)) continue;
+      if (siblingKey === draggedKey || sibling.type === "oracle-db-links" || !isTreeNodePinned(sibling) || isFixedPriorityTreeNode(sibling)) continue;
       targets.add(siblingKey);
     }
     return targets;
@@ -5371,6 +5372,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function ensureSqlServerLegacyCompatibilityComponentInstalled(config: ConnectionConfig) {
     if (!requiresSqlServerLegacyCompatibilityComponent(config)) return;
+    if (sqlServerUsesWindowsAuthentication(config)) throw new Error(i18n.global.t("connection.sqlServerWindowsAuthNativeOnly"));
     if (await api.isAgentInstalled(SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY)) return;
     await api.installAgent(SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY);
     notifyComponentUpdatesChanged();

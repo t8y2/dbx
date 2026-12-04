@@ -36,6 +36,11 @@ describe("shared native Job admin adapter", () => {
     for (const db_type of ["xugu", "mysql", "oceanbase", "jdbc"] as const) expect(nativeJobAdminSupported({ db_type })).toBe(false);
     expect(nativeJobAdminKinds("oracle")).toEqual(["scheduler", "legacy"]);
     expect(nativeJobAdminKinds("dameng")).toEqual(["dameng-native", "scheduler", "legacy"]);
+    for (const db_type of ["gaussdb", "opengauss"] as const) {
+      expect(nativeJobAdminEngine({ db_type })).toBe("gaussdb");
+      expect(nativeJobAdminSupported({ db_type })).toBe(true);
+    }
+    expect(nativeJobAdminKinds("gaussdb")).toEqual(["legacy"]);
   });
   it("creates an inline Scheduler with explicit offset dates and retained advanced fields", () => {
     const draft = newNativeJobDefinitionDraft("scheduler");

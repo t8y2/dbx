@@ -41,8 +41,6 @@ import {
   Ban,
   RefreshCw,
 } from "@lucide/vue";
-import OracleDatabaseLinksDialog from "@/components/objects/OracleDatabaseLinksDialog.vue";
-const showDatabaseLinks = ref(false);
 import { useConnectionStore } from "@/stores/connectionStore";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useQueryStore } from "@/stores/queryStore";
@@ -1208,7 +1206,7 @@ function pinnedSortKey(): string {
 }
 
 function canDragPinnedOrder(): boolean {
-  return isPinned.value && !(isNodeDefaultDatabase.value && settingsStore.editorSettings.sidebarPinDefaultDatabase) && !props.reorderDisabled;
+  return isPinned.value && activeNode.value.type !== "oracle-db-links" && !(isNodeDefaultDatabase.value && settingsStore.editorSettings.sidebarPinDefaultDatabase) && !props.reorderDisabled;
 }
 
 const {
@@ -1580,7 +1578,7 @@ function onClick(event: MouseEvent) {
   const tableClickNavigation = event.detail > 0 && props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure");
   if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
-    showDatabaseLinks.value = true;
+    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;
   }
   if (tableClickNavigation) {
@@ -1594,16 +1592,16 @@ function onDoubleClick(event: MouseEvent) {
   const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
   if (props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure") && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
   if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
-    showDatabaseLinks.value = true;
+    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;
   }
   treeRuntime.handleRowDoubleClick(props.node, event);
 }
 
 function onTreeItemContextMenu(event: MouseEvent) {
-  if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
+  if (props.node.type === "oracle-db-link") {
     event.preventDefault();
-    showDatabaseLinks.value = true;
+    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;
   }
   if (!connectionStore.selectedTreeNodeIds.includes(props.node.id)) selectSingleTreeNode(props.node);
@@ -1615,7 +1613,7 @@ function onTreeItemContextMenu(event: MouseEvent) {
 function onKeydown(event: KeyboardEvent) {
   if ((props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") && event.key === "Enter") {
     event.preventDefault();
-    showDatabaseLinks.value = true;
+    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;
   }
   treeRuntime.handleRowKeydown(props.node, event);
@@ -1780,7 +1778,7 @@ function onKeydown(event: KeyboardEvent) {
             >
               {{ t((node.meta as ColumnInfo).is_nullable ? "structureEditor.nullable" : "structureEditor.notNull") }}
             </span>
-            <button v-if="node.type === 'oracle-db-links'" class="ml-auto rounded p-0.5 text-muted-foreground hover:bg-muted" :aria-label="t('databaseLinks.manage')" :title="t('databaseLinks.manage')" @click.stop="showDatabaseLinks = true" @dblclick.stop>
+            <button v-if="node.type === 'oracle-db-links'" class="ml-auto rounded p-0.5 text-muted-foreground hover:bg-muted" :aria-label="t('databaseLinks.manage')" :title="t('databaseLinks.manage')" @click.stop="sidebarTreeContext?.openOracleDatabaseLinks?.(node)" @dblclick.stop>
               <TableProperties class="h-3.5 w-3.5" />
             </button>
             <span v-if="treeNodeSecondaryValue(node)" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :class="usesFullWidthLabel ? 'shrink-0' : 'max-w-[55%] shrink'" :title="node.type === 'elasticsearch-index' ? undefined : treeNodeSecondaryValue(node)">
@@ -1905,15 +1903,6 @@ function onKeydown(event: KeyboardEvent) {
       </template>
     </LightTooltip>
   </div>
-  <OracleDatabaseLinksDialog
-    v-if="showDatabaseLinks && node.connectionId"
-    v-model:open="showDatabaseLinks"
-    :connection-id="node.connectionId"
-    :database="node.database || ''"
-    :name="node.type === 'oracle-db-link' ? node.label : undefined"
-    :owner="node.schema"
-    @changed="connectionStore.refreshOracleDatabaseLinks(node.connectionId)"
-  />
 </template>
 
 <style>
@@ -2020,14 +2009,6 @@ function onKeydown(event: KeyboardEvent) {
   background-color: var(--tree-connection-row-hover-bg, var(--tree-connection-row-bg));
 }
 
-.tree-item-connection-tint.tree-item-active::before {
-  background-color: var(--tree-connection-active-bg, var(--tree-connection-row-bg));
-}
-
-.tree-item-connection-tint.tree-item-active:focus::before {
-  background-color: var(--tree-connection-active-focus-bg, var(--tree-connection-active-bg));
-}
-
 .tree-table-search-control {
   position: relative;
   isolation: isolate;
@@ -2054,51 +2035,41 @@ function onKeydown(event: KeyboardEvent) {
   z-index: 1;
 }
 
-/* Unfocused: subtle gray */
 .tree-item-active {
-  background-color: var(--tree-connection-active-bg, rgb(235 235 235)) !important;
+  --tree-selection-bg: var(--tree-connection-active-bg, var(--sidebar-accent));
+  --tree-selection-focus-bg: rgb(211 227 245);
+  background-color: var(--tree-selection-bg) !important;
 }
 
 :root.dark .tree-item-active {
-  background-color: var(--tree-connection-active-bg, rgb(36 36 36)) !important;
+  --tree-selection-focus-bg: rgb(33 60 89);
 }
 
-/* Focused: soft blue */
 .tree-item-active:focus {
-  background-color: var(--tree-connection-active-focus-bg, rgb(211 227 245)) !important;
+  --tree-selection-bg: var(--tree-connection-active-focus-bg, var(--tree-selection-focus-bg));
 }
 
-:root.dark .tree-item-active:focus {
-  background-color: var(--tree-connection-active-focus-bg, rgb(33 60 89)) !important;
-}
-
-/* Keep every member of a multi-selection visible, including after focus leaves
-   the tree. The inset marker also distinguishes selection from hover/tint. */
-.tree-item-active--selection-set {
-  --tree-selection-set-bg: rgb(211 227 245);
-  box-shadow: inset 3px 0 0 var(--primary);
-}
-
-:root.dark .tree-item-active--selection-set {
-  --tree-selection-set-bg: rgb(33 60 89);
-}
-
+/* Multi-selection stays distinct when focus moves out of the tree. */
 .tree-item-active--selection-set,
-.tree-item-active--selection-set:focus,
-:root.dark .tree-item-active--selection-set,
-:root.dark .tree-item-active--selection-set:focus {
-  background-color: var(--tree-selection-set-bg) !important;
+.tree-item-active--selection-set:focus {
+  --tree-selection-bg: var(--tree-selection-focus-bg);
 }
 
-/* Colored connections paint their descendants through a separate background
-   layer; use the same selection tint on that layer as on ordinary rows. */
-.tree-item-connection-tint.tree-item-active--selection-set::before,
-.tree-item-connection-tint.tree-item-active--selection-set:focus::before {
-  /* Labels can be nested under display: contents wrappers, so keep the
-     opaque selection layer behind all content in the isolated row. */
+.tree-item-active :is(.tree-object-label, .tree-connection-label) {
+  color: var(--sidebar-accent-foreground);
+  font-weight: 600;
+  font-variation-settings: "wght" 600;
+}
+
+.tree-item-active:not(.tree-item-connection-tint),
+.tree-item-connection-tint.tree-item-active::before {
+  box-shadow: inset 3px 0 0 var(--sidebar-primary);
+}
+
+.tree-item-connection-tint.tree-item-active::before {
+  /* Keep the selection tint behind labels inside display: contents wrappers. */
   z-index: -1;
-  background-color: var(--tree-selection-set-bg);
-  box-shadow: inset 3px 0 0 var(--primary);
+  background-color: var(--tree-selection-bg);
 }
 
 /* Locate highlight: instant warning tint, then fade on removal */

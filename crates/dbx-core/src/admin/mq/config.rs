@@ -161,10 +161,11 @@ impl MqAdminConfig {
     }
 
     /// Rust process/RPC wall around the agent's independently bounded network setup.
-    /// Proxy keeps a fixed allowance for spawn, handshake and JSON-RPC overhead.
+    /// Kafka and RocketMQ proxy keep an allowance for agent startup and JSON-RPC overhead.
     pub fn adapter_connect_timeout(&self) -> Duration {
-        let overhead = if self.system_kind == MqSystemKind::RocketMq
-            && self.extra.get("connectionMode").and_then(serde_json::Value::as_str) == Some("proxy")
+        let overhead = if self.system_kind == MqSystemKind::Kafka
+            || (self.system_kind == MqSystemKind::RocketMq
+                && self.extra.get("connectionMode").and_then(serde_json::Value::as_str) == Some("proxy"))
         {
             5
         } else {
@@ -365,12 +366,12 @@ mod tests {
     }
 
     #[test]
-    fn proxy_adapter_timeout_allows_bounded_process_overhead() {
+    fn adapter_timeout_allows_bounded_process_overhead_for_kafka_and_rocketmq_proxy() {
         for (kind, extra, expected) in [
             ("rocketmq", serde_json::json!({ "connectionMode": "proxy" }), 10),
             ("rocketmq", serde_json::json!({ "connectionMode": "remoting" }), 5),
             ("rocketmq", serde_json::json!({}), 5),
-            ("kafka", serde_json::json!({ "connectionMode": "proxy" }), 5),
+            ("kafka", serde_json::json!({ "bootstrapServers": "localhost:9092" }), 10),
         ] {
             let cfg = connection_with_external(serde_json::json!({
                 "systemKind": kind, "adminUrl": "", "extra": extra

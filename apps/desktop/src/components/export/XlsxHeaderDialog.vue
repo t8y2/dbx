@@ -12,6 +12,7 @@ const { t } = useI18n();
 const props = withDefaults(
   defineProps<{
     showHeaderOptions?: boolean;
+    showBigintAsText?: boolean;
     showExecutionMode?: boolean;
     initialExecutionMode?: ManualExportMode;
     showExportScope?: boolean;
@@ -19,6 +20,7 @@ const props = withDefaults(
   }>(),
   {
     showHeaderOptions: true,
+    showBigintAsText: true,
     initialExecutionMode: "immediate",
     showExportScope: false,
     loadedRowCount: 0,
@@ -41,7 +43,7 @@ function onConfirm() {
   emit("confirm", {
     headerMode: selected.value,
     autoFilter: autoFilter.value,
-    ...(bigintAsText.value ? { bigintAsText: true } : {}),
+    ...(props.showBigintAsText && bigintAsText.value ? { bigintAsText: true } : {}),
     ...(props.showExecutionMode ? { executionMode: executionMode.value } : {}),
     ...(props.showExportScope ? { exportScope: exportScope.value } : {}),
   });
@@ -109,7 +111,7 @@ function onOpenChange(value: boolean) {
             <span class="text-sm">{{ t("grid.xlsxIncludeAutoFilter") }}</span>
           </label>
         </div>
-        <label class="flex cursor-pointer items-center gap-2">
+        <label v-if="props.showBigintAsText" class="flex cursor-pointer items-center gap-2">
           <input v-model="bigintAsText" type="checkbox" class="h-4 w-4" />
           <span class="text-sm">{{ t("grid.xlsxBigintAsText") }}</span>
         </label>

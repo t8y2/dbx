@@ -1150,8 +1150,8 @@ pub async fn test_connection(connection: &RedisConnection) -> Result<(), String>
     }
 }
 
-/// Read the Redis server identity without making metadata unavailable when the
-/// INFO command is disabled by ACL or server policy.
+/// Read the server identity (Redis or Valkey) without making metadata unavailable
+/// when the INFO command is disabled by ACL or server policy.
 pub async fn database_connection_info(connection: &RedisConnection) -> Result<DatabaseConnectionInfo, String> {
     match connection {
         RedisConnection::Direct(con) => {
@@ -1183,14 +1183,26 @@ where
                 return Err(format!("Redis INFO command timed out ({}s)", CONNECTION_TIMEOUT_SECS));
             }
         };
-    let product_version = info.lines().find_map(|line| {
-        let (key, value) = line.trim().split_once(':')?;
-        (key.eq_ignore_ascii_case("redis_version") && !value.trim().is_empty()).then(|| value.trim().to_string())
-    });
+    // Valkey servers additionally report their real `valkey_version` (Valkey 8+)
+    // next to the RESP-compatibility `redis_version`. The valkey field identifies
+    // the server and wins over the compatibility value; Valkey 7.2 only reports
+    // `redis_version` and therefore still presents as Redis here.
+    let (product_name, product_version) = match redis_info_field(&info, "valkey_version") {
+        Some(version) => ("Valkey", Some(version)),
+        None => ("Redis", redis_info_field(&info, "redis_version")),
+    };
     Ok(DatabaseConnectionInfo {
-        product_name: Some("Redis".to_string()),
+        product_name: Some(product_name.to_string()),
         product_version,
         ..DatabaseConnectionInfo::default()
+    })
+}
+
+/// Read a `field:value` entry from an `INFO` payload, ignoring blank values.
+fn redis_info_field(info: &str, field: &str) -> Option<String> {
+    info.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once(':')?;
+        (key.eq_ignore_ascii_case(field) && !value.trim().is_empty()).then(|| value.trim().to_string())
     })
 }
 
@@ -7869,6 +7881,43 @@ mod tests {
         fn get_db(&self) -> i64 {
             0
         }
+    }
+
+    fn info_server_reply(payload: &str) -> Vec<RedisRawValue> {
+        vec![RedisRawValue::BulkString(payload.as_bytes().to_vec())]
+    }
+
+    #[tokio::test]
+    async fn connection_info_reports_valkey_identity_and_real_version() {
+        let mut con =
+            FakeRedisConnection::new(info_server_reply("# Server\r\nredis_version:7.2.5\r\nvalkey_version:8.0.2\r\n"));
+        let info = super::redis_database_connection_info(&mut con).await.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("Valkey"));
+        assert_eq!(info.product_version.as_deref(), Some("8.0.2"));
+    }
+
+    #[tokio::test]
+    async fn connection_info_reports_redis_identity_for_redis_servers() {
+        let mut con = FakeRedisConnection::new(info_server_reply("# Server\r\nredis_version:7.2.5\r\nos:Linux\r\n"));
+        let info = super::redis_database_connection_info(&mut con).await.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("Redis"));
+        assert_eq!(info.product_version.as_deref(), Some("7.2.5"));
+    }
+
+    #[tokio::test]
+    async fn connection_info_keeps_redis_identity_when_info_is_denied() {
+        let mut con = FakeRedisConnection::with_results(vec![Err(noperm("INFO"))]);
+        let info = super::redis_database_connection_info(&mut con).await.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("Redis"));
+        assert_eq!(info.product_version, None);
+    }
+
+    #[tokio::test]
+    async fn connection_info_ignores_blank_version_fields() {
+        let mut con = FakeRedisConnection::new(info_server_reply("# Server\r\nredis_version:  \r\n"));
+        let info = super::redis_database_connection_info(&mut con).await.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("Redis"));
+        assert_eq!(info.product_version, None);
     }
 
     struct TrackedRedisConnection {

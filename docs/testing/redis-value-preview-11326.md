@@ -2,7 +2,7 @@
 
 Verified on macOS 26.3 with the local DBX Web build on 2026-10-14.
 
-The new setting is at the bottom of **Redis connection → Advanced settings**. It is stored globally and applies to every Redis connection. It defaults to 64 KiB and
+The new setting is at the bottom of **Redis connection → Advanced settings**. It is stored globally and applies to every Redis connection. It defaults to 1 MiB (raised from 64 KiB in #16236) and
 accepts 1–65536 KiB. The selected value is passed to the Redis String/Bitmap
 preview request; complete downloads still use the raw-value endpoint.
 
@@ -17,7 +17,7 @@ A local Redis 7.4.9 server was seeded with these values:
 - a 5 byte value;
 - a 65,536 byte boundary value.
 
-With the default 64 KiB setting, the 101,084 byte JSON appeared as a read-only
+With a 64 KiB setting, the 101,084 byte JSON appeared as a read-only
 preview with the message that only 64 KiB was loaded. After changing the setting
 to 256 KiB and applying it, the open detail automatically refreshed: the full
 JSON became editable, the truncation notice disappeared, and the final items

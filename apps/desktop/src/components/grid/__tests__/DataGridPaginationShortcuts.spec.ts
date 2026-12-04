@@ -445,6 +445,42 @@ describe("DataGrid custom page size persistence", () => {
 });
 
 describe("DataGrid SQL load-all exhaustion", () => {
+  it.each(["oracle", "oceanbase-oracle"])("reloads the first %s SQL page from offset zero when no cursor is available", async (databaseType) => {
+    const { host, paginate, settingsStore, gridState } = mountGrid({ pageOffset: 0, totalRowCount: 145 });
+    settingsStore.updateEditorSettings({ queryResultMaxRowsEnabled: true, queryResultMaxRows: 1_000 });
+    gridState.value = {
+      context: "results",
+      databaseType,
+      pageSql: "SELECT * FROM (SELECT ID, DEF_TYPE FROM EVENTS ORDER BY DEF_TYPE) WHERE ROWNUM <= 100",
+      executedPageOffset: 0,
+      executedPageLimit: 100,
+      result: { columns: ["ID", "DEF_TYPE"], rows: Array.from({ length: 100 }, (_, i) => [i + 1, "02"]), has_more: false, affected_rows: 0, execution_time_ms: 0 },
+    };
+    await settle();
+    host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("grid.loadAllAndGoToLastRow")}"]`)!.click();
+    await settle();
+
+    expect(paginate).toHaveBeenCalledOnce();
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([0, 1_000]);
+    expect(paginate.mock.calls[0]?.[4]).toBe(false);
+  });
+
+  it("keeps appending when there is an Oracle result cursor", async () => {
+    const { host, paginate, gridState } = mountGrid({ pageOffset: 0, totalRowCount: 145 });
+    gridState.value = {
+      context: "results",
+      databaseType: "oracle",
+      result: { columns: ["ID"], rows: Array.from({ length: 100 }, (_, i) => [i + 1]), has_more: true, session_id: "oracle-cursor", affected_rows: 0, execution_time_ms: 0 },
+    };
+    await settle();
+    host.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.global.t("grid.loadAllAndGoToLastRow")}"]`)!.click();
+    await settle();
+
+    expect(paginate).toHaveBeenCalledOnce();
+    expect(paginate.mock.calls[0]?.slice(0, 2)).toEqual([100, 45]);
+    expect(paginate.mock.calls[0]?.[4]).toBe(true);
+  });
+
   it.each([0, 1])("stops after a %i-row tail and does not probe again", async (tailRows) => {
     const { host, paginate, gridState } = mountGrid({ pageOffset: 0, totalRowCount: 100 });
     const result = (count: number, appended?: number) => ({ columns: ["id"], rows: Array.from({ length: count }, (_, i) => [i]), has_more: false, appended_from_row_count: appended, affected_rows: 0, execution_time_ms: 0 });

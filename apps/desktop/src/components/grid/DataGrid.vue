@@ -9642,7 +9642,8 @@ function shouldAccelerateCanvasWheel(event: WheelEvent): boolean {
 }
 
 function onCanvasWheel(event: WheelEvent) {
-  if (!shouldAccelerateCanvasWheel(event)) return;
+  const accelerate = shouldAccelerateCanvasWheel(event);
+  if (!accelerate && !event.shiftKey) return;
   const scroller = canvasScrollerElement();
   if (!scroller) return;
 
@@ -9656,9 +9657,13 @@ function onCanvasWheel(event: WheelEvent) {
     metaKey: event.metaKey,
     lineSize: gridRowHeight.value,
     metrics: scroller,
-    accelerationFactor: CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER,
+    accelerationFactor: accelerate ? CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER : 1,
   });
-  if (!wheelScroll.moved) return;
+  if (!wheelScroll.moved) {
+    // A vertical wheel delta redirected by Shift must not scroll the rows at the horizontal edge.
+    if (event.shiftKey && event.deltaX === 0 && wheelScroll.scrollDeltaX !== 0 && scroller.scrollWidth > scroller.clientWidth) event.preventDefault();
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
   scroller.scrollTop = wheelScroll.nextScrollTop;

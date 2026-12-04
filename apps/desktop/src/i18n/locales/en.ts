@@ -4831,8 +4831,8 @@ export default {
     x6aiSponsored: "20% off coupon",
     x6aiDescription:
       'x6.ai connects Claude, GPT, Gemini, Grok, and 100+ mainstream models with a single API key, with a guaranteed cache hit rate of at least 91%. The client downloads and signs in in one click with no setup; membership starts at $5/month and supports Alipay, Visa, and Mastercard.\n🎁 Register through this link to get 20%-off and 10%-off coupons. Message customer service "dbx" to claim $1.',
-    astraflowDescription: "AstraFlow by UCloud provides access to 200+ mainstream AI models with a single API key, compatible with the OpenAI API.\n🎁 ¥50 free credit — [claim it now](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "¥50 free credit",
+    astraflowDescription: "AstraFlow by UCloud provides access to 200+ mainstream AI models with a single API key, compatible with the OpenAI API.\n🎁 ¥25 free credit — [claim it now](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "¥25 free credit",
     packyapiSponsored: "$1 free credit",
     packyapiDescription:
       "⚡ PackyCode is a stable API relay for mainstream AI models — one endpoint, one key, automatic failover, and dedicated high-speed routes for Codex and Claude Code.\n🎁 New users get $1 in free credits plus a first top-up discount; pay in RMB at 1:1 with no conversion markups, with group discounts up to 80% off.",
@@ -8767,6 +8767,9 @@ export default {
         latencystats: "Latency Stats",
         cluster: "Cluster",
         keyspace: "Keyspace",
+        throttling: "Throttling",
+        clusterInfo: "Cluster Info",
+        scriptingEngines: "Scripting Engines",
       },
     },
   },
@@ -9230,6 +9233,7 @@ export default {
     },
   },
   transfer: {
+    preparingReview: "Preparing transfer review",
     reviewBeforeStart: "Select Start Transfer to review the transfer plan and confirm before any data is written.",
     log: {
       title: "Execution log",
@@ -11670,7 +11674,7 @@ export default {
     redisScanPageSizeDescription: "Keys requested per Redis SCAN page when browsing keys.",
     redisScanPageSizeOption: "{count} keys",
     redisValuePreviewLimit: "Value preview limit",
-    redisValuePreviewLimitDescription: "Maximum String and Bitmap value size loaded in the editor. Default: 64 KiB; range: 1–65536 KiB (64 MiB). Larger values can be downloaded in full. Changing this refreshes open details without unsaved edits.",
+    redisValuePreviewLimitDescription: "Maximum String and Bitmap value size loaded in the editor. Default: 1 MiB; range: 1–65536 KiB (64 MiB). Larger values can be downloaded in full. Changing this refreshes open details without unsaved edits.",
     redisDatabaseDisplayLimit: "Redis database list limit",
     redisDatabaseDisplayLimitDescription: 'Redis connections only: maximum number of databases shown at once in the sidebar; the rest can be revealed with "Load more".',
     redisDatabaseDisplayLimitOption: "{count} databases",
@@ -13451,6 +13455,10 @@ export default {
     timeOrder: "Time order",
     newestFirst: "Newest first",
     oldestFirst: "Oldest first",
+    kafkaValue: "Value",
+    kafkaTimestampColumn: "Timestamp",
+    kafkaRaw: "Raw",
+    kafkaResizePreview: "Resize message preview",
     kafkaLatestHint: "Reads up to N candidates from each partition, then selects the newest N by timestamp across the topic.",
     kafkaEarliestHint: "Reads from the earliest available message in each selected partition.",
     kafkaOffsetHint: "Reads from the specified offset in the chosen partition, or every partition when left empty.",

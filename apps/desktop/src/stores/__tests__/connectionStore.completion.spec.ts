@@ -2162,12 +2162,44 @@ describe("connectionStore completion assistant", () => {
     const internal = await store.listCompletionTables("doris-1", "sales", "orders", 20);
     const external = await store.listCompletionTables("doris-1", "sales", "orders", 20, undefined, false, undefined, "hive_catalog");
 
-    expect(listTables).toHaveBeenNthCalledWith(1, "doris-1", "sales", "sales", "orders", 20);
-    expect(listTables).toHaveBeenNthCalledWith(2, "doris-1", "sales", "", "orders", 20, undefined, undefined, "hive_catalog");
+    expect(listTables).toHaveBeenNthCalledWith(1, "doris-1", "sales", "sales", undefined, undefined);
+    expect(listTables).toHaveBeenNthCalledWith(2, "doris-1", "sales", "", undefined, undefined, undefined, undefined, "hive_catalog");
     expect(internal).toEqual([{ name: "internal_orders", catalog: undefined, type: "table" }]);
     expect(external).toEqual([{ name: "external_orders", catalog: "hive_catalog", type: "table" }]);
     expect(store.lookupLocalCompletionTables("doris-1", "sales", "", 20)).toEqual(internal);
     expect(store.lookupLocalCompletionTables("doris-1", "sales", "", 20, undefined, "hive_catalog")).toEqual(external);
+  });
+
+  it("shares a full Doris table and view list across prefixes, including misses", async () => {
+    const objects = [
+      ...Array.from({ length: 1963 }, (_, i) => ({ name: `base_${i}`, table_type: "BASE TABLE", comment: null })),
+      ...Array.from({ length: 58 }, (_, i) => ({ name: `report_${i}`, table_type: "VIEW", comment: null })),
+      { name: "report_zebra", table_type: "VIEW", comment: "Year-end warehouse" },
+    ];
+    const listTables = vi.fn(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
+    const getColumns = vi.fn();
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, getColumns }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [dorisConnection()];
+    store.connectedIds.add("doris-1");
+
+    const [prefetch, typed] = await Promise.all([store.listCompletionTables("doris-1", "sales", "", 500), store.listCompletionTables("doris-1", "sales", "report_z", 20)]);
+    expect(prefetch).toHaveLength(500);
+    expect(prefetch.some((table) => table.name === "report_zebra")).toBe(false);
+    expect(typed).toEqual([expect.objectContaining({ name: "report_zebra", type: "view" })]);
+    expect(store.lookupLocalCompletionTables("doris-1", "sales", "warehouse", 20)).toEqual(typed);
+    expect(await store.refreshCompletionTables("doris-1", "sales", "no_matches", 20)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(1);
+    expect(getColumns).not.toHaveBeenCalled();
+
+    listTables.mockResolvedValueOnce([{ name: "report_new", table_type: "VIEW", comment: null }]);
+    store.invalidateCompletionCache("doris-1", "sales");
+    expect(await store.listCompletionTables("doris-1", "sales", "report", 20)).toEqual([expect.objectContaining({ name: "report_new", type: "view" })]);
+    expect(store.lookupLocalCompletionTables("doris-1", "sales", "report_z", 20)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(2);
   });
 
   it("passes Doris catalog to column metadata and isolates same-name table caches", async () => {

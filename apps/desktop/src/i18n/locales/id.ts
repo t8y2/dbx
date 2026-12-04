@@ -3666,8 +3666,8 @@ export default withEnglishFallback({
     x6aiSponsored: "kupon diskon 20%",
     x6aiDescription:
       'x6.ai menghubungkan Claude, GPT, Gemini, Grok, dan 100+ model populer termasuk model utama Tiongkok dengan satu kunci, dengan tingkat cache hit yang dijamin minimal 91%. Klien diunduh dan masuk dengan sekali klik tanpa konfigurasi; keanggotaan mulai $5/bulan dan mendukung Alipay, Visa, serta Mastercard.\n🎁 Daftar melalui tautan ini untuk mendapatkan kupon diskon 20% dan 10%. Kirim pesan pribadi "dbx" ke layanan pelanggan untuk mengklaim $1.',
-    astraflowDescription: "AstraFlow dari UCloud menyediakan akses ke lebih dari 200 model AI populer dengan satu API key, kompatibel dengan API OpenAI.\n🎁 Kredit gratis ¥50, [klaim sekarang](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "Kredit gratis ¥50",
+    astraflowDescription: "AstraFlow dari UCloud menyediakan akses ke lebih dari 200 model AI populer dengan satu API key, kompatibel dengan API OpenAI.\n🎁 Kredit gratis ¥25, [klaim sekarang](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "Kredit gratis ¥25",
     packyapiSponsored: "Kredit gratis $1",
     packyapiDescription:
       "⚡ PackyCode adalah relay API yang stabil untuk model AI utama: satu endpoint, satu kunci, failover otomatis, dan rute cepat khusus untuk Codex dan Claude Code.\n🎁 Pengguna baru mendapat kredit gratis $1 dan diskon top-up pertama; bayar dalam RMB 1:1 tanpa markup konversi, dengan diskon grup hingga 80%.",
@@ -6839,6 +6839,9 @@ export default withEnglishFallback({
         latencystats: "Statistik Latensi",
         cluster: "Cluster",
         keyspace: "Keyspace",
+        throttling: "Pembatasan",
+        clusterInfo: "Info Cluster",
+        scriptingEngines: "Mesin Skrip",
       },
     },
   },
@@ -7295,6 +7298,7 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    preparingReview: "Menyiapkan rencana transfer",
     log: {
       title: "Log eksekusi",
       tableStarted: "Mentransfer tabel {table} ({index}/{total})",
@@ -9488,7 +9492,7 @@ export default withEnglishFallback({
     redisScanPageSizeDescription: "Key yang diminta per halaman SCAN Redis saat menjelajahi key.",
     redisScanPageSizeOption: "{count} key",
     redisValuePreviewLimit: "Batas pratinjau nilai",
-    redisValuePreviewLimitDescription: "Ukuran maksimum nilai String dan Bitmap yang dimuat di editor. Default: 64 KiB; rentang: 1–65536 KiB (64 MiB). Nilai yang lebih besar dapat diunduh lengkap. Perubahan menyegarkan detail terbuka tanpa edit yang belum disimpan.",
+    redisValuePreviewLimitDescription: "Ukuran maksimum nilai String dan Bitmap yang dimuat di editor. Default: 1 MiB; rentang: 1–65536 KiB (64 MiB). Nilai yang lebih besar dapat diunduh lengkap. Perubahan menyegarkan detail terbuka tanpa edit yang belum disimpan.",
     redisDatabaseDisplayLimit: "Batas daftar database Redis",
     redisDatabaseDisplayLimitDescription: 'Hanya koneksi Redis: jumlah maksimum database yang ditampilkan sekaligus di bilah sisi; sisanya dapat ditampilkan dengan "Muat lebih banyak".',
     redisDatabaseDisplayLimitOption: "{count} database",

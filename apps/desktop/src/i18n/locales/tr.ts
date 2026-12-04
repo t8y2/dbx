@@ -3322,8 +3322,8 @@ export default withEnglishFallback({
     x6aiSponsored: "%20 indirim",
     x6aiDescription:
       "x6.ai, Claude, GPT, Gemini, Grok ve Çin'in önde gelen modelleri dahil 100'den fazla modeli tek bir anahtarla bağlar; önbellek isabet oranı en az %91 olarak garanti edilir. İstemci tek tıkla indirilip giriş yapılır, yapılandırma gerekmez; üyelik ayda 5 $'dan başlar ve Alipay, Visa, Mastercard desteklenir.\n🎁 Bu bağlantıdan kaydolun, %20 ve %10 indirim kuponu kazanın. Müşteri hizmetlerine özel mesajla \"dbx\" yazın ve 1 $ alın.",
-    astraflowDescription: "UCloud'un AstraFlow platformu, tek bir API anahtarıyla 200'den fazla popüler yapay zekâ modeline erişim sağlar ve OpenAI API ile uyumludur.\n🎁 ¥50 ücretsiz kredi, [hemen alın](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "¥50 ücretsiz kredi",
+    astraflowDescription: "UCloud'un AstraFlow platformu, tek bir API anahtarıyla 200'den fazla popüler yapay zekâ modeline erişim sağlar ve OpenAI API ile uyumludur.\n🎁 ¥25 ücretsiz kredi, [hemen alın](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "¥25 ücretsiz kredi",
     packyapiSponsored: "1 $ ücretsiz kredi",
     packyapiDescription:
       "⚡ PackyCode, önde gelen yapay zekâ modelleri için kararlı bir API aktarım hizmetidir: tek uç nokta, tek anahtar, otomatik yük devretme ve Codex/Claude Code'a özel hızlı rotalar.\n🎁 Yeni kullanıcılara 1 $ ücretsiz kredi ve ilk yükleme indirimi; RMB ile 1:1 ödeme, ek kur ücreti yok, grup indirimleri %80'e kadar.",
@@ -6070,6 +6070,9 @@ export default withEnglishFallback({
         latencystats: "Gecikme İstatistikleri",
         cluster: "Küme",
         keyspace: "Anahtar Alanı",
+        throttling: "Kısıtlama",
+        clusterInfo: "Küme Bilgisi",
+        scriptingEngines: "Betik Motorları",
       },
     },
   },
@@ -6520,6 +6523,7 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    preparingReview: "Aktarım planı hazırlanıyor",
     reviewBeforeStart: "Aktarımı Başlat'ı seçerek veriler yazılmadan önce aktarım planını inceleyip onaylayın.",
     log: {
       title: "Yürütme günlüğü",
@@ -8588,7 +8592,7 @@ export default withEnglishFallback({
     redisScanPageSizeDescription: "Anahtarlara gözatılırken her Redis SCAN sayfasında istenen anahtar sayısı.",
     redisScanPageSizeOption: "{count} anahtar",
     redisValuePreviewLimit: "Değer önizleme sınırı",
-    redisValuePreviewLimitDescription: "Düzenleyicide yüklenen String ve Bitmap değerlerinin en büyük boyutu. Varsayılan: 64 KiB; aralık: 1–65536 KiB (64 MiB). Daha büyük değerler tamamen indirilebilir. Değişiklik, kaydedilmemiş düzenlemesi olmayan açık ayrıntıları yeniler.",
+    redisValuePreviewLimitDescription: "Düzenleyicide yüklenen String ve Bitmap değerlerinin en büyük boyutu. Varsayılan: 1 MiB; aralık: 1–65536 KiB (64 MiB). Daha büyük değerler tamamen indirilebilir. Değişiklik, kaydedilmemiş düzenlemesi olmayan açık ayrıntıları yeniler.",
     redisDatabaseDisplayLimit: "Redis veritabanı listesi sınırı",
     redisDatabaseDisplayLimitDescription: 'Yalnızca Redis bağlantıları: kenar çubuğunda bir seferde gösterilecek maksimum veritabanı sayısı; kalanlar "Daha fazla yükle" ile görüntülenebilir.',
     redisDatabaseDisplayLimitOption: "{count} veritabanı",

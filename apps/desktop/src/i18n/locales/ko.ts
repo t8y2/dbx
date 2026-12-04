@@ -4336,8 +4336,8 @@ export default withEnglishFallback({
     x6aiSponsored: "20% 할인 쿠폰",
     x6aiDescription:
       'x6.ai는 하나의 키로 Claude, GPT, Gemini, Grok 및 중국 주요 모델 등 100개 이상의 모델에 연결되며 캐시 적중률을 최소 91% 보장합니다. 클라이언트는 한 번의 클릭으로 다운로드 및 로그인되고 별도 설정이 필요 없으며, 멤버십은 월 $5부터 시작합니다. Alipay, Visa, Mastercard를 지원합니다.\n🎁 전용 링크로 가입하면 20% 할인 및 10% 할인 쿠폰을 드립니다. 고객센터에 "dbx"라고 DM을 보내 1달러를 받으세요.',
-    astraflowDescription: "UCloud의 AstraFlow는 하나의 API 키로 200개 이상의 주요 AI 모델을 이용할 수 있는 OpenAI API 호환 플랫폼입니다.\n🎁 50위안 무료 크레딧, [지금 받기](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "50위안 무료 크레딧",
+    astraflowDescription: "UCloud의 AstraFlow는 하나의 API 키로 200개 이상의 주요 AI 모델을 이용할 수 있는 OpenAI API 호환 플랫폼입니다.\n🎁 25위안 무료 크레딧, [지금 받기](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "25위안 무료 크레딧",
     packyapiSponsored: "$1 무료 크레딧",
     packyapiDescription:
       "⚡ PackyCode는 주요 AI 모델을 중계하는 안정적인 API 서비스입니다. 단일 엔드포인트와 단일 키, 자동 페일오버, Codex/Claude Code 전용 고속 라우트를 제공합니다.\n🎁 신규 사용자에게는 $1 무료 크레딧과 첫 충전 할인이 제공되며, 위안화 1:1 충전에 환전 수수료가 없고 그룹 할인은 최대 80%까지입니다.",
@@ -7549,6 +7549,9 @@ export default withEnglishFallback({
         latencystats: "대기 시간 통계",
         cluster: "클러스터",
         keyspace: "키스페이스",
+        throttling: "스로틀링",
+        clusterInfo: "클러스터 정보",
+        scriptingEngines: "스크립트 엔진",
       },
     },
     monitorStop: "모니터링 중지",
@@ -8011,6 +8014,7 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "작은따옴표 문자열의 템플릿 자리 표시자 유지",
   },
   transfer: {
+    preparingReview: "전송 계획 준비 중",
     reviewBeforeStart: "전송 시작을 선택하면 전송 계획을 검토하고 확인한 후에 데이터가 기록됩니다.",
     log: {
       title: "실행 로그",
@@ -10315,7 +10319,7 @@ export default withEnglishFallback({
     redisScanPageSizeDescription: "키를 탐색할 때 Redis SCAN 페이지당 요청하는 키 수입니다.",
     redisScanPageSizeOption: "키 {count}개",
     redisValuePreviewLimit: "값 미리보기 한도",
-    redisValuePreviewLimitDescription: "편집기에 불러오는 String 및 Bitmap 값의 최대 크기입니다. 기본값: 64 KiB, 범위: 1–65536 KiB(64 MiB). 더 큰 값은 전체를 다운로드할 수 있습니다. 변경하면 저장하지 않은 편집이 없는 열린 상세 정보가 새로 고쳐집니다.",
+    redisValuePreviewLimitDescription: "편집기에 불러오는 String 및 Bitmap 값의 최대 크기입니다. 기본값: 1 MiB, 범위: 1–65536 KiB(64 MiB). 더 큰 값은 전체를 다운로드할 수 있습니다. 변경하면 저장하지 않은 편집이 없는 열린 상세 정보가 새로 고쳐집니다.",
     redisDatabaseDisplayLimit: "Redis 데이터베이스 목록 제한",
     redisDatabaseDisplayLimitDescription: 'Redis 연결에만 적용됩니다. 사이드바에 한 번에 표시할 최대 데이터베이스 수이며, 나머지는 "더 불러오기"로 볼 수 있습니다.',
     redisDatabaseDisplayLimitOption: "데이터베이스 {count}개",

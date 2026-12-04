@@ -4485,8 +4485,8 @@ export default withEnglishFallback({
     x6aiSponsored: "скидка 20%",
     x6aiDescription:
       "x6.ai подключает Claude, GPT, Gemini, Grok и более 100 популярных моделей, включая ведущие китайские, по одному ключу с гарантированной долей попаданий в кэш не ниже 91%. Клиент скачивается и входит в один клик без настройки; подписка от $5 в месяц, поддерживаются Alipay, Visa и Mastercard.\n🎁 Зарегистрируйтесь по этой ссылке и получите купоны на скидку 20% и 10%. Напишите «dbx» в личные сообщения службе поддержки, чтобы получить $1.",
-    astraflowDescription: "AstraFlow от UCloud предоставляет доступ к более чем 200 популярным моделям ИИ с одним API-ключом и совместим с API OpenAI.\n🎁 50 юаней бесплатного кредита — [получить сейчас](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "50 юаней бесплатного кредита",
+    astraflowDescription: "AstraFlow от UCloud предоставляет доступ к более чем 200 популярным моделям ИИ с одним API-ключом и совместим с API OpenAI.\n🎁 25 юаней бесплатного кредита — [получить сейчас](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "25 юаней бесплатного кредита",
     packyapiSponsored: "$1 бесплатного кредита",
     packyapiDescription:
       "⚡ PackyCode — стабильный API-релей для ведущих AI-моделей: один эндпоинт, один ключ, автоматический фейловер и выделенные быстрые маршруты для Codex и Claude Code.\n🎁 Новым пользователям — $1 бесплатного кредита и скидка на первое пополнение; оплата в юанях 1:1 без наценок, групповые скидки до 80%.",
@@ -8881,6 +8881,9 @@ export default withEnglishFallback({
         latencystats: "Статистика задержек",
         cluster: "Кластер",
         keyspace: "Пространство ключей",
+        throttling: "Троттлинг",
+        clusterInfo: "Информация о кластере",
+        scriptingEngines: "Скриптовые движки",
       },
     },
     downloadValue: "Скачать полное значение",
@@ -9448,6 +9451,7 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "Сохранять шаблонные заполнители в строках в одинарных кавычках",
   },
   transfer: {
+    preparingReview: "Подготовка плана переноса",
     reviewBeforeStart: "Нажмите «Начать перенос», чтобы проверить план и подтвердить перенос перед записью данных.",
     log: {
       title: "Журнал выполнения",
@@ -11781,7 +11785,7 @@ export default withEnglishFallback({
     redisScanPageSizeDescription: "Число ключей, запрашиваемых за одну страницу Redis SCAN при просмотре ключей.",
     redisScanPageSizeOption: "{count} ключей",
     redisValuePreviewLimit: "Лимит предпросмотра значений",
-    redisValuePreviewLimitDescription: "Максимальный размер значений String и Bitmap, загружаемых в редактор. По умолчанию: 64 КиБ; диапазон: 1–65536 КиБ (64 МиБ). Большие значения можно скачать целиком. Изменение обновляет открытые сведения без несохранённых правок.",
+    redisValuePreviewLimitDescription: "Максимальный размер значений String и Bitmap, загружаемых в редактор. По умолчанию: 1 МиБ; диапазон: 1–65536 КиБ (64 МиБ). Большие значения можно скачать целиком. Изменение обновляет открытые сведения без несохранённых правок.",
     redisDatabaseDisplayLimit: "Лимит списка баз данных Redis",
     redisDatabaseDisplayLimitDescription: "Только для подключений Redis: максимальное число баз данных, показываемых сразу в боковой панели; остальные можно показать кнопкой «Загрузить ещё».",
     redisDatabaseDisplayLimitOption: "{count} баз данных",

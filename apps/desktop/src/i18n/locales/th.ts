@@ -4670,8 +4670,8 @@ export default withEnglishFallback({
     x6aiSponsored: "คูปองลด 20%",
     x6aiDescription:
       'x6.ai เชื่อมต่อ Claude, GPT, Gemini, Grok และโมเดลยอดนิยมกว่า 100 รุ่น (รวมถึงโมเดลจีนชั้นนำ) ด้วยคีย์เดียว รับประกันอัตราแคชฮิตอย่างน้อย 91% ไคลเอนต์ดาวน์โหลดและเข้าสู่ระบบได้ในคลิกเดียวโดยไม่ต้องตั้งค่า สมาชิกราคาเริ่มต้น $5/เดือน รองรับ Alipay, Visa และ Mastercard\n🎁 ลงทะเบียนผ่านลิงก์นี้รับคูปองส่วนลด 20% และ 10% ส่งข้อความส่วนตัวถึงฝ่ายบริการลูกค้าว่า "dbx" เพื่อรับ $1',
-    astraflowDescription: "AstraFlow by UCloud ให้เข้าถึงโมเดล AI กระแสหลักกว่า 200 รายการด้วย API Key เดียว และเข้ากันได้กับ OpenAI API\n🎁 เครดิตฟรี ¥50 [รับเลยตอนนี้](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "เครดิตฟรี ¥50",
+    astraflowDescription: "AstraFlow by UCloud ให้เข้าถึงโมเดล AI กระแสหลักกว่า 200 รายการด้วย API Key เดียว และเข้ากันได้กับ OpenAI API\n🎁 เครดิตฟรี ¥25 [รับเลยตอนนี้](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "เครดิตฟรี ¥25",
     packyapiSponsored: "เครดิตฟรี $1",
     packyapiDescription: "⚡ PackyCode คือ API Relay ที่เสถียรสำหรับโมเดล AI กระแสหลัก — Endpoint เดียว Key เดียว Failover อัตโนมัติ และ Route ความเร็วสูงเฉพาะสำหรับ Codex และ Claude Code\n🎁ผู้ใช้ใหม่รับเครดิตฟรี $1 พร้อมส่วนลดเติมเงินครั้งแรก จ่ายเป็น RMB ในอัตรา 1:1 โดยไม่มีส่วนเพิ่มจากการแปลง และส่วนลดกลุ่มสูงสุด 80%",
     visitPartner: "เยี่ยมชมเว็บไซต์พาร์ตเนอร์",
@@ -9146,6 +9146,9 @@ export default withEnglishFallback({
         latencystats: "Stats ของ Latency",
         cluster: "Cluster",
         keyspace: "Keyspace",
+        throttling: "Throttling",
+        clusterInfo: "ข้อมูล Cluster",
+        scriptingEngines: "Script Engines",
       },
     },
     downloadValueJson: "ดาวน์โหลดเป็น JSON",
@@ -9773,6 +9776,7 @@ export default withEnglishFallback({
     preserveQuotedBracedParameters: "เก็บตัวแทนที่ของเทมเพลตไว้ในสตริงที่อยู่ในเครื่องหมายคำพูดเดี่ยว",
   },
   transfer: {
+    preparingReview: "กำลังเตรียมแผนการถ่ายโอน",
     reviewBeforeStart: "เลือกเริ่มถ่ายโอนเพื่อตรวจสอบแผนและยืนยันก่อนเขียนข้อมูล",
     log: {
       title: "บันทึกการทำงาน",
@@ -12156,7 +12160,7 @@ export default withEnglishFallback({
     redisScanPageSizeDescription: "จำนวน Key ที่ขอต่อหน้า Redis SCAN เมื่อเรียกดู Key",
     redisScanPageSizeOption: "Keys {count} รายการ",
     redisValuePreviewLimit: "ขีดจำกัดการแสดงตัวอย่างค่า",
-    redisValuePreviewLimitDescription: "ขนาดสูงสุดของค่า String และ Bitmap ที่โหลดใน Editor ค่าเริ่มต้น 64 KiB ตั้งค่าได้ 1–65536 KiB (64 MiB) หากเกินขีดจำกัดสามารถดาวน์โหลดค่าทั้งหมดได้ เมื่อเปลี่ยน รายละเอียดที่เปิดอยู่และไม่มีการแก้ไขที่ยังไม่บันทึกจะรีเฟรช",
+    redisValuePreviewLimitDescription: "ขนาดสูงสุดของค่า String และ Bitmap ที่โหลดใน Editor ค่าเริ่มต้น 1 MiB ตั้งค่าได้ 1–65536 KiB (64 MiB) หากเกินขีดจำกัดสามารถดาวน์โหลดค่าทั้งหมดได้ เมื่อเปลี่ยน รายละเอียดที่เปิดอยู่และไม่มีการแก้ไขที่ยังไม่บันทึกจะรีเฟรช",
     redisDatabaseDisplayLimit: "ขีดจำกัดรายการฐานข้อมูล Redis",
     redisDatabaseDisplayLimitDescription: 'ใช้กับการเชื่อมต่อ Redis เท่านั้น: จำนวนฐานข้อมูลสูงสุดที่แสดงพร้อมกันใน Sidebar ส่วนที่เหลือแสดงได้ด้วย "โหลดเพิ่ม"',
     redisDatabaseDisplayLimitOption: "ฐานข้อมูล {count} รายการ",

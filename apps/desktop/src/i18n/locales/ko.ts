@@ -8104,6 +8104,8 @@ export default withEnglishFallback({
     createTable: "테이블이 없으면 생성",
     transferMode: "이전 모드",
     modeAppend: "추가 (INSERT)",
+    skipTargetForeignKeyChecks: "대상에서 외래 키 검사를 일시적으로 비활성화",
+    skipTargetForeignKeyChecksHint: "이번 전송에만 적용됩니다. 검사를 다시 켤 때 MySQL은 기존 행을 다시 검사하지 않습니다.",
     modeOverwrite: "덮어쓰기 (TRUNCATE + INSERT)",
     modeReplaceExisting: "기존 객체 교체",
     modeUpsert: "Upsert (PK 기준 INSERT 또는 UPDATE)",

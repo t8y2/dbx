@@ -8427,6 +8427,8 @@ export default withEnglishFallback({
     createTable: "テーブルがなければ作成",
     transferMode: "転送モード",
     modeAppend: "追加 (INSERT)",
+    skipTargetForeignKeyChecks: "転送先の外部キーチェックを一時的に無効にする",
+    skipTargetForeignKeyChecksHint: "この転送にのみ適用されます。チェックの再開時に、MySQL は既存の行を再検証しません。",
     modeOverwrite: "上書き (TRUNCATE + INSERT)",
     modeReplaceExisting: "既存のオブジェクトを置き換え",
     modeUpsert: "アップサート (主キーで INSERT または UPDATE)",

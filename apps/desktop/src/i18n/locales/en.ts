@@ -9327,6 +9327,8 @@ export default {
     createTable: "Create table if not exists",
     transferMode: "Transfer mode",
     modeAppend: "Append (INSERT)",
+    skipTargetForeignKeyChecks: "Temporarily disable foreign key checks on the target",
+    skipTargetForeignKeyChecksHint: "Applies to this transfer. MySQL does not recheck existing rows when checks resume.",
     modeOverwrite: "Overwrite (TRUNCATE + INSERT)",
     modeReplaceExisting: "Replace existing objects",
     modeUpsert: "Upsert (INSERT or UPDATE by PK)",

@@ -7161,6 +7161,8 @@ export default withEnglishFallback({
     createTable: "目標資料表不存在時自動建立",
     transferMode: "傳輸模式",
     modeAppend: "追加 (INSERT)",
+    skipTargetForeignKeyChecks: "暫時停用目標資料庫的外鍵檢查",
+    skipTargetForeignKeyChecksHint: "僅適用於本次傳輸。MySQL 恢復外鍵檢查時不會重新驗證已寫入的資料列。",
     modeOverwrite: "覆蓋 (TRUNCATE + INSERT)",
     modeReplaceExisting: "已有物件則取代",
     modeUpsert: "更新插入 (按主鍵 INSERT 或 UPDATE)",

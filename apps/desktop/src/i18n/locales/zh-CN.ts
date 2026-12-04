@@ -9286,6 +9286,8 @@ export default withEnglishFallback({
     createTable: "目标表不存在时自动建表",
     transferMode: "传输模式",
     modeAppend: "追加 (INSERT)",
+    skipTargetForeignKeyChecks: "临时禁用目标库的外键检查",
+    skipTargetForeignKeyChecksHint: "仅用于本次传输。MySQL 恢复外键检查时不会重新校验已写入的行。",
     modeOverwrite: "覆盖 (TRUNCATE + INSERT)",
     modeReplaceExisting: "存在则替换对象",
     modeUpsert: "更新插入 (按主键 INSERT 或 UPDATE)",

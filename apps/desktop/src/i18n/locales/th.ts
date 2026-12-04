@@ -9870,6 +9870,8 @@ export default withEnglishFallback({
     createTable: "สร้าง Table หากยังไม่มี",
     transferMode: "Mode การถ่ายโอน",
     modeAppend: "Append (INSERT)",
+    skipTargetForeignKeyChecks: "ปิดการตรวจสอบคีย์นอกที่ปลายทางชั่วคราว",
+    skipTargetForeignKeyChecksHint: "มีผลเฉพาะการถ่ายโอนครั้งนี้ MySQL จะไม่ตรวจสอบแถวที่มีอยู่อีกครั้งเมื่อเปิดการตรวจสอบ",
     modeOverwrite: "Overwrite (TRUNCATE + INSERT)",
     modeReplaceExisting: "แทนที่ออบเจ็กต์ที่มีอยู่",
     modeUpsert: "Upsert (INSERT หรือ UPDATE ด้วย PK)",

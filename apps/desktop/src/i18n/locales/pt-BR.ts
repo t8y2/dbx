@@ -8368,6 +8368,8 @@ export default withEnglishFallback({
     createTable: "Criar tabela se não existir",
     transferMode: "Modo de transferência",
     modeAppend: "Anexar (INSERT)",
+    skipTargetForeignKeyChecks: "Desativar temporariamente as verificações de chaves estrangeiras no destino",
+    skipTargetForeignKeyChecksHint: "Aplica-se apenas a esta transferência. O MySQL não verifica novamente as linhas existentes quando as verificações são reativadas.",
     modeOverwrite: "Sobrescrever (TRUNCATE + INSERT)",
     modeReplaceExisting: "Substituir objetos existentes",
     modeUpsert: "Upsert (INSERT ou UPDATE por PK)",

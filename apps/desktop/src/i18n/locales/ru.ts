@@ -9545,6 +9545,8 @@ export default withEnglishFallback({
     createTable: "Создать таблицу, если не существует",
     transferMode: "Режим переноса",
     modeAppend: "Добавить (INSERT)",
+    skipTargetForeignKeyChecks: "Временно отключить проверку внешних ключей на целевой стороне",
+    skipTargetForeignKeyChecksHint: "Действует только для этого переноса. При включении проверок MySQL не проверяет существующие строки повторно.",
     modeOverwrite: "Перезаписать (TRUNCATE + INSERT)",
     modeReplaceExisting: "Заменить существующие объекты",
     modeUpsert: "Upsert (INSERT или UPDATE по PK)",

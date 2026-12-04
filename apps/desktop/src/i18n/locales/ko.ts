@@ -3172,6 +3172,7 @@ export default withEnglishFallback({
     tableFontFamily: "테이블 글꼴",
     tableFontSize: "테이블 글꼴 크기",
     filter: "필터",
+    mongoFilterHistory: "필터 기록",
     conditionHistoryEmpty: "아직 기록이 없습니다",
     conditionHistoryNoMatches: "일치하는 기록이 없습니다",
     filterBuilder: "필터",

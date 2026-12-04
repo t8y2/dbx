@@ -2251,6 +2251,7 @@ export default withEnglishFallback({
     tableFontFamily: "Tablo yazı tipi",
     tableFontSize: "Tablo yazı tipi boyutu",
     filter: "Filtre",
+    mongoFilterHistory: "Filtre geçmişi",
     conditionHistoryEmpty: "Henüz geçmiş yok",
     conditionHistoryNoMatches: "Eşleşen geçmiş yok",
     filterBuilder: "Filtreler",

@@ -2616,6 +2616,7 @@ export default withEnglishFallback({
     tableFontFamily: "Czcionka tabeli",
     tableFontSize: "Rozmiar czcionki tabeli",
     filter: "Filtruj",
+    mongoFilterHistory: "Historia filtrów",
     conditionHistoryEmpty: "Brak historii",
     conditionHistoryNoMatches: "Brak pasujących pozycji historii",
     filterBuilder: "Filtry",

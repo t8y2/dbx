@@ -2550,6 +2550,7 @@ export default withEnglishFallback({
     tableFontFamily: "Font tabel",
     tableFontSize: "Ukuran font tabel",
     filter: "Filter",
+    mongoFilterHistory: "Riwayat filter",
     conditionHistoryEmpty: "Belum ada riwayat",
     conditionHistoryNoMatches: "Tidak ada riwayat yang cocok",
     filterBuilder: "Filter",

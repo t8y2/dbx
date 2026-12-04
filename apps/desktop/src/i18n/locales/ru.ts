@@ -3272,6 +3272,7 @@ export default withEnglishFallback({
     tableFontFamily: "Шрифт таблицы",
     tableFontSize: "Размер шрифта таблицы",
     filter: "Фильтр",
+    mongoFilterHistory: "История фильтров",
     conditionHistoryEmpty: "История пока пуста",
     conditionHistoryNoMatches: "Нет подходящей истории",
     filterBuilder: "Фильтры",

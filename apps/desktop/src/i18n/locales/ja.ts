@@ -3306,6 +3306,7 @@ export default withEnglishFallback({
     tableFontFamily: "テーブルのフォント",
     tableFontSize: "テーブルのフォントサイズ",
     filter: "フィルター",
+    mongoFilterHistory: "フィルター履歴",
     conditionHistoryEmpty: "履歴はまだありません",
     conditionHistoryNoMatches: "一致する履歴はありません",
     filterBuilder: "フィルター",

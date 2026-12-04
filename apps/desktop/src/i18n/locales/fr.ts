@@ -3116,6 +3116,7 @@ export default withEnglishFallback({
     tableFontFamily: "Police de la table",
     tableFontSize: "Taille de police de la table",
     filter: "Filtrer",
+    mongoFilterHistory: "Historique des filtres",
     conditionHistoryEmpty: "Aucun historique pour l'instant",
     conditionHistoryNoMatches: "Aucun historique correspondant",
     filterBuilder: "Filtres",

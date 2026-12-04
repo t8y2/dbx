@@ -2257,6 +2257,7 @@ export default withEnglishFallback({
     tableFontFamily: "Cədvəl şrifti",
     tableFontSize: "Cədvəl şriftinin ölçüsü",
     filter: "Süzgəc",
+    mongoFilterHistory: "Filtr tarixçəsi",
     conditionHistoryEmpty: "Hələ tarixçə yoxdur",
     conditionHistoryNoMatches: "Tarixçədə uyğunluq yoxdur",
     filterBuilder: "Süzgəclər",

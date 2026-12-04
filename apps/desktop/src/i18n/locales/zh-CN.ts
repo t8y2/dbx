@@ -3516,6 +3516,7 @@ export default withEnglishFallback({
     tableQueryDefaultsSave: "保存当前筛选和排序",
     tableQueryDefaultsClear: "清除已保存的默认条件",
     tableQueryDefaultsSaveFailed: "无法保存此表默认条件。",
+    mongoFilterHistory: "筛选历史",
     conditionHistoryEmpty: "暂无历史记录",
     conditionHistoryNoMatches: "没有匹配的历史记录",
     filterBuilder: "筛选器",

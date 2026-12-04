@@ -36,7 +36,7 @@ import type { InspectorTarget } from "@/types/diagram";
 import DiagramInspector from "./DiagramInspector.vue";
 import DiagramSyncDialog from "./DiagramSyncDialog.vue";
 import CreateDraftTableDialog from "./CreateDraftTableDialog.vue";
-import { buildEngineeringDiagram, buildEngineeringDiagramConnections, sliceEngineeringDiagramForViewport, type EngineeringDiagramViewport } from "@/lib/diagram/engineeringDiagram";
+import { applyEngineeringDiagramPositions, buildEngineeringDiagram, buildEngineeringDiagramConnections, sliceEngineeringDiagramForViewport, type EngineeringDiagramViewport } from "@/lib/diagram/engineeringDiagram";
 import { buildEngineeringDiagramSvg, buildTableDiagramSvg, buildTableRelationshipPolylines, computeTableDiagramCanvas } from "@/lib/export/diagramSvgExport";
 import { pointsToSvgPath } from "@/lib/diagram/edge-obstacle-router";
 import { buildDiagramDbml, buildDiagramJson, buildDiagramMermaid, diagramExportFileName, svgToPngBlob, type DiagramExportFormat } from "@/lib/export/diagramFormats";
@@ -609,8 +609,19 @@ const canvasSize = computed(() => {
   return { width, height };
 });
 
-const engineeringDiagram = computed(() => buildEngineeringDiagram(visibleTables.value, visibleRelationships.value, positions.value));
+const ENGINEERING_POSITION_PREFIX = "__engineering_position__:";
+const engineeringDiagram = computed(() => {
+  const diagram = buildEngineeringDiagram(visibleTables.value, visibleRelationships.value, positions.value);
+  const overrides = Object.fromEntries(
+    visibleTables.value.flatMap((table) => {
+      const position = positions.value[`${ENGINEERING_POSITION_PREFIX}${getTableKey(table)}`];
+      return position ? [[table.name, position] as const] : [];
+    }),
+  );
+  return applyEngineeringDiagramPositions(diagram, overrides);
+});
 const engineeringConnections = computed(() => buildEngineeringDiagramConnections(engineeringDiagram.value));
+const engineeringRelationshipById = computed(() => new Map(engineeringDiagram.value.relationships.map((relationship) => [relationship.id, relationship])));
 const virtualizeTableDiagram = computed(() => visibleTables.value.length > LARGE_TABLE_DIAGRAM_THRESHOLD);
 const virtualizeEngineeringDiagram = computed(() => engineeringDiagram.value.entities.length + engineeringDiagram.value.attributes.length + engineeringDiagram.value.relationships.length > LARGE_ENGINEERING_DIAGRAM_THRESHOLD);
 const engineeringViewport = ref<EngineeringDiagramViewport>({
@@ -619,21 +630,161 @@ const engineeringViewport = ref<EngineeringDiagramViewport>({
   right: 1920 + ENGINEERING_VIEWPORT_OVERSCAN,
   bottom: 1080 + ENGINEERING_VIEWPORT_OVERSCAN,
 });
-const engineeringRenderSlice = computed(() => {
+const engineeringDrag = ref<{
+  pointerId: number;
+  tableName: string;
+  startClientX: number;
+  startClientY: number;
+  startX: number;
+  startY: number;
+  minOffsetX: number;
+  minOffsetY: number;
+  deltaX: number;
+  deltaY: number;
+} | null>(null);
+const engineeringBaseRenderSlice = computed(() => {
   const diagram = engineeringDiagram.value;
   const connections = engineeringConnections.value;
-  if (!virtualizeEngineeringDiagram.value) {
-    return {
-      entities: diagram.entities,
-      attributes: diagram.attributes,
-      relationships: diagram.relationships,
-      ...connections,
-    };
-  }
-  return sliceEngineeringDiagramForViewport(diagram, connections, engineeringViewport.value);
+  return !virtualizeEngineeringDiagram.value
+    ? {
+        entities: diagram.entities,
+        attributes: diagram.attributes,
+        relationships: diagram.relationships,
+        ...connections,
+      }
+    : sliceEngineeringDiagramForViewport(diagram, connections, engineeringViewport.value);
+});
+const engineeringRenderSlice = computed(() => {
+  const diagram = engineeringDiagram.value;
+  const slice = engineeringBaseRenderSlice.value;
+  const drag = engineeringDrag.value;
+  if (!drag || (!drag.deltaX && !drag.deltaY)) return slice;
+
+  const { tableName, deltaX, deltaY } = drag;
+  const moved = (name: string) => name === tableName;
+  const relationshipDelta = (relationship: (typeof diagram.relationships)[number]) => ({
+    sourceX: moved(relationship.sourceTable) ? deltaX : 0,
+    sourceY: moved(relationship.sourceTable) ? deltaY : 0,
+    targetX: moved(relationship.targetTable) ? deltaX : 0,
+    targetY: moved(relationship.targetTable) ? deltaY : 0,
+  });
+  return {
+    entities: slice.entities.map((entity) => (moved(entity.name) ? { ...entity, x: entity.x + deltaX, y: entity.y + deltaY } : entity)),
+    attributes: slice.attributes.map((attribute) => (moved(attribute.tableName) ? { ...attribute, x: attribute.x + deltaX, y: attribute.y + deltaY } : attribute)),
+    relationships: slice.relationships.map((relationship) => {
+      const sourceMoved = moved(relationship.sourceTable);
+      const targetMoved = moved(relationship.targetTable);
+      if (!sourceMoved && !targetMoved) return relationship;
+      return { ...relationship, x: relationship.x + ((Number(sourceMoved) + Number(targetMoved)) * deltaX) / 2, y: relationship.y + ((Number(sourceMoved) + Number(targetMoved)) * deltaY) / 2 };
+    }),
+    attributeLines: slice.attributeLines.map((line) => (line.id.startsWith(`attribute:${tableName}:`) ? { ...line, x1: line.x1 + deltaX, y1: line.y1 + deltaY, x2: line.x2 + deltaX, y2: line.y2 + deltaY } : line)),
+    relationshipLines: slice.relationshipLines.map((line) => {
+      const suffix = line.id.endsWith(":source") ? ":source" : ":target";
+      const relationshipId = line.id.slice("relationship:".length, -suffix.length);
+      const relationship = engineeringRelationshipById.value.get(relationshipId);
+      if (!relationship) return line;
+      const delta = relationshipDelta(relationship);
+      const midX = (delta.sourceX + delta.targetX) / 2;
+      const midY = (delta.sourceY + delta.targetY) / 2;
+      return suffix === ":source" ? { ...line, x1: line.x1 + delta.sourceX, y1: line.y1 + delta.sourceY, x2: line.x2 + midX, y2: line.y2 + midY } : { ...line, x1: line.x1 + midX, y1: line.y1 + midY, x2: line.x2 + delta.targetX, y2: line.y2 + delta.targetY };
+    }),
+  };
 });
 
-const activeCanvasSize = computed(() => (diagramMode.value === "engineering" ? engineeringDiagram.value.canvas : canvasSize.value));
+function canMoveEngineeringEntity(tableName: string): boolean {
+  const table = visibleTables.value.find((item) => item.name === tableName);
+  if (!table) return false;
+  const layer = layerStore.getLayerByTable(getTableKey(table)) || layerStore.getLayerByTable(table.name);
+  return !layer || (layer.layoutMode ?? "auto") !== "free";
+}
+
+function startEngineeringDrag(event: PointerEvent, tableName: string) {
+  if (event.button !== 0 || !canMoveEngineeringEntity(tableName)) return;
+  const entity = engineeringDiagram.value.entities.find((item) => item.name === tableName);
+  if (!entity) return;
+  const attributes = engineeringDiagram.value.attributes.filter((item) => item.tableName === tableName);
+  const minX = Math.min(entity.x, ...attributes.map((item) => item.x));
+  const minY = Math.min(entity.y, ...attributes.map((item) => item.y));
+  try {
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  } catch {
+    return;
+  }
+  recordHistory();
+  engineeringDrag.value = {
+    pointerId: event.pointerId,
+    tableName,
+    startClientX: event.clientX,
+    startClientY: event.clientY,
+    startX: entity.x,
+    startY: entity.y,
+    minOffsetX: entity.x - minX,
+    minOffsetY: entity.y - minY,
+    deltaX: 0,
+    deltaY: 0,
+  };
+}
+
+let engineeringDragFrame: number | null = null;
+let pendingEngineeringPointer: PointerEvent | null = null;
+
+function updateEngineeringDrag(event: PointerEvent) {
+  const drag = engineeringDrag.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  engineeringDrag.value = {
+    ...drag,
+    deltaX: event.clientX - drag.startClientX,
+    deltaY: event.clientY - drag.startClientY,
+  };
+}
+
+function moveEngineeringDrag(event: PointerEvent) {
+  if (!engineeringDrag.value || engineeringDrag.value.pointerId !== event.pointerId) return;
+  pendingEngineeringPointer = event;
+  if (engineeringDragFrame !== null) return;
+  engineeringDragFrame = requestAnimationFrame(() => {
+    engineeringDragFrame = null;
+    const pointer = pendingEngineeringPointer;
+    pendingEngineeringPointer = null;
+    if (pointer) updateEngineeringDrag(pointer);
+  });
+}
+
+function finishEngineeringDrag(event: PointerEvent) {
+  const drag = engineeringDrag.value;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  if (engineeringDragFrame !== null) cancelAnimationFrame(engineeringDragFrame);
+  engineeringDragFrame = null;
+  pendingEngineeringPointer = null;
+  updateEngineeringDrag(event);
+  const finalDrag = engineeringDrag.value ?? drag;
+  const table = visibleTables.value.find((item) => item.name === drag.tableName);
+  if (table && (finalDrag.deltaX || finalDrag.deltaY)) {
+    positions.value = {
+      ...positions.value,
+      [`${ENGINEERING_POSITION_PREFIX}${getTableKey(table)}`]: {
+        x: Math.max(24 + drag.minOffsetX, drag.startX + finalDrag.deltaX),
+        y: Math.max(24 + drag.minOffsetY, drag.startY + finalDrag.deltaY),
+      },
+    };
+  }
+  engineeringDrag.value = null;
+  persistDraftAndLayers();
+}
+
+const activeCanvasSize = computed(() => {
+  if (diagramMode.value !== "engineering") return canvasSize.value;
+  const diagram = engineeringDiagram.value;
+  const drag = engineeringDrag.value;
+  if (!drag) return diagram.canvas;
+  const deltaX = drag.deltaX;
+  const deltaY = drag.deltaY;
+  const movedNodes = [...diagram.entities.filter((entity) => entity.name === drag.tableName), ...diagram.attributes.filter((attribute) => attribute.tableName === drag.tableName)];
+  return {
+    width: Math.max(diagram.canvas.width, ...movedNodes.map((node) => node.x + deltaX + node.width + 80)),
+    height: Math.max(diagram.canvas.height, ...movedNodes.map((node) => node.y + deltaY + node.height + 80)),
+  };
+});
 
 let engineeringViewportFrame: number | null = null;
 let engineeringResizeObserver: ResizeObserver | null = null;
@@ -903,13 +1054,17 @@ function handleInspectorUpdateTable(next: DiagramTable) {
   if (oldName !== next.name) {
     const newKey = getTableKey(next);
     const pos = positions.value[oldKey] || positions.value[oldName];
+    const engineeringPos = positions.value[`${ENGINEERING_POSITION_PREFIX}${oldKey}`] || positions.value[`${ENGINEERING_POSITION_PREFIX}${oldName}`];
     const nextPositions = { ...positions.value };
     delete nextPositions[oldKey];
     delete nextPositions[oldName];
+    delete nextPositions[`${ENGINEERING_POSITION_PREFIX}${oldKey}`];
+    delete nextPositions[`${ENGINEERING_POSITION_PREFIX}${oldName}`];
     if (pos) {
       nextPositions[newKey] = pos;
       nextPositions[next.name] = pos;
     }
+    if (engineeringPos) nextPositions[`${ENGINEERING_POSITION_PREFIX}${newKey}`] = engineeringPos;
     positions.value = nextPositions;
     for (const layer of layerStore.layers) {
       let modified = false;
@@ -953,6 +1108,8 @@ function handleDeleteDraftTable(tableName: string) {
   const nextPositions = { ...positions.value };
   delete nextPositions[targetKey];
   delete nextPositions[tableName];
+  delete nextPositions[`${ENGINEERING_POSITION_PREFIX}${targetKey}`];
+  delete nextPositions[`${ENGINEERING_POSITION_PREFIX}${rawName}`];
   if (!isMultiSchema.value || isUniqueName) {
     delete nextPositions[rawName];
   }
@@ -2635,18 +2792,16 @@ onUnmounted(() => {
               </VueFlow>
               <ZoomControls :can-undo="graphStore.canUndo" :can-redo="graphStore.canRedo" :show-mini-map="showMiniMap" @undo="handleUndo" @redo="handleRedo" @toggle-mini-map="showMiniMap = !showMiniMap" />
             </div>
-            <div v-else ref="engineeringViewportRef" class="min-h-0 h-full overflow-auto" @scroll.passive="scheduleEngineeringViewportSync">
+            <div v-else ref="engineeringViewportRef" class="min-h-0 h-full overflow-auto bg-background" @scroll.passive="scheduleEngineeringViewportSync" @pointermove="moveEngineeringDrag" @pointerup="finishEngineeringDrag" @pointercancel="finishEngineeringDrag">
               <div class="relative" :style="{ width: `${activeCanvasSize.width}px`, height: `${activeCanvasSize.height}px` }">
                 <svg class="absolute inset-0 h-full w-full overflow-visible pointer-events-none">
-                  <g class="stroke-foreground/70">
-                    <line v-for="line in engineeringRenderSlice.attributeLines" :key="line.id" :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2" stroke-width="1.2" />
-                    <line v-for="line in engineeringRenderSlice.relationshipLines" :key="line.id" :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2" stroke-width="1.4" />
-                  </g>
+                  <line v-for="line in engineeringRenderSlice.attributeLines" :key="line.id" class="stroke-emerald-700/80 dark:stroke-emerald-300/80" :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2" stroke-width="1.6" />
+                  <line v-for="line in engineeringRenderSlice.relationshipLines" :key="line.id" class="stroke-rose-700/85 dark:stroke-rose-300/85" :x1="line.x1" :y1="line.y1" :x2="line.x2" :y2="line.y2" stroke-width="1.8" />
                 </svg>
                 <div
                   v-for="attribute in engineeringRenderSlice.attributes"
                   :key="attribute.id"
-                  class="absolute flex items-center justify-center rounded-full border border-green-600/55 bg-green-100/80 px-3 text-center text-xs text-green-950 shadow-sm dark:bg-green-950/35 dark:text-green-100"
+                  class="absolute flex select-none items-center justify-center rounded-md border border-emerald-700 bg-emerald-100 px-3 text-center text-xs text-emerald-950 shadow-sm dark:border-emerald-400 dark:bg-emerald-950 dark:text-emerald-50"
                   :class="attribute.primaryKey ? 'font-semibold underline underline-offset-2' : ''"
                   v-app-tooltip="`${attribute.tableName}.${attribute.columnName}: ${attribute.dataType}`"
                   :style="{ width: `${attribute.width}px`, height: `${attribute.height}px`, transform: `translate(${attribute.x}px, ${attribute.y}px)` }"
@@ -2656,19 +2811,20 @@ onUnmounted(() => {
                 <div
                   v-for="relationship in engineeringRenderSlice.relationships"
                   :key="relationship.id"
-                  class="absolute flex items-center justify-center text-center text-xs font-medium text-red-950 dark:text-red-100"
+                  class="absolute flex items-center justify-center text-center text-xs font-semibold text-rose-950 dark:text-rose-50"
                   :style="{ width: `${relationship.width}px`, height: `${relationship.height}px`, transform: `translate(${relationship.x}px, ${relationship.y}px)` }"
                   v-app-tooltip="`${relationship.sourceTable} -> ${relationship.targetTable}`"
                 >
-                  <div class="absolute inset-0 border border-red-500/70 bg-red-100/80 dark:bg-red-950/35" style="clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%)" />
+                  <div class="absolute inset-0 border-2 border-rose-700 bg-rose-100 dark:border-rose-400 dark:bg-rose-950" style="clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%)" />
                   <span class="relative max-w-[70px] truncate">{{ relationship.label }}</span>
                 </div>
                 <div
                   v-for="entity in engineeringRenderSlice.entities"
                   :key="entity.id"
-                  class="absolute flex cursor-pointer items-center justify-center border border-blue-500/70 bg-blue-100/80 px-3 text-center text-sm font-semibold text-blue-950 shadow-sm dark:bg-blue-950/35 dark:text-blue-100"
-                  :class="entity.name === focusTableName ? 'ring-2 ring-primary/40' : ''"
+                  class="absolute flex touch-none select-none items-center justify-center border-2 border-sky-700 bg-sky-100 px-3 text-center text-sm font-semibold text-sky-950 shadow-md dark:border-sky-400 dark:bg-sky-950 dark:text-sky-50"
+                  :class="[canMoveEngineeringEntity(entity.name) ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer', entity.name === focusTableName ? 'ring-2 ring-primary ring-offset-2 ring-offset-background' : '']"
                   :style="{ width: `${entity.width}px`, height: `${entity.height}px`, transform: `translate(${entity.x}px, ${entity.y}px)` }"
+                  @pointerdown.stop="startEngineeringDrag($event, entity.name)"
                   @dblclick.stop="openTableData(entity.name)"
                 >
                   <span class="truncate">{{ entity.name }}</span>

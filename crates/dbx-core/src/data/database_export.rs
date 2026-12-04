@@ -36,6 +36,7 @@ const EXPORT_CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
 // bytes keep it distinct from user SQL comments, literals, and DDL text that the phase
 // combiner must preserve.
 const DATABASE_EXPORT_TABLE_BOUNDARY_MARKER: &str = "\0DBX table export boundary\0";
+const POSTGRES_EXPORT_NAMED_TABLE_MARKER: &str = "\0DBX named table export boundary\0";
 
 /// MySQL scripts written by the exporter are always UTF-8: values are decoded off the
 /// wire and reformatted into Rust strings before they are written, so the file encoding
@@ -82,6 +83,8 @@ pub enum DatabaseExportOutputCompression {
     Gzip,
     /// Navicat `.nb3` backup archive (MySQL and PostgreSQL only).
     Nb3,
+    /// ZIP archive with independently named SQL parts in replay order.
+    ZipByTable,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +358,12 @@ enum DatabaseExportWriter {
 }
 
 impl DatabaseExportWriter {
+    fn begin_named_sql_part(&mut self, title: &str) {
+        if let Self::SplitZip(writer) = self {
+            writer.begin_named_sql_part(title);
+        }
+    }
+
     fn write_sql_unit(&mut self, unit: &[u8]) -> std::io::Result<()> {
         match self {
             Self::Plain(writer) => writer.write_all(unit),
@@ -4663,6 +4672,14 @@ pub async fn export_database_sql_core(
         .get(&request.connection_id)
         .map(|config| config.db_type)
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
+    if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
+        if request.split_max_mb.is_some() {
+            return Err("Choose either size-based splitting or table-based splitting".to_string());
+        }
+        if request.schema.trim().is_empty() && matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
+            return Err("Choose one schema to split SQL by table".to_string());
+        }
+    }
     // Keep the large export state machine on the heap. Besides making the
     // caller future small, this prevents the metadata-prefetch locals from
     // exhausting the bounded stack used by test and runtime worker threads.
@@ -4736,16 +4753,22 @@ async fn create_database_export_writer(
     if let Some(parent) = export_destination_parent_dir(&request.file_path) {
         expected_destination_identity = ensure_export_destination_dir(state, parent).await?;
     }
-    if let Some(max_mb) = request.split_max_mb {
-        let zip_path = std::path::Path::new(&request.file_path);
+    let zip_path = std::path::Path::new(&request.file_path);
+    let zip_writer = if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
+        Some(crate::export_split_zip::SplitZipExportWriter::create_by_table(zip_path, request.prevent_overwrite)?)
+    } else if let Some(max_mb) = request.split_max_mb {
         let stem = zip_path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("export");
-        let writer = crate::export_split_zip::SplitZipExportWriter::create_with_overwrite(
+        Some(crate::export_split_zip::SplitZipExportWriter::create_with_overwrite(
             zip_path,
             max_mb,
             stem,
             "sql",
             request.prevent_overwrite,
-        )?;
+        )?)
+    } else {
+        None
+    };
+    if let Some(writer) = zip_writer {
         let opened_destination_identity =
             std::fs::File::open(&request.file_path).ok().as_ref().and_then(export_destination_identity_for_file);
         if export_destination_identity_mismatch(
@@ -4817,6 +4840,7 @@ async fn create_database_export_writer(
     }
     Ok(match request.output_compression {
         DatabaseExportOutputCompression::None => DatabaseExportWriter::Plain(BufWriter::new(file)),
+        DatabaseExportOutputCompression::ZipByTable => unreachable!("ZIP was opened above"),
         DatabaseExportOutputCompression::Gzip => {
             DatabaseExportWriter::Gzip(Box::new(GzEncoder::new(BufWriter::new(file), Compression::default())))
         }
@@ -5042,6 +5066,15 @@ fn copy_postgres_export_phase<W: Write>(
     destination: &mut W,
     export_id: &str,
 ) -> Result<(), String> {
+    copy_postgres_export_phase_with_parts(source, destination, export_id, |_, _| {})
+}
+
+fn copy_postgres_export_phase_with_parts<W: Write>(
+    source: &mut dyn BufRead,
+    destination: &mut W,
+    export_id: &str,
+    mut begin_table: impl FnMut(&mut W, &str),
+) -> Result<(), String> {
     let mut splitter = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Postgres));
     let mut chunk = String::new();
     loop {
@@ -5051,6 +5084,12 @@ fn copy_postgres_export_phase<W: Write>(
         chunk.clear();
         if source.read_line(&mut chunk).map_err(|e| format!("Failed to read export phase: {e}"))? == 0 {
             break;
+        }
+        if let Some(name) = chunk.trim_end().strip_prefix(POSTGRES_EXPORT_NAMED_TABLE_MARKER) {
+            let name = serde_json::from_str::<String>(name)
+                .map_err(|error| format!("Invalid named table boundary in export phase: {error}"))?;
+            begin_table(destination, &name);
+            continue;
         }
         if chunk.trim() == DATABASE_EXPORT_TABLE_BOUNDARY_MARKER {
             destination.write_all(b"\n").map_err(|e| format!("Failed to write export phase: {e}"))?;
@@ -5350,7 +5389,13 @@ async fn export_postgres_schemas_sql_core(
                             .map_err(|e| format!("Failed to read temporary schema export: {e}"))?,
                     );
                     if collect_phases {
-                        copy_postgres_export_phase(&mut source, &mut file, &request.export_id)?;
+                        copy_postgres_export_phase_with_parts(
+                            &mut source,
+                            &mut file,
+                            &request.export_id,
+                            DatabaseExportWriter::begin_named_sql_part,
+                        )?;
+                        file.begin_named_sql_part("postamble");
                     } else {
                         combine_schema_sql_export(&mut source, &mut file)
                             .map_err(|e| format!("Failed to combine schema export: {e}"))?;
@@ -6075,7 +6120,7 @@ async fn export_database_sql_core_inner_with_phases(
 
     for (table_index, table_info) in tables.iter().enumerate().filter(|_| exports_database_tables(request)) {
         if table_index > 0 {
-            if preserve_table_boundaries {
+            if preserve_table_boundaries && phases.is_none() {
                 writeln!(file, "{DATABASE_EXPORT_TABLE_BOUNDARY_MARKER}")
                     .map_err(|e| format!("Failed to write file: {e}"))?;
             }
@@ -6096,6 +6141,12 @@ async fn export_database_sql_core_inner_with_phases(
         }
 
         let table_name = &table_info.name;
+        if preserve_table_boundaries && phases.is_some() {
+            let encoded_name = serde_json::to_string(table_name).map_err(|error| error.to_string())?;
+            writeln!(file, "{POSTGRES_EXPORT_NAMED_TABLE_MARKER}{encoded_name}")
+                .map_err(|error| format!("Failed to write table boundary: {error}"))?;
+        }
+        file.begin_named_sql_part(table_name);
 
         // Emit Running progress
         on_progress(ExportProgress {
@@ -6611,6 +6662,7 @@ async fn export_database_sql_core_inner_with_phases(
         object_index += 1;
     }
 
+    file.begin_named_sql_part("postamble");
     // Only listed for the table structure or for picked standalone sequences.
     if !postgres_sequences.is_empty() {
         for sequence in &postgres_sequences {

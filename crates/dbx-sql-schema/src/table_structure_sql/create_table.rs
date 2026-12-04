@@ -294,7 +294,7 @@ fn build_create_table_sql_impl(
         let default_clause =
             (!default_value.is_empty() && dialect != StructureDialect::ManticoreSearch && generated_clause.is_none())
                 .then(|| format!("DEFAULT {}", format_default_for_sql(dialect, &column.data_type, &default_value)));
-        if dialect == StructureDialect::Oracle {
+        if matches!(dialect, StructureDialect::Oracle | StructureDialect::Sundb) {
             if let Some(clause) = default_clause.clone() {
                 parts.push(clause);
             }
@@ -322,7 +322,7 @@ fn build_create_table_sql_impl(
                 parts.push(extra_clause);
             }
         }
-        if dialect != StructureDialect::Oracle {
+        if !matches!(dialect, StructureDialect::Oracle | StructureDialect::Sundb) {
             if let Some(clause) = default_clause {
                 parts.push(clause);
             }
@@ -436,6 +436,7 @@ fn build_create_table_sql_impl(
             } else if matches!(
                 dialect,
                 StructureDialect::Postgres
+                    | StructureDialect::Sundb
                     | StructureDialect::Oracle
                     | StructureDialect::Dameng
                     | StructureDialect::Oscar
@@ -469,6 +470,7 @@ fn build_create_table_sql_impl(
         && matches!(
             dialect,
             StructureDialect::Postgres
+                | StructureDialect::Sundb
                 | StructureDialect::Oracle
                 | StructureDialect::Dameng
                 | StructureDialect::Oscar

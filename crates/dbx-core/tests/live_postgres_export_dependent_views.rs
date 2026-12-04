@@ -1,10 +1,12 @@
 use dbx_core::connection::AppState;
-use dbx_core::database_export::{export_database_sql_core, DatabaseExportRequest};
+use dbx_core::database_export::{export_database_sql_core, DatabaseExportOutputCompression, DatabaseExportRequest};
 use dbx_core::models::connection::{ConnectionConfig, DatabaseType};
 use dbx_core::query::execute_sql_statement;
 use dbx_core::sql::SqlFileRequest;
-use dbx_core::sql_file_import::execute_sql_file_path;
+use dbx_core::sql_file_import::{execute_sql_file_path, execute_sql_file_zip_package_paths};
+use dbx_core::sql_file_zip_package::{extract_sql_file_zip_package, extracted_sql_zip_paths};
 use dbx_core::storage::Storage;
+use std::path::Path;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -124,21 +126,7 @@ impl Fixture {
         let sql = std::fs::read_to_string(&path).unwrap();
         let result = Box::pin(execute_sql_file_path(
             &self.state,
-            &SqlFileRequest {
-                txn_session_id: None,
-                execution_id: uuid::Uuid::new_v4().to_string(),
-                connection_id: "target".to_string(),
-                database: self.target.clone(),
-                schema: None,
-                file_path: path.display().to_string(),
-                continue_on_error: false,
-                selected_tables: None,
-                part_cooldown_ms: 0,
-                skip_relational_constraints: false,
-                failure_log_enabled: true,
-                resolve_includes: false,
-                encoding: Default::default(),
-            },
+            &self.import_request(&path),
             &path,
             CancellationToken::new(),
             std::time::Instant::now(),
@@ -146,6 +134,24 @@ impl Fixture {
         ))
         .await;
         (sql, result)
+    }
+
+    fn import_request(&self, path: &Path) -> SqlFileRequest {
+        SqlFileRequest {
+            txn_session_id: None,
+            execution_id: uuid::Uuid::new_v4().to_string(),
+            connection_id: "target".to_string(),
+            database: self.target.clone(),
+            schema: None,
+            file_path: path.display().to_string(),
+            continue_on_error: false,
+            selected_tables: None,
+            part_cooldown_ms: 0,
+            skip_relational_constraints: false,
+            failure_log_enabled: true,
+            resolve_includes: false,
+            encoding: Default::default(),
+        }
     }
 
     async fn cleanup(&self) {
@@ -294,4 +300,58 @@ async fn drop_option_off_never_drops_materialized_views() {
     assert!(sql.contains("CREATE MATERIALIZED VIEW"), "{sql}");
     assert!(!sql.contains("DROP MATERIALIZED VIEW"), "{sql}");
     assert_eq!(rows, vec![vec![serde_json::json!(1)]]);
+}
+
+#[tokio::test]
+#[ignore = "requires a live PostgreSQL account with CREATE DATABASE privilege"]
+async fn table_split_zip_restores_cleanup_tables_and_views_in_order() {
+    let fixture = Fixture::new().await;
+    for id in ["source", "target"] {
+        fixture
+            .setup(
+                id,
+                &[
+                    "CREATE TABLE public.parents (id int PRIMARY KEY)",
+                    "CREATE TABLE public.children (id int PRIMARY KEY, parent_id int REFERENCES public.parents(id))",
+                    "CREATE VIEW public.child_view AS SELECT id FROM public.children",
+                ],
+            )
+            .await;
+    }
+    fixture
+        .setup("source", &["INSERT INTO public.parents VALUES (1)", "INSERT INTO public.children VALUES (2, 1)"])
+        .await;
+
+    let path = fixture.dir.path().join("restore.zip");
+    let mut request =
+        export_request(uuid::Uuid::new_v4().to_string(), "source", &fixture.source, path.display().to_string());
+    request.output_compression = DatabaseExportOutputCompression::ZipByTable;
+    Box::pin(export_database_sql_core(&fixture.state, &request, |_| {})).await.unwrap();
+
+    let destination = fixture.dir.path().join("sql-parts");
+    let archive = extract_sql_file_zip_package(&path, &destination).unwrap();
+    let paths = extracted_sql_zip_paths(&destination, &archive);
+    let path_refs = paths.iter().map(|path| path.as_path()).collect::<Vec<_>>();
+    let parts = paths.iter().map(|path| std::fs::read_to_string(path).unwrap()).collect::<Vec<_>>();
+    let result = Box::pin(execute_sql_file_zip_package_paths(
+        &fixture.state,
+        &fixture.import_request(&path),
+        &path_refs,
+        CancellationToken::new(),
+        std::time::Instant::now(),
+        |_| {},
+    ))
+    .await;
+    let rows = fixture.run("target", "SELECT id FROM public.child_view").await;
+    fixture.cleanup().await;
+    result.unwrap();
+    assert_eq!(
+        archive.part_names,
+        ["000001-setup.sql", "000002-parents.sql", "000003-children.sql", "000004-postamble.sql",]
+    );
+    assert!(parts[0].contains("DROP TABLE IF EXISTS"));
+    assert!(parts[1].contains("CREATE TABLE"));
+    assert!(parts[2].contains("CREATE TABLE"));
+    assert!(parts[3].contains("CREATE OR REPLACE VIEW"));
+    assert_eq!(rows, vec![vec![serde_json::json!(2)]]);
 }

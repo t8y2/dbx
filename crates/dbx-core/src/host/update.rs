@@ -131,35 +131,37 @@ async fn fetch_first_available(client: &reqwest::Client, candidates: &[String]) 
 }
 
 fn update_check_candidates(source: crate::DownloadSource, channel: UpdateChannel) -> Vec<String> {
+    let official = official_update_check_candidates(channel);
+    let cnb = cnb_update_check_candidates(channel);
+    // The selected source is always tried first; the other source stays as a fallback.
+    match source {
+        crate::DownloadSource::Official => official.into_iter().chain(cnb).collect(),
+        crate::DownloadSource::Cnb => cnb.into_iter().chain(official).collect(),
+    }
+}
+
+fn official_update_check_candidates(channel: UpdateChannel) -> Vec<String> {
     let r2_path = match channel {
         UpdateChannel::Stable => LATEST_JSON_STABLE_R2_PATH,
         UpdateChannel::Beta => LATEST_JSON_BETA_R2_PATH,
     };
-    match source {
-        crate::DownloadSource::Official => {
-            if matches!(channel, UpdateChannel::Beta) {
-                vec![format!("{}{}", crate::R2_CDN_BASE, r2_path)]
-            } else {
-                vec![
-                    format!("{}{}", crate::R2_CDN_BASE, r2_path),
-                    format!("{}{LATEST_JSON_R2_PATH}", crate::R2_CDN_BASE),
-                    LATEST_JSON_GITHUB_PATH.to_string(),
-                ]
-            }
-        }
-        // CNB exposes a moving latest release, so checking CNB does not need an official-source version first.
-        crate::DownloadSource::Cnb => {
-            if matches!(channel, UpdateChannel::Beta) {
-                vec![format!("{}{}", crate::R2_CDN_BASE, r2_path)]
-            } else {
-                vec![
-                    format!("{}{}", crate::R2_CDN_BASE, r2_path),
-                    LATEST_JSON_CNB_PATH.to_string(),
-                    format!("{}{LATEST_JSON_R2_PATH}", crate::R2_CDN_BASE),
-                    LATEST_JSON_GITHUB_PATH.to_string(),
-                ]
-            }
-        }
+    if matches!(channel, UpdateChannel::Beta) {
+        vec![format!("{}{}", crate::R2_CDN_BASE, r2_path)]
+    } else {
+        vec![
+            format!("{}{}", crate::R2_CDN_BASE, r2_path),
+            format!("{}{LATEST_JSON_R2_PATH}", crate::R2_CDN_BASE),
+            LATEST_JSON_GITHUB_PATH.to_string(),
+        ]
+    }
+}
+
+fn cnb_update_check_candidates(channel: UpdateChannel) -> Vec<String> {
+    // CNB only mirrors stable releases; beta checks stay on the official R2 beta manifest.
+    if matches!(channel, UpdateChannel::Beta) {
+        Vec::new()
+    } else {
+        vec![LATEST_JSON_CNB_PATH.to_string()]
     }
 }
 
@@ -630,20 +632,25 @@ mod tests {
                 "https://dl.dbxio.com/releases/stable/latest.json",
                 "https://dl.dbxio.com/releases/latest/latest.json",
                 "https://github.com/t8y2/dbx/releases/latest/download/latest.json",
+                "https://cnb.cool/dbxio.com/dbx/-/releases/latest/download/latest.json",
             ]
         );
         assert_eq!(
             super::update_check_candidates(crate::DownloadSource::Cnb, UpdateChannel::Stable),
             vec![
-                "https://dl.dbxio.com/releases/stable/latest.json",
                 "https://cnb.cool/dbxio.com/dbx/-/releases/latest/download/latest.json",
+                "https://dl.dbxio.com/releases/stable/latest.json",
                 "https://dl.dbxio.com/releases/latest/latest.json",
                 "https://github.com/t8y2/dbx/releases/latest/download/latest.json",
             ]
         );
         assert_eq!(
-            super::update_check_candidates(crate::DownloadSource::Official, UpdateChannel::Beta)[0],
-            "https://dl.dbxio.com/releases/beta/latest.json"
+            super::update_check_candidates(crate::DownloadSource::Official, UpdateChannel::Beta),
+            vec!["https://dl.dbxio.com/releases/beta/latest.json"]
+        );
+        assert_eq!(
+            super::update_check_candidates(crate::DownloadSource::Cnb, UpdateChannel::Beta),
+            vec!["https://dl.dbxio.com/releases/beta/latest.json"]
         );
     }
 }

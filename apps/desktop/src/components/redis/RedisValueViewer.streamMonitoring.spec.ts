@@ -3,6 +3,7 @@
 import { createApp, defineComponent, h, nextTick } from "vue";
 import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
 
 const mocks = vi.hoisted(() => ({
   redisGetValue: vi.fn(),
@@ -231,7 +232,7 @@ describe("RedisValueViewer stream monitoring", () => {
     const host = mountViewer();
     await settle();
 
-    expect(mocks.redisGetValue).toHaveBeenCalledWith("redis-1", 2, "b3JkZXJz", 65536);
+    expect(mocks.redisGetValue).toHaveBeenCalledWith("redis-1", 2, "b3JkZXJz", redisValuePreviewLimitBytes(undefined));
     expect(mocks.redisGetStreamGroups).not.toHaveBeenCalled();
 
     openGroups(host);

@@ -546,6 +546,18 @@ async fn enumeration_legacy_sqlserver_reuses_connection_metadata_across_database
 }
 
 #[tokio::test]
+async fn sundb_table_comment_uses_the_agent_metadata_endpoint() {
+    let fixture = AgentFixture::new(DatabaseType::Sundb).await;
+    let comment = get_table_comment_core(&fixture.state, "conn", "configured", "APP", "ORDERS").await.unwrap();
+    assert_eq!(comment.as_deref(), Some("View's comment"));
+    let requests = fixture.requests("get_table_comment");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["params"]["schema"], "APP");
+    assert_eq!(requests[0]["params"]["table"], "ORDERS");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn legacy_sqlserver_table_comment_reads_extended_property_through_agent_query() {
     let fixture = AgentFixture::new(DatabaseType::SqlServer).await;
 

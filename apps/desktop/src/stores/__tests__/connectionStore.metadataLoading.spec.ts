@@ -1,5 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { orderSidebarConnectionUtilitiesForDisplay } from "@/lib/sidebar/sidebarNodeOrdering";
 import { canTreeNodeShowExpander } from "@/lib/sidebar/sidebarTreeItemLayout";
 import { filterLocallySearchedTables } from "@/lib/sidebar/sidebarSearchTree";
 import { tablePartitionGroups } from "@/lib/table/tableTree";
@@ -696,6 +697,13 @@ describe("connectionStore metadata loading", () => {
       ["schema", "reporting", "reporting"],
       ["saved-sql-root", "tree.queries", undefined],
     ]);
+
+    store.toggleTreeNodePin(databaseNode.children!.at(-1)!);
+    expect(databaseNode.children?.map((node) => node.type)).toEqual(["saved-sql-root", "schema", "schema"]);
+    await store.loadTreeNodeChildren(databaseNode, { force: true });
+    expect(databaseNode.children?.[0]).toMatchObject({ type: "saved-sql-root", pinned: true });
+    store.toggleTreeNodePin(databaseNode.children![0]);
+    expect(databaseNode.children?.map((node) => node.type)).toEqual(["schema", "schema", "saved-sql-root"]);
   });
 
   it("loads SunDB tables under the discovered schema instead of the catalog name", async () => {
@@ -966,6 +974,15 @@ describe("connectionStore metadata loading", () => {
 
     expect(listTables.mock.calls[0]?.slice(0, 3)).toEqual([connection.id, "DBX_TEST", "DBX_TEST"]);
     expect(schemaNode?.children?.map((node) => [node.type, node.label, node.schema])).toEqual([["table", "sheet", "DBX_TEST"]]);
+
+    store.toggleTreeNodePin(linkRoot);
+    expect(store.isTreeNodePinned(linkRoot)).toBe(true);
+    await store.loadDatabases(connection.id, { force: true });
+    const refreshedLinkRoot = connectionNode.children!.find((node) => node.type === "oracle-db-links")!;
+    expect(refreshedLinkRoot.pinned).toBe(true);
+    store.toggleTreeNodePin(refreshedLinkRoot);
+    expect(store.isTreeNodePinned(refreshedLinkRoot)).toBe(false);
+    expect(orderSidebarConnectionUtilitiesForDisplay([connectionNode])[0].children?.map((node) => node.type)).toEqual(["schema", "oracle-db-links", "database-job-admin", "user-admin"]);
   });
 
   it("omits oracle-db-links when show_database_links is configured as false", async () => {

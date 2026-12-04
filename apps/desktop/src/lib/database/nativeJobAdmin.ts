@@ -309,6 +309,9 @@ export function nativeJobAdminEngine(connection?: JdbcDialectConnection): Native
     return connection.database_info.compatibilityMode?.toLowerCase() === "oracle" ? "oceanbase-oracle" : undefined;
   }
   const type = effectiveDatabaseTypeForConnection(connection);
+  // GaussDB/openGauss expose scheduled jobs through pg_job; browsing reuses
+  // the legacy (job id) shape, while mutations stay disabled.
+  if (type === "gaussdb" || type === "opengauss") return "gaussdb";
   return type === "oracle" || type === "oceanbase-oracle" || type === "dameng" ? type : undefined;
 }
 
@@ -317,6 +320,7 @@ export function nativeJobAdminSupported(connection?: JdbcDialectConnection): boo
 }
 
 export function nativeJobAdminKinds(engine: NativeJobEngine): NativeJobKind[] {
+  if (engine === "gaussdb") return ["legacy"];
   return engine === "dameng" ? ["dameng-native", "scheduler", "legacy"] : ["scheduler", "legacy"];
 }
 

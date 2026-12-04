@@ -20,6 +20,7 @@ import { Dialog, DialogHeader, DialogTitle, DialogScrollContent, DialogContent, 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Database, Table, Columns, Loader2, Save, Upload, Settings, ChevronRight, X, AlertCircle, ArrowUp, ArrowDown, Minimize2 } from "@lucide/vue";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
@@ -1047,9 +1048,12 @@ async function onFileSelected(event: Event) {
             <div class="flex items-center justify-between px-3 py-2 border-b bg-muted/10">
               <div class="flex items-center gap-2">
                 <span class="text-xs text-muted-foreground">{{ t("dataGenerate.target") }}:</span>
-                <select v-if="generatedResults.length > 1" v-model="previewTableIndex" class="h-7 rounded border bg-background px-2 text-xs">
-                  <option v-for="(r, i) in generatedResults" :key="i" :value="i">{{ r.tableName }}</option>
-                </select>
+                <Select v-if="generatedResults.length > 1" v-model="previewTableIndex">
+                  <SelectTrigger size="sm" class="text-xs" :aria-label="t('dataGenerate.target')"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="(r, i) in generatedResults" :key="i" :value="i">{{ r.tableName }}</SelectItem>
+                  </SelectContent>
+                </Select>
                 <span v-else class="text-sm font-medium">{{ generatedResults[0].tableName }}</span>
                 <span class="text-xs text-muted-foreground">{{ t("dataGenerate.previewRowCount", { count: currentPreview.targetRowCount }) }}</span>
               </div>

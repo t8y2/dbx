@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vAppTooltip } from "@/directives/app-tooltip";
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
@@ -24,7 +25,7 @@ const sqlPopoverOpen = ref(false);
   <div class="flex shrink-0 items-center justify-between gap-2 border-t px-2 py-1">
     <Popover v-if="generatedJoinSql.trim()" v-model:open="sqlPopoverOpen">
       <PopoverTrigger as-child>
-        <Button variant="ghost" size="sm" class="h-6 shrink-0 gap-1.5 px-2 text-[11px]" :title="t('diagram.relationalSqlQuery')">
+        <Button variant="ghost" size="sm" class="h-6 shrink-0 gap-1.5 px-2 text-[11px]" v-app-tooltip="t('diagram.relationalSqlQuery')">
           <Braces class="h-3.5 w-3.5" />
           {{ t("diagram.relationalSqlQuery") }}
         </Button>

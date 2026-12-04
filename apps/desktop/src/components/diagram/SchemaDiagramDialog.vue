@@ -4,6 +4,7 @@ const diagramNamespaceSnapshots = new Map<string, { databases: string[]; schemas
 </script>
 
 <script setup lang="ts">
+import { vAppTooltip } from "@/directives/app-tooltip";
 import { computed, markRaw, nextTick, onMounted, onUnmounted, provide, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -2627,7 +2628,7 @@ onUnmounted(() => {
                   :key="attribute.id"
                   class="absolute flex items-center justify-center rounded-full border border-green-600/55 bg-green-100/80 px-3 text-center text-xs text-green-950 shadow-sm dark:bg-green-950/35 dark:text-green-100"
                   :class="attribute.primaryKey ? 'font-semibold underline underline-offset-2' : ''"
-                  :title="`${attribute.tableName}.${attribute.columnName}: ${attribute.dataType}`"
+                  v-app-tooltip="`${attribute.tableName}.${attribute.columnName}: ${attribute.dataType}`"
                   :style="{ width: `${attribute.width}px`, height: `${attribute.height}px`, transform: `translate(${attribute.x}px, ${attribute.y}px)` }"
                 >
                   <span class="truncate">{{ attribute.label }}</span>
@@ -2637,7 +2638,7 @@ onUnmounted(() => {
                   :key="relationship.id"
                   class="absolute flex items-center justify-center text-center text-xs font-medium text-red-950 dark:text-red-100"
                   :style="{ width: `${relationship.width}px`, height: `${relationship.height}px`, transform: `translate(${relationship.x}px, ${relationship.y}px)` }"
-                  :title="`${relationship.sourceTable} -> ${relationship.targetTable}`"
+                  v-app-tooltip="`${relationship.sourceTable} -> ${relationship.targetTable}`"
                 >
                   <div class="absolute inset-0 border border-red-500/70 bg-red-100/80 dark:bg-red-950/35" style="clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%)" />
                   <span class="relative max-w-[70px] truncate">{{ relationship.label }}</span>
@@ -2762,7 +2763,7 @@ onUnmounted(() => {
                     <div v-if="customRelationships.length > 0" class="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
                       <Badge v-for="relationship in customRelationships" :key="relationship.id" variant="secondary" class="gap-1 pr-1">
                         <span class="max-w-48 truncate text-[10px]"> {{ relationship.sourceTable }}.{{ relationship.sourceColumn }} {{ relationship.sourceCardinality }}:{{ relationship.targetCardinality }} {{ relationship.targetTable }}.{{ relationship.targetColumn }} </span>
-                        <button type="button" class="rounded-sm p-0.5 hover:bg-background/80" :title="t('diagram.removeRelationship')" @click="removeCustomRelationship(relationship.id)">
+                        <button type="button" class="rounded-sm p-0.5 hover:bg-background/80" v-app-tooltip="t('diagram.removeRelationship')" @click="removeCustomRelationship(relationship.id)">
                           <Trash2 class="h-3 w-3" />
                         </button>
                       </Badge>

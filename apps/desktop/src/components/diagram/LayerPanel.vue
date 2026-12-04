@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vAppTooltip } from "@/directives/app-tooltip";
 import { ref, reactive, computed, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { Plus, Trash2, Eye, EyeOff, ChevronDown, ChevronRight, Edit3, Check, X, CheckSquare, Square, Lock, Unlock } from "@lucide/vue";
@@ -329,7 +330,7 @@ function getLayerColor(layerId: string): string {
   <div class="flex flex-col h-full max-h-full min-h-0 bg-background border-r border-border">
     <div class="flex items-center justify-between px-3 py-2 border-b border-border shrink-0">
       <h3 class="text-sm font-semibold text-foreground">Layers</h3>
-      <button type="button" class="p-1.5 rounded-md hover:bg-muted transition-colors" title="Add Layer" @click="handleAddLayer">
+      <button type="button" class="p-1.5 rounded-md hover:bg-muted transition-colors" v-app-tooltip="'Add Layer'" @click="handleAddLayer">
         <Plus class="h-4 w-4 text-foreground" />
       </button>
     </div>
@@ -344,7 +345,7 @@ function getLayerColor(layerId: string): string {
             <ChevronRight v-else class="h-3.5 w-3.5 text-muted-foreground" />
           </button>
 
-          <label class="relative w-3 h-3 rounded-full shrink-0 cursor-pointer ring-1 ring-border" :title="t('diagram.layerColor')" @click.stop>
+          <label class="relative w-3 h-3 rounded-full shrink-0 cursor-pointer ring-1 ring-border" v-app-tooltip="t('diagram.layerColor')" @click.stop>
             <span class="absolute inset-0 rounded-full" :style="{ backgroundColor: layer.color }" />
             <input type="color" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" :value="layer.color" :aria-label="t('diagram.layerColor')" @input="handleLayerColorChange(layer.id, $event)" />
           </label>
@@ -364,15 +365,15 @@ function getLayerColor(layerId: string): string {
             <button type="button" class="p-0.5 rounded hover:bg-muted transition-colors opacity-0 hover:opacity-100" @click.stop="startRename(layer.id)">
               <Edit3 class="h-3 w-3 text-muted-foreground" />
             </button>
-            <button type="button" class="p-0.5 rounded hover:bg-muted transition-colors" @click.stop="handleToggleLayoutLock(layer.id)" :title="isLayerLocked(layer) ? t('diagram.layerUnlock') : t('diagram.layerLock')">
+            <button type="button" class="p-0.5 rounded hover:bg-muted transition-colors" @click.stop="handleToggleLayoutLock(layer.id)" v-app-tooltip="isLayerLocked(layer) ? t('diagram.layerUnlock') : t('diagram.layerLock')">
               <Lock v-if="isLayerLocked(layer)" class="h-3 w-3 text-muted-foreground" />
               <Unlock v-else class="h-3 w-3 text-muted-foreground" />
             </button>
-            <button type="button" class="p-0.5 rounded hover:bg-muted transition-colors" @click.stop="handleToggleVisibility(layer.id)" :title="layer.visible ? t('diagram.hideLayer') : t('diagram.showLayer')">
+            <button type="button" class="p-0.5 rounded hover:bg-muted transition-colors" @click.stop="handleToggleVisibility(layer.id)" v-app-tooltip="layer.visible ? t('diagram.hideLayer') : t('diagram.showLayer')">
               <Eye v-if="layer.visible" class="h-3 w-3 text-muted-foreground" />
               <EyeOff v-else class="h-3 w-3 text-muted-foreground/50" />
             </button>
-            <button type="button" class="p-0.5 rounded hover:bg-muted transition-colors" @click.stop="handleRemoveLayer(layer.id)" :title="t('diagram.deleteLayer')">
+            <button type="button" class="p-0.5 rounded hover:bg-muted transition-colors" @click.stop="handleRemoveLayer(layer.id)" v-app-tooltip="t('diagram.deleteLayer')">
               <Trash2 class="h-3 w-3 text-red-500" />
             </button>
           </template>
@@ -381,11 +382,11 @@ function getLayerColor(layerId: string): string {
         <div v-if="!layer.collapsed" class="px-2 pb-2">
           <div class="space-y-0.5">
             <div v-for="table in getLayerTables(layer.id)" :key="tableKey(table)" class="flex items-center gap-1 px-2 py-1 rounded text-xs bg-muted/50">
-              <span class="flex-1 min-w-0 truncate" :title="tableKey(table)">{{ tableKey(table) }}</span>
-              <button type="button" class="p-0.5 rounded hover:bg-background transition-colors" @click.stop="handleRemoveTable(layer.id, tableKey(table))" :title="t('diagram.removeFromLayer')">
+              <span class="flex-1 min-w-0 truncate" v-app-tooltip="tableKey(table)">{{ tableKey(table) }}</span>
+              <button type="button" class="p-0.5 rounded hover:bg-background transition-colors" @click.stop="handleRemoveTable(layer.id, tableKey(table))" v-app-tooltip="t('diagram.removeFromLayer')">
                 <X class="h-3 w-3 text-muted-foreground" />
               </button>
-              <button type="button" class="p-0.5 rounded hover:bg-background transition-colors" @click.stop="handleDeleteTable(tableKey(table))" :title="t('diagram.deleteLiveTable')">
+              <button type="button" class="p-0.5 rounded hover:bg-background transition-colors" @click.stop="handleDeleteTable(tableKey(table))" v-app-tooltip="t('diagram.deleteLiveTable')">
                 <Trash2 class="h-3 w-3 text-red-500" />
               </button>
             </div>
@@ -417,7 +418,7 @@ function getLayerColor(layerId: string): string {
                 <div v-for="table in filteredAvailableTables" :key="tableKey(table)" class="flex items-center gap-1.5 px-2 py-1 text-xs hover:bg-muted/50 cursor-pointer" @click.stop="toggleSelectedTable(layer.id, tableKey(table))">
                   <CheckSquare v-if="isTableSelected(layer.id, tableKey(table))" class="h-3 w-3 text-primary shrink-0" />
                   <Square v-else class="h-3 w-3 text-muted-foreground shrink-0" />
-                  <span class="flex-1 min-w-0 truncate" :title="tableKey(table)">{{ tableKey(table) }}</span>
+                  <span class="flex-1 min-w-0 truncate" v-app-tooltip="tableKey(table)">{{ tableKey(table) }}</span>
                 </div>
                 <div v-if="filteredAvailableTables.length === 0" class="px-2 py-2 text-[10px] text-muted-foreground text-center">
                   {{ t("diagram.noMatchingTables") }}
@@ -442,7 +443,7 @@ function getLayerColor(layerId: string): string {
                       <Square v-else class="h-3 w-3 text-muted-foreground" />
                       <div class="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full border border-background" :style="{ backgroundColor: getLayerColor(findLayerForTable(table, layer.id)?.id || '') }" />
                     </div>
-                    <span class="flex-1 min-w-0 truncate opacity-70" :title="tableKey(table)">{{ tableKey(table) }}</span>
+                    <span class="flex-1 min-w-0 truncate opacity-70" v-app-tooltip="tableKey(table)">{{ tableKey(table) }}</span>
                     <span class="text-[9px] px-1 py-0.5 rounded bg-muted-foreground/10 text-muted-foreground shrink-0">
                       {{ getOtherLayerForTable(table, layer.id) }}
                     </span>

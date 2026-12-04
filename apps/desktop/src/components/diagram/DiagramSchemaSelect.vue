@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vAppTooltip } from "@/directives/app-tooltip";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -81,7 +82,7 @@ function clearAll() {
 <template>
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
-      <Button variant="outline" size="sm" role="combobox" :aria-expanded="open" :disabled="disabled || !schemas.length || loading" class="h-8 w-full min-w-0 justify-between gap-1.5 px-2.5 text-xs font-normal" :title="triggerLabel">
+      <Button variant="outline" size="sm" role="combobox" :aria-expanded="open" :disabled="disabled || !schemas.length || loading" class="h-8 w-full min-w-0 justify-between gap-1.5 px-2.5 text-xs font-normal" v-app-tooltip="triggerLabel">
         <div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
           <Loader2 v-if="loading" class="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
           <Database v-else-if="isAllSelected" class="h-3.5 w-3.5 shrink-0 text-primary" />
@@ -129,10 +130,10 @@ function clearAll() {
           <div class="flex min-w-0 items-center gap-2">
             <CheckSquare v-if="selectedSet.has(name)" class="h-3.5 w-3.5 shrink-0 text-primary" />
             <Square v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span class="truncate font-mono text-[11px]" :title="name">{{ name }}</span>
+            <span class="truncate font-mono text-[11px]" v-app-tooltip="name">{{ name }}</span>
           </div>
 
-          <button type="button" class="opacity-0 group-hover:opacity-100 text-[10px] text-primary/80 hover:text-primary px-1 py-0.5 rounded hover:bg-primary/10 transition-opacity" :title="t('diagram.onlyThisSchema')" @click="selectOnly(name, $event)">
+          <button type="button" class="opacity-0 group-hover:opacity-100 text-[10px] text-primary/80 hover:text-primary px-1 py-0.5 rounded hover:bg-primary/10 transition-opacity" v-app-tooltip="t('diagram.onlyThisSchema')" @click="selectOnly(name, $event)">
             {{ t("diagram.onlyThisSchema") }}
           </button>
         </div>

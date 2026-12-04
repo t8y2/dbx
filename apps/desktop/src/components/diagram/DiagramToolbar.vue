@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vAppTooltip } from "@/directives/app-tooltip";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
@@ -76,12 +77,12 @@ function connectionIconType(id: string) {
   <div class="flex items-center gap-2 border-b px-3 py-2 shrink-0 overflow-x-auto">
     <Popover>
       <PopoverTrigger as-child>
-        <Button variant="outline" size="sm" class="h-auto min-h-9 min-w-0 max-w-48 shrink-0 justify-start gap-1.5 px-1.5 py-1 text-[11px]" :title="databasePickerTitle" :aria-label="databasePickerTitle">
+        <Button variant="outline" size="sm" class="h-auto min-h-9 min-w-0 max-w-48 shrink-0 justify-start gap-1.5 px-1.5 py-1 text-[11px]" v-app-tooltip="databasePickerTitle" :aria-label="databasePickerTitle">
           <DatabaseIcon v-if="connectionId" :db-type="connectionIconType(connectionId)" class="h-3 w-3 shrink-0" />
           <Database v-else class="h-3 w-3 shrink-0 text-muted-foreground" />
           <span class="flex min-w-0 flex-1 flex-col items-start leading-tight text-left">
             <span class="w-full truncate">{{ databasePickerLabel }}</span>
-            <span class="w-full truncate text-[10px] text-muted-foreground" :title="schemaPickerLabel">{{ schemaPickerLabel }}</span>
+            <span class="w-full truncate text-[10px] text-muted-foreground" v-app-tooltip="schemaPickerLabel">{{ schemaPickerLabel }}</span>
           </span>
           <ChevronDown class="h-3 w-3 shrink-0 text-muted-foreground" />
         </Button>
@@ -138,7 +139,7 @@ function connectionIconType(id: string) {
 
     <DropdownMenu>
       <DropdownMenuTrigger as-child>
-        <Button variant="outline" size="sm" class="h-8 shrink-0 gap-1.5 px-2 text-xs" :title="t('diagram.display')" :aria-label="t('diagram.display')">
+        <Button variant="outline" size="sm" class="h-8 shrink-0 gap-1.5 px-2 text-xs" v-app-tooltip="t('diagram.display')" :aria-label="t('diagram.display')">
           <Table2 v-if="diagramMode === 'table'" class="h-3.5 w-3.5" />
           <Network v-else class="h-3.5 w-3.5" />
           <span>{{ t("diagram.display") }}</span>
@@ -164,22 +165,22 @@ function connectionIconType(id: string) {
       <Plus class="mr-1 h-3.5 w-3.5" />
       {{ t("diagram.addTables") }}
     </Button>
-    <Button variant="outline" size="sm" class="h-8 px-2 text-xs" :disabled="!diagramReady || canCreateTable === false" :title="canCreateTable === false ? t('diagram.createTableNotSupported') : t('diagram.createTable')" @click="emit('create-table')">
+    <Button variant="outline" size="sm" class="h-8 px-2 text-xs" :disabled="!diagramReady || canCreateTable === false" v-app-tooltip="canCreateTable === false ? t('diagram.createTableNotSupported') : t('diagram.createTable')" @click="emit('create-table')">
       <Plus class="mr-1 h-3.5 w-3.5" />
       {{ t("diagram.createTable") }}
     </Button>
 
-    <Button variant="outline" size="sm" class="h-8 px-2 text-xs" :disabled="tablesCount === 0" :title="t('diagram.modelRelationships')" :class="showMatchPanel ? 'bg-primary/10 border-primary text-primary' : ''" @click="emit('toggle-match-panel')">
+    <Button variant="outline" size="sm" class="h-8 px-2 text-xs" :disabled="tablesCount === 0" v-app-tooltip="t('diagram.modelRelationships')" :class="showMatchPanel ? 'bg-primary/10 border-primary text-primary' : ''" @click="emit('toggle-match-panel')">
       <Link2 class="mr-1 h-3.5 w-3.5" />
       {{ t("diagram.modelRelationships") }}
     </Button>
 
-    <Button v-if="diagramMode === 'table'" variant="outline" size="sm" class="h-8 px-2 text-xs" :disabled="!diagramReady" :title="t('diagram.layers')" :class="showLayersPanel ? 'bg-primary/10 border-primary text-primary' : ''" @click="emit('toggle-layers-panel')">
+    <Button v-if="diagramMode === 'table'" variant="outline" size="sm" class="h-8 px-2 text-xs" :disabled="!diagramReady" v-app-tooltip="t('diagram.layers')" :class="showLayersPanel ? 'bg-primary/10 border-primary text-primary' : ''" @click="emit('toggle-layers-panel')">
       <Layers class="mr-1 h-3.5 w-3.5" />
       {{ t("diagram.layers") }}
     </Button>
 
-    <Button variant="outline" size="sm" class="h-8 px-2 text-xs" :disabled="tablesCount === 0" :title="t('diagram.autoLayout')" @click="emit('auto-layout')">
+    <Button variant="outline" size="sm" class="h-8 px-2 text-xs" :disabled="tablesCount === 0" v-app-tooltip="t('diagram.autoLayout')" @click="emit('auto-layout')">
       <LayoutGrid class="mr-1 h-3.5 w-3.5" />
       {{ t("diagram.autoLayout") }}
     </Button>

@@ -4541,9 +4541,9 @@ export default withEnglishFallback({
     hualongDescription: "🐉 Relay de modelos com fonte oficial para desenvolvedores de IA intensivos! Série Codex/Claude 100% oficial, faturamento por token verificável, contratos e notas fiscais. \n🎉Cadastre-se com o código promocional DBX&HUALONG e ganhe US$ 2 de crédito!",
     x6aiSponsored: "cupom de 20%",
     x6aiDescription:
-      "O x6.ai conecta Claude, GPT, Gemini, Grok e mais de 100 modelos populares, incluindo os principais modelos chineses, com uma única chave, com taxa de acerto de cache garantida de pelo menos 91%. O cliente baixa e entra com um clique, sem configuração; a assinatura começa em US$ 5/mês e aceita Alipay, Visa e Mastercard.\n🎁 Cadastre-se por este link e ganhe cupons de 20% e 10% de desconto.",
-    astraflowDescription: "O AstraFlow da UCloud oferece acesso a mais de 200 modelos populares de IA com uma única chave de API e é compatível com a API da OpenAI.\n🎁 ¥50 de crédito grátis, [resgate agora](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "¥50 de crédito grátis",
+      'O x6.ai conecta Claude, GPT, Gemini, Grok e mais de 100 modelos populares, incluindo os principais modelos chineses, com uma única chave, com taxa de acerto de cache garantida de pelo menos 91%. O cliente baixa e entra com um clique, sem configuração; a assinatura começa em US$ 5/mês e aceita Alipay, Visa e Mastercard.\n🎁 Cadastre-se por este link e ganhe cupons de 20% e 10% de desconto. Envie "dbx" por mensagem privada ao atendimento para resgatar US$ 1.',
+    astraflowDescription: "O AstraFlow da UCloud oferece acesso a mais de 200 modelos populares de IA com uma única chave de API e é compatível com a API da OpenAI.\n🎁 ¥25 de crédito grátis, [resgate agora](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "¥25 de crédito grátis",
     packyapiSponsored: "$1 de crédito grátis",
     packyapiDescription:
       "⚡ O PackyCode é um relay de API estável para os principais modelos de IA: um endpoint, uma chave, failover automático e rotas rápidas dedicadas para Codex e Claude Code.\n🎁 Novos usuários recebem $1 de crédito grátis e desconto na primeira recarga; pague em RMB 1:1 sem taxas de câmbio, com descontos em grupo de até 80%.",
@@ -5686,6 +5686,9 @@ export default withEnglishFallback({
     loadFailed: "Falha ao carregar bancos de dados: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "Aplicar a outros bancos de dados visíveis",
+    applyToOtherDatabasesHint: "Substitui os filtros dos bancos de dados visíveis nesta conexão que contêm algum esquema selecionado.",
+    batchSaveFailed: "Não foi possível aplicar os filtros de esquema: {message}",
     title: "Filtro de Schema",
     detailLabel: "Schemas visíveis",
     detailActionLabel: 'Configurar schemas visíveis para "{connection}"',
@@ -14368,6 +14371,8 @@ export default withEnglishFallback({
     enter: "Entrar no DBX",
     deleteBackup: "Excluir backup",
     exportDiagnostic: "Exportar diagnóstico",
+    copyAgentPrompt: "Copiar prompt para agente de IA",
+    agentPromptCopied: "Copiado. Cole em um agente de IA local (Claude Code, Codex…) para um diagnóstico somente leitura.",
     openDataDir: "Abrir diretório de dados",
     exit: "Sair do DBX",
     confirmDelete: "Excluir o backup da migração?",
@@ -14382,6 +14387,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Verifique as permissões do diretório e tente novamente.",
       genericAdvice: "Resolva o problema e tente novamente.",
       keyProviderAdvice: "Verifique se o DBX consegue acessar seu armazenamento de credenciais. Se continuar falhando, configure DBX_SECRET_KEY_FILE. Não exclua a chave DBX existente.",
+      macKeychainAdvice:
+        "macOS: feche o DBX, execute `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` no Terminal e permita o acesso ao Chaveiro. Se exibir uma chave de 43 caracteres, salve-a em ~/Library/Application Support/dbx/secret.key (permissão 600) e tente novamente. Se exibir um erro, exporte o diagnóstico e relate no GitHub. Nunca exclua o item do Chaveiro.",
       backupAdvice: "Verifique as permissões de gravação e o espaço disponível.",
       jsonAdvice: "Corrija o arquivo indicado e tente novamente.",
       verifyAdvice: "Mantenha o backup até a verificação ser concluída.",

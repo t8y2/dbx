@@ -4335,9 +4335,9 @@ export default withEnglishFallback({
     hualongDescription: "🐉 헤비 AI 개발자를 위한 공식 직결 릴레이! Codex/Claude 시리즈 100% 공식 소스, 토큰 단위 명세 검증, 기업 계약 및 인보이스 지원. \n🎉프로모 코드 DBX&HUALONG 로 가입하면 $2 크레딧 증정!",
     x6aiSponsored: "20% 할인 쿠폰",
     x6aiDescription:
-      "x6.ai는 하나의 키로 Claude, GPT, Gemini, Grok 및 중국 주요 모델 등 100개 이상의 모델에 연결되며 캐시 적중률을 최소 91% 보장합니다. 클라이언트는 한 번의 클릭으로 다운로드 및 로그인되고 별도 설정이 필요 없으며, 멤버십은 월 $5부터 시작합니다. Alipay, Visa, Mastercard를 지원합니다.\n🎁 전용 링크로 가입하면 20% 할인 및 10% 할인 쿠폰을 드립니다.",
-    astraflowDescription: "UCloud의 AstraFlow는 하나의 API 키로 200개 이상의 주요 AI 모델을 이용할 수 있는 OpenAI API 호환 플랫폼입니다.\n🎁 50위안 무료 크레딧, [지금 받기](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "50위안 무료 크레딧",
+      'x6.ai는 하나의 키로 Claude, GPT, Gemini, Grok 및 중국 주요 모델 등 100개 이상의 모델에 연결되며 캐시 적중률을 최소 91% 보장합니다. 클라이언트는 한 번의 클릭으로 다운로드 및 로그인되고 별도 설정이 필요 없으며, 멤버십은 월 $5부터 시작합니다. Alipay, Visa, Mastercard를 지원합니다.\n🎁 전용 링크로 가입하면 20% 할인 및 10% 할인 쿠폰을 드립니다. 고객센터에 "dbx"라고 DM을 보내 1달러를 받으세요.',
+    astraflowDescription: "UCloud의 AstraFlow는 하나의 API 키로 200개 이상의 주요 AI 모델을 이용할 수 있는 OpenAI API 호환 플랫폼입니다.\n🎁 25위안 무료 크레딧, [지금 받기](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "25위안 무료 크레딧",
     packyapiSponsored: "$1 무료 크레딧",
     packyapiDescription:
       "⚡ PackyCode는 주요 AI 모델을 중계하는 안정적인 API 서비스입니다. 단일 엔드포인트와 단일 키, 자동 페일오버, Codex/Claude Code 전용 고속 라우트를 제공합니다.\n🎁 신규 사용자에게는 $1 무료 크레딧과 첫 충전 할인이 제공되며, 위안화 1:1 충전에 환전 수수료가 없고 그룹 할인은 최대 80%까지입니다.",
@@ -5428,6 +5428,9 @@ export default withEnglishFallback({
     loadFailed: "데이터베이스를 불러오는 데 실패했습니다: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "다른 표시 데이터베이스에도 적용",
+    applyToOtherDatabasesHint: "이 연결의 표시 데이터베이스 중 선택한 스키마가 있는 데이터베이스의 필터를 바꿉니다.",
+    batchSaveFailed: "스키마 필터를 적용할 수 없습니다: {message}",
     title: "스키마 필터",
     detailLabel: "표시할 스키마",
     detailActionLabel: '"{connection}"의 표시할 스키마 구성',
@@ -13405,6 +13408,8 @@ export default withEnglishFallback({
     enter: "DBX 시작",
     deleteBackup: "백업 삭제",
     exportDiagnostic: "진단 정보 내보내기",
+    copyAgentPrompt: "AI 에이전트용 프롬프트 복사",
+    agentPromptCopied: "복사했습니다. 로컬 AI 에이전트(Claude Code, Codex 등)에 붙여넣으면 읽기 전용으로 진단합니다.",
     openDataDir: "데이터 디렉터리 열기",
     exit: "DBX 종료",
     confirmDelete: "마이그레이션 백업을 삭제할까요?",
@@ -13419,6 +13424,8 @@ export default withEnglishFallback({
       cleanupAdvice: "백업 디렉터리 권한을 확인한 후 다시 시도하세요.",
       genericAdvice: "문제를 해결한 후 다시 시도하세요.",
       keyProviderAdvice: "DBX가 자격 증명 저장소에 접근할 수 있는지 확인하세요. 계속 실패하면 DBX_SECRET_KEY_FILE을 설정하세요. 기존 DBX 키 항목을 삭제하지 마세요.",
+      macKeychainAdvice:
+        "macOS: DBX를 종료하고 터미널에서 `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` 를 실행한 뒤 키체인 접근을 허용하세요. 43자 키가 출력되면 ~/Library/Application Support/dbx/secret.key(권한 600)에 저장하고 다시 시도하세요. 오류가 출력되면 진단 정보를 내보내 GitHub에 보고하세요. 키체인 항목은 절대 삭제하지 마세요.",
       backupAdvice: "데이터 디렉터리의 쓰기 권한과 여유 공간을 확인하세요.",
       jsonAdvice: "표시된 파일을 수정한 후 다시 시도하세요.",
       verifyAdvice: "확인이 성공할 때까지 백업을 보관하세요.",

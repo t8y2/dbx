@@ -3321,9 +3321,9 @@ export default withEnglishFallback({
     hualongDescription: "🐉 Yoğun yapay zekâ geliştiricileri için resmî kaynak aktarıcı! Codex/Claude serisi %100 resmî kaynak, doğrulanabilir belirteç düzeyinde fatura, kurumsal sözleşme ve fatura. \n🎉DBX&HUALONG promosyon koduyla kayıt olun, 2$ kredi kazanın!",
     x6aiSponsored: "%20 indirim",
     x6aiDescription:
-      "x6.ai, Claude, GPT, Gemini, Grok ve Çin'in önde gelen modelleri dahil 100'den fazla modeli tek bir anahtarla bağlar; önbellek isabet oranı en az %91 olarak garanti edilir. İstemci tek tıkla indirilip giriş yapılır, yapılandırma gerekmez; üyelik ayda 5 $'dan başlar ve Alipay, Visa, Mastercard desteklenir.\n🎁 Bu bağlantıdan kaydolun, %20 ve %10 indirim kuponu kazanın.",
-    astraflowDescription: "UCloud'un AstraFlow platformu, tek bir API anahtarıyla 200'den fazla popüler yapay zekâ modeline erişim sağlar ve OpenAI API ile uyumludur.\n🎁 ¥50 ücretsiz kredi, [hemen alın](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "¥50 ücretsiz kredi",
+      "x6.ai, Claude, GPT, Gemini, Grok ve Çin'in önde gelen modelleri dahil 100'den fazla modeli tek bir anahtarla bağlar; önbellek isabet oranı en az %91 olarak garanti edilir. İstemci tek tıkla indirilip giriş yapılır, yapılandırma gerekmez; üyelik ayda 5 $'dan başlar ve Alipay, Visa, Mastercard desteklenir.\n🎁 Bu bağlantıdan kaydolun, %20 ve %10 indirim kuponu kazanın. Müşteri hizmetlerine özel mesajla \"dbx\" yazın ve 1 $ alın.",
+    astraflowDescription: "UCloud'un AstraFlow platformu, tek bir API anahtarıyla 200'den fazla popüler yapay zekâ modeline erişim sağlar ve OpenAI API ile uyumludur.\n🎁 ¥25 ücretsiz kredi, [hemen alın](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "¥25 ücretsiz kredi",
     packyapiSponsored: "1 $ ücretsiz kredi",
     packyapiDescription:
       "⚡ PackyCode, önde gelen yapay zekâ modelleri için kararlı bir API aktarım hizmetidir: tek uç nokta, tek anahtar, otomatik yük devretme ve Codex/Claude Code'a özel hızlı rotalar.\n🎁 Yeni kullanıcılara 1 $ ücretsiz kredi ve ilk yükleme indirimi; RMB ile 1:1 ödeme, ek kur ücreti yok, grup indirimleri %80'e kadar.",
@@ -11714,6 +11714,8 @@ export default withEnglishFallback({
     enter: "DBX'e gir",
     deleteBackup: "Yedeği sil",
     exportDiagnostic: "Tanılamayı dışa aktar",
+    copyAgentPrompt: "Yapay zekâ ajanı için istemi kopyala",
+    agentPromptCopied: "Kopyalandı. Salt okunur tanı için yerel bir yapay zekâ ajanına (Claude Code, Codex…) yapıştırın.",
     openDataDir: "Veri dizinini aç",
     exit: "DBX'ten çık",
     confirmDelete: "Taşıma yedeği silinsin mi?",
@@ -11728,6 +11730,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Yedek dizini izinlerini kontrol edip yeniden deneyin.",
       genericAdvice: "Sorunu düzeltip yeniden deneyin.",
       keyProviderAdvice: "DBX'in kimlik bilgileri deposuna erişebildiğini kontrol edin. Sorun sürerse DBX_SECRET_KEY_FILE yapılandırın. Mevcut DBX anahtarını silmeyin.",
+      macKeychainAdvice:
+        "macOS: DBX'i kapatın, Terminal'de `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` komutunu çalıştırın ve Anahtar Zinciri erişimine izin verin. 43 karakterlik bir anahtar yazdırırsa ~/Library/Application Support/dbx/secret.key dosyasına (izin 600) kaydedip yeniden deneyin. Hata verirse tanılamayı dışa aktarıp GitHub'da bildirin. Anahtar Zinciri öğesini asla silmeyin.",
       backupAdvice: "Veri dizininin yazılabilir olduğunu ve yeterli alan bulunduğunu kontrol edin.",
       jsonAdvice: "Belirtilen dosyayı düzeltip yeniden deneyin.",
       verifyAdvice: "Doğrulama başarılı olana kadar yedeği saklayın.",

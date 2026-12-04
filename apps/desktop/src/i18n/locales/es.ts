@@ -4542,9 +4542,9 @@ export default withEnglishFallback({
     hualongDescription: "🐉 ¡Relay de modelos con fuente oficial para desarrolladores de IA intensivos! Serie Codex/Claude 100% oficial, facturación por token verificable, contratos y facturas. \n🎉¡Regístrate con el código promocional DBX&HUALONG y obtén 2 $ de crédito!",
     x6aiSponsored: "cupón 20 %",
     x6aiDescription:
-      "x6.ai conecta Claude, GPT, Gemini, Grok y más de 100 modelos populares, incluidos los principales modelos chinos, con una sola clave, con una tasa de acierto de caché garantizada de al menos el 91%. El cliente se descarga e inicia sesión con un clic sin configuración; la membresía cuesta desde $5/mes y acepta Alipay, Visa y Mastercard.\n🎁 Regístrate con este enlace y obtén cupones de 20% y 10% de descuento.",
-    astraflowDescription: "AstraFlow de UCloud ofrece acceso a más de 200 modelos de IA populares con una sola clave API y es compatible con la API de OpenAI.\n🎁 ¥50 de crédito gratis, [reclámalo ahora](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "¥50 de crédito gratis",
+      'x6.ai conecta Claude, GPT, Gemini, Grok y más de 100 modelos populares, incluidos los principales modelos chinos, con una sola clave, con una tasa de acierto de caché garantizada de al menos el 91%. El cliente se descarga e inicia sesión con un clic sin configuración; la membresía cuesta desde $5/mes y acepta Alipay, Visa y Mastercard.\n🎁 Regístrate con este enlace y obtén cupones de 20% y 10% de descuento. Envía "dbx" por mensaje privado a atención al cliente para reclamar 1 USD.',
+    astraflowDescription: "AstraFlow de UCloud ofrece acceso a más de 200 modelos de IA populares con una sola clave API y es compatible con la API de OpenAI.\n🎁 ¥25 de crédito gratis, [reclámalo ahora](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "¥25 de crédito gratis",
     packyapiSponsored: "1 USD de crédito gratis",
     packyapiDescription:
       "⚡ PackyCode es un relay de API estable para los principales modelos de IA: un endpoint, una clave, conmutación por error automática y rutas rápidas dedicadas para Codex y Claude Code.\n🎁 Los nuevos usuarios reciben 1 USD de crédito gratis y un descuento en la primera recarga; paga en RMB al 1:1 sin recargos, con descuentos por grupo de hasta el 80%.",
@@ -5687,6 +5687,9 @@ export default withEnglishFallback({
     loadFailed: "No se pudieron cargar las bases de datos: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "Aplicar a otras bases de datos visibles",
+    applyToOtherDatabasesHint: "Reemplaza los filtros de las bases de datos visibles de esta conexión que contengan algún esquema seleccionado.",
+    batchSaveFailed: "No se pudieron aplicar los filtros de esquemas: {message}",
     title: "Filtro de Schema",
     detailLabel: "Schemas visibles",
     detailActionLabel: 'Configurar schemas visibles para "{connection}"',
@@ -14611,6 +14614,8 @@ export default withEnglishFallback({
     enter: "Entrar en DBX",
     deleteBackup: "Eliminar copia",
     exportDiagnostic: "Exportar diagnóstico",
+    copyAgentPrompt: "Copiar prompt para agente de IA",
+    agentPromptCopied: "Copiado. Pégalo en un agente de IA local (Claude Code, Codex…) para un diagnóstico de solo lectura.",
     openDataDir: "Abrir directorio de datos",
     exit: "Salir de DBX",
     confirmDelete: "¿Eliminar la copia de migración?",
@@ -14625,6 +14630,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Comprueba los permisos del directorio y vuelve a intentarlo.",
       genericAdvice: "Soluciona el problema y vuelve a intentarlo.",
       keyProviderAdvice: "Comprueba que DBX pueda acceder a su almacén de credenciales. Si sigue fallando, configura DBX_SECRET_KEY_FILE. No elimines la clave existente de DBX.",
+      macKeychainAdvice:
+        "macOS: cierra DBX, ejecuta `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` en Terminal y permite el acceso al llavero. Si muestra una clave de 43 caracteres, guárdala en ~/Library/Application Support/dbx/secret.key (permiso 600) y reinténtalo. Si muestra un error, exporta el diagnóstico e infórmalo en GitHub. No elimines nunca el elemento del llavero.",
       backupAdvice: "Comprueba que el directorio permite escribir y tiene espacio suficiente.",
       jsonAdvice: "Repara el archivo indicado y vuelve a intentarlo.",
       verifyAdvice: "Conserva la copia hasta que la verificación sea correcta.",

@@ -22,6 +22,7 @@ export interface MigrationPreflight {
   backupPath?: string | null;
   errorMessage?: string | null;
   errorCode?: string | null;
+  errorDetail?: string | null;
   dataDir?: string;
   backupDir?: string;
   keyFileConfigured?: boolean;

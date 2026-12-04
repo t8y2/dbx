@@ -4710,9 +4710,9 @@ export default withEnglishFallback({
     hualongDescription: "🐉 ヘビーなAI開発者のための公式直結リレー！Codex/Claudeシリーズは100%公式ソース、トークン単位の明細検証、法人契約・請求書対応。\n🎉プロモコード DBX&HUALONG で登録すると$2クレジット進呈！",
     x6aiSponsored: "20%オフクーポン",
     x6aiDescription:
-      "x6.ai は、1 つのキーで Claude、GPT、Gemini、Grok などの 100 以上のモデル（中国の主要モデルを含む）に接続でき、キャッシュヒット率は最低 91% を保証します。クライアントはワンクリックでダウンロード・ログインでき、設定は不要です。月額 $5 からで、Alipay、Visa、Mastercard に対応しています。\n🎁 専用リンクから登録すると、20% オフと 10% オフのクーポンがもらえます。",
-    astraflowDescription: "UCloud の AstraFlow は、1 つの API キーで 200 以上の主要 AI モデルを利用できる、OpenAI API 互換のプラットフォームです。\n🎁 50元無料クレジット、[今すぐ受け取る](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)！",
-    astraflowSponsored: "50元無料クレジット",
+      "x6.ai は、1 つのキーで Claude、GPT、Gemini、Grok などの 100 以上のモデル（中国の主要モデルを含む）に接続でき、キャッシュヒット率は最低 91% を保証します。クライアントはワンクリックでダウンロード・ログインでき、設定は不要です。月額 $5 からで、Alipay、Visa、Mastercard に対応しています。\n🎁 専用リンクから登録すると、20% オフと 10% オフのクーポンがもらえます。 カスタマーサービスに「dbx」とDMすると 1 ドル分を受け取れます。",
+    astraflowDescription: "UCloud の AstraFlow は、1 つの API キーで 200 以上の主要 AI モデルを利用できる、OpenAI API 互換のプラットフォームです。\n🎁 25元無料クレジット、[今すぐ受け取る](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)！",
+    astraflowSponsored: "25元無料クレジット",
     packyapiSponsored: "$1相当の無料クレジット",
     packyapiDescription:
       "⚡ PackyCode は主要 AI モデルを中継する安定的な API サービスです。単一エンドポイント・単一キー、自動フェイルオーバー、Codex / Claude Code 専用の高速ルートを提供します。\n🎁 新規ユーザーには $1 の無料クレジットと初回チャージ割引。人民元 1:1 チャージで為替手数料なし、グループ割引は最大 80% オフ。",
@@ -5855,6 +5855,9 @@ export default withEnglishFallback({
     loadFailed: "データベースの読み込みに失敗しました: {message}",
   },
   visibleSchemas: {
+    applyToOtherDatabases: "ほかの表示中のデータベースにも適用",
+    applyToOtherDatabasesHint: "この接続で、選択したスキーマを含む表示中のデータベースのフィルターを置き換えます。",
+    batchSaveFailed: "スキーマフィルターを適用できませんでした：{message}",
     title: "スキーマフィルター",
     detailLabel: "表示スキーマ",
     detailActionLabel: "「{connection}」の表示スキーマを設定",
@@ -14386,6 +14389,8 @@ export default withEnglishFallback({
     enter: "DBXを開始",
     deleteBackup: "バックアップを削除",
     exportDiagnostic: "機密情報を除いた診断情報をエクスポート",
+    copyAgentPrompt: "AI エージェント用プロンプトをコピー",
+    agentPromptCopied: "コピーしました。ローカルの AI エージェント（Claude Code、Codex など）に貼り付けると、読み取り専用で調査します。",
     openDataDir: "データディレクトリを開く",
     exit: "DBXを終了",
     confirmDelete: "移行バックアップを削除しますか？接続情報とパスワードはすでにこのデバイスに保存されているため、バックアップを削除しても失われません。ただし、このアップグレードのロールバックには使用できなくなります。",
@@ -14396,6 +14401,8 @@ export default withEnglishFallback({
       cleanupAdvice: "バックアップディレクトリの権限を確認して削除を再試行してください。移行済みデータは使用できます。",
       genericAdvice: "問題を解決してから再試行してください。元のデータは保持されています。",
       keyProviderAdvice: "DBX が資格情報ストアにアクセスできることを確認してください。それでも失敗する場合は DBX_SECRET_KEY_FILE を設定してください。既存の DBX 鍵を削除しないでください。",
+      macKeychainAdvice:
+        "macOS：DBX を終了し、ターミナルで `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` を実行してキーチェーンのアクセスを許可してください。43 文字のキーが表示されたら ~/Library/Application Support/dbx/secret.key（権限 600）に保存して再試行してください。エラーが表示された場合は診断をエクスポートして GitHub に報告してください。キーチェーンの項目は絶対に削除しないでください。",
       backupAdvice: "データディレクトリの書き込み権限と空き容量を確認してください。",
       jsonAdvice: "表示された旧形式のJSONファイルを修復してから移行を再試行してください。",
       verifyAdvice: "バックアップを保持したまま再試行してください。検証が成功するまで削除しないでください。",

@@ -85,7 +85,7 @@ const handleOffsetStyle = computed(() =>
           <span v-if="data.isMultiSchema && data.table.schema" class="truncate text-[10px] text-muted-foreground font-mono leading-none mb-0.5" v-app-tooltip="data.table.schema">
             {{ data.table.schema }}
           </span>
-          <span class="min-w-0 truncate text-sm font-medium leading-tight" v-app-tooltip="data.isMultiSchema &amp;&amp; data.table.schema ? `${data.table.schema}.${data.table.name}` : data.table.name">
+          <span class="min-w-0 truncate text-sm font-medium leading-tight" v-app-tooltip="data.isMultiSchema && data.table.schema ? `${data.table.schema}.${data.table.name}` : data.table.name">
             {{ truncateLabel(data.table.name, TABLE_NAME_MAX_CHARS) }}
           </span>
         </div>

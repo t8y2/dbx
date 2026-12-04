@@ -3,7 +3,7 @@ import { vAppTooltip } from "@/directives/app-tooltip";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ChevronDown, Layers, Link2, Network, Plus, Search, Table2, X, ZoomIn, ZoomOut, LayoutGrid } from "@lucide/vue";
+import { ChevronDown, Layers, Link2, Network, Plus, Search, Table2, X, LayoutGrid } from "@lucide/vue";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import DiagramDatabaseSelector from "./DiagramDatabaseSelector.vue";
 import type { ConnectionConfig } from "@/types/database";

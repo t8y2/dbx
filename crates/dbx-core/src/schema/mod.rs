@@ -2147,15 +2147,24 @@ fn should_query_oracle_columns_via_sql_first(db_type: &DatabaseType, client_sess
     *db_type == DatabaseType::Oracle && client_session_id.is_some_and(|session_id| !session_id.trim().is_empty())
 }
 
-fn oracle_object_statistics_sql(schema: &str) -> String {
-    oracle_object_statistics_owner_segments_sql(schema, "ALL_SEGMENTS")
+fn object_statistics_owner_filter(schema: &str, exact_identity: bool) -> String {
+    if exact_identity && !schema.is_empty() {
+        sql_string(schema)
+    } else {
+        oracle_owner_filter(schema)
+    }
 }
 
-fn oracle_object_statistics_dba_segments_sql(schema: &str) -> String {
-    oracle_object_statistics_owner_segments_sql(schema, "DBA_SEGMENTS")
+fn oracle_object_statistics_sql(schema: &str, exact_identity: bool) -> String {
+    oracle_object_statistics_owner_segments_sql(schema, "ALL_SEGMENTS", exact_identity)
 }
 
-fn oracle_object_statistics_owner_segments_sql(schema: &str, segment_view: &str) -> String {
+fn oracle_object_statistics_dba_segments_sql(schema: &str, exact_identity: bool) -> String {
+    oracle_object_statistics_owner_segments_sql(schema, "DBA_SEGMENTS", exact_identity)
+}
+
+fn oracle_object_statistics_owner_segments_sql(schema: &str, segment_view: &str, exact_identity: bool) -> String {
+    let owner = object_statistics_owner_filter(schema, exact_identity);
     format!(
         "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES \
          FROM ALL_TABLES t \
@@ -2164,30 +2173,27 @@ fn oracle_object_statistics_owner_segments_sql(schema: &str, segment_view: &str)
            FROM ( \
              SELECT s.OWNER, s.SEGMENT_NAME AS TABLE_NAME, s.BYTES \
              FROM {segment_view} s \
-             WHERE s.OWNER = {} AND s.SEGMENT_TYPE IN ('TABLE','TABLE PARTITION','TABLE SUBPARTITION') \
+             WHERE s.OWNER = {owner} AND s.SEGMENT_TYPE IN ('TABLE','TABLE PARTITION','TABLE SUBPARTITION') \
              UNION ALL \
              SELECT i.TABLE_OWNER AS OWNER, i.TABLE_NAME, s.BYTES \
              FROM ALL_INDEXES i \
              JOIN {segment_view} s ON s.OWNER = i.OWNER AND s.SEGMENT_NAME = i.INDEX_NAME \
-             WHERE i.TABLE_OWNER = {} AND s.SEGMENT_TYPE IN ('INDEX','INDEX PARTITION','INDEX SUBPARTITION') \
+             WHERE i.TABLE_OWNER = {owner} AND s.SEGMENT_TYPE IN ('INDEX','INDEX PARTITION','INDEX SUBPARTITION') \
              UNION ALL \
              SELECT l.OWNER, l.TABLE_NAME, s.BYTES \
              FROM ALL_LOBS l \
              JOIN {segment_view} s ON s.OWNER = l.OWNER AND s.SEGMENT_NAME IN (l.SEGMENT_NAME, l.INDEX_NAME) \
-             WHERE l.OWNER = {} AND s.SEGMENT_TYPE IN ('LOBSEGMENT','LOB PARTITION','LOB SUBPARTITION','LOBINDEX') \
+             WHERE l.OWNER = {owner} AND s.SEGMENT_TYPE IN ('LOBSEGMENT','LOB PARTITION','LOB SUBPARTITION','LOBINDEX') \
            ) \
            GROUP BY owner, table_name \
          ) s ON s.OWNER = t.OWNER AND s.TABLE_NAME = t.TABLE_NAME \
-         WHERE t.OWNER = {} AND t.NESTED = 'NO' \
-         ORDER BY t.TABLE_NAME",
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
+         WHERE t.OWNER = {owner} AND t.NESTED = 'NO' \
+         ORDER BY t.TABLE_NAME"
     )
 }
 
-fn oracle_object_statistics_user_segments_sql(schema: &str) -> String {
+fn oracle_object_statistics_user_segments_sql(schema: &str, exact_identity: bool) -> String {
+    let owner = object_statistics_owner_filter(schema, exact_identity);
     // USER_SEGMENTS exposes objects owned by the login/current user, while DBX
     // may switch CURRENT_SCHEMA before metadata queries for cross-schema browsing.
     format!(
@@ -2203,30 +2209,27 @@ fn oracle_object_statistics_user_segments_sql(schema: &str) -> String {
              SELECT i.TABLE_NAME, s.BYTES \
              FROM ALL_INDEXES i \
              JOIN USER_SEGMENTS s ON s.SEGMENT_NAME = i.INDEX_NAME \
-             WHERE i.TABLE_OWNER = {} AND s.SEGMENT_TYPE IN ('INDEX','INDEX PARTITION','INDEX SUBPARTITION') \
+             WHERE i.TABLE_OWNER = {owner} AND s.SEGMENT_TYPE IN ('INDEX','INDEX PARTITION','INDEX SUBPARTITION') \
              UNION ALL \
              SELECT l.TABLE_NAME, s.BYTES \
              FROM ALL_LOBS l \
              JOIN USER_SEGMENTS s ON s.SEGMENT_NAME IN (l.SEGMENT_NAME, l.INDEX_NAME) \
-             WHERE l.OWNER = {} AND s.SEGMENT_TYPE IN ('LOBSEGMENT','LOB PARTITION','LOB SUBPARTITION','LOBINDEX') \
+             WHERE l.OWNER = {owner} AND s.SEGMENT_TYPE IN ('LOBSEGMENT','LOB PARTITION','LOB SUBPARTITION','LOBINDEX') \
            ) \
            GROUP BY table_name \
          ) s ON s.TABLE_NAME = t.TABLE_NAME \
-         WHERE t.OWNER = {} AND t.OWNER = USER AND t.NESTED = 'NO' \
-         ORDER BY t.TABLE_NAME",
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
+         WHERE t.OWNER = {owner} AND t.OWNER = USER AND t.NESTED = 'NO' \
+         ORDER BY t.TABLE_NAME"
     )
 }
 
-fn oracle_object_statistics_rows_only_sql(schema: &str) -> String {
+fn oracle_object_statistics_rows_only_sql(schema: &str, exact_identity: bool) -> String {
     format!(
         "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, CAST(NULL AS NUMBER) AS TOTAL_BYTES \
          FROM ALL_TABLES t \
          WHERE t.OWNER = {} AND t.NESTED = 'NO' \
          ORDER BY t.TABLE_NAME",
-        oracle_owner_filter(schema),
+        object_statistics_owner_filter(schema, exact_identity),
     )
 }
 
@@ -2258,16 +2261,16 @@ fn dameng_object_statistics_rows_only_sql(schema: &str) -> String {
 /// of falling through to the next attempt.
 type ObjectStatisticsAttempt = (&'static str, String, bool);
 
-fn oracle_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAttempt> {
+fn oracle_object_statistics_query_plan(schema: &str, exact_identity: bool) -> Vec<ObjectStatisticsAttempt> {
     vec![
-        ("all-segments", oracle_object_statistics_sql(schema), true),
-        ("dba-segments", oracle_object_statistics_dba_segments_sql(schema), true),
-        ("user-segments", oracle_object_statistics_user_segments_sql(schema), false),
-        ("rows-only", oracle_object_statistics_rows_only_sql(schema), true),
+        ("all-segments", oracle_object_statistics_sql(schema, exact_identity), true),
+        ("dba-segments", oracle_object_statistics_dba_segments_sql(schema, exact_identity), true),
+        ("user-segments", oracle_object_statistics_user_segments_sql(schema, exact_identity), false),
+        ("rows-only", oracle_object_statistics_rows_only_sql(schema, exact_identity), true),
     ]
 }
 
-fn oceanbase_oracle_object_statistics_sql(schema: &str) -> String {
+fn oceanbase_oracle_object_statistics_sql(schema: &str, exact_identity: bool) -> String {
     format!(
         r#"WITH locations AS (
   SELECT DISTINCT DATABASE_NAME, TABLE_NAME, TABLE_ID, TABLE_TYPE,
@@ -2307,14 +2310,14 @@ FROM ALL_TABLES t
 LEFT JOIN sizes s ON s.DATABASE_NAME = t.OWNER AND s.TABLE_NAME = t.TABLE_NAME
 WHERE t.OWNER = {owner} AND t.NESTED = 'NO'
 ORDER BY t.TABLE_NAME"#,
-        owner = oracle_owner_filter(schema),
+        owner = object_statistics_owner_filter(schema, exact_identity),
     )
 }
 
-fn oceanbase_oracle_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAttempt> {
+fn oceanbase_oracle_object_statistics_query_plan(schema: &str, exact_identity: bool) -> Vec<ObjectStatisticsAttempt> {
     vec![
-        ("tablet-replicas", oceanbase_oracle_object_statistics_sql(schema), true),
-        ("rows-only", oracle_object_statistics_rows_only_sql(schema), true),
+        ("tablet-replicas", oceanbase_oracle_object_statistics_sql(schema, exact_identity), true),
+        ("rows-only", oracle_object_statistics_rows_only_sql(schema, exact_identity), true),
     ]
 }
 
@@ -2621,15 +2624,21 @@ async fn oracle_agent_list_object_statistics(
     client: Arc<db::agent_driver::PooledAgentClient>,
     database: &str,
     schema: &str,
+    exact_identity: bool,
     timeout_duration: Option<Duration>,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
-    object_statistics_from_query_plan("Oracle", schema, oracle_object_statistics_query_plan(schema), |sql| {
-        let client = client.clone();
-        async move {
-            let mut client = client.lock().await;
-            agent_object_statistics_query(&mut client, database, schema, &sql, timeout_duration).await
-        }
-    })
+    object_statistics_from_query_plan(
+        "Oracle",
+        schema,
+        oracle_object_statistics_query_plan(schema, exact_identity),
+        |sql| {
+            let client = client.clone();
+            async move {
+                let mut client = client.lock().await;
+                agent_object_statistics_query(&mut client, database, schema, &sql, timeout_duration).await
+            }
+        },
+    )
     .await
 }
 
@@ -2698,7 +2707,7 @@ fn external_driver_statistics_dialect(config: &ConnectionConfig) -> Option<Exter
         _ => return None,
     }
     let url = config.connection_string.as_deref().map(str::trim).filter(|url| !url.is_empty())?.to_ascii_lowercase();
-    if url.starts_with("jdbc:dm:") {
+    if url.starts_with("jdbc:dm:") || url.starts_with("jdbc:dm6:") {
         Some(ExternalDriverStatisticsDialect::Dameng)
     } else if url.starts_with("jdbc:kingbase") {
         Some(ExternalDriverStatisticsDialect::Kingbase)
@@ -2710,10 +2719,13 @@ fn external_driver_statistics_dialect(config: &ConnectionConfig) -> Option<Exter
 fn external_driver_statistics_query_plan(
     dialect: ExternalDriverStatisticsDialect,
     schema: &str,
+    exact_identity: bool,
 ) -> Vec<ObjectStatisticsAttempt> {
     match dialect {
-        ExternalDriverStatisticsDialect::Oracle => oracle_object_statistics_query_plan(schema),
-        ExternalDriverStatisticsDialect::OceanbaseOracle => oceanbase_oracle_object_statistics_query_plan(schema),
+        ExternalDriverStatisticsDialect::Oracle => oracle_object_statistics_query_plan(schema, exact_identity),
+        ExternalDriverStatisticsDialect::OceanbaseOracle => {
+            oceanbase_oracle_object_statistics_query_plan(schema, exact_identity)
+        }
         ExternalDriverStatisticsDialect::Dameng => dameng_object_statistics_query_plan(schema),
         ExternalDriverStatisticsDialect::Kingbase => kingbase::object_statistics_query_plan(schema),
     }
@@ -2734,12 +2746,13 @@ async fn external_driver_list_object_statistics(
     dialect: ExternalDriverStatisticsDialect,
     database: &str,
     schema: &str,
+    exact_identity: bool,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
     let timeout_duration = agent_metadata_timeout(Some(config));
     object_statistics_from_query_plan(
         external_driver_statistics_vendor(dialect),
         schema,
-        external_driver_statistics_query_plan(dialect, schema),
+        external_driver_statistics_query_plan(dialect, schema, exact_identity),
         |sql| {
             let session = session.clone();
             async move {
@@ -4904,15 +4917,15 @@ done
 
     #[test]
     fn external_driver_statistics_query_plan_reuses_vendor_sql() {
-        let oracle = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Oracle, "dbx_test");
+        let oracle = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Oracle, "dbx_test", false);
         assert_eq!(
             oracle.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
             vec!["all-segments", "dba-segments", "user-segments", "rows-only"]
         );
-        assert_eq!(oracle[0].1, oracle_object_statistics_sql("dbx_test"));
+        assert_eq!(oracle[0].1, oracle_object_statistics_sql("dbx_test", false));
         assert!(oracle[0].1.contains("t.OWNER = 'DBX_TEST'"));
 
-        let dameng = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Dameng, "dbx_test");
+        let dameng = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Dameng, "dbx_test", false);
         assert_eq!(
             dameng.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
             vec!["table-used-pages", "rows-only"]
@@ -4920,7 +4933,8 @@ done
         assert_eq!(dameng[0].1, dameng_object_statistics_sql("dbx_test"));
         assert!(dameng.iter().all(|(_, _, accept_empty)| *accept_empty));
 
-        let kingbase = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Kingbase, "public");
+        let kingbase =
+            external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Kingbase, "public", false);
         assert_eq!(
             kingbase.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
             vec!["catalog", "estimated-pages", "live-tuples"]
@@ -7859,7 +7873,7 @@ done
 
     #[test]
     fn oracle_object_statistics_sql_reads_rows_and_segment_bytes() {
-        let sql = oracle_object_statistics_sql("app's");
+        let sql = oracle_object_statistics_sql("app's", false);
 
         assert!(sql.contains("ALL_TABLES"));
         assert!(sql.contains("ALL_SEGMENTS"));
@@ -7869,20 +7883,27 @@ done
         assert!(sql.contains("OWNER = 'APP''S'"));
         assert!(sql.contains("t.NESTED = 'NO'"));
 
-        let dba_sql = oracle_object_statistics_dba_segments_sql("app's");
+        let dba_sql = oracle_object_statistics_dba_segments_sql("app's", false);
         assert!(dba_sql.contains("DBA_SEGMENTS"));
         assert!(!dba_sql.contains("ALL_SEGMENTS"));
 
-        let user_sql = oracle_object_statistics_user_segments_sql("app's");
+        let user_sql = oracle_object_statistics_user_segments_sql("app's", false);
         assert!(user_sql.contains("USER_SEGMENTS"));
         assert!(user_sql.contains("OWNER = 'APP''S'"));
         assert!(user_sql.contains("t.OWNER = USER"));
         assert!(!user_sql.contains("CURRENT_SCHEMA"));
 
-        let rows_only_sql = oracle_object_statistics_rows_only_sql("app's");
+        let rows_only_sql = oracle_object_statistics_rows_only_sql("app's", false);
         assert!(rows_only_sql.contains("ALL_TABLES"));
         assert!(rows_only_sql.contains("CAST(NULL AS NUMBER) AS TOTAL_BYTES"));
         assert!(!rows_only_sql.contains("ALL_SEGMENTS"));
+
+        for dialect in [ExternalDriverStatisticsDialect::Oracle, ExternalDriverStatisticsDialect::OceanbaseOracle] {
+            for (_, sql, _) in external_driver_statistics_query_plan(dialect, "Mixed'Owner", true) {
+                assert!(sql.contains("t.OWNER = 'Mixed''Owner'"));
+                assert!(!sql.contains("'MIXED''OWNER'"));
+            }
+        }
     }
 
     #[test]
@@ -7910,7 +7931,7 @@ done
             ).unwrap();
             conn.execute_batch(mutation).unwrap();
             let actual: (i64, Option<i64>) = conn.query_row(
-                &super::oceanbase_oracle_object_statistics_sql("APP"),
+                &super::oceanbase_oracle_object_statistics_sql("APP", false),
                 [],
                 |row| Ok((row.get(2)?, row.get(3)?)),
             ).unwrap();
@@ -7923,7 +7944,7 @@ done
         let stats = super::object_statistics_from_query_plan(
             "OceanBase Oracle",
             "APP",
-            super::oceanbase_oracle_object_statistics_query_plan("APP"),
+            super::oceanbase_oracle_object_statistics_query_plan("APP", false),
             |sql| async move {
                 if sql.contains("DBA_OB_TABLET_REPLICAS") {
                     Err("insufficient privilege".to_string())
@@ -8555,6 +8576,16 @@ pub async fn list_object_statistics_core(
     database: &str,
     schema: &str,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
+    list_object_statistics_core_with_identity(state, connection_id, database, schema, false).await
+}
+
+pub async fn list_object_statistics_core_with_identity(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    exact_identity: bool,
+) -> Result<Vec<db::ObjectStatistics>, String> {
     let metadata_session =
         EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "object-statistics").await;
     let result = retry_metadata_connection_for_session(
@@ -8562,7 +8593,16 @@ pub async fn list_object_statistics_core(
         connection_id,
         Some(database),
         metadata_session.client_session_id(),
-        || list_object_statistics_once(state, connection_id, database, schema, metadata_session.client_session_id()),
+        || {
+            list_object_statistics_once(
+                state,
+                connection_id,
+                database,
+                schema,
+                exact_identity,
+                metadata_session.client_session_id(),
+            )
+        },
     )
     .await;
     metadata_session.finish(state, connection_id, Some(database)).await;
@@ -9034,6 +9074,7 @@ async fn list_object_statistics_once(
     connection_id: &str,
     database: &str,
     schema: &str,
+    exact_identity: bool,
     client_session_id: Option<&str>,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
     let pool_key =
@@ -9047,7 +9088,15 @@ async fn list_object_statistics_once(
         if let Some(dialect) = external_driver_statistics_dialect(config.as_ref()) {
             let config = config.clone();
             let session = session.clone();
-            return external_driver_list_object_statistics(session, config.as_ref(), dialect, database, schema).await;
+            return external_driver_list_object_statistics(
+                session,
+                config.as_ref(),
+                dialect,
+                database,
+                schema,
+                exact_identity,
+            )
+            .await;
         }
     }
     if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
@@ -9059,7 +9108,7 @@ async fn list_object_statistics_once(
             return object_statistics_from_query_plan(
                 "OceanBase Oracle",
                 schema,
-                oceanbase_oracle_object_statistics_query_plan(schema),
+                oceanbase_oracle_object_statistics_query_plan(schema, exact_identity),
                 |sql| {
                     let client = client.clone();
                     async move {
@@ -9075,6 +9124,7 @@ async fn list_object_statistics_once(
                 client,
                 database,
                 schema,
+                exact_identity,
                 agent_metadata_timeout(db_config.as_ref()),
             )
             .await;
@@ -9126,7 +9176,7 @@ async fn list_object_statistics_once(
                 object_statistics_from_query_plan(
                     "OceanBase Oracle",
                     schema,
-                    oceanbase_oracle_object_statistics_query_plan(schema),
+                    oceanbase_oracle_object_statistics_query_plan(schema, exact_identity),
                     |sql| async move { db::mysql::execute_query(p, &sql, true).await },
                 )
                 .await

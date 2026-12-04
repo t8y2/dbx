@@ -115,6 +115,9 @@ import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
 import { findOraclePackageMember } from "@/lib/sql/oraclePackageMembers";
+import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import { foldUnquotedTableIdentifier, tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 import {
@@ -801,6 +804,17 @@ function sqlStatementWithoutLeadingComments(statement: string | undefined): stri
     break;
   }
   return remaining;
+}
+
+function postgresTransactionBoundary(statement: string): { action: "begin" | "commit" | "rollback"; open: boolean } | undefined {
+  const sql = sqlStatementWithoutLeadingComments(statement);
+  if (!/^(?:BEGIN|START|COMMIT|END|ROLLBACK|ABORT)\b/i.test(sql)) return undefined;
+  const tokens = tokenizeSqlSemantic(sql, "postgres").filter((token) => token.kind !== "comment");
+  const command = tokens.map((token) => token.normalized).join(" ");
+  if (/^(?:begin|start transaction)(?: |$)/.test(command)) return { action: "begin", open: true };
+  const match = /^(commit|end|rollback|abort)(?: (?:work|transaction))?(?: and (chain|no chain))?(?: ;)?$/.exec(command);
+  if (!match) return undefined;
+  return { action: match[1] === "commit" || match[1] === "end" ? "commit" : "rollback", open: match[2] === "chain" };
 }
 
 function isOracleCurrentSchemaStatement(statement: string | undefined): boolean {
@@ -1785,6 +1799,96 @@ export const useQueryStore = defineStore("query", () => {
       if (tab.mode !== "query" || tab.connectionId !== connectionId || tab.database !== database) continue;
       tab.completionContextVersion = (tab.completionContextVersion ?? 0) + 1;
     }
+  }
+
+  function indexRefreshTargetKey(tab: QueryTab): string {
+    return tableStructureKey(tab.connectionId, tab.database, tab.schema, tab.structureTableName ?? "", true, tab.catalog);
+  }
+
+  function structureTabsWithDrafts() {
+    return [...tabs.value, ...closedTabsHistory.value.map((entry) => entry.tab)].filter((tab) => tab.mode === "structure" && tab.structureTableName && tab.structureDraft);
+  }
+
+  function requestStructureIndexRefresh(targets: ReadonlySet<string>) {
+    if (!targets.size) return;
+    for (const target of structureTabsWithDrafts()) {
+      if (target.structureDraft && targets.has(indexRefreshTargetKey(target))) target.structureDraft = { ...target.structureDraft, indexesRefreshToken: uuid() };
+    }
+  }
+
+  const transactionIndexRefreshTargets = new WeakMap<QueryTab, Set<string>>();
+  // PostgreSQL keeps the manual session ID after an explicit COMMIT or ROLLBACK.
+  const postgresIndexRefreshTransactions = new WeakMap<QueryTab, { sessionId: string; open: boolean }>();
+
+  function flushTransactionIndexRefresh(tab: QueryTab) {
+    const targets = transactionIndexRefreshTargets.get(tab);
+    transactionIndexRefreshTargets.delete(tab);
+    if (targets) requestStructureIndexRefresh(targets);
+  }
+
+  function refreshIndexesAfterQuery(tab: QueryTab, statements: readonly string[], scope: { connectionId: string; database: string; schema?: string; catalog?: string }, connection: ConnectionConfig | undefined, databaseType: DatabaseType | undefined, rolledBack = false) {
+    if (tab.mode !== "query" || !databaseType) return;
+    const catalogCapable = connectionIsDorisFamilyCatalogCapable(connection);
+    const databaseScoped = connectionUsesDatabaseObjectTreeMode(connection);
+    const identifierKey = (name: string) => tableStructureIdentifierComparisonKey(name, databaseType, connection?.database_info);
+    const matches = (part: { name: string; quoted: boolean }, name: string | undefined) => {
+      if (name === undefined) return false;
+      if (part.quoted) return part.name === name;
+      return identifierKey(foldUnquotedTableIdentifier(part.name, databaseType, connection?.database_info)) === identifierKey(name);
+    };
+    const structures = structureTabsWithDrafts().filter((target) => target.connectionId === scope.connectionId);
+    const existingTargets = transactionIndexRefreshTargets.get(tab);
+    const postgresSessionId = databaseType === "postgres" ? tab.txnSessionId : undefined;
+    if (!structures.length && !existingTargets && !postgresSessionId) return;
+    const previousPostgresTransaction = postgresIndexRefreshTransactions.get(tab);
+    let postgresTransactionOpen = previousPostgresTransaction && previousPostgresTransaction.sessionId === postgresSessionId ? previousPostgresTransaction.open : true;
+    let database = scope.database;
+    const ready = new Set<string>();
+    const pending = existingTargets ?? new Set<string>();
+    for (const statement of statements) {
+      const boundary = databaseType === "postgres" ? postgresTransactionBoundary(statement) : undefined;
+      if (boundary) {
+        if (boundary.action === "commit") {
+          for (const target of pending) ready.add(target);
+        }
+        if (boundary.action !== "begin") pending.clear();
+        postgresTransactionOpen = boundary.open;
+        continue;
+      }
+      const parts = createIndexTable(statement, databaseType);
+      if (parts) {
+        const name = parts.at(-1)!;
+        const qualifier = parts.at(-2);
+        const outer = parts.at(-3);
+        const waitForCommit = databaseType === "sqlserver" || (databaseType === "postgres" && (!postgresSessionId || postgresTransactionOpen));
+        for (const target of structures) {
+          if (!matches(name, target.structureTableName)) continue;
+          if (catalogCapable && (outer ? !matches(outer, target.catalog) : (target.catalog || "") !== (scope.catalog || ""))) continue;
+          const explicitDatabase = catalogCapable || databaseScoped ? qualifier : outer;
+          if (explicitDatabase ? !matches(explicitDatabase, target.database) : target.database !== database) continue;
+          if (!catalogCapable && !databaseScoped) {
+            const currentSchema = metadataSchemaForConnection(connection, target.database, target.schema);
+            if (qualifier ? !matches(qualifier, currentSchema) : scope.schema && currentSchema !== scope.schema) continue;
+          }
+          (waitForCommit ? pending : ready).add(indexRefreshTargetKey(target));
+        }
+      }
+      database = useDatabaseFromStatement(statement, databaseType) ?? database;
+    }
+    const transactionOpen = postgresSessionId ? postgresTransactionOpen : !!tab.txnSessionId || tab.autoCommitOpenTransaction === true;
+    if (postgresSessionId && !rolledBack) postgresIndexRefreshTransactions.set(tab, { sessionId: postgresSessionId, open: postgresTransactionOpen });
+    else postgresIndexRefreshTransactions.delete(tab);
+    // An error rolls back only the open transaction. Indexes already committed
+    // explicitly or executed outside a transaction still require a fresh read.
+    if (rolledBack) {
+      pending.clear();
+    } else if (!transactionOpen) {
+      for (const target of pending) ready.add(target);
+      pending.clear();
+    }
+    if (pending.size) transactionIndexRefreshTargets.set(tab, pending);
+    else transactionIndexRefreshTargets.delete(tab);
+    requestStructureIndexRefresh(ready);
   }
 
   function tableStructureRefreshVersion(connectionId: string, database: string, schema: string | undefined, tableName: string, exactIdentity = false, catalog?: string): number {
@@ -6660,6 +6764,8 @@ export const useQueryStore = defineStore("query", () => {
     tab.txnStatus = undefined;
     tab.txnAutoRolledBack = false;
     if (tab.txnPossiblyDirty !== undefined) tab.txnPossiblyDirty = false;
+    transactionIndexRefreshTargets.delete(tab);
+    postgresIndexRefreshTransactions.delete(tab);
   }
 
   /** Backend session was removed and rolled back after idle expiry: clear the
@@ -6670,6 +6776,8 @@ export const useQueryStore = defineStore("query", () => {
     clearTxnPossiblyDirty(tab);
     tab.txnSessionId = undefined;
     tab.txnAutoRolledBack = rollbackNoticeRequired;
+    transactionIndexRefreshTargets.delete(tab);
+    postgresIndexRefreshTransactions.delete(tab);
   }
 
   /** An export observed the backend's idle-expiry error for the transaction it
@@ -6720,6 +6828,7 @@ export const useQueryStore = defineStore("query", () => {
         try {
           await api.commitManualTransaction(sessionId);
           if (tab.txnSessionId === sessionId) {
+            flushTransactionIndexRefresh(tab);
             clearManualTransactionSession(tab);
             if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
           }
@@ -6754,6 +6863,7 @@ export const useQueryStore = defineStore("query", () => {
     void (async () => {
       try {
         await api.commitManualTransaction(sessionId);
+        if (tab.txnSessionId === sessionId) flushTransactionIndexRefresh(tab);
       } finally {
         // A mode or target switch may have started a replacement transaction.
         if (tab.txnSessionId === sessionId) clearManualTransactionSession(tab);
@@ -9038,6 +9148,7 @@ export const useQueryStore = defineStore("query", () => {
       const schemaQualifiesSql = schemaFromExplicitTarget || tab.schemaQualifiesSql === true;
       const executionSchema = connectionQueryExecutionSchema(conn, targetDatabase, sqlServerQualifiesSqlWithTabSchema(conn) && !schemaQualifiesSql ? undefined : targetSchema, tab.mode === "data");
       const executionDatabase = targetDatabase;
+      const indexRefreshScope = { connectionId: executionConnectionId, database: executionDatabase, schema: executionSchema, catalog: executionCatalog };
       const sqlStatementParameterOptions = sqlStatementParameterOptionsForCompatibility(
         effectiveDbType,
         effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(executionConnectionId, targetDatabase || conn?.database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined,
@@ -10136,6 +10247,20 @@ export const useQueryStore = defineStore("query", () => {
               if (effectiveDbType === "sqlserver" && tab.txnSessionId === txnSessionId) tab.txnStatus = "active";
               return results;
             } catch (error) {
+              if (effectiveDbType === "postgres" && tab.mode === "query" && !options?.pagination?.sessionId && tab.txnSessionId === txnSessionId) {
+                // The manual transaction endpoint returns only the failing statement
+                // number. Earlier COMMITs survive the rollback of the final transaction.
+                const message = normalizeBackendError(error)?.detail ?? (error instanceof Error ? error.message : String(error));
+                const failure = /^Statement ([1-9]\d*) failed:[\s\S]* The manual transaction was rolled back\.$/.exec(message.trim());
+                if (failure) {
+                  const statements = splitSqlStatementRanges(sqlToExecute, effectiveDbType, sqlStatementParameterOptions);
+                  const failedStatement = Number(failure[1]);
+                  if (failedStatement <= statements.length) {
+                    const completed = statements.slice(0, failedStatement - 1).map((statement) => statement.sql);
+                    refreshIndexesAfterQuery(tab, completed, indexRefreshScope, conn, effectiveDbType, true);
+                  }
+                }
+              }
               if (effectiveDbType === "sqlserver" && writeWaitExpired && findExecutionTab(id) === tab && tab.txnSessionId === txnSessionId) {
                 reportSqlServerTransactionError(tab, error);
               }
@@ -10324,6 +10449,10 @@ export const useQueryStore = defineStore("query", () => {
       const current = findExecutionTab(id);
       if (current?.executionId === executionId && manualTransactionTargetEpoch(current) === executionTargetEpoch) {
         if (current.autoCommit !== false) applyAutoCommitTransactionReport(current, results);
+        if (current.mode === "query" && !options?.pagination?.sessionId) {
+          const executedStatements = results.flatMap((result) => (result.sourceStatement && !isQueryExecutionErrorResult(result) ? [result.executedStatement ?? result.sourceStatement] : []));
+          refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType);
+        }
         if (results.some((result) => result.execution_error === true && result.rows.some((row) => row.some((cell) => typeof cell === "string" && cell.includes("MYSQL_CLIENT_SESSION_LOST"))))) clearAutoCommitOpenTransaction(current);
         if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
         if (successfulOracleSchemaChanges > 0) {
@@ -10613,6 +10742,8 @@ export const useQueryStore = defineStore("query", () => {
           clearTxnPossiblyDirty(tab);
           tab.txnSessionId = undefined;
           tab.txnAutoRolledBack = false;
+          transactionIndexRefreshTargets.delete(tab);
+          postgresIndexRefreshTransactions.delete(tab);
         } else if (tab.txnSessionId && executionDispatched && !options?.pagination?.sessionId && usesProvenReadOnlyStickyTransactionState(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)))) {
           // Frontend timeout/cancel or mid-script failure: the statement may still
           // have executed server-side while the manual session survives, so keep

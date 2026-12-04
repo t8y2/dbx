@@ -251,6 +251,7 @@ import { isAiRedisConsoleTarget, type AiConversationBinding } from "@/lib/ai/aiC
 type DataGridHandle = DataGridColumnLayoutHandle & {
   exportMenuItems: LightDropdownItem[];
   exportWarning: string;
+  exportAllResultsHint?: string;
   selectExportMenuItem: (value: string) => void;
   loadAllToolbarState: { visible: boolean; disabled: boolean };
   loadAllRowsAndGoToLast: () => void;
@@ -3086,6 +3087,7 @@ defineExpose({
                     v-if="settingsStore.editorSettings.dataGridExportInToolbar"
                     :items="dataGridRef.exportMenuItems"
                     :warning="dataGridRef.exportWarning"
+                    :all-results-hint="dataGridRef.exportAllResultsHint"
                     :label="t('grid.export')"
                     :compact="standaloneResultToolbarCompact || hideToolbarLabels"
                     :on-select="dataGridRef.selectExportMenuItem"
@@ -3411,7 +3413,15 @@ defineExpose({
                     @open-result-view="openPluginResultView"
                   >
                     <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson && dataGridRef">
-                      <DataGridExportMenu v-if="settingsStore.editorSettings.dataGridExportInToolbar" :items="dataGridRef.exportMenuItems" :warning="dataGridRef.exportWarning" :label="t('grid.export')" :compact="compact" :on-select="dataGridRef.selectExportMenuItem" />
+                      <DataGridExportMenu
+                        v-if="settingsStore.editorSettings.dataGridExportInToolbar"
+                        :items="dataGridRef.exportMenuItems"
+                        :warning="dataGridRef.exportWarning"
+                        :all-results-hint="dataGridRef.exportAllResultsHint"
+                        :label="t('grid.export')"
+                        :compact="compact"
+                        :on-select="dataGridRef.selectExportMenuItem"
+                      />
                       <Button
                         v-if="settingsStore.editorSettings.dataGridLoadAllInToolbar && dataGridRef.loadAllToolbarState?.visible"
                         variant="ghost"

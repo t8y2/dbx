@@ -4696,6 +4696,10 @@ function selectAndRevealLastLoadedRow() {
 // SQL-page counts can come from another session. Explicit load-all must
 // observe exhaustion on the original execution path, even at a cached total.
 const loadsSqlPages = computed(() => isResultsContext.value && !!props.pageSql);
+// Oracle can order ties differently in two independent ROWNUM windows.
+// A cursor can continue the original execution. Without one, load a fresh
+// prefix so the displayed rows all come from the same execution.
+const oracleLoadAllNeedsReload = computed(() => loadsSqlPages.value && (resolvedDatabaseType.value === "oracle" || resolvedDatabaseType.value === "oceanbase-oracle") && !(props.result.has_more && props.result.session_id));
 const sqlPageExhausted = computed(() => {
   if (typeof props.result.page_has_more === "boolean") return !props.result.page_has_more;
   if (props.result.truncated === true) return false;
@@ -4735,7 +4739,7 @@ function nextLoadAllSegment() {
 }
 
 function loadAllRowsAndGoToLast() {
-  if (!props.loadAllRowsEnabled || gridSurfaceBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0) return;
+  if (!props.loadAllRowsEnabled || gridSurfaceBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || oracleLoadAllWouldDiscardEdits.value) return;
   // search_after cursor paging fetches page by page; a single giant append
   // against those cursors is untested, so ES/Easysearch grids keep the
   // reveal-only shortcut instead of loading everything.
@@ -4766,15 +4770,17 @@ function loadAllRowsAndGoToLast() {
   }
   const knownTotal = paginationTotalRowCount.value ?? displayedTotalRowCount.value;
   const remaining = typeof knownTotal === "number" && Number.isFinite(knownTotal) && knownTotal >= props.result.rows.length ? knownTotal - props.result.rows.length : segment.limit;
+  const reloadFromFirstRow = oracleLoadAllNeedsReload.value;
   if (remaining > LOAD_ALL_ROWS_CONFIRM_ROW_THRESHOLD) {
-    pendingLoadAllRows.value = { remaining };
+    pendingLoadAllRows.value = { remaining, reloadFromFirstRow };
     loadAllRowsConfirmOpen.value = true;
     return;
   }
-  startLoadAllRows(segment);
+  startLoadAllRows(reloadFromFirstRow ? { offset: 0, limit: infiniteScrollMaxRows.value } : segment, reloadFromFirstRow);
 }
 
 function startLoadAllRows(segment: { offset: number; limit: number }, reloadFromFirstRow = false) {
+  if (reloadFromFirstRow && oracleLoadAllWouldDiscardEdits.value) return;
   loadAllRowsActive.value = true;
   loadAllRowsLoopActive = !reloadFromFirstRow;
   loadAllRowsReloadPending = reloadFromFirstRow;
@@ -4839,6 +4845,10 @@ function confirmLoadAllRows() {
   pendingLoadAllRows.value = undefined;
   loadAllRowsConfirmOpen.value = false;
   if (pending.reloadFromFirstRow) {
+    if (oracleLoadAllNeedsReload.value && (props.pageOffset ?? 0) === 0) {
+      startLoadAllRows({ offset: 0, limit: infiniteScrollMaxRows.value }, true);
+      return;
+    }
     const total = paginationTotalRowCount.value ?? displayedTotalRowCount.value;
     const reloadLimit = typeof total === "number" && Number.isFinite(total) && total > 0 ? total : infiniteScrollMaxRows.value;
     startLoadAllRows({ offset: 0, limit: reloadLimit }, true);
@@ -8639,6 +8649,10 @@ const {
 } = detailEdit;
 
 const hasPendingDataEditorDraft = computed(() => hasPendingDetailEditorDraft.value || hasPendingInlineEditorDraft.value);
+const oracleLoadAllWouldDiscardEdits = computed(() => {
+  if (!oracleLoadAllNeedsReload.value || !(hasPendingChanges.value || hasPendingDataEditorDraft.value)) return false;
+  return (props.pageOffset ?? 0) > 0 || (!sqlPageExhausted.value && props.result.rows.length < infiniteScrollMaxRows.value);
+});
 
 function syncPendingDataEditorDraft(pending: boolean) {
   if (props.context !== "table-data" || !props.cacheKey) return;
@@ -11000,7 +11014,7 @@ const exportWarning = computed(() => {
 const exportAllResultsHint = computed(() => (props.context === "results" && !hasCompleteLocalResult.value && (Boolean(props.queryResultExportRequest) || Boolean(props.fullExportResult)) ? t("grid.exportAllResultsRequeryHint") : ""));
 const loadAllToolbarState = computed(() => ({
   visible: props.paginationEnabled && props.loadAllRowsEnabled,
-  disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0,
+  disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0 || oracleLoadAllWouldDiscardEdits.value,
 }));
 
 function selectExportMenuItem(value: string) {
@@ -18756,7 +18770,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :infinite-scroll-all-loaded="infiniteScrollAllLoaded"
         :load-all-rows-active="loadAllRowsActive"
         :load-all-rows-enabled="loadAllRowsEnabled && !(context === 'results' && hasResultToolbarActionsSlot && settingsStore.editorSettings.dataGridLoadAllInToolbar)"
-        :can-load-all-rows="result.rows.length > 0"
+        :can-load-all-rows="result.rows.length > 0 && !oracleLoadAllWouldDiscardEdits"
         :can-export="result.columns.length > 0 && !(context === 'results' && hasResultToolbarActionsSlot && settingsStore.editorSettings.dataGridExportInToolbar)"
         :page-size="pageSize"
         :default-page-size="defaultPageSize"

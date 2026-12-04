@@ -2482,6 +2482,8 @@ export interface TableStructureEditorDraft {
   separateDdlIndexes?: boolean;
   /** Edited DDL script, or null/undefined when the DDL tab was left untouched. */
   ddlDraft?: string | null;
+  /** The database definition must be reread when the DDL draft can be safely refreshed. */
+  ddlNeedsRefresh?: boolean;
   newTableName: string;
   tableComment: string;
   originalTableComment: string;
@@ -2532,6 +2534,8 @@ export interface TableStructureEditorDraft {
   createPartitioningCount?: string;
   createPartitioningInitialPartitions?: Array<{ id: string; name: string; boundExpression: string }>;
   loadedMetadataFacets?: import("@/lib/metadata/objectMetadataCache").ObjectMetadataFacet[];
+  /** A successful query-side index change requires a fresh index list. */
+  indexesRefreshToken?: string;
   /** A failed index read must keep restored index edits blocked until an explicit reload succeeds. */
   indexMetadataReadError?: string;
   scrollPositions?: Partial<Record<TableInfoTab, TableStructureEditorViewport>>;

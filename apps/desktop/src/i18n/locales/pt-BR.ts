@@ -11840,8 +11840,6 @@ export default withEnglishFallback({
     openConsole: "Abrir console",
     consoleUrlMissing: "Configure primeiro uma URL do console web do Nacos.",
     consoleOpenFailed: "Não foi possível abrir o console do Nacos.",
-    enterZenMode: "Expandir espaço de trabalho",
-    exitZenMode: "Sair do espaço de trabalho expandido",
     dashboard: "Painel",
     dashboardTitle: "Painel de operações",
     dashboardUpdatedAt: "Atualizado {time}",

@@ -10536,8 +10536,6 @@ export default withEnglishFallback({
     openConsole: "開啟控制台",
     consoleUrlMissing: "請先設定 Nacos Web 控制台 URL。",
     consoleOpenFailed: "開啟 Nacos 控制台失敗。",
-    enterZenMode: "展開工作台",
-    exitZenMode: "結束展開工作台",
     accessControlSidebarLabel: "使用者和角色",
     dashboard: "儀表板",
     dashboardTitle: "運行儀表板",

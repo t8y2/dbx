@@ -14001,8 +14001,6 @@ export default withEnglishFallback({
     openConsole: "打开控制台",
     consoleUrlMissing: "请先配置 Nacos Web 控制台 URL。",
     consoleOpenFailed: "打开 Nacos 控制台失败。",
-    enterZenMode: "展开工作台",
-    exitZenMode: "退出展开工作台",
     dashboard: "大盘",
     dashboardTitle: "运行大盘",
     dashboardUpdatedAt: "更新于 {time}",

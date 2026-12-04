@@ -75,7 +75,6 @@ export interface ContentAreaSurfaceProps {
   /** Toolbar `a`/`A`: re-case keywords in the acting tab's editor (issue #11828). */
   keywordCaseRequest: { id: number; tabId: string; mode: "upper" | "lower" } | null;
   blockDangerousRedisCommands: boolean;
-  zenMode?: boolean;
 }
 
 /**
@@ -130,6 +129,5 @@ export interface ContentAreaSurfaceEmits {
   focusErrorOffset: [tabId: string, offset: number];
   openSettings: [initialTab?: string, initialSection?: string];
   openConnectionSettings: [connectionId: string, initialTab: "advanced"];
-  toggleZenMode: [];
   toggleResultsPane: [];
 }

@@ -10961,8 +10961,6 @@ export default withEnglishFallback({
     openConsole: "Konsolu aç",
     consoleUrlMissing: "Brauzerdə açmaq üçün Nacos veb konsolunun URL-ini konfiqurasiya edin.",
     consoleOpenFailed: "Nacos konsolu açıla bilmədi.",
-    enterZenMode: "İş sahəsini genişləndir",
-    exitZenMode: "Genişləndirilmiş iş sahəsindən çıx",
     dashboard: "İdarəetmə paneli",
     dashboardTitle: "Əməliyyatlar paneli",
     dashboardUpdatedAt: "Yeniləndi: {time}",

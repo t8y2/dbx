@@ -11866,8 +11866,6 @@ export default withEnglishFallback({
     openConsole: "コンソールを開く",
     consoleUrlMissing: "先に Nacos Web コンソール URL を設定してください。",
     consoleOpenFailed: "Nacos コンソールを開けませんでした。",
-    enterZenMode: "ワークスペースを展開",
-    exitZenMode: "展開したワークスペースを終了",
     dashboard: "ダッシュボード",
     dashboardTitle: "運用ダッシュボード",
     dashboardUpdatedAt: "更新 {time}",

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { useUpdateBlocker } from "@/lib/app/updatePreparation";
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, shallowRef, useId, watch } from "vue";
-import { Compartment, StateEffect, StateField } from "@codemirror/state";
+import { Compartment, EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
-import { setDiagnostics } from "@codemirror/lint";
-import { Decoration, EditorView, keymap as codeMirrorKeymap } from "@codemirror/view";
-import { Archive, ArrowLeftRight, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Columns3, Download, ExternalLink, FileClock, FileInput, FileText, Loader2, Maximize2, Minimize2, Network, Plus, RefreshCw, ReplaceAll, Save, Search, Send, Server, Trash2, X } from "@lucide/vue";
+import { lintKeymap, setDiagnostics } from "@codemirror/lint";
+import { Decoration, EditorView, keymap } from "@codemirror/view";
+import { Archive, ArrowLeftRight, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Columns3, Download, ExternalLink, FileClock, FileInput, FileText, Loader2, Network, Plus, RefreshCw, ReplaceAll, Save, Search, Send, Server, Trash2, X } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
@@ -57,7 +57,8 @@ import { editorFontTheme, loadEditorTheme } from "@/lib/editor/editorThemes";
 import { clampEditorFontSize, createEditorWheelZoomController, createEditorZoomCommitScheduler } from "@/lib/editor/editorZoom";
 import { replaceFallbackKey } from "@/lib/editor/queryEditorSearchKeymap";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
-import { matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { eventToModifierOnlyShortcut, matchesShortcut } from "@/lib/editor/keyboardShortcuts";
+import { createQueryEditorLineCommentShortcutBindings } from "@/lib/editor/queryEditorLineComment";
 import { selectLineEndsDefaultShortcut, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
 import { selectLineEnds } from "@/lib/editor/selectLineEnds";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -66,7 +67,7 @@ import { executeWithProductionContextGuard } from "@/lib/database/productionExec
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { validateNacosConfigContent, nacosConfigDiagnosticSeverity, nacosConfigValidationHasErrors, type NacosConfigDiagnostic } from "@/lib/nacos/nacosConfigValidation";
-import { loadNacosConfigLanguage, resolveNacosConfigFormat } from "@/lib/nacos/nacosConfigLanguage";
+import { loadNacosConfigLanguage, nacosConfigSupportsComments, resolveNacosConfigFormat } from "@/lib/nacos/nacosConfigLanguage";
 import { nacosConfigYamlLintDiagnostics, nacosConfigYamlLintExtension } from "@/lib/nacos/nacosConfigYamlLint";
 import { translateNacosYamlDiagnostic } from "@/lib/nacos/nacosYamlDiagnostics";
 import type { NacosConfigEditorViewport } from "@/types/database";
@@ -106,7 +107,6 @@ const props = defineProps<{
   targetKeyword?: string;
   targetRequestId?: number;
   readOnly?: boolean;
-  zenMode?: boolean;
 }>();
 
 interface NacosTabUiState {
@@ -130,10 +130,6 @@ interface NacosTabUiState {
 }
 
 const { initialState: restoredUiState, track: trackUiState } = useTabUiState<NacosTabUiState>({}, "NacosAdminConsole");
-
-const emit = defineEmits<{
-  toggleZenMode: [];
-}>();
 
 type AdminTab = "configs" | "services";
 
@@ -254,6 +250,69 @@ const configEditorLanguage = new Compartment();
 const configValidationHighlight = new Compartment();
 const configEditorShortcut = new Compartment();
 const selectLineEndsShortcut = () => settingsStore.editorSettings?.shortcuts?.selectLineEnds ?? selectLineEndsDefaultShortcut();
+const configEditorCommentShortcut = () => settingsStore.editorSettings?.shortcuts?.toggleLineComment ?? "Mod+/";
+const configEditorCommentsSupported = computed(() => nacosConfigSupportsComments(configType.value));
+let configEditorToggleComment: typeof import("@codemirror/commands").toggleComment | null = null;
+
+function runConfigEditorComment(view: EditorView): boolean {
+  if (props.readOnly || !configEditorCommentsSupported.value) return false;
+  const handled = configEditorToggleComment?.(view) ?? false;
+  if (handled) view.focus();
+  return handled;
+}
+
+function configEditorShortcutExtension() {
+  const commentShortcut = props.readOnly || !configEditorCommentsSupported.value ? "" : configEditorCommentShortcut().trim();
+  const strokes = commentShortcut.split(/\s+/);
+  const commentBindings = strokes.length === 1 ? createQueryEditorLineCommentShortcutBindings(commentShortcut, runConfigEditorComment) : [];
+  return [Prec.highest(keymap.of([...commentBindings, { key: shortcutToCodeMirrorKey(selectLineEndsShortcut()), preventDefault: true, run: selectLineEnds }])), ...(strokes.length > 1 ? configEditorCommentSequenceExtension(strokes) : [])];
+}
+
+function configEditorCommentSequenceExtension(strokes: string[]) {
+  const strokeTimeoutMs = 4000;
+  let nextStroke = 0;
+  let expiresAt = 0;
+
+  // CodeMirror rejects shared prefixes at keymap construction. Let existing bindings
+  // handle the first stroke before starting a sequence, then give its remaining strokes priority.
+  return [
+    Prec.highest(
+      EditorView.domEventHandlers({
+        keydown(event, view) {
+          if (nextStroke === 0 || event.repeat || eventToModifierOnlyShortcut(event)) return false;
+          if (event.timeStamp >= expiresAt || !matchesShortcut(event, strokes[nextStroke])) {
+            nextStroke = 0;
+            return false;
+          }
+          nextStroke += 1;
+          if (nextStroke === strokes.length) {
+            nextStroke = 0;
+            return runConfigEditorComment(view);
+          }
+          expiresAt = event.timeStamp + strokeTimeoutMs;
+          return true;
+        },
+        blur() {
+          nextStroke = 0;
+        },
+        compositionstart() {
+          nextStroke = 0;
+        },
+      }),
+    ),
+    Prec.lowest(
+      EditorView.domEventHandlers({
+        keydown(event) {
+          if (event.repeat || !matchesShortcut(event, strokes[0])) return false;
+          nextStroke = 1;
+          expiresAt = event.timeStamp + strokeTimeoutMs;
+          return true;
+        },
+      }),
+    ),
+  ];
+}
+
 const setConfigValidationHighlight = StateEffect.define<NacosConfigDiagnostic[]>();
 const configListRequestGuard = createNacosLatestRequestGuard();
 const configDetailRequestGuard = createNacosLatestRequestGuard();
@@ -609,8 +668,8 @@ function configValidationHighlightExtension() {
   return field;
 }
 
-watch(selectLineEndsShortcut, (shortcut) => {
-  configEditorView.value?.dispatch({ effects: configEditorShortcut.reconfigure(codeMirrorKeymap.of([{ key: shortcutToCodeMirrorKey(shortcut), preventDefault: true, run: selectLineEnds }])) });
+watch([selectLineEndsShortcut, configEditorCommentShortcut, () => props.readOnly], () => {
+  configEditorView.value?.dispatch({ effects: configEditorShortcut.reconfigure(configEditorShortcutExtension()) });
 });
 
 async function mountConfigEditor() {
@@ -621,22 +680,16 @@ async function mountConfigEditor() {
   const host = configEditorHost.value;
   const content = configContent.value;
   const format = configType.value;
-  const [{ EditorState, Prec }, { EditorView, keymap }, { basicSetup }, { defaultKeymap, historyKeymap, indentWithTab }, { search: cmSearch }, language] = await Promise.all([
-    import("@codemirror/state"),
-    import("@codemirror/view"),
-    import("codemirror"),
-    import("@codemirror/commands"),
-    import("@codemirror/search"),
-    loadNacosConfigLanguage(format),
-  ]);
+  const [cmView, cmLanguage, cmCommands, cmSearch, cmAutocomplete, language] = await Promise.all([import("@codemirror/view"), import("@codemirror/language"), import("@codemirror/commands"), import("@codemirror/search"), import("@codemirror/autocomplete"), loadNacosConfigLanguage(format)]);
   const editorSettings = settingsStore.editorSettings;
   configEditorFontSize.value = clampEditorFontSize(editorSettings.fontSize);
   const theme = await loadEditorTheme(editorSettings.theme, editorThemeAppearance(), currentCustomThemeColors(), themePalette.value);
   if (generation !== configEditorGeneration || editorSessionId !== configEditorSessionId || host !== configEditorHost.value || configEditorView.value || !selectedConfig.value) return;
+  configEditorToggleComment = cmCommands.toggleComment;
   const state = EditorState.create({
     doc: content,
     extensions: [
-      cmSearch({
+      cmSearch.search({
         top: true,
         createPanel: () => {
           const dom = document.createElement("span");
@@ -644,12 +697,28 @@ async function mountConfigEditor() {
           return { dom };
         },
       }),
-      basicSetup,
+      cmView.lineNumbers(),
+      cmView.highlightActiveLineGutter(),
+      cmView.highlightSpecialChars(),
+      cmCommands.history(),
+      cmLanguage.foldGutter(),
+      cmView.drawSelection(),
+      cmView.dropCursor(),
       EditorState.allowMultipleSelections.of(true),
+      cmLanguage.indentOnInput(),
+      cmLanguage.syntaxHighlighting(cmLanguage.defaultHighlightStyle, { fallback: true }),
+      cmLanguage.bracketMatching(),
+      cmAutocomplete.closeBrackets(),
+      cmAutocomplete.autocompletion(),
+      cmView.rectangularSelection(),
+      cmView.crosshairCursor(),
+      cmView.highlightActiveLine(),
+      cmSearch.highlightSelectionMatches(),
+      // Use DBX's configurable comment binding in place of the default from basicSetup.
+      keymap.of([...cmAutocomplete.closeBracketsKeymap, ...cmCommands.defaultKeymap.filter(({ run }) => run !== cmCommands.toggleComment), ...cmSearch.searchKeymap, ...cmCommands.historyKeymap, ...cmLanguage.foldKeymap, ...cmAutocomplete.completionKeymap, ...lintKeymap]),
       trimmedSelectionLayer(),
-      configEditorShortcut.of(keymap.of([{ key: shortcutToCodeMirrorKey(selectLineEndsShortcut()), preventDefault: true, run: selectLineEnds }])),
-      Prec.highest(keymap.of([{ key: "Mod-f", run: () => configSearchPanelRef.value?.openSearch() ?? false, preventDefault: true }, { key: replaceFallbackKey(), run: () => configSearchPanelRef.value?.openReplace() ?? false, preventDefault: true }, indentWithTab])),
-      keymap.of([...defaultKeymap, ...historyKeymap]),
+      configEditorShortcut.of(configEditorShortcutExtension()),
+      Prec.highest(keymap.of([{ key: "Mod-f", run: () => configSearchPanelRef.value?.openSearch() ?? false, preventDefault: true }, { key: replaceFallbackKey(), run: () => configSearchPanelRef.value?.openReplace() ?? false, preventDefault: true }, cmCommands.indentWithTab])),
       EditorView.domEventHandlers({
         keydown(event, eventView) {
           if (!matchesShortcut(event, selectLineEndsShortcut())) return false;
@@ -727,6 +796,7 @@ function destroyConfigEditor() {
   configEditorView.value?.scrollDOM.removeEventListener("scroll", scheduleConfigEditorViewportCapture);
   configEditorView.value?.destroy();
   configEditorView.value = null;
+  configEditorToggleComment = null;
 }
 
 function configEditorViewportIdentity() {
@@ -2845,11 +2915,6 @@ useUpdateBlocker(() =>
         <Button size="sm" variant="outline" class="h-8 gap-1.5" :title="nacosConsoleUrl ? t('nacos.openConsole') : t('nacos.consoleUrlMissing')" :aria-label="t('nacos.openConsole')" :disabled="!nacosConsoleUrl" @click="openNacosConsole">
           <ExternalLink class="h-3.5 w-3.5" />
           {{ t("nacos.openConsole") }}
-        </Button>
-        <Button size="sm" variant="outline" class="h-8 gap-1.5" :title="props.zenMode ? t('nacos.exitZenMode') : t('nacos.enterZenMode')" :aria-label="props.zenMode ? t('nacos.exitZenMode') : t('nacos.enterZenMode')" @click="emit('toggleZenMode')">
-          <Minimize2 v-if="props.zenMode" class="h-3.5 w-3.5" />
-          <Maximize2 v-else class="h-3.5 w-3.5" />
-          {{ props.zenMode ? t("nacos.exitZenMode") : t("nacos.enterZenMode") }}
         </Button>
         <Button v-if="connectionError" size="sm" variant="outline" class="h-8 w-8 px-0" :title="t('nacos.retryConnectionInfo')" :aria-label="t('nacos.retryConnectionInfo')" :disabled="infoLoading" @click="loadInfo">
           <Loader2 v-if="infoLoading" class="h-3.5 w-3.5 animate-spin" />

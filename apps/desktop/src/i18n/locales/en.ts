@@ -14047,8 +14047,6 @@ export default {
     openConsole: "Open Console",
     consoleUrlMissing: "Configure a Nacos Web Console URL to open it in the browser.",
     consoleOpenFailed: "Failed to open the Nacos console.",
-    enterZenMode: "Expand workspace",
-    exitZenMode: "Exit expanded workspace",
     dashboard: "Dashboard",
     dashboardTitle: "Operations Dashboard",
     dashboardUpdatedAt: "Updated {time}",

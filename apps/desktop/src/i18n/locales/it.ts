@@ -6317,6 +6317,8 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "Impossibile verificare la procedura nel package o leggere i parametri. Riaprire la finestra di dialogo e riprovare.",
     packageProcedureNotCallable: "Impossibile chiamare questa procedura dall'esterno del package. Verificare che la sua dichiarazione corrisponda alla specifica del package nel database.",
     packageProcedureOverloaded: "Questa procedura ha più overload. Scrivi una chiamata PL/SQL nell'editor SQL specificando l'overload da eseguire.",
+    packageBodyNotInSpec: "Questi sottoprogrammi nel corpo del package non sono definiti nella specifica del package; i chiamanti non possono utilizzarli: {names}",
+    packageSpecNotInBody: "Questi sottoprogrammi nella specifica del package non sono implementati nel corpo del package; dopo il salvataggio la compilazione potrebbe fallire: {names}",
   },
   postgresForeignTable: {
     tableKind: "Tipo di tabella",
@@ -11217,6 +11219,9 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "Vai all'ultima posizione di modifica",
     shortcutToggleLineCommentAndAdvance: "Attiva/disattiva commento riga e passa alla riga successiva",
     mcpToolQuery: "Esegui query SQL di sola lettura",
+    tableExportStreamingEnabled: "Esportazione in streaming (sperimentale)",
+    tableExportStreamingEnabledDescription:
+      "Quando si esporta un set di risultati, viene eseguita una sola query e i dati vengono recuperati in batch tramite un cursore lato server, evitando l'esecuzione ripetuta di SQL per pagina; più veloce con grandi volumi di dati. Attualmente è efficace solo per HighGo; in caso di problemi, è possibile disattivare questa opzione per ripristinare il metodo precedente.",
   },
   driverStore: {
     jreDirRemoveFailed: "Impossibile rimuovere la vecchia directory JRE: {path} (errore originale: {error})",

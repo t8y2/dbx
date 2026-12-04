@@ -4998,6 +4998,8 @@ export default withEnglishFallback({
     saveSource: "Yadda saxla",
     cancelEdit: "Ləğv et",
     sourceSaved: "Mənbə yadda saxlanıldı",
+    packageBodyNotInSpec: "Bu alt proqramlar paketin gövdəsində mövcuddur, lakin paketin spesifikasiyasında yoxdur, buna görə də çağıranlar onlardan istifadə edə bilmir: {names}",
+    packageSpecNotInBody: "Bu alt proqramlar paketin spesifikasiyasında elan edilib, lakin gövdədə yoxdur; paket tərtib edilməyə bilər: {names}",
     sourceSaveFailed: "Mənbəni yadda saxlamaq mümkün olmadı: {message}",
     postgresViewColumnChangeHint:
       "PostgreSQL mövcud görünüş sütunlarını silmək, sıralarını, adlarını və ya növlərini dəyişmək üçün CREATE OR REPLACE VIEW əmrindən istifadə edə bilmir. Mövcud sütunların sayını, sırasını, adlarını və növlərini dəyişməz saxlayın; yeni sütunlar yalnız sona əlavə edilə bilər. Sütunun adını dəyişmək üçün ALTER VIEW ... RENAME COLUMN əmrindən istifadə edin. Sütunu silmək üçün asılılıqları nəzərdən keçirin və görünüşü əl ilə yenidən yaradın.",
@@ -8708,6 +8710,9 @@ export default withEnglishFallback({
     exportRowLimitUnlimited: "Məhdudiyyətsiz",
     queryExportKeysetOptimizationEnabled: "Açar dəsti optimallaşdırmasını sına",
     queryExportKeysetOptimizationEnabledDescription: "Yalnız etibarlı şəkildə tanınan tək cədvəlli sorğulara tətbiq edilir; mürəkkəb sorğular avtomatik olaraq adi üsula qayıdır.",
+    tableExportStreamingEnabled: "Axın ilə eksport (eksperimental)",
+    tableExportStreamingEnabledDescription:
+      "Sorğunu yalnız bir dəfə icra edir və səhifələnmiş SQL-i təkrar-təkrar icra etmək əvəzinə sətirləri server tərəfli kursorla axın şəklində ötürür; bu, böyük eksportlar üçün daha sürətlidir. Hazırda yalnız HighGo üçün tətbiq olunur; problem yaransanız, əvvəlki üsula qayıtmaq üçün bunu söndürün.",
     preferredExportPath: "Üstünlük verilən ixrac yolu",
     preferredExportPathDescription: "Məlumatların ixracı üçün standart qovluq. Boş olduqda son istifadə edilmiş ixrac yolu istifadə olunur.",
     preferredExportPathPlaceholder: "Təyin edilməyib (son ixrac yolunu istifadə edin)",

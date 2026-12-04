@@ -6592,6 +6592,8 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "패키지 내 프로시저를 검증하거나 매개변수를 읽지 못했습니다. 팝업을 다시 열어 재시도하십시오.",
     packageProcedureNotCallable: "패키지 외부에서 이 프로시저를 호출할 수 없습니다. 해당 선언이 데이터베이스의 패키지 명세와 일치하는지 확인하십시오.",
     packageProcedureOverloaded: "이 프로시저에는 여러 오버로드가 있습니다. SQL 편집기에서 실행할 오버로드를 지정하여 PL/SQL 호출을 작성하십시오.",
+    packageBodyNotInSpec: "패키지 본문의 다음 서브프로그램은 패키지 선언에 정의되어 있지 않아 호출자가 사용할 수 없습니다: {names}",
+    packageSpecNotInBody: "패키지 선언의 다음 서브프로그램은 패키지 본문에 구현되어 있지 않아 저장 후 컴파일에 실패할 수 있습니다: {names}",
   },
   postgresForeignTable: {
     tableKind: "테이블 유형",
@@ -11327,6 +11329,8 @@ export default withEnglishFallback({
     shortcutGoToLastEditLocation: "마지막 편집 위치로 이동",
     shortcutToggleLineCommentAndAdvance: "줄 주석 전환 및 다음 줄로 이동",
     mcpToolQuery: "읽기 전용 SQL 쿼리 실행",
+    tableExportStreamingEnabled: "스트리밍 내보내기(실험적)",
+    tableExportStreamingEnabledDescription: "결과 집합을 내보낼 때 쿼리를 한 번만 실행하고 서버 측 커서에서 데이터를 배치로 가져와 페이지별로 SQL을 반복 실행하지 않으므로 대용량 데이터에서 더 빠릅니다. 현재 HighGo에만 적용됩니다. 문제가 발생하면 이 스위치를 끄고 기존 방식을 사용하십시오.",
   },
   driverStore: {
     jreDirRemoveFailed: "이전 JRE 디렉터리 제거 실패: {path} (원래 오류: {error})",

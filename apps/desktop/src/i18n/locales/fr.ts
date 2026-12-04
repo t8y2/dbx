@@ -6633,6 +6633,8 @@ export default withEnglishFallback({
     saveSource: "Enregistrer",
     cancelEdit: "Annuler",
     sourceSaved: "Source enregistrée",
+    packageBodyNotInSpec: "Ces sous-programmes existent dans le corps du package mais pas dans la spécification, si bien que les appelants ne peuvent pas les utiliser : {names}",
+    packageSpecNotInBody: "Ces sous-programmes sont déclarés dans la spécification du package mais absents du corps ; le package pourrait ne pas se compiler : {names}",
     sourceSaveFailed: "Échec de l'enregistrement de la source : {message}",
     refreshDiscardConfirm: "L'actualisation abandonnera les modifications non enregistrées de la source. Continuer ?",
     postgresViewColumnChangeHint:
@@ -10788,6 +10790,9 @@ export default withEnglishFallback({
     exportRowLimitUnlimited: "Illimité",
     queryExportKeysetOptimizationEnabled: "Essayer l’optimisation par keyset",
     queryExportKeysetOptimizationEnabledDescription: "S’applique uniquement aux requêtes sur une seule table reconnues de façon sûre ; les requêtes complexes reviennent automatiquement au comportement standard.",
+    tableExportStreamingEnabled: "Export en streaming (expérimental)",
+    tableExportStreamingEnabledDescription:
+      "Exécute la requête une seule fois et diffuse les lignes depuis un curseur côté serveur au lieu de réexécuter le SQL paginé, ce qui est plus rapide pour les exports volumineux. S’applique actuellement uniquement à HighGo ; en cas de problème, désactivez cette option pour revenir à la méthode précédente.",
     preferredExportPath: "Chemin d’export préféré",
     preferredExportPathDescription: "Répertoire par défaut pour les exports de données. Si vide, le dernier chemin d’export utilisé est employé.",
     preferredExportPathPlaceholder: "Non défini (utiliser le dernier chemin d’export)",

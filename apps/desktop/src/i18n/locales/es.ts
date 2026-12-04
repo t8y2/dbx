@@ -4033,6 +4033,8 @@ export default withEnglishFallback({
     disableAllFilterRules: "Desactivar las reglas de este grupo",
     copyExtractorSingleColumnFormat: "Formato de una sola columna de copia inteligente",
     copyExtractorUseSmartDefaults: "Usar el formato predeterminado de copia inteligente",
+    layerPreviewExportGeoJson: "Exportar GeoJSON",
+    layerPreviewExportGeoJsonScope: "Solo los elementos dibujados en la vista previa",
     tableQueryDefaults: "Filtro y orden predeterminados de esta tabla",
     tableQueryDefaultsSave: "Guardar el filtro y el orden actuales",
     tableQueryDefaultsClear: "Borrar las condiciones predeterminadas guardadas",

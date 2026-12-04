@@ -4065,6 +4065,8 @@ export default {
     layerPreviewAttributeFilter: "Filter by attribute value",
     layerPreviewLabel: "Label",
     layerPreviewExport: "Export image",
+    layerPreviewExportGeoJson: "Export GeoJSON",
+    layerPreviewExportGeoJsonScope: "Only features drawn in the preview",
     layerPreviewMaximize: "Maximize",
     layerPreviewRestore: "Restore",
     layerPreviewLoading: "Loading map...",

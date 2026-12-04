@@ -3990,6 +3990,8 @@ export default withEnglishFallback({
     layerPreviewAttributeFilter: "按属性值筛选",
     layerPreviewLabel: "标签",
     layerPreviewExport: "导出图片",
+    layerPreviewExportGeoJson: "导出 GeoJSON",
+    layerPreviewExportGeoJsonScope: "仅包含预览中成功绘制的要素",
     layerPreviewMaximize: "最大化",
     layerPreviewRestore: "还原",
     layerPreviewLoading: "正在加载地图...",

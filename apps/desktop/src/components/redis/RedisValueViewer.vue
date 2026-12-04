@@ -70,7 +70,8 @@ import {
   type RedisValueCodec,
   type RedisValueFormat,
 } from "@/lib/redis/redisValuePresentation";
-import { buildRedisKeyCsv } from "@/lib/redis/redisExport";
+import { buildRedisKeyCsv, buildRedisKeyJson, fetchFullRedisValue, isRedisExportAbort, REDIS_FULL_EXPORT_MAX_ITEMS, RedisExportLimitError, redisExportFileNameSuffix, redisPagedItemCount, type RedisExportScope, type RedisExportSummary } from "@/lib/redis/redisExport";
+import { saveTextFile } from "@/lib/export/saveTextFile";
 import { decompressRedisValue, decodeBase64RedisValue, decodePickle, decodeProtobuf, isGzipMagic, type RedisDecompressAlgorithm } from "@/lib/redis/codec";
 import { nextRedisSearchMatchIndex, REDIS_VALUE_SEARCH_MATCH_LIMIT, redisValueSearchStatus } from "@/lib/redis/redisValueSearch";
 import TextContentSearchBar from "@/components/common/TextContentSearchBar.vue";
@@ -122,6 +123,10 @@ const data = ref<RedisValue | null>(null);
 const loading = ref(false);
 const showExportDialog = ref(false);
 const exportFormat = ref<"json" | "csv">("json");
+const exportScope = ref<RedisExportScope>("loaded");
+/** Items read so far by a running full-value export; null while idle. */
+const exportProgress = ref<number | null>(null);
+let exportAbortController: AbortController | null = null;
 /** The last failed read. Without it a failed first read leaves the panel empty. */
 const loadError = ref("");
 const downloadingLargeValue = ref(false);
@@ -2075,19 +2080,62 @@ function requestDeleteKey() {
   showDeleteConfirm.value = true;
 }
 
+/** What the viewer holds for a paged key: browse pages only, so an active search filter never shrinks the export. */
+const exportLoadedState = computed(() => {
+  const value = data.value;
+  if (!value) return undefined;
+  const kind = value.data.kind;
+  if (kind === "hash" || kind === "list" || kind === "set" || kind === "zset") {
+    const searching = Boolean(activeCollectionSearchQuery.value);
+    const snapshot = searching ? collectionBrowseSnapshot : undefined;
+    const loaded = snapshot ? snapshot.items.length : collectionItems.value.length;
+    const cursor = snapshot ? snapshot.cursor : scanCursor.value;
+    return { loaded, total: value.data.total, hasMore: cursor != null && cursor > 0, searching };
+  }
+  if (kind === "stream") {
+    return { loaded: streamEntries.value.length, total: value.data.total, hasMore: streamEntriesCursor.value != null, searching: false };
+  }
+  return undefined;
+});
+const exportHasUnloadedItems = computed(() => Boolean(exportLoadedState.value?.hasMore));
+const exportFullBlocked = computed(() => (exportLoadedState.value?.total ?? 0) > REDIS_FULL_EXPORT_MAX_ITEMS);
+const exporting = computed(() => exportProgress.value !== null);
+const exportHint = computed(() => {
+  const state = exportLoadedState.value;
+  if (!state) return "";
+  const lines: string[] = [];
+  if (state.hasMore && exportScope.value === "full") {
+    lines.push(exportFullBlocked.value ? t("redis.export.fullTooLarge", { total: (state.total ?? 0).toLocaleString(), max: REDIS_FULL_EXPORT_MAX_ITEMS.toLocaleString() }) : t("redis.export.fullHint", { max: REDIS_FULL_EXPORT_MAX_ITEMS.toLocaleString() }));
+  } else if (state.hasMore) {
+    lines.push(state.total != null ? t("redis.export.partialHint", { loaded: state.loaded.toLocaleString(), total: state.total.toLocaleString() }) : t("redis.export.partialHintNoTotal", { loaded: state.loaded.toLocaleString() }));
+  }
+  if (state.searching) lines.push(t("redis.export.searchIgnored"));
+  return lines.join(" ");
+});
+
 function openExportDialog() {
   if (!data.value || isStringValueTruncated.value) return;
   exportFormat.value = "json";
+  exportScope.value = "loaded";
   showExportDialog.value = true;
 }
 
-function buildExportFileName(format: "json" | "csv"): string {
+function cancelExport() {
+  exportAbortController?.abort();
+}
+
+function handleExportDialogOpenChange(open: boolean) {
+  if (!open) cancelExport();
+  showExportDialog.value = open;
+}
+
+function buildExportFileName(format: "json" | "csv", summary?: RedisExportSummary): string {
   const connName = connectionStore?.getConfig(props.connectionId)?.name?.trim() || props.connectionId;
   // eslint-disable-next-line no-control-regex -- control characters are invalid in file names
   const unsafeFileNameChars = /[<>:"/\\|?*\u0000-\u001f]+/g;
   const safeConn = connName.replace(unsafeFileNameChars, "_").slice(0, 40) || "redis";
   const safeKey = (props.keyDisplay || "key").replace(unsafeFileNameChars, "_").slice(0, 60);
-  return `${safeConn}-db${props.db}-${safeKey}.${format}`;
+  return `${safeConn}-db${props.db}-${safeKey}${redisExportFileNameSuffix(summary)}.${format}`;
 }
 
 function snapshotLoadedRedisValue(value: RedisValue): RedisValue {
@@ -2109,40 +2157,53 @@ function snapshotLoadedRedisValue(value: RedisValue): RedisValue {
   }
 }
 
+function fetchFullExportValue(value: RedisValue, signal: AbortSignal): Promise<RedisValue> {
+  const { connectionId, db, keyRaw } = props;
+  const sortDirection = zsetSortDir.value;
+  const newestFirst = streamNewestFirst.value;
+  return fetchFullRedisValue(
+    value,
+    {
+      collectionPage: (kind, cursor, count) => api.redisLoadMore(connectionId, db, keyRaw, kind, cursor, count, undefined, kind === "zset" ? sortDirection : undefined),
+      streamPage: (cursor) => (newestFirst ? api.redisGetStreamEntries(connectionId, db, keyRaw, cursor, true) : api.redisGetStreamEntries(connectionId, db, keyRaw, cursor)),
+    },
+    { signal, onProgress: (count) => (exportProgress.value = count) },
+  );
+}
+
 async function runExport() {
-  if (loading.value || !data.value || isStringValueTruncated.value) return;
+  if (loading.value || exporting.value || !data.value || isStringValueTruncated.value) return;
   const format = exportFormat.value;
+  const loadedState = exportLoadedState.value;
+  const scope: RedisExportScope = loadedState?.hasMore ? exportScope.value : "loaded";
+  if (scope === "full" && exportFullBlocked.value) return;
+  const controller = new AbortController();
+  exportAbortController = controller;
   try {
-    const value = snapshotLoadedRedisValue(data.value);
-    const body = format === "csv" ? buildRedisKeyCsv(value) : JSON.stringify(value, null, 2);
-    const filename = buildExportFileName(format);
-    if (isTauriRuntime()) {
-      // Tauri's webview silently drops `<a download>`, so a click looks like
-      // nothing happens; go through the native save dialog + fs write instead,
-      // matching the pattern `downloadLargeValue` already uses in this file.
-      const [{ save }, { writeTextFile }] = await Promise.all([import("@tauri-apps/plugin-dialog"), import("@tauri-apps/plugin-fs")]);
-      const filterName = format === "csv" ? "CSV" : "JSON";
-      const path = await save({ defaultPath: filename, filters: [{ name: filterName, extensions: [format] }] });
-      if (!path) return;
-      await writeTextFile(path, body);
+    let value: RedisValue;
+    let summary: RedisExportSummary | undefined;
+    if (scope === "full") {
+      exportProgress.value = 0;
+      value = await fetchFullExportValue(data.value, controller.signal);
+      summary = { scope, complete: true, exported: redisPagedItemCount(value) ?? 0, total: loadedState?.total };
     } else {
-      const mime = format === "csv" ? "text/csv;charset=utf-8" : "application/json";
-      const url = URL.createObjectURL(new Blob([body], { type: mime }));
-      try {
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = filename;
-        document.body.append(anchor);
-        anchor.click();
-        anchor.remove();
-      } finally {
-        URL.revokeObjectURL(url);
-      }
+      value = snapshotLoadedRedisValue(data.value);
+      if (loadedState) summary = { scope, complete: !loadedState.hasMore, exported: loadedState.loaded, total: loadedState.total };
     }
+    const body = format === "csv" ? buildRedisKeyCsv(value) : buildRedisKeyJson(value, summary);
+    const saved = await saveTextFile(body, buildExportFileName(format, summary), format === "csv" ? "CSV" : "JSON", format, { operation: "redis-key-export" });
+    if (!saved || controller.signal.aborted) return;
     toast(t("redis.export.success"), 2500);
     showExportDialog.value = false;
   } catch (error) {
-    toast(errorMessage(error), 4000);
+    if (isRedisExportAbort(error)) toast(t("redis.export.cancelled"), 2500);
+    else if (error instanceof RedisExportLimitError) toast(t("redis.export.fullLimitExceeded", { max: error.maxItems.toLocaleString() }), 5000);
+    else toast(errorMessage(error), 4000);
+  } finally {
+    if (exportAbortController === controller) {
+      exportAbortController = null;
+      exportProgress.value = null;
+    }
   }
 }
 
@@ -3115,6 +3176,8 @@ watch(
     valueViewerSearchActive.value = false;
     resetStreamEntries();
     resetStreamMonitoring();
+    cancelExport();
+    showExportDialog.value = false;
   },
 );
 
@@ -3182,6 +3245,7 @@ onDeactivated(() => {
 });
 onBeforeUnmount(() => {
   loadRequestId++;
+  cancelExport();
   collectionSearchController.dispose();
   window.removeEventListener("pointerdown", handleValueViewerPointerDown, true);
   document.removeEventListener("visibilitychange", handleDocumentVisibilityChange);
@@ -3251,7 +3315,17 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
           <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :disabled="isStringValueTruncated" :title="isStringValueTruncated ? t('redis.largeStringPreviewActionUnavailable') : t('redis.copyInsertStatement')" :aria-label="t('redis.copyInsertStatement')" @click="copyInsertStatement"
             ><ClipboardCopy class="h-3.5 w-3.5"
           /></Button>
-          <Button v-if="!isStringValueTruncated" variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('redis.export.button')" :aria-label="t('redis.export.button')" data-redis-export-open @click="openExportDialog"><Download class="h-3.5 w-3.5" /></Button>
+          <Button
+            v-if="!isStringValueTruncated"
+            variant="ghost"
+            size="icon"
+            class="h-7 w-7 shrink-0"
+            :title="t(exportHasUnloadedItems ? 'redis.export.buttonPartial' : 'redis.export.button')"
+            :aria-label="t(exportHasUnloadedItems ? 'redis.export.buttonPartial' : 'redis.export.button')"
+            data-redis-export-open
+            @click="openExportDialog"
+            ><Download class="h-3.5 w-3.5"
+          /></Button>
           <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0" :title="t('redis.renameKey')" :aria-label="t('redis.renameKey')" @click="openRenameKeyDialog"><Pencil class="h-3.5 w-3.5" /></Button>
           <Button variant="ghost" size="icon" class="h-7 w-7 shrink-0 text-destructive" @click="requestDeleteKey"><Trash2 class="h-3.5 w-3.5" /></Button>
         </div>
@@ -4097,23 +4171,44 @@ useUpdateBlocker(() => (hasUnsavedRedisDraft.value || editingTtl.value || saving
 
     <DangerConfirmDialog v-model:open="showDeleteConfirm" :message="t('dangerDialog.deleteMessage')" :details-text="deleteDetailsText" :sql="deleteSql" :confirm-label="t('dangerDialog.deleteConfirm')" @confirm="confirmDelete" />
 
-    <Dialog :open="showExportDialog" @update:open="showExportDialog = $event">
-      <DialogContent class="sm:max-w-[360px]">
+    <Dialog :open="showExportDialog" @update:open="handleExportDialogOpenChange">
+      <DialogContent class="sm:max-w-[420px]">
         <DialogHeader>
           <DialogTitle>{{ t("redis.export.title") }}</DialogTitle>
         </DialogHeader>
-        <label class="grid gap-1.5 text-xs font-medium">
-          <span>{{ t("redis.export.format") }}</span>
-          <select v-model="exportFormat" data-redis-export-format class="dbx-editor-font-family h-8 rounded-md border bg-background px-2 text-xs">
-            <option value="json">{{ t("redis.export.formatJson") }}</option>
-            <option value="csv">{{ t("redis.export.formatCsv") }}</option>
-          </select>
-        </label>
+        <div class="grid gap-3 text-xs">
+          <div class="grid gap-1.5">
+            <span class="font-medium">{{ t("redis.export.format") }}</span>
+            <Select v-model="exportFormat" :disabled="exporting">
+              <SelectTrigger class="h-8 w-full text-xs" :aria-label="t('redis.export.format')" data-redis-export-format>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="json">{{ t("redis.export.formatJson") }}</SelectItem>
+                <SelectItem value="csv">{{ t("redis.export.formatCsv") }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div v-if="exportHasUnloadedItems" class="grid gap-1.5">
+            <span class="font-medium">{{ t("redis.export.scope") }}</span>
+            <Select v-model="exportScope" :disabled="exporting">
+              <SelectTrigger class="h-8 w-full text-xs" :aria-label="t('redis.export.scope')" data-redis-export-scope>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="loaded">{{ t("redis.export.scopeLoaded", { loaded: (exportLoadedState?.loaded ?? 0).toLocaleString() }) }}</SelectItem>
+                <SelectItem value="full" :disabled="exportFullBlocked">{{ t("redis.export.scopeFull") }}</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <p v-if="exportHint" class="rounded-md border border-border/70 bg-muted/40 px-2.5 py-2 leading-relaxed text-muted-foreground" data-redis-export-hint>{{ exportHint }}</p>
+        </div>
         <DialogFooter>
-          <Button variant="ghost" @click="showExportDialog = false">{{ t("dangerDialog.cancel") }}</Button>
-          <Button data-redis-export-apply :disabled="loading || isStringValueTruncated" @click="runExport">
-            <Download class="h-4 w-4 mr-1" />
-            {{ t("redis.export.apply") }}
+          <Button variant="ghost" @click="exporting ? cancelExport() : handleExportDialogOpenChange(false)">{{ t("dangerDialog.cancel") }}</Button>
+          <Button data-redis-export-apply :disabled="loading || exporting || isStringValueTruncated || (exportHasUnloadedItems && exportScope === 'full' && exportFullBlocked)" @click="runExport">
+            <Loader2 v-if="exporting" class="h-4 w-4 mr-1 animate-spin" />
+            <Download v-else class="h-4 w-4 mr-1" />
+            {{ exporting ? t("redis.export.progress", { count: (exportProgress ?? 0).toLocaleString() }) : t("redis.export.apply") }}
           </Button>
         </DialogFooter>
       </DialogContent>

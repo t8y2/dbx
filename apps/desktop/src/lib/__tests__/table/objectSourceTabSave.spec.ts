@@ -18,6 +18,10 @@ vi.mock("@/lib/backend/api", () => ({
   executeQuery: vi.fn(),
   saveOpenTabsState: vi.fn(async () => {}),
 }));
+vi.mock("@/stores/oracleRoutineWriteRecoveryStore", () => {
+  const requestRecovery = vi.fn(async () => "dismiss");
+  return { useOracleRoutineWriteRecoveryStore: () => ({ requestRecovery }) };
+});
 
 function operation(input: OracleRoutineSaveInput): OracleRoutineOperation {
   return {
@@ -154,6 +158,52 @@ describe("App object source tab Save handler", () => {
     await expect(draft.save()).resolves.toBe(false);
     expect(draft.toast).toHaveBeenCalledWith("objects.sourceSaveFailed:Source validation failed", 5000);
     expect(api.executeOracleRoutineOperation).not.toHaveBeenCalled();
+  });
+
+  it("ensures the connection before preparing an Oracle routine save", async () => {
+    const draft = openDraft("EnsureConnected");
+    const ensureConnected = vi.fn(async () => {});
+    const t = (key: string, values?: Record<string, unknown>) => `${key}${values ? `:${values.message}` : ""}`;
+    const pending = saveObjectSourceTab(draft.tab, { connection: draft.connection, queryStore: draft.queryStore, t, toast: draft.toast, ensureConnected });
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    expect(ensureConnected).toHaveBeenCalledExactlyOnceWith(draft.connection.id);
+    safety.confirm();
+    await expect(pending).resolves.toBe(true);
+  });
+
+  it("offers recovery and abandons an unresolved routine write without resending", async () => {
+    const { useOracleRoutineWriteRecoveryStore } = await import("@/stores/oracleRoutineWriteRecoveryStore");
+    const requestRecovery = vi.mocked(useOracleRoutineWriteRecoveryStore().requestRecovery);
+    requestRecovery.mockResolvedValueOnce("abandon");
+    const draft = openDraft("RecoverAbandoned");
+    const unresolvedInput = { connectionId: draft.connection.id, database: "ORCL", identity: { owner: "APP", name: "RecoverAbandoned", kind: "FUNCTION" as const }, sql: draft.sql };
+    const unresolved = {
+      ...operation(unresolvedInput),
+      lifecycle: "unproven" as const,
+      acknowledged: false,
+      error: "Connection is closed",
+      readback: { identity: unresolvedInput.identity, state: "definition-mismatch" as const, exists: true, source: draft.original, version: null, definitionMatches: false, compilerMessages: [], issues: [] },
+    };
+    vi.mocked(api.executeOracleRoutineOperation).mockRejectedValueOnce(new Error("Connection is closed"));
+    vi.mocked(api.observeOracleRoutineOperation).mockResolvedValue({ operation: unresolved, lifecycle: "unproven", error: null });
+
+    const pending = draft.save();
+    const safety = useProductionSafetyStore();
+    await vi.waitFor(() => expect(safety.pending).toBeDefined());
+    safety.confirm();
+    await expect(pending).resolves.toBe(false);
+    expect(requestRecovery).toHaveBeenCalled();
+    expect(api.executeOracleRoutineOperation).toHaveBeenCalledTimes(1);
+    expect(draft.toast).toHaveBeenCalledWith("objects.routineWriteRecoveryAbandoned", 4000);
+
+    vi.mocked(api.prepareOracleRoutineSave).mockImplementation(async (input) => ({ ...operation(input), operationId: "replacement", lifecycle: "prepared", dispatched: false, acknowledged: false, readback: null }));
+    vi.mocked(api.executeOracleRoutineOperation).mockImplementation(async () => ({ ...operation(unresolvedInput), operationId: "replacement" }));
+    const retry = draft.save();
+    await vi.waitFor(() => expect(useProductionSafetyStore().pending).toBeDefined());
+    useProductionSafetyStore().confirm();
+    await expect(retry).resolves.toBe(true);
+    expect(api.prepareOracleRoutineSave.mock.calls.some((call) => call[0].supersedesOperationId)).toBe(false);
   });
 });
 

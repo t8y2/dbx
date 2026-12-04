@@ -20,6 +20,7 @@ const MongoDatabaseDumpDialog = defineAsyncComponent(() => import("@/components/
 const DamengDumpDialog = defineAsyncComponent(() => import("@/components/document/DamengDumpDialog.vue"));
 const OracleDatapumpDialog = defineAsyncComponent(() => import("@/components/document/OracleDatapumpDialog.vue"));
 const OracleDatapumpTaskIndicator = defineAsyncComponent(() => import("@/components/document/OracleDatapumpTaskIndicator.vue"));
+const OracleRoutineWriteRecoveryDialog = defineAsyncComponent(() => import("@/components/objects/OracleRoutineWriteRecoveryDialog.vue"));
 const FieldLineageDialog = defineAsyncComponent(() => import("@/components/lineage/FieldLineageDialog.vue"));
 const ConfigPassphraseDialog = defineAsyncComponent(() => import("@/components/config/ConfigPassphraseDialog.vue"));
 const ConfigConnectionSelectDialog = defineAsyncComponent(() => import("@/components/config/ConfigConnectionSelectDialog.vue"));
@@ -236,6 +237,7 @@ watch(
     </template>
   </DangerConfirmDialog>
   <MultiDbDangerConfirmDialog v-if="sqlExecutionDangerStore.pending" :request="sqlExecutionDangerStore.pending" @confirm="sqlExecutionDangerStore.confirm()" @cancel="sqlExecutionDangerStore.cancel()" />
+  <OracleRoutineWriteRecoveryDialog />
   <SqlParameterDialog
     v-if="showSqlParameterDialog"
     :open="showSqlParameterDialog"

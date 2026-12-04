@@ -8,6 +8,8 @@ import { useSettingsStore } from "@/stores/settingsStore";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { formatSqlForDisplay, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { buildEditableObjectSource, buildExecutableObjectSourceStatements, prepareObjectSourceSave, objectSourceSaveSuccessMessage, formatObjectSourceSaveError, resolveObjectSourceEditDraft } from "@/lib/table/objectSourceEditor";
+import { abandonPendingOracleRoutineSave, oracleRoutineOperationVerified, oracleRoutineWriteErrorIsUnresolved, refreshPendingOracleRoutineSave } from "@/lib/table/oracleRoutineWrite";
+import { useOracleRoutineWriteRecoveryStore } from "@/stores/oracleRoutineWriteRecoveryStore";
 import { inspectExactOracleTriggerSource, loadObjectSourceWithRoutineFallback, oracleTriggerErrorEditorOffset } from "@/lib/table/objectSourceLoad";
 import { oracleTriggerReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { readOracleTriggerSource, prepareOracleTriggerPlan, type OracleTriggerSnapshot, type OracleTriggerExecutionResult, type OracleTriggerAction, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
@@ -387,6 +389,10 @@ async function saveSource() {
       await loadSource(false);
       return;
     }
+    if ((databaseType === "oracle" || databaseType === "oceanbase-oracle") && ["PROCEDURE", "FUNCTION", "PACKAGE", "PACKAGE_BODY"].includes(objectType)) {
+      await connectionStore.ensureConnected(connectionId);
+      if (serial !== loadSerial) return;
+    }
     const statements = await buildExecutableObjectSourceStatements({
       databaseType,
       objectType,
@@ -425,7 +431,35 @@ async function saveSource() {
     emit("saved");
     await loadSource(false);
   } catch (e: unknown) {
-    if (serial === loadSerial) saveError.value = formatObjectSourceSaveError(e, databaseType, objectType, t("objects.postgresViewColumnChangeHint"));
+    if (serial !== loadSerial) return;
+    if ((databaseType === "oracle" || databaseType === "oceanbase-oracle") && ["PROCEDURE", "FUNCTION", "PACKAGE", "PACKAGE_BODY"].includes(objectType) && oracleRoutineWriteErrorIsUnresolved(e)) {
+      const input = { connectionId, database, identity: { owner: schema, name, kind: objectType as "PROCEDURE" | "FUNCTION" | "PACKAGE" | "PACKAGE_BODY" } };
+      let operation = e.operation;
+      try {
+        operation = (await refreshPendingOracleRoutineSave(input)) ?? operation;
+      } catch {
+        /* Keep the error's last known operation for the recovery dialog. */
+      }
+      const action = await useOracleRoutineWriteRecoveryStore().requestRecovery({
+        error: e,
+        input,
+        operation,
+        onReload: () => loadSource(false),
+      });
+      if (action === "reload") {
+        if (operation && (oracleRoutineOperationVerified(operation) || operation.readback?.state === "verified")) {
+          await abandonPendingOracleRoutineSave(input);
+          toast(t("objects.routineWriteRecoveryClearedAfterVerified"), 4000);
+        }
+        if (serial === loadSerial) await loadSource(false);
+      } else if (action === "abandon") {
+        await abandonPendingOracleRoutineSave(input);
+        toast(t("objects.routineWriteRecoveryAbandoned"), 4000);
+      }
+      saveError.value = e.message;
+      return;
+    }
+    saveError.value = formatObjectSourceSaveError(e, databaseType, objectType, t("objects.postgresViewColumnChangeHint"));
   } finally {
     await save?.dispose?.();
     if (serial === loadSerial) saving.value = false;

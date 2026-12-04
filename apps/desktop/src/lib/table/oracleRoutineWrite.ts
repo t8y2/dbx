@@ -5,6 +5,8 @@ import { releaseOracleRoutineOperations, retainOracleRoutineOperations } from ".
 
 export type PreparedOracleRoutineSave = (() => Promise<OracleRoutineOperation>) & { dispose?: () => Promise<void> };
 
+export type OracleRoutineSaveTarget = Pick<OracleRoutineSaveInput, "connectionId" | "database" | "identity">;
+
 // A lost client wait keeps its original ID, including after closing/reopening a
 // source editor. Database readback alone must not release an unresolved write.
 const pendingSaves = new Map<string, { input: OracleRoutineSaveInput; operation: OracleRoutineOperation }>();
@@ -20,8 +22,59 @@ export class OracleRoutineWriteError extends Error {
   }
 }
 
+export function oracleRoutineSaveKey(input: OracleRoutineSaveTarget): string {
+  return JSON.stringify([input.connectionId, input.database, input.identity.owner, input.identity.name]);
+}
+
 export function oracleRoutineOperationVerified(operation: OracleRoutineOperation): boolean {
   return operation.lifecycle === "terminal" && operation.dispatched && operation.acknowledged && operation.readback?.state === "verified";
+}
+
+/** True when Save must not silently prepare a replacement ID. */
+export function oracleRoutineWriteErrorIsUnresolved(error: unknown): error is OracleRoutineWriteError {
+  if (!(error instanceof OracleRoutineWriteError)) return false;
+  const lifecycle = error.operation?.lifecycle;
+  return !lifecycle || lifecycle === "running" || lifecycle === "unproven";
+}
+
+export function peekPendingOracleRoutineSave(input: OracleRoutineSaveTarget): { input: OracleRoutineSaveInput; operation: OracleRoutineOperation } | undefined {
+  return pendingSaves.get(oracleRoutineSaveKey(input));
+}
+
+/** Refresh readback for the unresolved write without dispatching a replacement. */
+export async function refreshPendingOracleRoutineSave(input: OracleRoutineSaveTarget): Promise<OracleRoutineOperation | null> {
+  const key = oracleRoutineSaveKey(input);
+  const pending = pendingSaves.get(key);
+  if (!pending) return null;
+  let observed;
+  try {
+    observed = await api.observeOracleRoutineOperation(pending.operation.operationId, true);
+  } catch {
+    return pending.operation;
+  }
+  if (!observed.operation) return null;
+  if (pendingSaves.get(key) === pending) {
+    if (observed.operation.lifecycle === "terminal") {
+      pendingSaves.delete(key);
+      await releaseOracleRoutineOperations([pending.operation.operationId]);
+    } else {
+      pendingSaves.set(key, { input: pending.input, operation: observed.operation });
+    }
+  }
+  return observed.operation;
+}
+
+/**
+ * Explicit operator choice to stop holding the original unresolved write ID.
+ * Does not execute or resend DDL — the next Save may prepare a new approval.
+ */
+export async function abandonPendingOracleRoutineSave(input: OracleRoutineSaveTarget): Promise<OracleRoutineOperation | null> {
+  const key = oracleRoutineSaveKey(input);
+  const pending = pendingSaves.get(key);
+  if (!pending) return null;
+  pendingSaves.delete(key);
+  await releaseOracleRoutineOperations([pending.operation.operationId]);
+  return pending.operation;
 }
 
 export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation): void {
@@ -48,7 +101,7 @@ export function requireVerifiedOracleRoutine(operation: OracleRoutineOperation):
  * afterwards. Keeping these phases separate binds confirmation to its endpoint. */
 export async function prepareOracleRoutineSourceSave(input: OracleRoutineSaveInput, { retainTerminalResult = false }: { retainTerminalResult?: boolean } = {}): Promise<PreparedOracleRoutineSave> {
   input = { ...input, identity: { ...input.identity } };
-  const key = JSON.stringify([input.connectionId, input.database, input.identity.owner, input.identity.name]);
+  const key = oracleRoutineSaveKey(input);
   const pending = pendingSaves.get(key);
   let prepared: OracleRoutineOperation | undefined;
   if (pending) {

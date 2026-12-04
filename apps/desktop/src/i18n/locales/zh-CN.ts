@@ -7849,6 +7849,7 @@ export default withEnglishFallback({
     engineeringMode: "工程 ER 图",
     modelRelationships: "建模关系",
     layers: "Layers",
+    layerColor: "选择图层颜色",
     noLayersYet: "暂无图层。点击 + 创建图层。",
     autoLayout: "自动布局",
     matchRelationshipsCount: "{count} 条匹配",

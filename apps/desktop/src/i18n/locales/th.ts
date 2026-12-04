@@ -7747,6 +7747,7 @@ export default withEnglishFallback({
     engineeringMode: "Engineering ER",
     modelRelationships: "Model Relationships",
     layers: "Layers",
+    layerColor: "เลือกสีเลเยอร์",
     noLayersYet: "ยังไม่มีเลเยอร์ คลิก + เพื่อสร้างเลเยอร์",
     autoLayout: "Layout อัตโนมัติ",
     matchRelationshipsCount: "ตรงกัน {count} รายการ",

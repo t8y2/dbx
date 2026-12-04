@@ -6013,6 +6013,7 @@ export default withEnglishFallback({
     engineeringMode: "Diagram ER",
     modelRelationships: "Relacje modelu",
     layers: "Warstwy",
+    layerColor: "Wybierz kolor warstwy",
     noLayersYet: "Brak warstw. Kliknij +, aby utworzyć warstwę.",
     autoLayout: "Automatyczny układ",
     matchRelationshipsCount: "Dopasowania: {count}",

@@ -5323,6 +5323,7 @@ export default withEnglishFallback({
     engineeringMode: "Mühəndislik ER diaqramı",
     modelRelationships: "Əlaqələri modelləşdir",
     layers: "Qatlar",
+    layerColor: "Qatın rəngini seçin",
     noLayersYet: "Hələ qat yoxdur. Yaratmaq üçün + düyməsinə klikləyin.",
     autoLayout: "Avtomatik düz",
     matchRelationshipsCount: "{count} uyğunluq",

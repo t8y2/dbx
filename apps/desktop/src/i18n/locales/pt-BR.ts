@@ -7040,6 +7040,7 @@ export default withEnglishFallback({
     zoomOut: "Diminuir zoom",
     refreshConfirm: "Atualizar recarregará a estrutura da tabela e redefinirá o layout do canvas e o histórico de desfazer. Os relacionamentos de modelagem salvos localmente não serão afetados. Continuar?",
     layers: "Camadas",
+    layerColor: "Escolher a cor da camada",
     noLayersYet: "Ainda não há camadas. Clique em + para criar uma.",
     autoLayout: "Layout automático",
     matchRelationshipsCount: "{count} correspondências",

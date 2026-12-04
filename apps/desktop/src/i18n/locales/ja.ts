@@ -7146,6 +7146,7 @@ export default withEnglishFallback({
     zoomOut: "縮小",
     refreshConfirm: "更新するとテーブル構造が再読み込みされ、キャンバスレイアウトと元に戻す履歴がリセットされます。ローカルに保存されたモデリング関係には影響しません。続行しますか？",
     layers: "レイヤー",
+    layerColor: "レイヤーの色を選択",
     noLayersYet: "レイヤーはまだありません。+ をクリックして作成してください。",
     autoLayout: "自動レイアウト",
     matchRelationshipsCount: "{count} 件の一致",

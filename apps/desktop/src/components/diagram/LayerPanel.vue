@@ -301,6 +301,13 @@ function handleToggleCollapse(layerId: string) {
   store.toggleLayerCollapse(layerId);
 }
 
+function handleLayerColorChange(layerId: string, event: Event) {
+  const color = (event.target as HTMLInputElement).value;
+  beforeMutate();
+  store.setLayerColor(layerId, color);
+  emit("layer-changed");
+}
+
 function handleSetActiveLayer(layerId: string) {
   store.setActiveLayer(layerId);
   emit("focus-layer", layerId);
@@ -337,7 +344,10 @@ function getLayerColor(layerId: string): string {
             <ChevronRight v-else class="h-3.5 w-3.5 text-muted-foreground" />
           </button>
 
-          <div class="w-3 h-3 rounded-full shrink-0" :style="{ backgroundColor: layer.color }" />
+          <label class="relative w-3 h-3 rounded-full shrink-0 cursor-pointer ring-1 ring-border" :title="t('diagram.layerColor')" @click.stop>
+            <span class="absolute inset-0 rounded-full" :style="{ backgroundColor: layer.color }" />
+            <input type="color" class="absolute inset-0 w-full h-full opacity-0 cursor-pointer" :value="layer.color" :aria-label="t('diagram.layerColor')" @input="handleLayerColorChange(layer.id, $event)" />
+          </label>
 
           <template v-if="editingLayerId === layer.id">
             <input ref="renameInputRef" v-model="editingName" class="flex-1 min-w-0 text-xs bg-background border border-border rounded px-1.5 py-0.5 outline-none focus:border-primary" @mousedown.stop @click.stop @keydown.enter="handleRenameLayer(layer.id)" @keydown.escape="cancelRename" />

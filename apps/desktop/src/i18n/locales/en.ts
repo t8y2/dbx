@@ -7882,6 +7882,7 @@ export default {
     engineeringMode: "Engineering ER",
     modelRelationships: "Model Relationships",
     layers: "Layers",
+    layerColor: "Choose layer color",
     noLayersYet: "No layers yet. Click + to create one.",
     autoLayout: "Auto Layout",
     matchRelationshipsCount: "{count} matches",

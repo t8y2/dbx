@@ -7149,6 +7149,7 @@ export default withEnglishFallback({
     engineeringMode: "ER d'ingénierie",
     modelRelationships: "Modéliser les relations",
     layers: "Calques",
+    layerColor: "Choisir la couleur du calque",
     noLayersYet: "Aucun calque pour le moment. Cliquez sur + pour en créer un.",
     autoLayout: "Disposition automatique",
     matchRelationshipsCount: "{count} correspondances",

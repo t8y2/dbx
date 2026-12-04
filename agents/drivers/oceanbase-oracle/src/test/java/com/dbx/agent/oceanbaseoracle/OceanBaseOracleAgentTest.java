@@ -1710,7 +1710,7 @@ class OceanBaseOracleAgentTest {
         String ddl = agent.getTableDdl("APP", "T");
         Assertions.assertTrue(ddl.contains("CREATE TABLE \"APP\".\"T\""), ddl);
         Assertions.assertTrue(ddl.contains(nativeIndex), ddl);
-        Assertions.assertFalse(ddl.contains("IX_FUNC"), ddl);
+        Assertions.assertTrue(ddl.contains("-- WARNING: DDL for index \"APP\".\"IX_FUNC\" could not be retrieved; this script is incomplete."), ddl);
     }
 
     @Test
@@ -1729,7 +1729,7 @@ class OceanBaseOracleAgentTest {
         String ddl = agent.getTableDdl("APP", "T");
         Assertions.assertTrue(ddl.contains("CREATE TABLE \"APP\".\"T\""), ddl);
         Assertions.assertTrue(ddl.contains(nativeIndex), ddl);
-        Assertions.assertFalse(ddl.contains("IX_FUNC"), ddl);
+        Assertions.assertTrue(ddl.contains("-- WARNING: DDL for index \"APP\".\"IX_FUNC\" could not be retrieved; this script is incomplete."), ddl);
     }
 
     @Test

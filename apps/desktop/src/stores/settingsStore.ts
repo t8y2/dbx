@@ -1074,6 +1074,7 @@ export interface EditorSettings {
   colorizeConnectionTabsScope: ConnectionTabColorScope;
   tabGroupMode: TabGroupMode;
   tabGroupCustomizations: Record<string, TabGroupCustomization>;
+  tabGroupOrders: Partial<Record<TabGroupMode, string[]>>;
   tabSortMode: TabSortMode;
   /** 水平标签页最大显示宽度（像素，0 表示不限制）。 */
   tabMaxWidth: number;
@@ -1262,6 +1263,7 @@ export interface EditorSettings {
   sidebarObjectInfoMode: SidebarObjectInfoMode;
   sidebarShowConnectionNotes: boolean;
   sidebarShowConnectionEndpoints: boolean;
+  sidebarShowGroupConnectionCounts: boolean;
   sidebarHoverEnabled: boolean;
   sidebarHoverDelay: number;
   sidebarShowTooltips: boolean;
@@ -1546,6 +1548,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   colorizeConnectionTabsScope: "all",
   tabGroupMode: "none",
   tabGroupCustomizations: {},
+  tabGroupOrders: {},
   tabSortMode: "manual",
   tabMaxWidth: 0,
   tabDoubleClickAction: "default",
@@ -1695,6 +1698,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sidebarObjectInfoMode: "comment-inline",
   sidebarShowConnectionNotes: false,
   sidebarShowConnectionEndpoints: false,
+  sidebarShowGroupConnectionCounts: false,
   sidebarHoverEnabled: true,
   sidebarHoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT,
   sidebarShowTooltips: true,
@@ -1858,6 +1862,19 @@ export function normalizeTabGroupCustomizations(value: unknown): Record<string, 
     if (name || color) customizations[key] = { ...(name ? { name } : {}), ...(color ? { color } : {}) };
   }
   return customizations;
+}
+
+function normalizeTabGroupOrders(value: unknown): EditorSettings["tabGroupOrders"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const orders = value as Record<string, unknown>;
+  const normalized: EditorSettings["tabGroupOrders"] = {};
+  for (const mode of TAB_GROUP_MODES) {
+    const order = orders[mode];
+    if (mode === "none" || !Array.isArray(order)) continue;
+    const keys = [...new Set(order.filter((key): key is string => typeof key === "string"))];
+    if (keys.length) normalized[mode] = keys;
+  }
+  return normalized;
 }
 
 function normalizeTabSortMode(value: unknown): TabSortMode {
@@ -2365,6 +2382,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     colorizeConnectionTabsScope: normalizeConnectionTabColorScope(settings.colorizeConnectionTabsScope),
     tabGroupMode: normalizeTabGroupMode(settings.tabGroupMode),
     tabGroupCustomizations: normalizeTabGroupCustomizations(settings.tabGroupCustomizations),
+    tabGroupOrders: normalizeTabGroupOrders(settings.tabGroupOrders),
     tabSortMode: normalizeTabSortMode(settings.tabSortMode),
     tabMaxWidth: normalizeTabMaxWidth(settings.tabMaxWidth),
     tabDoubleClickAction: normalizeTabDoubleClickAction(settings.tabDoubleClickAction),
@@ -2566,6 +2584,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     ),
     sidebarShowConnectionNotes: settings.sidebarShowConnectionNotes === true,
     sidebarShowConnectionEndpoints: settings.sidebarShowConnectionEndpoints === true,
+    sidebarShowGroupConnectionCounts: settings.sidebarShowGroupConnectionCounts === true,
     sidebarHoverEnabled: typeof settings.sidebarHoverEnabled === "boolean" ? settings.sidebarHoverEnabled : DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled,
     sidebarHoverDelay: normalizeSidebarHoverDelay(settings.sidebarHoverDelay),
     sidebarShowTooltips: settings.sidebarShowTooltips ?? DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips,
@@ -3427,6 +3446,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.colorizeConnectionTabsScope !== undefined) editorSettings.value.colorizeConnectionTabsScope = normalizeConnectionTabColorScope(partial.colorizeConnectionTabsScope);
     if (partial.tabGroupMode !== undefined) editorSettings.value.tabGroupMode = normalizeTabGroupMode(partial.tabGroupMode);
     if (partial.tabGroupCustomizations !== undefined) editorSettings.value.tabGroupCustomizations = normalizeTabGroupCustomizations(partial.tabGroupCustomizations);
+    if (partial.tabGroupOrders !== undefined) editorSettings.value.tabGroupOrders = normalizeTabGroupOrders(partial.tabGroupOrders);
     if (partial.tabSortMode !== undefined) editorSettings.value.tabSortMode = normalizeTabSortMode(partial.tabSortMode);
     if (partial.tabMaxWidth !== undefined) editorSettings.value.tabMaxWidth = normalizeTabMaxWidth(partial.tabMaxWidth);
     if (partial.tabDoubleClickAction !== undefined) editorSettings.value.tabDoubleClickAction = normalizeTabDoubleClickAction(partial.tabDoubleClickAction);
@@ -3596,6 +3616,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.sidebarObjectInfoMode !== undefined) editorSettings.value.sidebarObjectInfoMode = normalizeSidebarObjectInfoMode(partial.sidebarObjectInfoMode);
     if (partial.sidebarShowConnectionNotes !== undefined) editorSettings.value.sidebarShowConnectionNotes = partial.sidebarShowConnectionNotes === true;
     if (partial.sidebarShowConnectionEndpoints !== undefined) editorSettings.value.sidebarShowConnectionEndpoints = partial.sidebarShowConnectionEndpoints === true;
+    if (partial.sidebarShowGroupConnectionCounts !== undefined) editorSettings.value.sidebarShowGroupConnectionCounts = partial.sidebarShowGroupConnectionCounts === true;
     if (partial.sidebarHoverEnabled !== undefined) editorSettings.value.sidebarHoverEnabled = partial.sidebarHoverEnabled === true;
     if (partial.sidebarHoverDelay !== undefined) editorSettings.value.sidebarHoverDelay = normalizeSidebarHoverDelay(partial.sidebarHoverDelay);
     if (partial.sidebarShowTooltips !== undefined) editorSettings.value.sidebarShowTooltips = partial.sidebarShowTooltips;

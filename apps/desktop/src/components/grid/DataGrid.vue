@@ -6456,6 +6456,11 @@ const saveToolbarCapability = computed<DataGridToolbarSaveCapability>(() => ({
   shortcutLabel: saveShortcutLabel.value,
   onTrigger: onToolbarCommit,
 }));
+const BULK_SAVE_PROGRESS_MIN_ROWS = 1000;
+const bulkSaveStatus = computed(() => {
+  if (!isSaving.value || pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
+  return t("grid.savingBulkChanges", { count: pendingChangeCount.value.toLocaleString() });
+});
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),
   visible: saveToolbarState.value.showActions,
@@ -8954,10 +8959,14 @@ async function applyTypedWhereFilter() {
   beginStructuredFilterApply();
   if (!typedWhereDraft.value && appliedStructuredWhereInput.value) return applyWhereFilter();
   typedWhereDraft.value = undefined;
-  if (rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true)) {
-    appliedStructuredRules.value = cloneDataGridStructuredFilterRules(structuredFilterRules.value);
-    appliedStructuredWhereInput.value = "";
-  } else if (filterBuilder.importedWhereInput.value !== undefined) {
+  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true);
+  // The committed WHERE fully replaces the executed filter. When it cannot be
+  // imported as rules, a previously applied structured WHERE is dropped from
+  // execution too, so its rules must not stay active in the editor (#15694).
+  const hadAppliedStructuredWhere = Boolean(appliedStructuredWhereInput.value);
+  appliedStructuredWhereInput.value = "";
+  appliedStructuredRules.value = importedWhere ? cloneDataGridStructuredFilterRules(structuredFilterRules.value) : undefined;
+  if (!importedWhere && (hadAppliedStructuredWhere || filterBuilder.importedWhereInput.value !== undefined)) {
     filterBuilder.importedWhereInput.value = undefined;
     resetStructuredFilters();
   }
@@ -16513,6 +16522,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     @focusout="onGridFocusOut"
   >
     <p v-if="compatibilityReadOnly" class="shrink-0 border-b px-3 py-1 text-xs text-muted-foreground" :title="t('connection.mysqlDataCharsetReadOnly')">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
+    <div v-if="bulkSaveStatus" class="flex shrink-0 items-center gap-3 border-b bg-muted/20 px-3 py-1.5 text-xs">
+      <span role="status">{{ bulkSaveStatus }}</span>
+      <div role="progressbar" :aria-label="bulkSaveStatus" class="h-1.5 min-w-12 max-w-44 flex-1 overflow-hidden rounded-full bg-muted">
+        <div class="data-grid-bulk-save-bar h-full w-2/5 rounded-full bg-primary" />
+      </div>
+    </div>
     <CustomContextMenu :items="currentGridContextMenuItems" @open="onGridContextMenuOpen" @close="onGridContextMenuClose" v-slot="{ onContextMenu }">
       <div v-if="hasData || canShowWhereSearch" class="flex-1 flex flex-col overflow-hidden" @contextmenu="onContextMenu">
         <!-- Search bar -->
@@ -16754,6 +16769,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
           :has-local-column-filters="hasLocalColumnFilters"
@@ -16793,6 +16809,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
           :has-local-column-filters="hasLocalColumnFilters"
@@ -19105,6 +19122,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 </template>
 
 <style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .data-grid-bulk-save-bar {
+    animation: data-grid-bulk-save-slide 1.15s ease-in-out infinite;
+  }
+}
+
+@keyframes data-grid-bulk-save-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
 @reference "../../styles/globals.css";
 
 [data-grid-root] {

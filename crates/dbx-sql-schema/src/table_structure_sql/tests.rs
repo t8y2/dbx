@@ -1171,7 +1171,7 @@ fn mysql_rebuild_index_ignores_stale_concurrently_flag_with_real_change() {
 
 #[test]
 fn mysql_dialect_other_engines_keep_standalone_rebuilds() {
-    for database_type in [DatabaseType::Goldendb, DatabaseType::Sundb, DatabaseType::Databend] {
+    for database_type in [DatabaseType::Goldendb, DatabaseType::Databend] {
         let mut changed = existing_index("idx", &["email"], false);
         changed.is_unique = true;
         let result = build_table_structure_change_sql(index_change_options(database_type, None, changed));
@@ -6498,6 +6498,92 @@ fn sqlserver_uncheck_primary_key_and_drop_column_does_not_emit_drop_column() {
         result.statements
     );
     assert!(result.warnings.iter().any(|w| w.contains("primary key") || w.contains("Primary key")));
+}
+
+#[test]
+fn sundb_create_table_preserves_table_and_column_comments() {
+    let mut field = column("Order\"Code");
+    field.data_type = "VARCHAR(20)".into();
+    field.comment = "客户的 '代码'".into();
+    let mut options = structure_change_options(DatabaseType::Sundb, Some("Sales Team"), "Orders", vec![field]);
+    options.table_comment = Some("客户订单".into());
+    let result = build_create_table_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        [
+            "CREATE TABLE \"Sales Team\".\"Orders\" (\n  \"Order\"\"Code\" VARCHAR(20)\n);",
+            "COMMENT ON TABLE \"Sales Team\".\"Orders\" IS '客户订单';",
+            "COMMENT ON COLUMN \"Sales Team\".\"Orders\".\"Order\"\"Code\" IS '客户的 ''代码''';",
+        ]
+    );
+}
+
+#[test]
+fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
+    let mut changed = existing_pk_column("OLD_CODE", "VARCHAR(20)", false, false);
+    changed.original.as_mut().unwrap().comment = Some("旧注释".into());
+    changed.name = "NEW_CODE".into();
+    let mut added = column("Added");
+    added.data_type = "INTEGER".into();
+    added.comment = "新增列".into();
+    let mut options =
+        structure_change_options(DatabaseType::Sundb, Some("APP"), "ORDERS", vec![changed.clone(), added]);
+    options.original_table_comment = Some("旧表注释".into());
+    options.table_comment = Some(String::new());
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let rename = "ALTER TABLE \"APP\".\"ORDERS\" RENAME COLUMN \"OLD_CODE\" TO \"NEW_CODE\";";
+    let clear = "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"NEW_CODE\" IS '';";
+    assert_eq!(&result.statements[..2], [rename, clear]);
+    assert_eq!(
+        &result.statements[2..],
+        [
+            "ALTER TABLE \"APP\".\"ORDERS\" ADD COLUMN \"Added\" INTEGER;",
+            "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"Added\" IS '新增列';",
+            "COMMENT ON TABLE \"APP\".\"ORDERS\" IS '';",
+        ]
+    );
+
+    let preview = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Sundb),
+        driver_profile: None,
+        schema: Some("APP".into()),
+        table_name: "ORDERS".into(),
+        column: changed,
+    });
+    assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
+    assert_eq!(preview.statements, [rename, clear]);
+}
+
+#[test]
+fn sundb_drop_column_uses_set_unused_in_both_editors() {
+    let mut dropped = existing_pk_column("Old\"Code", "VARCHAR(30)", false, false);
+    dropped.marked_for_drop = true;
+    dropped.name = "unapplied rename".to_string();
+
+    for (schema, expected) in [
+        (None, "ALTER TABLE \"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+        (Some("Sales\"Team"), "ALTER TABLE \"Sales\"\"Team\".\"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+    ] {
+        let batch = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Sundb,
+            schema,
+            "Sales Data",
+            vec![dropped.clone()],
+        ));
+        let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+            database_type: Some(DatabaseType::Sundb),
+            driver_profile: None,
+            schema: schema.map(str::to_string),
+            table_name: "Sales Data".to_string(),
+            column: dropped.clone(),
+        });
+        for result in [batch, single] {
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            assert_eq!(result.statements, [expected]);
+        }
+    }
 }
 
 #[test]

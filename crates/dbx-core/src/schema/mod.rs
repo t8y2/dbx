@@ -1470,7 +1470,10 @@ async fn get_table_comment_core_with_pool_key(
                     .await?;
                 return single_table_comment_from_query_result(result);
             }
-            if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Kingbase) {
+            if db_config
+                .as_ref()
+                .is_some_and(|config| matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb))
+            {
                 let timeout = agent_metadata_timeout(db_config.as_ref());
                 let mut client = client.lock().await;
                 return client.get_table_comment::<Option<String>>(database, schema, table, timeout).await;

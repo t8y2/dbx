@@ -1961,6 +1961,7 @@ export default withEnglishFallback({
     columnsAsXAxis: "X oxunda sütun adları",
   },
   grid: {
+    savingBulkChanges: "{count} dəyişiklik saxlanılır",
     showStatusSql: "Alt paneldə SQL göstər",
     showStatusSqlHint: "Bütün sorğu nəticələrinin və cədvəl məlumatlarının alt panelində SQL göstər.",
     rows: "{count} sətir",
@@ -2642,6 +2643,7 @@ export default withEnglishFallback({
     layerPreviewSkipped: "{count} obyekt ötürüldü",
     layerPreviewNoSupportedCrs: "Önbaxış mümkün deyil: koordinat sistemi yoxdur və ya dəstəklənmir",
     layerPreviewNoGeometryData: "Önbaxış mümkün deyil: etibarlı həndəsi verilənlər yoxdur",
+    layerPreviewAttributeFilter: "Atribut dəyərinə görə süzün",
     layerPreviewLabel: "Etiket",
     layerPreviewExport: "Şəkli ixrac et",
     layerPreviewMaximize: "Böyüt",
@@ -3343,9 +3345,9 @@ export default withEnglishFallback({
       "🐉 AI ilə intensiv işləyən tərtibatçılar üçün rəsmi mənbəli model vasitəçisi! Yoxlanıla bilən token səviyyəli hesablaşma, müəssisə müqavilələri və hesab-fakturalarla 100% orijinal Codex və Claude seriyaları.\n🎉$2 pulsuz kredit üçün DBX&HUALONG promo kodu ilə qeydiyyatdan keçin!",
     x6aiSponsored: "20% endirim kuponu",
     x6aiDescription:
-      "x6.ai bir açar ilə Claude, GPT, Gemini, Grok və Çinin aparıcı modelləri də daxil olmaqla 100-dən çox modelə qoşulur; keş isabet dərəcəsi ən azı 91% zəmanətlidir. Müştəri bir kliklə endirilib daxil olur, konfiqurasiya tələb olunmur; üzvlük ayda $5-dən başlayır, Alipay, Visa və Mastercard dəstəklənir.\n🎁 Bu linklə qeydiyyatdan keçin, 20% və 10% endirim kuponu qazanın.",
-    astraflowDescription: "UCloud-un AstraFlow platforması bir API açarı ilə 200-dən çox populyar süni intellekt modelinə çıxış verir və OpenAI API ilə uyğundur.\n🎁 ¥50 pulsuz kredit, [indi əldə edin](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "¥50 pulsuz kredit",
+      'x6.ai bir açar ilə Claude, GPT, Gemini, Grok və Çinin aparıcı modelləri də daxil olmaqla 100-dən çox modelə qoşulur; keş isabet dərəcəsi ən azı 91% zəmanətlidir. Müştəri bir kliklə endirilib daxil olur, konfiqurasiya tələb olunmur; üzvlük ayda $5-dən başlayır, Alipay, Visa və Mastercard dəstəklənir.\n🎁 Bu linklə qeydiyyatdan keçin, 20% və 10% endirim kuponu qazanın. Müştəri xidmətinə şəxsi mesajla "dbx" yazın və 1 $ əldə edin.',
+    astraflowDescription: "UCloud-un AstraFlow platforması bir API açarı ilə 200-dən çox populyar süni intellekt modelinə çıxış verir və OpenAI API ilə uyğundur.\n🎁 ¥25 pulsuz kredit, [indi əldə edin](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "¥25 pulsuz kredit",
     packyapiSponsored: "$1 pulsuz kredit",
     packyapiDescription:
       "⚡ PackyCode — aparıcı AI modelləri üçün stabil API releyidir: bir uç nöqtə, bir açar, avtomatik faylover və Codex/Claude Code üçün xüsusi sürətli marşrutlar.\n🎁 Yeni istifadəçilər $1 pulsuz kredit və ilk dolduruş endirimi alır; RMB ilə 1:1 ödəniş, qrup endirimləri 80%-ə qədər.",
@@ -6172,6 +6174,9 @@ export default withEnglishFallback({
         latencystats: "Gecikmə statistikası",
         cluster: "Klaster",
         keyspace: "Açar məkanı",
+        throttling: "Məhdudlaşdırma",
+        clusterInfo: "Klaster məlumatı",
+        scriptingEngines: "Skript mühərrikləri",
       },
     },
   },
@@ -6623,6 +6628,7 @@ export default withEnglishFallback({
     },
   },
   transfer: {
+    preparingReview: "Köçürmə planı hazırlanır",
     log: {
       title: "İcra jurnalı",
       tableStarted: "{table} cədvəli ötürülür ({index}/{total})",
@@ -8299,6 +8305,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "Yoxdur",
     sidebarAllowHorizontalScroll: "Yan paneldə üfüqi sürüşdürməyə icazə ver",
     sidebarAllowHorizontalScrollDescription: "Yan paneldə üfüqi sürüşdürməyə icazə verərək uzun cədvəl, görünüş və kolleksiya adlarını tam göstər.",
+    sidebarShowGroupConnectionCounts: "Qruplardakı bağlantı sayını göstər",
+    sidebarShowGroupConnectionCountsDescription: "Yan paneldə alt qruplar daxil olmaqla bağlantı sayını göstərir. Say cari filtrə uyğun dəyişir.",
     sidebarShowConnectionEndpoints: "Bağlantı adından sonra server və hesabı göstər",
     sidebarShowConnectionEndpointsDescription: "Bağlantıları ayırd etmək üçün yan paneldə hər bağlantı adından sonra server:port{'@'}hesab göstər.",
     sidebarHoverEnabled: "Kənara yaxınlaşdıqda yan paneli avtomatik aç",
@@ -11809,6 +11817,8 @@ export default withEnglishFallback({
     enter: "DBX-ə daxil ol",
     deleteBackup: "Ehtiyat nüsxəni sil",
     exportDiagnostic: "Diaqnostikanı ixrac et",
+    copyAgentPrompt: "AI agenti üçün promptu kopyala",
+    agentPromptCopied: "Kopyalandı. Yalnız oxuma diaqnostikası üçün lokal AI agentinə (Claude Code, Codex…) yapışdırın.",
     openDataDir: "Məlumat qovluğunu aç",
     exit: "DBX-dən çıx",
     confirmDelete: "Köçürmə ehtiyat nüsxəsi silinsin?",
@@ -11823,6 +11833,8 @@ export default withEnglishFallback({
       cleanupAdvice: "Ehtiyat qovluğunun icazələrini yoxlayın və yenidən cəhd edin.",
       genericAdvice: "Problemi həll edib yenidən cəhd edin.",
       keyProviderAdvice: "DBX-in etimadnamə yaddaşına daxil ola bildiyini yoxlayın. Problem davam edərsə DBX_SECRET_KEY_FILE qurun. Mövcud DBX açarını silməyin.",
+      macKeychainAdvice:
+        "macOS: DBX-i bağlayın, Terminal-da `security find-generic-password -s com.dbx.app.secret-store.v1 -a local-data-encryption-key -w` əmrini icra edin və Keychain girişinə icazə verin. 43 simvollu açar çıxarsa, onu ~/Library/Application Support/dbx/secret.key faylına (icazə 600) yazıb yenidən cəhd edin. Xəta çıxarsa, diaqnostikanı ixrac edib GitHub-da bildirin. Keychain elementini heç vaxt silməyin.",
       backupAdvice: "Məlumat qovluğunun yazıla bildiyini və boş yer olduğunu yoxlayın.",
       jsonAdvice: "Göstərilən faylı düzəldib yenidən cəhd edin.",
       verifyAdvice: "Yoxlama uğurlu olana qədər ehtiyat nüsxəni saxlayın.",

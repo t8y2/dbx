@@ -164,6 +164,7 @@ import { connectionAttemptOriginalErrorMessage, connectionAttemptTimeoutMessage,
 import { loadTimeoutInheritanceBackup, saveTimeoutInheritanceBackup } from "@/lib/connection/timeoutInheritanceBackup";
 import { migrateSqlServerLegacyCompatibilityConfig, requiresSqlServerLegacyCompatibilityComponent, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { deleteTabResultSnapshotsForOwner } from "@/lib/tabs/tabResultCache";
 import { deletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
 import { disposeSqlServerActivityTracesForConnection, hasSqlServerActivityTraceForConnection } from "@/lib/sqlserver/sqlServerActivityTraceRuntime";
@@ -665,6 +666,7 @@ export const useConnectionStore = defineStore("connection", () => {
   const sidebarTableNameFilters = ref<Record<string, TableNameFilter>>(loadSidebarTableNameFilters());
   const sidebarTableNameFilterRevisions = new Map<string, number>();
   const completionTableIndex = new Map<string, { touched: number; tables: SqlCompletionTable[] }>();
+  const dorisCompletionTableLists = new Map<string, { touched: number; tables: SqlCompletionTable[] }>();
   const completionObjectIndex = new Map<string, { touched: number; objects: SqlCompletionObject[] }>();
   const completionColumnIndex = new Map<string, { touched: number; columns: SqlCompletionColumn[] }>();
   const completionColumnPrefixIndex = new Map<string, { touched: number; columns: SqlCompletionColumn[]; complete: boolean }>();
@@ -5036,6 +5038,9 @@ export const useConnectionStore = defineStore("connection", () => {
     for (const key of completionTableIndex.keys()) {
       if (key.startsWith(cachePrefix)) completionTableIndex.delete(key);
     }
+    for (const key of dorisCompletionTableLists.keys()) {
+      if (key.startsWith(cachePrefix)) dorisCompletionTableLists.delete(key);
+    }
     for (const key of completionObjectIndex.keys()) {
       if (key.startsWith(cachePrefix)) completionObjectIndex.delete(key);
     }
@@ -5422,7 +5427,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (!config || config.db_type !== "redis" || !Number.isInteger(index) || index < 0) return;
 
     const key = String(index);
-    const aliases = { ...(config.redis_database_aliases || {}) };
+    const aliases = { ...config.redis_database_aliases };
     const normalizedAlias = alias?.trim() || "";
     if (normalizedAlias) aliases[key] = normalizedAlias;
     else delete aliases[key];
@@ -7143,22 +7148,20 @@ export const useConnectionStore = defineStore("connection", () => {
         connectionId,
         namespaces.map((namespace) => namespace.namespace),
       );
-      const children: TreeNode[] = [
-        ...sorted.map((namespace) => {
-          const value = namespace.namespace || "";
-          const label = namespace.namespaceShowName || value || "public";
-          return {
-            id: schemaCacheKey(connectionId, "nacos-namespace", value || "public"),
-            label,
-            type: "nacos-namespace" as const,
-            connectionId,
-            nacosNamespace: value,
-            nacosNamespaceName: label,
-            comment: namespace.namespaceDesc || null,
-            objectCount: namespace.configCount,
-          };
-        }),
-      ];
+      const children: TreeNode[] = sorted.map((namespace) => {
+        const value = namespace.namespace || "";
+        const label = namespace.namespaceShowName || value || "public";
+        return {
+          id: schemaCacheKey(connectionId, "nacos-namespace", value || "public"),
+          label,
+          type: "nacos-namespace" as const,
+          connectionId,
+          nacosNamespace: value,
+          nacosNamespaceName: label,
+          comment: namespace.namespaceDesc || null,
+          objectCount: namespace.configCount,
+        };
+      });
       if (sidebarSnapshot.accessControl.listUsers.supported === true || sidebarSnapshot.accessControl.listRoleBindings.supported === true) {
         children.push({
           id: `${connectionId}:nacos-access-control`,
@@ -9096,7 +9099,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const isGaussdbM = databaseType === "gaussdb" && connConfig?.driver_profile?.toLowerCase() === "gaussdb-m";
       const columnNodes: TreeNode[] = columns.map((col) => ({
         id: `${parentId}:${col.name}`,
-        label: `${col.name} (${displayColumnDataType(connConfig?.db_type, col.data_type)})`,
+        label: `${col.name} (${isGaussdbM ? gaussdbMTypeDisplayName(col.data_type) : displayColumnDataType(connConfig?.db_type, col.data_type)})`,
         type: "column",
         connectionId,
         database,
@@ -10500,18 +10503,22 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   function lookupLocalCompletionTables(connectionId: string, database: string, filter = "", limit?: number, schema?: string, catalog?: string): SqlCompletionTable[] {
+    const complete = dorisCompletionTableLists.get(dorisCompletionTableListKey(connectionId, database, catalog));
+    if (complete) return rankCompletionTables(complete.tables, filter, limit ?? 200);
     const scopePrefix = `${connectionId}:${database}:${catalog?.toLowerCase() ?? ""}:`;
     const allScopes = [...completionTableIndex.entries()].filter(([key]) => key.startsWith(scopePrefix)).map(([, entry]) => entry);
     const preferred = schema ? completionTableIndex.get(completionTableScopeKey(connectionId, database, schema, catalog)) : undefined;
     const scopes = schema ? (preferred ? [preferred] : []) : allScopes;
     const treeTables = completionTablesFromTree(treeNodes.value, connectionId, database, schema, catalog);
-    const ranked = scopes
-      .flatMap((entry) => entry?.tables ?? [])
-      .concat(treeTables)
+    return rankCompletionTables(scopes.flatMap((entry) => entry.tables).concat(treeTables), filter, limit ?? 200, schema);
+  }
+
+  function rankCompletionTables(tables: SqlCompletionTable[], filter: string, limit: number, schema?: string): SqlCompletionTable[] {
+    const ranked = tables
       .map((table) => ({ table, score: tableMatchScore(table, filter, schema) }))
       .filter((entry) => entry.score >= 0)
       .sort((a, b) => b.score - a.score || a.table.name.localeCompare(b.table.name));
-    return dedupeCompletionTables(ranked.map((entry) => entry.table)).slice(0, limit ?? 200);
+    return dedupeCompletionTables(ranked.map((entry) => entry.table)).slice(0, limit);
   }
 
   function lookupLocalCompletionObjects(connectionId: string, database: string, filter = "", limit?: number, schema?: string): SqlCompletionObject[] {
@@ -10809,7 +10816,8 @@ export const useConnectionStore = defineStore("connection", () => {
       try {
         result = await api.mongoAggregateDocuments(connectionId, database, collection, '[{"$sample":{"size":100}}]', 100, JSON.stringify({ maxTimeMS: 5000 }));
       } catch {
-        result = await api.mongoFindDocuments(connectionId, database, collection, 0, 100, "{}");
+        // Field inference needs only the sample, so skip the separate collection count.
+        result = await api.mongoFindDocuments(connectionId, database, collection, 0, 100, "{}", undefined, undefined, undefined, undefined, false);
       }
       const sampled = result.extended_documents?.length === result.documents.length ? result.extended_documents : result.documents;
       const fields = inferMongoCompletionFields(sampled ?? []);
@@ -10941,6 +10949,33 @@ export const useConnectionStore = defineStore("connection", () => {
     return api.listTables(connectionId, database, schema, filter, limit);
   }
 
+  function dorisCompletionTableListKey(connectionId: string, database: string, catalog?: string): string {
+    return `${connectionId}:${database}:${JSON.stringify(catalog ?? "")}`;
+  }
+
+  async function listDorisCompletionTables(connectionId: string, database: string, filter: string, limit: number | undefined, catalog: string | undefined, options: { activateConnection?: boolean; allowConnection?: boolean }): Promise<SqlCompletionTable[]> {
+    // Doris enumerates the whole database on the server even for a filtered
+    // listTables call. Share that list across prefetch, tabs, and typed prefixes.
+    const scopeKey = dorisCompletionTableListKey(connectionId, database, catalog);
+    if (!dorisCompletionTableLists.has(scopeKey) && (options.allowConnection !== false || connectedIds.value.has(connectionId))) {
+      const revision = completionCacheRevision(connectionId, database);
+      await withCompletionInFlight(
+        `${scopeKey}:doris-tables:${revision}`,
+        async () => {
+          if (options.allowConnection !== false) await ensureConnected(connectionId, { activate: options.activateConnection !== false });
+          const querySchema = catalog ? "" : connectionDatabaseMetadataSchema(getConfig(connectionId), database);
+          const tables = await listCompletionTableMetadata(connectionId, database, querySchema, undefined, undefined, catalog);
+          if (revision === completionCacheRevision(connectionId, database)) {
+            touchCompletionIndex(dorisCompletionTableLists, scopeKey, { tables: tableInfosToCompletionTables(tables, undefined, catalog) });
+          }
+        },
+        { scope: completionLimiterScope(connectionId, database), kind: "tables" },
+      );
+    }
+    const complete = dorisCompletionTableLists.get(scopeKey);
+    return complete ? rankCompletionTables(complete.tables, filter, limit ?? complete.tables.length) : lookupLocalCompletionTables(connectionId, database, filter, limit, undefined, catalog);
+  }
+
   async function listCompletionTables(
     connectionId: string,
     database: string,
@@ -10953,6 +10988,10 @@ export const useConnectionStore = defineStore("connection", () => {
     options: { activateConnection?: boolean; allowConnection?: boolean; verifySchemaMetadata?: boolean } = {},
   ): Promise<SqlCompletionTable[]> {
     const trimmedFilter = filter.trim();
+    const config = getConfig(connectionId);
+    if (config?.db_type === "doris" || (config?.db_type === "mysql" && config.driver_profile?.toLowerCase() === "doris")) {
+      return listDorisCompletionTables(connectionId, database, trimmedFilter, limit, catalog, options);
+    }
     const normalizedFilter = trimmedFilter.toLowerCase();
     // Remote queries (Dameng/Oracle) are case-sensitive, so the cache key must
     // preserve original casing — otherwise "TEST" and "test" collide and the

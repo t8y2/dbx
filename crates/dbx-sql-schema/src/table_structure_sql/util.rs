@@ -8,6 +8,7 @@ fn is_schema_qualifying_dialect(dialect: StructureDialect) -> bool {
     matches!(
         dialect,
         StructureDialect::Postgres
+            | StructureDialect::Sundb
             | StructureDialect::Oracle
             | StructureDialect::Dameng
             | StructureDialect::Oscar
@@ -60,8 +61,12 @@ pub(super) fn quote_ident(dialect: StructureDialect, name: &str) -> String {
         }
         StructureDialect::SqlServer => format!("[{}]", name.replace(']', "]]")),
         StructureDialect::Informix if is_simple_informix_identifier(name) => name.to_string(),
-        _ => format!("\"{}\"", name.replace('"', "\"\"")),
+        _ => quote_ansi_ident(name),
     }
+}
+
+pub(super) fn quote_ansi_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn is_simple_informix_identifier(name: &str) -> bool {
@@ -245,7 +250,7 @@ pub(super) fn is_temporal_type_for_default(dialect: StructureDialect, base_type:
         StructureDialect::Mysql | StructureDialect::Doris => {
             matches!(normalized.as_str(), "date" | "datetime" | "timestamp" | "time" | "year")
         }
-        StructureDialect::Postgres => {
+        StructureDialect::Postgres | StructureDialect::Sundb => {
             matches!(
                 normalized.as_str(),
                 "date"
@@ -425,7 +430,7 @@ pub(super) fn is_string_type_for_default(dialect: StructureDialect, base_type: &
             normalized.as_str(),
             "char" | "nchar" | "varchar2" | "nvarchar2" | "clob" | "nclob" | "long" | "raw" | "long raw" | "bfile"
         ),
-        StructureDialect::H2 => matches!(
+        StructureDialect::H2 | StructureDialect::Sundb => matches!(
             normalized.as_str(),
             "char"
                 | "character"

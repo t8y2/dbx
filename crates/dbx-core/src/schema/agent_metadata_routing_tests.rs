@@ -110,6 +110,28 @@ impl AgentFixture {
 }
 
 #[tokio::test]
+async fn sundb_whole_schema_export_writes_sequences_before_dependent_tables() {
+    let fixture = AgentFixture::new(DatabaseType::Sundb).await;
+    std::fs::write(fixture.control_path("sundb-export"), "").unwrap();
+    let destination = fixture.directory.path().join("schema.sql");
+    let request: crate::data::database_export::DatabaseExportRequest = serde_json::from_value(json!({
+        "exportId": "sundb-sequence-order", "connectionId": "conn", "database": "configured", "schema": "APP",
+        "filePath": destination, "includeStructure": true, "includeData": false, "includeObjects": false,
+        "failOnError": true, "batchSize": 100,
+    }))
+    .unwrap();
+
+    crate::data::database_export::export_database_sql_core(&fixture.state, &request, |_| {}).await.unwrap();
+
+    let script = std::fs::read_to_string(&destination).unwrap();
+    let sequence = script.find("CREATE SEQUENCE \"APP\".\"EVENT_SEQ\" START WITH 10;").expect(&script);
+    let table = script.find("CREATE TABLE \"APP\".\"EVENTS\"").expect(&script);
+    assert!(sequence < table && script.contains("DEFAULT APP.EVENT_SEQ.NEXTVAL"), "{script}");
+    assert_eq!(fixture.requests("get_object_source").len(), 1);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn oracle_public_object_entry_applies_index_filter_and_offset_once() {
     let fixture = AgentFixture::new(DatabaseType::Oracle).await;
     let types = vec!["INDEX".to_string()];
@@ -520,6 +542,18 @@ async fn enumeration_legacy_sqlserver_reuses_connection_metadata_across_database
     assert!(Arc::ptr_eq(&metadata, &fixture.pool(&metadata_key).await));
     assert_eq!(fixture.requests("connect").len(), 1);
     assert_eq!(metadata_key, "conn:role:metadata");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn sundb_table_comment_uses_the_agent_metadata_endpoint() {
+    let fixture = AgentFixture::new(DatabaseType::Sundb).await;
+    let comment = get_table_comment_core(&fixture.state, "conn", "configured", "APP", "ORDERS").await.unwrap();
+    assert_eq!(comment.as_deref(), Some("View's comment"));
+    let requests = fixture.requests("get_table_comment");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["params"]["schema"], "APP");
+    assert_eq!(requests[0]["params"]["table"], "ORDERS");
     fixture.shutdown().await;
 }
 

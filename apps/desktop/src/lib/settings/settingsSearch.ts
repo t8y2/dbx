@@ -429,6 +429,7 @@ export const SETTINGS_SEARCH_DEFINITIONS: readonly SettingsSearchDefinition[] = 
   },
   { id: "navigation-sidebar-scroll", category: "navigation", titleKey: "settings.sidebarAllowHorizontalScroll", descriptionKey: "settings.sidebarAllowHorizontalScrollDescription", targetId: "navigation" },
   { id: "navigation-sidebar-connection-endpoints", category: "navigation", titleKey: "settings.sidebarShowConnectionEndpoints", descriptionKey: "settings.sidebarShowConnectionEndpointsDescription", targetId: "navigation" },
+  { id: "navigation-sidebar-group-connection-counts", category: "navigation", titleKey: "settings.sidebarShowGroupConnectionCounts", descriptionKey: "settings.sidebarShowGroupConnectionCountsDescription", targetId: "sidebar-show-group-connection-counts" },
   { id: "navigation-sidebar-hover", category: "navigation", titleKey: "settings.sidebarHoverEnabled", descriptionKey: "settings.sidebarHoverEnabledDescription", targetId: "navigation" },
   { id: "navigation-sidebar-hover-delay", category: "navigation", titleKey: "settings.sidebarHoverDelay", descriptionKey: "settings.sidebarHoverDelayDescription", targetId: "navigation" },
   { id: "navigation-sidebar-tooltips", category: "navigation", titleKey: "settings.sidebarShowTooltips", descriptionKey: "settings.sidebarShowTooltipsDescription", targetId: "navigation" },

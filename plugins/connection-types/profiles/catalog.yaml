@@ -39,6 +39,13 @@ profiles:
     port: 6379
     user: ""
     category: document
+  - id: valkey
+    dbType: redis
+    label: Valkey
+    icon: valkey
+    port: 6379
+    user: ""
+    category: document
   - id: sqlite
     dbType: sqlite
     label: SQLite
@@ -657,6 +664,7 @@ profiles:
     icon: iotdb
     port: 6667
     user: root
+    urlParams: sql_dialect=table
     category: timeseries
   - id: etcd
     dbType: etcd

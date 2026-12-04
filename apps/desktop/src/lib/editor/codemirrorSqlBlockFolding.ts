@@ -1,6 +1,7 @@
 import { foldService, syntaxTree } from "@codemirror/language";
 import type { EditorState } from "@codemirror/state";
 import { Decoration, ViewPlugin, type DecorationSet, type EditorView, type ViewUpdate } from "@codemirror/view";
+import { parseSqlCodeBlocksInDoc, type SqlCodeBlock } from "@/lib/sql/sqlCodeBlocks";
 import { elasticsearchRestRequestRanges } from "@/lib/sql/sqlStatementRanges";
 import { isElasticsearchCompatibleDatabaseType, isMeilisearchDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
 
@@ -297,7 +298,17 @@ function sqlBlockPairs(state: EditorState, tree: Tree) {
   return pairs;
 }
 
-export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state)): Map<number, FoldRange> {
+export function codeBlockFoldRanges(blocks: readonly SqlCodeBlock[]): FoldRange[] {
+  const ranges: FoldRange[] = [];
+  for (const block of blocks) {
+    if (block.endLine > block.startLine && block.footerTo > block.headerTo) {
+      ranges.push({ from: block.headerTo, to: block.footerTo });
+    }
+  }
+  return ranges;
+}
+
+export function computeBlockFoldRanges(state: EditorState, databaseType?: DatabaseType, tree: Tree = syntaxTree(state), precomputedCodeBlocks?: readonly SqlCodeBlock[]): Map<number, FoldRange> {
   const cacheByDatabaseType = rangeCache.get(tree);
   const cacheKey = databaseType ?? "auto-detect";
   const cached = cacheByDatabaseType?.get(cacheKey);
@@ -309,6 +320,12 @@ export function computeBlockFoldRanges(state: EditorState, databaseType?: Databa
       addMultilineFoldRange(state, byOpenerLine, opener.from, closer.from, true);
     }
     addQueryStructureFoldRanges(state, tree, byOpenerLine);
+  }
+  const codeBlocks = precomputedCodeBlocks ?? parseSqlCodeBlocksInDoc(state.doc, databaseType);
+  for (const block of codeBlocks) {
+    if (block.endLine > block.startLine && block.footerTo > block.headerTo) {
+      byOpenerLine.set(block.startLine, { from: block.headerTo, to: block.footerTo });
+    }
   }
   const nextCacheByDatabaseType = cacheByDatabaseType ?? new Map<string, Map<number, FoldRange>>();
   nextCacheByDatabaseType.set(cacheKey, byOpenerLine);

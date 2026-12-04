@@ -22,6 +22,9 @@ function mountMenu(layout: "full" | "grouped" = "full") {
     executeFromContextMenu: vi.fn(),
     executeAllFromContextMenu: vi.fn(),
     executeScriptFromContextPosition: vi.fn(),
+    executeCodeBlockFromContextMenu: vi.fn(),
+    defineCodeBlockFromContextMenu: vi.fn(),
+    removeCodeBlockFromContextMenu: vi.fn(),
     executeInNewResultTabFromContextMenu: vi.fn(),
     explainFromContextMenu: vi.fn(),
     requestPreviewChanges: vi.fn(),
@@ -438,5 +441,33 @@ describe("QueryEditor extracted context menu", () => {
     await nextTick();
     button("editor.contextMenu.unfoldAll").click();
     expect(actions.unfoldAllFromContextMenu).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows code block actions in full and grouped layouts and preserves clicked block header offset", async () => {
+    const { state, actions, open, onClose } = mountMenu("grouped");
+    state.selectedSql = "SET @a = 1;";
+    state.executableSql = "SET @a = 1;";
+    state.canDefineCodeBlock = true;
+    state.activeCodeBlock = { name: "Init Params", executable: true, headerFrom: 42 };
+    onClose.mockImplementation(() => {
+      state.activeCodeBlock = null;
+    });
+
+    await open();
+    button("editor.contextMenu.defineCodeBlock").click();
+    expect(actions.defineCodeBlockFromContextMenu).toHaveBeenCalledTimes(1);
+
+    state.activeCodeBlock = { name: "Init Params", executable: true, headerFrom: 42 };
+    await open();
+    button("editor.contextMenu.executeCodeBlockNamed").click();
+    expect(actions.executeCodeBlockFromContextMenu).toHaveBeenCalledExactlyOnceWith(42);
+
+    state.activeCodeBlock = { name: "", executable: false, headerFrom: 80 };
+    await open();
+    expect(button("editor.contextMenu.executeCodeBlock").disabled).toBe(true);
+    button("common.more").click();
+    await nextTick();
+    button("editor.contextMenu.removeCodeBlock").click();
+    expect(actions.removeCodeBlockFromContextMenu).toHaveBeenCalledExactlyOnceWith(80);
   });
 });

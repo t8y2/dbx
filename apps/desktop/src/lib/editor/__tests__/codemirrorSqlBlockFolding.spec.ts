@@ -491,4 +491,15 @@ SELECT * FROM (SELECT 1 AS value) one_line;`;
 
     expect(foldedTextAtLine(state, 1)).toContain("END TRY");
   });
+
+  it("folds -- region / -- endregion code blocks alongside nested SQL blocks without calling doc.toString()", () => {
+    const sql = ["-- region Outer", "SET @a = 1;", "-- region Inner", "BEGIN", "  SELECT 1;", "END;", "-- endregion", "-- endregion"].join("\n");
+    const state = stateFor(sql, "mysql", createSqlBlockFoldService("mysql"));
+    const flatten = vi.spyOn(state.doc, "toString");
+
+    expect(foldedTextAtLine(state, 1)).toBe("\nSET @a = 1;\n-- region Inner\nBEGIN\n  SELECT 1;\nEND;\n-- endregion\n-- endregion");
+    expect(foldedTextAtLine(state, 3)).toBe("\nBEGIN\n  SELECT 1;\nEND;\n-- endregion");
+    expect(foldedTextAtLine(state, 4)).toBe("\n  SELECT 1;\n");
+    expect(flatten).not.toHaveBeenCalled();
+  });
 });

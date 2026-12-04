@@ -48,7 +48,7 @@ const recommendedPrimaryActions: Partial<Record<SidebarMenuScope, readonly strin
   schema: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   table: ["contextMenu.peekStructure", "contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   view: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
-  "sql-editor": ["toolbar.explainPlan", "editor.contextMenu.uppercaseSelection", "editor.contextMenu.lowercaseSelection", "editor.contextMenu.screenshotSelection"],
+  "sql-editor": ["toolbar.explainPlan", "editor.contextMenu.executeCodeBlock", "editor.contextMenu.defineCodeBlock", "editor.contextMenu.uppercaseSelection", "editor.contextMenu.lowercaseSelection", "editor.contextMenu.screenshotSelection"],
 };
 
 export function sidebarMenuRecommendedPrimaryActionIds(scope: SidebarMenuScope): readonly string[] {
@@ -152,7 +152,7 @@ const groupOrder: MenuGroup[] = ["structure", "copy", "data", "sql", "selection"
 export function sidebarMenuActionGroup(item: ContextMenuItem): MenuGroup {
   const id = item.sidebarActionId;
   if (id?.startsWith("editor.object.") || id === "editor.contextMenu.expandSelectStar") return "structure";
-  if (id === "plDebug.start.title" || id === "settings.shortcutExecuteSqlInNewResultTab" || id === "toolbar.explainPlan" || id === "editor.previewChanges" || id === "editor.contextMenu.export") return "data";
+  if (id === "plDebug.start.title" || id === "settings.shortcutExecuteSqlInNewResultTab" || id === "toolbar.explainPlan" || id === "editor.previewChanges" || id === "editor.contextMenu.export" || id === "editor.contextMenu.executeCodeBlock") return "data";
   if (id === "editor.contextMenu.copySelectionAsRichText" || id === "editor.contextMenu.screenshotSelection" || id === "editor.contextMenu.pasteRestoringSourceSql" || id === "editor.contextMenu.compareWithClipboard") return "copy";
   if (id === "editor.contextMenu.folding" || id === "editor.contextMenu.addNextSelectionOccurrence" || id === "editor.contextMenu.selectAllSelectionOccurrences" || id === "editor.contextMenu.selectCurrentStatement" || id === "editor.contextMenu.selectAll") return "selection";
   if (id === "toolbar.executeAllSql" || id?.startsWith("editor.contextMenu.")) return "sql";

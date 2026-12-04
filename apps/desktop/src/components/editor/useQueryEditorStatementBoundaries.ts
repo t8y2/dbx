@@ -9,7 +9,7 @@ import type { QueryEditorProps } from "./queryEditorTypes";
 import type { QueryEditorCodeMirrorRuntime } from "./queryEditorCodeMirrorRuntime";
 import { createSqlStatementAnalysisWorker } from "@/lib/sql/sqlStatementAnalysisWorker";
 import { shouldParseQueryEditorSyntax, shouldUseQueryEditorLargeDocumentModeForSize } from "@/lib/editor/queryEditorLargeDocument";
-import { computeBlockFoldRanges, type FoldRange } from "@/lib/editor/codemirrorSqlBlockFolding";
+import { codeBlockFoldRanges, computeBlockFoldRanges, type FoldRange } from "@/lib/editor/codemirrorSqlBlockFolding";
 import type { SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 
 type SyntaxTree = ReturnType<typeof syntaxTree>;
@@ -118,11 +118,12 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
 
   function installStatementBoundaries(state: EditorState, result: ExecutableStatementRangeCache, folds?: Map<number, FoldRange>) {
     cache.value = result;
+    const initialFolds = folds ? [...folds.values()] : codeBlockFoldRanges(result.codeBlocks);
     statementBoundariesView = {
       doc: state.doc,
       startsIndex: statementGutterStartIndexForCache(result),
-      folds: folds ? foldRangeSet(folds.values()) : RangeSet.empty,
-      endingFolds: folds ? foldEndingRangeSet(folds.values()) : RangeSet.empty,
+      folds: initialFolds.length > 0 ? foldRangeSet(initialFolds) : RangeSet.empty,
+      endingFolds: initialFolds.length > 0 ? foldEndingRangeSet(initialFolds) : RangeSet.empty,
       frameRange: null,
       fresh: true,
       generation: statementBoundariesGeneration,
@@ -183,7 +184,17 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
   // reference current through ChangeSet mapping, so this stays cheap.
   function statementBoundariesForState(state: import("@codemirror/state").EditorState): StatementBoundariesView {
     if (statementBoundariesView && statementBoundariesView.doc === state.doc && statementBoundariesView.generation === statementBoundariesGeneration) return statementBoundariesView;
-    statementBoundariesView = { doc: state.doc, startsIndex: { starts: RangeSet.empty, executableLineStarts: RangeSet.empty }, folds: RangeSet.empty, endingFolds: RangeSet.empty, frameRange: null, fresh: false, generation: statementBoundariesGeneration, windowFolded: new Set(), foldsTree: null };
+    statementBoundariesView = {
+      doc: state.doc,
+      startsIndex: { starts: RangeSet.empty, executableLineStarts: RangeSet.empty, codeBlockStarts: RangeSet.empty },
+      folds: RangeSet.empty,
+      endingFolds: RangeSet.empty,
+      frameRange: null,
+      fresh: false,
+      generation: statementBoundariesGeneration,
+      windowFolded: new Set(),
+      foldsTree: null,
+    };
     refreshStatementBoundaries(state);
     return statementBoundariesView!;
   }
@@ -225,7 +236,9 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
     const tree = syntaxTree(state);
     if (boundaries.foldsTree === tree) return;
     boundaries.foldsTree = tree;
-    const folds = computeBlockFoldRanges(state, props.databaseType, tree);
+    const databaseType = queryEditorStatementDatabaseType(props.databaseType, props.mongoQueryLanguage);
+    const precomputedCodeBlocks = cache.value?.doc === state.doc ? cache.value.codeBlocks : undefined;
+    const folds = computeBlockFoldRanges(state, databaseType, tree, precomputedCodeBlocks);
     boundaries.folds = foldRangeSet(folds.values());
     boundaries.endingFolds = foldEndingRangeSet(folds.values());
   }
@@ -358,6 +371,14 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
     statementBoundariesForState,
     createTrackingPlugin,
     ensureStatementCache,
+    refreshNow(currentView: EditorViewType) {
+      cancelStatementBoundariesRefresh();
+      if (!currentView.dom.isConnected) return;
+      refreshStatementBoundaries(currentView.state);
+      if (codeMirrorRuntime.statementBoundariesRefreshEffect && !shouldUseQueryEditorLargeDocumentModeForSize(currentView.state.doc.length, currentView.state.doc.lines)) {
+        currentView.dispatch({ effects: codeMirrorRuntime.statementBoundariesRefreshEffect.of(null) });
+      }
+    },
     clear: clearStatementBoundaries,
     invalidate() {
       analysisWorker.cancel();

@@ -7,7 +7,7 @@ import { shallowRef } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createQueryEditorCodeMirrorRuntime } from "../queryEditorCodeMirrorRuntime";
 import { useQueryEditorStatementBoundaries } from "../useQueryEditorStatementBoundaries";
-import { statementGutterStartIndexHasStartAt, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
+import { statementGutterCodeBlockAt, statementGutterStartIndexHasStartAt, type ExecutableStatementRangeCache } from "@/lib/sql/executableStatementRangeCache";
 
 const cleanups: Array<() => void> = [];
 
@@ -172,5 +172,25 @@ describe("QueryEditor shared statement boundaries", () => {
     await boundaries.ensureStatementCache(currentView.state);
     expect(boundaries.statementBoundariesForState(currentView.state).fresh).toBe(true);
     expect(boundaries.foldRangeForState(currentView.state, 0)).toBeNull();
+  });
+
+  it("maps code block gutter starts during typing and folds code blocks in >2MB window mode", async () => {
+    const source = ["-- region Params", "SET @a = 1;", "SET @b = 2;", "-- endregion"].join("\n");
+    const { currentView, boundaries } = createHarness(source, [sql()]);
+    const initial = boundaries.statementBoundariesForState(currentView.state);
+    expect(statementGutterCodeBlockAt(initial.startsIndex, 0)).toEqual({ name: "Params" });
+
+    currentView.dispatch({ changes: { from: 0, insert: "-- top\n" } });
+    const mapped = boundaries.statementBoundariesForState(currentView.state);
+    expect(statementGutterCodeBlockAt(mapped.startsIndex, 0)).toBeNull();
+    expect(statementGutterCodeBlockAt(mapped.startsIndex, 7)).toEqual({ name: "Params" });
+
+    // Large document past syntax parse budget (> 2 MiB) still folds -- region blocks via cache
+    const hugeBody = `SELECT '${"x".repeat(100_000)}';\n`.repeat(22);
+    const hugeDoc = `-- region Huge\n${hugeBody}-- endregion`;
+    const huge = createHarness(hugeDoc);
+    await huge.boundaries.ensureStatementCache(huge.currentView.state);
+    const fold = huge.boundaries.foldRangeForState(huge.currentView.state, 0);
+    expect(fold).toEqual({ from: huge.currentView.state.doc.line(1).to, to: hugeDoc.length });
   });
 });

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch, type CSSProperties } from "vue";
-import { Check, GripVertical, ListChecks, Search, X } from "@lucide/vue";
+import { Check, GripVertical, ListChecks, Minus, Search, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
@@ -61,6 +61,12 @@ let columnDragState: ColumnDragState | null = null;
 
 const columnLayoutOptions = computed(() => props.grid?.filteredColumnLayoutOptions(columnSearch.value) ?? []);
 const hasColumnSearch = computed(() => columnSearch.value.trim().length > 0);
+const matchedColumnIndexes = computed(() => columnLayoutOptions.value.map((option) => option.index));
+const matchedVisibleCount = computed(() => columnLayoutOptions.value.filter((option) => option.visible).length);
+const allMatchedColumnsVisible = computed(() => columnLayoutOptions.value.length > 0 && matchedVisibleCount.value === columnLayoutOptions.value.length);
+const someMatchedColumnsVisible = computed(() => matchedVisibleCount.value > 0 && !allMatchedColumnsVisible.value);
+// 只剩“唯一可见列”且它就在匹配集合里时，两个批量动作都会被“至少保留一列”兜底成 no-op，直接禁用。
+const matchedBatchDisabled = computed(() => columnLayoutOptions.value.length === 0 || (columnLayoutOptions.value.length === 1 && matchedVisibleCount.value === 1 && (props.grid?.visibleColumnCount ?? 0) <= 1));
 const columnReorderEnabled = computed(() => columnSearch.value.trim() === "");
 const virtualized = computed(() => columnLayoutOptions.value.length > DATA_GRID_COLUMN_LAYOUT_VIRTUAL_THRESHOLD);
 const virtualWindow = computed(() =>
@@ -113,6 +119,20 @@ function onListScroll(event: Event) {
 
 function clearColumnSearch() {
   columnSearch.value = "";
+}
+
+// 批量操作只作用于当前筛选出的完整字段集合（columnLayoutOptions），
+// 不能用虚拟滚动窗口 renderedOptions，否则 80+ 字段时只会处理可见的十几行。
+function toggleAllMatchedColumns() {
+  const indexes = matchedColumnIndexes.value;
+  if (indexes.length === 0) return;
+  if (allMatchedColumnsVisible.value) props.grid?.hideColumns(indexes);
+  else props.grid?.showColumns?.(indexes);
+}
+
+function invertMatchedColumns() {
+  if (hasColumnSearch.value) props.grid?.invertColumnVisibility(matchedColumnIndexes.value);
+  else props.grid?.invertColumnVisibility();
 }
 
 function removeColumnDragListeners() {
@@ -333,6 +353,19 @@ onBeforeUnmount(resetColumnDragState);
           </button>
         </div>
       </div>
+      <div class="flex items-center justify-between gap-2 border-b bg-muted/30 px-2 py-1" data-column-batch-actions>
+        <button type="button" data-column-select-all class="flex min-w-0 items-center gap-1.5 text-xs disabled:cursor-not-allowed disabled:opacity-50" :disabled="matchedBatchDisabled" :aria-pressed="someMatchedColumnsVisible ? 'mixed' : allMatchedColumnsVisible" @click="toggleAllMatchedColumns">
+          <span class="flex h-4 w-4 shrink-0 items-center justify-center rounded border" :class="allMatchedColumnsVisible ? 'border-primary bg-primary text-primary-foreground' : someMatchedColumnsVisible ? 'border-primary bg-background text-primary' : 'border-border bg-background text-transparent'">
+            <Minus v-if="someMatchedColumnsVisible" class="h-3 w-3 stroke-[3]" />
+            <Check v-else class="h-3 w-3 stroke-[3]" />
+          </span>
+          <span class="truncate">{{ hasColumnSearch ? t("grid.selectAllMatchedColumns") : t("grid.selectAllColumns") }}</span>
+          <span class="shrink-0 tabular-nums text-muted-foreground">{{ matchedVisibleCount }}/{{ columnLayoutOptions.length }}</span>
+        </button>
+        <Button variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" data-column-invert :disabled="matchedBatchDisabled" @click="invertMatchedColumns">
+          {{ t("grid.invertColumnVisibility") }}
+        </Button>
+      </div>
       <div ref="listRef" data-column-layout-list class="max-h-72 overflow-auto" :style="{ maxHeight: `${DATA_GRID_COLUMN_LAYOUT_VIEWPORT_HEIGHT}px` }" @scroll="onListScroll">
         <div class="relative" :style="listContentStyle">
           <div :style="renderedOptionsStyle">
@@ -407,9 +440,6 @@ onBeforeUnmount(resetColumnDragState);
           {{ columnReorderEnabled ? t("grid.columnReorderHint") : t("grid.columnReorderSearchHint") }}
         </span>
         <div class="flex flex-wrap items-center justify-end gap-1">
-          <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="(grid?.displayableColumnCount ?? 0) <= 1" @click="grid?.invertColumnVisibility()">
-            {{ t("grid.invertColumnVisibility") }}
-          </Button>
           <Button variant="ghost" size="sm" class="h-7 px-2 text-xs" :disabled="!grid?.hasCustomColumnOrder" @click="grid?.resetColumnOrder()">
             {{ t("grid.resetColumnOrder") }}
           </Button>

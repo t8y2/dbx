@@ -564,6 +564,8 @@ const MYSQL_SQL_KEYWORDS = [
   // pattern operators (issue #13008).
   "BINARY LOGS",
   "BINLOG EVENTS",
+  // `SHOW [FULL] PROCESSLIST` (#16112).
+  "PROCESSLIST",
   "REGEXP",
   "RLIKE",
 ];

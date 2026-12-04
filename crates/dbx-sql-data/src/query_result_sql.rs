@@ -535,6 +535,16 @@ fn build_count_query_sql_with_server_info(
             .map(|sql| ok(format!("{execution_hint}{sql}")))
             .unwrap_or_else(|| err("unsupported"));
     }
+    if options.database_type == Some(DatabaseType::Doris) {
+        // Doris rejects an inline view whose columns share a name, so count such
+        // a projection without its columns. The wrapper below still covers the
+        // statements where that could change the number of rows.
+        if mysql_statement_survives_printing(&statement) {
+            if let Some(sql) = mysql_count_sql(&statement) {
+                return ok(format!("{execution_hint}{sql}"));
+            }
+        }
+    }
     if options.database_type == Some(DatabaseType::Iotdb) {
         // IoTDB Tree Model does not support derived tables. Count the selected
         // time series directly when doing so is guaranteed to preserve the
@@ -784,7 +794,9 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
         .collect::<Vec<_>>();
     let derived_table_rejects_duplicate_labels = match options.database_type {
         Some(DatabaseType::Oracle) => has_duplicate_labels(|left, right| left == right),
-        Some(DatabaseType::Mysql | DatabaseType::Goldendb) => has_duplicate_labels(str::eq_ignore_ascii_case),
+        Some(DatabaseType::Mysql | DatabaseType::Goldendb | DatabaseType::Doris) => {
+            has_duplicate_labels(str::eq_ignore_ascii_case)
+        }
         _ => false,
     };
     if is_cte
@@ -1773,6 +1785,19 @@ fn mysql_count_sql(statement: &str) -> Option<String> {
     }
 
     Some(mysql_wrapped_count_sql(&statements.pop()?.to_string()))
+}
+
+/// Whether the parser's own output still means the same statement. It prints
+/// `t PARTITION (p)` as `tPARTITION (p)`, for example.
+fn mysql_statement_survives_printing(statement: &str) -> bool {
+    let dialect = MySqlDialect {};
+    let Ok(parsed) = Parser::parse_sql(&dialect, statement) else {
+        return false;
+    };
+    let [only] = parsed.as_slice() else {
+        return false;
+    };
+    Parser::parse_sql(&dialect, &only.to_string()).is_ok_and(|printed| printed == parsed)
 }
 
 fn mysql_wrapped_count_sql(statement: &str) -> String {
@@ -2868,23 +2893,36 @@ fn add_standard_limit(
     let order_sql = dedup_order_by.as_deref().map_or(String::new(), format_positional_order_by);
 
     if has_top_level_limit(statement) {
-        // MySQL rejects a derived table whose columns share a name (error 1060),
+        // MySQL and Doris reject a derived table whose columns share a name,
         // which `SELECT t.id, t.*` produces. MySQL sharding proxies also route
         // derived-table pagination wrappers per shard without merging inner
         // GROUP BY/DISTINCT across shards. Page through the user's own LIMIT
         // instead of wrapping it.
-        let rewrite_limit_in_place = matches!(database_type, Some(DatabaseType::Mysql | DatabaseType::Goldendb))
-            && (sharding_proxy || !mysql_projection_has_unique_names(statement));
-        if !order_sql.is_empty() {
-            if rewrite_limit_in_place {
-                return rewrite_mysql_top_level_limit(statement, limit, offset, &order_sql);
+        let rewrite_limit_in_place = match database_type {
+            Some(DatabaseType::Mysql | DatabaseType::Goldendb) => {
+                sharding_proxy || mysql_projection_safety(statement) != MysqlDerivedProjectionSafety::Safe
             }
+            Some(DatabaseType::Doris) => mysql_projection_safety(statement) == MysqlDerivedProjectionSafety::Ambiguous,
+            _ => false,
+        };
+        let page_within_user_limit = || {
+            if rewrite_limit_in_place {
+                let rewritten = rewrite_mysql_top_level_limit(statement, limit, offset, &order_sql);
+                // Doris runs the wrapped query as long as no column name repeats,
+                // which a wildcard does not tell.
+                if rewritten.is_some() || database_type != Some(DatabaseType::Doris) {
+                    return rewritten;
+                }
+            }
+            Some(add_outer_standard_limit(statement, database_type, limit, offset, &order_sql))
+        };
+        if !order_sql.is_empty() {
             // For dedup queries (DISTINCT / GROUP BY) without user ORDER BY,
             // wrap the query to guarantee deterministic LIMIT/OFFSET pagination.
             // The inner query preserves DISTINCT semantics; the outer query
             // adds ORDER BY on positional columns to ensure consistent row
             // ordering across pages in distributed databases like Doris.
-            return Some(add_outer_standard_limit(statement, database_type, limit, offset, &order_sql));
+            return page_within_user_limit();
         }
         // A user/top-level LIMIT can still be wider than the selected grid page size.
         // Wrap it so the first page respects the UI page limit while preserving the user's cap.
@@ -2893,10 +2931,7 @@ fn add_standard_limit(
                 .or_else(|| ast_top_level_limit(statement).flatten())
                 .is_some_and(|row_count| row_count > limit)
         {
-            if rewrite_limit_in_place {
-                return rewrite_mysql_top_level_limit(statement, limit, offset, "");
-            }
-            return Some(add_outer_standard_limit(statement, database_type, limit, offset, ""));
+            return page_within_user_limit();
         }
         return Some(format!("{statement};"));
     }
@@ -2908,14 +2943,14 @@ fn add_standard_limit(
     Some(append_or_insert_before_locking(statement, &limit_sql))
 }
 
-fn mysql_projection_has_unique_names(statement: &str) -> bool {
+fn mysql_projection_safety(statement: &str) -> MysqlDerivedProjectionSafety {
     let Ok(statements) = Parser::parse_sql(&MySqlDialect {}, statement) else {
-        return true;
+        return MysqlDerivedProjectionSafety::Safe;
     };
     let [Statement::Query(query)] = statements.as_slice() else {
-        return true;
+        return MysqlDerivedProjectionSafety::Safe;
     };
-    mysql_derived_table_set_projection_safety(query.body.as_ref()) == MysqlDerivedProjectionSafety::Safe
+    mysql_derived_table_set_projection_safety(query.body.as_ref())
 }
 
 /// Narrows a literal top-level `LIMIT n`, `LIMIT n OFFSET m`, or `LIMIT m, n`
@@ -6450,6 +6485,54 @@ WHERE u.id = picked.id;
     }
 
     #[test]
+    fn doris_pagination_rewrites_wide_limit_in_place_for_duplicate_projection() {
+        let sql = "SELECT ito.code, ito.* FROM dw.lines ito ORDER BY ito.CreatedOn DESC LIMIT 111;";
+        let page = |offset| {
+            build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Doris),
+                limit: 100,
+                offset,
+            })
+            .sql
+            .unwrap()
+        };
+
+        assert_eq!(page(0), "SELECT ito.code, ito.* FROM dw.lines ito ORDER BY ito.CreatedOn DESC LIMIT 100 OFFSET 0;");
+        assert_eq!(
+            page(100),
+            "SELECT ito.code, ito.* FROM dw.lines ito ORDER BY ito.CreatedOn DESC LIMIT 11 OFFSET 100;"
+        );
+    }
+
+    #[test]
+    fn doris_pagination_still_wraps_other_wide_limits() {
+        for (sql, expected) in [
+            (
+                "SELECT id, name FROM users LIMIT 500",
+                "SELECT * FROM (SELECT id, name FROM users LIMIT 500) `dbx_page` LIMIT 100 OFFSET 0;",
+            ),
+            (
+                "SELECT name, COUNT(*) FROM users GROUP BY name LIMIT 500",
+                "SELECT * FROM (SELECT name, COUNT(*) FROM users GROUP BY name LIMIT 500) `dbx_page` ORDER BY 1 LIMIT 100 OFFSET 0;",
+            ),
+            (
+                "SELECT u.*, o.total FROM users u JOIN orders o ON o.user_id = u.id LIMIT 500 /* all */",
+                "SELECT * FROM (SELECT u.*, o.total FROM users u JOIN orders o ON o.user_id = u.id LIMIT 500 /* all */) `dbx_page` LIMIT 100 OFFSET 0;",
+            ),
+        ] {
+            let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Doris),
+                limit: 100,
+                offset: 0,
+            });
+
+            assert_eq!(result.sql.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
     fn mysql_pagination_declines_non_literal_limit_for_duplicate_projection() {
         let result = build_paginated_query_sql(PaginatedQuerySqlOptions {
             original_sql: "SELECT t.id, t.* FROM t LIMIT ?".to_string(),
@@ -6578,6 +6661,28 @@ WHERE u.id = picked.id;
                 ),
                 "{sql}"
             );
+        }
+    }
+
+    #[test]
+    fn doris_count_rewrites_duplicate_projection() {
+        let count = |sql: &str| {
+            build_count_query_sql(CountQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Doris),
+            })
+        };
+
+        assert_eq!(
+            count("SELECT t.id, t.* FROM users t ORDER BY t.id LIMIT 111").sql.unwrap(),
+            "SELECT COUNT(*) AS dbx_total_rows FROM (SELECT 1 AS dbx_count_value FROM users t LIMIT 111) `dbx_count`;"
+        );
+        for sql in [
+            "SELECT id, name FROM users ORDER BY id",
+            "SELECT t.*, ROW_NUMBER() OVER (ORDER BY t.id) AS rn FROM users t",
+            "SELECT * FROM users PARTITION (p1) u JOIN orders o ON o.user_id = u.id",
+        ] {
+            assert_eq!(count(sql).sql.unwrap(), format!("SELECT COUNT(*) AS dbx_total_rows FROM ({sql}) `dbx_count`;"));
         }
     }
 
@@ -8711,6 +8816,28 @@ WHERE u.id = picked.id;
         });
 
         assert_eq!(result.sql.unwrap(), "SELECT a.ID, b.id FROM a JOIN b ON b.a_id = a.id ORDER BY 2 ASC;");
+    }
+
+    #[test]
+    fn doris_sort_with_duplicate_labels_does_not_wrap_the_query() {
+        let sort = |sql: &str| {
+            build_sorted_query_sql(SortedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::Doris),
+                result_columns: vec!["id".to_string(), "ID".to_string(), "name".to_string()],
+                column_index: 2,
+                column: "name".to_string(),
+                direction: QuerySortDirection::Desc,
+                tie_breaker_column_indexes: Vec::new(),
+                identifier_quote: None,
+            })
+        };
+
+        assert_eq!(
+            sort("SELECT t.`id`, t.* FROM users t ORDER BY t.id").sql.unwrap(),
+            "SELECT t.`id`, t.* FROM users t ORDER BY 3 DESC;"
+        );
+        assert_eq!(sort("SELECT t.id, t.* FROM users t LIMIT 111").reason.as_deref(), Some("unsupported"));
     }
 
     #[test]

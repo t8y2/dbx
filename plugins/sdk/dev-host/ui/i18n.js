@@ -77,6 +77,7 @@ export const english = {
   "HTTP 请求完成": "HTTP request completed",
   收到后端事件: "Backend event received",
   收到二进制帧: "Binary frame received",
+  "原生弹窗在 DBX 里不会显示，请改用页内对话框": "Native dialogs never appear in DBX; use an in-page dialog instead",
   开始重建后端: "Backend rebuild started",
   后端重建完成: "Backend rebuild completed",
   后端重建失败: "Backend rebuild failed",

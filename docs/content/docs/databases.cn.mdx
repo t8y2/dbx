@@ -189,7 +189,7 @@ CLI/MCP 配置中，将 `external_config.authType` 设为 `"apiKey"`，编码后
 
 使用 `ActiveDirectoryDefault` 时，DBX 通过 Azure CLI（`az account get-access-token`）获取访问令牌，失败时改用 Azure Developer CLI（`azd auth token`）。请先执行一次 `az login`（或 `azd auth login`）。令牌只保存在内存中，临近过期时自动重新获取。如果 CLI 不在 DBX 的 `PATH` 中，DBX 还会查找默认安装位置。
 
-Entra 登录始终要求加密连接：不会回退到旧版加密模式，也不能与 `encrypt=false` 同时使用；`trustServerCertificate=false` 仍按下文生效。暂不支持环境变量中的服务主体和托管标识。
+Entra 登录与 Windows 身份验证采用相同的 TLS 规则：始终加密，不会回退到旧版加密模式，也不能与 `encrypt=false` 同时使用。默认校验服务端证书（`sslrootcert` 与 `hostNameInCertificate` 按下文生效）；如需在保持 TLS 的同时接受任何证书，请加上 `trustServerCertificate=true`。`authentication` 不能与 `sqlserverAuth` 同时使用，且 Entra 登录需要默认驱动而非 Legacy 模式。暂不支持环境变量中的服务主体和托管标识。
 
 ### SQL Server 证书校验
 

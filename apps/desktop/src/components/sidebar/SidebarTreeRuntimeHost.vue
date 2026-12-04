@@ -22,6 +22,7 @@ import { useI18n } from "vue-i18n";
 import { launchPlDebug, openPlDebugRecovery } from "@/components/debug/plDebugLaunch";
 import { supportsPlDebugRoutine } from "@/lib/database/databaseFeatureSupport";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import { exportOracleObjectDdl, supportsOracleObjectExport } from "@/lib/export/oracleObjectExport";
 import { normalizeBackendError } from "@/lib/backend/errorUtils";
 import { isConnectionTimeoutErrorMessage } from "@/lib/sql/queryError";
@@ -97,7 +98,7 @@ import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { useToast } from "@/composables/useToast";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
-import { activatePluginContextMenuItem, buildPluginConnectionContextMenuInvocation, buildPluginTableContextMenuInvocation } from "@/lib/plugins/pluginContext";
+import { activatePluginContextMenuItem, buildPluginConnectionContextMenuInvocation, buildPluginRoutineContextMenuInvocation, buildPluginTableContextMenuInvocation } from "@/lib/plugins/pluginContext";
 import { parseDynamicMenuResponse, renderDynamicMenuEntries, type DynamicMenuAction } from "@/lib/plugins/dynamicContextMenu";
 import type { PluginContextMenuInvocation } from "@/lib/plugins/pluginContext";
 import type { InstalledPlugin, PluginContextMenuContribution, PluginWorkbenchContribution } from "@/types/database";
@@ -568,6 +569,7 @@ const { copyStructureAs, copyStructureDocText, copyStructurePreview, exportData,
 const {
   openAllDatabasesExport,
   openDamengDump,
+  openOracleDatapump,
   openDataCompare,
   openDatabaseExport,
   openDatabaseSearch,
@@ -1492,7 +1494,8 @@ function openDriverStoreForInstallError(errMsg: string, node: TreeNode = activeN
 function toastConnectFailed(connectionId: string | undefined, error: unknown) {
   const rawMessage = (error as { message?: string } | undefined)?.message || String(error);
   const action = connectionId && isConnectionTimeoutErrorMessage(rawMessage, normalizeBackendError(error) ?? undefined) ? { label: t("editor.changeConnectionTimeout"), onClick: () => emit("open-connection-settings", connectionId) } : undefined;
-  toast(t("connection.connectFailed", { message: translateBackendError(t, error) }), 5000, action);
+  const config = connectionId ? connectionStore.getConfig(connectionId) : undefined;
+  toast(t("connection.connectFailed", { message: appendConnectionErrorHints(config, translateBackendError(t, error), t) }), 5000, action);
 }
 
 async function loadMoreObjectGroupChildren() {
@@ -1956,9 +1959,16 @@ function onDoubleClick(event: MouseEvent) {
     void newQuery({ reuseQueryTabByScope: true });
   }
   if (dataTabOpenModeFromTreeClick(activeNode.value.type, event, settingsStore.editorSettings.shortcuts.openDataInNewTab) === "new-tab") return;
-  if (activeNode.value.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation) {
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  if (activeNode.value.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure")) {
     beginNavigationRequest();
-    openDataInNewTabImmediately();
+    // Unsupported databases have no structure editor; fall back to the
+    // previous "new data tab" behavior instead of leaving double click inert.
+    if (tableDoubleClickAction === "structure" && canOpenStructureEditor.value) {
+      openStructureEditor();
+    } else {
+      openDataInNewTabImmediately();
+    }
     return;
   }
   if (activeNode.value.type === "column" && settingsStore.editorSettings.sidebarColumnDoubleClickAction === "query" && supportsSqlFileExecution(currentDatabaseType())) {
@@ -1970,16 +1980,21 @@ function onDoubleClick(event: MouseEvent) {
     void openObjectBrowser(false, true);
     return;
   }
-  // 双击对象分组行：打开对象浏览器并直接选中该分组的分类。
+  // 双击对象分组行：与数据库行共用“激活时浏览对象”设置，开启时打开对象浏览器并直接选中该分组的分类；
+  // 关闭时走后面的通用逻辑（双击激活模式下展开/折叠）。
   // 表级触发器分组带 tableName，属于表节点自身，继续走后面的展开逻辑。
-  const groupObjectFilter = objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName);
+  const groupObjectFilter = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation ? objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName) : undefined;
   if (groupObjectFilter) {
-    beginNavigationRequest();
+    const requestId = beginNavigationRequest();
     void openObjectBrowser(false, false, false, groupObjectFilter);
+    if (settingsStore.editorSettings.sidebarActivation === "double" && settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation && canExpand.value && !activeNode.value.isExpanded) {
+      void toggle(requestId);
+    }
     return;
   }
-  // “查询”分组不是数据库对象，没有对应分类；双击只保证列表处于展开状态。
-  if (activeNode.value.type === "saved-sql-root") {
+  // “查询”分组不是数据库对象，没有对应分类；单击激活模式下首次单击已切换过展开状态，
+  // 尾随的双击只保证列表处于展开状态。双击激活模式下走通用的展开/折叠逻辑。
+  if (activeNode.value.type === "saved-sql-root" && settingsStore.editorSettings.sidebarActivation !== "double") {
     if (!activeNode.value.isExpanded) void toggle(beginNavigationRequest());
     return;
   }
@@ -2454,7 +2469,7 @@ async function openDatabaseJobAdmin() {
     connectionStore.activeConnectionId = node.connectionId;
     queryStore.openDatabaseJobAdmin(node.connectionId);
   } catch (error) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, error) }), 5000);
+    toast(t("connection.connectFailed", { message: appendConnectionErrorHints(connectionStore.getConfig(node.connectionId), translateBackendError(t, error), t) }), 5000);
   }
 }
 
@@ -8397,6 +8412,12 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ sidebarActionId: "damengDump.menuExport", label: t("damengDump.menuExport"), action: () => openDamengDump("export"), icon: Package });
       items.push({ sidebarActionId: "damengDump.menuImport", label: t("damengDump.menuImport"), action: () => openDamengDump("import"), icon: PackageOpen });
     }
+    // Oracle 数据泵经 agent 在服务器端执行（DBMS_DATAPUMP），
+    // 本机无需安装 Oracle 客户端；.dmp 落在所选 DIRECTORY 对象里。
+    if (currentDatabaseType() === "oracle") {
+      items.push({ sidebarActionId: "oracleDatapump.menuExport", label: t("oracleDatapump.menuExport"), action: () => openOracleDatapump("export"), icon: Package });
+      items.push({ sidebarActionId: "oracleDatapump.menuImport", label: t("oracleDatapump.menuImport"), action: () => openOracleDatapump("import"), icon: PackageOpen });
+    }
     if (canOpenDataDictionary.value) {
       items.push({ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: openDataDictionary, icon: FileText });
     }
@@ -8455,6 +8476,11 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       shortcut: shortcutPaste.value,
       disabled: connectionStore.treeClipboard?.kind !== "saved-sql-copy" || !savedSqlPasteTargetForNode(node),
     });
+    return true;
+  }
+
+  if (node.type === "oracle-db-links") {
+    items.push({ label: t("databaseLinks.manage"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(activeNode.value), icon: TableProperties });
     return true;
   }
 
@@ -8663,6 +8689,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       children: [
         { label: "CSV", action: () => void exportMongoCollection("csv") },
         { label: "NDJSON", action: () => void exportMongoCollection("ndjson") },
+        { label: "JavaScript (mongosh)", action: () => void exportMongoCollection("js") },
         { label: "BSON dump", action: () => void exportMongoCollection("bson") },
         { label: "BSON dump (gzip)", action: () => void exportMongoCollection("bsonGzip") },
       ],
@@ -9146,6 +9173,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
         variant: "destructive" as const,
       });
     }
+    appendPluginRoutineMenuItems(items, node);
     return true;
   }
 
@@ -9512,7 +9540,7 @@ function treeItemMenuItems(): ContextMenuItem[] {
       action: togglePin,
       icon: Pin,
     });
-    if (hasTypeMenu.value) items.push({ label: "", separator: true });
+    if (hasTypeMenu.value || node.type === "saved-sql-root" || node.type === "oracle-db-links") items.push({ label: "", separator: true });
   }
   const factoryContext: SidebarMenuFactoryContext = {
     node,
@@ -9594,17 +9622,47 @@ function appendPluginTableMenuItems(items: ContextMenuItem[], node: TreeNode) {
   items.push({ label: "", separator: true }, ...tableItems);
 }
 
+/** Plugin-contributed native menu entries for canonical routine (procedure/function) nodes. */
+function appendPluginRoutineMenuItems(items: ContextMenuItem[], node: TreeNode) {
+  if (node.type !== "procedure" && node.type !== "function") return;
+  const pluginItems = sidebarPluginRegistry.value.listContextMenuItems("routine");
+  if (pluginItems.length === 0) return;
+
+  const dbType = databaseTypeForNode(node);
+  const routineItems: ContextMenuItem[] = [];
+  for (const { plugin, contribution } of pluginItems) {
+    if (contribution.dynamic) continue;
+    const invocation = buildPluginRoutineContextMenuInvocation(contribution.id, node, dbType);
+    if (!invocation) continue;
+    routineItems.push({
+      label: contribution.label,
+      icon: PlugZap,
+      action: () => activateSidebarPluginContextMenuItem(plugin.manifest.id, contribution, invocation),
+    });
+  }
+  if (routineItems.length === 0) return;
+  items.push({ label: "", separator: true }, ...routineItems);
+}
+
 /** Resolve opt-in contributions only for the row being opened. A failing plugin cannot hold the menu open. */
 function resolveContextMenu(node: TreeNode, staticItems: ContextMenuItem[]): Promise<ContextMenuItem[]> | ContextMenuItem[] {
-  if (node.type !== "connection" && node.type !== "table") return staticItems;
-  const entries = sidebarPluginRegistry.value.listContextMenuItems(node.type).filter(({ contribution }) => contribution.dynamic);
+  const menuTarget = node.type === "connection" ? "connection" : node.type === "table" ? "table" : node.type === "procedure" || node.type === "function" ? "routine" : null;
+  if (!menuTarget) return staticItems;
+  const entries = sidebarPluginRegistry.value.listContextMenuItems(menuTarget).filter(({ contribution }) => contribution.dynamic);
   if (entries.length === 0) return staticItems;
+  const connectionConfig = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
   const requests = entries.map(async ({ plugin, contribution }) => {
-    const invocation = node.type === "connection" ? (node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined) : undefined;
-    const target = node.type === "connection" ? (invocation ? buildPluginConnectionContextMenuInvocation(contribution.id, invocation) : null) : buildPluginTableContextMenuInvocation(contribution.id, node);
+    const target =
+      menuTarget === "connection"
+        ? connectionConfig
+          ? buildPluginConnectionContextMenuInvocation(contribution.id, connectionConfig)
+          : null
+        : menuTarget === "table"
+          ? buildPluginTableContextMenuInvocation(contribution.id, node)
+          : buildPluginRoutineContextMenuInvocation(contribution.id, node, databaseTypeForNode(node));
     if (!target) return [];
     try {
-      const ownerPluginId = node.type === "connection" && node.connectionId ? connectionStore.getConfig(node.connectionId)?.plugin_id : undefined;
+      const ownerPluginId = menuTarget === "connection" ? connectionConfig?.plugin_id : undefined;
       const response = await api.invokePlugin(
         plugin.manifest.id,
         `contextMenu/resolve/${contribution.id}`,
@@ -9762,7 +9820,8 @@ function buildContextMenu(node: TreeNode): ContextMenuItem[] {
 function handleRowClick(node: TreeNode, clickDetail: number, tableClickNavigation = false) {
   activateRuntimeNode(node);
   // Only pointer clicks opt into this policy; search Enter keeps its existing action.
-  if (tableClickNavigation && node.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation) {
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  if (tableClickNavigation && node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure")) {
     if (!hasNodeDatabaseContext(node)) return;
     const config = connectionStore.getConfig(node.connectionId);
     const target = {

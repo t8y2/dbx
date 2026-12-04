@@ -69,6 +69,8 @@ function mountBar(activePinia: ReturnType<typeof createPinia>, activeTabId: stri
             closeOtherTabs: "Close other tabs",
             closeLeftTabs: "Close left tabs",
             closeRightTabs: "Close right tabs",
+            closeTabsAbove: "Close tabs above",
+            closeTabsBelow: "Close tabs below",
             closeAllTabs: "Close all tabs",
             saveAllTabs: "Save all tabs",
             closeTabGroup: "Close group",

@@ -189,7 +189,7 @@ With `ActiveDirectoryInteractive`, DBX signs in as the public client app of the 
 
 With `ActiveDirectoryDefault`, DBX asks the Azure CLI for an access token (`az account get-access-token`) and falls back to the Azure Developer CLI (`azd auth token`). Sign in once with `az login` (or `azd auth login`). DBX keeps the token in memory only and asks for a new one shortly before it expires. If the CLI is not on DBX's `PATH`, DBX also looks in the default install locations.
 
-Entra sign-in always requires an encrypted connection: it never falls back to the legacy encryption modes and cannot be combined with `encrypt=false`. `trustServerCertificate=false` still works as described below. Environment service principals and managed identity are not supported yet.
+Entra sign-in follows the same TLS rules as Windows authentication: the connection is always encrypted, never falls back to the legacy encryption modes and cannot be combined with `encrypt=false`. The server certificate is verified by default (`sslrootcert` and `hostNameInCertificate` apply as described below); add `trustServerCertificate=true` to accept any certificate while keeping TLS. `authentication` cannot be combined with `sqlserverAuth`, and Entra sign-in needs the default driver rather than Legacy mode. Environment service principals and managed identity are not supported yet.
 
 ### SQL Server Certificate Verification
 

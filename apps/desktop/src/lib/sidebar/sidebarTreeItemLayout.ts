@@ -70,6 +70,8 @@ const pinnableTypes: Set<TreeNodeType> = new Set([
   "vector-collection",
   "elasticsearch-index",
   "nacos-namespace",
+  "saved-sql-root",
+  "oracle-db-links",
 ]);
 
 const commentTypes: Set<TreeNodeType> = new Set(["connection", "schema", "table", "view", "materialized_view", "column", "procedure", "function", "trigger", "sequence", "synonym", "package", "mongo-collection", "dynamodb-table", "vector-collection", "elasticsearch-index"]);

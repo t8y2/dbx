@@ -7,6 +7,7 @@ import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOpt
 import type { MongoDumpFormat, MongoDumpSourceInput, MongoDumpCatalog, MongoRestoreSourcePreview, MongoDatabaseDumpRequest, MongoDatabaseRestoreRequest, MongoDatabaseDumpProgress } from "./mongodbDumpTypes";
 import type { MongoRestoreUpload, MongoSourceReadOptions } from "./mongodbDumpTypes";
 import type { DamengDumpKind, DamengDumpRequest, DamengDumpProgress } from "./damengDumpTypes";
+import type { OracleDatapumpRequest, OracleDatapumpProgress, OracleDatapumpDirectory } from "./oracleDatapumpTypes";
 import type { UserSkillRootSettings, UserSkillsListResult, UserSkillsReadResult } from "@/types/userSkills";
 import type { McpAccessPolicy, McpAccessRule, McpSubScopeMode, McpToolCatalog, PluginMcpGrant, PluginMcpView } from "@/types/mcpCatalog";
 import type { DatabaseBackupCommand, DatabaseBackupBackgroundStatus } from "@/lib/backup/backgroundDatabaseBackup";
@@ -332,7 +333,7 @@ import type {
   VacuumTableSqlOptions,
 } from "@/lib/database/dbAdminSql";
 import type { BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions } from "@/lib/export/databaseExport";
-import { loadBrowserAppState, saveBrowserAppState } from "@/lib/backend/browserAppStateStorage";
+import { loadBrowserAppState, saveBrowserAppState, saveBrowserAppStateIfNewer } from "@/lib/backend/browserAppStateStorage";
 import type { DataCompareFromTablesOptions, DataCompareFromTablesPreparation, DataCompareSyncPlan, DataCompareSyncPlanOptions, DataComparePreparation, DataComparePreparationOptions } from "@/lib/dataGrid/dataCompare";
 import { apiUrl, apiWebSocketUrl } from "@/lib/common/webPath";
 import type {
@@ -737,8 +738,40 @@ export async function listLocalSshKeys(): Promise<LocalSshKey[]> {
   return [];
 }
 
-export async function listPlugins(): Promise<InstalledPlugin[]> {
-  return get("/api/plugins");
+const PLUGIN_LIST_TIMEOUT_MS = 8_000;
+let pendingPluginList: Promise<InstalledPlugin[]> | undefined;
+
+async function fetchPluginList(): Promise<InstalledPlugin[]> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PLUGIN_LIST_TIMEOUT_MS);
+  try {
+    const response = await fetch(apiUrl("/api/plugins"), { signal: controller.signal });
+    if (!response.ok) throw await backendResponseError(response);
+    return await response.json();
+  } catch (error) {
+    if (controller.signal.aborted) throw Object.assign(new Error("Plugin list request timed out"), { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function listPlugins(): Promise<InstalledPlugin[]> {
+  if (pendingPluginList) return pendingPluginList;
+  // The sidebar, tab headers and shortcuts all ask for this list on startup.
+  // A slow response should occupy only one browser connection, even with caching disabled.
+  const request = fetchPluginList().finally(() => {
+    if (pendingPluginList === request) pendingPluginList = undefined;
+  });
+  pendingPluginList = request;
+  return request;
+}
+
+async function afterPluginListChange<T>(result: Promise<T>): Promise<T> {
+  const value = await result;
+  // A subsequent refresh must start after the mutation instead of joining an older read.
+  pendingPluginList = undefined;
+  return value;
 }
 
 export async function listPluginTrustedKeys(): Promise<PluginTrustedKey[]> {
@@ -770,7 +803,7 @@ export async function fetchPluginMarketplaceCatalogs(): Promise<PluginRepository
 }
 
 export async function installMarketplacePlugin(request: PluginMarketplaceInstallRequest): Promise<PluginInstallResult> {
-  return post("/api/plugins/marketplace/install", request);
+  return afterPluginListChange(post("/api/plugins/marketplace/install", request));
 }
 
 export async function installPluginPackage(pathOrFile: string | File, allowUnsigned = false): Promise<PluginInstallResult> {
@@ -787,7 +820,7 @@ export async function installPluginPackage(pathOrFile: string | File, allowUnsig
   formData.append("file", blob, fileName);
   const response = await fetch(apiUrl(`/api/plugins/install?allow_unsigned=${allowUnsigned}`), { method: "POST", body: formData });
   if (!response.ok) throw new Error(await response.text());
-  return response.json();
+  return afterPluginListChange(response.json());
 }
 
 export async function installPluginPackageFromUrl(url: string, allowUnsigned = false): Promise<PluginInstallResult> {
@@ -803,15 +836,15 @@ export async function installPluginPackageFromUrl(url: string, allowUnsigned = f
   formData.append("file", blob, fileName);
   const response = await fetch(apiUrl(`/api/plugins/install?allow_unsigned=${allowUnsigned}&from_url=true`), { method: "POST", body: formData });
   if (!response.ok) throw new Error(await response.text());
-  return response.json();
+  return afterPluginListChange(response.json());
 }
 
 export async function rollbackPlugin(pluginId: string): Promise<PluginRollbackResult> {
-  return post("/api/plugins/rollback", { plugin_id: pluginId });
+  return afterPluginListChange(post("/api/plugins/rollback", { plugin_id: pluginId }));
 }
 
 export async function uninstallPlugin(pluginId: string): Promise<InstalledPlugin[]> {
-  return post("/api/plugins/uninstall", { plugin_id: pluginId });
+  return afterPluginListChange(post("/api/plugins/uninstall", { plugin_id: pluginId }));
 }
 
 export async function activatePlugin(pluginId: string): Promise<ActivePluginSession[]> {
@@ -2894,6 +2927,14 @@ export async function loadSavedSqlEditorPositions(): Promise<unknown[] | null> {
   return Array.isArray(value) ? value : null;
 }
 
+export async function loadSqlDocumentBookmarks(documentKey: string): Promise<unknown | null> {
+  return loadBrowserAppState(`sql_document_bookmarks:${documentKey}`);
+}
+
+export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: unknown): Promise<void> {
+  await saveBrowserAppStateIfNewer(`sql_document_bookmarks:${documentKey}`, bookmarks as { updatedAt?: number });
+}
+
 export async function saveSavedSqlEditorPositions(positions: unknown[]): Promise<void> {
   await saveBrowserAppState("saved_sql_editor_positions", positions);
 }
@@ -4049,6 +4090,29 @@ export async function cancelDamengDump(_taskId: string): Promise<void> {
 
 export async function resolveDamengDumpTool(_binDir: string, _kind: DamengDumpKind): Promise<string> {
   throw new Error(DAMENG_DUMP_WEB_UNSUPPORTED);
+}
+
+// 数据泵依赖桌面端的本地 Oracle agent；Web 部署按设计没有 agent 宿主。
+const ORACLE_DATAPUMP_WEB_UNSUPPORTED = "Oracle Data Pump export/import requires the desktop application.";
+
+export async function startOracleDatapump(_request: OracleDatapumpRequest, _onProgress: (progress: OracleDatapumpProgress) => void): Promise<OracleDatapumpProgress> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
+}
+
+export async function cancelOracleDatapump(_taskId: string): Promise<void> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
+}
+
+export async function listOracleDatapumpDirectories(_connectionId: string, _database: string | null): Promise<OracleDatapumpDirectory[]> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
+}
+
+export async function createOracleDatapumpDirectory(_connectionId: string, _database: string | null, _name: string, _path: string): Promise<void> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
+}
+
+export async function dropOracleDatapumpDirectory(_connectionId: string, _database: string | null, _name: string): Promise<void> {
+  throw new Error(ORACLE_DATAPUMP_WEB_UNSUPPORTED);
 }
 
 export async function cancelTableExport(exportId: string): Promise<void> {

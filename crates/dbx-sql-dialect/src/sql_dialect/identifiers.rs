@@ -553,10 +553,7 @@ mod tests {
     fn leaves_simple_lowercase_highgo_identifiers_unquoted() {
         // 瀚高 Oracle 兼容模式把双引号标识符折叠成大写，小写对象必须不加引号才能命中。
         assert_eq!(quote_table_identifier(Some(DatabaseType::Highgo), "v7_5_enodeb"), "v7_5_enodeb");
-        assert_eq!(
-            qualified_table_name(Some(DatabaseType::Highgo), Some("rmw"), "v7_5_enodeb"),
-            "rmw.v7_5_enodeb"
-        );
+        assert_eq!(qualified_table_name(Some(DatabaseType::Highgo), Some("rmw"), "v7_5_enodeb"), "rmw.v7_5_enodeb");
         // 大写或关键字名字仍保留引号，避免改变其它引擎的行为。
         assert_eq!(quote_table_identifier(Some(DatabaseType::Highgo), "MixedCase"), "\"MixedCase\"");
         assert_eq!(quote_table_identifier(Some(DatabaseType::Highgo), "order"), "\"order\"");

@@ -7208,14 +7208,14 @@ SELECT 2 FROM RDB$DATABASE;";
 
     #[test]
     fn db2_split_keeps_large_routine_together_and_resets_for_following_statements() {
-        let inner: Vec<String> = (0..2000)
-            .map(|index| format!("\tSET counter_{} = counter_{} + 1;", index + 1, index + 1))
-            .collect();
+        let inner: Vec<String> =
+            (0..2000).map(|index| format!("\tSET counter_{} = counter_{} + 1;", index + 1, index + 1)).collect();
         let first_routine = format!(
             "CREATE PROCEDURE P_LARGE ()\n\tLANGUAGE SQL\nBEGIN\n\tDECLARE counter_1 INTEGER DEFAULT 0;\n\tLOOP_OUTER:\n\tLOOP\n\t\tWHILE counter_1 < 10 DO\n\t\t\tCASE\n\t\t\t\tWHEN counter_1 > 5 THEN\n\t\t\t\t\tSET marker_1 = marker_1 + 1;\n\t\t\t\tELSE\n\t\t\t\t\tSET marker_2 = marker_2 + 1;\n\t\t\tEND CASE;\n\t\tEND WHILE;\n\tEND LOOP LOOP_OUTER;\n{}\nEND;",
             inner.join("\n")
         );
-        let second_routine = "CREATE PROCEDURE P_LARGE_2 ()\n\tLANGUAGE SQL\nBEGIN\n\tSET done_1 = 1;\nEND;".to_string();
+        let second_routine =
+            "CREATE PROCEDURE P_LARGE_2 ()\n\tLANGUAGE SQL\nBEGIN\n\tSET done_1 = 1;\nEND;".to_string();
         let trailing = [
             "SELECT 1 FROM SYSIBM.SYSDUMMY1;",
             "SELECT 2 FROM SYSIBM.SYSDUMMY1;",

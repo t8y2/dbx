@@ -1,6 +1,7 @@
 package com.dbx.agent.sundb;
 
 import com.dbx.agent.ColumnInfo;
+import com.dbx.agent.DatabaseAgent;
 import com.dbx.agent.IndexInfo;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
@@ -66,8 +67,22 @@ final class SundbDdlMetadata {
         return schema == null || schema.isBlank() ? connection.getSchema() : schema;
     }
 
+    void fillMissingColumnComments(String schema, String table, List<ColumnInfo> columns) {
+        TableMetadata metadata = readTableMetadata(schema, table);
+        for (ColumnInfo column : columns) {
+            ColumnMetadata catalogColumn = metadata.columns().get(column.getName());
+            if (DatabaseAgent.nonBlankComment(column.getComment()) == null && catalogColumn != null) {
+                column.setComment(catalogColumn.comment());
+            }
+        }
+    }
+
+    String tableComment(String schema, String table) {
+        return readTableMetadata(schema, table).tableComment();
+    }
+
     String enrichTable(
-        String schema, String table, List<ColumnInfo> columns, List<IndexInfo> indexes, String tableComment
+        String schema, String table, List<ColumnInfo> columns, List<IndexInfo> indexes
     ) {
         TableMetadata metadata = readTableMetadata(schema, table);
         Set<String> primaryColumns = new HashSet<>();
@@ -92,15 +107,21 @@ final class SundbDdlMetadata {
                 index.setIs_primary(true);
             }
         }
-        return metadata.tableComment() == null ? tableComment : metadata.tableComment();
+        return metadata.tableComment();
     }
 
     private TableMetadata readTableMetadata(String schema, String table) {
-        if (schema == null || schema.isBlank()) {
+        String resolvedSchema;
+        try {
+            resolvedSchema = resolveSchema(schema);
+        } catch (SQLException unavailable) {
+            return TableMetadata.EMPTY;
+        }
+        if (resolvedSchema == null || resolvedSchema.isBlank()) {
             return TableMetadata.EMPTY;
         }
         try (PreparedStatement statement = connection.prepareStatement(TABLE_METADATA)) {
-            statement.setString(1, schema);
+            statement.setString(1, resolvedSchema);
             statement.setString(2, table);
             try (ResultSet rows = statement.executeQuery()) {
                 Map<String, ColumnMetadata> columns = new HashMap<>();

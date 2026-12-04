@@ -1422,7 +1422,7 @@ mod tests {
     fn beta_update_endpoints_ignore_cnb_source() {
         for source in [UpdateDownloadSource::Official, UpdateDownloadSource::Cnb] {
             let endpoints = source.endpoints(Some("0.5.39"), UpdateChannel::Beta).unwrap();
-            assert_eq!(endpoints, BETA_UPDATE_ENDPOINTS);
+            assert_eq!(endpoints, super::BETA_UPDATE_ENDPOINTS);
         }
     }
 

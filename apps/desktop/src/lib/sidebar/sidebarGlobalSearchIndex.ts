@@ -48,10 +48,7 @@ export async function collectSidebarGlobalSearchIndexes(
     try {
       if (loader.isIndexParent(node)) {
         const cachedScope = scopedCache.find((scope) => nodeMatchesRegexScopeIdentity(node, scope.parentNodeId, scope));
-        // Rebuild only when the persisted index is actually stale. Forcing a refresh on
-        // every keystroke re-listed every table/view of the scope, which made sidebar
-        // search take seconds on large databases.
-        const entries = cachedScope ? await loader.loadIndex(node, { refresh: cachedScope.stale === true }) : await loader.loadIndex(node);
+        const entries = cachedScope ? await loader.loadIndex(node, { refresh: true }) : await loader.loadIndex(node);
         if (entries && !shouldCancel()) {
           upsert({
             parentNodeId: node.id,

@@ -1,16 +1,11 @@
 <script setup lang="ts">
 import { vAppTooltip } from "@/directives/app-tooltip";
-import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ChevronDown, Database, Layers, Link2, Network, Plus, Search, Table2, X, ZoomIn, ZoomOut, LayoutGrid } from "@lucide/vue";
+import { ChevronDown, Layers, Link2, Network, Plus, Search, Table2, X, ZoomIn, ZoomOut, LayoutGrid } from "@lucide/vue";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
-import ConnectionGroupBadge from "@/components/connection/ConnectionGroupBadge.vue";
-import DiagramSchemaSelect from "./DiagramSchemaSelect.vue";
+import DiagramDatabaseSelector from "./DiagramDatabaseSelector.vue";
 import type { ConnectionConfig } from "@/types/database";
 
 const { t } = useI18n();
@@ -56,78 +51,26 @@ const emit = defineEmits<{
   (e: "create-table"): void;
   (e: "add-tables"): void;
 }>();
-
-const databasePickerLabel = computed(() => {
-  const parts = [props.selectedConnection?.name, props.database].filter(Boolean);
-  return parts.length ? parts.join(" · ") : t("diagram.selectConnection");
-});
-const schemaPickerLabel = computed(() => {
-  const selected = props.selectedSchemas?.length ? props.selectedSchemas : props.schema ? [props.schema] : [];
-  return selected.length ? selected.join(", ") : t("diagram.selectSchema");
-});
-const databasePickerTitle = computed(() => `${databasePickerLabel.value}\n${schemaPickerLabel.value}`);
-
-function connectionIconType(id: string) {
-  const config = props.sqlConnections.find((c) => c.id === id);
-  return config?.driver_profile || config?.db_type || "mysql";
-}
 </script>
 
 <template>
   <div class="flex items-center gap-2 border-b px-3 py-2 shrink-0 overflow-x-auto">
-    <Popover>
-      <PopoverTrigger as-child>
-        <Button variant="outline" size="sm" class="h-auto min-h-9 min-w-0 max-w-48 shrink-0 justify-start gap-1.5 px-1.5 py-1 text-[11px]" v-app-tooltip="databasePickerTitle" :aria-label="databasePickerTitle">
-          <DatabaseIcon v-if="connectionId" :db-type="connectionIconType(connectionId)" class="h-3 w-3 shrink-0" />
-          <Database v-else class="h-3 w-3 shrink-0 text-muted-foreground" />
-          <span class="flex min-w-0 flex-1 flex-col items-start leading-tight text-left">
-            <span class="w-full truncate">{{ databasePickerLabel }}</span>
-            <span class="w-full truncate text-[10px] text-muted-foreground" v-app-tooltip="schemaPickerLabel">{{ schemaPickerLabel }}</span>
-          </span>
-          <ChevronDown class="h-3 w-3 shrink-0 text-muted-foreground" />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="start" class="w-60">
-        <div class="space-y-0">
-          <label class="text-[11px] font-medium text-muted-foreground">{{ t("diagram.selectConnection") }}</label>
-          <Select class="w-full" :model-value="connectionId" @update:model-value="(value: any) => emit('set-connection', String(value))">
-            <SelectTrigger class="h-7 w-full text-[11px]">
-              <div v-if="connectionId" class="flex min-w-0 items-center gap-2">
-                <DatabaseIcon :db-type="connectionIconType(connectionId)" class="h-3 w-3 shrink-0" />
-                <span class="truncate">{{ selectedConnection?.name }}</span>
-              </div>
-              <SelectValue v-else :placeholder="t('diagram.selectConnection')" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="connection in sqlConnections" :key="connection.id" :value="connection.id">
-                <div class="flex min-w-0 items-center gap-2">
-                  <DatabaseIcon :db-type="connection.driver_profile || connection.db_type" class="h-3.5 w-3.5 shrink-0" />
-                  <ConnectionGroupBadge :connection-id="connection.id" />
-                  <span class="min-w-0 flex-1 truncate">{{ connection.name }}</span>
-                </div>
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div class="space-y-0">
-          <label class="text-[11px] font-medium text-muted-foreground">{{ t("diagram.selectDatabase") }}</label>
-          <Select class="w-full" :model-value="database" :disabled="!databases.length || loadingDatabases" @update:model-value="(value: any) => emit('set-database', String(value))">
-            <SelectTrigger class="h-7 w-full text-[11px]">
-              <SelectValue :placeholder="loadingDatabases ? t('common.loading') : t('diagram.selectDatabase')" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem v-for="db in databases" :key="db" :value="db">{{ db }}</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div v-if="isSchemaAware" class="space-y-0">
-          <label class="text-[11px] font-medium text-muted-foreground">{{ t("diagram.selectSchema") }}</label>
-          <DiagramSchemaSelect class="w-full" :schemas="schemas" :selected-schemas="selectedSchemas || (schema ? [schema] : [])" :loading="loadingSchemas" :disabled="!schemas.length || loadingSchemas" @update:selected-schemas="(value: string[]) => emit('set-selected-schemas', value)" />
-        </div>
-      </PopoverContent>
-    </Popover>
+    <DiagramDatabaseSelector
+      :connection-id="connectionId"
+      :database="database"
+      :schema="schema"
+      :selected-schemas="selectedSchemas"
+      :databases="databases"
+      :schemas="schemas"
+      :sql-connections="sqlConnections"
+      :selected-connection="selectedConnection"
+      :is-schema-aware="isSchemaAware"
+      :loading-databases="loadingDatabases"
+      :loading-schemas="loadingSchemas"
+      @set-connection="(value) => emit('set-connection', value)"
+      @set-database="(value) => emit('set-database', value)"
+      @set-selected-schemas="(value) => emit('set-selected-schemas', value)"
+    />
 
     <div class="relative min-w-40 flex-1">
       <Search class="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />

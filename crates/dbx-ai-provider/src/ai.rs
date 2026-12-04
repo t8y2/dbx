@@ -1048,6 +1048,10 @@ pub fn uses_anthropic_messages_api(config: &AiConfig) -> bool {
         || matches!(config.provider, AiProvider::Custom) && config.api_style == AiApiStyle::AnthropicMessages
 }
 
+pub(crate) fn supports_openai_compatible_effort_levels(config: &AiConfig) -> bool {
+    matches!(config.provider, AiProvider::Custom | AiProvider::OpenaiCompatible) && !uses_anthropic_messages_api(config)
+}
+
 /// Whether the request route is derived from `api_style` (`/chat/completions`
 /// vs `/responses`) instead of an Anthropic-style `/messages` endpoint.
 ///
@@ -2095,7 +2099,7 @@ fn parse_dynamic_effort_capability(
             return Some(capability);
         }
     }
-    let levels = effort
+    let declared_effort = effort
         .and_then(|value| {
             value
                 .get("supported_effort_levels")
@@ -2104,9 +2108,28 @@ fn parse_dynamic_effort_capability(
                 .or_else(|| value.get("levels"))
         })
         .or_else(|| model.get("supported_effort_levels"))
-        .or_else(|| model.get("supportedEffortLevels"))
-        .and_then(serde_json::Value::as_array)?;
-    crate::ai_effort::dynamic_enum_capability(levels.iter().filter_map(serde_json::Value::as_str), source)
+        .or_else(|| model.get("supportedEffortLevels"));
+    if let Some(capability) = declared_effort.and_then(serde_json::Value::as_array).and_then(|levels| {
+        crate::ai_effort::dynamic_enum_capability(levels.iter().filter_map(serde_json::Value::as_str), source.clone())
+    }) {
+        return Some(capability);
+    }
+
+    let reasoning_fields =
+        ["supported_reasoning_levels", "supportedReasoningLevels", "reasoning_levels", "reasoningLevels"];
+    let declared_reasoning = [effort, Some(model)]
+        .into_iter()
+        .flatten()
+        .flat_map(|metadata| reasoning_fields.iter().filter_map(|field| metadata.get(field)));
+    declared_reasoning.filter_map(serde_json::Value::as_array).find_map(|levels| {
+        let values = levels
+            .iter()
+            .filter_map(|level| level.as_str().or_else(|| level.get("effort").and_then(serde_json::Value::as_str)));
+        crate::ai_effort::dynamic_enum_capability(
+            values.filter(|value| crate::ai_effort::valid_custom_effort(value)),
+            source.clone(),
+        )
+    })
 }
 
 fn decorate_model_capabilities(config: &AiConfig, models: &mut [AiModelInfo]) {
@@ -2433,6 +2456,17 @@ pub async fn resolve_model_effort_core(config: &AiConfig, model_id: &str) -> Res
             .find(|model| model.id == model_id)
             .and_then(|model| model.effort_capability)
             .unwrap_or(AiEffortCapability::Unsupported));
+    }
+
+    if supports_openai_compatible_effort_levels(config) {
+        let capability = list_models_core(config)
+            .await
+            .ok()
+            .and_then(|models| models.into_iter().find(|model| model.id == model_id))
+            .and_then(|model| model.effort_capability);
+        if let Some(capability) = capability {
+            return Ok(capability);
+        }
     }
 
     if matches!(config.provider, AiProvider::Claude) {
@@ -3457,6 +3491,24 @@ fn log_test_connection_result(config: &AiConfig, result: &Result<AiTestConnectio
     }
 }
 
+/// Whether the message mentions an HTTP 5xx status ("HTTP 500", "status 503",
+/// "http 502 bad gateway"). Plain string scanning keeps this crate free of a
+/// regex dependency.
+fn mentions_server_error_status(lower: &str) -> bool {
+    for marker in ["http ", "status ", "code "] {
+        let mut rest = lower;
+        while let Some(position) = rest.find(marker) {
+            let tail = &rest[position + marker.len()..];
+            let bytes = tail.as_bytes();
+            if bytes.len() >= 3 && bytes[0] == b'5' && bytes[1].is_ascii_digit() && bytes[2].is_ascii_digit() {
+                return true;
+            }
+            rest = &rest[position + marker.len()..];
+        }
+    }
+    false
+}
+
 fn classify_error(msg: &str) -> &'static str {
     // An explicit `[category]` tag wins over keyword matching: its producer
     // inspected the underlying error (e.g. `reqwest::Error::is_dns`) instead of
@@ -3504,8 +3556,18 @@ fn classify_error(msg: &str) -> &'static str {
         "tokenLimit"
     } else if lower.contains("safety filter") || lower.contains("prompt was blocked") {
         "safety"
+    } else if mentions_server_error_status(&lower) && !lower.contains("502") && !lower.contains("503") {
+        // A 5xx the network branch does not already claim (502/503 are transport
+        // shapes and stay retryable `network`) says nothing about the key or the
+        // model, so it gets its own category instead of falling through to
+        // `unknown` — #15393: "API error (HTTP 500: empty response body)" told
+        // the user nothing about where the failure came from.
+        "serverError"
     } else if lower.contains("no text")
         || lower.contains("response body was empty")
+        // The provider-side wording is "empty response body" — a different word
+        // order than the stream-side "response body was empty" (#15393).
+        || lower.contains("empty response body")
         || lower.contains("no sse data events")
         || lower.contains("without text")
     {
@@ -6456,6 +6518,21 @@ mod tests {
             measure_first_stream_chunk(stream, std::time::Instant::now(), false, true, false, &[]).await.unwrap();
 
         assert_eq!(text, "OK");
+    }
+
+    #[test]
+    fn classifies_server_errors_and_empty_bodies_for_gateway_failures() {
+        // 自建网关/代理返回 5xx 且 body 为空：应指向服务端，而不是笼统的 unknown
+        assert_eq!(classify_error("API error (HTTP 500: empty response body)"), "serverError");
+        // 502/503 是传输层形态，保持既有 network 分类（可重试），不被 serverError 抢走
+        assert_eq!(classify_error("HTTP 502 Bad Gateway"), "network");
+        assert_eq!(classify_error("status 503 service unavailable"), "network");
+        // 5xx 之前的既有分类优先（429 仍是限流、504 仍是超时）
+        assert_eq!(classify_error("HTTP 429: empty response body"), "rateLimit");
+        assert_eq!(classify_error("HTTP 504: gateway timeout"), "timeout");
+        // HTTP 成功但 body 为空：emptyResponse（两种语序都要命中）
+        assert_eq!(classify_error("AI stream response body was empty after HTTP success"), "emptyResponse");
+        assert_eq!(classify_error("empty response body"), "emptyResponse");
     }
 
     #[test]
@@ -10075,5 +10152,28 @@ mod tests {
         assert!(error.contains("without text"), "unexpected error: {error}");
         assert!(error.contains("[emptyResponse]"), "unexpected category: {error}");
         assert_eq!(requests, 3, "expected 1 attempt + 2 retries, got {requests}");
+    }
+
+    #[test]
+    fn parse_dynamic_effort_capability_reads_reasoning_levels_and_objects() {
+        let model = serde_json::json!({
+            "id": "gateway-model",
+            "supported_reasoning_levels": [
+                { "effort": "low" },
+                "medium",
+                { "effort": "high" },
+                "bad\nvalue",
+                "high"
+            ]
+        });
+        let cap = parse_dynamic_effort_capability(&model, AiCapabilitySource::ProviderApi)
+            .expect("expected reasoning levels capability");
+        match cap {
+            AiEffortCapability::Enum { options, .. } => {
+                let ids: Vec<&str> = options.iter().map(|o| o.id.as_str()).collect();
+                assert_eq!(ids, vec!["low", "medium", "high"]);
+            }
+            other => panic!("expected Enum capability, got {other:?}"),
+        }
     }
 }

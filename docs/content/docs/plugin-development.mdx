@@ -167,7 +167,7 @@ if (window.dbxPlugin.capabilities?.openUrl) {
 
 Every request displays the plugin name and complete destination in trusted DBX UI. Only explicit host approval opens it. Web / Docker uses a trusted host link click to open a new tab; desktop uses the system browser. Cancellation or workbench teardown returns `{ opened: false }`; invalid URLs and undeclared origins reject. Only one pending consent request is allowed per workbench. `opened: true` acknowledges initiation, not successful page loading.
 
-Only HTTP / HTTPS URLs without credentials are accepted, up to 4,096 characters. Protocols such as `javascript:` and `file:` are rejected. The iframe keeps `sandbox="allow-scripts"` without arbitrary popups, top navigation, or networking. Older hosts may reject the new permission during installation. Hide the action on hosts and SDK Dev Host where `capabilities.openUrl` is absent rather than probing the API.
+Only HTTP / HTTPS URLs without credentials are accepted, up to 4,096 characters. Protocols such as `javascript:` and `file:` are rejected. The iframe keeps `sandbox="allow-scripts allow-forms"` without arbitrary popups, top navigation, or undeclared networking; `allow-forms` is paired with CSP `form-action 'none'`, so `<form>` `submit` handlers work (call `preventDefault()` when the plugin UI must stay loaded) while navigating form submissions stay blocked. Older hosts may reject the new permission during installation. Hide the action on hosts and SDK Dev Host where `capabilities.openUrl` is absent rather than probing the API.
 
 ### Connection Providers
 
@@ -264,7 +264,7 @@ Action `when` accepts `always`, `create`, or `edit`; `variant` accepts `default`
 | --------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workbench`           | `type`, `id`, `label`                                                       | Registers a workbench opened from the sidebar or plugin entry.                                                                                |
 | `filesystem-provider` | `type`, `id`, `label`, `schemes`                                            | Registers a virtual filesystem; `root_uri` can be `s3://bucket`, with optional `read`, `write`, `delete`, `rename`, and `mkdir` capabilities. |
-| `context-menu`        | `type`, `id`, `label`, `menu: "connection"` or `"table"`, optional `action` | Adds a backend action or opens a declared Workbench from a Sidebar Tree context menu.                                                         |
+| `context-menu`        | `type`, `id`, `label`, `menu: "connection"`, `"table"`, or `"routine"`, optional `action` | Adds a backend action or opens a declared Workbench from a Sidebar Tree context menu.                                                         |
 | `result-view`         | `type`, `id`, `label`                                                       | Registers a query or task result view.                                                                                                        |
 
 A `menu: "table"` contribution is currently exposed when the user opens a context menu on a concrete table node in the Sidebar Tree. A legacy contribution without `action` invokes the required backend entrypoint as `contextMenu/<contribution-id>` with the table identity:
@@ -294,7 +294,7 @@ A context-menu contribution can instead declare a host-handled Workbench action:
 }
 ```
 
-`action.workbench` must reference a `workbench` contribution in the same plugin. The host opens it directly, without invoking the sidecar, and passes the current invocation context as Workbench context. For `menu: "table"`, this is the `TableContext` object above directly (not the backend `{ "table": ... }` envelope); for `menu: "connection"`, it is the existing non-secret connection summary (`id`, `dbType`, `name`, `database`). The host may also provide the standard `connectionId` for tab association. No host, port, username, password, connection string, or raw connection configuration is exposed. Reopening the Workbench refreshes its context with the latest invocation.
+`action.workbench` must reference a `workbench` contribution in the same plugin. The host opens it directly, without invoking the sidecar, and passes the current invocation context as Workbench context. For `menu: "table"`, this is the `TableContext` object above directly (not the backend `{ "table": ... }` envelope); for `menu: "routine"`, this is the canonical `RoutineContext` (`connectionId`, `routine`, `routineType`, and optional `database`, `schema`, `packageName`, `dbType`); for `menu: "connection"`, it is the existing non-secret connection summary (`id`, `dbType`, `name`, `database`). The host may also provide the standard `connectionId` for tab association. No host, port, username, password, connection string, or raw connection configuration is exposed. Reopening the Workbench refreshes its context with the latest invocation.
 
 Only legacy context-menu contributions without `action` require a backend entrypoint; their `{ "message": "..." }` response continues to show a toast.
 

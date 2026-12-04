@@ -14,9 +14,9 @@ function unbraceSqlServerValue(raw: string): string {
 
 function formatSqlServerParamValue(value: string): string {
   const trimmed = value.trim();
-  if (/[;&{}%]/.test(trimmed)) {
-    return `{${trimmed.replace(/}/g, "}}")}}`;
-  }
+  // The native SQL Server URL parser preserves brace-quoted content as written.
+  if (trimmed.includes("}")) return encodeURIComponent(trimmed);
+  if (/[;&{%]/.test(trimmed)) return `{${trimmed}}`;
   return trimmed;
 }
 
@@ -25,6 +25,15 @@ function sqlServerPartKeyValue(part: string): { key: string; rawValue: string; h
   const key = (equals < 0 ? part : part.slice(0, equals)).trim().toLowerCase();
   const rawValue = equals < 0 ? "" : part.slice(equals + 1);
   return { key, rawValue, hasEquals: equals >= 0 };
+}
+
+// The native TLS options accept percent-encoded keys. The auth mode key stays literal.
+function decodeSqlServerTlsParamKey(key: string): string {
+  try {
+    return decodeURIComponent(key).toLowerCase();
+  } catch {
+    return key;
+  }
 }
 
 function authenticationValue(part: string): string | undefined {
@@ -36,7 +45,7 @@ function authenticationValue(part: string): string | undefined {
 function setSqlServerJdbcParam(params: string | undefined, key: string, value: string | undefined): string {
   const normalizedKey = key.trim().toLowerCase();
   const parts = splitSqlServerJdbcParams(params);
-  const retained = parts.filter((part) => part.value.trim() && sqlServerPartKeyValue(part.value).key !== normalizedKey);
+  const retained = parts.filter((part) => part.value.trim() && decodeSqlServerTlsParamKey(sqlServerPartKeyValue(part.value).key) !== normalizedKey);
   const prefix = params?.trim().startsWith("?") ? "?" : "";
   const result = retained.map((part, index) => `${index === 0 ? "" : part.separator}${part.value}`).join("");
   if (value === undefined || !value.trim()) return result ? `${prefix}${result}` : "";
@@ -50,7 +59,7 @@ function readLastSqlServerJdbcParam(params: string | undefined, key: string): st
   let found: string | undefined;
   for (const part of parsed.parts) {
     const parsedPart = sqlServerPartKeyValue(part.value);
-    if (!parsedPart.hasEquals || parsedPart.key !== normalizedKey) continue;
+    if (!parsedPart.hasEquals || decodeSqlServerTlsParamKey(parsedPart.key) !== normalizedKey) continue;
     const raw = parsedPart.rawValue.trim();
     if (raw.startsWith("{") && raw.endsWith("}")) {
       found = raw.slice(1, -1).replace(/}}/g, "}");

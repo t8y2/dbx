@@ -57,6 +57,26 @@ describe("SQL Server authentication parameters", () => {
     expect(sqlServerWindowsTlsEncryptionDisabled("sqlserverAuth=windows&sqlserverEncryption=disabled")).toBe(true);
   });
 
+  it("shows and clears imported certificate options with percent-encoded keys", () => {
+    const params = "?sqlserverAuth=windows&trustServerCertificate=false&TRUST%53erverCertificate=%74rue&sslroot%63ert=C%3A%5Ccerts%5Cca.pem&hostNameIn%43ertificate=db.internal.local";
+    expect(sqlServerTrustServerCertificate(params)).toBe("trust");
+    expect(sqlServerCaCertPath(params)).toBe("C:\\certs\\ca.pem");
+    expect(sqlServerCertificateHostName(params)).toBe("db.internal.local");
+
+    const verified = setSqlServerTrustServerCertificate(params, false);
+    expect(verified).toBe("?sqlserverAuth=windows&sslroot%63ert=C%3A%5Ccerts%5Cca.pem&hostNameIn%43ertificate=db.internal.local");
+    expect(sqlServerTrustServerCertificate(verified)).toBe("verify");
+    const clearedCa = setSqlServerCaCertPath(verified, "");
+    expect(setSqlServerCertificateHostName(clearedCa, "")).toBe("?sqlserverAuth=windows");
+  });
+
+  it("writes a CA path with a closing brace in the form the native driver percent-decodes", () => {
+    const path = "C:\\certs\\ca}1.pem";
+    const params = setSqlServerCaCertPath("sqlserverAuth=windows", path);
+    expect(params).toBe("sqlserverAuth=windows&sslrootcert=C%3A%5Ccerts%5Cca%7D1.pem");
+    expect(sqlServerCaCertPath(params)).toBe(path);
+  });
+
   it("manages Windows TLS certificate verification options without corrupting other parameters", () => {
     expect(sqlServerTrustServerCertificate("sqlserverAuth=windows")).toBe("verify");
     expect(sqlServerTrustServerCertificate("sqlserverAuth=windows;trustServerCertificate=false")).toBe("verify");

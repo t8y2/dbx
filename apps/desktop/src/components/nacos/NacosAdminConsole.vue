@@ -5,9 +5,39 @@ import { Compartment, StateEffect, StateField } from "@codemirror/state";
 import { ensureSyntaxTree } from "@codemirror/language";
 import { setDiagnostics } from "@codemirror/lint";
 import { Decoration, EditorView, keymap as codeMirrorKeymap } from "@codemirror/view";
-import { Archive, ArrowLeftRight, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Columns3, Download, ExternalLink, FileClock, FileInput, FileText, Loader2, Maximize2, Minimize2, Network, Plus, RefreshCw, ReplaceAll, Save, Search, Send, Server, Trash2, X } from "@lucide/vue";
+import {
+  Archive,
+  ArrowLeftRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clipboard,
+  Columns3,
+  Download,
+  ExternalLink,
+  FileClock,
+  FileInput,
+  FileText,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Network,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  ReplaceAll,
+  Save,
+  Search,
+  Send,
+  Server,
+  Trash2,
+  X,
+} from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -372,6 +402,61 @@ function isSelectedConfigListItem(item: NacosConfigItem) {
 }
 
 const namespace = computed(() => props.namespace ?? connectionInfo.value?.namespace ?? "");
+
+const configPinsStorageKey = computed(() => `dbx-nacos-config-pins:${JSON.stringify([props.connectionId, namespace.value])}`);
+const pinnedConfigKeys = shallowRef(new Set<string>());
+watch(
+  configPinsStorageKey,
+  (key) => {
+    pinnedConfigKeys.value = readPinnedConfigKeys(key);
+  },
+  { immediate: true },
+);
+
+const orderedConfigs = computed(() => {
+  if (pinnedConfigKeys.value.size === 0) return configs.value;
+  const pinned: NacosConfigItem[] = [];
+  const unpinned: NacosConfigItem[] = [];
+  for (const item of configs.value) {
+    (isPinnedConfig(item) ? pinned : unpinned).push(item);
+  }
+  return [...pinned, ...unpinned];
+});
+
+function readPinnedConfigKeys(storageKey: string): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(safeLocalStorageGet(storageKey) ?? "[]");
+    if (Array.isArray(stored)) return new Set(stored.filter((value): value is string => typeof value === "string"));
+  } catch {
+    // An invalid preference must not prevent the configuration list from opening.
+  }
+  return new Set();
+}
+
+function isPinnedConfig(item: NacosConfigItem): boolean {
+  return pinnedConfigKeys.value.has(configIdentityKey(item));
+}
+
+function configPinMenuItems(item: NacosConfigItem): ContextMenuItem[] {
+  const pinned = isPinnedConfig(item);
+  const configKey = configIdentityKey(item);
+  const storageKey = configPinsStorageKey.value;
+  return [
+    {
+      label: t(pinned ? "contextMenu.unpin" : "contextMenu.pin"),
+      icon: pinned ? PinOff : Pin,
+      action: () => {
+        if (storageKey !== configPinsStorageKey.value) return;
+        const updated = readPinnedConfigKeys(storageKey);
+        if (pinned) updated.delete(configKey);
+        else updated.add(configKey);
+        safeLocalStorageSet(storageKey, JSON.stringify([...updated]));
+        pinnedConfigKeys.value = updated;
+      },
+    },
+  ];
+}
+
 const instanceMetadataTableRows = computed(() => nacosMetadataTableRows(instanceMetadataTableTarget.value?.metadata));
 const nacosConsoleUrl = computed(() => {
   const config = connectionStore.getConfig(props.connectionId)?.external_config;
@@ -2989,27 +3074,31 @@ useUpdateBlocker(() =>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              <div
-                v-for="item in configs"
-                :key="`${item.namespace}:${item.group}:${item.dataId}`"
-                class="grid w-full cursor-pointer items-center border-b px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
-                :class="{ 'border-l-2 border-l-primary': isSelectedConfigListItem(item) }"
-                :style="{ gridTemplateColumns: configListGridTemplate }"
-                @click="selectConfig(item)"
-              >
-                <template v-for="column in configListColumns" :key="column">
-                  <span v-if="column === 'dataId'" class="flex min-w-0 items-center gap-2 pr-3" :title="item.dataId">
-                    <input type="checkbox" :checked="selectedConfigKeys.includes(configIdentityKey(item))" :aria-label="t('nacos.selectConfigForBatch', { dataId: item.dataId })" @click.stop @change.stop="toggleConfigSelection(item, ($event.target as HTMLInputElement).checked)" />
-                    <button type="button" class="flex min-w-0 items-center gap-2 text-left" @click.stop="selectConfig(item)">
-                      <FileText class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      <span class="truncate font-medium text-foreground">{{ item.dataId }}</span>
-                    </button>
-                  </span>
-                  <span v-else-if="column === 'group'" class="truncate px-3 text-xs text-muted-foreground" :title="item.group || 'DEFAULT_GROUP'">{{ item.group || "DEFAULT_GROUP" }}</span>
-                  <span v-else-if="column === 'application'" class="truncate px-3 text-xs text-muted-foreground" :title="item.appName || '-'">{{ item.appName || "-" }}</span>
-                  <span v-else class="truncate pl-3 text-xs text-muted-foreground" :title="configFormatLabel(item)">{{ configFormatLabel(item) }}</span>
-                </template>
-              </div>
+              <CustomContextMenu :key="configPinsStorageKey" :items="[]" v-slot="{ onContextMenu }">
+                <div
+                  v-for="item in orderedConfigs"
+                  :key="configIdentityKey(item)"
+                  class="grid w-full cursor-pointer items-center border-b px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
+                  :class="{ 'border-l-2 border-l-primary': isSelectedConfigListItem(item) }"
+                  :style="{ gridTemplateColumns: configListGridTemplate }"
+                  @click="selectConfig(item)"
+                  @contextmenu="onContextMenu($event, configPinMenuItems(item))"
+                >
+                  <template v-for="column in configListColumns" :key="column">
+                    <span v-if="column === 'dataId'" class="flex min-w-0 items-center gap-2 pr-3" :title="item.dataId">
+                      <input type="checkbox" :checked="selectedConfigKeys.includes(configIdentityKey(item))" :aria-label="t('nacos.selectConfigForBatch', { dataId: item.dataId })" @click.stop @change.stop="toggleConfigSelection(item, ($event.target as HTMLInputElement).checked)" />
+                      <button type="button" class="flex min-w-0 items-center gap-2 text-left" @click.stop="selectConfig(item)">
+                        <Pin v-if="isPinnedConfig(item)" class="h-3.5 w-3.5 shrink-0 text-primary" :aria-label="t('contextMenu.pin')" />
+                        <FileText v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span class="truncate font-medium text-foreground">{{ item.dataId }}</span>
+                      </button>
+                    </span>
+                    <span v-else-if="column === 'group'" class="truncate px-3 text-xs text-muted-foreground" :title="item.group || 'DEFAULT_GROUP'">{{ item.group || "DEFAULT_GROUP" }}</span>
+                    <span v-else-if="column === 'application'" class="truncate px-3 text-xs text-muted-foreground" :title="item.appName || '-'">{{ item.appName || "-" }}</span>
+                    <span v-else class="truncate pl-3 text-xs text-muted-foreground" :title="configFormatLabel(item)">{{ configFormatLabel(item) }}</span>
+                  </template>
+                </div>
+              </CustomContextMenu>
             </div>
             <div v-if="!configLoading && configs.length === 0" class="flex h-full items-center justify-center text-sm text-muted-foreground">{{ t("nacos.noConfigs") }}</div>
           </div>

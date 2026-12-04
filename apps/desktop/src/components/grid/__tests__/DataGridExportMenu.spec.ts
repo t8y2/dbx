@@ -177,3 +177,27 @@ it("keeps selected cells and selected columns as their own scope columns", async
     expect(onSelect).toHaveBeenLastCalledWith(value);
   }
 });
+
+it("shows the all-results re-query hint when a page scope is present without altering grid column sizing", async () => {
+  const hint = "All results re-executes the SQL query.";
+  const items = [
+    { value: "page-csv", label: "Page CSV" },
+    { value: "csv", label: "All CSV" },
+  ];
+  const host = document.createElement("div");
+  document.body.append(host);
+  const app = createApp({ render: () => h(DataGridExportMenu, { items, label: "Export", allResultsHint: hint, onSelect: vi.fn() }) });
+  app.use(i18n);
+  app.mount(host);
+  unmount = () => app.unmount();
+
+  host.querySelector<HTMLButtonElement>("button")!.click();
+  await nextTick();
+  await nextTick();
+
+  const grid = document.querySelector<HTMLElement>("[data-export-menu-grid]")!;
+  expect(grid.style.gridTemplateColumns).toBe("minmax(84px,1fr) 80px 88px");
+  expect(grid.style.minWidth).toBe("268px");
+  const note = document.querySelector<HTMLElement>("[data-export-all-results-hint]");
+  expect(note?.textContent).toBe(hint);
+});

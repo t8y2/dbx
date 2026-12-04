@@ -92,6 +92,45 @@ describe("generateCellValues", () => {
     expect(earlier! < later!).toBe(true);
   });
 
+  it.each([
+    ["uuid-compact", /^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/],
+    ["uuid-v7-compact", /^[0-9a-f]{12}7[0-9a-f]{3}[89ab][0-9a-f]{15}$/],
+  ] as const)("generates distinct 32-character %s values", (kind, pattern) => {
+    const values = generateCellValues(kind, 5000, { now: new Date(1_645_557_742_000) });
+
+    expect(values).toHaveLength(5000);
+    expect(values.every((value) => typeof value === "string" && pattern.test(value))).toBe(true);
+    expect(new Set(values).size).toBe(values.length);
+  });
+
+  it("strips hyphens and lowercases compact UUID v4 values", () => {
+    expect(generateCellValues("uuid-compact", 1, { uuidFactory: () => "3F2B8C1D-9E7A-4B6C-8D0E-1F2A3B4C5D6E" })).toEqual(["3f2b8c1d9e7a4b6c8d0e1f2a3b4c5d6e"]);
+  });
+
+  it("keeps UUID v7 timestamp fields in compact format", () => {
+    const values = generateCellValues("uuid-v7-compact", 1, {
+      now: new Date(1_645_557_742_000),
+      uuidFactory: () => "11111111-2222-4cc3-98c4-dc0c0c07398f",
+    });
+
+    expect(values).toEqual(["017f22e279b07cc398c4dc0c0c07398f"]);
+  });
+
+  it("keeps compact UUID v7 values ordered by millisecond", () => {
+    const [earlier] = generateCellValues("uuid-v7-compact", 1, {
+      now: new Date(0xffff_ffff),
+      uuidFactory: () => "ffffffff-ffff-4fff-bfff-ffffffffffff",
+    });
+    const [later] = generateCellValues("uuid-v7-compact", 1, {
+      now: new Date(0x1_0000_0000),
+      uuidFactory: () => "00000000-0000-4000-8000-000000000000",
+    });
+
+    expect(earlier).toBe("0000ffffffff7fffbfffffffffffffff");
+    expect(later).toBe("00010000000070008000000000000000");
+    expect(earlier! < later!).toBe(true);
+  });
+
   it("generates UUID v7 values when crypto.randomUUID is unavailable", () => {
     vi.stubGlobal("crypto", {});
     const values = generateCellValues("uuid-v7", 20, { now: new Date(1_645_557_742_000) });

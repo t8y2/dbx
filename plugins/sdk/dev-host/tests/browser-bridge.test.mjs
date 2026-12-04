@@ -39,6 +39,38 @@ test("external URL requests use the host protocol and preserve rejection on unsu
   assert.equal(w.dbxPlugin.capabilities?.openUrl, undefined);
 });
 
+test("native dialog calls keep their sandbox return values and are reported to the host", async (t) => {
+  const dom = new JSDOM(sandboxDocument("<html><head></head><body></body></html>", "modals"), {
+    runScripts: "dangerously",
+    beforeParse(window) {
+      // jsdom does not implement the dialogs; stand in for the sandbox's silent no-ops.
+      window.alert = () => undefined;
+      window.confirm = () => false;
+      window.prompt = () => null;
+    },
+  });
+  t.after(() => dom.window.close());
+  const w = dom.window;
+  const messages = [];
+  w.postMessage = (value) => {
+    if (value.type === "request") messages.push(value);
+  };
+
+  assert.equal(w.confirm("Delete?"), false);
+  assert.equal(w.prompt("Name?"), null);
+  assert.equal(w.alert("Done"), undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(
+    messages.map((m) => [m.method, m.params.name, m.params.message]),
+    [
+      ["dev.blockedModal", "confirm", "Delete?"],
+      ["dev.blockedModal", "prompt", "Name?"],
+      ["dev.blockedModal", "alert", "Done"],
+    ],
+  );
+  for (const m of messages) w.dispatchEvent(new w.MessageEvent("message", { source: w, data: hostMessage("modals", { type: "response", id: m.id, result: null }) }));
+});
+
 test("bridge delivers host-compatible environment, lifecycle and binary events", async (t) => {
   const dom = new JSDOM(sandboxDocument("<head></head>", "test"), { runScripts: "dangerously" });
   t.after(() => dom.window.close());

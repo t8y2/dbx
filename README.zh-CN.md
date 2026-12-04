@@ -117,6 +117,18 @@
 
   <tr>
     <td align="center" valign="middle" width="200">
+      <a href="https://console.x6.ai/register?code=EKNZzDPn" target="_blank">
+        <img src="docs/public/sponsors/x6ai-card.png" alt="x6.ai" width="175" />
+      </a>
+    </td>
+    <td>
+      x6.ai 一个 Key 直连 Claude、GPT、Gemini、Grok 及国产主流模型等 100+ 模型，缓存命中保底 91%；客户端一键下载登录、免配置，会员 $5/月起，支持支付宝、Visa、万事达。通过专属链接注册，送 8 折、9 折优惠券。私信客服“dbx”领取 1 刀。
+      <a href="https://console.x6.ai/register?code=EKNZzDPn" target="_blank">访问 x6.ai</a>
+    </td>
+  </tr>
+
+  <tr>
+    <td align="center" valign="middle" width="200">
       <a href="https://www.packyapi.ai/register?aff=wyDA" target="_blank">
         <img src="docs/public/sponsors/packyapi-card.png" alt="PackyCode" width="175" />
       </a>

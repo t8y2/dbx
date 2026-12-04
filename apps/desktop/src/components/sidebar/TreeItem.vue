@@ -918,6 +918,7 @@ const usesFullWidthLabel = computed(() => usesFullWidthTreeLabel(activeNode.valu
 const isCompactSidebar = computed(() => settingsStore.editorSettings.sidebarDensity === "compact");
 
 const isConnectionRow = computed(() => activeNode.value.type === "connection" || activeNode.value.type === "connection-group");
+const showGroupConnectionCount = computed(() => activeNode.value.type === "connection-group" && settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
 const rowWidthClass = computed(() => (usesFullWidthLabel.value ? "w-max min-w-full" : "w-full min-w-0 tree-row-viewport"));
 
 const labelWidthClass = computed(() => {
@@ -1575,7 +1576,8 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
-  const tableClickNavigation = event.detail > 0 && props.node.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation;
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  const tableClickNavigation = event.detail > 0 && props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure");
   if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
     showDatabaseLinks.value = true;
@@ -1589,7 +1591,8 @@ function onClick(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
-  if (props.node.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
+  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
+  if (props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure") && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
   if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
     showDatabaseLinks.value = true;
     return;
@@ -1757,7 +1760,7 @@ function onKeydown(event: KeyboardEvent) {
               :class="[
                 labelWidthClass,
                 {
-                  'flex-1': node.type === 'connection' && !trailingComment && !connectionEndpointText,
+                  'flex-1': isConnectionRow && !showGroupConnectionCount && !trailingComment && !connectionEndpointText,
                   'tree-connection-label': node.type === 'connection' || node.type === 'connection-group',
                   'tree-object-label': node.type !== 'connection' && node.type !== 'connection-group',
                   'font-semibold': isLoginUserNode(),
@@ -1765,7 +1768,7 @@ function onKeydown(event: KeyboardEvent) {
               ]"
               >{{ visibleLabel(node) }}</span
             >
-            <span v-if="node.type === 'connection-group' && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums">
+            <span v-if="showGroupConnectionCount && !isRenamingGroup" data-sidebar-group-connection-count class="shrink-0 border-s border-border ps-2 text-[0.9em] leading-none text-muted-foreground tabular-nums">
               {{ groupConnectionIds.length }}
             </span>
             <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>

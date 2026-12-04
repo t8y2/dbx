@@ -3,20 +3,26 @@ package com.dbx.agent.sundb;
 import com.dbx.agent.ConfiguredJdbcAgent;
 import com.dbx.agent.ConnectParams;
 import com.dbx.agent.DatabaseInfo;
+import com.dbx.agent.MetadataListConstraints;
+import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.TableInfo;
 import com.dbx.agent.test.TestSupport;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.math.BigDecimal;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
@@ -131,6 +137,96 @@ class SundbAgentMetadataTest {
         params.setDatabase("SUNDB");
 
         Assertions.assertEquals("jdbc:sundb://10.0.0.1:22581/SUNDB", SundbAgent.SUNDB_PROFILE.buildUrl(params));
+    }
+
+    @Test
+    void exportsCatalogCommentsAndOnlyStandaloneIndexesWithReplayableDefaults() {
+        DatabaseMetaData jdbcMetadata = proxy(DatabaseMetaData.class, (proxy, method, args) -> switch (method.getName()) {
+            case "getColumns" -> rows(
+                new String[] {"COLUMN_NAME", "TYPE_NAME", "NULLABLE", "COLUMN_DEF", "REMARKS", "COLUMN_SIZE", "DECIMAL_DIGITS", "CHAR_OCTET_LENGTH", "DATA_TYPE"},
+                new Object[][] {
+                    {"ID", "NUMBER", 0, "t APP.ORDER_SEQ.nextval", null, 0, 0, 0, java.sql.Types.NUMERIC},
+                    {"AMOUNT", "NUMBER", 1, "'-12.5e+2'", null, 0, 0, 0, java.sql.Types.NUMERIC},
+                    {"UPDATED", "TIMESTAMP WITHOUT TIME ZONE", 1, "'0000-00-00 00:00:00'", null, 0, 0, 0, java.sql.Types.TIMESTAMP},
+                    {"LABEL", "VARCHAR", 1, "'0'", null, 20, 0, 20, java.sql.Types.VARCHAR},
+                    {"CREATED", "TIMESTAMP WITHOUT TIME ZONE", 1, "CURRENT_TIMESTAMP", null, 0, 0, 0, java.sql.Types.TIMESTAMP}
+                }
+            );
+            case "getPrimaryKeys" -> rows(new String[] {"COLUMN_NAME"}, new Object[][] {{"ID"}});
+            case "getIndexInfo" -> rows(
+                new String[] {"INDEX_NAME", "COLUMN_NAME", "ORDINAL_POSITION", "NON_UNIQUE"},
+                new Object[][] {{"CUSTOM_PK_IDX", "ID", 1, false}, {"KEEP_UNIQUE_IDX", "ID", 1, false}}
+            );
+            case "getImportedKeys", "getTables" -> emptyRows();
+            default -> defaultValue(method.getReturnType());
+        });
+        SundbAgent agent = new SundbAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(jdbcMetadata, (sql, parameters) -> {
+            Assertions.assertTrue(sql.contains("DICTIONARY_SCHEMA.ALL_COL_COMMENTS"), sql);
+            Assertions.assertTrue(sql.contains("DICTIONARY_SCHEMA.ALL_CONSTRAINTS"), sql);
+            Assertions.assertEquals(Map.of(1, "APP", 2, "ORDERS"), parameters);
+            return rows(new String[] {"COLUMN_NAME", "DATA_DEFAULT", "COLUMN_COMMENT", "TABLE_COMMENT", "PRIMARY_INDEX"},
+                new Object[][] {{"ID", "t APP.ORDER_SEQ.nextval", "customer's ID", "Order list", "CUSTOM_PK_IDX"}});
+        }));
+
+        String ddl = agent.getTableDdl("APP", "ORDERS");
+
+        Assertions.assertTrue(ddl.contains("\"ID\" NUMBER DEFAULT APP.ORDER_SEQ.nextval NOT NULL"), ddl);
+        Assertions.assertTrue(ddl.contains("\"AMOUNT\" NUMBER DEFAULT -12.5e+2"), ddl);
+        Assertions.assertTrue(ddl.contains("\"UPDATED\" TIMESTAMP WITHOUT TIME ZONE,"), ddl);
+        Assertions.assertTrue(ddl.contains("\"LABEL\" VARCHAR(20) DEFAULT '0'"), ddl);
+        Assertions.assertTrue(ddl.contains("DEFAULT CURRENT_TIMESTAMP"), ddl);
+        Assertions.assertTrue(ddl.contains("PRIMARY KEY (\"ID\")"), ddl);
+        Assertions.assertFalse(ddl.contains("CUSTOM_PK_IDX"), ddl);
+        Assertions.assertTrue(ddl.contains("CREATE UNIQUE INDEX \"KEEP_UNIQUE_IDX\""), ddl);
+        Assertions.assertTrue(ddl.contains("COMMENT ON COLUMN \"APP\".\"ORDERS\".\"ID\" IS 'customer''s ID'"), ddl);
+        Assertions.assertTrue(ddl.contains("COMMENT ON TABLE \"APP\".\"ORDERS\" IS 'Order list'"), ddl);
+        Assertions.assertEquals("Order list", agent.getTableComment("APP", "ORDERS"));
+        Assertions.assertEquals("customer's ID", agent.getColumns("APP", "ORDERS").get(0).getComment());
+    }
+
+    @Test
+    void discoversAndRendersSchemaScopedSequencesWithoutReadingNextval() {
+        SundbAgent agent = new SundbAgent();
+        TestSupport.setPrivateConnection(agent, catalogConnection(null, (sql, parameters) -> {
+            Assertions.assertTrue(sql.contains("FROM INFORMATION_SCHEMA.SEQUENCES"), sql);
+            Assertions.assertFalse(sql.contains("NEXTVAL"), sql);
+            if (parameters.size() == 1) {
+                Assertions.assertEquals(Map.of(1, "Sales Team"), parameters);
+                return rows(new String[] {"SEQUENCE_NAME", "COMMENTS"}, new Object[][] {{"Order\"Seq", null}});
+            }
+            Assertions.assertEquals(Map.of(1, "Sales Team", 2, "Order\"Seq"), parameters);
+            return rows(new String[] {"START_VALUE", "MINIMUM_VALUE", "MAXIMUM_VALUE", "INCREMENT", "CYCLE_OPTION", "CACHE_SIZE"},
+                new Object[][] {{50, 1, Long.MAX_VALUE, 3, false, 1}});
+        }));
+
+        List<ObjectInfo> sequences = agent.listObjects("Sales Team", new MetadataListConstraints(null, null, null, List.of("SEQUENCE")));
+
+        Assertions.assertEquals(List.of("Order\"Seq"), sequences.stream().map(ObjectInfo::getName).toList());
+        var source = agent.getObjectSource("Sales Team", sequences.get(0).getName(), "SEQUENCE");
+        Assertions.assertEquals("CREATE SEQUENCE \"Sales Team\".\"Order\"\"Seq\" START WITH 50 INCREMENT BY 3 MINVALUE 1"
+            + " MAXVALUE 9223372036854775807 NO CYCLE NO CACHE;", source.getSource());
+    }
+
+    @FunctionalInterface
+    private interface CatalogQuery {
+        ResultSet execute(String sql, Map<Integer, String> parameters) throws SQLException;
+    }
+
+    private static Connection catalogConnection(DatabaseMetaData jdbcMetadata, CatalogQuery query) {
+        return proxy(Connection.class, (connection, method, args) -> switch (method.getName()) {
+            case "getMetaData" -> jdbcMetadata;
+            case "prepareStatement" -> {
+                String sql = (String) args[0];
+                Map<Integer, String> parameters = new HashMap<>();
+                yield proxy(PreparedStatement.class, (statement, operation, parametersArgs) -> switch (operation.getName()) {
+                    case "setString" -> parameters.put((Integer) parametersArgs[0], (String) parametersArgs[1]);
+                    case "executeQuery" -> query.execute(sql, parameters);
+                    default -> defaultValue(operation.getReturnType());
+                });
+            }
+            default -> defaultValue(method.getReturnType());
+        });
     }
 
     private static void setConfiguredDatabase(SundbAgent agent, String database) {
@@ -253,6 +349,16 @@ class SundbAgentMetadataTest {
                     Object cell = cell(data[index[0]], columns, args[0]);
                     return cell == null ? null : cell.toString();
                 }
+                case "getInt":
+                    return ((Number) cell(data[index[0]], columns, args[0])).intValue();
+                case "getShort":
+                    return ((Number) cell(data[index[0]], columns, args[0])).shortValue();
+                case "getBigDecimal":
+                    return new BigDecimal(cell(data[index[0]], columns, args[0]).toString());
+                case "getBoolean":
+                    return cell(data[index[0]], columns, args[0]);
+                case "getObject":
+                    return cell(data[index[0]], columns, args[0]);
                 case "wasNull":
                     return false;
                 case "close":

@@ -358,7 +358,7 @@ Connection providers may add ordered custom actions before DBX-owned lifecycle b
 
 ### `workbench`
 
-A workbench opens in a normal persistent DBX tab. The iframe is loaded with `sandbox="allow-scripts allow-forms"`, a restrictive CSP, no Tauri object, no parent DOM access, and no undeclared network access; `allow-forms` only restores `<form>` submit dispatch, and `form-action` mirrors the declared `host.network` origins so a submission cannot reach anywhere else. A submission that stays inside those origins does navigate the frame for real — handle `submit` and call `preventDefault()` if the plugin UI must stay loaded. The host injects `window.dbxPlugin`:
+A workbench opens in a normal persistent DBX tab. The iframe is loaded with `sandbox="allow-scripts allow-forms"`, a restrictive CSP, no Tauri object, no parent DOM access, and no undeclared network access; `allow-forms` only restores `<form>` submit dispatch and is paired with CSP `form-action 'none'`, so navigating form submissions stay blocked — handle `submit` and call `preventDefault()` if the plugin UI must stay loaded. The host injects `window.dbxPlugin`:
 
 Opening a saved plugin connection normally reuses its existing workbench. The
 native **New Query** action instead creates a new tab with a fresh

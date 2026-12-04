@@ -3028,6 +3028,7 @@ export default withEnglishFallback({
     tableFontFamily: "表格字型",
     tableFontSize: "表格字號",
     filter: "篩選",
+    mongoFilterHistory: "篩選歷史",
     conditionHistoryEmpty: "暫無歷史記錄",
     conditionHistoryNoMatches: "沒有符合的歷史記錄",
     filterBuilder: "篩選器",

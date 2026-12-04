@@ -3151,6 +3151,7 @@ export default withEnglishFallback({
     tableFontFamily: "Fuente de la tabla",
     tableFontSize: "Tamaño de fuente de la tabla",
     filter: "Filtrar",
+    mongoFilterHistory: "Historial de filtros",
     conditionHistoryEmpty: "Sin historial aún",
     conditionHistoryNoMatches: "Sin historial coincidente",
     filterBuilder: "Filtros",

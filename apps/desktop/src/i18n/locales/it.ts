@@ -3049,6 +3049,7 @@ export default withEnglishFallback({
     tableFontFamily: "Font della tabella",
     tableFontSize: "Dimensione font tabella",
     filter: "Filtra",
+    mongoFilterHistory: "Cronologia dei filtri",
     conditionHistoryEmpty: "Nessuna cronologia ancora",
     conditionHistoryNoMatches: "Nessuna corrispondenza nella cronologia",
     filterBuilder: "Filtri",

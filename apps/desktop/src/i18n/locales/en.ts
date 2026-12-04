@@ -3591,6 +3591,7 @@ export default {
     tableQueryDefaultsSave: "Save current filters and sort",
     tableQueryDefaultsClear: "Clear saved defaults",
     tableQueryDefaultsSaveFailed: "Could not save table defaults.",
+    mongoFilterHistory: "Filter history",
     conditionHistoryEmpty: "No history yet",
     conditionHistoryNoMatches: "No matching history",
     filterBuilder: "Filters",

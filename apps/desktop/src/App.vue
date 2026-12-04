@@ -2,6 +2,7 @@
 import { blockingDesktopAiRunsForUpdate } from "@/lib/ai/desktopAiRunRegistry";
 import { setupUpdatePreparation, prepareUpdateWithDraftRecovery, isUpdatePreparationActive, UpdatePreparationError } from "@/lib/app/updatePreparation";
 import { describeConfigUpdateBlock, type UpdateBlockingConfigState, type UpdateConfigTranslator } from "@/lib/app/updatePreparationSurfaces";
+import { allowsNativeContextMenu } from "@/lib/app/nativeContextMenu";
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent, provide } from "vue";
 import { MCP_CALL_HISTORY_OPEN_EVENT, type McpCallHistoryRequest } from "@/lib/mcp/mcpCallHistory";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
@@ -80,8 +81,10 @@ import { disposeAllSqlServerActivityTraces } from "@/lib/sqlserver/sqlServerActi
 import { useVisibilityChange } from "@/composables/useVisibilityChange";
 import { useExternalSqlFileChanges } from "@/composables/useExternalSqlFileChanges";
 import { useWebDavAutoUpload } from "@/composables/useWebDavAutoUpload";
+import { useS3AutoUpload } from "@/composables/useS3AutoUpload";
 import { useSnippetAutoUpload } from "@/composables/useSnippetAutoUpload";
 import { readSyncMethod, readWebDavAutoUploadConfig, readWebDavBackupSelection, recordWebDavSyncSuccess, writeWebDavLastUploadAt, webDavSyncTarget } from "@/lib/webdav/webdavAutoUploadConfig";
+import { readS3AutoUploadConfig, readS3BackupSelection, recordS3SyncSuccess, s3SyncTarget, writeS3LastUploadAt } from "@/lib/s3/s3AutoUploadConfig";
 import { useScheduledDatabaseBackups } from "@/composables/useScheduledDatabaseBackups";
 import { appShellMinSizeStyleForScale, shouldDrawDesktopWindowFrame, shouldDrawLinuxFloatingFrame, useWindowControls } from "@/composables/useWindowControls";
 import { createOpenTabsRestorationBarrier, initializeDesktopOpenTabs, initializeOpenTabs, type OpenTabsRestorationBarrier } from "@/lib/app/openTabsStartup";
@@ -89,6 +92,7 @@ import { finishAppCloseWithRequiredPersist } from "@/lib/app/appClosePersistence
 import { useSaveSqlFolderSelection } from "@/composables/useSaveSqlFolderSelection";
 import "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import * as api from "@/lib/backend/api";
 import { connectionRedactedNameLabel } from "@/lib/connection/connectionPresentation";
 import { quickConnectionOpenTarget } from "@/lib/connection/connectionOpenTarget";
@@ -369,6 +373,7 @@ const {
   showUpdateDialog,
   isDownloadingUpdate,
   downloadProgress,
+  downloadVersion,
   updateDownloaded,
   updateDownloadedVersion,
   isInstallingUpdate,
@@ -573,24 +578,48 @@ watch(
 const sqlFileLocateRequest = ref<{ id: number; path: string } | null>(null);
 let sqlFileLocateRequestId = 0;
 const showSqlFilePanel = ref(safeLocalStorageGet("dbx-sql-file-panel-open") === "true");
+const sqlFilesDockOnLeft = ref(safeLocalStorageGet("dbx-sql-files-dock-side") === "left");
+const showLeftSqlFilesDock = ref(sqlFilesDockOnLeft.value && showSqlFilePanel.value);
+if (sqlFilesDockOnLeft.value) showSqlFilePanel.value = false;
+const sqlFilesDockOpen = computed(() => showSqlFilePanel.value || showLeftSqlFilesDock.value);
+const leftSqlFilesDockTarget = ref<HTMLDivElement | null>(null);
+const rightSqlFilesDockTarget = ref<HTMLDivElement | null>(null);
+const sqlFilesDockTarget = computed(() => (sqlFilesDockOnLeft.value ? leftSqlFilesDockTarget.value : rightSqlFilesDockTarget.value));
 const sqlFilesDockTab = ref<"files" | "bookmarks">(safeLocalStorageGet("dbx-sql-files-dock-tab") === "bookmarks" ? "bookmarks" : "files");
 watch(sqlFilesDockTab, (tab) => safeLocalStorageSet("dbx-sql-files-dock-tab", tab));
+function setSqlFilesDockOpen(open: boolean) {
+  if (!sqlFilesDockOnLeft.value) {
+    setRightSidebarPanelOpen("sqlFile", open);
+    return;
+  }
+  if (open) {
+    if (isSpecialPageActive.value) activateQuerySurface();
+    if (!sidebarOpen.value) setSidebarOpen(true);
+  }
+  showLeftSqlFilesDock.value = open;
+}
+function moveSqlFilesDock() {
+  sqlFilesDockOnLeft.value = !sqlFilesDockOnLeft.value;
+  safeLocalStorageSet("dbx-sql-files-dock-side", sqlFilesDockOnLeft.value ? "left" : "right");
+  setSqlFilesDockOpen(true);
+  if (sqlFilesDockOnLeft.value) closeRightSidebarPanel("sqlFile");
+  else showLeftSqlFilesDock.value = false;
+}
 function openBookmarksPanel() {
   sqlFilesDockTab.value = "bookmarks";
   isZenMode.value = false;
-  openRightSidebarPanel("sqlFile");
+  setSqlFilesDockOpen(true);
 }
 function toggleSqlFilesPanel() {
-  if (showSqlFilePanel.value && sqlFilesDockTab.value === "bookmarks") {
-    sqlFilesDockTab.value = "files";
-    return;
-  }
+  const visible = sqlFilesDockOpen.value && (!sqlFilesDockOnLeft.value || sidebarOpen.value);
+  const wasViewingBookmarks = sqlFilesDockTab.value === "bookmarks";
   sqlFilesDockTab.value = "files";
-  toggleRightSidebarPanel("sqlFile");
+  setSqlFilesDockOpen(!visible || wasViewingBookmarks);
 }
 watch(
-  showSqlFilePanel,
+  sqlFilesDockOpen,
   (open) => {
+    if (!isDetachedWindowContext) safeLocalStorageSet("dbx-sql-file-panel-open", String(open));
     if (!open) sqlFileLocateRequest.value = null;
   },
   { flush: "sync" },
@@ -604,7 +633,6 @@ const rightSidebarPanelRefs: Record<RightSidebarPanelId, typeof showAiPanel> = {
 const rightSidebarPanelStorageKeys: Partial<Record<RightSidebarPanelId, string>> = {
   ai: "dbx-ai-panel-open",
   sqlLibrary: "dbx-sql-library-open",
-  sqlFile: "dbx-sql-file-panel-open",
 };
 let lastOpenedRightSidebarPanel = RIGHT_SIDEBAR_PANEL_IDS.find((panelId) => rightSidebarPanelRefs[panelId].value);
 const sidebarOpen = ref(safeLocalStorageGet("dbx-sidebar-open") !== "false");
@@ -1488,6 +1516,7 @@ const { showCloseActionPrompt, isQuitPrepared, cancelAppQuit, chooseQuit, choose
 });
 useVisibilityChange();
 useWebDavAutoUpload();
+useS3AutoUpload();
 useSnippetAutoUpload();
 useScheduledDatabaseBackups({ scheduler: true });
 
@@ -1518,37 +1547,60 @@ function openSettings(initialTab = "appearance", initialSection?: string) {
   activateSettingsPage();
 }
 
-async function openImmediateSync() {
-  const syncMethod = readSyncMethod();
-  if (syncMethod !== "webdav") {
-    openSettings("sync", syncMethod === "snippet" ? "sync-snippet" : "sync-local");
-    return;
-  }
-  const autoUploadConfig = readWebDavAutoUploadConfig();
-  if (!autoUploadConfig.webDavConfig) {
-    openSettings("sync", "sync-webdav");
-    return;
-  }
-  const webDavConfig = autoUploadConfig.webDavConfig;
+async function runImmediateFileSnapshotUpload(upload: (includeSecrets: boolean) => Promise<string>) {
   if (immediateSyncing.value) return;
   immediateSyncing.value = true;
   await nextTick();
 
   try {
     const secretsStatus = await api.webdavSyncSecretsStatus();
-    const selection = readWebDavBackupSelection();
-    const includeSecrets = Boolean((selection?.includeSecrets ?? secretsStatus.enabled) && secretsStatus.enabled && secretsStatus.hasSavedPassphrase);
-    const summary = await api.webdavSyncUpload(webDavConfig, settingsStore.editorSettings, undefined, includeSecrets, selection);
-    recordWebDavSyncSuccess(webDavConfig);
-    const currentConfig = readWebDavAutoUploadConfig();
-    const isCurrent = Boolean(currentConfig.enabled && currentConfig.webDavConfig && webDavSyncTarget(currentConfig.webDavConfig) === webDavSyncTarget(webDavConfig));
-    writeWebDavLastUploadAt(webDavConfig, Date.now(), isCurrent);
-    toast(t("settings.syncUploadSuccess", { bytes: summary.bytes, path: summary.remotePath }), 3000);
+    toast(await upload(secretsStatus.enabled && secretsStatus.hasSavedPassphrase), 3000);
   } catch (error: any) {
     toast(error?.message || String(error), 5000);
   } finally {
     immediateSyncing.value = false;
   }
+}
+
+async function openImmediateSync() {
+  const syncMethod = readSyncMethod();
+  if (syncMethod === "snippet" || syncMethod === "local") {
+    openSettings("sync", syncMethod === "snippet" ? "sync-snippet" : "sync-local");
+    return;
+  }
+  if (syncMethod === "s3") {
+    const s3Config = readS3AutoUploadConfig().s3Config;
+    if (!s3Config) {
+      openSettings("sync", "sync-s3");
+      return;
+    }
+    await runImmediateFileSnapshotUpload(async (secretsAvailable) => {
+      const selection = readS3BackupSelection();
+      const includeSecrets = Boolean((selection?.includeSecrets ?? secretsAvailable) && secretsAvailable);
+      const summary = await api.s3SyncUpload(s3Config, settingsStore.editorSettings, undefined, includeSecrets, selection);
+      recordS3SyncSuccess(s3Config);
+      const currentConfig = readS3AutoUploadConfig();
+      const isCurrent = Boolean(currentConfig.enabled && currentConfig.s3Config && s3SyncTarget(currentConfig.s3Config) === s3SyncTarget(s3Config));
+      writeS3LastUploadAt(s3Config, Date.now(), isCurrent);
+      return t("settings.syncS3UploadSuccess", { bytes: summary.bytes, bucket: summary.bucket, key: summary.objectKey });
+    });
+    return;
+  }
+  const webDavConfig = readWebDavAutoUploadConfig().webDavConfig;
+  if (!webDavConfig) {
+    openSettings("sync", "sync-webdav");
+    return;
+  }
+  await runImmediateFileSnapshotUpload(async (secretsAvailable) => {
+    const selection = readWebDavBackupSelection();
+    const includeSecrets = Boolean((selection?.includeSecrets ?? secretsAvailable) && secretsAvailable);
+    const summary = await api.webdavSyncUpload(webDavConfig, settingsStore.editorSettings, undefined, includeSecrets, selection);
+    recordWebDavSyncSuccess(webDavConfig);
+    const currentConfig = readWebDavAutoUploadConfig();
+    const isCurrent = Boolean(currentConfig.enabled && currentConfig.webDavConfig && webDavSyncTarget(currentConfig.webDavConfig) === webDavSyncTarget(webDavConfig));
+    writeWebDavLastUploadAt(webDavConfig, Date.now(), isCurrent);
+    return t("settings.syncUploadSuccess", { bytes: summary.bytes, path: summary.remotePath });
+  });
 }
 
 type MainContentSurface = "query" | "settings" | "driverStore" | "pluginCenter";
@@ -2361,8 +2413,19 @@ async function addToAi(nodesInput: TreeNode | TreeNode[]) {
       handle.openExternalContext({ target: binding, tableMentions });
     });
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, node.connectionId) }), 5000);
   }
+}
+
+/**
+ * A connection failure message that also states how the connection was routed,
+ * so a dead tunnel is distinguishable from one that never carried the traffic
+ * (#16101). Takes the id because that is what every call site already holds;
+ * an id with no saved connection behind it yields the plain backend message.
+ */
+function connectFailureMessage(error: unknown, connectionId?: string): string {
+  const config = connectionId ? connectionStore.getConfig(connectionId) : undefined;
+  return appendConnectionErrorHints(config, translateBackendError(t, error), t);
 }
 
 function openAiPanel() {
@@ -3521,7 +3584,7 @@ async function newQuery(options: NewQueryOptions = {}) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, target.connectionId),
         }),
         5000,
       );
@@ -3540,7 +3603,7 @@ async function newQuery(options: NewQueryOptions = {}) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, target.connectionId),
         }),
         5000,
       );
@@ -3598,7 +3661,7 @@ async function newQuery(options: NewQueryOptions = {}) {
   } catch (e: any) {
     toast(
       t("connection.connectFailed", {
-        message: translateBackendError(t, e),
+        message: connectFailureMessage(e, target.connectionId),
       }),
       5000,
     );
@@ -3622,7 +3685,7 @@ async function openConnectionQuery(connectionId: string) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, connectionId),
         }),
         5000,
       );
@@ -3635,7 +3698,7 @@ async function openConnectionQuery(connectionId: string) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, connectionId),
         }),
         5000,
       );
@@ -3649,7 +3712,7 @@ async function openConnectionQuery(connectionId: string) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, connectionId),
         }),
         5000,
       );
@@ -3680,7 +3743,7 @@ async function openConnectionQuery(connectionId: string) {
   } catch (e: any) {
     toast(
       t("connection.connectFailed", {
-        message: translateBackendError(t, e),
+        message: connectFailureMessage(e, connectionId),
       }),
       5000,
     );
@@ -3760,7 +3823,7 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
   try {
     await openObjectBrowserTableTarget(target);
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
   }
 }
 
@@ -3770,7 +3833,7 @@ async function onViewTableData(table: SqlObjectNavigationTarget) {
   try {
     await openObjectBrowserTableTarget(target);
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
   }
 }
 
@@ -3790,6 +3853,11 @@ function onEditTableStructure(table: SqlObjectNavigationTarget) {
 
 function onOpenDependencyObject(context: ObjectDependencyTarget, target: SqlObjectNavigationTarget) {
   return onClickTable(target, context);
+}
+
+function objectSourceTabTitle(name: string, objectType: ObjectSourceKind, signature?: string): string {
+  const title = `Source - ${name}`;
+  return objectType === "PROCEDURE" && signature ? `${title}(${signature})` : title;
 }
 
 function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: boolean, context?: SqlObjectNavigationContext) {
@@ -3814,7 +3882,7 @@ function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: bo
       queryStore.openObjectSourceTabPending({
         connectionId: target.connectionId,
         database: target.database,
-        title: `Source - ${sourceName}`,
+        title: objectSourceTabTitle(sourceName, objectType, sourceSignature),
         schema: sourceSchema || target.database,
         catalog: target.catalog,
         initialEditing,
@@ -3839,7 +3907,7 @@ function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: bo
     };
     showQueryEditorObjectSourceDialog.value = true;
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
   }
 }
 
@@ -3892,7 +3960,7 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
     if (!isCurrentTarget()) return;
     toast(
       t("connection.connectFailed", {
-        message: translateBackendError(t, e),
+        message: connectFailureMessage(e, connectionId),
       }),
       5000,
     );
@@ -3958,7 +4026,7 @@ function locateSqlFile(tab: QueryTab) {
   const path = queryTabExternalFilePath(tab);
   if (!path || isDetachedWindowContext) return;
   isZenMode.value = false;
-  openRightSidebarPanel("sqlFile");
+  setSqlFilesDockOpen(true);
   sqlFileLocateRequest.value = { id: ++sqlFileLocateRequestId, path };
   sqlFilesDockTab.value = "files";
 }
@@ -4370,7 +4438,7 @@ async function handleQuickOpenSelect(item: any) {
     await connectionStore.ensureConnected(item.connectionId);
   } catch (error) {
     console.error("Failed to connect:", error);
-    toast(t("connection.connectFailed", { message: translateBackendError(t, error) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(error, item.connectionId) }), 5000);
     return;
   }
 
@@ -4515,7 +4583,7 @@ async function handleQuickOpenSelect(item: any) {
       if (!databaseType) throw new Error("Connection type is unavailable.");
       const objectName = item.objectName || item.tableName;
       if (isOracleFamilyTypeSource(databaseType, objectType)) {
-        queryStore.openObjectSourceTabPending({ connectionId: item.connectionId, database: item.database, schema, title: `Source - ${objectName}`, initialEditing: false, request: { name: objectName, objectType, signature: item.signature } });
+        queryStore.openObjectSourceTabPending({ connectionId: item.connectionId, database: item.database, schema, title: objectSourceTabTitle(objectName, objectType, item.signature), initialEditing: false, request: { name: objectName, objectType, signature: item.signature } });
         return;
       }
       const { editableSource, objectType: resolvedType } = await loadEditableObjectSourceForEditor(api.getObjectSource, buildEditableObjectSource, {
@@ -4529,6 +4597,17 @@ async function handleQuickOpenSelect(item: any) {
         signature: item.signature,
         identifierQuote: connectionStore.connectionIdentifierQuote?.(item.connectionId),
       });
+      if (resolvedType === "PROCEDURE" && item.signature) {
+        queryStore.openObjectSourceTab({
+          connectionId: item.connectionId,
+          database: item.database,
+          schema,
+          title: objectSourceTabTitle(objectName, resolvedType, item.signature),
+          sql: editableSource,
+          objectSource: { schema, name: objectName, objectType: resolvedType, signature: item.signature },
+        });
+        return;
+      }
       const tabId = queryStore.createTab(item.connectionId, item.database, `Source - ${objectName}`, "query", undefined, undefined, undefined, { sourceView: true });
       queryStore.updateSql(tabId, editableSource);
       if (item.type !== "sequence" && item.type !== "trigger" && item.type !== "event" && item.type !== "type" && item.type !== "type-body") {
@@ -5142,7 +5221,9 @@ async function handleKeydown(e: KeyboardEvent) {
     return;
   }
   if (switchTabIndex != null) {
-    if (activateTabByIndex(switchTabIndex)) {
+    const tabIds = contentAreaRef.value?.tabIdsInDisplayOrder() ?? queryStore.groups.flatMap((group) => group.tabIds);
+    const tabId = tabIds[switchTabIndex];
+    if (tabId && activateQueryTab(tabId)) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -5463,31 +5544,15 @@ function restoreActiveConnectionContext() {
 function handleContextMenu(e: MouseEvent) {
   const target = e.target as HTMLElement;
 
-  // Check if target is a standard editable input element
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+  if (allowsNativeContextMenu(target)) {
     if (import.meta.env.DEV) {
-      console.debug("[contextmenu] Allowing for input/textarea:", target);
+      console.debug("[contextmenu] Allowing native menu for:", target);
     }
     return;
   }
 
-  // Check if target or any parent has contenteditable attribute
-  if (target.isContentEditable || target.closest("[contenteditable]")) {
-    if (import.meta.env.DEV) {
-      console.debug("[contextmenu] Allowing for contenteditable:", target);
-    }
-    return;
-  }
-
-  // Check if target is within a custom context menu container or collection item
-  if (target.closest("[data-reka-collection-item], [data-radix-vue-collection-item], [data-context-menu]")) {
-    if (import.meta.env.DEV) {
-      console.debug("[contextmenu] Allowing for custom context menu container:", target);
-    }
-    return;
-  }
-
-  // Prevent default context menu for all other elements
+  // Suppress the WebView's native menu everywhere else: its Reload entry
+  // reloads the whole client and drops workspace state (#15930).
   if (import.meta.env.DEV) {
     console.debug("[contextmenu] Preventing default for:", target);
   }
@@ -5743,7 +5808,7 @@ onUnmounted(() => {
 
 <template>
   <LoginPage v-if="setupRequired || (needsAuth && !authenticated)" :setup-mode="setupRequired" @authenticated="onLoginSuccess" />
-  <div v-show="!setupRequired && (!needsAuth || authenticated)" class="dbx-app-root fixed inset-0 h-screen w-screen overflow-hidden">
+  <div v-show="!setupRequired && (!needsAuth || authenticated)" class="dbx-app-root absolute isolate inset-0 h-screen w-screen overflow-hidden">
     <div v-if="appBackgroundActive && appBackgroundObjectUrl" data-app-background class="pointer-events-none fixed inset-0 -z-10 overflow-hidden">
       <div class="h-full w-full" :style="appBackgroundImageStyle"></div>
     </div>
@@ -5775,7 +5840,7 @@ onUnmounted(() => {
           :has-closed-tabs="queryStore.canReopenClosedTab"
           :show-sql-library="showSqlLibraryPanel"
           :sql-library-save-feedback-id="sqlLibrarySaveFeedbackId"
-          :show-sql-file-panel="showSqlFilePanel"
+          :show-sql-file-panel="sqlFilesDockOpen"
           :show-driver-store="showDriverStore"
           :show-plugin-center="showPluginCenter"
           :show-settings-page="showSettingsPage"
@@ -5824,21 +5889,25 @@ onUnmounted(() => {
         <div class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
           <SidebarReveal v-if="!isDetachedWindowContext" ref="sidebarRevealRef" :pinned="sidebarOpen" :hover-enabled="settingsStore.editorSettings.sidebarHoverEnabled" :hover-delay="settingsStore.editorSettings.sidebarHoverDelay" :enabled="!isZenMode" :classic-layout="isClassicLayout">
-            <AppSidebar
-              ref="appSidebarRef"
-              :sidebar-width="sidebarWidth"
-              :classic-layout="isClassicLayout"
-              @import="dialogs.onImportClick"
-              @export="dialogs.onExportClick"
-              @start-resize="startSidebarResize"
-              @collapse="setSidebarOpen(false)"
-              @open-settings="(initialTab) => openSettings(initialTab ?? 'appearance')"
-              @open-connection-settings="(connectionId) => openConnectionSettings(connectionId, 'advanced')"
-              @add-to-ai="addToAi"
-              @open-dependency-object="onOpenDependencyObject"
-              @mousedown="rememberSidebarSearchSurface"
-              @focusin="rememberSidebarSearchSurface"
-            />
+            <div class="flex h-full min-h-0 flex-col">
+              <AppSidebar
+                ref="appSidebarRef"
+                class="min-h-0 flex-1"
+                :sidebar-width="sidebarWidth"
+                :classic-layout="isClassicLayout"
+                @import="dialogs.onImportClick"
+                @export="dialogs.onExportClick"
+                @start-resize="startSidebarResize"
+                @collapse="setSidebarOpen(false)"
+                @open-settings="(initialTab) => openSettings(initialTab ?? 'appearance')"
+                @open-connection-settings="(connectionId) => openConnectionSettings(connectionId, 'advanced')"
+                @add-to-ai="addToAi"
+                @open-dependency-object="onOpenDependencyObject"
+                @mousedown="rememberSidebarSearchSurface"
+                @focusin="rememberSidebarSearchSurface"
+              />
+              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 overflow-hidden border-t bg-background" />
+            </div>
           </SidebarReveal>
 
           <div
@@ -6072,6 +6141,14 @@ onUnmounted(() => {
                       (tabId: string, commentChanged: boolean, createdTableName?: string) => {
                         const tab = queryStore.tabs.find((candidate) => candidate.id === tabId);
                         if (!tab) return;
+                        const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId));
+                        if (createdTableName && (databaseType === 'starrocks' || databaseType === 'spark')) {
+                          const target = { connectionId: tab.connectionId, database: tab.database, schema: tab.schema, catalog: tab.catalog, tableName: createdTableName };
+                          connectionStore.invalidateCompletionTableCache(target.connectionId, target.database, target.tableName, target.schema, target.catalog);
+                          void openTableTarget(target, { onOpened: () => queryStore.closeTab(tabId, { skipHistory: true }) });
+                          void connectionStore.refreshObjectListTreeNode(target.connectionId, target.database, target.schema || undefined).catch((error) => toast(String(error), 5000));
+                          return;
+                        }
                         if (createdTableName) {
                           tab.structureTableName = createdTableName;
                           tab.title = t('structureEditor.editTabTitle', { tableName: createdTableName });
@@ -6211,16 +6288,17 @@ onUnmounted(() => {
           </div>
 
           <div
-            v-if="!isDetachedWindowContext && showSqlFilePanel"
-            v-show="!isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
+            v-if="!isDetachedWindowContext"
+            v-show="showSqlFilePanel && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
             :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
             :style="{ width: sqlFilePanelWidth + 'px' }"
           >
-            <div class="h-full min-h-0 overflow-hidden rounded-[inherit]">
-              <SqlFilesBookmarksDock v-model="sqlFilesDockTab" :locate-request="sqlFileLocateRequest" @locate-handled="finishSqlFileLocate" @close="closeRightSidebarPanel('sqlFile')" />
-            </div>
+            <div ref="rightSqlFilesDockTarget" class="h-full min-h-0 overflow-hidden rounded-[inherit]" />
             <div class="panel-resize-handle panel-resize-handle--left" @pointerdown="startSqlFilePanelResize" />
           </div>
+          <Teleport v-if="sqlFilesDockOpen && sqlFilesDockTarget" :to="sqlFilesDockTarget">
+            <SqlFilesBookmarksDock v-model="sqlFilesDockTab" :locate-request="sqlFileLocateRequest" :left="sqlFilesDockOnLeft" @locate-handled="finishSqlFileLocate" @move="moveSqlFilesDock" @close="setSqlFilesDockOpen(false)" />
+          </Teleport>
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('right-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
         </div>
 
@@ -6316,6 +6394,7 @@ onUnmounted(() => {
           :update-download-source="settingsStore.editorSettings.updateDownloadSource"
           :is-downloading-update="isDownloadingUpdate"
           :download-progress="downloadProgress"
+          :download-version="downloadVersion"
           :update-downloaded="updateDownloaded"
           :update-downloaded-version="updateDownloadedVersion"
           :is-preparing-update="isPreparingUpdate"

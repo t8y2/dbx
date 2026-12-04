@@ -17,6 +17,7 @@ export async function collectSidebarRemoteSearchResults(options: {
   connectionId: string;
   databaseScope: ReadonlySet<string> | null;
   signal: AbortSignal;
+  includeScope?: (node: TreeNode) => boolean;
   isSimpleParent: (node: TreeNode) => boolean;
   discover: (node: TreeNode) => Promise<readonly TreeNode[]>;
   search: (node: TreeNode, onProgress: (children: TreeNode[]) => void) => Promise<TreeNode[]>;
@@ -36,6 +37,7 @@ export async function collectSidebarRemoteSearchResults(options: {
   const visit = async (node: TreeNode): Promise<void> => {
     if (options.signal.aborted || isSidebarSearchPrunedDatabaseNode(node, options.databaseScope)) return;
     if (node.connectionId && node.connectionId !== options.connectionId) return;
+    if (options.includeScope && !options.includeScope(node)) return;
     if (sidebarIndexedObjectGroupTypes.has(node.type)) return;
     try {
       if (options.isSimpleParent(node) || (!node.tableName && objectTypesForGroupNode(node.type))) {

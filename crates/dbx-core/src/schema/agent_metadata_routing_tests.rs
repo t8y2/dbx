@@ -1,7 +1,7 @@
 use super::{
     get_table_comment_core, get_table_ddl_core, list_databases_core, list_object_statistics_core, list_objects_core,
-    list_objects_core_with_options, AppState, ConnectionConfig, DatabaseType, MetadataIdentityMode,
-    MetadataReadOptions, PoolKind,
+    list_objects_core_with_options, list_table_children_core, list_table_roots_page_core, AppState, ConnectionConfig,
+    DatabaseType, MetadataIdentityMode, MetadataReadOptions, PoolKind,
 };
 use crate::db::agent_driver::{AgentDriverClient, PooledAgentClient};
 use crate::db::ObjectSourceKind;
@@ -107,6 +107,28 @@ impl AgentFixture {
         self.state.shutdown(Duration::from_secs(2)).await;
         drop(self.directory);
     }
+}
+
+#[tokio::test]
+async fn sundb_whole_schema_export_writes_sequences_before_dependent_tables() {
+    let fixture = AgentFixture::new(DatabaseType::Sundb).await;
+    std::fs::write(fixture.control_path("sundb-export"), "").unwrap();
+    let destination = fixture.directory.path().join("schema.sql");
+    let request: crate::data::database_export::DatabaseExportRequest = serde_json::from_value(json!({
+        "exportId": "sundb-sequence-order", "connectionId": "conn", "database": "configured", "schema": "APP",
+        "filePath": destination, "includeStructure": true, "includeData": false, "includeObjects": false,
+        "failOnError": true, "batchSize": 100,
+    }))
+    .unwrap();
+
+    crate::data::database_export::export_database_sql_core(&fixture.state, &request, |_| {}).await.unwrap();
+
+    let script = std::fs::read_to_string(&destination).unwrap();
+    let sequence = script.find("CREATE SEQUENCE \"APP\".\"EVENT_SEQ\" START WITH 10;").expect(&script);
+    let table = script.find("CREATE TABLE \"APP\".\"EVENTS\"").expect(&script);
+    assert!(sequence < table && script.contains("DEFAULT APP.EVENT_SEQ.NEXTVAL"), "{script}");
+    assert_eq!(fixture.requests("get_object_source").len(), 1);
+    fixture.shutdown().await;
 }
 
 #[tokio::test]
@@ -524,6 +546,18 @@ async fn enumeration_legacy_sqlserver_reuses_connection_metadata_across_database
 }
 
 #[tokio::test]
+async fn sundb_table_comment_uses_the_agent_metadata_endpoint() {
+    let fixture = AgentFixture::new(DatabaseType::Sundb).await;
+    let comment = get_table_comment_core(&fixture.state, "conn", "configured", "APP", "ORDERS").await.unwrap();
+    assert_eq!(comment.as_deref(), Some("View's comment"));
+    let requests = fixture.requests("get_table_comment");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["params"]["schema"], "APP");
+    assert_eq!(requests[0]["params"]["table"], "ORDERS");
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
 async fn legacy_sqlserver_table_comment_reads_extended_property_through_agent_query() {
     let fixture = AgentFixture::new(DatabaseType::SqlServer).await;
 
@@ -805,4 +839,40 @@ fn kingbase_view_comments_follow_the_reported_identifier_quote() {
         &[column],
     );
     assert!(ddl.ends_with("\nCOMMENT ON VIEW `app`.`v` IS 'v';\nCOMMENT ON COLUMN `app`.`v`.`id` IS 'c';"), "{ddl}");
+}
+
+#[tokio::test]
+async fn tdengine_forwards_root_and_child_scopes_to_the_agent() {
+    let fixture = AgentFixture::new(DatabaseType::Tdengine).await;
+
+    let roots =
+        list_table_roots_page_core(&fixture.state, "conn", "configured", "", None, Some(10), Some(0), None, None)
+            .await
+            .unwrap();
+    assert_eq!(roots.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["root_table"]);
+    let children =
+        list_table_children_core(&fixture.state, "conn", "configured", "", "meters", Some(3), Some(0)).await.unwrap();
+    assert_eq!(children.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["child_0", "child_1", "child_2"]);
+
+    let requests = fixture.requests("list_tables");
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(requests[0]["params"]["page_table_roots"], true);
+    assert!(requests[0]["params"].get("parent_name").is_none());
+    assert_eq!(requests[1]["params"]["parent_name"], "meters");
+    assert!(requests[1]["params"].get("page_table_roots").is_none());
+    assert_eq!(requests[1]["params"]["limit"], 3);
+    assert_eq!(requests[1]["params"]["offset"], 0);
+    fixture.shutdown().await;
+}
+
+#[tokio::test]
+async fn tdengine_child_listing_drops_rows_from_an_agent_that_ignores_the_scope() {
+    let fixture = AgentFixture::new(DatabaseType::Tdengine).await;
+    std::fs::write(fixture.control_path("ignores-scope"), "").unwrap();
+
+    let children =
+        list_table_children_core(&fixture.state, "conn", "configured", "", "meters", None, None).await.unwrap();
+
+    assert_eq!(children.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["child_0"]);
+    fixture.shutdown().await;
 }

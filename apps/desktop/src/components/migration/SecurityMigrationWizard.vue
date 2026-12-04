@@ -3,6 +3,9 @@ import { computed, ref, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import * as api from "@/lib/backend/api";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
+import { isMacOS } from "@/lib/backend/platform";
+import { copyToClipboard } from "@/lib/common/clipboard";
+import { buildMacKeychainAgentPrompt } from "./macKeychainAgentPrompt";
 import { setLocale, type Locale } from "@/i18n";
 import { LOCALE_OPTIONS } from "@/lib/app/localeOptions";
 import { saveTextFile } from "@/lib/export/saveTextFile";
@@ -26,6 +29,8 @@ const diagnosticText = computed(() => (props.store.state.error ? JSON.stringify(
 const exportingDiagnostic = ref(false);
 const canRevealPaths = computed(() => isTauriRuntime());
 const errorCode = computed(() => props.store.state.errorCode);
+// Keychain ACL/signature failures cannot be fixed from inside DBX, so give macOS users the manual recovery path.
+const showMacKeychainAdvice = computed(() => errorCode.value === "KEYRING_ACCESS_FAILED" && isMacOS());
 const errorMessage = computed(() => props.store.state.errorMessage);
 const keyRecoveryRequired = computed(() => props.store.state.status?.keyRecoveryRequired === true);
 const errorAdviceKey = computed(() => {
@@ -74,6 +79,15 @@ async function revealPath(path: string | null | undefined) {
     await api.revealPathInFileManager(path);
   } catch {
     /* the path stays visible so it can still be copied manually */
+  }
+}
+const agentPromptCopied = ref(false);
+async function copyAgentPrompt() {
+  try {
+    await copyToClipboard(buildMacKeychainAgentPrompt({ errorCode: errorCode.value, errorDetail: status.value?.errorDetail, keySource: status.value?.keySource }));
+    agentPromptCopied.value = true;
+  } catch {
+    agentPromptCopied.value = false;
   }
 }
 async function diagnostic() {
@@ -174,7 +188,13 @@ async function diagnostic() {
             </p>
             <p v-if="errorCode">{{ t("migration.errorCode", { code: errorCode }) }}</p>
             <p v-if="errorMessage">{{ errorMessage }}</p>
+            <p v-if="status?.errorDetail" class="break-all text-xs opacity-80">{{ status.errorDetail }}</p>
             <p v-if="!recoveryView">{{ t(errorAdviceKey) }}</p>
+            <p v-if="showMacKeychainAdvice" class="break-words text-xs">{{ t("migration.errors.macKeychainAdvice") }}</p>
+            <div v-if="showMacKeychainAdvice" class="flex flex-wrap items-center gap-2 pt-1">
+              <button class="rounded-md border border-destructive/40 px-3 py-1 text-xs" @click="copyAgentPrompt">{{ t("migration.copyAgentPrompt") }}</button>
+              <span v-if="agentPromptCopied" role="status" class="text-xs">{{ t("migration.agentPromptCopied") }}</span>
+            </div>
             <p v-if="props.store.state.resetFailure">{{ props.store.state.resetFailure.code }} ({{ props.store.state.resetFailure.stage }})</p>
             <p v-if="props.store.state.resetFailure?.backupPath" class="break-all">{{ t("migration.backupPath") }} {{ props.store.state.resetFailure.backupPath }}</p>
           </div>

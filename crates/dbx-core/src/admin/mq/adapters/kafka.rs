@@ -780,6 +780,8 @@ fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesRe
                 key: m.get("key").and_then(|v| v.as_str()).map(String::from),
                 publish_time: m.get("timestamp").and_then(|v| v.as_i64()).map(|v| v.to_string()),
                 event_time: None,
+                exchange: None,
+                redelivered: None,
                 properties,
                 headers: m
                     .get("headers")

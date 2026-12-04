@@ -494,12 +494,13 @@ const packageSourceIdentity = computed<OraclePackageSourceContext | undefined>((
 });
 const packageProcedureContext = computed(() => {
   const tab = props.activeTab;
-  const source = tab.objectSource ?? tab.objectDetails;
-  const schema = source?.schema ?? tab.schema;
-  if (effectiveDatabaseTypeForConnection(props.activeConnection) !== "oracle" || !schema || !source || (source.objectType !== "PACKAGE" && source.objectType !== "PACKAGE_BODY")) return undefined;
-  return { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema, packageName: source.name };
+  const databaseType = effectiveDatabaseTypeForConnection(props.activeConnection);
+  if (databaseType !== "oracle" && databaseType !== "oceanbase-oracle") return undefined;
+  const source = packageSourceIdentity.value;
+  if (!source?.schema) return undefined;
+  return { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: source.schema, packageName: source.name, databaseType };
 });
-const packageProcedureTarget = shallowRef<OraclePackageProcedureTarget & { catalog?: string }>();
+const packageProcedureTarget = shallowRef<OraclePackageProcedureTarget & { catalog?: string; databaseType: "oracle" | "oceanbase-oracle" }>();
 const packageProcedureOpen = ref(false);
 
 function openPackageProcedure(member: OraclePackageMemberEntry) {
@@ -2483,7 +2484,7 @@ defineExpose({
                   v-model:open="packageProcedureOpen"
                   :connection-id="packageProcedureTarget.connectionId"
                   :database="packageProcedureTarget.database"
-                  database-type="oracle"
+                  :database-type="packageProcedureTarget.databaseType"
                   :schema="packageProcedureTarget.schema"
                   :routine-name="packageProcedureTarget.member.databaseName"
                   :package-procedure="packageProcedureTarget"
@@ -2541,7 +2542,7 @@ defineExpose({
                   @preview-changes-available="emit('previewChangesAvailable', activeTab.id, $event)"
                   @viewport-change="(viewport, tabId) => emit('editorViewportChange', tabId ?? activeTab.id, viewport)"
                   @selection-state-change="emit('editorSelectionStateChange', activeTab.id, $event)"
-                  @bookmarks-change="(lines, tabId) => queryStore.updateEditorBookmarks(tabId ?? activeTab.id, lines)"
+                  @bookmarks-change="(lines, tabId) => queryStore.updateEditorBookmarks(tabId ?? activeTab.id, lines, 'editor')"
                   @editor-state-flushed="emit('editorStateFlushed', activeTab.id)"
                   @editor-reveal-consumed="clearEditorRevealRequest(activeTab)"
                   @format-error="emit('formatError', activeTab.id)"

@@ -172,7 +172,7 @@ DBX MCP 当前提供以下工具（具体可用工具取决于构建功能及权
 | `dbx_salesforce_current_user` | 显示连接背后的 Salesforce 用户与组织，包括简档是否具有 “Modify All Data” |
 | `dbx_salesforce_prepare_write` | 准备一条 Salesforce 记录写入，返回摘要和一次性确认令牌 |
 | `dbx_salesforce_apply_write` | 使用确认令牌应用已准备的 Salesforce 写入 |
-| `dbx_peek_messages` | 读取 Kafka 消息，不提交消费位点 |
+| `dbx_peek_messages` | 读取 Kafka Topic 或 RabbitMQ 队列消息 |
 | `dbx_send_message` | 向支持的消息队列 Topic 或队列发送消息 |
 | `dbx_open_table` | 在运行中的 DBX 桌面端打开表 |
 | `dbx_execute_and_show` | 执行查询并在 DBX 中展示结果 |
@@ -248,9 +248,11 @@ Nacos 的用户、角色、命名空间增删改等管理工具，以及 Consul 
 
 Resource 的发现和读取会复用对应 Tool 的白名单，以及连接、分组、数据库和运行时范围限制。查询参数值必须进行 URI 编码。SQL 执行和所有可写操作仍只通过 Tool 提供。
 
-## 读取 Kafka 消息
+## 读取 Kafka 与 RabbitMQ 消息
 
-包含 `mq-admin` 的构建在本地和 Web 模式下均提供 `dbx_peek_messages`。通过 `connection_id` 或 `connection_name` 选择已保存的 Kafka 连接，并指定 `topic`。工具遵守 MCP 连接范围及工具白名单，允许读取只读连接和生产连接，不提交消费位点。
+包含 `mq-admin` 的构建在本地和 Web 模式下均提供 `dbx_peek_messages`。通过 `connection_id` 或 `connection_name` 选择已保存的 Kafka 或 RabbitMQ 连接，并指定 `topic`（Kafka Topic 名或 RabbitMQ 队列名）。工具遵守 MCP 连接范围、工具白名单及 `mq` 工具集上限。
+
+Kafka 查看消息只需 **Read**（只读）权限，且不会提交消费位点。RabbitMQ 查看消息需要 **Full**（完全访问）权限，受连接只读保护及目标的生产保护限制。启用**高风险确认**后，DBX 会在读取前请求桌面确认。桌面确认服务不可用时，需要确认的调用会被拒绝。共享工具的 MCP 注解会向客户端提示 RabbitMQ 路径可能产生的副作用。
 
 ```json
 {
@@ -263,10 +265,22 @@ Resource 的发现和读取会复用对应 Tool 的白名单，以及连接、�
 }
 ```
 
+```json
+{
+  "connection_name": "RabbitMQ",
+  "topic": "orders.dlq",
+  "namespace": "/",
+  "count": 20,
+  "payload_char_limit": 4000
+}
+```
+
 - `count`：1–100，默认 20。
-- `start_position`：`latest`（默认）、`earliest` 或 `offset`。仅 `offset` 模式必须且允许传入非负 `offset`。
-- `partition`：可选的非负分区号。不传时跨分区读取；offset 模式下从各分区的该位点开始读取。
-- JSON 结果包含 `messages`，保留 base64 消息体、可无损解码时的 UTF-8 预览、消息 ID 和元数据。`incomplete` 表示读取达到超时或扫描上限；`outputTruncated` 表示为满足 256 KiB 消息输出预算而省略了整条消息。如果首条消息过大，可能返回空列表并标记 `outputTruncated: true`，不会静默截断消息体。
+- Kafka 专有参数：`start_position`（`latest` 默认、`earliest` 或 `offset`）、可选非负 `partition`、以及仅 `offset` 模式必须且允许传入的非负 `offset`。对 RabbitMQ 连接传入这些参数会被拒绝。
+- RabbitMQ 专有参数 `namespace` 用于指定 vhost，省略时使用连接配置的 vhost。保留值 `*`、`_rabbitmq` 和 `_flat_mq` 会被拒绝。
+- 可选参数 `payload_char_limit` 指定每条消息的预览字符上限（1–65536）。预览同时受剩余 256 KiB JSON 字节预算约束，预算包含元数据和字符串转义。截断时保留消息元数据，并返回 `payloadTruncated: true` 和原始字节数 `payloadBytes`。二进制预览保留完整 Base64 编码块，空间不足四个字符时可以为空。省略此参数时返回完整消息体，超出预算则整条省略并标记 `outputTruncated: true`。
+- JSON 结果包含 `messages`，保留 base64 消息体、可无损解码时的 UTF-8 预览、消息 ID 和元数据（RabbitMQ 还包含 `exchange`、`redelivered` 及映射到 `key` 的路由键）。`incomplete` 表示读取达到超时或扫描上限。
+- **RabbitMQ 注意事项**。工具通过独立 AMQP 通道执行 `basic.get` + `nack(requeue=true)`。空队列会立即返回 `messages: []`。消息取出期间对其他消费者短暂不可见，重新入队后再次投递时可以看到 `redelivered: true`。根据 broker 版本和 Quorum 队列配置，重新入队可能计入投递上限并触发死信或丢弃。Stream 队列不支持 `basic.get`，会返回明确错误。
 
 该工具读取有限条消息快照，不提供持续订阅或全 Topic 文本搜索。其他消息队列类型会被拒绝。
 

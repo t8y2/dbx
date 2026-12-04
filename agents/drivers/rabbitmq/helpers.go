@@ -447,6 +447,19 @@ func mapAMQPError(replyCode int, replyText string) string {
 			subject = "'" + name + "'"
 		}
 		return "Access to " + subject + " was refused. Hint: check the user's configure/write/read permissions on the virtual host."
+	case 540:
+		if strings.Contains(strings.ToLower(replyText), "stream") {
+			name := extractQuotedName(replyText)
+			subject := "The queue"
+			if name != "" {
+				subject = "Queue '" + name + "'"
+			}
+			return "Unsupported queue type: " + subject + " is a RabbitMQ stream queue, which does not support basic.get / peek."
+		}
+		if trimmed := strings.TrimSpace(replyText); trimmed != "" {
+			return "Operation not supported by RabbitMQ: " + trimmed
+		}
+		return "Operation not supported by RabbitMQ (AMQP 540 NOT_IMPLEMENTED)."
 	default:
 		return ""
 	}

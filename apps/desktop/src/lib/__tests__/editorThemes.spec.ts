@@ -384,8 +384,9 @@ describe("editor gutters", () => {
     const rules = buildEditorFontThemeRules();
 
     expect(rules[".cm-foldGutter"]).toMatchObject({
-      width: "16px",
+      minWidth: "16px",
     });
+    expect(rules[".cm-foldGutter"]).not.toHaveProperty("width");
     expect(rules[".cm-foldGutter .cm-gutterElement"]).toMatchObject({
       alignItems: "center",
       display: "flex",
@@ -393,6 +394,7 @@ describe("editor gutters", () => {
     });
     expect(rules[".cm-foldMarker-svg"]).toMatchObject({
       display: "inline-flex",
+      flexShrink: "0",
       width: "16px",
       height: "16px",
     });

@@ -2233,6 +2233,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "1. satırda alan adları, 2. satırda açıklamalar yer alır ve veriler 3. satırdan başlar. Yeniden içe aktarmadan önce açıklama satırını silerek alan adlarıyla eşleştirebilirsiniz.",
     xlsxFilterPrompt: "Dışa aktarılan Excel dosyasının filtre içerip içermeyeceğini seçin:",
     xlsxIncludeAutoFilter: "Filtreleri dâhil et",
+    xlsxBigintAsText: "BIGINT değerlerini metin olarak dışa aktar",
     exportAllResultsRequeryHint: "Yalnızca geçerli sayfa yüklendiği için tüm sonuçları dışa aktarmak SQL sorgusunu yeniden çalıştırır. Doğrudan bellekten dışa aktarmak için tüm satırları yükleyin veya sayfa boyutunu artırın.",
     xlsxExportScopePrompt: "Dışa aktarma kapsamını seçin:",
     xlsxExportScopeAll: "Tüm sorgu sonuçları (SQL sorgusunu yeniden çalıştırır)",

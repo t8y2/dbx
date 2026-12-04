@@ -4100,6 +4100,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "1行目に列名、2行目にコメント、データは3行目から始まります。再インポート時にコメント行を削除すれば列名が一致します。",
     xlsxFilterPrompt: "エクスポートする Excel にフィルターを含めるか選択してください:",
     xlsxIncludeAutoFilter: "フィルターを含める",
+    xlsxBigintAsText: "BIGINT をテキストとしてエクスポート",
     exportAllResultsRequeryHint: "現在は現在のページのみ読み込まれているため、全結果のエクスポートでは SQL クエリを再実行します。メモリから直接エクスポートするには、すべての行を読み込むかページサイズを大きくしてください。",
     xlsxExportScopePrompt: "エクスポート範囲を選択してください：",
     xlsxExportScopeAll: "すべてのクエリ結果（SQL クエリを再実行）",

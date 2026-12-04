@@ -3493,6 +3493,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "第 1 行为字段名称，第 2 行为注释，数据从第 3 行开始；重新导入前删除注释行即可对齐字段名称。",
     xlsxFilterPrompt: "请选择是否在导出的 Excel 中包含筛选：",
     xlsxIncludeAutoFilter: "包含筛选",
+    xlsxBigintAsText: "将 BIGINT 导出为文本",
     exportAllResultsRequeryHint: "当前仅加载了分页数据，导出「全部结果」会重新执行 SQL 查询；先加载全部数据或调大每页行数可直接从内存导出。",
     xlsxExportScopePrompt: "请选择导出范围：",
     xlsxExportScopeAll: "全部查询结果（重新执行 SQL 查询）",

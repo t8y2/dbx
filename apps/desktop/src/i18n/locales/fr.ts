@@ -3104,6 +3104,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRows: "Utiliser les noms et commentaires de colonnes comme deux lignes d'en-tête",
     xlsxHeaderNameAndCommentRowsHint: "La ligne 1 conserve les noms de colonnes, la ligne 2 liste les commentaires et les données commencent à la ligne 3 — supprimez la ligne de commentaires avant de réimporter pour correspondre aux noms de colonnes.",
     xlsxFilterPrompt: "Choisissez si le fichier Excel exporté inclut des filtres :",
+    xlsxBigintAsText: "Exporter les BIGINT en tant que texte",
     xlsxIncludeAutoFilter: "Inclure les filtres",
     copied: "Copié",
     copyFailed: "Échec de la copie : {message}",

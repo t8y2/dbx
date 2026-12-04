@@ -3794,6 +3794,7 @@ export default withEnglishFallback({
     xlsxExportTitle: "내보내기 옵션",
     xlsxFilterPrompt: "내보낸 Excel에 필터를 포함할지 선택하십시오:",
     xlsxIncludeAutoFilter: "필터 포함",
+    xlsxBigintAsText: "BIGINT를 텍스트로 내보내기",
     exportAllResultsRequeryHint: "현재 페이지만 로드되어 있으므로 전체 결과를 내보내면 SQL 쿼리가 다시 실행됩니다. 메모리에서 바로 내보내려면 모든 행을 먼저 로드하거나 페이지 크기를 늘리세요.",
     xlsxExportScopePrompt: "내보내기 범위를 선택하세요:",
     xlsxExportScopeAll: "전체 쿼리 결과 (SQL 쿼리 다시 실행)",

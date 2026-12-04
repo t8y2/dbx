@@ -2599,6 +2599,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndComment: "Użyj nazw kolumn i komentarzy jako nagłówków",
     xlsxFilterPrompt: "Wybierz, czy eksportowany plik Excel ma zawierać filtry:",
     xlsxIncludeAutoFilter: "Dołącz filtry",
+    xlsxBigintAsText: "Eksportuj BIGINT jako tekst",
     exportAllResultsRequeryHint: "Eksport wszystkich wyników ponownie wykonuje zapytanie SQL, ponieważ załadowana jest tylko bieżąca strona. Załaduj wszystkie wiersze lub zwiększ rozmiar strony, aby eksportować bezpośrednio z pamięci.",
     xlsxExportScopePrompt: "Wybierz zakres eksportu:",
     xlsxExportScopeAll: "Wszystkie wyniki zapytania (ponownie wykonuje zapytanie SQL)",

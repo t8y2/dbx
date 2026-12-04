@@ -2532,6 +2532,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "Baris 1 berisi nama kolom, baris 2 komentar, dan data mulai dari baris 3. Hapus baris komentar sebelum mengimpor ulang agar sesuai dengan nama kolom.",
     xlsxFilterPrompt: "Pilih apakah file Excel yang diekspor menyertakan filter:",
     xlsxIncludeAutoFilter: "Sertakan filter",
+    xlsxBigintAsText: "Ekspor BIGINT sebagai teks",
     exportAllResultsRequeryHint: "Mengekspor semua hasil menjalankan ulang kueri SQL karena hanya halaman saat ini yang dimuat. Muat semua baris atau perbesar ukuran halaman untuk mengekspor langsung dari memori.",
     xlsxExportScopePrompt: "Pilih cakupan ekspor:",
     xlsxExportScopeAll: "Semua hasil kueri (menjalankan ulang kueri SQL)",

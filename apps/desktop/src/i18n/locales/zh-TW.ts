@@ -3840,6 +3840,7 @@ export default withEnglishFallback({
     xlsxHeaderNameAndCommentRowsHint: "第 1 列為欄位名稱，第 2 列為註解，資料從第 3 列開始；重新匯入前刪除註解列即可對齊欄位名稱。",
     xlsxFilterPrompt: "請選擇匯出的 Excel 是否包含篩選：",
     xlsxIncludeAutoFilter: "包含篩選",
+    xlsxBigintAsText: "將 BIGINT 匯出為文字",
     exportAllResultsRequeryHint: "目前僅載入了分頁資料，匯出「全部結果」會重新執行 SQL 查詢；先載入全部資料或調大每頁列數可直接從記憶體匯出。",
     xlsxExportScopePrompt: "請選擇匯出範圍：",
     xlsxExportScopeAll: "全部查詢結果（重新執行 SQL 查詢）",

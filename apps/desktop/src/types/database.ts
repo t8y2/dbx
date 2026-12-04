@@ -184,6 +184,7 @@ export interface ConnectionConfig {
   query_timeout_secs?: number;
   /** Timeout for data writes. 0 (default) means unlimited; schema changes ignore it. */
   write_timeout_secs?: number;
+  write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
   idle_timeout_secs?: number;
   /** Seconds a manual transaction may sit idle before DBX rolls it back. */
@@ -196,7 +197,9 @@ export interface ConnectionConfig {
    * 不会关闭整个连接池；本字段关闭的是整个连接池。所有方言均适用（与方言无关）。
    */
   idle_disconnect_secs?: number;
+  idle_disconnect_inherit?: boolean;
   keepalive_interval_secs?: number;
+  keepalive_interval_inherit?: boolean;
   ssl?: boolean;
   ca_cert_path?: string;
   client_cert_path?: string;
@@ -421,7 +424,7 @@ export interface HttpTunnelConfig {
   enabled?: boolean;
   url: string;
   token?: string;
-  protocol?: "dbx_tcp" | "navicat_mysql";
+  protocol?: "dbx_tcp" | "navicat_mysql" | "sqlyog_mysql";
   connect_timeout_secs?: number;
   /** See {@link SshTunnelConfig.profile_id}. */
   profile_id?: string;
@@ -633,13 +636,25 @@ export interface PluginFilesystemMutationResult {
   entry?: PluginFilesystemEntry;
 }
 
-export type PluginContextMenuTarget = "connection" | "table";
+export type PluginContextMenuTarget = "connection" | "table" | "routine";
 
 export interface PluginTableContext {
   connectionId: string;
   database?: string;
   schema?: string;
   table: string;
+}
+
+export type PluginRoutineType = "PROCEDURE" | "FUNCTION";
+
+export interface PluginRoutineContext {
+  connectionId: string;
+  database?: string;
+  schema?: string;
+  routine: string;
+  routineType: PluginRoutineType;
+  packageName?: string;
+  dbType?: string;
 }
 
 export interface PluginContextMenuContribution {
@@ -2467,6 +2482,8 @@ export interface TableStructureEditorDraft {
   separateDdlIndexes?: boolean;
   /** Edited DDL script, or null/undefined when the DDL tab was left untouched. */
   ddlDraft?: string | null;
+  /** The database definition must be reread when the DDL draft can be safely refreshed. */
+  ddlNeedsRefresh?: boolean;
   newTableName: string;
   tableComment: string;
   originalTableComment: string;
@@ -2513,7 +2530,12 @@ export interface TableStructureEditorDraft {
   createPartitioningKind?: import("@/types/database").PgPartitionKind;
   createPartitioningColumns?: string[];
   createPartitioningExpression?: string;
+  createPartitioningMysqlMethod?: import("@/lib/table/tableStructureEditorSql").MySqlPartitionMethod;
+  createPartitioningCount?: string;
+  createPartitioningInitialPartitions?: Array<{ id: string; name: string; boundExpression: string }>;
   loadedMetadataFacets?: import("@/lib/metadata/objectMetadataCache").ObjectMetadataFacet[];
+  /** A successful query-side index change requires a fresh index list. */
+  indexesRefreshToken?: string;
   /** A failed index read must keep restored index edits blocked until an explicit reload succeeds. */
   indexMetadataReadError?: string;
   scrollPositions?: Partial<Record<TableInfoTab, TableStructureEditorViewport>>;
@@ -2677,6 +2699,8 @@ export interface QueryTab {
   sql: string;
   savedSqlId?: string;
   externalSqlPath?: string;
+  /** An explicit tab rename takes precedence over the external file display name. */
+  externalSqlCustomTitle?: boolean;
   externalSqlEncoding?: "auto" | "utf8" | "utf8Bom" | "utf16le" | "utf16be" | "gbk";
   externalSqlFileVersion?: ExternalSqlFileVersion;
   externalSqlIgnoredFileVersion?: ExternalSqlFileVersion;
@@ -2760,6 +2784,8 @@ export interface QueryTab {
   };
   /** One-based bookmarked lines, saved with the open SQL tab. */
   editorBookmarks?: number[];
+  /** Last actual document/bookmark edit; passive workspace saves preserve it. */
+  editorBookmarksUpdatedAt?: number;
   /** Runtime-only document associated with mapped bookmark lines; not session data. */
   editorBookmarksDocument?: string;
   editorSelection?: {
@@ -2938,6 +2964,31 @@ export interface QueryTab {
     signature?: string;
   };
   /**
+   * 上一次保存该对象时数据库报回来的编译错误。Oracle 接受 DDL 后对象会变成 INVALID，
+   * 错误带着行列号躺在 readback 里，以前只被拼成一行塞进 toast，一闪而过；留在 tab 上
+   * 才能列出来、点着跳到出错行、交给 AI 修。
+   *
+   * 带上对象标识：tab 可能被复用去看另一个对象，那时旧错误必须丢弃，否则会把错误行
+   * 指到一份无关的源码上。纯运行期字段，不进落盘白名单。
+   */
+  objectSourceCompileErrors?: {
+    name: string;
+    objectType: ObjectSourceKind;
+    messages: { attribute: string; line: number; position: number; text: string }[];
+  };
+  /**
+   * 保存对象源码的进行态。保存要先校验、再提交 DDL、最后读回验证，每一步都是一次
+   * 后端往返，合起来能到十几秒；在此期间编辑器原样可见，没有这个字段就完全没有反馈，
+   * 用户只能干等到成功或失败的 toast（issue：保存点下去像没反应）。
+   *
+   * 纯运行期字段，不进 openTabsPersistence 的落盘白名单。
+   */
+  objectSourceSave?: {
+    startedAt: number;
+    /** 当前阶段；`verifying` 覆盖提交 DDL 之后的读回校验。 */
+    stage: "validating" | "preparing" | "executing" | "verifying";
+  };
+  /**
    * 源码落地后要把光标定位到的包成员（树上点中某个子程序时写入）。编辑区解析出
    * 它在源码里的偏移、移动光标后立刻清空：这是一次导航意图，不是 tab 的状态，
    * 留着会让后续的刷新/切回重新跳一次，把用户自己挪过的光标又拽走。
@@ -2983,6 +3034,8 @@ export interface QueryTab {
     database?: string;
     columns: ColumnInfo[];
     primaryKeys: string[];
+    /** PostgreSQL table access method (`pg_am.amname`); non-`heap` storage rejects the ctid tuple locator. */
+    accessMethod?: string;
     /** User-declared row identifier columns, used only when no automatic stable identifier exists. */
     virtualPrimaryKeys?: string[];
     /** Physical primary keys used for table-open default sorting; excludes unique and synthetic row identifiers. */

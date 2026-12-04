@@ -550,7 +550,9 @@ public final class MongoAgent {
         for (String pair : normalized.split("&")) {
             if (pair.isBlank()) continue;
             String[] parts = pair.split("=", 2);
-            if (decode(parts[0]).equals(key)) {
+            // Connection-string option keys are case-insensitive, so an
+            // `authsource` written by hand must still select the auth database.
+            if (decode(parts[0]).trim().equalsIgnoreCase(key)) {
                 return parts.length > 1 ? decode(parts[1]) : "";
             }
         }

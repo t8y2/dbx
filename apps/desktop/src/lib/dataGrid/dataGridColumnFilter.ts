@@ -82,7 +82,7 @@ function removeExactCondition(expression: string, target: string): RemovedCondit
   };
 }
 
-function unwrapOuterParentheses(expression: string): string {
+export function unwrapOuterParentheses(expression: string): string {
   if (!expression.startsWith("(") || !expression.endsWith(")")) return expression;
   let depth = 0;
   let quote: "'" | '"' | "`" | null = null;
@@ -183,11 +183,16 @@ export function filterModeUsesRange(mode: DataGridContextFilterMode): boolean {
   return mode === "between" || mode === "not-between";
 }
 
+export function filterModeUsesLikePattern(mode: DataGridContextFilterMode): boolean {
+  return mode === "like-pattern" || mode === "not-like-pattern";
+}
+
 // Mirrors `is_postgres_like_pattern_database` in the Rust SQL builder.
 const ILIKE_DATABASE_TYPES: ReadonlySet<DatabaseType> = new Set<DatabaseType>(["postgres", "redshift", "gaussdb", "kwdb", "kingbase", "highgo", "uxdb", "vastbase", "gbase8c", "opengauss"]);
 
 export function filterModeIsSupportedForDatabase(mode: DataGridContextFilterMode, databaseType?: DatabaseType): boolean {
   if (databaseType === "victoriametrics") return false;
+  if (filterModeUsesLikePattern(mode)) return databaseType === "mysql";
   if (mode === "ilike" || mode === "not-ilike") return !!databaseType && ILIKE_DATABASE_TYPES.has(databaseType);
   if (!filterModeUsesList(mode) && !filterModeUsesRange(mode)) return true;
   // These targets do not support all four new SQL predicates reliably.
@@ -236,7 +241,7 @@ export function parseFilterValue(rawValue: string, columnInfo?: Pick<DataGridCol
 export function parseFilterValues(rawValue: string, columnInfo?: Pick<DataGridColumnInfo, "data_type">, databaseType?: DatabaseType): GridCellValue[] {
   return splitFilterValues(rawValue).map(({ value, quoted }) => {
     if (!quoted && value.toLowerCase() === "null") return null;
-    return parseFilterValue(value, columnInfo, databaseType);
+    return parseFilterValue(quoted ? formatFilterRawValue(value, true) : value, columnInfo, databaseType);
   });
 }
 
@@ -327,11 +332,12 @@ function unwrapMatchingQuotes(text: string): string {
   return text;
 }
 
-function isNumericType(dataType: string): boolean {
-  return ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].some((part) => dataType.split(/[^a-z0-9]+/).includes(part));
+export function isNumericType(dataType: string): boolean {
+  const tokens = dataType.toLowerCase().split(/[^a-z0-9]+/);
+  return tokens.some((token) => /^(?:u?int|float)\d+$/.test(token) || ["int", "integer", "bigint", "smallint", "tinyint", "mediumint", "serial", "number", "numeric", "decimal", "float", "double", "real", "money"].includes(token));
 }
 
-function isBooleanType(dataType: string, databaseType?: DatabaseType): boolean {
+export function isBooleanType(dataType: string, databaseType?: DatabaseType): boolean {
   return dataType.split(/[^a-z0-9]+/).some((part) => part === "bool" || part === "boolean" || (part === "bit" && databaseType !== "postgres"));
 }
 

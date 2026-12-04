@@ -150,6 +150,25 @@ test("host messages snapshot nested reactive context and permissions before post
   assert.equal(message.context.connectionId, "one");
   assert.deepEqual(message.permissions, ["host.events"]);
 });
+
+test("sandbox document bounds the form path the host frame opens", () => {
+  // The Dev Host frame carries `allow-forms`, so plugins debug their submit
+  // handlers here. The runtime declares no network origins, which means the
+  // document has to reject every submission target.
+  const document = sandboxDocument("<html><head></head><body></body></html>", "image");
+  assert.match(document, /form-action 'none'/);
+});
+
+test("sandbox document keeps the same policy on the fragment fallback path", () => {
+  // HTML without <head> takes the synthesised-document branch; both branches
+  // must inject the same policy or a plugin could pick its own protections by
+  // omitting <head>.
+  const fragment = sandboxDocument("<div>plugin</div>", "image");
+  assert.match(fragment, /^<!doctype html><html><head>/);
+  assert.match(fragment, /form-action 'none'/);
+  assert.match(fragment, /connect-src 'none'/);
+});
+
 test("sandbox bootstrap handles initialization, generation filtering and context listeners", async () => {
   const dom = new JSDOM(sandboxDocument("<html><head></head><body></body></html>", "generation"), { runScripts: "dangerously" });
   const w = dom.window,

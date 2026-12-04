@@ -163,4 +163,14 @@ describe("QueryEditor shared statement boundaries", () => {
     await expect(paused).resolves.toBeNull();
     expect(cache.value).toBeNull();
   });
+
+  it("skips full-document Lezer fold parsing on the main-thread worker fallback above its byte cap", async () => {
+    const padding = "SELECT 1;\n".repeat(30_000);
+    const source = `BEGIN\n${padding}END;`;
+    expect(source.length).toBeGreaterThan(256 * 1024);
+    const { currentView, boundaries } = createHarness(source);
+    await boundaries.ensureStatementCache(currentView.state);
+    expect(boundaries.statementBoundariesForState(currentView.state).fresh).toBe(true);
+    expect(boundaries.foldRangeForState(currentView.state, 0)).toBeNull();
+  });
 });

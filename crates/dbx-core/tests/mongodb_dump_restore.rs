@@ -166,6 +166,57 @@ async fn collection_bytes(client: &mongodb::Client, database: &str, collection: 
 }
 
 #[tokio::test]
+#[ignore = "opt-in: DBX_MONGO_DUMP_TEST_URI and mongosh on PATH; creates a temporary database"]
+async fn javascript_export_round_trips_through_mongosh() {
+    use dbx_core::connection::{AppState, PoolKind};
+    use dbx_core::mongodb_import_export::{export_mongodb_query_core, MongoExportFormat, MongoExportRequest};
+    use mongodb::bson::{oid::ObjectId, DateTime, Decimal128};
+
+    let uri = std::env::var("DBX_MONGO_DUMP_TEST_URI").expect("DBX_MONGO_DUMP_TEST_URI");
+    let directory = tempfile::tempdir().unwrap();
+    let storage = dbx_core::persistence::test_storage::open(&directory.path().join("storage.db")).await.unwrap();
+    let state = AppState::new(storage);
+    let client = mongodb::Client::with_uri_str(&uri).await.unwrap();
+    let database = format!("dbx_script_test_{}", uuid::Uuid::new_v4().simple());
+    let connection_id = "mongo-script-test";
+    let collection_name = "docs \"quoted\" \\ name";
+    let config = serde_json::from_value(serde_json::json!({
+        "id": connection_id, "name": "Script test", "db_type": "mongodb", "host": "127.0.0.1",
+        "port": 27017, "username": "", "password": "", "database": database, "connection_string": uri
+    }))
+    .unwrap();
+    state.configs.write().await.insert(connection_id.into(), config);
+    state
+        .update_connection_pools(|pools| {
+            pools.insert(connection_id.into(), PoolKind::MongoDb(client.clone()));
+        })
+        .await;
+
+    let doc = doc! {
+        "_id": ObjectId::new(), "smallLong": 1i64, "maxLong": i64::MAX, "double": 1.0f64,
+        "decimal": "123.45".parse::<Decimal128>().unwrap(), "date": DateTime::from_millis(-1234567890),
+        "nested": { "text": "quote\" backslash\\ newline\n and `template`" },
+    };
+    let collection = client.database(&database).collection::<Document>(collection_name);
+    collection.insert_one(doc.clone()).await.unwrap();
+    let file = directory.path().join("records.js");
+    let request: MongoExportRequest = serde_json::from_value(serde_json::json!({
+        "exportId": "script-test", "connectionId": connection_id, "database": database,
+        "collection": collection_name, "format": "js", "filePath": file
+    }))
+    .unwrap();
+    assert_eq!(request.format, MongoExportFormat::Js);
+    let summary = export_mongodb_query_core(&state, &request, |_| Box::pin(async { false }), |_| {}).await.unwrap();
+    assert_eq!(summary.documents_exported, 1);
+
+    collection.delete_many(doc! {}).await.unwrap();
+    run_tool(Path::new(""), "mongosh", &[&uri, "--quiet", "--file", file.to_str().unwrap()]);
+    let restored = collection.find_one(doc! {}).await.unwrap();
+    client.database(&database).drop().await.unwrap();
+    assert_eq!(restored, Some(doc));
+}
+
+#[tokio::test]
 #[ignore = "opt-in: DBX_MONGO_DUMP_TEST_URI and DBX_MONGO_TOOLS_DIR; creates a temporary database"]
 async fn official_tools_round_trip_through_dbx_core() {
     use dbx_core::connection::{AppState, PoolKind};

@@ -131,6 +131,7 @@ function mountGrid(
   options: {
     dataGridOrderByVisible?: boolean;
     initialOrderByInput?: string;
+    initialWhereInput?: string;
     sortColumn?: string;
     sortColumnIndex?: number;
     sortDirection?: "asc" | "desc";
@@ -169,6 +170,7 @@ function mountGrid(
                 databaseType: "mysql",
                 context: "table-data",
                 initialOrderByInput: options.initialOrderByInput,
+                initialWhereInput: options.initialWhereInput,
                 sortColumn: options.sortColumn,
                 sortColumnIndex: options.sortColumnIndex,
                 sortDirection: options.sortDirection,
@@ -541,6 +543,89 @@ describe("DataGrid structured filter apply ordering", () => {
     await flushPendingWork();
 
     expect(onExecuteSql).toHaveBeenCalledOnce();
+  });
+});
+
+describe("DataGrid typed WHERE commit with an applied structured filter", () => {
+  function workbenchButton(host: HTMLElement, label: string): HTMLButtonElement {
+    const button = [...(host.querySelector("[data-grid-filter-workbench]")?.querySelectorAll<HTMLButtonElement>("button") ?? [])].find((candidate) => candidate.textContent?.trim() === label);
+    if (!button) throw new Error(`Filter workbench button not found: ${label}`);
+    return button;
+  }
+
+  function ruleValueEditors(host: HTMLElement): HTMLInputElement[] {
+    return [...host.querySelectorAll<HTMLInputElement>("[data-grid-filter-workbench] [data-filter-value-editor]")];
+  }
+
+  function funnelBadgeText(host: HTMLElement): string {
+    return filterToggle(host).querySelector("span")?.textContent ?? "";
+  }
+
+  function sqlPreviewText(host: HTMLElement): string {
+    const preview = host.querySelector("[data-grid-filter-workbench] code");
+    if (!preview) throw new Error("Filter SQL preview not found");
+    return preview.textContent ?? "";
+  }
+
+  async function typeWhere(host: HTMLElement, value: string) {
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]');
+    if (!where) throw new Error("WHERE input not found");
+    where.value = value;
+    where.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+  }
+
+  function pressEnter(host: HTMLElement) {
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]');
+    if (!where) throw new Error("WHERE input not found");
+    where.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+  }
+
+  afterEach(() => {
+    backendMocks.buildDataGridContextFilterCondition.mockImplementation(async ({ columnName, value }: { columnName: string; value: unknown }) => `\`${columnName}\` = ${String(value)}`);
+  });
+
+  it("keeps the applied structured filter while typing and replaces it without AND on Enter", async () => {
+    const { host, onExecuteSql } = mountGrid("conditions", false, { initialWhereInput: "`id` = 2" });
+    await settle();
+
+    // Seeding a builder rule from the cell context menu leaves the manual WHERE
+    // unimported, so applying the rule stores it as the applied structured WHERE.
+    await openCellCustomFilter(host);
+    workbenchButton(host, "Apply Filter").click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE (`id` = 2) AND (`id` = 1)"));
+    expect(ruleValueEditors(host).some((editor) => editor.value === "1")).toBe(true);
+    expect(funnelBadgeText(host)).toBe("1");
+
+    // An unparseable typed WHERE only drafts: no requery, applied filter still active.
+    await typeWhere(host, "LENGTH(`id`) > 1");
+    expect(onExecuteSql).toHaveBeenCalledOnce();
+    expect(ruleValueEditors(host).some((editor) => editor.value === "1")).toBe(true);
+    expect(funnelBadgeText(host)).toBe("1");
+
+    pressEnter(host);
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledTimes(2));
+    // The executed WHERE is only the new predicate: no AND with the discarded structured filter.
+    expect(onExecuteSql.mock.calls[1][0]).toBe("SELECT * FROM items WHERE LENGTH(`id`) > 1");
+    // The discarded rule leaves the editor: rule rows, count badge and SQL preview follow.
+    expect(ruleValueEditors(host).map((editor) => editor.value)).toEqual([""]);
+    expect(funnelBadgeText(host)).toBe("");
+    await vi.waitFor(() => expect(sqlPreviewText(host)).toBe("WHERE LENGTH(`id`) > 1"));
+  });
+
+  it("still resets builder rules imported from a WHERE that later turned unparseable", async () => {
+    const { host, onExecuteSql } = mountGrid("conditions", true);
+    await settle();
+
+    await typeWhere(host, "`id` = 1");
+    expect(ruleValueEditors(host).map((editor) => editor.value)).toEqual(["1"]);
+
+    await typeWhere(host, "LENGTH(`id`) > 1");
+    pressEnter(host);
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE LENGTH(`id`) > 1"));
+    expect(ruleValueEditors(host).map((editor) => editor.value)).toEqual([""]);
+    expect(funnelBadgeText(host)).toBe("");
+    await vi.waitFor(() => expect(sqlPreviewText(host)).toBe("WHERE LENGTH(`id`) > 1"));
   });
 });
 

@@ -582,6 +582,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Copy-Item $exePath (Join-Path $portableDir "DBX.exe") -Force
           Copy-Item "LICENSE" (Join-Path $portableDir "LICENSE") -Force
+          Copy-Item "NOTICE" (Join-Path $portableDir "NOTICE") -Force
           Copy-Item "README.md" (Join-Path $portableDir "README.md") -Force
           Set-Content -Path (Join-Path $portableDir "portable.dbx") -Value "" -NoNewline
 
@@ -857,6 +858,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
           Copy-Item $exePath (Join-Path $portableDir "dbx-web.exe") -Force
           Copy-Item "LICENSE" (Join-Path $portableDir "LICENSE") -Force
+          Copy-Item "NOTICE" (Join-Path $portableDir "NOTICE") -Force
           Copy-Item "README.md" (Join-Path $portableDir "README.md") -Force
           Copy-Item ".github\scripts\start-dbx-web.bat" (Join-Path $portableDir "start.bat") -Force
 

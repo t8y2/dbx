@@ -11365,6 +11365,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "Нет",
     sidebarAllowHorizontalScroll: "Разрешить горизонтальную прокрутку боковой панели",
     sidebarAllowHorizontalScrollDescription: "Показывать длинные имена таблиц, представлений и коллекций полностью, разрешив горизонтальную прокрутку боковой панели.",
+    sidebarShowGroupConnectionCounts: "Показывать число подключений в группах",
+    sidebarShowGroupConnectionCountsDescription: "Показывает число подключений в каждой группе боковой панели с учётом подгрупп и активного фильтра.",
     sidebarShowConnectionEndpoints: "Показывать сервер и учётную запись после имени подключения",
     sidebarShowConnectionEndpointsDescription: "Добавляет «сервер:порт{'@'}пользователь» после имени подключения в боковой панели, чтобы различать подключения.",
     sidebarHoverEnabled: "Раскрывать боковую панель при наведении на край",

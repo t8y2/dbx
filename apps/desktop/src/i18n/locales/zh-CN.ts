@@ -11195,6 +11195,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "不显示",
     sidebarAllowHorizontalScroll: "允许侧边栏横向滚动",
     sidebarAllowHorizontalScrollDescription: "完整显示较长的表、视图和集合名称；默认关闭以保留省略号截断。",
+    sidebarShowGroupConnectionCounts: "在侧边栏分组中显示连接数",
+    sidebarShowGroupConnectionCountsDescription: "显示每个分组及其子分组包含的连接数。计数随当前侧边栏筛选更新。",
     sidebarShowConnectionEndpoints: "在连接名后显示服务器与账号",
     sidebarShowConnectionEndpointsDescription: "在侧边栏连接名称后显示“服务器:端口{'@'}账号”，便于区分不同服务器或账号的连接。",
     sidebarHoverEnabled: "鼠标贴边自动展开侧边栏",

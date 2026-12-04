@@ -9506,6 +9506,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "Brak",
     sidebarAllowHorizontalScroll: "Zezwalaj na poziome przewijanie paska bocznego",
     sidebarAllowHorizontalScrollDescription: "Pokazuj długie nazwy tabel, widoków i kolekcji w całości, zezwalając na przewijanie w poziomie.",
+    sidebarShowGroupConnectionCounts: "Pokaż liczbę połączeń w grupach",
+    sidebarShowGroupConnectionCountsDescription: "Wyświetla liczbę połączeń w każdej grupie na pasku bocznym, łącznie z podgrupami. Liczba uwzględnia aktywny filtr.",
     sidebarShowConnectionEndpoints: "Pokazuj serwer i konto po nazwie połączenia",
     sidebarShowConnectionEndpointsDescription: "Dodaje „serwer:port{'@'}konto” po każdej nazwie połączenia na pasku bocznym, aby łatwo je odróżniać.",
     sidebarHoverEnabled: "Rozwijaj pasek boczny po najechaniu na krawędź",

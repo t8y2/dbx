@@ -10166,6 +10166,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "表示しない",
     sidebarAllowHorizontalScroll: "サイドバーの横スクロールを許可",
     sidebarAllowHorizontalScrollDescription: "サイドバーの横スクロールを許可して、長いテーブル、ビュー、コレクション名を完全に表示します。",
+    sidebarShowGroupConnectionCounts: "サイドバーのグループに接続数を表示",
+    sidebarShowGroupConnectionCountsDescription: "サブグループを含む接続数を表示します。件数はサイドバーの現在のフィルターに従います。",
     sidebarShowConnectionEndpoints: "接続名の後にサーバーとアカウントを表示",
     sidebarShowConnectionEndpointsDescription: "サイドバーの接続名の後に「サーバー:ポート{'@'}アカウント」を表示し、接続を区別しやすくします。",
     sidebarHoverEnabled: "画面端のホバーでサイドバーを自動展開",

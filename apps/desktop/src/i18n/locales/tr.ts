@@ -8224,6 +8224,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "Yok",
     sidebarAllowHorizontalScroll: "Kenar çubuğunda yatay kaydırmaya izin ver",
     sidebarAllowHorizontalScrollDescription: "Yatay kenar çubuğu kaydırmasına izin vererek uzun tablo, görünüm ve koleksiyon adlarını tam göster.",
+    sidebarShowGroupConnectionCounts: "Kenar çubuğunda grup bağlantı sayılarını göster",
+    sidebarShowGroupConnectionCountsDescription: "Alt gruplar dahil her gruptaki bağlantı sayısını gösterir. Sayı etkin kenar çubuğu filtresine göre değişir.",
     sidebarShowConnectionEndpoints: "Bağlantı adından sonra sunucu ve hesabı göster",
     sidebarShowConnectionEndpointsDescription: "Bağlantıları ayırt etmek için kenar çubuğundaki her bağlantı adından sonra sunucu:port{'@'}hesap gösterir.",
     sidebarHoverEnabled: "Kenara gelindiğinde yan çubuğu otomatik genişlet",

@@ -8304,6 +8304,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "Yoxdur",
     sidebarAllowHorizontalScroll: "Yan paneldə üfüqi sürüşdürməyə icazə ver",
     sidebarAllowHorizontalScrollDescription: "Yan paneldə üfüqi sürüşdürməyə icazə verərək uzun cədvəl, görünüş və kolleksiya adlarını tam göstər.",
+    sidebarShowGroupConnectionCounts: "Qruplardakı bağlantı sayını göstər",
+    sidebarShowGroupConnectionCountsDescription: "Yan paneldə alt qruplar daxil olmaqla bağlantı sayını göstərir. Say cari filtrə uyğun dəyişir.",
     sidebarShowConnectionEndpoints: "Bağlantı adından sonra server və hesabı göstər",
     sidebarShowConnectionEndpointsDescription: "Bağlantıları ayırd etmək üçün yan paneldə hər bağlantı adından sonra server:port{'@'}hesab göstər.",
     sidebarHoverEnabled: "Kənara yaxınlaşdıqda yan paneli avtomatik aç",

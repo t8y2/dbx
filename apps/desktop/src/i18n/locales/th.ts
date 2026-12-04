@@ -11760,6 +11760,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "ไม่มี",
     sidebarAllowHorizontalScroll: "อนุญาตให้ Sidebar เลื่อนแนวนอน",
     sidebarAllowHorizontalScrollDescription: "แสดงชื่อตาราง View และ Collection แบบเต็ม โดยอนุญาตให้ Sidebar เลื่อนแนวนอน",
+    sidebarShowGroupConnectionCounts: "แสดงจำนวนการเชื่อมต่อในแต่ละกลุ่ม",
+    sidebarShowGroupConnectionCountsDescription: "แสดงจำนวนการเชื่อมต่อในกลุ่มบนแถบด้านข้าง รวมถึงกลุ่มย่อย โดยนับตามตัวกรองที่ใช้งานอยู่",
     sidebarShowConnectionEndpoints: "แสดงเซิร์ฟเวอร์และบัญชีหลังชื่อการเชื่อมต่อ",
     sidebarShowConnectionEndpointsDescription: "แสดง เซิร์ฟเวอร์:พอร์ต{'@'}บัญชี ต่อท้ายชื่อการเชื่อมต่อใน Sidebar เพื่อแยกแยะการเชื่อมต่อ",
     sidebarHoverEnabled: "ขยายแถบด้านข้างเมื่อวางเมาส์ที่ขอบ",

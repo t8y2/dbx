@@ -10039,6 +10039,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "Ninguna",
     sidebarAllowHorizontalScroll: "Permitir desplazamiento horizontal lateral",
     sidebarAllowHorizontalScrollDescription: "Muestra completos los nombres largos de tablas, vistas y colecciones permitiendo desplazamiento horizontal en la barra lateral.",
+    sidebarShowGroupConnectionCounts: "Mostrar el número de conexiones por grupo",
+    sidebarShowGroupConnectionCountsDescription: "Muestra cuántas conexiones contiene cada grupo de la barra lateral, incluidos los subgrupos. El recuento sigue el filtro activo.",
     sidebarShowConnectionEndpoints: "Mostrar servidor y cuenta tras el nombre de la conexión",
     sidebarShowConnectionEndpointsDescription: "Añade servidor:puerto{'@'}cuenta tras cada nombre de conexión en la barra lateral para distinguir las conexiones.",
     sidebarHoverEnabled: "Expandir la barra lateral al pasar por el borde",

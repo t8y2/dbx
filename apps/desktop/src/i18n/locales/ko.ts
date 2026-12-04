@@ -9919,6 +9919,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "없음",
     sidebarAllowHorizontalScroll: "사이드바 가로 스크롤 허용",
     sidebarAllowHorizontalScrollDescription: "사이드바 가로 스크롤을 허용하여 긴 테이블, 뷰, 컬렉션 이름을 전체로 표시합니다.",
+    sidebarShowGroupConnectionCounts: "사이드바 그룹에 연결 수 표시",
+    sidebarShowGroupConnectionCountsDescription: "하위 그룹을 포함한 연결 수를 표시합니다. 개수는 현재 사이드바 필터를 따릅니다.",
     sidebarShowConnectionEndpoints: "연결 이름 뒤에 서버와 계정 표시",
     sidebarShowConnectionEndpointsDescription: "사이드바의 연결 이름 뒤에 서버:포트{'@'}계정을 표시하여 연결을 구별하기 쉽게 합니다.",
     sidebarHoverEnabled: "가장자리 호버 시 사이드바 자동 펼치기",

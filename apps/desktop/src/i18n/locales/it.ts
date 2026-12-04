@@ -9785,6 +9785,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "Nessuna",
     sidebarAllowHorizontalScroll: "Consenti scorrimento orizzontale barra laterale",
     sidebarAllowHorizontalScrollDescription: "Mostra i nomi lunghi di tabelle, viste e collezioni per intero consentendo lo scorrimento orizzontale della barra laterale.",
+    sidebarShowGroupConnectionCounts: "Mostra il numero di connessioni per gruppo",
+    sidebarShowGroupConnectionCountsDescription: "Mostra il numero di connessioni di ogni gruppo nella barra laterale, inclusi i sottogruppi. Il conteggio segue il filtro attivo.",
     sidebarShowConnectionEndpoints: "Mostra server e account dopo il nome della connessione",
     sidebarShowConnectionEndpointsDescription: "Aggiunge server:porta{'@'}account dopo ogni nome di connessione nella barra laterale per distinguerle.",
     sidebarHoverEnabled: "Espandi la barra laterale al passaggio sul bordo",

@@ -10158,6 +10158,8 @@ export default withEnglishFallback({
     sidebarObjectInfoModeHidden: "Nenhuma",
     sidebarAllowHorizontalScroll: "Permitir rolagem horizontal da barra lateral",
     sidebarAllowHorizontalScrollDescription: "Mostrar nomes longos de tabelas, views e coleções por completo, permitindo a rolagem horizontal da barra lateral.",
+    sidebarShowGroupConnectionCounts: "Mostrar o número de conexões por grupo",
+    sidebarShowGroupConnectionCountsDescription: "Mostra quantas conexões cada grupo da barra lateral contém, incluindo subgrupos. A contagem segue o filtro ativo.",
     sidebarShowConnectionEndpoints: "Mostrar servidor e conta após o nome da conexão",
     sidebarShowConnectionEndpointsDescription: "Acrescenta servidor:porta{'@'}conta após cada nome de conexão na barra lateral para diferenciá-las.",
     sidebarHoverEnabled: "Expandir a barra lateral ao passar pela borda",

@@ -11236,6 +11236,8 @@ export default {
     sidebarObjectInfoModeHidden: "None",
     sidebarAllowHorizontalScroll: "Allow sidebar horizontal scroll",
     sidebarAllowHorizontalScrollDescription: "Show long table, view, and collection names in full by allowing horizontal sidebar scrolling.",
+    sidebarShowGroupConnectionCounts: "Show connection counts in sidebar groups",
+    sidebarShowGroupConnectionCountsDescription: "Show how many connections each group contains, including subgroups. Counts follow the active sidebar filter.",
     sidebarShowConnectionEndpoints: "Show server and account after connection names",
     sidebarShowConnectionEndpointsDescription: "Append server:port{'@'}account after each connection name in the sidebar to tell connections apart.",
     sidebarHoverEnabled: "Auto-expand sidebar on edge hover",

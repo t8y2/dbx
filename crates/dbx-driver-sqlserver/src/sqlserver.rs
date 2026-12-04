@@ -428,7 +428,7 @@ pub async fn connect_with_port_explicit(
 ) -> Result<SqlServerClient, String> {
     let auth_mode = sqlserver_authentication_mode(url_params)?;
     let tls_policy = sqlserver_tls_policy(auth_mode, url_params)?;
-    let authentication = auth_mode.auth_method(user, pass)?;
+    let authentication = auth_mode.auth_method(user, pass, timeout).await?;
     let host = sqlserver_host_with_url_instance(host, port, port_explicit, url_params)?;
     let host = host.as_ref();
     match tls_policy {
@@ -605,14 +605,24 @@ async fn try_connect_legacy_sqlserver_encryption(
 enum SqlServerAuthenticationMode {
     SqlServer,
     Windows,
+    /// Microsoft Entra ID, chosen by the JDBC-style `authentication` parameter.
+    Entra(crate::entra::EntraAuth),
 }
 
 const SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR: &str =
     "SQL Server Windows authentication requires DBX to run on Windows and uses the current Windows account.";
 
 impl SqlServerAuthenticationMode {
-    fn auth_method(self, user: &str, pass: &str) -> Result<AuthMethod, String> {
+    /// Resolved after the TLS policy, so an invalid configuration never opens a browser sign-in.
+    async fn auth_method(self, user: &str, pass: &str, timeout: Duration) -> Result<AuthMethod, String> {
         match self {
+            Self::Entra(crate::entra::EntraAuth::Default) => {
+                Ok(AuthMethod::aad_token(crate::entra::entra_default_token(timeout).await?))
+            }
+            Self::Entra(crate::entra::EntraAuth::Interactive) => {
+                // `user` is only the login hint for the browser sign-in.
+                Ok(AuthMethod::aad_token(crate::entra_interactive::entra_interactive_token(user, timeout).await?))
+            }
             Self::SqlServer => Ok(AuthMethod::sql_server(user, pass)),
             Self::Windows => {
                 #[cfg(windows)]
@@ -682,13 +692,29 @@ fn sqlserver_authentication_mode(url_params: Option<&str>) -> Result<SqlServerAu
         }
         mode = Some(next);
     }
-    Ok(mode.unwrap_or(SqlServerAuthenticationMode::SqlServer))
+    match (mode, crate::entra::entra_auth(url_params)?) {
+        (Some(_), Some(_)) => Err(
+            "Conflicting SQL Server authentication: sqlserverAuth cannot be combined with authentication=ActiveDirectoryInteractive or ActiveDirectoryDefault."
+                .to_string(),
+        ),
+        (None, Some(entra)) => Ok(SqlServerAuthenticationMode::Entra(entra)),
+        (mode, None) => Ok(mode.unwrap_or(SqlServerAuthenticationMode::SqlServer)),
+    }
 }
 
 /// Validate DBX's authentication option before selecting a native or legacy driver.
 /// JDBC's existing `integratedSecurity` option is intentionally left to that driver.
 pub fn validate_sqlserver_authentication(url_params: Option<&str>, driver_profile: Option<&str>) -> Result<(), String> {
     let mode = sqlserver_authentication_mode(url_params)?;
+    if matches!(mode, SqlServerAuthenticationMode::Entra(_)) {
+        if driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case(SQLSERVER_LEGACY_DRIVER_PROFILE)) {
+            return Err(
+                "Microsoft Entra authentication requires the native SQL Server driver; disable legacy compatibility mode."
+                    .to_string(),
+            );
+        }
+        sqlserver_tls_policy(mode, url_params)?;
+    }
     if mode == SqlServerAuthenticationMode::Windows {
         if driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case(SQLSERVER_LEGACY_DRIVER_PROFILE)) {
             return Err(
@@ -800,12 +826,17 @@ fn sqlserver_tls_policy(
             Some(verification) => Ok(SqlServerTlsPolicy::RequiredVerified(verification)),
             None => Ok(SqlServerTlsPolicy::LegacyCompatible),
         },
-        SqlServerAuthenticationMode::Windows => {
+        // Windows and Entra sign-ins send credentials or a bearer token, so they verify the server by default.
+        SqlServerAuthenticationMode::Windows | SqlServerAuthenticationMode::Entra(_) => {
             if sqlserver_native_encryption_disabled(url_params) {
-                return Err(
-                    "SQL Server Windows authentication requires TLS encryption and cannot be combined with encrypt=false or sqlserverEncryption=disabled."
-                        .to_string(),
-                );
+                let method = if auth_mode == SqlServerAuthenticationMode::Windows {
+                    "SQL Server Windows authentication"
+                } else {
+                    "Microsoft Entra authentication"
+                };
+                return Err(format!(
+                    "{method} requires TLS encryption and cannot be combined with encrypt=false or sqlserverEncryption=disabled."
+                ));
             }
             let trust = sqlserver_url_param(url_params, "trustServerCertificate")?;
             match trust.as_deref().map(|value| value.trim().to_ascii_lowercase()).as_deref() {
@@ -5793,7 +5824,44 @@ mod tests {
         for params in [None, Some(""), Some("applicationName=dbx"), Some("integratedSecurity=true")] {
             assert_eq!(super::sqlserver_authentication_mode(params).unwrap(), Mode::SqlServer);
         }
-        assert_eq!(Mode::SqlServer.auth_method("alice", "secret").unwrap(), AuthMethod::sql_server("alice", "secret"));
+        assert_eq!(
+            futures::executor::block_on(Mode::SqlServer.auth_method("alice", "secret", Duration::ZERO)).unwrap(),
+            AuthMethod::sql_server("alice", "secret")
+        );
+    }
+
+    #[test]
+    fn sqlserver_authentication_selects_entra_with_strict_tls() {
+        use super::SqlServerAuthenticationMode as Mode;
+        use crate::entra::EntraAuth;
+        assert_eq!(
+            super::sqlserver_authentication_mode(Some("authentication=ActiveDirectoryInteractive")).unwrap(),
+            Mode::Entra(EntraAuth::Interactive)
+        );
+        for mixed in [
+            "sqlserverAuth=windows&authentication=ActiveDirectoryDefault",
+            "sqlserverAuth=sql;authentication=ActiveDirectoryInteractive",
+        ] {
+            assert!(super::sqlserver_authentication_mode(Some(mixed)).unwrap_err().contains("Conflicting"), "{mixed}");
+        }
+        let entra = Some("authentication=ActiveDirectoryDefault");
+        assert!(super::validate_sqlserver_authentication(entra, None).is_ok());
+        assert!(super::validate_sqlserver_authentication(entra, Some(super::SQLSERVER_LEGACY_DRIVER_PROFILE)).is_err());
+        assert!(super::validate_sqlserver_authentication(
+            Some("authentication=ActiveDirectoryDefault&encrypt=false"),
+            None
+        )
+        .unwrap_err()
+        .contains("Microsoft Entra authentication requires TLS"));
+        // The token is a bearer credential, so the server certificate is verified unless trust is opted into.
+        assert!(matches!(
+            super::sqlserver_tls_policy(Mode::Entra(EntraAuth::Default), None),
+            Ok(super::SqlServerTlsPolicy::RequiredVerified(_))
+        ));
+        assert_eq!(
+            super::sqlserver_tls_policy(Mode::Entra(EntraAuth::Interactive), Some("trustServerCertificate=true")),
+            Ok(super::SqlServerTlsPolicy::RequiredTrustServerCertificate)
+        );
     }
 
     #[test]
@@ -5863,7 +5931,15 @@ mod tests {
                 None
             )
             .is_ok());
-            assert_eq!(Mode::Windows.auth_method("ignored-user", "ignored-password").unwrap(), AuthMethod::Integrated);
+            assert_eq!(
+                futures::executor::block_on(Mode::Windows.auth_method(
+                    "ignored-user",
+                    "ignored-password",
+                    Duration::ZERO
+                ))
+                .unwrap(),
+                AuthMethod::Integrated
+            );
         }
         #[cfg(not(windows))]
         {
@@ -5872,7 +5948,12 @@ mod tests {
                 super::SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR
             );
             assert_eq!(
-                Mode::Windows.auth_method("ignored-user", "ignored-password").unwrap_err(),
+                futures::executor::block_on(Mode::Windows.auth_method(
+                    "ignored-user",
+                    "ignored-password",
+                    Duration::ZERO
+                ))
+                .unwrap_err(),
                 super::SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR
             );
         }

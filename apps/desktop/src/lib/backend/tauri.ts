@@ -1,4 +1,4 @@
-import type { TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
+import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
@@ -11,6 +11,7 @@ import { SnapshotCompletionError, unwrapSnapshotCompletion } from "@/lib/export/
 import type { MongoDumpFormat, MongoDumpSourceInput, MongoDumpCatalog, MongoRestoreSourcePreview, MongoDatabaseDumpRequest, MongoDatabaseRestoreRequest, MongoDatabaseDumpProgress } from "./mongodbDumpTypes";
 import type { MongoRestoreUpload, MongoSourceReadOptions } from "./mongodbDumpTypes";
 import type { DamengDumpKind, DamengDumpRequest, DamengDumpProgress } from "./damengDumpTypes";
+import type { OracleDatapumpRequest, OracleDatapumpProgress, OracleDatapumpDirectory } from "./oracleDatapumpTypes";
 import type { UserSkillRootSettings, UserSkillsListResult, UserSkillsReadResult } from "@/types/userSkills";
 import type { McpAccessPolicy, McpAccessRule, McpSubScopeMode, McpToolCatalog, PluginMcpGrant, PluginMcpView } from "@/types/mcpCatalog";
 import type { DatabaseBackupCommand, DatabaseBackupBackgroundStatus } from "@/lib/backup/backgroundDatabaseBackup";
@@ -1245,6 +1246,14 @@ export async function approveDetachedWindowClose(): Promise<void> {
 
 export async function loadSavedSqlEditorPositions(): Promise<unknown[] | null> {
   return invoke("load_saved_sql_editor_positions");
+}
+
+export async function loadSqlDocumentBookmarks(documentKey: string): Promise<unknown | null> {
+  return invoke("load_sql_document_bookmarks", { documentKey });
+}
+
+export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: unknown): Promise<void> {
+  return invoke("save_sql_document_bookmarks", { documentKey, bookmarks });
 }
 
 export async function saveSavedSqlEditorPositions(positions: unknown[]): Promise<void> {
@@ -5370,6 +5379,10 @@ export async function mongoCreateDatabase(connectionId: string, database: string
   return invoke("mongo_create_database", { connectionId, database });
 }
 
+export async function mongoCreateCollection(connectionId: string, database: string, collection: string): Promise<void> {
+  return invoke("mongo_create_collection", { connectionId, database, collection });
+}
+
 export async function mongoDropDatabase(connectionId: string, database: string): Promise<void> {
   return invoke("mongo_drop_database", { connectionId, database });
 }
@@ -6721,7 +6734,7 @@ export type MongoImportTypeMode = "string" | "auto" | "extendedJson";
 export type MongoImportInferredType = "boolean" | "integer" | "decimal" | "date" | "objectId" | "object" | "array" | "mixed" | "string";
 export type MongoImportStatus = "running" | "done" | "error" | "cancelled";
 export type MongoImportPhase = "preparing" | "parsing" | "writing" | "done";
-export type MongoExportFormat = "csv" | "ndjson" | "bson";
+export type MongoExportFormat = "csv" | "ndjson" | "bson" | "js";
 export type MongoExportStatus = "running" | "done" | "error" | "cancelled";
 
 export interface MongoImportIssue {
@@ -6940,7 +6953,7 @@ export interface DatabaseExportRequest {
   preserveOriginalLanguage?: boolean;
   failOnError?: boolean;
   preventOverwrite?: boolean;
-  outputCompression?: "none" | "gzip" | "nb3";
+  outputCompression?: "none" | "gzip" | "nb3" | "zipByTable";
   insertDialect?: SqlInsertDialect;
   insertMode?: "batch" | "single";
   snapshotSessionId?: string;
@@ -7304,6 +7317,64 @@ export async function resolveDamengDumpTool(binDir: string, kind: DamengDumpKind
   return invoke("resolve_dameng_dump_tool", { binDir, kind });
 }
 
+// Oracle Data Pump（agent 调 DBMS_DATAPUMP）——与达梦 dump 相同的
+// "先订阅后调用"编排：进度事件按 taskId 过滤，返回的 Promise 在第一个
+// 终态事件上落定。
+export async function startOracleDatapump(request: OracleDatapumpRequest, onProgress: (progress: OracleDatapumpProgress) => void): Promise<OracleDatapumpProgress> {
+  let unlisten: UnlistenFn | undefined;
+  let settled = false;
+  let resolveTerminal: (progress: OracleDatapumpProgress) => void = () => {};
+  let rejectTerminal: (error: unknown) => void = () => {};
+
+  const terminalProgress = new Promise<OracleDatapumpProgress>((resolve, reject) => {
+    resolveTerminal = resolve;
+    rejectTerminal = reject;
+  });
+
+  const finish = (callback: () => void) => {
+    if (settled) return;
+    settled = true;
+    unlisten?.();
+    callback();
+  };
+
+  try {
+    unlisten = await listen<OracleDatapumpProgress>("oracle-datapump-progress", (event) => {
+      if (event.payload.taskId !== request.taskId) return;
+      onProgress(event.payload);
+      if (event.payload.status === "Error") {
+        finish(() => rejectTerminal(new BackendErrorException(event.payload.error || "Oracle Data Pump task failed")));
+      } else if (event.payload.status === "Done" || event.payload.status === "Cancelled") {
+        finish(() => resolveTerminal(event.payload));
+      }
+    });
+    await invoke("start_oracle_datapump", { request });
+    return await terminalProgress;
+  } catch (error) {
+    if (!settled) {
+      settled = true;
+      unlisten?.();
+    }
+    throw error instanceof BackendErrorException ? error : new BackendErrorException(error);
+  }
+}
+
+export async function cancelOracleDatapump(taskId: string): Promise<void> {
+  await invoke("cancel_oracle_datapump", { taskId });
+}
+
+export async function listOracleDatapumpDirectories(connectionId: string, database: string | null): Promise<OracleDatapumpDirectory[]> {
+  return invoke("list_oracle_datapump_directories", { connectionId, database });
+}
+
+export async function createOracleDatapumpDirectory(connectionId: string, database: string | null, name: string, path: string): Promise<void> {
+  await invoke("create_oracle_datapump_directory", { connectionId, database, name, path });
+}
+
+export async function dropOracleDatapumpDirectory(connectionId: string, database: string | null, name: string): Promise<void> {
+  await invoke("drop_oracle_datapump_directory", { connectionId, database, name });
+}
+
 export async function exportQueryResultCsv(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], csvQuoteMode: CsvQuoteMode = "all", nullLiteral?: string, csvWithoutBom = false): Promise<void> {
   return invoke("export_query_result_csv", {
     request: {
@@ -7384,7 +7455,7 @@ export async function exportQueryResultJson(filePath: string, columns: string[],
   });
 }
 
-export async function exportQueryResultMarkdown(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], transposedMarkdown?: TransposedMarkdownLabels): Promise<void> {
+export async function exportQueryResultMarkdown(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], transposedMarkdown?: TransposedMarkdownLabels, columnComments?: MarkdownColumnComments): Promise<void> {
   return invoke("export_query_result_markdown", {
     request: {
       filePath,
@@ -7392,6 +7463,7 @@ export async function exportQueryResultMarkdown(filePath: string, columns: strin
       rows,
       transposedMarkdown,
     },
+    ...(columnComments && { columnComments }),
   });
 }
 

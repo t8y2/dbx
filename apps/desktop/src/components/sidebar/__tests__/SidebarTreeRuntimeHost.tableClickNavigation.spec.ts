@@ -21,9 +21,10 @@ const connectionStore = {
   getConfig: vi.fn(() => ({ db_type: "postgres", name: "connection" })),
 };
 const queryStore = { tabs: [] as any[], switchTab: vi.fn(), createTab: vi.fn() };
-const settings = { sidebarActivation: "single", sidebarTableClickNavigation: true, sidebarBrowseObjectsOnDatabaseActivation: false, dataTabReuseMode: "same-table", shortcuts: { openDataInNewTab: "" } };
+const settings = { sidebarActivation: "single", sidebarTableDoubleClickAction: "new-tab" as "default" | "new-tab" | "structure", sidebarBrowseObjectsOnDatabaseActivation: false, dataTabReuseMode: "same-table", shortcuts: { openDataInNewTab: "" } };
 const supersede = vi.hoisted(() => vi.fn());
 const openData = vi.fn();
+const openStructureEditor = vi.hoisted(() => vi.fn());
 
 vi.mock("@/stores/connectionStore", () => ({ CONNECTION_ATTEMPT_CANCELLED_MESSAGE: "connection attempt cancelled", useConnectionStore: () => connectionStore }));
 vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => queryStore }));
@@ -37,7 +38,7 @@ vi.mock("@/composables/useSidebarConnectionMutationRuntime", () => ({ useSidebar
 vi.mock("@/composables/useSidebarDatabaseSpecificMutationRuntime", () => ({ useSidebarDatabaseSpecificMutationRuntime: () => ({}) }));
 vi.mock("@/composables/useSidebarTableMutationRuntime", () => ({ useSidebarTableMutationRuntime: () => ({}) }));
 vi.mock("@/composables/useSidebarTreeExportRuntime", () => ({ useSidebarTreeExportRuntime: () => ({}) }));
-vi.mock("@/composables/useSidebarTreeToolRuntime", () => ({ useSidebarTreeToolRuntime: () => ({}) }));
+vi.mock("@/composables/useSidebarTreeToolRuntime", () => ({ useSidebarTreeToolRuntime: () => ({ openStructureEditor }) }));
 vi.mock("@/lib/sidebar/sidebarDataOpenCoordinator", () => ({ supersedeSidebarDataNavigation: supersede }));
 
 const apps: App[] = [];
@@ -47,7 +48,7 @@ afterEach(() => {
   queryStore.tabs = [];
   connectionStore.treeNodes = [];
   connectionStore.selectedTreeNodeId = null;
-  settings.sidebarTableClickNavigation = true;
+  settings.sidebarTableDoubleClickAction = "new-tab";
   vi.clearAllMocks();
   connectionStore.getConfig.mockReturnValue({ db_type: "postgres", name: "connection" });
 });
@@ -116,10 +117,49 @@ describe("SidebarTreeRuntimeHost table click navigation", () => {
   });
 
   it("preserves the usual click action when navigation is disabled", async () => {
-    settings.sidebarTableClickNavigation = false;
+    settings.sidebarTableDoubleClickAction = "default";
     const { host, onOpenData } = await mount(node);
     host.handleRowClick(node, 1, true);
     expect(onOpenData).toHaveBeenCalledExactlyOnceWith(node, true, "default", openData);
     expect(supersede).not.toHaveBeenCalled();
+  });
+
+  it("keeps single-click locate in structure mode", async () => {
+    settings.sidebarTableDoubleClickAction = "structure";
+    queryStore.tabs = [{ id: "match", mode: "data", connectionId: "conn", database: "app", schema: "public", title: "orders" }];
+    const { host, onOpenData } = await mount(node);
+    host.handleRowClick(node, 1, true);
+    expect(queryStore.switchTab).toHaveBeenCalledExactlyOnceWith("match");
+    expect(onOpenData).not.toHaveBeenCalled();
+  });
+
+  it("opens the structure editor on double-click in structure mode", async () => {
+    settings.sidebarTableDoubleClickAction = "structure";
+    const { host, onOpenData } = await mount(node);
+    host.handleRowDoubleClick(node, new MouseEvent("dblclick"));
+    await nextTick();
+    expect(openStructureEditor).toHaveBeenCalledOnce();
+    expect(onOpenData).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a new data tab when the connection cannot edit table structure", async () => {
+    settings.sidebarTableDoubleClickAction = "structure";
+    connectionStore.getConfig.mockReturnValue({ db_type: "hbase", name: "connection" });
+    const { host, onOpenData } = await mount(node);
+    host.handleRowDoubleClick(node, new MouseEvent("dblclick"));
+    await nextTick();
+    expect(openStructureEditor).not.toHaveBeenCalled();
+    expect(onOpenData).toHaveBeenCalledOnce();
+    expect(onOpenData.mock.calls[0]?.[2]).toBe("new-tab");
+  });
+
+  it("opens a new data tab on double-click in new-tab mode", async () => {
+    settings.sidebarTableDoubleClickAction = "new-tab";
+    const { host, onOpenData } = await mount(node);
+    host.handleRowDoubleClick(node, new MouseEvent("dblclick"));
+    await nextTick();
+    expect(onOpenData).toHaveBeenCalledOnce();
+    expect(onOpenData.mock.calls[0]?.[2]).toBe("new-tab");
+    expect(openStructureEditor).not.toHaveBeenCalled();
   });
 });

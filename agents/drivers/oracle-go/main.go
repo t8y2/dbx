@@ -155,13 +155,14 @@ FROM USER_MVIEWS mv
 const oracleListTablesOrderSQL = `ORDER BY OBJECT_NAME`
 const oracleListTablesSQL = oracleListTablesBaseSQL + "\n" + oracleListTablesOrderSQL
 const oracleListObjectsBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM ALL_TABLES t
 WHERE t.OWNER = :1
   AND t.NESTED = 'NO'
@@ -181,7 +182,8 @@ SELECT o.OBJECT_NAME,
        END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
-       i.TABLE_NAME AS PARENT_NAME
+       i.TABLE_NAME AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS
 FROM ALL_OBJECTS o
 LEFT JOIN ALL_INDEXES i
   ON o.OBJECT_TYPE = 'INDEX' AND i.OWNER = o.OWNER AND i.INDEX_NAME = o.OBJECT_NAME
@@ -192,18 +194,20 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        'SYNONYM' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM ALL_SYNONYMS s
 WHERE s.OWNER = :3
 )`
 const oracleListObjectsSessionUserBaseSQL = `
-SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME
+SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS
 FROM (
 SELECT t.TABLE_NAME AS OBJECT_NAME,
        'TABLE' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM USER_TABLES t
 WHERE t.NESTED = 'NO'
   AND NOT EXISTS (
@@ -222,7 +226,8 @@ SELECT o.OBJECT_NAME,
        END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        i.TABLE_OWNER AS PARENT_SCHEMA,
-       i.TABLE_NAME AS PARENT_NAME
+       i.TABLE_NAME AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS
 FROM USER_OBJECTS o
 LEFT JOIN USER_INDEXES i ON o.OBJECT_TYPE = 'INDEX' AND i.INDEX_NAME = o.OBJECT_NAME
 WHERE o.OBJECT_TYPE IN ('VIEW', 'MATERIALIZED VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX', 'TYPE', 'TYPE BODY')
@@ -231,7 +236,8 @@ SELECT s.SYNONYM_NAME AS OBJECT_NAME,
        'SYNONYM' AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       CAST(NULL AS VARCHAR2(8)) AS OBJECT_STATUS
 FROM USER_SYNONYMS s
 )`
 const oracleListObjectsOrderSQL = `ORDER BY CASE OBJECT_TYPE
@@ -662,6 +668,8 @@ type server struct {
 	manualConn             *sql.Conn
 	manualTx               *sql.Tx
 	legacyJob              *legacyJobSession
+	datapumpMu             sync.Mutex
+	datapumps              map[string]*datapumpEntry
 	sessions               map[string]*querySession
 	tableReadSessions      map[string]*querySession
 	nextSessionID          int64
@@ -852,7 +860,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1"},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -1099,6 +1107,7 @@ func newServer() *server {
 		sessions:          map[string]*querySession{},
 		tableReadSessions: map[string]*querySession{},
 		activeRows:        map[*sql.Rows]context.CancelFunc{},
+		datapumps:         map[string]*datapumpEntry{},
 	}
 }
 
@@ -1131,7 +1140,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1"},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -1312,6 +1321,19 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return s.finishLegacyJob(stringParam(params, "operationId"), stringParam(params, "jobId"), method == "commit_legacy_job"), false, nil
 	case "legacy_job_status":
 		return s.legacyJobStatus(stringParam(params, "operationId")), false, nil
+	case "oracle_datapump_start":
+		var request datapumpStartRequest
+		if err := decodeParams(params, &request); err != nil {
+			return nil, false, err
+		}
+		return s.startDatapump(request), false, nil
+	case "oracle_datapump_status":
+		return s.datapumpStatusResultFor(stringParam(params, "operationId")), false, nil
+	case "oracle_datapump_stop":
+		return s.stopDatapump(stringParam(params, "operationId")), false, nil
+	case "oracle_datapump_close":
+		s.closeDatapump()
+		return map[string]bool{"ok": true}, false, nil
 	case "commit_manual_transaction":
 		return map[string]bool{"ok": true}, false, s.commitManualTransaction()
 	case "rollback_manual_transaction":
@@ -1544,6 +1566,7 @@ func (s *server) disconnect() error {
 	}
 	s.closeAllQuerySessions()
 	_ = s.rollbackManualTransactionQuiet()
+	s.closeDatapump()
 	jobErr := s.closeLegacyJob()
 	s.dbmsOutput.reset()
 	s.legacyLOBFetchDeferred = false
@@ -2216,7 +2239,8 @@ SELECT o.OBJECT_NAME,
        CASE o.OBJECT_TYPE WHEN 'TYPE BODY' THEN 'TYPE_BODY' ELSE o.OBJECT_TYPE END AS OBJECT_TYPE,
        CAST(NULL AS VARCHAR2(4000)) AS COMMENTS,
        CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA,
-       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME
+       CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME,
+       o.STATUS AS OBJECT_STATUS
 FROM ALL_OBJECTS o
 WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	if constraints.Exact {
@@ -2224,7 +2248,7 @@ WHERE o.OWNER = :4 AND o.OBJECT_TYPE IN ('TYPE', 'TYPE BODY')`
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		[]any{schema, schema, schema, typeOwner},
@@ -2242,7 +2266,7 @@ func oracleListSessionUserObjectsQuery(constraints metadataListConstraints) orac
 	}
 	return oracleConstrainedMetadataListQuery(
 		baseSQL,
-		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME",
+		"OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS",
 		"OBJECT_TYPE",
 		oracleListObjectsOrderSQL,
 		nil,
@@ -2387,9 +2411,11 @@ func (s *server) listObjects(schema string, constraints metadataListConstraints)
 	var result []objectInfo
 	for rows.Next() {
 		var item objectInfo
-		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName); err != nil {
+		var status sql.NullString
+		if err := rows.Scan(&item.Name, &item.ObjectType, &item.Comment, &item.ParentSchema, &item.ParentName, &status); err != nil {
 			return nil, err
 		}
+		item.Valid = oracleObjectValidStatus(status)
 		item.Schema = schema
 		if strings.EqualFold(item.ObjectType, "TYPE") || strings.EqualFold(item.ObjectType, "TYPE_BODY") {
 			item.Schema = rawTypeOwner
@@ -3689,6 +3715,24 @@ func oracleTriggerEnabled(status sql.NullString) *bool {
 	case "DISABLED":
 		enabled := false
 		return &enabled
+	}
+	return nil
+}
+
+// oracleObjectValidStatus maps ALL_OBJECTS.STATUS to the tri-state validity the
+// object browser understands. Unknown or absent values stay nil so the UI omits
+// the badge instead of showing a false INVALID mark.
+func oracleObjectValidStatus(status sql.NullString) *bool {
+	if !status.Valid {
+		return nil
+	}
+	switch strings.ToUpper(strings.TrimSpace(status.String)) {
+	case "VALID":
+		valid := true
+		return &valid
+	case "INVALID":
+		invalid := false
+		return &invalid
 	}
 	return nil
 }

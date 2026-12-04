@@ -1,19 +1,16 @@
 import { uuid } from "@/lib/common/utils";
-import { isBooleanType, isNumericType, unwrapOuterParentheses } from "@/lib/dataGrid/dataGridColumnFilter";
+import { filterModeNeedsValue, formatFilterRawValue, isBooleanType, isNumericType, unwrapOuterParentheses } from "@/lib/dataGrid/dataGridColumnFilter";
 import type { DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import type { DatabaseType } from "@/types/database";
 
 export interface ParseDataGridWhereConditionOptions {
   createId?: () => string;
-  /** Dialect of the grid being filtered — kept for shape decisions that are
-   * dialect-specific; LIKE templates are same-dialect by construction, so no
-   * dialect currently rejects a shape on its own. */
+  /** Dialect of the grid being filtered, used for type and pattern decisions. */
   databaseType?: DatabaseType;
   /** Declared types for `columns`, same order (drivers report them as
-   * `ResultSet.column_types`). LIKE needs a text-family column: on other or
-   * unknown types the handwritten LIKE relies on dialect implicit casts and
-   * the rebuilt rule would not round-trip (#15448 review). */
+   * `ResultSet.column_types`). LIKE templates require a text-family column
+   * or a known MySQL integer column with the original column reference. */
   columnTypes?: readonly (string | undefined)[];
 }
 
@@ -56,12 +53,13 @@ const COMPARISON_MODES: Record<string, DataGridContextFilterMode> = {
   "<=": "less-than-or-equal",
 };
 
-function splitTopLevelConjunctions(where: string): Array<{ joiner: "AND" | "OR"; text: string }> {
+function splitTopLevelConjunctions(where: string, allowBetween = false): Array<{ joiner: "AND" | "OR"; text: string }> {
   const fragments: Array<{ joiner: "AND" | "OR"; text: string }> = [];
   let current = "";
   let joiner: "AND" | "OR" | null = null;
   let quote: string | null = null;
   let depth = 0;
+  let waitingForRangeAnd = false;
   for (let index = 0; index < where.length; index += 1) {
     const ch = where[index]!;
     if (quote) {
@@ -82,10 +80,17 @@ function splitTopLevelConjunctions(where: string): Array<{ joiner: "AND" | "OR";
     if (ch === "(") depth += 1;
     if (ch === ")" && --depth < 0) return [];
     const afterIdentifier = index > 0 && /[\p{L}\p{N}_$]/u.test(where[index - 1]!);
-    const conjunction = depth === 0 && !afterIdentifier && /^(AND|OR)(?![\p{L}\p{N}_$])/iu.exec(where.slice(index));
+    const keyword = depth === 0 && !afterIdentifier && /^(BETWEEN|AND|OR)(?![\p{L}\p{N}_$])/iu.exec(where.slice(index))?.[1]?.toUpperCase();
+    if (allowBetween && (keyword === "BETWEEN" || (waitingForRangeAnd && keyword === "AND"))) {
+      waitingForRangeAnd = keyword === "BETWEEN";
+      current += where.slice(index, index + keyword.length);
+      index += keyword.length - 1;
+      continue;
+    }
+    const conjunction = keyword === "AND" || keyword === "OR";
     if (conjunction) {
-      const nextJoiner = conjunction[1]!.toUpperCase() as "AND" | "OR";
-      if (!current.trim() || (joiner && joiner !== nextJoiner)) return [];
+      const nextJoiner = keyword;
+      if (waitingForRangeAnd || !current.trim() || (joiner && joiner !== nextJoiner)) return [];
       fragments.push({ joiner: joiner ?? "AND", text: current.trim() });
       current = "";
       joiner = nextJoiner;
@@ -94,7 +99,7 @@ function splitTopLevelConjunctions(where: string): Array<{ joiner: "AND" | "OR";
     }
     current += ch;
   }
-  if (quote || depth !== 0) return [];
+  if (quote || depth !== 0 || waitingForRangeAnd) return [];
   fragments.push({ joiner: joiner ?? "AND", text: current.trim() });
   return fragments;
 }
@@ -114,7 +119,8 @@ function sameColumn(candidate: string, columns: readonly string[]): string | nul
   // (PG `"Name"`, MySQL `` `Name` ``, SQL Server `[Name]`): require an exact
   // column match and never fold to a differently-cased sibling (#15448 review).
   if (trimmed.length > 1 && ((trimmed.startsWith("`") && trimmed.endsWith("`")) || (trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("[") && trimmed.endsWith("]")))) {
-    const exact = trimmed.slice(1, -1);
+    const closingQuote = trimmed[trimmed.length - 1]!;
+    const exact = trimmed.slice(1, -1).replaceAll(closingQuote.repeat(2), closingQuote);
     return columns.some((column) => column === exact) ? exact : null;
   }
   const normalized = trimmed.toLowerCase();
@@ -127,23 +133,39 @@ function sameColumn(candidate: string, columns: readonly string[]): string | nul
 // Backslash escapes depend on the dialect and session settings. Accept only
 // one standard SQL string token, with doubled single quotes as its sole escape.
 function isSingleQuotedLiteral(value: string): boolean {
-  return /^'(?:[^'\\]|'')*'$/.test(value);
+  return /^'(?:[^'\\\r\n]|'')*'$/.test(value);
 }
 
-/** The structured filter only reproduces patterns with edge `%` wildcards. */
-function parseLikeLiteral(value: string): { mode: DataGridContextFilterMode; pattern: string } | null {
+/** The structured filter adds its own edge wildcards and escapes the body. */
+function parseLikeLiteral(value: string, tildeEscape: boolean): { mode: DataGridContextFilterMode; pattern: string } | null {
   if (!isSingleQuotedLiteral(value)) return null;
   const literal = value.slice(1, -1);
-  const startsWithWildcard = literal.startsWith("%");
-  const endsWithWildcard = literal.endsWith("%");
-  if (!startsWithWildcard && !endsWithWildcard) return null;
+  const match = tildeEscape ? /^(%?)((?:[^%'_~]|''|~[%_~])+)(%?)$/.exec(literal) : /^(%?)((?:[^%'_]|'')+)(%?)$/.exec(literal);
+  if (!match) return null;
+  const [, leadingWildcard, body, trailingWildcard] = match;
+  if (!leadingWildcard && !trailingWildcard) return null;
 
-  const pattern = literal.slice(startsWithWildcard ? 1 : 0, endsWithWildcard ? -1 : undefined);
+  const pattern = (tildeEscape ? body!.replace(/~([%_~])/g, "$1") : body!).replaceAll("''", "'");
   // Rule values are trimmed and unquoted before the backend restores the wildcards.
-  if (!pattern || pattern.trim() !== pattern || /['_%]/.test(pattern) || (pattern.startsWith('"') && pattern.endsWith('"'))) return null;
+  if (pattern.trim() !== pattern || (pattern.startsWith('"') && pattern.endsWith('"'))) return null;
 
-  const mode = startsWithWildcard && endsWithWildcard ? "like" : startsWithWildcard ? "ends-with" : "begins-with";
-  return { mode, pattern };
+  const mode = leadingWildcard && trailingWildcard ? "like" : leadingWildcard ? "ends-with" : "begins-with";
+  return { mode, pattern: formatFilterRawValue(pattern) };
+}
+
+function isMysqlIntegerType(columnType: string | undefined): boolean {
+  return /^(?:tinyint|smallint|mediumint|int(?:eger)?|bigint)\b/i.test(columnType?.trim() ?? "");
+}
+
+/** MySQL accepts integer operands in LIKE and compares their string forms. */
+function parseMysqlLikePattern(value: string, columnType: string | undefined): string | null {
+  const quoted = isSingleQuotedLiteral(value);
+  if (quoted) {
+    const pattern = value.slice(1, -1).replaceAll("''", "'");
+    return pattern.trim() && (isTextLikeColumnType(columnType) || isMysqlIntegerType(columnType)) ? pattern : null;
+  }
+  if (isMysqlIntegerType(columnType) && /^(?:0|-?[1-9]\d{0,18})$/.test(value) && Number.isSafeInteger(Number(value))) return value;
+  return null;
 }
 
 /** The structured modes whose SQL template negates the matching LIKE shape. */
@@ -197,48 +219,93 @@ function canRebuildLiteral(value: string, column: string, columns: readonly stri
   return !isNumericType(type) && !isBooleanType(type, options.databaseType);
 }
 
-function parseFragment(fragment: string, columns: readonly string[], options: ParseDataGridWhereConditionOptions): ParsedFragment | null {
-  const text = fragment.trim();
-  if (!text) return null;
+// Separate the identifier before reading the operator. A quoted name can contain
+// spaces, operator keywords, or the same quote escaped by doubling it.
+const COLUMN_PREDICATE = /^(`(?:[^`]|``)+`|"(?:[^"]|"")+"|\[(?:[^\]]|\]\])+\]|[\p{L}_$][\p{L}\p{N}_$]*)([\s\S]+)$/u;
 
-  // The NOT must be its own keyword between IS and NULL: matching it anywhere
-  // in the fragment turned `notice IS NULL` into IS NOT NULL (#15448 review).
-  const nullMatch = /^(\S+)\s+IS(\s+NOT)?\s+NULL$/i.exec(text);
-  if (nullMatch) {
-    const column = sameColumn(nullMatch[1]!, columns);
-    if (!column) return null;
-    return { column, mode: nullMatch[2] ? "is-not-null" : "is-null", value: "", conjunction: "AND" };
+function parseFragment(fragment: string, columns: readonly string[], options: ParseDataGridWhereConditionOptions): ParsedFragment | null {
+  const match = COLUMN_PREDICATE.exec(fragment);
+  if (!match) return null;
+  const identifier = match[1]!;
+  // Without the session SQL mode, a MySQL double-quoted token may be a string.
+  if (options.databaseType === "mysql" && (identifier.startsWith('"') || identifier.startsWith("["))) return null;
+  const column = sameColumn(identifier, columns);
+  if (!column) return null;
+  const predicate = match[2]!.trimStart();
+
+  const likeMatch = /^(NOT\s+)?LIKE\s+(.+)$/is.exec(predicate);
+  if (likeMatch) {
+    const operand = likeMatch[2]!.trim();
+    const mysql = options.databaseType === "mysql";
+    const columnType = options.columnTypes?.[columns.indexOf(column)];
+    // This is the escape clause emitted by the MySQL rule builder. Other
+    // explicit escape characters stay in the manual predicate.
+    const escape = mysql ? /^(.+)\s+ESCAPE\s+'~'$/is.exec(operand) : null;
+    const literal = escape ? escape[1]!.trimEnd() : operand;
+    const negative = Boolean(likeMatch[1]);
+    const supportsTemplate = columnUsesTextFamily(column, columns, options.columnTypes) || (mysql && isMysqlIntegerType(columnType));
+    const like = supportsTemplate && (mysql || !literal.slice(1, -1).includes("'")) ? parseLikeLiteral(literal, Boolean(escape)) : null;
+    if (like) {
+      // Negation keeps the pattern's shape, e.g. NOT LIKE 'abc%' only excludes prefixes.
+      const mode = negative ? NEGATED_LIKE_MODES[like.mode] : like.mode;
+      return mode ? { column, mode, value: like.pattern, conjunction: "AND" } : null;
+    }
+    // Exact-pattern rules emit no ESCAPE clause. The canonical clause can
+    // be omitted when the quoted pattern contains no tilde to interpret.
+    if (!mysql || (escape && (!isSingleQuotedLiteral(literal) || literal.includes("~")))) return null;
+    const pattern = parseMysqlLikePattern(literal, columnType);
+    return pattern === null ? null : { column, mode: negative ? "not-like-pattern" : "like-pattern", value: pattern, conjunction: "AND" };
   }
 
-  // IN / NOT IN with a literal list.
-  const inMatch = /^(\S+)\s+(NOT\s+)?IN\s*\((.*)\)$/i.exec(text);
+  const nullMatch = /^IS(\s+NOT)?\s+NULL$/i.exec(predicate);
+  if (nullMatch) return { column, mode: nullMatch[1] ? "is-not-null" : "is-null", value: "", conjunction: "AND" };
+
+  const inMatch = /^(NOT\s+)?IN\s*\((.*)\)$/is.exec(predicate);
   if (inMatch) {
-    const column = sameColumn(inMatch[1]!, columns);
-    if (!column) return null;
-    const rawValue = inMatch[3]!.trim();
-    if (!rawValue) return null;
+    const rawValue = inMatch[2]!.trim();
     const items = splitInListItems(rawValue);
     if (!items?.length || !items.every((item) => canRebuildLiteral(item, column, columns, options))) return null;
-    return { column, mode: inMatch[2] ? "not-in" : "in", value: rawValue, conjunction: "AND" };
+    // The compact editor uses a single-line input. Normalize separators only.
+    return { column, mode: inMatch[1] ? "not-in" : "in", value: items.join(", "), conjunction: "AND" };
   }
 
-  // Keep the literal spelling for the rule builder. Expressions stay in the manual WHERE.
-  const comparison = /^(\S+?)\s*(=|!=|<>|>=|<=|>|<)\s*(.+)$/i.exec(text);
+  if (options.databaseType === "mysql") {
+    // The first bound is a literal, so AND inside a quoted value is not a delimiter.
+    const range = /^(NOT\s+)?BETWEEN\s+('(?:[^'\\\r\n]|'')*'|\S+)\s+AND\s+(.+)$/is.exec(predicate);
+    if (range) {
+      const [, not, value, endValue] = range;
+      if (!canRebuildLiteral(value!, column, columns, options) || !canRebuildLiteral(endValue!, column, columns, options)) return null;
+      return { column, mode: not ? "not-between" : "between", value: value!, endValue: endValue!, conjunction: "AND" };
+    }
+  }
+
+  // Only literals survive rebuilding. Keep expressions and column comparisons in WHERE.
+  const comparison = /^(=|!=|<>|>=|<=|>|<)\s*(.+)$/is.exec(predicate);
   if (!comparison) return null;
-  const column = sameColumn(comparison[1]!, columns);
-  if (!column) return null;
-  const mode = COMPARISON_MODES[comparison[2]!.toUpperCase()];
-  if (!mode) return null;
-  const value = comparison[3]!.trim();
-  if (!value || /^(AND|OR)$/i.test(value)) return null;
-  // `= NULL` in SQL is never true; the meaningful form is IS NULL. Conservative
-  // import rejects the literal so it is not silently turned into `= 'NULL'`.
-  if (/^null$/i.test(value) && !value.startsWith("'")) return null;
-  // Only quoted strings and numeric literals survive the rebuild unchanged; a
-  // bare identifier would turn a column-to-column comparison into a constant
-  // comparison and change the result set (#15448 review).
-  if (!canRebuildLiteral(value, column, columns, options)) return null;
+  const mode = COMPARISON_MODES[comparison[1]!];
+  const value = comparison[2]!.trim();
+  if (!mode || !canRebuildLiteral(value, column, columns, options)) return null;
   return { column, mode, value, conjunction: "AND" };
+}
+
+type FilterFragment = ReturnType<typeof splitTopLevelConjunctions>[number];
+
+/** Recognize MySQL's compound SQL for a single blank or membership rule. */
+function parseMysqlCompoundRule(fragments: FilterFragment[], columns: readonly string[], options: ParseDataGridWhereConditionOptions): ParsedFragment | null {
+  if (options.databaseType !== "mysql" || fragments.length !== 2) return null;
+  const first = parseFragment(unwrapFilterExpression(fragments[0]!.text), columns, options);
+  const second = parseFragment(unwrapFilterExpression(fragments[1]!.text), columns, options);
+  if (!first || !second || first.column !== second.column) return null;
+  const joiner = fragments[1]!.joiner;
+  const blank = joiner === "OR" && first.mode === "is-null";
+  const nonblank = joiner === "AND" && first.mode === "is-not-null";
+  if (blank && second.mode === "in") return { ...second, value: `NULL, ${second.value}` };
+  if (nonblank && second.mode === "not-in") return second;
+  if (second.value === "''" && isTextLikeColumnType(options.columnTypes?.[columns.indexOf(first.column)])) {
+    if (blank && second.mode === "equals") return { ...first, mode: "is-blank" };
+    if (nonblank && second.mode === "not-equals") return { ...first, mode: "is-not-blank" };
+  }
+  return null;
 }
 
 /** 把「选中列名」映射到驱动上报的逐列声明类型（按结果列索引对齐），
@@ -260,36 +327,18 @@ export function parseDataGridWhereCondition(where: string, columns: readonly str
     .trim();
   if (!trimmed || !columns.length) return null;
 
-  const fragments = splitTopLevelConjunctions(unwrapFilterExpression(trimmed));
+  const mysql = options.databaseType === "mysql";
+  const fragments = splitTopLevelConjunctions(unwrapFilterExpression(trimmed), mysql);
   if (!fragments.length) return null;
+
+  const compound = parseMysqlCompoundRule(fragments, columns, options);
+  if (compound) return [{ id: createId(), columnName: compound.column, mode: compound.mode, rawValue: compound.value, rawEndValue: "", conjunction: "AND" }];
 
   const rules: DataGridStructuredFilterRule[] = [];
   for (let index = 0; index < fragments.length; index += 1) {
     const { joiner, text: fragment } = fragments[index]!;
-    const text = unwrapFilterExpression(fragment);
-    const likeMatch = /^(.+?)\s+(NOT\s+LIKE|LIKE)\s+(.+)$/i.exec(text);
-    let parsed: ParsedFragment | null = null;
-    if (likeMatch) {
-      const column = sameColumn(likeMatch[1]!, columns);
-      const literal = likeMatch[3]!.trim();
-      const negative = /NOT/i.test(likeMatch[2]!);
-      if (!column || !literal) return null;
-      // LIKE only round-trips where the column's declared type is textual:
-      // other types go through dialect implicit casts that the rebuilt rule
-      // reproduces only by accident (#15448 review). No type information at
-      // all keeps the previous behaviour.
-      if (!columnUsesTextFamily(column, columns, options.columnTypes)) return null;
-      const like = parseLikeLiteral(literal);
-      if (!like) return null;
-      // Negation must keep the pattern's shape: `NOT LIKE 'abc%'` is
-      // not-begins-with, not the contains-shaped `not-like` — collapsing them
-      // silently widened what rows get excluded (#15448 review). A pattern
-      // with no edge wildcard never maps losslessly and is rejected upstream.
-      const mode = negative ? NEGATED_LIKE_MODES[like.mode] : like.mode;
-      if (!mode) return null;
-      parsed = { column, mode, value: like.pattern, conjunction: "AND" };
-    }
-    if (!parsed) parsed = parseFragment(text, columns, options);
+    const unwrapped = unwrapFilterExpression(fragment);
+    const parsed = parseFragment(unwrapped, columns, options) ?? (mysql && unwrapped !== fragment ? parseMysqlCompoundRule(splitTopLevelConjunctions(unwrapped, true), columns, options) : null);
     if (!parsed) return null;
     rules.push({
       id: createId(),
@@ -300,5 +349,5 @@ export function parseDataGridWhereCondition(where: string, columns: readonly str
       conjunction: index === 0 ? "AND" : joiner,
     });
   }
-  return rules.every((rule) => rule.columnName && (rule.mode === "is-null" || rule.mode === "is-not-null" || rule.rawValue.trim())) ? rules : null;
+  return rules.every((rule) => rule.columnName && (!filterModeNeedsValue(rule.mode) || rule.rawValue.trim())) ? rules : null;
 }

@@ -244,11 +244,20 @@ export interface OracleTriggerStructureOperation {
   enabled?: boolean;
 }
 
-/** Explicit partition maintenance operations (PostgreSQL only). */
-export type TablePartitionOperationKind = "create" | "attach" | "detach" | "drop";
+/** Explicit partition maintenance operations. */
+export type TablePartitionOperationKind = "create" | "attach" | "detach" | "drop" | "truncate" | "coalesce";
+
+/** MySQL / GoldenDB table partitioning method. */
+export type MySqlPartitionMethod = "hash" | "key" | "range" | "range_columns" | "list" | "list_columns";
+
+/** One inline partition definition for MySQL / GoldenDB RANGE or LIST table creation. */
+export interface MySqlInitialPartitionDraft {
+  name: string;
+  boundExpression: string;
+}
 
 /** Partition bound as entered in the UI; values are SQL literal text. */
-export type TablePartitionBoundDraft = { kind: "range"; from: string[]; to: string[] } | { kind: "list"; values: string[] } | { kind: "hash"; modulus: number; remainder: number } | { kind: "default" };
+export type TablePartitionBoundDraft = { kind: "range"; from: string[]; to: string[] } | { kind: "lessThan"; value: string } | { kind: "list"; values: string[] } | { kind: "hash"; modulus: number; remainder: number } | { kind: "default" };
 
 export interface TablePartitionOperation {
   id: string;
@@ -260,10 +269,12 @@ export interface TablePartitionOperation {
   /** Schema of the partition relation; empty falls back to the parent's schema. */
   schema: string;
   name: string;
-  /** Required for `create`/`attach`; must be absent for `detach`/`drop`. */
+  /** Required for `create`/`attach`; must be absent for `detach`/`drop`/`truncate`/`coalesce`. */
   bound?: TablePartitionBoundDraft;
   /** Emit `DETACH PARTITION ... CONCURRENTLY` (PostgreSQL 14+). */
   concurrently: boolean;
+  /** Partition count for MySQL/GoldenDB `ADD PARTITION PARTITIONS N` or `COALESCE PARTITION N`. */
+  count?: number;
 }
 
 export interface TablePartitionSqlOptions {
@@ -279,6 +290,9 @@ export interface TablePartitionDefinition {
   kind: "range" | "list" | "hash";
   columns: string[];
   expression: string;
+  mysqlMethod?: MySqlPartitionMethod;
+  partitionCount?: number;
+  initialPartitions?: MySqlInitialPartitionDraft[];
 }
 
 export interface BuildCreatePartitionedTableSqlOptions {

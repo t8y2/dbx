@@ -188,13 +188,22 @@ fn write_table_text_rows<W: Write>(
     file.write_all(buffer.as_bytes()).map_err(|error| format!("Failed to write export rows: {error}"))
 }
 
-fn export_column_types(request: &TableExportRequest) -> Vec<String> {
-    request
-        .column_types
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|column_type| column_type.clone().unwrap_or_default())
+fn export_column_types(request: &TableExportRequest, resolved_types: &[Option<String>]) -> Vec<String> {
+    let requested = request.column_types.as_deref().unwrap_or_default();
+    (0..requested.len().max(resolved_types.len()))
+        .map(|index| {
+            let kind = requested.get(index).and_then(Option::as_deref).unwrap_or_default();
+            // Sidebar exports can rely on schema metadata instead of supplying types.
+            if kind.is_empty()
+                && resolved_types
+                    .get(index)
+                    .and_then(Option::as_deref)
+                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("bytea"))
+            {
+                return "bytea".to_string();
+            }
+            kind.to_string()
+        })
         .collect()
 }
 
@@ -1301,7 +1310,7 @@ async fn try_export_native_table_stream(
             result
         }
         "xlsx" => {
-            let xlsx_column_types = export_column_types(request);
+            let xlsx_column_types = export_column_types(request, column_types);
             let column_comments: Vec<Option<String>> = request.column_comments.clone().unwrap_or_default();
             let xlsx_file =
                 std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
@@ -2143,7 +2152,7 @@ async fn export_table_data_core_inner(
             }
         }
         "xlsx" => {
-            let xlsx_column_types = export_column_types(request);
+            let xlsx_column_types = export_column_types(request, &column_types);
             let column_comments: Vec<Option<String>> = request.column_comments.clone().unwrap_or_default();
             // Create a dedicated file handle for the streaming XLSX writer
             // instead of cloning the outer BufWriter's handle.  This avoids

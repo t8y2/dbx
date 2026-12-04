@@ -2,9 +2,12 @@
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCcw, Loader2, Search, ChevronDown, ChevronRight, Clock, Info, HardDrive, Activity, Target, Database, Users, Terminal, AlertCircle } from "@lucide/vue";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
+import { serverIdentityLabel } from "@/lib/connection/connectionPresentation";
 import * as api from "@/lib/backend/api";
 import type { RedisNodeEndpoint, RedisCommandResult } from "@/lib/backend/api";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -72,6 +75,12 @@ const infoSectionI18nKeys: Record<string, string> = {
   Errorstats: "redis.dashboard.sections.errorstats",
   Latencystats: "redis.dashboard.sections.latencystats",
   Cluster: "redis.dashboard.sections.cluster",
+  // Valkey 9.2 additionally reports Throttling, Cluster Info and Scripting
+  // Engines sections. Older servers (Valkey 8, Redis) simply lack the headers,
+  // and parseInfoText only renders sections present in the INFO payload.
+  Throttling: "redis.dashboard.sections.throttling",
+  "Cluster Info": "redis.dashboard.sections.clusterInfo",
+  "Scripting Engines": "redis.dashboard.sections.scriptingEngines",
   Keyspace: "redis.dashboard.sections.keyspace",
 };
 
@@ -80,8 +89,11 @@ let refreshTimer: ReturnType<typeof setInterval> | null = null;
 // ---------------------------------------------------------------------------
 // Connection mode
 // ---------------------------------------------------------------------------
+const connection = computed(() => connectionStore.getConfig(props.connectionId));
+const connectionName = computed(() => connection.value?.name ?? "");
+
 const connectionMode = computed(() => {
-  return connectionStore.getConfig(props.connectionId)?.redis_connection_mode;
+  return connection.value?.redis_connection_mode;
 });
 
 const isClusterMode = computed(() => connectionMode.value === "cluster");
@@ -248,6 +260,22 @@ const connectedClients = computed(() => {
 });
 
 // ---------------------------------------------------------------------------
+// Server identity
+// ---------------------------------------------------------------------------
+// INFO's `valkey_version` field identifies Valkey 8+ servers. Saved connection
+// metadata and the configured valkey profile cover servers that do not
+// advertise the field (Valkey 7.2) and INFO-denied ACL setups.
+const serverIdentity = computed(() => {
+  const infoValkeyVersion = findValue("Server", "valkey_version")?.trim();
+  const infoRedisVersion = findValue("Server", "redis_version")?.trim();
+  const databaseInfo = connection.value?.database_info;
+  const isValkey = !!infoValkeyVersion || databaseInfo?.productName === "Valkey" || connection.value?.driver_profile === "valkey";
+  const version = infoValkeyVersion || infoRedisVersion || databaseInfo?.productVersion?.trim() || "";
+  const name = isValkey ? "Valkey" : "Redis";
+  return { iconType: isValkey ? "valkey" : "redis", label: serverIdentityLabel(name, version) };
+});
+
+// ---------------------------------------------------------------------------
 // Search / filter
 // ---------------------------------------------------------------------------
 const filteredSections = computed(() => {
@@ -361,24 +389,23 @@ function copyEntryValue(entry: InfoEntry) {
 
 <template>
   <div class="h-full flex flex-col bg-background">
-    <!-- Header toolbar -->
-    <div class="shrink-0 border-b bg-muted/20 px-4 py-2">
-      <!-- Top row: node selector (cluster only) + refresh controls -->
-      <div class="flex items-center justify-between gap-2">
-        <div class="flex items-center gap-2 min-w-0">
-          <div v-if="showNodeSelector && nodeOptions.length > 0" class="flex items-center gap-2">
-            <span class="text-xs text-muted-foreground whitespace-nowrap">{{ t("redis.dashboard.node") }}:</span>
-            <Select v-model="selectedNodeIndex" @update:model-value="fetchInfo">
-              <SelectTrigger class="h-7 w-auto min-w-[140px] text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="(node, i) in nodeOptions" :key="i" :value="String(i)" class="text-xs">
-                  {{ node }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+    <!-- Header toolbar: server identity on the left, node selector and refresh controls on the right -->
+    <div class="flex h-11 shrink-0 items-center gap-2 border-b bg-muted/20 px-3">
+      <DatabaseIcon :db-type="serverIdentity.iconType" class="h-4 w-4 shrink-0" />
+      <Badge v-if="connectionName" variant="outline" class="h-5 max-w-48 truncate rounded-md px-1.5 text-[11px]" :title="connectionName">{{ connectionName }}</Badge>
+      <Badge v-if="serverIdentity.label" variant="secondary" class="h-5 max-w-64 truncate rounded-md px-1.5 text-[11px]" :title="serverIdentity.label">{{ serverIdentity.label }}</Badge>
+      <div class="ml-auto flex items-center gap-2">
+        <div v-if="showNodeSelector && nodeOptions.length > 0" class="flex items-center gap-2">
+          <Select v-model="selectedNodeIndex" @update:model-value="fetchInfo">
+            <SelectTrigger class="h-7 w-auto min-w-[140px] text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem v-for="(node, i) in nodeOptions" :key="i" :value="String(i)" class="text-xs">
+                {{ node }}
+              </SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <div class="flex items-center gap-2 shrink-0">
           <!-- Auto-refresh select -->

@@ -80,6 +80,9 @@ define_registry![
     list_extensions,
     list_available_extensions,
     list_event_triggers,
+    list_foreign_data_wrappers,
+    list_foreign_servers,
+    list_user_mappings,
 ];
 
 pub fn handles(command: &str) -> bool {
@@ -105,7 +108,7 @@ mod tests {
 
     #[test]
     fn handles_only_schema_commands_including_native_jobs() {
-        assert_eq!(COMMANDS.len(), 69);
+        assert_eq!(COMMANDS.len(), 72);
         assert!(handles("list_databases"));
         assert!(handles("list_table_children"));
         assert!(handles("load_schema_diff_routines"));
@@ -132,6 +135,9 @@ mod tests {
         ] {
             assert!(handles(command), "{command}");
         }
+        assert!(handles("list_foreign_data_wrappers"));
+        assert!(handles("list_foreign_servers"));
+        assert!(handles("list_user_mappings"));
         assert!(!handles("prepare_schema_diff"));
         assert!(!handles("load_connections"));
     }

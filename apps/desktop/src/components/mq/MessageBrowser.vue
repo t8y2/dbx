@@ -2,6 +2,9 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Copy } from "@lucide/vue";
+import { useEventListener } from "@vueuse/core";
+import { isModRShortcut } from "@/lib/editor/keyboardShortcuts";
+import { formatShortcutDisplay, formatShortcutTooltip, isMacShortcutPlatform } from "@/lib/editor/shortcutDisplay";
 import type { MqSystemKind, PeekedMessage, PeekMessagesOptions, TopicRef } from "@/types/mq";
 import { mqPeekMessages } from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
@@ -13,6 +16,7 @@ import { formatMqMessagePayload } from "@/lib/mq/thriftBinary";
 import { useToast } from "@/composables/useToast";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import KafkaMessageResults from "./KafkaMessageResults.vue";
 import MqSearchInput from "@/components/mq/shared/MqSearchInput.vue";
 
 type MessageBrowserAppearance = "form" | "monitoring";
@@ -23,6 +27,7 @@ interface Props {
   mqSystemKind?: MqSystemKind;
   /** Flatten chrome when embedded in MonitoringPanel so it is not a second nested card. */
   appearance?: MessageBrowserAppearance;
+  kafkaTable?: boolean;
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -31,7 +36,12 @@ const props = withDefaults(defineProps<Props>(), {
 const { t } = useI18n();
 const { toast } = useToast();
 
+const browserRef = ref<HTMLElement>();
 const loading = ref(false);
+const loaded = ref(false);
+const loadShortcut = "Mod+R";
+const loadShortcutDisplay = formatShortcutDisplay(loadShortcut);
+const loadAriaShortcut = isMacShortcutPlatform(globalThis.navigator?.platform ?? "") ? "Meta+R" : "Control+R";
 const error = ref<string>();
 const messages = ref<PeekedMessage[]>([]);
 const incomplete = ref(false);
@@ -131,6 +141,7 @@ async function loadMessages() {
     const result = await mqPeekMessages(props.connectionId, topic, peekGroupName(), resultLimit, options);
     if (requestVersion === messageRequestVersion) {
       const browseResult = Array.isArray(result) ? { messages: result, incomplete: false } : result;
+      loaded.value = true;
       messages.value = browseResult.messages;
       incomplete.value = browseResult.incomplete;
     }
@@ -149,9 +160,31 @@ function invalidateMessageRequest() {
   messageRequestVersion += 1;
   loading.value = false;
   error.value = undefined;
+  loaded.value = false;
   messages.value = [];
   incomplete.value = false;
 }
+
+useEventListener(
+  () => (props.kafkaTable && props.topic ? document : undefined),
+  "keydown",
+  (event: KeyboardEvent) => {
+    if (event.defaultPrevented || !isModRShortcut(event)) return;
+    const browser = browserRef.value;
+    const target = event.target;
+    if (!browser || !(target instanceof Element) || target.closest('[role="dialog"], [role="alertdialog"], [role="listbox"]')) return;
+    const insideBrowser = browser.contains(target);
+    if (isMonitoring.value && !insideBrowser) return;
+    const adminConsole = browser.closest(".mq-admin-console");
+    const bodyFocused = (target === document.body || target === document.documentElement) && browser.getClientRects().length > 0;
+    if (!insideBrowser && !bodyFocused) {
+      if (!adminConsole?.contains(target) || target.closest("input, textarea, select, [contenteditable]")) return;
+    }
+    // Handle the active message pane before the window-level browser reload shortcut.
+    event.preventDefault();
+    if (!event.repeat) void loadMessages();
+  },
+);
 
 function messagePayload(message: PeekedMessage): string {
   const enabled = decodePayload.value;
@@ -192,7 +225,11 @@ watch([() => props.connectionId, () => props.mqSystemKind], () => {
 });
 
 watch(
-  () => JSON.stringify(props.topic ?? null),
+  () => {
+    const topic = props.topic;
+    // Listing Kafka topics may fill in partitioned metadata after the user has already queried that topic.
+    return JSON.stringify(props.kafkaTable && topic ? [topic.tenant, topic.namespace, topic.topic] : (topic ?? null));
+  },
   () => {
     partition.value = "";
     offset.value = "";
@@ -208,8 +245,8 @@ watch(kafkaStartPosition, () => {
 </script>
 
 <template>
-  <section v-if="topic" class="message-browser" :class="{ 'is-monitoring': isMonitoring }" data-testid="message-browser">
-    <div class="message-browser-header">
+  <section v-if="topic" ref="browserRef" class="message-browser" :class="{ 'is-monitoring': isMonitoring, 'is-kafka-table': kafkaTable }" data-testid="message-browser">
+    <div v-if="!kafkaTable" class="message-browser-header">
       <h4>{{ t("mqMessages.messageList") }}</h4>
       <button type="button" class="btn-sm" :disabled="loading" @click="loadMessages">
         {{ loading ? t("mqMessages.loading") : t("mqMessages.loadMessages") }}
@@ -235,57 +272,72 @@ watch(kafkaStartPosition, () => {
       {{ t("mqMessages.peekIncomplete") }}
     </p>
 
-    <div class="peek-controls">
-      <label>
-        <span>{{ t("mqMessages.count") }}</span>
-        <input v-model.number="count" data-testid="peek-count" type="number" min="1" max="100" :disabled="loading" />
-      </label>
-      <label class="peek-checkbox-control">
-        <input v-model="decodePayload" data-testid="rabbitmq-decode-payload" type="checkbox" />
-        <span>{{ t("mqMessages.decodePayload") }}</span>
-      </label>
-      <label v-if="isKafka && !isMonitoring">
-        <span>{{ t("mqMessages.startPosition") }}</span>
-        <Select v-model="kafkaStartPosition" :disabled="loading">
-          <SelectTrigger data-testid="kafka-peek-start-position" class="message-browser-start-position">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent position="popper" class="message-browser-start-position-content">
-            <SelectItem value="latest">{{ t("mqMessages.kafkaLatest") }}</SelectItem>
-            <SelectItem value="earliest">{{ t("mqMessages.kafkaEarliest") }}</SelectItem>
-            <SelectItem value="offset">{{ t("mqMessages.kafkaOffset") }}</SelectItem>
-            <SelectItem value="timestamp">{{ t("mqMessages.kafkaTimestamp") }}</SelectItem>
-          </SelectContent>
-        </Select>
-      </label>
-      <label v-if="isKafka && isKafkaTimestampMode && !isMonitoring">
-        <span>{{ t("mqMessages.startTimestamp") }}</span>
-        <input v-model="kafkaStartTimestamp" data-testid="kafka-peek-start-timestamp" type="datetime-local" step="1" :disabled="loading" />
-      </label>
-      <label v-if="isKafka && isKafkaTimestampMode && !isMonitoring">
-        <span>{{ t("mqMessages.endTimestamp") }}</span>
-        <input v-model="kafkaEndTimestamp" data-testid="kafka-peek-end-timestamp" type="datetime-local" step="1" :disabled="loading" />
-      </label>
-      <label v-if="isKafka">
-        <span>{{ t("mqMessages.timeOrder") }}</span>
-        <Select v-model="kafkaMessageDisplayOrder">
-          <SelectTrigger data-testid="kafka-message-display-order" class="message-browser-start-position">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent position="popper" class="message-browser-start-position-content">
-            <SelectItem value="newest">{{ t("mqMessages.newestFirst") }}</SelectItem>
-            <SelectItem value="oldest">{{ t("mqMessages.oldestFirst") }}</SelectItem>
-          </SelectContent>
-        </Select>
-      </label>
-      <label v-if="isKafka">
-        <span>{{ t("mqMessages.partition") }}</span>
-        <input v-model="partition" data-testid="kafka-peek-partition" type="number" min="0" :placeholder="t('mqMessages.partitionPlaceholderAll')" :disabled="loading" />
-      </label>
-      <label v-if="isKafkaOffsetMode && !isMonitoring">
-        <span>{{ t("mqMessages.offset") }}</span>
-        <input v-model="offset" data-testid="kafka-peek-offset" type="number" min="0" :placeholder="t('mqMessages.offsetPlaceholderRequired')" :disabled="loading" />
-      </label>
+    <div class="peek-control-row">
+      <div class="peek-controls">
+        <label>
+          <span>{{ t("mqMessages.count") }}</span>
+          <input v-model.number="count" data-testid="peek-count" type="number" min="1" max="100" :disabled="loading" />
+        </label>
+        <label class="peek-checkbox-control">
+          <input v-model="decodePayload" data-testid="rabbitmq-decode-payload" type="checkbox" />
+          <span>{{ t("mqMessages.decodePayload") }}</span>
+        </label>
+        <label v-if="isKafka && !isMonitoring">
+          <span>{{ t("mqMessages.startPosition") }}</span>
+          <Select v-model="kafkaStartPosition" :disabled="loading">
+            <SelectTrigger data-testid="kafka-peek-start-position" class="message-browser-start-position">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" class="message-browser-start-position-content">
+              <SelectItem value="latest">{{ t("mqMessages.kafkaLatest") }}</SelectItem>
+              <SelectItem value="earliest">{{ t("mqMessages.kafkaEarliest") }}</SelectItem>
+              <SelectItem value="offset">{{ t("mqMessages.kafkaOffset") }}</SelectItem>
+              <SelectItem value="timestamp">{{ t("mqMessages.kafkaTimestamp") }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </label>
+        <label v-if="isKafka && isKafkaTimestampMode && !isMonitoring">
+          <span>{{ t("mqMessages.startTimestamp") }}</span>
+          <input v-model="kafkaStartTimestamp" data-testid="kafka-peek-start-timestamp" type="datetime-local" step="1" :disabled="loading" />
+        </label>
+        <label v-if="isKafka && isKafkaTimestampMode && !isMonitoring">
+          <span>{{ t("mqMessages.endTimestamp") }}</span>
+          <input v-model="kafkaEndTimestamp" data-testid="kafka-peek-end-timestamp" type="datetime-local" step="1" :disabled="loading" />
+        </label>
+        <label v-if="isKafka">
+          <span>{{ t("mqMessages.timeOrder") }}</span>
+          <Select v-model="kafkaMessageDisplayOrder">
+            <SelectTrigger data-testid="kafka-message-display-order" class="message-browser-start-position">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent position="popper" class="message-browser-start-position-content">
+              <SelectItem value="newest">{{ t("mqMessages.newestFirst") }}</SelectItem>
+              <SelectItem value="oldest">{{ t("mqMessages.oldestFirst") }}</SelectItem>
+            </SelectContent>
+          </Select>
+        </label>
+        <label v-if="isKafka">
+          <span>{{ t("mqMessages.partition") }}</span>
+          <input v-model="partition" data-testid="kafka-peek-partition" type="number" min="0" :placeholder="t('mqMessages.partitionPlaceholderAll')" :disabled="loading" />
+        </label>
+        <label v-if="isKafkaOffsetMode && !isMonitoring">
+          <span>{{ t("mqMessages.offset") }}</span>
+          <input v-model="offset" data-testid="kafka-peek-offset" type="number" min="0" :placeholder="t('mqMessages.offsetPlaceholderRequired')" :disabled="loading" />
+        </label>
+      </div>
+      <Button
+        v-if="kafkaTable"
+        type="button"
+        size="sm"
+        class="kafka-load-button h-8 px-3 text-xs"
+        data-testid="kafka-load-messages"
+        :disabled="loading"
+        :title="isMonitoring ? t('mqMessages.loadMessages') : formatShortcutTooltip(t('mqMessages.loadMessages'), loadShortcut)"
+        :aria-keyshortcuts="isMonitoring ? undefined : loadAriaShortcut"
+        @click="loadMessages"
+      >
+        {{ loading ? t("mqMessages.loading") : t("mqMessages.loadMessages") }}
+      </Button>
     </div>
 
     <template v-if="!isKafka">
@@ -314,9 +366,15 @@ watch(kafkaStartPosition, () => {
     </div>
 
     <div v-if="error" class="panel-error">{{ error }}</div>
-    <div v-else-if="loading" class="message-empty">{{ t("mqMessages.messagesLoading") }}</div>
+    <div v-else-if="loading" class="message-empty" role="status">{{ t("mqMessages.messagesLoading") }}</div>
+    <button v-else-if="kafkaTable && !messages.length" type="button" class="message-empty kafka-load-empty" :aria-keyshortcuts="isMonitoring ? undefined : loadAriaShortcut" data-testid="kafka-load-empty" @click="loadMessages">
+      <span v-if="loaded" class="kafka-load-empty-status">{{ t("mqMessages.noMessages") }}</span>
+      <span class="kafka-load-empty-label">{{ t("mqMessages.loadMessages") }}</span>
+      <kbd v-if="!isMonitoring" aria-hidden="true">{{ loadShortcutDisplay }}</kbd>
+    </button>
     <div v-else-if="!messages.length" class="message-empty">{{ t("mqMessages.noMessages") }}</div>
     <div v-else-if="!filteredMessages.length" class="message-empty" data-testid="kafka-message-filter-empty">{{ t("mqMessages.noMatchingMessages") }}</div>
+    <KafkaMessageResults v-else-if="kafkaTable" :messages="displayedMessages" :format-payload="messagePayload" :format-timestamp="formatMessageTimestamp" @copy="copyMessageText" />
     <div v-else class="message-list">
       <article v-for="message in displayedMessages" :key="`${message.properties?.partition ?? 'p'}-${message.messageId || message.position}`" class="message-row">
         <div class="message-meta">
@@ -376,13 +434,100 @@ watch(kafkaStartPosition, () => {
   background: var(--color-background-secondary);
 }
 
-/* Only flatten outer chrome when embedded in MonitoringPanel — do not restyle list rows. */
+.message-browser.is-kafka-table {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.is-kafka-table .peek-control-row,
+.is-kafka-table .message-filter-row {
+  flex-shrink: 0;
+  margin-bottom: 8px;
+}
+
+.is-kafka-table .peek-control-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.is-kafka-table .peek-controls {
+  flex: 1;
+  min-width: 0;
+  margin-bottom: 0;
+}
+
+.kafka-load-button {
+  flex: none;
+}
+
+.is-kafka-table .message-empty {
+  flex: 1;
+  min-height: 140px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+}
+
+.message-empty.kafka-load-empty {
+  border-color: var(--color-border);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.kafka-load-empty:hover {
+  border-color: var(--color-text-tertiary);
+  background: var(--color-hover);
+}
+
+.kafka-load-empty:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
+.kafka-load-empty-label {
+  font-weight: 600;
+}
+
+.kafka-load-empty-status {
+  color: var(--color-text-secondary);
+}
+
+.kafka-load-empty kbd {
+  padding: 2px 6px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--dbx-radius-fixed-6);
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 11px;
+}
+
+.is-kafka-table .peek-default-hint {
+  padding: 0;
+  margin-bottom: 8px;
+  background: none;
+  color: var(--color-text-secondary);
+}
+
+/* Flatten outer chrome when embedded in a monitoring section. */
 .message-browser.is-monitoring {
   margin: 0;
   padding: 0;
   border: 0;
   border-radius: 0;
   background: transparent;
+}
+
+/* The monitoring section grows with its content, so give the resizable panes a finite height. */
+.message-browser.is-monitoring > .kafka-results {
+  flex: 0 0 clamp(340px, 52vh, 500px);
 }
 
 .message-browser-header {

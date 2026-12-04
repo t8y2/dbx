@@ -10798,6 +10798,7 @@ export default withEnglishFallback({
     useCustomFont: "使用“{font}”",
     languageTitle: "语言 / Language",
     fontSize: "字号",
+    sqlLineHeight: "行高",
     toolbarTitle: "工具栏",
     toolbarHiddenHint: '部分关闭或空间不足的按钮会自动收进"更多"下拉菜单。',
     webLogoPosition: "Web 端 Logo 位置",

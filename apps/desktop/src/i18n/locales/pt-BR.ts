@@ -9787,6 +9787,7 @@ export default withEnglishFallback({
     useCustomFont: "Usar “{font}”",
     languageTitle: "Idioma / 语言",
     fontSize: "Tamanho da fonte",
+    sqlLineHeight: "Altura da linha",
     toolbarTitle: "Barra de ferramentas",
     toolbarHiddenHint: "Alguns botões ocultos ou excedentes aparecerão no menu «Mais».",
     webLogoPosition: "Posição do logo na Web",

@@ -10030,6 +10030,7 @@ export default withEnglishFallback({
     useCustomFont: "Utiliser « {font} »",
     languageTitle: "Language / 语言",
     fontSize: "Taille de police",
+    sqlLineHeight: "Hauteur de ligne",
     toolbarTitle: "Barre d'outils",
     toolbarHiddenHint: "Certains boutons masqués ou en débordement apparaissent dans le menu déroulant « Plus ».",
     webLogoPosition: "Position du logo web",

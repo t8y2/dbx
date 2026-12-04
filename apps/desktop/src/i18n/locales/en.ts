@@ -10840,6 +10840,7 @@ export default {
     useCustomFont: "Use “{font}”",
     languageTitle: "Language / 语言",
     fontSize: "Font Size",
+    sqlLineHeight: "Line Height",
     toolbarTitle: "Toolbar",
     toolbarHiddenHint: 'Some hidden or overflowed buttons appear in the "More" dropdown.',
     webLogoPosition: "Web Logo Position",

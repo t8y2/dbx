@@ -9556,6 +9556,7 @@ export default withEnglishFallback({
     useCustomFont: "“{font}” 사용",
     languageTitle: "언어",
     fontSize: "글꼴 크기",
+    sqlLineHeight: "줄 높이",
     toolbarTitle: "도구 모음",
     toolbarHiddenHint: '숨겨지거나 넘친 일부 버튼은 "더보기" 드롭다운에 나타납니다.',
     webLogoPosition: "웹 로고 위치",

@@ -118,6 +118,7 @@ import { createQueryEditorFoldShortcutBindings, foldKeymapWithoutAllBindings } f
 import { createShowWhitespaceExtension } from "@/lib/editor/codemirrorShowWhitespace";
 
 import { clampEditorFontSize, createEditorWheelZoomController, createEditorZoomCommitScheduler, fontSizeFromGestureScale } from "@/lib/editor/editorZoom";
+import { SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
 import { buildSqlShortcutExecutionSql, enabledSqlShortcutActions, resolveSqlShortcutForDatabase, uniqueSqlShortcutBindings } from "@/lib/sql/sqlShortcutActions";
 import { resolveSqlShortcutTableToken } from "@/lib/sql/sqlShortcutTableTarget";
 import { normalizeShortcutSettings, shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
@@ -3114,6 +3115,12 @@ watch(
   { deep: true },
 );
 
+watch(
+  () => settingsStore.editorSettings.sqlLineHeight,
+  () => view.value?.requestMeasure(),
+  { flush: "post" },
+);
+
 // Re-sync shortcut-driven keymap compartments; shared with per-tab state restore.
 function applyEditorShortcutKeymaps() {
   if (!view.value || !codeMirrorRuntime.editorViewModule) return;
@@ -3439,6 +3446,7 @@ defineExpose({
           ref="editorRef"
           data-query-editor-root
           class="absolute inset-0 overflow-hidden"
+          :style="{ [SQL_EDITOR_LINE_HEIGHT_CSS_VAR]: settingsStore.editorSettings.sqlLineHeight }"
           @contextmenu="
             (e: MouseEvent) => {
               if (view) {

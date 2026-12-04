@@ -7843,6 +7843,7 @@ export default withEnglishFallback({
     useCustomFont: "“{font}” kullan",
     languageTitle: "Dil / 语言",
     fontSize: "Yazı Tipi Boyutu",
+    sqlLineHeight: "Satır Yüksekliği",
     toolbarTitle: "Araç çubuğu",
     toolbarHiddenHint: 'Gizlenen veya taşan bazı düğmeler "Daha fazla" menüsünde görünür.',
     webLogoPosition: "Web Logo Konumu",

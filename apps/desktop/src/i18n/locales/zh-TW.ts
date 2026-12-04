@@ -8517,6 +8517,7 @@ export default withEnglishFallback({
     useCustomFont: "使用「{font}」",
     languageTitle: "語言 / Language",
     fontSize: "字級",
+    sqlLineHeight: "行高",
     toolbarTitle: "工具列",
     toolbarHiddenHint: "部分關閉或空間不足的按鈕會自動收進「更多」下拉選單。",
     webLogoPosition: "Web 端 Logo 位置",

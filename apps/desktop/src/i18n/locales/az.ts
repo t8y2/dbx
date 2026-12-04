@@ -7956,6 +7956,7 @@ export default withEnglishFallback({
     useCustomFont: "“{font}” şriftindən istifadə et",
     languageTitle: "Dil",
     fontSize: "Şrift ölçüsü",
+    sqlLineHeight: "Sətir hündürlüyü",
     toolbarTitle: "Alətlər paneli",
     toolbarHiddenHint: 'Bəzi gizli və ya yer çatmadığı üçün göstərilməyən düymələr "Daha çox" açılan menyusunda görünür.',
     webLogoPosition: "Veb Loqo Mövqeyi",

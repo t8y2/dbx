@@ -34,26 +34,28 @@ function onSearchEnter(event: KeyboardEvent) {
       </Button>
     </PopoverTrigger>
     <PopoverContent align="start" class="w-56 max-w-[calc(100vw-24px)] max-h-(--reka-popover-content-available-height) overflow-hidden" @click.stop>
-      <div class="flex h-8 shrink-0 items-center gap-2 rounded-md border border-input bg-background px-2 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/25">
-        <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-        <input
-          ref="searchInput"
-          v-model="search"
-          type="text"
-          autocomplete="off"
-          autocapitalize="off"
-          autocorrect="off"
-          spellcheck="false"
-          class="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
-          :placeholder="placeholder"
-          :aria-label="label"
-          @keydown.enter="onSearchEnter"
-        />
-        <button v-if="search" type="button" class="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="t('common.clear')" @click="clearSearch">
-          <X class="h-3 w-3" aria-hidden="true" />
-        </button>
-      </div>
-      <slot />
+      <template v-if="open">
+        <div class="flex h-8 shrink-0 items-center gap-2 rounded-md border border-input bg-background px-2 focus-within:border-ring focus-within:ring-1 focus-within:ring-ring/25">
+          <Search class="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <input
+            ref="searchInput"
+            v-model="search"
+            type="text"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            spellcheck="false"
+            class="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-muted-foreground"
+            :placeholder="placeholder"
+            :aria-label="label"
+            @keydown.enter="onSearchEnter"
+          />
+          <button v-if="search" type="button" class="flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-foreground" :aria-label="t('common.clear')" @click="clearSearch">
+            <X class="h-3 w-3" aria-hidden="true" />
+          </button>
+        </div>
+        <slot />
+      </template>
     </PopoverContent>
   </Popover>
 </template>

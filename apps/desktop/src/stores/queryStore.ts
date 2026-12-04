@@ -1826,7 +1826,15 @@ export const useQueryStore = defineStore("query", () => {
     if (targets) requestStructureIndexRefresh(targets);
   }
 
-  function refreshIndexesAfterQuery(tab: QueryTab, statements: readonly string[], scope: { connectionId: string; database: string; schema?: string; catalog?: string }, connection: ConnectionConfig | undefined, databaseType: DatabaseType | undefined, rolledBack = false) {
+  function refreshIndexesAfterQuery(
+    tab: QueryTab,
+    statements: readonly string[],
+    scope: { connectionId: string; database: string; schema?: string; catalog?: string },
+    connection: ConnectionConfig | undefined,
+    databaseType: DatabaseType | undefined,
+    rolledBack = false,
+    hadAutoCommitOpenTransaction = false,
+  ) {
     if (tab.mode !== "query" || !databaseType) return;
     const catalogCapable = connectionIsDorisFamilyCatalogCapable(connection);
     const databaseScoped = connectionUsesDatabaseObjectTreeMode(connection);
@@ -1841,7 +1849,7 @@ export const useQueryStore = defineStore("query", () => {
     const postgresSessionId = databaseType === "postgres" ? tab.txnSessionId : undefined;
     if (!structures.length && !existingTargets && !postgresSessionId) return;
     const previousPostgresTransaction = postgresIndexRefreshTransactions.get(tab);
-    let postgresTransactionOpen = previousPostgresTransaction && previousPostgresTransaction.sessionId === postgresSessionId ? previousPostgresTransaction.open : true;
+    let postgresTransactionOpen = postgresSessionId ? (previousPostgresTransaction && previousPostgresTransaction.sessionId === postgresSessionId ? previousPostgresTransaction.open : true) : hadAutoCommitOpenTransaction;
     let database = scope.database;
     const ready = new Set<string>();
     const pending = existingTargets ?? new Set<string>();
@@ -1857,10 +1865,10 @@ export const useQueryStore = defineStore("query", () => {
       }
       const parts = createIndexTable(statement, databaseType);
       if (parts) {
-        const name = parts.at(-1)!;
-        const qualifier = parts.at(-2);
-        const outer = parts.at(-3);
-        const waitForCommit = databaseType === "sqlserver" || (databaseType === "postgres" && (!postgresSessionId || postgresTransactionOpen));
+        const name = parts[parts.length - 1]!;
+        const qualifier = parts.length >= 2 ? parts[parts.length - 2] : undefined;
+        const outer = parts.length >= 3 ? parts[parts.length - 3] : undefined;
+        const waitForCommit = databaseType === "sqlserver" || (databaseType === "postgres" && postgresTransactionOpen);
         for (const target of structures) {
           if (!matches(name, target.structureTableName)) continue;
           if (catalogCapable && (outer ? !matches(outer, target.catalog) : (target.catalog || "") !== (scope.catalog || ""))) continue;
@@ -10448,10 +10456,12 @@ export const useQueryStore = defineStore("query", () => {
       }
       const current = findExecutionTab(id);
       if (current?.executionId === executionId && manualTransactionTargetEpoch(current) === executionTargetEpoch) {
+        const hadAutoCommitOpenTransaction = current.autoCommitOpenTransaction === true;
         if (current.autoCommit !== false) applyAutoCommitTransactionReport(current, results);
         if (current.mode === "query" && !options?.pagination?.sessionId) {
           const executedStatements = results.flatMap((result) => (result.sourceStatement && !isQueryExecutionErrorResult(result) ? [result.executedStatement ?? result.sourceStatement] : []));
-          refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType);
+          const autoCommitRolledBack = current.autoCommit !== false && results.some((result) => result.auto_commit_explicit_transaction_rolled_back === true || result.auto_commit_session_autocommit_rolled_back === true);
+          refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType, autoCommitRolledBack, hadAutoCommitOpenTransaction);
         }
         if (results.some((result) => result.execution_error === true && result.rows.some((row) => row.some((cell) => typeof cell === "string" && cell.includes("MYSQL_CLIENT_SESSION_LOST"))))) clearAutoCommitOpenTransaction(current);
         if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;

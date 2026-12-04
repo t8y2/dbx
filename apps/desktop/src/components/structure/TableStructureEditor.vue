@@ -4223,6 +4223,8 @@ function resetState() {
   ddlFetched.value = false;
   ddlNeedsRefresh.value = false;
   pendingDdlNavigation = false;
+  requestedIndexRefreshToken = undefined;
+  appliedIndexRefreshToken = undefined;
   loadedMetadataFacets.clear();
   newTableName.value = "";
   postgresForeignTable.value = emptyPostgresForeignTableDraft();
@@ -6875,10 +6877,10 @@ async function copyColumnNamesText(text: string) {
 const newIndexesInPreview = computed(() => indexes.value.filter((index) => !index.original && index.columns.some((column) => column.trim()) && canEditIndexDraft(index)));
 const standaloneIndexPreview = computed(() => {
   const index = newIndexesInPreview.value[0];
-  if (!index || newIndexesInPreview.value.length !== 1 || !canApply.value || isCreateMode.value || ddlDirty.value || index.concurrently || oracleIndexRefreshGuard.value) return;
+  if (!index || newIndexesInPreview.value.length !== 1 || !canApply.value || isCreateMode.value || ddlDirty.value || index.concurrently || oracleIndexRefreshGuard.value) return undefined;
   const [statement] = pendingStatements.value;
-  if (pendingStatements.value.length !== 1 || !statement || !createIndexTable(statement, databaseType.value)) return;
-  if (columns.value.some(columnChanged) || indexes.value.some((draft) => draft.id !== index.id && indexChanged(draft))) return;
+  if (pendingStatements.value.length !== 1 || !statement || !createIndexTable(statement, databaseType.value)) return undefined;
+  if (columns.value.some(columnChanged) || indexes.value.some((draft) => draft.id !== index.id && indexChanged(draft))) return undefined;
   return index;
 });
 
@@ -8523,17 +8525,19 @@ watch(draftTargetIdentity, () => {
 });
 
 const tableStatisticsScope = computed(() => {
-  if (isCreateMode.value || props.tableType === "view" || props.catalog || !props.connectionId || !props.database || !props.tableName || !store.connectedIds?.has(props.connectionId)) return;
+  if (isCreateMode.value || props.tableType === "view" || props.catalog || !props.connectionId || !props.database || !props.tableName || !store.connectedIds?.has(props.connectionId)) return undefined;
   const config = connection.value;
   const type = databaseType.value;
   // The backend recognizes Dameng and Kingbase JDBC statistics by URL prefix.
   const jdbcSupportsStatistics = config?.db_type === "jdbc" && (type === "oracle" || type === "oceanbase-oracle" || /^jdbc:(?:dm\d*:|kingbase)/i.test(config.connection_string?.trim() ?? ""));
-  if (!supportsSidebarTableStorage(config) && config?.db_type !== "oceanbase-oracle" && !jdbcSupportsStatistics) return;
+  if (!supportsSidebarTableStorage(config) && config?.db_type !== "oceanbase-oracle" && !jdbcSupportsStatistics) return undefined;
+  const isOracleFamily = type === "oracle" || type === "oceanbase-oracle";
   return {
     connectionId: props.connectionId,
     database: props.database,
     schema: objectListSchemaForConnection(config, metadataSchema.value),
-    exactIdentity: type === "oracle" || type === "oceanbase-oracle",
+    exactIdentity: isOracleFamily,
+    allowFoldedOracleFallback: isOracleFamily && props.exactIdentity !== true,
     tableName: props.tableName,
     revision: store.connectionStateRevision(props.connectionId),
     fingerprint: config ? connectionConfigFingerprint(config) : "",
@@ -8555,7 +8559,18 @@ watch(
       if (!current || tableStatisticsScope.value !== scope) return;
       // Keep quoted names distinct and omit results when the scope is ambiguous.
       const matches = statistics.filter((entry) => entry.name === scope.tableName && (!scope.schema || !entry.schema || entry.schema === scope.schema));
-      if (matches.length === 1) tableStatistics.value = matches[0];
+      if (matches.length === 1) {
+        tableStatistics.value = matches[0];
+      } else if (matches.length === 0 && scope.allowFoldedOracleFallback) {
+        const foldedSchema = scope.schema ? scope.schema.trim().toUpperCase() : "";
+        const foldedTable = scope.tableName.toUpperCase();
+        const fallbackStatistics = foldedSchema !== scope.schema ? await api.listObjectStatistics(scope.connectionId, scope.database, scope.schema, false) : statistics;
+        if (!current || tableStatisticsScope.value !== scope) return;
+        const schemaMatches = fallbackStatistics.filter((entry) => !foldedSchema || !entry.schema || entry.schema === foldedSchema);
+        const exactNameMatches = schemaMatches.filter((entry) => entry.name === scope.tableName);
+        const foldedNameMatches = exactNameMatches.length ? exactNameMatches : foldedTable !== scope.tableName ? schemaMatches.filter((entry) => entry.name === foldedTable) : [];
+        if (foldedNameMatches.length === 1) tableStatistics.value = foldedNameMatches[0];
+      }
     } catch {
       // Statistics are optional. The table comment and structure remain available.
     } finally {
@@ -8713,14 +8728,23 @@ function pendingIndexRefreshToken() {
 
 async function refreshIndexesFromQuery() {
   const token = pendingIndexRefreshToken();
-  if (!token || token === requestedIndexRefreshToken || !structureEditorReady || isCreateMode.value || saving.value || loading.value || secondaryMetadataLoading.value || oracleIndexRefreshGuard.value) return;
+  if (!token || token === requestedIndexRefreshToken || !structureEditorReady || isCreateMode.value || !tableMetadataCapabilities.value.indexes || saving.value || loading.value || secondaryMetadataLoading.value || oracleIndexRefreshGuard.value) return;
   requestedIndexRefreshToken = token;
-  await loadStructure(true, { columns: false, indexes: true, foreignKeys: false, constraints: false, triggers: false, partitions: false, tableComment: false }, true, {
+  const expectedRequestId = structureLoadRequestId + 1;
+  const result = await loadStructure(true, { columns: false, indexes: true, foreignKeys: false, constraints: false, triggers: false, partitions: false, tableComment: false }, true, {
     blockSecondaryMetadata: true,
     forceMetadata: true,
     preserveDraft: true,
     preserveIndexEdits: true,
   });
+  // Retry once when a concurrent load superseded this refresh before indexes
+  // resolved, while leaving read errors blocked until an explicit reload.
+  if (requestedIndexRefreshToken === token && appliedIndexRefreshToken !== token && !result?.error && !indexMetadataReadError.value && structureLoadRequestId !== expectedRequestId) {
+    requestedIndexRefreshToken = undefined;
+    if (!loading.value && !secondaryMetadataLoading.value && !saving.value && !oracleIndexRefreshGuard.value) {
+      void refreshIndexesFromQuery();
+    }
+  }
 }
 
 watch([pendingIndexRefreshToken, saving, loading, secondaryMetadataLoading, oracleIndexRefreshGuard], () => void refreshIndexesFromQuery());

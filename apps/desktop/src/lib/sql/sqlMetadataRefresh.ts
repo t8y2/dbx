@@ -90,7 +90,7 @@ function schemaFromObjectDdl(statement: string): string | undefined {
   // Normalize only the metadata classifier's header; executable SQL stays unchanged.
   const normalized = statement.replace(ROUTINE_DDL_HEADER_RE, "CREATE PROCEDURE");
   const indexTable = createIndexTable(statement, "sqlserver");
-  if (indexTable && indexTable.length > 1) return indexTable.at(-2)?.name;
+  if (indexTable && indexTable.length > 1) return indexTable[indexTable.length - 2]?.name;
   const match = normalized.match(OBJECT_NAME_DDL_RE);
   return match?.[1] ? schemaFromQualifiedName(match[1]) : undefined;
 }

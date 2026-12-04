@@ -412,7 +412,7 @@ struct DatabaseExportObjectCounts {
     tables: usize,
     views: usize,
     sequences: usize,
-    /// Oracle/Kingbase/Vastbase sequences, collected only when they are exported.
+    /// Standalone sequences, collected only when they are exported.
     standalone_sequences: usize,
     extensions: usize,
     enums: usize,
@@ -460,9 +460,22 @@ fn exports_mysql_trigger_objects(db_type: DatabaseType) -> bool {
     matches!(db_type, DatabaseType::Mysql)
 }
 
-/// Standalone sequences (Oracle, Kingbase, Vastbase) are exported before tables so the DDL
+/// Standalone sequences are exported before tables so the DDL
 /// and default expressions replay properly.
 fn exports_standalone_sequence_objects(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
+    if db_type == DatabaseType::Sundb {
+        return if exports_whole_schema(request) {
+            request.include_objects || request.include_structure
+        } else {
+            request.include_objects
+                && request.selected_objects.as_ref().is_some_and(|objects| {
+                    objects.iter().any(|object| {
+                        DatabaseExportObjectKind::from_object_type(&object.object_type)
+                            == Some(DatabaseExportObjectKind::Sequence)
+                    })
+                })
+        };
+    }
     if !matches!(db_type, DatabaseType::Oracle | DatabaseType::Kingbase | DatabaseType::Vastbase) {
         return false;
     }
@@ -5539,7 +5552,37 @@ async fn export_database_sql_core_inner_with_phases(
     let collects_standalone_sequences = exports_standalone_sequence_objects(request, db_type);
     let collects_packages = exports_package_objects(request, db_type);
 
-    if collects_routines || collects_schema_wide_objects || collects_standalone_sequences || collects_packages {
+    let collects_sundb_sequences = collects_standalone_sequences && db_type == DatabaseType::Sundb;
+    if collects_sundb_sequences {
+        let kinds = ["SEQUENCE".to_string()];
+        match crate::schema::list_objects_core(
+            state,
+            &request.connection_id,
+            &request.database,
+            &request.schema,
+            None,
+            None,
+            None,
+            Some(&kinds),
+            None,
+        )
+        .await
+        {
+            Ok(objects) => standalone_sequences = objects,
+            Err(error) => record_export_error(
+                &mut file,
+                request.fail_on_error,
+                format!("listing SUNDB sequences: {error}"),
+                &mut lenient_errors,
+            )?,
+        }
+    }
+
+    if collects_routines
+        || collects_schema_wide_objects
+        || (collects_standalone_sequences && !collects_sundb_sequences)
+        || collects_packages
+    {
         match crate::schema::list_objects_core(
             state,
             &request.connection_id,
@@ -5560,7 +5603,10 @@ async fn export_database_sql_core_inner_with_phases(
                         continue;
                     }
                     if ot == "SEQUENCE" {
-                        if collects_standalone_sequences && !is_oracle_identity_sequence(&obj.name) {
+                        if collects_standalone_sequences
+                            && !collects_sundb_sequences
+                            && !is_oracle_identity_sequence(&obj.name)
+                        {
                             standalone_sequences.push(obj.clone());
                         }
                         continue;
@@ -7743,7 +7789,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_sequences_are_exported_for_oracle_kingbase_vastbase() {
+    fn standalone_sequence_export_follows_the_selected_scope() {
         use super::exports_standalone_sequence_objects;
 
         let cases = [
@@ -7752,6 +7798,14 @@ mod tests {
             ("vastbase include objects", DatabaseType::Vastbase, export_request(false, false, true, Vec::new()), true),
             ("oracle include objects", DatabaseType::Oracle, export_request(false, false, true, Vec::new()), true),
             ("oracle structure only", DatabaseType::Oracle, export_request(true, false, false, Vec::new()), true),
+            ("sundb structure only", DatabaseType::Sundb, export_request(true, false, false, Vec::new()), true),
+            ("sundb data only", DatabaseType::Sundb, export_request(false, true, false, Vec::new()), false),
+            (
+                "sundb selected table",
+                DatabaseType::Sundb,
+                export_request(true, false, false, vec!["ORDERS".to_string()]),
+                false,
+            ),
             ("postgres include objects", DatabaseType::Postgres, export_request(false, false, true, Vec::new()), false),
             ("mysql include objects", DatabaseType::Mysql, export_request(false, false, true, Vec::new()), false),
         ];

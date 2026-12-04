@@ -75,7 +75,7 @@ describe("normalizeEditorSettings", () => {
     expect(DEFAULT_EDITOR_SETTINGS.dataGridSelectionSummaryMetric).toBe("sum");
     expect(normalizeEditorSettings({}).dataGridSelectionSummaryMetric).toBe("sum");
     expect(normalizeEditorSettings({ dataGridSelectionSummaryMetric: "unknown" as any }).dataGridSelectionSummaryMetric).toBe("sum");
-    for (const metric of ["sum", "average", "min", "max", "count", "distinct", "cells", "rows"] as const) {
+    for (const metric of ["sum", "average", "median", "min", "max", "count", "distinct", "cells", "rows"] as const) {
       expect(normalizeEditorSettings({ dataGridSelectionSummaryMetric: metric }).dataGridSelectionSummaryMetric).toBe(metric);
     }
   });
@@ -116,6 +116,21 @@ describe("normalizeEditorSettings", () => {
     settings.updateEditorSettings({ includeDdlStorage: false, excludeDdlStorage: false } as any);
     expect(settings.editorSettings.includeDdlStorage).toBe(false);
     expect(settings.editorSettings).not.toHaveProperty("excludeDdlStorage");
+  });
+
+  it("migrates the legacy sidebar table click boolean in partial patches", async () => {
+    setActivePinia(createPinia());
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const settings = useSettingsStore();
+    settings.updateEditorSettings({ sidebarTableClickNavigation: true } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("new-tab");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
+    settings.updateEditorSettings({ sidebarTableClickNavigation: false } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("default");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
+    settings.updateEditorSettings({ sidebarTableDoubleClickAction: "structure", sidebarTableClickNavigation: true } as any);
+    expect(settings.editorSettings.sidebarTableDoubleClickAction).toBe("structure");
+    expect(settings.editorSettings).not.toHaveProperty("sidebarTableClickNavigation");
   });
 
   it("migrates DDL storage choices to positive settings without retaining the legacy key", () => {

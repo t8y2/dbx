@@ -1,6 +1,7 @@
 import type { ColumnInfo, DocTable, TableKind } from "@/docs/types";
 import type { DatabaseType } from "@/types/database";
 import { isSystemDatabaseName, isSystemSchemaName } from "@/lib/database/visibleDatabases";
+import { isPostgresDisplayTypeDatabase, postgresUdtTypeName } from "@/lib/database/postgresTypeDisplay";
 
 export type DictionaryPaper = "A4" | "A3" | "Letter" | "Legal";
 export type DictionaryOrientation = "portrait" | "landscape";
@@ -257,4 +258,19 @@ export function typeLabel(column: ColumnInfo): string {
 export function qualifiedObjectName(table: Pick<DictionaryTable, "database" | "schema" | "name">): string {
   const schema = table.schema ? `${table.schema}.` : "";
   return table.database ? `${table.database}.${schema}${table.name}` : `${schema}${table.name}`;
+}
+
+/**
+ * Display-only copy of the selected tables with PostgreSQL type spellings
+ * normalized to `pg_type.typname` (`int8`, `varchar`, ...) so the dictionary
+ * agrees with query-result column headers (#15861). Never feed the result back
+ * into editing or SQL generation — the driver's canonical `data_type` stays the
+ * source of truth there.
+ */
+export function displayDictionaryTables(tables: DictionaryTable[], databaseType: DatabaseType | string | null | undefined): DictionaryTable[] {
+  if (!isPostgresDisplayTypeDatabase(databaseType)) return tables;
+  return tables.map((table) => ({
+    ...table,
+    columns: table.columns.map((column) => ({ ...column, data_type: postgresUdtTypeName(column.data_type) })),
+  }));
 }

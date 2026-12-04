@@ -1171,7 +1171,7 @@ fn mysql_rebuild_index_ignores_stale_concurrently_flag_with_real_change() {
 
 #[test]
 fn mysql_dialect_other_engines_keep_standalone_rebuilds() {
-    for database_type in [DatabaseType::Goldendb, DatabaseType::Sundb, DatabaseType::Databend] {
+    for database_type in [DatabaseType::Goldendb, DatabaseType::Databend] {
         let mut changed = existing_index("idx", &["email"], false);
         changed.is_unique = true;
         let result = build_table_structure_change_sql(index_change_options(database_type, None, changed));
@@ -6498,6 +6498,92 @@ fn sqlserver_uncheck_primary_key_and_drop_column_does_not_emit_drop_column() {
         result.statements
     );
     assert!(result.warnings.iter().any(|w| w.contains("primary key") || w.contains("Primary key")));
+}
+
+#[test]
+fn sundb_create_table_preserves_table_and_column_comments() {
+    let mut field = column("Order\"Code");
+    field.data_type = "VARCHAR(20)".into();
+    field.comment = "客户的 '代码'".into();
+    let mut options = structure_change_options(DatabaseType::Sundb, Some("Sales Team"), "Orders", vec![field]);
+    options.table_comment = Some("客户订单".into());
+    let result = build_create_table_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        [
+            "CREATE TABLE \"Sales Team\".\"Orders\" (\n  \"Order\"\"Code\" VARCHAR(20)\n);",
+            "COMMENT ON TABLE \"Sales Team\".\"Orders\" IS '客户订单';",
+            "COMMENT ON COLUMN \"Sales Team\".\"Orders\".\"Order\"\"Code\" IS '客户的 ''代码''';",
+        ]
+    );
+}
+
+#[test]
+fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
+    let mut changed = existing_pk_column("OLD_CODE", "VARCHAR(20)", false, false);
+    changed.original.as_mut().unwrap().comment = Some("旧注释".into());
+    changed.name = "NEW_CODE".into();
+    let mut added = column("Added");
+    added.data_type = "INTEGER".into();
+    added.comment = "新增列".into();
+    let mut options =
+        structure_change_options(DatabaseType::Sundb, Some("APP"), "ORDERS", vec![changed.clone(), added]);
+    options.original_table_comment = Some("旧表注释".into());
+    options.table_comment = Some(String::new());
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let rename = "ALTER TABLE \"APP\".\"ORDERS\" RENAME COLUMN \"OLD_CODE\" TO \"NEW_CODE\";";
+    let clear = "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"NEW_CODE\" IS '';";
+    assert_eq!(&result.statements[..2], [rename, clear]);
+    assert_eq!(
+        &result.statements[2..],
+        [
+            "ALTER TABLE \"APP\".\"ORDERS\" ADD COLUMN \"Added\" INTEGER;",
+            "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"Added\" IS '新增列';",
+            "COMMENT ON TABLE \"APP\".\"ORDERS\" IS '';",
+        ]
+    );
+
+    let preview = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Sundb),
+        driver_profile: None,
+        schema: Some("APP".into()),
+        table_name: "ORDERS".into(),
+        column: changed,
+    });
+    assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
+    assert_eq!(preview.statements, [rename, clear]);
+}
+
+#[test]
+fn sundb_drop_column_uses_set_unused_in_both_editors() {
+    let mut dropped = existing_pk_column("Old\"Code", "VARCHAR(30)", false, false);
+    dropped.marked_for_drop = true;
+    dropped.name = "unapplied rename".to_string();
+
+    for (schema, expected) in [
+        (None, "ALTER TABLE \"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+        (Some("Sales\"Team"), "ALTER TABLE \"Sales\"\"Team\".\"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+    ] {
+        let batch = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Sundb,
+            schema,
+            "Sales Data",
+            vec![dropped.clone()],
+        ));
+        let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+            database_type: Some(DatabaseType::Sundb),
+            driver_profile: None,
+            schema: schema.map(str::to_string),
+            table_name: "Sales Data".to_string(),
+            column: dropped.clone(),
+        });
+        for result in [batch, single] {
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            assert_eq!(result.statements, [expected]);
+        }
+    }
 }
 
 #[test]
@@ -12324,6 +12410,7 @@ fn partition_operation(
         name: name.to_string(),
         bound,
         concurrently: false,
+        count: None,
     }
 }
 
@@ -12591,6 +12678,9 @@ fn create_partitioned_table_appends_partition_by_clause() {
             kind: PgPartitionKind::Range,
             columns: vec!["sold_on".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
 
@@ -12617,6 +12707,9 @@ fn create_partitioned_table_uses_expression_and_multi_column_keys() {
             kind: PgPartitionKind::Hash,
             columns: Vec::new(),
             expression: "abs(id)".to_string(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(expression.statements[0].ends_with(") PARTITION BY HASH (abs(id));"), "{}", expression.statements[0]);
@@ -12633,6 +12726,9 @@ fn create_partitioned_table_uses_expression_and_multi_column_keys() {
             kind: PgPartitionKind::List,
             columns: vec!["region".to_string(), "occurred_at".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(
@@ -12647,7 +12743,14 @@ fn create_partitioned_table_requires_a_key_and_postgres() {
     let options = structure_change_options(DatabaseType::Postgres, Some("public"), "events", vec![column("id")]);
     let missing_key = build_create_partitioned_table_sql(
         options,
-        TablePartitionDefinition { kind: PgPartitionKind::Range, columns: Vec::new(), expression: String::new() },
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Range,
+            columns: Vec::new(),
+            expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
+        },
     );
     assert!(missing_key.statements.is_empty());
     assert!(missing_key.warnings[0].contains("at least one column"));
@@ -12659,6 +12762,9 @@ fn create_partitioned_table_requires_a_key_and_postgres() {
             kind: PgPartitionKind::Range,
             columns: vec!["id".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(mysql.statements.is_empty());
@@ -12674,11 +12780,134 @@ fn create_partitioned_table_is_supported_for_kingbase() {
             kind: PgPartitionKind::List,
             columns: vec!["region".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
 
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert!(result.statements[0].ends_with(") PARTITION BY LIST (\"region\");"), "{}", result.statements[0]);
+}
+
+#[test]
+fn goldendb_partition_create_hash_range_list_appends_after_table_options() {
+    let mut id = column("id");
+    id.data_type = "bigint".into();
+    id.is_primary_key = true;
+    let mut tenant = column("tenant_id");
+    tenant.data_type = "varchar(32)".into();
+    tenant.is_primary_key = true;
+
+    let mut hash_opts =
+        structure_change_options(DatabaseType::Goldendb, Some("app_db"), "orders", vec![id.clone(), tenant.clone()]);
+    hash_opts.table_comment = Some("orders table".to_string());
+
+    let hash = build_create_partitioned_table_sql(
+        hash_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Hash,
+            columns: vec!["tenant_id".to_string()],
+            expression: String::new(),
+            mysql_method: Some(MySqlPartitionMethod::Hash),
+            partition_count: Some(10),
+            initial_partitions: Vec::new(),
+        },
+    );
+    assert!(hash.warnings.is_empty(), "{:?}", hash.warnings);
+    assert!(
+        hash.statements[0].ends_with("COMMENT = 'orders table' PARTITION BY HASH (`tenant_id`) PARTITIONS 10;"),
+        "unexpected hash SQL: {}",
+        hash.statements[0]
+    );
+
+    let range_opts =
+        structure_change_options(DatabaseType::Goldendb, Some("app_db"), "orders", vec![id.clone(), tenant.clone()]);
+    let range = build_create_partitioned_table_sql(
+        range_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Range,
+            columns: vec!["id".to_string()],
+            expression: String::new(),
+            mysql_method: Some(MySqlPartitionMethod::RangeColumns),
+            partition_count: None,
+            initial_partitions: vec![
+                MySqlInitialPartitionDraft { name: "p2025".into(), bound_expression: "1000".into() },
+                MySqlInitialPartitionDraft { name: "pmax".into(), bound_expression: "MAXVALUE".into() },
+            ],
+        },
+    );
+    assert!(range.warnings.is_empty(), "{:?}", range.warnings);
+    assert!(
+        range.statements[0].contains(
+            "PARTITION BY RANGE COLUMNS (`id`) (\n  PARTITION `p2025` VALUES LESS THAN (1000),\n  PARTITION `pmax` VALUES LESS THAN MAXVALUE\n);"
+        ),
+        "unexpected range SQL: {}",
+        range.statements[0]
+    );
+
+    let list_opts = structure_change_options(DatabaseType::Goldendb, Some("app_db"), "orders", vec![id, tenant]);
+    let list = build_create_partitioned_table_sql(
+        list_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::List,
+            columns: vec!["tenant_id".to_string()],
+            expression: String::new(),
+            mysql_method: Some(MySqlPartitionMethod::ListColumns),
+            partition_count: None,
+            initial_partitions: vec![MySqlInitialPartitionDraft {
+                name: "p_east".into(),
+                bound_expression: "'east', 'north'".into(),
+            }],
+        },
+    );
+    assert!(list.warnings.is_empty(), "{:?}", list.warnings);
+    assert!(
+        list.statements[0].contains(
+            "PARTITION BY LIST COLUMNS (`tenant_id`) (\n  PARTITION `p_east` VALUES IN ('east', 'north')\n);"
+        ),
+        "unexpected list SQL: {}",
+        list.statements[0]
+    );
+}
+
+#[test]
+fn goldendb_partition_maintenance_operations_generate_mysql_alter_ddl() {
+    let mut add_hash = partition_operation(TablePartitionOperationKind::Create, "", None);
+    add_hash.count = Some(4);
+    let mut coalesce_hash = partition_operation(TablePartitionOperationKind::Coalesce, "", None);
+    coalesce_hash.count = Some(2);
+    let add_range = partition_operation(
+        TablePartitionOperationKind::Create,
+        "p2026",
+        Some(TablePartitionBoundDraft::LessThan { value: "20270101".into() }),
+    );
+    let add_list = partition_operation(
+        TablePartitionOperationKind::Create,
+        "p_west",
+        Some(TablePartitionBoundDraft::List { values: vec!["'west'".into(), "'south'".into()] }),
+    );
+    let drop_part = partition_operation(TablePartitionOperationKind::Drop, "p2024", None);
+    let truncate_part = partition_operation(TablePartitionOperationKind::Truncate, "p2025", None);
+
+    let result = build_table_partition_operation_sql(partition_options(
+        DatabaseType::Goldendb,
+        Some("app_db"),
+        "sales",
+        vec![add_hash, coalesce_hash, add_range, add_list, drop_part, truncate_part],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "ALTER TABLE `app_db`.`sales` ADD PARTITION PARTITIONS 4;",
+            "ALTER TABLE `app_db`.`sales` COALESCE PARTITION 2;",
+            "ALTER TABLE `app_db`.`sales` ADD PARTITION (PARTITION `p2026` VALUES LESS THAN (20270101));",
+            "ALTER TABLE `app_db`.`sales` ADD PARTITION (PARTITION `p_west` VALUES IN ('west', 'south'));",
+            "ALTER TABLE `app_db`.`sales` DROP PARTITION `p2024`;",
+            "ALTER TABLE `app_db`.`sales` TRUNCATE PARTITION `p2025`;",
+        ]
+    );
 }
 
 #[test]

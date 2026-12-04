@@ -3448,6 +3448,7 @@ defineExpose({
       :error="panel.error"
       :z-index="panel.zIndex"
       :cascade-index="panel.cascadeIndex"
+      :database-type="databaseType"
       @close="closeStructurePeekPanel(panel.id)"
       @activate="bringStructurePeekToFront(panel.id)"
       @insert-value="(value, kind) => insertStructurePeekValue(panel, value, kind)"

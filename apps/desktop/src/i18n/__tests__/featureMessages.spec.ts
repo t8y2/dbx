@@ -190,6 +190,11 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
   { feature: "SQL formatter layout style", keys: under("settings", ["sqlFormatterLayoutStyle", "sqlFormatterLayoutStyleDbx", "sqlFormatterLayoutStyleClassic"]) },
   { feature: "sidebar table structure shortcut", keys: ["settings.shortcutEditSidebarTableStructure"], locales: ALL_LOCALES.filter((locale) => locale !== "th") },
   {
+    feature: "sidebar table double-click action (#15901)",
+    keys: under("settings", ["sidebarTableDoubleClickAction", "sidebarTableDoubleClickActionDescription", "sidebarTableDoubleClickDefault", "sidebarTableDoubleClickNewTab", "sidebarTableDoubleClickStructure"]),
+    translated: true,
+  },
+  {
     feature: "hide common table fields (#15873)",
     keys: under("structureEditor", ["hideCommonColumns", "hideCommonColumnsDescription", "commonColumnFilterList", "commonColumnsHiddenCount", "resetCommonColumnFilter"]),
     locales: ["en", "es", "it", "ja", "ko", "pt-BR", "ru", "th", "zh-CN", "zh-TW"],

@@ -154,6 +154,7 @@ function mountGrid(
     execution_time_ms: 0,
   });
   const onExecuteSql = vi.fn().mockResolvedValue(undefined);
+  const onReload = vi.fn();
   const onSort = vi.fn();
   const host = document.createElement("div");
   document.body.append(host);
@@ -181,6 +182,7 @@ function mountGrid(
                   primaryKeys: ["id"],
                 },
                 onExecuteSql,
+                onReload,
                 onSort,
               }),
           },
@@ -192,7 +194,7 @@ function mountGrid(
   app.use(i18n);
   app.mount(host);
   mountedApps.push({ app, host });
-  return { host, onExecuteSql, onSort };
+  return { host, onExecuteSql, onReload, onSort };
 }
 
 async function settle() {
@@ -459,6 +461,58 @@ describe("DataGrid custom filter menu", () => {
     expect(valueEditor, "seeded value editor").toBeDefined();
     await vi.waitFor(() => expect(document.activeElement).toBe(valueEditor));
     await vi.waitFor(() => expect(host.querySelector("[data-grid-filter-workbench]")?.textContent).toContain("`id` = 1"));
+  });
+});
+
+describe("DataGrid toolbar refresh with a typed WHERE", () => {
+  function whereInput(host: HTMLElement): HTMLTextAreaElement {
+    const where = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="WHERE"]');
+    if (!where) throw new Error("WHERE input not found");
+    return where;
+  }
+
+  async function typeWhere(host: HTMLElement, value: string) {
+    const where = whereInput(host);
+    where.value = value;
+    where.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+  }
+
+  async function refresh(host: HTMLElement) {
+    const button = host.querySelector<HTMLButtonElement>('[data-toolbar-action="refresh"]');
+    if (!button) throw new Error("Refresh button not found");
+    button.click();
+    await settle();
+  }
+
+  const reloadedWhere = (onReload: ReturnType<typeof vi.fn>) => onReload.mock.calls.map((call) => call[2]);
+
+  it.each(["quick", "conditions", "text"] as const)("reloads with the text shown in the WHERE input in %s view", async (view) => {
+    const { host, onReload } = mountGrid(view, false);
+    await settle();
+
+    await typeWhere(host, "id = 1");
+    await refresh(host);
+    await typeWhere(host, "id > 1 AND length(name) = 2");
+    await refresh(host);
+    await typeWhere(host, "");
+    await refresh(host);
+
+    expect(reloadedWhere(onReload)).toEqual(["id = 1", "id > 1 AND length(name) = 2", undefined]);
+  });
+
+  it("replaces a right-click filter that was edited in the WHERE input", async () => {
+    const { host, onExecuteSql, onReload } = mountGrid("quick", false);
+    await settle();
+    await openCellCustomFilter(host);
+    applyButton(host, "conditions").click();
+    await vi.waitFor(() => expect(onExecuteSql).toHaveBeenCalledExactlyOnceWith("SELECT * FROM items WHERE `id` = 1"));
+
+    await typeWhere(host, "`id` = 2");
+    await refresh(host);
+
+    expect(reloadedWhere(onReload)).toEqual(["`id` = 2"]);
+    expect(whereInput(host).value).toBe("`id` = 2");
   });
 });
 

@@ -248,6 +248,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarObjectInfoMode",
     "sidebarAllowHorizontalScroll",
     "sidebarShowConnectionEndpoints",
+    "sidebarShowGroupConnectionCounts",
     "sidebarHoverEnabled",
     "sidebarHoverDelay",
     "sidebarShowTooltips",

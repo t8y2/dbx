@@ -2095,6 +2095,8 @@ export default {
     mqBootstrapServersPlaceholder: "127.0.0.1:9092",
     mqKafkaConnectionSource: "Connection Source",
     mqKafkaConnectionSourceBootstrap: "Bootstrap Servers",
+    mqKafkaUseBootstrapForBrokers: "Use bootstrap address for broker connections",
+    mqKafkaUseBootstrapForBrokersHint: "For a single broker reached through port forwarding or NAT. Enter one bootstrap address that maps directly to that broker.",
     mqKafkaConnectionSourceZooKeeper: "ZooKeeper (Kafka 1.x)",
     mqKafkaZooKeeperServers: "ZooKeeper Servers",
     mqKafkaZooKeeperServersPlaceholder: "zk1:2181,zk2:2181/kafka",

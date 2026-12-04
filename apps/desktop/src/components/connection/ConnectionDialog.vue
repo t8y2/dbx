@@ -1088,6 +1088,7 @@ const rocketMqFormFields = () => ({
 const mqRabbitmqAddresses = ref("127.0.0.1:5672");
 const mqRabbitmqVirtualHost = ref("/");
 const mqKafkaBootstrapServers = ref("127.0.0.1:9092");
+const mqKafkaUseBootstrapForBrokers = ref(false);
 const mqKafkaZooKeeperServers = ref("");
 const mqKafkaSecurityProtocol = ref(MQ_KAFKA_SECURITY_PROTOCOL_AUTO);
 const mqKafkaSaslMechanism = ref("PLAIN");
@@ -1484,6 +1485,7 @@ function resetMqFields(config?: Partial<MqAdminConfig>) {
   mqAdminUrl.value = storedAdminUrl || (systemKind === "kafka" || systemKind === "rocketmq" || systemKind === "rabbitmq" ? "" : "http://127.0.0.1:8080");
   mqKafkaConnectionSource.value = resolveMqKafkaConnectionSource(extra);
   mqKafkaBootstrapServers.value = mqExtraString(extra, "bootstrapServers") || "127.0.0.1:9092";
+  mqKafkaUseBootstrapForBrokers.value = extra.useBootstrapForBrokers === true;
   mqKafkaZooKeeperServers.value = mqExtraString(extra, "zookeeperServers");
   const rocketmq = hydrateRocketMqConfig(config);
   mqRocketmqNamesrvAddr.value = rocketmq.namesrvAddr;
@@ -2270,6 +2272,7 @@ function buildMqAdminConfig(): MqAdminConfig {
       bootstrapServers: mqKafkaBootstrapServers.value,
       zookeeperServers: mqKafkaZooKeeperServers.value,
       securityProtocol: configuredSecurityProtocol,
+      useBootstrapForBrokers: mqKafkaUseBootstrapForBrokers.value,
     });
     const securityProtocol = mqExtraString(extra, "securityProtocol");
     const saslMechanism = mqAuthKind.value === "kerberos" ? "GSSAPI" : mqKafkaSaslMechanism.value.trim();
@@ -8453,6 +8456,13 @@ function openExternalUrl(url: string) {
                       <div v-else class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.mqKafkaZooKeeperServers") }}</Label>
                         <Input v-model="mqKafkaZooKeeperServers" class="col-span-3" :placeholder="t('connection.mqKafkaZooKeeperServersPlaceholder')" />
+                      </div>
+                      <div v-if="mqKafkaConnectionSource === 'bootstrap'" class="grid grid-cols-4 items-start gap-4">
+                        <Label for="kafka-use-bootstrap-for-brokers" :class="connectionLabelClass">{{ t("connection.mqKafkaUseBootstrapForBrokers") }}</Label>
+                        <div class="col-span-3 space-y-1">
+                          <Switch id="kafka-use-bootstrap-for-brokers" v-model="mqKafkaUseBootstrapForBrokers" aria-describedby="kafka-use-bootstrap-for-brokers-hint" @update:model-value="resetTestState" />
+                          <p id="kafka-use-bootstrap-for-brokers-hint" class="text-xs text-muted-foreground">{{ t("connection.mqKafkaUseBootstrapForBrokersHint") }}</p>
+                        </div>
                       </div>
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.mqSecurity") }}</Label>

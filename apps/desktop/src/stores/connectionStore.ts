@@ -10823,7 +10823,8 @@ export const useConnectionStore = defineStore("connection", () => {
       try {
         result = await api.mongoAggregateDocuments(connectionId, database, collection, '[{"$sample":{"size":100}}]', 100, JSON.stringify({ maxTimeMS: 5000 }));
       } catch {
-        result = await api.mongoFindDocuments(connectionId, database, collection, 0, 100, "{}");
+        // Field inference needs only the sample, so skip the separate collection count.
+        result = await api.mongoFindDocuments(connectionId, database, collection, 0, 100, "{}", undefined, undefined, undefined, undefined, false);
       }
       const sampled = result.extended_documents?.length === result.documents.length ? result.extended_documents : result.documents;
       const fields = inferMongoCompletionFields(sampled ?? []);
@@ -11098,14 +11099,29 @@ export const useConnectionStore = defineStore("connection", () => {
           return completionTablesCache.value[cacheKey];
         }
 
-        const querySchema = catalog ? "" : connectionDatabaseMetadataSchema(getConfig(connectionId), database);
+        const querySchema = catalog ? "" : connectionDatabaseMetadataSchema(config, database);
         let tables = await listCompletionTableMetadata(connectionId, database, querySchema, trimmedFilter, limit, catalog);
+        const supportsPrefixSearch = config?.db_type === "sqlite" || (config?.db_type === "mysql" && effectiveDatabaseTypeForConnection(config) === "mysql");
+        let leadingMatches: SqlCompletionTable[] = [];
+        if (supportsPrefixSearch && !catalog && normalizedFilter && limit && tables.length >= limit) {
+          // The generic metadata page can fill up with substring, fuzzy, or
+          // comment matches before reaching a table whose name starts with the prefix.
+          try {
+            const response = await completionAssistantSearch({ connection_id: connectionId, database, schema: querySchema || null, object_kinds: ["table", "view"], mask: trimmedFilter, max_results: limit, match_mode: "prefix" }, requestRevision, options);
+            leadingMatches = completionAssistantTables(response.candidates)
+              .filter((table) => table.name.toLowerCase().startsWith(normalizedFilter))
+              .map((table) => ({ ...table, schema: undefined }));
+          } catch {
+            // Retain the broad results if prefix search is unavailable.
+          }
+        }
         if (tables.length === 0 && relaxedFilter) {
           tables = await listCompletionTableMetadata(connectionId, database, querySchema, relaxedFilter, expandedCompletionLimit(limit), catalog);
         }
         if (requestRevision !== completionCacheRevision(connectionId, database)) return listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog, options);
-        completionTablesCache.value[cacheKey] = tableInfosToCompletionTables(tables, undefined, catalog);
-        completionTablesCache.value[cacheKey] = limit ? completionTablesCache.value[cacheKey].slice(0, limit) : completionTablesCache.value[cacheKey];
+        const broadMatches = tableInfosToCompletionTables(tables, undefined, catalog);
+        const matches = leadingMatches.length > 0 ? dedupeCompletionTables([...leadingMatches, ...broadMatches]) : broadMatches;
+        completionTablesCache.value[cacheKey] = limit ? matches.slice(0, limit) : matches;
         indexCompletionTables(connectionId, database, schema, completionTablesCache.value[cacheKey], catalog);
         evictOldestCacheEntries(completionTablesCache.value, COMPLETION_CACHE_MAX);
         return completionTablesCache.value[cacheKey];

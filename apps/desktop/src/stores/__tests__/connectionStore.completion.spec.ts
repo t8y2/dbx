@@ -2170,6 +2170,52 @@ describe("connectionStore completion assistant", () => {
     expect(store.lookupLocalCompletionTables("doris-1", "sales", "", 20, undefined, "hive_catalog")).toEqual(external);
   });
 
+  it.each([{ db_type: "mysql" }, { db_type: "mysql", driver_profile: "tidb" }, { db_type: "sqlite" }] as const)("recovers leading-prefix table names from a saturated metadata lookup (%j)", async (profile) => {
+    const looseMatches = Array.from({ length: 200 }, (_, index) => ({ name: `aa_dense_${index}`, table_type: "BASE TABLE", comment: null }));
+    const listTables = vi.fn().mockResolvedValueOnce(looseMatches).mockResolvedValueOnce(looseMatches.slice(0, 1));
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [{ name: "dense_policy", kind: "view", schema: "app", comment: "Live policy" }],
+      incomplete: false,
+      fallback_used: false,
+    });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, completionAssistantSearch }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), ...profile };
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    const tables = await store.listCompletionTables(config.id, "app", "dense", 200);
+    expect(tables).toHaveLength(200);
+    expect(tables[0]).toEqual(expect.objectContaining({ name: "dense_policy", type: "view", detail: expect.stringContaining("Live policy") }));
+    expect(tables.map((table) => table.name)).toContain("aa_dense_0");
+    expect(completionAssistantSearch).toHaveBeenCalledWith(expect.objectContaining({ object_kinds: ["table", "view"], mask: "dense", match_mode: "prefix", max_results: 200 }));
+    const refreshed = await store.refreshCompletionTables(config.id, "app", "dense", 200);
+    expect(refreshed[0]?.name).toBe("dense_policy");
+    expect(refreshed).toHaveLength(200);
+    await store.listCompletionTables(config.id, "app", "aa_dense_0", 200);
+    expect(completionAssistantSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps broad table matches when the supplemental prefix request fails", async () => {
+    const table = { name: "archived_policy", table_type: "BASE TABLE", comment: null };
+    const listTables = vi.fn().mockResolvedValue([table]);
+    const completionAssistantSearch = vi.fn().mockRejectedValue(new Error("prefix metadata unavailable"));
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, completionAssistantSearch }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = mysqlConnection();
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    await expect(store.listCompletionTables(config.id, "app", "policy", 1)).resolves.toEqual([expect.objectContaining({ name: table.name })]);
+    expect(completionAssistantSearch).toHaveBeenCalledOnce();
+  });
+
   it("shares a full Doris table and view list across prefixes, including misses", async () => {
     const objects = [
       ...Array.from({ length: 1963 }, (_, i) => ({ name: `base_${i}`, table_type: "BASE TABLE", comment: null })),

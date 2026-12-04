@@ -124,7 +124,9 @@ pub struct DataCompareMissingTargetOptions {
 #[serde(rename_all = "camelCase")]
 pub struct DataCompareChangedCell {
     pub column: String,
+    #[serde(serialize_with = "crate::types::serialize_js_safe_value")]
     pub source: Value,
+    #[serde(serialize_with = "crate::types::serialize_js_safe_value")]
     pub target: Value,
 }
 
@@ -132,7 +134,9 @@ pub struct DataCompareChangedCell {
 #[serde(rename_all = "camelCase")]
 pub struct DataCompareRow {
     pub key: String,
+    #[serde(serialize_with = "crate::types::serialize_js_safe_map")]
     pub key_values: HashMap<String, Value>,
+    #[serde(serialize_with = "crate::types::serialize_js_safe_map")]
     pub values: HashMap<String, Value>,
 }
 
@@ -140,8 +144,11 @@ pub struct DataCompareRow {
 #[serde(rename_all = "camelCase")]
 pub struct DataCompareModifiedRow {
     pub key: String,
+    #[serde(serialize_with = "crate::types::serialize_js_safe_map")]
     pub key_values: HashMap<String, Value>,
+    #[serde(serialize_with = "crate::types::serialize_js_safe_map")]
     pub source_values: HashMap<String, Value>,
+    #[serde(serialize_with = "crate::types::serialize_js_safe_map")]
     pub target_values: HashMap<String, Value>,
     pub changes: Vec<DataCompareChangedCell>,
 }
@@ -3604,6 +3611,72 @@ mod tests {
         .expect("adjacent bigint keys must compare successfully");
         assert_eq!(diff.added.len(), 1, "adjacent key must be a different key");
         assert_eq!(diff.removed.len(), 1, "adjacent key must be a different key");
+    }
+
+    /// `JSON.parse` in the webview reads every number as a double.
+    fn through_webview(diff: &DataCompareResult) -> DataCompareResult {
+        fn read(value: &mut Value) {
+            match value {
+                Value::Number(number) => {
+                    let parsed = number.as_f64().unwrap();
+                    if parsed.fract() != 0.0 || parsed.abs() > 9_007_199_254_740_991.0 {
+                        *value = json!(parsed);
+                    }
+                }
+                Value::Array(values) => values.iter_mut().for_each(read),
+                Value::Object(entries) => entries.values_mut().for_each(read),
+                _ => {}
+            }
+        }
+
+        let mut wire = serde_json::to_value(diff).unwrap();
+        read(&mut wire);
+        serde_json::from_value(wire).unwrap()
+    }
+
+    #[test]
+    fn numbers_beyond_double_precision_survive_the_webview() {
+        let row = |id: &str, amount: &str| -> Vec<Value> {
+            vec![serde_json::from_str(id).unwrap(), serde_json::from_str(amount).unwrap()]
+        };
+        let diff = compare_data_rows(CompareDataRowsOptions {
+            ignored_columns: Vec::new(),
+            columns: vec!["ID".to_string(), "AMOUNT".to_string()],
+            key_columns: vec!["ID".to_string()],
+            source_rows: vec![row("37261125100000006601", "12345678901234567.89"), row("37261125100000006602", "1.50")],
+            target_rows: vec![
+                row("37261125100000006602", "12345678901234567.88"),
+                row("37261125100000006678", "0.5"),
+                row("37261125100000006679", "7"),
+            ],
+        })
+        .unwrap();
+
+        let plan = build_data_compare_sync_plan(DataCompareSyncPlanOptions {
+            tables: vec![DataCompareSyncPlanTableOptions {
+                table_name: "ZER3".to_string(),
+                schema: None,
+                columns: vec!["ID".to_string(), "AMOUNT".to_string()],
+                key_columns: vec!["ID".to_string()],
+                column_info: vec![
+                    data_compare_column("ID", "NUMBER(20)"),
+                    data_compare_column("AMOUNT", "NUMBER(20,2)"),
+                ],
+                diff: through_webview(&diff),
+                database_type: Some(DatabaseType::OceanbaseOracle),
+                pre_sync_statements: Vec::new(),
+                sync_eligible: true,
+            }],
+        });
+
+        assert_eq!(
+            plan.sync_statements,
+            [
+                "INSERT INTO \"ZER3\" (\"ID\", \"AMOUNT\") VALUES (37261125100000006601, 12345678901234567.89);",
+                "UPDATE \"ZER3\" SET \"AMOUNT\" = 1.5 WHERE \"ID\" = 37261125100000006602;",
+                "DELETE FROM \"ZER3\" WHERE (\"ID\" = 37261125100000006678) OR (\"ID\" = 37261125100000006679);",
+            ]
+        );
     }
 
     #[test]

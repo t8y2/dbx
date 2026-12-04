@@ -12,7 +12,7 @@ use dbx_core::{
     types::{ColumnInfo, QueryMessage, QueryResult, TableInfo},
 };
 use dbx_mcp::{
-    backend::DocsSnapshotOptions,
+    backend::{DocsSnapshotOptions, DBX_NOT_RUNNING_MESSAGE},
     mongo::{self, MongoSafetyError},
     DbxBackend, LocalBackend, WebBackend,
 };
@@ -288,7 +288,14 @@ async fn run_with_backend(backend: &dyn DbxBackend, flags: Flags) -> Result<Stri
                 ]),
             )
             .await
-            .map_err(|message| CliError::new("DBX_NOT_RUNNING", message))?;
+            .map_err(|message| {
+                // Any other error is Desktop's own reply, e.g. an unknown connection.
+                if message == DBX_NOT_RUNNING_MESSAGE {
+                    CliError::new("DBX_NOT_RUNNING", message)
+                } else {
+                    command_error(message)
+                }
+            })?;
         if flags.format == OutputFormat::Json {
             return json_string(&optional_object([
                 ("opened", Some(json!(true))),
@@ -1298,6 +1305,8 @@ mod tests {
         connection: ConnectionConfig,
         policy: McpGlobalPolicy,
         executed: std::sync::Mutex<Vec<String>>,
+        /// Desktop's reply to a bridge call; `None` = Desktop not running.
+        bridge_reply: Option<&'static str>,
     }
 
     impl SqlBackend {
@@ -1321,7 +1330,7 @@ mod tests {
         }
 
         fn with_connection(policy: McpGlobalPolicy, connection: ConnectionConfig) -> Self {
-            Self { connection, policy, executed: std::sync::Mutex::new(Vec::new()) }
+            Self { connection, policy, executed: std::sync::Mutex::new(Vec::new()), bridge_reply: None }
         }
 
         fn executed_sql(&self) -> Vec<String> {
@@ -1377,6 +1386,10 @@ mod tests {
 
         async fn remove_connection_for_mcp(&self, _connection_id: &str) -> Result<bool, String> {
             Ok(true)
+        }
+
+        async fn bridge_request(&self, _path: &str, _body: Value) -> Result<(), String> {
+            Err(self.bridge_reply.map_or_else(|| DBX_NOT_RUNNING_MESSAGE.to_string(), str::to_string))
         }
     }
 
@@ -1532,6 +1545,20 @@ mod tests {
         assert_eq!(json_value["rows"][0]["amount"].as_number().unwrap().as_str(), value);
         assert!(format_query("local", &result, OutputFormat::Table).unwrap().contains(value));
         assert!(format_query("local", &result, OutputFormat::Csv).unwrap().contains(value));
+    }
+
+    #[tokio::test]
+    async fn open_reports_dbx_not_running_only_when_desktop_is_unreachable() {
+        for (reply, code, message) in [
+            (None, "DBX_NOT_RUNNING", DBX_NOT_RUNNING_MESSAGE),
+            (Some("Connection not found"), "ERROR", "Connection not found"),
+        ] {
+            let mut backend = SqlBackend::new(McpGlobalPolicy::default());
+            backend.bridge_reply = reply;
+            let flags = parse_flags(&args(&["open", "missing", "users", "--json"])).unwrap();
+            let error = run_with_backend(&backend, flags).await.unwrap_err();
+            assert_eq!((error.code, error.message.as_str()), (code, message));
+        }
     }
 
     #[tokio::test]

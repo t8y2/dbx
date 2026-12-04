@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { useVueFlow } from "@vue-flow/core";
 import { Button } from "@/components/ui/button";
-import { ZoomIn, ZoomOut, Maximize2, RotateCcw, Undo2, Redo2 } from "@lucide/vue";
+import { ZoomIn, ZoomOut, Maximize2, RotateCcw, Undo2, Redo2, Map } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 
 defineProps<{
   canUndo?: boolean;
   canRedo?: boolean;
+  showMiniMap?: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "undo"): void;
   (e: "redo"): void;
+  (e: "toggle-mini-map"): void;
 }>();
 
 const { t } = useI18n();
@@ -57,6 +59,19 @@ function fitToView() {
     </Button>
     <Button variant="outline" size="icon" class="h-7 w-7" :title="t('diagram.resetZoom')" @click="resetZoom">
       <RotateCcw class="h-3.5 w-3.5" />
+    </Button>
+    <div class="w-px h-1 bg-border my-1" />
+    <Button
+      variant="outline"
+      size="icon"
+      class="h-7 w-7"
+      :title="showMiniMap ? t('diagram.hideMiniMap') : t('diagram.showMiniMap')"
+      :aria-label="showMiniMap ? t('diagram.hideMiniMap') : t('diagram.showMiniMap')"
+      :aria-pressed="!!showMiniMap"
+      :class="showMiniMap ? 'bg-primary/10 border-primary text-primary' : ''"
+      @click="emit('toggle-mini-map')"
+    >
+      <Map class="h-3.5 w-3.5" />
     </Button>
   </div>
 </template>

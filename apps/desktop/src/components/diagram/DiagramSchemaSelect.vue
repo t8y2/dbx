@@ -81,7 +81,7 @@ function clearAll() {
 <template>
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
-      <Button variant="outline" size="sm" role="combobox" :aria-expanded="open" :disabled="disabled || !schemas.length || loading" class="h-8 min-w-36 max-w-56 justify-between gap-1.5 px-2.5 text-xs font-normal" :title="triggerLabel">
+      <Button variant="outline" size="sm" role="combobox" :aria-expanded="open" :disabled="disabled || !schemas.length || loading" class="h-8 w-full min-w-0 justify-between gap-1.5 px-2.5 text-xs font-normal" :title="triggerLabel">
         <div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
           <Loader2 v-if="loading" class="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
           <Database v-else-if="isAllSelected" class="h-3.5 w-3.5 shrink-0 text-primary" />

@@ -73,12 +73,16 @@ import LayerNode from "./LayerNode.vue";
 import RelationshipEdge from "./RelationshipEdge.vue";
 import MatchPanel from "./MatchPanel.vue";
 import DiagramToolbar from "./DiagramToolbar.vue";
+import DiagramDbSwitchToolbar from "./DiagramDbSwitchToolbar.vue";
+import DiagramBottomBar from "./DiagramBottomBar.vue";
+import DiagramActionBar from "./DiagramActionBar.vue";
 import LayerPanel from "./LayerPanel.vue";
 import ResizerHandle from "./ResizerHandle.vue";
 import ZoomControls from "./ZoomControls.vue";
 import { useLayerStore } from "@/lib/diagram/layer-store";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
 const { t } = useI18n();
+
 const { toast } = useToast();
 const open = defineModel<boolean>("open", { default: false });
 const store = useConnectionStore();
@@ -375,6 +379,7 @@ const focusedRoots = computed(() => {
   return names.filter((name) => name.trim()).map((name) => ({ name, schema: selectedSchemas.value[0] || schema.value || database.value }));
 });
 const diagramMode = ref<"table" | "engineering">("table");
+const showMiniMap = ref(true);
 
 const FIT_VIEW_OPTIONS = { padding: 0.15, duration: 150, minZoom: 0.05, maxZoom: 2 } as const;
 
@@ -1357,13 +1362,14 @@ function handleInspectorIgnoreRelationship(id: string) {
   syncHighlightEdgeId();
 }
 
-async function copyJoinSql() {
+async function copyJoinSql(onCopied?: () => void) {
   if (!generatedJoinSql.value.trim()) {
     toast(t("diagram.noJoinSql"), 3000);
     return;
   }
   try {
     await copyToClipboard(generatedJoinSql.value);
+    onCopied?.();
     toast(t("grid.copied"));
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
@@ -2438,11 +2444,44 @@ onUnmounted(() => {
 <template>
   <Dialog v-model:open="open">
     <DialogContent class="gap-0 p-0 overflow-hidden flex flex-col min-w-0" :class="isFullscreen ? 'dbx-diagram-fullscreen' : 'sm:max-w-[94vw] md:max-w-[94vw] lg:max-w-[94vw] xl:max-w-[94vw]'" :style="dialogStyle" :portal-class="isFullscreen ? 'p-0' : undefined">
-      <DialogHeader class="px-4 py-3 border-b">
-        <DialogTitle class="flex items-center gap-2">
+      <DialogHeader class="px-4 py-3 border-b flex flex-row flex-start w-full">
+        <DialogTitle class="flex flex-1 items-center gap-2">
           <Network class="w-4 h-4" />
           {{ t("diagram.title") }}
         </DialogTitle>
+        <div id="diagram-action-toolbar" class="flex items-center gap-2 mr-5">
+          <div class="hidden">
+            <DiagramDbSwitchToolbar
+              :connection-id="connectionId"
+              :database="database"
+              :schema="schema"
+              :selected-schemas="selectedSchemas"
+              :databases="databases"
+              :schemas="schemas"
+              :sql-connections="sqlConnections"
+              :selected-connection="selectedConnection"
+              :is-schema-aware="isSchemaAware"
+              :loading-databases="loadingDatabases"
+              :loading-schemas="loadingSchemas"
+              @set-connection="setConnection"
+              @set-database="setDatabase"
+              @set-schema="setSchema"
+              @set-selected-schemas="setSelectedSchemas"
+            />
+          </div>
+          <DiagramActionBar
+            :loading-diagram="loadingDiagram"
+            :tables-count="visibleTables.length"
+            :diagram-ready="diagramReady"
+            :is-fullscreen="isFullscreen"
+            :draft-table-count="draftTableCount"
+            :can-sync-structure="canSyncStructure"
+            @export-format="exportDiagram"
+            @refresh="requestRefreshDiagram"
+            @toggle-fullscreen="toggleFullscreen"
+            @sync-to-database="showSyncDialog = true"
+          />
+        </div>
       </DialogHeader>
 
       <DiagramToolbar
@@ -2460,21 +2499,14 @@ onUnmounted(() => {
         :loading-diagram="loadingDiagram"
         :diagram-ready="diagramReady"
         :tables-count="visibleTables.length"
-        :relationships-count="visibleRelationships.length"
-        :custom-relationship-count="customRelationshipCount"
-        :match-relationship-count="matchRelationshipCount"
         :diagram-mode="diagramMode"
         :table-search="tableSearch"
         :show-match-panel="showMatchPanel"
         :show-layers-panel="showLayersPanel"
         :show-all-tables="showAllTables"
         :focus-table-name="focusedRoots[0]?.name ?? ''"
-        :generated-join-sql="generatedJoinSql"
-        :is-fullscreen="isFullscreen"
-        :draft-table-count="draftTableCount"
         :can-create-table="canCreateDraftTable"
         :can-add-tables="diagramReady && loadedDiagramScope === 'focused'"
-        :can-sync-to-database="canSyncStructure"
         @set-connection="setConnection"
         @set-database="setDatabase"
         @set-schema="setSchema"
@@ -2483,17 +2515,12 @@ onUnmounted(() => {
         @set-diagram-mode="setDiagramMode"
         @toggle-match-panel="handleToggleMatchPanel"
         @toggle-layers-panel="showLayersPanel = !showLayersPanel"
-        @copy-join-sql="copyJoinSql"
         @toggle-show-all-tables="handleToggleShowAllTables"
-        @export-format="exportDiagram"
-        @refresh="requestRefreshDiagram"
         @zoom-out="zoomOut"
         @zoom-in="zoomIn"
-        @toggle-fullscreen="toggleFullscreen"
         @auto-layout="applyAutoLayout"
         @create-table="showCreateTableDialog = true"
         @add-tables="openPicker"
-        @sync-to-database="showSyncDialog = true"
       />
       <Dialog
         :open="picker"
@@ -2526,9 +2553,9 @@ onUnmounted(() => {
         </DialogContent>
       </Dialog>
 
-      <div class="flex min-h-0 flex-1 flex-col bg-muted/20">
+      <div id="diagram-content-pane" class="flex min-h-0 flex-1 flex-col bg-muted/20">
         <div class="min-h-0 flex-1 flex overflow-hidden">
-          <div v-if="showLayersPanel && diagramReady" class="flex flex-col overflow-hidden" :style="{ width: `${leftPanelWidth}px` }">
+          <div v-if="diagramMode === 'table' && showLayersPanel && diagramReady" class="flex flex-col overflow-hidden" :style="{ width: `${leftPanelWidth}px` }">
             <LayerPanel
               :tables="tables"
               :record-history="recordHistory"
@@ -2542,7 +2569,7 @@ onUnmounted(() => {
               @delete-table="deleteTableFromDiagram"
             />
           </div>
-          <ResizerHandle v-if="showLayersPanel && diagramReady" @resize="handleLeftResize" />
+          <ResizerHandle v-if="diagramMode === 'table' && showLayersPanel && diagramReady" @resize="handleLeftResize" />
           <div class="min-h-0 flex-1 overflow-hidden">
             <div v-if="loadingDiagram && tables.length === 0" class="h-full flex items-center justify-center text-sm text-muted-foreground">
               <Loader2 class="mr-2 h-4 w-4 animate-spin" />
@@ -2583,9 +2610,9 @@ onUnmounted(() => {
                 @pane-click="handlePaneClick"
               >
                 <Background />
-                <MiniMap pannable zoomable class="!bg-background/95" />
+                <MiniMap v-if="showMiniMap" pannable zoomable class="!bg-background/95" />
               </VueFlow>
-              <ZoomControls :can-undo="graphStore.canUndo" :can-redo="graphStore.canRedo" @undo="handleUndo" @redo="handleRedo" />
+              <ZoomControls :can-undo="graphStore.canUndo" :can-redo="graphStore.canRedo" :show-mini-map="showMiniMap" @undo="handleUndo" @redo="handleRedo" @toggle-mini-map="showMiniMap = !showMiniMap" />
             </div>
             <div v-else ref="engineeringViewportRef" class="min-h-0 h-full overflow-auto" @scroll.passive="scheduleEngineeringViewportSync">
               <div class="relative" :style="{ width: `${activeCanvasSize.width}px`, height: `${activeCanvasSize.height}px` }">
@@ -2746,6 +2773,14 @@ onUnmounted(() => {
             </template>
           </div>
         </div>
+        <DiagramBottomBar
+          :tables-count="visibleTables.length"
+          :relationships-count="visibleRelationships.length"
+          :match-relationship-count="matchRelationshipCount"
+          :custom-relationship-count="customRelationshipCount"
+          :generated-join-sql="generatedJoinSql"
+          @copy-join-sql="(onCopied) => copyJoinSql(onCopied)"
+        />
       </div>
     </DialogContent>
   </Dialog>

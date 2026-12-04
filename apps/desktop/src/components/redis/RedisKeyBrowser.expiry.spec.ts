@@ -6,6 +6,7 @@ import { createI18n } from "vue-i18n";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { calendarDateTimeToUnixSeconds } from "@/components/ui/date-time-picker/dateTimePicker";
 import type { RedisKeyInfo } from "@/lib/backend/api";
+import { redisValuePreviewLimitBytes } from "@/lib/redis/redisValuePreviewLimit";
 
 const mocks = vi.hoisted(() => ({
   redisScanKeysBatch: vi.fn(),
@@ -1348,7 +1349,7 @@ describe("RedisKeyBrowser expiry creation", () => {
     await submitCreate();
 
     expectWriterBefore(mocks.redisSetString, mocks.redisSetTtl);
-    expect(mocks.redisGetValue).toHaveBeenCalledWith("connection", 0, KEY_RAW, 65536);
+    expect(mocks.redisGetValue).toHaveBeenCalledWith("connection", 0, KEY_RAW, redisValuePreviewLimitBytes(undefined));
     expect(mocks.redisDeleteKey).not.toHaveBeenCalled();
     expect(mocks.redisDeleteKeys).not.toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledWith("TTL command failed", 5000);

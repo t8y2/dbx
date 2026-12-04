@@ -11784,7 +11784,7 @@ export default withEnglishFallback({
     redisScanPageSizeDescription: "Число ключей, запрашиваемых за одну страницу Redis SCAN при просмотре ключей.",
     redisScanPageSizeOption: "{count} ключей",
     redisValuePreviewLimit: "Лимит предпросмотра значений",
-    redisValuePreviewLimitDescription: "Максимальный размер значений String и Bitmap, загружаемых в редактор. По умолчанию: 64 КиБ; диапазон: 1–65536 КиБ (64 МиБ). Большие значения можно скачать целиком. Изменение обновляет открытые сведения без несохранённых правок.",
+    redisValuePreviewLimitDescription: "Максимальный размер значений String и Bitmap, загружаемых в редактор. По умолчанию: 1 МиБ; диапазон: 1–65536 КиБ (64 МиБ). Большие значения можно скачать целиком. Изменение обновляет открытые сведения без несохранённых правок.",
     redisDatabaseDisplayLimit: "Лимит списка баз данных Redis",
     redisDatabaseDisplayLimitDescription: "Только для подключений Redis: максимальное число баз данных, показываемых сразу в боковой панели; остальные можно показать кнопкой «Загрузить ещё».",
     redisDatabaseDisplayLimitOption: "{count} баз данных",

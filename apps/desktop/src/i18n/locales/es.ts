@@ -10418,7 +10418,7 @@ export default withEnglishFallback({
     redisScanPageSizeDescription: "Claves solicitadas por página SCAN al explorar claves Redis.",
     redisScanPageSizeOption: "{count} claves",
     redisValuePreviewLimit: "Límite de vista previa de valores",
-    redisValuePreviewLimitDescription: "Tamaño máximo de valores String y Bitmap cargados en el editor. Predeterminado: 64 KiB; rango: 1–65536 KiB (64 MiB). Los valores mayores se pueden descargar completos. Al cambiarlo se actualizan los detalles abiertos sin cambios pendientes.",
+    redisValuePreviewLimitDescription: "Tamaño máximo de valores String y Bitmap cargados en el editor. Predeterminado: 1 MiB; rango: 1–65536 KiB (64 MiB). Los valores mayores se pueden descargar completos. Al cambiarlo se actualizan los detalles abiertos sin cambios pendientes.",
     redisDatabaseDisplayLimit: "Límite de bases de datos Redis",
     redisDatabaseDisplayLimitDescription: 'Solo conexiones Redis: número máximo de bases de datos que se muestran a la vez en la barra lateral; el resto se puede ver con "Cargar más".',
     redisDatabaseDisplayLimitOption: "{count} bases de datos",

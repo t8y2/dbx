@@ -466,7 +466,7 @@ onBeforeUnmount(() => {
             :key="f.id"
             :ref="(el) => (el ? windows.set(f.id, el) : windows.delete(f.id))"
             :srcdoc="f.html"
-            sandbox="allow-scripts"
+            sandbox="allow-scripts allow-forms"
             allow="clipboard-write"
             referrerpolicy="no-referrer"
             :title="frameName(f)"

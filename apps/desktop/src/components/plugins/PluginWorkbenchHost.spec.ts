@@ -173,6 +173,34 @@ describe("PluginWorkbenchHost initialization", () => {
     expect(mocks.subscribeHostObservations).not.toHaveBeenCalled();
   });
 
+  it("lets a plugin form dispatch submit inside the sandbox without widening its origin", async () => {
+    const { frame } = await mountHost();
+    // Without allow-forms the browser drops the submission before it dispatches
+    // `submit`, so a plugin whose primary action is `<button type="submit">`
+    // looks dead with no error (t8y2/dbx#15935).
+    expect(frame.getAttribute("sandbox")).toContain("allow-forms");
+    const tokens = (frame.getAttribute("sandbox") ?? "").split(/\s+/);
+    expect(tokens).not.toContain("allow-same-origin");
+    expect(tokens).not.toContain("allow-top-navigation");
+    expect(tokens).not.toContain("allow-popups");
+    // `allow-forms` must stay the only extra token: modals and downloads would
+    // each reopen a separate hole the sandbox is there to close.
+    expect(tokens).not.toContain("allow-modals");
+    expect(tokens).not.toContain("allow-downloads");
+  });
+
+  it("ships the submit permission together with a document that cannot escape it", async () => {
+    const { frame } = await mountHost();
+    const srcdoc = frame.getAttribute("srcdoc") ?? "";
+    // The attribute and the document travel together: a plugin that lets the
+    // submit navigate must still be unable to submit out of the sandbox.
+    // Nested frames stay blocked by `default-src 'none'` (measured in Chromium:
+    // a child <iframe> never loads, with or without an explicit `frame-src`).
+    expect(frame.getAttribute("sandbox")).toContain("allow-forms");
+    expect(srcdoc).toContain("form-action 'none';");
+    expect(srcdoc).toContain("default-src 'none';");
+  });
+
   it("passes the packaged module URL and existing asset CSP into srcdoc", async () => {
     mocks.isTauriRuntime.mockReturnValue(true);
     vi.stubEnv("PROD", true);

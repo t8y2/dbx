@@ -6050,6 +6050,7 @@ export default withEnglishFallback({
     operationFailedWithMessage: "A operação falhou: {message}",
   },
   nativeJobs: {
+    readOnlyNotice: "Nesta versão, os jobs do GaussDB são somente leitura: é possível consultá-los, mas criar, editar e excluir ainda não estão disponíveis.",
     datePrecisionMicroseconds: "As datas de jobs nesta versão do OceanBase aceitam apenas precisão de microssegundos. Defina como 0 os dígitos 7–9 dos segundos fracionários e gere a prévia novamente; a entrada original foi mantida.",
     previousContext: "Resultado da operação do contexto anterior",
     detachedDraft: "O rascunho original foi mantido e não está vinculado ao objeto atual.",

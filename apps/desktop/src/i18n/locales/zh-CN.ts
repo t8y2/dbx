@@ -6893,6 +6893,7 @@ export default withEnglishFallback({
     operationFailedWithMessage: "操作执行失败：{message}",
   },
   nativeJobs: {
+    readOnlyNotice: "当前版本对 GaussDB 作业提供只读浏览：可以查看作业详情，暂不支持新建、编辑和删除。",
     datePrecisionMicroseconds: "此 OceanBase 版本的作业日期只支持微秒精度。请将小数秒第 7–9 位改为 0，再重新预览；原输入已保留。",
     previousContext: "原上下文的操作结果",
     detachedDraft: "原草稿已保留，未绑定当前对象。",

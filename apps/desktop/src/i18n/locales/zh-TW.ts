@@ -11226,6 +11226,7 @@ export default withEnglishFallback({
     stepSkipped: "因相依的前置步驟失敗而略過。",
   },
   nativeJobs: {
+    readOnlyNotice: "目前版本對 GaussDB 作業提供唯讀瀏覽：可檢視作業詳情，暫不支援新增、編輯與刪除。",
     datePrecisionMicroseconds: "此 OceanBase 版本的作業日期只支援微秒精度。請將小數秒第 7–9 位改為 0，再重新預覽；原輸入已保留。",
     previousContext: "原脈絡的操作結果",
     detachedDraft: "原草稿已保留，未綁定目前物件。",

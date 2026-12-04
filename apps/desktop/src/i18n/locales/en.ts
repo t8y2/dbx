@@ -6925,6 +6925,7 @@ export default {
     operationFailedWithMessage: "Operation failed: {message}",
   },
   nativeJobs: {
+    readOnlyNotice: "GaussDB jobs are read-only in this version: you can inspect them, but creating, editing and deleting are not available yet.",
     datePrecisionMicroseconds: "Job dates in this OceanBase version support microsecond precision only. Set fractional-second digits 7–9 to 0 and preview again; your original input has been retained.",
     previousContext: "Operation result from the previous context",
     detachedDraft: "The original draft was retained and is not bound to the current object.",

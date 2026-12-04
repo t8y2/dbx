@@ -5759,6 +5759,7 @@ export default withEnglishFallback({
     generatePassword: "Genera password",
   },
   nativeJobs: {
+    readOnlyNotice: "In questa versione i job GaussDB sono in sola lettura: puoi consultarli, ma creazione, modifica ed eliminazione non sono ancora disponibili.",
     datePrecisionMicroseconds: "Le date dei job in questa versione di OceanBase supportano solo la precisione al microsecondo. Imposta a 0 le cifre 7–9 dei secondi frazionari e genera di nuovo l'anteprima; l'input originale è stato conservato.",
     previousContext: "Risultato dell'operazione del contesto precedente",
     detachedDraft: "La bozza originale è stata conservata e non è associata all'oggetto corrente.",

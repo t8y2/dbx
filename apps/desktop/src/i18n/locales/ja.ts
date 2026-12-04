@@ -6166,6 +6166,7 @@ export default withEnglishFallback({
     generatePassword: "パスワードを生成",
   },
   nativeJobs: {
+    readOnlyNotice: "このバージョンでは GaussDB ジョブは参照のみです。詳細は確認できますが、作成・編集・削除はまだできません。",
     datePrecisionMicroseconds: "この OceanBase バージョンのジョブ日付はマイクロ秒精度のみ対応しています。小数秒の 7～9 桁目を 0 にして、もう一度プレビューしてください。元の入力は保持されています。",
     previousContext: "前のコンテキストでの操作結果",
     detachedDraft: "元の下書きは保持されており、現在のオブジェクトには紐付いていません。",

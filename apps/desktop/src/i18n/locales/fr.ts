@@ -14349,6 +14349,7 @@ export default withEnglishFallback({
     resetWorking: "Vérification, sauvegarde et traitement des identifiants en cours. Veuillez laisser DBX ouvert.",
   },
   nativeJobs: {
+    readOnlyNotice: "Dans cette version, les tâches GaussDB sont en lecture seule : vous pouvez les consulter, mais la création, la modification et la suppression ne sont pas encore disponibles.",
     actions: {
       "0": "Terminer sans signaler",
       "1": "Signaler et terminer",

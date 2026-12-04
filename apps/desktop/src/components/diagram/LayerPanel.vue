@@ -4,6 +4,7 @@ import { ref, reactive, computed, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { Plus, Trash2, Eye, EyeOff, ChevronRight, Pencil, Check, X, Lock, Unlock, Layers } from "@lucide/vue";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
+import { Badge } from "@/components/ui/badge";
 import { useLayerStore } from "@/lib/diagram/layer-store";
 import type { DiagramTable } from "@/lib/diagram/erDiagram";
 import { diagramTableId, filterAssignableDiagramTables, isDraftTable } from "@/lib/diagram/erDiagram";
@@ -137,6 +138,20 @@ function removeLayer(layerId: string) {
   emit("layer-changed");
 }
 
+const showDeleteLayerConfirm = ref(false);
+const layerToDelete = ref<DiagramLayer | null>(null);
+
+function requestDeleteLayer(layer: DiagramLayer) {
+  layerToDelete.value = layer;
+  showDeleteLayerConfirm.value = true;
+}
+
+function confirmDeleteLayer() {
+  if (!layerToDelete.value) return;
+  removeLayer(layerToDelete.value.id);
+  layerToDelete.value = null;
+}
+
 const showDeleteConfirm = ref(false);
 const tableToDelete = ref<{ name: string; draft: boolean } | null>(null);
 
@@ -192,7 +207,7 @@ const iconBtn = "inline-flex h-6 w-6 shrink-0 items-center justify-center rounde
         <button type="button" class="flex h-8 items-center gap-1.5 rounded-md bg-primary px-3 text-xs font-medium text-primary-foreground hover:bg-primary/90" @click="emit('add-layer')"><Plus class="h-3.5 w-3.5" />{{ t("diagram.addLayer") }}</button>
       </div>
 
-      <div v-for="layer in store.layers" :key="layer.id" class="rounded-md border" :class="store.activeLayerId === layer.id ? 'border-primary/60 bg-primary/5' : 'border-transparent'">
+      <div v-for="layer in store.layers" :key="layer.id" class="rounded-md" :class="store.activeLayerId === layer.id ? 'border-2 border-primary/60 bg-primary/5' : 'border border-border'">
         <div class="group flex h-8 cursor-pointer items-center gap-1 rounded-md px-1 hover:bg-muted/50" @click="selectLayer(layer.id)">
           <button type="button" :class="iconBtn" :aria-expanded="!layer.collapsed" :aria-label="layer.name" @click.stop="store.toggleLayerCollapse(layer.id)">
             <ChevronRight class="h-3.5 w-3.5 transition-transform" :class="!layer.collapsed && 'rotate-90'" />
@@ -208,12 +223,12 @@ const iconBtn = "inline-flex h-6 w-6 shrink-0 items-center justify-center rounde
           </template>
 
           <template v-else>
-            <span class="min-w-0 flex-1 truncate px-1 text-xs font-medium" :class="!layer.visible && 'text-muted-foreground line-through'" @dblclick.stop="startRename(layer)">{{ layer.name }}</span>
-            <span class="shrink-0 px-1 text-[10px] tabular-nums text-muted-foreground group-hover:hidden">{{ layerTables(layer.id).length }}</span>
+            <span class="min-w-0 flex-1 truncate px-1 text-xs font-medium" :class="!layer.visible && 'text-muted-foreground'" @dblclick.stop="startRename(layer)">{{ layer.name }}</span>
+            <Badge variant="secondary" class="h-5 shrink-0 px-1.5 text-[10px] tabular-nums">{{ layerTables(layer.id).length }}</Badge>
             <button type="button" :class="iconBtn" :aria-label="t('diagram.renameLayer')" v-app-tooltip="t('diagram.renameLayer')" @click.stop="startRename(layer)">
               <Pencil class="h-3.5 w-3.5" />
             </button>
-            <button type="button" :class="[iconBtn, 'hover:!text-destructive']" :aria-label="t('diagram.deleteLayer')" v-app-tooltip="t('diagram.deleteLayer')" @click.stop="removeLayer(layer.id)">
+            <button type="button" :class="[iconBtn, 'hover:!text-destructive']" :aria-label="t('diagram.deleteLayer')" v-app-tooltip="t('diagram.deleteLayer')" @click.stop="requestDeleteLayer(layer)">
               <Trash2 class="h-3.5 w-3.5" />
             </button>
             <button type="button" :class="iconBtn" :aria-label="isLocked(layer) ? t('diagram.layerUnlock') : t('diagram.layerLock')" v-app-tooltip="isLocked(layer) ? t('diagram.layerUnlock') : t('diagram.layerLock')" @click.stop="toggleLock(layer)">
@@ -227,7 +242,7 @@ const iconBtn = "inline-flex h-6 w-6 shrink-0 items-center justify-center rounde
           </template>
         </div>
 
-        <div v-if="!layer.collapsed" class="mb-1 ml-4 border-l-2 pl-2 pr-1" :style="{ borderColor: layer.color }">
+        <div v-if="!layer.collapsed" class="mb-1 pl-2 pr-1">
           <input v-model="queries[layer.id]" class="my-1 h-7 w-full rounded border border-border bg-background px-2 text-xs outline-none focus:border-primary" :placeholder="t('diagram.searchTables')" @keydown.escape="queries[layer.id] = ''" />
           <div class="max-h-56 overflow-y-auto">
             <div v-for="table in visibleTables(layer.id)" :key="tableKey(table)" class="group flex h-7 items-center rounded pl-1.5 text-xs hover:bg-muted">
@@ -271,4 +286,5 @@ const iconBtn = "inline-flex h-6 w-6 shrink-0 items-center justify-center rounde
     :confirm-label="tableToDelete?.draft ? t('diagram.deleteDraftTable') : t('diagram.deleteLiveTable')"
     @confirm="confirmDeleteTable"
   />
+  <DangerConfirmDialog v-model:open="showDeleteLayerConfirm" :title="t('diagram.deleteLayer')" :message="t('diagram.deleteLayerConfirm')" :details-text="layerToDelete?.name" :confirm-label="t('diagram.deleteLayer')" @confirm="confirmDeleteLayer" />
 </template>

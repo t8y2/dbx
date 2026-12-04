@@ -2567,7 +2567,6 @@ onUnmounted(() => {
               :record-history="recordHistory"
               :is-multi-schema="isMultiSchema"
               :can-create-tables="canCreateDraftTable"
-              class="h-full overflow-y-auto"
               @add-layer="handleAddLayer"
               @create-table="openCreateTableForLayer"
               @layer-changed="handleLayerChanged"

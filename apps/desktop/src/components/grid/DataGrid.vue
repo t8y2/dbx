@@ -12,6 +12,8 @@ import { useI18n } from "vue-i18n";
 import { RecycleScroller } from "vue-virtual-scroller";
 import {
   ArrowUp,
+  Blocks,
+  MoreHorizontal,
   ArrowDown,
   ArrowUpDown,
   ArrowUpRight,
@@ -76,6 +78,7 @@ import DataGridBusyOverlay from "@/components/grid/DataGridBusyOverlay.vue";
 import { DATA_GRID_CLIPBOARD_BATCH_CHARS, DataGridClipboardCapacityError, dataGridPendingRowLimit, dataGridPreparationBatchSize, type DataGridRowPreparationOptions, type DataGridRowPreparationProgress } from "@/lib/dataGrid/dataGridRowPreparation";
 import ConnectionWatermark from "@/components/common/ConnectionWatermark.vue";
 import { resolveConnectionWatermark } from "@/lib/connection/connectionWatermark";
+import { applyCellMenuPreferences, cellMenuPreferenceModel, type CellMenuItem, type CellMenuPreferences } from "@/lib/dataGrid/cellMenuPreferences";
 import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import LightDropdownMenu from "@/components/ui/LightDropdownMenu.vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
@@ -516,6 +519,7 @@ import { useDataGridLargeValues, type LargeValueSnapshotDownloadTarget } from "@
 import { useDataGridSaveConfirmation } from "@/composables/useDataGridSaveConfirmation";
 
 const SqlPreviewPanel = defineAsyncComponent(() => import("@/components/editor/SqlPreviewPanel.vue"));
+const MenuPreferencesDialog = defineAsyncComponent(() => import("@/components/ui/MenuPreferencesDialog.vue"));
 const ImagePreviewDialog = defineAsyncComponent(() => import("@/components/grid/ImagePreviewDialog.vue"));
 const DataGridCellDetailDialog = defineAsyncComponent(() => import("@/components/grid/DataGridCellDetailDialog.vue"));
 const DataGridValueDiffDialog = defineAsyncComponent(() => import("@/components/grid/DataGridValueDiffDialog.vue"));
@@ -5878,6 +5882,10 @@ function prepareFullReload() {
 }
 
 async function onToolbarRefresh() {
+  if (typedWhereDraft.value) {
+    beginStructuredFilterApply();
+    commitTypedWhereDraft();
+  }
   await reloadTableData("refresh");
 }
 
@@ -6456,6 +6464,11 @@ const saveToolbarCapability = computed<DataGridToolbarSaveCapability>(() => ({
   shortcutLabel: saveShortcutLabel.value,
   onTrigger: onToolbarCommit,
 }));
+const BULK_SAVE_PROGRESS_MIN_ROWS = 1000;
+const bulkSaveStatus = computed(() => {
+  if (!isSaving.value || pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
+  return t("grid.savingBulkChanges", { count: pendingChangeCount.value.toLocaleString() });
+});
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),
   visible: saveToolbarState.value.showActions,
@@ -8962,19 +8975,27 @@ function updateTypedWhereInput(value: string) {
   }
 }
 
-async function applyTypedWhereFilter() {
-  if (structuredWhereDraft.value) return applyStructuredFilters();
-  beginStructuredFilterApply();
-  if (!typedWhereDraft.value && appliedStructuredWhereInput.value) return applyWhereFilter();
+function commitTypedWhereDraft() {
   typedWhereDraft.value = undefined;
-  if (rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true)) {
-    appliedStructuredRules.value = cloneDataGridStructuredFilterRules(structuredFilterRules.value);
-    appliedStructuredWhereInput.value = "";
-  } else if (filterBuilder.importedWhereInput.value !== undefined) {
+  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true);
+  // The committed WHERE fully replaces the executed filter. When it cannot be
+  // imported as rules, a previously applied structured WHERE is dropped from
+  // execution too, so its rules must not stay active in the editor (#15694).
+  const hadAppliedStructuredWhere = Boolean(appliedStructuredWhereInput.value);
+  appliedStructuredWhereInput.value = "";
+  appliedStructuredRules.value = importedWhere ? cloneDataGridStructuredFilterRules(structuredFilterRules.value) : undefined;
+  if (!importedWhere && (hadAppliedStructuredWhere || filterBuilder.importedWhereInput.value !== undefined)) {
     filterBuilder.importedWhereInput.value = undefined;
     resetStructuredFilters();
   }
   persistStructuredFilterState();
+}
+
+async function applyTypedWhereFilter() {
+  if (structuredWhereDraft.value) return applyStructuredFilters();
+  beginStructuredFilterApply();
+  if (!typedWhereDraft.value && appliedStructuredWhereInput.value) return applyWhereFilter();
+  commitTypedWhereDraft();
   await applyWhereFilter();
 }
 
@@ -10337,6 +10358,7 @@ const exportProgressState = ref({
   rowsExported: 0,
   totalRows: null as number | null,
   status: "",
+  runningMessage: undefined as string | undefined,
   errorMessage: null as string | null,
   filePath: null as string | null,
   startedAt: undefined as number | undefined,
@@ -10992,6 +11014,7 @@ const exportWarning = computed(() => {
   const partial = props.result.truncated === true || props.result.has_more === true || props.result.page_has_more === true || (props.pageOffset ?? 0) > 0 || props.result.rows.length > count || (typeof total === "number" && total > count);
   return partial ? t("grid.incompleteExportWarning", { count }) : "";
 });
+const exportAllResultsHint = computed(() => (props.context === "results" && !hasCompleteLocalResult.value && (Boolean(props.queryResultExportRequest) || Boolean(props.fullExportResult)) ? t("grid.exportAllResultsRequeryHint") : ""));
 const loadAllToolbarState = computed(() => ({
   visible: props.paginationEnabled && props.loadAllRowsEnabled,
   disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0,
@@ -15712,6 +15735,7 @@ defineExpose({
   copyActiveResult,
   exportMenuItems,
   exportWarning,
+  exportAllResultsHint,
   selectExportMenuItem,
   loadAllToolbarState,
   loadAllRowsAndGoToLast,
@@ -16163,7 +16187,13 @@ function exportSubmenu(): ContextMenuItem {
   return { label: t("grid.export"), icon: Upload, children: items };
 }
 
-const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
+const cellMenuPreferencesOpen = ref(false);
+
+function saveCellMenuPreferences(preferences: CellMenuPreferences) {
+  return settingsStore.updateEditorSettingsAndPersist({ cellMenuPreferences: preferences });
+}
+
+const gridContextMenuItems = computed<CellMenuItem[]>(() => {
   const row = contextRowItem.value;
   const cellColumn = contextCell.value?.col ?? -1;
   const rowLabels = rowActionLabels();
@@ -16173,7 +16203,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
   const selectedColumnCount = selectedVisibleColumnIndexes().length;
   const canShowContextDeleteColumn = !!contextHeaderColumn.value && deleteColumnToolbarCapability.value.visible;
   const gridSnapshotContext = contextHeaderColumn.value && hasColumnSelection.value ? "columns" : contextCell.value?.col === -1 && affectedRowIds().length > 0 ? "rows" : contextCell.value && hasCellSelection.value && selectedCellMatrix.value ? "cells" : null;
-  const previewItems: ContextMenuItem[] = [];
+  const previewItems: CellMenuItem[] = [];
   if (!contextHeaderColumn.value && contextCell.value) {
     const colIdx = contextCell.value.col;
     const colType = props.result.column_types?.[colIdx];
@@ -16187,6 +16217,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
         previewItems.push({ label: "", separator: true });
         for (const action of actions) {
           previewItems.push({
+            cellMenuActionId: "layerPreview",
             label: t("grid.layerPreview"),
             action: () => executePreviewAction(action),
             icon: action.icon,
@@ -16373,6 +16404,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
     [
       { label: "", separator: true, visible: gridSnapshotContext !== null },
       {
+        cellMenuActionId: "snapshot",
         label: t(gridSnapshotContext === "rows" ? "gridSnapshot.openRows" : gridSnapshotContext === "columns" ? "gridSnapshot.openColumns" : "gridSnapshot.open"),
         action: openGridSnapshot,
         icon: Camera,
@@ -16429,10 +16461,11 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
       },
     ],
     [
-      exportSubmenu(),
+      { ...exportSubmenu(), cellMenuActionId: "export" },
       ...(isTauriRuntime()
         ? [
             {
+              cellMenuActionId: "openWith" as const,
               label: t("tableToolbox.openWith"),
               icon: ExternalLink,
               children: [
@@ -16450,6 +16483,7 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
     [
       { label: "", separator: true },
       {
+        cellMenuActionId: "refresh",
         label: t("grid.refresh"),
         action: () => void onToolbarRefresh(),
         icon: RefreshCw,
@@ -16461,7 +16495,13 @@ const gridContextMenuItems = computed<ContextMenuItem[]>(() => {
 });
 
 function currentGridContextMenuItems(): ContextMenuItem[] {
-  return gridContextMenuItems.value;
+  const items = gridContextMenuItems.value;
+  const cell = contextCell.value;
+  if (contextHeaderColumn.value || !cell || cell.col < 0) return items;
+  const arranged = applyCellMenuPreferences(items, settingsStore.editorSettings.cellMenuPreferences, { label: t("common.more"), icon: MoreHorizontal });
+  if (arranged.length) arranged.push({ label: "", separator: true });
+  arranged.push({ label: t("contextMenu.customizeCellMenu"), icon: Blocks, action: () => (cellMenuPreferencesOpen.value = true) });
+  return arranged;
 }
 
 function gridSnapshotVisibleColumnIndexes(): number[] {
@@ -16526,6 +16566,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     @focusout="onGridFocusOut"
   >
     <p v-if="compatibilityReadOnly" class="shrink-0 border-b px-3 py-1 text-xs text-muted-foreground" :title="t('connection.mysqlDataCharsetReadOnly')">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
+    <div v-if="bulkSaveStatus" class="flex shrink-0 items-center gap-3 border-b bg-muted/20 px-3 py-1.5 text-xs">
+      <span role="status">{{ bulkSaveStatus }}</span>
+      <div role="progressbar" :aria-label="bulkSaveStatus" class="h-1.5 min-w-12 max-w-44 flex-1 overflow-hidden rounded-full bg-muted">
+        <div class="data-grid-bulk-save-bar h-full w-2/5 rounded-full bg-primary" />
+      </div>
+    </div>
     <CustomContextMenu :items="currentGridContextMenuItems" @open="onGridContextMenuOpen" @close="onGridContextMenuClose" v-slot="{ onContextMenu }">
       <div v-if="hasData || canShowWhereSearch" class="flex-1 flex flex-col overflow-hidden" @contextmenu="onContextMenu">
         <!-- Search bar -->
@@ -16767,6 +16813,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
           :has-local-column-filters="hasLocalColumnFilters"
@@ -16806,6 +16853,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
           :has-local-column-filters="hasLocalColumnFilters"
@@ -18750,6 +18798,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :page-size-menu-items="pageSizeMenuItems"
         :export-menu-items="exportMenuItems"
         :export-warning="exportWarning"
+        :export-all-results-hint="exportAllResultsHint"
         :current-page="currentPage"
         :max-page="maximumPage"
         :can-go-next-page="canGoNextPage"
@@ -18769,6 +18818,16 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         @copy-selection-summary="copyText"
       />
     </div>
+
+    <MenuPreferencesDialog
+      v-if="cellMenuPreferencesOpen"
+      v-model:open="cellMenuPreferencesOpen"
+      :title="t('contextMenu.customizeCellMenuTitle')"
+      :description="t('contextMenu.menuPreferencesDescription')"
+      :model="cellMenuPreferenceModel"
+      :preferences="settingsStore.editorSettings.cellMenuPreferences"
+      :save-preferences="saveCellMenuPreferences"
+    />
 
     <DataGridCellDetailDialog
       v-if="cellDetailDialogMounted"
@@ -19118,6 +19177,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 </template>
 
 <style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .data-grid-bulk-save-bar {
+    animation: data-grid-bulk-save-slide 1.15s ease-in-out infinite;
+  }
+}
+
+@keyframes data-grid-bulk-save-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
 @reference "../../styles/globals.css";
 
 [data-grid-root] {

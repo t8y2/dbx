@@ -56,14 +56,6 @@ public final class YashandbAgent extends ConfiguredJdbcAgent {
         return (JdbcExecutor.ColumnAwareResultValueReader) this::readYashandbValue;
     }
 
-    /**
-     * Column-aware hook mirroring {@link com.dbx.agent.PostgresLikeAgent}; it
-     * keeps the DATE and ST_GEOMETRY decoding reachable for subclass tests.
-     */
-    protected Object resultValue(ResultSet resultSet, int index, int sqlType, String columnTypeName) throws SQLException {
-        return readYashandbValue(resultSet, index, sqlType, columnTypeName);
-    }
-
     private Object readYashandbValue(ResultSet resultSet, int index, int sqlType, String columnTypeName) throws SQLException {
         // YashanDB DATE has second precision, but the default JDBC getString omits the time.
         if (sqlType == Types.DATE) {

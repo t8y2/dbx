@@ -3079,8 +3079,6 @@ impl AgentDriverClient {
         table: &str,
         timeout_duration: Option<Duration>,
     ) -> Result<T, String> {
-        // Kingbase Go exposes this driver-specific RPC without widening the common
-        // agent protocol contract that every SQL agent is expected to implement.
         self.call_with_timeout(
             "get_table_comment",
             agent_schema_table_params(database, schema, table),

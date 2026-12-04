@@ -181,6 +181,8 @@ class SundbAgentMetadataTest {
         Assertions.assertTrue(ddl.contains("CREATE UNIQUE INDEX \"KEEP_UNIQUE_IDX\""), ddl);
         Assertions.assertTrue(ddl.contains("COMMENT ON COLUMN \"APP\".\"ORDERS\".\"ID\" IS 'customer''s ID'"), ddl);
         Assertions.assertTrue(ddl.contains("COMMENT ON TABLE \"APP\".\"ORDERS\" IS 'Order list'"), ddl);
+        Assertions.assertEquals("Order list", agent.getTableComment("APP", "ORDERS"));
+        Assertions.assertEquals("customer's ID", agent.getColumns("APP", "ORDERS").get(0).getComment());
     }
 
     @Test

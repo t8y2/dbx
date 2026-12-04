@@ -27,6 +27,7 @@ public final class AgentProtocol {
     public static final String METHOD_COMPLETION_ASSISTANT_SEARCH_V1 = "completion_assistant_search_v1";
     public static final String METHOD_GET_OBJECT_SOURCE = "get_object_source";
     public static final String METHOD_GET_TABLE_DDL = "get_table_ddl";
+    public static final String METHOD_GET_TABLE_COMMENT = "get_table_comment";
     public static final String METHOD_GET_COLUMNS = "get_columns";
     public static final String METHOD_LIST_INDEXES = "list_indexes";
     public static final String METHOD_LIST_FOREIGN_KEYS = "list_foreign_keys";

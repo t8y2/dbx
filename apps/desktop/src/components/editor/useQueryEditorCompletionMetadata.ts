@@ -612,9 +612,8 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
     }
   }
 
-  function listCompletionTablesWithLatencyBudget(connectionId: string, database: string, filter: string, limit: number, schema?: string, globalSearch = false, catalog = props.catalog, currentSchema = props.schema): Promise<SqlCompletionTable[]> {
+  function listCompletionTablesWithLatencyBudget(connectionId: string, database: string, filter: string, limit: number, schema?: string, globalSearch = false, catalog = props.catalog, currentSchema = props.schema, allowLocalFallback = true): Promise<SqlCompletionTable[]> {
     const generation = completionCacheGeneration;
-    const local = connectionStore.lookupLocalCompletionTables(connectionId, database, filter, limit, globalSearch ? undefined : schema, catalog).map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
     const remote = connectionStore.listCompletionTables(connectionId, database, filter, limit, schema, globalSearch, currentSchema, catalog).then((tables) => {
       // A database/schema switch clears the cache while this request is still in
       // flight; never merge the old result into the new scope.
@@ -623,8 +622,11 @@ export function useQueryEditorCompletionMetadata(options: QueryEditorCompletionM
       cachedTables = mergeCompletionTables(cachedTables, scopedTables);
       return scopedTables;
     });
-    if (local.length === 0) return remote;
-    return withCompletionLatencyBudget(remote, local);
+    // The local index can return fuzzy rows which the editor cannot display in
+    // the current context. Wait for remote data if there was no local result.
+    if (!allowLocalFallback) return remote;
+    const local = connectionStore.lookupLocalCompletionTables(connectionId, database, filter, limit, globalSearch ? undefined : schema, catalog).map((table) => ({ ...table, catalog: table.catalog ?? catalog, database: table.database ?? database }));
+    return local.length === 0 ? remote : withCompletionLatencyBudget(remote, local);
   }
 
   function mergeCompletionObjects(existing: SqlCompletionObject[], incoming: SqlCompletionObject[]) {

@@ -113,6 +113,7 @@ function mountBar(
           contextMenu: {
             splitTab: "Split",
             batchCloseTabs: "Close multiple tabs",
+            customizeTabMenu: "Customize Tab Menu…",
             copyTabName: "Copy tab name",
             splitRight: "Split right",
             splitDown: "Split down",
@@ -643,7 +644,7 @@ describe("EditorGroupTabBar behavior", () => {
     const { app, host } = mountBar(store.groups[0].id, [id], id, pinia);
     await settle();
     const items = (tabPill(host, id).closest(".ctx-menu-stub") as any).__ctxMenuItems.filter((item: any) => item.visible !== false);
-    expect(items.map((item: any) => item.label)).toEqual(["Rename", "Duplicate", "Copy tab name", "Split", "", "Pin", "Save all tabs", "Reopen closed tab", "Close", "Close multiple tabs", "", "Full title", "Locate"]);
+    expect(items.map((item: any) => item.label)).toEqual(["Rename", "Duplicate", "Copy tab name", "Split", "", "Pin", "Save all tabs", "Reopen closed tab", "Close", "Close multiple tabs", "", "Full title", "Locate", "", "Customize Tab Menu…"]);
     expect(items.find((item: any) => item.label === "Split").children.map((item: any) => item.label)).toEqual(["Split right", "Split down"]);
     expect(
       items
@@ -973,7 +974,7 @@ describe("EditorGroupTabBar behavior", () => {
     };
 
     const regularLocateItem = rawMenuFor(queryTabId).find((item) => item.label === "Locate current file");
-    expect(regularLocateItem?.visible).toBe(false);
+    expect(regularLocateItem).toBeUndefined();
 
     const savedSqlLocateItem = rawMenuFor(savedSqlTabId).find((item) => item.label === "Locate current file");
     expect(savedSqlLocateItem?.visible).toBe(true);

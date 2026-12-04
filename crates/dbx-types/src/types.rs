@@ -843,6 +843,27 @@ impl Serialize for JsSafeCell<'_> {
     }
 }
 
+/// Applies the [`QueryResult`] cell guarantee to one value of another payload.
+/// Such payloads carry no column types, so every number is checked as an exact
+/// decimal.
+pub fn serialize_js_safe_value<S>(value: &serde_json::Value, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    JsSafeCell(value, Some("decimal")).serialize(serializer)
+}
+
+/// [`serialize_js_safe_value`] for a map of column names to values.
+pub fn serialize_js_safe_map<S>(
+    values: &std::collections::HashMap<String, serde_json::Value>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.collect_map(values.iter().map(|(name, value)| (name, JsSafeCell(value, Some("decimal")))))
+}
+
 fn is_exact_decimal_type(data_type: &str) -> bool {
     let normalized = data_type.trim().to_ascii_lowercase();
     let normalized = normalized.strip_suffix(" unsigned").unwrap_or(&normalized).trim_end();
@@ -881,8 +902,11 @@ fn decimal_round_trips_through_f64(value: &str) -> bool {
     if !number.is_finite() || (number == 0.0 && canonical_decimal(value).is_some_and(|decimal| decimal.digits != "0")) {
         return false;
     }
+    // `f64::to_string` breaks ties differently from JavaScript: 753268957896739.25
+    // prints as ...39.3 here and as ...39.2 there.
+    let Some(number) = serde_json::Number::from_f64(number) else { return false };
     canonical_decimal(value)
-        .is_some_and(|original| canonical_decimal(&number.to_string()).is_some_and(|round_trip| original == round_trip))
+        .is_some_and(|original| canonical_decimal(number.as_str()).is_some_and(|round_trip| original == round_trip))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -2163,6 +2187,8 @@ mod tests {
             "0.1234567890123456789012345",
             "1.234567890123456789e30",
             "12345678901234567",
+            "753268957896739.3",
+            "84927609890987.63",
             "1e400",
             "1e-400",
         ] {

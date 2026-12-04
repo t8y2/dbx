@@ -4831,12 +4831,12 @@ export const useConnectionStore = defineStore("connection", () => {
 
   function collectPinnedTreeNodeReorderTargets(draggedKey: string): Set<string> {
     const dragged = findPinnedTreeNodeLocation(treeNodes.value, draggedKey);
-    if (!dragged || !isTreeNodePinned(dragged.node) || isFixedPriorityTreeNode(dragged.node)) return new Set();
+    if (!dragged || dragged.node.type === "oracle-db-links" || !isTreeNodePinned(dragged.node) || isFixedPriorityTreeNode(dragged.node)) return new Set();
 
     const targets = new Set<string>();
     for (const sibling of dragged.siblings) {
       const siblingKey = treeNodePinKey(sibling);
-      if (siblingKey === draggedKey || !isTreeNodePinned(sibling) || isFixedPriorityTreeNode(sibling)) continue;
+      if (siblingKey === draggedKey || sibling.type === "oracle-db-links" || !isTreeNodePinned(sibling) || isFixedPriorityTreeNode(sibling)) continue;
       targets.add(siblingKey);
     }
     return targets;

@@ -58,10 +58,12 @@ export interface SavedOpenTab {
   editorViewport?: QueryTab["editorViewport"];
   editorSelection?: QueryTab["editorSelection"];
   editorBookmarks?: number[];
+  editorBookmarksUpdatedAt?: number;
   originalSql?: string;
   savedSqlId?: string;
   isDefaultQuery?: boolean;
   externalSqlPath?: string;
+  externalSqlCustomTitle?: boolean;
   externalSqlFileVersion?: QueryTab["externalSqlFileVersion"];
   externalSqlIgnoredFileVersion?: QueryTab["externalSqlIgnoredFileVersion"];
   externalSqlFileMissing?: boolean;
@@ -237,12 +239,14 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.editorViewport ? { editorViewport: tab.editorViewport } : {}),
       ...(tab.editorSelection ? { editorSelection: tab.editorSelection } : {}),
       ...(tab.editorBookmarks?.length ? { editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks) } : {}),
+      ...(tab.editorBookmarksUpdatedAt !== undefined ? { editorBookmarksUpdatedAt: tab.editorBookmarksUpdatedAt } : {}),
       // File-backed drafts retain their baseline, including when the edited SQL is empty.
       // Clean file-backed tabs omit it so startup can hydrate the current file content.
       ...(tab.originalSql !== undefined && ((!tab.savedSqlId && !tab.externalSqlPath) || tab.sql !== tab.originalSql) ? { originalSql: tab.originalSql } : {}),
       savedSqlId: tab.savedSqlId,
       ...(tab.isDefaultQuery ? { isDefaultQuery: true } : {}),
       externalSqlPath: tab.externalSqlPath,
+      ...(tab.externalSqlPath && tab.externalSqlCustomTitle ? { externalSqlCustomTitle: true } : {}),
       ...(tab.externalSqlFileVersion ? { externalSqlFileVersion: tab.externalSqlFileVersion } : {}),
       ...(tab.externalSqlIgnoredFileVersion ? { externalSqlIgnoredFileVersion: tab.externalSqlIgnoredFileVersion } : {}),
       ...(tab.externalSqlFileMissing ? { externalSqlFileMissing: true } : {}),
@@ -371,6 +375,7 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         editorViewport: restoredEditorViewport(tab),
         editorSelection: restoredEditorSelection(tab, typeof tab.sql === "string" ? tab.sql.length : 0),
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),
+        editorBookmarksUpdatedAt: Number.isSafeInteger(tab.editorBookmarksUpdatedAt) && tab.editorBookmarksUpdatedAt! >= 0 ? tab.editorBookmarksUpdatedAt : undefined,
         isExplaining: false,
         originalSql: restoredOriginalSql(tab, mode, typeof tab.sql === "string" ? tab.sql : ""),
         resultEvicted: mode === "data" ? undefined : tab.resultEvicted,

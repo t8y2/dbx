@@ -484,6 +484,119 @@ fn saphana_table_structure_uses_add_drop_and_alter_syntax() {
 }
 
 #[test]
+fn spark_paimon_persists_range_rules_and_rejects_overlap() {
+    use super::create_options::{PaimonCreateOptions, PaimonPartitionRange};
+    let mut source = column("score");
+    source.data_type = "BIGINT".into();
+    let options = structure_change_options(DatabaseType::Spark, Some("ods"), "events", vec![source]);
+    let range = |name: &str, lower: &str, upper: &str| PaimonPartitionRange {
+        name: name.into(),
+        lower: lower.into(),
+        upper: upper.into(),
+    };
+    let build = |ranges| {
+        build_create_table_sql_with_dialect_options(
+            options.clone(),
+            None,
+            CreateTableDialectOptions {
+                paimon: Some(PaimonCreateOptions {
+                    partition_mode: "range".into(),
+                    partition_column_ids: vec!["score".into()],
+                    partition_ranges: ranges,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    let result = build(vec![range("low", "0", "10"), range("high", "10", "20")]);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert!(result.statements[0].contains(r#"dbx:range-partition:["score",[["low",0,10],["high",10,20]]]"#));
+    assert!(result.statements[0].contains("PARTITIONED BY (`p_range`)"));
+    let overlap = build(vec![range("low", "0", "10"), range("high", "9", "20")]);
+    assert!(overlap.statements.is_empty());
+    assert!(overlap.warnings.iter().any(|warning| warning.contains("non-overlapping")));
+}
+
+#[test]
+fn spark_paimon_derived_partitions() {
+    for (mode, definition) in [
+        ("day", "DATE GENERATED ALWAYS AS (CAST(`ts` AS DATE))"),
+        ("month", "DATE GENERATED ALWAYS AS (TRUNC(CAST(`ts` AS DATE), 'MONTH'))"),
+        ("year", "INT GENERATED ALWAYS AS (YEAR(`ts`))"),
+        ("group", r#"STRING COMMENT 'dbx:group-partition:["ts",[["sample",["first","second"]]]]'"#),
+    ] {
+        let mut source = column("ts");
+        source.data_type = "TIMESTAMP_NTZ".into();
+        source.is_primary_key = true;
+        let result = build_create_table_sql_with_dialect_options(
+            structure_change_options(DatabaseType::Spark, Some("ods"), "events", vec![source]),
+            None,
+            CreateTableDialectOptions {
+                paimon: Some(super::create_options::PaimonCreateOptions {
+                    partition_mode: mode.into(),
+                    partition_groups: "sample=first,second".into(),
+                    partition_column_ids: vec!["ts".into()],
+                    generate_partition: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        let sql = &result.statements[0];
+        assert!(sql.contains(&format!("`p_{mode}` {definition}")));
+        assert!(sql.contains(&format!("PARTITIONED BY (`p_{mode}`)")));
+        assert!(sql.contains(&format!("'primary-key' = 'ts,p_{mode}'")));
+    }
+}
+
+#[test]
+fn spark_paimon_create_and_alter_use_spark_sql() {
+    let mut key = column("event id");
+    key.data_type = "BIGINT(20)".into();
+    key.is_primary_key = true;
+    let mut day = column("dt");
+    day.data_type = "DATE".into();
+    day.is_primary_key = false;
+    let mut payload = column("payload");
+    payload.data_type = "STRING(255)".into();
+    payload.default_value = "''".into();
+    let result = build_create_table_sql_with_dialect_options(
+        structure_change_options(DatabaseType::Spark, Some("analytics"), "events", vec![key, day, payload]),
+        None,
+        CreateTableDialectOptions {
+            paimon: Some(super::create_options::PaimonCreateOptions {
+                partition_column_ids: vec!["dt".into()],
+                bucket_column_ids: vec!["event id".into()],
+                bucket_count: "8".into(),
+                property_rows: vec![("file.format".into(), "parquet".into())],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert!(result.statements[0].starts_with("CREATE TABLE `analytics`.`events`"));
+    let sql = &result.statements[0];
+    assert!(sql.contains("`event id` BIGINT"));
+    assert!(sql.contains("`payload` STRING DEFAULT ''"));
+    assert!(!sql.contains("BIGINT(20)") && !sql.contains("STRING(255)"));
+    assert!(sql.contains("PARTITIONED BY (`dt`)"));
+    assert!(sql.ends_with("TBLPROPERTIES ('bucket' = '8', 'bucket-key' = 'event id', 'file.format' = 'parquet', 'primary-key' = 'event id,dt');"));
+
+    let mut added = column("payload");
+    added.data_type = "STRING(255)".into();
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Spark,
+        Some("analytics"),
+        "events",
+        vec![added],
+    ));
+    assert_eq!(result.statements, ["ALTER TABLE `analytics`.`events` ADD COLUMNS (`payload` STRING);"]);
+}
+
+#[test]
 fn saphana_creates_table_with_columns() {
     let result = build_create_table_sql(structure_change_options(
         DatabaseType::SapHana,
@@ -1058,7 +1171,7 @@ fn mysql_rebuild_index_ignores_stale_concurrently_flag_with_real_change() {
 
 #[test]
 fn mysql_dialect_other_engines_keep_standalone_rebuilds() {
-    for database_type in [DatabaseType::Goldendb, DatabaseType::Sundb, DatabaseType::Databend] {
+    for database_type in [DatabaseType::Goldendb, DatabaseType::Databend] {
         let mut changed = existing_index("idx", &["email"], false);
         changed.is_unique = true;
         let result = build_table_structure_change_sql(index_change_options(database_type, None, changed));
@@ -6385,6 +6498,92 @@ fn sqlserver_uncheck_primary_key_and_drop_column_does_not_emit_drop_column() {
         result.statements
     );
     assert!(result.warnings.iter().any(|w| w.contains("primary key") || w.contains("Primary key")));
+}
+
+#[test]
+fn sundb_create_table_preserves_table_and_column_comments() {
+    let mut field = column("Order\"Code");
+    field.data_type = "VARCHAR(20)".into();
+    field.comment = "客户的 '代码'".into();
+    let mut options = structure_change_options(DatabaseType::Sundb, Some("Sales Team"), "Orders", vec![field]);
+    options.table_comment = Some("客户订单".into());
+    let result = build_create_table_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        [
+            "CREATE TABLE \"Sales Team\".\"Orders\" (\n  \"Order\"\"Code\" VARCHAR(20)\n);",
+            "COMMENT ON TABLE \"Sales Team\".\"Orders\" IS '客户订单';",
+            "COMMENT ON COLUMN \"Sales Team\".\"Orders\".\"Order\"\"Code\" IS '客户的 ''代码''';",
+        ]
+    );
+}
+
+#[test]
+fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
+    let mut changed = existing_pk_column("OLD_CODE", "VARCHAR(20)", false, false);
+    changed.original.as_mut().unwrap().comment = Some("旧注释".into());
+    changed.name = "NEW_CODE".into();
+    let mut added = column("Added");
+    added.data_type = "INTEGER".into();
+    added.comment = "新增列".into();
+    let mut options =
+        structure_change_options(DatabaseType::Sundb, Some("APP"), "ORDERS", vec![changed.clone(), added]);
+    options.original_table_comment = Some("旧表注释".into());
+    options.table_comment = Some(String::new());
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let rename = "ALTER TABLE \"APP\".\"ORDERS\" RENAME COLUMN \"OLD_CODE\" TO \"NEW_CODE\";";
+    let clear = "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"NEW_CODE\" IS '';";
+    assert_eq!(&result.statements[..2], [rename, clear]);
+    assert_eq!(
+        &result.statements[2..],
+        [
+            "ALTER TABLE \"APP\".\"ORDERS\" ADD COLUMN \"Added\" INTEGER;",
+            "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"Added\" IS '新增列';",
+            "COMMENT ON TABLE \"APP\".\"ORDERS\" IS '';",
+        ]
+    );
+
+    let preview = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Sundb),
+        driver_profile: None,
+        schema: Some("APP".into()),
+        table_name: "ORDERS".into(),
+        column: changed,
+    });
+    assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
+    assert_eq!(preview.statements, [rename, clear]);
+}
+
+#[test]
+fn sundb_drop_column_uses_set_unused_in_both_editors() {
+    let mut dropped = existing_pk_column("Old\"Code", "VARCHAR(30)", false, false);
+    dropped.marked_for_drop = true;
+    dropped.name = "unapplied rename".to_string();
+
+    for (schema, expected) in [
+        (None, "ALTER TABLE \"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+        (Some("Sales\"Team"), "ALTER TABLE \"Sales\"\"Team\".\"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+    ] {
+        let batch = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Sundb,
+            schema,
+            "Sales Data",
+            vec![dropped.clone()],
+        ));
+        let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+            database_type: Some(DatabaseType::Sundb),
+            driver_profile: None,
+            schema: schema.map(str::to_string),
+            table_name: "Sales Data".to_string(),
+            column: dropped.clone(),
+        });
+        for result in [batch, single] {
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            assert_eq!(result.statements, [expected]);
+        }
+    }
 }
 
 #[test]
@@ -12211,6 +12410,7 @@ fn partition_operation(
         name: name.to_string(),
         bound,
         concurrently: false,
+        count: None,
     }
 }
 
@@ -12478,6 +12678,9 @@ fn create_partitioned_table_appends_partition_by_clause() {
             kind: PgPartitionKind::Range,
             columns: vec!["sold_on".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
 
@@ -12504,6 +12707,9 @@ fn create_partitioned_table_uses_expression_and_multi_column_keys() {
             kind: PgPartitionKind::Hash,
             columns: Vec::new(),
             expression: "abs(id)".to_string(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(expression.statements[0].ends_with(") PARTITION BY HASH (abs(id));"), "{}", expression.statements[0]);
@@ -12520,6 +12726,9 @@ fn create_partitioned_table_uses_expression_and_multi_column_keys() {
             kind: PgPartitionKind::List,
             columns: vec!["region".to_string(), "occurred_at".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(
@@ -12534,7 +12743,14 @@ fn create_partitioned_table_requires_a_key_and_postgres() {
     let options = structure_change_options(DatabaseType::Postgres, Some("public"), "events", vec![column("id")]);
     let missing_key = build_create_partitioned_table_sql(
         options,
-        TablePartitionDefinition { kind: PgPartitionKind::Range, columns: Vec::new(), expression: String::new() },
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Range,
+            columns: Vec::new(),
+            expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
+        },
     );
     assert!(missing_key.statements.is_empty());
     assert!(missing_key.warnings[0].contains("at least one column"));
@@ -12546,6 +12762,9 @@ fn create_partitioned_table_requires_a_key_and_postgres() {
             kind: PgPartitionKind::Range,
             columns: vec!["id".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(mysql.statements.is_empty());
@@ -12561,11 +12780,134 @@ fn create_partitioned_table_is_supported_for_kingbase() {
             kind: PgPartitionKind::List,
             columns: vec!["region".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
 
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert!(result.statements[0].ends_with(") PARTITION BY LIST (\"region\");"), "{}", result.statements[0]);
+}
+
+#[test]
+fn goldendb_partition_create_hash_range_list_appends_after_table_options() {
+    let mut id = column("id");
+    id.data_type = "bigint".into();
+    id.is_primary_key = true;
+    let mut tenant = column("tenant_id");
+    tenant.data_type = "varchar(32)".into();
+    tenant.is_primary_key = true;
+
+    let mut hash_opts =
+        structure_change_options(DatabaseType::Goldendb, Some("app_db"), "orders", vec![id.clone(), tenant.clone()]);
+    hash_opts.table_comment = Some("orders table".to_string());
+
+    let hash = build_create_partitioned_table_sql(
+        hash_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Hash,
+            columns: vec!["tenant_id".to_string()],
+            expression: String::new(),
+            mysql_method: Some(MySqlPartitionMethod::Hash),
+            partition_count: Some(10),
+            initial_partitions: Vec::new(),
+        },
+    );
+    assert!(hash.warnings.is_empty(), "{:?}", hash.warnings);
+    assert!(
+        hash.statements[0].ends_with("COMMENT = 'orders table' PARTITION BY HASH (`tenant_id`) PARTITIONS 10;"),
+        "unexpected hash SQL: {}",
+        hash.statements[0]
+    );
+
+    let range_opts =
+        structure_change_options(DatabaseType::Goldendb, Some("app_db"), "orders", vec![id.clone(), tenant.clone()]);
+    let range = build_create_partitioned_table_sql(
+        range_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Range,
+            columns: vec!["id".to_string()],
+            expression: String::new(),
+            mysql_method: Some(MySqlPartitionMethod::RangeColumns),
+            partition_count: None,
+            initial_partitions: vec![
+                MySqlInitialPartitionDraft { name: "p2025".into(), bound_expression: "1000".into() },
+                MySqlInitialPartitionDraft { name: "pmax".into(), bound_expression: "MAXVALUE".into() },
+            ],
+        },
+    );
+    assert!(range.warnings.is_empty(), "{:?}", range.warnings);
+    assert!(
+        range.statements[0].contains(
+            "PARTITION BY RANGE COLUMNS (`id`) (\n  PARTITION `p2025` VALUES LESS THAN (1000),\n  PARTITION `pmax` VALUES LESS THAN MAXVALUE\n);"
+        ),
+        "unexpected range SQL: {}",
+        range.statements[0]
+    );
+
+    let list_opts = structure_change_options(DatabaseType::Goldendb, Some("app_db"), "orders", vec![id, tenant]);
+    let list = build_create_partitioned_table_sql(
+        list_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::List,
+            columns: vec!["tenant_id".to_string()],
+            expression: String::new(),
+            mysql_method: Some(MySqlPartitionMethod::ListColumns),
+            partition_count: None,
+            initial_partitions: vec![MySqlInitialPartitionDraft {
+                name: "p_east".into(),
+                bound_expression: "'east', 'north'".into(),
+            }],
+        },
+    );
+    assert!(list.warnings.is_empty(), "{:?}", list.warnings);
+    assert!(
+        list.statements[0].contains(
+            "PARTITION BY LIST COLUMNS (`tenant_id`) (\n  PARTITION `p_east` VALUES IN ('east', 'north')\n);"
+        ),
+        "unexpected list SQL: {}",
+        list.statements[0]
+    );
+}
+
+#[test]
+fn goldendb_partition_maintenance_operations_generate_mysql_alter_ddl() {
+    let mut add_hash = partition_operation(TablePartitionOperationKind::Create, "", None);
+    add_hash.count = Some(4);
+    let mut coalesce_hash = partition_operation(TablePartitionOperationKind::Coalesce, "", None);
+    coalesce_hash.count = Some(2);
+    let add_range = partition_operation(
+        TablePartitionOperationKind::Create,
+        "p2026",
+        Some(TablePartitionBoundDraft::LessThan { value: "20270101".into() }),
+    );
+    let add_list = partition_operation(
+        TablePartitionOperationKind::Create,
+        "p_west",
+        Some(TablePartitionBoundDraft::List { values: vec!["'west'".into(), "'south'".into()] }),
+    );
+    let drop_part = partition_operation(TablePartitionOperationKind::Drop, "p2024", None);
+    let truncate_part = partition_operation(TablePartitionOperationKind::Truncate, "p2025", None);
+
+    let result = build_table_partition_operation_sql(partition_options(
+        DatabaseType::Goldendb,
+        Some("app_db"),
+        "sales",
+        vec![add_hash, coalesce_hash, add_range, add_list, drop_part, truncate_part],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "ALTER TABLE `app_db`.`sales` ADD PARTITION PARTITIONS 4;",
+            "ALTER TABLE `app_db`.`sales` COALESCE PARTITION 2;",
+            "ALTER TABLE `app_db`.`sales` ADD PARTITION (PARTITION `p2026` VALUES LESS THAN (20270101));",
+            "ALTER TABLE `app_db`.`sales` ADD PARTITION (PARTITION `p_west` VALUES IN ('west', 'south'));",
+            "ALTER TABLE `app_db`.`sales` DROP PARTITION `p2024`;",
+            "ALTER TABLE `app_db`.`sales` TRUNCATE PARTITION `p2025`;",
+        ]
+    );
 }
 
 #[test]
@@ -12619,6 +12961,7 @@ fn starrocks_places_primary_keys_before_value_columns() {
 
 fn starrocks_layout_options(granularity: StarRocksTimeGranularity) -> CreateTableDialectOptions {
     CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12720,6 +13063,7 @@ fn starrocks_validates_hash_keys_and_bucket_count() {
 #[test]
 fn starrocks_random_distribution_requires_duplicate_table_and_supported_version() {
     let settings = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions { distribution: StarRocksDistribution::Random, ..Default::default() }),
@@ -12757,6 +13101,7 @@ fn starrocks_builds_multicolumn_value_and_list_partitions() {
     let options =
         structure_change_options(DatabaseType::StarRocks, None, "events", vec![column("city"), column("channel")]);
     let values = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12768,6 +13113,7 @@ fn starrocks_builds_multicolumn_value_and_list_partitions() {
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert!(result.statements[0].contains("PARTITION BY (`city`, `channel`) DISTRIBUTED BY RANDOM"));
     let list = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12792,6 +13138,7 @@ fn starrocks_builds_range_bounds_and_validates_arity() {
     // Intentionally interleaved primary and value columns: SQL reorders without changing membership.
     options.columns.insert(1, column("payload"));
     let settings = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12845,6 +13192,7 @@ fn starrocks_time_slice_and_mixed_partitions_are_version_and_type_checked() {
 fn starrocks_rejects_duplicate_list_values_and_incompatible_partition_types() {
     let options = structure_change_options(DatabaseType::StarRocks, None, "events", vec![column("city")]);
     let list = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12860,6 +13208,7 @@ fn starrocks_rejects_duplicate_list_values_and_incompatible_partition_types() {
     };
     assert!(build_create_table_sql_with_dialect_options(options.clone(), Some("3.5.0"), list).statements.is_empty());
     let range = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12883,6 +13232,7 @@ fn starrocks_sort_columns_preserve_priority_and_allow_non_primary_columns() {
     options.columns[1].is_primary_key = false;
     options.columns[1].name = "event`time".into();
     let settings = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12916,6 +13266,7 @@ fn starrocks_sort_validates_version_identity_and_primary_table_types() {
             _ => {}
         }
         let settings = CreateTableDialectOptions {
+            paimon: None,
             postgres_foreign_table: None,
             mysql_table_charset: None,
             starrocks: Some(StarRocksCreateOptions { sort_column_ids: ids, ..Default::default() }),
@@ -12934,6 +13285,7 @@ fn starrocks_duplicate_sort_requires_33_and_allows_decimal() {
     }
     options.columns[1].data_type = "decimal(10,2)".into();
     let settings = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions { sort_column_ids: vec!["ts".into()], ..Default::default() }),

@@ -19,6 +19,7 @@ const props = defineProps<{
   rules: DataGridStructuredFilterRule[];
   columns: string[];
   filteredColumns: string[];
+  commentByColumn?: ReadonlyMap<string, string>;
   modeOptions: Array<{ value: DataGridContextFilterMode; labelKey: string }>;
   columnSearch: string;
   applyOnlyBusy?: boolean;
@@ -153,6 +154,7 @@ watch(
 
 <template>
   <section data-grid-text-filter-workbench class="relative flex shrink-0 flex-col border-b bg-muted/10 text-foreground" :style="panelStyle">
+    <slot name="filter-group-controls" />
     <div
       ref="rulesScrollerRef"
       data-filter-rules-scroll
@@ -170,6 +172,7 @@ watch(
         :apply-only-busy="applyOnlyBusy"
         :columns="columns"
         :filtered-columns="filteredColumns"
+        :comment-by-column="commentByColumn"
         :mode-options="modeOptions"
         :column-search="columnSearch"
         :disabled="disabled"

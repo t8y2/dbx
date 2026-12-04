@@ -1260,7 +1260,7 @@ pub fn check_read_only(sql: &str, connection_name: &str, database_type: Database
 ///
 /// This is the public Oracle entry point; the rule set lives in
 /// [`crate::sql_risk::prove_read_only_for_database`] (see
-/// `prove_oracle_read_only_statement` there) and combines the Oracle lexical
+/// `prove_oracle_like_read_only_statement` there) and combines the Oracle lexical
 /// guard rails — no `WITH`, no row locking, no transaction control, no DDL/DCL,
 /// no `CALL`/`EXEC`, no PL/SQL block, no `EXECUTE IMMEDIATE`, no database link
 /// (`@`), no sequence pseudocolumn (`NEXTVAL`/`CURRVAL`), no `SELECT ... INTO` —

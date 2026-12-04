@@ -24,13 +24,18 @@ const emit = defineEmits<{
 }>();
 const { t } = useI18n();
 
-const topicSelectRef = ref<InstanceType<typeof RocketMqTopicSelect>>();
+const topicSelector = ref<InstanceType<typeof RocketMqTopicSelect>>();
 const topics = ref<TopicInfo[]>([]);
 const topicName = ref(props.topic?.shortName ?? "");
 const stats = ref<TopicStats>();
 const statsLoading = ref(false);
 const statsError = ref<string>();
 let statsRequestVersion = 0;
+const openSection = ref<"partitions" | "send">();
+
+function toggleSection(section: "partitions" | "send") {
+  openSection.value = openSection.value === section ? undefined : section;
+}
 
 const selectedTopic = computed(() => topics.value.find((item) => item.shortName === topicName.value));
 const selectedTopicRef = computed<TopicRef | null>(() => {
@@ -65,8 +70,8 @@ async function loadStats() {
   const requestVersion = ++statsRequestVersion;
   stats.value = undefined;
   statsError.value = undefined;
+  statsLoading.value = !!topic;
   if (!topic) return;
-  statsLoading.value = true;
   try {
     const result = await mqGetTopicStats(props.connectionId, topic);
     if (requestVersion === statsRequestVersion) stats.value = result;
@@ -93,23 +98,23 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
 
 <template>
   <div class="kafka-messages-panel">
-    <div class="panel-toolbar">
-      <h3>{{ t("mqMessages.queryTitle") }}</h3>
-      <button type="button" class="btn-secondary" :disabled="!tenant || !namespace" @click="topicSelectRef?.loadTopics()">
-        {{ t("mqMessages.refreshTopicList") }}
-      </button>
+    <div v-if="tenant && namespace" class="panel-toolbar">
+      <div class="topic-selector" role="group" :aria-label="t('mqMessages.queryTopicLabel')">
+        <RocketMqTopicSelect ref="topicSelector" v-model="topicName" :connection-id="connectionId" :tenant="tenant" :namespace="namespace" :show-type-filter="false" @loaded="handleTopicsLoaded" />
+      </div>
+      <div class="topic-actions">
+        <button v-if="selectedTopicRef" type="button" class="btn-secondary" :aria-expanded="openSection === 'partitions'" @click="toggleSection('partitions')">
+          {{ t("mqMonitoring.kafkaPartitionDetails") }}
+        </button>
+        <button v-if="canSendMessage && selectedTopic" type="button" class="btn-secondary" :aria-expanded="openSection === 'send'" @click="toggleSection('send')">
+          {{ t("mqMessages.sendMessage") }}
+        </button>
+      </div>
     </div>
 
     <div v-if="!tenant || !namespace" class="panel-placeholder">{{ t("mqMessages.selectNamespaceOrTopicFirst") }}</div>
     <div v-else class="kafka-messages-content">
-      <section class="kafka-topic-section">
-        <label>
-          <span>{{ t("mqMessages.queryTopicLabel") }}</span>
-          <RocketMqTopicSelect ref="topicSelectRef" v-model="topicName" :connection-id="connectionId" :tenant="tenant" :namespace="namespace" :show-type-filter="false" show-hint @loaded="handleTopicsLoaded" />
-        </label>
-      </section>
-
-      <section v-if="selectedTopicRef" class="partition-overview" data-testid="kafka-partition-overview">
+      <section v-if="selectedTopicRef" v-show="openSection === 'partitions'" class="partition-overview" data-testid="kafka-partition-overview">
         <div class="section-heading">
           <h4>{{ t("mqMonitoring.kafkaPartitionDetails") }}</h4>
           <button type="button" class="btn-sm" :disabled="statsLoading" @click="loadStats">{{ t("common.refresh") }}</button>
@@ -139,8 +144,27 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
         </div>
       </section>
 
-      <MessageBrowser :connection-id="connectionId" :topic="selectedTopicRef" mq-system-kind="kafka" />
-      <SendMessagePanel v-if="canSendMessage && selectedTopic" :connection-id="connectionId" :tenant="tenant" :namespace="namespace" :topic="selectedTopic" :read-only="readOnly" mq-system-kind="kafka" is-flat-mq-cluster :supports-peek-messages="false" fixed-topic embedded />
+      <SendMessagePanel
+        v-if="canSendMessage && selectedTopic"
+        v-show="openSection === 'send'"
+        :connection-id="connectionId"
+        :tenant="tenant"
+        :namespace="namespace"
+        :topic="selectedTopic"
+        :read-only="readOnly"
+        mq-system-kind="kafka"
+        is-flat-mq-cluster
+        :supports-peek-messages="false"
+        fixed-topic
+        embedded
+      />
+      <div v-if="!selectedTopicRef && topicSelector?.loading" class="topic-empty-state" role="status">
+        {{ t("mqMessages.topicLoading") }}
+      </div>
+      <button v-else-if="!selectedTopicRef" type="button" class="topic-empty-state topic-empty-action" data-testid="kafka-select-topic" @click="topicSelector?.openDropdown()">
+        {{ t("mqMessages.selectTopicBeforeLoad") }}
+      </button>
+      <MessageBrowser :connection-id="connectionId" :topic="selectedTopicRef" mq-system-kind="kafka" kafka-table />
     </div>
   </div>
 </template>
@@ -152,7 +176,7 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
 .kafka-messages-content {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
 }
 
 .kafka-messages-panel {
@@ -160,11 +184,38 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
   min-height: 0;
   box-sizing: border-box;
   overflow: hidden;
-  padding: 16px;
+  padding: 12px;
 }
 
 .panel-toolbar {
+  display: flex;
+  align-items: center;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 6px;
+  margin-bottom: 0;
+}
+
+.topic-selector {
+  flex: 0 1 360px;
+  min-width: 150px;
+}
+
+.topic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-inline-start: auto;
+}
+
+.panel-toolbar .btn-secondary {
+  min-height: 32px;
+}
+
+.topic-actions [aria-expanded="true"] {
+  color: var(--color-primary);
+  border-color: var(--color-primary);
 }
 
 .kafka-messages-content {
@@ -173,21 +224,38 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
   overflow-y: auto;
 }
 
-.kafka-topic-section,
+.topic-empty-state {
+  display: grid;
+  flex: 1;
+  min-height: 140px;
+  place-content: center;
+  border: 1px dashed var(--color-border);
+  border-radius: var(--dbx-radius-fixed-6);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  text-align: center;
+}
+
+.topic-empty-action {
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.topic-empty-action:hover {
+  background: var(--color-hover);
+}
+
+.topic-empty-action:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: -2px;
+}
+
 .partition-overview {
+  flex: none;
   padding: 14px;
   border: 1px solid var(--color-border);
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-background-secondary);
-}
-
-.kafka-topic-section label {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  font-weight: 500;
 }
 
 .section-heading {
@@ -204,6 +272,7 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
 }
 
 .partition-table-wrap {
+  max-height: 170px;
   overflow: auto;
 }
 

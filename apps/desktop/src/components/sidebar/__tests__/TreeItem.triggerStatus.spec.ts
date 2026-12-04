@@ -36,7 +36,7 @@ const settingsStore = {
   editorSettings: {
     shortcuts: { openDataInNewTab: "" },
     sidebarActivation: "double",
-    sidebarTableClickNavigation: false,
+    sidebarTableDoubleClickAction: "default",
     sidebarAllowHorizontalScroll: false,
     sidebarHiddenTablePrefixes: [],
     sidebarObjectInfoMode: "none",
@@ -93,7 +93,7 @@ async function mountTreeItem(initialNode: TreeNode) {
 
 beforeEach(async () => {
   databaseType = "sqlserver";
-  settingsStore.editorSettings.sidebarTableClickNavigation = false;
+  settingsStore.editorSettings.sidebarTableDoubleClickAction = "default";
   settingsStore.editorSettings.shortcuts.openDataInNewTab = "";
   await setLocale("en");
 });
@@ -187,7 +187,7 @@ describe("TreeItem trigger status", () => {
   });
 
   it("does not dispatch modified double clicks for table click navigation", async () => {
-    settingsStore.editorSettings.sidebarTableClickNavigation = true;
+    settingsStore.editorSettings.sidebarTableDoubleClickAction = "new-tab";
     const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
     const { container, host } = await mountTreeItem(table);
     const row = container.querySelector<HTMLElement>("[data-node-id]")!;
@@ -204,7 +204,7 @@ describe("TreeItem trigger status", () => {
   });
 
   it("keeps the configured modified click shortcut opening a new tab", async () => {
-    settingsStore.editorSettings.sidebarTableClickNavigation = true;
+    settingsStore.editorSettings.sidebarTableDoubleClickAction = "new-tab";
     settingsStore.editorSettings.shortcuts.openDataInNewTab = "Mod";
     const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
     const { container, host } = await mountTreeItem(table);

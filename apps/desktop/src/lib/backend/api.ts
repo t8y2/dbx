@@ -236,6 +236,7 @@ export const deleteSchemaCachePrefix = forward("deleteSchemaCachePrefix");
 export const listSchemas = forward("listSchemas");
 export const listSchemaInfos = forward("listSchemaInfos");
 export const listTables = forward("listTables");
+export const listTableChildren = forward("listTableChildren");
 export const getTableComment = forward("getTableComment");
 export const getMysqlTableAutoIncrement = forward("getMysqlTableAutoIncrement");
 export const listObjects = forward("listObjects");
@@ -350,6 +351,7 @@ export const buildSearchResultWhere = forward("buildSearchResultWhere");
 export const buildRenameObjectSql = forward("buildRenameObjectSql");
 export const buildRenameDatabaseSql = forward("buildRenameDatabaseSql");
 export const buildRenameDatabasePreflightSql = forward("buildRenameDatabasePreflightSql");
+export const buildMysqlRenameDatabaseSql = forward("buildMysqlRenameDatabaseSql");
 export const buildCreateDatabaseSql = forward("buildCreateDatabaseSql");
 export const buildDuckDbAttachDatabaseSql = forward("buildDuckDbAttachDatabaseSql");
 export const buildSqliteAttachDatabaseSql = forward("buildSqliteAttachDatabaseSql");
@@ -480,6 +482,8 @@ export const listDetachedTabHandoffs = forward("listDetachedTabHandoffs");
 export const deleteDetachedTabHandoff = forward("deleteDetachedTabHandoff");
 export const approveDetachedWindowClose = forward("approveDetachedWindowClose");
 export const loadSavedSqlEditorPositions = forward("loadSavedSqlEditorPositions");
+export const loadSqlDocumentBookmarks = forward("loadSqlDocumentBookmarks");
+export const saveSqlDocumentBookmarks = forward("saveSqlDocumentBookmarks");
 export const saveSavedSqlEditorPositions = forward("saveSavedSqlEditorPositions");
 export const loadTransferTaskLibrary = forward("loadTransferTaskLibrary");
 export const saveTransferTaskLibrary = forward("saveTransferTaskLibrary");
@@ -501,6 +505,13 @@ export const localBackupImport = forward("localBackupImport");
 export const webdavSyncInspect = forward("webdavSyncInspect");
 export const webdavSyncUpload = forward("webdavSyncUpload");
 export const webdavSyncDownload = forward("webdavSyncDownload");
+export const s3SyncTest = forward("s3SyncTest");
+export const s3SecretStatus = forward("s3SecretStatus");
+export const saveS3SavedSecret = forward("saveS3SavedSecret");
+export const forgetS3SavedSecret = forward("forgetS3SavedSecret");
+export const s3SyncInspect = forward("s3SyncInspect");
+export const s3SyncUpload = forward("s3SyncUpload");
+export const s3SyncDownload = forward("s3SyncDownload");
 export const snippetSyncTest = forward("snippetSyncTest");
 export const snippetTokenStatus = forward("snippetTokenStatus");
 export const saveSnippetSavedToken = forward("saveSnippetSavedToken");
@@ -674,6 +685,14 @@ export const startDamengDump = forward("startDamengDump");
 export const cancelDamengDump = forward("cancelDamengDump");
 export const resolveDamengDumpTool = forward("resolveDamengDumpTool");
 export type { DamengDumpKind, DamengDumpRequest, DamengDumpProgress } from "./damengDumpTypes";
+
+// Oracle Data Pump（agent 调 DBMS_DATAPUMP）
+export const startOracleDatapump = forward("startOracleDatapump");
+export const cancelOracleDatapump = forward("cancelOracleDatapump");
+export const listOracleDatapumpDirectories = forward("listOracleDatapumpDirectories");
+export const createOracleDatapumpDirectory = forward("createOracleDatapumpDirectory");
+export const dropOracleDatapumpDirectory = forward("dropOracleDatapumpDirectory");
+export type { OracleDatapumpRequest, OracleDatapumpProgress, OracleDatapumpDirectory } from "./oracleDatapumpTypes";
 
 // Redis
 export const redisListDatabases = forward("redisListDatabases");
@@ -955,6 +974,7 @@ export const vectorDropDatabase = forward("vectorDropDatabase");
 export const vectorDropCollection = forward("vectorDropCollection");
 export const vectorRenameCollection = forward("vectorRenameCollection");
 export const mongoCreateDatabase = forward("mongoCreateDatabase");
+export const mongoCreateCollection = forward("mongoCreateCollection");
 export const mongoDropDatabase = forward("mongoDropDatabase");
 export const mongoDropCollection = forward("mongoDropCollection");
 export const mongoRenameCollection = forward("mongoRenameCollection");
@@ -1058,6 +1078,7 @@ export const fetchChangelogRelease = forward("fetchChangelogRelease");
 export const getSystemProxyUrl = forward("getSystemProxyUrl");
 export const downloadUpdate = forward("downloadUpdate");
 export const cancelUpdateDownload = forward("cancelUpdateDownload");
+export const getUpdateDownloadState = forward("getUpdateDownloadState");
 export const getDownloadedUpdate = forward("getDownloadedUpdate");
 export const discardDownloadedUpdate = forward("discardDownloadedUpdate");
 export const installDownloadedUpdate = forward("installDownloadedUpdate");
@@ -1117,12 +1138,17 @@ export type {
   DriverStorePathInfo,
   WebDavConfig,
   WebDavPasswordStatus,
+  WebDavSyncSecretsStatus,
   WebDavSyncSummary,
   SyncCatalogItem,
   PluginUiStorageItemRef,
   SyncSelection,
   SyncSnapshotCatalog,
   WebDavDownloadResult,
+  S3Config,
+  S3DownloadResult,
+  S3SecretStatus,
+  S3SyncSummary,
   SnippetProvider,
   SnippetSyncConfig,
   SnippetSyncSettings,

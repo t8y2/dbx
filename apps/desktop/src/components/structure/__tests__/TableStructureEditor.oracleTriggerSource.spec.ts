@@ -41,6 +41,22 @@ const rpc = vi.hoisted(() => ({
   saveOpenTabsState: vi.fn(async () => undefined),
 }));
 vi.mock("@/lib/backend/api", async (original) => ({ ...(await original<typeof import("@/lib/backend/api")>()), ...rpc }));
+
+function triggerStatementView(host: HTMLElement): EditorView | null {
+  const editor = host.querySelector<HTMLElement>("[data-trigger-statement-editor] .cm-editor");
+  return editor ? EditorView.findFromDOM(editor) : null;
+}
+
+async function readyTriggerStatementView(host: HTMLElement): Promise<EditorView> {
+  return vi.waitFor(
+    () => {
+      const view = triggerStatementView(host);
+      expect(view).not.toBeNull();
+      return view!;
+    },
+    { timeout: 5000 },
+  );
+}
 const owner = "Trigger.Owner",
   parent = "Parent.Owner",
   name = "Complex Trigger";
@@ -164,7 +180,16 @@ it("distinguishes and selects same-name triggers from different owners in the ac
   expect(names()[1].parentElement!.textContent).toContain(second.schema);
   names()[1].parentElement!.click();
   await vi.waitFor(() => expect(rpc.getObjectSource.mock.calls.some((call) => call[2] === second.schema)).toBe(true));
-  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.value).toBe(second.source);
+  const editor = await readyTriggerStatementView(host);
+  await vi.waitFor(() => expect(editor.state.doc.toString()).toBe(second.source));
+  const expand = host.querySelector<HTMLButtonElement>("[data-trigger-statement-editor] button[aria-expanded]")!;
+  expand.click();
+  await nextTick();
+  expect(expand.getAttribute("aria-expanded")).toBe("true");
+  expect(triggerStatementView(host)).toBe(editor);
+  expand.click();
+  await nextTick();
+  expect(expand.getAttribute("aria-expanded")).toBe("false");
   expect(new Set(drafts.at(-1)!.triggers.map((trigger) => trigger.id)).size).toBe(2);
   expect(rpc.executeQuery.mock.calls.filter((call) => !call[2].startsWith("SELECT"))).toHaveLength(0);
 });
@@ -177,7 +202,7 @@ it.each(["FOLLOWS OTHER_TRIGGER", "REFERENCING NEW AS N OLD AS O"])("keeps %s de
   const { host } = await mountStructure();
   button(i18n.global.t("structureEditor.triggers"))!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
   await vi.waitFor(() => expect(drafts.at(-1)?.triggers[0]?.loadedOracleSource).toBe(raw.source));
-  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true);
+  expect((await readyTriggerStatementView(host)).state.readOnly).toBe(true);
   expect(button(i18n.global.t("oracleTrigger.editFullSource"))).toBeDefined();
   expect(button(i18n.global.t("damengJobAdmin.disabled"))!.disabled).toBe(false);
   expect(rpc.executeQuery.mock.calls.filter((call) => !call[2].startsWith("SELECT"))).toHaveLength(0);
@@ -357,10 +382,9 @@ it("saves an ordinary structured body through the complete loaded baseline and e
   });
   const { host, structure } = await mountStructure();
   button(i18n.global.t("structureEditor.triggers"))!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-  await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false));
-  const input = host.querySelector<HTMLTextAreaElement>("textarea")!;
-  input.value = body;
-  input.dispatchEvent(new Event("input", { bubbles: true }));
+  await vi.waitFor(() => expect(triggerStatementView(host)?.state.readOnly).toBe(false));
+  const input = triggerStatementView(host)!;
+  input.dispatch({ changes: { from: 0, to: input.state.doc.length, insert: body } });
   await vi.waitFor(() => expect(button(i18n.global.t("structureEditor.apply"))!.disabled).toBe(false));
   const applying = structure.applyChanges(),
     danger = useSqlExecutionDangerStore();
@@ -436,7 +460,7 @@ it.each(["NewTrigger", "new"])("retains the exact rename target %s after DROP su
   });
   const { host, structure } = await mountStructure(undefined, undefined, "oracle");
   button(i18n.global.t("structureEditor.triggers"))!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-  await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>("textarea")?.disabled).toBe(false));
+  await vi.waitFor(() => expect(triggerStatementView(host)?.state.readOnly).toBe(false));
   host.querySelector<HTMLButtonElement>(`button[title="${i18n.global.t("structureEditor.triggerName")}"]`)!.click();
   await nextTick();
   const nameInput = host.querySelector<HTMLInputElement>(`input[placeholder="${i18n.global.t("structureEditor.triggerName")}"]`)!;
@@ -521,7 +545,7 @@ it.each([false, true])("repairs a protected exact trigger without discarding a c
   await nextTick();
   button(i18n.global.t("structureEditor.triggers"))!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
   await vi.waitFor(() => expect(host.textContent).toContain(name));
-  expect(host.querySelector<HTMLTextAreaElement>("textarea")!.disabled).toBe(true);
+  await vi.waitFor(() => expect(triggerStatementView(host)?.state.readOnly).toBe(true));
   const edit = button(i18n.global.t("oracleTrigger.editFullSource"));
   expect(edit).toBeDefined();
   edit!.click();

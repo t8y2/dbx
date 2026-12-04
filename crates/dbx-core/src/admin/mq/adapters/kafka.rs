@@ -75,10 +75,18 @@ impl KafkaAdmin {
 
     async fn spawn_connected_client(cfg: &MqAdminConfig, launch: AgentLaunchSpec) -> Result<AgentDriverClient, String> {
         let mut client = AgentDriverClient::spawn(launch).await?;
-        let _: serde_json::Value =
+        let handshake: serde_json::Value =
             client.call_with_timeout("handshake", serde_json::json!({}), cfg.rpc_timeout()).await?;
+        if use_bootstrap_for_brokers(cfg)
+            && !handshake.get("capabilities").and_then(serde_json::Value::as_array).is_some_and(|capabilities| {
+                capabilities.iter().any(|capability| capability.as_str() == Some("kafka_bootstrap_broker_routing"))
+            })
+        {
+            return Err("Update the Apache Kafka driver to use the bootstrap address for broker connections".into());
+        }
         let connect_params = serde_json::json!({ "connection": build_connection_params(cfg) });
-        let _: serde_json::Value = client.call_with_timeout("connect", connect_params, cfg.rpc_timeout()).await?;
+        let _: serde_json::Value =
+            client.call_with_timeout("connect", connect_params, Some(cfg.adapter_connect_timeout())).await?;
         Ok(client)
     }
 
@@ -653,6 +661,21 @@ impl MessageQueueAdmin for KafkaAdmin {
 // Helpers
 // ---------------------------------------------------------------------------
 
+pub(crate) fn configured_discovery_target(cfg: &MqAdminConfig) -> String {
+    if let Some(addresses) = extra_str(&cfg.extra, "bootstrapServers") {
+        return format!("Kafka bootstrap servers: {addresses}");
+    }
+    if let Some(addresses) = extra_str(&cfg.extra, "zookeeperServers") {
+        return format!("Kafka ZooKeeper servers: {addresses}");
+    }
+    "Kafka driver startup".into()
+}
+
+fn use_bootstrap_for_brokers(cfg: &MqAdminConfig) -> bool {
+    !bootstrap_servers(cfg).trim().is_empty()
+        && cfg.extra.get("useBootstrapForBrokers").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
 /// Extract Kafka bootstrap servers from MqAdminConfig.extra.
 fn bootstrap_servers(cfg: &MqAdminConfig) -> String {
     cfg.extra.get("bootstrapServers").and_then(|v| v.as_str()).unwrap_or("").to_string()
@@ -714,6 +737,8 @@ fn build_connection_params(cfg: &MqAdminConfig) -> serde_json::Value {
         "tls": tls,
         "properties": properties,
         "request_timeout_ms": cfg.request_timeout_ms(),
+        "connect_timeout_ms": cfg.connect_timeout_ms(),
+        "use_bootstrap_for_brokers": use_bootstrap_for_brokers(cfg),
     })
 }
 
@@ -780,6 +805,8 @@ fn peek_messages_result_from_agent(result: &serde_json::Value) -> PeekMessagesRe
                 key: m.get("key").and_then(|v| v.as_str()).map(String::from),
                 publish_time: m.get("timestamp").and_then(|v| v.as_i64()).map(|v| v.to_string()),
                 event_time: None,
+                exchange: None,
+                redelivered: None,
                 properties,
                 headers: m
                     .get("headers")
@@ -1120,6 +1147,20 @@ mod tests {
 
         assert!(params.get("startPosition").is_none());
         assert_eq!(params.get("offset").and_then(|value| value.as_i64()), Some(17));
+    }
+
+    #[test]
+    fn connection_params_enable_bootstrap_broker_routing_only_for_bootstrap_connections() {
+        for (extra, expected) in [
+            (serde_json::json!({ "bootstrapServers": "mapped:19092" }), false),
+            (serde_json::json!({ "bootstrapServers": "mapped:19092", "useBootstrapForBrokers": true }), true),
+            (serde_json::json!({ "zookeeperServers": "zk:2181", "useBootstrapForBrokers": true }), false),
+        ] {
+            let cfg = kafka_config(extra, MqAuth::None, false);
+            let params = build_connection_params(&cfg);
+            assert_eq!(params["use_bootstrap_for_brokers"].as_bool(), Some(expected));
+            assert_eq!(params["connect_timeout_ms"].as_u64(), Some(cfg.connect_timeout_ms()));
+        }
     }
 
     #[test]

@@ -27,7 +27,7 @@ use crate::ai::{
     AiRunStatus,
 };
 use crate::connection_secrets::{
-    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key,
+    normalize_rocketmq_credentials, plugin_connection_secret_key, uses_mq_session_password,
     CASSANDRA_KEYSTORE_PASSWORD_KEY, CASSANDRA_TLS_SECRET_PREFIX, CASSANDRA_TRUSTSTORE_PASSWORD_KEY,
     MQTT_AUTH_PASSWORD_KEY, MQTT_AUTH_SECRET_PREFIX, MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY,
     MQ_AUTH_PASSWORD_KEY, MQ_AUTH_SECRET_PREFIX, MQ_AUTH_TOKEN_KEY, MQ_TOKEN_SIGNING_KEY,
@@ -8061,7 +8061,7 @@ impl Storage {
                     persist_secret_in_tx(&tx, &codec, &config.id, "password", "")?;
                     delete_secret_prefix_in_tx(&tx, &config.id, NACOS_AUTH_SECRET_PREFIX)?;
                 }
-                if is_rocketmq_connection(&config)
+                if uses_mq_session_password(&config)
                     && (!config.save_password
                         || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
                 {
@@ -8771,7 +8771,7 @@ impl Storage {
         connection_id: &str,
         config: &mut ConnectionConfig,
     ) -> Result<bool, String> {
-        if is_rocketmq_connection(config) && !config.save_password {
+        if uses_mq_session_password(config) && !config.save_password {
             let had_inline = mq_auth_object(config.external_config.as_ref())
                 .and_then(|auth| auth.get("password"))
                 .and_then(serde_json::Value::as_str)
@@ -10265,7 +10265,7 @@ fn apply_sync_connections_in_tx(
     };
     for config in configs {
         let config = config.canonicalized();
-        if is_rocketmq_connection(&config)
+        if uses_mq_session_password(&config)
             && (!config.save_password
                 || mq_auth_object(config.external_config.as_ref()).and_then(mq_auth_kind) == Some("none"))
         {
@@ -10686,7 +10686,7 @@ fn persist_mq_auth_secrets_in_tx(
     codec: &SecretCodec,
     config: &ConnectionConfig,
 ) -> Result<(), String> {
-    if is_rocketmq_connection(config) && !config.save_password {
+    if uses_mq_session_password(config) && !config.save_password {
         return delete_secret_prefix_in_tx(tx, &config.id, MQ_AUTH_SECRET_PREFIX);
     }
     if config.db_type != DatabaseType::MessageQueue {
@@ -14386,6 +14386,28 @@ mod tests {
         config.save_password = false;
         storage.save_connections(&[config]).await.unwrap();
         assert!(storage.get_secret("rocket", super::MQ_AUTH_PASSWORD_KEY).await.unwrap().is_none());
+        let loaded = storage.load_connections().await.unwrap();
+        assert_eq!(loaded[0].external_config.as_ref().unwrap()["auth"]["password"], "");
+    }
+
+    #[tokio::test]
+    async fn activemq_sqlite_removes_saved_auth_password_when_no_save_is_selected() {
+        let path = temp_db_path("activemq-save");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut config = mq_connection("activemq", "");
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "activemq",
+            "adminUrl": "https://broker.example/api/jolokia",
+            "auth": { "kind": "basic", "username": "reader", "password": "fixture-password" }
+        }));
+        storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        let loaded = storage.load_connections().await.unwrap();
+        assert_eq!(loaded[0].external_config.as_ref().unwrap()["auth"]["password"], "fixture-password");
+        assert!(!raw_connection_json(&storage, "activemq").await.contains("fixture-password"));
+
+        config.save_password = false;
+        storage.save_connections(&[config]).await.unwrap();
+        assert!(storage.get_secret("activemq", super::MQ_AUTH_PASSWORD_KEY).await.unwrap().is_none());
         let loaded = storage.load_connections().await.unwrap();
         assert_eq!(loaded[0].external_config.as_ref().unwrap()["auth"]["password"], "");
     }

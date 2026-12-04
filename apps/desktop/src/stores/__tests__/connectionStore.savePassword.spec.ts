@@ -361,6 +361,23 @@ describe("connectionStore save_password opt-out", () => {
     expect(store.getConfig("legacy")?.password).toBe("s3cret");
   });
 
+  it.each([false, true])("keeps ActiveMQ Basic credentials in the auth block when remember password is %s", async (rememberPassword) => {
+    installApiMocks({ connectDb: vi.fn().mockResolvedValue("active-1") });
+    installPasswordPromptMock();
+    requestPassword.mockResolvedValue({ password: "typed-pw", rememberPassword });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const external = { systemKind: "activemq", adminUrl: "http://localhost:8161/api/jolokia", auth: { kind: "basic", username: "dbx", password: "draft-pw" } };
+    await store.addConnection(postgresConnection({ id: "active-1", db_type: "mq", driver_profile: "activemq", save_password: false, external_config: external }));
+    const { connectDb, saveConnections } = await import("@/lib/backend/api");
+    expect(saveConnections).toHaveBeenCalledWith([expect.objectContaining({ external_config: { ...external, auth: { ...external.auth, password: "" } } })]);
+
+    await store.ensureConnected("active-1");
+
+    expect(connectDb).toHaveBeenCalledWith(expect.objectContaining({ password: "", external_config: { ...external, auth: { ...external.auth, password: "typed-pw" } } }), expect.any(Number));
+    expect(store.getConfig("active-1")).toMatchObject({ password: "", save_password: rememberPassword, external_config: { ...external, auth: { ...external.auth, password: rememberPassword ? "typed-pw" : "" } } });
+  });
+
   it("updateConnection blanks the in-memory password when save_password is false", async () => {
     installApiMocks();
     const { useConnectionStore } = await import("@/stores/connectionStore");

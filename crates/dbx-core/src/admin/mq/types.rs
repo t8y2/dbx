@@ -16,6 +16,8 @@ pub enum MqSystemKind {
     RocketMq,
     #[serde(rename = "rabbitmq")]
     RabbitMq,
+    #[serde(rename = "activemq")]
+    ActiveMq,
 }
 
 impl MqSystemKind {
@@ -25,6 +27,7 @@ impl MqSystemKind {
             MqSystemKind::Kafka => "kafka",
             MqSystemKind::RocketMq => "rocketmq",
             MqSystemKind::RabbitMq => "rabbitmq",
+            MqSystemKind::ActiveMq => "activemq",
         }
     }
 }

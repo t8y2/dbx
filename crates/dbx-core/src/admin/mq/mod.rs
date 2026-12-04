@@ -27,6 +27,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use crate::db::agent_driver::AgentLaunchSpec;
 use crate::models::connection::ConnectionConfig;
+use crate::mq::adapters::activemq::ActiveMqAdmin;
 use crate::mq::adapters::kafka::KafkaAdmin;
 use crate::mq::adapters::pulsar::PulsarAdmin;
 use crate::mq::adapters::rabbitmq::RabbitMqAdmin;
@@ -198,6 +199,7 @@ async fn build_adapter(
     agent_launch: Option<AgentLaunchSpec>,
 ) -> Result<Arc<dyn MessageQueueAdmin>, String> {
     match mqc.system_kind {
+        MqSystemKindInternal::ActiveMq => Ok(Arc::new(ActiveMqAdmin::new(mqc)?)),
         MqSystemKindInternal::Pulsar => {
             let adapter = PulsarAdmin::new(mqc).await?;
             Ok(Arc::new(adapter))

@@ -105,6 +105,7 @@ export const databaseIconAssets: Readonly<Record<string, string>> = {
   kafka: "kafka",
   rocketmq: "rocketmq",
   rabbitmq: "rabbitmq",
+  activemq: "activemq",
   nacos: "nacos.png",
   consul: "consul",
   iris: "iris",

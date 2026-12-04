@@ -34,6 +34,18 @@ describe("mqConsoleDefaults", () => {
     expect(resolveInitialMqTab({ systemKind: "pulsar", initialTenant: "public" })).toBe("namespaces");
   });
 
+  it("offers queue listing and browsing for ActiveMQ Classic", () => {
+    const config = { db_type: "mq", driver_profile: "activemq" } as ConnectionConfig;
+    const systemKind = resolveMqSystemKindFromConnection(config);
+    const capabilities = defaultMqCapabilitiesForSystemKind(systemKind);
+    expect(systemKind).toBe("activemq");
+    expect(resolveInitialMqTab({ systemKind })).toBe("topics");
+    expect(resolveAvailableMqTabs({ systemKind, capabilities })).toEqual(["topics", "messages"]);
+    expect(resolveTopicSelectedTab({ systemKind, capabilities })).toBe("messages");
+    expect(resolveAvailableMqTabs({ systemKind, capabilities: { ...capabilities, supportsPeekMessages: false } })).toEqual(["topics"]);
+    expect(capabilities).toMatchObject({ supportsCreateTopic: false, supportsDeleteTopic: false, supportsSendMessage: false, supportsClearBacklog: false });
+  });
+
   it("falls back dlq tab to messages for RocketMQ", () => {
     expect(normalizeMqTabForSystemKind("dlq", "rocketmq")).toBe("messages");
     expect(normalizeMqTabForSystemKind("trace", "rocketmq")).toBe("trace");

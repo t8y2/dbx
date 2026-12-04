@@ -170,6 +170,32 @@ afterEach(() => {
 });
 
 describe("TopicsPanel optional management capabilities", () => {
+  it("shows ActiveMQ queue metrics and exposes only the browse action", async () => {
+    const queue = { name: "orders.inbox", shortName: "orders.inbox", partitioned: false, persistent: true, messageCount: 3, consumerCount: 1 };
+    const onTopicSelected = vi.fn();
+    backend.mqListTopics.mockResolvedValueOnce([queue]);
+    root = document.createElement("div");
+    document.body.appendChild(root);
+    app = createApp(TopicsPanel, {
+      connectionId: "active-1",
+      tenant: "_flat_mq",
+      namespace: "_flat_mq",
+      isFlatMqCluster: true,
+      mqSystemKind: "activemq",
+      supportsPeekMessages: true,
+      onTopicSelected,
+    });
+    app.mount(root);
+    await flushUi();
+    expect(rowNames(root)).toEqual(["orders.inbox"]);
+    expect(root.querySelector('[data-testid="activemq-message-count"]')?.textContent).toBe("3");
+    expect(root.querySelector('[data-testid="activemq-consumers"]')?.textContent).toBe("1");
+    const actions = [...root.querySelectorAll<HTMLButtonElement>(".topics-row .actions button")];
+    expect(actions.map((button) => button.textContent)).toEqual(["mqMessages.browseQueueMessages"]);
+    expect(root.textContent).not.toContain("mqTopics.createTopic");
+    actions[0].click();
+    expect(onTopicSelected).toHaveBeenCalledWith(queue);
+  });
   it("disables create/delete and avoids Broker discovery when unsupported", async () => {
     backend.mqListTopics.mockResolvedValue([{ name: "TopicA", shortName: "TopicA", persistent: true, partitioned: false, messageType: "NORMAL" }]);
     root = document.createElement("div");

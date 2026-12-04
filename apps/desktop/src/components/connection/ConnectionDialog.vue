@@ -1065,6 +1065,7 @@ watch([() => form.value.note, configTab, dialogStep, open], () => {
 });
 const MQ_KAFKA_SECURITY_PROTOCOL_AUTO = "__auto";
 const mqAdminUrl = ref("http://127.0.0.1:8080");
+const ACTIVEMQ_JOLOKIA_URL = "http://localhost:8161/api/jolokia";
 const mqSystemKind = ref<MqSystemKind>("pulsar");
 const mqKafkaConnectionSource = ref<MqKafkaConnectionSource>("bootstrap");
 const mqRocketmqNamesrvAddr = ref("127.0.0.1:9876");
@@ -1114,12 +1115,14 @@ const MQ_DRIVER_LABELS: Record<MqSystemKind, string> = {
   kafka: "Apache Kafka",
   rocketmq: "Apache RocketMQ",
   rabbitmq: "RabbitMQ",
+  activemq: "ActiveMQ Classic",
 };
 
 function mqSystemKindFromProfile(profile: string): MqSystemKind {
   if (profile === "kafka") return "kafka";
   if (profile === "rocketmq") return "rocketmq";
   if (profile === "rabbitmq") return "rabbitmq";
+  if (profile === "activemq") return "activemq";
   return "pulsar";
 }
 
@@ -1129,7 +1132,7 @@ function syncMqSystemKindFromSelectedType() {
 }
 
 function resolveMqSystemKind(config?: Partial<MqAdminConfig>): MqSystemKind {
-  if (config?.systemKind === "kafka" || config?.systemKind === "rocketmq" || config?.systemKind === "rabbitmq" || config?.systemKind === "pulsar") {
+  if (config?.systemKind === "kafka" || config?.systemKind === "rocketmq" || config?.systemKind === "rabbitmq" || config?.systemKind === "activemq" || config?.systemKind === "pulsar") {
     return config.systemKind;
   }
   return mqSystemKindFromProfile(selectedType.value);
@@ -1406,6 +1409,7 @@ function profileForConfig(config: ConnectionConfig) {
     if (kind === "kafka") return "kafka";
     if (kind === "rocketmq") return "rocketmq";
     if (kind === "rabbitmq") return "rabbitmq";
+    if (kind === "activemq") return "activemq";
     return "mq";
   }
   if (config.db_type === "dameng") return "dm";
@@ -1476,7 +1480,7 @@ function resetMqFields(config?: Partial<MqAdminConfig>) {
   const jaasConfig = mqExtraPropertyString(extra, "sasl.jaas.config");
   mqSystemKind.value = systemKind;
   const storedAdminUrl = config?.adminUrl?.trim() || (config ? mqExtraString(config as Record<string, unknown>, "admin_url").trim() : "");
-  mqAdminUrl.value = storedAdminUrl || (systemKind === "kafka" || systemKind === "rocketmq" || systemKind === "rabbitmq" ? "" : "http://127.0.0.1:8080");
+  mqAdminUrl.value = storedAdminUrl || (systemKind === "activemq" ? ACTIVEMQ_JOLOKIA_URL : systemKind === "pulsar" ? "http://127.0.0.1:8080" : "");
   mqKafkaConnectionSource.value = resolveMqKafkaConnectionSource(extra);
   mqKafkaBootstrapServers.value = mqExtraString(extra, "bootstrapServers") || "127.0.0.1:9092";
   mqKafkaZooKeeperServers.value = mqExtraString(extra, "zookeeperServers");
@@ -1548,6 +1552,9 @@ function defaultMqFieldsForProfile(profile: string): Partial<MqAdminConfig> | un
       extra: { addresses: "127.0.0.1:5672", virtualHost: "/" },
     };
   }
+  if (profile === "activemq") {
+    return { systemKind: "activemq", adminUrl: ACTIVEMQ_JOLOKIA_URL, auth: { kind: "basic" } };
+  }
   return undefined;
 }
 
@@ -1578,6 +1585,11 @@ watch(mqSystemKind, (kind) => {
     if (!mqRabbitmqAddresses.value.trim()) mqRabbitmqAddresses.value = "127.0.0.1:5672";
     if (!mqRabbitmqVirtualHost.value.trim()) mqRabbitmqVirtualHost.value = "/";
     if (!isMqAuthKindAllowedForSystem(kind, mqAuthKind.value)) mqAuthKind.value = "none";
+    return;
+  }
+  if (kind === "activemq") {
+    if (!mqAdminUrl.value.trim()) mqAdminUrl.value = ACTIVEMQ_JOLOKIA_URL;
+    if (!isMqAuthKindAllowedForSystem(kind, mqAuthKind.value)) mqAuthKind.value = "basic";
     return;
   }
   if (!mqAdminUrl.value.trim()) mqAdminUrl.value = "http://127.0.0.1:8080";
@@ -2323,8 +2335,7 @@ function buildMqAdminConfig(): MqAdminConfig {
     adminUrl: requireMqField(mqAdminUrl.value, t("connection.mqAdminUrlRequired")),
     auth: buildMqAuth(),
     tlsSkipVerify: mqTlsSkipVerify.value || undefined,
-    pinnedVersion: selectionToPinnedVersion(mqPinnedVersion.value),
-    tokenSigning: buildMqTokenSigning(),
+    ...(systemKind === "pulsar" ? { pinnedVersion: selectionToPinnedVersion(mqPinnedVersion.value), tokenSigning: buildMqTokenSigning() } : {}),
   };
 }
 
@@ -2824,8 +2835,12 @@ function applyMqAdminUrl(config: LegacyConnectionConfig, adminUrl: string) {
   } catch {
     throw new Error(t("connection.mqAdminUrlInvalid"));
   }
-  const port = Number(parsed.port) || (parsed.protocol === "https:" ? 443 : 8080);
-  config.host = parsed.hostname;
+  const isActiveMq = config.driver_profile === "activemq";
+  if (isActiveMq && ((parsed.protocol !== "https:" && parsed.protocol !== "http:") || !parsed.hostname || parsed.username || parsed.password || /[?#]/.test(adminUrl))) {
+    throw new Error(t("connection.mqAdminUrlInvalid"));
+  }
+  const port = Number(parsed.port) || (parsed.protocol === "https:" ? 443 : isActiveMq ? 80 : 8080);
+  config.host = isActiveMq ? parsed.hostname.replace(/^\[(.*)\]$/, "$1") : parsed.hostname;
   config.port = port;
   config.ssl = parsed.protocol === "https:";
 }
@@ -3402,7 +3417,7 @@ watch(
         attached_databases: config.attached_databases || [],
         init_script: config.init_script,
         docs_notes_path: config.docs_notes_path,
-        read_only: config.read_only || false,
+        read_only: config.read_only || (config.db_type === "mq" && profile === "activemq"),
         show_system_schemas: config.show_system_schemas || false,
         show_database_links: config.show_database_links !== false,
         show_native_jobs: config.show_native_jobs !== false,
@@ -5329,6 +5344,10 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
       applyMqRabbitmqAddresses(config, mqExtraString(extra, "addresses"));
     } else {
       applyMqAdminUrl(config, mqConfig.adminUrl);
+    }
+    if (mqConfig.systemKind === "activemq") {
+      config.read_only = true;
+      config.save_password = mqConfig.auth?.kind !== "basic" || config.save_password !== false;
     }
     config.username = "";
     config.password = "";
@@ -8463,8 +8482,8 @@ function openExternalUrl(url: string) {
                     </template>
                     <template v-else>
                       <div class="grid grid-cols-4 items-center gap-4">
-                        <Label :class="connectionLabelClass">{{ t("connection.mqAdminUrl") }}</Label>
-                        <Input v-model="mqAdminUrl" class="col-span-3" placeholder="http://127.0.0.1:8080" />
+                        <Label for="connection-mq-admin-url" :class="connectionLabelClass">{{ t(mqSystemKind === "activemq" ? "connection.mqActiveMqJolokiaUrl" : "connection.mqAdminUrl") }}</Label>
+                        <Input id="connection-mq-admin-url" v-model="mqAdminUrl" class="col-span-3" :placeholder="mqSystemKind === 'activemq' ? ACTIVEMQ_JOLOKIA_URL : 'http://127.0.0.1:8080'" />
                       </div>
                     </template>
                     <div class="grid grid-cols-4 items-center gap-4">
@@ -8486,13 +8505,14 @@ function openExternalUrl(url: string) {
                     </template>
                     <template v-else-if="mqAuthKind === 'basic'">
                       <div class="grid grid-cols-4 items-center gap-4">
-                        <Label :class="connectionLabelClass">{{ mqSystemKind === "rocketmq" ? t("connection.rocketmqAccessKey") : t("connection.user") }}</Label>
-                        <Input v-model="mqBasicUsername" class="col-span-3" :placeholder="mqSystemKind === 'rabbitmq' ? t('connection.mqRabbitmqUsernamePlaceholder') : ''" />
+                        <Label for="connection-mq-basic-username" :class="connectionLabelClass">{{ mqSystemKind === "rocketmq" ? t("connection.rocketmqAccessKey") : t("connection.user") }}</Label>
+                        <Input id="connection-mq-basic-username" v-model="mqBasicUsername" class="col-span-3" :placeholder="mqSystemKind === 'rabbitmq' ? t('connection.mqRabbitmqUsernamePlaceholder') : ''" />
                       </div>
                       <div class="grid grid-cols-4 items-center gap-4">
-                        <Label :class="connectionLabelClass">{{ mqSystemKind === "rocketmq" ? t("connection.rocketmqSecretKey") : t("connection.password") }}</Label>
-                        <PasswordInput v-model="mqBasicPassword" class="col-span-3" :placeholder="mqSystemKind === 'rabbitmq' ? t('connection.mqRabbitmqPasswordPlaceholder') : ''" />
+                        <Label for="connection-mq-basic-password" :class="connectionLabelClass">{{ mqSystemKind === "rocketmq" ? t("connection.rocketmqSecretKey") : t("connection.password") }}</Label>
+                        <PasswordInput id="connection-mq-basic-password" v-model="mqBasicPassword" class="col-span-3" :placeholder="mqSystemKind === 'rabbitmq' ? t('connection.mqRabbitmqPasswordPlaceholder') : ''" />
                       </div>
+                      <SavePasswordCheckbox v-if="mqSystemKind === 'activemq'" v-model="form.save_password" />
                       <div v-if="mqSystemKind === 'kafka'" class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelClass">{{ t("connection.mqSaslMechanism") }}</Label>
                         <Select v-model="mqKafkaSaslMechanism">
@@ -11171,7 +11191,8 @@ function openExternalUrl(url: string) {
                       <span class="inline-flex items-center gap-1">{{ t("connection.readOnly") }} <HelpTooltip :label="t('connection.readOnlyExplanation')" /></span>
                     </Label>
                     <label class="col-span-3 flex items-center gap-2 cursor-pointer">
-                      <input type="checkbox" v-model="form.read_only" class="mr-0" />
+                      <input v-if="form.db_type === 'mq' && mqSystemKind === 'activemq'" type="checkbox" checked disabled class="mr-0" />
+                      <input v-else type="checkbox" v-model="form.read_only" class="mr-0" />
                       <span class="text-xs text-muted-foreground">{{ t("connection.readOnlyHint") }}</span>
                     </label>
                   </div>

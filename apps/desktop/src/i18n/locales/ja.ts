@@ -4711,8 +4711,8 @@ export default withEnglishFallback({
     x6aiSponsored: "20%オフクーポン",
     x6aiDescription:
       "x6.ai は、1 つのキーで Claude、GPT、Gemini、Grok などの 100 以上のモデル（中国の主要モデルを含む）に接続でき、キャッシュヒット率は最低 91% を保証します。クライアントはワンクリックでダウンロード・ログインでき、設定は不要です。月額 $5 からで、Alipay、Visa、Mastercard に対応しています。\n🎁 専用リンクから登録すると、20% オフと 10% オフのクーポンがもらえます。 カスタマーサービスに「dbx」とDMすると 1 ドル分を受け取れます。",
-    astraflowDescription: "UCloud の AstraFlow は、1 つの API キーで 200 以上の主要 AI モデルを利用できる、OpenAI API 互換のプラットフォームです。\n🎁 50元無料クレジット、[今すぐ受け取る](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)！",
-    astraflowSponsored: "50元無料クレジット",
+    astraflowDescription: "UCloud の AstraFlow は、1 つの API キーで 200 以上の主要 AI モデルを利用できる、OpenAI API 互換のプラットフォームです。\n🎁 25元無料クレジット、[今すぐ受け取る](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)！",
+    astraflowSponsored: "25元無料クレジット",
     packyapiSponsored: "$1相当の無料クレジット",
     packyapiDescription:
       "⚡ PackyCode は主要 AI モデルを中継する安定的な API サービスです。単一エンドポイント・単一キー、自動フェイルオーバー、Codex / Claude Code 専用の高速ルートを提供します。\n🎁 新規ユーザーには $1 の無料クレジットと初回チャージ割引。人民元 1:1 チャージで為替手数料なし、グループ割引は最大 80% オフ。",

@@ -4831,8 +4831,8 @@ export default {
     x6aiSponsored: "20% off coupon",
     x6aiDescription:
       'x6.ai connects Claude, GPT, Gemini, Grok, and 100+ mainstream models with a single API key, with a guaranteed cache hit rate of at least 91%. The client downloads and signs in in one click with no setup; membership starts at $5/month and supports Alipay, Visa, and Mastercard.\n🎁 Register through this link to get 20%-off and 10%-off coupons. Message customer service "dbx" to claim $1.',
-    astraflowDescription: "AstraFlow by UCloud provides access to 200+ mainstream AI models with a single API key, compatible with the OpenAI API.\n🎁 ¥50 free credit — [claim it now](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "¥50 free credit",
+    astraflowDescription: "AstraFlow by UCloud provides access to 200+ mainstream AI models with a single API key, compatible with the OpenAI API.\n🎁 ¥25 free credit — [claim it now](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "¥25 free credit",
     packyapiSponsored: "$1 free credit",
     packyapiDescription:
       "⚡ PackyCode is a stable API relay for mainstream AI models — one endpoint, one key, automatic failover, and dedicated high-speed routes for Codex and Claude Code.\n🎁 New users get $1 in free credits plus a first top-up discount; pay in RMB at 1:1 with no conversion markups, with group discounts up to 80% off.",

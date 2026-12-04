@@ -4485,8 +4485,8 @@ export default withEnglishFallback({
     x6aiSponsored: "скидка 20%",
     x6aiDescription:
       "x6.ai подключает Claude, GPT, Gemini, Grok и более 100 популярных моделей, включая ведущие китайские, по одному ключу с гарантированной долей попаданий в кэш не ниже 91%. Клиент скачивается и входит в один клик без настройки; подписка от $5 в месяц, поддерживаются Alipay, Visa и Mastercard.\n🎁 Зарегистрируйтесь по этой ссылке и получите купоны на скидку 20% и 10%. Напишите «dbx» в личные сообщения службе поддержки, чтобы получить $1.",
-    astraflowDescription: "AstraFlow от UCloud предоставляет доступ к более чем 200 популярным моделям ИИ с одним API-ключом и совместим с API OpenAI.\n🎁 50 юаней бесплатного кредита — [получить сейчас](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
-    astraflowSponsored: "50 юаней бесплатного кредита",
+    astraflowDescription: "AstraFlow от UCloud предоставляет доступ к более чем 200 популярным моделям ИИ с одним API-ключом и совместим с API OpenAI.\n🎁 25 юаней бесплатного кредита — [получить сейчас](https://www.ucloud.cn/site/active/astraflow-credit?ytag=geo_waituo_dbx)!",
+    astraflowSponsored: "25 юаней бесплатного кредита",
     packyapiSponsored: "$1 бесплатного кредита",
     packyapiDescription:
       "⚡ PackyCode — стабильный API-релей для ведущих AI-моделей: один эндпоинт, один ключ, автоматический фейловер и выделенные быстрые маршруты для Codex и Claude Code.\n🎁 Новым пользователям — $1 бесплатного кредита и скидка на первое пополнение; оплата в юанях 1:1 без наценок, групповые скидки до 80%.",

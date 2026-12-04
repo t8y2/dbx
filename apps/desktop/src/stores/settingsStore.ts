@@ -890,7 +890,7 @@ export type DisconnectTabHandlingMode = (typeof DISCONNECT_TAB_HANDLING_MODES)[n
 const DELETE_CONNECTION_TAB_HANDLING_MODES = ["close-tabs", "keep-sql-tabs", "keep-pinned-sql-tabs", "keep-all-tabs"] as const;
 export type DeleteConnectionTabHandlingMode = (typeof DELETE_CONNECTION_TAB_HANDLING_MODES)[number];
 
-const CLICK_TABLE_NAVIGATION_TARGETS = ["data", "ddl"] as const;
+const CLICK_TABLE_NAVIGATION_TARGETS = ["data", "ddl", "sidebar"] as const;
 export type ClickTableNavigationTarget = (typeof CLICK_TABLE_NAVIGATION_TARGETS)[number];
 
 /**
@@ -2093,7 +2093,7 @@ function normalizeRememberedConnectionDatabases(value: unknown): Record<string, 
 }
 
 function normalizeClickTableNavigationTarget(value: unknown): ClickTableNavigationTarget {
-  return value === "data" || value === "ddl" ? value : DEFAULT_EDITOR_SETTINGS.clickTableNavigationTarget;
+  return value === "data" || value === "ddl" || value === "sidebar" ? value : DEFAULT_EDITOR_SETTINGS.clickTableNavigationTarget;
 }
 
 function normalizeDefaultTransactionMode(value: unknown): DefaultTransactionMode {

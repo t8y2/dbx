@@ -10609,12 +10609,21 @@ onUnmounted(() => {
               <div class="grid gap-3 md:grid-cols-2">
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
-                    <Label for="editor-click-table-navigation-ddl">{{ t("settings.clickTableNavigationTarget") }}</Label>
+                    <Label for="editor-click-table-navigation-target">{{ t("settings.clickTableNavigationTarget") }}</Label>
                     <p class="text-xs text-muted-foreground">
                       {{ t("settings.clickTableNavigationTargetDescription") }}
                     </p>
                   </div>
-                  <Switch id="editor-click-table-navigation-ddl" :model-value="editClickTableNavigationTarget === 'ddl'" @update:model-value="editClickTableNavigationTarget = $event ? 'ddl' : 'data'" class="mt-0.5" />
+                  <Select v-model="editClickTableNavigationTarget">
+                    <SelectTrigger id="editor-click-table-navigation-target" class="h-8 w-40 max-w-[50%] shrink-0 px-2 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="data">{{ t("contextMenu.viewData") }}</SelectItem>
+                      <SelectItem value="ddl">{{ t("contextMenu.peekStructure") }}</SelectItem>
+                      <SelectItem value="sidebar">{{ t("sidebar.locateActiveTab") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

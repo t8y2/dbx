@@ -3806,7 +3806,24 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
   }
   const target = tableTargetFromActiveTab(table, context);
   if (!target) return;
-  const action = resolveTableClickAction(sqlObjectNavigationSourceKind(table), settingsStore.editorSettings.clickTableNavigationTarget);
+  const sourceKind = sqlObjectNavigationSourceKind(table);
+  const navigationTarget = settingsStore.editorSettings.clickTableNavigationTarget;
+  if (navigationTarget === "sidebar" && !sourceKind && !context && !isDetachedWindowContext && activeTab.value) {
+    isZenMode.value = false;
+    await locateTabInSidebar({
+      id: activeTab.value.id,
+      title: target.tableName,
+      connectionId: target.connectionId,
+      database: target.database,
+      catalog: target.catalog,
+      schema: target.schema,
+      mode: "data",
+      sql: "",
+      isExecuting: false,
+    });
+    return;
+  }
+  const action = resolveTableClickAction(sourceKind, navigationTarget === "sidebar" ? "data" : navigationTarget);
   if (action.kind === "dialog") {
     // Definition navigation for routines, sequences and synonyms; views only open their
     // definition while the navigation setting is "ddl". A view falls back to its data view
@@ -3816,7 +3833,7 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
     showQueryEditorDdlDialog.value = true;
     return;
   }
-  if (settingsStore.editorSettings.clickTableNavigationTarget === "ddl") {
+  if (navigationTarget === "ddl") {
     queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, "ddl", undefined, target.catalog);
     return;
   }

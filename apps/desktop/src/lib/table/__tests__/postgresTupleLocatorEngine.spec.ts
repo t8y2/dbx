@@ -46,6 +46,8 @@ describe("postgresTupleLocatorUnsupportedEngine (#14745)", () => {
 
   it("classifies access methods by tuple-locator support", () => {
     expect(postgresAccessMethodSupportsTupleLocator("heap")).toBe(true);
+    expect(postgresAccessMethodSupportsTupleLocator("dbx_heap_alias")).toBe(true);
+    expect(postgresAccessMethodSupportsTupleLocator(" POLAR_DUCKDB ")).toBe(false);
     expect(postgresAccessMethodSupportsTupleLocator("polar_duckdb")).toBe(false);
     expect(postgresAccessMethodSupportsTupleLocator(undefined)).toBe(true);
     expect(postgresAccessMethodSupportsTupleLocator(null)).toBe(true);

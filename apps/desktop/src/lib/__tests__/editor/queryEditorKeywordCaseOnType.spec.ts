@@ -157,6 +157,13 @@ describe("queryEditorKeywordCaseOnType", () => {
     expect(typeText(createState("select/* c */ .5", {}, 6), " ").doc.toString()).toBe("SELECT /* c */ .5");
   });
 
+  it("checks both sides independently when comments contain dots", () => {
+    for (const doc of ["SELECT t . select /* note. */ FROM t", "/* note. */ select .col", "/* note. */ select /* note. */ .col"]) {
+      const cursor = doc.indexOf("select") + 6;
+      expect(typeText(createState(doc, {}, cursor), " ").doc.toString()).toBe(`${doc.slice(0, cursor)} ${doc.slice(cursor)}`);
+    }
+  });
+
   it("does not convert a qualifier when the dot already follows the word", () => {
     // Editing an existing `end.col`: the space goes between the word and its
     // dot, and `END` would be a semantic change to an identifier.

@@ -136,9 +136,11 @@ function isKeywordCaseTrigger(text: string): boolean {
  * text holds a comment it is the lexed view — not the regexes — that decides.
  */
 function isQualifierSegment(before: string, after: string, databaseType: DatabaseType | undefined): boolean {
-  const lexed = commentsDecideQualification(before, after, databaseType);
-  if (lexed !== null) return lexed;
-  return /\.\s*$/u.test(before) || /^\s*\.(?!\d)/u.test(after);
+  const dialectId = resolveSqlDialectId({ databaseType });
+  // Each side must decide independently: a comment on one side cannot hide a qualifier on the other.
+  const qualifiedBefore = commentSitsInTrivia(before, dialectId, "before") ? lastTokenIsDot(before, dialectId) : /\.\s*$/u.test(before);
+  if (qualifiedBefore) return true;
+  return commentSitsInTrivia(after, dialectId, "after") ? startsWithQualifierDot(after.slice(0, QUALIFIER_LOOKAHEAD_MAX_CHARS), dialectId) : /^\s*\.(?!\d)/u.test(after);
 }
 
 /**
@@ -172,29 +174,6 @@ function commentSitsInTrivia(text: string, dialectId: string, side: "before" | "
   // A dot has to be nearby too: without one neither the raw regexes nor the
   // lexer can report a qualifier, so the pass would be wasted.
   return trivia.includes(".") && hasCommentMarker(trivia, dialectId);
-}
-
-/**
- * The comment-aware half of {@link isQualifierSegment}, or `null` when no
- * comment attaches to the word on either side.
- *
- * Comments are whitespace to the SQL grammar but not to the raw-text regexes,
- * so the text is lexed instead: `tokenizeSqlSemantic` drops comments, and a dot
- * it does not report as a `punctuation` token is not a qualifier dot either (it
- * is inside a string, a quoted identifier, a number, or a comment). This is the
- * same lexer every other lexical decision in the app uses.
- *
- * `before` is the statement window, already capped by
- * KEYWORD_CASE_WINDOW_MAX_CHARS before this guard runs, and `after` is capped by
- * the qualifier lookahead — both start on a token boundary. Nested block
- * comments are outside what `tokenizeSqlSemantic` understands (PostgreSQL
- * allows them); that case keeps the raw-text answer, as it did before.
- */
-function commentsDecideQualification(before: string, after: string, databaseType: DatabaseType | undefined): boolean | null {
-  const dialectId = resolveSqlDialectId({ databaseType });
-  if (commentSitsInTrivia(before, dialectId, "before")) return lastTokenIsDot(before, dialectId);
-  if (commentSitsInTrivia(after, dialectId, "after")) return startsWithQualifierDot(after.slice(0, QUALIFIER_LOOKAHEAD_MAX_CHARS), dialectId);
-  return null;
 }
 
 /** Tokens with comments removed; whitespace never produces a token. */

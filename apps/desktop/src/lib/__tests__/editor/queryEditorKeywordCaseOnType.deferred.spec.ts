@@ -158,6 +158,9 @@ describe("typing-time keyword case while the preload is still pending", () => {
     // …including when a comment sits between the word and its dot.
     expect(deferredKeywordReplacement(EditorState.create({ doc: "end /*c*/.col" }), pendingFor("end /*c*/.col", "end"))).toBeNull();
     // A comment elsewhere must not suppress a real conversion.
+    for (const doc of ["SELECT t . select  /* note. */ FROM t", "/* note. */ select  .col", "/* note. */ select  /* note. */ .col"]) {
+      expect(deferredKeywordReplacement(EditorState.create({ doc }), pendingFor(doc))).toBeNull();
+    }
     expect(deferredKeywordReplacement(EditorState.create({ doc: "select /* t.col */ a from " }), pendingFor("select /* t.col */ a from "))).toEqual({ from: 0, to: 6, insert: "SELECT" });
     // Comments do not turn a decimal literal dot into a qualifier.
     expect(deferredKeywordReplacement(EditorState.create({ doc: "select /* c */ .5" }), pendingFor("select /* c */ .5"))).toEqual({ from: 0, to: 6, insert: "SELECT" });

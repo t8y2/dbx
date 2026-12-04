@@ -1472,6 +1472,12 @@ const contextMenuActions: QueryEditorContextMenuActions = {
   unfoldAllFromContextMenu: () => {
     unfoldAll();
   },
+  undoFromContextMenu: () => {
+    undo();
+  },
+  redoFromContextMenu: () => {
+    redo();
+  },
 };
 function getContextMenuState(): QueryEditorContextMenuState {
   const target = selectStarExpansionTarget.value;
@@ -1488,6 +1494,8 @@ function getContextMenuState(): QueryEditorContextMenuState {
     expandSelectStar: target ? () => void expandSelectStar(target) : undefined,
     canExplain: props.canExplain ?? (canExecuteContextSql.value && !props.readOnly && !props.hideExecutionControls),
     hasContent: (view.value?.state.doc.length ?? 0) > 0,
+    canUndo: !props.readOnly && !!view.value && (codeMirrorRuntime.codeMirrorUndoDepth?.(view.value.state) ?? 0) > 0,
+    canRedo: !props.readOnly && !!view.value && (codeMirrorRuntime.codeMirrorRedoDepth?.(view.value.state) ?? 0) > 0,
     showExecuteScriptFromHere: queryEditorSelectionLanguage() === "sql" && supportsExecutionTargetPicker(statementDatabaseType()),
     canExecuteScriptFromHere: !props.isExecuting && (view.value?.state.doc.length ?? 0) > 0,
   };
@@ -3351,6 +3359,22 @@ function toggleLineComment(): boolean {
   const currentView = view.value;
   if (!currentView || props.readOnly) return false;
   const handled = codeMirrorRuntime.codeMirrorToggleLineComment?.(currentView) ?? false;
+  if (handled) currentView.focus();
+  return handled;
+}
+
+function undo(): boolean {
+  const currentView = view.value;
+  if (!currentView || props.readOnly) return false;
+  const handled = codeMirrorRuntime.codeMirrorUndo?.(currentView) ?? false;
+  if (handled) currentView.focus();
+  return handled;
+}
+
+function redo(): boolean {
+  const currentView = view.value;
+  if (!currentView || props.readOnly) return false;
+  const handled = codeMirrorRuntime.codeMirrorRedo?.(currentView) ?? false;
   if (handled) currentView.focus();
   return handled;
 }

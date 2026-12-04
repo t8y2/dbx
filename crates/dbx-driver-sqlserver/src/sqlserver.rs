@@ -408,11 +408,14 @@ pub async fn connect(
 
 /// Connect with an explicit port flag and optional JDBC-style URL params.
 ///
-/// When `encrypt=false` / `sqlserverEncryption=disabled` is present, skip the
-/// `EncryptionLevel::Required` attempt so non-TLS servers are not blocked for a
-/// full connect timeout before the Off/NotSupported fallbacks run.
-/// `sqlserverAuth=windows` uses the current Windows account for every attempt;
-/// otherwise authentication continues to use the supplied SQL Server credentials.
+/// When `encrypt=false` / `sqlserverEncryption=disabled` is present for SQL Server
+/// username/password authentication, skip the `EncryptionLevel::Required` attempt so
+/// non-TLS servers are not blocked for a full connect timeout before the Off/NotSupported
+/// fallbacks run.
+/// `sqlserverAuth=windows` always requires TLS (`EncryptionLevel::Required`) and server
+/// certificate verification by default (unless `trustServerCertificate=true` is explicitly
+/// set to accept a self-signed certificate over TLS), and never falls back to `Off` or
+/// `NotSupported`.
 pub async fn connect_with_port_explicit(
     host: &str,
     port: u16,
@@ -423,23 +426,35 @@ pub async fn connect_with_port_explicit(
     url_params: Option<&str>,
     timeout: Duration,
 ) -> Result<SqlServerClient, String> {
-    let authentication = sqlserver_authentication_mode(url_params)?.auth_method(user, pass)?;
+    let auth_mode = sqlserver_authentication_mode(url_params)?;
+    let tls_policy = sqlserver_tls_policy(auth_mode, url_params)?;
+    let authentication = auth_mode.auth_method(user, pass)?;
     let host = sqlserver_host_with_url_instance(host, port, port_explicit, url_params)?;
     let host = host.as_ref();
-    if let Some(verification) = sqlserver_certificate_verification(url_params)? {
-        // A verified connection must never fall back to an unverified or unencrypted transport.
-        let encryption = tiberius::EncryptionLevel::Required;
-        return try_connect(
-            host,
-            port,
-            port_explicit,
-            &authentication,
-            database,
-            encryption,
-            Some(&verification),
-            timeout,
-        )
-        .await;
+    match tls_policy {
+        SqlServerTlsPolicy::RequiredVerified(verification) => {
+            // Verified TLS connections (including Windows authentication by default) must never
+            // fall back to an unverified or unencrypted transport.
+            let encryption = tiberius::EncryptionLevel::Required;
+            return try_connect(
+                host,
+                port,
+                port_explicit,
+                &authentication,
+                database,
+                encryption,
+                Some(&verification),
+                timeout,
+            )
+            .await;
+        }
+        SqlServerTlsPolicy::RequiredTrustServerCertificate => {
+            // Explicit self-signed certificate opt-in for Windows authentication still requires
+            // TLS and must never fall back to Off or NotSupported.
+            let encryption = tiberius::EncryptionLevel::Required;
+            return try_connect(host, port, port_explicit, &authentication, database, encryption, None, timeout).await;
+        }
+        SqlServerTlsPolicy::LegacyCompatible => {}
     }
     if sqlserver_native_encryption_disabled(url_params) {
         let skipped = "encryption was disabled by encrypt=false / sqlserverEncryption=disabled".to_string();
@@ -673,7 +688,8 @@ fn sqlserver_authentication_mode(url_params: Option<&str>) -> Result<SqlServerAu
 /// Validate DBX's authentication option before selecting a native or legacy driver.
 /// JDBC's existing `integratedSecurity` option is intentionally left to that driver.
 pub fn validate_sqlserver_authentication(url_params: Option<&str>, driver_profile: Option<&str>) -> Result<(), String> {
-    if sqlserver_authentication_mode(url_params)? == SqlServerAuthenticationMode::Windows {
+    let mode = sqlserver_authentication_mode(url_params)?;
+    if mode == SqlServerAuthenticationMode::Windows {
         if driver_profile.is_some_and(|profile| profile.trim().eq_ignore_ascii_case(SQLSERVER_LEGACY_DRIVER_PROFILE)) {
             return Err(
                 "SQL Server Windows authentication requires the native SQL Server driver; disable legacy compatibility mode."
@@ -683,6 +699,7 @@ pub fn validate_sqlserver_authentication(url_params: Option<&str>, driver_profil
         if !cfg!(windows) {
             return Err(SQLSERVER_WINDOWS_AUTH_PLATFORM_ERROR.to_string());
         }
+        sqlserver_tls_policy(mode, url_params)?;
     }
     Ok(())
 }
@@ -697,10 +714,14 @@ pub fn sqlserver_native_encryption_disabled(url_params: Option<&str>) -> bool {
         return false;
     };
 
-    params.trim_start_matches('?').split(['&', ';']).filter_map(|pair| pair.split_once('=')).any(|(key, value)| {
+    let parts = sqlserver_authentication_param_parts(params)
+        .unwrap_or_else(|_| params.trim_start_matches('?').split(['&', ';']).collect());
+    parts.into_iter().filter_map(|pair| pair.split_once('=')).any(|(key, value)| {
         let key = key.trim();
-        let value = value.trim().to_ascii_lowercase();
-        let disabled = matches!(value.as_str(), "disabled" | "disable" | "false" | "0" | "off" | "no");
+        let value = value.trim();
+        let value = value.strip_prefix('{').and_then(|v| v.strip_suffix('}')).unwrap_or(value).trim();
+        let disabled =
+            matches!(value.to_ascii_lowercase().as_str(), "disabled" | "disable" | "false" | "0" | "off" | "no");
         (key.eq_ignore_ascii_case("sqlserverEncryption") || key.eq_ignore_ascii_case("encrypt")) && disabled
     })
 }
@@ -710,13 +731,43 @@ fn is_sqlserver_tls_handshake_error(error: &str) -> bool {
     error.contains("tls") && (error.contains("handshake") || error.contains("eof") || error.contains("performing i/o"))
 }
 
-/// Server certificate verification requested with `trustServerCertificate=false`.
+/// Server certificate verification requested with `trustServerCertificate=false`
+/// (or by default for Windows authentication).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SqlServerCertificateVerification {
     /// CA certificate (`.pem`, `.crt` or `.der`) from `sslrootcert`; system roots when absent.
     ca_file: Option<String>,
     /// Name from `hostNameInCertificate`, used instead of the connection host for the TLS check.
     host_name: Option<String>,
+}
+
+/// TLS policy for native SQL Server connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SqlServerTlsPolicy {
+    /// SQL Server username/password default: attempt TLS (trust_cert) and fall back to Off/NotSupported.
+    LegacyCompatible,
+    /// Require TLS (`EncryptionLevel::Required`) and verify the server certificate chain and host name.
+    /// Never falls back to `Off` or `NotSupported`.
+    RequiredVerified(SqlServerCertificateVerification),
+    /// Require TLS (`EncryptionLevel::Required`) with explicit opt-in (`trustServerCertificate=true`)
+    /// to accept a self-signed certificate. Never falls back to `Off` or `NotSupported`.
+    RequiredTrustServerCertificate,
+}
+
+fn parse_sqlserver_certificate_verification_options(
+    url_params: Option<&str>,
+) -> Result<SqlServerCertificateVerification, String> {
+    use dbx_types::models::connection::sqlserver_url_param;
+
+    let non_empty = |value: Option<String>| value.map(|value| value.trim().to_owned()).filter(|v| !v.is_empty());
+    let ca_file = non_empty(sqlserver_url_param(url_params, "sslrootcert")?);
+    let host_name = non_empty(sqlserver_url_param(url_params, "hostNameInCertificate")?);
+    if let Some(name) = &host_name {
+        if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
+            return Err("Invalid SQL Server hostNameInCertificate URL parameter".into());
+        }
+    }
+    Ok(SqlServerCertificateVerification { ca_file, host_name })
 }
 
 fn sqlserver_certificate_verification(
@@ -735,15 +786,39 @@ fn sqlserver_certificate_verification(
     if sqlserver_native_encryption_disabled(url_params) {
         return Err("trustServerCertificate=false cannot be combined with encrypt=false".into());
     }
-    let non_empty = |value: Option<String>| value.map(|value| value.trim().to_owned()).filter(|v| !v.is_empty());
-    let ca_file = non_empty(sqlserver_url_param(url_params, "sslrootcert")?);
-    let host_name = non_empty(sqlserver_url_param(url_params, "hostNameInCertificate")?);
-    if let Some(name) = &host_name {
-        if !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) {
-            return Err("Invalid SQL Server hostNameInCertificate URL parameter".into());
+    Ok(Some(parse_sqlserver_certificate_verification_options(url_params)?))
+}
+
+fn sqlserver_tls_policy(
+    auth_mode: SqlServerAuthenticationMode,
+    url_params: Option<&str>,
+) -> Result<SqlServerTlsPolicy, String> {
+    use dbx_types::models::connection::sqlserver_url_param;
+
+    match auth_mode {
+        SqlServerAuthenticationMode::SqlServer => match sqlserver_certificate_verification(url_params)? {
+            Some(verification) => Ok(SqlServerTlsPolicy::RequiredVerified(verification)),
+            None => Ok(SqlServerTlsPolicy::LegacyCompatible),
+        },
+        SqlServerAuthenticationMode::Windows => {
+            if sqlserver_native_encryption_disabled(url_params) {
+                return Err(
+                    "SQL Server Windows authentication requires TLS encryption and cannot be combined with encrypt=false or sqlserverEncryption=disabled."
+                        .to_string(),
+                );
+            }
+            let trust = sqlserver_url_param(url_params, "trustServerCertificate")?;
+            match trust.as_deref().map(|value| value.trim().to_ascii_lowercase()).as_deref() {
+                None | Some("false" | "no" | "0") => Ok(SqlServerTlsPolicy::RequiredVerified(
+                    parse_sqlserver_certificate_verification_options(url_params)?,
+                )),
+                Some("true" | "yes" | "1") => Ok(SqlServerTlsPolicy::RequiredTrustServerCertificate),
+                Some(_) => {
+                    Err("Invalid SQL Server trustServerCertificate URL parameter: expected true or false".into())
+                }
+            }
         }
     }
-    Ok(Some(SqlServerCertificateVerification { ca_file, host_name }))
 }
 
 async fn try_connect(
@@ -5641,16 +5716,75 @@ mod tests {
         let source = include_str!("sqlserver.rs");
         let connect = source.split("pub async fn connect_with_port_explicit(").nth(1).unwrap();
         let connect = connect.split("const SQLSERVER_LEGACY_TLS_HINT").next().unwrap();
-        let verified = connect.split("sqlserver_certificate_verification(url_params)?").nth(1).unwrap();
-        let verified = verified.split("if sqlserver_native_encryption_disabled").next().unwrap();
-        assert!(verified.contains("Some(&verification)"));
-        assert!(!verified.contains("try_connect_legacy_sqlserver_encryption"));
+        let guarded = connect.split("match tls_policy {").nth(1).unwrap();
+        let guarded = guarded.split("if sqlserver_native_encryption_disabled").next().unwrap();
+        assert!(guarded.contains("SqlServerTlsPolicy::RequiredVerified(verification)"));
+        assert!(guarded.contains("Some(&verification)"));
+        assert!(guarded.contains("SqlServerTlsPolicy::RequiredTrustServerCertificate"));
+        assert!(!guarded.contains("try_connect_legacy_sqlserver_encryption"));
 
         let try_connect = source.split("\nasync fn try_connect(").nth(1).unwrap();
         let try_connect = try_connect.split("fn row_to_json").next().unwrap();
         let addr = try_connect.find("let addr = config.get_addr();").unwrap();
         assert!(addr < try_connect.find("config.host(host_name)").unwrap());
         assert!(try_connect.contains("TcpStream::connect(addr)"));
+    }
+
+    #[test]
+    fn sqlserver_windows_auth_uses_strict_tls_policy_by_default() {
+        use super::{
+            sqlserver_tls_policy, SqlServerAuthenticationMode as Mode, SqlServerCertificateVerification,
+            SqlServerTlsPolicy as Policy,
+        };
+
+        // Windows authentication defaults to TLS + server certificate verification.
+        assert_eq!(
+            sqlserver_tls_policy(Mode::Windows, Some("sqlserverAuth=windows")),
+            Ok(Policy::RequiredVerified(SqlServerCertificateVerification { ca_file: None, host_name: None }))
+        );
+        assert_eq!(
+            sqlserver_tls_policy(
+                Mode::Windows,
+                Some("sqlserverAuth=windows;sslrootcert={C:\\certs\\ca;1.pem};hostNameInCertificate=db.example.local")
+            ),
+            Ok(Policy::RequiredVerified(SqlServerCertificateVerification {
+                ca_file: Some(r"C:\certs\ca;1.pem".into()),
+                host_name: Some("db.example.local".into()),
+            }))
+        );
+        assert_eq!(
+            sqlserver_tls_policy(Mode::Windows, Some("sqlserverAuth=windows;trustServerCertificate=false")),
+            Ok(Policy::RequiredVerified(SqlServerCertificateVerification { ca_file: None, host_name: None }))
+        );
+
+        // Explicit opt-in allows self-signed certificates while still requiring TLS (never LegacyCompatible).
+        assert_eq!(
+            sqlserver_tls_policy(Mode::Windows, Some("sqlserverAuth=windows;trustServerCertificate=true")),
+            Ok(Policy::RequiredTrustServerCertificate)
+        );
+
+        // Disabling encryption or providing invalid TLS parameters is rejected for Windows auth.
+        for params in [
+            "sqlserverAuth=windows;encrypt=false",
+            "sqlserverAuth=windows;sqlserverEncryption=disabled",
+            "sqlserverAuth=windows;trustServerCertificate=true;encrypt=false",
+            "sqlserverAuth=windows;trustServerCertificate=maybe",
+            "sqlserverAuth=windows;hostNameInCertificate=bad/host",
+        ] {
+            assert!(sqlserver_tls_policy(Mode::Windows, Some(params)).is_err(), "expected error for {params}");
+        }
+
+        // SQL username/password authentication keeps existing compatibility behavior.
+        assert_eq!(sqlserver_tls_policy(Mode::SqlServer, None), Ok(Policy::LegacyCompatible));
+        assert_eq!(sqlserver_tls_policy(Mode::SqlServer, Some("encrypt=false")), Ok(Policy::LegacyCompatible));
+        assert_eq!(
+            sqlserver_tls_policy(Mode::SqlServer, Some("trustServerCertificate=true")),
+            Ok(Policy::LegacyCompatible)
+        );
+        assert_eq!(
+            sqlserver_tls_policy(Mode::SqlServer, Some("trustServerCertificate=false")),
+            Ok(Policy::RequiredVerified(SqlServerCertificateVerification { ca_file: None, host_name: None }))
+        );
     }
 
     #[test]
@@ -5721,6 +5855,14 @@ mod tests {
         #[cfg(windows)]
         {
             assert!(super::validate_sqlserver_authentication(params, None).is_ok());
+            assert!(super::validate_sqlserver_authentication(Some("sqlserverAuth=windows;encrypt=false"), None)
+                .unwrap_err()
+                .contains("requires TLS encryption"));
+            assert!(super::validate_sqlserver_authentication(
+                Some("sqlserverAuth=windows;trustServerCertificate=true"),
+                None
+            )
+            .is_ok());
             assert_eq!(Mode::Windows.auth_method("ignored-user", "ignored-password").unwrap(), AuthMethod::Integrated);
         }
         #[cfg(not(windows))]
@@ -6031,6 +6173,73 @@ mod tests {
         hop2_task.await.unwrap();
 
         assert!(client.is_ok(), "client connection failed: {:?}", client.err());
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn sqlserver_windows_auth_never_falls_back_to_legacy_encryption() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::AsyncWriteExt;
+
+        for params in ["sqlserverAuth=windows", "sqlserverAuth=windows;trustServerCertificate=true"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let saw_plaintext_login = Arc::new(AtomicBool::new(false));
+            let attempts_server = Arc::clone(&attempts);
+            let login_flag = Arc::clone(&saw_plaintext_login);
+
+            let server = tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else {
+                        break;
+                    };
+                    attempts_server.fetch_add(1, Ordering::SeqCst);
+                    if read_mock_tds_packet(&mut socket).await.is_err() {
+                        continue;
+                    }
+                    // Advertise ENCRYPT_NOT_SUP (server does not support TLS).
+                    if socket.write_all(&mock_tds_prelogin_response()).await.is_err() {
+                        continue;
+                    }
+                    let _ = socket.flush().await;
+                    // Inspect the next packet (if any): Windows auth must attempt TLS (PreLogin-wrapped
+                    // ClientHello, packet type 0x12), never plaintext Login7 (packet type 0x10).
+                    if let Ok(packet) = read_mock_tds_packet(&mut socket).await {
+                        if packet.first() == Some(&0x10) {
+                            login_flag.store(true, Ordering::SeqCst);
+                        }
+                    }
+                    // Close without completing TLS to simulate a server without TLS support.
+                    drop(socket);
+                }
+            });
+
+            let result = super::connect_with_port_explicit(
+                "127.0.0.1",
+                port,
+                true,
+                "",
+                "",
+                None,
+                Some(params),
+                Duration::from_secs(3),
+            )
+            .await;
+
+            server.abort();
+            assert!(result.is_err(), "Windows auth must fail when server does not support TLS ({params})");
+            assert_eq!(
+                attempts.load(Ordering::SeqCst),
+                1,
+                "Windows auth must not retry with Off/NotSupported legacy encryption fallbacks ({params})"
+            );
+            assert!(
+                !saw_plaintext_login.load(Ordering::SeqCst),
+                "Windows auth must never transmit Login7/SSPI without TLS ({params})"
+            );
+        }
     }
 
     #[tokio::test]

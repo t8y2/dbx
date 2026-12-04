@@ -220,7 +220,7 @@ describe("SQL Server Windows authentication", () => {
   });
 
   it("saves Windows authentication, clears unused SQL credentials, and preserves advanced parameters", async () => {
-    await mountDialog(sqlServerConnection({ url_params: "applicationName={DBX; Client};encrypt=false" }));
+    await mountDialog(sqlServerConnection({ url_params: "applicationName={DBX; Client};encrypt=true" }));
     buttonByText("Windows (current account, NTLM)")!.click();
     await settle();
     expect(document.body.textContent).toContain("Only NTLM is supported; Kerberos is not supported.");
@@ -229,16 +229,70 @@ describe("SQL Server Windows authentication", () => {
     expect(document.querySelector('input[aria-label="Save password"]')).toBeNull();
     expect([...document.querySelectorAll("input")].some((input) => input.value === "dbx_test")).toBe(false);
     expect(buttonByText("Legacy")?.disabled).toBe(true);
+    const trustCheckbox = document.querySelector<HTMLInputElement>('input[aria-label="Skip server certificate verification (keep TLS)"]');
+    expect(trustCheckbox?.checked).toBe(false);
     buttonByText("Save")!.click();
     await settle();
     expect(store.updateConnection).toHaveBeenCalledWith(
       expect.objectContaining({
-        url_params: "applicationName={DBX; Client};encrypt=false;sqlserverAuth=windows",
+        url_params: "applicationName={DBX; Client};encrypt=true;sqlserverAuth=windows",
         username: "",
         password: "",
         save_password: false,
       }),
     );
+  });
+
+  it("supports configuring a trusted CA certificate and certificate host name for Windows authentication", async () => {
+    await mountDialog(sqlServerConnection({ url_params: "sqlserverAuth=windows", username: "", password: "", save_password: false }));
+    const caInput = [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.placeholder.includes(".pem"))!;
+    const hostNameInput = [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.placeholder.includes("hostNameInCertificate"))!;
+    caInput.value = "C:\\certs\\corp-ca.pem";
+    caInput.dispatchEvent(new Event("input", { bubbles: true }));
+    hostNameInput.value = "sql.corp.local";
+    hostNameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    await settle();
+    buttonByText("Save")!.click();
+    await settle();
+    expect(store.updateConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url_params: "sqlserverAuth=windows&sslrootcert=C:\\certs\\corp-ca.pem&hostNameInCertificate=sql.corp.local",
+      }),
+    );
+  });
+
+  it("requires explicit opt-in to skip server certificate verification while keeping TLS for Windows authentication", async () => {
+    await mountDialog(sqlServerConnection({ url_params: "sqlserverAuth=windows", username: "", password: "", save_password: false }));
+    const caInput = [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.placeholder.includes(".pem"))!;
+    const hostNameInput = [...document.querySelectorAll<HTMLInputElement>("input")].find((input) => input.placeholder.includes("hostNameInCertificate"))!;
+    const trustCheckbox = document.querySelector<HTMLInputElement>('input[aria-label="Skip server certificate verification (keep TLS)"]')!;
+    expect(trustCheckbox.checked).toBe(false);
+    expect(caInput.disabled).toBe(false);
+    trustCheckbox.checked = true;
+    trustCheckbox.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(caInput.disabled).toBe(true);
+    expect(hostNameInput.disabled).toBe(true);
+    expect(document.body.textContent).toContain("TLS encryption stays enabled");
+    buttonByText("Save")!.click();
+    await settle();
+    expect(store.updateConnection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        url_params: "sqlserverAuth=windows&trustServerCertificate=true",
+      }),
+    );
+  });
+
+  it("blocks Windows authentication when TLS encryption is disabled via encrypt=false", async () => {
+    await mountDialog(sqlServerConnection({ url_params: "applicationName={DBX; Client};encrypt=false" }));
+    buttonByText("Windows (current account, NTLM)")!.click();
+    await settle();
+    expect(document.body.textContent).toContain("Windows authentication requires TLS encryption.");
+    expect(buttonByText("Test")?.disabled).toBe(true);
+    expect(buttonByText("Save")?.disabled).toBe(true);
+    buttonByText("SQL Server")!.click();
+    await settle();
+    expect(buttonByText("Save")?.disabled).toBe(false);
   });
 
   it("restores the selected Windows mode when editing a saved connection", async () => {

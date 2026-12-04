@@ -166,7 +166,20 @@ import { pluginFieldHasValue as pluginFieldHasValueOf, pluginFieldIsRequired, pl
 import { detectMqUiAuthKind, isMqAuthKindAllowedForSystem, type MqUiAuthKind } from "@/lib/connection/mqAuth";
 import { driverInstallProgressChannel, driverInstallProgressPercent, isDriverInstallProgressForOperation, requestAgentInstallCancellation, resolveAgentInstallOutcome, type DriverInstallProgress } from "@/lib/connection/driverInstallProgressUi";
 import { requiresSqlServerLegacyCompatibilityComponent, setSqlServerLegacyCompatibilityConfig, sqlServerUsesLegacyCompatibility, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
-import { setSqlServerAuthentication, sqlServerAuthentication, sqlServerUsesWindowsAuthentication, type SqlServerAuthentication } from "@/lib/connection/sqlServerAuthentication";
+import {
+  isValidSqlServerCertificateHostName,
+  setSqlServerAuthentication,
+  setSqlServerCaCertPath,
+  setSqlServerCertificateHostName,
+  setSqlServerTrustServerCertificate,
+  sqlServerAuthentication,
+  sqlServerCaCertPath,
+  sqlServerCertificateHostName,
+  sqlServerTrustServerCertificate,
+  sqlServerUsesWindowsAuthentication,
+  sqlServerWindowsTlsEncryptionDisabled,
+  type SqlServerAuthentication,
+} from "@/lib/connection/sqlServerAuthentication";
 import { parseSqlServerHostPort, resolveSqlServerPortSubmission } from "@/lib/sqlserver/sqlServerHostPort";
 import { normalizeNacosConsoleUrl, normalizeNacosEndpoint, normalizeNacosMetricsUrl, parseNacosManagedNamespaces } from "@/lib/nacos/nacosAdmin";
 import { loadReadableNacosNamespaces, nacosNamespaceIdentity, normalizeNacosNamespaceSelection } from "@/lib/nacos/nacosNamespaceVisibility";
@@ -4607,18 +4620,58 @@ const sqlServerDriverMode = computed<"auto" | "legacy">(() => (sqlServerUsesLega
 const sqlServerAuthMode = computed(() => sqlServerAuthentication(form.value.url_params));
 const sqlServerWindowsAuthSelected = computed(() => sqlServerUsesWindowsAuthentication(form.value));
 const sqlServerWindowsAuthAvailable = isDesktop && isWindows();
+const sqlServerWindowsTrustServerCertState = computed(() => sqlServerTrustServerCertificate(form.value.url_params));
+const sqlServerWindowsTrustServerCert = computed<boolean>({
+  get: () => sqlServerWindowsTrustServerCertState.value === "trust",
+  set: (trust) => {
+    form.value.url_params = setSqlServerTrustServerCertificate(form.value.url_params, trust);
+    resetTestState();
+  },
+});
+const sqlServerWindowsCaCertPath = computed<string>({
+  get: () => sqlServerCaCertPath(form.value.url_params),
+  set: (path) => {
+    form.value.url_params = setSqlServerCaCertPath(form.value.url_params, path);
+    resetTestState();
+  },
+});
+const sqlServerWindowsCertHostName = computed<string>({
+  get: () => sqlServerCertificateHostName(form.value.url_params),
+  set: (hostName) => {
+    form.value.url_params = setSqlServerCertificateHostName(form.value.url_params, hostName);
+    resetTestState();
+  },
+});
 const sqlServerAuthError = computed(() => {
   if (form.value.db_type !== "sqlserver") return "";
   if (sqlServerAuthMode.value === "invalid") return t("connection.sqlServerAuthInvalid");
   if (!sqlServerWindowsAuthSelected.value) return "";
   if (!sqlServerWindowsAuthAvailable) return t("connection.sqlServerWindowsAuthUnsupported");
   if (sqlServerDriverMode.value === "legacy") return t("connection.sqlServerWindowsAuthNativeOnly");
+  if (sqlServerWindowsTlsEncryptionDisabled(form.value.url_params)) return t("connection.sqlServerWindowsAuthTlsRequired");
+  if (sqlServerWindowsTrustServerCertState.value === "invalid") return t("connection.sqlServerAuthInvalid");
+  if (!sqlServerWindowsTrustServerCert.value && !isValidSqlServerCertificateHostName(sqlServerWindowsCertHostName.value)) return t("connection.sqlServerAuthInvalid");
   return "";
 });
 function setSqlServerAuthMode(mode: SqlServerAuthentication) {
   if (mode === "windows" && (!sqlServerWindowsAuthAvailable || sqlServerDriverMode.value === "legacy")) return;
   form.value.url_params = setSqlServerAuthentication(form.value.url_params, mode);
   resetTestState();
+}
+async function browseSqlServerCaCert() {
+  if (!isTauriRuntime()) return;
+  const { open } = await import("@tauri-apps/plugin-dialog");
+  const selected = await open({
+    title: t("connection.sqlServerWindowsAuthCaCert"),
+    multiple: false,
+    filters: [
+      { name: "Certificate", extensions: ["pem", "crt", "der"] },
+      { name: "All Files", extensions: ["*"] },
+    ],
+  });
+  if (selected && typeof selected === "string") {
+    sqlServerWindowsCaCertPath.value = selected;
+  }
 }
 const connectionDialogContentClass = computed(() => {
   if (dialogStep.value === "select") return "connection-dialog-content--picker sm:h-[720px] sm:max-w-[880px]";
@@ -4836,7 +4889,7 @@ async function testConnection() {
     if (runId !== testRunId) return;
     const rawMessage = mongodbAuthFailureHint(translateBackendError(t, errorMessage(e)));
     const message = config ? connectionErrorWithDriverUpdateHint(config, rawMessage) : rawMessage;
-    const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && isSqlServerTlsHandshakeFailure(message);
+    const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && !sqlServerUsesWindowsAuthentication(config) && isSqlServerTlsHandshakeFailure(message);
     if (shouldShowSqlServerLegacyMode) {
       configTab.value = "advanced";
     }
@@ -10003,6 +10056,39 @@ function openExternalUrl(url: string) {
                         <p v-else-if="sqlServerDriverMode === 'legacy'" class="text-xs text-muted-foreground">{{ t("connection.sqlServerWindowsAuthNativeOnly") }}</p>
                       </div>
                     </div>
+
+                    <template v-if="form.db_type === 'sqlserver' && sqlServerWindowsAuthSelected">
+                      <div class="grid grid-cols-4 items-center gap-4">
+                        <Label :class="connectionLabelSmallClass">{{ t("connection.sqlServerWindowsAuthCaCert") }}</Label>
+                        <div class="col-span-3 flex items-center gap-1">
+                          <Input v-model="sqlServerWindowsCaCertPath" class="flex-1" :placeholder="t('connection.sqlServerWindowsAuthCaCertPlaceholder')" :disabled="sqlServerWindowsTrustServerCert" />
+                          <Tooltip v-if="isDesktop">
+                            <TooltipTrigger as-child>
+                              <Button type="button" variant="outline" size="icon" class="h-9 w-9 shrink-0" :disabled="sqlServerWindowsTrustServerCert" @click="browseSqlServerCaCert">
+                                <FolderOpen class="h-4 w-4" />
+                              </Button>
+                            </TooltipTrigger>
+                            <TooltipContent>{{ t("connection.sqlServerWindowsAuthCaCert") }}</TooltipContent>
+                          </Tooltip>
+                        </div>
+                      </div>
+
+                      <div class="grid grid-cols-4 items-center gap-4">
+                        <Label :class="connectionLabelSmallClass">{{ t("connection.sqlServerWindowsAuthCertHostName") }}</Label>
+                        <Input v-model="sqlServerWindowsCertHostName" class="col-span-3" :placeholder="t('connection.sqlServerWindowsAuthCertHostNamePlaceholder')" :disabled="sqlServerWindowsTrustServerCert" />
+                      </div>
+
+                      <div class="grid grid-cols-4 items-start gap-4">
+                        <span />
+                        <div class="col-span-3 space-y-1">
+                          <label class="flex items-center gap-2 text-xs text-foreground">
+                            <input v-model="sqlServerWindowsTrustServerCert" type="checkbox" class="h-3.5 w-3.5 rounded border-input accent-primary" :aria-label="t('connection.sqlServerWindowsAuthTrustServerCert')" />
+                            <span>{{ t("connection.sqlServerWindowsAuthTrustServerCert") }}</span>
+                          </label>
+                          <p v-if="sqlServerWindowsTrustServerCert" class="text-xs text-amber-600 dark:text-amber-400">{{ t("connection.sqlServerWindowsAuthTrustServerCertWarning") }}</p>
+                        </div>
+                      </div>
+                    </template>
 
                     <div v-if="form.db_type !== 'meilisearch' && form.db_type !== 'spanner' && !(form.db_type === 'elasticsearch' && elasticsearchAuthType === 'apiKey') && !sqlServerWindowsAuthSelected" class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelClass">{{ t("connection.user") }}</Label>

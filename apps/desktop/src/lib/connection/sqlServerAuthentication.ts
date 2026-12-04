@@ -2,14 +2,67 @@ import type { ConnectionConfig } from "@/types/database";
 import { parseSqlServerJdbcParams, splitSqlServerJdbcParams } from "@/lib/connection/sqlServerLegacyCompatibility";
 
 export type SqlServerAuthentication = "sql" | "windows";
+export type SqlServerTrustServerCertificateState = "verify" | "trust" | "invalid";
 
-function authenticationValue(part: string): string | undefined {
+function unbraceSqlServerValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    return trimmed.slice(1, -1).replace(/}}/g, "}");
+  }
+  return trimmed;
+}
+
+function formatSqlServerParamValue(value: string): string {
+  const trimmed = value.trim();
+  if (/[;&{}%]/.test(trimmed)) {
+    return `{${trimmed.replace(/}/g, "}}")}}`;
+  }
+  return trimmed;
+}
+
+function sqlServerPartKeyValue(part: string): { key: string; rawValue: string; hasEquals: boolean } {
   const equals = part.indexOf("=");
   const key = (equals < 0 ? part : part.slice(0, equals)).trim().toLowerCase();
+  const rawValue = equals < 0 ? "" : part.slice(equals + 1);
+  return { key, rawValue, hasEquals: equals >= 0 };
+}
+
+function authenticationValue(part: string): string | undefined {
+  const { key, rawValue } = sqlServerPartKeyValue(part);
   if (key !== "sqlserverauth") return undefined;
-  let value = (equals < 0 ? "" : part.slice(equals + 1)).trim();
-  if (value.startsWith("{") && value.endsWith("}")) value = value.slice(1, -1).replace(/}}/g, "}");
-  return value.trim().toLowerCase();
+  return unbraceSqlServerValue(rawValue).trim().toLowerCase();
+}
+
+function setSqlServerJdbcParam(params: string | undefined, key: string, value: string | undefined): string {
+  const normalizedKey = key.trim().toLowerCase();
+  const parts = splitSqlServerJdbcParams(params);
+  const retained = parts.filter((part) => part.value.trim() && sqlServerPartKeyValue(part.value).key !== normalizedKey);
+  const prefix = params?.trim().startsWith("?") ? "?" : "";
+  const result = retained.map((part, index) => `${index === 0 ? "" : part.separator}${part.value}`).join("");
+  if (value === undefined || !value.trim()) return result ? `${prefix}${result}` : "";
+  const separator = parts.find((part) => part.separator)?.separator ?? "&";
+  return `${prefix}${result}${result ? separator : ""}${key}=${formatSqlServerParamValue(value)}`;
+}
+
+function readLastSqlServerJdbcParam(params: string | undefined, key: string): string | undefined {
+  const normalizedKey = key.trim().toLowerCase();
+  const parsed = parseSqlServerJdbcParams(params);
+  let found: string | undefined;
+  for (const part of parsed.parts) {
+    const parsedPart = sqlServerPartKeyValue(part.value);
+    if (!parsedPart.hasEquals || parsedPart.key !== normalizedKey) continue;
+    const raw = parsedPart.rawValue.trim();
+    if (raw.startsWith("{") && raw.endsWith("}")) {
+      found = raw.slice(1, -1).replace(/}}/g, "}");
+    } else {
+      try {
+        found = decodeURIComponent(raw);
+      } catch {
+        found = raw;
+      }
+    }
+  }
+  return found;
 }
 
 /** Only DBX's auth setting selects the native mode; JDBC integratedSecurity is independent. */
@@ -39,4 +92,49 @@ export function setSqlServerAuthentication(params: string | undefined, mode: Sql
 
 export function sqlServerUsesWindowsAuthentication(config: Pick<ConnectionConfig, "db_type" | "url_params">): boolean {
   return config.db_type === "sqlserver" && sqlServerAuthentication(config.url_params) === "windows";
+}
+
+export function sqlServerWindowsTlsEncryptionDisabled(params: string | undefined): boolean {
+  const parsed = parseSqlServerJdbcParams(params);
+  for (const part of parsed.parts) {
+    const { key, rawValue, hasEquals } = sqlServerPartKeyValue(part.value);
+    if (!hasEquals || (key !== "encrypt" && key !== "sqlserverencryption")) continue;
+    const value = unbraceSqlServerValue(rawValue).trim().toLowerCase();
+    if (["disabled", "disable", "false", "0", "off", "no"].includes(value)) return true;
+  }
+  return false;
+}
+
+export function sqlServerTrustServerCertificate(params: string | undefined): SqlServerTrustServerCertificateState {
+  const value = readLastSqlServerJdbcParam(params, "trustServerCertificate");
+  if (value === undefined) return "verify";
+  const normalized = value.trim().toLowerCase();
+  if (["false", "no", "0"].includes(normalized)) return "verify";
+  if (["true", "yes", "1"].includes(normalized)) return "trust";
+  return "invalid";
+}
+
+export function setSqlServerTrustServerCertificate(params: string | undefined, trust: boolean): string {
+  return setSqlServerJdbcParam(params, "trustServerCertificate", trust ? "true" : undefined);
+}
+
+export function sqlServerCaCertPath(params: string | undefined): string {
+  return readLastSqlServerJdbcParam(params, "sslrootcert")?.trim() ?? "";
+}
+
+export function setSqlServerCaCertPath(params: string | undefined, path: string): string {
+  return setSqlServerJdbcParam(params, "sslrootcert", path.trim() || undefined);
+}
+
+export function sqlServerCertificateHostName(params: string | undefined): string {
+  return readLastSqlServerJdbcParam(params, "hostNameInCertificate")?.trim() ?? "";
+}
+
+export function setSqlServerCertificateHostName(params: string | undefined, hostName: string): string {
+  return setSqlServerJdbcParam(params, "hostNameInCertificate", hostName.trim() || undefined);
+}
+
+export function isValidSqlServerCertificateHostName(hostName: string): boolean {
+  const trimmed = hostName.trim();
+  return !trimmed || /^[A-Za-z0-9._-]+$/.test(trimmed);
 }

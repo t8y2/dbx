@@ -33,6 +33,8 @@ export interface EditorToolbarActions {
   captureExecutionSnapshot(tabId: string): void;
   toolbarExecute(source: "pointer" | "keyboard", tabId: string): void;
   toolbarExecuteAll(source: "pointer" | "keyboard", tabId: string): void;
+  /** Runs the whole script with no client-side deadline (server output still streams). */
+  toolbarExecuteScript(source: "pointer" | "keyboard", tabId: string): void;
   toolbarExecuteInNewResultTab(source: "pointer" | "keyboard", tabId: string): void;
   cancelExecution(tabId: string): void;
   explain(tabId: string): void;
@@ -89,6 +91,7 @@ export function createNoopEditorToolbarActions(): EditorToolbarActions {
     captureExecutionSnapshot: noop,
     toolbarExecute: noop,
     toolbarExecuteAll: noop,
+    toolbarExecuteScript: noop,
     toolbarExecuteInNewResultTab: noop,
     cancelExecution: noop,
     explain: noop,

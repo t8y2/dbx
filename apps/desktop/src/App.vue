@@ -1304,6 +1304,18 @@ function requestActiveEditorExecuteAll(_source?: "pointer" | "keyboard", tabId?:
   void tryExecute(tab?.sql ?? undefined, targetTabId ? { tabId: targetTabId } : undefined);
 }
 
+function requestActiveEditorExecuteScript(_source?: "pointer" | "keyboard", tabId?: string) {
+  const targetTabId = tabId ?? activeTab.value?.id;
+  const tab = targetTabId ? queryStore.tabs.find((t) => t.id === targetTabId) : activeTab.value;
+  const sql = tab?.sql ?? "";
+  if (!sql.trim()) return;
+  void tryExecute(sql, { tabId: targetTabId, timeoutSecsOverride: 0 }).then((outcome) => {
+    // Only claim the script is running once it actually started: a run can be
+    // refused (busy tab, no connection) or parked on a confirmation dialog.
+    if (outcome.status === "started") toast(t("editor.scriptExecutionNoTimeout"));
+  });
+}
+
 const pendingRoutineSaves = new Set<string>();
 async function saveRoutineToDatabase(tabId: string) {
   const tab = queryStore.tabs.find((item) => item.id === tabId);
@@ -1382,6 +1394,7 @@ provide(EDITOR_TOOLBAR_ACTIONS, {
   captureExecutionSnapshot: captureActiveEditorExecutionSnapshot,
   toolbarExecute: requestActiveEditorExecute,
   toolbarExecuteAll: requestActiveEditorExecuteAll,
+  toolbarExecuteScript: requestActiveEditorExecuteScript,
   toolbarExecuteInNewResultTab: requestActiveEditorExecuteInNewResultTab,
   cancelExecution: (tabId: string) => cancelActiveExecution(tabId),
   explain: (tabId: string) => tryExplain(undefined, { tabId }),

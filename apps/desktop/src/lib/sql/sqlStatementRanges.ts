@@ -488,6 +488,45 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     return advanceMysqlRoutineBlockCompleteness(mysqlRoutineScan!.completeness, tokens);
   };
 
+  // Incremental cache for the DB2 routine-block check below: without it, every
+  // semicolon inside a CREATE PROCEDURE/FUNCTION/TRIGGER body would re-tokenize the
+  // whole prefix back to statementStart from scratch, and re-walk the whole
+  // BEGIN/CASE/IF/LOOP/WHILE nesting from scratch, turning a single edit to an
+  // N-statement routine body into O(N^2) work (see advanceDb2RoutineBlockCompleteness).
+  let db2RoutineScan: {
+    from: number;
+    scannedTo: number;
+    lexState: Db2RoutineLexState;
+    tokens: Db2RoutineToken[];
+    completeness: Db2RoutineBlockCompleteness;
+  } | null = null;
+  const db2RoutineTokensUpTo = (to: number): Db2RoutineToken[] => {
+    if (!db2RoutineScan || db2RoutineScan.from !== statementStart) {
+      db2RoutineScan = { from: statementStart, scannedTo: statementStart, lexState: "none", tokens: [], completeness: newDb2RoutineBlockCompleteness() };
+    }
+    if (to > db2RoutineScan.scannedTo) {
+      const { tokens: newTokens, endState } = db2RoutineTokens(sql, db2RoutineScan.scannedTo, to, db2RoutineScan.lexState);
+      db2RoutineScan.tokens.push(...newTokens);
+      db2RoutineScan.lexState = endState;
+      db2RoutineScan.scannedTo = to;
+    }
+    return db2RoutineScan.tokens;
+  };
+  const db2RoutineBlockIsCompleteUpTo = (to: number): boolean => {
+    const tokens = db2RoutineTokensUpTo(to);
+    return advanceDb2RoutineBlockCompleteness(db2RoutineScan!.completeness, tokens, sql);
+  };
+  // `startsWithDb2RoutineBlock` inspects only the statement's opening words plus the
+  // presence of a `BEGIN`, so its verdict cannot change while the statement grows:
+  // the first `;` decides and later `;` of the same statement reuse it.
+  let db2RoutineBlockStart: { from: number; value: boolean } | null = null;
+  const db2RoutineBlockStartsUpTo = (to: number): boolean => {
+    if (!db2RoutineBlockStart || db2RoutineBlockStart.from !== statementStart) {
+      db2RoutineBlockStart = { from: statementStart, value: startsWithDb2RoutineBlock(sql.slice(statementStart, to)) };
+    }
+    return db2RoutineBlockStart.value;
+  };
+
   const isWhitespace = (ch: string) => ch === " " || ch === "\t" || ch === "\r" || ch === "\n";
   const markContent = (pos: number) => {
     if (statementStart === -1) {
@@ -532,6 +571,8 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     sqlServerModuleBatch = false;
     oraclePlSqlStatementEnd = undefined;
     mysqlRoutineScan = null;
+    db2RoutineScan = null;
+    db2RoutineBlockStart = null;
   };
 
   while (i < len) {
@@ -752,7 +793,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
         const isOraclePlSql = typeof resolvedOraclePlSqlStatementEnd === "number";
         const isSapHanaScriptBlock = isSapHanaScriptBlockDatabase(databaseType) && statementStart !== -1 && startsWithSapHanaScriptBlock(sql.slice(statementStart, i));
         const isFirebirdRoutineBlock = isFirebirdRoutineBlockDatabase(databaseType) && statementStart !== -1 && startsWithFirebirdRoutineBlock(sql.slice(statementStart, i));
-        const isDb2RoutineBlock = isDb2RoutineBlockDatabase(databaseType) && statementStart !== -1 && startsWithDb2RoutineBlock(sql.slice(statementStart, i));
+        const isDb2RoutineBlock = isDb2RoutineBlockDatabase(databaseType) && statementStart !== -1 && db2RoutineBlockStartsUpTo(i);
         if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock || isDb2RoutineBlock) {
           markContent(i);
           if (isOraclePlSql && i + 1 < resolvedOraclePlSqlStatementEnd) {
@@ -767,7 +808,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
             i += 1;
             continue;
           }
-          if (isDb2RoutineBlock && !db2RoutineBlockIsComplete(sql.slice(statementStart, i + 1))) {
+          if (isDb2RoutineBlock && !db2RoutineBlockIsCompleteUpTo(i + 1)) {
             i += 1;
             continue;
           }
@@ -2694,57 +2735,183 @@ function startsWithDb2RoutineBlock(sql: string): boolean {
   return words.includes("BEGIN");
 }
 
-/** Token index of the `END` that closes a routine's outermost `BEGIN`, or -1 while
- * the body is still open (mid-typing) or has no `BEGIN`. */
-function db2RoutineBlockClosureIndex(sql: string, tokens: readonly OraclePlSqlToken[]): number {
-  const stack: string[] = [];
-  let sawBegin = false;
-  let closedAt = -1;
+/**
+ * Incremental, resumable equivalent of walking `db2RoutineTokens(...)` with a fresh
+ * `blockStack`/`sawBegin` on every call (the former `db2RoutineBlockClosureIndex`
+ * walk). Driven token-by-token from `db2RoutineBlockIsCompleteUpTo` in
+ * splitSqlStatementRanges, so a routine body with N internal semicolons costs O(N)
+ * total instead of O(N^2) (re-tokenizing the whole prefix and re-walking the whole
+ * BEGIN/CASE/IF/LOOP/WHILE nesting from the top on every semicolon while typing).
+ *
+ * Semantics mirror the non-incremental token walk exactly: `lastToken` plays the role
+ * of `previousAdjacentWord` (adjacency resolved from source positions), and
+ * `pendingEndAwaitingSuffix` defers an "END" token's effect on `blockStack` until the
+ * following token arrives, which plays the role of `nextAdjacentWord` lookahead without
+ * needing to revisit already-processed tokens. `closed` records the walk's completion
+ * marker (the `END` that closed the routine's outermost `BEGIN` has been consumed).
+ */
+interface Db2RoutineBlockCompleteness {
+  processedTokenCount: number;
+  blockStack: string[];
+  sawBegin: boolean;
+  closed: boolean;
+  pendingEndAwaitingSuffix: boolean;
+  /** `to` of the pending `END` token, for its lookahead adjacency check. */
+  pendingEndTo: number;
+  /** Raw previous token (`null` after a semicolon), playing `previousAdjacentWord`. */
+  lastToken: Db2RoutineToken | null;
+}
 
-  for (let index = 0; index < tokens.length; index += 1) {
-    const token = tokens[index];
-    if (token.kind !== "word") continue;
-    const value = token.value;
+function newDb2RoutineBlockCompleteness(): Db2RoutineBlockCompleteness {
+  return { processedTokenCount: 0, blockStack: [], sawBegin: false, closed: false, pendingEndAwaitingSuffix: false, pendingEndTo: 0, lastToken: null };
+}
 
-    if (value === "END") {
-      const next = nextAdjacentWord(sql, tokens, index);
-      if (next !== null && DB2_ROUTINE_BLOCK_CLOSERS.has(next)) {
+/** Folds any `tokens` not yet seen into `state` and returns whether the routine's outermost `BEGIN` has been closed by a final `END` so far. */
+function advanceDb2RoutineBlockCompleteness(state: Db2RoutineBlockCompleteness, tokens: readonly Db2RoutineToken[], sql: string): boolean {
+  while (state.processedTokenCount < tokens.length) {
+    const token = tokens[state.processedTokenCount];
+    state.processedTokenCount += 1;
+
+    if (state.pendingEndAwaitingSuffix) {
+      if (token.kind === "word" && isSourceAdjacentGap(sql, state.pendingEndTo, token.from) && DB2_ROUTINE_BLOCK_CLOSERS.has(token.value)) {
         // `END IF` / `END LOOP` / ... / `END FOR` closes the matching opener;
         // tolerate a mismatched stack instead of corrupting it further.
-        const match = stack.lastIndexOf(next);
-        if (match !== -1) stack.length = match;
-      } else if (stack.length > 0) {
-        // Bare `END` (optionally `END <label>`) closes the innermost block.
-        stack.pop();
+        const match = state.blockStack.lastIndexOf(token.value);
+        if (match !== -1) state.blockStack.length = match;
+      } else if (state.blockStack.length > 0) {
+        // Bare `END` (optionally `END <label>`, or `END` right before `;`) closes the innermost block.
+        state.blockStack.pop();
       }
-      if (sawBegin && stack.length === 0 && closedAt === -1) closedAt = index;
+      if (state.sawBegin && state.blockStack.length === 0 && !state.closed) state.closed = true;
+      state.pendingEndAwaitingSuffix = false;
+    }
+
+    if (token.kind === "semicolon") {
+      // Semicolons break adjacency scans in both directions.
+      state.lastToken = null;
       continue;
     }
-    // The `CASE` of `END CASE` was already consumed by the closer above.
-    if (previousAdjacentWord(sql, tokens, index) === "END") continue;
+
+    const previousTokenIsEndWord = state.lastToken !== null && state.lastToken.value === "END" && isSourceAdjacentGap(sql, state.lastToken.to, token.from);
+    state.lastToken = token;
+
+    const value = token.value;
+    if (value === "END") {
+      // Defer this `END`'s stack effect until the next token arrives.
+      state.pendingEndAwaitingSuffix = true;
+      state.pendingEndTo = token.to;
+      continue;
+    }
+    // The word right after a source-adjacent `END` (its closer or label) was already
+    // consumed when the END resolved its stack effect.
+    if (previousTokenIsEndWord) continue;
     if (value === "DO") {
       // `WHILE cond DO` already pushed WHILE; any other `DO` opens a FOR loop body.
-      if (stack[stack.length - 1] !== "WHILE") stack.push("FOR");
+      if (state.blockStack[state.blockStack.length - 1] !== "WHILE") state.blockStack.push("FOR");
       continue;
     }
     if (DB2_ROUTINE_BLOCK_OPENERS.has(value)) {
-      stack.push(value);
-      if (value === "BEGIN") sawBegin = true;
+      state.blockStack.push(value);
+      if (value === "BEGIN") state.sawBegin = true;
     }
   }
 
-  return sawBegin ? closedAt : -1;
+  return state.closed;
 }
 
+type Db2RoutineToken = { kind: "word" | "semicolon"; value: string; from: number; to: number };
+type Db2RoutineLexState = "none" | "single" | "double" | "lineComment" | "blockComment";
+
 /**
- * Whether the buffered DB2 routine has closed its outermost `BEGIN`. Checked at every
- * `;` (mirrors `firebirdRoutineBlockIsComplete`): internal semicolons arrive while the
- * body is still open, and the statement ends at the `;` that follows the closing `END`.
- * A final `END` without `;` (only legal as the script's last statement) is flushed by
- * the end-of-input flush.
+ * Tokenizes `sql` starting at `fromIndex` (resuming from `initialState`, the lexer
+ * state left over from any earlier chunk) and stops at `toIndex`, with exactly the
+ * string/identifier/comment rules of `oraclePlSqlTokens` so the produced token
+ * stream matches it token for token. Callers that re-check an ever-growing prefix
+ * on every semicolon (see splitSqlStatementRanges) rely on this being resumable so
+ * they only scan the newly added suffix instead of the whole prefix from scratch
+ * every time. DB2 follows the SQL standard: no backslash escaping inside quotes.
  */
-function db2RoutineBlockIsComplete(sql: string): boolean {
-  return db2RoutineBlockClosureIndex(sql, oraclePlSqlTokens(sql)) !== -1;
+function db2RoutineTokens(sql: string, fromIndex = 0, toIndex = sql.length, initialState: Db2RoutineLexState = "none"): { tokens: Db2RoutineToken[]; endState: Db2RoutineLexState } {
+  const tokens: Db2RoutineToken[] = [];
+  let state: Db2RoutineLexState = initialState;
+  let i = fromIndex;
+
+  while (i < toIndex) {
+    const ch = sql[i];
+    const next = sql[i + 1] ?? "";
+
+    if (state === "lineComment") {
+      if (ch === "\n") state = "none";
+      i += 1;
+      continue;
+    }
+    if (state === "blockComment") {
+      if (ch === "*" && next === "/") {
+        state = "none";
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (state === "single") {
+      if (ch === "'" && next === "'") {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") state = "none";
+      i += 1;
+      continue;
+    }
+    if (state === "double") {
+      if (ch === '"' && next === '"') {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') state = "none";
+      i += 1;
+      continue;
+    }
+
+    if (ch === "-" && next === "-") {
+      state = "lineComment";
+      i += 2;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      state = "blockComment";
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      state = "single";
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      state = "double";
+      i += 1;
+      continue;
+    }
+    if (ch === ";") {
+      tokens.push({ kind: "semicolon", value: ";", from: i, to: i + 1 });
+      i += 1;
+      continue;
+    }
+
+    if (/[A-Za-z_]/.test(ch)) {
+      const from = i;
+      i += 1;
+      // Words are scanned on the full `sql` (like `oraclePlSqlTokens`): the callers'
+      // chunk boundaries sit right after a `;`, so a word never straddles `toIndex`.
+      while (i < sql.length && /[A-Za-z0-9_$]/.test(sql[i] ?? "")) i += 1;
+      tokens.push({ kind: "word", value: sql.slice(from, i).toUpperCase(), from, to: i });
+      continue;
+    }
+    i += 1;
+  }
+
+  return { tokens, endState: state };
 }
 
 function oraclePlSqlBlockEnd(sql: string): number | null {

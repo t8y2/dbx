@@ -718,6 +718,8 @@ pub struct SqlStatementSplitter {
     oracle_q_quote: OracleQQuoteState,
     /// PL/SQL block state of the buffered statement, advanced at each `;`.
     oracle_block: OraclePlSqlBlockTracker,
+    /// DB2 SQL PL block state of the buffered statement, advanced at each `;`.
+    db2_block: Db2RoutineBlockTracker,
     custom_delimiter: Option<String>,
     stop_on_error: bool,
     pending_psql_command: Option<String>,
@@ -994,11 +996,9 @@ impl SqlStatementSplitter {
                         if firebird_routine_block_is_complete(&self.buffer) {
                             self.push_current_statement(&mut statements);
                         }
-                    } else if self.options.profile.supports_db2_routine_blocks
-                        && starts_with_db2_routine_block(&self.buffer)
-                    {
+                    } else if self.db2_block.keeps_block_together(self.options, &self.buffer) {
                         self.buffer.push(ch);
-                        if db2_routine_block_is_complete(&self.buffer) {
+                        if self.db2_block.is_complete(&self.buffer) {
                             self.push_current_statement(&mut statements);
                         }
                     } else if keeps_sqlserver_control_flow_batch(self.options, &self.buffer) {
@@ -1077,6 +1077,7 @@ impl SqlStatementSplitter {
                         }
                         self.buffer.clear();
                         self.oracle_block.reset();
+                        self.db2_block.reset();
                         self.postgres_dollar_quoted_routine = false;
                         self.previous = None;
                         i += 1;
@@ -1105,6 +1106,7 @@ impl SqlStatementSplitter {
                         }
                         self.buffer.clear();
                         self.oracle_block.reset();
+                        self.db2_block.reset();
                         self.postgres_dollar_quoted_routine = false;
                         self.previous = None;
                         i += 1;
@@ -1195,6 +1197,7 @@ impl SqlStatementSplitter {
         }
         self.buffer.clear();
         self.oracle_block.reset();
+        self.db2_block.reset();
         self.postgres_dollar_quoted_routine = false;
         self.previous = None;
         self.pending_mysql_line_comment_dashes = false;
@@ -1611,6 +1614,8 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
     let mut postgres_dollar_quoted_routine = false;
     let mut oracle_block = OraclePlSqlBlockTracker::default();
     let mut oracle_block_start = 0;
+    let mut db2_block = Db2RoutineBlockTracker::default();
+    let mut db2_block_start = 0;
 
     while i < sql.len() {
         if let Some(tag) = &dollar_quote_tag {
@@ -1768,6 +1773,10 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                         oracle_block.reset();
                         oracle_block_start = start;
                     }
+                    if db2_block_start != start {
+                        db2_block.reset();
+                        db2_block_start = start;
+                    }
                     let is_oracle_plsql =
                         !postgres_dollar_quoted_routine && oracle_block.keeps_block_together(options, &sql[start..i]);
                     if is_oracle_plsql {
@@ -1792,10 +1801,8 @@ fn split_sql_statement_ranges_with_options(sql: &str, options: SqlParsingOptions
                             continue;
                         }
                         push_statement_range(&mut ranges, sql, start, i + ch.len_utf8(), options);
-                    } else if options.profile.supports_db2_routine_blocks
-                        && starts_with_db2_routine_block(&sql[start..i])
-                    {
-                        if !db2_routine_block_is_complete(&sql[start..i + ch.len_utf8()]) {
+                    } else if db2_block.keeps_block_together(options, &sql[start..i]) {
+                        if !db2_block.is_complete(&sql[start..i + ch.len_utf8()]) {
                             i += ch.len_utf8();
                             continue;
                         }
@@ -4259,7 +4266,10 @@ impl FirebirdRoutineBlock {
 /// the first `DECLARE x DATE;` fragment already fails on the server with SQLCODE -104.
 /// `CREATE FUNCTION ... RETURN <expr>;` has no `BEGIN` and keeps splitting normally.
 fn starts_with_db2_routine_block(sql: &str) -> bool {
-    let tokens = oracle_plsql_tokens(sql);
+    starts_with_db2_routine_block_tokens(&oracle_plsql_tokens(sql))
+}
+
+fn starts_with_db2_routine_block_tokens(tokens: &[OraclePlSqlToken]) -> bool {
     let Some(first) = tokens.first().and_then(OraclePlSqlToken::as_word) else {
         return false;
     };
@@ -4288,71 +4298,146 @@ const DB2_ROUTINE_BLOCK_OPENERS: &[&str] = &["BEGIN", "CASE", "IF", "LOOP", "WHI
 /// `END` — optionally followed by the compound's label — closes the innermost block.
 const DB2_ROUTINE_BLOCK_CLOSERS: &[&str] = &["CASE", "FOR", "IF", "LOOP", "REPEAT", "WHILE"];
 
-/// Token index of the `END` that closes a routine's outermost `BEGIN`, or -1 while
-/// the body is still open (mid-typing) or has no `BEGIN`.
-fn db2_routine_block_closure_index(tokens: &[OraclePlSqlToken]) -> isize {
-    let mut stack: Vec<&str> = Vec::new();
-    let mut saw_begin = false;
-    let mut closed_at: isize = -1;
+/// Incremental, resumable port of the former `db2_routine_block_closure_index` walk:
+/// [`Db2RoutineBlockTracker`] feeds it only the tokens added since the previous check,
+/// so a routine body with N internal semicolons costs O(N) instead of re-tokenizing
+/// the whole prefix and re-walking the whole BEGIN/CASE/IF/LOOP/WHILE nesting at
+/// every internal `;` (the statement ends at the `;` that follows the closing `END`).
+///
+/// Semantics mirror the non-incremental token walk exactly: `previous_token_is_end_word`
+/// plays the role of `previous_adjacent_word`, and `pending_end_awaiting_suffix` defers
+/// an `END` token's effect on `block_stack` until the following token arrives, which
+/// plays the role of `next_adjacent_word` lookahead without needing to revisit
+/// already-processed tokens. `closed` records the walk's `closed_at != -1` completion
+/// marker. A final `END` without `;` (only legal as the script's last statement) is
+/// flushed by the end-of-input flush without consulting this state.
+#[derive(Debug, Default)]
+struct Db2RoutineBlockCompleteness {
+    processed_token_count: usize,
+    block_stack: Vec<String>,
+    saw_begin: bool,
+    closed: bool,
+    pending_end_awaiting_suffix: bool,
+    previous_token_is_end_word: bool,
+}
 
-    for (index, token) in tokens.iter().enumerate() {
-        let Some(value) = token.as_word() else {
-            continue;
-        };
+impl Db2RoutineBlockCompleteness {
+    /// Folds any `tokens` not yet seen into `self` and reports whether the routine's
+    /// outermost `BEGIN` has been closed by a final `END` so far.
+    fn advance(&mut self, tokens: &[OraclePlSqlToken]) {
+        while self.processed_token_count < tokens.len() {
+            let token = &tokens[self.processed_token_count];
+            self.processed_token_count += 1;
 
-        if value == "END" {
-            let next = next_adjacent_word(tokens, index).filter(|next| DB2_ROUTINE_BLOCK_CLOSERS.contains(next));
-            match next {
-                // `END IF` / `END LOOP` / ... / `END FOR` closes the matching opener;
-                // tolerate a mismatched stack instead of corrupting it further.
-                Some(closer) => {
-                    if let Some(match_index) = stack.iter().rposition(|open| *open == closer) {
-                        stack.truncate(match_index);
+            if self.pending_end_awaiting_suffix {
+                let next = token.as_word().filter(|next| DB2_ROUTINE_BLOCK_CLOSERS.contains(next));
+                match next {
+                    // `END IF` / `END LOOP` / ... / `END FOR` closes the matching opener;
+                    // tolerate a mismatched stack instead of corrupting it further.
+                    Some(closer) => {
+                        if let Some(match_index) = self.block_stack.iter().rposition(|open| *open == closer) {
+                            self.block_stack.truncate(match_index);
+                        }
+                    }
+                    // Bare `END` (optionally `END <label>`, or `END` right before `;`)
+                    // closes the innermost block.
+                    None => {
+                        self.block_stack.pop();
                     }
                 }
-                // Bare `END` (optionally `END <label>`) closes the innermost block.
-                None => {
-                    stack.pop();
+                if self.saw_begin && self.block_stack.is_empty() && !self.closed {
+                    self.closed = true;
                 }
+                self.pending_end_awaiting_suffix = false;
             }
-            if saw_begin && stack.is_empty() && closed_at == -1 {
-                closed_at = index as isize;
+
+            // Every token kind plays `previous_adjacent_word` for the next word: only a
+            // word token can be the `END` of an `END IF` pair.
+            let previous_token_is_end_word = self.previous_token_is_end_word;
+            self.previous_token_is_end_word = token.as_word() == Some("END");
+
+            let Some(value) = token.as_word() else {
+                continue;
+            };
+
+            if value == "END" {
+                // Defer this `END`'s stack effect until the next token arrives.
+                self.pending_end_awaiting_suffix = true;
+                continue;
             }
-            continue;
-        }
-        // The `CASE` of `END CASE` was already consumed by the closer above.
-        if previous_adjacent_word(tokens, index) == Some("END") {
-            continue;
-        }
-        if value == "DO" {
-            // `WHILE cond DO` already pushed WHILE; any other `DO` opens a FOR loop body.
-            if stack.last() != Some(&"WHILE") {
-                stack.push("FOR");
+            // The word right after an `END` (its closer or label) was already consumed
+            // when the END resolved its stack effect.
+            if previous_token_is_end_word {
+                continue;
             }
-            continue;
-        }
-        if DB2_ROUTINE_BLOCK_OPENERS.contains(&value) {
-            if value == "BEGIN" {
-                saw_begin = true;
+            if value == "DO" {
+                // `WHILE cond DO` already pushed WHILE; any other `DO` opens a FOR loop body.
+                if self.block_stack.last().map(String::as_str) != Some("WHILE") {
+                    self.block_stack.push("FOR".to_string());
+                }
+                continue;
             }
-            stack.push(value);
+            if DB2_ROUTINE_BLOCK_OPENERS.contains(&value) {
+                if value == "BEGIN" {
+                    self.saw_begin = true;
+                }
+                self.block_stack.push(value.to_string());
+            }
         }
     }
 
-    if saw_begin {
-        closed_at
-    } else {
-        -1
+    fn is_complete(&self) -> bool {
+        self.closed
     }
 }
 
-/// Whether the buffered DB2 routine has closed its outermost `BEGIN`. Checked at every
-/// `;` (mirrors `firebird_routine_block_is_complete`): internal semicolons arrive while
-/// the body is still open, and the statement ends at the `;` that follows the closing
-/// `END`. A final `END` without `;` (only legal as the script's last statement) is
-/// flushed by the end-of-input flush.
-fn db2_routine_block_is_complete(sql: &str) -> bool {
-    db2_routine_block_closure_index(&oracle_plsql_tokens(sql)) != -1
+/// Incremental [`starts_with_db2_routine_block`] and the former
+/// `db2_routine_block_is_complete` for a statement that the splitters grow one
+/// statement-level `;` at a time. Re-tokenizing the whole statement at every inner `;`
+/// made splitting a large SQL PL routine quadratic.
+///
+/// The splitters only consult it at a `;` outside quotes and comments, so tokenizing the
+/// statement in slices that start or end at those semicolons yields the same tokens as
+/// tokenizing it whole.
+#[derive(Debug, Default)]
+struct Db2RoutineBlockTracker {
+    tokens: Vec<OraclePlSqlToken>,
+    scanned_len: usize,
+    starts_block: Option<bool>,
+    completeness: Db2RoutineBlockCompleteness,
+}
+
+impl Db2RoutineBlockTracker {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn scan(&mut self, statement: &str) {
+        if statement.len() < self.scanned_len {
+            self.reset();
+        }
+        self.tokens.extend(oracle_plsql_tokens(&statement[self.scanned_len..]));
+        self.scanned_len = statement.len();
+    }
+
+    /// [`starts_with_db2_routine_block`] for `statement_head`, the statement before the `;`.
+    /// The verdict cannot change while the statement grows — the opening words are fixed
+    /// and `BEGIN` containment is monotonic — so the first `;` decides and later `;` of
+    /// the same statement reuse it.
+    fn keeps_block_together(&mut self, options: SqlParsingOptions, statement_head: &str) -> bool {
+        if !options.profile.supports_db2_routine_blocks {
+            return false;
+        }
+        self.scan(statement_head);
+        *self.starts_block.get_or_insert_with(|| starts_with_db2_routine_block_tokens(&self.tokens))
+    }
+
+    /// The former `db2_routine_block_is_complete` for `statement`, which ends with the `;`.
+    fn is_complete(&mut self, statement: &str) -> bool {
+        self.scan(statement);
+        self.completeness.advance(&self.tokens);
+        self.completeness.is_complete()
+    }
 }
 
 /// The BEGIN/END scope walk behind [`OraclePlSqlBlock::is_complete`], kept resumable so
@@ -7119,6 +7204,37 @@ SELECT 2 FROM RDB$DATABASE;";
             split_sql_statements_for_database(procedure, DatabaseType::Postgres).len() > 1,
             "DB2 routine-block handling must stay DB2-only"
         );
+    }
+
+    #[test]
+    fn db2_split_keeps_large_routine_together_and_resets_for_following_statements() {
+        let inner: Vec<String> = (0..2000)
+            .map(|index| format!("\tSET counter_{} = counter_{} + 1;", index + 1, index + 1))
+            .collect();
+        let first_routine = format!(
+            "CREATE PROCEDURE P_LARGE ()\n\tLANGUAGE SQL\nBEGIN\n\tDECLARE counter_1 INTEGER DEFAULT 0;\n\tLOOP_OUTER:\n\tLOOP\n\t\tWHILE counter_1 < 10 DO\n\t\t\tCASE\n\t\t\t\tWHEN counter_1 > 5 THEN\n\t\t\t\t\tSET marker_1 = marker_1 + 1;\n\t\t\t\tELSE\n\t\t\t\t\tSET marker_2 = marker_2 + 1;\n\t\t\tEND CASE;\n\t\tEND WHILE;\n\tEND LOOP LOOP_OUTER;\n{}\nEND;",
+            inner.join("\n")
+        );
+        let second_routine = "CREATE PROCEDURE P_LARGE_2 ()\n\tLANGUAGE SQL\nBEGIN\n\tSET done_1 = 1;\nEND;".to_string();
+        let trailing = [
+            "SELECT 1 FROM SYSIBM.SYSDUMMY1;",
+            "SELECT 2 FROM SYSIBM.SYSDUMMY1;",
+            "UPDATE T SET C = 1;",
+            "DELETE FROM T WHERE ID = 2;",
+            "INSERT INTO T VALUES (3);",
+            "CALL P_OTHER();",
+        ];
+        let mut parts = vec![first_routine.clone()];
+        parts.extend(trailing.iter().map(|statement| statement.to_string()));
+        parts.push(second_routine.clone());
+        let sql = parts.join("\n");
+
+        let mut expected = vec![first_routine];
+        expected.extend(trailing.iter().map(|statement| statement[..statement.len() - 1].to_string()));
+        expected.push(second_routine);
+
+        assert_eq!(split_sql_statements_for_database(&sql, DatabaseType::Db2), expected);
+        assert_eq!(db2_statement_range_texts(&sql), expected);
     }
 
     #[test]

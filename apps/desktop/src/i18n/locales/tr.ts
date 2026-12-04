@@ -8588,7 +8588,7 @@ export default withEnglishFallback({
     redisScanPageSizeDescription: "Anahtarlara gözatılırken her Redis SCAN sayfasında istenen anahtar sayısı.",
     redisScanPageSizeOption: "{count} anahtar",
     redisValuePreviewLimit: "Değer önizleme sınırı",
-    redisValuePreviewLimitDescription: "Düzenleyicide yüklenen String ve Bitmap değerlerinin en büyük boyutu. Varsayılan: 64 KiB; aralık: 1–65536 KiB (64 MiB). Daha büyük değerler tamamen indirilebilir. Değişiklik, kaydedilmemiş düzenlemesi olmayan açık ayrıntıları yeniler.",
+    redisValuePreviewLimitDescription: "Düzenleyicide yüklenen String ve Bitmap değerlerinin en büyük boyutu. Varsayılan: 1 MiB; aralık: 1–65536 KiB (64 MiB). Daha büyük değerler tamamen indirilebilir. Değişiklik, kaydedilmemiş düzenlemesi olmayan açık ayrıntıları yeniler.",
     redisDatabaseDisplayLimit: "Redis veritabanı listesi sınırı",
     redisDatabaseDisplayLimitDescription: 'Yalnızca Redis bağlantıları: kenar çubuğunda bir seferde gösterilecek maksimum veritabanı sayısı; kalanlar "Daha fazla yükle" ile görüntülenebilir.',
     redisDatabaseDisplayLimitOption: "{count} veritabanı",

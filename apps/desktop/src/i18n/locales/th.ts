@@ -12156,7 +12156,7 @@ export default withEnglishFallback({
     redisScanPageSizeDescription: "จำนวน Key ที่ขอต่อหน้า Redis SCAN เมื่อเรียกดู Key",
     redisScanPageSizeOption: "Keys {count} รายการ",
     redisValuePreviewLimit: "ขีดจำกัดการแสดงตัวอย่างค่า",
-    redisValuePreviewLimitDescription: "ขนาดสูงสุดของค่า String และ Bitmap ที่โหลดใน Editor ค่าเริ่มต้น 64 KiB ตั้งค่าได้ 1–65536 KiB (64 MiB) หากเกินขีดจำกัดสามารถดาวน์โหลดค่าทั้งหมดได้ เมื่อเปลี่ยน รายละเอียดที่เปิดอยู่และไม่มีการแก้ไขที่ยังไม่บันทึกจะรีเฟรช",
+    redisValuePreviewLimitDescription: "ขนาดสูงสุดของค่า String และ Bitmap ที่โหลดใน Editor ค่าเริ่มต้น 1 MiB ตั้งค่าได้ 1–65536 KiB (64 MiB) หากเกินขีดจำกัดสามารถดาวน์โหลดค่าทั้งหมดได้ เมื่อเปลี่ยน รายละเอียดที่เปิดอยู่และไม่มีการแก้ไขที่ยังไม่บันทึกจะรีเฟรช",
     redisDatabaseDisplayLimit: "ขีดจำกัดรายการฐานข้อมูล Redis",
     redisDatabaseDisplayLimitDescription: 'ใช้กับการเชื่อมต่อ Redis เท่านั้น: จำนวนฐานข้อมูลสูงสุดที่แสดงพร้อมกันใน Sidebar ส่วนที่เหลือแสดงได้ด้วย "โหลดเพิ่ม"',
     redisDatabaseDisplayLimitOption: "ฐานข้อมูล {count} รายการ",

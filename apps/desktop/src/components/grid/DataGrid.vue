@@ -4045,6 +4045,21 @@ function syncHeaderScroll(e: Event) {
   }
 }
 
+/**
+ * The header is a clipped container we only ever position from JavaScript, so a
+ * write the engine drops (a coalesced or clamped scroll on WebKitGTK, a scroll
+ * restored while the header row was still unmeasured) leaves nothing that can
+ * pull it back in line: the body keeps scrolling and the header stops tracking
+ * it. Re-assert the offset from the live scroller whenever the grid is repainted
+ * or a scroll gesture settles, so a single lost write can never accumulate into
+ * a permanently desynchronized header.
+ */
+function reconcileHeaderScrollLeft(scroller: HTMLElement | null) {
+  const header = headerRef.value;
+  if (!header || !scroller) return;
+  if (header.scrollLeft !== scroller.scrollLeft) header.scrollLeft = scroller.scrollLeft;
+}
+
 let scrollingTimer = 0;
 const isScrolling = ref(false);
 let infiniteScrollPositions = new WeakMap<HTMLElement, DataGridScrollPosition>();
@@ -4063,7 +4078,10 @@ function markGridScrolling() {
   clearTimeout(scrollingTimer);
   scrollingTimer = window.setTimeout(() => {
     const scroller = gridScrollerElement();
-    if (scroller) updateDomGridVisibleItemsDuringScroll(scroller);
+    if (scroller) {
+      updateDomGridVisibleItemsDuringScroll(scroller);
+      reconcileHeaderScrollLeft(scroller);
+    }
     isScrolling.value = false;
     scheduleVisibleLargeValuePreviewHydration();
   }, 120);
@@ -9627,7 +9645,7 @@ function onCanvasScroll(event: Event) {
     const gutter = scrollbarGutterWidth(scroller);
     if (gridScrollbarGutter.value !== gutter) gridScrollbarGutter.value = gutter;
   }
-  if (headerRef.value && headerRef.value.scrollLeft !== scrollLeft) headerRef.value.scrollLeft = scrollLeft;
+  reconcileHeaderScrollLeft(scroller);
   recordScrollPosition({ top: scrollTop, left: scrollLeft });
   if (editingCell.value) scheduleActiveCellEditTextareaResize();
   markGridScrolling();
@@ -10083,6 +10101,11 @@ function drawCanvasGrid() {
   const needsSurfaceSwap = backingKey !== lastPresentedCanvasBackingKey;
   const canvas = needsSurfaceSwap ? inactiveCanvasSurface() : activeCanvasSurface();
   if (!canvas) return;
+
+  // Align the header with the offset the renderer is about to read from this same
+  // scroller: a paint pass always sees a consistent body, so a dropped header
+  // write heals on the next frame instead of staying visibly wrong (#16001).
+  reconcileHeaderScrollLeft(scroller);
 
   const drawnResult = props.result;
   const drawn = drawCanvasDataGrid({

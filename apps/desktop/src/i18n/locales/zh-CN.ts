@@ -8486,7 +8486,7 @@ export default withEnglishFallback({
       partialHint: "只导出已加载的 {loaded} / {total} 项，不是完整值，文件名会标注 loaded。",
       partialHintNoTotal: "只导出已加载的 {loaded} 项，还有数据未加载，不是完整值，文件名会标注 loaded。",
       fullHint: "从服务器逐页读取完整值，最多 {max} 项。",
-      fullTooLarge: "该 key 共 {total} 项，超过完整导出上限 {max} 项，请改为导出已加载项。",
+      fullTooLarge: "该 key 共 {total} 项，超过完整导出上限 {max} 项，无法导出完整值。",
       fullLimitExceeded: "完整值超过 {max} 项，已停止导出，请改为导出已加载项。",
       searchIgnored: "导出不受当前搜索筛选影响。",
       progress: "已读取 {count} 项…",

@@ -8518,7 +8518,7 @@ export default {
       partialHint: "Only the {loaded} of {total} items loaded so far will be exported, not the full value. The file name is marked with loaded.",
       partialHintNoTotal: "Only the {loaded} items loaded so far will be exported; more are not loaded yet. The file name is marked with loaded.",
       fullHint: "Reads the whole value from the server page by page, up to {max} items.",
-      fullTooLarge: "This key has {total} items, more than the {max}-item limit for a full export. Export the loaded items instead.",
+      fullTooLarge: "The full value is unavailable: this key has {total} items, more than the {max}-item limit.",
       fullLimitExceeded: "The full value has more than {max} items, so the export stopped. Export the loaded items instead.",
       searchIgnored: "The export ignores the current search filter.",
       progress: "Read {count} items…",

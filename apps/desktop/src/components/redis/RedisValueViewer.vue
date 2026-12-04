@@ -2105,9 +2105,10 @@ const exportHint = computed(() => {
   if (!state) return "";
   const lines: string[] = [];
   if (state.hasMore && exportScope.value === "full") {
-    lines.push(exportFullBlocked.value ? t("redis.export.fullTooLarge", { total: (state.total ?? 0).toLocaleString(), max: REDIS_FULL_EXPORT_MAX_ITEMS.toLocaleString() }) : t("redis.export.fullHint", { max: REDIS_FULL_EXPORT_MAX_ITEMS.toLocaleString() }));
+    lines.push(t("redis.export.fullHint", { max: REDIS_FULL_EXPORT_MAX_ITEMS.toLocaleString() }));
   } else if (state.hasMore) {
     lines.push(state.total != null ? t("redis.export.partialHint", { loaded: state.loaded.toLocaleString(), total: state.total.toLocaleString() }) : t("redis.export.partialHintNoTotal", { loaded: state.loaded.toLocaleString() }));
+    if (exportFullBlocked.value) lines.push(t("redis.export.fullTooLarge", { total: (state.total ?? 0).toLocaleString(), max: REDIS_FULL_EXPORT_MAX_ITEMS.toLocaleString() }));
   }
   if (state.searching) lines.push(t("redis.export.searchIgnored"));
   return lines.join(" ");

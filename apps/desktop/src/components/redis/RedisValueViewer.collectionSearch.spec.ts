@@ -869,6 +869,7 @@ describe("Redis collection member search", () => {
     await settle();
 
     await openExportDialog();
+    expect(document.querySelector("[data-redis-export-hint]")?.textContent).toContain("100,001 items exceed 100,000.");
     document.querySelector<HTMLElement>("[data-redis-export-scope]")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     await settle();
     await settle();

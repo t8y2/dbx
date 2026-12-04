@@ -420,22 +420,29 @@ impl UpdateDownloadSource {
     }
 
     fn endpoints(&self, latest_version: Option<&str>, channel: UpdateChannel) -> Result<Vec<String>, String> {
-        let channel_endpoints: Vec<String> = match channel {
+        let official: Vec<String> = match channel {
             UpdateChannel::Stable => OFFICIAL_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect(),
             UpdateChannel::Beta => BETA_UPDATE_ENDPOINTS.iter().map(|endpoint| (*endpoint).to_string()).collect(),
         };
+        // CNB only mirrors stable releases; beta checks stay on the official R2 beta manifest.
+        if matches!(channel, UpdateChannel::Beta) {
+            return Ok(official);
+        }
+        let cnb =
+            latest_version.map(|version| format!("{CNB_RELEASE_DOWNLOAD_PREFIX}{}/latest.json", tag_version(version)));
         match self {
-            Self::Official => Ok(channel_endpoints),
-            Self::Cnb => {
-                if matches!(channel, UpdateChannel::Beta) {
-                    return Ok(channel_endpoints);
+            Self::Official => {
+                let mut endpoints = official;
+                if let Some(cnb) = cnb {
+                    endpoints.push(cnb);
                 }
-                let version =
-                    latest_version.ok_or_else(|| "Latest version is required for CNB updates.".to_string())?;
-                Ok(vec![
-                    format!("{CNB_RELEASE_DOWNLOAD_PREFIX}{}/latest.json", tag_version(version)),
-                    channel_endpoints[0].clone(),
-                ])
+                Ok(endpoints)
+            }
+            Self::Cnb => {
+                let cnb = cnb.ok_or_else(|| "Latest version is required for CNB updates.".to_string())?;
+                let mut endpoints = vec![cnb];
+                endpoints.extend(official);
+                Ok(endpoints)
             }
         }
     }
@@ -1386,12 +1393,37 @@ mod tests {
     }
 
     #[test]
-    fn builds_cnb_update_endpoint_for_tag() {
+    fn builds_official_update_endpoints_with_cnb_fallback() {
+        let endpoints = UpdateDownloadSource::Official.endpoints(Some("0.5.39"), UpdateChannel::Stable).unwrap();
+        assert_eq!(
+            endpoints,
+            vec![
+                OFFICIAL_UPDATE_ENDPOINTS[0].to_string(),
+                OFFICIAL_UPDATE_ENDPOINTS[1].to_string(),
+                format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.39/latest.json"),
+            ]
+        );
+    }
+
+    #[test]
+    fn builds_cnb_update_endpoints_with_official_fallbacks() {
         let endpoints = UpdateDownloadSource::Cnb.endpoints(Some("0.5.39"), UpdateChannel::Stable).unwrap();
         assert_eq!(
             endpoints,
-            vec![format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.39/latest.json"), OFFICIAL_UPDATE_ENDPOINTS[0].to_string()]
+            vec![
+                format!("{CNB_RELEASE_DOWNLOAD_PREFIX}v0.5.39/latest.json"),
+                OFFICIAL_UPDATE_ENDPOINTS[0].to_string(),
+                OFFICIAL_UPDATE_ENDPOINTS[1].to_string(),
+            ]
         );
+    }
+
+    #[test]
+    fn beta_update_endpoints_ignore_cnb_source() {
+        for source in [UpdateDownloadSource::Official, UpdateDownloadSource::Cnb] {
+            let endpoints = source.endpoints(Some("0.5.39"), UpdateChannel::Beta).unwrap();
+            assert_eq!(endpoints, super::BETA_UPDATE_ENDPOINTS);
+        }
     }
 
     #[test]

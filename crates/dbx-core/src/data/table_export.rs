@@ -190,13 +190,26 @@ fn write_table_text_rows<W: Write>(
     file.write_all(buffer.as_bytes()).map_err(|error| format!("Failed to write export rows: {error}"))
 }
 
-fn export_column_types(request: &TableExportRequest, resolved_column_types: &[Option<String>]) -> Vec<String> {
-    let column_types = if request.bigint_as_text {
-        resolved_column_types
-    } else {
-        request.column_types.as_deref().unwrap_or_default()
-    };
-    column_types.iter().map(|column_type| column_type.clone().unwrap_or_default()).collect()
+fn export_column_types(request: &TableExportRequest, resolved_types: &[Option<String>]) -> Vec<String> {
+    if request.bigint_as_text {
+        return resolved_types.iter().map(|kind| kind.clone().unwrap_or_default()).collect();
+    }
+    let requested = request.column_types.as_deref().unwrap_or_default();
+    (0..requested.len().max(resolved_types.len()))
+        .map(|index| {
+            let kind = requested.get(index).and_then(Option::as_deref).unwrap_or_default();
+            // Sidebar exports can rely on schema metadata instead of supplying types.
+            if kind.is_empty()
+                && resolved_types
+                    .get(index)
+                    .and_then(Option::as_deref)
+                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("bytea"))
+            {
+                return "bytea".to_string();
+            }
+            kind.to_string()
+        })
+        .collect()
 }
 
 fn resolve_requested_export_columns(

@@ -151,7 +151,9 @@ pub fn build_single_column_alter_sql(options: SingleColumnAlterSqlOptions) -> Ta
     }
 
     match dialect {
+        StructureDialect::Spark => statements.extend(build_spark_column_sql(&table, &options.column, &mut warnings)),
         StructureDialect::Mysql => statements.extend(build_mysql_existing_column_sql(&table, &options.column, "")),
+        StructureDialect::Sundb => statements.extend(build_sundb_existing_column_sql(&table, &options.column)),
         StructureDialect::Doris => statements.extend(build_doris_existing_column_sql(&table, &options.column, "")),
         StructureDialect::Postgres => statements.extend(build_postgres_existing_column_sql(&table, &options.column)),
         StructureDialect::Oracle => {
@@ -503,6 +505,39 @@ pub(super) fn build_mysql_existing_column_clause(column: &EditableStructureColum
     format!("{operation}{position_clause}")
 }
 
+pub(super) fn build_spark_column_sql(
+    table: &str,
+    column: &EditableStructureColumn,
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
+    let Some(original) = &column.original else { return Vec::new() };
+    if column.is_nullable != original.is_nullable
+        || normalize_default(Some(&column.default_value)) != original_default(column)
+    {
+        warnings.push(format!(
+            "Spark table editing cannot change nullability or the default for column {}.",
+            original.name
+        ));
+        return Vec::new();
+    }
+    let dialect = StructureDialect::Spark;
+    let name = quote_ident(dialect, column.name.trim());
+    let mut statements = Vec::new();
+    if column.name.trim() != original.name {
+        let old = quote_ident(dialect, &original.name);
+        statements.push(format!("ALTER TABLE {table} RENAME COLUMN {old} TO {name};"));
+    }
+    if column.data_type.trim() != original.data_type.trim() {
+        let data_type = column_data_type(dialect, column, Some(crate::models::connection::DatabaseType::Spark));
+        statements.push(format!("ALTER TABLE {table} ALTER COLUMN {name} TYPE {data_type};"));
+    }
+    if clean(&column.comment) != original_comment(column) {
+        let comment = super::util::spark_string(&clean(&column.comment));
+        statements.push(format!("ALTER TABLE {table} ALTER COLUMN {name} COMMENT {comment};"));
+    }
+    statements
+}
+
 pub(super) fn build_transwarp_existing_column_clause(column: &EditableStructureColumn) -> String {
     let original_name = column.original.as_ref().map(|original| original.name.as_str()).unwrap_or(&column.name);
     format!(
@@ -702,6 +737,42 @@ fn build_postgres_like_existing_column_sql(
             "COMMENT ON COLUMN {table}.{} IS {comment_value};",
             quote_ident(StructureDialect::Postgres, current_name)
         ));
+    }
+    statements
+}
+
+pub(super) fn build_sundb_existing_column_sql(table: &str, column: &EditableStructureColumn) -> Vec<String> {
+    let Some(original) = &column.original else {
+        return Vec::new();
+    };
+    let dialect = StructureDialect::Sundb;
+    let mut statements = Vec::new();
+    let name = quote_ident(dialect, &column.name);
+    if column.name != original.name {
+        statements
+            .push(format!("ALTER TABLE {table} RENAME COLUMN {} TO {name};", quote_ident(dialect, &original.name)));
+    }
+    let alter = format!("ALTER TABLE {table} ALTER COLUMN {name}");
+    if column.data_type.trim() != original.data_type.trim() {
+        let data_type = column_data_type(dialect, column, Some(crate::models::connection::DatabaseType::Sundb));
+        statements.push(format!("{alter} SET DATA TYPE {data_type};"));
+    }
+    let default = normalize_default(Some(&column.default_value));
+    if default != original_default(column) {
+        if default.is_empty() {
+            statements.push(format!("{alter} DROP DEFAULT;"));
+        } else {
+            let default = format_default_for_sql(dialect, &column.data_type, &default);
+            statements.push(format!("{alter} SET DEFAULT {default};"));
+        }
+    }
+    if column.is_nullable != original.is_nullable {
+        let action = if column.is_nullable { "DROP" } else { "SET" };
+        statements.push(format!("{alter} {action} NOT NULL;"));
+    }
+    let comment = clean(&column.comment);
+    if comment != original_comment(column) {
+        statements.push(format!("COMMENT ON COLUMN {table}.{name} IS {};", quote_string(&comment)));
     }
     statements
 }

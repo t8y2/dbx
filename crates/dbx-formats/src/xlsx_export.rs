@@ -4,6 +4,7 @@ use std::fmt::Write as FmtWrite;
 use std::io::{Cursor, Seek, Write};
 
 use crate::temporal_format::{excel_temporal_serial, ExcelTemporalKind};
+use crate::xlsx_pictures::{picture_row_height, SheetPictures, WORKSHEET_DRAWING};
 
 pub const XLSX_MAX_DATA_ROWS: usize = 1_048_575;
 const XLSX_DATE_STYLE: usize = 2;
@@ -184,6 +185,8 @@ pub struct StreamingXlsxWriter<W: Write + Seek> {
     numeric_right_align: bool,
     auto_filter: bool,
     row_buffer: String,
+    pictures: SheetPictures,
+    drawing_sheets: Vec<usize>,
 }
 
 /// Estimate column widths from header names only (used by the streaming path
@@ -283,6 +286,7 @@ pub fn header_row_xml(columns: &[String], column_comments: &[Option<String>], he
     output
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_data_row_xml(
     output: &mut String,
     row_number: usize,
@@ -292,12 +296,24 @@ fn push_data_row_xml(
     date_time_format: Option<&str>,
     numeric_right_align: bool,
     text_bigint_columns: &[bool],
-) {
-    write!(output, "<row r=\"{row_number}\">").expect("writing XLSX XML into a String cannot fail");
+    pictures: &mut SheetPictures,
+) -> Result<(), String> {
+    let embedded = pictures.record_row(row_number - 1, row).map_err(|error| error.to_string())?;
+    write!(output, "<row r=\"{row_number}\"").expect("writing XLSX XML into a String cannot fail");
+    if let Some(height) = picture_row_height(embedded) {
+        write!(output, " ht=\"{height}\" customHeight=\"1\"").expect("writing XLSX XML into a String cannot fail");
+    }
+    output.push('>');
+    let mut embedded = embedded.iter().peekable();
     for (col_index, col) in columns.iter().enumerate() {
         let col_type = column_types.get(col_index);
         let align_style = numeric_column_style(col_type, numeric_right_align);
-        let val = row.get(col_index);
+        let val = if embedded.peek().is_some_and(|picture| picture.column == col_index) {
+            embedded.next();
+            None
+        } else {
+            row.get(col_index)
+        };
         let is_sql_col = col.eq_ignore_ascii_case("sql");
         let is_multiline = match val {
             Some(Value::String(s)) => s.contains('\n') || s.contains('\r'),
@@ -315,6 +331,7 @@ fn push_data_row_xml(
         }
     }
     output.push_str("</row>");
+    Ok(())
 }
 
 /// Shared ZIP entry options for all XLSX parts. XLSX is a ZIP of XML, and the
@@ -463,6 +480,8 @@ fn start_xlsx_writer_inner<W: Write + Seek>(
         numeric_right_align,
         auto_filter,
         row_buffer: String::with_capacity(columns.len().saturating_mul(48)),
+        pictures: SheetPictures::new(column_types, columns.len()),
+        drawing_sheets: Vec::new(),
     })
 }
 
@@ -539,7 +558,8 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
             self.date_time_format.as_deref(),
             self.numeric_right_align,
             &self.text_bigint_columns,
-        );
+            &mut self.pictures,
+        )?;
         self.zip.write_all(self.row_buffer.as_bytes()).map_err(|err| err.to_string())?;
         self.next_row_number += 1;
         self.current_data_rows += 1;
@@ -551,7 +571,15 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
         let row_count = self.next_row_number.saturating_sub(1);
         let range = sheet_range(self.columns.len(), row_count);
         let auto_filter = if self.auto_filter { format!("<autoFilter ref=\"{range}\"/>") } else { String::new() };
-        self.zip.write_all(format!("</sheetData>{auto_filter}</worksheet>").as_bytes()).map_err(|err| err.to_string())
+        let drawing = if self.pictures.has_pictures() { WORKSHEET_DRAWING } else { "" };
+        self.zip
+            .write_all(format!("</sheetData>{auto_filter}{drawing}</worksheet>").as_bytes())
+            .map_err(|err| err.to_string())?;
+        if self.pictures.has_pictures() {
+            self.pictures.write_parts(&mut self.zip, self.current_sheet_number).map_err(|err| err.to_string())?;
+            self.drawing_sheets.push(self.current_sheet_number);
+        }
+        Ok(())
     }
 
     /// Start a new data sheet, reusing the same header row, column widths and
@@ -617,7 +645,12 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
                 // Trailing sheets (SQL previews) keep the single-row header.
                 header_comment_rows: false,
             };
-            write_worksheet_xml(&mut self.zip, &segment, self.auto_filter, self.date_time_format.as_deref())?;
+            let mut pictures =
+                write_worksheet_xml(&mut self.zip, &segment, self.auto_filter, self.date_time_format.as_deref())?;
+            if pictures.has_pictures() {
+                pictures.write_parts(&mut self.zip, self.current_sheet_number).map_err(|err| err.to_string())?;
+                self.drawing_sheets.push(self.current_sheet_number);
+            }
         }
 
         // 3. Write metadata files. These appear AFTER sheet data in the ZIP
@@ -625,7 +658,11 @@ impl<W: Write + Seek> StreamingXlsxWriter<W> {
         //    by name, so the physical ordering is irrelevant.
         let sheet_names = self.sheet_name_allocator.all_names();
         let total_sheet_count = sheet_names.len();
-        write_zip_entry(&mut self.zip, "[Content_Types].xml", &content_types_xml_for_sheet_count(total_sheet_count))?;
+        write_zip_entry(
+            &mut self.zip,
+            "[Content_Types].xml",
+            &content_types_xml(total_sheet_count, &self.drawing_sheets),
+        )?;
         write_zip_entry(&mut self.zip, "_rels/.rels", root_rels_xml())?;
         write_zip_entry(&mut self.zip, "xl/workbook.xml", &workbook_xml_for_sheets(&sheet_names))?;
         write_zip_entry(
@@ -1048,7 +1085,7 @@ fn write_worksheet_xml<W: Write>(
     segment: &WorksheetSegment,
     auto_filter: bool,
     date_time_format: Option<&str>,
-) -> Result<(), String> {
+) -> Result<SheetPictures, String> {
     write_worksheet_xml_with_bigint_as_text(writer, segment, auto_filter, date_time_format, false)
 }
 
@@ -1058,7 +1095,8 @@ fn write_worksheet_xml_with_bigint_as_text<W: Write>(
     auto_filter: bool,
     date_time_format: Option<&str>,
     bigint_as_text: bool,
-) -> Result<(), String> {
+) -> Result<SheetPictures, String> {
+    let mut pictures = SheetPictures::new(segment.column_types, segment.columns.len());
     let header_rows = header_row_count(segment.column_comments, segment.header_comment_rows);
     let total_rows = segment.rows.len() + header_rows;
     let range = sheet_range(segment.columns.len(), total_rows);
@@ -1104,16 +1142,21 @@ fn write_worksheet_xml_with_bigint_as_text<W: Write>(
             date_time_format,
             segment.numeric_column_right_align,
             &text_bigint_columns,
-        );
+            &mut pictures,
+        )?;
         writer.write_all(row_buffer.as_bytes()).map_err(|err| err.to_string())?;
     }
 
     let effective_auto_filter = segment.auto_filter.unwrap_or(auto_filter);
     let auto_filter = if effective_auto_filter { format!("<autoFilter ref=\"{range}\"/>") } else { String::new() };
-    writer.write_all(format!("</sheetData>{auto_filter}</worksheet>").as_bytes()).map_err(|err| err.to_string())
+    let drawing = if pictures.has_pictures() { WORKSHEET_DRAWING } else { "" };
+    writer
+        .write_all(format!("</sheetData>{auto_filter}{drawing}</worksheet>").as_bytes())
+        .map_err(|err| err.to_string())?;
+    Ok(pictures)
 }
 
-fn content_types_xml_for_sheet_count(sheet_count: usize) -> String {
+fn content_types_xml(sheet_count: usize, drawing_sheets: &[usize]) -> String {
     let worksheet_overrides = (1..=sheet_count)
         .map(|index| {
             format!(
@@ -1121,18 +1164,26 @@ fn content_types_xml_for_sheet_count(sheet_count: usize) -> String {
             )
         })
         .collect::<String>();
+    let png_type =
+        if drawing_sheets.is_empty() { "" } else { "<Default Extension=\"png\" ContentType=\"image/png\"/>" };
+    let drawing_overrides = drawing_sheets.iter().map(|sheet| {
+        format!("<Override PartName=\"/xl/drawings/drawing{sheet}.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.drawing+xml\"/>")
+    }).collect::<String>();
     format!(
         concat!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
             "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">",
             "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>",
             "<Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+            "{png_type}",
             "<Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>",
-            "{}",
+            "{worksheet_overrides}{drawing_overrides}",
             "<Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>",
             "</Types>"
         ),
-        worksheet_overrides
+        png_type = png_type,
+        worksheet_overrides = worksheet_overrides,
+        drawing_overrides = drawing_overrides,
     )
 }
 
@@ -1453,7 +1504,6 @@ fn build_xlsx_workbook_multi_inner(
     let segments = split_sheets_for_max_rows(sheets, max_data_rows_per_sheet);
     let sheet_names = normalize_unique_sheet_names(&segments);
     let files = vec![
-        ("[Content_Types].xml", content_types_xml_for_sheet_count(segments.len())),
         ("_rels/.rels", root_rels_xml().to_string()),
         ("xl/workbook.xml", workbook_xml_for_sheets(&sheet_names)),
         ("xl/_rels/workbook.xml.rels", workbook_rels_xml_for_sheet_count(segments.len())),
@@ -1468,10 +1518,18 @@ fn build_xlsx_workbook_multi_inner(
         zip.start_file(path, options).map_err(|err| err.to_string())?;
         zip.write_all(content.as_bytes()).map_err(|err| err.to_string())?;
     }
+    let mut drawing_sheets = Vec::new();
     for (index, segment) in segments.iter().enumerate() {
-        zip.start_file(format!("xl/worksheets/sheet{}.xml", index + 1), options).map_err(|err| err.to_string())?;
-        write_worksheet_xml_with_bigint_as_text(&mut zip, segment, auto_filter, date_time_format, bigint_as_text)?;
+        let sheet = index + 1;
+        zip.start_file(format!("xl/worksheets/sheet{sheet}.xml"), options).map_err(|err| err.to_string())?;
+        let mut pictures =
+            write_worksheet_xml_with_bigint_as_text(&mut zip, segment, auto_filter, date_time_format, bigint_as_text)?;
+        if pictures.has_pictures() {
+            pictures.write_parts(&mut zip, sheet).map_err(|err| err.to_string())?;
+            drawing_sheets.push(sheet);
+        }
     }
+    write_zip_entry(&mut zip, "[Content_Types].xml", &content_types_xml(segments.len(), &drawing_sheets))?;
 
     let output = zip.finish().map_err(|err| err.to_string())?;
     Ok(output.into_inner())

@@ -2055,6 +2055,7 @@ pub enum MongoExportFormat {
     Csv,
     Ndjson,
     Bson,
+    Js,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2479,8 +2480,8 @@ where
     cleanup_temp(&temp);
 
     let result = match request.format {
-        MongoExportFormat::Ndjson => {
-            export_ndjson(
+        MongoExportFormat::Ndjson | MongoExportFormat::Js => {
+            export_extended_json(
                 state,
                 request,
                 &temp,
@@ -2991,7 +2992,7 @@ where
     }
 }
 
-async fn export_ndjson<C, F>(
+async fn export_extended_json<C, F>(
     state: &AppState,
     request: &MongoExportRequest,
     temp: &Path,
@@ -3009,13 +3010,25 @@ where
     let mut writer = BufWriter::new(file);
     let mut documents_read = 0u64;
     let mut bytes_written = 0u64;
+    let javascript = request.format == MongoExportFormat::Js;
+    if javascript {
+        let database = serde_json::to_string(&request.database).map_err(|error| error.to_string())?;
+        let collection = serde_json::to_string(&request.collection).map_err(|error| error.to_string())?;
+        let header = format!("{{\n  const collection = db.getSiblingDB({database}).getCollection({collection});\n");
+        bytes_written += write_export_line(&mut writer, &header)?;
+    }
     for_each_export_json_document(
         state,
         request,
         is_cancelled,
         |json| {
-            let mut line = json.to_string();
-            line.push('\n');
+            let line = if javascript {
+                // Quote the Extended JSON as data and retain its BSON numeric types on replay.
+                let document = serde_json::to_string(&json.to_string()).map_err(|error| error.to_string())?;
+                format!("  collection.insertOne(EJSON.parse({document}, {{ relaxed: false }}));\n")
+            } else {
+                format!("{json}\n")
+            };
             bytes_written += write_export_line(&mut writer, &line)?;
             documents_read += 1;
             if documents_read == 1 || documents_read.is_multiple_of(500) {
@@ -3034,6 +3047,9 @@ where
         evidence,
     )
     .await?;
+    if javascript {
+        bytes_written += write_export_line(&mut writer, "}\n")?;
+    }
     writer.flush().map_err(|error| error.to_string())?;
     if is_cancelled(&request.export_id).await {
         if let Some(evidence) = evidence {

@@ -126,11 +126,14 @@ describe("QueryEditor batch selection ownership", () => {
     expect(batch.expandedRendering).toBe(false);
   });
 
-  it("lets a same-row double-click reach single-completion handling", () => {
+  // #15929: the double-click's second press must reach CodeMirror's own
+  // completion handler. @codemirror/autocomplete applies the completion from the
+  // row's *mousedown* (CompletionTooltip's listener), so the mousedown is the
+  // event that has to get through — not the trailing click.
+  it("lets a same-row double-click mousedown reach single-completion handling", () => {
     const { session, row } = createHarness();
     const { label } = row(1);
     vi.spyOn(document, "elementFromPoint").mockReturnValue(label);
-
     const firstMouseDown = new MouseEvent("mousedown", { button: 0, detail: 1, bubbles: true, cancelable: true });
     label.dispatchEvent(firstMouseDown);
     expect(firstMouseDown.defaultPrevented).toBe(true);

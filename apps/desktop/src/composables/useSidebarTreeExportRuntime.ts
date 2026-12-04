@@ -13,6 +13,7 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { joinExportedDdls } from "@/lib/export/ddlExport";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
@@ -274,7 +275,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     const config = connectionStore.getConfig(target.connectionId);
     const isGaussdbM = effectiveDatabaseTypeForConnection(config) === "gaussdb" && config?.driver_profile?.toLowerCase() === "gaussdb-m";
     const sourceDataType = column.data_type;
-    const dataType = isGaussdbM && sourceDataType ? gaussdbMTypeDisplayName(sourceDataType) : sourceDataType;
+    const dataType = isGaussdbM && sourceDataType ? gaussdbMTypeDisplayName(sourceDataType) : displayColumnDataType(effectiveDatabaseTypeForConnection(config), sourceDataType);
     const cells = [column.name, dataType, column.is_primary_key ? t("contextMenu.structureDocYes") : t("contextMenu.structureDocNo"), column.is_nullable ? t("contextMenu.structureDocYes") : t("contextMenu.structureDocNo"), column.column_default, column.comment];
     return includeTable ? [structureTargetName(target), ...cells] : cells;
   }
@@ -373,6 +374,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     if (format === "json") return "JSON";
     if (format === "ndjson") return "NDJSON";
     if (format === "bson" || format === "bson.gz") return "MongoDB BSON dump";
+    if (format === "js") return "MongoDB JavaScript (mongosh)";
     if (format === "xlsx") return "Excel";
     return "SQL";
   }
@@ -631,6 +633,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
         csvQuoteMode: target.csvQuoteMode,
         nullLiteral: target.nullLiteral,
         columns: queryColumns,
+        columnTypes: format === "xlsx" && target.databaseType === "postgres" ? exportColumnInfos?.map((column) => (column.data_type.trim().toLowerCase() === "bytea" ? column.data_type : undefined)) : undefined,
         columnComments,
         ...(format === "xlsx" && bigintAsText && exportColumnInfos && { columnTypes: exportColumnInfos.map((column) => column.data_type) }),
         headerCommentRows: format === "xlsx" ? xlsxHeaderUsesCommentRows(headerMode) : undefined,
@@ -816,7 +819,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     if (mode === "immediate") await completion;
   }
 
-  async function exportQueuedMongoCollection(outputFormat: "csv" | "ndjson" | "bson" | "bsonGzip") {
+  async function exportQueuedMongoCollection(outputFormat: api.MongoExportFormat | "bsonGzip") {
     const node = activeNode.value;
     if (node.type !== "mongo-collection" || !node.connectionId || !node.database) return;
     const connectionId = node.connectionId;
@@ -895,7 +898,7 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     if (mode === "immediate") await completion;
   }
 
-  async function exportMongoCollection(outputFormat: "csv" | "ndjson" | "bson" | "bsonGzip") {
+  async function exportMongoCollection(outputFormat: api.MongoExportFormat | "bsonGzip") {
     if (isTauriRuntime()) return exportQueuedMongoCollection(outputFormat);
     const node = activeNode.value;
     if (node.type !== "mongo-collection" || !node.connectionId || !node.database) return;

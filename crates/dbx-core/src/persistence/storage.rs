@@ -400,6 +400,12 @@ pub struct MigrationPreflight {
     pub backup_path: Option<String>,
     pub error_message: Option<String>,
     pub error_code: Option<String>,
+    /// Platform credential-store failure text (for example the macOS
+    /// Keychain status message) behind `error_code`. Never contains key
+    /// material; surfaced so diagnostics can tell ACL, locked-keychain and
+    /// signature failures apart.
+    #[serde(default)]
+    pub error_detail: Option<String>,
     pub data_dir: String,
     pub backup_dir: String,
     pub key_file_configured: bool,
@@ -1515,6 +1521,15 @@ fn migration_error_code(error: &str) -> &'static str {
     }
 }
 
+/// The text after a `KEYRING_*_FAILED:` code, which carries the platform
+/// credential store failure. Other error codes have no useful detail.
+fn keyring_error_detail(error: &str) -> Option<String> {
+    ["KEYRING_ACCESS_FAILED", "KEYRING_WRITE_FAILED"].iter().find_map(|code| {
+        let rest = error.split_once(code)?.1.trim_start_matches(':').trim();
+        (!rest.is_empty()).then(|| rest.to_string())
+    })
+}
+
 fn migration_safe_message(code: &str, _error: &str) -> String {
     match code {
         "MIGRATION_STATE_WRITE_FAILED" => {
@@ -2178,6 +2193,7 @@ impl Storage {
             backup_path: stored.backup_path,
             error_message,
             error_code,
+            error_detail: key_probe.as_ref().err().and_then(|error| keyring_error_detail(error)),
             data_dir: self.data_dir().to_string_lossy().to_string(),
             backup_dir: self.data_dir().to_string_lossy().to_string(),
             key_file_configured: std::env::var_os("DBX_SECRET_KEY_FILE").is_some(),
@@ -6239,6 +6255,33 @@ impl Storage {
 
     pub async fn load_saved_sql_editor_positions(&self) -> Result<Option<serde_json::Value>, String> {
         self.load_app_state_value(APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY).await
+    }
+
+    /// Keep closed documents independently of the current workspace snapshot.
+    /// One row per document also avoids lost updates between unrelated windows.
+    pub async fn save_sql_document_bookmarks(
+        &self,
+        document_key: &str,
+        bookmarks: &serde_json::Value,
+    ) -> Result<(), String> {
+        let key = format!("sql_document_bookmarks:{document_key}");
+        let value_json = serde_json::to_string(bookmarks).map_err(|e| e.to_string())?;
+        self.with_conn(move |conn| {
+            conn.execute(
+                "INSERT INTO app_state (key, value_json) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+                 WHERE COALESCE(json_extract(excluded.value_json, '$.updatedAt'), 0)
+                    >= COALESCE(json_extract(app_state.value_json, '$.updatedAt'), 0)",
+                params![key, value_json],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn load_sql_document_bookmarks(&self, document_key: &str) -> Result<Option<serde_json::Value>, String> {
+        self.load_app_state_value(&format!("sql_document_bookmarks:{document_key}")).await
     }
 
     /// Persist the saved data-transfer task library (folders + task configs) as
@@ -11634,6 +11677,7 @@ mod tests {
 
         let cached = storage.inspect_data_migration().await.unwrap();
         assert_eq!(cached.error_code.as_deref(), Some("KEYRING_ACCESS_FAILED"));
+        assert_eq!(cached.error_detail.as_deref(), Some("cached locked keyring"));
         assert_eq!(storage.resolve_secret_key(false).err().unwrap(), cached_error);
 
         let retried = storage.retry_data_migration_inspection().await.unwrap();
@@ -17695,6 +17739,20 @@ mod tests {
             super::migration_safe_message("KEYRING_ACCESS_FAILED", "ignored"),
             "The platform credential store refused access to the DBX secret-store key"
         );
+    }
+
+    #[test]
+    fn keyring_error_detail_keeps_the_platform_failure_text_only() {
+        assert_eq!(
+            super::keyring_error_detail(
+                "KEYRING_ACCESS_FAILED: Platform secure storage failure: User interaction is not allowed."
+            )
+            .as_deref(),
+            Some("Platform secure storage failure: User interaction is not allowed.")
+        );
+        assert_eq!(super::keyring_error_detail("KEYRING_WRITE_FAILED: denied").as_deref(), Some("denied"));
+        assert_eq!(super::keyring_error_detail("KEYRING_ACCESS_FAILED"), None);
+        assert_eq!(super::keyring_error_detail("KEY_PROVIDER_UNAVAILABLE"), None);
     }
 
     #[tokio::test]

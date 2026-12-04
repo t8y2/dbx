@@ -389,7 +389,7 @@ import { removeVirtualRowIdentifier, saveVirtualRowIdentifier, tableDataVirtualR
 import { useToast } from "@/composables/useToast";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
-import { useDataGridExport, type DataGridExportSheet, type MongoCopyUpdateTarget, type UseDataGridExportOptions } from "@/composables/useDataGridExport";
+import { useDataGridExport, type DataGridExportSheet, type DataGridTabularExportFormat, type MongoCopyUpdateTarget, type UseDataGridExportOptions } from "@/composables/useDataGridExport";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { canReadClipboardText, eventTargetAllowsNativeClipboard, isPlainClipboardShortcut, readTextFromClipboard } from "@/lib/common/clipboard";
@@ -10502,6 +10502,7 @@ const {
   previewWithPreference,
   canCopyWithExtractor,
   exportWithExtractor,
+  exportTransposedTabular,
   exportCsv,
   exportCurrentPageCsv,
   exportJson,
@@ -16056,32 +16057,47 @@ function copySubmenu(): ContextMenuItem {
   return { label: t("grid.copy"), icon: Copy, children: items };
 }
 
+function exportDisplayedTransposedTabular(format: DataGridTabularExportFormat, options: { includeSqlSheet?: boolean; openAfterExport?: boolean; rowIds?: number[] } = {}) {
+  const selected = options.rowIds ? new Set(options.rowIds) : undefined;
+  const recordLabels = new Map<number, string>();
+  for (const index of transposeScopeRecordIndexes.value) {
+    const item = displayItemAt(index);
+    if (item && !item.isDraft && (!selected || selected.has(item.id))) recordLabels.set(item.id, rowNumberText(item));
+  }
+  const visibleIndexBySource = new Map(visibleColumnIndexes.value.map((sourceIndex, index) => [sourceIndex, index]));
+  const columnIndexes = transposeRows.value.flatMap(({ columnIndex }) => {
+    const index = visibleIndexBySource.get(columnIndex);
+    return index === undefined ? [] : [index];
+  });
+  return exportTransposedTabular(format, { recordLabels, columnIndexes }, options);
+}
+
 function exportSubmenu(): ContextMenuItem {
   if (compatibilityReadOnly.value) {
     return {
       label: t("grid.export"),
       icon: Upload,
       children: [
-        { label: t("grid.exportCsv"), action: exportCsv },
-        { label: t("grid.exportXlsx"), action: exportXlsx },
+        { label: t("grid.exportCsv"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("csv") : exportCsv },
+        { label: t("grid.exportXlsx"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("xlsx") : exportXlsx },
         { label: t("grid.exportJson"), action: exportJson },
       ],
     };
   }
   const items: ContextMenuItem[] = [
     ...(props.context === "results" && props.transferQueryResult ? [{ label: t("grid.exportDatabase"), action: props.transferQueryResult }] : []),
-    { label: t("grid.exportCsv"), action: exportCsv },
-    { label: t("grid.exportXlsx"), action: exportXlsx },
+    { label: t("grid.exportCsv"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("csv") : exportCsv },
+    { label: t("grid.exportXlsx"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("xlsx") : exportXlsx },
     { label: t("grid.exportJson"), action: exportJson },
     { label: t("grid.exportMarkdown"), action: () => exportDisplayedMarkdown() },
-    { label: t("grid.exportHtml"), action: exportHtml },
+    { label: t("grid.exportHtml"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("html") : exportHtml },
     { label: t("grid.exportSql"), action: exportSql },
-    { label: t("grid.exportTxt"), action: exportTxt },
+    { label: t("grid.exportTxt"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("txt") : exportTxt },
   ];
   if (props.context === "results" && !!(props.exportSql || props.sql)?.trim()) {
     items.splice(2, 0, {
       label: t("grid.exportXlsxWithSql"),
-      action: exportXlsxWithSql,
+      action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("xlsx", { includeSqlSheet: true }) : exportXlsxWithSql,
     });
   }
   if (hasSelectedRows.value) {
@@ -16470,9 +16486,9 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
               label: t("tableToolbox.openWith"),
               icon: ExternalLink,
               children: [
-                { label: t("tableToolbox.openXlsx"), icon: FileSpreadsheet, action: openSelectedRowsXlsx },
-                { label: t("tableToolbox.browserFiltered"), icon: Globe2, action: () => openBrowser(undefined) },
-                { label: t("tableToolbox.browserSelected"), icon: Globe2, disabled: !hasRowSelection.value, action: () => openBrowser(affectedRowIds()) },
+                { label: t("tableToolbox.openXlsx"), icon: FileSpreadsheet, action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("xlsx", { openAfterExport: true }) : openSelectedRowsXlsx },
+                { label: t("tableToolbox.browserFiltered"), icon: Globe2, action: () => (isTransposeMode.value ? exportDisplayedTransposedTabular("html", { openAfterExport: true }) : openBrowser(undefined)) },
+                { label: t("tableToolbox.browserSelected"), icon: Globe2, disabled: !hasRowSelection.value, action: () => (isTransposeMode.value ? exportDisplayedTransposedTabular("html", { openAfterExport: true, rowIds: affectedRowIds() }) : openBrowser(affectedRowIds())) },
               ],
             },
           ]

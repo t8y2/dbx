@@ -79,6 +79,13 @@ export interface DataGridExportTarget {
 
 export type ExportTargetParam = number[] | DataGridExportTarget;
 
+export type DataGridTabularExportFormat = "csv" | "xlsx" | "txt" | "html";
+
+interface DataGridTransposedExportTarget {
+  recordLabels: ReadonlyMap<number, string>;
+  columnIndexes: number[];
+}
+
 export function normalizeExportTarget(target?: ExportTargetParam, columnIndexesParam?: number[]): { rowIds?: number[]; columnIndexes?: number[] } {
   if (Array.isArray(target)) {
     return { rowIds: target, columnIndexes: columnIndexesParam };
@@ -95,6 +102,7 @@ interface DataFileExportOptions {
   sql?: SqlExportOptions;
   openAfterExport?: boolean;
   transposeMarkdown?: { labels: TransposedMarkdownLabels; comments?: MarkdownColumnComments };
+  transposeTabular?: string[];
 }
 
 function writeMarkdown(path: string, columns: string[], rows: CellValue[][], transpose?: DataFileExportOptions["transposeMarkdown"]) {
@@ -744,6 +752,22 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       columnComments: commentHeader,
       ...(spatialColumns?.length ? { spatialColumns } : {}),
       ...(mappedSpatialValues?.length ? { spatialValues: mappedSpatialValues } : {}),
+    };
+  }
+
+  function transposeTabularResult(result: Awaited<ReturnType<typeof resultToExport>>, recordLabels: string[], headerMode: XlsxHeaderMode = "name") {
+    if (result.rows.length !== recordLabels.length) throw new Error(t("grid.exportDatabaseIncomplete"));
+    const separateComments = xlsxHeaderUsesCommentRows(headerMode) && result.columnComments?.some((comment) => !!comment);
+    const headers = [t("grid.columnName"), ...(separateComments ? [t("grid.columnComment")] : []), ...recordLabels];
+    return {
+      columns: headers,
+      // A record column can contain different types on different field rows.
+      columnTypes: headers.map(() => ""),
+      rows: result.columns.map((name, index): CellValue[] => {
+        const comment = result.columnComments?.[index];
+        const label = separateComments ? name : (comment ?? name);
+        return [label, ...(separateComments ? [comment ?? null] : []), ...result.rows.map((record) => record[index] ?? null)];
+      }),
     };
   }
 
@@ -1509,14 +1533,15 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     const originalDatabase = database.value;
     const title = currentExportTitle();
     const { xlsx: xlsxOptions, sql: sqlOptions, includeSqlSheet = false } = exportOptions;
-    const writeWorkbook = format === "xlsx" ? captureXlsxWriter(includeSqlSheet, xlsxOptions?.autoFilter ?? false, full ? undefined : currentPageExportSql(), xlsxHeaderUsesCommentRows(xlsxOptions?.headerMode ?? "name")) : undefined;
+    const writeWorkbook = format === "xlsx" ? captureXlsxWriter(includeSqlSheet, xlsxOptions?.autoFilter ?? false, full ? undefined : currentPageExportSql(), !exportOptions.transposeTabular && xlsxHeaderUsesCommentRows(xlsxOptions?.headerMode ?? "name")) : undefined;
     const meta = FORMAT_META[format]!;
     const fileName = full && (format === "txt" || format === "sql") ? exportFileName(tableMeta.value?.tableName || "export", meta.ext, { preferFallback: true }) : exportFileName(full ? "export" : "export-page", meta.ext, { page: !full });
     const projectFull = needsFullRead ? captureFullResultProjection(columnIndexes, format !== "sql", xlsxOptions?.headerMode ?? "name", format === "json") : undefined;
     const sqlContext = format === "sql" ? captureSqlInsertContext() : undefined;
     const selectedSqlColumns = sqlOptions?.selectedColumns?.map((column) => ({ ...column }));
     const excludedColumns = captureSqlExportExcludedColumns();
-    const prepared = needsFullRead ? undefined : await resultToExport({ rowIds, columnIndexes }, undefined, full, format !== "sql", xlsxOptions?.headerMode ?? "name", format === "json", undefined, true);
+    const projected = needsFullRead ? undefined : await resultToExport({ rowIds, columnIndexes }, undefined, full, format !== "sql", xlsxOptions?.headerMode ?? "name", format === "json", undefined, true);
+    const prepared = projected && exportOptions.transposeTabular ? transposeTabularResult(projected, exportOptions.transposeTabular, xlsxOptions?.headerMode) : projected;
     if (prepared) prepared.rows = prepared.rows.map((row) => row.map((value) => (value !== null && typeof value === "object" ? JSON.parse(JSON.stringify(value)) : value)));
     const insertTarget = format === "sql" ? sqlInsertTargetMeta() : undefined;
     const insertOptions =
@@ -1589,6 +1614,62 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
       },
     });
     return true;
+  }
+
+  async function exportTransposedTabular(format: DataGridTabularExportFormat, target: DataGridTransposedExportTarget, options: { includeSqlSheet?: boolean; openAfterExport?: boolean } = {}) {
+    if (!allowExport(format) || !target.recordLabels.size || !target.columnIndexes.length) return;
+    const isSourceCurrent = captureExportConfirmationSource();
+    const xlsx = format === "xlsx" ? await showXlsxHeaderDialog(isTauriRuntime() && !options.openAfterExport) : undefined;
+    if (xlsx === null) return;
+    await runExclusiveExport(async () => {
+      try {
+        if (!isSourceCurrent()) throw new Error(t("grid.exportDatabaseIncomplete"));
+        const records = rowsToExport([...target.recordLabels.keys()]);
+        if (records.length !== target.recordLabels.size) throw new Error(t("grid.exportDatabaseIncomplete"));
+        const rowIds = records.map((item) => item.id);
+        const recordLabels = rowIds.map((id) => target.recordLabels.get(id)!);
+        if (await exportMemoryDataFile(format, rowIds, target.columnIndexes, true, { ...options, xlsx, transposeTabular: recordLabels })) return;
+
+        const projected = await resultToExport({ rowIds, columnIndexes: target.columnIndexes }, undefined, false, true, xlsx?.headerMode);
+        if (!isSourceCurrent()) throw new Error(t("grid.exportDatabaseIncomplete"));
+        const result = transposeTabularResult(projected, recordLabels, xlsx?.headerMode);
+        const settings = useSettingsStore().editorSettings;
+        const meta = FORMAT_META[format]!;
+        const fileName = exportFileName("export", meta.ext);
+        let path: string | undefined = fileName;
+        if (isTauriRuntime()) {
+          path = options.openAfterExport ? await api.createQueryResultTempFile(meta.ext) : ((await promptExportSavePath({ defaultFileName: fileName, preferredPath: settings.preferredExportPath, filters: [{ name: meta.label, extensions: [meta.ext] }] })) ?? undefined);
+        }
+        if (!path) return;
+        if (!isSourceCurrent()) throw new Error(t("grid.exportDatabaseIncomplete"));
+
+        switch (format) {
+          case "csv":
+            await api.exportQueryResultCsv(path, result.columns, result.rows, settings.csvQuoteMode, csvNullLiteralForMode(settings.csvNullMode), settings.csvWithoutBom);
+            break;
+          case "xlsx":
+            await writeXlsxResult(path, result, options.includeSqlSheet === true, xlsx?.autoFilter ?? false);
+            break;
+          case "txt": {
+            const content = formatTsv(result.columns, result.rows);
+            if (!isTauriRuntime()) {
+              if (!(await saveTextFile(content, fileName, meta.label, meta.ext))) return;
+            } else {
+              const { writeTextFile } = await import("@tauri-apps/plugin-fs");
+              await writeTextFile(path, content);
+            }
+            break;
+          }
+          case "html":
+            await api.exportQueryResultHtml(path, currentExportTitle(), result.columns, result.rows);
+            break;
+        }
+        notifyExportSuccess(options.openAfterExport ? undefined : path);
+        if (options.openAfterExport && isTauriRuntime()) await api.openQueryResultTempFile(path);
+      } catch (error) {
+        toast(t("grid.exportFailed", { message: translateBackendError(t, error) }), 5000);
+      }
+    });
   }
 
   async function exportCsv(target?: ExportTargetParam, columnIndexesParam?: number[]) {
@@ -3142,6 +3223,7 @@ export function useDataGridExport(options: UseDataGridExportOptions) {
     previewWithPreference,
     canCopyWithExtractor,
     exportWithExtractor,
+    exportTransposedTabular,
     exportCsv,
     exportCurrentPageCsv,
     exportJson,

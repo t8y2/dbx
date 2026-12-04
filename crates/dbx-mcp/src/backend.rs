@@ -1786,6 +1786,9 @@ impl DbxBackend for LocalBackend {
         schema: &str,
         table: &str,
     ) -> Result<Vec<IndexInfo>, String> {
+        if connection.db_type == DatabaseType::Sqlite {
+            return sqlite_mcp_indexes(self, connection, database, table).await;
+        }
         dbx_core::schema::list_indexes_core(&self.state, &connection.id, database, schema, table).await
     }
 
@@ -1796,6 +1799,9 @@ impl DbxBackend for LocalBackend {
         schema: &str,
         table: &str,
     ) -> Result<String, String> {
+        if connection.db_type == DatabaseType::Sqlite {
+            return sqlite_mcp_table_ddl(self, connection, database, table).await;
+        }
         dbx_core::schema::get_table_ddl_core(&self.state, &connection.id, database, schema, table, None).await
     }
 
@@ -2426,6 +2432,9 @@ impl DbxBackend for WebBackend {
         schema: &str,
         table: &str,
     ) -> Result<Vec<IndexInfo>, String> {
+        if connection.db_type == DatabaseType::Sqlite {
+            return sqlite_mcp_indexes(self, connection, database, table).await;
+        }
         self.ensure_connected(connection).await?;
         self.request(reqwest::Method::GET, &schema_table_path("indexes", &connection.id, database, schema, table), None)
             .await?
@@ -2441,6 +2450,9 @@ impl DbxBackend for WebBackend {
         schema: &str,
         table: &str,
     ) -> Result<String, String> {
+        if connection.db_type == DatabaseType::Sqlite {
+            return sqlite_mcp_table_ddl(self, connection, database, table).await;
+        }
         self.ensure_connected(connection).await?;
         self.request(reqwest::Method::GET, &schema_table_path("ddl", &connection.id, database, schema, table), None)
             .await?
@@ -3162,6 +3174,118 @@ fn schema_table_path(endpoint: &str, connection_id: &str, database: &str, schema
         url_encode(schema),
         url_encode(table),
     )
+}
+
+// Qualify SQLite's catalog with the same database authorized by MCP. A
+// detached alias must fail at execution, including on older Web backends.
+async fn sqlite_mcp_table_ddl(
+    backend: &dyn DbxBackend,
+    connection: &ConnectionConfig,
+    database: &str,
+    table: &str,
+) -> Result<String, String> {
+    let schema = dbx_core::db::sqlite::sqlite_quote_ident(database);
+    let table = dbx_core::transfer::quote_string_literal(table);
+    let sql = format!("SELECT sql FROM {schema}.sqlite_master WHERE type = 'table' AND name = {table}");
+    let result = backend.execute_query(connection, database, &sql, Some(1), None).await?;
+    result
+        .rows
+        .first()
+        .and_then(|row| row.first())
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| "No DDL is available for the requested table.".to_string())
+}
+
+#[derive(Deserialize)]
+struct SqliteMcpIndexKey {
+    name: String,
+    unique: i32,
+    origin: String,
+    partial: i32,
+    column: Option<String>,
+    descending: i32,
+    definition: Option<String>,
+}
+
+async fn sqlite_mcp_indexes(
+    backend: &dyn DbxBackend,
+    connection: &ConnectionConfig,
+    database: &str,
+    table: &str,
+) -> Result<Vec<IndexInfo>, String> {
+    let schema = dbx_core::db::sqlite::sqlite_quote_ident(database);
+    let namespace = dbx_core::transfer::quote_string_literal(database);
+    let table = dbx_core::transfer::quote_string_literal(table);
+    let sql = format!(
+        "SELECT idx.name, idx.\"unique\", idx.origin, idx.partial, key_info.name, key_info.desc, definition.sql
+         FROM pragma_index_list({table}, {namespace}) AS idx
+         JOIN pragma_index_xinfo(idx.name, {namespace}) AS key_info ON key_info.key = 1
+         LEFT JOIN {schema}.sqlite_master AS definition ON definition.type = 'index' AND definition.name = idx.name
+         ORDER BY idx.seq, key_info.seqno"
+    );
+    let result = backend.execute_query(connection, database, &sql, None, None).await?;
+    if result.truncated || result.has_more {
+        return Err("SQLite index metadata was truncated.".into());
+    }
+    let keys = result
+        .rows
+        .into_iter()
+        .map(|row| {
+            serde_json::from_value::<SqliteMcpIndexKey>(Value::Array(row))
+                .map_err(|error| format!("Invalid SQLite index metadata: {error}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    keys.chunk_by(|left, right| left.name == right.name).map(sqlite_mcp_index).collect()
+}
+
+fn sqlite_mcp_index(keys: &[SqliteMcpIndexKey]) -> Result<IndexInfo, String> {
+    use sqlparser::{ast::Statement, dialect::SQLiteDialect, parser::Parser};
+
+    let first = &keys[0];
+    let incomplete = || format!("SQLite index metadata is incomplete for \"{}\".", first.name);
+    let needs_definition = first.partial != 0 || keys.iter().any(|key| key.column.is_none());
+    let definition = if needs_definition {
+        let sql = first.definition.as_deref().ok_or_else(incomplete)?;
+        let statements = Parser::parse_sql(&SQLiteDialect {}, sql).map_err(|_| incomplete())?;
+        let [Statement::CreateIndex(index)] = statements.as_slice() else {
+            return Err(incomplete());
+        };
+        if index.columns.len() != keys.len() || (first.partial != 0 && index.predicate.is_none()) {
+            return Err(incomplete());
+        }
+        Some(index.clone())
+    } else {
+        None
+    };
+    let columns = keys
+        .iter()
+        .enumerate()
+        .map(|(position, key)| {
+            key.column
+                .clone()
+                .or_else(|| definition.as_ref().map(|index| index.columns[position].column.expr.to_string()))
+                .ok_or_else(incomplete)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(IndexInfo {
+        owner: None,
+        name: first.name.clone(),
+        columns,
+        is_unique: first.unique != 0,
+        is_primary: first.origin == "pk",
+        filter: definition.and_then(|index| index.predicate.as_ref().map(ToString::to_string)),
+        index_type: None,
+        included_columns: None,
+        comment: None,
+        key_is_expression: keys.iter().map(|key| key.column.is_none()).collect(),
+        key_directions: keys.iter().map(|key| if key.descending == 0 { "ASC" } else { "DESC" }.to_string()).collect(),
+        visibility: None,
+        key_metadata_complete: false,
+        column_opclasses: Vec::new(),
+        key_options: Vec::new(),
+        constraint_backed: false,
+    })
 }
 
 fn url_encode(value: &str) -> String {

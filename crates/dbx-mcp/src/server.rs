@@ -5566,27 +5566,50 @@ impl DbxMcpServer {
             ));
         }
         let mut schema = self.resolve_schema(request.schema)?;
-        // MySQL catalogs and SQLite attachments can be selected by the
-        // backend's schema argument. Resolve that same scope before accessing metadata.
-        let schema_selects_database = matches!(connection.db_type, DatabaseType::Mysql | DatabaseType::Sqlite);
-        let requested_database = if schema_selects_database {
-            request.database.or_else(|| (!schema.is_empty()).then(|| schema.clone())).or_else(|| {
-                (connection.db_type == DatabaseType::Sqlite && self.scope.database.is_none())
-                    .then(|| "main".to_string())
-            })
-        } else {
-            request.database
+        let database = match connection.db_type {
+            DatabaseType::Sqlite => {
+                let requested = request
+                    .database
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| (!schema.is_empty()).then_some(schema.as_str()))
+                    .or(self.scope.database.as_deref())
+                    .unwrap_or("main");
+                // Only SQLite's reserved names and live attachment aliases
+                // identify a database here. Never infer main from a file name.
+                let actual = if requested.eq_ignore_ascii_case("main") || requested.eq_ignore_ascii_case("temp") {
+                    requested.to_ascii_lowercase()
+                } else {
+                    self.backend
+                        .list_databases(connection)
+                        .await
+                        .map_err(|error| tool_error("DATABASE_LIST_ERROR", error))?
+                        .into_iter()
+                        .find(|name| name.eq_ignore_ascii_case(requested))
+                        .ok_or_else(|| {
+                            tool_error("DATABASE_OUT_OF_SCOPE", "The requested SQLite database is not available.")
+                        })?
+                };
+                let database = self.resolve_database(Some(actual), &resolved)?;
+                if !schema.is_empty() && !schema.eq_ignore_ascii_case(&database) {
+                    return Err(tool_error("DATABASE_OUT_OF_SCOPE", "SQLite schema must match the resolved database."));
+                }
+                schema.clone_from(&database);
+                database
+            }
+            DatabaseType::Mysql => {
+                let database = self.resolve_database(
+                    request.database.or_else(|| (!schema.is_empty()).then(|| schema.clone())),
+                    &resolved,
+                )?;
+                if !schema.is_empty() && schema != database {
+                    return Err(tool_error("DATABASE_OUT_OF_SCOPE", "MySQL schema must match the resolved database."));
+                }
+                database
+            }
+            _ => self.resolve_database(request.database, &resolved)?,
         };
-        let database = self.resolve_database(requested_database, &resolved)?;
-        if schema_selects_database && !schema.is_empty() && schema != database {
-            return Err(tool_error(
-                "DATABASE_OUT_OF_SCOPE",
-                "For this connection, schema must match the resolved database.",
-            ));
-        }
-        if connection.db_type == DatabaseType::Sqlite && schema.is_empty() {
-            schema.clone_from(&database);
-        }
         let access = self
             .backend
             .load_mcp_access_policy()

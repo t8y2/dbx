@@ -241,7 +241,10 @@ function installBridge(channel) {
 }
 
 export function sandboxDocument(html, channel, assets = new Map()) {
-  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none';">`;
+  // `allow-forms` on the host frame restores `submit` dispatch, so the document
+  // has to bound where a submission may go: the development runtime declares no
+  // network origins, which makes every submission target off-limits.
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline' blob:; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src 'none'; form-action 'none';">`;
   const bootstrap = `<script>(${installBridge.toString()})(${JSON.stringify(channel)});</script>`;
   const inlineAsset = (url) => {
     const asset = assets.get(url);

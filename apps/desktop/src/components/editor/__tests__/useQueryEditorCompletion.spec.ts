@@ -106,6 +106,22 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
   return { props, currentView, view, store, settings, runtime, metadata, completion, provide, startCompletion };
 }
 
+it("settles a superseded table completion while opening the popup for the new prefix", async () => {
+  const sql = "SELECT * FROM repo";
+  const { currentView, provide, store } = createHarness({ databaseType: "doris", dialect: "doris", modelValue: sql });
+  store.listCompletionTables.mockResolvedValue([{ name: "report_zebra", type: "view" }]);
+  const superseded = vi.fn();
+  void provide().then(superseded);
+  await vi.advanceTimersByTimeAsync(1);
+
+  currentView.dispatch({ changes: { from: sql.length, insert: "rt_z" }, selection: { anchor: sql.length + 4 } });
+  const current = provide();
+  await vi.advanceTimersByTimeAsync(31);
+
+  expect(superseded).toHaveBeenCalledWith(null);
+  expect((await current)?.options.map((option) => option.label)).toContain("report_zebra");
+});
+
 describe.each([false, true])("OceanBase standalone routine completion (semantic=%s)", (semanticCompletionEnabled) => {
   beforeEach(() => vi.useRealTimers());
 

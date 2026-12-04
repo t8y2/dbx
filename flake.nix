@@ -203,7 +203,7 @@
             fetcherVersion = 4;
             # Update with the hash reported by a failed fixed-output build:
             #   nix build .#dbx-pnpm-deps 2>&1 | grep 'got:'
-            hash = "sha256-HWK12OkC+BBoK1NKFm4pVkqBRn4+lQu3oeFZyreSA2U=";
+            hash = "sha256-RQ9oGh5hhnnYvF+QhN/VqRcTVn/gAEMHRUG1eFAklOU=";
           };
 
           # ── Step 2: vendor Cargo dependencies ───────────────────────────── #

@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { buildTransferObjectSelectionField, countTransferObjects } from "./transferSelections";
-import { createTaskLoadTracker } from "./taskLoadTracker";
+import { createTaskLoadTracker, type TaskLoadToken } from "./taskLoadTracker";
 import { describeTransferStructureOperation, summarizeTransferStructureOperations } from "./structurePlanSummary";
 import {
   confirmTransferWithProductionSafety,
@@ -86,6 +86,7 @@ const props = defineProps<{
   prefillCatalog?: string;
   prefillSchema?: string;
   prefillTables?: string[];
+  prefillViews?: string[];
   prefillTargetConnectionId?: string;
   prefillTargetDatabase?: string;
   prefillTargetSchema?: string;
@@ -199,7 +200,7 @@ const treeDisabledGroups = computed<TransferObjectKind[]>(() => {
 });
 
 const objectSelectionSummary = computed(() => {
-  if (transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)) !== "xugu") {
+  if (!props.prefillViews?.length && transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)) !== "xugu") {
     return { selected: selectedTables.value.size, total: objectGroups.value.TABLE?.length ?? 0 };
   }
   const enabled = treeGroups.value.filter((group) => !treeDisabledGroups.value.includes(group.kind));
@@ -233,6 +234,7 @@ const objectQualifiers = computed(() => [sourceCatalog.value, sourceDatabase.val
 
 const pendingSourceSchemaPrefill = ref("");
 const pendingSelectedTablesPrefill = ref<string[] | null>(null);
+const pendingSelectedViewsPrefill = ref<string[] | null>(null);
 // Pending object selection for saved-task loading (covers all object kinds,
 // unlike the table-only dialog prefill used by sidebar entry points).
 const pendingSelectedObjectsPrefill = ref<Partial<Record<TransferObjectKind, string[]>> | null>(null);
@@ -279,6 +281,7 @@ const renameDialogOpen = ref(false);
 const renameEditingTable = ref("");
 const renameDraft = ref("");
 const isSubmitting = ref(false);
+const isPreparingReview = ref(false);
 const pendingTransferId = ref<string | null>(null);
 const showStartConfirm = ref(false);
 const confirmationRequest = shallowRef<api.TransferRequest | null>(null);
@@ -303,7 +306,14 @@ const ownershipTargetOwner = ref("");
 let resolveOwnershipConfirmation: ((policy: api.TransferOwnershipPolicy | null) => void) | undefined;
 const transferSubmission = createTransferSubmission({
   ensureWritable: (request) => ensureReadOnlyWriteAccess({ connection: store.getConfig(request.targetConnectionId), source: t("readOnlyUnlock.sourceTransfer"), treatAsMutation: true }),
-  preview: api.previewTransferOwnership,
+  async preview(request) {
+    isPreparingReview.value = true;
+    try {
+      return await api.previewTransferOwnership(request);
+    } finally {
+      if (pendingTransferId.value === request.transferId) isPreparingReview.value = false;
+    }
+  },
   confirmOwnership: requestOwnershipConfirmation,
   confirm: requestTransferConfirmation,
   execute: (request) => runTransfer(request, request.content !== "dataOnly"),
@@ -317,6 +327,7 @@ const savedConfigSnapshot = ref("");
 const showUnsavedConfirm = ref(false);
 let pendingDiscardAction: (() => void) | null = null;
 const taskLoadTracker = createTaskLoadTracker();
+const restoringTaskScopes = shallowRef<TaskLoadToken | null>(null);
 
 function connectionType(id: string): DatabaseType | undefined {
   return store.connections.find((c) => c.id === id)?.db_type;
@@ -478,6 +489,7 @@ const operationTimeoutHint = computed(() => {
 });
 
 const canStart = computed(() => {
+  if (restoringTaskScopes.value) return false;
   if (mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId.value)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId.value))) return false;
   const effectiveSourceSchema = sourceSchema.value || sourceDatabaseName.value;
   const effectiveTargetSchema = targetSchema.value || targetDatabaseName.value;
@@ -649,6 +661,12 @@ function applyPendingTableSelection() {
 
 /** Applies a saved task's object selection and per-table filters, dropping missing objects. */
 function applyPendingObjectSelection() {
+  const pendingViews = pendingSelectedViewsPrefill.value;
+  pendingSelectedViewsPrefill.value = null;
+  if (pendingViews && sourceConnectionId.value === props.prefillConnectionId && sourceDatabaseName.value === props.prefillDatabase && (sourceSchema.value || sourceDatabaseName.value) === (props.prefillSchema || props.prefillDatabase)) {
+    selectedObjects.value = { VIEW: new Set((objectGroups.value.VIEW ?? []).filter((view) => pendingViews.includes(view))) };
+  }
+
   const pending = pendingSelectedObjectsPrefill.value;
   if (pending) {
     const next: Partial<Record<TransferObjectKind, Set<string>>> = { ...selectedObjects.value };
@@ -887,6 +905,10 @@ async function applyTransferPrefill() {
   resetState();
   pendingSourceSchemaPrefill.value = props.prefillSchema ?? "";
   pendingSelectedTablesPrefill.value = props.prefillTables?.length ? [...props.prefillTables] : null;
+  if (props.prefillViews?.length) {
+    pendingSelectedViewsPrefill.value = [...props.prefillViews];
+    transferContent.value = "structureOnly";
+  }
   pendingTargetSchemaPrefill.value = props.prefillTargetSchema ?? "";
   if (props.prefillConnectionId) {
     skipSourceWatch.value = true;
@@ -938,7 +960,7 @@ watch(
         [props.prefillTargetDatabase, targetDatabaseName.value],
         [props.prefillTargetSchema, targetSchema.value || targetDatabaseName.value],
       ].every(([requested, current]) => !requested || requested === current);
-      if (sameContext && !props.prefillTables?.length) return;
+      if (sameContext && !props.prefillTables?.length && !props.prefillViews?.length) return;
       requestDiscardableAction(() => {
         void applyTransferPrefill();
       });
@@ -950,7 +972,10 @@ watch(
 );
 
 function resetState(cancelTaskLoad = true) {
-  if (cancelTaskLoad) taskLoadTracker.cancel();
+  if (cancelTaskLoad) {
+    taskLoadTracker.cancel();
+    restoringTaskScopes.value = null;
+  }
   cancelPendingTransfer();
   packageDeployment.value = null;
   savedPackageDrafts.value = null;
@@ -966,6 +991,7 @@ function resetState(cancelTaskLoad = true) {
   loadingObjects.value = false;
   pendingSourceSchemaPrefill.value = "";
   pendingSelectedTablesPrefill.value = null;
+  pendingSelectedViewsPrefill.value = null;
   objectSearch.value = "";
   targetConnectionId.value = "";
   targetCatalog.value = "";
@@ -1248,7 +1274,7 @@ function configSnapshot(config: TransferTaskConfig) {
 const formHasContent = computed(() => !!sourceConnectionId.value || !!targetConnectionId.value);
 const isConfigDirty = computed(() => !!activeTaskId.value && configSnapshot(currentConfig()) !== savedConfigSnapshot.value);
 const needsDiscardConfirm = computed(() => isConfigDirty.value || (!activeTaskId.value && formHasContent.value));
-const canSaveConfig = computed(() => !!sourceConnectionId.value && isTransferDatabaseSelected(sourceDatabase.value) && !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && operationTimeoutValid.value);
+const canSaveConfig = computed(() => !restoringTaskScopes.value && !!sourceConnectionId.value && isTransferDatabaseSelected(sourceDatabase.value) && !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && operationTimeoutValid.value);
 
 // Invalidate before asynchronous callbacks can publish a preview for an old form,
 // including a task switch whose new values happen to equal the previous task.
@@ -1362,11 +1388,20 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   } else {
     sourceSchema.value = config.sourceDatabase;
   }
-  // The schema watcher may trigger a concurrent loadObjects; both converge on
-  // the same groups and the pending selection is consumed by the first one.
-  await loadObjects(isTaskLoadStale);
-  if (isTaskLoadStale()) return;
+  restoringTaskScopes.value = taskLoadToken;
+  try {
+    // The source object list and target namespace use independent metadata requests.
+    await Promise.all([loadObjects(isTaskLoadStale), loadSavedTaskTarget(config, isTaskLoadStale)]);
+    if (isTaskLoadStale()) return;
+    savedPackageDrafts.value = config.oraclePackageDrafts?.length ? { context: packageDraftContext(config), drafts: JSON.parse(JSON.stringify(config.oraclePackageDrafts)) } : null;
+    savedConfigSnapshot.value = configSnapshot(currentConfig());
+    if (!taskId) activeTaskId.value = "";
+  } finally {
+    if (restoringTaskScopes.value === taskLoadToken) restoringTaskScopes.value = null;
+  }
+}
 
+async function loadSavedTaskTarget(config: TransferTaskConfig, isTaskLoadStale: () => boolean) {
   skipTargetWatch.value = true;
   targetConnectionId.value = config.targetConnectionId;
   if (isCatalogCapable(config.targetConnectionId)) {
@@ -1399,11 +1434,6 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   } else {
     targetSchema.value = config.targetDatabase;
   }
-
-  if (isTaskLoadStale()) return;
-  savedPackageDrafts.value = config.oraclePackageDrafts?.length ? { context: packageDraftContext(config), drafts: JSON.parse(JSON.stringify(config.oraclePackageDrafts)) } : null;
-  savedConfigSnapshot.value = configSnapshot(currentConfig());
-  if (!taskId) activeTaskId.value = "";
 }
 
 /** Applies a saved task to the form, loading catalogs/databases/schemas/objects with explicit awaits. */
@@ -1777,6 +1807,7 @@ function cancelPendingTransfer() {
   if (packageDeployment.value) void disposeOracleRoutineDeployment(packageDeployment.value);
   const scopeId = pendingTransferId.value;
   pendingTransferId.value = null;
+  isPreparingReview.value = false;
   if (scopeId) productionSafetyStore.cancelScope(scopeId);
   resolveStartDecision(false);
   resolveOwnershipDecision(null);
@@ -2128,8 +2159,15 @@ async function saveConfigTask() {
         </div>
       </div>
 
+      <div v-if="isPreparingReview" class="shrink-0 space-y-1.5">
+        <p role="status" class="text-xs text-muted-foreground">{{ t("transfer.preparingReview") }}</p>
+        <div role="progressbar" :aria-label="t('transfer.preparingReview')" class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+          <div class="transfer-review-bar h-full w-2/5 rounded-full bg-primary" />
+        </div>
+      </div>
+
       <DialogFooter class="shrink-0">
-        <p v-if="canStart" class="mr-auto self-center text-xs text-muted-foreground">{{ t("transfer.reviewBeforeStart") }}</p>
+        <p v-if="canStart && !isPreparingReview" class="mr-auto self-center text-xs text-muted-foreground">{{ t("transfer.reviewBeforeStart") }}</p>
         <p v-if="mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId))" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
         <Button variant="outline" size="sm" @click="open = false">
           {{ t("transfer.cancel") }}
@@ -2341,5 +2379,22 @@ async function saveConfigTask() {
 html.dbx-legacy-webview [data-slot="dialog-content"].dbx-transfer-dialog[class~="max-w-sm"] {
   /* Override the legacy default cap without pinning width, so native resize remains effective. */
   max-width: calc(100vw - 2rem) !important;
+}
+</style>
+
+<style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .transfer-review-bar {
+    animation: transfer-review-slide 1.15s ease-in-out infinite;
+  }
+}
+
+@keyframes transfer-review-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
 }
 </style>

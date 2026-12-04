@@ -21,6 +21,7 @@ const props = withDefaults(
     selectionSummary: { cellCount: number; rowCount: number } | null;
     selectionSummarySumText: string;
     selectionSummaryAverageText: string;
+    selectionSummaryMedianText: string;
     selectionSummaryMinText: string;
     selectionSummaryMaxText: string;
     selectionSummaryCount?: number;
@@ -41,6 +42,7 @@ const props = withDefaults(
     pageSizeMenuItems: LightDropdownItem[];
     exportMenuItems: LightDropdownItem[];
     exportWarning?: string;
+    exportAllResultsHint?: string;
     currentPage: number;
     maxPage?: number;
     canGoNextPage: boolean;
@@ -81,6 +83,7 @@ const emit = defineEmits<{
 const selectionMetrics = computed<Array<{ key: DataGridSelectionSummaryMetric; label: string; value: string }>>(() => [
   { key: "sum", label: t("grid.selectionStatisticsSum"), value: props.selectionSummarySumText },
   { key: "average", label: t("grid.selectionStatisticsAverage"), value: props.selectionSummaryAverageText },
+  { key: "median", label: t("grid.selectionStatisticsMedian"), value: props.selectionSummaryMedianText },
   { key: "min", label: t("grid.selectionStatisticsMin"), value: props.selectionSummaryMinText },
   { key: "max", label: t("grid.selectionStatisticsMax"), value: props.selectionSummaryMaxText },
   { key: "count", label: t("grid.selectionStatisticsCount"), value: props.selectionSummaryPending ? "…" : String(props.selectionSummaryCount ?? 0) },
@@ -174,6 +177,7 @@ function handlePageInputKeydown(event: KeyboardEvent) {
                 :data-selection-summary-copy="metric.key"
                 :data-selection-summary-sum="metric.key === 'sum' ? '' : undefined"
                 :data-selection-summary-average="metric.key === 'average' ? '' : undefined"
+                :data-selection-summary-median="metric.key === 'median' ? '' : undefined"
                 :data-selection-summary-min="metric.key === 'min' ? '' : undefined"
                 :data-selection-summary-max="metric.key === 'max' ? '' : undefined"
                 @click="copySelectionSummaryValue(metric.value)"
@@ -258,6 +262,6 @@ function handlePageInputKeydown(event: KeyboardEvent) {
       </TooltipTrigger>
       <TooltipContent side="bottom">{{ t("grid.loadAllAndGoToLastRow") }}</TooltipContent>
     </Tooltip>
-    <DataGridExportMenu v-if="canExport" :items="exportMenuItems" :warning="exportWarning" :label="t('grid.export')" :on-select="(value) => emit('selectExport', value)" />
+    <DataGridExportMenu v-if="canExport" :items="exportMenuItems" :warning="exportWarning" :all-results-hint="exportAllResultsHint" :label="t('grid.export')" :on-select="(value) => emit('selectExport', value)" />
   </div>
 </template>

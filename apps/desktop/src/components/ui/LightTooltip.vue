@@ -177,9 +177,13 @@ function fitPositionToViewport() {
     void nextTick(fitPositionToViewport);
     return;
   }
-  x.value += shift.x;
-  y.value += shift.y;
-  arrowOffset.value = resolvedSide.value === "left" || resolvedSide.value === "right" ? floatingArrowOffset(rect.height, shift.y) : floatingArrowOffset(rect.width, shift.x);
+  // Align the measured surface after its centering transform so text lands on physical pixels.
+  const pixelRatio = window.devicePixelRatio || 1;
+  const shiftX = Math.round((rect.left + shift.x) * pixelRatio) / pixelRatio - rect.left;
+  const shiftY = Math.round((rect.top + shift.y) * pixelRatio) / pixelRatio - rect.top;
+  x.value += shiftX;
+  y.value += shiftY;
+  arrowOffset.value = resolvedSide.value === "left" || resolvedSide.value === "right" ? floatingArrowOffset(rect.height, shiftY) : floatingArrowOffset(rect.width, shiftX);
 }
 
 /**

@@ -54,7 +54,9 @@ Environment overrides take priority over the setting. To force the floating fram
 DBX_LINUX_FLOATING_FRAME=1 dbx
 ```
 
-To force the opaque window on GNOME Wayland, for example if you see flickering, missing content or redraws only after resizing, quit DBX completely, including its tray process, and restart with `DBX_LINUX_FLOATING_FRAME=0 dbx`. The frame is never used without a compositing manager. For AppImage installations, replace `dbx` with the actual AppImage path.
+To force the opaque window on GNOME Wayland, for example if you see flickering, missing content or redraws only after resizing, quit DBX completely, including its tray process, and restart with `DBX_LINUX_FLOATING_FRAME=0 dbx`. The frame is never used without a compositing manager, and never when WebKitGTK runs without its DMABuf renderer (`WEBKIT_DISABLE_DMABUF_RENDERER` set to anything other than `0`, whether by you, by a package wrapper such as the FlatPark Flatpak, or by DBX's own NVIDIA, Nouveau, virtual-GPU and AppImage workarounds): on that rendering path a transparent window only repaints damaged regions, so the UI flickers or collapses to a strip. For AppImage installations, replace `dbx` with the actual AppImage path. For the Flatpak, use `flatpak override --user --env=DBX_LINUX_FLOATING_FRAME=0 com.dbxio.dbx` instead of a shell variable.
+
+DBX prints how it built the window to the terminal at startup: `[WINDOW] Linux main window compositing=…; native_wayland=…; dmabuf_renderer_disabled=…; floating_frame=…`. Include that line in bug reports.
 
 If the default opaque window still has problems, include the DBX version, installation format, KDE/Plasma version, Wayland/X11 session type, graphics hardware and driver details, and system WebKitGTK version in your report.
 

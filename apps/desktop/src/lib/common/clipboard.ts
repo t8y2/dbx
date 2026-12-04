@@ -97,7 +97,7 @@ interface NativeClipboardSelectionEnvironment {
 
 const EDITABLE_CLIPBOARD_TARGET_SELECTOR = "input, textarea, [contenteditable='true'], [role='textbox']";
 const NATIVE_CLIPBOARD_REGION_SELECTOR = "[data-native-clipboard]";
-const DATA_GRID_ROOT_SELECTOR = "[data-grid-root]";
+const APP_SELECT_ALL_TARGET_SELECTOR = "[data-grid-root], [data-object-browser-select-all]";
 let clipboardWriteRevision = 0;
 
 export function getClipboardWriteRevision(): number {
@@ -168,7 +168,7 @@ export function isPlainClipboardShortcut(event: ClipboardShortcutEvent, key: str
 }
 
 export function shouldBlockAppNativeSelectAll(event: ClipboardShortcutEvent): boolean {
-  return isPlainClipboardShortcut(event, "a") && !eventTargetUsesNativeClipboard(event) && !closestElement(event.target, DATA_GRID_ROOT_SELECTOR);
+  return isPlainClipboardShortcut(event, "a") && !eventTargetUsesNativeClipboard(event) && !closestElement(event.target, APP_SELECT_ALL_TARGET_SELECTOR);
 }
 
 export function hasNativeClipboardSelection(env: NativeClipboardSelectionEnvironment = globalThis as unknown as NativeClipboardSelectionEnvironment): boolean {

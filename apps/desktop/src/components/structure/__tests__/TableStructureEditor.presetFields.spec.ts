@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createApp, nextTick, type App } from "vue";
+import { createApp, nextTick, reactive, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -222,7 +222,7 @@ vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tableStructureRe
 vi.mock("@/stores/historyStore", () => ({ useHistoryStore: () => ({ add: vi.fn() }) }));
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({
-    editorSettings: mocks.editorSettings,
+    editorSettings,
     updateEditorSettings: mocks.updateEditorSettings,
   }),
 }));
@@ -308,7 +308,12 @@ async function mountEditor(options: { tableName: string; draft: ReturnType<typeo
   return root;
 }
 
+const editorSettings = reactive({ ...mocks.editorSettings, hideCommonColumns: false, hiddenCommonColumnNames: null as string[] | null });
+
 beforeEach(() => {
+  editorSettings.hideCommonColumns = false;
+  editorSettings.hiddenCommonColumnNames = null;
+  mocks.updateEditorSettings.mockImplementation((patch) => Object.assign(editorSettings, patch));
   localStorage.clear();
   vi.clearAllMocks();
 });
@@ -360,7 +365,7 @@ describe("TableStructureEditor preset fields (#12297)", () => {
     const draft = draftWithColumns(["id", "created_at", "name", "updated_at", "remark"]);
     const root = await mountEditor({ tableName: "user", draft });
 
-    const columnNames = () => [...root.ownerDocument.querySelectorAll<HTMLInputElement>("[data-column-name-input]")].map((input) => input.value);
+    const columnNames = () => [...root.querySelectorAll<HTMLInputElement>("[data-column-name-input]")].map((input) => input.value);
     expect(columnNames()).toEqual(["id", "created_at", "name", "updated_at", "remark"]);
 
     const filterToggle = root.ownerDocument.querySelector<HTMLButtonElement>("[data-common-column-filter-toggle]");
@@ -379,6 +384,8 @@ describe("TableStructureEditor preset fields (#12297)", () => {
     root.ownerDocument.querySelector<HTMLButtonElement>('[data-common-column-filter-column="name"]')!.click();
     await nextTick();
     expect(columnNames()).toEqual(["id", "created_at", "remark"]);
+    const otherTable = await mountEditor({ tableName: "contacts", draft: draftWithColumns(["id", "updated_at", "name"]) });
+    expect([...otherTable.querySelectorAll<HTMLInputElement>("[data-column-name-input]")].map((input) => input.value)).toEqual(["id"]);
 
     filterToggle!.click();
     await nextTick();

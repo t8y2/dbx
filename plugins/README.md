@@ -451,7 +451,7 @@ The `context.result` snapshot is bounded — `{ columns, rows (<= 500), truncate
 
 ### `context-menu`
 
-A context-menu entry is rendered **natively** by DBX (no sandbox iframe, native theme and keyboard behavior) in the declared menu surface. v1 supports the saved-connection and table menus in the Sidebar Tree. Object Browser integration is not part of the first table contribution surface.
+A context-menu entry is rendered **natively** by DBX (no sandbox iframe, native theme and keyboard behavior) in the declared menu surface. Supported Sidebar Tree surfaces are `connection` (saved connections), `table` (concrete tables), and `routine` (stored procedures and functions). Object Browser integration is not part of this contribution surface yet.
 
 ```json
 {
@@ -490,7 +490,7 @@ A context-menu item can instead declare a host-handled Workbench action:
 
 The `workbench` reference must identify a `workbench` contribution in the same plugin manifest. This declarative action is resolved by the host and does not invoke the plugin backend.
 
-To provide state-dependent items and one level of native submenus, set `"dynamic": true` on a `context-menu` contribution. This requires a backend entrypoint. On each right-click, DBX calls `contextMenu/resolve/<id>` with the same non-secret `{ connection }` or `{ table }` envelope used by legacy actions, plus the current `locale`; connection menus also include `ownerPluginId` when the connection belongs to a plugin. A plugin can return an empty menu for connections it does not own. Return `{ "items": [...] }`; returning an empty array hides the contribution. For example:
+To provide state-dependent items and one level of native submenus, set `"dynamic": true` on a `context-menu` contribution. This requires a backend entrypoint. On each right-click, DBX calls `contextMenu/resolve/<id>` with the same non-secret `{ connection }`, `{ table }`, or `{ routine }` envelope used by legacy actions, plus the current `locale`; connection menus also include `ownerPluginId` when the connection belongs to a plugin. A plugin can return an empty menu for connections or dialects it does not own (for example by checking `routine.dbType`). Return `{ "items": [...] }`; returning an empty array hides the contribution. For example:
 
 ```json
 {
@@ -523,7 +523,25 @@ For legacy entries without `action`, clicking a connection item dispatches `cont
 
 `database` and `schema` are optional and are omitted when the selected database does not expose those scopes. The table context contains object identity only; it never contains credentials, connection strings, or raw connection configuration.
 
-For a declarative `open-workbench` action, DBX passes the current connection summary as Workbench context for `menu: "connection"`, and the stable `TableContext` object above directly as Workbench context for `menu: "table"` (without the backend `table` envelope). Connection context includes only `id`, `dbType`, `name`, and `database`; the host may also provide the standard `connectionId` for tab association. Neither path includes `host`, `port`, `username`, `password`, a connection string, or raw connection configuration. Reopening the same Workbench refreshes it with the latest invocation context.
+Clicking a routine item (`menu: "routine"`, shown on `procedure` and `function` nodes) dispatches:
+
+```json
+{
+  "routine": {
+    "connectionId": "connection-id",
+    "database": "example",
+    "schema": "public",
+    "routine": "calc_total",
+    "routineType": "PROCEDURE",
+    "packageName": "billing_pkg",
+    "dbType": "mysql"
+  }
+}
+```
+
+`database`, `schema`, `packageName` (present for package members), and `dbType` are optional and omitted when unavailable. `routine` is always the canonical object name rather than the display label.
+
+For a declarative `open-workbench` action, DBX passes the current connection summary as Workbench context for `menu: "connection"`, the stable `TableContext` object directly for `menu: "table"`, and the stable `RoutineContext` object directly for `menu: "routine"` (without the backend envelope). Connection context includes only `id`, `dbType`, `name`, and `database`; the host may also provide the standard `connectionId` for tab association. Neither path includes `host`, `port`, `username`, `password`, a connection string, or raw connection configuration. Reopening the same Workbench refreshes it with the latest invocation context.
 
 #### Declarative launch options (`options_action`)
 

@@ -1,19 +1,19 @@
 import { connectionHostIsFilePath } from "@/lib/connection/connectionFile";
 import { sidebarProductionBadgeScope } from "@/lib/sidebar/sidebarProductionBadge";
-import { normalizeIdleDisconnectSecs, normalizeIdleTimeoutSecs, normalizeManualTransactionTimeoutSecs } from "@/lib/connection/timeoutLimits";
+import { normalizeIdleDisconnectSecs, normalizeIdleTimeoutSecs, normalizeKeepaliveIntervalSecs, normalizeManualTransactionTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
-import { normalizeGlobalConnectTimeoutSecs, normalizeGlobalQueryTimeoutSecs } from "@/stores/settingsStore";
+import { normalizeGlobalConnectTimeoutSecs, normalizeGlobalIdleDisconnectSecs, normalizeGlobalKeepaliveIntervalSecs, normalizeGlobalQueryTimeoutSecs, normalizeGlobalWriteTimeoutSecs } from "@/stores/settingsStore";
 import type { ConnectionConfig } from "@/types/database";
 
-export function normalizeConnectionTimeouts(config: ConnectionConfig, connectTimeoutSecs: number, queryTimeoutSecs: number): void {
+export function normalizeConnectionTimeouts(config: ConnectionConfig, connectTimeoutSecs: number, queryTimeoutSecs: number, writeTimeoutSecs = 0, idleDisconnectSecs = 0, keepaliveIntervalSecs = 30): void {
   config.connect_timeout_secs = config.connect_timeout_inherit === true ? normalizeGlobalConnectTimeoutSecs(connectTimeoutSecs) : normalizeGlobalConnectTimeoutSecs(config.connect_timeout_secs);
   const queryTimeout = Number(config.query_timeout_secs);
   config.query_timeout_secs = config.query_timeout_inherit === true ? normalizeGlobalQueryTimeoutSecs(queryTimeoutSecs) : normalizeGlobalQueryTimeoutSecs(queryTimeout);
+  config.write_timeout_secs = config.write_timeout_inherit === true ? normalizeGlobalWriteTimeoutSecs(writeTimeoutSecs) : normalizeWriteTimeoutSecs(config.write_timeout_secs);
   config.idle_timeout_secs = normalizeIdleTimeoutSecs(config.idle_timeout_secs);
   config.manual_transaction_timeout_secs = normalizeManualTransactionTimeoutSecs(config.manual_transaction_timeout_secs);
-  config.idle_disconnect_secs = normalizeIdleDisconnectSecs(config.idle_disconnect_secs);
-  const keepaliveInterval = Number(config.keepalive_interval_secs);
-  config.keepalive_interval_secs = Number.isFinite(keepaliveInterval) && keepaliveInterval >= 0 ? keepaliveInterval : 30;
+  config.idle_disconnect_secs = config.idle_disconnect_inherit === true ? normalizeGlobalIdleDisconnectSecs(idleDisconnectSecs) : normalizeIdleDisconnectSecs(config.idle_disconnect_secs);
+  config.keepalive_interval_secs = config.keepalive_interval_inherit === true ? normalizeGlobalKeepaliveIntervalSecs(keepaliveIntervalSecs) : normalizeKeepaliveIntervalSecs(config.keepalive_interval_secs);
 }
 
 /**

@@ -7,6 +7,7 @@ pub mod mysql_data_charset_policy;
 #[cfg(test)]
 mod mysql_data_charset_tests;
 pub mod object_cache;
+pub mod oracle_datapump;
 pub mod pl_debug;
 pub mod plugin_data;
 pub mod plugin_plan;
@@ -2092,7 +2093,7 @@ async fn sqlserver_pool_is_current(
     matches!(state.pool_handle(pool_key).await, Some(PoolKind::SqlServer(current)) if Arc::ptr_eq(&current, client))
 }
 
-fn query_pool_database<'a>(database: &'a str, catalog: Option<&str>) -> Option<&'a str> {
+pub(crate) fn query_pool_database<'a>(database: &'a str, catalog: Option<&str>) -> Option<&'a str> {
     if database.is_empty() || catalog.is_some() {
         None
     } else {
@@ -2404,7 +2405,8 @@ async fn do_execute_typed(
                         );
                         let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                         state.remove_pool_by_key(pool_key).await;
-                        return Err(format!("MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {error}").into());
+                        let statement_error = statement_result.as_ref().err().map(String::as_str);
+                        return Err(mysql_session_lost_message(statement_error, &error).into());
                     }
                 }
             }
@@ -5528,6 +5530,25 @@ fn mysql_cleanup_rollback_is_noop(
         && status.is_some_and(|status| !status.in_transaction && status.autocommit)
 }
 
+/// Message for a MySQL session that could not be settled after a statement.
+///
+/// The post-statement `ROLLBACK` runs on the same connection the statement just
+/// used, so when the server (or anything in between) closes the connection while
+/// the statement is still running, the rollback fails as well and the session
+/// looks unverifiable. Reporting only the rollback failure hid the error the
+/// user can act on (#15993).
+fn mysql_session_lost_message(statement_error: Option<&str>, rollback_error: &str) -> String {
+    match statement_error {
+        Some(statement_error) => format!(
+            "MYSQL_CLIENT_SESSION_LOST: {statement_error}. The MySQL session state could not be verified \
+             afterwards ({rollback_error}). The transaction outcome may be unknown."
+        ),
+        None => format!(
+            "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {rollback_error}"
+        ),
+    }
+}
+
 /// Type-erased entry point for [`settle_mysql_auto_commit_transaction`].
 ///
 /// `do_execute_typed` is one of the largest async fns in the crate and is
@@ -5773,7 +5794,9 @@ async fn execute_multi_mysql(
                 log::warn!("[query][mysql-batch] trace_id={} open_txn_rollback_failed error={}", trace_id, error);
                 let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
                 state.remove_pool_by_key(pool_key).await;
-                return Err(format!("MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: {error}"));
+                let statement_error =
+                    results.iter().find_map(|item| item.error.as_ref().map(|e| e.detail().unwrap_or_else(|| e.code())));
+                return Err(mysql_session_lost_message(statement_error, &error));
             }
         }
     }
@@ -7451,16 +7474,16 @@ fn mysql_error_is_syntax_error(error: &mysql_async::Error) -> bool {
 }
 
 /// Compute per-execution-statement proven-read-only markers for the sticky
-/// manual-transaction UX (#7122 Oracle, #9018 MySQL/PostgreSQL, ... GaussDB).
-/// The user-facing classification SQL is split with the same dialect-aware
-/// splitter as the execution SQL — including the connection's compatibility
-/// mode, which is what a Kingbase or openGauss connection is actually split
-/// with — and paired by count/position; any mismatch is fail-closed (no
-/// markers). Oracle/OceanBase-Oracle reach the same AST proof as
+/// manual-transaction UX (#7122 Oracle, #9018 MySQL/PostgreSQL, ... GaussDB,
+/// #15251 Dameng). The user-facing classification SQL is split with the same
+/// dialect-aware splitter as the execution SQL — including the connection's
+/// compatibility mode, which is what a Kingbase or openGauss connection is
+/// actually split with — and paired by count/position; any mismatch is
+/// fail-closed (no markers). Oracle/OceanBase-Oracle reach the same AST proof as
 /// the PostgreSQL family through `is_oracle_proven_read_only_statement`, which
-/// keeps the Oracle-specific lexical guard rails (see `sql_risk`); MySQL and the
-/// PostgreSQL family use the strict `sql_risk` proof directly; every other
-/// dialect is unproven.
+/// keeps the Oracle-specific lexical guard rails (see `sql_risk`); MySQL, the
+/// PostgreSQL family and Dameng use the strict `sql_risk` proof directly; every
+/// other dialect is unproven.
 fn classify_manual_transaction_statements(
     database_type: Option<DatabaseType>,
     execution_statement_count: usize,
@@ -7477,6 +7500,7 @@ fn classify_manual_transaction_statements(
                 | DatabaseType::Gaussdb
                 | DatabaseType::OpenGauss
                 | DatabaseType::Kingbase
+                | DatabaseType::Dameng
         )
     }) else {
         return Vec::new();
@@ -7500,7 +7524,8 @@ fn classify_manual_transaction_statements(
             | DatabaseType::Postgres
             | DatabaseType::Gaussdb
             | DatabaseType::OpenGauss
-            | DatabaseType::Kingbase => {
+            | DatabaseType::Kingbase
+            | DatabaseType::Dameng => {
                 crate::sql_risk::prove_read_only_for_database(statement, database_type)
                     == crate::sql_risk::ReadProof::ProvenReadOnly
             }
@@ -7962,6 +7987,7 @@ pub async fn execute_in_manual_transaction_with_options(
                     | DatabaseType::Gaussdb
                     | DatabaseType::OpenGauss
                     | DatabaseType::Kingbase
+                    | DatabaseType::Dameng
             )
         ) {
             result = result.with_manual_transaction_no_statement();
@@ -8968,6 +8994,32 @@ mod tests {
     use crate::query_cancel::RunningTaskMetadata;
     use std::sync::atomic::Ordering;
     use tokio::time::timeout;
+
+    #[test]
+    fn mysql_session_lost_message_keeps_the_statement_error() {
+        let message = mysql_session_lost_message(
+            Some("Input/output error: Driver error: Connection to the server is closed."),
+            "Connection to the server is closed.",
+        );
+        assert!(message.starts_with("MYSQL_CLIENT_SESSION_LOST"), "{message}");
+        assert!(
+            message.contains("Input/output error: Driver error: Connection to the server is closed."),
+            "the statement error must survive the failed rollback: {message}"
+        );
+        assert!(
+            message.contains("could not be verified afterwards"),
+            "the rollback failure must still be named: {message}"
+        );
+    }
+
+    #[test]
+    fn mysql_session_lost_message_keeps_the_unverifiable_wording_without_a_statement_error() {
+        let message = mysql_session_lost_message(None, "Connection to the server is closed.");
+        assert_eq!(
+            message,
+            "MYSQL_CLIENT_SESSION_LOST: The MySQL session state could not be verified. The transaction outcome may be unknown: Connection to the server is closed."
+        );
+    }
 
     #[test]
     fn statement_scope_checks_sqlserver_transaction_scripts_and_go_batches() {
@@ -14515,6 +14567,33 @@ done
             ),
             vec![false]
         );
+        // Dameng joins the same proof (#15251): ordinary reads stay proven,
+        // while row locking, sequence pseudocolumns and dblinks fail it.
+        assert_eq!(
+            classify_manual_transaction_statements(
+                Some(DatabaseType::Dameng),
+                1,
+                Some("SELECT COUNT(*) FROM EMP"),
+                None
+            ),
+            vec![true]
+        );
+        assert_eq!(
+            classify_manual_transaction_statements(
+                Some(DatabaseType::Dameng),
+                2,
+                Some("SELECT * FROM EMP; SELECT * FROM EMP@LINK"),
+                None
+            ),
+            vec![true, false]
+        );
+        for sql in ["UPDATE EMP SET name = 'x'", "SELECT * FROM EMP FOR UPDATE", "SELECT seq.NEXTVAL FROM dual"] {
+            assert_eq!(
+                classify_manual_transaction_statements(Some(DatabaseType::Dameng), 1, Some(sql), None),
+                vec![false],
+                "expected unproven: {sql}"
+            );
+        }
     }
 
     /// A Kingbase connection reports the compatibility mode its server runs in,
@@ -15147,6 +15226,79 @@ for line in sys.stdin:
         .await
         .expect("unproven statement executes");
         assert!(serde_json::to_value(&unproven[0]).unwrap().get("manual_transaction_proven_read_only").is_none());
+
+        assert!(rollback_manual_transaction(&state, &txn_session_id).await.is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #15251: Dameng takes part in the same sticky proven-read-only mechanism,
+    /// so a manual session stays clean for ordinary reads and only dirties on a
+    /// statement the proof cannot clear.
+    #[tokio::test]
+    async fn dameng_manual_transaction_marks_only_proven_read_only_statements() {
+        async fn markers(state: &AppState, txn_session_id: &str, sql: &str) -> Vec<bool> {
+            execute_in_manual_transaction_with_options(
+                state,
+                txn_session_id,
+                sql,
+                "DAMENG",
+                None,
+                ManualTransactionExecutionOptions { classification_sql: Some(sql.to_string()), ..Default::default() },
+            )
+            .await
+            .expect("statement executes through the manual transaction session")
+            .into_iter()
+            .map(|result| result.manual_transaction_proven_read_only)
+            .collect()
+        }
+
+        let (state, txn_session_id, dir) = manual_transaction_test_state(DatabaseType::Dameng).await;
+
+        for sql in [
+            "SELECT * FROM users",
+            "SELECT COUNT(*) FROM users",
+            "SELECT LENGTH(name) FROM users",
+            "SELECT SUM(amount) FROM orders",
+            "SELECT * FROM users WHERE id IN (1, 2, 3)",
+        ] {
+            assert_eq!(markers(&state, &txn_session_id, sql).await, vec![true], "expected proven: {sql}");
+        }
+
+        for sql in [
+            "SELECT my_udf(id) FROM users",
+            "SELECT * FROM users FOR UPDATE",
+            "SELECT seq.NEXTVAL FROM dual",
+            "SELECT * FROM users@LINK",
+            "UPDATE users SET age = 20",
+            // OracleDialect cannot parse flashback syntax; Dameng fails closed
+            // instead of inheriting Oracle's legacy parse-failure fallback.
+            "SELECT * FROM users AS OF TIMESTAMP SYSTIMESTAMP - INTERVAL '1' HOUR",
+        ] {
+            assert_eq!(markers(&state, &txn_session_id, sql).await, vec![false], "expected unproven: {sql}");
+        }
+
+        assert_eq!(
+            markers(&state, &txn_session_id, "SELECT COUNT(*) FROM users; UPDATE users SET age = 20").await,
+            vec![true, false]
+        );
+
+        let proven = execute_in_manual_transaction_with_options(
+            &state,
+            &txn_session_id,
+            "SELECT COUNT(*) FROM users",
+            "DAMENG",
+            None,
+            ManualTransactionExecutionOptions {
+                classification_sql: Some("SELECT COUNT(*) FROM users".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("proven statement executes");
+        assert_eq!(
+            serde_json::to_value(&proven[0]).unwrap()["manual_transaction_proven_read_only"],
+            serde_json::json!(true)
+        );
 
         assert!(rollback_manual_transaction(&state, &txn_session_id).await.is_ok());
         let _ = std::fs::remove_dir_all(dir);

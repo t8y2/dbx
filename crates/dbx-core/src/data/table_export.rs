@@ -785,12 +785,10 @@ async fn fetch_table_export_batch(
     }
 
     if !*table_read_attempted {
-        let cursor_kind = table_export_cursor_kind(state, pool_key)
-            .await
-            .filter(|cursor_kind| {
-                table_export_cursor_allowed(*db_type, *cursor_kind)
-                    || (request.streaming_cursor && *cursor_kind == TableExportCursorKind::Agent)
-            });
+        let cursor_kind = table_export_cursor_kind(state, pool_key).await.filter(|cursor_kind| {
+            table_export_cursor_allowed(*db_type, *cursor_kind)
+                || (request.streaming_cursor && *cursor_kind == TableExportCursorKind::Agent)
+        });
         match cursor_kind {
             Some(TableExportCursorKind::Agent) => {
                 *table_read_attempted = true;

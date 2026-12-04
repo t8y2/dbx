@@ -880,6 +880,12 @@ pub async fn drop_collection(client: &Client, database: &str, collection: &str) 
     client.database(database).collection::<Document>(collection).drop().await.map_err(|e| e.to_string())
 }
 
+pub async fn create_collection(client: &Client, database: &str, collection: &str) -> Result<(), String> {
+    let database = validate_mongo_namespace_name(database, "Database")?;
+    let collection = validate_mongo_namespace_name(collection, "Collection")?;
+    client.database(database).create_collection(collection).await.map_err(|e| e.to_string())
+}
+
 /// MongoDB namespace identifiers must reach the server unchanged. In
 /// particular, a collection name may legitimately contain leading or trailing
 /// whitespace, so validation only rejects the empty identifier.

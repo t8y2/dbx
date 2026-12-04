@@ -74,7 +74,6 @@ import LayerNode from "./LayerNode.vue";
 import RelationshipEdge from "./RelationshipEdge.vue";
 import MatchPanel from "./MatchPanel.vue";
 import DiagramToolbar from "./DiagramToolbar.vue";
-import DiagramDbSwitchToolbar from "./DiagramDbSwitchToolbar.vue";
 import DiagramBottomBar from "./DiagramBottomBar.vue";
 import DiagramActionBar from "./DiagramActionBar.vue";
 import LayerPanel from "./LayerPanel.vue";
@@ -2628,25 +2627,6 @@ onUnmounted(() => {
           {{ t("diagram.title") }}
         </DialogTitle>
         <div id="diagram-action-toolbar" class="flex items-center gap-2 mr-5">
-          <div class="hidden">
-            <DiagramDbSwitchToolbar
-              :connection-id="connectionId"
-              :database="database"
-              :schema="schema"
-              :selected-schemas="selectedSchemas"
-              :databases="databases"
-              :schemas="schemas"
-              :sql-connections="sqlConnections"
-              :selected-connection="selectedConnection"
-              :is-schema-aware="isSchemaAware"
-              :loading-databases="loadingDatabases"
-              :loading-schemas="loadingSchemas"
-              @set-connection="setConnection"
-              @set-database="setDatabase"
-              @set-schema="setSchema"
-              @set-selected-schemas="setSelectedSchemas"
-            />
-          </div>
           <DiagramActionBar
             :loading-diagram="loadingDiagram"
             :tables-count="visibleTables.length"

@@ -118,6 +118,45 @@ describe("queryEditorKeywordCaseOnType", () => {
     expect(typeText(createState("t . SELECT", { keywordCase: () => "lower" }), " ").doc.toString()).toBe("t . SELECT ");
   });
 
+  it("does not convert a qualified segment separated from the dot by a comment", () => {
+    // A comment is whitespace to the grammar: the segment is still qualified,
+    // while sql-formatter's lexer still classifies it as a keyword.
+    expect(typeText(createState("t./* c */select"), " ").doc.toString()).toBe("t./* c */select ");
+    expect(typeText(createState("t. /* c */ select"), " ").doc.toString()).toBe("t. /* c */ select ");
+    expect(typeText(createState("t. -- c\n  select"), " ").doc.toString()).toBe("t. -- c\n  select ");
+    expect(typeText(createState("t. # c\n  select"), " ").doc.toString()).toBe("t. # c\n  select ");
+    expect(typeText(createState("t /* c */ . /* d */ select"), " ").doc.toString()).toBe("t /* c */ . /* d */ select ");
+    expect(typeText(createState("db. /* c */ SELECT", { keywordCase: () => "lower" }), " ").doc.toString()).toBe("db. /* c */ SELECT ");
+  });
+
+  it("reads the qualifier dot past comment text that would confuse a raw scan", () => {
+    // The dot sits inside the line comment's own text; only a lexed view can
+    // tell the qualifier dot from it.
+    expect(typeText(createState("t. -- see notes.md\nselect"), " ").doc.toString()).toBe("t. -- see notes.md\nselect ");
+    // A quote or comment marker inside the comment must not desync the scan.
+    expect(typeText(createState("t. /* it's a */ select"), " ").doc.toString()).toBe("t. /* it's a */ select ");
+    expect(typeText(createState("t. /*x*/ /*y*/ select"), " ").doc.toString()).toBe("t. /*x*/ /*y*/ select ");
+  });
+
+  it("does not convert a qualifier when the comment and the dot follow the word", () => {
+    // Editing an existing `end/*c*/.col`: the space lands between the word and
+    // its comment-wrapped dot, and `END` would change an identifier.
+    expect(typeText(createState("end/*c*/.col", {}, 3), " ").doc.toString()).toBe("end /*c*/.col");
+    expect(typeText(createState("end /* c */ .col", {}, 3), " ").doc.toString()).toBe("end  /* c */ .col");
+  });
+
+  it("still converts around comments that do not qualify the word", () => {
+    // The comment does not sit between the word and a dot, so it must not
+    // accidentally suppress the conversion.
+    expect(typeText(createState("select /* note */ a from"), " ").doc.toString()).toBe("select /* note */ a FROM ");
+    expect(typeText(createState("/* note */ select"), " ").doc.toString()).toBe("/* note */ SELECT ");
+    // A dot inside the comment (or a string) is not a qualifier dot.
+    expect(typeText(createState("select /* t.col */ a from"), " ").doc.toString()).toBe("select /* t.col */ a FROM ");
+    expect(typeText(createState("select 'a.b' , a from"), " ").doc.toString()).toBe("select 'a.b' , a FROM ");
+    // A comment-masked dot before a digit is still a decimal literal.
+    expect(typeText(createState("select/* c */ .5", {}, 6), " ").doc.toString()).toBe("SELECT /* c */ .5");
+  });
+
   it("does not convert a qualifier when the dot already follows the word", () => {
     // Editing an existing `end.col`: the space goes between the word and its
     // dot, and `END` would be a semantic change to an identifier.
@@ -183,6 +222,10 @@ describe("queryEditorKeywordCaseOnType", () => {
     expect(typeText(createTreeState("select 'select"), " ").doc.toString()).toBe("select 'select ");
     expect(typeText(createTreeState("-- select"), " ").doc.toString()).toBe("-- select ");
     expect(typeText(createTreeState("t . select"), " ").doc.toString()).toBe("t . select ");
+    // The Lezer tree keeps a comment-separated segment outside the
+    // CompositeIdentifier, so the text-level guard is what protects it.
+    expect(typeText(createTreeState("t./* c */select"), " ").doc.toString()).toBe("t./* c */select ");
+    expect(typeText(createTreeState("t. -- c\n  select"), " ").doc.toString()).toBe("t. -- c\n  select ");
   });
 
   it("never reprocesses a replacement transaction", () => {

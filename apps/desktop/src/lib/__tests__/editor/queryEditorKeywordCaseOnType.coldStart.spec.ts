@@ -40,5 +40,10 @@ describe("typing-time keyword case before the formatter engine loads", () => {
     expect(typeSpace(createColdState("t.select")).doc.toString()).toBe("t.select ");
     expect(typeSpace(createColdState("select 'select")).doc.toString()).toBe("select 'select ");
     expect(typeSpace(createColdState("-- select")).doc.toString()).toBe("-- select ");
+    // The qualifier guard must see through comments before the engine resolves
+    // too — the syntax-tree classifier sits behind the same check and the Lezer
+    // tree keeps a comment-separated segment outside the CompositeIdentifier.
+    expect(typeSpace(createColdState("t./* c */select")).doc.toString()).toBe("t./* c */select ");
+    expect(typeSpace(createColdState("t. /* c */ select")).doc.toString()).toBe("t. /* c */ select ");
   });
 });

@@ -3,6 +3,8 @@ import { StreamLanguage, language, syntaxTree } from "@codemirror/language";
 import { casedKeywordBefore, type SqlKeywordCaseMode } from "@/lib/sql/sqlKeywordCase";
 import { loadedSqlFormatterEngine, loadEngine } from "@/lib/sql/layout/internals";
 import { isSqlCommentContext, isSqlStringLiteralContext } from "@/lib/sql/sqlCompletion";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import type { SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { resolveLexicalLeafFromSyntaxTree, resolveStatementWindowFromSyntaxTree } from "@/lib/sql/sqlSyntaxTreeWindow";
 import { expandToSqlStatementWindow, type TextRange } from "@/lib/sql/insertValueHints";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
@@ -48,6 +50,18 @@ const NON_KEYWORD_PRECEDING_CHARACTERS = new Set(['"', "`", "'", "[", "."]);
  * keystroke cost on large statements.
  */
 const QUALIFIER_LOOKAHEAD_MAX_CHARS = 4 * 1024;
+
+/**
+ * How far before the word a comment can start and still hide its qualifier dot.
+ *
+ * Only trivia directly attached to the word can do that — a comment further up
+ * the statement cannot change the token that ends right before the word — so
+ * the gate below looks no further than this. The residual gap is a single
+ * comment longer than this bound sitting between the dot and the word, which is
+ * already outside what {@link QUALIFIER_LOOKAHEAD_MAX_CHARS} handles on the
+ * other side.
+ */
+const QUALIFIER_TRIVIA_MAX_CHARS = 4 * 1024;
 
 function hasLezerSqlGrammar(state: EditorState): boolean {
   const mounted = state.facet(language);
@@ -112,9 +126,101 @@ function isKeywordCaseTrigger(text: string): boolean {
  * `after` starts at the word's end and includes the typed trigger. A dot
  * directly followed by a digit is a decimal literal (`select .5`), not a
  * qualifier, so that case keeps converting.
+ *
+ * SQL comments are whitespace as far as the grammar is concerned, so a block
+ * comment between the dot and the segment (`t.` + comment + `select`) is the
+ * same qualified segment as `t. select` while the lexer still calls the segment
+ * a keyword (verified against sql-formatter's bundled dialects). The raw-text
+ * checks above cannot see the dot behind a comment, and prose such as
+ * `-- see t.col.` can satisfy them without any qualifier, so when the trailing
+ * text holds a comment it is the lexed view — not the regexes — that decides.
  */
-function isQualifierSegment(before: string, after: string): boolean {
+function isQualifierSegment(before: string, after: string, databaseType: DatabaseType | undefined): boolean {
+  const lexed = commentsDecideQualification(before, after, databaseType);
+  if (lexed !== null) return lexed;
   return /\.\s*$/u.test(before) || /^\s*\.(?!\d)/u.test(after);
+}
+
+/**
+ * `#` only starts a comment in the MySQL family; in the other dialects it can
+ * be an identifier character, so it must not be read as a comment there. This
+ * mirrors `tokenizeSqlSemantic`'s own `#` branch — that tokenizer is the single
+ * source of truth; keep the two in step.
+ */
+const HASH_COMMENT_DIALECTS = new Set(["mysql", "doris"]);
+
+const SHARED_COMMENT_MARKER = /\/\*|--/;
+const MYSQL_FAMILY_COMMENT_MARKER = /\/\*|--|#/;
+
+function hasCommentMarker(text: string, dialectId: string): boolean {
+  return (HASH_COMMENT_DIALECTS.has(dialectId) ? MYSQL_FAMILY_COMMENT_MARKER : SHARED_COMMENT_MARKER).test(text);
+}
+
+/**
+ * Whether a comment could sit in the trivia between the word and a qualifier
+ * dot on the given side.
+ *
+ * Only trivia directly attached to the word can do that — a comment further up
+ * the statement cannot change the token that ends right before the word — so
+ * the scan stops at {@link QUALIFIER_TRIVIA_MAX_CHARS}. That bound is what keeps
+ * the common keystroke free; the residual gap is one comment longer than the
+ * bound, which is already outside what {@link QUALIFIER_LOOKAHEAD_MAX_CHARS}
+ * tolerates on the other side.
+ */
+function commentSitsInTrivia(text: string, dialectId: string, side: "before" | "after"): boolean {
+  const trivia = side === "before" ? text.slice(Math.max(0, text.length - QUALIFIER_TRIVIA_MAX_CHARS)) : text.slice(0, QUALIFIER_TRIVIA_MAX_CHARS);
+  // A dot has to be nearby too: without one neither the raw regexes nor the
+  // lexer can report a qualifier, so the pass would be wasted.
+  return trivia.includes(".") && hasCommentMarker(trivia, dialectId);
+}
+
+/**
+ * The comment-aware half of {@link isQualifierSegment}, or `null` when no
+ * comment attaches to the word on either side.
+ *
+ * Comments are whitespace to the SQL grammar but not to the raw-text regexes,
+ * so the text is lexed instead: `tokenizeSqlSemantic` drops comments, and a dot
+ * it does not report as a `punctuation` token is not a qualifier dot either (it
+ * is inside a string, a quoted identifier, a number, or a comment). This is the
+ * same lexer every other lexical decision in the app uses.
+ *
+ * `before` is the statement window, already capped by
+ * KEYWORD_CASE_WINDOW_MAX_CHARS before this guard runs, and `after` is capped by
+ * the qualifier lookahead — both start on a token boundary. Nested block
+ * comments are outside what `tokenizeSqlSemantic` understands (PostgreSQL
+ * allows them); that case keeps the raw-text answer, as it did before.
+ */
+function commentsDecideQualification(before: string, after: string, databaseType: DatabaseType | undefined): boolean | null {
+  const dialectId = resolveSqlDialectId({ databaseType });
+  if (commentSitsInTrivia(before, dialectId, "before")) return lastTokenIsDot(before, dialectId);
+  if (commentSitsInTrivia(after, dialectId, "after")) return startsWithQualifierDot(after.slice(0, QUALIFIER_LOOKAHEAD_MAX_CHARS), dialectId);
+  return null;
+}
+
+/** Tokens with comments removed; whitespace never produces a token. */
+function significantSqlTokens(text: string, dialectId: string): SqlSemanticToken[] {
+  const mysqlLike = HASH_COMMENT_DIALECTS.has(dialectId);
+  return tokenizeSqlSemantic(text, dialectId, {
+    mysqlDashCommentRequiresWhitespace: mysqlLike,
+    mysqlBackslashEscape: mysqlLike,
+  }).filter((token) => token.kind !== "comment");
+}
+
+/** `before` ends with a qualifier dot once its comments are ignored. */
+function lastTokenIsDot(before: string, dialectId: string): boolean {
+  const tokens = significantSqlTokens(before, dialectId);
+  const last = tokens[tokens.length - 1];
+  return last?.kind === "punctuation" && last.text === ".";
+}
+
+/** `after` starts with a qualifier dot once its comments are ignored. */
+function startsWithQualifierDot(after: string, dialectId: string): boolean {
+  const tokens = significantSqlTokens(after, dialectId);
+  const first = tokens[0];
+  if (first?.kind !== "punctuation" || first.text !== ".") return false;
+  // The lexer splits `.5` into "." and "5", but a dot glued to a digit is a
+  // decimal literal, not a qualifier — the same exclusion the regex above makes.
+  return !/\d/.test(after[first.span.end] ?? "");
 }
 
 /**
@@ -245,7 +351,7 @@ export function createQueryEditorKeywordCaseOnTypeFilter(options: QueryEditorKey
     const afterWordTo = Math.min(transaction.newDoc.length, window.to + typed.length, wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
     const beforeWord = state.sliceDoc(window.from, wordFrom);
     const afterWord = transaction.newDoc.sliceString(wordEnd, afterWordTo);
-    if (isQualifierSegment(beforeWord, afterWord)) return transaction;
+    if (isQualifierSegment(beforeWord, afterWord, options.databaseType())) return transaction;
 
     // The formatter's own keyword lists are authoritative. Until their lazy
     // import resolves, the syntax tree answers instead, so the first keyword
@@ -300,10 +406,10 @@ export function deferredKeywordReplacement(state: EditorState, pending: PendingK
   if (window === null) return null;
   const windowText = state.sliceDoc(window.from, pending.wordEnd);
   if (windowText.length > KEYWORD_CASE_WINDOW_MAX_CHARS) return null;
-  // Same guard as the typing path: the document may have gained whitespace
-  // around a qualifier dot since the trigger was captured.
+  // Same guard as the typing path: the document may have gained whitespace or a
+  // comment around a qualifier dot since the trigger was captured.
   const afterWordTo = Math.min(window.to, pending.wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
-  if (isQualifierSegment(state.sliceDoc(window.from, pending.wordFrom), state.sliceDoc(pending.wordEnd, afterWordTo))) return null;
+  if (isQualifierSegment(state.sliceDoc(window.from, pending.wordFrom), state.sliceDoc(pending.wordEnd, afterWordTo), pending.databaseType)) return null;
 
   const replacement = casedKeywordBefore(windowText, pending.dialect, pending.mode);
   return replacement && { from: window.from + replacement.from, to: window.from + replacement.to, insert: replacement.insert };

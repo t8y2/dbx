@@ -148,8 +148,19 @@ describe("typing-time keyword case while the preload is still pending", () => {
     for (const doc of ["t.select ", "t .select ", "t. select ", "t . select ", "db . select ", "t .\n  select "]) {
       expect(deferredKeywordReplacement(EditorState.create({ doc }), pendingFor(doc))).toBeNull();
     }
+    // Comments are whitespace to the grammar too, so a segment behind a
+    // comment-wrapped dot is still qualified.
+    for (const doc of ["t./* c */select ", "t. /* c */ select ", "t. -- c\n  select ", "t. # c\n  select ", "t /* c */ . select "]) {
+      expect(deferredKeywordReplacement(EditorState.create({ doc }), pendingFor(doc))).toBeNull();
+    }
     // A dot after the typed trigger: the space was inserted inside `end.col`.
     expect(deferredKeywordReplacement(EditorState.create({ doc: "end .col" }), pendingFor("end ", "end"))).toBeNull();
+    // …including when a comment sits between the word and its dot.
+    expect(deferredKeywordReplacement(EditorState.create({ doc: "end /*c*/.col" }), pendingFor("end /*c*/.col", "end"))).toBeNull();
+    // A comment elsewhere must not suppress a real conversion.
+    expect(deferredKeywordReplacement(EditorState.create({ doc: "select /* t.col */ a from " }), pendingFor("select /* t.col */ a from "))).toEqual({ from: 0, to: 6, insert: "SELECT" });
+    // Comments do not turn a decimal literal dot into a qualifier.
+    expect(deferredKeywordReplacement(EditorState.create({ doc: "select /* c */ .5" }), pendingFor("select /* c */ .5"))).toEqual({ from: 0, to: 6, insert: "SELECT" });
   });
 
   it("queue applies on resolution and cancelAll drops an in-flight entry", async () => {

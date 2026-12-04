@@ -295,11 +295,7 @@ impl SqlDialectProfile {
         if matches!(db_type, DatabaseType::Db2) {
             // DB2 block comments nest; cursor extraction must skip the complete
             // leading comment before handing the query to the Explain gate.
-            return Self {
-                supports_nested_block_comments: true,
-                supports_db2_routine_blocks: true,
-                ..Self::default()
-            };
+            return Self { supports_nested_block_comments: true, supports_db2_routine_blocks: true, ..Self::default() };
         }
 
         if matches!(db_type, DatabaseType::ClickHouse) {
@@ -4343,7 +4339,11 @@ fn db2_routine_block_closure_index(tokens: &[OraclePlSqlToken]) -> isize {
         }
     }
 
-    if saw_begin { closed_at } else { -1 }
+    if saw_begin {
+        closed_at
+    } else {
+        -1
+    }
 }
 
 /// Whether the buffered DB2 routine has closed its outermost `BEGIN`. Checked at every

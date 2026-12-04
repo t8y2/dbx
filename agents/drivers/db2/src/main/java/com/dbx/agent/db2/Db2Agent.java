@@ -9,9 +9,9 @@ import com.dbx.agent.ForeignKeyInfo;
 import com.dbx.agent.IndexInfo;
 import com.dbx.agent.JdbcExecutor;
 import com.dbx.agent.JdbcIdentifiers;
-import com.dbx.agent.MultiSessionJsonRpcServer;
 import com.dbx.agent.MetadataListConstraints;
 import com.dbx.agent.MetadataSqlSupport;
+import com.dbx.agent.MultiSessionJsonRpcServer;
 import com.dbx.agent.ObjectInfo;
 import com.dbx.agent.ObjectSource;
 import com.dbx.agent.QueryPageOptions;
@@ -19,7 +19,22 @@ import com.dbx.agent.QueryPageResult;
 import com.dbx.agent.QueryResult;
 import com.dbx.agent.TableInfo;
 import com.dbx.agent.TriggerInfo;
+import java.io.ByteArrayInputStream;
+import java.io.OutputStream;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.KeyFactory;
+import java.security.KeyStore;
+import java.security.MessageDigest;
+import java.security.PrivateKey;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.sql.Blob;
 import java.sql.Clob;
 import java.sql.PreparedStatement;
@@ -27,10 +42,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Properties;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 
 public final class Db2Agent extends AbstractJdbcAgent {
     private static final String LARGE_VALUE_BYTES_COLUMN_PREFIX = "__DBX_LARGE_VALUE_BYTES_";
@@ -60,9 +78,54 @@ public final class Db2Agent extends AbstractJdbcAgent {
     }
 
     @Override
+    protected Properties buildConnectionProperties(ConnectParams params) {
+        Properties properties = super.buildConnectionProperties(params);
+        // JCC -4461 (SQLSTATE=42815): a property may not be supplied twice, once in the
+        // JDBC URL and once in the Properties object. url_params and connection_string
+        // both end up inside the URL, so any key they declare must be dropped here.
+        for (String key : properties.stringPropertyNames().toArray(new String[0])) {
+            if (urlDeclaresParam(params, key)) {
+                properties.remove(key);
+            }
+        }
+        applySslProperties(params, properties);
+        return properties;
+    }
+
+    @Override
     protected void afterDisconnect() {
         deferredQuerySessions.clear();
         deferredTableReadSessions.clear();
+    }
+
+    /** Set once per connection; every metadata query below branches on it. */
+    private volatile boolean zosCatalog;
+
+    @Override
+    protected void afterConnect(ConnectParams params, java.sql.Connection connection) throws Exception {
+        super.afterConnect(params, connection);
+        zosCatalog = detectZosCatalog(connection);
+    }
+
+    /**
+     * z/OS reports its release through SYSIBM.SYSDUMMY1 only in the SYSIBM
+     * flavor; probe the catalog instead. `SYSIBM.SYSSCHEMATA` exists on LUW
+     * (as a compatibility view) and not on z/OS, which is the cheapest
+     * discriminator that does not require privileges.
+     */
+    private static boolean detectZosCatalog(java.sql.Connection connection) {
+        try (java.sql.Statement stmt = connection.createStatement()) {
+            stmt.executeQuery("SELECT 1 FROM SYSIBM.SYSSCHEMATA FETCH FIRST 1 ROWS ONLY").close();
+            return false;
+        } catch (SQLException notLuw) {
+            // Fall through: check that the z/OS base table is there before trusting it.
+        }
+        try (java.sql.Statement stmt = connection.createStatement()) {
+            stmt.executeQuery("SELECT NAME FROM SYSIBM.SYSTABLES FETCH FIRST 1 ROWS ONLY").close();
+            return true;
+        } catch (SQLException notZos) {
+            return false;
+        }
     }
 
     @Override
@@ -73,7 +136,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<DatabaseInfo> listDatabases() {
         return unchecked(() -> {
             List<DatabaseInfo> result = new ArrayList<>();
-            String sql = "SELECT CURRENT_SERVER FROM SYSIBM.SYSDUMMY1";
+            // CURRENT SERVER is a special register and needs the space form.
+            // The underscore spelling is accepted on LUW but rejected by z/OS
+            // with SQLCODE -206 / SQLSTATE 42703, which broke database listing
+            // on every z/OS connection until this was fixed.
+            String sql = "SELECT CURRENT SERVER FROM SYSIBM.SYSDUMMY1";
             try (java.sql.Statement stmt = requireConnected().createStatement();
                  ResultSet rs = stmt.executeQuery(sql)) {
                 while (rs.next()) {
@@ -88,7 +155,10 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<String> listSchemas() {
         return unchecked(() -> {
             List<String> result = new ArrayList<>();
-            String sql = "SELECT SCHEMANAME FROM SYSCAT.SCHEMATA ORDER BY SCHEMANAME";
+            // z/OS has no schema object: a schema is just the CREATOR of a table.
+            String sql = zosCatalog
+                ? "SELECT DISTINCT CREATOR FROM SYSIBM.SYSTABLES ORDER BY CREATOR"
+                : "SELECT SCHEMANAME FROM SYSCAT.SCHEMATA ORDER BY SCHEMANAME";
             try (java.sql.Statement stmt = requireConnected().createStatement();
                  ResultSet rs = stmt.executeQuery(sql)) {
                 while (rs.next()) {
@@ -103,6 +173,20 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<TableInfo> listTables(String schema) {
         return unchecked(() -> {
             List<TableInfo> result = new ArrayList<>();
+            if (zosCatalog) {
+                // z/OS keeps the table type in TYPE; remarks live in a separate
+                // table, so they are not fetched here.
+                String zosSql = "SELECT NAME, TYPE FROM SYSIBM.SYSTABLES WHERE CREATOR = ? AND TYPE IN ('T','V','A','M','X') ORDER BY NAME";
+                try (PreparedStatement stmt = requireConnected().prepareStatement(zosSql)) {
+                    stmt.setString(1, schema);
+                    try (ResultSet rs = stmt.executeQuery()) {
+                        while (rs.next()) {
+                            result.add(new TableInfo(rs.getString(1).trim(), zosTableType(rs.getString(2)), null));
+                        }
+                    }
+                }
+                return result;
+            }
             String sql = "SELECT TABNAME, TYPE, REMARKS FROM SYSCAT.TABLES WHERE TABSCHEMA = ? AND TYPE IN ('T','V') ORDER BY TABNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
@@ -130,6 +214,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
         }
         if (!normalized.includesTableLikeTypes()) {
             return List.of();
+        }
+        // The LUW pushdown SQL does not match the z/OS catalog column names,
+        // so filter the full list in Java instead.
+        if (zosCatalog) {
+            return normalized.filterTables(listTables(schema));
         }
         try {
             return queryConstrainedTables(schema, normalized);
@@ -168,7 +257,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
                 result.add(new ObjectInfo(table.getName(), table.getTable_type(), schema, table.getComment(), table.getValid()));
             }
 
-            String sql = "SELECT PROCNAME, 'PROCEDURE' FROM SYSCAT.PROCEDURES WHERE PROCSCHEMA = ? ORDER BY PROCNAME";
+            // SYSROUTINES also holds functions; ROUTINETYPE='P' keeps only
+            // procedures, matching what SYSCAT.PROCEDURES returns on LUW.
+            String sql = zosCatalog
+                ? "SELECT NAME, 'PROCEDURE' FROM SYSIBM.SYSROUTINES WHERE SCHEMA = ? AND ROUTINETYPE = 'P' ORDER BY NAME"
+                : "SELECT PROCNAME, 'PROCEDURE' FROM SYSCAT.PROCEDURES WHERE PROCSCHEMA = ? ORDER BY PROCNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
                 try (ResultSet rs = stmt.executeQuery()) {
@@ -189,6 +282,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
         }
         if (!includesSupportedObjects(normalized)) {
             return List.of();
+        }
+        // Same reason as listTables: the LUW pushdown SQL does not match the
+        // z/OS catalog column names, so filter the full list instead.
+        if (zosCatalog) {
+            return normalized.filterObjects(listObjects(schema));
         }
         try {
             return queryConstrainedObjects(schema, normalized);
@@ -243,15 +341,38 @@ public final class Db2Agent extends AbstractJdbcAgent {
         return unchecked(() -> {
             String normalizedType = objectType == null ? "" : objectType.trim().toUpperCase(Locale.ROOT);
             // View definitions live in SYSCAT.VIEWS; SYSCAT.ROUTINES only covers procedures and functions.
-            String sql = "VIEW".equals(normalizedType)
-                ? "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA = ? AND VIEWNAME = ?"
-                : "SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ?";
+            // z/OS uses SYSIBM.SYSVIEWS and SYSIBM.SYSROUTINES, and they differ from
+            // LUW and from each other:
+            //  - SYSVIEWS keys the schema as CREATOR, SYSROUTINES uses SCHEMA.
+            //  - SYSVIEWS.TEXT is empty on z/OS. The definition is in STATEMENT,
+            //    already formatted as a full CREATE VIEW statement.
+            //  - Only SYSVIEWS splits a long definition over several SEQNO rows;
+            //    SYSROUTINES has no SEQNO column (SQLCODE -208) and stores the
+            //    whole body, which is empty for external procedures.
+            String sql;
+            if (zosCatalog) {
+                sql = "VIEW".equals(normalizedType)
+                    ? "SELECT STATEMENT FROM SYSIBM.SYSVIEWS WHERE CREATOR = ? AND NAME = ? ORDER BY SEQNO"
+                    : "SELECT TEXT FROM SYSIBM.SYSROUTINES WHERE SCHEMA = ? AND NAME = ?";
+            } else {
+                sql = "VIEW".equals(normalizedType)
+                    ? "SELECT TEXT FROM SYSCAT.VIEWS WHERE VIEWSCHEMA = ? AND VIEWNAME = ?"
+                    : "SELECT TEXT FROM SYSCAT.ROUTINES WHERE ROUTINESCHEMA = ? AND ROUTINENAME = ?";
+            }
             String source;
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
                 stmt.setString(2, name);
                 try (ResultSet rs = stmt.executeQuery()) {
-                    source = rs.next() ? coalesce(rs.getString(1)) : "";
+                    if (zosCatalog) {
+                        StringBuilder joined = new StringBuilder();
+                        while (rs.next()) {
+                            joined.append(coalesce(rs.getString(1)));
+                        }
+                        source = joined.toString();
+                    } else {
+                        source = rs.next() ? coalesce(rs.getString(1)) : "";
+                    }
                 }
             }
             return new ObjectSource(name, objectType, schema, source);
@@ -261,6 +382,9 @@ public final class Db2Agent extends AbstractJdbcAgent {
     @Override
     public List<ColumnInfo> getColumns(String schema, String table) {
         return unchecked(() -> {
+            if (zosCatalog) {
+                return zosColumns(schema, table);
+            }
             Set<String> pkColumns = new java.util.HashSet<>();
             String pkSql = """
                 SELECT kc.COLNAME FROM SYSCAT.KEYCOLUSE kc
@@ -314,7 +438,43 @@ public final class Db2Agent extends AbstractJdbcAgent {
         });
     }
 
-    @Override
+    private List<ColumnInfo> zosColumns(String schema, String table) throws SQLException {
+        List<ColumnInfo> result = new ArrayList<>();
+        // KEYSEQ is 0 for non-key columns and >=1 for primary-key members; it is
+        // the only way z/OS exposes the PK flag without a second catalog join.
+        String sql = "SELECT NAME, COLTYPE, LENGTH, SCALE, NULLS, KEYSEQ FROM SYSIBM.SYSCOLUMNS "
+            + "WHERE TBCREATOR = ? AND TBNAME = ? ORDER BY COLNO";
+        try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
+            stmt.setString(1, schema);
+            stmt.setString(2, table);
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(1).trim();
+                    String typeName = trimToEmpty(rs.getString(2)).trim();
+                    int rawLength = rs.getInt(3);
+                    Integer length = rs.wasNull() ? null : rawLength;
+                    int rawScale = rs.getInt(4);
+                    Integer scale = rs.wasNull() ? null : rawScale;
+                    int rawKeySeq = rs.getInt(6);
+                    boolean primaryKey = !rs.wasNull() && rawKeySeq > 0;
+                    result.add(new ColumnInfo(
+                        name,
+                        formatDataType(typeName, length, scale),
+                        "Y".equals(trimToEmpty(rs.getString(5)).trim()),
+                        null,
+                        primaryKey,
+                        null,
+                        null,
+                        NUMERIC_PRECISION_TYPES.contains(typeName) ? length : null,
+                        NUMERIC_SCALE_TYPES.contains(typeName) ? scale : null,
+                        CHARACTER_LENGTH_TYPES.contains(typeName) ? length : null
+                    ));
+                }
+            }
+        }
+        return result;
+    }
+
     public List<IndexInfo> listIndexes(String schema, String table) {
         return unchecked(() -> {
             List<IndexInfo> result = new ArrayList<>();
@@ -348,6 +508,54 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<ForeignKeyInfo> listForeignKeys(String schema, String table) {
         return unchecked(() -> {
             List<ForeignKeyInfo> result = new ArrayList<>();
+            // z/OS describes relationships in SYSIBM.SYSRELS / SYSIBM.SYSFOREIGNKEYS,
+            // one row per column pair. SYSFOREIGNKEYS only stores the referencing
+            // side, so ref_column is left empty here: resolving it would need a
+            // second lookup into the referenced table's primary-key index.
+            if (zosCatalog) {
+                // SYSRELS names the owning schema CREATOR on z/OS; TBCREATOR is
+                // the DB2 LUW spelling and fails there with SQLCODE -206.
+                String relSql = "SELECT RELNAME, REFTBNAME, REFTBCREATOR FROM SYSIBM.SYSRELS "
+                    + "WHERE CREATOR = ? AND TBNAME = ? ORDER BY RELNAME";
+                String fkSql = "SELECT COLNAME FROM SYSIBM.SYSFOREIGNKEYS "
+                    + "WHERE RELNAME = ? AND CREATOR = ? AND TBNAME = ? ORDER BY COLSEQ";
+                try (PreparedStatement relStmt = requireConnected().prepareStatement(relSql)) {
+                    relStmt.setString(1, schema);
+                    relStmt.setString(2, table);
+                    List<Object[]> relationships = new ArrayList<>();
+                    try (ResultSet rs = relStmt.executeQuery()) {
+                        while (rs.next()) {
+                            relationships.add(new Object[] {
+                                rs.getString(1).trim(), rs.getString(2).trim(), rs.getString(3).trim()
+                            });
+                        }
+                    }
+                    try (PreparedStatement fkStmt = requireConnected().prepareStatement(fkSql)) {
+                        for (Object[] rel : relationships) {
+                            String relName = (String) rel[0];
+                            String refTable = (String) rel[1];
+                            fkStmt.setString(1, relName);
+                            fkStmt.setString(2, schema);
+                            // RELNAME is only unique per table on z/OS: system-generated
+                            // names such as IDENT are reused across dozens of tables in
+                            // one schema. Without TBNAME the columns of every same-named
+                            // relationship leak into this table's result.
+                            fkStmt.setString(3, table);
+                            try (ResultSet rs = fkStmt.executeQuery()) {
+                                while (rs.next()) {
+                                    result.add(new ForeignKeyInfo(
+                                        relName,
+                                        trimToEmpty(rs.getString(1)).trim(),
+                                        refTable,
+                                        ""
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+                return result;
+            }
             String sql = "SELECT CONSTNAME, FK_COLNAMES, REFTABNAME, PK_COLNAMES FROM SYSCAT.REFERENCES WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY CONSTNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
@@ -377,7 +585,11 @@ public final class Db2Agent extends AbstractJdbcAgent {
     public List<TriggerInfo> listTriggers(String schema, String table) {
         return unchecked(() -> {
             List<TriggerInfo> result = new ArrayList<>();
-            String sql = "SELECT TRIGNAME, TRIGEVENT, TRIGTIME FROM SYSCAT.TRIGGERS WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY TRIGNAME";
+            // SYSIBM.SYSTRIGGERS uses TBOWNER for the table schema on z/OS;
+            // TBCREATOR raises SQLCODE -206 there.
+            String sql = zosCatalog
+                ? "SELECT NAME, TRIGEVENT, TRIGTIME FROM SYSIBM.SYSTRIGGERS WHERE TBOWNER = ? AND TBNAME = ? ORDER BY NAME"
+                : "SELECT TRIGNAME, TRIGEVENT, TRIGTIME FROM SYSCAT.TRIGGERS WHERE TABSCHEMA = ? AND TABNAME = ? ORDER BY TRIGNAME";
             try (PreparedStatement stmt = requireConnected().prepareStatement(sql)) {
                 stmt.setString(1, schema);
                 stmt.setString(2, table);
@@ -745,6 +957,30 @@ public final class Db2Agent extends AbstractJdbcAgent {
         return value == null ? null : value.trim();
     }
 
+    /**
+     * z/OS SYSIBM.SYSTABLES.TYPE codes that DBX surfaces.
+     *
+     * <p>`A` is an alias and `M` is a materialized query table; conflating them
+     * hid every MQT behind the alias label. Both are kept, but reported as what
+     * they are so the UI can treat an MQT like the materialized view it is.
+     */
+    private static String zosTableType(String value) {
+        String zosType = value == null ? "" : value.trim();
+        return switch (zosType) {
+            case "T" -> "TABLE";
+            case "V" -> "VIEW";
+            case "A" -> "ALIAS";
+            case "M" -> "MATERIALIZED VIEW";
+            case "X" -> "AUXILIARY TABLE";
+            default -> zosType;
+        };
+    }
+
+    private static String trimToNull(String value) {
+        String trimmed = value == null ? null : value.trim();
+        return trimmed == null || trimmed.isEmpty() ? null : trimmed;
+    }
+
     private static String trimToEmpty(String value) {
         return value == null ? "" : value.trim();
     }
@@ -752,6 +988,300 @@ public final class Db2Agent extends AbstractJdbcAgent {
     private static String coalesce(String value) {
         return value == null ? "" : value;
     }
+
+    // ==================== SSL ====================
+
+    private static final String SSL_STORE_DIR = "dbx-db2-ssl";
+
+    /**
+     * JCC 11.5 only accepts JKS or PKCS12 stores and cannot read PEM directly.
+     * The PEM certificate and key from the form are written to a temporary
+     * PKCS12 store and its path is passed as a connection property. Properties
+     * the user already declared in the extra URL parameters always win.
+     */
+    private static void applySslProperties(ConnectParams params, Properties properties) {
+        if (!params.isSsl()) {
+            return;
+        }
+        if (!urlDeclaresParam(params, "sslConnection")) {
+            properties.setProperty("sslConnection", "true");
+        }
+
+        String caPath = trimToNull(params.getCa_cert_path());
+        if (caPath != null && !urlDeclaresParam(params, "sslTrustStoreLocation")) {
+            StoreFile trust = materializeStore(caPath, null, "trust");
+            properties.setProperty("sslTrustStoreLocation", trust.location());
+            properties.setProperty("sslTrustStorePassword", trust.password());
+            properties.setProperty("sslTrustStoreType", trust.type());
+        }
+
+        String certPath = trimToNull(params.getClient_cert_path());
+        String keyPath = trimToNull(params.getClient_key_path());
+        if ((certPath == null) != (keyPath == null)) {
+            throw new IllegalArgumentException("Client certificate and key must be provided together");
+        }
+        if (certPath != null && !urlDeclaresParam(params, "sslKeyStoreLocation")) {
+            StoreFile key = materializeStore(certPath, keyPath, "key");
+            properties.setProperty("sslKeyStoreLocation", key.location());
+            properties.setProperty("sslKeyStorePassword", key.password());
+            properties.setProperty("sslKeyStoreType", key.type());
+        }
+    }
+
+    /**
+     * Whether the URL already declares a connection property. url_params is
+     * appended by {@link #buildUrl}, and connection_string is a complete URL,
+     * so both must be checked. Otherwise the same property appears in the URL
+     * and in the Properties object, which JCC rejects with -4461 / SQLSTATE=42815.
+     */
+    private static boolean urlDeclaresParam(ConnectParams params, String key) {
+        return declaresInParams(params.getUrl_params(), key)
+            || declaresInParams(params.getConnection_string(), key);
+    }
+
+    private static boolean declaresInParams(String raw, String key) {
+        if (raw == null || raw.isBlank()) {
+            return false;
+        }
+        for (String part : raw.split("[;&?]")) {
+            int equals = part.indexOf('=');
+            String name = (equals < 0 ? part : part.substring(0, equals)).trim();
+            // connection_string looks like jdbc:db2://host:50001/SAMPLE:user=xxx,
+            // so the key still carries the URL prefix. Only the part after the
+            // last ':' is the real property name.
+            int colon = name.lastIndexOf(':');
+            if (colon >= 0) {
+                name = name.substring(colon + 1).trim();
+            }
+            if (name.equalsIgnoreCase(key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static StoreFile materializeStore(String primaryPath, String keyPath, String role) {
+        Path primary = Paths.get(primaryPath);
+        byte[] primaryBytes = readBytes(primary, role);
+
+        if (keyPath == null && !looksLikePem(primaryBytes)) {
+            throw new IllegalArgumentException(
+                role + " store " + primaryPath + " is not PEM; put sslTrustStoreLocation / "
+                    + "sslTrustStorePassword / sslTrustStoreType into the extra URL parameters "
+                    + "to use a JKS or PKCS12 file directly");
+        }
+
+        try {
+            byte[] keyBytes = keyPath == null ? null : readBytes(Paths.get(keyPath), role);
+            KeyStore store = KeyStore.getInstance("PKCS12");
+            store.load(null, null);
+
+            // The password must be a pure function of the store contents.
+            // An earlier version used a fresh UUID per call while the .p12 was
+            // cached by content hash, so a cache hit returned the *new* password
+            // for a file encrypted with the *old* one. JCC then failed with
+            // -4461 on every second connection or reconnect with the same PEM.
+            String digest = sha256(primaryBytes) + (keyBytes == null ? "" : "-" + sha256(keyBytes));
+            String password = derivedStorePassword(digest);
+            char[] secret = password.toCharArray();
+
+            if (keyBytes == null) {
+                List<Certificate> trustChain = readCertificates(primaryBytes);
+                if (trustChain.isEmpty()) {
+                    // An empty trust store would still be written and handed to
+                    // JCC, and the handshake would then fail with an unrelated
+                    // "certificate not trusted" error instead of pointing at the
+                    // file the user actually picked.
+                    throw new IllegalArgumentException(role + " file " + primaryPath + " contains no certificate");
+                }
+                int index = 0;
+                for (Certificate cert : trustChain) {
+                    store.setCertificateEntry("ca-" + index++, cert);
+                }
+            } else {
+                // A client certificate PEM usually carries the leaf plus the
+                // issuing chain. generateCertificate() would silently drop
+                // everything after the first block and the handshake then fails
+                // on servers that do not have the intermediate installed.
+                List<Certificate> chain = readCertificates(primaryBytes);
+                if (chain.isEmpty()) {
+                    throw new IllegalArgumentException(role + " file " + primaryPath + " contains no certificate");
+                }
+                store.setKeyEntry("client", readPrivateKey(keyBytes), secret, chain.toArray(new Certificate[0]));
+            }
+
+            Path target = storeDirectory().resolve(role + "-" + digest + ".p12");
+            Path tmp = Files.createTempFile(storeDirectory(), role + "-", ".tmp");
+            try (OutputStream out = Files.newOutputStream(tmp)) {
+                store.store(out, secret);
+            }
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            return new StoreFile(target.toAbsolutePath().toString(), password, "PKCS12");
+        } catch (IllegalArgumentException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalArgumentException(
+                "Failed to build " + role + " store from " + primaryPath + ": " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Passphrase for the generated PKCS12 store, derived from the store's own
+     * content hash. Same inputs always produce the same password, which is what
+     * makes the on-disk cache safe to reuse.
+     *
+     * <p>This is not a secret: the .p12 lives in a private temp directory and
+     * anyone who can read it can read the source PEM too. Its only job is to
+     * satisfy JCC's integrity check without ever drifting out of sync with the
+     * cached file.
+     */
+    private static String derivedStorePassword(String digest) throws Exception {
+        byte[] seed = MessageDigest.getInstance("SHA-256")
+            .digest(("dbx-db2-ssl-store:" + digest).getBytes(StandardCharsets.UTF_8));
+        return HexFormat.of().formatHex(seed).substring(0, 32);
+    }
+
+    /**
+     * Parse every {@code -----BEGIN CERTIFICATE-----} block in a PEM.
+     *
+     * <p>Deliberately does not use {@code generateCertificates()} on the whole
+     * byte array: when the same file also holds a private key block, that call
+     * reports the key block as a parse error on some JDKs, and it gives no
+     * ordering guarantee for chain assembly. Splitting on the armour first keeps
+     * one bad block from discarding the rest of the chain.
+     */
+    private static List<Certificate> readCertificates(byte[] pem) throws Exception {
+        CertificateFactory factory = CertificateFactory.getInstance("X.509");
+        String text = new String(pem, StandardCharsets.ISO_8859_1);
+        List<Certificate> certificates = new ArrayList<>();
+        int cursor = 0;
+        while (true) {
+            int begin = text.indexOf("-----BEGIN CERTIFICATE-----", cursor);
+            if (begin < 0) {
+                break;
+            }
+            int end = text.indexOf("-----END CERTIFICATE-----", begin);
+            if (end < 0) {
+                throw new IllegalArgumentException("Unterminated PEM certificate block");
+            }
+            end += "-----END CERTIFICATE-----".length();
+            String block = text.substring(begin, end);
+            certificates.add(factory.generateCertificate(new ByteArrayInputStream(block.getBytes(StandardCharsets.ISO_8859_1))));
+            cursor = end;
+        }
+        return certificates;
+    }
+
+    private static Path storeDirectory() throws Exception {
+        Path dir = Paths.get(System.getProperty("java.io.tmpdir"), SSL_STORE_DIR);
+        Files.createDirectories(dir);
+        // The store holds a private key when a client key is supplied, so keep
+        // it owner-only. On Windows this throws UnsupportedOperationException;
+        // the temp dir there is already per-user and ACL-protected.
+        try {
+            Files.setPosixFilePermissions(dir, PosixFilePermissions.fromString("rwx------"));
+        } catch (UnsupportedOperationException ignored) {
+            // Windows / non-POSIX filesystem.
+        }
+        return dir;
+    }
+
+    private static byte[] readBytes(Path path, String role) {
+        try {
+            return Files.readAllBytes(path);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("Cannot read " + role + " file " + path + ": " + e.getMessage(), e);
+        }
+    }
+
+    private static boolean looksLikePem(byte[] bytes) {
+        return new String(bytes, StandardCharsets.ISO_8859_1).contains("-----BEGIN");
+    }
+
+    private static PrivateKey readPrivateKey(byte[] bytes) throws Exception {
+        String pem = new String(bytes, StandardCharsets.ISO_8859_1);
+        if (pem.contains("BEGIN RSA PRIVATE KEY")) {
+            return KeyFactory.getInstance("RSA")
+                .generatePrivate(new PKCS8EncodedKeySpec(wrapPkcs1Rsa(pemBody(pem, "RSA PRIVATE KEY"))));
+        }
+        if (pem.contains("BEGIN PRIVATE KEY")) {
+            PKCS8EncodedKeySpec spec = new PKCS8EncodedKeySpec(pemBody(pem, "PRIVATE KEY"));
+            try {
+                return KeyFactory.getInstance("RSA").generatePrivate(spec);
+            } catch (Exception rsaFailure) {
+                return KeyFactory.getInstance("EC").generatePrivate(spec);
+            }
+        }
+        if (pem.contains("BEGIN EC PRIVATE KEY")) {
+            throw new IllegalArgumentException(
+                "EC PRIVATE KEY (SEC1) is not supported; convert it first: "
+                    + "openssl pkcs8 -topk8 -nocrypt -in key.pem -out key-pkcs8.pem");
+        }
+        throw new IllegalArgumentException("Unsupported private key format; expected PEM PKCS#8 or PKCS#1");
+    }
+
+    private static byte[] pemBody(String pem, String label) {
+        String begin = "-----BEGIN " + label + "-----";
+        String end = "-----END " + label + "-----";
+        int from = pem.indexOf(begin);
+        if (from < 0) {
+            throw new IllegalArgumentException("Malformed PEM block: " + label);
+        }
+        int to = pem.indexOf(end, from + begin.length());
+        if (to < 0) {
+            throw new IllegalArgumentException("Malformed PEM block: " + label);
+        }
+        String base64 = pem.substring(from + begin.length(), to).replaceAll("\\s", "");
+        return Base64.getDecoder().decode(base64);
+    }
+
+    /** PKCS#1 -> PKCS#8: SEQUENCE { INTEGER 0, SEQUENCE { OID rsaEncryption, NULL }, OCTET STRING } */
+    private static byte[] wrapPkcs1Rsa(byte[] pkcs1) {
+        byte[] version = {(byte) 0x02, (byte) 0x01, (byte) 0x00};
+        byte[] algorithm = {(byte) 0x30, (byte) 0x0d,
+            (byte) 0x06, (byte) 0x09, 0x2a, (byte) 0x86, 0x48, (byte) 0x86,
+            (byte) 0xf7, 0x0d, 0x01, 0x01, 0x01, (byte) 0x05, (byte) 0x00};
+        return derTag((byte) 0x30, concat(version, algorithm, derTag((byte) 0x04, pkcs1)));
+    }
+
+    private static byte[] derTag(byte tag, byte[] content) {
+        int length = content.length;
+        byte[] header;
+        if (length < 0x80) {
+            header = new byte[] {tag, (byte) length};
+        } else if (length <= 0xFF) {
+            header = new byte[] {tag, (byte) 0x81, (byte) length};
+        } else if (length <= 0xFFFF) {
+            header = new byte[] {tag, (byte) 0x82, (byte) (length >> 8), (byte) length};
+        } else {
+            header = new byte[] {tag, (byte) 0x83, (byte) (length >> 16), (byte) (length >> 8), (byte) length};
+        }
+        return concat(header, content);
+    }
+
+    private static byte[] concat(byte[]... parts) {
+        int total = 0;
+        for (byte[] part : parts) {
+            total += part.length;
+        }
+        byte[] result = new byte[total];
+        int offset = 0;
+        for (byte[] part : parts) {
+            System.arraycopy(part, 0, result, offset, part.length);
+            offset += part.length;
+        }
+        return result;
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (Exception e) {
+            throw new IllegalStateException("SHA-256 unavailable", e);
+        }
+    }
+
+    private record StoreFile(String location, String password, String type) {}
 
     public static void main(String[] args) {
         new MultiSessionJsonRpcServer(Db2Agent::new).run();

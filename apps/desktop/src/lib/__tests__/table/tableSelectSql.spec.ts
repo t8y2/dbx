@@ -417,6 +417,23 @@ describe("quoteTableIdentifier", () => {
     expect(quoteTableIdentifier("sqlserver", "orders")).toBe("[orders]");
   });
 
+  it("keeps HighGo lowercase bare names unquoted but quotes reserved words (Oracle-compat folding)", () => {
+    // Unquoted lowercase resolves as lowercase; quoted identifiers fold to
+    // uppercase in Oracle-compat mode, so simple lowercase names go bare.
+    expect(quoteTableIdentifier("highgo", "orders")).toBe("orders");
+    expect(quoteTableIdentifier("highgo", "order_detail")).toBe("order_detail");
+    expect(quoteTableIdentifier("highgo", "_tmp$1")).toBe("_tmp$1");
+    // Mixed case / special characters keep quotes (the only case-preserving form).
+    expect(quoteTableIdentifier("highgo", "Orders")).toBe('"Orders"');
+    expect(quoteTableIdentifier("highgo", "order detail")).toBe('"order detail"');
+    // Lowercase PostgreSQL reserved words must stay quoted — mirrors the Rust
+    // is_postgres_reserved_identifier gate in identifiers.rs.
+    expect(quoteTableIdentifier("highgo", "order")).toBe('"order"');
+    expect(quoteTableIdentifier("highgo", "select")).toBe('"select"');
+    expect(quoteTableIdentifier("highgo", "user")).toBe('"user"');
+    expect(quoteTableIdentifier("highgo", "from")).toBe('"from"');
+  });
+
   it("uses the connection-reported quote for Kingbase table-data identifiers", () => {
     expect(quoteTableDataIdentifier("kingbase", "order", "`")).toBe("`order`");
     expect(quoteTableDataIdentifier("kingbase", "MixedCase", '"')).toBe('"MixedCase"');

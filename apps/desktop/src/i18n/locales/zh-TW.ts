@@ -1987,6 +1987,8 @@ export default withEnglishFallback({
     mqBootstrapServersPlaceholder: "127.0.0.1:9092",
     mqKafkaConnectionSource: "連線來源",
     mqKafkaConnectionSourceBootstrap: "Bootstrap Servers",
+    mqKafkaUseBootstrapForBrokers: "使用 Bootstrap 位址連線 Broker",
+    mqKafkaUseBootstrapForBrokersHint: "適用於透過連接埠轉送或 NAT 存取的單 Broker 叢集。請填寫一個直接對應此 Broker 的 Bootstrap 位址。",
     mqKafkaConnectionSourceZooKeeper: "ZooKeeper（Kafka 1.x）",
     mqKafkaZooKeeperServers: "ZooKeeper Servers",
     mqKafkaZooKeeperServersPlaceholder: "zk1:2181,zk2:2181/kafka",

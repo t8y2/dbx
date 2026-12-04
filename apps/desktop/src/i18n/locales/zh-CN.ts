@@ -2027,6 +2027,8 @@ export default withEnglishFallback({
     mqBootstrapServersPlaceholder: "127.0.0.1:9092",
     mqKafkaConnectionSource: "连接来源",
     mqKafkaConnectionSourceBootstrap: "Bootstrap Servers",
+    mqKafkaUseBootstrapForBrokers: "使用 Bootstrap 地址连接 Broker",
+    mqKafkaUseBootstrapForBrokersHint: "适用于通过端口映射或 NAT 访问的单 Broker 集群。请填写一个直接映射到该 Broker 的 Bootstrap 地址。",
     mqKafkaConnectionSourceZooKeeper: "ZooKeeper（Kafka 1.x）",
     mqKafkaZooKeeperServers: "ZooKeeper Servers",
     mqKafkaZooKeeperServersPlaceholder: "zk1:2181,zk2:2181/kafka",

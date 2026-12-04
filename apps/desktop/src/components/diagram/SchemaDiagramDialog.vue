@@ -822,7 +822,8 @@ function handleCreateDraftTable(payload: { name: string; layerId: string | null;
   const draft = createDraftTable(payload.name, { withDefaultId: payload.withDefaultId, databaseType: selectedConnection.value?.db_type });
   draft.schema = selectedSchemas.value[0] || schema.value || undefined;
   tables.value = [...tables.value, draft];
-  const targetLayerId = payload.layerId || layerStore.activeLayerId;
+  // `null` is an explicit choice to leave the table unassigned to any layer.
+  const targetLayerId = payload.layerId;
   const targetLayer = targetLayerId ? layerStore.layers.find((l) => l.id === targetLayerId) : undefined;
 
   let x: number;
@@ -860,6 +861,27 @@ function handleCreateDraftTable(payload: { name: string; layerId: string | null;
   persistDraftAndLayers();
   syncVueFlowNodes();
   openInspectorForTable(draftKey);
+  void focusDiagramTable(draftKey, draft.name);
+}
+
+async function focusDiagramTable(tableId: string, tableName: string) {
+  await nextTick();
+
+  if (diagramMode.value === "table") {
+    void fitView({ nodes: [tableId], padding: 0.3, duration: 200, minZoom: 0.05, maxZoom: 2 });
+    return;
+  }
+
+  const viewport = engineeringViewportRef.value;
+  const entity = engineeringDiagram.value.entities.find((item) => item.name === tableName);
+  if (!viewport || !entity) return;
+
+  viewport.scrollTo({
+    left: Math.max(0, entity.x + entity.width / 2 - viewport.clientWidth / 2),
+    top: Math.max(0, entity.y + entity.height / 2 - viewport.clientHeight / 2),
+    behavior: "smooth",
+  });
+  scheduleEngineeringViewportSync();
 }
 
 function openCreateTableForLayer(layerId: string) {

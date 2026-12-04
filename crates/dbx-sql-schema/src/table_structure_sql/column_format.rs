@@ -66,7 +66,11 @@ pub(super) fn column_definition(
     if let Some(generated_clause) = mysql_generated_clause.as_ref() {
         parts.push(generated_clause.clone());
     }
-    if !column.is_nullable && !is_oracle_like(dialect) && dialect != StructureDialect::ClickHouse && !firebird {
+    if !column.is_nullable
+        && !is_oracle_like(dialect)
+        && !matches!(dialect, StructureDialect::ClickHouse | StructureDialect::Sundb)
+        && !firebird
+    {
         parts.push("NOT NULL".to_string());
     } else if column.is_nullable
         && dialect == StructureDialect::Mysql
@@ -93,7 +97,7 @@ pub(super) fn column_definition(
     }
     // Firebird's column grammar is `col type [DEFAULT expr] [NOT NULL]`; emitting
     // NOT NULL first produced `NOT NULL DEFAULT ...` and failed to recreate the table.
-    if firebird && !column.is_nullable {
+    if (firebird || dialect == StructureDialect::Sundb) && !column.is_nullable {
         parts.push("NOT NULL".to_string());
     }
     if mysql_generated_clause.is_none() {
@@ -283,7 +287,7 @@ pub(super) fn column_extra_clause(dialect: StructureDialect, column: &EditableSt
                 Some(clauses.join(" "))
             }
         }
-        StructureDialect::Postgres | StructureDialect::H2 => {
+        StructureDialect::Postgres | StructureDialect::H2 | StructureDialect::Sundb => {
             if let Some(identity) = &extra.identity {
                 let generation = identity.generation.as_deref().unwrap_or("BY DEFAULT");
                 let mut clause = format!("GENERATED {generation} AS IDENTITY");

@@ -6456,6 +6456,11 @@ const saveToolbarCapability = computed<DataGridToolbarSaveCapability>(() => ({
   shortcutLabel: saveShortcutLabel.value,
   onTrigger: onToolbarCommit,
 }));
+const BULK_SAVE_PROGRESS_MIN_ROWS = 1000;
+const bulkSaveStatus = computed(() => {
+  if (!isSaving.value || pendingChangeCount.value < BULK_SAVE_PROGRESS_MIN_ROWS) return "";
+  return t("grid.savingBulkChanges", { count: pendingChangeCount.value.toLocaleString() });
+});
 const rollbackToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: t(saveActionMode.value.secondaryActionKey),
   visible: saveToolbarState.value.showActions,
@@ -7683,6 +7688,10 @@ const selectionSummarySumText = computed(() => {
 const selectionSummaryAverageText = computed(() => {
   if (isSelectingCells.value) return "…";
   return formatSelectionAverage(selectionSummary.value?.average);
+});
+const selectionSummaryMedianText = computed(() => {
+  if (isSelectingCells.value) return "…";
+  return formatSelectionAverage(selectionSummary.value?.median);
 });
 const selectionSummaryMinText = computed(() => {
   if (isSelectingCells.value) return "…";
@@ -8950,10 +8959,14 @@ async function applyTypedWhereFilter() {
   beginStructuredFilterApply();
   if (!typedWhereDraft.value && appliedStructuredWhereInput.value) return applyWhereFilter();
   typedWhereDraft.value = undefined;
-  if (rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true)) {
-    appliedStructuredRules.value = cloneDataGridStructuredFilterRules(structuredFilterRules.value);
-    appliedStructuredWhereInput.value = "";
-  } else if (filterBuilder.importedWhereInput.value !== undefined) {
+  const importedWhere = rulesRepresentCurrentWhere() || filterBuilder.importTypedWhere(true);
+  // The committed WHERE fully replaces the executed filter. When it cannot be
+  // imported as rules, a previously applied structured WHERE is dropped from
+  // execution too, so its rules must not stay active in the editor (#15694).
+  const hadAppliedStructuredWhere = Boolean(appliedStructuredWhereInput.value);
+  appliedStructuredWhereInput.value = "";
+  appliedStructuredRules.value = importedWhere ? cloneDataGridStructuredFilterRules(structuredFilterRules.value) : undefined;
+  if (!importedWhere && (hadAppliedStructuredWhere || filterBuilder.importedWhereInput.value !== undefined)) {
     filterBuilder.importedWhereInput.value = undefined;
     resetStructuredFilters();
   }
@@ -10320,6 +10333,7 @@ const exportProgressState = ref({
   rowsExported: 0,
   totalRows: null as number | null,
   status: "",
+  runningMessage: undefined as string | undefined,
   errorMessage: null as string | null,
   filePath: null as string | null,
   startedAt: undefined as number | undefined,
@@ -10975,6 +10989,7 @@ const exportWarning = computed(() => {
   const partial = props.result.truncated === true || props.result.has_more === true || props.result.page_has_more === true || (props.pageOffset ?? 0) > 0 || props.result.rows.length > count || (typeof total === "number" && total > count);
   return partial ? t("grid.incompleteExportWarning", { count }) : "";
 });
+const exportAllResultsHint = computed(() => (props.context === "results" && !hasCompleteLocalResult.value && (Boolean(props.queryResultExportRequest) || Boolean(props.fullExportResult)) ? t("grid.exportAllResultsRequeryHint") : ""));
 const loadAllToolbarState = computed(() => ({
   visible: props.paginationEnabled && props.loadAllRowsEnabled,
   disabled: gridPaginationBusy.value || infiniteScrollLoading.value || props.result.rows.length === 0,
@@ -12780,12 +12795,7 @@ async function handleGridActionKeydown(event: KeyboardEvent) {
     await onToolbarRefresh();
     return;
   }
-  if (
-    targetAllowsNativeClipboard ||
-    (event.target instanceof Element &&
-      Boolean(event.target.closest("[data-grid-filter-workbench], [data-grid-text-filter-workbench]")))
-  )
-    return;
+  if (targetAllowsNativeClipboard || (event.target instanceof Element && Boolean(event.target.closest("[data-grid-filter-workbench], [data-grid-text-filter-workbench]")))) return;
   if (target === gridRef.value && props.context === "table-data" && !editingCell.value && !isTransposeMode.value) {
     const shortcuts = settingsStore.editorSettings.shortcuts;
     const direction = matchesShortcut(event, shortcuts.selectNextGridColumn) ? 1 : matchesShortcut(event, shortcuts.selectPreviousGridColumn) ? -1 : 0;
@@ -15700,6 +15710,7 @@ defineExpose({
   copyActiveResult,
   exportMenuItems,
   exportWarning,
+  exportAllResultsHint,
   selectExportMenuItem,
   loadAllToolbarState,
   loadAllRowsAndGoToLast,
@@ -16514,6 +16525,12 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
     @focusout="onGridFocusOut"
   >
     <p v-if="compatibilityReadOnly" class="shrink-0 border-b px-3 py-1 text-xs text-muted-foreground" :title="t('connection.mysqlDataCharsetReadOnly')">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
+    <div v-if="bulkSaveStatus" class="flex shrink-0 items-center gap-3 border-b bg-muted/20 px-3 py-1.5 text-xs">
+      <span role="status">{{ bulkSaveStatus }}</span>
+      <div role="progressbar" :aria-label="bulkSaveStatus" class="h-1.5 min-w-12 max-w-44 flex-1 overflow-hidden rounded-full bg-muted">
+        <div class="data-grid-bulk-save-bar h-full w-2/5 rounded-full bg-primary" />
+      </div>
+    </div>
     <CustomContextMenu :items="currentGridContextMenuItems" @open="onGridContextMenuOpen" @close="onGridContextMenuClose" v-slot="{ onContextMenu }">
       <div v-if="hasData || canShowWhereSearch" class="flex-1 flex flex-col overflow-hidden" @contextmenu="onContextMenu">
         <!-- Search bar -->
@@ -16755,6 +16772,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
           :has-local-column-filters="hasLocalColumnFilters"
@@ -16794,6 +16812,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
           :rules="structuredFilterRules"
           :columns="filterBuilderColumnOptions"
           :filtered-columns="filteredFilterBuilderColumnOptions"
+          :comment-by-column="columnCommentMap"
           :mode-options="filterModeOptions"
           :column-search="filterBuilderColumnSearch"
           :has-local-column-filters="hasLocalColumnFilters"
@@ -18718,6 +18737,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :selection-summary="selectionSummary"
         :selection-summary-sum-text="selectionSummarySumText"
         :selection-summary-average-text="selectionSummaryAverageText"
+        :selection-summary-median-text="selectionSummaryMedianText"
         :selection-summary-min-text="selectionSummaryMinText"
         :selection-summary-max-text="selectionSummaryMaxText"
         :selection-summary-count="selectionSummary?.numericCount ?? 0"
@@ -18737,6 +18757,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
         :page-size-menu-items="pageSizeMenuItems"
         :export-menu-items="exportMenuItems"
         :export-warning="exportWarning"
+        :export-all-results-hint="exportAllResultsHint"
         :current-page="currentPage"
         :max-page="maximumPage"
         :can-go-next-page="canGoNextPage"
@@ -19105,6 +19126,21 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
 </template>
 
 <style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .data-grid-bulk-save-bar {
+    animation: data-grid-bulk-save-slide 1.15s ease-in-out infinite;
+  }
+}
+
+@keyframes data-grid-bulk-save-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
+}
+
 @reference "../../styles/globals.css";
 
 [data-grid-root] {

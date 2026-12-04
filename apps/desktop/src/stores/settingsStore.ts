@@ -631,6 +631,31 @@ export const AI_PROVIDER_PARTNER_PRESETS: readonly AiPartnerProviderPreset[] = [
   },
 ];
 
+/**
+ * Extra picker entries that reuse a built-in provider with a different endpoint,
+ * so the backend keeps treating them as that provider. `internationalEndpoint`
+ * is the endpoint used when the UI locale is not zh-CN.
+ */
+export interface AiVariantProviderPreset extends AiBuiltinProviderPreset {
+  internationalEndpoint: string;
+}
+
+export const AI_PROVIDER_VARIANT_PRESETS: readonly AiVariantProviderPreset[] = [
+  {
+    id: "zhipu-coding-plan",
+    label: "Zhipu Coding Plan",
+    iconSlug: "zhipu",
+    group: "builtin",
+    provider: "zhipu",
+    endpoint: "https://open.bigmodel.cn/api/coding/paas/v4",
+    internationalEndpoint: "https://api.z.ai/api/coding/paas/v4",
+    model: "glm-5.3",
+    apiStyle: "completions",
+    authMethod: "bearer",
+    requiresApiKey: true,
+  },
+];
+
 function normalizeAiProviderEndpoint(endpoint: string): string {
   return endpoint.trim().replace(/\/+$/, "").toLowerCase();
 }
@@ -638,16 +663,20 @@ function normalizeAiProviderEndpoint(endpoint: string): string {
 export function getAiProviderPreset(provider: AiProvider, endpoint = ""): AiProviderPreset | AiPartnerProviderPreset {
   const normalizedEndpoint = normalizeAiProviderEndpoint(endpoint);
   const partnerPreset = AI_PROVIDER_PARTNER_PRESETS.find((preset) => preset.provider === provider && normalizeAiProviderEndpoint(preset.endpoint) === normalizedEndpoint);
-  return partnerPreset ?? AI_PROVIDER_PRESETS[provider];
+  const variantPreset = AI_PROVIDER_VARIANT_PRESETS.find((preset) => preset.provider === provider && [preset.endpoint, preset.internationalEndpoint].some((candidate) => normalizeAiProviderEndpoint(candidate) === normalizedEndpoint));
+  return partnerPreset ?? variantPreset ?? AI_PROVIDER_PRESETS[provider];
 }
 
 export function getAiProviderPresetOption(id: string): AiProviderPreset | AiBuiltinProviderPreset | AiPartnerProviderPreset {
-  return id === CC_SWITCH_PROVIDER_ID ? CC_SWITCH_PROVIDER_PRESET : (AI_PROVIDER_PARTNER_PRESETS.find((preset) => preset.id === id) ?? AI_PROVIDER_PRESETS[id as AiProvider] ?? AI_PROVIDER_PRESETS.custom);
+  return id === CC_SWITCH_PROVIDER_ID ? CC_SWITCH_PROVIDER_PRESET : (AI_PROVIDER_PARTNER_PRESETS.find((preset) => preset.id === id) ?? AI_PROVIDER_VARIANT_PRESETS.find((preset) => preset.id === id) ?? AI_PROVIDER_PRESETS[id as AiProvider] ?? AI_PROVIDER_PRESETS.custom);
 }
 
-export function getAiProviderPresetDefaultEndpoint(preset: AiProviderPreset | AiBuiltinProviderPreset | AiPartnerProviderPreset, locale: string): string {
+export function getAiProviderPresetDefaultEndpoint(preset: AiProviderPreset | AiBuiltinProviderPreset | AiPartnerProviderPreset | AiVariantProviderPreset, locale: string): string {
   if (preset.provider === "minimax" && locale === "zh-CN") {
     return "https://api.minimaxi.com/v1";
+  }
+  if ("internationalEndpoint" in preset && locale !== "zh-CN") {
+    return preset.internationalEndpoint;
   }
   if (preset.provider === "zhipu" && locale !== "zh-CN") {
     return "https://api.z.ai/api/paas/v4";
@@ -822,7 +851,7 @@ const DATA_GRID_RENDER_MODES = ["dom", "canvas"] as const;
 export type DataGridRenderMode = (typeof DATA_GRID_RENDER_MODES)[number];
 const DATA_GRID_SEARCH_MODES = ["filter", "highlight"] as const;
 export type DataGridSearchMode = (typeof DATA_GRID_SEARCH_MODES)[number];
-const DATA_GRID_SELECTION_SUMMARY_METRICS = ["sum", "average", "min", "max", "count", "distinct", "cells", "rows"] as const;
+const DATA_GRID_SELECTION_SUMMARY_METRICS = ["sum", "average", "median", "min", "max", "count", "distinct", "cells", "rows"] as const;
 export type DataGridSelectionSummaryMetric = (typeof DATA_GRID_SELECTION_SUMMARY_METRICS)[number];
 const DATA_GRID_ROW_NUMBER_MODES = ["view", "source"] as const;
 export type DataGridRowNumberMode = (typeof DATA_GRID_ROW_NUMBER_MODES)[number];
@@ -1074,6 +1103,7 @@ export interface EditorSettings {
   colorizeConnectionTabsScope: ConnectionTabColorScope;
   tabGroupMode: TabGroupMode;
   tabGroupCustomizations: Record<string, TabGroupCustomization>;
+  tabGroupOrders: Partial<Record<TabGroupMode, string[]>>;
   tabSortMode: TabSortMode;
   /** 水平标签页最大显示宽度（像素，0 表示不限制）。 */
   tabMaxWidth: number;
@@ -1262,6 +1292,7 @@ export interface EditorSettings {
   sidebarObjectInfoMode: SidebarObjectInfoMode;
   sidebarShowConnectionNotes: boolean;
   sidebarShowConnectionEndpoints: boolean;
+  sidebarShowGroupConnectionCounts: boolean;
   sidebarHoverEnabled: boolean;
   sidebarHoverDelay: number;
   sidebarShowTooltips: boolean;
@@ -1546,6 +1577,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   colorizeConnectionTabsScope: "all",
   tabGroupMode: "none",
   tabGroupCustomizations: {},
+  tabGroupOrders: {},
   tabSortMode: "manual",
   tabMaxWidth: 0,
   tabDoubleClickAction: "default",
@@ -1695,6 +1727,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   sidebarObjectInfoMode: "comment-inline",
   sidebarShowConnectionNotes: false,
   sidebarShowConnectionEndpoints: false,
+  sidebarShowGroupConnectionCounts: false,
   sidebarHoverEnabled: true,
   sidebarHoverDelay: SIDEBAR_HOVER_DELAY_DEFAULT,
   sidebarShowTooltips: true,
@@ -1858,6 +1891,19 @@ export function normalizeTabGroupCustomizations(value: unknown): Record<string, 
     if (name || color) customizations[key] = { ...(name ? { name } : {}), ...(color ? { color } : {}) };
   }
   return customizations;
+}
+
+function normalizeTabGroupOrders(value: unknown): EditorSettings["tabGroupOrders"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const orders = value as Record<string, unknown>;
+  const normalized: EditorSettings["tabGroupOrders"] = {};
+  for (const mode of TAB_GROUP_MODES) {
+    const order = orders[mode];
+    if (mode === "none" || !Array.isArray(order)) continue;
+    const keys = [...new Set(order.filter((key): key is string => typeof key === "string"))];
+    if (keys.length) normalized[mode] = keys;
+  }
+  return normalized;
 }
 
 function normalizeTabSortMode(value: unknown): TabSortMode {
@@ -2365,6 +2411,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     colorizeConnectionTabsScope: normalizeConnectionTabColorScope(settings.colorizeConnectionTabsScope),
     tabGroupMode: normalizeTabGroupMode(settings.tabGroupMode),
     tabGroupCustomizations: normalizeTabGroupCustomizations(settings.tabGroupCustomizations),
+    tabGroupOrders: normalizeTabGroupOrders(settings.tabGroupOrders),
     tabSortMode: normalizeTabSortMode(settings.tabSortMode),
     tabMaxWidth: normalizeTabMaxWidth(settings.tabMaxWidth),
     tabDoubleClickAction: normalizeTabDoubleClickAction(settings.tabDoubleClickAction),
@@ -2566,6 +2613,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     ),
     sidebarShowConnectionNotes: settings.sidebarShowConnectionNotes === true,
     sidebarShowConnectionEndpoints: settings.sidebarShowConnectionEndpoints === true,
+    sidebarShowGroupConnectionCounts: settings.sidebarShowGroupConnectionCounts === true,
     sidebarHoverEnabled: typeof settings.sidebarHoverEnabled === "boolean" ? settings.sidebarHoverEnabled : DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled,
     sidebarHoverDelay: normalizeSidebarHoverDelay(settings.sidebarHoverDelay),
     sidebarShowTooltips: settings.sidebarShowTooltips ?? DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips,
@@ -3427,6 +3475,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.colorizeConnectionTabsScope !== undefined) editorSettings.value.colorizeConnectionTabsScope = normalizeConnectionTabColorScope(partial.colorizeConnectionTabsScope);
     if (partial.tabGroupMode !== undefined) editorSettings.value.tabGroupMode = normalizeTabGroupMode(partial.tabGroupMode);
     if (partial.tabGroupCustomizations !== undefined) editorSettings.value.tabGroupCustomizations = normalizeTabGroupCustomizations(partial.tabGroupCustomizations);
+    if (partial.tabGroupOrders !== undefined) editorSettings.value.tabGroupOrders = normalizeTabGroupOrders(partial.tabGroupOrders);
     if (partial.tabSortMode !== undefined) editorSettings.value.tabSortMode = normalizeTabSortMode(partial.tabSortMode);
     if (partial.tabMaxWidth !== undefined) editorSettings.value.tabMaxWidth = normalizeTabMaxWidth(partial.tabMaxWidth);
     if (partial.tabDoubleClickAction !== undefined) editorSettings.value.tabDoubleClickAction = normalizeTabDoubleClickAction(partial.tabDoubleClickAction);
@@ -3596,6 +3645,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (partial.sidebarObjectInfoMode !== undefined) editorSettings.value.sidebarObjectInfoMode = normalizeSidebarObjectInfoMode(partial.sidebarObjectInfoMode);
     if (partial.sidebarShowConnectionNotes !== undefined) editorSettings.value.sidebarShowConnectionNotes = partial.sidebarShowConnectionNotes === true;
     if (partial.sidebarShowConnectionEndpoints !== undefined) editorSettings.value.sidebarShowConnectionEndpoints = partial.sidebarShowConnectionEndpoints === true;
+    if (partial.sidebarShowGroupConnectionCounts !== undefined) editorSettings.value.sidebarShowGroupConnectionCounts = partial.sidebarShowGroupConnectionCounts === true;
     if (partial.sidebarHoverEnabled !== undefined) editorSettings.value.sidebarHoverEnabled = partial.sidebarHoverEnabled === true;
     if (partial.sidebarHoverDelay !== undefined) editorSettings.value.sidebarHoverDelay = normalizeSidebarHoverDelay(partial.sidebarHoverDelay);
     if (partial.sidebarShowTooltips !== undefined) editorSettings.value.sidebarShowTooltips = partial.sidebarShowTooltips;

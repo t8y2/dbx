@@ -8,9 +8,10 @@ use crate::data_grid_sql::{
     build_data_grid_copy_insert_statements_with_formatters, build_data_grid_copy_update_statements, column_info_for,
     data_grid_delete_sql, data_grid_generated_table_name, data_grid_statement,
     format_grid_copy_insert_sql_literal_with_spatial, format_grid_sql_literal_with_spatial, is_auto_generated_column,
-    is_grid_insert_omitted_column, is_non_identity_generated_column, is_primary_key_column,
-    supports_relational_copy_predicates, DataGridColumnInfo, DataGridCopyInsertMode,
-    DataGridCopyInsertStatementOptions, DataGridCopyUpdateStatementOptions, DataGridPrimaryKeyMode, DataGridTableMeta,
+    is_generated_always_identity_column, is_grid_insert_omitted_column, is_non_identity_generated_column,
+    is_primary_key_column, supports_overriding_system_value, supports_relational_copy_predicates, DataGridColumnInfo,
+    DataGridCopyInsertMode, DataGridCopyInsertStatementOptions, DataGridCopyUpdateStatementOptions,
+    DataGridPrimaryKeyMode, DataGridTableMeta,
 };
 use crate::models::connection::DatabaseType;
 use crate::sql_dialect::uses_single_row_insert_statements;
@@ -666,6 +667,17 @@ fn sql_selected_data(context: &ExtractContext<'_>, for_update: bool) -> Result<S
         return Err(DataGridExtractError::new(
             DataGridExtractErrorCode::NoWritableColumns,
             "No writable columns remain after applying extractor column rules.",
+        ));
+    }
+    if !for_update
+        && included_indexes
+            .iter()
+            .any(|index| is_generated_always_identity_column(context.selected_column_info[*index]))
+        && !supports_overriding_system_value(context.request.database_type)
+    {
+        return Err(DataGridExtractError::new(
+            DataGridExtractErrorCode::UnsupportedDatabase,
+            "GENERATED ALWAYS AS IDENTITY columns require OVERRIDING SYSTEM VALUE, which this database does not support.",
         ));
     }
     let columns = included.iter().map(|column| column.display_name.clone()).collect();

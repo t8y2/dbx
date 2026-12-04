@@ -209,6 +209,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "10",
       selectionSummaryAverageText: "2.5",
+      selectionSummaryMedianText: "2.5",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -233,6 +234,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "10",
       selectionSummaryAverageText: "2.5",
+      selectionSummaryMedianText: "2.5",
       selectionSummaryMinText: "1",
       selectionSummaryMaxText: "4",
       loadAllRowsActive: false,
@@ -271,6 +273,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "10",
       selectionSummaryAverageText: "2.5",
+      selectionSummaryMedianText: "2.5",
       selectionSummaryMinText: "1",
       selectionSummaryMaxText: "4",
       selectionSummaryCount: 4,
@@ -299,6 +302,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -338,6 +342,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -383,6 +388,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -426,6 +432,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -476,6 +483,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -504,6 +512,7 @@ describe("DataGridPagination", () => {
       selectionSummary: null,
       selectionSummarySumText: "",
       selectionSummaryAverageText: "",
+      selectionSummaryMedianText: "",
       loading: false,
       infiniteScrollEnabled: false,
       infiniteScrollAllLoaded: false,
@@ -526,6 +535,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "10",
       selectionSummaryAverageText: "2.5",
+      selectionSummaryMedianText: "2.5",
       selectionSummaryMinText: "1",
       selectionSummaryMaxText: "4",
       selectionSummaryCount: 4,
@@ -552,19 +562,19 @@ describe("DataGridPagination", () => {
     expect(sum.props.title).toBe("grid.copyValue: grid.selectionStatisticsSum: 10");
     expect(hostText(sum)).toContain("grid.copyValue");
 
-    const expectedValues = { sum: "10", average: "2.5", min: "1", max: "4", count: "4", distinct: "3", cells: "4", rows: "2" };
+    const expectedValues = { sum: "10", average: "2.5", median: "2.5", min: "1", max: "4", count: "4", distinct: "3", cells: "4", rows: "2" };
     for (const [key, value] of Object.entries(expectedValues)) {
       const row = findOne(mounted.root, (node) => node.props["data-selection-summary-copy"] === key);
       expect(row.type).toBe("button");
       dispatch(row, "click");
       expect(copySelectionSummary).toHaveBeenLastCalledWith(value);
     }
-    expect(copySelectionSummary).toHaveBeenCalledTimes(8);
+    expect(copySelectionSummary).toHaveBeenCalledTimes(9);
     expect(findAll(mounted.root, (node) => node.props.type === "radio")).toHaveLength(0);
     const displaySelect = findOne(mounted.root, (node) => node.props["data-selection-summary-display-control"] === "");
     expect(findAll(mounted.root, (node) => node.type === "select")).toHaveLength(0);
     displaySelect.props["onUpdate:modelValue"]("sum");
-    expect(copySelectionSummary).toHaveBeenCalledTimes(8);
+    expect(copySelectionSummary).toHaveBeenCalledTimes(9);
   });
 
   it("caps the chosen aggregate width and keeps full values readable in the popover (#13468)", () => {
@@ -573,6 +583,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 1, rowCount: 1 },
       selectionSummarySumText: longValue,
       selectionSummaryAverageText: longValue,
+      selectionSummaryMedianText: longValue,
       selectionSummaryMinText: longValue,
       selectionSummaryMaxText: longValue,
       selectionSummaryCount: 1,
@@ -598,9 +609,9 @@ describe("DataGridPagination", () => {
 
     const details = findOne(mounted.root, (node) => node.props["data-selection-summary-details"] === "");
     expect(details.props.side).toBe("top");
-    expect(findAll(details, (node) => node.type === "dt")).toHaveLength(8);
-    expect(findAll(details, (node) => node.type === "dd")).toHaveLength(8);
-    const aggregates = ["sum", "average", "min", "max"].map((key) => findOne(details, (node) => node.props[`data-selection-summary-${key}`] === ""));
+    expect(findAll(details, (node) => node.type === "dt")).toHaveLength(9);
+    expect(findAll(details, (node) => node.type === "dd")).toHaveLength(9);
+    const aggregates = ["sum", "average", "median", "min", "max"].map((key) => findOne(details, (node) => node.props[`data-selection-summary-${key}`] === ""));
     for (const aggregate of aggregates) {
       expect(hostText(aggregate)).toContain(longValue);
     }
@@ -615,6 +626,7 @@ describe("DataGridPagination", () => {
       selectionSummary: { cellCount: 4, rowCount: 2 },
       selectionSummarySumText: "…",
       selectionSummaryAverageText: "…",
+      selectionSummaryMedianText: "…",
       selectionSummaryPending: true,
       loading: false,
       infiniteScrollEnabled: false,
@@ -1397,7 +1409,7 @@ describe("DataGridSortBuilder", () => {
     dispatch(searchInput, "input", { target: { value: "created" } });
     await nextTick();
 
-    const options = findAll(mounted.root, (node) => node.props["data-stub"] === "SelectItem").map(hostText);
+    const options = findAll(mounted.root, (node) => node.props["data-stub"] === "SelectItem").map((option) => option.props.value);
     expect(options).toContain("created_at");
     expect(options).not.toContain("display_name");
   });
@@ -1413,7 +1425,7 @@ describe("DataGridSortBuilder", () => {
     dispatch(searchInput, "input", { target: { value: "客户" } });
     await nextTick();
 
-    const options = findAll(mounted.root, (node) => node.props["data-stub"] === "SelectItem").map(hostText);
+    const options = findAll(mounted.root, (node) => node.props["data-stub"] === "SelectItem").map((option) => option.props.value);
     expect(options).toContain("customer_name");
     expect(options).not.toContain("created_at");
   });
@@ -1427,7 +1439,7 @@ describe("DataGridSortBuilder", () => {
       columns: ["name"],
     });
 
-    const nameOptions = findAll(mounted.root, (node) => node.props["data-stub"] === "SelectItem" && hostText(node) === "name");
+    const nameOptions = findAll(mounted.root, (node) => node.props["data-stub"] === "SelectItem" && node.props.value === "name");
     expect(nameOptions).toHaveLength(2);
     expect(nameOptions.every((option) => option.props.disabled !== true)).toBe(true);
 

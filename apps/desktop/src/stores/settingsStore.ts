@@ -1850,7 +1850,7 @@ function normalizeFontFamily(value: unknown, fallback: string, migrateMonoPreset
 
 function normalizeProportionalFontFamily(value: unknown, fallback: string): string {
   const normalized = normalizeFontFamily(value, fallback);
-  return Object.hasOwn(LEGACY_PROPORTIONAL_FONT_MAP, normalized) ? LEGACY_PROPORTIONAL_FONT_MAP[normalized]! : normalized;
+  return Object.prototype.hasOwnProperty.call(LEGACY_PROPORTIONAL_FONT_MAP, normalized) ? LEGACY_PROPORTIONAL_FONT_MAP[normalized]! : normalized;
 }
 
 function normalizeDrawerWidth(value: unknown, min: number, fallback: number): number {

@@ -46,7 +46,7 @@ const recommendedPrimaryActions: Partial<Record<SidebarMenuScope, readonly strin
   connection: ["contextMenu.serverDashboard", "contextMenu.processList", "contextMenu.sqlServerTrace", "contextMenu.instanceInfo", "contextMenu.damengJobAdmin", "contextMenu.configureVisibleObjects", "visibleSchemas.title"],
   database: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject", "visibleSchemas.title"],
   schema: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
-  table: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
+  table: ["contextMenu.peekStructure", "contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   view: ["contextMenu.exportDatabase", "sidebar.togglePinnedObject"],
   "sql-editor": ["toolbar.explainPlan", "editor.contextMenu.uppercaseSelection", "editor.contextMenu.lowercaseSelection", "editor.contextMenu.screenshotSelection"],
 };
@@ -88,6 +88,7 @@ const groupActions: Partial<Record<MenuGroup, readonly string[]>> = {
   structure: [
     "contextMenu.editObject",
     "contextMenu.viewDdl",
+    "contextMenu.peekStructure",
     "contextMenu.viewSource",
     "contextMenu.viewDependencies",
     "oracleSecurity.tableGrants",

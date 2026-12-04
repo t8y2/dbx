@@ -385,7 +385,11 @@ function hasHorizontalRowOverflow(): boolean {
   return tabSectionHasOverflow("fixed") || tabSectionHasOverflow("regular");
 }
 
-function onHorizontalTabWheel(event: WheelEvent) {
+function onHorizontalTabWheel(event: WheelEvent, sectionKey: string, pinned: boolean) {
+  if (pinned && tabSectionHasOverflow(sectionKey)) {
+    fixedTabsScroll.onTabsWheel(event);
+    return;
+  }
   // A trackpad can emit vertical and horizontal deltas together. Only let a
   // clearly horizontal gesture reach the row's native horizontal scroller.
   if (Math.abs(event.deltaX) < Math.abs(event.deltaY)) {
@@ -2522,7 +2526,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                 class="tab-section"
                 :class="isVerticalLayout ? 'tab-section--vertical' : ['tab-section--horizontal', isClassicLayout && !hasHorizontalFixedRows ? 'h-full' : '']"
                 @scroll="hasHorizontalFixedRows && tabSectionScroll(section.key).updateScrollButtons()"
-                @wheel="hasHorizontalFixedRows && onHorizontalTabWheel($event)"
+                @wheel="hasHorizontalFixedRows && onHorizontalTabWheel($event, section.key, section.pinned)"
               >
                 <template v-for="entry in section.entries" :key="entry.key">
                   <CustomContextMenu v-if="entry.kind === 'header'" :items="() => getTabGroupHeaderMenuItems(entry)" v-slot="{ onContextMenu }">

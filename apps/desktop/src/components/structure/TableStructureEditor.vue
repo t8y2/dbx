@@ -234,6 +234,7 @@ import * as api from "@/lib/backend/api";
 import { EditorView } from "@codemirror/view";
 
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
+const TriggerStatementEditor = defineAsyncComponent(() => import("./TriggerStatementEditor.vue"));
 const { t } = useI18n();
 const { isDark, themePalette, activeCustomUiColors } = useTheme();
 const store = useConnectionStore();
@@ -1148,6 +1149,7 @@ const triggersLoaded = ref(false);
 // selected trigger's editors render in the detail pane below (#8822).
 const selectedTriggerId = ref<string | null>(null);
 const selectedTrigger = computed(() => triggers.value.find((trigger) => trigger.id === selectedTriggerId.value) ?? null);
+const triggerEditorExpanded = ref(false);
 const triggerSourceOpen = ref(false);
 const triggerSourceDialog = ref<InstanceType<typeof ObjectSourceDialog>>();
 const triggerSourceTarget = shallowRef<{ draftId: string; loadedDraft: string; dirtyAtOpen: boolean; didWrite: boolean; tableKey: string; target: OracleTriggerTarget }>();
@@ -10116,7 +10118,7 @@ watch(
             </div>
             <div v-else class="flex h-full min-h-0 flex-col gap-1.5">
               <!-- Trigger list (master): compact rows with inline timing/event editors -->
-              <div class="min-h-24 shrink-0 overflow-auto rounded-md border" :class="selectedTrigger ? 'max-h-[45%]' : 'max-h-full'">
+              <div v-show="!triggerEditorExpanded || !selectedTrigger" class="min-h-24 shrink-0 overflow-auto rounded-md border" :class="selectedTrigger ? 'max-h-[35%]' : 'max-h-full'">
                 <div
                   v-for="trigger in triggers"
                   :key="trigger.id"
@@ -10196,12 +10198,7 @@ watch(
                   <Button v-if="exactOracleTriggerMetadata(selectedTrigger.original)" variant="outline" size="sm" class="ml-auto shrink-0 font-sans" :disabled="saving || triggersLoading" @click="openTriggerFullSource(selectedTrigger)">{{ t("oracleTrigger.editFullSource") }}</Button>
                   <Button v-if="triggerSourceRefreshRequired.has(selectedTrigger.id)" variant="outline" size="sm" class="shrink-0 font-sans" :disabled="saving || triggersLoading" @click="reloadTriggerDraftAfterSource(selectedTrigger)">{{ t("oracleTrigger.refreshDraft") }}</Button>
                 </div>
-                <textarea
-                  v-model="selectedTrigger.statement"
-                  class="mt-1.5 min-h-0 w-full flex-1 resize-none overflow-auto rounded-[6px] border bg-background px-[var(--structure-control-px)] py-[var(--structure-cell-py)] font-mono text-[length:var(--structure-font-size)] leading-5 outline-none focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
-                  :placeholder="t('structureEditor.triggerStatement')"
-                  :disabled="!canEditTriggerDraft(selectedTrigger)"
-                />
+                <TriggerStatementEditor :key="selectedTrigger.id" v-model="selectedTrigger.statement" v-model:expanded="triggerEditorExpanded" :database-type="databaseType" :syntax-dialect="codeMirrorSqlDialectForConnection(connection)" :read-only="!canEditTriggerDraft(selectedTrigger)" />
               </div>
             </div>
           </TabsContent>

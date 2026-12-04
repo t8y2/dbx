@@ -4,6 +4,7 @@ const STORAGE_KEY = "dbx-data-grid-condition-history";
 const MAX_HISTORY_PER_SCOPE = 20;
 
 export type DataGridConditionHistoryKind = "where" | "orderBy";
+type ConditionHistoryStorageKind = DataGridConditionHistoryKind | "mongoFilter";
 
 export interface DataGridConditionHistoryScope {
   connectionId?: string;
@@ -21,7 +22,7 @@ function normalizeConditionInput(value: string | undefined): string {
   return (value ?? "").trim().replace(/;+$/, "").trim();
 }
 
-export function dataGridConditionHistoryScopeKey(kind: DataGridConditionHistoryKind, scope: DataGridConditionHistoryScope): string {
+export function dataGridConditionHistoryScopeKey(kind: ConditionHistoryStorageKind, scope: DataGridConditionHistoryScope): string {
   return [kind, scope.connectionId ?? "", scope.database ?? "", scope.schema ?? "", scope.tableName ?? ""].join("\u0001");
 }
 
@@ -45,7 +46,7 @@ function writeHistory(history: StoredConditionHistory) {
   safeLocalStorageSet(STORAGE_KEY, JSON.stringify(history));
 }
 
-export function loadDataGridConditionHistory(kind: DataGridConditionHistoryKind, scope: DataGridConditionHistoryScope, query = ""): string[] {
+export function loadDataGridConditionHistory(kind: ConditionHistoryStorageKind, scope: DataGridConditionHistoryScope, query = ""): string[] {
   const key = dataGridConditionHistoryScopeKey(kind, scope);
   const normalizedQuery = normalizeConditionInput(query).toLowerCase();
   const entries = readHistory().scopes[key] ?? [];
@@ -53,25 +54,31 @@ export function loadDataGridConditionHistory(kind: DataGridConditionHistoryKind,
   return entries.filter((entry) => entry.toLowerCase().includes(normalizedQuery)).slice(0, MAX_HISTORY_PER_SCOPE);
 }
 
-export function rememberDataGridConditionHistory(kind: DataGridConditionHistoryKind, scope: DataGridConditionHistoryScope, value: string | undefined): string[] {
+function conditionIdentity(kind: ConditionHistoryStorageKind, value: string): string {
+  return kind === "mongoFilter" ? value : value.toLowerCase();
+}
+
+export function rememberDataGridConditionHistory(kind: ConditionHistoryStorageKind, scope: DataGridConditionHistoryScope, value: string | undefined): string[] {
   const normalized = normalizeConditionInput(value);
   if (!normalized) return loadDataGridConditionHistory(kind, scope);
 
   const history = readHistory();
   const key = dataGridConditionHistoryScopeKey(kind, scope);
   const previous = history.scopes[key] ?? [];
-  history.scopes[key] = [normalized, ...previous.filter((entry) => entry.toLowerCase() !== normalized.toLowerCase())].slice(0, MAX_HISTORY_PER_SCOPE);
+  const identity = conditionIdentity(kind, normalized);
+  history.scopes[key] = [normalized, ...previous.filter((entry) => conditionIdentity(kind, entry) !== identity)].slice(0, MAX_HISTORY_PER_SCOPE);
   writeHistory(history);
   return history.scopes[key];
 }
 
-export function forgetDataGridConditionHistory(kind: DataGridConditionHistoryKind, scope: DataGridConditionHistoryScope, value: string | undefined): string[] {
+export function forgetDataGridConditionHistory(kind: ConditionHistoryStorageKind, scope: DataGridConditionHistoryScope, value: string | undefined): string[] {
   const normalized = normalizeConditionInput(value);
   if (!normalized) return loadDataGridConditionHistory(kind, scope);
 
   const history = readHistory();
   const key = dataGridConditionHistoryScopeKey(kind, scope);
-  history.scopes[key] = (history.scopes[key] ?? []).filter((entry) => entry.toLowerCase() !== normalized.toLowerCase());
+  const identity = conditionIdentity(kind, normalized);
+  history.scopes[key] = (history.scopes[key] ?? []).filter((entry) => conditionIdentity(kind, entry) !== identity);
   if (history.scopes[key].length === 0) delete history.scopes[key];
   writeHistory(history);
   return loadDataGridConditionHistory(kind, scope);

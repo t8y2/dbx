@@ -400,6 +400,12 @@ pub struct MigrationPreflight {
     pub backup_path: Option<String>,
     pub error_message: Option<String>,
     pub error_code: Option<String>,
+    /// Platform credential-store failure text (for example the macOS
+    /// Keychain status message) behind `error_code`. Never contains key
+    /// material; surfaced so diagnostics can tell ACL, locked-keychain and
+    /// signature failures apart.
+    #[serde(default)]
+    pub error_detail: Option<String>,
     pub data_dir: String,
     pub backup_dir: String,
     pub key_file_configured: bool,
@@ -462,6 +468,7 @@ pub(crate) struct SyncImportPlan {
     pub tunnel_secret_profiles: Option<Vec<TransportLayerConfig>>,
     pub merge_tunnel_profiles: bool,
     pub sidebar_layout: Option<serde_json::Value>,
+    pub merge_sidebar_layout: bool,
     pub pinned_tree_node_ids: Option<Vec<String>>,
     pub saved_sql: SavedSqlLibrary,
     pub merge_saved_sql: bool,
@@ -1332,6 +1339,7 @@ const SCHEMA_STATEMENTS: &[&str] = &[
         plugin_context_json TEXT,
         assistant_mode TEXT,
         assistant_action TEXT,
+        plugin_connection_ids TEXT,
         pinned INTEGER NOT NULL DEFAULT 0,
         pinned_at TEXT,
         created_at TEXT NOT NULL DEFAULT '',
@@ -1511,6 +1519,15 @@ fn migration_error_code(error: &str) -> &'static str {
     } else {
         "MIGRATION_FAILED"
     }
+}
+
+/// The text after a `KEYRING_*_FAILED:` code, which carries the platform
+/// credential store failure. Other error codes have no useful detail.
+fn keyring_error_detail(error: &str) -> Option<String> {
+    ["KEYRING_ACCESS_FAILED", "KEYRING_WRITE_FAILED"].iter().find_map(|code| {
+        let rest = error.split_once(code)?.1.trim_start_matches(':').trim();
+        (!rest.is_empty()).then(|| rest.to_string())
+    })
 }
 
 fn migration_safe_message(code: &str, _error: &str) -> String {
@@ -2176,6 +2193,7 @@ impl Storage {
             backup_path: stored.backup_path,
             error_message,
             error_code,
+            error_detail: key_probe.as_ref().err().and_then(|error| keyring_error_detail(error)),
             data_dir: self.data_dir().to_string_lossy().to_string(),
             backup_dir: self.data_dir().to_string_lossy().to_string(),
             key_file_configured: std::env::var_os("DBX_SECRET_KEY_FILE").is_some(),
@@ -3469,6 +3487,10 @@ fn ensure_ai_conversations_columns_sync(conn: &Connection) -> Result<(), String>
         // default.
         ("assistant_mode", "TEXT"),
         ("assistant_action", "TEXT"),
+        // Plugin connections attached to the conversation's AI runs. Legacy
+        // rows keep NULL, read as "nothing attached" — the safe default that
+        // never exposes tools the user did not opt into.
+        ("plugin_connection_ids", "TEXT"),
         // History pinning (#14226). A dedicated `pinned_at` rather than reusing
         // `updated_at` keeps "most recently used" intact: pinning an old
         // conversation must not make it the restore-last target.
@@ -6235,6 +6257,33 @@ impl Storage {
         self.load_app_state_value(APP_STATE_SAVED_SQL_EDITOR_POSITIONS_KEY).await
     }
 
+    /// Keep closed documents independently of the current workspace snapshot.
+    /// One row per document also avoids lost updates between unrelated windows.
+    pub async fn save_sql_document_bookmarks(
+        &self,
+        document_key: &str,
+        bookmarks: &serde_json::Value,
+    ) -> Result<(), String> {
+        let key = format!("sql_document_bookmarks:{document_key}");
+        let value_json = serde_json::to_string(bookmarks).map_err(|e| e.to_string())?;
+        self.with_conn(move |conn| {
+            conn.execute(
+                "INSERT INTO app_state (key, value_json) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json
+                 WHERE COALESCE(json_extract(excluded.value_json, '$.updatedAt'), 0)
+                    >= COALESCE(json_extract(app_state.value_json, '$.updatedAt'), 0)",
+                params![key, value_json],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    pub async fn load_sql_document_bookmarks(&self, document_key: &str) -> Result<Option<serde_json::Value>, String> {
+        self.load_app_state_value(&format!("sql_document_bookmarks:{document_key}")).await
+    }
+
     /// Persist the saved data-transfer task library (folders + task configs) as
     /// one JSON document, mirroring the editor-settings app-state pattern.
     pub async fn save_transfer_task_library(&self, library: &serde_json::Value) -> Result<(), String> {
@@ -6772,12 +6821,19 @@ impl Storage {
     pub async fn save_ai_conversation(&self, conv: &AiConversation) -> Result<(), String> {
         let conv = conv.clone();
         let messages_json = serde_json::to_string(&conv.messages).map_err(|e| e.to_string())?;
+        let plugin_connection_ids = serde_json::to_string(&conv.plugin_connection_ids).map_err(|e| e.to_string())?;
         self.with_conn(move |conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
+            // `plugin_connection_ids` is written on INSERT only. Snapshot saves come
+            // from the panel (and from background runs that may hold a transcript
+            // built before the user's latest toggle), so letting an update rewrite
+            // the column would let an older snapshot silently revoke or add plugin
+            // access. Existing rows change attachments only through
+            // `update_ai_conversation_plugin_connection_ids`.
             tx.execute(
                 "INSERT INTO ai_conversations \
-                 (id, title, connection_name, connection_id, database, schema_name, messages_json, queued_input, created_at, updated_at, plugin_context_json, assistant_mode, assistant_action, pinned, pinned_at) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 (id, title, connection_name, connection_id, database, schema_name, messages_json, queued_input, created_at, updated_at, plugin_context_json, assistant_mode, assistant_action, plugin_connection_ids, pinned, pinned_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
                  ON CONFLICT(id) DO UPDATE SET \
                    title = excluded.title, \
                    connection_name = excluded.connection_name, \
@@ -6803,6 +6859,7 @@ impl Storage {
                     conv.plugin_context.map(|value| value.to_string()),
                     conv.assistant_mode,
                     conv.assistant_action,
+                    plugin_connection_ids,
                     conv.pinned,
                     conv.pinned_at
                 ],
@@ -6815,11 +6872,36 @@ impl Storage {
         .await
     }
 
+    /// Updates only the plugin attachment list of a conversation.
+    ///
+    /// A toggle can land after a transcript snapshot was built but before that
+    /// snapshot is saved. Repairing the record by re-saving the whole snapshot
+    /// would write its older messages and title over whatever has been persisted
+    /// since, so callers must patch this one column instead. A missing row is a
+    /// no-op: the first save of a new chat may still be in flight.
+    pub async fn update_ai_conversation_plugin_connection_ids(
+        &self,
+        id: &str,
+        plugin_connection_ids: &[String],
+    ) -> Result<(), String> {
+        let id = id.to_string();
+        let plugin_connection_ids = serde_json::to_string(plugin_connection_ids).map_err(|e| e.to_string())?;
+        self.with_conn(move |conn| {
+            conn.execute(
+                "UPDATE ai_conversations SET plugin_connection_ids = ? WHERE id = ?",
+                params![plugin_connection_ids, id],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn load_ai_conversations(&self) -> Result<Vec<AiConversation>, String> {
         self.with_conn(|conn| {
             let mut stmt = conn
                 .prepare(
-                    "SELECT id, title, connection_name, database, messages_json, queued_input, created_at, updated_at, plugin_context_json, connection_id, schema_name, assistant_mode, assistant_action, pinned, pinned_at \
+                    "SELECT id, title, connection_name, database, messages_json, queued_input, created_at, updated_at, plugin_context_json, connection_id, schema_name, assistant_mode, assistant_action, plugin_connection_ids, pinned, pinned_at \
                      FROM ai_conversations ORDER BY pinned DESC, updated_at DESC",
                 )
                 .map_err(|e| e.to_string())?;
@@ -6842,8 +6924,12 @@ impl Storage {
                         schema: row.get(10)?,
                         assistant_mode: row.get(11)?,
                         assistant_action: row.get(12)?,
-                        pinned: row.get::<_, i64>(13)? != 0,
-                        pinned_at: row.get(14)?,
+                        plugin_connection_ids: row
+                            .get::<_, Option<String>>(13)?
+                            .and_then(|json| serde_json::from_str(&json).ok())
+                            .unwrap_or_default(),
+                        pinned: row.get::<_, i64>(14)? != 0,
+                        pinned_at: row.get(15)?,
                     })
                 })
                 .map_err(|e| e.to_string())?;
@@ -6946,15 +7032,20 @@ impl Storage {
         let conv = conv.clone();
         let run = run.clone();
         let messages_json = serde_json::to_string(&conv.messages).map_err(|e| e.to_string())?;
+        let plugin_connection_ids = serde_json::to_string(&conv.plugin_connection_ids).map_err(|e| e.to_string())?;
         let session_ids_json = serde_json::to_string(&run.session_ids).map_err(|e| e.to_string())?;
         let pending_confirmation_json = run.pending_confirmation.map(|value| value.to_string());
         let fifo_category = run.fifo_category.map(|c| c.as_str().to_string());
         self.with_conn(move |conn| {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
+            // Same rule as `save_ai_conversation`: a background run's snapshot may
+            // predate the user's latest attachment toggle, so it initializes the
+            // list only when it creates the conversation row. Updates never touch
+            // the column; the dedicated patch API owns it after that.
             tx.execute(
                 "INSERT INTO ai_conversations
-                 (id, title, connection_name, connection_id, database, schema_name, messages_json, queued_input, created_at, updated_at, plugin_context_json, assistant_mode, assistant_action, pinned, pinned_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 (id, title, connection_name, connection_id, database, schema_name, messages_json, queued_input, created_at, updated_at, plugin_context_json, assistant_mode, assistant_action, plugin_connection_ids, pinned, pinned_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                  ON CONFLICT(id) DO UPDATE SET
                    title = excluded.title,
                    connection_name = excluded.connection_name,
@@ -6980,6 +7071,7 @@ impl Storage {
                     conv.plugin_context.map(|value| value.to_string()),
                     conv.assistant_mode,
                     conv.assistant_action,
+                    plugin_connection_ids,
                     conv.pinned,
                     conv.pinned_at
                 ],
@@ -7267,6 +7359,29 @@ pub fn sanitized_connection_config(config: &ConnectionConfig) -> ConnectionConfi
     sanitized
 }
 
+fn preserve_saved_mqtt_topics(tx: &Transaction<'_>, config: &mut ConnectionConfig) -> Result<(), String> {
+    if config.db_type != DatabaseType::Mqtt {
+        return Ok(());
+    }
+    let Some(external_config) = config.external_config.as_mut().and_then(serde_json::Value::as_object_mut) else {
+        return Ok(());
+    };
+    let persisted: Option<String> = tx
+        .query_row("SELECT config_json FROM connections WHERE id = ?1", [&config.id], |row| row.get(0))
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let saved_topics = persisted
+        .and_then(|json| serde_json::from_str::<ConnectionConfig>(&json).ok())
+        .filter(|previous| previous.db_type == DatabaseType::Mqtt)
+        .and_then(|previous| previous.external_config)
+        .and_then(|mut previous| previous.as_object_mut()?.remove("savedTopics"))
+        .filter(serde_json::Value::is_array);
+    if let Some(saved_topics) = saved_topics {
+        external_config.insert("savedTopics".to_string(), saved_topics);
+    }
+    Ok(())
+}
+
 fn persist_connection_in_tx(
     tx: &rusqlite::Transaction<'_>,
     codec: &SecretCodec,
@@ -7436,6 +7551,305 @@ fn insert_connection_copy_next_to_source(entries: &mut Vec<serde_json::Value>, s
     false
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SyncSidebarGroup {
+    id: String,
+    name: String,
+    #[serde(default)]
+    collapsed: bool,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum SyncSidebarOrderEntry {
+    Connection {
+        id: String,
+    },
+    Group {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        children: Option<Vec<SyncSidebarOrderEntry>>,
+        #[serde(default, rename = "connectionIds", skip_serializing_if = "Option::is_none")]
+        connection_ids: Option<Vec<String>>,
+    },
+}
+
+impl SyncSidebarOrderEntry {
+    fn group_children(&self) -> Vec<SyncSidebarOrderEntry> {
+        match self {
+            Self::Connection { .. } => Vec::new(),
+            Self::Group { children, connection_ids, .. } => {
+                if let Some(children) = children {
+                    children.clone()
+                } else if let Some(ids) = connection_ids {
+                    ids.iter().map(|id| Self::Connection { id: id.clone() }).collect()
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SyncSidebarLayout {
+    #[serde(default)]
+    groups: Vec<SyncSidebarGroup>,
+    #[serde(default)]
+    order: Vec<SyncSidebarOrderEntry>,
+}
+
+fn normalize_sidebar_order_entries(entries: Vec<SyncSidebarOrderEntry>) -> Vec<SyncSidebarOrderEntry> {
+    entries
+        .into_iter()
+        .map(|entry| match entry {
+            SyncSidebarOrderEntry::Connection { id } => SyncSidebarOrderEntry::Connection { id },
+            SyncSidebarOrderEntry::Group { id, children, connection_ids } => {
+                let normalized_children = if let Some(children) = children {
+                    normalize_sidebar_order_entries(children)
+                } else if let Some(ids) = connection_ids {
+                    ids.into_iter().map(|id| SyncSidebarOrderEntry::Connection { id }).collect()
+                } else {
+                    Vec::new()
+                };
+                SyncSidebarOrderEntry::Group { id, children: Some(normalized_children), connection_ids: None }
+            }
+        })
+        .collect()
+}
+
+fn filter_sidebar_layout_by_connections(
+    layout: &SyncSidebarLayout,
+    allowed_ids: &HashSet<String>,
+) -> SyncSidebarLayout {
+    let valid_groups = layout.groups.iter().map(|group| group.id.as_str()).collect::<HashSet<_>>();
+    let mut seen_connections = HashSet::new();
+    let mut seen_groups = HashSet::new();
+
+    fn prune(
+        entry: &SyncSidebarOrderEntry,
+        allowed_ids: &HashSet<String>,
+        valid_groups: &HashSet<&str>,
+        seen_connections: &mut HashSet<String>,
+        seen_groups: &mut HashSet<String>,
+    ) -> Option<SyncSidebarOrderEntry> {
+        match entry {
+            SyncSidebarOrderEntry::Connection { id } => {
+                if !allowed_ids.contains(id) || !seen_connections.insert(id.clone()) {
+                    return None;
+                }
+                Some(SyncSidebarOrderEntry::Connection { id: id.clone() })
+            }
+            SyncSidebarOrderEntry::Group { id, .. } => {
+                if !valid_groups.contains(id.as_str()) || !seen_groups.insert(id.clone()) {
+                    return None;
+                }
+                let children = entry
+                    .group_children()
+                    .iter()
+                    .filter_map(|child| prune(child, allowed_ids, valid_groups, seen_connections, seen_groups))
+                    .collect::<Vec<_>>();
+                if children.is_empty() {
+                    return None;
+                }
+                Some(SyncSidebarOrderEntry::Group { id: id.clone(), children: Some(children), connection_ids: None })
+            }
+        }
+    }
+
+    let order = layout
+        .order
+        .iter()
+        .filter_map(|entry| prune(entry, allowed_ids, &valid_groups, &mut seen_connections, &mut seen_groups))
+        .collect::<Vec<_>>();
+    let mut used_group_ids = HashSet::new();
+    fn collect_groups(entries: &[SyncSidebarOrderEntry], used: &mut HashSet<String>) {
+        for entry in entries {
+            if let SyncSidebarOrderEntry::Group { id, children, .. } = entry {
+                used.insert(id.clone());
+                if let Some(children) = children {
+                    collect_groups(children, used);
+                }
+            }
+        }
+    }
+    collect_groups(&order, &mut used_group_ids);
+    let groups = layout.groups.iter().filter(|group| used_group_ids.contains(&group.id)).cloned().collect();
+    SyncSidebarLayout { groups, order }
+}
+
+fn merge_sidebar_layouts(mut current: SyncSidebarLayout, imported: SyncSidebarLayout) -> SyncSidebarLayout {
+    current.order = normalize_sidebar_order_entries(current.order);
+
+    let mut imported_connection_ids = HashSet::new();
+    fn collect_connections(entries: &[SyncSidebarOrderEntry], out: &mut HashSet<String>) {
+        for entry in entries {
+            match entry {
+                SyncSidebarOrderEntry::Connection { id } => {
+                    out.insert(id.clone());
+                }
+                SyncSidebarOrderEntry::Group { .. } => {
+                    collect_connections(&entry.group_children(), out);
+                }
+            }
+        }
+    }
+    collect_connections(&imported.order, &mut imported_connection_ids);
+
+    fn remove_connections(entries: &mut Vec<SyncSidebarOrderEntry>, ids: &HashSet<String>) {
+        entries.retain_mut(|entry| match entry {
+            SyncSidebarOrderEntry::Connection { id } => !ids.contains(id),
+            SyncSidebarOrderEntry::Group { children, .. } => {
+                if let Some(children) = children.as_mut() {
+                    remove_connections(children, ids);
+                }
+                true
+            }
+        });
+    }
+    remove_connections(&mut current.order, &imported_connection_ids);
+
+    let imported_groups = imported.groups.into_iter().map(|group| (group.id.clone(), group)).collect::<HashMap<_, _>>();
+    let mut group_name_by_id =
+        current.groups.iter().map(|group| (group.id.clone(), group.name.clone())).collect::<HashMap<_, _>>();
+    let mut used_group_ids = current.groups.iter().map(|group| group.id.clone()).collect::<HashSet<_>>();
+
+    fn merge_entries(
+        target: &mut Vec<SyncSidebarOrderEntry>,
+        source: &[SyncSidebarOrderEntry],
+        groups: &mut Vec<SyncSidebarGroup>,
+        group_name_by_id: &mut HashMap<String, String>,
+        used_group_ids: &mut HashSet<String>,
+        imported_groups: &HashMap<String, SyncSidebarGroup>,
+    ) {
+        for entry in source {
+            match entry {
+                SyncSidebarOrderEntry::Connection { id } => {
+                    target.push(SyncSidebarOrderEntry::Connection { id: id.clone() });
+                }
+                SyncSidebarOrderEntry::Group { id, .. } => {
+                    let Some(imported_group) = imported_groups.get(id) else {
+                        continue;
+                    };
+                    let existing_index = target
+                        .iter()
+                        .position(|candidate| matches!(candidate, SyncSidebarOrderEntry::Group { id: candidate_id, .. } if candidate_id == &imported_group.id))
+                        .or_else(|| {
+                            target.iter().position(|candidate| {
+                                matches!(
+                                    candidate,
+                                    SyncSidebarOrderEntry::Group { id: candidate_id, .. }
+                                        if group_name_by_id.get(candidate_id).is_some_and(|name| name == &imported_group.name)
+                                )
+                            })
+                        });
+                    let dest_index = match existing_index {
+                        Some(index) => index,
+                        None => {
+                            let dest_id = if used_group_ids.contains(&imported_group.id) {
+                                Uuid::new_v4().to_string()
+                            } else {
+                                imported_group.id.clone()
+                            };
+                            used_group_ids.insert(dest_id.clone());
+                            group_name_by_id.insert(dest_id.clone(), imported_group.name.clone());
+                            let mut group = imported_group.clone();
+                            group.id = dest_id.clone();
+                            groups.push(group);
+                            target.push(SyncSidebarOrderEntry::Group {
+                                id: dest_id,
+                                children: Some(Vec::new()),
+                                connection_ids: None,
+                            });
+                            target.len() - 1
+                        }
+                    };
+                    if let SyncSidebarOrderEntry::Group { children, .. } = &mut target[dest_index] {
+                        let dest_children = children.get_or_insert_with(Vec::new);
+                        merge_entries(
+                            dest_children,
+                            &entry.group_children(),
+                            groups,
+                            group_name_by_id,
+                            used_group_ids,
+                            imported_groups,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    merge_entries(
+        &mut current.order,
+        &imported.order,
+        &mut current.groups,
+        &mut group_name_by_id,
+        &mut used_group_ids,
+        &imported_groups,
+    );
+    current
+}
+
+fn apply_sync_sidebar_layout_in_tx(
+    tx: &Transaction<'_>,
+    incoming: &serde_json::Value,
+    merge_existing: bool,
+    restored_connection_ids: &HashSet<String>,
+) -> Result<(), String> {
+    if !merge_existing {
+        let json = serde_json::to_string(incoming).map_err(|e| e.to_string())?;
+        tx.execute("INSERT OR REPLACE INTO sidebar_layout (id, layout_json) VALUES (1, ?1)", [json])
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+
+    let Ok(parsed_incoming) = serde_json::from_value::<SyncSidebarLayout>(incoming.clone()) else {
+        let has_existing = tx
+            .query_row("SELECT 1 FROM sidebar_layout WHERE id = 1", [], |_| Ok(()))
+            .optional()
+            .map_err(|e| e.to_string())?
+            .is_some();
+        if !has_existing {
+            let json = serde_json::to_string(incoming).map_err(|e| e.to_string())?;
+            tx.execute("INSERT OR REPLACE INTO sidebar_layout (id, layout_json) VALUES (1, ?1)", [json])
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    };
+
+    let allowed_ids = if !restored_connection_ids.is_empty() {
+        restored_connection_ids.clone()
+    } else {
+        let mut stmt = tx.prepare("SELECT id FROM connections").map_err(|e| e.to_string())?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
+        rows.collect::<Result<HashSet<_>, _>>().map_err(|e| e.to_string())?
+    };
+
+    let filtered_incoming = filter_sidebar_layout_by_connections(&parsed_incoming, &allowed_ids);
+    let existing = tx
+        .query_row("SELECT layout_json FROM sidebar_layout WHERE id = 1", [], |row| row.get::<_, String>(0))
+        .optional()
+        .map_err(|e| e.to_string())?
+        .and_then(|json| serde_json::from_str::<SyncSidebarLayout>(&json).ok());
+
+    let next_layout = match existing {
+        Some(current) => merge_sidebar_layouts(current, filtered_incoming),
+        None => {
+            if filtered_incoming.order.is_empty() {
+                return Ok(());
+            }
+            filtered_incoming
+        }
+    };
+    let json = serde_json::to_string(&next_layout).map_err(|e| e.to_string())?;
+    tx.execute("INSERT OR REPLACE INTO sidebar_layout (id, layout_json) VALUES (1, ?1)", [json])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn copy_sidebar_layout_entry_in_tx(
     tx: &rusqlite::Transaction<'_>,
     source_id: &str,
@@ -7548,9 +7962,9 @@ impl Storage {
                 )?;
             }
             if let Some(layout) = &plan.sidebar_layout {
-                let json = serde_json::to_string(layout).map_err(|e| e.to_string())?;
-                tx.execute("INSERT OR REPLACE INTO sidebar_layout (id, layout_json) VALUES (1, ?1)", [json])
-                    .map_err(|e| e.to_string())?;
+                let restored_connection_ids =
+                    plan.connections.iter().map(|config| config.id.clone()).collect::<HashSet<_>>();
+                apply_sync_sidebar_layout_in_tx(&tx, layout, plan.merge_sidebar_layout, &restored_connection_ids)?;
             }
             if let Some(pinned_tree_node_ids) = &plan.pinned_tree_node_ids {
                 let pinned = serde_json::to_string(pinned_tree_node_ids).map_err(|e| e.to_string())?;
@@ -7677,12 +8091,14 @@ impl Storage {
     /// client created in the meantime. Removing a connection therefore has to go
     /// through [`Storage::delete_connections`] with explicit ids.
     pub async fn save_connections(&self, configs: &[ConnectionConfig]) -> Result<(), String> {
-        let configs = configs.to_vec();
+        let mut configs = configs.to_vec();
         let needs_key = configs.iter().any(connection_config_has_inline_secrets);
         let codec = self.secret_codec_for_write(needs_key).await?;
         self.with_conn(move |conn| {
             let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
-            for config in &configs {
+            for config in &mut configs {
+                // The frontend may submit a list from before its latest subscription edits.
+                preserve_saved_mqtt_topics(&tx, config)?;
                 // `persist_connection_in_tx` uses a plain INSERT, so an update of
                 // an already saved connection has to drop the old row first.
                 tx.execute("DELETE FROM connections WHERE id = ?1", [&config.id]).map_err(|e| e.to_string())?;
@@ -7899,7 +8315,8 @@ impl Storage {
     ) -> Result<(), String> {
         let connection_id = connection_id.to_string();
         self.with_conn(move |conn| {
-            let json = conn
+            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
+            let json = tx
                 .query_row("SELECT config_json FROM connections WHERE id = ?1", [&connection_id], |row| {
                     row.get::<_, String>(0)
                 })
@@ -7916,17 +8333,13 @@ impl Storage {
             external_object.insert("savedTopics".to_string(), saved_topics);
             config.external_config = Some(external_config);
             let updated_json = serde_json::to_string(&config).map_err(|error| error.to_string())?;
-            conn.execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", params![updated_json, connection_id])
-                .map(
-                    |updated| {
-                        if updated == 0 {
-                            Err(format!("Connection config not found: {connection_id}"))
-                        } else {
-                            Ok(())
-                        }
-                    },
-                )
-                .map_err(|error| error.to_string())?
+            let updated = tx
+                .execute("UPDATE connections SET config_json = ?1 WHERE id = ?2", params![updated_json, connection_id])
+                .map_err(|error| error.to_string())?;
+            if updated == 0 {
+                return Err(format!("Connection config not found: {connection_id}"));
+            }
+            tx.commit().map_err(|error| error.to_string())
         })
         .await
     }
@@ -11264,6 +11677,7 @@ mod tests {
 
         let cached = storage.inspect_data_migration().await.unwrap();
         assert_eq!(cached.error_code.as_deref(), Some("KEYRING_ACCESS_FAILED"));
+        assert_eq!(cached.error_detail.as_deref(), Some("cached locked keyring"));
         assert_eq!(storage.resolve_secret_key(false).err().unwrap(), cached_error);
 
         let retried = storage.retry_data_migration_inspection().await.unwrap();
@@ -11659,6 +12073,7 @@ mod tests {
             queued_input: None,
             assistant_mode: None,
             assistant_action: None,
+            plugin_connection_ids: Vec::new(),
             pinned: false,
             pinned_at: None,
             created_at: updated_at.to_string(),
@@ -12351,10 +12766,104 @@ mod tests {
         let legacy_json: AiConversation = serde_json::from_str(r#"{"id":"old","title":"Old","connectionName":"","connectionId":"","database":"","messages":[],"createdAt":"0000","updatedAt":"0000"}"#).unwrap();
         assert!(legacy_json.assistant_mode.is_none());
         assert!(legacy_json.assistant_action.is_none());
+        // #13978: nothing attached, so the agent gets no plugin tools.
+        assert!(legacy_json.plugin_connection_ids.is_empty());
         // `None` is skipped entirely, so an old reader sees the record it always saw.
         let serialized = serde_json::to_value(&legacy_json).unwrap();
         assert!(serialized.get("assistantMode").is_none());
         assert!(serialized.get("assistantAction").is_none());
+        assert!(serialized.get("pluginConnectionIds").is_none());
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    // #13978: the conversation's plugin attachment list has to survive a restart
+    // (and a web round-trip), and a pre-migration row must read as "nothing
+    // attached" rather than failing or exposing every open plugin connection.
+    #[tokio::test]
+    async fn ai_conversation_roundtrips_plugin_connection_attachments() {
+        let path = temp_db_path("ai-conversation-plugin-attachments");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE ai_conversations (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', connection_name TEXT NOT NULL DEFAULT '',
+            database TEXT NOT NULL DEFAULT '', messages_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT ''
+        ); INSERT INTO ai_conversations (id, title) VALUES ('legacy', 'SQL conversation');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        // The migrated legacy row has no attachments: the safe default, since an
+        // attachment is the user's explicit consent to expose plugin tools.
+        let legacy = storage.load_ai_conversations().await.unwrap();
+        assert!(legacy[0].plugin_connection_ids.is_empty());
+
+        // A first save of each kind initializes the list: the plain conversation
+        // write and the conversation+run write used by background runs.
+        let mut conversation = ai_conversation("attached-conv", "0001");
+        conversation.plugin_connection_ids = vec!["ssh-1".to_string(), "kafka-1".to_string()];
+        storage.save_ai_conversation(&conversation).await.unwrap();
+        let loaded = storage.load_ai_conversations().await.unwrap();
+        let saved = loaded.iter().find(|item| item.id == "attached-conv").unwrap();
+        assert_eq!(saved.plugin_connection_ids, ["ssh-1", "kafka-1"]);
+
+        let mut run_conversation = ai_conversation("run-attached", "0002");
+        run_conversation.plugin_connection_ids = vec!["openobserve-1".to_string()];
+        let run = ai_run("run-2", "run-attached", AiRunStatus::Running, "0002");
+        storage.save_ai_run_state(&run_conversation, &run).await.unwrap();
+        let loaded = storage.load_ai_conversations().await.unwrap();
+        let saved = loaded.iter().find(|item| item.id == "run-attached").unwrap();
+        assert_eq!(saved.plugin_connection_ids, ["openobserve-1"]);
+
+        // #13978 review P1: later snapshots of an existing conversation never
+        // rewrite the column. Both writers can hold a list older than the user's
+        // latest toggle (a background run keeps its pre-close snapshot), so only
+        // the dedicated patch may change what an existing row authorizes.
+        conversation.plugin_connection_ids = vec!["stale-1".to_string()];
+        storage.save_ai_conversation(&conversation).await.unwrap();
+        let loaded = storage.load_ai_conversations().await.unwrap();
+        let saved = loaded.iter().find(|item| item.id == "attached-conv").unwrap();
+        assert_eq!(saved.plugin_connection_ids, ["ssh-1", "kafka-1"]);
+
+        run_conversation.plugin_connection_ids = Vec::new();
+        storage.save_ai_run_state(&run_conversation, &run).await.unwrap();
+        let loaded = storage.load_ai_conversations().await.unwrap();
+        let saved = loaded.iter().find(|item| item.id == "run-attached").unwrap();
+        assert_eq!(saved.plugin_connection_ids, ["openobserve-1"]);
+
+        // Detaching everything goes through the patch API, which is the only
+        // writer for an existing row.
+        storage.update_ai_conversation_plugin_connection_ids("attached-conv", &[]).await.unwrap();
+        let loaded = storage.load_ai_conversations().await.unwrap();
+        let saved = loaded.iter().find(|item| item.id == "attached-conv").unwrap();
+        assert!(saved.plugin_connection_ids.is_empty());
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    // #13978 review: a toggle (and the stale-snapshot repair) must patch only the
+    // attachment column, never re-save a whole older snapshot over newer content.
+    #[tokio::test]
+    async fn plugin_attachment_update_touches_only_that_column() {
+        let path = temp_db_path("ai-conversation-plugin-attachment-update");
+        let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+        let mut conversation = ai_conversation("attach-update", "0001");
+        conversation.messages[0].content = "the persisted turn".to_string();
+        storage.save_ai_conversation(&conversation).await.unwrap();
+
+        storage.update_ai_conversation_plugin_connection_ids("attach-update", &["ssh-1".to_string()]).await.unwrap();
+        let loaded = storage.load_ai_conversations().await.unwrap();
+        let saved = loaded.iter().find(|item| item.id == "attach-update").unwrap();
+        assert_eq!(saved.plugin_connection_ids, ["ssh-1"]);
+        // The transcript and title stay the ones the full save wrote.
+        assert_eq!(saved.title, conversation.title);
+        assert_eq!(saved.messages[0].content, "the persisted turn");
+
+        // A row that does not exist yet is a no-op, not an error: the first save
+        // of a new chat may still be in flight when the toggle lands.
+        storage.update_ai_conversation_plugin_connection_ids("missing", &["ssh-1".to_string()]).await.unwrap();
 
         let _ = std::fs::remove_file(path);
     }
@@ -13393,6 +13902,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -13479,6 +13989,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -17165,6 +17676,7 @@ mod tests {
             tunnel_secret_profiles: None,
             merge_tunnel_profiles: false,
             sidebar_layout: None,
+            merge_sidebar_layout: false,
             pinned_tree_node_ids: Some(Vec::new()),
             saved_sql: SavedSqlLibrary {
                 folders: vec![
@@ -17227,6 +17739,20 @@ mod tests {
             super::migration_safe_message("KEYRING_ACCESS_FAILED", "ignored"),
             "The platform credential store refused access to the DBX secret-store key"
         );
+    }
+
+    #[test]
+    fn keyring_error_detail_keeps_the_platform_failure_text_only() {
+        assert_eq!(
+            super::keyring_error_detail(
+                "KEYRING_ACCESS_FAILED: Platform secure storage failure: User interaction is not allowed."
+            )
+            .as_deref(),
+            Some("Platform secure storage failure: User interaction is not allowed.")
+        );
+        assert_eq!(super::keyring_error_detail("KEYRING_WRITE_FAILED: denied").as_deref(), Some("denied"));
+        assert_eq!(super::keyring_error_detail("KEYRING_ACCESS_FAILED"), None);
+        assert_eq!(super::keyring_error_detail("KEY_PROVIDER_UNAVAILABLE"), None);
     }
 
     #[tokio::test]

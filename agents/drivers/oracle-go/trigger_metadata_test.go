@@ -31,7 +31,7 @@ func TestExactTriggerSchemaRPCPreservesPagedIdentity(t *testing.T) {
 	metadata := exactTriggerStep(owner, name, "9007199254740993")
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
 		{queryContains: "o.OBJECT_TYPE IN ('TRIGGER')", args: []driver.Value{owner, "%T%R%I%G%", "TRIGGER", int64(3), int64(2)},
-			columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME"}, rows: [][]driver.Value{{name, "TRIGGER", nil, nil, nil}}},
+			columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS"}, rows: [][]driver.Value{{name, "TRIGGER", nil, nil, nil, "INVALID"}}},
 		metadata,
 	})
 	s := newServer()

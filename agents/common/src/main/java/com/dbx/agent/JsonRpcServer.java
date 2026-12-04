@@ -363,6 +363,10 @@ public final class JsonRpcServer {
             switchCatalog(params);
             return agent.getTableDdl(params.get("schema").getAsString(), params.get("table").getAsString(), exactIdentity);
         }
+        if (AgentProtocol.METHOD_GET_TABLE_COMMENT.equals(method)) {
+            switchCatalog(params);
+            return agent.getTableComment(params.get("schema").getAsString(), params.get("table").getAsString());
+        }
         if (AgentProtocol.METHOD_GET_COLUMNS.equals(method)) {
             switchCatalog(params);
             String currentSchema = params.has("current_schema") && !params.get("current_schema").isJsonNull()

@@ -284,6 +284,34 @@
             dismiss: "Got it",
             detected: "Detected",
           },
+          fr: {
+            listSeparator: ", ",
+            macTitle: "La version de WebKit de ce Mac est trop ancienne pour que DBX s'affiche correctement",
+            macBody: "DBX affiche son interface avec le WebKit intégré à macOS, et le WebKit de ce Mac est trop ancien : il lui manque des fonctionnalités CSS utilisées par DBX, l'interface s'affiche donc incorrectement.",
+            macSteps: [
+              "Ouvrez Réglages Système → Général → Mise à jour de logiciels et mettez à jour macOS vers la dernière version de Monterey (12.7.6).",
+              "Mettez Safari à jour vers la dernière version depuis le même panneau (Monterey prend en charge Safari jusqu'à la version 17.6).",
+              "Quittez complètement DBX, puis rouvrez-le.",
+            ],
+            macNote: "La mise à jour de Safari met aussi à jour le WebKit du système ; DBX n'a pas besoin d'être réinstallé.",
+            webTitle: "Ce navigateur est trop ancien pour que DBX s'affiche correctement",
+            webBody: "{engine} a été détecté, mais cette version est trop ancienne : il lui manque des fonctionnalités CSS utilisées par DBX, l'interface s'affiche donc incorrectement.",
+            webSteps: [
+              "Mettez votre navigateur à jour vers la dernière version (tout Chrome, Edge, Firefox ou Safari récent convient).",
+              "Rouvrez DBX une fois la mise à jour terminée.",
+            ],
+            desktopSteps: [
+              "Mettez votre système d'exploitation à jour vers la dernière version afin que le WebView intégré soit également mis à jour.",
+              "Quittez complètement DBX, puis rouvrez-le.",
+            ],
+            webNote: "Si votre navigateur est géré par votre entreprise et ne peut pas être mis à jour, contactez le service informatique.",
+            macBanner: "{engine} a été détecté. Certains styles peuvent s'afficher incorrectement — mettez Safari à jour depuis Réglages Système > Général > Mise à jour de logiciels, puis rouvrez DBX.",
+            desktopBanner: "{engine} a été détecté. Certains styles peuvent s'afficher incorrectement — mettez votre système d'exploitation à jour afin que son WebView intégré soit actualisé, puis rouvrez DBX.",
+            webBanner: "{engine} a été détecté. Certains styles peuvent s'afficher incorrectement — mettez votre navigateur à jour vers la dernière version, puis rouvrez.",
+            continue: "Continuer quand même (l'interface sera incorrecte)",
+            dismiss: "Compris",
+            detected: "Détecté",
+          },
         };
 
         const report = { tier: "ok", missing: [], engine: "", platform: "web", desktop: false, bypassed: false };
@@ -381,6 +409,7 @@
           for (const language of languages) {
             const tag = String(language).toLowerCase();
             if (tag.indexOf("zh") === 0) return /hant|tw|hk|mo/.test(tag) ? "zh-TW" : "zh-CN";
+            if (tag.indexOf("fr") === 0) return "fr";
             if (tag.indexOf("en") === 0) return "en";
           }
           return "en";

@@ -101,6 +101,15 @@ export function physicalTablePrimaryKeys(columns: readonly Pick<ColumnInfo, "nam
 }
 
 export function editableRowIdentifierColumns(databaseType: DatabaseType | undefined, columns: ColumnInfo[], indexes?: IndexInfo[], tableType?: string): string[] {
+  if (databaseType === "starrocks" && !isViewTableType(tableType)) {
+    // SHOW CREATE TABLE supplies the complete key when column metadata is incomplete.
+    const primary = indexes?.find((index) => index.is_primary && index.index_type?.toUpperCase() === "PRIMARY KEY");
+    if (primary?.columns.length) {
+      const byName = new Map(columns.map((column) => [column.name.toLowerCase(), column.name]));
+      const resolved = primary.columns.map((name) => byName.get(name.toLowerCase()));
+      return resolved.every((name) => name !== undefined) ? resolved : [];
+    }
+  }
   const primaryKeys = editablePrimaryKeys(databaseType, columns, tableType);
   const oracleRowIdFallback = getDatabaseCapability(databaseType).syntheticKey === "oracle-rowid" && primaryKeys.length === 1 && primaryKeys[0]?.toUpperCase() === DBX_ROWID_COLUMN;
   if (primaryKeys.length > 0 && !oracleRowIdFallback) return primaryKeys;

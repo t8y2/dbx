@@ -2043,29 +2043,32 @@ function onKeydown(event: KeyboardEvent) {
   z-index: 1;
 }
 
-/* Unfocused: subtle gray */
 .tree-item-active {
-  background-color: var(--tree-connection-active-bg, rgb(235 235 235)) !important;
+  background-color: var(--tree-connection-active-bg, rgb(221 225 231)) !important;
 }
 
 :root.dark .tree-item-active {
   background-color: var(--tree-connection-active-bg, rgb(36 36 36)) !important;
 }
 
-/* Focused: soft blue */
 .tree-item-active:focus {
-  background-color: var(--tree-connection-active-focus-bg, rgb(211 227 245)) !important;
+  background-color: var(--tree-connection-active-focus-bg, rgb(195 218 244)) !important;
 }
 
 :root.dark .tree-item-active:focus {
   background-color: var(--tree-connection-active-focus-bg, rgb(33 60 89)) !important;
 }
 
-/* Keep every member of a multi-selection visible, including after focus leaves
-   the tree. The inset marker also distinguishes selection from hover/tint. */
+/* Distinguish selection from hover and connection tint after focus leaves the tree. */
+:root:not(.dark) .tree-item-active:not(.tree-item-connection-tint),
+:root:not(.dark) .tree-item-connection-tint.tree-item-active::before,
+.tree-item-active--selection-set,
+.tree-item-connection-tint.tree-item-active--selection-set::before {
+  box-shadow: inset 3px 0 0 var(--primary);
+}
+
 .tree-item-active--selection-set {
   --tree-selection-set-bg: rgb(211 227 245);
-  box-shadow: inset 3px 0 0 var(--primary);
 }
 
 :root.dark .tree-item-active--selection-set {
@@ -2087,7 +2090,6 @@ function onKeydown(event: KeyboardEvent) {
      opaque selection layer behind all content in the isolated row. */
   z-index: -1;
   background-color: var(--tree-selection-set-bg);
-  box-shadow: inset 3px 0 0 var(--primary);
 }
 
 /* Locate highlight: instant warning tint, then fade on removal */

@@ -19,7 +19,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function createHarness(overrides: Partial<QueryEditorProps> = {}) {
+function createHarness(overrides: Partial<QueryEditorProps> = {}, hooks: { onAiCommentEnter?: (view: EditorView) => boolean } = {}) {
   const props = reactive<QueryEditorProps>({ modelValue: "abc", databaseType: "postgres", ...overrides });
   const host = document.createElement("div");
   document.body.append(host);
@@ -47,7 +47,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}) {
   });
   const settings = reactive({ editorSettings: { sqlFormatter: { useTabs: false, tabWidth: 2 }, shortcuts: { acceptCompletion: "Tab" }, selectFirstCompletionOnOpen: false, sqlServerSpaceConfirmsCompletion: true, snippetTriggerKey: "tab" as const } });
   const completion = { suppressAutoStartUntil: 0 };
-  const keys = useQueryEditorCompletionKeys({ props, settingsStore: settings as Options["settingsStore"], runtime, completion, batchSelection: { applySelectedBatchColumnSelection: batch }, isEditorComposing: composing, retryDelayMs: 5, tabMaxWaitMs: 40, enterMaxWaitMs: 20 });
+  const keys = useQueryEditorCompletionKeys({ props, settingsStore: settings as Options["settingsStore"], runtime, completion, batchSelection: { applySelectedBatchColumnSelection: batch }, isEditorComposing: composing, onAiCommentEnter: hooks.onAiCommentEnter, retryDelayMs: 5, tabMaxWaitMs: 40, enterMaxWaitMs: 20 });
   cleanups.push(() => {
     keys.clearPendingCompletionEnter();
     keys.clearPendingCompletionTab();
@@ -374,5 +374,30 @@ describe("QueryEditor completion-key ownership", () => {
 
     expect(keys.handleSpace(view)).toBe(false);
     expect(accept).not.toHaveBeenCalled();
+  });
+
+  it("Enter 重试过期时先尝试 AI 注释触发", async () => {
+    const aiTrigger = vi.fn(() => true);
+    const { keys, view, status, settings, newline } = createHarness({}, { onAiCommentEnter: aiTrigger });
+    status.mockReturnValue("active");
+    settings.editorSettings.selectFirstCompletionOnOpen = true;
+    expect(keys.handleEnter(view)).toBe(true);
+    expect(newline).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(25);
+    expect(aiTrigger).toHaveBeenCalledOnce();
+    expect(aiTrigger).toHaveBeenCalledWith(view);
+    expect(newline).not.toHaveBeenCalled();
+  });
+
+  it("AI 注释触发未消费时 Enter 重试过期仍回退换行", async () => {
+    const aiTrigger = vi.fn(() => false);
+    const { keys, view, status, settings, newline } = createHarness({}, { onAiCommentEnter: aiTrigger });
+    status.mockReturnValue("active");
+    settings.editorSettings.selectFirstCompletionOnOpen = true;
+    expect(keys.handleEnter(view)).toBe(true);
+    await vi.advanceTimersByTimeAsync(25);
+    expect(aiTrigger).toHaveBeenCalledOnce();
+    expect(newline).toHaveBeenCalledOnce();
+    expect(view.state.doc.toString()).toBe("abc\n");
   });
 });

@@ -4907,6 +4907,8 @@ export default withEnglishFallback({
     maximize: "最大化",
     restore: "还原",
     welcome: "告诉我你想了解什么，我来帮你分析",
+    sqlCommentGenerating: "正在根据注释生成 SQL…",
+    sqlCommentEmpty: "注释未生成 SQL。",
     requestFailed: "AI 请求失败",
     requestCancelled: "请求已取消",
     backgroundRunCompleted: "AI 已在后台完成回复",

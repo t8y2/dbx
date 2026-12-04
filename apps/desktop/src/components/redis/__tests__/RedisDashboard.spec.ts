@@ -37,7 +37,7 @@ vi.mock("@lucide/vue", async () => {
     HardDrive: Icon,
     Info: Icon,
     Loader2: Icon,
-    RefreshCw: Icon,
+    RefreshCcw: Icon,
     Search: Icon,
     Target: Icon,
     Terminal: Icon,
@@ -61,10 +61,6 @@ vi.mock("@/components/ui/input", async () => ({ Input: await passthroughComponen
 vi.mock("@/components/ui/select", async () => {
   const component = await passthroughComponent();
   return { Select: component, SelectContent: component, SelectItem: component, SelectTrigger: component, SelectValue: component };
-});
-vi.mock("@/components/ui/tooltip", async () => {
-  const component = await passthroughComponent();
-  return { Tooltip: component, TooltipTrigger: component, TooltipContent: component };
 });
 vi.mock("@/components/icons/DatabaseIcon.vue", async () => {
   const { defineComponent, h } = await import("vue");

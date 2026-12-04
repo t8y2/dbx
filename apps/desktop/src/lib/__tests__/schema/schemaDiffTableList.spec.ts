@@ -69,9 +69,13 @@ describe("schemaDiffTableList", () => {
     const tables = await loader.load(identity);
 
     expect(tables.map((entry) => entry.name)).toEqual(["from_dump"]);
-    expect(loadSqlFileTables).toHaveBeenCalledWith(identity);
+    expect(loadSqlFileTables).toHaveBeenCalledWith(identity, {});
     expect(ensureConnected).not.toHaveBeenCalled();
     expect(listTables).not.toHaveBeenCalled();
+
+    // Re-picking a dump asks the reader to bypass its cache.
+    await loader.load(identity, { refresh: true });
+    expect(loadSqlFileTables).toHaveBeenLastCalledWith(identity, { refresh: true });
 
     await loader.load({ connectionId: "source", database: "app", schema: "public" });
     expect(listTables).toHaveBeenCalledWith("source", "app", "public");

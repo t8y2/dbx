@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/stores/connectionStore", () => {
   const connection = { id: "oracle-11g", name: "Oracle 11g", db_type: "oracle", driver_profile: "oracle", database: "XE" };
-  const connections = [connection, { id: "pg-1", name: "PostgreSQL 1", db_type: "postgres" }, { id: "pg-2", name: "PostgreSQL 2", db_type: "postgres" }];
+  const connections = [connection, { id: "pg-1", name: "PostgreSQL 1", db_type: "postgres" }, { id: "pg-2", name: "PostgreSQL 2", db_type: "postgres" }, { id: "mysql-1", name: "MySQL 1", db_type: "mysql" }];
   return {
     useConnectionStore: () => ({
       connections,
@@ -181,6 +181,56 @@ it("rules out additional schemas when mappings belong to the chosen schema", asy
   await flushAsyncSetup();
   expect(state.additionalSchemas).toEqual([]);
   expect(container.textContent).not.toContain(i18n.global.t("diff.additionalSchemas"));
+});
+
+function mountSqlFileAgainst(targetId: string) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const app = createApp(
+    defineComponent({
+      setup: () => () =>
+        h(SchemaDiffConfigStep, {
+          configs: [],
+          activeConfigId: "",
+          sourceConnectionId: "",
+          sourceDatabase: "",
+          sourceSchema: "",
+          sourceKind: "sqlFile",
+          sourceSqlFilePath: "/tmp/dump.sql",
+          sqlFileSourceAvailable: targetId === "mysql-1",
+          targetConnectionId: targetId,
+          targetDatabase: "app",
+          targetSchema: "",
+          ignoreComments: false,
+          options: { ...getDefaultOptionsForDbType("postgres"), functions: false },
+          tableListLoader: { load: vi.fn().mockResolvedValue([]) },
+          loading: false,
+          recentConfigs: [],
+        }),
+    }),
+  );
+  mountedApps.push(app);
+  app.use(i18n);
+  app.mount(container);
+  return container;
+}
+
+function findCompareButton(container: HTMLElement) {
+  return [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("diff.compare"))!;
+}
+
+it("refuses to compare a schema file against a non-MySQL target", async () => {
+  const container = mountSqlFileAgainst("pg-2");
+  await flushAsyncSetup();
+  expect(findCompareButton(container).disabled).toBe(true);
+  expect(container.textContent).toContain(i18n.global.t("diff.sourceSqlFileUnsupportedTarget"));
+});
+
+it("compares a schema file against a MySQL-family target", async () => {
+  const container = mountSqlFileAgainst("mysql-1");
+  await flushAsyncSetup();
+  expect(findCompareButton(container).disabled).toBe(false);
+  expect(container.textContent).not.toContain(i18n.global.t("diff.sourceSqlFileUnsupportedTarget"));
 });
 
 it("offers Oracle schemas as schema-diff database choices", async () => {

@@ -657,9 +657,9 @@ export function getOperationType(diffType: string): DiffOperationType {
  * the diff" into "drop the extra tables" for one click (#14726). Anything the
  * user actually wants to drop has to be ticked explicitly.
  *
- * Child units keep their own defaults: a modified index or foreign key is a
- * DROP + CREATE pair that only makes sense as a whole, so it must not be split
- * by this rule.
+ * Child units follow the same rule, so a column or index that exists only on the
+ * target is not pre-ticked for dropping either. A modified index or foreign key
+ * still is: it is a DROP + CREATE pair that only makes sense as a whole.
  */
 export function defaultDiffObjectSelected(operationType: DiffOperationType): boolean {
   return operationType !== "none" && operationType !== "delete";
@@ -727,7 +727,9 @@ export function convertToSchemaDiffObjects(tableDiffs: TableDiff[], functionDiff
               name: column.name,
               sourceName: column.type === "added" ? undefined : column.name,
               targetName: column.type === "removed" ? undefined : column.name,
-              selected: true,
+              // A column that only exists in the target is a lone DROP COLUMN,
+              // so it follows the same opt-in rule as dropping an object.
+              selected: defaultDiffObjectSelected(getOperationType(column.type)),
               changes: column.changes,
               parentId: tableId,
               parentName: diff.name,
@@ -740,7 +742,9 @@ export function convertToSchemaDiffObjects(tableDiffs: TableDiff[], functionDiff
               name: index.name,
               sourceName: index.type === "added" ? undefined : index.name,
               targetName: index.type === "removed" ? undefined : index.name,
-              selected: true,
+              // Only an index that exists on one side is a lone drop; a modified
+              // index is the selected DROP + CREATE unit described above.
+              selected: defaultDiffObjectSelected(getOperationType(index.type)),
               changes: index.changes,
               parentId: tableId,
               parentName: diff.name,
@@ -753,7 +757,7 @@ export function convertToSchemaDiffObjects(tableDiffs: TableDiff[], functionDiff
               name: foreignKey.name,
               sourceName: foreignKey.type === "added" ? undefined : foreignKey.name,
               targetName: foreignKey.type === "removed" ? undefined : foreignKey.name,
-              selected: true,
+              selected: defaultDiffObjectSelected(getOperationType(foreignKey.type)),
               changes: foreignKey.changes,
               parentId: tableId,
               parentName: diff.name,
@@ -765,7 +769,7 @@ export function convertToSchemaDiffObjects(tableDiffs: TableDiff[], functionDiff
               name: trigger.name,
               sourceName: trigger.type === "added" ? undefined : trigger.name,
               targetName: trigger.type === "removed" ? undefined : trigger.name,
-              selected: true,
+              selected: defaultDiffObjectSelected(getOperationType(trigger.type)),
               changes: trigger.changes,
               parentId: tableId,
               parentName: diff.name,

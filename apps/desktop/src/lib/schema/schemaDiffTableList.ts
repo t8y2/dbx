@@ -10,14 +10,19 @@ export interface SchemaDiffTableIdentity {
   sqlFilePath?: string;
 }
 
+export interface SchemaDiffTableListLoadOptions {
+  /** Bypass the in-memory list and load the current structure again. */
+  refresh?: boolean;
+}
+
 export interface SchemaDiffTableListLoader {
-  load(identity: SchemaDiffTableIdentity, options?: { refresh?: boolean }): Promise<TableInfo[]>;
+  load(identity: SchemaDiffTableIdentity, options?: SchemaDiffTableListLoadOptions): Promise<TableInfo[]>;
 }
 
 interface SchemaDiffTableListLoaderDependencies {
   ensureConnected(connectionId: string): Promise<unknown>;
   listTables(connectionId: string, database: string, schema: string): Promise<TableInfo[]>;
-  loadSqlFileTables?(identity: SchemaDiffTableIdentity): Promise<TableInfo[]>;
+  loadSqlFileTables?(identity: SchemaDiffTableIdentity, options?: SchemaDiffTableListLoadOptions): Promise<TableInfo[]>;
 }
 
 interface SchemaDiffTableListCoordinatorOptions {
@@ -45,11 +50,11 @@ export function reconcileSchemaDiffSelectedTables(selectedTables: string[], avai
   return selectedTables.filter((table) => available.has(table));
 }
 
-function loadTables(dependencies: SchemaDiffTableListLoaderDependencies, identity: SchemaDiffTableIdentity): Promise<TableInfo[]> {
+function loadTables(dependencies: SchemaDiffTableListLoaderDependencies, identity: SchemaDiffTableIdentity, options?: SchemaDiffTableListLoadOptions): Promise<TableInfo[]> {
   if (identity.sqlFilePath) {
     const loader = dependencies.loadSqlFileTables;
     if (!loader) return Promise.reject(new Error("SQL file sources are not configured for table lists"));
-    return loader(identity);
+    return loader(identity, options);
   }
   return dependencies.ensureConnected(identity.connectionId).then(() => dependencies.listTables(identity.connectionId, identity.database, identity.schema));
 }
@@ -70,7 +75,7 @@ export function createSchemaDiffTableListLoader(dependencies: SchemaDiffTableLis
         return cached;
       }
 
-      const request = loadTables(dependencies, identity)
+      const request = loadTables(dependencies, identity, options ?? {})
         .then((tables) => {
           const normalized = Array.isArray(tables) ? tables : [];
           successful.set(key, normalized);
@@ -88,14 +93,14 @@ export function createSchemaDiffTableListCoordinator(options: SchemaDiffTableLis
   const generations: Record<SchemaDiffTableSide, number> = { source: 0, target: 0 };
 
   return {
-    async refresh(side: SchemaDiffTableSide, enabled: boolean): Promise<boolean> {
+    async refresh(side: SchemaDiffTableSide, enabled: boolean, loadOptions?: SchemaDiffTableListLoadOptions): Promise<boolean> {
       const generation = ++generations[side];
       const identity = options.getIdentity(side);
       options.setTables(side, []);
       if (!enabled) return false;
 
       try {
-        const tables = await options.loader.load(identity);
+        const tables = await options.loader.load(identity, loadOptions);
         if (generation !== generations[side] || !sameSchemaDiffTableIdentity(identity, options.getIdentity(side))) return false;
 
         options.setTables(side, tables);

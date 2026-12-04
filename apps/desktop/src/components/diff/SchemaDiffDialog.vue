@@ -32,7 +32,7 @@ import { buildContinueOnErrorDeployLog, buildDeployTxResult, type DeployTxResult
 import { getSchemaDiffNextProgressStep, isSchemaDiffPostgresLike, shouldLoadSchemaDiffExtraObjectPhase, type SchemaDiffProgressPhase } from "@/lib/schema/schemaDiffProgress";
 import { schemaDiffDefersTableDdl } from "@/lib/schema/schemaDiffMetadataLoad";
 import { createSchemaDiffTableListLoader } from "@/lib/schema/schemaDiffTableList";
-import { loadSchemaDiffSqlFileSnapshot } from "@/lib/schema/schemaDiffSqlFileSource";
+import { isSchemaDiffSqlFileTarget, loadSchemaDiffSqlFileSnapshot } from "@/lib/schema/schemaDiffSqlFileSource";
 import { countSchemaDiffActionableObjects, partitionSchemaDiffObjectsByResultTab, swapSchemaDiffRoutineMappings } from "@/lib/schema/schemaDiffRoutine";
 import { schemaDiffRoutineObjectTypesIntersection, schemaDiffRoutineProductType } from "@/lib/database/databaseObjectCapabilities";
 import { loadObjectSourceWithRoutineFallback } from "@/lib/table/objectSourceLoad";
@@ -104,7 +104,7 @@ const schemaDiffTableListLoader = createSchemaDiffTableListLoader({
   listTables: (connectionId, database, schema) => api.listTables(connectionId, database, schema),
   // The dump is parsed under the target database name so that its foreign keys
   // carry the schema qualifier the live target reports.
-  loadSqlFileTables: (identity) => loadSchemaDiffSqlFileSnapshot(identity.sqlFilePath ?? "", targetDatabase.value).then((snapshot) => snapshot.tables),
+  loadSqlFileTables: (identity, options) => loadSchemaDiffSqlFileSnapshot(identity.sqlFilePath ?? "", targetDatabase.value, options).then((snapshot) => snapshot.tables),
 });
 
 const props = defineProps<{
@@ -139,11 +139,10 @@ const showFieldMappingDialog = ref(false);
 const showConfigSelector = ref(false);
 const schemaDiffSqlFileSource = computed(() => sourceKind.value === "sqlFile" && !!sourceSqlFilePath.value);
 /** Dumps are MySQL-family only; a file source adopts the target product when it is compatible. */
-const MYSQL_FAMILY_DB_TYPES = new Set(["mysql", "mariadb", "tidb", "oceanbase", "tdsql", "polardb", "greatsql", "custom_mysql", "goldendb", "dolt"]);
 function schemaFileDbType(target: string | undefined): string {
-  return target && MYSQL_FAMILY_DB_TYPES.has(target) ? target : "mysql";
+  return target && isSchemaDiffSqlFileTarget(target) ? target : "mysql";
 }
-const sqlFileSourceAvailable = computed(() => MYSQL_FAMILY_DB_TYPES.has(targetDbType.value));
+const sqlFileSourceAvailable = computed(() => isSchemaDiffSqlFileTarget(targetDbType.value));
 function schemaFilePathLabel(path: string): string {
   return path.split(/[\\/]/).pop() || path;
 }
@@ -959,7 +958,8 @@ function handleSourceKindChange(kind: "connection" | "sqlFile"): void {
 }
 
 function handleSourceSqlFileChange(path: string): void {
-  if (path === sourceSqlFilePath.value) return;
+  // Picking the same file again can still mean a newer dump on disk, so the
+  // selection is dropped even when the path itself did not change.
   sourceSqlFilePath.value = path;
   clearCompareObjectSelection();
 }
@@ -1003,6 +1003,12 @@ watch(targetDbType, (dbType, previousDbType) => {
   }
   if (previousDbType && dbType && previousDbType !== dbType) {
     clearCompareObjectSelection();
+  }
+  // A dump is MySQL-family syntax, so switching to another product leaves the
+  // file source with nothing it could compare against.
+  if (sourceKind.value === "sqlFile" && dbType && !isSchemaDiffSqlFileTarget(dbType)) {
+    handleSourceKindChange("connection");
+    toast(t("diff.sourceSqlFileUnsupportedTarget"), 5000);
   }
 });
 
@@ -1131,10 +1137,14 @@ function handleRecompare(): void {
 }
 
 function handleCompare(): SchemaDiffSession | undefined {
-  if (!confirmDiscardDeployEdits()) return;
   const sqlFileSource = schemaDiffSqlFileSource.value;
   const sourceConfig = store.getConfig(sourceConnectionId.value);
   const targetConfig = store.getConfig(targetConnectionId.value);
+  if (sqlFileSource && !isSchemaDiffSqlFileTarget(targetConfig?.db_type)) {
+    toast(t("diff.sourceSqlFileUnsupportedTarget"), 5000);
+    return;
+  }
+  if (!confirmDiscardDeployEdits()) return;
   if ((!sqlFileSource && !supportsDatabaseCompare(sourceConfig, "schema")) || !supportsDatabaseCompare(targetConfig, "schema")) return;
   const targetDbType = (targetConfig?.db_type || "mysql") as DatabaseType;
   const sourceDbType = sqlFileSource ? schemaFileDbType(targetDbType) : sourceConfig?.db_type || targetDbType;

@@ -26,7 +26,7 @@ import {
 import { createSchemaDiffTableListCoordinator, reconcileSchemaDiffSelectedTables, shouldLoadSchemaDiffTableList, type SchemaDiffTableIdentity, type SchemaDiffTableListLoader, type SchemaDiffTableSide } from "@/lib/schema/schemaDiffTableList";
 import { schemaDiffRoutineObjectTypes, schemaDiffRoutineObjectTypesIntersection, supportsSchemaDiffRoutines, schemaDiffRoutineProductType } from "@/lib/database/databaseObjectCapabilities";
 import { schemaDiffEngineDatabaseType } from "@/lib/schema/schemaDiff";
-import { rememberSchemaDiffSqlFileContents, SCHEMA_DIFF_SQL_FILE_MAX_BYTES } from "@/lib/schema/schemaDiffSqlFileSource";
+import { isSchemaDiffSqlFileTarget, rememberSchemaDiffSqlFileContents, SCHEMA_DIFF_SQL_FILE_MAX_BYTES } from "@/lib/schema/schemaDiffSqlFileSource";
 import { readBrowserSqlFile } from "@/lib/sql/sqlFileOpen";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { useConnectionStore } from "@/stores/connectionStore";
@@ -168,7 +168,15 @@ async function handlePickSqlFile(): Promise<void> {
   sqlFileError.value = "";
   try {
     const path = await pickSqlFile();
-    if (path) emit("update:sourceSqlFilePath", path);
+    if (!path) return;
+    // Re-picking the same path leaves the identity unchanged, so the table list
+    // watcher would keep the earlier result even though the dump may have changed.
+    const reselected = path === props.sourceSqlFilePath;
+    emit("update:sourceSqlFilePath", path);
+    if (reselected) {
+      const shouldLoad = tablesCompareEnabled.value && shouldLoadSchemaDiffTableList("source", restrictTables.value, localSelectedTables.value.length, isTableIdentityReady("source"));
+      void tableListCoordinator.refresh("source", shouldLoad, { refresh: true });
+    }
   } catch (error) {
     sqlFileError.value = error instanceof Error ? error.message : String(error);
   } finally {
@@ -650,7 +658,21 @@ const canCompare = computed(() => {
   const hasValidTableMappings = !tablesEnabled || !restrictTables.value || localSelectedTables.value.length === 0 || isTableIdentityReady("target");
   const hasValidRoutineMappings = !routinesEnabled || !restrictRoutines.value || localSelectedRoutines.value.length === 0 || isTableIdentityReady("target");
   const sourceReady = isSqlFileSource.value ? !!props.sourceSqlFilePath : !!(supportsDatabaseCompare(sourceConfig.value, "schema") && props.sourceConnectionId && props.sourceDatabase && (!isSchemaAware(sourceConfig.value?.db_type) || props.sourceSchema));
-  return sourceReady && supportsDatabaseCompare(targetConfig.value, "schema") && props.targetConnectionId && props.targetDatabase && hasSelectedTables && hasSelectedRoutines && hasValidTableMappings && hasValidRoutineMappings && (!isSchemaAware(targetConfig.value?.db_type) || props.targetSchema);
+  // The dump parser only understands MySQL-family output, so a file source cannot
+  // start a comparison against another product even though the target is valid.
+  const sqlFileTargetReady = !isSqlFileSource.value || isSchemaDiffSqlFileTarget(targetConfig.value?.db_type);
+  return (
+    sqlFileTargetReady &&
+    sourceReady &&
+    supportsDatabaseCompare(targetConfig.value, "schema") &&
+    props.targetConnectionId &&
+    props.targetDatabase &&
+    hasSelectedTables &&
+    hasSelectedRoutines &&
+    hasValidTableMappings &&
+    hasValidRoutineMappings &&
+    (!isSchemaAware(targetConfig.value?.db_type) || props.targetSchema)
+  );
 });
 
 async function loadDatabases(connectionId: string, side: "source" | "target") {
@@ -937,6 +959,7 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
           </div>
           <div v-if="sourceSqlFilePath" class="break-all rounded border bg-muted/30 px-2 py-1 text-xs">{{ schemaFileName(sourceSqlFilePath) }}</div>
           <p class="text-[11px] text-muted-foreground">{{ t("diff.sourceSqlFileHint") }}</p>
+          <p v-if="!sqlFileSourceAvailable" class="text-[11px] text-destructive">{{ t("diff.sourceSqlFileUnsupportedTarget") }}</p>
           <p v-if="sqlFileError" class="text-[11px] text-destructive">{{ sqlFileError }}</p>
         </div>
 

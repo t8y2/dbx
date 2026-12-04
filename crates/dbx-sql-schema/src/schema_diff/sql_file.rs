@@ -243,7 +243,7 @@ impl DumpParser {
         if columns.is_empty() {
             return;
         }
-        let Some(detail) = self.details.get_mut(&normalized_name(&table)) else {
+        let Some(detail) = self.details.get_mut(&object_key(&table)) else {
             return;
         };
         detail.indexes.push(new_index(name, columns, false, false, index_type));
@@ -335,7 +335,7 @@ impl DumpParser {
             statement: statement.filter(|value| !value.is_empty()),
             oracle_metadata: None,
         };
-        if let Some(detail) = self.details.get_mut(&normalized_name(&table)) {
+        if let Some(detail) = self.details.get_mut(&object_key(&table)) {
             detail.triggers.push(trigger);
         } else {
             self.pending_triggers.push((table, trigger));
@@ -356,9 +356,13 @@ impl DumpParser {
     }
 
     fn push_table(&mut self, info: TableInfo, detail: TableSchemaDetail) {
-        let key = normalized_name(&info.name);
+        let key = object_key(&info.name);
         if let std::collections::hash_map::Entry::Occupied(mut entry) = self.details.entry(key.clone()) {
+            // mysqldump emits a stand-in CREATE TABLE for every view before the
+            // real CREATE VIEW, so a later definition has to replace the object
+            // type and metadata as well, not just the column detail.
             entry.insert(detail);
+            self.infos.insert(key, info);
             return;
         }
         self.order.push(key.clone());
@@ -368,7 +372,7 @@ impl DumpParser {
 
     fn finish(mut self) -> SchemaDiffSqlFileSnapshot {
         for (table, trigger) in std::mem::take(&mut self.pending_triggers) {
-            if let Some(detail) = self.details.get_mut(&normalized_name(&table)) {
+            if let Some(detail) = self.details.get_mut(&object_key(&table)) {
                 detail.triggers.push(trigger);
             }
         }
@@ -413,8 +417,11 @@ fn new_index(
     }
 }
 
-fn normalized_name(name: &str) -> String {
-    name.to_ascii_lowercase()
+// MySQL compares object names by the identifier case the server stored, so a
+// dump keeps `Users` and `users` apart. The live driver reports the same stored
+// spelling, which lets the two sides pair without folding case.
+fn object_key(name: &str) -> String {
+    name.to_string()
 }
 
 fn ensure_semicolon(text: &str) -> String {
@@ -1267,9 +1274,14 @@ fn tokenize(text: &str) -> Vec<Token> {
             let start = index;
             let mut end = index;
             while end < bytes.len() {
-                let byte = bytes[end];
-                if byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' {
-                    end += 1;
+                // Word characters follow Unicode: MySQL allows unquoted
+                // non-ASCII identifiers, and a byte-wise ASCII scan would stop
+                // before such a character, leaving the loop without progress.
+                let Some(next) = text.get(end..).and_then(|rest| rest.chars().next()) else {
+                    break;
+                };
+                if next.is_alphanumeric() || next == '_' || next == '$' {
+                    end += next.len_utf8();
                 } else {
                     break;
                 }
@@ -1631,5 +1643,70 @@ DELIMITER ;
         let snapshot = parse_mysql_schema_sql_file("/*!40101 SET NAMES utf8 */;\nSELECT 1;\n", None);
         assert!(snapshot.is_empty());
         assert!(snapshot.functions.is_empty());
+    }
+
+    // mysqldump writes a stand-in CREATE TABLE for each view before the real
+    // CREATE VIEW, so the view has to replace the placeholder object entirely.
+    #[test]
+    fn view_definition_replaces_the_dump_placeholder_table() {
+        let dump = r#"CREATE TABLE `orders` (
+  `id` int NOT NULL,
+  PRIMARY KEY (`id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='orders';
+
+/*!50001 CREATE TABLE `order_view` (
+  `id` int
+) */;
+/*!50001 DROP TABLE IF EXISTS `order_view`*/;
+/*!50001 CREATE ALGORITHM=UNDEFINED */
+/*!50013 DEFINER=`root`@`%` SQL SECURITY DEFINER */
+/*!50001 VIEW `order_view` AS select `orders`.`id` AS `id` from `orders` */;
+"#;
+        let snapshot = parse_mysql_schema_sql_file(dump, Some("shop"));
+
+        assert_eq!(
+            snapshot.tables.len(),
+            2,
+            "{:?}",
+            snapshot.tables.iter().map(|table| table.name.clone()).collect::<Vec<_>>()
+        );
+        let view = snapshot.tables.iter().find(|table| table.name == "order_view").expect("view table");
+        assert_eq!(view.table_type, "VIEW");
+        assert_eq!(view.comment, None);
+
+        let detail = snapshot.details.iter().find(|detail| detail.name == "order_view").expect("view detail");
+        assert!(detail.columns.is_empty(), "placeholder columns survive the view");
+        assert!(detail.indexes.is_empty());
+        let ddl = detail.ddl.as_deref().expect("view ddl");
+        assert!(ddl.starts_with("CREATE OR REPLACE "), "{ddl}");
+        assert!(ddl.contains("VIEW `order_view`"), "{ddl}");
+        assert!(!ddl.contains("DEFINER="), "{ddl}");
+    }
+
+    // MySQL keeps `Users` and `users` apart on a case-sensitive server, so the
+    // dump keeps each identifier in the case the server stored.
+    #[test]
+    fn keeps_table_names_in_their_stored_case() {
+        let snapshot =
+            parse_mysql_schema_sql_file("CREATE TABLE `Users` (`id` int);\nCREATE TABLE `users` (`id` int);", None);
+
+        assert_eq!(snapshot.tables.len(), 2);
+        assert_eq!(snapshot.tables.iter().map(|table| table.name.as_str()).collect::<Vec<_>>(), ["Users", "users"]);
+        assert_eq!(snapshot.details.len(), 2);
+        assert_eq!(snapshot.details.iter().map(|detail| detail.name.as_str()).collect::<Vec<_>>(), ["Users", "users"]);
+    }
+
+    // An unquoted non-ASCII identifier used to stop the byte-wise scanner
+    // without advancing, which grew the token list until the process died.
+    #[test]
+    fn parses_unquoted_non_ascii_identifiers() {
+        let snapshot = parse_mysql_schema_sql_file("CREATE TABLE 用户 (编号 int, `名称` varchar(20));", None);
+
+        assert_eq!(snapshot.tables.len(), 1);
+        assert_eq!(snapshot.tables[0].name, "用户");
+        let detail = &snapshot.details[0];
+        assert_eq!(detail.columns.len(), 2);
+        assert_eq!(detail.columns[0].name, "编号");
+        assert_eq!(detail.columns[1].data_type, "varchar(20)");
     }
 }

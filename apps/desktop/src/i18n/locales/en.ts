@@ -10341,6 +10341,7 @@ export default {
     sourceSqlFile: "Schema file",
     chooseSqlFile: "Choose file",
     sourceSqlFileHint: "Use a schema-only dump (mysqldump --no-data). Tables, views, indexes and keys are compared; routines are not.",
+    sourceSqlFileUnsupportedTarget: "A schema dump can only be compared with a MySQL-family target. Choose a MySQL-family target, or compare from a connection instead.",
     compatibilityWarnings: "Compatibility Warnings",
     compatibilityWarningsDetected: "Compatibility warnings: {count}",
     targetServer: "Target Server",

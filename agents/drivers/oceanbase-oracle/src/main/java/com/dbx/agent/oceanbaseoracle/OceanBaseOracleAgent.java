@@ -1845,9 +1845,9 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
                 if (indexDdl != null && !indexDdl.isBlank()) {
                     ddl = DdlBuilder.appendTrailingSql(ddl, indexDdl);
                 } else {
+                    String indexLabel = (quoteIdentifier(owner) + "." + quoteIdentifier(index)).replace('\r', ' ').replace('\n', ' ');
                     ddl = DdlBuilder.appendTrailingSql(ddl,
-                        "-- WARNING: DDL for index " + quoteIdentifier(owner) + "." + quoteIdentifier(index)
-                            + " could not be retrieved; this script is incomplete.");
+                        "-- WARNING: DDL for index " + indexLabel + " could not be retrieved; this script is incomplete.");
                 }
             }
             String tableRef = quoteIdentifier(owner) + "." + quoteIdentifier(tableName);

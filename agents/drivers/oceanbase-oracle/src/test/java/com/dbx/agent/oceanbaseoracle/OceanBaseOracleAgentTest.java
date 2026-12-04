@@ -1699,7 +1699,7 @@ class OceanBaseOracleAgentTest {
         String nativeIndex = "CREATE INDEX \"APP\".\"IX_OK\" ON \"APP\".\"T\"(\"ID\");";
         TestSupport.setPrivateConnection(agent, preparedConnection(new ArrayList<>(),
             resultSet(new String[]{"DDL"}, new Object[][]{{"CREATE TABLE \"T\" (\"ID\" NUMBER, \"NAME\" VARCHAR2(100))"}}),
-            resultSet(new String[]{"INDEX_NAME"}, new Object[][]{{"IX_FUNC"}, {"IX_OK"}}),
+            resultSet(new String[]{"INDEX_NAME"}, new Object[][]{{"IX\nFUNC"}, {"IX_OK"}}),
             resultSet(new String[]{"DDL"}, new Object[][]{{" "}}),
             resultSet(new String[]{"DDL"}, new Object[][]{{nativeIndex}}),
             resultSet(new String[]{"COMMENTS"}, new Object[][]{{null}}),
@@ -1710,7 +1710,8 @@ class OceanBaseOracleAgentTest {
         String ddl = agent.getTableDdl("APP", "T");
         Assertions.assertTrue(ddl.contains("CREATE TABLE \"APP\".\"T\""), ddl);
         Assertions.assertTrue(ddl.contains(nativeIndex), ddl);
-        Assertions.assertTrue(ddl.contains("-- WARNING: DDL for index \"APP\".\"IX_FUNC\" could not be retrieved; this script is incomplete."), ddl);
+        Assertions.assertFalse(ddl.contains("IX\nFUNC"), ddl);
+        Assertions.assertTrue(ddl.contains("-- WARNING: DDL for index \"APP\".\"IX FUNC\" could not be retrieved; this script is incomplete."), ddl);
     }
 
     @Test

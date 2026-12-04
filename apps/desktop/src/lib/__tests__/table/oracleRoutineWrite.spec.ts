@@ -207,4 +207,46 @@ describe("Oracle routine source save", () => {
     expect(objectSourceSaveSuccessMessage("saved", operation)).toBe("saved\nWARNING 4:8 unused variable");
     expect(objectSourceSaveSuccessMessage("saved")).toBe("saved");
   });
+
+  it("abandoning an unresolved write clears the pending ID without executing and allows a new prepare", async () => {
+    const { prepareOracleRoutineSourceSave, abandonPendingOracleRoutineSave, peekPendingOracleRoutineSave } = await import("@/lib/table/oracleRoutineWrite");
+    vi.mocked(api.executeOracleRoutineOperation).mockRejectedValue(new Error("Connection is closed"));
+    const unresolved = record({ lifecycle: "unproven", acknowledged: false, error: "Connection is closed", readback: { identity: input().identity, state: "definition-mismatch", exists: true, source: "old", version: null, definitionMatches: false, compilerMessages: [], issues: [] } });
+    vi.mocked(api.observeOracleRoutineOperation).mockResolvedValue({ operation: unresolved, lifecycle: "unproven", error: null });
+    await expect((await prepareOracleRoutineSourceSave(input()))()).rejects.toMatchObject({ operationId: "original-operation" });
+    expect(peekPendingOracleRoutineSave(input())?.operation.operationId).toBe("original-operation");
+    expect(api.executeOracleRoutineOperation).toHaveBeenCalledTimes(1);
+
+    await expect(abandonPendingOracleRoutineSave(input())).resolves.toMatchObject({ operationId: "original-operation" });
+    expect(peekPendingOracleRoutineSave(input())).toBeUndefined();
+    expect(api.executeOracleRoutineOperation).toHaveBeenCalledTimes(1);
+    expect(api.updateOracleRoutineOperationReferences).toHaveBeenCalledWith([], ["original-operation"]);
+
+    vi.mocked(api.prepareOracleRoutineSave).mockResolvedValue(record({ operationId: "replacement-operation", lifecycle: "prepared", dispatched: false, acknowledged: false, readback: null }));
+    vi.mocked(api.executeOracleRoutineOperation).mockResolvedValue(record({ operationId: "replacement-operation" }));
+    const execute = await prepareOracleRoutineSourceSave(input());
+    expect(api.prepareOracleRoutineSave).toHaveBeenLastCalledWith(input());
+    await expect(execute()).resolves.toMatchObject({ operationId: "replacement-operation" });
+    expect(api.executeOracleRoutineOperation).toHaveBeenLastCalledWith("replacement-operation", input().sql);
+  });
+
+  it("refreshing a pending write updates readback without dispatching a replacement", async () => {
+    const { prepareOracleRoutineSourceSave, refreshPendingOracleRoutineSave, peekPendingOracleRoutineSave } = await import("@/lib/table/oracleRoutineWrite");
+    vi.mocked(api.executeOracleRoutineOperation).mockRejectedValue(new Error("disconnected"));
+    const unresolved = record({ lifecycle: "unproven", acknowledged: false, error: "disconnected", readback: null });
+    vi.mocked(api.observeOracleRoutineOperation).mockResolvedValue({ operation: unresolved, lifecycle: "unproven", error: null });
+    await expect((await prepareOracleRoutineSourceSave(input()))()).rejects.toMatchObject({ operationId: "original-operation" });
+
+    const refreshed = record({
+      lifecycle: "unproven",
+      acknowledged: false,
+      error: "disconnected",
+      readback: { identity: input().identity, state: "definition-mismatch", exists: true, source: "current", version: null, definitionMatches: false, compilerMessages: [], issues: [] },
+    });
+    vi.mocked(api.observeOracleRoutineOperation).mockResolvedValue({ operation: refreshed, lifecycle: "unproven", error: null });
+    await expect(refreshPendingOracleRoutineSave(input())).resolves.toMatchObject({ readback: { state: "definition-mismatch" } });
+    expect(peekPendingOracleRoutineSave(input())?.operation.readback?.state).toBe("definition-mismatch");
+    expect(api.executeOracleRoutineOperation).toHaveBeenCalledTimes(1);
+    expect(api.prepareOracleRoutineSave).toHaveBeenCalledTimes(1);
+  });
 });

@@ -3050,7 +3050,14 @@ async function openSaveSqlDialog(tabId?: string) {
 }
 
 async function saveActiveObjectSource(tab: QueryTab): Promise<boolean> {
-  return saveObjectSourceTab(tab, { connection: connectionStore.getConfig(tab.connectionId), queryStore, t, toast, identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId) });
+  return saveObjectSourceTab(tab, {
+    connection: connectionStore.getConfig(tab.connectionId),
+    queryStore,
+    t,
+    toast,
+    identifierQuote: connectionStore.connectionIdentifierQuote?.(tab.connectionId),
+    ensureConnected: (connectionId) => connectionStore.ensureConnected(connectionId),
+  });
 }
 
 function saveSqlFolderDisplayName(id: string) {

@@ -29,6 +29,13 @@ import java.util.Locale;
  * arrive already converted by the server and never reach this decoder. Any byte
  * that cannot be mapped degrades to the replacement character instead of
  * aborting the whole result set.
+ *
+ * <p>This decoder is therefore single-byte only: every input byte yields one
+ * output char. A genuine multi-byte 836 sequence (a shift-out byte, two
+ * payload bytes, a shift-in byte) becomes four chars, two of which are the
+ * SO/SI control characters rather than CJK text. That is intentional for the
+ * date/time path above, but it means this class must not be used to decode an
+ * EBCDIC 836 text field directly. Doing so needs a real 836 mapping table.
  */
 public final class Cp836CharsetProvider extends CharsetProvider {
 

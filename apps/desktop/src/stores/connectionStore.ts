@@ -44,6 +44,7 @@ import {
   migrateLegacyPinnedTreeNodeOrder,
   normalizePinnedTreeNodeOrder,
   orderItemsByPinnedTreeNodeOrder,
+  parseTreeNodePinKey,
   pinnedTreeNodeIdentityMatches,
   pinnedTreeNodeOrderKeyMatchesNode,
   removePinnedTreeNodesFromOrder,
@@ -2107,6 +2108,15 @@ export const useConnectionStore = defineStore("connection", () => {
     const loadedNode = findLoadedTreeNodeById(treeNodes.value, node);
     return !!loadedNode && isPinnedKeyPresent(loadedNode, pinnedTreeNodeIds.value);
   }
+
+  const pinnedSidebarObjects = computed(() =>
+    pinnedTreeNodeOrder.value.flatMap((key) => {
+      const identity = parseTreeNodePinKey(key);
+      const legacyNode = identity ? null : findLoadedTreeNodeById(treeNodes.value, key);
+      const entry = identity ?? (legacyNode ? treeNodePinIdentity(legacyNode) : null);
+      return entry?.database && (entry.type === "database" || entry.type === "table") ? [{ key, entry }] : [];
+    }),
+  );
 
   function isFixedPriorityTreeNode(node: TreeNode): boolean {
     if (node.type === "schema") {
@@ -12850,6 +12860,7 @@ export const useConnectionStore = defineStore("connection", () => {
     ensureDatabaseCompatibilityMode,
     databaseCompatibilityModes,
     isTreeNodePinned,
+    pinnedSidebarObjects,
     orderByPinnedTreeNodes,
     syncPinnedTreeState,
     toggleTreeNodePin,

@@ -1442,6 +1442,7 @@ export default {
     expand: "Expand sidebar",
     filterByType: "Filter by type",
     showActiveConnectionsOnly: "Show active connections only",
+    pinnedObjects: "Pinned objects",
     activeConnectionsStatus: "Active connections: {count}",
     disconnectAllActiveConnections: "Disconnect all active connections",
     sortConnections: "Sort connections",

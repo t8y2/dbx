@@ -2,22 +2,31 @@ use bytes::Bytes;
 use reqwest::header::{HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::{Client, StatusCode, Url};
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::Mutex;
+use tokio::sync::{mpsc, Mutex};
 use tokio::task::JoinHandle;
 use tokio::time::{timeout, Duration};
+use tokio_util::task::AbortOnDropHandle;
 use uuid::Uuid;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const TCP_READ_BUFFER_SIZE: usize = 16 * 1024;
 const HTTP_READ_WAIT_MS: u64 = 1_000;
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_ERROR_BODY_BYTES: usize = 1024;
 
 #[derive(Default)]
 pub struct HttpTunnelManager {
-    tunnels: Mutex<HashMap<String, (JoinHandle<()>, u16)>>,
+    tunnels: Mutex<HashMap<String, HttpTunnel>>,
+}
+
+struct HttpTunnel {
+    handle: JoinHandle<()>,
+    local_port: u16,
+    script_endpoint: Option<Arc<HttpTunnelEndpoint>>,
 }
 
 impl HttpTunnelManager {
@@ -53,15 +62,15 @@ impl HttpTunnelManager {
 
         let endpoint =
             Arc::new(HttpTunnelEndpoint::new(tunnel_url, token, connect_timeout_secs, remote_host, remote_port)?);
-        let handle = tokio::spawn(http_tunnel_forward_loop(listener, endpoint));
+        let handle = tokio::spawn(http_tunnel_forward_loop(listener, endpoint.clone(), None));
 
         let mut tunnels = self.tunnels.lock().await;
-        if let Some((_, existing_port)) = tunnels.get(connection_id) {
+        if let Some(existing) = tunnels.get(connection_id) {
             handle.abort();
-            return Ok(*existing_port);
+            return Ok(existing.local_port);
         }
 
-        tunnels.insert(connection_id.to_string(), (handle, local_port));
+        tunnels.insert(connection_id.to_string(), HttpTunnel { handle, local_port, script_endpoint: Some(endpoint) });
         Ok(local_port)
     }
 
@@ -103,11 +112,11 @@ impl HttpTunnelManager {
         )?;
         let handle = tokio::spawn(crate::navicat_mysql_tunnel::serve(listener, endpoint));
         let mut tunnels = self.tunnels.lock().await;
-        if let Some((_, existing_port)) = tunnels.get(connection_id) {
+        if let Some(existing) = tunnels.get(connection_id) {
             handle.abort();
-            return Ok(*existing_port);
+            return Ok(existing.local_port);
         }
-        tunnels.insert(connection_id.to_string(), (handle, local_port));
+        tunnels.insert(connection_id.to_string(), HttpTunnel { handle, local_port, script_endpoint: None });
         Ok(local_port)
     }
 
@@ -149,21 +158,64 @@ impl HttpTunnelManager {
         )?;
         let handle = tokio::spawn(crate::sqlyog_mysql_tunnel::serve(listener, endpoint));
         let mut tunnels = self.tunnels.lock().await;
-        if let Some((_, existing_port)) = tunnels.get(connection_id) {
+        if let Some(existing) = tunnels.get(connection_id) {
             handle.abort();
-            return Ok(*existing_port);
+            return Ok(existing.local_port);
         }
-        tunnels.insert(connection_id.to_string(), (handle, local_port));
+        tunnels.insert(connection_id.to_string(), HttpTunnel { handle, local_port, script_endpoint: None });
         Ok(local_port)
     }
 
     pub async fn local_port(&self, connection_id: &str) -> Option<u16> {
-        self.tunnels.lock().await.get(connection_id).map(|(_, port)| *port)
+        self.tunnels.lock().await.get(connection_id).map(|tunnel| tunnel.local_port)
+    }
+
+    /// Report the first bridge error from this dial attempt, including its retries.
+    pub async fn with_connection_errors<T, F>(
+        &self,
+        host: &str,
+        port: u16,
+        connect: impl FnOnce(u16) -> F,
+    ) -> Result<T, String>
+    where
+        F: Future<Output = Result<T, String>>,
+    {
+        if host != "127.0.0.1" {
+            return connect(port).await;
+        }
+        let endpoint = self
+            .tunnels
+            .lock()
+            .await
+            .values()
+            .find(|tunnel| tunnel.local_port == port)
+            .and_then(|tunnel| tunnel.script_endpoint.clone());
+        let Some(endpoint) = endpoint else {
+            return connect(port).await;
+        };
+
+        // A shared listener cannot tell which caller owns an accepted TCP stream.
+        // Use an attempt-local listener so failures cannot cross connection attempts.
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .map_err(|error| format!("Failed to bind HTTP tunnel connection listener: {error}"))?;
+        let attempt_port = listener
+            .local_addr()
+            .map_err(|error| format!("Failed to read HTTP tunnel connection listener address: {error}"))?
+            .port();
+        let (errors, mut first_error) = mpsc::channel(1);
+        let _listener =
+            AbortOnDropHandle::new(tokio::spawn(http_tunnel_forward_loop(listener, endpoint, Some(errors))));
+
+        connect(attempt_port).await.map_err(|driver_error| match first_error.try_recv() {
+            Ok(tunnel_error) => format!("{tunnel_error}\n{driver_error}"),
+            Err(_) => driver_error,
+        })
     }
 
     pub async fn stop_tunnel(&self, connection_id: &str) {
-        if let Some((handle, _)) = self.tunnels.lock().await.remove(connection_id) {
-            handle.abort();
+        if let Some(tunnel) = self.tunnels.lock().await.remove(connection_id) {
+            tunnel.handle.abort();
         }
     }
 
@@ -171,16 +223,16 @@ impl HttpTunnelManager {
         let mut tunnels = self.tunnels.lock().await;
         let keys: Vec<String> = tunnels.keys().filter(|key| key.starts_with(connection_id_prefix)).cloned().collect();
         for key in keys {
-            if let Some((handle, _)) = tunnels.remove(&key) {
-                handle.abort();
+            if let Some(tunnel) = tunnels.remove(&key) {
+                tunnel.handle.abort();
             }
         }
     }
 
     pub async fn stop_all_tunnels(&self) {
         let tunnels = std::mem::take(&mut *self.tunnels.lock().await);
-        for (handle, _) in tunnels.into_values() {
-            handle.abort();
+        for tunnel in tunnels.into_values() {
+            tunnel.handle.abort();
         }
     }
 }
@@ -226,22 +278,30 @@ impl HttpTunnelEndpoint {
     }
 }
 
-async fn http_tunnel_forward_loop(listener: TcpListener, endpoint: Arc<HttpTunnelEndpoint>) {
+async fn http_tunnel_forward_loop(
+    listener: TcpListener,
+    endpoint: Arc<HttpTunnelEndpoint>,
+    errors: Option<mpsc::Sender<String>>,
+) {
     loop {
         let (inbound, _) = match listener.accept().await {
             Ok(pair) => pair,
             Err(_) => break,
         };
-        let endpoint = endpoint.clone();
-        tokio::spawn(async move {
-            let _ = bridge_tcp_to_http_script(inbound, endpoint).await;
-        });
+        tokio::spawn(bridge_tcp_to_http_script(inbound, endpoint.clone(), errors.clone()));
     }
 }
 
-async fn bridge_tcp_to_http_script(mut inbound: TcpStream, endpoint: Arc<HttpTunnelEndpoint>) -> Result<(), String> {
+async fn bridge_tcp_to_http_script(
+    mut inbound: TcpStream,
+    endpoint: Arc<HttpTunnelEndpoint>,
+    errors: Option<mpsc::Sender<String>>,
+) {
     let session = Uuid::new_v4().simple().to_string();
-    open_session(&endpoint, &session).await?;
+    if let Err(error) = open_session(&endpoint, &session).await {
+        report_bridge_error(&endpoint, &session, errors.as_ref(), error);
+        return;
+    }
 
     let (mut tcp_reader, mut tcp_writer) = inbound.split();
     let tcp_to_http = async {
@@ -268,8 +328,23 @@ async fn bridge_tcp_to_http_script(mut inbound: TcpStream, endpoint: Arc<HttpTun
         result = tcp_to_http => result,
         result = http_to_tcp => result,
     };
+    if let Err(error) = result {
+        report_bridge_error(&endpoint, &session, errors.as_ref(), error);
+    }
+    drop(inbound);
     let _ = close_session(&endpoint, &session).await;
-    result
+}
+
+fn report_bridge_error(
+    endpoint: &HttpTunnelEndpoint,
+    session: &str,
+    errors: Option<&mpsc::Sender<String>>,
+    error: String,
+) {
+    log::warn!("[http-tunnel] dbx_tcp session={} url={} {error}", session, redacted_tunnel_url(&endpoint.url));
+    if let Some(errors) = errors {
+        let _ = errors.try_send(error);
+    }
 }
 
 async fn open_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<(), String> {
@@ -287,8 +362,8 @@ async fn open_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<()
     )
     .await
     .map_err(|_| "HTTP tunnel script open timed out".to_string())?
-    .map_err(|e| format!("Failed to open HTTP tunnel script session: {e}"))?;
-    ensure_success(response, "open HTTP tunnel script session").await
+    .map_err(|error| format!("Failed to open HTTP tunnel script session: {}", error.without_url()))?;
+    ensure_success(endpoint, response, "open HTTP tunnel script session").await
 }
 
 async fn write_session(endpoint: &HttpTunnelEndpoint, session: &str, data: Bytes) -> Result<(), String> {
@@ -302,8 +377,8 @@ async fn write_session(endpoint: &HttpTunnelEndpoint, session: &str, data: Bytes
     )
     .await
     .map_err(|_| "HTTP tunnel script write timed out".to_string())?
-    .map_err(|e| format!("Failed to write HTTP tunnel script session: {e}"))?;
-    ensure_success(response, "write HTTP tunnel script session").await
+    .map_err(|error| format!("Failed to write HTTP tunnel script session: {}", error.without_url()))?;
+    ensure_success(endpoint, response, "write HTTP tunnel script session").await
 }
 
 async fn read_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<Bytes, String> {
@@ -311,18 +386,18 @@ async fn read_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<By
     let response = timeout(HTTP_REQUEST_TIMEOUT, authorized_request(endpoint, endpoint.client.post(url)).send())
         .await
         .map_err(|_| "HTTP tunnel script read timed out".to_string())?
-        .map_err(|e| format!("Failed to read HTTP tunnel script session: {e}"))?;
+        .map_err(|error| format!("Failed to read HTTP tunnel script session: {}", error.without_url()))?;
     let status = response.status();
     if status == StatusCode::NO_CONTENT {
         return Ok(Bytes::new());
     }
     if status == StatusCode::OK {
-        return response.bytes().await.map_err(|e| format!("Failed to read HTTP tunnel script response: {e}"));
+        return response
+            .bytes()
+            .await
+            .map_err(|error| format!("Failed to read HTTP tunnel script response: {}", error.without_url()));
     }
-    if status == StatusCode::GONE {
-        return Err("HTTP tunnel script session closed".to_string());
-    }
-    Err(error_response_message(response, "read HTTP tunnel script session").await)
+    Err(error_response_message(endpoint, response, "read HTTP tunnel script session").await)
 }
 
 async fn close_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<(), String> {
@@ -330,8 +405,8 @@ async fn close_session(endpoint: &HttpTunnelEndpoint, session: &str) -> Result<(
     let response = timeout(HTTP_REQUEST_TIMEOUT, authorized_request(endpoint, endpoint.client.post(url)).send())
         .await
         .map_err(|_| "HTTP tunnel script close timed out".to_string())?
-        .map_err(|e| format!("Failed to close HTTP tunnel script session: {e}"))?;
-    ensure_success(response, "close HTTP tunnel script session").await
+        .map_err(|error| format!("Failed to close HTTP tunnel script session: {}", error.without_url()))?;
+    ensure_success(endpoint, response, "close HTTP tunnel script session").await
 }
 
 fn authorized_request(endpoint: &HttpTunnelEndpoint, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -346,22 +421,51 @@ fn authorized_request(endpoint: &HttpTunnelEndpoint, builder: reqwest::RequestBu
     }
 }
 
-async fn ensure_success(response: reqwest::Response, action: &str) -> Result<(), String> {
+async fn ensure_success(
+    endpoint: &HttpTunnelEndpoint,
+    response: reqwest::Response,
+    action: &str,
+) -> Result<(), String> {
     if response.status().is_success() {
         Ok(())
     } else {
-        Err(error_response_message(response, action).await)
+        Err(error_response_message(endpoint, response, action).await)
     }
 }
 
-async fn error_response_message(response: reqwest::Response, action: &str) -> String {
+async fn error_response_message(endpoint: &HttpTunnelEndpoint, response: reqwest::Response, action: &str) -> String {
     let status = response.status();
-    let body = response.text().await.unwrap_or_default();
-    if body.trim().is_empty() {
-        format!("Failed to {action}: HTTP {status}")
-    } else {
-        format!("Failed to {action}: HTTP {status}: {}", body.trim())
+    let detail = timeout(HTTP_REQUEST_TIMEOUT, error_response_detail(endpoint, response))
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let mut message = format!("Failed to {action}: HTTP {status}");
+    if !detail.trim().is_empty() {
+        message.push_str(": ");
+        message.push_str(detail.trim());
     }
+    message
+}
+
+async fn error_response_detail(endpoint: &HttpTunnelEndpoint, mut response: reqwest::Response) -> Option<String> {
+    let content_type = response.headers().get(CONTENT_TYPE)?.to_str().ok()?;
+    if !content_type.split(';').next()?.trim().eq_ignore_ascii_case("text/plain") {
+        return None;
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if body.len() + chunk.len() > MAX_ERROR_BODY_BYTES {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let mut detail = String::from_utf8(body).ok()?;
+    if !endpoint.token.is_empty() {
+        detail = detail.replace(&endpoint.token, "<redacted>");
+    }
+    detail = detail.replace(&endpoint.url, &redacted_tunnel_url(&endpoint.url));
+    Some(detail.chars().map(|ch| if ch.is_control() { ' ' } else { ch }).collect())
 }
 
 fn script_url(
@@ -482,6 +586,50 @@ mod tests {
         script.handle.abort();
     }
 
+    #[tokio::test]
+    async fn connection_attempt_includes_the_first_tunnel_failure() {
+        for (action, status, body, expected_detail) in [
+            (
+                "open",
+                "502 Bad Gateway",
+                "Failed to connect target database: Connection refused",
+                "Failed to connect target database: Connection refused",
+            ),
+            ("write", "502 Bad Gateway", "Failed to write with token secret", "Failed to write with token <redacted>"),
+            ("read", "410 Gone", "Tunnel session closed", "Tunnel session closed"),
+        ] {
+            let script = MockScript::start_with_failure(Some((action, status, body))).await;
+            let manager = HttpTunnelManager::new();
+            let local_port =
+                manager.start_tunnel("test", &script.url, "secret", 5, "sql.internal", 1433).await.unwrap();
+
+            let error = manager
+                .with_connection_errors("127.0.0.1", local_port, |port| async move {
+                    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                    let _ = stream.write_all(b"prelogin").await;
+                    assert!(timeout(Duration::from_secs(2), stream.read_exact(&mut [0])).await.unwrap().is_err());
+                    Err::<(), _>("SQL Server could not read the prelogin response".to_owned())
+                })
+                .await
+                .unwrap_err();
+
+            assert!(error.contains(&format!("{action} HTTP tunnel script session: HTTP {status}")), "{error}");
+            assert!(error.contains(expected_detail), "{error}");
+            assert!(!error.contains("secret"), "{error}");
+            let other_attempt = manager
+                .with_connection_errors("127.0.0.1", local_port, |_| async {
+                    Err::<(), _>("SQL Server authentication failed".to_owned())
+                })
+                .await;
+            assert_eq!(other_attempt, Err("SQL Server authentication failed".to_owned()));
+
+            manager.stop_tunnel("test").await;
+            script.handle.abort();
+        }
+    }
+
+    type MockFailure = (&'static str, &'static str, &'static str);
+
     struct MockScript {
         url: String,
         closed: Arc<Notify>,
@@ -490,6 +638,10 @@ mod tests {
 
     impl MockScript {
         async fn start() -> Self {
+            Self::start_with_failure(None).await
+        }
+
+        async fn start_with_failure(failure: Option<MockFailure>) -> Self {
             let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let addr = listener.local_addr().unwrap();
             let buffered = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -505,7 +657,7 @@ mod tests {
                         let buffered = buffered.clone();
                         let closed = closed.clone();
                         tokio::spawn(async move {
-                            handle_mock_http_request(stream, buffered, closed).await;
+                            handle_mock_http_request(stream, buffered, closed, failure).await;
                         });
                     }
                 })
@@ -514,7 +666,12 @@ mod tests {
         }
     }
 
-    async fn handle_mock_http_request(stream: TcpStream, buffered: Arc<Mutex<Vec<u8>>>, closed: Arc<Notify>) {
+    async fn handle_mock_http_request(
+        stream: TcpStream,
+        buffered: Arc<Mutex<Vec<u8>>>,
+        closed: Arc<Notify>,
+        failure: Option<MockFailure>,
+    ) {
         let mut reader = BufReader::new(stream);
         let mut request_line = String::new();
         reader.read_line(&mut request_line).await.unwrap();
@@ -534,6 +691,12 @@ mod tests {
         let mut body = vec![0_u8; content_length];
         reader.read_exact(&mut body).await.unwrap();
         let mut stream = reader.into_inner();
+        if let Some((action, status, body)) = failure {
+            if request_line.contains(&format!("dbx_action={action}&")) {
+                write_http_response(&mut stream, status, body.as_bytes()).await;
+                return;
+            }
+        }
         if request_line.contains("dbx_action=write") {
             buffered.lock().await.extend_from_slice(&body);
             write_http_response(&mut stream, "200 OK", b"OK").await;
@@ -556,7 +719,10 @@ mod tests {
     }
 
     async fn write_http_response(stream: &mut TcpStream, status: &str, body: &[u8]) {
-        let header = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+        let header = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
         stream.write_all(header.as_bytes()).await.unwrap();
         stream.write_all(body).await.unwrap();
     }

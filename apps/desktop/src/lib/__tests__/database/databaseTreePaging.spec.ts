@@ -10,6 +10,10 @@ function databases(count: number): TreeNode[] {
 }
 
 const names = (nodes: readonly TreeNode[]) => nodes.map((node) => node.database);
+const keepNames =
+  (...kept: string[]) =>
+  (node: TreeNode) =>
+    kept.includes(node.database ?? "");
 
 describe("database tree paging", () => {
   it("leaves lists that fit in one page unpaged", () => {
@@ -23,28 +27,28 @@ describe("database tree paging", () => {
   });
 
   it("projects the page followed by revealed databases in list order", () => {
-    const list = revealPagedDatabases(createPagedDatabaseList(databases(25), 10)!, new Set(["db_020", "db_012"]), null, 10);
+    const list = revealPagedDatabases(createPagedDatabaseList(databases(25), 10)!, keepNames("db_020", "db_012"), null, 10);
     const projection = projectPagedDatabaseNodes(list);
     expect(names(projection.nodes)).toEqual([...names(databases(10)), "db_012", "db_020"]);
     expect(projection.hasMore).toBe(true);
   });
 
-  it("caps search hits at the limit but always reveals pinned databases", () => {
+  it("caps search hits at the limit but always reveals kept databases", () => {
     const list = createPagedDatabaseList(databases(25), 10)!;
-    const revealed = revealPagedDatabases(list, new Set(["db_024"]), (label) => label.startsWith("db_01"), 3);
+    const revealed = revealPagedDatabases(list, keepNames("db_024"), (label) => label.startsWith("db_01"), 3);
     expect([...revealed.revealed].sort()).toEqual(["db_010", "db_011", "db_012", "db_024"]);
   });
 
   it("drops earlier search hits when the search clears", () => {
     const list = createPagedDatabaseList(databases(25), 10)!;
-    const searched = revealPagedDatabases(list, new Set(), (label) => label === "db_015", 10);
+    const searched = revealPagedDatabases(list, keepNames(), (label) => label === "db_015", 10);
     expect([...searched.revealed]).toEqual(["db_015"]);
-    expect([...revealPagedDatabases(searched, new Set(), null, 10).revealed]).toEqual([]);
-    expect(revealPagedDatabases(searched, new Set(), (label) => label === "db_015", 10)).toBe(searched);
+    expect([...revealPagedDatabases(searched, keepNames(), null, 10).revealed]).toEqual([]);
+    expect(revealPagedDatabases(searched, keepNames(), (label) => label === "db_015", 10)).toBe(searched);
   });
 
   it("shows revealed databases by position once a page reaches them", () => {
-    const list = revealPagedDatabases(createPagedDatabaseList(databases(25), 10)!, new Set(["db_012", "db_022"]), null, 10);
+    const list = revealPagedDatabases(createPagedDatabaseList(databases(25), 10)!, keepNames("db_012", "db_022"), null, 10);
     const next = showMorePagedDatabases(list, 10);
     expect(next.shown).toBe(20);
     expect([...next.revealed]).toEqual(["db_022"]);

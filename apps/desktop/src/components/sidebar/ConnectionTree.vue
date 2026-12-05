@@ -2260,6 +2260,8 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
     return;
   }
 
+  // A huge database list mounts one page; bring the target database into view first.
+  if (!targetCatalog && !findDatabaseNode(store.treeNodes, connId, target.database, undefined, false)) await store.revealPagedDatabase(connId, target.database);
   const dbNode = findDatabaseNode(store.treeNodes, connId, target.database, targetCatalog, usesExactCatalogScope);
   if (!dbNode) return;
   if (targetCatalog) {

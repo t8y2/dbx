@@ -10086,7 +10086,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "Incluir esquema en nombres de tabla copiados",
     sidebarCopyTableNameIncludeSchemaDescription: "Si está activado, los nombres copiados o arrastrados usan la forma esquema.tabla con las reglas de comillas del identificador de la conexión activa.",
     sidebarTablePageSize: "Tamaño de página de la barra lateral",
-    sidebarTablePageSizeDescription: "Número máximo de tablas/objetos cargados por página en el árbol lateral. Auméntalo si tienes muchas tablas para reducir páginas.",
+    sidebarTablePageSizeDescription: "Número máximo de bases de datos/tablas/objetos cargados por página en el árbol lateral. Auméntalo si tienes muchas tablas para reducir páginas.",
     sidebarTableSearchEnabled: "Activar búsqueda de tablas por base",
     sidebarTableSearchEnabledDescription: "Muestra un buscador local bajo bases de datos, schemas o grupos de tablas expandidos para filtrar tablas por separado.",
     sidebarObjectInfoMode: "Información adicional lateral",

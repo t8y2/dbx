@@ -42,17 +42,18 @@ export function showMorePagedDatabases(list: PagedDatabaseList, pageSize: number
 }
 
 /**
- * Recomputes the databases shown past the page: every pinned one (opened,
- * loaded or placed in a sidebar folder, so a search never collapses them) plus
- * at most `searchLimit` search hits. Returns `list` itself when nothing changed.
+ * Recomputes the databases shown past the page: every kept one (pinned, default,
+ * opened, located, created or placed in a sidebar folder, so a search or a
+ * refresh never hides them) plus at most `searchLimit` search hits. Returns
+ * `list` itself when nothing changed.
  */
-export function revealPagedDatabases(list: PagedDatabaseList, pinned: ReadonlySet<string>, matches: ((label: string) => boolean) | null, searchLimit: number): PagedDatabaseList {
+export function revealPagedDatabases(list: PagedDatabaseList, keep: (node: TreeNode) => boolean, matches: ((label: string) => boolean) | null, searchLimit: number): PagedDatabaseList {
   const revealed = new Set<string>();
   let hits = 0;
   for (let index = list.shown; index < list.nodes.length; index++) {
     const node = list.nodes[index];
     const name = databaseKey(node);
-    if (pinned.has(name)) {
+    if (keep(node)) {
       revealed.add(name);
     } else if (matches && hits < searchLimit && matches(node.label)) {
       revealed.add(name);

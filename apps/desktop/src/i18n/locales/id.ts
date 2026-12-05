@@ -9109,7 +9109,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "Sertakan skema dalam nama tabel yang disalin",
     sidebarCopyTableNameIncludeSchemaDescription: "Jika diaktifkan, nama tabel yang disalin atau diseret menggunakan bentuk berkualifikasi skema sesuai aturan quoting identifier koneksi aktif.",
     sidebarTablePageSize: "Ukuran halaman bilah sisi",
-    sidebarTablePageSizeDescription: "Jumlah maksimum tabel/objek yang dimuat per halaman pada pohon bilah sisi. Naikkan jika Anda memiliki banyak tabel dan ingin lebih sedikit halaman.",
+    sidebarTablePageSizeDescription: "Jumlah maksimum basis data/tabel/objek yang dimuat per halaman pada pohon bilah sisi. Naikkan jika Anda memiliki banyak tabel dan ingin lebih sedikit halaman.",
     sidebarTableSearchEnabled: "Aktifkan pencarian tabel dalam database",
     sidebarTableSearchEnabledDescription: "Tampilkan kotak pencarian tabel lokal di bawah database, skema, atau grup tabel yang diperluas sehingga setiap cakupan dapat memfilter tabelnya sendiri.",
     sidebarSearchOpenedDatabasesOnly: "Cari hanya pada database yang terbuka",

@@ -13,13 +13,13 @@ function installLocalStorage() {
 
 const PAGE_SIZE = 10;
 
-function proxySqlConnection(): ConnectionConfig {
-  return { id: "proxysql", name: "ProxySQL", db_type: "mysql", host: "127.0.0.1", port: 6033, username: "root", password: "", database: "" } as ConnectionConfig;
+function proxySqlConnection(overrides: Partial<ConnectionConfig> = {}): ConnectionConfig {
+  return { id: "proxysql", name: "ProxySQL", db_type: "mysql", host: "127.0.0.1", port: 6033, username: "root", password: "", database: "", ...overrides } as ConnectionConfig;
 }
 
 const databaseName = (index: number) => `tenant_${String(index).padStart(3, "0")}`;
 
-async function setupStore(databaseCount: number) {
+async function setupStore(databaseCount: number, overrides: Partial<ConnectionConfig> = {}) {
   const listDatabases = vi.fn().mockResolvedValue(Array.from({ length: databaseCount }, (_, index) => ({ name: databaseName(index) })));
   const saveSchemaCache = vi.fn().mockResolvedValue(undefined);
   vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
@@ -38,7 +38,7 @@ async function setupStore(databaseCount: number) {
   const settings = useSettingsStore();
   settings.desktopSettings = { ...settings.desktopSettings, sidebar_table_page_size: PAGE_SIZE };
   const store = useConnectionStore();
-  const connection = proxySqlConnection();
+  const connection = proxySqlConnection(overrides);
   store.connections = [connection];
   store.connectedIds.add(connection.id);
   store.sidebarLayout = { groups: [], order: [{ type: "connection", id: connection.id }] };
@@ -113,5 +113,57 @@ describe("connectionStore paged database lists", () => {
 
     expect(databaseNames(store.treeNodes[0])).toHaveLength(PAGE_SIZE);
     expect(loadMoreOf(store.treeNodes[0])).toBeUndefined();
+  });
+
+  it("keeps a pinned database mounted after the search clears and after a refresh", async () => {
+    const { store, connection } = await setupStore(25);
+    await store.loadDatabases(connection.id, { connectedOnly: true });
+    await store.revealSidebarDatabaseSearchMatches("tenant_022", { matchMode: "contains" });
+    store.toggleTreeNodePin(store.treeNodes[0].children!.find((child) => child.database === "tenant_022")!);
+
+    await store.revealSidebarDatabaseSearchMatches("", { matchMode: "contains" });
+    expect(databaseNames(store.treeNodes[0])).toContain("tenant_022");
+
+    await store.loadDatabases(connection.id, { force: true, connectedOnly: true });
+    expect(databaseNames(store.treeNodes[0])).toContain("tenant_022");
+  });
+
+  it("mounts the connection's default database when it sorts past the page", async () => {
+    const { store, connection } = await setupStore(25, { database: "tenant_021" });
+
+    await store.loadDatabases(connection.id, { connectedOnly: true });
+
+    // Pinned-default ordering lifts it to the top of the list.
+    expect(databaseNames(store.treeNodes[0])).toHaveLength(PAGE_SIZE + 1);
+    expect(databaseNames(store.treeNodes[0])[0]).toBe("tenant_021");
+  });
+
+  it("reveals a database past the page by name for locate in sidebar", async () => {
+    const { store, connection, listDatabases } = await setupStore(25);
+    await store.loadDatabases(connection.id, { connectedOnly: true });
+
+    await store.revealPagedDatabase(connection.id, "tenant_023");
+
+    expect(databaseNames(store.treeNodes[0]).slice(PAGE_SIZE)).toEqual(["tenant_023"]);
+    expect(listDatabases).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps databases created since the previous list in view after a refresh", async () => {
+    const { store, connection, listDatabases } = await setupStore(25);
+    await store.loadDatabases(connection.id, { connectedOnly: true });
+    listDatabases.mockResolvedValue([...Array.from({ length: 25 }, (_, index) => ({ name: databaseName(index) })), { name: "tenant_zzz" }]);
+
+    await store.loadDatabases(connection.id, { force: true, connectedOnly: true });
+
+    expect(databaseNames(store.treeNodes[0]).slice(PAGE_SIZE)).toEqual(["tenant_zzz"]);
+  });
+
+  it("keeps a database created from the sidebar in view even on the first load", async () => {
+    const { store, connection } = await setupStore(25);
+
+    await store.ensureVisibleDatabase(connection.id, "tenant_024");
+    await store.loadDatabases(connection.id, { force: true, connectedOnly: true });
+
+    expect(databaseNames(store.treeNodes[0]).slice(PAGE_SIZE)).toEqual(["tenant_024"]);
   });
 });

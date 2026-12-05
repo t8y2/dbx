@@ -10205,7 +10205,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "Incluir schema nos nomes de tabela copiados",
     sidebarCopyTableNameIncludeSchemaDescription: "Quando ativado, os nomes copiados ou arrastados usam a forma schema.tabela com as regras de aspas do identificador da conexão ativa.",
     sidebarTablePageSize: "Tamanho da página da barra lateral",
-    sidebarTablePageSizeDescription: "Número máximo de tabelas/objetos carregados por página na árvore lateral. Aumente se tiver muitas tabelas para reduzir páginas.",
+    sidebarTablePageSizeDescription: "Número máximo de bancos de dados/tabelas/objetos carregados por página na árvore lateral. Aumente se tiver muitas tabelas para reduzir páginas.",
     sidebarTableSearchEnabled: "Ativar busca de tabelas por banco",
     sidebarTableSearchEnabledDescription: "Mostra uma busca local sob bancos, schemas ou grupos de tabelas expandidos para filtrar tabelas separadamente.",
     sidebarObjectInfoMode: "Informações adicionais laterais",

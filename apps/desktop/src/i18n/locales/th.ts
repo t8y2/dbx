@@ -12198,7 +12198,7 @@ export default withEnglishFallback({
     tableCompletionSchemaQualificationAlwaysDescription: "รวม Schema ทุกครั้งที่มีใน Metadata",
     autoAliasTables: "เพิ่ม Alias ตารางอัตโนมัติ",
     qualifyColumnCompletions: "เพิ่มคำนำหน้าตารางเมื่อเติมชื่อคอลัมน์",
-    qualifyColumnCompletionsDescription: "เมื่อปิดใช้งาน คอลัมน์ที่ไม่กำกวมในคำสั่งหลายตารางจะแทรกเฉพาะชื่อคอลัมน์ ชื่อที่กำกวมและคำนำหน้าที่พิมพ์ไว้จะยังคงอยู่",
+    qualifyColumnCompletionsDescription: "เมื่อปิดใช้งาน คอลัมน์ที่ไม่กำกวมในคำสั่งหลายตารางและคำสั่งตารางเดียวที่มีชื่อเล่นจะแทรกเฉพาะชื่อคอลัมน์ ชื่อที่กำกวมและคำนำหน้าที่พิมพ์ไว้จะยังคงอยู่",
     autoAliasTablesDescription: "เมื่อเลือกการเติมตารางใน FROM หรือ JOIN ให้แทรก Alias ที่สร้างขึ้น เช่น order_items AS oi",
     preferredTableAlias: "ชื่อแทนตารางที่ต้องการ",
     preferredTableAliasDescription: "ใช้เมื่อเปิดชื่อแทนอัตโนมัติ เว้นว่างเพื่อสร้างจากชื่อตาราง ระบบจะเติมตัวเลขเมื่อชื่อแทนซ้ำกัน",

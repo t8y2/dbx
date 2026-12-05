@@ -11868,7 +11868,7 @@ export default withEnglishFallback({
     preferredTableAliasDescription: "Utilisé quand les alias automatiques sont activés. Laissez vide pour dériver les alias des noms de table. Les alias en double reçoivent un numéro.",
     preferredTableAliasInvalid: "Utilisez 1 à 24 lettres, chiffres ou tirets bas, en commençant par une lettre. Évitez les mots SQL réservés.",
     qualifyColumnCompletions: "Ajouter le préfixe de table aux complétions de colonnes",
-    qualifyColumnCompletionsDescription: "Si désactivé, les colonnes non ambiguës dans les requêtes multi-tables n'insèrent que le nom de la colonne. Les noms ambigus et les préfixes tapés explicitement restent qualifiés.",
+    qualifyColumnCompletionsDescription: "Si désactivé, les colonnes non ambiguës dans les requêtes multi-tables et les requêtes mono-table avec alias n'insèrent que le nom de la colonne. Les noms ambigus et les préfixes tapés explicitement restent qualifiés.",
     sequenceCompletionEnabled: "Activer la complétion des séquences",
     sequenceCompletionEnabledDescription: "Suggérer les noms de séquences et les pseudo-colonnes NEXTVAL/CURRVAL dans l'éditeur SQL ; désactivez pour masquer les séquences des complétions.",
     shortcutCommitTransaction: "Valider la transaction",

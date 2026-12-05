@@ -10560,7 +10560,7 @@ export default withEnglishFallback({
     tableCompletionSchemaQualificationAlwaysDescription: "Inclui o schema sempre que ele estiver disponível nos metadados.",
     autoAliasTables: "Adicionar alias de tabela automaticamente",
     qualifyColumnCompletions: "Adicionar prefixos de tabela ao completar colunas",
-    qualifyColumnCompletionsDescription: "Quando desativado, colunas sem ambiguidade em consultas com várias tabelas inserem apenas o nome. Nomes ambíguos e prefixos digitados são mantidos.",
+    qualifyColumnCompletionsDescription: "Quando desativado, colunas sem ambiguidade em consultas com várias tabelas e consultas de tabela única com alias inserem apenas o nome. Nomes ambíguos e prefixos digitados são mantidos.",
     autoAliasTablesDescription: "Ao escolher uma tabela em FROM ou JOIN, insere um alias gerado como order_items AS oi.",
     preferredTableAlias: "Alias de tabela preferido",
     preferredTableAliasDescription: "Usado quando os aliases automáticos estão ativados. Deixe em branco para gerar a partir do nome da tabela. Aliases repetidos recebem um número.",

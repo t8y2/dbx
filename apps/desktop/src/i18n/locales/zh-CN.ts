@@ -11671,7 +11671,7 @@ export default withEnglishFallback({
     tableCompletionSchemaQualificationAlwaysDescription: "元数据提供模式名时始终插入。",
     autoAliasTables: "自动添加表别名",
     qualifyColumnCompletions: "字段补全添加表名前缀",
-    qualifyColumnCompletionsDescription: "关闭后，多表查询中无歧义的字段只插入字段名。同名字段及手动输入的前缀仍保留。",
+    qualifyColumnCompletionsDescription: "关闭后，多表查询中无歧义的字段以及带别名的单表查询只插入字段名。同名字段及手动输入的前缀仍保留。",
     autoAliasTablesDescription: "补全 FROM 或 JOIN 表名时自动添加别名。",
     preferredTableAlias: "首选表别名",
     preferredTableAliasDescription: "启用自动别名后用于补全表名。留空时按表名生成，重名时添加数字。",

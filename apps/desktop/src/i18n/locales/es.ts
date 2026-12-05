@@ -10457,7 +10457,7 @@ export default withEnglishFallback({
     tableCompletionSchemaQualificationAlwaysDescription: "Incluye el esquema siempre que esté disponible en los metadatos.",
     autoAliasTables: "Agregar alias de tabla automáticamente",
     qualifyColumnCompletions: "Añadir prefijos de tabla al completar columnas",
-    qualifyColumnCompletionsDescription: "Al desactivarlo, las columnas sin ambigüedad en consultas de varias tablas insertan solo su nombre. Los nombres ambiguos y los prefijos escritos se conservan.",
+    qualifyColumnCompletionsDescription: "Al desactivarlo, las columnas sin ambigüedad en consultas de varias tablas y consultas de una sola tabla con alias insertan solo su nombre. Los nombres ambiguos y los prefijos escritos se conservan.",
     autoAliasTablesDescription: "Al seleccionar una tabla en FROM o JOIN, inserta un alias generado como order_items AS oi.",
     preferredTableAlias: "Alias de tabla preferido",
     preferredTableAliasDescription: "Se usa cuando los alias automáticos están activados. Deja el campo vacío para usar el nombre de la tabla. Los alias duplicados reciben un número.",

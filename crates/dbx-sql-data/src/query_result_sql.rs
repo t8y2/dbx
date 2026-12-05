@@ -756,6 +756,9 @@ pub fn build_sorted_query_sql(options: SortedQuerySqlOptions) -> QuerySqlBuildRe
     // query is sorted by appending ORDER BY <position> to its main query.
     let is_cte = statement.trim_start().to_ascii_uppercase().starts_with("WITH");
     let nested_comments = options.database_type == Some(DatabaseType::SqlServer);
+    if options.database_type == Some(DatabaseType::SqlServer) && has_sql_server_implicit_multi_statement(statement) {
+        return err("multi");
+    }
     if is_cte {
         if !cte_main_statement_is_select(statement, nested_comments)
             || has_top_level_select_into(statement, nested_comments)
@@ -3309,6 +3312,126 @@ fn top_level_sql_tokens(sql: &str) -> Vec<SqlToken> {
     top_level_sql_tokens_with_comments(sql, false)
 }
 
+fn has_sql_server_implicit_multi_statement(sql: &str) -> bool {
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let mut saw_select = false;
+    let mut prev_word: Option<String> = None;
+    let mut prev_prev_word: Option<String> = None;
+    let mut prev_token_end = 0usize;
+
+    while i < sql.len() {
+        let ch = next_char(sql, i);
+        let next = next_char_at(sql, i + ch.len_utf8());
+
+        if ch == '-' && next == Some('-') {
+            i += 2;
+            while i < sql.len() && next_char(sql, i) != '\n' {
+                i += next_char(sql, i).len_utf8();
+            }
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            i = find_block_comment_close(sql.as_bytes(), i + 2, true).map_or(sql.len(), |close| close + 2);
+            continue;
+        }
+        if matches!(ch, '\'' | '"') {
+            i = skip_sql_quoted(sql, i, ch);
+            continue;
+        }
+        if ch == '[' {
+            i = skip_sql_bracket_identifier(sql, i);
+            continue;
+        }
+        if matches!(ch, '$' | '#') && next == Some('{') {
+            if let Some(close_offset) = sql[i + 2..].find('}') {
+                i += 2 + close_offset + 1;
+                continue;
+            }
+        }
+        if ch == '(' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if ch == ')' {
+            depth = depth.saturating_sub(1);
+            i += 1;
+            continue;
+        }
+        if depth == 0 && (ch.is_ascii_alphabetic() || ch == '_') {
+            let prev_ch = sql[..i].chars().next_back();
+            let start = i;
+            i += ch.len_utf8();
+            while i < sql.len() {
+                let part = next_char(sql, i);
+                if part.is_alphanumeric() || matches!(part, '_' | '@' | '#' | '$') {
+                    i += part.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if prev_ch.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '@' | '#' | '$')) {
+                continue;
+            }
+            let word = sql[start..i].to_ascii_uppercase();
+            if saw_select {
+                if word == "SELECT" {
+                    let follows_set_op = match prev_word.as_deref() {
+                        Some("UNION" | "INTERSECT" | "EXCEPT") => true,
+                        Some("ALL" | "DISTINCT") => {
+                            matches!(prev_prev_word.as_deref(), Some("UNION" | "INTERSECT" | "EXCEPT"))
+                        }
+                        _ => false,
+                    };
+                    let only_trivia_between = skip_leading_sql_comments(sql, prev_token_end, true) == start;
+                    if !(follows_set_op && only_trivia_between) {
+                        return true;
+                    }
+                } else if word == "UPDATE" && prev_word.as_deref() == Some("FOR") {
+                    // `FOR UPDATE` is a row-locking/cursor clause, not a following UPDATE statement.
+                } else if matches!(
+                    word.as_str(),
+                    "ALTER"
+                        | "BACKUP"
+                        | "BEGIN"
+                        | "COMMIT"
+                        | "CREATE"
+                        | "DBCC"
+                        | "DECLARE"
+                        | "DELETE"
+                        | "DROP"
+                        | "EXEC"
+                        | "EXECUTE"
+                        | "IF"
+                        | "INSERT"
+                        | "MERGE"
+                        | "PRINT"
+                        | "RAISERROR"
+                        | "RESTORE"
+                        | "RETURN"
+                        | "ROLLBACK"
+                        | "SET"
+                        | "TRUNCATE"
+                        | "UPDATE"
+                        | "USE"
+                        | "WAITFOR"
+                        | "WHILE"
+                ) {
+                    return true;
+                }
+            } else if word == "SELECT" {
+                saw_select = true;
+            }
+            prev_prev_word = prev_word.replace(word);
+            prev_token_end = i;
+            continue;
+        }
+        i += ch.len_utf8();
+    }
+    false
+}
+
 fn top_level_sql_tokens_with_comments(sql: &str, nested_comments: bool) -> Vec<SqlToken> {
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -4330,6 +4453,45 @@ mod tests {
                 });
                 assert_eq!(sorted.reason.as_deref(), Some("multi"));
             }
+        }
+    }
+
+    #[test]
+    fn sqlserver_sort_rejects_semicolonless_multi_statement_batches() {
+        for sql in [
+            "SELECT id FROM users\nSELECT id FROM audit",
+            "SELECT id FROM users\nPRINT 'done'",
+            "SELECT id FROM users EXEC dbo.p SELECT id FROM audit",
+            "SELECT id FROM a UNION ALL (SELECT id FROM b) SELECT id FROM c",
+        ] {
+            let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::SqlServer),
+                result_columns: vec!["id".to_string()],
+                column_index: 0,
+                column: "id".to_string(),
+                direction: QuerySortDirection::Asc,
+                identifier_quote: None,
+                tie_breaker_column_indexes: vec![],
+            });
+            assert_eq!(sorted.reason.as_deref(), Some("multi"), "{sql}");
+        }
+        for sql in [
+            "SELECT id FROM a UNION ALL /* outer /* inner */ PRINT 'x' */ SELECT id FROM b",
+            "SELECT [SELECT] AS id, @select, t.print FROM #select AS t",
+            "SELECT #{SELECT} AS id, ${PRINT} AS label, 中文SET FROM users",
+        ] {
+            let sorted = build_sorted_query_sql(SortedQuerySqlOptions {
+                original_sql: sql.to_string(),
+                database_type: Some(DatabaseType::SqlServer),
+                result_columns: vec!["id".to_string()],
+                column_index: 0,
+                column: "id".to_string(),
+                direction: QuerySortDirection::Asc,
+                identifier_quote: None,
+                tie_breaker_column_indexes: vec![],
+            });
+            assert!(sorted.ok, "{sql}: {:?}", sorted.reason);
         }
     }
 

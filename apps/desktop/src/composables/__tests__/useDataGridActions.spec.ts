@@ -29,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   activeResultExecutionTarget: vi.fn(),
   activeBatchExecutionTarget: vi.fn(),
   lookupLocalCompletionTables: vi.fn(),
+  toast: vi.fn(),
   metadataGeneration: 0,
 }));
 
@@ -110,7 +111,7 @@ vi.mock("@/stores/settingsStore", () => ({
 }));
 
 vi.mock("@/composables/useToast", () => ({
-  useToast: () => ({ toast: vi.fn() }),
+  useToast: () => ({ toast: mocks.toast }),
 }));
 
 function tableDataTab(patch: Partial<QueryTab> = {}): QueryTab {
@@ -1510,6 +1511,20 @@ describe("useDataGridActions", () => {
     const actions = useDataGridActions(computed(() => tab));
     await actions.onReloadData(tab.id, undefined, undefined, undefined, undefined, undefined, undefined, "refresh");
     expect(mocks.executeTabSql).toHaveBeenCalledWith(tab.id, sql, expect.objectContaining({ executionTarget: original }));
+  });
+
+  it("rejects database sorting for an unmapped implicit SQL Server batch", async () => {
+    const sql = "SELECT * INTO #copied FROM products\nSELECT * FROM #copied";
+    const result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const tab = { ...tableDataTab(), mode: "query", connectionId: "sql-1", database: "app", sql, resultBaseSql: sql, result } as QueryTab;
+    mocks.getConfig.mockReturnValue({ id: "sql-1", db_type: "sqlserver" });
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onSort(tab.id, "id", 0, "asc");
+
+    expect(mocks.buildSortedQuerySql).not.toHaveBeenCalled();
+    expect(mocks.executeTabSql).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenCalledWith("grid.sortUnsupported", 5000);
   });
 
   it("database-sorts a paginated table from the first page instead of reordering the current page", async () => {

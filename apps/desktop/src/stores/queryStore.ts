@@ -585,16 +585,19 @@ function annotateQueryResultSources(
   const implicitBatch = sqlServerBatch?.hasImplicitBoundary === true;
   const sqlServerStatements = sqlServerBatch?.statements;
   if (implicitBatch && !sqlServerStatements) return { results };
-  const alignSqlServerResults = sqlServerStatements && (implicitBatch || (results.some((result) => result.server_message) && sqlServerStatements.every((statement) => statement.keyword === "SELECT")));
-  let sqlServerSources = alignSqlServerResults
-    ? sqlServerStatements.flatMap((statement) => {
-        if (statement.keyword === "SELECT") return [{ ...statement, database: sourceDatabase }];
-        if (statement.keyword === "USE") {
-          const switchedDatabase = useDatabaseFromStatement(statement.sql, databaseType);
-          if (switchedDatabase) sourceDatabase = useDatabase = switchedDatabase;
-        }
-        return [];
-      })
+  let sqlServerUseDatabase: string | undefined;
+  let sqlServerSources = sqlServerStatements
+    ? (() => {
+        let batchDatabase = database;
+        return sqlServerStatements.flatMap((statement) => {
+          if (statement.keyword === "SELECT") return [{ ...statement, database: batchDatabase }];
+          if (statement.keyword === "USE") {
+            const switchedDatabase = useDatabaseFromStatement(statement.sql, databaseType);
+            if (switchedDatabase) batchDatabase = sqlServerUseDatabase = switchedDatabase;
+          }
+          return [];
+        });
+      })()
     : undefined;
   let dataResults = sqlServerSources ? results.filter((result) => !result.server_message) : results;
   // Messages do not consume a SELECT. Extra or missing data and errors make
@@ -602,7 +605,11 @@ function annotateQueryResultSources(
   if (sqlServerSources && (dataResults.length !== sqlServerSources.length || dataResults.some((result) => result.columns.length === 0 || result.execution_error))) {
     if (implicitBatch) return { results };
     sqlServerSources = undefined;
+    sqlServerUseDatabase = undefined;
     dataResults = results;
+  }
+  if (sqlServerSources) {
+    useDatabase = sqlServerUseDatabase;
   }
   const statements = sqlServerSources ?? splitSqlStatementRanges(sql, databaseType, parameterOptions);
   // The backend positions errors against the SQL it actually received. When the
@@ -616,13 +623,14 @@ function annotateQueryResultSources(
   let statementIndex = 0;
   for (const result of dataResults) {
     const explicitIndex = Number.isInteger(result.statement_index) && result.statement_index! >= 0 ? result.statement_index : undefined;
-    const sourceIndex = implicitBatch ? statementIndex : (explicitIndex ?? statementIndex);
+    const sourceIndex = sqlServerSources ? statementIndex : (explicitIndex ?? statementIndex);
     statementIndex = Math.max(statementIndex, sourceIndex + 1);
     const statement = statements[sourceIndex];
     if (!statement) continue;
     const statementDatabase = sqlServerSources ? sqlServerSources[sourceIndex]?.database : sourceDatabase;
-    if (executionTarget && statementDatabase && result.columns.length && !result.server_message && !result.execution_error) {
-      result.sourceExecutionTarget = statementDatabase === executionTarget.database ? executionTarget : { ...executionTarget, database: statementDatabase };
+    const targetDatabase = statementDatabase ?? executionTarget?.database;
+    if (executionTarget && targetDatabase !== undefined && result.columns.length && !result.server_message && !result.execution_error) {
+      result.sourceExecutionTarget = targetDatabase === executionTarget.database ? executionTarget : { ...executionTarget, database: targetDatabase };
     }
     annotateQueryResultSource(result, statement.sql, statementDatabase, databaseType, sourceOffset === undefined ? undefined : { from: sourceOffset + statement.from, to: sourceOffset + statement.to });
     const executedStatement = alignedExecutedStatements?.[sourceIndex]?.sql;

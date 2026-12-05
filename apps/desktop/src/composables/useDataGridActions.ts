@@ -25,6 +25,7 @@ import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import { continuousQueryResultMaxRows, MAX_QUERY_RESULT_MAX_ROWS } from "@/lib/dataGrid/queryResultRowLimit";
 import { queryResultBaseSql, queryResultExecutionSql } from "@/lib/tabs/tabPresentation";
 import { sqlExecutionTargetCapabilities } from "@/lib/database/sqlExecutionTargetCapabilities";
+import { sqlServerResultBatchRanges } from "@/lib/sql/sqlStatementRanges";
 import { usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 
 const DATA_TAB_METADATA_TTL_MS = TABLE_METADATA_CACHE_TTL_MS;
@@ -837,7 +838,8 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
 
     const executionTarget = targetOptions.executionTarget;
     const config = connectionStore.getConfig(executionTarget?.connectionId ?? tab.connectionId);
-    if (effectiveDatabaseTypeForConnection(config) === "mongodb") {
+    const effectiveDbType = effectiveDatabaseTypeForConnection(config);
+    if (effectiveDbType === "mongodb") {
       const sortedSql = applyMongoFindSort(baseSql, column, direction);
       if (!sortedSql) {
         toast(t("grid.sortUnsupported"), 5000);
@@ -855,6 +857,11 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
         preserveTotalRowCountDuringExecution: true,
         replaceActiveResultInGroup: true,
       });
+      return;
+    }
+
+    if (effectiveDbType === "sqlserver" && sqlServerResultBatchRanges(baseSql)?.hasImplicitBoundary) {
+      toast(t("grid.sortUnsupported"), 5000);
       return;
     }
 

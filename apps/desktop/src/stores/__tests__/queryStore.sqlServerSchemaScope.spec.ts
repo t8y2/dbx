@@ -181,6 +181,26 @@ describe("SQL Server 查询执行", () => {
     ]);
   });
 
+  it("带分号的 SQL Server 批次含 SET 和 PRINT 时也按数据结果对齐来源", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const first = "SELECT id FROM products";
+    const second = "SELECT id FROM archive";
+    const sql = `SET NOCOUNT ON;\n-- name: Products\n${first};\nPRINT 'note';\n${second};`;
+    const tabId = store.createTab("sql-1", "app", "Query", "query", undefined, sql);
+    const dataResult = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const message = { columns: ["Message"], rows: [["note"]], affected_rows: 0, execution_time_ms: 0, server_message: true };
+    mocks.executeMulti.mockResolvedValueOnce([dataResult, message, { ...dataResult }]);
+
+    await store.executeTabSql(tabId, sql, { sourceOffset: 0 });
+
+    expect(store.tabs.find((tab) => tab.id === tabId)?.results?.map((result) => [result.sourceLabel, result.sourceStatement])).toEqual([
+      ["Products", first],
+      [undefined, undefined],
+      ["app.archive", second],
+    ]);
+  });
+
   it("从原始文档恢复选区前的行注释名称并忽略嵌套块注释", async () => {
     const { useQueryStore } = await import("@/stores/queryStore");
     const store = useQueryStore();

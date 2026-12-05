@@ -3639,7 +3639,8 @@ fn leading_mysql_executable_comment_start(statement: &str) -> Option<usize> {
     None
 }
 
-fn find_block_comment_close(bytes: &[u8], mut start: usize, nested: bool) -> Option<usize> {
+/// Locate the closing marker of a block comment, starting immediately after its opener.
+pub fn find_block_comment_close(bytes: &[u8], mut start: usize, nested: bool) -> Option<usize> {
     let mut depth = 1usize;
     while start + 1 < bytes.len() {
         if bytes[start] == b'*' && bytes[start + 1] == b'/' {

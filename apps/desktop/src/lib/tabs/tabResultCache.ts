@@ -92,6 +92,8 @@ interface ColumnarQueryResult {
   sourceQualifier?: string;
   sourceName?: string;
   sourceStatement?: string;
+  sourceExecutionTarget?: QueryResult["sourceExecutionTarget"];
+  batchExecutionTarget?: QueryResult["batchExecutionTarget"];
   sourceFrom?: number;
   sourceTo?: number;
 }
@@ -394,6 +396,8 @@ function stripSessionIds(result: QueryResult | undefined): QueryResult | undefin
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,
+    sourceExecutionTarget: result.sourceExecutionTarget ? { ...result.sourceExecutionTarget } : undefined,
+    batchExecutionTarget: result.batchExecutionTarget ? { ...result.batchExecutionTarget } : undefined,
     sourceFrom: result.sourceFrom,
     sourceTo: result.sourceTo,
   };
@@ -464,6 +468,8 @@ function toColumnarResult(result: QueryResult | undefined): ColumnarQueryResult 
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,
+    sourceExecutionTarget: result.sourceExecutionTarget ? { ...result.sourceExecutionTarget } : undefined,
+    batchExecutionTarget: result.batchExecutionTarget ? { ...result.batchExecutionTarget } : undefined,
     sourceFrom: result.sourceFrom,
     sourceTo: result.sourceTo,
   });
@@ -507,6 +513,8 @@ function fromColumnarResult(result: ColumnarQueryResult | undefined): QueryResul
     sourceQualifier: result.sourceQualifier,
     sourceName: result.sourceName,
     sourceStatement: result.sourceStatement,
+    sourceExecutionTarget: result.sourceExecutionTarget ? { ...result.sourceExecutionTarget } : undefined,
+    batchExecutionTarget: result.batchExecutionTarget ? { ...result.batchExecutionTarget } : undefined,
     sourceFrom: result.sourceFrom,
     sourceTo: result.sourceTo,
   };

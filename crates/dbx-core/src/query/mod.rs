@@ -2157,6 +2157,7 @@ fn apply_mysql_client_session_context<'a>(
     pool: &'a db::mysql::MySqlPool,
     conn: &'a mut mysql_async::Conn,
     database: &'a str,
+    may_change_database: bool,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
         if pool.is_stateless_http_tunnel() {
@@ -2179,10 +2180,16 @@ fn apply_mysql_client_session_context<'a>(
                     && !pool_key.ends_with(":role:metadata")
             })
         };
-        if is_logical_session && state.mysql_client_session_database_change(pool_key, pool, conn.id(), database).await?
-        {
-            db::mysql::select_session_database(conn, database).await?;
-            state.record_mysql_client_session_database(pool_key, pool, database).await;
+        if is_logical_session {
+            if state.mysql_client_session_database_change(pool_key, pool, conn.id(), database).await? {
+                db::mysql::select_session_database(conn, database).await?;
+                state.record_mysql_client_session_database(pool_key, pool, database).await;
+            }
+            if may_change_database {
+                // A submitted USE can change the physical session's database.
+                // Reapply the next request's database without resetting the session.
+                state.record_mysql_client_session_database(pool_key, pool, "").await;
+            }
         }
         Ok(())
     })
@@ -2318,7 +2325,17 @@ async fn do_execute_typed(
                 Err(err) => return Err(err.into()),
             };
             let connection_id = conn.id();
-            apply_mysql_client_session_context(state, pool_key, &p, &mut conn, database.unwrap_or_default()).await?;
+            let may_change_database =
+                starts_with_executable_sql_keyword_for_database(sql, &["USE"], DatabaseType::Mysql);
+            apply_mysql_client_session_context(
+                state,
+                pool_key,
+                &p,
+                &mut conn,
+                database.unwrap_or_default(),
+                may_change_database,
+            )
+            .await?;
             if let Some(ref execution_id) = options.execution_id {
                 let kill_opts = conn.opts().clone();
                 // The interrupt runs after the user asked to cancel; give the
@@ -5674,7 +5691,10 @@ async fn execute_multi_mysql(
         }
     };
     let checkout_ms = checkout_started_at.elapsed().as_millis();
-    apply_mysql_client_session_context(state, pool_key, pool, &mut conn, database).await?;
+    let may_change_database = statements
+        .iter()
+        .any(|statement| starts_with_executable_sql_keyword_for_database(statement, &["USE"], DatabaseType::Mysql));
+    apply_mysql_client_session_context(state, pool_key, pool, &mut conn, database, may_change_database).await?;
     let (oceanbase_read_timeout_sql, oceanbase_unlimited_timeout_sql) = {
         let configs = state.configs.read().await;
         let config = crate::connection::config_for_pool_key(pool_key, &configs);
@@ -9166,9 +9186,9 @@ mod tests {
             .await;
         // First execution after replacement must apply database context, not
         // consume the query with a false persistent-session-loss error.
-        apply_mysql_client_session_context(&state, key, &pool, &mut conn, &database).await.unwrap();
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, &database, false).await.unwrap();
         assert_eq!(conn.query_first::<String, _>("SELECT DATABASE()").await.unwrap(), Some(database.clone()));
-        apply_mysql_client_session_context(&state, key, &pool, &mut conn, "information_schema").await.unwrap();
+        apply_mysql_client_session_context(&state, key, &pool, &mut conn, "information_schema", false).await.unwrap();
         assert_eq!(
             conn.query_first::<String, _>("SELECT DATABASE()").await.unwrap(),
             Some("information_schema".into())

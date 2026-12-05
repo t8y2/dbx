@@ -1,4 +1,5 @@
 import { buildSqlSemanticModel } from "@/lib/sql/semantic/model";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import type { SqlSemanticRowSource } from "@/lib/sql/semantic/types";
 import type { DatabaseType } from "@/types/database";
 
@@ -23,6 +24,24 @@ export function queryResultNameFromPreamble(preamble: string, options: Pick<Quer
 
   const nameMatch = comment.match(/^name\s*:\s*(.*)$/i);
   return nameMatch ? nameMatch[1]?.trim() || undefined : comment;
+}
+
+/** Index names by the start of the query on the next line of the original script. */
+export function sqlServerQueryResultNames(sql: string): Map<number, string> {
+  const names = new Map<number, string>();
+  if (!sql.includes("--")) return names;
+  for (const { kind, text, span } of tokenizeSqlSemantic(sql, "sqlserver")) {
+    if (kind !== "comment" || !text.startsWith("--") || span.end === sql.length) continue;
+    let lineStart = span.start;
+    while (sql[lineStart - 1] === " " || sql[lineStart - 1] === "\t") lineStart -= 1;
+    if (lineStart > 0 && sql[lineStart - 1] !== "\n" && sql[lineStart - 1] !== "\r") continue;
+    const name = queryResultNameFromPreamble(text, { databaseType: "sqlserver" });
+    if (!name) continue;
+    let from = span.end + (sql.startsWith("\r\n", span.end) ? 2 : 1);
+    while (sql[from] === " " || sql[from] === "\t") from += 1;
+    names.set(from, name);
+  }
+  return names;
 }
 
 function firstSourceOfKind(sources: SqlSemanticRowSource[], kind: SqlSemanticRowSource["kind"]): SqlSemanticRowSource | undefined {

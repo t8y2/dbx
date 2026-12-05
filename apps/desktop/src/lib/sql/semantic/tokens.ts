@@ -1,3 +1,4 @@
+import { findBlockCommentEnd } from "@/lib/sql/statementDelimiter";
 import type { SqlSemanticSpan, SqlSemanticToken } from "@/lib/sql/semantic/types";
 import { isFullwidthParenthesis, isSqlIdentifierPart, isSqlIdentifierStart } from "@/lib/sql/sqlIdentifierCharacters";
 
@@ -148,9 +149,8 @@ export function tokenizeSqlSemantic(
     }
 
     if (ch === "/" && next === "*") {
-      index += 2;
-      while (index < input.length && !(input[index] === "*" && input[index + 1] === "/")) index += 1;
-      index = Math.min(input.length, index + (index < input.length ? 2 : 0));
+      const close = findBlockCommentEnd(input, start, dialectId === "sqlserver");
+      index = close < 0 ? input.length : close + 2;
       tokens.push(token("comment", input.slice(start, index), start, index, depth));
       continue;
     }

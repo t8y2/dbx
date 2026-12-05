@@ -27,7 +27,7 @@ const TAB_DRAG_HORIZONTAL_THRESHOLD = 24;
 </script>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, inject, nextTick, onUnmounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, inject, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import type { Component, CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -398,11 +398,28 @@ function onHorizontalTabWheel(event: WheelEvent, sectionKey: string, pinned: boo
   }
 }
 
-function revealActiveTabAfterLayout() {
+function revealActiveTabAfterLayout(behavior: ScrollBehavior = tabScrollBehavior.value) {
   const activeTab = tabsContainerRef.value?.querySelector<HTMLElement>('[data-active-tab="true"]');
   if (!activeTab) return;
-  activeTab.scrollIntoView({ behavior: tabScrollBehavior.value, block: "nearest", inline: "nearest" });
+  activeTab.scrollIntoView({ behavior, block: "nearest", inline: "nearest" });
 }
+
+// Opening a plugin tab swaps SqlEditorWorkspace to its content-suppressed
+// branch, which mounts a fresh tab bar after the tab is already active, so the
+// activeTabId watcher below never fires for it. Reveal the active tab once the
+// new strip has laid out, or it starts scrolled to the first tab (#14416).
+onMounted(() => {
+  nextTick(() =>
+    requestAnimationFrame(() => {
+      if (isTwoRowLayout.value) {
+        const rail = twoRowRailRef.value;
+        const activeRailItem = rail?.querySelector('[data-active-tab="true"]') ?? rail?.querySelector(".tab-group-header--active");
+        activeRailItem?.scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
+      }
+      revealActiveTabAfterLayout("auto");
+    }),
+  );
+});
 
 const showOverflowControl = computed(() => {
   void tabLayoutRevision.value;
@@ -2300,7 +2317,7 @@ watch(
             }),
           );
         } else {
-          nextTick(() => requestAnimationFrame(revealActiveTabAfterLayout));
+          nextTick(() => requestAnimationFrame(() => revealActiveTabAfterLayout()));
         }
       }),
     );

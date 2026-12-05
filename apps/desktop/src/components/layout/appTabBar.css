@@ -195,8 +195,13 @@
  * the strip re-widened — an endless per-frame flicker. A constant reservation
  * keeps hasTabOverflow stable, so the arrow becomes a pure overlay that never
  * alters the layout it is measured from. The overflow control stays at the far
- * right; when the new-query button is also visible, the strip reserves both
- * adjacent 28px action slots. */
+ * right; the new-query action slot is reserved for as long as the button exists
+ * (canNewQuery), NOT only while the arrow shows. Gating the action slot on
+ * showOverflowControl made the button jump between flow and an absolute
+ * overlay, which changed the strip width by 16px and rebuilt the same loop for
+ * any tab row whose content landed in that band (#16019). Two-row mode keeps
+ * the arrow visible even with wrap enabled, so the action slot also stays
+ * reserved there — the button would otherwise sit in flow under the arrow. */
 .app-tab-bar:not(.horizontal-fixed-tabs):not(.vertical-tab-layout):is(:not(.tab-wrap-mode), .tab-two-row-groups) .app-tab-strip {
   padding-inline-end: 2.5rem;
 }
@@ -236,7 +241,13 @@
 }
 
 /* In the fixed-row layout, only the first row shares its right edge with the
- * action controls. The fixed row must retain the full width of its own strip. */
+ * action controls. The fixed row must retain the full width of its own strip.
+ * The frame's reservation is applied unconditionally to that first row (not
+ * only while the arrow is visible) for the same reason as the single-row
+ * reservation above — a state-dependent frame padding is itself a measurement
+ * feedback loop (#16019). Wrap mode renders neither the arrow nor the overlay
+ * button, so it never carries this class: the gutter would only steal width
+ * from the row. */
 .horizontal-fixed-tabs .has-tab-overflow-control .app-tab-strip {
   padding-inline-end: 0;
 }

@@ -66,7 +66,7 @@ import { executeWithProductionContextGuard } from "@/lib/database/productionExec
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
 import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAccess";
 import { validateNacosConfigContent, nacosConfigDiagnosticSeverity, nacosConfigValidationHasErrors, type NacosConfigDiagnostic } from "@/lib/nacos/nacosConfigValidation";
-import { createNacosConfigEditorBasicExtensions, createNacosConfigEditorShortcutExtensions } from "@/lib/nacos/nacosConfigEditorExtensions";
+import { createNacosConfigEditorBasicExtensions, createNacosConfigEditorShortcutExtensions, toggleNacosConfigComment } from "@/lib/nacos/nacosConfigEditorExtensions";
 import { loadNacosConfigLanguage, nacosConfigSupportsComments, resolveNacosConfigFormat } from "@/lib/nacos/nacosConfigLanguage";
 import { nacosConfigYamlLintDiagnostics, nacosConfigYamlLintExtension } from "@/lib/nacos/nacosConfigYamlLint";
 import { translateNacosYamlDiagnostic } from "@/lib/nacos/nacosYamlDiagnostics";
@@ -261,7 +261,7 @@ let configEditorToggleComment: typeof import("@codemirror/commands").toggleComme
 
 function runConfigEditorComment(view: EditorView): boolean {
   if (props.readOnly || !configEditorCommentsSupported.value) return false;
-  const handled = configEditorToggleComment?.(view) ?? false;
+  const handled = toggleNacosConfigComment(view, configType.value, configEditorToggleComment);
   if (handled) view.focus();
   return handled;
 }

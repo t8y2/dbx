@@ -1,8 +1,9 @@
-import { Prec, type Extension } from "@codemirror/state";
+import { Prec, type ChangeSpec, type EditorState, type Extension, type Transaction } from "@codemirror/state";
 import { EditorView, keymap, type Command, type KeyBinding } from "@codemirror/view";
 import { eventToModifierOnlyShortcut, matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { createQueryEditorLineCommentShortcutBindings } from "@/lib/editor/queryEditorLineComment";
 import { shortcutToCodeMirrorKey } from "@/lib/editor/shortcutRegistry";
+import { nacosConfigCommentTokens } from "@/lib/nacos/nacosConfigLanguage";
 
 const COMMENT_SEQUENCE_TIMEOUT_MS = 4000;
 
@@ -97,6 +98,159 @@ function createNacosConfigCommentSequenceExtension(strokes: string[], runToggleC
       }),
     ),
   ];
+}
+
+export interface NacosConfigCommentTarget {
+  state: EditorState;
+  dispatch: (transaction: Transaction) => void;
+}
+
+interface BlockCommentSpan {
+  from: number;
+  to: number;
+  closed: boolean;
+}
+
+interface SelectedLineRange {
+  from: number;
+  to: number;
+  singleLine: boolean;
+}
+
+function findBlockCommentSpans(doc: string, open: string, close: string): BlockCommentSpan[] {
+  const spans: BlockCommentSpan[] = [];
+  let offset = 0;
+  while (offset < doc.length) {
+    const openIndex = doc.indexOf(open, offset);
+    if (openIndex < 0) break;
+    const cdataIndex = doc.indexOf("<![CDATA[", offset);
+    if (cdataIndex >= 0 && cdataIndex < openIndex) {
+      const cdataEnd = doc.indexOf("]]>", cdataIndex + 9);
+      if (cdataEnd < 0) break;
+      offset = cdataEnd + 3;
+      continue;
+    }
+    const closeIndex = doc.indexOf(close, openIndex + open.length);
+    if (closeIndex < 0) {
+      spans.push({ from: openIndex, to: doc.length, closed: false });
+      break;
+    }
+    const to = closeIndex + close.length;
+    spans.push({ from: openIndex, to, closed: true });
+    offset = to;
+  }
+  return spans;
+}
+
+function collectSelectedLineRanges(state: EditorState): SelectedLineRange[] {
+  const ranges: SelectedLineRange[] = [];
+  for (const selection of state.selection.ranges) {
+    const fromLine = state.doc.lineAt(selection.from);
+    let toLine = selection.to <= fromLine.to ? fromLine : state.doc.lineAt(selection.to);
+    if (toLine.from > fromLine.from && toLine.from === selection.to) {
+      toLine = selection.to === fromLine.to + 1 ? fromLine : state.doc.lineAt(selection.to - 1);
+    }
+    const last = ranges[ranges.length - 1];
+    if (last && last.to >= fromLine.from) {
+      last.to = Math.max(last.to, toLine.to);
+      last.singleLine = false;
+    } else {
+      ranges.push({
+        from: fromLine.from,
+        to: toLine.to,
+        singleLine: fromLine.number === toLine.number,
+      });
+    }
+  }
+  return ranges;
+}
+
+function trimSegmentBounds(doc: string, from: number, to: number): { from: number; to: number } | null {
+  let start = from;
+  let end = to;
+  while (start < end && /\s/.test(doc[start])) start += 1;
+  while (end > start && /\s/.test(doc[end - 1])) end -= 1;
+  return start < end ? { from: start, to: end } : null;
+}
+
+function toggleBlockCommentWithoutNesting(target: NacosConfigCommentTarget, block: { open: string; close: string }): boolean {
+  const { state } = target;
+  if (state.readOnly) return false;
+
+  const doc = state.doc.toString();
+  const spans = findBlockCommentSpans(doc, block.open, block.close);
+  const lineRanges = collectSelectedLineRanges(state);
+  const uncommentedSegments: Array<{ from: number; to: number }> = [];
+  const overlappingClosedSpans = new Map<number, BlockCommentSpan>();
+
+  for (const range of lineRanges) {
+    const overlapping = spans.filter((span) => (range.from === range.to ? span.from <= range.from && range.from <= span.to : span.to > range.from && span.from < range.to));
+    for (const span of overlapping) {
+      if (span.closed) overlappingClosedSpans.set(span.from, span);
+    }
+
+    let cursor = range.from;
+    let foundNonWhitespace = false;
+    for (const span of overlapping) {
+      if (span.from > cursor) {
+        const trimmed = trimSegmentBounds(doc, cursor, Math.min(span.from, range.to));
+        if (trimmed) {
+          uncommentedSegments.push(trimmed);
+          foundNonWhitespace = true;
+        }
+      }
+      cursor = Math.max(cursor, span.to);
+    }
+    if (cursor < range.to) {
+      const trimmed = trimSegmentBounds(doc, cursor, range.to);
+      if (trimmed) {
+        uncommentedSegments.push(trimmed);
+        foundNonWhitespace = true;
+      }
+    }
+    if (!foundNonWhitespace && overlapping.length === 0 && range.singleLine) {
+      uncommentedSegments.push({ from: range.to, to: range.to });
+    }
+  }
+
+  if (uncommentedSegments.length > 0) {
+    const changes: ChangeSpec[] = uncommentedSegments.flatMap(({ from, to }) => [
+      { from, insert: `${block.open} ` },
+      { from: to, insert: ` ${block.close}` },
+    ]);
+    target.dispatch(state.update({ changes }));
+    return true;
+  }
+
+  if (overlappingClosedSpans.size > 0) {
+    const changes: ChangeSpec[] = [];
+    const orderedSpans = [...overlappingClosedSpans.values()].sort((a, b) => a.from - b.from);
+    for (const span of orderedSpans) {
+      const openEnd = span.from + block.open.length;
+      const closeStart = span.to - block.close.length;
+      const openRemovedTo = doc[openEnd] === " " && openEnd + 1 <= closeStart ? openEnd + 1 : openEnd;
+      const closeRemovedFrom = doc[closeStart - 1] === " " && closeStart - 1 >= openRemovedTo ? closeStart - 1 : closeStart;
+      changes.push({ from: span.from, to: openRemovedTo }, { from: closeRemovedFrom, to: span.to });
+    }
+    target.dispatch(state.update({ changes }));
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Toggles comments for Nacos configs. Line-comment formats delegate to CodeMirror's
+ * `toggleComment`; XML/HTML block-comment formats skip existing `<!-- ... -->` spans
+ * so toggling selections that mix comments and active tags never produces nested comments.
+ */
+export function toggleNacosConfigComment(target: NacosConfigCommentTarget, format?: string, fallbackToggleComment?: ((target: NacosConfigCommentTarget) => boolean) | null): boolean {
+  if (target.state.readOnly) return false;
+  const tokens = nacosConfigCommentTokens(format);
+  if (!tokens) return false;
+  if (tokens.line) return fallbackToggleComment?.(target) ?? false;
+  if (tokens.block) return toggleBlockCommentWithoutNesting(target, tokens.block);
+  return false;
 }
 
 export function createNacosConfigEditorShortcutExtensions(options: NacosConfigEditorShortcutOptions): Extension[] {

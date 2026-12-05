@@ -183,27 +183,29 @@ export function useSidebarTreeExportRuntime(options: SidebarTreeExportRuntimeOpt
     structureTargets = [];
     isLoadingStructurePreview.value = false;
   }
-  watch(
-    showStructurePreviewDialog,
-    (visible) => {
-      if (!visible) invalidateStructureRequest();
-    },
-    { flush: "sync" },
-  );
-  if (getCurrentScope()) onScopeDispose(invalidateStructureRequest);
   function renderStructurePreview() {
     structurePreviewSql.value = joinExportedDdls(structureSource.map(({ ddl, databaseType }) => applyDdlTextPreferences(ddl, databaseType, settingsStore.editorSettings)));
   }
-  watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql], () => {
-    if (showStructurePreviewDialog.value && structureSource.length) renderStructurePreview();
-  });
+  if ("activeNode" in options) {
+    watch(
+      showStructurePreviewDialog,
+      (visible) => {
+        if (!visible) invalidateStructureRequest();
+      },
+      { flush: "sync" },
+    );
+    if (getCurrentScope()) onScopeDispose(invalidateStructureRequest);
+    watch([() => settingsStore.editorSettings.includeDdlStorage, () => settingsStore.editorSettings.compactDdlSql], () => {
+      if (showStructurePreviewDialog.value && structureSource.length) renderStructurePreview();
+    });
 
-  watch(
-    () => settingsStore.editorSettings.separateDdlIndexes,
-    () => {
-      if (showStructurePreviewDialog.value && structureTargets.length) void loadStructurePreview(structureTargets);
-    },
-  );
+    watch(
+      () => settingsStore.editorSettings.separateDdlIndexes,
+      () => {
+        if (showStructurePreviewDialog.value && structureTargets.length) void loadStructurePreview(structureTargets);
+      },
+    );
+  }
 
   async function exportStructure() {
     await loadStructurePreview(structureExportTargets());

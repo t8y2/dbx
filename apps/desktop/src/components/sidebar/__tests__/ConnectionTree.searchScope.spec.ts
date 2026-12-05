@@ -6,7 +6,7 @@ import { connectionShouldDiscoverJdbcSchemas, connectionUsesDatabaseObjectTreeMo
 import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { collectSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
-import { findNodePathByIdentity, excludesQualifiedSearchSchema, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
+import { findNodePathByIdentity, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
 import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import type { TableInfo, TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
@@ -70,7 +70,6 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     collectSidebarRemoteSearchResults,
     findNodePathByIdentity,
     splitQualifiedTableQuery,
-    excludesQualifiedSearchSchema,
     qualifiedTableQueryMatchesScope,
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,
@@ -154,7 +153,7 @@ test.each(["grouped", "simple"] as const)("qualified searches load only the matc
     expect(view.store.ensureSidebarTableSearchIndex).toHaveBeenCalledTimes(1);
     expect(view.store.searchSidebarObjects).toHaveBeenCalledTimes(1);
     expect(view.globalTableSearchScopes.value.map((scope) => scope.database)).toEqual([`OWNER_${index}`]);
-    expect(view.remoteSearchResults.value.map((scope) => scope.database)).toEqual([`OWNER_${index}`]);
+    expect(view.store.searchSidebarObjects.mock.calls[0][0].database).toBe(`OWNER_${index}`);
   }
 });
 

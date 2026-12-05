@@ -2,7 +2,7 @@ import type { TreeNode, TreeNodeType } from "@/types/database";
 import { objectTypesForGroupNode } from "@/lib/table/tableTree";
 import { sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { isSidebarSearchPrunedDatabaseNode } from "@/lib/sidebar/sidebarSearchDatabaseScope";
-import { excludesQualifiedSearchSchema, type QualifiedSidebarTableQuery, nodeMatchesRegexScopeIdentity, type SidebarRegexScopeIdentity } from "@/lib/sidebar/sidebarSearchTree";
+import { nodeMatchesRegexScopeIdentity, type SidebarRegexScopeIdentity } from "@/lib/sidebar/sidebarSearchTree";
 import { exactOracleTriggerNodeMetadata } from "@/lib/database/oracleTriggerIdentity";
 
 export interface SidebarRemoteSearchResult extends SidebarRegexScopeIdentity {
@@ -13,7 +13,6 @@ export interface SidebarRemoteSearchResult extends SidebarRegexScopeIdentity {
 const containerTypes = new Set<TreeNodeType>(["connection-group", "connection", "database", "schema", "doris-catalog", "linked-server-root", "linked-server", "linked-server-catalog", "linked-server-schema"]);
 
 export async function collectSidebarRemoteSearchResults(options: {
-  qualified?: QualifiedSidebarTableQuery | null;
   root: TreeNode;
   connectionId: string;
   databaseScope: ReadonlySet<string> | null;
@@ -36,7 +35,7 @@ export async function collectSidebarRemoteSearchResults(options: {
     options.onProgress?.([...results]);
   };
   const visit = async (node: TreeNode): Promise<void> => {
-    if (options.signal.aborted || excludesQualifiedSearchSchema(options.qualified, node) || isSidebarSearchPrunedDatabaseNode(node, options.databaseScope)) return;
+    if (options.signal.aborted || isSidebarSearchPrunedDatabaseNode(node, options.databaseScope)) return;
     if (node.connectionId && node.connectionId !== options.connectionId) return;
     if (options.includeScope && !options.includeScope(node)) return;
     if (sidebarIndexedObjectGroupTypes.has(node.type)) return;

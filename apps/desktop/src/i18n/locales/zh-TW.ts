@@ -1212,6 +1212,7 @@ export default withEnglishFallback({
     expand: "展開側邊欄",
     filterByType: "依類型篩選",
     showActiveConnectionsOnly: "僅顯示作用中連線",
+    pinnedObjects: "置頂項目",
     activeConnectionsStatus: "作用中連線：{count}",
     disconnectAllActiveConnections: "關閉所有作用中連線",
     sortConnections: "連線排序",

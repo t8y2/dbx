@@ -36,7 +36,7 @@ import DiagramInspector from "./DiagramInspector.vue";
 import DiagramSyncDialog from "./DiagramSyncDialog.vue";
 import CreateDraftTableDialog from "./CreateDraftTableDialog.vue";
 import { buildEngineeringDiagram, buildEngineeringDiagramConnections, sliceEngineeringDiagramForViewport, type EngineeringDiagramViewport } from "@/lib/diagram/engineeringDiagram";
-import { buildEngineeringDiagramSvg, buildTableDiagramSvg, buildTableRelationshipPolylines, computeTableDiagramCanvas } from "@/lib/export/diagramSvgExport";
+import { buildEngineeringDiagramSvg, buildTableDiagramSvg, buildTableRelationshipPolylines, computeTableDiagramCanvas, fitExpandedTableDiagramPositions } from "@/lib/export/diagramSvgExport";
 import { pointsToSvgPath } from "@/lib/diagram/edge-obstacle-router";
 import { buildDiagramDbml, buildDiagramJson, buildDiagramMermaid, diagramExportFileName, svgToPngBlob, type DiagramExportFormat } from "@/lib/export/diagramFormats";
 import { saveDiagramBinaryExport, saveDiagramTextExport } from "@/lib/export/saveDiagramExport";
@@ -45,6 +45,7 @@ import { loadMatchConfirms, saveMatchConfirms, loadMatchIgnores, saveMatchIgnore
 import { toVueFlowNodes, toVueFlowEdges, toDiagramEdges, toVueFlowLayerNodes, toAbsolutePosition, isTableCanvasVisible, selfRelationshipColumnHandle } from "@/lib/diagram/vue-flow-adapter";
 import {
   CARD_WIDTH,
+  diagramTableCardHeight,
   CARD_HEADER_HEIGHT,
   COLUMN_ROW_HEIGHT,
   CARD_BOTTOM_PADDING,
@@ -2178,34 +2179,32 @@ function teardownFullscreenListeners() {
   }
 }
 
-function exportSvgLayers() {
+function exportSvgLayers(exportPositions: Record<string, DiagramPosition>, heights: Record<string, number>) {
   return layerStore.layers
     .filter((layer) => layer.visible)
-    .map((layer) => ({
-      id: layer.id,
-      name: layer.name,
-      color: layer.color,
-      x: layer.position?.x ?? 0,
-      y: layer.position?.y ?? 0,
-      width: layer.width ?? 0,
-      height: layer.height ?? 0,
-    }));
+    .map((layer) => {
+      const fitted = { ...layer };
+      sizeLayerToFit(fitted, exportPositions, heights);
+      return {
+        id: fitted.id,
+        name: fitted.name,
+        color: fitted.color,
+        x: fitted.position?.x ?? 0,
+        y: fitted.position?.y ?? 0,
+        width: fitted.width ?? 0,
+        height: fitted.height ?? 0,
+      };
+    });
 }
 
-/** Sync Vue Flow node positions into absolute canvas coords and fit visible layer bounds before export. */
-function prepareTableDiagramExportGeometry() {
+/** Read live Vue Flow positions in absolute canvas coordinates. */
+function tableDiagramExportPositions() {
   const nextPositions: Record<string, DiagramPosition> = { ...positions.value };
   for (const node of nodes.value) {
     if (node.type === "layer") continue;
     nextPositions[node.id] = toAbsolutePosition(node.id, node.position, layerStore.layers);
   }
-  positions.value = nextPositions;
-
-  const heights = tableHeightsMap();
-  for (const layer of layerStore.layers) {
-    if (!layer.visible) continue;
-    sizeLayerToFit(layer, positions.value, heights);
-  }
+  return nextPositions;
 }
 
 function currentDiagramSvg(): string {
@@ -2213,23 +2212,38 @@ function currentDiagramSvg(): string {
     return buildEngineeringDiagramSvg(engineeringDiagram.value);
   }
 
-  prepareTableDiagramExportGeometry();
-
   // Positions are keyed by the diagram table id (`getTableKey`), which is schema-qualified in
   // multi-schema mode; hand that id to the exporter so cards are not all drawn at the origin.
   const exportTables = canvasVisibleTables.value.map((table) => ({ ...table, diagramKey: getTableKey(table) }));
   const exportRelationships = canvasVisibleRelationships.value;
-  const layers = exportSvgLayers();
+  const canvasPositions = tableDiagramExportPositions();
+  const canvasHeights = tableHeightsMap();
+  const exportPositions = fitExpandedTableDiagramPositions(exportTables, canvasPositions, canvasHeights);
+  const exportHeights = { ...canvasHeights };
+  const changedGeometry = new Set<string>();
+  for (const table of exportTables) {
+    const height = diagramTableCardHeight(table);
+    if (height !== canvasHeights[table.diagramKey] || exportPositions[table.diagramKey] !== canvasPositions[table.diagramKey]) changedGeometry.add(table.diagramKey);
+    exportHeights[table.name] = height;
+    exportHeights[table.diagramKey] = height;
+  }
+  const waypoints: Record<string, Point[]> = {};
+  for (const { id, sourceTable, targetTable } of exportRelationships) {
+    if (changedGeometry.has(sourceTable) || changedGeometry.has(targetTable)) continue;
+    const stored = edgeWaypoints.value[id];
+    if (stored) waypoints[id] = stored;
+  }
+  const layers = exportSvgLayers(exportPositions, exportHeights);
   const geometryInput = {
     relationships: exportRelationships,
-    positions: positions.value,
+    positions: exportPositions,
     tables: exportTables,
-    waypoints: edgeWaypoints.value,
+    waypoints,
     cardWidth: CARD_WIDTH,
   };
   const relationshipPolylines = buildTableRelationshipPolylines(geometryInput);
   const relationshipPaths = Object.fromEntries(Object.entries(relationshipPolylines).map(([id, points]) => [id, pointsToSvgPath(points)]));
-  const canvas = computeTableDiagramCanvas(exportTables, positions.value, {
+  const canvas = computeTableDiagramCanvas(exportTables, exportPositions, {
     cardWidth: CARD_WIDTH,
     cardHeaderHeight: CARD_HEADER_HEIGHT,
     columnRowHeight: COLUMN_ROW_HEIGHT,
@@ -2241,7 +2255,7 @@ function currentDiagramSvg(): string {
   return buildTableDiagramSvg({
     tables: exportTables,
     relationships: exportRelationships,
-    positions: positions.value,
+    positions: exportPositions,
     relationshipPaths,
     relationshipPolylines,
     canvas,

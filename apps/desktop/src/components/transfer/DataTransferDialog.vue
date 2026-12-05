@@ -1165,12 +1165,20 @@ async function requestStartTransfer() {
   }
 }
 
+function needsPostgresSnapshotWarning(request: api.TransferRequest): boolean {
+  if (request.content === "structureOnly" || request.tables.length < 2) return false;
+  const source = transferDatabaseTypeForConnection(store.getConfig(request.sourceConnectionId));
+  const target = transferDatabaseTypeForConnection(store.getConfig(request.targetConnectionId));
+  return transferObjectFamily(source) === "postgres" && transferObjectFamily(target) === "postgres";
+}
+
 function runTransfer(request: api.TransferRequest, shouldRefreshTargetTree: boolean) {
   isSubmitting.value = true;
   rememberTransferPackageDrafts();
   const deployment = packageDeployment.value;
   startDataTransferTask(request, `${request.sourceDatabase} → ${request.targetDatabase}`, {
     oracleRoutineDeployment: deployment ?? undefined,
+    sourceSnapshotWarning: needsPostgresSnapshotWarning(request),
     onRemove: deployment
       ? () => {
           void disposeOracleRoutineDeployment(deployment);
@@ -1519,6 +1527,7 @@ const confirmationSummary = computed(() => {
   return t("transfer.startConfirmMessage", { source, target, count });
 });
 
+const confirmationSourceSnapshotWarning = computed(() => confirmationRequest.value && needsPostgresSnapshotWarning(confirmationRequest.value));
 const confirmationStrategy = computed(() => (confirmationRequest.value ? transferStrategyLabel(confirmationRequest.value) : ""));
 const confirmationTitle = computed(() => {
   if (!confirmationRequest.value) return "";
@@ -2212,6 +2221,9 @@ async function saveConfigTask() {
         </DialogDescription>
       </DialogHeader>
       <p class="text-xs text-muted-foreground">{{ t("transfer.targetTableHandling") }}: {{ confirmationStrategy }}</p>
+      <p v-if="confirmationSourceSnapshotWarning" role="note" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+        {{ t("transfer.postgresSourceSnapshotWarning") }}
+      </p>
       <DialogFooter class="gap-2">
         <Button variant="outline" size="sm" @click="resolveStartDecision(false)">
           {{ t("transfer.cancel") }}
@@ -2235,8 +2247,11 @@ async function saveConfigTask() {
     :close-on-confirm="false"
     @confirm="resolveStartDecision(true)"
   >
-    <template v-if="confirmationPreview?.oraclePackages" #options>
-      <div class="mb-3 space-y-2">
+    <template #options>
+      <p v-if="confirmationSourceSnapshotWarning" role="note" class="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+        {{ t("transfer.postgresSourceSnapshotWarning") }}
+      </p>
+      <div v-if="confirmationPreview?.oraclePackages" class="mb-3 space-y-2">
         <p v-if="confirmationPreview.oraclePackages.skipped.length" class="max-h-24 overflow-auto text-sm text-muted-foreground">
           {{ t("transfer.structurePlanSkipped") }}: {{ confirmationPreview.oraclePackages.skipped.map((identity) => `${identity.kind.replaceAll("_", " ")} ${identity.owner}.${identity.name}`).join("; ") }}
         </p>

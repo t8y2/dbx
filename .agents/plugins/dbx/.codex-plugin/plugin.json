@@ -1,0 +1,54 @@
+{
+  "name": "dbx",
+  "version": "0.1.0",
+  "description": "Use the DBX database client from coding agents: install the CLI and MCP server, inspect connections, explore schemas, and run safe queries against databases configured in DBX.",
+  "author": {
+    "name": "t8y2",
+    "url": "https://github.com/t8y2"
+  },
+  "homepage": "https://dbxio.com",
+  "repository": "https://github.com/t8y2/dbx",
+  "license": "Apache-2.0",
+  "keywords": [
+    "dbx",
+    "database",
+    "sql",
+    "mcp",
+    "cli",
+    "mysql",
+    "postgresql",
+    "sqlite"
+  ],
+  "skills": "./skills/",
+  "mcpServers": {
+    "dbx": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@dbx-app/mcp-server"
+      ]
+    }
+  },
+  "interface": {
+    "displayName": "DBX",
+    "shortDescription": "Query DBX-managed databases from coding agents via CLI and MCP",
+    "longDescription": "DBX is a lightweight open-source database client with a desktop app, CLI, and MCP server. This plugin teaches agents to install DBX tooling, list connections configured in DBX, inspect schemas, run bounded read-only queries, and use the Rust-powered MCP server (@dbx-app/mcp-server) safely. Writes and dangerous SQL stay blocked unless the user explicitly approves them.",
+    "developerName": "t8y2",
+    "category": "Coding",
+    "capabilities": [
+      "Instructions",
+      "MCP",
+      "Database queries"
+    ],
+    "websiteURL": "https://dbxio.com",
+    "privacyPolicyURL": "https://dbxio.com/en/privacy",
+    "defaultPrompt": [
+      "List my DBX connections and show tables on the one I name.",
+      "Inspect the schema for the orders table, then run a bounded read-only query.",
+      "Set up the DBX MCP server so I can query databases from this agent."
+    ],
+    "brandColor": "#2088F8",
+    "composerIcon": "./assets/logo.png",
+    "logo": "./assets/logo.png"
+  }
+}

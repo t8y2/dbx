@@ -169,7 +169,17 @@ import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode"
 import { recordQueryCancellationLatency, resourceLifecycleDiagnostics } from "@/lib/diagnostics/resourceLifecycleDiagnostics";
 import { appendDebugLog } from "@/lib/backend/debugLog";
 import { BackendErrorException, formatError, isManualTransactionSessionExpired, isUnsupportedManualTransactionMethod, normalizeBackendError, type BackendError } from "@/lib/backend/errorUtils";
-import { createSavedSqlEditorFoldSnapshot, createSavedSqlEditorPosition, initSavedSqlEditorPositions, restoreSavedSqlEditorFoldSnapshot, restoreSavedSqlEditorPosition, savedSqlFoldDocument, saveSavedSqlEditorPosition, type SavedSqlEditorFold } from "@/lib/app/savedSqlEditorPosition";
+import {
+  createSavedSqlEditorFoldSnapshot,
+  createSavedSqlEditorPosition,
+  initSavedSqlEditorPositions,
+  refreshSavedSqlEditorPositions,
+  restoreSavedSqlEditorFoldSnapshot,
+  restoreSavedSqlEditorPosition,
+  savedSqlFoldDocument,
+  saveSavedSqlEditorPosition,
+  type SavedSqlEditorFold,
+} from "@/lib/app/savedSqlEditorPosition";
 import { isDetachedWindow, resolveWindowContext } from "@/lib/app/windowContext";
 import { normalizeDetachedTabRuntime, type DetachedTabHandoff, type DetachedTabRuntimeState } from "@/lib/app/detachedTabHandoff";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -5300,10 +5310,9 @@ export const useQueryStore = defineStore("query", () => {
     // A restored session tab may still be waiting for its SQL library file.
     if (!tab.sql && tab.originalSql === undefined) return;
     const pending = savedSqlEditorPositionTimers.get(tab.savedSqlId);
-    if (pending) {
-      clearTimeout(pending);
-      savedSqlEditorPositionTimers.delete(tab.savedSqlId);
-    }
+    if (!pending) return;
+    clearTimeout(pending);
+    savedSqlEditorPositionTimers.delete(tab.savedSqlId);
     return saveSavedSqlEditorPosition(
       createSavedSqlEditorPosition({
         savedSqlId: tab.savedSqlId,
@@ -5328,8 +5337,9 @@ export const useQueryStore = defineStore("query", () => {
     const tabId = tab.id;
     const savedSqlId = tab.savedSqlId;
     const timer = setTimeout(() => {
+      const current = tabs.value.find((item) => item.id === tabId);
+      if (current?.savedSqlId === savedSqlId) persistSavedSqlEditorPosition(current);
       savedSqlEditorPositionTimers.delete(savedSqlId);
-      persistSavedSqlEditorPosition(tabs.value.find((item) => item.id === tabId));
     }, SAVED_SQL_EDITOR_POSITION_PERSIST_DELAY_MS);
     savedSqlEditorPositionTimers.set(savedSqlId, timer);
   }
@@ -6854,9 +6864,10 @@ export const useQueryStore = defineStore("query", () => {
   function updateEditorViewport(id: string, viewport: { scrollTop: number; scrollLeft: number }) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
-    if (tab.editorViewport?.scrollTop === viewport.scrollTop && tab.editorViewport?.scrollLeft === viewport.scrollLeft) return;
+    const previous = tab.editorViewport;
+    if (previous?.scrollTop === viewport.scrollTop && previous.scrollLeft === viewport.scrollLeft) return;
     tab.editorViewport = viewport;
-    queueSavedSqlEditorPositionPersist(tab);
+    if (previous || viewport.scrollTop !== 0 || viewport.scrollLeft !== 0) queueSavedSqlEditorPositionPersist(tab);
   }
 
   function updateTabUiState(id: string, patch: Partial<NonNullable<QueryTab["uiState"]>>) {
@@ -6892,8 +6903,10 @@ export const useQueryStore = defineStore("query", () => {
   function updateEditorSelection(id: string, selection: { anchor: number; head: number }) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
+    const previous = tab.editorSelection;
+    if (previous?.anchor === selection.anchor && previous.head === selection.head) return;
     tab.editorSelection = selection;
-    queueSavedSqlEditorPositionPersist(tab);
+    if (previous || selection.anchor !== 0 || selection.head !== 0) queueSavedSqlEditorPositionPersist(tab);
   }
 
   function updateEditorFolds(id: string, folds: SavedSqlEditorFold[], document: string) {
@@ -7055,6 +7068,7 @@ export const useQueryStore = defineStore("query", () => {
     const file = await useSavedSqlStore().ensureDefaultQuery({ ...target, schema: undefined });
     // Another action may have opened this file while loading it. Its live
     // bookmarks take precedence over a recently closed snapshot.
+    if (!tabs.value.some((tab) => tab.savedSqlId === file.id)) await refreshSavedSqlEditorPositions();
     const alreadyOpen = tabs.value.some((tab) => tab.savedSqlId === file.id);
     const id = openSavedSql(file);
     if (!alreadyOpen && bookmarkSnapshot?.savedSqlId === file.id && bookmarkSnapshot.editorBookmarks !== undefined) {

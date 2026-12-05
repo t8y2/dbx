@@ -152,6 +152,7 @@ function parseLegacySavedPositions(): SavedSqlEditorPosition[] {
 let savedPositions: SavedSqlEditorPosition[] = [];
 let savedPositionsLoaded = false;
 let savedPositionsInitPromise: Promise<void> | undefined;
+let savedPositionsRefreshPromise: Promise<void> | undefined;
 let savedPositionsWrite = Promise.resolve();
 
 export async function initSavedSqlEditorPositions() {
@@ -185,6 +186,26 @@ export async function initSavedSqlEditorPositions() {
   return savedPositionsInitPromise;
 }
 
+export async function refreshSavedSqlEditorPositions() {
+  if (!savedPositionsLoaded) return initSavedSqlEditorPositions();
+  if (savedPositionsRefreshPromise) return savedPositionsRefreshPromise;
+
+  const localWrites = savedPositionsWrite;
+  savedPositionsRefreshPromise = (async () => {
+    try {
+      await localWrites;
+      const stored = await api.loadSavedSqlEditorPositions();
+      // A user edit made while the read was in flight already updated the local cache.
+      if (localWrites === savedPositionsWrite && Array.isArray(stored)) savedPositions = normalizeSavedPositions(stored);
+    } catch {
+      // A temporary read failure must not clear the last positions we saw.
+    }
+  })().finally(() => {
+    savedPositionsRefreshPromise = undefined;
+  });
+  return savedPositionsRefreshPromise;
+}
+
 function trimSavedPositions(positions: SavedSqlEditorPosition[]) {
   return [...positions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_SAVED_SQL_EDITOR_POSITIONS);
 }
@@ -197,6 +218,31 @@ export function applySavedSqlEditorPositionsUpdate(current: unknown, update: Sav
   const next = normalizeSavedPositions(current).filter((position) => position.savedSqlId !== id);
   if (update.type === "save") next.unshift(update.position);
   return trimSavedPositions(next);
+}
+
+export function reconcileSavedSqlEditorPositions(stored: unknown, fallback: unknown, pending: unknown[]): SavedSqlEditorPosition[] | null {
+  let positions: SavedSqlEditorPosition[] | null = null;
+  if (Array.isArray(stored) || Array.isArray(fallback)) {
+    const byId = new Map(normalizeSavedPositions(stored).map((position) => [position.savedSqlId, position]));
+    // Older versions wrote fallback snapshots. They may cover only some files.
+    for (const position of normalizeSavedPositions(fallback)) {
+      const previous = byId.get(position.savedSqlId);
+      if (!previous || previous.updatedAt < position.updatedAt) byId.set(position.savedSqlId, position);
+    }
+    positions = trimSavedPositions([...byId.values()]);
+  }
+  for (const update of pending) {
+    if (!update || typeof update !== "object" || !("type" in update)) continue;
+    if (update.type === "initialize" && "positions" in update && Array.isArray(update.positions)) {
+      positions = applySavedSqlEditorPositionsUpdate(positions, { type: "initialize", positions: normalizeSavedPositions(update.positions) });
+    } else if (update.type === "save" && "position" in update) {
+      const [position] = normalizeSavedPositions([update.position]);
+      if (position) positions = applySavedSqlEditorPositionsUpdate(positions, { type: "save", position });
+    } else if (update.type === "remove" && "savedSqlId" in update && typeof update.savedSqlId === "string") {
+      positions = applySavedSqlEditorPositionsUpdate(positions, { type: "remove", savedSqlId: update.savedSqlId });
+    }
+  }
+  return positions;
 }
 
 function writeSavedPosition(update: SavedSqlEditorPositionsUpdate) {
@@ -253,4 +299,5 @@ export function __resetSavedSqlEditorPositionsForTests(positions: SavedSqlEditor
   savedPositions = trimSavedPositions(positions);
   savedPositionsLoaded = true;
   savedPositionsInitPromise = undefined;
+  savedPositionsRefreshPromise = undefined;
 }

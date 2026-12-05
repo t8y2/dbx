@@ -396,3 +396,64 @@ it("restores fallback positions after a failed IndexedDB write and carries them 
   expect(localValues.has("dbx-app-state:saved_sql_editor_positions")).toBe(false);
   expect(await windowA.loadSavedSqlEditorPositions()).toEqual([recovered, folded, old]);
 });
+
+it("merges file saves and deletes after IndexedDB is unavailable", async () => {
+  const indexedDB = new IDBFactory();
+  vi.stubGlobal("indexedDB", indexedDB);
+  const fallback = installSharedLocalStorage();
+  const firstWindow = await import("@/lib/backend/http");
+  const { createSavedSqlEditorFoldSnapshot, createSavedSqlEditorPosition } = await import("@/lib/app/savedSqlEditorPosition");
+  const sql = "SELECT\n  1;";
+  const folds = createSavedSqlEditorFoldSnapshot(sql, [{ from: 6, to: 10 }]);
+  const position = (savedSqlId: string, now: number) => createSavedSqlEditorPosition({ savedSqlId, sql, now, folds, selection: { anchor: now, head: now }, viewport: { scrollTop: now * 10, scrollLeft: now } });
+
+  const a = position("file-a", 1);
+  const b = position("file-b", 2);
+  const c = position("file-c", 3);
+  await firstWindow.saveSavedSqlEditorPositions({ type: "save", position: a });
+  await firstWindow.saveSavedSqlEditorPositions({ type: "save", position: position("deleted", 1) });
+
+  vi.stubGlobal("indexedDB", undefined);
+  vi.resetModules();
+  const recoveringWindow = await import("@/lib/backend/http");
+  await recoveringWindow.saveSavedSqlEditorPositions({ type: "save", position: b });
+  await recoveringWindow.saveSavedSqlEditorPositions({ type: "remove", savedSqlId: "deleted" });
+  expect(await recoveringWindow.loadSavedSqlEditorPositions()).toEqual([b]);
+
+  vi.stubGlobal("indexedDB", indexedDB);
+  expect(await recoveringWindow.loadSavedSqlEditorPositions()).toEqual([b, a]);
+  await recoveringWindow.saveSavedSqlEditorPositions({ type: "save", position: c });
+  expect(await firstWindow.loadSavedSqlEditorPositions()).toEqual([c, b, a]);
+  expect(fallback.has("dbx-app-state-updates:saved_sql_editor_positions")).toBe(false);
+});
+
+it("reopens a saved SQL file with folds saved by another window after startup", async () => {
+  vi.stubGlobal("indexedDB", new IDBFactory());
+  installSharedLocalStorage();
+  const firstWindow = await import("@/lib/backend/http");
+  vi.resetModules();
+  const secondWindow = await import("@/lib/app/savedSqlEditorPosition");
+  const { createPinia, setActivePinia } = await import("pinia");
+  setActivePinia(createPinia());
+  const { useQueryStore } = await import("@/stores/queryStore");
+  const query = useQueryStore();
+  const sql = "SELECT\n  1;";
+  const file = { id: "shared", sql, name: "shared.sql", connectionId: "sqlite", database: "main", createdAt: "", updatedAt: "" };
+
+  await secondWindow.initSavedSqlEditorPositions();
+  const staleTabId = query.openSavedSql(file);
+  expect(query.tabs.find((tab) => tab.id === staleTabId)?.editorFolds).toBeUndefined();
+
+  const folds = secondWindow.createSavedSqlEditorFoldSnapshot(sql, [{ from: 6, to: 10 }]);
+  const position = secondWindow.createSavedSqlEditorPosition({ savedSqlId: file.id, sql, folds });
+  await firstWindow.saveSavedSqlEditorPositions({ type: "save", position });
+
+  query.updateEditorSelection(staleTabId, { anchor: 0, head: 0 });
+  query.updateEditorViewport(staleTabId, { scrollTop: 0, scrollLeft: 0 });
+  query.closeTab(staleTabId, { force: true });
+  await secondWindow.refreshSavedSqlEditorPositions();
+  const reopenedId = query.openSavedSql(file);
+  const reopened = query.tabs.find((tab) => tab.id === reopenedId);
+  expect(reopened?.editorFolds).toEqual(folds);
+  expect(await firstWindow.loadSavedSqlEditorPositions()).toEqual([position]);
+});

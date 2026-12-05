@@ -6602,6 +6602,7 @@ export default withEnglishFallback({
     keys: "{count} key",
     loadedKeys: "{loaded} / {total} key dimuat",
     loadingKeys: "Memuat key...",
+    valueSearchProgress: "{checked} key diperiksa · {matched} cocok",
     searchingValues: "Mencari nilai...",
     searchingAll: "Mencari key dan nilai...",
     fetchMoreKeys: "Ambil lebih banyak key",

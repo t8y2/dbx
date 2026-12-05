@@ -7317,6 +7317,7 @@ export default withEnglishFallback({
     keys: "키 {count}개",
     loadedKeys: "{total}개 중 {loaded}개 키 로드됨",
     loadingKeys: "키를 불러오는 중...",
+    valueSearchProgress: "키 {checked}개 확인 · {matched}개 일치",
     searchingValues: "값을 검색하는 중...",
     searchingAll: "키와 값을 검색하는 중...",
     fetchMoreKeys: "키 더 가져오기",

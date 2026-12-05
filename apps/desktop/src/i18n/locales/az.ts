@@ -5931,6 +5931,7 @@ export default withEnglishFallback({
     keys: "{count} açar",
     loadedKeys: "{loaded} / {total} açar yüklənib",
     loadingKeys: "Açarlar yüklənir...",
+    valueSearchProgress: "{checked} açar yoxlanıldı · {matched} uyğunluq",
     searchingValues: "Dəyərlər axtarılır...",
     searchingAll: "Açarlar və dəyərlər axtarılır...",
     fetchMoreKeys: "Daha çox açar götür",

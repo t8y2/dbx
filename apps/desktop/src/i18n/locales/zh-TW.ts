@@ -6468,6 +6468,7 @@ export default withEnglishFallback({
     keys: "{count} 個 key",
     loadedKeys: "已載入 {loaded} / 共 {total} 個 key",
     loadingKeys: "正在載入 key……",
+    valueSearchProgress: "已檢查 {checked} 個鍵 · 命中 {matched} 個",
     searchingValues: "正在按值搜尋……",
     searchingAll: "正在搜尋鍵和值……",
     fetchMoreKeys: "取得更多",

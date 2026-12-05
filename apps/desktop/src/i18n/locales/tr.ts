@@ -5829,6 +5829,7 @@ export default withEnglishFallback({
     keys: "{count} anahtar",
     loadedKeys: "{loaded} / {total} anahtar yüklendi",
     loadingKeys: "Anahtarlar yükleniyor...",
+    valueSearchProgress: "{checked} anahtar kontrol edildi · {matched} eşleşme",
     searchingValues: "Değerler aranıyor...",
     searchingAll: "Anahtarlar ve değerler aranıyor...",
     fetchMoreKeys: "Daha fazla anahtar getir",

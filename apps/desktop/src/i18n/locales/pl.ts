@@ -6623,6 +6623,7 @@ export default withEnglishFallback({
     keys: "Klucze: {count}",
     loadedKeys: "Wczytano {loaded} / {total} kluczy",
     loadingKeys: "Wczytywanie kluczy...",
+    valueSearchProgress: "Sprawdzone klucze: {checked} · Dopasowania: {matched}",
     searchingValues: "Wyszukiwanie wartości...",
     searchingAll: "Wyszukiwanie kluczy i wartości...",
     fetchMoreKeys: "Pobierz więcej kluczy",

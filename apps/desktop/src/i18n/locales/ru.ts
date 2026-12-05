@@ -8648,6 +8648,7 @@ export default withEnglishFallback({
     keys: "{count} ключей",
     loadedKeys: "Загружено {loaded} / {total} ключей",
     loadingKeys: "Загрузка ключей...",
+    valueSearchProgress: "Проверено ключей: {checked} · Совпадений: {matched}",
     searchingValues: "Поиск по значениям...",
     searchingAll: "Поиск по ключам и значениям...",
     fetchMoreKeys: "Получить ещё ключи",

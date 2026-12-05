@@ -4577,6 +4577,7 @@ describe("connectionStore metadata loading", () => {
       deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
       listTables,
       getColumns,
+      listInstalledAgents: vi.fn().mockResolvedValue([]),
       loadSchemaCache: vi.fn().mockResolvedValue(null),
       saveSchemaCache: vi.fn().mockResolvedValue(undefined),
       saveConnections: vi.fn().mockResolvedValue(undefined),

@@ -187,20 +187,22 @@ describe("TreeItem trigger status", () => {
   });
 
   it("does not dispatch modified double clicks for table click navigation", async () => {
-    settingsStore.editorSettings.sidebarTableDoubleClickAction = "new-tab";
-    const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
-    const { container, host } = await mountTreeItem(table);
-    const row = container.querySelector<HTMLElement>("[data-node-id]")!;
+    for (const action of ["new-tab", "structure"] as const) {
+      settingsStore.editorSettings.sidebarTableDoubleClickAction = action;
+      const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
+      const { container, host } = await mountTreeItem(table);
+      const row = container.querySelector<HTMLElement>("[data-node-id]")!;
 
-    for (const modifier of ["shiftKey", "ctrlKey", "metaKey"] as const) {
-      row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, [modifier]: true }));
-      row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2, [modifier]: true }));
-      row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2, [modifier]: true }));
+      for (const modifier of ["shiftKey", "ctrlKey", "metaKey"] as const) {
+        row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, [modifier]: true }));
+        row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 2, [modifier]: true }));
+        row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2, [modifier]: true }));
+      }
+
+      row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
+
+      expect(host.handleRowDoubleClick, action).toHaveBeenCalledTimes(1);
     }
-
-    row.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, detail: 2 }));
-
-    expect(host.handleRowDoubleClick).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the configured modified click shortcut opening a new tab", async () => {

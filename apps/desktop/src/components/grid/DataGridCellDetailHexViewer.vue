@@ -17,11 +17,11 @@ const { t } = useI18n();
   <TabsContent value="hexViewer" class="m-0 min-h-0 min-w-0 flex-1 flex flex-col p-3 text-xs">
     <div class="mb-2 min-w-0 shrink-0">
       <div class="font-medium">{{ t("grid.hexViewer") }}</div>
-      <div class="text-[11px] text-muted-foreground">
+      <div class="text-px-11 text-muted-foreground">
         {{ t("grid.hexViewerByteCount", { count: props.byteCount }) }}
       </div>
     </div>
-    <div class="min-h-0 flex-1 overflow-auto rounded border bg-muted/20 font-mono text-[11px]">
+    <div class="min-h-0 flex-1 overflow-auto rounded border bg-muted/20 font-mono text-px-11">
       <div class="sticky top-0 grid grid-cols-[5.5rem_minmax(24rem,1fr)_8rem] gap-3 border-b bg-muted px-2 py-1 font-semibold text-muted-foreground">
         <div>{{ t("grid.hexViewerOffset") }}</div>
         <div>{{ t("grid.hexViewerHex") }}</div>

@@ -74,6 +74,17 @@ describe("buildAiChartOption", () => {
     expect(darkOption.legend).toMatchObject({ textStyle: { color: "#ccc" } });
   });
 
+  it("scales chart axes and pie labels with the data font", () => {
+    const theme = { ...light, fontFamily: "Tahoma", fontSize: 16 };
+    const bar = buildAiChartOption(specOf(JSON.stringify({ version: 1, type: "bar", xAxis: { values: ["a"] }, series: [{ name: "s", data: [1] }] })), theme);
+    const pie = buildAiChartOption(specOf(JSON.stringify({ version: 1, type: "pie", data: [{ name: "a", value: 1 }] })), theme);
+    const label = { fontFamily: "Tahoma", fontSize: 15 };
+
+    expect(bar.xAxis).toMatchObject({ axisLabel: label, nameTextStyle: label });
+    expect(bar.yAxis).toMatchObject({ axisLabel: label, nameTextStyle: label });
+    expect(pie.series).toMatchObject([{ label }]);
+  });
+
   it("sets a title when the spec carries one", () => {
     const option = buildAiChartOption(specOf(JSON.stringify({ version: 1, type: "bar", title: "Sales", xAxis: { values: ["a"] }, series: [{ name: "s", data: [1] }] })), light);
     expect(option.title).toMatchObject({ text: "Sales" });

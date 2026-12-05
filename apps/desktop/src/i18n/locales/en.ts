@@ -10651,6 +10651,15 @@ export default {
     exportDiffSuccess: "Diffs exported: {path}",
   },
   settings: {
+    typographyFontFamily: "Font family",
+    typographyResetAll: "Restore all font defaults",
+    typographyCategories: { operation: "Interface text", reading: "Reading text", code: "Code content", data: "Data content" },
+    typographySamples: {
+      operation: "New Query · Object Tree · Settings",
+      reading: "Select an object to see its structure and data.",
+      code: "SELECT * FROM users;",
+      data: "Order 1042 · 12,345.67 · Shanghai",
+    },
     toolbarGroup_primary: "Primary actions",
     toolbarGroup_left: "Primary actions and More",
     toolbarGroup_menu: "More menu",

@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   getMysqlTableAutoIncrement: vi.fn(),
   executeBatch: vi.fn(),
   updateEditorSettings: vi.fn(),
+  typography: { sidebarFontSize: 14, tableFontSize: 13 },
   loadObjectDdl: vi.fn(),
   invalidateObjectDdl: vi.fn(),
   loadObjectMetadataFacet: vi.fn(),
@@ -191,7 +192,7 @@ vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tableStructureRe
 vi.mock("@/stores/historyStore", () => ({ useHistoryStore: () => ({ add: vi.fn() }) }));
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({
-    editorSettings: { structureEditorDensity: "compact", sqlFormatter: {}, tableColumnTemplateFields: [], generateSqlQuoteIdentifiers: true },
+    editorSettings: { structureEditorDensity: "compact", sqlFormatter: {}, tableColumnTemplateFields: [], generateSqlQuoteIdentifiers: true, ...mocks.typography },
     updateEditorSettings: mocks.updateEditorSettings,
   }),
 }));
@@ -290,6 +291,7 @@ async function previewColumnNames(): Promise<string[]> {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.typography.tableFontSize = 13;
   mocks.connection.db_type = "mysql";
   mocks.connection.driver_profile = "mysql";
   mocks.loadObjectDdl.mockResolvedValue({ ddl: "CREATE TABLE user (id int)", cacheStatus: "remote" });
@@ -302,6 +304,21 @@ beforeEach(() => {
 afterEach(() => {
   for (const app of mountedApps.splice(0)) app.unmount();
   document.body.innerHTML = "";
+});
+
+it.each([
+  { dataSize: 13, controlHeight: "24px", rowHeight: "33px" },
+  { dataSize: 54, controlHeight: "66px", rowHeight: "75px" },
+])("keeps compact column controls and recycled row geometry aligned at $dataSize px", async ({ dataSize, controlHeight, rowHeight }) => {
+  mocks.typography.tableFontSize = dataSize;
+  const root = await mountEditor(draftWithColumns([{ name: "id", originalName: "id" }]));
+  const scroller = root.querySelector<HTMLElement>(".structure-column-virtual-scroller")!;
+  const row = root.querySelector<HTMLElement>("[data-column-row-index='0']")!;
+
+  expect(scroller.style.getPropertyValue("--structure-control-height")).toBe(controlHeight);
+  expect(scroller.style.getPropertyValue("--structure-column-row-height")).toBe(rowHeight);
+  expect(row.style.height).toBe(rowHeight);
+  expect(row.querySelector<HTMLInputElement>("[data-column-name-input]")?.value).toBe("id");
 });
 
 describe("TableStructureEditor column search", () => {

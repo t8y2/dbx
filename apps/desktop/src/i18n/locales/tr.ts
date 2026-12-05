@@ -7630,6 +7630,20 @@ export default withEnglishFallback({
     exportDiffSuccess: "Farklar dışa aktarıldı: {path}",
   },
   settings: {
+    typographyFontFamily: "Yazı tipi ailesi",
+    typographyResetAll: "Tüm yazı tiplerini varsayılana döndür",
+    typographyCategories: {
+      operation: "Arayüz metni",
+      reading: "Okuma metni",
+      code: "Kod",
+      data: "Veri",
+    },
+    typographySamples: {
+      operation: "Yeni Sorgu · Nesne Ağacı · Ayarlar",
+      reading: "Yapısını ve verilerini görmek için bir nesne seçin.",
+      code: "SELECT * FROM users;",
+      data: "Sipariş 1042 · 12.345,67 · Şanghay",
+    },
     historyRetentionLimit: "Sorgu geçmişi saklama sınırı",
     mcpHistoryRetentionLimit: "MCP geçmişi saklama sınırı",
     mcpHistoryRetentionDescription: "MCP çağrı geçmişi miktarını SQL geçmişinden bağımsız olarak denetler.",

@@ -1305,7 +1305,7 @@ watch(
             <div class="space-y-1.5">
               <div class="flex items-center justify-between gap-2">
                 <Label class="text-xs">{{ t(namespacePickerListsSchemas ? "sqlFile.schema" : "sqlFile.database") }}</Label>
-                <Button v-if="canCreateTargetDatabase && !newDatabaseOpen" variant="ghost" size="sm" class="h-5 px-1.5 text-[11px]" data-sql-file-new-database :disabled="executionLocked || loadingDatabases" @click="openNewDatabase">
+                <Button v-if="canCreateTargetDatabase && !newDatabaseOpen" variant="ghost" size="sm" class="h-5 px-1.5 text-px-11" data-sql-file-new-database :disabled="executionLocked || loadingDatabases" @click="openNewDatabase">
                   {{ t("sqlFile.newDatabase") }}
                 </Button>
               </div>

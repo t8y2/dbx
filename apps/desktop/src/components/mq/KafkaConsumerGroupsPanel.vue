@@ -308,7 +308,7 @@ td {
   padding: 9px 12px;
   border-bottom: 1px solid var(--color-border-light, var(--color-border));
   text-align: left;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 th {
@@ -349,7 +349,7 @@ th {
   border-radius: var(--dbx-radius-fixed-4);
   background: var(--color-background-secondary);
   color: var(--color-text-secondary);
-  font-size: 11px;
+  font-size: calc(11px * var(--dbx-text-scale, 1));
 }
 
 .partial-warning {
@@ -362,7 +362,7 @@ th {
   border-radius: 50%;
   background: var(--color-warning);
   color: #fff;
-  font-size: 11px;
+  font-size: calc(11px * var(--dbx-text-scale, 1));
   font-weight: 700;
 }
 
@@ -397,18 +397,18 @@ th {
 }
 
 .detail-header h4 {
-  font-size: 14px;
+  font-size: calc(14px * var(--dbx-text-scale, 1));
 }
 
 .detail-header p {
   margin-top: 2px;
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 .detail-warning {
   color: var(--color-warning);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 .detail-empty {

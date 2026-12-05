@@ -313,7 +313,7 @@ function confirmRemoveChild() {
   margin-left: 8px;
   color: var(--muted-foreground);
   font-family: ui-sans-serif, system-ui, sans-serif;
-  font-size: 11px;
+  font-size: calc(11px * var(--dbx-text-scale, 1));
 }
 
 .json-edit-remove {
@@ -328,7 +328,7 @@ function confirmRemoveChild() {
   min-height: 28px;
   color: var(--muted-foreground);
   font-family: ui-sans-serif, system-ui, sans-serif;
-  font-size: 11px;
+  font-size: calc(11px * var(--dbx-text-scale, 1));
   white-space: nowrap;
 }
 

@@ -162,7 +162,7 @@ function connectionIconType(id: string) {
     >
       <Upload class="mr-1 h-3.5 w-3.5" />
       {{ t("diagram.syncToDatabase") }}
-      <Badge v-if="(draftTableCount ?? 0) > 0" variant="secondary" class="ml-1 h-4 px-1 text-[10px]">{{ draftTableCount }}</Badge>
+      <Badge v-if="(draftTableCount ?? 0) > 0" variant="secondary" class="ml-1 h-4 px-1 text-px-10">{{ draftTableCount }}</Badge>
     </Button>
 
     <Button variant="outline" size="sm" class="h-8 px-2 text-xs" :disabled="tablesCount === 0" :title="t('diagram.modelRelationships')" :class="showMatchPanel ? 'bg-primary/10 border-primary text-primary' : ''" @click="emit('toggle-match-panel')">

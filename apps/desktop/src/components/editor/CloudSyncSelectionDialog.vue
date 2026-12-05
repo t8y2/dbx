@@ -8,7 +8,7 @@ import type { PluginUiStorageItemRef, SyncCatalogItem, SyncSelection, SyncSnapsh
 import { transferCategoryForKey, type SettingsTransferCategoryId } from "@/lib/settings/settingsTransfer";
 import { clonePluginData } from "@/lib/plugins/pluginData";
 
-type BackupSettingsCategoryId = Exclude<SettingsTransferCategoryId, "other"> | "ai";
+type BackupSettingsCategoryId = Exclude<SettingsTransferCategoryId, "other">;
 
 const props = defineProps<{
   open: boolean;
@@ -60,10 +60,9 @@ function toggleAllGroups() {
   collapsedGroups.value = allGroupsCollapsed.value ? new Set() : new Set(SYNC_GROUP_IDS);
 }
 
-const backupSettingsCategoryOrder: readonly BackupSettingsCategoryId[] = ["appearance", "editor", "formatter", "navigation", "data", "shortcuts", "snippets", "ai"];
+const backupSettingsCategoryOrder: readonly BackupSettingsCategoryId[] = ["appearance", "editor", "formatter", "navigation", "data", "shortcuts", "snippets"];
 const backupSettingsCategoryLabelKeys: Record<BackupSettingsCategoryId, string> = {
   appearance: "settings.appearanceTab",
-  ai: "settings.aiTab",
   editor: "settings.editorTab",
   formatter: "settings.sqlFormatterTab",
   navigation: "settings.navigationTab",
@@ -85,8 +84,6 @@ const desktopSettingCategories: Record<string, BackupSettingsCategoryId> = {
   duckdb_worker_max_processes: "data",
 };
 const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCategoryId>> = {
-  aiFontFamily: "ai",
-  aiFontSize: "ai",
   customThemeColors: "appearance",
   appLayout: "appearance",
   tabLayout: "appearance",
@@ -119,7 +116,6 @@ const editorSettingCategoryOverrides: Partial<Record<string, BackupSettingsCateg
   separateDdlIndexes: "editor",
   sqlSemanticDiagnosticsEnabled: "editor",
   infiniteScrollMaxRows: "data",
-  tableFontSize: "data",
   mongoViewMode: "data",
   dataGridMultiRowTranspose: "data",
   dataGridResultBackground: "data",

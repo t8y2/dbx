@@ -10790,6 +10790,15 @@ export default withEnglishFallback({
     exportDiffSuccess: "Различия экспортированы: {path}",
   },
   settings: {
+    typographyFontFamily: "Семейство шрифтов",
+    typographyResetAll: "Восстановить все шрифты по умолчанию",
+    typographyCategories: { operation: "Текст интерфейса", reading: "Текст для чтения", code: "Код", data: "Данные" },
+    typographySamples: {
+      operation: "Новый запрос · Дерево объектов · Настройки",
+      reading: "Выберите объект, чтобы увидеть его структуру и данные.",
+      code: "SELECT * FROM users;",
+      data: "Заказ 1042 · 12 345,67 · Шанхай",
+    },
     snippetsImport: "Импорт",
     snippetsImportSuccess: "Импортировано фрагментов: {count}. Нажмите «Применить», чтобы сохранить.",
     snippetsImportSuccessRenamed: "Импортировано фрагментов: {count}. Переименовано повторяющихся префиксов: {renamed}. Нажмите «Применить», чтобы сохранить.",

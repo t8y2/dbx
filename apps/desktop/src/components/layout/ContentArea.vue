@@ -2884,7 +2884,7 @@ defineExpose({
                     <DataGridFontFamilyControl />
                     <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                       <div class="min-w-0 flex items-center gap-2 font-medium">
-                        <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[11px] font-semibold text-muted-foreground">A</span>
+                        <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-px-11 font-semibold text-muted-foreground">A</span>
                         <span>{{ t("grid.tableFontSize") }}</span>
                       </div>
                       <div class="flex h-6 w-32 items-center rounded-md border bg-muted/40 p-0.5">
@@ -3255,8 +3255,8 @@ defineExpose({
                       />
                       <div class="pointer-events-none relative z-[1] font-mono text-muted-foreground">#{{ item.statementIndex + 1 }}</div>
                       <div class="relative z-[1] min-w-0 cursor-pointer" @click="previewExecutionSummaryItem(item)" @dblclick="locateExecutionSummaryError(item)">
-                        <div class="truncate font-mono text-[11px] text-foreground">{{ item.sql || t("executionSummary.noSql") }}</div>
-                        <div v-if="item.error" class="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] text-destructive">
+                        <div class="truncate font-mono text-px-11 text-foreground">{{ item.sql || t("executionSummary.noSql") }}</div>
+                        <div v-if="item.error" class="mt-0.5 flex min-w-0 items-center gap-1 text-px-11 text-destructive">
                           <span v-if="item.errorPosition" class="shrink-0 rounded border border-destructive/30 bg-destructive/5 px-1 tabular-nums">{{ t("executionSummary.lineColumn", { line: item.errorPosition.line, column: item.errorPosition.column }) }}</span>
                           <span data-native-clipboard class="min-w-0 flex-1 cursor-text select-text truncate" :title="item.error" @mousedown.stop @click.stop @dblclick.stop>{{ item.error }}</span>
                           <LightTooltip v-if="item.errorPosition" :text="t('editor.locateError', { line: item.errorPosition.line, column: item.errorPosition.column })" side="bottom" :delay="0" :close-delay="0" nowrap>
@@ -3279,7 +3279,7 @@ defineExpose({
                       </div>
                       <div class="pointer-events-none relative z-[1]">
                         <span
-                          class="inline-flex h-5 items-center gap-1 rounded-full border px-2 text-[10px]"
+                          class="inline-flex h-5 items-center gap-1 rounded-full border px-2 text-px-10"
                           :class="{
                             'border-primary/35 bg-primary/10 text-primary': item.status === 'running',
                             'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300': item.status === 'success',
@@ -3300,7 +3300,7 @@ defineExpose({
                     </div>
                   </DynamicScrollerItem>
                 </DynamicScroller>
-                <div class="shrink-0 px-3 py-2 text-[11px] text-muted-foreground">{{ t("executionSummary.navigationHint") }}</div>
+                <div class="shrink-0 px-3 py-2 text-px-11 text-muted-foreground">{{ t("executionSummary.navigationHint") }}</div>
               </div>
             </div>
 
@@ -3695,7 +3695,7 @@ defineExpose({
               <DataGridFontFamilyControl />
               <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
                 <div class="min-w-0 flex items-center gap-2 font-medium">
-                  <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[11px] font-semibold text-muted-foreground">A</span>
+                  <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-px-11 font-semibold text-muted-foreground">A</span>
                   <span>{{ t("grid.tableFontSize") }}</span>
                 </div>
                 <div class="flex h-6 w-32 items-center rounded-md border bg-muted/40 p-0.5">
@@ -3985,7 +3985,7 @@ defineExpose({
           <div>{{ t("grid.dataUnavailable") }}</div>
           <div class="text-xs text-muted-foreground/70 inline-flex items-center gap-1">
             <span>{{ t("grid.dataUnavailableHintPrefix") }}</span>
-            <kbd v-for="key in modRKeys" :key="key" class="min-w-5 rounded border border-border/60 bg-muted/50 px-1.5 py-0.5 text-center font-mono text-[12px] leading-none text-muted-foreground shadow-xs">{{ key }}</kbd>
+            <kbd v-for="key in modRKeys" :key="key" class="min-w-5 rounded border border-border/60 bg-muted/50 px-1.5 py-0.5 text-center font-mono text-px-12 leading-none text-muted-foreground shadow-xs">{{ key }}</kbd>
             <span>{{ t("grid.dataUnavailableHintSuffix") }}</span>
             <HelpTooltip :label="t('settings.autoReloadRestoredDataTabsOnOpen')">
               {{ t("grid.dataUnavailableAutoReloadHint", { setting: t("settings.autoReloadRestoredDataTabsOnOpen"), section: t("settings.navigationTab") }) }}

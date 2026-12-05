@@ -7359,6 +7359,7 @@ export default withEnglishFallback({
     packageFunctionAtLine: "ฟังก์ชัน {name} บรรทัดที่ {line}",
     packageProcedureAtLine: "โพรซีเดอร์ {name} บรรทัดที่ {line}",
     selectedObjects: "เลือกออบเจ็กต์แล้ว {count} รายการ",
+    hiddenSelectedObjects: "มี {count} รายการที่เลือกอยู่นอกรายการปัจจุบัน",
     dropPackageBodyHint: "เมื่อลบ package specification ระบบจะลบ package body ที่มีอยู่ด้วย",
     compileErrorsTitle: "ข้อผิดพลาดในการคอมไพล์ ({count})",
     compileErrorGoTo: "ไปที่บรรทัด {line} คอลัมน์ {column}",

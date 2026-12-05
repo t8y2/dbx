@@ -100,7 +100,9 @@ impl DumpParser {
             self.parse_create_routine(cursor, text, "FUNCTION");
             return;
         }
-        if cursor.eat_word("VIEW") || cursor.looks_like_view() {
+        // A plain CREATE VIEW has no ALGORITHM clause, so the keyword must stay
+        // for parse_create_view to find; eating it here silently dropped views.
+        if cursor.peek_word("VIEW") || cursor.looks_like_view() {
             self.parse_create_view(cursor, text);
         }
     }
@@ -777,6 +779,9 @@ fn parse_default_value(cursor: &mut Cursor) -> (Option<String>, bool) {
         ),
         TokenKind::Punct('-') | TokenKind::Punct('+') => {
             let sign = if matches!(token.kind, TokenKind::Punct('-')) { "-" } else { "" };
+            // read_expression_text starts at the cursor, so the sign itself has
+            // to be consumed first; otherwise DEFAULT -1 becomes "--".
+            cursor.advance();
             match read_expression_text(cursor) {
                 Some(text) => (Some(format!("{sign}{text}")), false),
                 None => (None, false),
@@ -1708,5 +1713,42 @@ DELIMITER ;
         assert_eq!(detail.columns.len(), 2);
         assert_eq!(detail.columns[0].name, "编号");
         assert_eq!(detail.columns[1].data_type, "varchar(20)");
+    }
+
+    // DEFAULT -1 used to be read as "--" because the sign was recorded but the
+    // cursor still pointed at it, so the expression reader returned only the sign.
+    #[test]
+    fn keeps_signed_numeric_defaults() {
+        let dump = "CREATE TABLE `signed_defaults` (\n  `delta` int NOT NULL DEFAULT -1,\n  `step` int NOT NULL DEFAULT +2,\n  `ratio` decimal(6,2) NOT NULL DEFAULT -0.50\n) ENGINE=InnoDB;";
+        let snapshot = parse_mysql_schema_sql_file(dump, None);
+
+        let detail = &snapshot.details[0];
+        let defaults = detail
+            .columns
+            .iter()
+            .map(|column| (column.name.as_str(), column.column_default.as_deref()))
+            .collect::<Vec<_>>();
+        assert_eq!(defaults, [("delta", Some("-1")), ("step", Some("2")), ("ratio", Some("-0.50"))]);
+    }
+
+    // A plain CREATE VIEW has no ALGORITHM clause; consuming VIEW before the view
+    // parser ran dropped the object silently.
+    #[test]
+    fn parses_views_without_an_algorithm_clause() {
+        let dump = "CREATE VIEW `order_view` AS select `orders`.`id` AS `id` from `orders`;\nCREATE OR REPLACE VIEW `paid_view` AS select 1 AS `paid`;";
+        let snapshot = parse_mysql_schema_sql_file(dump, None);
+
+        assert_eq!(snapshot.tables.len(), 2);
+        assert_eq!(snapshot.tables[0].name, "order_view");
+        assert_eq!(snapshot.tables[0].table_type, "VIEW");
+        assert_eq!(
+            snapshot.details[0].ddl.as_deref(),
+            Some("CREATE OR REPLACE VIEW `order_view` AS select `orders`.`id` AS `id` from `orders`;")
+        );
+        assert_eq!(snapshot.tables[1].table_type, "VIEW");
+        assert_eq!(
+            snapshot.details[1].ddl.as_deref(),
+            Some("CREATE OR REPLACE VIEW `paid_view` AS select 1 AS `paid`;")
+        );
     }
 }

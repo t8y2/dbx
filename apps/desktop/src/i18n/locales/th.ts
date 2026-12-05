@@ -9896,6 +9896,7 @@ export default withEnglishFallback({
     modeAppend: "Append (INSERT)",
     skipTargetForeignKeyChecks: "ปิดการตรวจสอบคีย์นอกที่ปลายทางชั่วคราว",
     skipTargetForeignKeyChecksHint: "มีผลเฉพาะการถ่ายโอนครั้งนี้ MySQL จะไม่ตรวจสอบแถวที่มีอยู่อีกครั้งเมื่อเปิดการตรวจสอบ",
+    skipTargetForeignKeyChecksRisk: "MySQL จะไม่ตรวจสอบแถวที่มีอยู่ซ้ำเมื่อเปิดการตรวจสอบคีย์นอกอีกครั้ง การเขียนทับตารางแม่หรือละเว้นคีย์ที่ถูกอ้างอิงอาจทำให้มีแถวที่ไม่มีข้อมูลแม่แม้การถ่ายโอนจะสำเร็จ DBX จะไม่ตรวจสอบคีย์นอกหลังการถ่ายโอนหรือแจ้งเตือนเมื่อไม่พบข้อมูลที่อ้างอิง",
     modeOverwrite: "Overwrite (TRUNCATE + INSERT)",
     modeReplaceExisting: "แทนที่ออบเจ็กต์ที่มีอยู่",
     modeUpsert: "Upsert (INSERT หรือ UPDATE ด้วย PK)",

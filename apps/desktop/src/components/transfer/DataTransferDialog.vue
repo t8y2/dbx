@@ -1791,7 +1791,7 @@ async function requestTransferConfirmation(request: api.TransferRequest, preview
   const accepted = await confirmTransferWithProductionSafety({
     request,
     connection: store.getConfig(request.targetConnectionId),
-    reviewText,
+    reviewText: request.skipTargetForeignKeyChecks ? `${t("transfer.skipTargetForeignKeyChecks")}\n${t("transfer.skipTargetForeignKeyChecksRisk")}\n\n${reviewText}` : reviewText,
     source: t("transfer.title"),
     confirm: () =>
       new Promise((resolve) => {
@@ -2231,7 +2231,10 @@ async function saveConfigTask() {
         </DialogDescription>
       </DialogHeader>
       <p class="text-xs text-muted-foreground">{{ t("transfer.targetTableHandling") }}: {{ confirmationStrategy }}</p>
-      <p v-if="confirmationRequest?.skipTargetForeignKeyChecks" class="text-xs text-muted-foreground">{{ t("transfer.skipTargetForeignKeyChecks") }}</p>
+      <div v-if="confirmationRequest?.skipTargetForeignKeyChecks" class="space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
+        <p class="font-medium">{{ t("transfer.skipTargetForeignKeyChecks") }}</p>
+        <p>{{ t("transfer.skipTargetForeignKeyChecksRisk") }}</p>
+      </div>
       <DialogFooter class="gap-2">
         <Button variant="outline" size="sm" @click="resolveStartDecision(false)">
           {{ t("transfer.cancel") }}
@@ -2255,8 +2258,12 @@ async function saveConfigTask() {
     :close-on-confirm="false"
     @confirm="resolveStartDecision(true)"
   >
-    <template v-if="confirmationPreview?.oraclePackages" #options>
-      <div class="mb-3 space-y-2">
+    <template #options>
+      <div v-if="confirmationRequest?.skipTargetForeignKeyChecks" class="mb-3 space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
+        <p class="font-medium">{{ t("transfer.skipTargetForeignKeyChecks") }}</p>
+        <p>{{ t("transfer.skipTargetForeignKeyChecksRisk") }}</p>
+      </div>
+      <div v-if="confirmationPreview?.oraclePackages" class="mb-3 space-y-2">
         <p v-if="confirmationPreview.oraclePackages.skipped.length" class="max-h-24 overflow-auto text-sm text-muted-foreground">
           {{ t("transfer.structurePlanSkipped") }}: {{ confirmationPreview.oraclePackages.skipped.map((identity) => `${identity.kind.replaceAll("_", " ")} ${identity.owner}.${identity.name}`).join("; ") }}
         </p>

@@ -8396,6 +8396,8 @@ export default withEnglishFallback({
     modeAppend: "Anexar (INSERT)",
     skipTargetForeignKeyChecks: "Desativar temporariamente as verificações de chaves estrangeiras no destino",
     skipTargetForeignKeyChecksHint: "Aplica-se apenas a esta transferência. O MySQL não verifica novamente as linhas existentes quando as verificações são reativadas.",
+    skipTargetForeignKeyChecksRisk:
+      "O MySQL não verifica novamente as linhas existentes ao reativar as verificações de chaves estrangeiras. Sobrescrever uma tabela pai ou omitir chaves referenciadas pode deixar linhas órfãs mesmo quando a transferência é bem-sucedida. O DBX não valida as chaves estrangeiras após a transferência nem avisa sobre referências ausentes.",
     modeOverwrite: "Sobrescrever (TRUNCATE + INSERT)",
     modeReplaceExisting: "Substituir objetos existentes",
     modeUpsert: "Upsert (INSERT ou UPDATE por PK)",

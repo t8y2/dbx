@@ -87,7 +87,10 @@ describe("DatabaseDdlDialog", () => {
 
     expect(queryStore.tabs.length).toBe(tabsBefore + 1);
     expect(queryStore.tabs.find((tab) => tab.id === existingId)?.sql).toBe("SELECT my_own_work;");
-    expect(queryStore.tabs.at(-1)?.sql).toBe("CREATE DATABASE `shop`;");
+    const ddlTab = queryStore.tabs.at(-1)!;
+    expect(ddlTab.sql).toBe("CREATE DATABASE `shop`;");
+    expect(ddlTab.originalSql).toBe(ddlTab.sql);
+    expect(queryStore.isTabDirty(ddlTab)).toBe(false);
     expect(state.open).toBe(false);
   });
 

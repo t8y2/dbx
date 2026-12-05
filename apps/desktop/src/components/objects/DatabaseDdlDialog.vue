@@ -86,8 +86,9 @@ async function copyDdl() {
 // Always a fresh tab: reusing a same-titled tab would overwrite SQL the user typed there.
 function openInNewTab() {
   if (!ddl.value) return;
-  const tabId = queryStore.createTab(props.connectionId, props.database, title.value, "query", props.schema, undefined, props.catalog, { forceNew: true, forceWordWrap: true, schemaQualifiesSql: true });
-  queryStore.updateSql(tabId, ddl.value);
+  // Seed the tab with its complete SQL so createTab records the same text as
+  // originalSql. This keeps the read-only DDL tab clean when it is closed.
+  queryStore.createTab(props.connectionId, props.database, title.value, "query", props.schema, ddl.value, props.catalog, { forceNew: true, forceWordWrap: true, schemaQualifiesSql: true });
   emit("update:open", false);
 }
 </script>

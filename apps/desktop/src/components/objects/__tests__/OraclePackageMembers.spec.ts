@@ -25,7 +25,8 @@ function rightClick(element: HTMLElement) {
 }
 
 describe("Oracle package member context menu", () => {
-  it("previews a procedure from the menu and waits for explicit execution", async () => {
+  it.each(["oracle", "oceanbase-oracle"] as const)("previews a %s procedure from the menu and waits for explicit execution", async (databaseType) => {
+    vi.clearAllMocks();
     const navigate = vi.fn();
     const execute = vi.fn();
     api.getObjectSource.mockResolvedValue({ source });
@@ -51,7 +52,7 @@ describe("Oracle package member context menu", () => {
             connectionId: "connection-1",
             database: "app",
             schema: "TEST_OWNER",
-            databaseType: "oracle",
+            databaseType,
             routineName: selected.value.databaseName,
             packageProcedure: { connectionId: "connection-1", database: "app", schema: "TEST_OWNER", packageName: "SAMPLE_PKG", member: selected.value },
             onExecute: execute,

@@ -61,6 +61,8 @@ pub const GAUSSDB_M_JDBC_DRIVER_PROFILE: &str = "gaussdb-m";
 pub const GAUSSDB_M_JDBC_DRIVER_CLASS: &str = "com.huawei.gaussdb.jdbc.Driver";
 const SQLSERVER_LEGACY_DRIVER_INSTALL_HINT: &str =
     "Install the SQL Server legacy compatibility component from Driver Manager, or open the connection settings and enable SQL Server legacy compatibility mode again.";
+const DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED: &str =
+    "SQL Server Windows authentication is only available in the Windows desktop app; this runtime cannot use the host process identity.";
 const DEFAULT_AGENT_CONNECT_TIMEOUT_SECS: u64 = 30;
 const ACCESS_AGENT_CONNECT_TIMEOUT_SECS: u64 = 30;
 pub(crate) const POOL_CLOSE_TIMEOUT_SECS: u64 = 3;
@@ -493,6 +495,7 @@ macro_rules! agent_connection_pool_database_type {
             | DatabaseType::Sundb
             | DatabaseType::Oscar
             | DatabaseType::Tdengine
+            | DatabaseType::Cnosdb
             | DatabaseType::Xugu
             | DatabaseType::Iotdb
             | DatabaseType::Etcd
@@ -569,6 +572,7 @@ pub struct AppState {
     pub agent_manager: crate::agent_manager::AgentManager,
     pub pl_debug: Arc<crate::query::pl_debug::PlDebugRegistry>,
     pub nacos_registry: crate::nacos::NacosAdminRegistry,
+    desktop_process_identity_authentication: AtomicBool,
     duckdb_worker_process_isolation: AtomicBool,
     duckdb_worker_max_processes: AtomicUsize,
     /// Whether a saved connection's fixed SSH `local_port` is bound. Off by
@@ -893,6 +897,17 @@ enum ConnectionTransportRoute {
         tns_target: Option<String>,
     },
     Navicat {
+        url: String,
+        connect_timeout_secs: u64,
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+        database: Option<String>,
+    },
+    /// Same shape as [`ConnectionTransportRoute::Navicat`], speaking SQLyog's
+    /// `SQLyogTunnel.php` XML protocol instead.
+    Sqlyog {
         url: String,
         connect_timeout_secs: u64,
         host: String,
@@ -2282,6 +2297,7 @@ impl AppState {
             ),
             pl_debug: Arc::new(crate::query::pl_debug::PlDebugRegistry::default()),
             nacos_registry: crate::nacos::NacosAdminRegistry::new(),
+            desktop_process_identity_authentication: AtomicBool::new(false),
             duckdb_worker_process_isolation: AtomicBool::new(false),
             duckdb_worker_max_processes: AtomicUsize::new(DUCKDB_WORKER_MAX_PROCESSES_DEFAULT),
             honor_fixed_ssh_local_ports: AtomicBool::new(false),
@@ -2417,6 +2433,36 @@ impl AppState {
             Ok(None) => JDBC_PLUGIN_NOT_INSTALLED.to_string(),
             Err(err) => format!("Failed to inspect JDBC plugin: {err}"),
         }
+    }
+
+    /// Desktop startup may enable authentication as its own process identity.
+    /// Standalone Web/MCP/core runtimes keep this disabled; a Web session is not
+    /// authorization to use the account running the service. Set before use.
+    pub fn set_desktop_process_identity_authentication_enabled(&self, enabled: bool) {
+        self.desktop_process_identity_authentication.store(enabled, Ordering::Relaxed);
+    }
+
+    /// Check runtime capabilities as well as URL options before opening any transport.
+    pub fn validate_connection_runtime_options(&self, config: &ConnectionConfig) -> Result<(), String> {
+        if config.db_type == DatabaseType::SqlServer {
+            self.validate_sqlserver_runtime_authentication(config)
+        } else {
+            validate_connection_url_params(config)
+        }
+    }
+
+    fn validate_sqlserver_runtime_authentication(&self, config: &ConnectionConfig) -> Result<(), String> {
+        let config = config.canonicalized();
+        db::sqlserver::validate_sqlserver_authentication(
+            config.url_params.as_deref(),
+            config.driver_profile.as_deref(),
+        )?;
+        if db::sqlserver::sqlserver_uses_windows_authentication(config.url_params.as_deref())?
+            && !self.desktop_process_identity_authentication.load(Ordering::Relaxed)
+        {
+            return Err(DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED.to_string());
+        }
+        Ok(())
     }
 
     pub fn set_duckdb_worker_process_isolation_enabled(&self, enabled: bool) {
@@ -2580,6 +2626,7 @@ impl AppState {
         port: u16,
         connect_timeout: Duration,
     ) -> Result<ConnectionTestResult, String> {
+        self.validate_sqlserver_runtime_authentication(config)?;
         if sqlserver_uses_legacy_driver(config) {
             let legacy_config = sqlserver_legacy_agent_config(config);
             let connect_params =
@@ -2627,6 +2674,7 @@ impl AppState {
         port: u16,
         connect_timeout: Duration,
     ) -> Result<PoolKind, String> {
+        self.validate_sqlserver_runtime_authentication(config)?;
         if sqlserver_uses_legacy_driver(config) {
             let legacy_config = sqlserver_legacy_agent_config(config);
             let connect_params =
@@ -3777,7 +3825,7 @@ impl AppState {
             configs.get(connection_id).ok_or("Connection config not found")?.clone()
         };
         let observation_started = Instant::now();
-        validate_connection_url_params(&config)?;
+        self.validate_connection_runtime_options(&config)?;
         let validate_existing_pool = should_validate_existing_pool_before_reuse(config.db_type);
         let catalog = catalog.map(str::trim).filter(|value| !value.is_empty());
 
@@ -3834,7 +3882,10 @@ impl AppState {
                     mysql_pool_max_connections,
                 )
                 .await?;
-                if matches!(&transport_stamp.plan.route, ConnectionTransportRoute::Navicat { .. }) {
+                if matches!(
+                    &transport_stamp.plan.route,
+                    ConnectionTransportRoute::Navicat { .. } | ConnectionTransportRoute::Sqlyog { .. }
+                ) {
                     pool.set_stateless_http_tunnel();
                 }
                 PoolKind::Mysql(pool, mode)
@@ -4841,6 +4892,9 @@ impl AppState {
         config: &ConnectionConfig,
         claimant: Option<&crate::query::pl_debug::PlDebugPreparation>,
     ) -> Result<ConnectionTransportPlan, String> {
+        if config.db_type == DatabaseType::SqlServer {
+            self.validate_connection_runtime_options(config)?;
+        }
         let layers = config.effective_transport_layers();
         let mut source_profile_ids =
             layers.iter().map(|layer| layer.profile_id().to_owned()).filter(|id| !id.is_empty()).collect::<Vec<_>>();
@@ -4871,27 +4925,29 @@ impl AppState {
             config.host,
             config.port
         );
-        let navicat_layer = transport_layers.iter().enumerate().find_map(|(index, layer)| match layer {
-            TransportLayerConfig::HttpTunnel(http)
-                if http.protocol == crate::models::connection::HttpTunnelProtocol::NavicatMysql =>
-            {
-                Some(index)
-            }
+        // Navicat- and SQLyog-compatible MySQL HTTP tunnels carry the account in
+        // every request and need the connection's own MySQL host and credentials.
+        let mysql_http_tunnel = transport_layers.iter().enumerate().find_map(|(index, layer)| match layer {
+            TransportLayerConfig::HttpTunnel(http) => match http.protocol {
+                crate::models::connection::HttpTunnelProtocol::NavicatMysql => Some((index, "Navicat")),
+                crate::models::connection::HttpTunnelProtocol::SqlyogMysql => Some((index, "SQLyog")),
+                crate::models::connection::HttpTunnelProtocol::DbxTcp => None,
+            },
             _ => None,
         });
-        if let Some(index) = navicat_layer {
+        if let Some((index, product)) = mysql_http_tunnel {
             if config.db_type != DatabaseType::Mysql {
-                return Err("Navicat HTTP tunnel protocol is only supported for MySQL connections.".to_string());
+                return Err(format!("{product} HTTP tunnel protocol is only supported for MySQL connections."));
             }
             if index != 0 || transport_layers.len() != 1 {
-                return Err("Navicat MySQL HTTP tunnel must be the only transport layer.".to_string());
+                return Err(format!("{product} MySQL HTTP tunnel must be the only transport layer."));
             }
             if config.ssl
                 || !config.ca_cert_path.is_empty()
                 || !config.client_cert_path.is_empty()
                 || !config.client_key_path.is_empty()
             {
-                return Err("Navicat MySQL HTTP tunnel does not support MySQL TLS settings. Disable MySQL SSL or remove the TLS certificate paths.".to_string());
+                return Err(format!("{product} MySQL HTTP tunnel does not support MySQL TLS settings. Disable MySQL SSL or remove the TLS certificate paths."));
             }
         }
         let agent_env = self.agent_launch_env(config).await;
@@ -4930,12 +4986,9 @@ impl AppState {
             });
         }
         if let Some(TransportLayerConfig::HttpTunnel(http)) = transport_layers.first() {
-            if http.protocol == crate::models::connection::HttpTunnelProtocol::NavicatMysql {
-                return Ok(ConnectionTransportPlan {
-                    source_profile_ids,
-                    agent_env,
-                    layers: ResolvedTransportLayers::resolve(&[])?,
-                    route: ConnectionTransportRoute::Navicat {
+            let route = match http.protocol {
+                crate::models::connection::HttpTunnelProtocol::NavicatMysql => {
+                    Some(ConnectionTransportRoute::Navicat {
                         url: http.url.clone(),
                         connect_timeout_secs: http.connect_timeout_secs,
                         host: config.host.clone(),
@@ -4943,7 +4996,25 @@ impl AppState {
                         username: config.username.clone(),
                         password: config.password.clone(),
                         database: config.database.clone(),
-                    },
+                    })
+                }
+                crate::models::connection::HttpTunnelProtocol::SqlyogMysql => Some(ConnectionTransportRoute::Sqlyog {
+                    url: http.url.clone(),
+                    connect_timeout_secs: http.connect_timeout_secs,
+                    host: config.host.clone(),
+                    port: config.port,
+                    username: config.username.clone(),
+                    password: config.password.clone(),
+                    database: config.database.clone(),
+                }),
+                crate::models::connection::HttpTunnelProtocol::DbxTcp => None,
+            };
+            if let Some(route) = route {
+                return Ok(ConnectionTransportPlan {
+                    source_profile_ids,
+                    agent_env,
+                    layers: ResolvedTransportLayers::resolve(&[])?,
+                    route,
                 });
             }
         }
@@ -5148,6 +5219,30 @@ impl AppState {
                 let local_port = self
                     .http_tunnels
                     .start_navicat_mysql_tunnel(
+                        connection_id,
+                        url,
+                        *connect_timeout_secs,
+                        host,
+                        *port,
+                        username,
+                        password,
+                        database.as_deref(),
+                    )
+                    .await?;
+                Ok(ConnectionEndpoint::direct("127.0.0.1".to_owned(), local_port))
+            }
+            ConnectionTransportRoute::Sqlyog {
+                url,
+                connect_timeout_secs,
+                host,
+                port,
+                username,
+                password,
+                database,
+            } => {
+                let local_port = self
+                    .http_tunnels
+                    .start_sqlyog_mysql_tunnel(
                         connection_id,
                         url,
                         *connect_timeout_secs,
@@ -9493,7 +9588,15 @@ fn native_postgres_url_config(config: &ConnectionConfig) -> Option<ConnectionCon
     }
 }
 
+/// Validate connection options before opening a transport or probing an endpoint.
 fn validate_connection_url_params(config: &ConnectionConfig) -> Result<(), String> {
+    if config.db_type == DatabaseType::SqlServer {
+        let config = config.canonicalized();
+        return db::sqlserver::validate_sqlserver_authentication(
+            config.url_params.as_deref(),
+            config.driver_profile.as_deref(),
+        );
+    }
     db::mysql::data_charset_for_config(config)?;
     if matches!(config.db_type, DatabaseType::Doris | DatabaseType::StarRocks | DatabaseType::ManticoreSearch)
         && db::mysql::data_charset_from_params(config.url_params.as_deref().unwrap_or(""))?.is_some()
@@ -13037,6 +13140,99 @@ sleep 30
             validate_connection_url_params(&config).unwrap_err(),
             "Unsupported value for PostgreSQL stringtype parameter: text. Expected 'unspecified' or 'varchar'."
         );
+    }
+
+    #[test]
+    fn sqlserver_url_validation_preserves_sql_authentication_and_rejects_windows_legacy() {
+        let mut config = mysql_config(Some("tempdb"));
+        config.db_type = DatabaseType::SqlServer;
+        for profile in [None, Some("sqlserver"), Some("sqlserver-legacy")] {
+            config.driver_profile = profile.map(str::to_owned);
+            for params in [None, Some("sqlserverAuth=sql"), Some("applicationName=dbx;integratedSecurity=true")] {
+                config.url_params = params.map(str::to_owned);
+                assert!(validate_connection_url_params(&config).is_ok());
+            }
+        }
+
+        config.url_params = Some("sqlserverAuth=windows".to_owned());
+        assert!(validate_connection_url_params(&config).unwrap_err().contains("native SQL Server driver"));
+        config.driver_profile = Some("sqlserver".to_owned());
+        config.url_params = Some("sqlserverAuth=windows;sqlserverEncryption=disabled".to_owned());
+        assert!(validate_connection_url_params(&config).unwrap_err().contains("native SQL Server driver"));
+    }
+
+    #[tokio::test]
+    async fn sqlserver_authentication_rejected_before_pool_endpoint_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+        let mut config = mysql_config(Some("tempdb"));
+        config.db_type = DatabaseType::SqlServer;
+        // Without early authentication validation this fails with an endpoint error.
+        config.host.clear();
+        config.port = 0;
+        let mut cases = vec![
+            ("sqlserver-legacy", "sqlserverAuth=windows", "native SQL Server driver"),
+            ("sqlserver", "sqlserverAuth=unsupported", "Unsupported SQL Server authentication mode"),
+        ];
+        if !cfg!(windows) {
+            cases.push(("sqlserver", "sqlserverAuth=windows", "requires DBX to run on Windows"));
+        }
+        for (profile, params, expected) in cases {
+            config.driver_profile = Some(profile.to_owned());
+            config.url_params = Some(params.to_owned());
+            state.configs.write().await.insert(config.id.clone(), config.clone());
+            let error = state.get_or_create_pool(&config.id, Some("tempdb")).await.unwrap_err();
+            assert!(error.contains(expected), "unexpected error before endpoint resolution: {error}");
+            assert!(state.pool_handle(&config.id).await.is_none());
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn sqlserver_windows_authentication_requires_explicit_desktop_process_capability() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let desktop = AppState::new_with_plugin_dir(storage.clone(), dir.path().join("plugins"));
+        let mut config = mysql_config(Some("tempdb"));
+        config.db_type = DatabaseType::SqlServer;
+        config.driver_profile = Some("sqlserver".to_owned());
+        config.url_params = Some("sqlserverAuth=windows".to_owned());
+        config.host.clear();
+        config.port = 0;
+        let expected = super::DESKTOP_PROCESS_IDENTITY_AUTHENTICATION_REQUIRED;
+
+        assert_eq!(desktop.validate_connection_runtime_options(&config).unwrap_err(), expected);
+        assert_eq!(desktop.connection_host_port(&config.id, &config).await.unwrap_err(), expected);
+        assert_eq!(
+            desktop
+                .test_sqlserver_connection_with_info(&config, "", 0, Duration::ZERO)
+                .await
+                .err()
+                .expect("direct connection tests must enforce the runtime capability"),
+            expected
+        );
+        assert_eq!(
+            desktop
+                .connect_sqlserver_pool(&config, "", 0, Duration::ZERO)
+                .await
+                .err()
+                .expect("direct pool creation must enforce the runtime capability"),
+            expected
+        );
+        desktop.configs.write().await.insert(config.id.clone(), config.clone());
+        assert_eq!(desktop.get_or_create_pool(&config.id, Some("tempdb")).await.unwrap_err(), expected);
+        assert!(desktop.pool_handle(&config.id).await.is_none());
+
+        desktop.set_desktop_process_identity_authentication_enabled(true);
+        assert!(desktop.validate_connection_runtime_options(&config).is_ok());
+
+        // Enabling the desktop instance must not enable a separate Web/core runtime,
+        // even if both instances load the same storage and connection configuration.
+        let web = AppState::new_with_plugin_dir(storage, dir.path().join("plugins"));
+        assert_eq!(web.validate_connection_runtime_options(&config).unwrap_err(), expected);
+        config.url_params = Some("sqlserverAuth=sql".to_owned());
+        assert!(web.validate_connection_runtime_options(&config).is_ok());
     }
 
     #[test]

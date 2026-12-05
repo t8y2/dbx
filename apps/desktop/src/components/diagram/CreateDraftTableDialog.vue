@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { DiagramLayer } from "@/types/diagram";
 
 const { t } = useI18n();
@@ -70,10 +71,13 @@ function submit() {
         </div>
         <div class="space-y-1">
           <label class="text-xs text-muted-foreground">{{ t("diagram.assignLayer") }}</label>
-          <select v-model="layerId" class="h-8 w-full rounded border border-border bg-background px-2 text-xs">
-            <option value="">{{ t("diagram.noLayer") }}</option>
-            <option v-for="layer in layers" :key="layer.id" :value="layer.id">{{ layer.name }}</option>
-          </select>
+          <Select :model-value="layerId || 0" @update:model-value="layerId = typeof $event === 'string' ? $event : ''">
+            <SelectTrigger class="w-full text-xs" :aria-label="t('diagram.assignLayer')"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem :value="0">{{ t("diagram.noLayer") }}</SelectItem>
+              <SelectItem v-for="layer in layers" :key="layer.id" :value="layer.id">{{ layer.name }}</SelectItem>
+            </SelectContent>
+          </Select>
         </div>
         <label class="flex items-center gap-2 text-xs">
           <input v-model="withDefaultId" type="checkbox" />

@@ -2009,14 +2009,6 @@ function onKeydown(event: KeyboardEvent) {
   background-color: var(--tree-connection-row-hover-bg, var(--tree-connection-row-bg));
 }
 
-.tree-item-connection-tint.tree-item-active::before {
-  background-color: var(--tree-connection-active-bg, var(--tree-connection-row-bg));
-}
-
-.tree-item-connection-tint.tree-item-active:focus::before {
-  background-color: var(--tree-connection-active-focus-bg, var(--tree-connection-active-bg));
-}
-
 .tree-table-search-control {
   position: relative;
   isolation: isolate;
@@ -2043,51 +2035,41 @@ function onKeydown(event: KeyboardEvent) {
   z-index: 1;
 }
 
-/* Unfocused: subtle gray */
 .tree-item-active {
-  background-color: var(--tree-connection-active-bg, rgb(235 235 235)) !important;
+  --tree-selection-bg: var(--tree-connection-active-bg, var(--sidebar-accent));
+  --tree-selection-focus-bg: rgb(211 227 245);
+  background-color: var(--tree-selection-bg) !important;
 }
 
 :root.dark .tree-item-active {
-  background-color: var(--tree-connection-active-bg, rgb(36 36 36)) !important;
+  --tree-selection-focus-bg: rgb(33 60 89);
 }
 
-/* Focused: soft blue */
 .tree-item-active:focus {
-  background-color: var(--tree-connection-active-focus-bg, rgb(211 227 245)) !important;
+  --tree-selection-bg: var(--tree-connection-active-focus-bg, var(--tree-selection-focus-bg));
 }
 
-:root.dark .tree-item-active:focus {
-  background-color: var(--tree-connection-active-focus-bg, rgb(33 60 89)) !important;
-}
-
-/* Keep every member of a multi-selection visible, including after focus leaves
-   the tree. The inset marker also distinguishes selection from hover/tint. */
-.tree-item-active--selection-set {
-  --tree-selection-set-bg: rgb(211 227 245);
-  box-shadow: inset 3px 0 0 var(--primary);
-}
-
-:root.dark .tree-item-active--selection-set {
-  --tree-selection-set-bg: rgb(33 60 89);
-}
-
+/* Multi-selection stays distinct when focus moves out of the tree. */
 .tree-item-active--selection-set,
-.tree-item-active--selection-set:focus,
-:root.dark .tree-item-active--selection-set,
-:root.dark .tree-item-active--selection-set:focus {
-  background-color: var(--tree-selection-set-bg) !important;
+.tree-item-active--selection-set:focus {
+  --tree-selection-bg: var(--tree-selection-focus-bg);
 }
 
-/* Colored connections paint their descendants through a separate background
-   layer; use the same selection tint on that layer as on ordinary rows. */
-.tree-item-connection-tint.tree-item-active--selection-set::before,
-.tree-item-connection-tint.tree-item-active--selection-set:focus::before {
-  /* Labels can be nested under display: contents wrappers, so keep the
-     opaque selection layer behind all content in the isolated row. */
+.tree-item-active :is(.tree-object-label, .tree-connection-label) {
+  color: var(--sidebar-accent-foreground);
+  font-weight: 600;
+  font-variation-settings: "wght" 600;
+}
+
+.tree-item-active:not(.tree-item-connection-tint),
+.tree-item-connection-tint.tree-item-active::before {
+  box-shadow: inset 3px 0 0 var(--sidebar-primary);
+}
+
+.tree-item-connection-tint.tree-item-active::before {
+  /* Keep the selection tint behind labels inside display: contents wrappers. */
   z-index: -1;
-  background-color: var(--tree-selection-set-bg);
-  box-shadow: inset 3px 0 0 var(--primary);
+  background-color: var(--tree-selection-bg);
 }
 
 /* Locate highlight: instant warning tint, then fade on removal */

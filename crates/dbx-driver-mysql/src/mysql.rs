@@ -5965,16 +5965,25 @@ where
 {
     let sql = columns_sql(database, table);
     let mut conn = get_conn_with_health_check(pool).await?;
-    let result = match conn.query_iter(&sql).await {
-        Ok(result) => result,
-        Err(err) => {
+    let rows = match conn.query_iter(&sql).await {
+        Ok(result) => Ok(result.collect_and_drop::<mysql_async::Row>().await.map_err(|e| e.to_string())?),
+        Err(error) => Err(error),
+    };
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) => {
             log::debug!(
-                "Falling back to SHOW COLUMNS for `{database}`.`{table}` after information_schema.COLUMNS failed: {err}"
+                "Falling back to SHOW COLUMNS for `{database}`.`{table}` after information_schema.COLUMNS failed: {error}"
             );
-            return get_columns_show(pool, database, table).await;
+            // Reuse the checked-out session for server errors. A second checkout
+            // can exhaust a one-connection pool, and session-local tables need this connection.
+            if error.is_fatal() {
+                drop(conn);
+                return get_columns_show(pool, database, table).await;
+            }
+            return get_columns_show_on_connection(&mut conn, database, table).await;
         }
     };
-    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
 
     let mut columns: Vec<ColumnInfo> = rows
         .iter()
@@ -6019,7 +6028,7 @@ where
         log::debug!(
             "Falling back to SHOW COLUMNS for `{database}`.`{table}` after information_schema.COLUMNS returned no named columns"
         );
-        return get_columns_show(pool, database, table).await;
+        return get_columns_show_on_connection(&mut conn, database, table).await;
     }
 
     if needs_mysql_column_type_enrichment(&columns) {
@@ -6042,8 +6051,16 @@ where
     P: MySqlPoolAccess + ?Sized,
 {
     let mut conn = get_conn_with_health_check(pool).await?;
-    let mut columns = fetch_columns_show(&mut conn, database, table).await?;
-    enrich_mysql_generated_column_expressions(&mut conn, database, table, &mut columns).await;
+    get_columns_show_on_connection(&mut conn, database, table).await
+}
+
+async fn get_columns_show_on_connection(
+    conn: &mut mysql_async::Conn,
+    database: &str,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, String> {
+    let mut columns = fetch_columns_show(conn, database, table).await?;
+    enrich_mysql_generated_column_expressions(conn, database, table, &mut columns).await;
     Ok(columns)
 }
 

@@ -7242,6 +7242,7 @@ export default withEnglishFallback({
     start: "開始傳輸",
     startConfirmTitle: "確認開始傳輸",
     startConfirmMessage: "將把 {source} 中選中的 {count} 個物件傳輸到 {target}，確定開始嗎？",
+    postgresSourceSnapshotWarning: "本次傳輸的多張表未共用來源端交易快照。如果傳輸期間來源資料庫發生寫入，不同表或分頁可能讀到不同提交時間點的資料。",
     cancel: "取消",
     progress: "傳輸中……",
     transferring: "正在傳輸 {table}……",

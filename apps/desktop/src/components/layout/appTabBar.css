@@ -194,9 +194,8 @@
  * narrowed the strip, the narrower strip re-measured as "fits", the arrow hid,
  * the strip re-widened — an endless per-frame flicker. A constant reservation
  * keeps hasTabOverflow stable, so the arrow becomes a pure overlay that never
- * alters the layout it is measured from. The overflow control stays at the far
- * right; when the new-query button is also visible, the strip reserves both
- * adjacent 28px action slots. */
+ * alters the layout it is measured from. Reserve both 28px action slots
+ * whenever the new-query button is available, even when the arrow is hidden. */
 .app-tab-bar:not(.horizontal-fixed-tabs):not(.vertical-tab-layout):is(:not(.tab-wrap-mode), .tab-two-row-groups) .app-tab-strip {
   padding-inline-end: 2.5rem;
 }
@@ -237,14 +236,6 @@
 
 /* In the fixed-row layout, only the first row shares its right edge with the
  * action controls. The fixed row must retain the full width of its own strip. */
-.horizontal-fixed-tabs .has-tab-overflow-control .app-tab-strip {
-  padding-inline-end: 0;
-}
-
-.horizontal-fixed-tabs > .has-tab-overflow-control {
-  padding-inline-end: 0;
-}
-
 .horizontal-fixed-tabs-scroll .tab-section-frame--with-overflow-control {
   padding-inline-end: 35px;
 }

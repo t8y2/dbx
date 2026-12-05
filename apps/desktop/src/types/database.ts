@@ -2484,6 +2484,10 @@ export interface TableStructureEditorDraft {
   ddlDraft?: string | null;
   /** The database definition must be reread when the DDL draft can be safely refreshed. */
   ddlNeedsRefresh?: boolean;
+  /** Manually edited SQL preview script, or null/undefined when following generated SQL. */
+  customPreviewSql?: string | null;
+  /** Generated SQL snapshot at the time custom preview editing began, for out-of-sync detection. */
+  customPreviewBaseSql?: string | null;
   newTableName: string;
   tableComment: string;
   originalTableComment: string;

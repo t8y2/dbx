@@ -59,6 +59,57 @@ describe("schemaDiffTableList", () => {
     expect(listTables).toHaveBeenCalledWith("target", "app", "public");
   });
 
+  it("reads a SQL file source without connecting to a database", async () => {
+    const loadSqlFileTables = vi.fn(async () => [table("from_dump")]);
+    const ensureConnected = vi.fn().mockResolvedValue(undefined);
+    const listTables = vi.fn().mockResolvedValue([table("live")]);
+    const loader = createSchemaDiffTableListLoader({ ensureConnected, listTables, loadSqlFileTables });
+    const identity: SchemaDiffTableIdentity = { connectionId: "", database: "", schema: "", sqlFilePath: "/tmp/schema.sql" };
+
+    const tables = await loader.load(identity);
+
+    expect(tables.map((entry) => entry.name)).toEqual(["from_dump"]);
+    expect(loadSqlFileTables).toHaveBeenCalledWith(identity, {});
+    expect(ensureConnected).not.toHaveBeenCalled();
+    expect(listTables).not.toHaveBeenCalled();
+
+    // A schema file is never cached: the same path can hold new DDL.
+    await loader.load(identity);
+    expect(loadSqlFileTables).toHaveBeenCalledTimes(2);
+
+    // Re-picking a dump asks the reader to bypass its cache.
+    await loader.load(identity, { refresh: true });
+    expect(loadSqlFileTables).toHaveBeenLastCalledWith(identity, { refresh: true });
+
+    await loader.load({ connectionId: "source", database: "app", schema: "public" });
+    expect(listTables).toHaveBeenCalledWith("source", "app", "public");
+  });
+
+  it("starts a new SQL file read when a refresh arrives while one is in flight", async () => {
+    const first = deferred<TableInfo[]>();
+    const second = deferred<TableInfo[]>();
+    const loadSqlFileTables = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const loader = createSchemaDiffTableListLoader({ ensureConnected: vi.fn().mockResolvedValue(undefined), listTables: vi.fn(), loadSqlFileTables });
+    const identity: SchemaDiffTableIdentity = { connectionId: "", database: "", schema: "", sqlFilePath: "/tmp/schema.sql" };
+
+    const pending = loader.load(identity);
+    const refreshed = loader.load(identity, { refresh: true });
+
+    expect(loadSqlFileTables).toHaveBeenCalledTimes(2);
+
+    second.resolve([table("new_dump")]);
+    first.resolve([table("old_dump")]);
+
+    await expect(pending).resolves.toEqual([table("old_dump")]);
+    await expect(refreshed).resolves.toEqual([table("new_dump")]);
+  });
+
+  it("rejects a SQL file source when no reader is wired", async () => {
+    const loader = createSchemaDiffTableListLoader({ ensureConnected: vi.fn().mockResolvedValue(undefined), listTables: vi.fn() });
+
+    await expect(loader.load({ connectionId: "", database: "", schema: "", sqlFilePath: "/tmp/schema.sql" })).rejects.toThrow("SQL file sources are not configured for table lists");
+  });
+
   it("refreshes table names before a second compare after the database changes", async () => {
     const listTables = vi
       .fn()

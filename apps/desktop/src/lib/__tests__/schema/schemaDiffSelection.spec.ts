@@ -85,6 +85,49 @@ describe("schema diff SQL selection projections", () => {
     expect(selectSchemaDiffInput(preparation, objects).diffs.map((diff) => diff.name)).toContain("orders_2024");
   });
 
+  /**
+   * A column that only the target has is a lone DROP COLUMN; a modified index is
+   * a DROP + CREATE unit. Only the former may stay unchecked by default, so a
+   * schema file missing a column cannot silently drop target data.
+   */
+  it("leaves lone drops on a modified table unselected but keeps replacement units", () => {
+    const preparation: SchemaDiffPreparation = {
+      diffs: [
+        {
+          type: "modified",
+          objectType: "table",
+          name: "orders",
+          columns: [
+            { type: "removed", name: "legacy_note" },
+            { type: "added", name: "note" },
+            { type: "modified", name: "status", changes: ["type: text → varchar(20)"] },
+          ],
+          indexes: [
+            { type: "removed", name: "idx_legacy" },
+            { type: "added", name: "idx_note" },
+            { type: "modified", name: "idx_status", changes: ["columns: status → status(20)"] },
+          ],
+        },
+      ],
+      syncSql: "-- orders",
+    } as SchemaDiffPreparation;
+
+    const objects = convertToSchemaDiffObjects(preparation.diffs);
+    const table = objects[0]!;
+    const child = (kind: string, name: string) => table.children!.find((entry) => entry.objectKind === kind && entry.name === name)!;
+
+    expect(child("column", "legacy_note").selected).toBe(false);
+    expect(child("column", "note").selected).toBe(true);
+    expect(child("column", "status").selected).toBe(true);
+    expect(child("index", "idx_legacy").selected).toBe(false);
+    expect(child("index", "idx_status").selected).toBe(true);
+    expect(child("index", "idx_status").operationType).toBe("delete");
+
+    const selected = selectSchemaDiffInput(preparation, objects);
+    expect(selected.diffs[0]?.columns?.map((column) => `${column.type}:${column.name}`)).toEqual(["added:note", "modified:status"]);
+    expect(selected.diffs[0]?.indexes?.map((index) => `${index.type}:${index.name}`)).toEqual(["added:idx_note", "modified:idx_status"]);
+  });
+
   it("shows table charset changes and excludes them when table options are deselected", () => {
     const result = createPreparation();
     const charset = {
@@ -261,7 +304,8 @@ describe("schema diff SQL selection projections", () => {
 
     expect(foreignKeyIds).toHaveLength(2);
     expect(new Set(foreignKeyIds).size).toBe(2);
-    expect(schemaDiffObjectSelectionState(tableObject)).toEqual({ checked: true, indeterminate: false });
+    // The removed key is a lone drop, so only the added key starts selected.
+    expect(schemaDiffObjectSelectionState(tableObject)).toEqual({ checked: false, indeterminate: true });
 
     expect(legacyForeignKey && setSchemaDiffObjectSelected(objects, legacyForeignKey.id, false)).toBe(true);
     expect(legacyForeignKey?.selected).toBe(false);

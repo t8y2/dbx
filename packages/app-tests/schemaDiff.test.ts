@@ -93,9 +93,12 @@ test("keeps a modified table with a removed index out of the delete group", () =
   const table = modifyGroup?.typeGroups[0]?.objects[0];
   assert.equal(table?.sourceDdl, objects[0].sourceDdl);
   assert.equal(table?.targetDdl, objects[0].targetDdl);
-  // The destructive child stays visible under the table drill-down.
+  // The destructive child stays visible under the table drill-down, but as a
+  // lone drop it starts unselected, so it only counts once ticked.
   assert.equal(table?.children?.[0].id, "idx-users-idx_users_email");
   assert.equal(table?.children?.[0].operationType, "delete");
+  assert.equal(summarizeSchemaDiffOperations(objects).delete, 0);
+  assert.equal(setSchemaDiffObjectSelected(objects, "idx-users-idx_users_email", true), true);
   assert.equal(summarizeSchemaDiffOperations(objects).delete, 1);
 });
 
@@ -141,7 +144,8 @@ test("issue 7225: both-side table with DDL differences is never a delete candida
     table?.children?.map((child) => `${child.objectKind}:${child.name}:${child.operationType}`),
     ["column:order_no:modify", "column:remark:create", "index:idx_amount:delete"],
   );
-  assert.deepEqual(summarizeSchemaDiffOperations(objects), { create: 1, modify: 1, delete: 1, none: 0 });
+  // The lone index drop is opt-in, so the default projection has no delete yet.
+  assert.deepEqual(summarizeSchemaDiffOperations(objects), { create: 1, modify: 1, delete: 0, none: 0 });
 });
 
 test("classifies identical, source-only and target-only tables by presence", () => {
@@ -207,7 +211,7 @@ test("keeps ordinary child changes under the modified table", () => {
     table?.children?.map((child) => `${child.objectKind}:${child.name}:${child.operationType}`),
     ["column:name:modify", "column:nickname:create", "index:idx_legacy:delete"],
   );
-  assert.deepEqual(summarizeSchemaDiffOperations(objects), { create: 1, modify: 1, delete: 1, none: 0 });
+  assert.deepEqual(summarizeSchemaDiffOperations(objects), { create: 1, modify: 1, delete: 0, none: 0 });
 });
 
 test("surfaces a modified index as delete risk because deployment drops it first", () => {
@@ -257,8 +261,13 @@ test("counts each selectable destructive child under its table context", () => {
 
   const deleteGroup = groupDiffObjects(objects).find((group) => group.operationType === "delete");
   // The destructive children stay under the modified table; the delete group
-  // only lists target-only objects.
+  // only lists target-only objects. Each one is a lone drop, so none is counted
+  // until it is ticked; ticking each still counts it under its table context.
   assert.equal(deleteGroup?.count, 0);
+  assert.deepEqual(summarizeSchemaDiffOperations(objects), { create: 0, modify: 0, delete: 0, none: 0 });
+  for (const child of objects[0].children ?? []) {
+    assert.equal(setSchemaDiffObjectSelected(objects, child.id, true), true);
+  }
   assert.deepEqual(summarizeSchemaDiffOperations(objects), { create: 0, modify: 0, delete: 3, none: 0 });
 });
 

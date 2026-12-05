@@ -159,7 +159,7 @@ import {
   showsKeylessEditWarning,
   postgresTupleLocatorUnsupportedEngine,
 } from "@/lib/table/tableEditing";
-import { rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { rowIdLocatorTableKey, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
 import { buildDataGridConditionalUpdateSql, buildDataGridContextFilterCondition, buildDataGridCountSql, buildHiveTablePropertiesSql, type DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import { sumGridCountValues } from "@/lib/dataGrid/dataGridCountValue";
 import {
@@ -389,7 +389,7 @@ import { removeVirtualRowIdentifier, saveVirtualRowIdentifier, tableDataVirtualR
 import { useToast } from "@/composables/useToast";
 import { translateBackendError } from "@/i18n/backend-errors";
 import { useNavigationTargets } from "@/composables/useNavigationTargets";
-import { useDataGridExport, type DataGridExportSheet, type MongoCopyUpdateTarget, type UseDataGridExportOptions } from "@/composables/useDataGridExport";
+import { useDataGridExport, type DataGridExportSheet, type DataGridTabularExportFormat, type MongoCopyUpdateTarget, type UseDataGridExportOptions } from "@/composables/useDataGridExport";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { canReadClipboardText, eventTargetAllowsNativeClipboard, isPlainClipboardShortcut, readTextFromClipboard } from "@/lib/common/clipboard";
@@ -693,6 +693,7 @@ interface DataGridProps {
     tableType?: string;
     columns: ColumnInfo[];
     primaryKeys: string[];
+    accessMethod?: string;
     virtualPrimaryKeys?: string[];
   };
   tableInfoTab?: TableInfoTab;
@@ -3284,7 +3285,9 @@ const { initColumnWidths, growColumnWidthsToFitSamples, onResizeStart, autoFitCo
   displayValue: columnWidthDisplayValue,
 });
 triggerGrowColumnWidths = growColumnWidthsToFitSamples;
+const resultGridBackground = computed(() => (props.context === "results" ? settingsStore.editorSettings.dataGridResultBackground : ""));
 const gridStyle = computed(() => ({
+  ...(resultGridBackground.value ? { "--data-grid-background": resultGridBackground.value } : {}),
   ...columnVars.value,
   "--header-total-w": dataGridHeaderContentWidth("var(--total-w)", gridScrollbarGutter.value),
   "--grid-scrollbar-gutter": `${gridScrollbarGutter.value}px`,
@@ -5168,7 +5171,9 @@ async function refreshSavedRows(request: { dirtyRows: ReadonlyMap<number, Readon
     whereInput: identityConditions.join(" OR "),
     limit: planResult.plan.sourceIndexes.length + 1,
     includeRowId:
-      shouldIncludeSyntheticRowId(resolvedDatabaseType.value, tableMeta.primaryKeys, tableMeta.tableType) && !(props.connectionId && rowIdLocatorUnsupported(props.connectionId)) && !postgresTupleLocatorUnsupportedEngine(props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined),
+      shouldIncludeSyntheticRowId(resolvedDatabaseType.value, tableMeta.primaryKeys, tableMeta.tableType, tableMeta.accessMethod) &&
+      !(props.connectionId && rowIdLocatorUnsupported(props.connectionId, rowIdLocatorTableKey(props.connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName))) &&
+      !postgresTupleLocatorUnsupportedEngine(props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined),
   });
   const refreshed = await executeDataGridSavedRowRefreshQuery(api, {
     connectionId,
@@ -8942,8 +8947,8 @@ async function applyOrderBySearch(_value?: string, structuredOrderByOverride?: s
       limit: pageSize.value,
       whereInput: currentWhereInput(),
       includeRowId:
-        shouldIncludeSyntheticRowId(resolvedDatabaseType.value, tableMeta.primaryKeys, tableMeta.tableType) &&
-        !(props.connectionId && rowIdLocatorUnsupported(props.connectionId)) &&
+        shouldIncludeSyntheticRowId(resolvedDatabaseType.value, tableMeta.primaryKeys, tableMeta.tableType, tableMeta.accessMethod) &&
+        !(props.connectionId && rowIdLocatorUnsupported(props.connectionId, rowIdLocatorTableKey(props.connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName))) &&
         !postgresTupleLocatorUnsupportedEngine(props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined),
     });
     markConditionInputsApplied();
@@ -9030,8 +9035,8 @@ async function applyWhereFilter() {
       guardUnboundedScan: true,
       whereInput,
       includeRowId:
-        shouldIncludeSyntheticRowId(resolvedDatabaseType.value, tableMeta.primaryKeys, tableMeta.tableType) &&
-        !(props.connectionId && rowIdLocatorUnsupported(props.connectionId)) &&
+        shouldIncludeSyntheticRowId(resolvedDatabaseType.value, tableMeta.primaryKeys, tableMeta.tableType, tableMeta.accessMethod) &&
+        !(props.connectionId && rowIdLocatorUnsupported(props.connectionId, rowIdLocatorTableKey(props.connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName))) &&
         !postgresTupleLocatorUnsupportedEngine(props.connectionId ? connectionStore.getConfig(props.connectionId) : undefined),
     });
     markConditionInputsApplied();
@@ -9346,7 +9351,7 @@ const dataGridTypeColorKey = computed(() => {
 });
 const canvasRenderStyleKey = computed(
   () =>
-    `${settingsStore.editorSettings.theme}:${settingsStore.editorSettings.uiScale}:${canvasBackingPixelRatio.value}:${isDark.value}:${themePalette.value}:${tableFontFamily.value}:${tableFontSize.value}:${dataGridFontReadyTick.value}:${!!saveError.value}:${dataGridTypeColorKey.value}:${dataGridStripedRows.value}:${settingsStore.editorSettings.dataGridZebraRowBg}:${settingsStore.editorSettings.dataGridCrosshairRowBg}:${settingsStore.editorSettings.dataGridCrosshairColBg}`,
+    `${settingsStore.editorSettings.theme}:${settingsStore.editorSettings.uiScale}:${canvasBackingPixelRatio.value}:${isDark.value}:${themePalette.value}:${tableFontFamily.value}:${tableFontSize.value}:${dataGridFontReadyTick.value}:${!!saveError.value}:${dataGridTypeColorKey.value}:${dataGridStripedRows.value}:${settingsStore.editorSettings.dataGridZebraRowBg}:${resultGridBackground.value}:${settingsStore.editorSettings.dataGridCrosshairRowBg}:${settingsStore.editorSettings.dataGridCrosshairColBg}`,
 );
 const CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER = 1.5;
 const CANVAS_TRACKPAD_DELTA_THRESHOLD = 40;
@@ -9642,7 +9647,8 @@ function shouldAccelerateCanvasWheel(event: WheelEvent): boolean {
 }
 
 function onCanvasWheel(event: WheelEvent) {
-  if (!shouldAccelerateCanvasWheel(event)) return;
+  const accelerate = shouldAccelerateCanvasWheel(event);
+  if (!accelerate && !event.shiftKey) return;
   const scroller = canvasScrollerElement();
   if (!scroller) return;
 
@@ -9656,9 +9662,13 @@ function onCanvasWheel(event: WheelEvent) {
     metaKey: event.metaKey,
     lineSize: gridRowHeight.value,
     metrics: scroller,
-    accelerationFactor: CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER,
+    accelerationFactor: accelerate ? CANVAS_MOUSE_WHEEL_SCROLL_MULTIPLIER : 1,
   });
-  if (!wheelScroll.moved) return;
+  if (!wheelScroll.moved) {
+    // A vertical wheel delta redirected by Shift must not scroll the rows at the horizontal edge.
+    if (event.shiftKey && event.deltaX === 0 && wheelScroll.scrollDeltaX !== 0 && scroller.scrollWidth > scroller.clientWidth) event.preventDefault();
+    return;
+  }
   event.preventDefault();
   event.stopPropagation();
   scroller.scrollTop = wheelScroll.nextScrollTop;
@@ -10502,6 +10512,7 @@ const {
   previewWithPreference,
   canCopyWithExtractor,
   exportWithExtractor,
+  exportTransposedTabular,
   exportCsv,
   exportCurrentPageCsv,
   exportJson,
@@ -16056,32 +16067,47 @@ function copySubmenu(): ContextMenuItem {
   return { label: t("grid.copy"), icon: Copy, children: items };
 }
 
+function exportDisplayedTransposedTabular(format: DataGridTabularExportFormat, options: { includeSqlSheet?: boolean; openAfterExport?: boolean; rowIds?: number[] } = {}) {
+  const selected = options.rowIds ? new Set(options.rowIds) : undefined;
+  const recordLabels = new Map<number, string>();
+  for (const index of transposeScopeRecordIndexes.value) {
+    const item = displayItemAt(index);
+    if (item && !item.isDraft && (!selected || selected.has(item.id))) recordLabels.set(item.id, rowNumberText(item));
+  }
+  const visibleIndexBySource = new Map(visibleColumnIndexes.value.map((sourceIndex, index) => [sourceIndex, index]));
+  const columnIndexes = transposeRows.value.flatMap(({ columnIndex }) => {
+    const index = visibleIndexBySource.get(columnIndex);
+    return index === undefined ? [] : [index];
+  });
+  return exportTransposedTabular(format, { recordLabels, columnIndexes }, options);
+}
+
 function exportSubmenu(): ContextMenuItem {
   if (compatibilityReadOnly.value) {
     return {
       label: t("grid.export"),
       icon: Upload,
       children: [
-        { label: t("grid.exportCsv"), action: exportCsv },
-        { label: t("grid.exportXlsx"), action: exportXlsx },
+        { label: t("grid.exportCsv"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("csv") : exportCsv },
+        { label: t("grid.exportXlsx"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("xlsx") : exportXlsx },
         { label: t("grid.exportJson"), action: exportJson },
       ],
     };
   }
   const items: ContextMenuItem[] = [
     ...(props.context === "results" && props.transferQueryResult ? [{ label: t("grid.exportDatabase"), action: props.transferQueryResult }] : []),
-    { label: t("grid.exportCsv"), action: exportCsv },
-    { label: t("grid.exportXlsx"), action: exportXlsx },
+    { label: t("grid.exportCsv"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("csv") : exportCsv },
+    { label: t("grid.exportXlsx"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("xlsx") : exportXlsx },
     { label: t("grid.exportJson"), action: exportJson },
     { label: t("grid.exportMarkdown"), action: () => exportDisplayedMarkdown() },
-    { label: t("grid.exportHtml"), action: exportHtml },
+    { label: t("grid.exportHtml"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("html") : exportHtml },
     { label: t("grid.exportSql"), action: exportSql },
-    { label: t("grid.exportTxt"), action: exportTxt },
+    { label: t("grid.exportTxt"), action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("txt") : exportTxt },
   ];
   if (props.context === "results" && !!(props.exportSql || props.sql)?.trim()) {
     items.splice(2, 0, {
       label: t("grid.exportXlsxWithSql"),
-      action: exportXlsxWithSql,
+      action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("xlsx", { includeSqlSheet: true }) : exportXlsxWithSql,
     });
   }
   if (hasSelectedRows.value) {
@@ -16470,9 +16496,9 @@ const gridContextMenuItems = computed<CellMenuItem[]>(() => {
               label: t("tableToolbox.openWith"),
               icon: ExternalLink,
               children: [
-                { label: t("tableToolbox.openXlsx"), icon: FileSpreadsheet, action: openSelectedRowsXlsx },
-                { label: t("tableToolbox.browserFiltered"), icon: Globe2, action: () => openBrowser(undefined) },
-                { label: t("tableToolbox.browserSelected"), icon: Globe2, disabled: !hasRowSelection.value, action: () => openBrowser(affectedRowIds()) },
+                { label: t("tableToolbox.openXlsx"), icon: FileSpreadsheet, action: isTransposeMode.value ? () => exportDisplayedTransposedTabular("xlsx", { openAfterExport: true }) : openSelectedRowsXlsx },
+                { label: t("tableToolbox.browserFiltered"), icon: Globe2, action: () => (isTransposeMode.value ? exportDisplayedTransposedTabular("html", { openAfterExport: true }) : openBrowser(undefined)) },
+                { label: t("tableToolbox.browserSelected"), icon: Globe2, disabled: !hasRowSelection.value, action: () => (isTransposeMode.value ? exportDisplayedTransposedTabular("html", { openAfterExport: true, rowIds: affectedRowIds() }) : openBrowser(affectedRowIds())) },
               ],
             },
           ]

@@ -1,7 +1,8 @@
+import { manualTransactionRolledBackCause, normalizeBackendError, sanitizeBackendErrorMessage } from "@/lib/backend/errorUtils";
+
 const CONNECTION_ERROR_PATTERNS = [
   "connection reset",
   "connection refused",
-  "connection timed out",
   "connection closed",
   "connection lost",
   "connection not found",
@@ -24,6 +25,7 @@ const CONNECTION_ERROR_PATTERNS = [
   "input/output error",
   "关闭的连接",
   "连接已关闭",
+  "连接已断开",
   "网络通信异常",
   "通信异常",
   "communications link failure",
@@ -33,23 +35,39 @@ const CONNECTION_ERROR_PATTERNS = [
   "i/o error",
   "no route to host",
   "etcd_connection_unavailable",
-  "etcd_connection_timeout",
   "statusruntimeexception: unavailable",
-  "deadline_exceeded",
 ];
+
+const CONNECTION_TIMEOUT_PATTERNS = ["connection timed out", "etcd_connection_timeout", "deadline_exceeded"];
+const ORACLE_DATABASE_LINK_ERROR = /\bora-(?:02063|02068)\b/;
+const ORACLE_LOCAL_DISCONNECT = /^(?:(?:agent rpc error \(-?\d+\)|[\w.$]+exception):\s*)*ora-(?:03113|03114)\b/;
 
 export function staleConnectionMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
 }
 
-export function shouldMarkDisconnected(error: unknown): boolean {
-  const message = staleConnectionMessage(error).toLowerCase();
-  return CONNECTION_ERROR_PATTERNS.some((pattern) => message.includes(pattern)) || hasConnectionOsError(message);
+export function shouldMarkDisconnected(error: unknown, { includeTimeoutSignals = true }: { includeTimeoutSignals?: boolean } = {}): boolean {
+  const backendError = normalizeBackendError(error);
+  const category = backendError?.diagnostics?.category;
+  const vendorCode = backendError?.diagnostics?.vendorCode;
+  const detail = sanitizeBackendErrorMessage(backendError?.detail ?? staleConnectionMessage(error));
+  const message = (manualTransactionRolledBackCause(detail) ?? detail).trim().toLowerCase();
+  // A DB link error can carry the same Oracle code as a local disconnect.
+  if (vendorCode === 2063 || vendorCode === 2068 || ORACLE_DATABASE_LINK_ERROR.test(message)) return false;
+  if (!includeTimeoutSignals && category && category !== "connection" && category !== "protocol" && category !== "sql") return false;
+  if ((category === "connection" && (vendorCode === 3113 || vendorCode === 3114)) || ORACLE_LOCAL_DISCONNECT.test(message)) return true;
+  if (!includeTimeoutSignals && ((category && category !== "connection") || /\b(?:timed out|timeout|deadline_exceeded)\b/.test(message))) return false;
+  return (
+    CONNECTION_ERROR_PATTERNS.some((pattern) => message.includes(pattern)) ||
+    /\bconnection (?:was|has been|is) (?:closed|lost|reset)\b/.test(message) ||
+    (includeTimeoutSignals && CONNECTION_TIMEOUT_PATTERNS.some((pattern) => message.includes(pattern))) ||
+    hasConnectionOsError(message, includeTimeoutSignals)
+  );
 }
 
-function hasConnectionOsError(message: string): boolean {
+function hasConnectionOsError(message: string, includeTimeoutSignals: boolean): boolean {
   const osErrorCodes = new Set(["65", "10053", "10054", "10057", "10058", "10060", "10061"]);
   const match = message.match(/os error\s+(\d+)/);
-  return !!match && osErrorCodes.has(match[1]);
+  return !!match && (includeTimeoutSignals || match[1] !== "10060") && osErrorCodes.has(match[1]);
 }

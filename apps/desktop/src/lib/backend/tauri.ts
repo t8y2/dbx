@@ -7093,6 +7093,7 @@ export interface QueryResultExportRequest {
   clientSessionId?: string;
   /** MySQL source session, borrowed while streaming without transferring ownership. */
   sourceClientSessionId?: string;
+  sourceClientSessionToken?: string;
   /** Open manual transaction to read through, so the export sees its uncommitted changes. */
   txnSessionId?: string;
   executionId?: string;

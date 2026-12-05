@@ -301,7 +301,7 @@ describe("queryStore query result export", () => {
     const id = store.createTab("kingbase-1", "app", "Query");
     const tab = store.tabs.find((item) => item.id === id)!;
     tab.lastExecutedSql = "SELECT id FROM items";
-    tab.result = { columns: ["id"], rows: [[1]], execution_time_ms: 0, affected_rows: 0 };
+    tab.result = { columns: ["id"], rows: [[1]], execution_time_ms: 0, affected_rows: 0, manual_transaction_session_id: "original-transaction" };
     tab.autoCommit = false;
     tab.txnSessionId = "original-transaction";
     const build = store.captureQueryResultExportRequest(id, true)!;
@@ -312,7 +312,7 @@ describe("queryStore query result export", () => {
 
   it.each([99, 100, 101])("probes a result of %i rows without a cached total", async (count) => {
     mocks.exportSettings.exportRowLimitEnabled = true;
-    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql", database: "app" });
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql", database: "app", transport_layers: [{ type: "http_tunnel", protocol: "navicat_mysql" }] });
     mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async (request) => ({
       sqlToExecute: request.sql,
       pageLimit: request.pagination.limit,
@@ -346,7 +346,7 @@ describe("queryStore query result export", () => {
   });
 
   it("does not treat an earlier page's has_more marker as incomplete", async () => {
-    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql", database: "app" });
+    mocks.getConfig.mockReturnValue({ id: "oracle-1", db_type: "oracle", database: "app" });
     mocks.prepareQueryPaginationExecutionPlan.mockResolvedValue({ sqlToExecute: "SELECT id FROM items", pageLimit: 1, pageOffset: 0, useAgentResultSession: true });
     mocks.executeMulti.mockImplementation(async (_id, _database, _sql, _schema, _executionId, options) => [
       options.resultSessionId ? { columns: ["id"], rows: [[2]], has_more: false, session_id: "s2", execution_time_ms: 0, affected_rows: 0 } : { columns: ["id"], rows: [[1]], has_more: true, session_id: "s1", execution_time_ms: 0, affected_rows: 0 },
@@ -354,7 +354,7 @@ describe("queryStore query result export", () => {
     const { useQueryStore } = await import("@/stores/queryStore");
     const { queryResultTransferIncomplete } = await import("@/components/transfer/queryResultTransfer");
     const store = useQueryStore();
-    const id = store.createTab("mysql-1", "app", "Query");
+    const id = store.createTab("oracle-1", "app", "Query");
     const tab = store.tabs.find((item) => item.id === id)!;
     tab.sql = "SELECT id FROM items";
     tab.lastExecutedSql = tab.sql;
@@ -488,7 +488,7 @@ describe("queryStore query result export", () => {
     const tab = store.tabs.find((item) => item.id === id)!;
     tab.lastExecutedSql = "SELECT name FROM items";
     tab.resultSortedSql = "SELECT name, id AS __DBX_PK_0 FROM items ORDER BY name";
-    tab.result = { columns: ["name", "__DBX_PK_0"], column_types: ["varchar", "int"], rows: [["Ada", 42]], hidden_column_indexes: [1], execution_time_ms: 0, affected_rows: 0 };
+    tab.result = { columns: ["name", "__DBX_PK_0"], column_types: ["varchar", "int"], rows: [["Ada", 42]], hidden_column_indexes: [1], execution_time_ms: 0, affected_rows: 0, has_more: false };
 
     const result = await store.fetchTabResultForExport(id, undefined, true);
     expect(result?.columns).toEqual(["name"]);
@@ -518,7 +518,12 @@ describe("queryStore query result export", () => {
   });
 
   it.each(["mysql", "postgres", "highgo"])("fetches beyond a full SQL page whose driver reports has_more=false (%s)", async (dbType) => {
-    mocks.getConfig.mockReturnValue({ id: "source", db_type: dbType, database: "app" });
+    mocks.getConfig.mockReturnValue({
+      id: "source",
+      db_type: dbType,
+      database: "app",
+      transport_layers: dbType === "mysql" ? [{ type: "http_tunnel", protocol: "navicat_mysql" }] : undefined,
+    });
     mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async (request) => ({ sqlToExecute: request.sql, pageLimit: request.pagination.limit, pageOffset: request.pagination.offset, useAgentResultSession: false }));
     mocks.executeMulti.mockResolvedValue([{ columns: ["id"], rows: [[1], [2], [3]], has_more: false, execution_time_ms: 0, affected_rows: 0 }]);
     const { useQueryStore } = await import("@/stores/queryStore");
@@ -636,18 +641,18 @@ describe("queryStore query result export", () => {
     expect(tab.txnSessionId).toBe("uncommitted-source");
   });
 
-  it.each([undefined, "source-result-session"])("keeps the source client session while reading paginated transfer rows (%s)", async (resultClientSessionId) => {
-    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql", database: "app" });
+  it.each([undefined, "source-result-session"])("keeps the client route while reading stateless MySQL transfer rows (%s)", async (resultClientSessionId) => {
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql", database: "app", transport_layers: [{ type: "http_tunnel", protocol: "sqlyog_mysql" }] });
     mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async (request) => ({ sqlToExecute: request.sql, pageLimit: request.pagination.limit, pageOffset: request.pagination.offset, useAgentResultSession: false }));
     const { useQueryStore } = await import("@/stores/queryStore");
     const store = useQueryStore();
     const id = store.createTab("mysql-1", "app", "Query");
     const tab = store.tabs.find((item) => item.id === id)!;
-    tab.lastExecutedSql = "SELECT id FROM session_temp_items";
+    tab.lastExecutedSql = "SELECT id FROM items";
     tab.result = { columns: ["id"], rows: [[1]], has_more: false, execution_time_ms: 0, affected_rows: 0 };
     tab.resultPageLimit = 1;
     tab.resultPageOffset = 0;
-    tab.resultPageSql = "SELECT id FROM session_temp_items LIMIT 1";
+    tab.resultPageSql = "SELECT id FROM items LIMIT 1";
     tab.resultClientSessionId = resultClientSessionId;
     const expectedSession = resultClientSessionId ?? id;
     mocks.executeMulti.mockImplementation(async (_connectionId, _database, _sql, _schema, _executionId, options) => [{ columns: ["id"], rows: options.clientSessionId === expectedSession ? [[1], [2]] : [[99]], has_more: false, execution_time_ms: 0, affected_rows: 0 }]);
@@ -731,11 +736,54 @@ describe("queryStore query result export", () => {
     tab.txnSessionId = txnSessionId;
     tab.sql = "SELECT id FROM items";
     tab.lastExecutedSql = tab.sql;
-    tab.result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    tab.result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, manual_transaction_session_id: expected };
 
     const request = await store.buildQueryResultExportRequest(tabId, { exportId: "export-txn", filePath: "items.csv", format: "csv" });
 
     expect(request?.txnSessionId).toBe(expected);
+  });
+
+  it("rejects exporting a result from an ended transaction after another transaction starts", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("kingbase-1", "app", "Query");
+    const tab = store.tabs.find((item) => item.id === id)!;
+    tab.lastExecutedSql = "SELECT id FROM items";
+    tab.autoCommit = false;
+    tab.txnSessionId = "replacement-transaction";
+    tab.result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, manual_transaction_session_id: "original-transaction" };
+    await expect(store.buildQueryResultExportRequest(id, { exportId: "expired", filePath: "items.csv", format: "csv" })).rejects.toThrow((await import("@/i18n")).default.global.t("exportProgress.transactionUnavailable"));
+  });
+
+  it("passes the MySQL source session captured with the result after the cursor closes", async () => {
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql", database: "app" });
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql-1", "app", "Query");
+    const tab = store.tabs.find((item) => item.id === id)!;
+    tab.lastExecutedSql = "SELECT id FROM temp_items";
+    tab.result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, mysqlSourceClientSessionId: "original-tab-session", mysql_source_session_token: "original-physical-session" };
+    const request = await store.buildQueryResultExportRequest(id, { exportId: "pinned", filePath: "items.csv", format: "csv" });
+    expect(request).toMatchObject({ sourceClientSessionId: "original-tab-session", sourceClientSessionToken: "original-physical-session" });
+    expect(mocks.ensureConnected).not.toHaveBeenCalled();
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "postgres", database: "app" });
+    await expect(store.buildQueryResultExportRequest(id, { exportId: "wrong-source", filePath: "items.csv", format: "csv" })).rejects.toThrow((await import("@/i18n")).default.global.t("exportProgress.connectionChanged"));
+    expect(mocks.ensureConnected).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, "original-physical-session"])("requires loaded rows when the in-memory export cannot verify the MySQL session (%s)", async (token) => {
+    mocks.getConfig.mockReturnValue({ id: "mysql-1", db_type: "mysql", database: "app" });
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql-1", "app", "Query");
+    const tab = store.tabs.find((item) => item.id === id)!;
+    tab.lastExecutedSql = "SELECT id FROM temp_items";
+    tab.result = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1, has_more: true, mysql_source_session_token: token };
+    await expect(store.fetchTabResultForExport(id, undefined, true)).rejects.toThrow((await import("@/i18n")).default.global.t("grid.exportDatabaseLoadComplete"));
+    await expect(store.fetchTabResultForExport(id)).rejects.toThrow((await import("@/i18n")).default.global.t("grid.exportDatabaseLoadComplete"));
+    expect(mocks.executeMulti).not.toHaveBeenCalled();
+    tab.result.has_more = false;
+    await expect(store.fetchTabResultForExport(id, undefined, true)).resolves.toMatchObject({ rows: [[1]] });
   });
 
   it("passes the selected SQL INSERT mode to the backend request", async () => {

@@ -7091,6 +7091,7 @@ export default withEnglishFallback({
     packageFunctionAtLine: "Функция {name}, строка {line}",
     packageProcedureAtLine: "Процедура {name}, строка {line}",
     selectedObjects: "Выбрано объектов: {count}",
+    hiddenSelectedObjects: "Из выбранных вне текущего списка: {count}",
     dropPackageBodyHint: "При удалении спецификации пакета также будет удалено существующее тело пакета.",
     compileErrorsTitle: "Ошибки компиляции ({count})",
     compileErrorGoTo: "Перейти к строке {line}, столбцу {column}",

@@ -6727,6 +6727,7 @@ export default withEnglishFallback({
     packageFunctionAtLine: "関数 {name}、{line} 行目",
     packageProcedureAtLine: "プロシージャ {name}、{line} 行目",
     selectedObjects: "{count} 個のオブジェクトを選択しました",
+    hiddenSelectedObjects: "選択中のうち {count} 件は現在の一覧に表示されていません",
     dropPackageBodyHint: "パッケージ仕様部を削除すると、既存のパッケージ本体も削除されます。",
     compileErrorsTitle: "コンパイルエラー（{count}）",
     compileErrorGoTo: "{line} 行 {column} 列へ移動",

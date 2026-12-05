@@ -3201,7 +3201,6 @@ async fn sqlite_mcp_table_ddl(
         .ok_or_else(|| "No DDL is available for the requested table.".to_string())
 }
 
-#[derive(Deserialize)]
 struct SqliteMcpIndexKey {
     name: String,
     unique: i32,
@@ -3236,10 +3235,12 @@ async fn sqlite_mcp_indexes(
         .rows
         .into_iter()
         .map(|row| {
-            serde_json::from_value::<SqliteMcpIndexKey>(Value::Array(row))
-                .map_err(|error| format!("Invalid SQLite index metadata: {error}"))
+            let (name, unique, origin, partial, column, descending, definition) =
+                serde_json::from_value(Value::Array(row))
+                    .map_err(|error| format!("Invalid SQLite index metadata: {error}"))?;
+            Ok(SqliteMcpIndexKey { name, unique, origin, partial, column, descending, definition })
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
     keys.chunk_by(|left, right| left.name == right.name).map(sqlite_mcp_index).collect()
 }
 

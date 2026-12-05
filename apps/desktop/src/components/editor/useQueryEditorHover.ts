@@ -232,6 +232,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           separateIndexes,
         };
         let sqlContent: string | undefined;
+        let tableComment = table.comment?.trim() || undefined;
         const formatDialect = props.formatDialect ?? sqlFormatDialectForDbType(props.databaseType);
         let metadataLoadFailed = false;
 
@@ -261,7 +262,6 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
         if (!sqlContent && !separateIndexes) {
           let fullColumns: ColumnInfo[] = [];
           let fullIndexes: IndexInfo[] = [];
-          let tableComment: string | undefined;
           try {
             const [columnsResult, indexesResult] = await Promise.all([
               loadObjectMetadataFacet(objectMetadataRequest, "columns", () => api.getColumns(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog)),
@@ -276,7 +276,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           if (!metadataLoadFailed) {
             try {
               const commentResult = await loadObjectMetadataFacet(objectMetadataRequest, "comment", () => api.getTableComment(props.connectionId!, hoverDatabase, hoverSchema, table.name, hoverScope.catalog));
-              if (commentResult.value) tableComment = commentResult.value;
+              tableComment = commentResult.value?.trim() || tableComment;
             } catch (error) {
               console.warn(`[DBX] Failed to load table comment for ${hoverDatabase}.${hoverSchema}.${table.name}:`, error);
             }
@@ -306,7 +306,7 @@ export function useQueryEditorHover(options: QueryEditorHoverOptions) {
           pos: range.from,
           end: range.to,
           create: () => {
-            const detail = sqlObjectHoverDetail(table);
+            const detail = [sqlObjectHoverDetail(table), tableComment].filter(Boolean).join("\n");
             const rows = metadataLoadFailed ? ["[DBX] Failed to load table structure — check connection"] : undefined;
             const ddl = sqlContent;
             const pin = options.pinTablePreview;

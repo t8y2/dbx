@@ -17,7 +17,7 @@ let vimClipboardConfigured = false;
 </script>
 
 <script setup lang="ts">
-import { useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
+import { sqlServerKeywordSpace, useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
 import { useQueryEditorPointer } from "./useQueryEditorPointer";
 import { useQueryEditorTableDrop } from "./useQueryEditorTableDrop";
 import { createQueryEditorHoverContent } from "./queryEditorHoverContent";
@@ -2577,7 +2577,9 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                   insertedText += inserted.toString();
                   removedText += update.startState.doc.sliceString(fromA, toA);
                 });
-                scheduleDeferredCompletionTrigger(update.view, insertedText, removedText);
+                // Recasing a keyword replaces the whole word, but the user only typed a space.
+                const recasedOnSpace = update.transactions.every((tr) => !tr.docChanged || tr.annotation(sqlServerKeywordSpace));
+                scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText);
               }
             }
             if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) {

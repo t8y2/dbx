@@ -6701,7 +6701,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
       }
 
       const result = await localBackupImport(localBackupPath.value, selection.includeSecrets ? localBackupSecretsPassphrase.value : undefined, selection.includeSecrets, selection);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -6734,7 +6734,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
     await runSnippetAction("download", async () => {
       const result = await snippetSyncDownload(currentSnippetConfig(), snippetPassphrase.value, selection.includeSecrets, selection.includeSecrets ? snippetSecretsPassphrase.value : undefined, selection);
       persistSnippetRemoteContentHash(result.summary.snippetId, result.summary.remoteContentHash);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -6767,7 +6767,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
     await runS3Action("download", async () => {
       const config = currentS3Config();
       const result = await s3SyncDownload(config, secretsPassphrase, selection.includeSecrets, selection);
-      if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+      await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
       await applySyncedDesktopSettings(result.desktopSettings);
       await connectionStore.initFromDisk();
       await savedSqlStore.reloadFromStorage();
@@ -6800,7 +6800,7 @@ async function confirmSyncSelection(selection: SyncSelection) {
   await runWebDavAction("download", async () => {
     const config = currentWebDavConfig();
     const result = await webdavSyncDownload(config, selection.includeSecrets ? webdavSecretsPassphrase.value || undefined : undefined, selection.includeSecrets, selection);
-    if (result.editorSettings && typeof result.editorSettings === "object") settingsStore.updateEditorSettings(result.editorSettings as any);
+    await settingsStore.applyRestoredEditorSettings(result.editorSettings, selection.editorSettings);
     await applySyncedDesktopSettings(result.desktopSettings);
     await connectionStore.initFromDisk();
     await savedSqlStore.reloadFromStorage();

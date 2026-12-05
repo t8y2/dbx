@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createI18n } from "vue-i18n";
+import { RESULT_GRID_MENU_LABEL_KEYS } from "@/lib/dataGrid/resultGridMenuCatalog";
 import az from "../locales/az";
 import en from "../locales/en";
 import es from "../locales/es";
@@ -46,6 +47,7 @@ const under = (namespace: string, keys: string[]) => keys.map((key) => `${namesp
 // leaks the raw key path, and a key missing from a locale silently shows
 // English.
 const FEATURE_MESSAGES: FeatureMessages[] = [
+  { feature: "result grid menu preferences", keys: [...under("menuCustomization", ["gridTitle", "gridDescription"]), ...Object.values(RESULT_GRID_MENU_LABEL_KEYS)] },
   { feature: "PolarDB edition guidance (#15659)", keys: ["connection.polarDbPostgresPickerHint"], locales: ["en", "zh-CN", "zh-TW"], translated: true },
   { feature: "query connection group path preview", keys: ["connection.groupPath"], translated: true },
   { feature: "SQL file includes", keys: under("sqlFile", ["resolveIncludes", "resolveIncludesHint"]), translated: true },

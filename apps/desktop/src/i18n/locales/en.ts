@@ -1,3 +1,4 @@
+import { menuCustomizationEn as menuCustomization } from "./menuCustomizationMessages";
 import { postgresSequenceEn as postgresSequence } from "./postgresSequence";
 import { tableCopyTaskEn as tableCopyTask } from "./tableCopyTask";
 import { tableColumnPasteEn as tableColumnPaste } from "./tableColumnPaste";
@@ -68,6 +69,7 @@ const consul = {
 };
 
 export default {
+  menuCustomization,
   postgresSequence,
   oracleTrigger: {
     errorPositionUnavailable: "Source opened. The error location could not be verified; check the reported line and column.",

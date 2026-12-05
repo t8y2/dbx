@@ -7,6 +7,7 @@ import i18n from "@/i18n";
 import type { DatabaseType, QueryResult } from "@/types/database";
 import type { DataGridTableMeta } from "@/lib/dataGrid/dataGridSql";
 import { DATA_GRID_DEFAULT_VISIBLE_COPY_EXTRACTORS, DATA_GRID_EXTRACTOR_PREVIEW_MAX_ROWS } from "@/lib/dataGrid/dataGridCopyExtractor";
+import { cellMenuPreferenceModel } from "@/lib/dataGrid/cellMenuPreferences";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 const mocks = vi.hoisted(() => ({
@@ -26,6 +27,8 @@ vi.mock("@/lib/backend/api", () => ({
   executeMulti: mocks.executeMulti,
   cancelQuery: mocks.cancelQuery,
   extractDataGridSelection: mocks.extractDataGridSelection,
+  loadEditorSettings: async () => null,
+  saveEditorSettings: async () => undefined,
 }));
 
 vi.mock("@/composables/useToast", () => ({
@@ -275,6 +278,180 @@ afterEach(() => {
 });
 
 describe("DataGrid context menu target lifecycle", () => {
+  it.each([
+    ["where-clause", "grid.copyExtractorWhereClause"],
+    ["smart", "grid.copyExtractorSmart"],
+  ] as const)("opens the submenu when the default %s cannot copy a nonrectangular selection", async (preference, label) => {
+    const result = {
+      ...hydratedResult(1, "first"),
+      rows: [
+        [1, "first"],
+        [2, "second"],
+      ],
+    };
+    const { host, settingsStore } = mountGrid(result);
+    settingsStore.updateEditorSettings({ dataGridCopyExtractor: preference });
+    await settle();
+    const first = host.querySelector<HTMLElement>('[data-row-index="0"] [data-visible-col-index="0"]')!;
+    const second = host.querySelector<HTMLElement>('[data-row-index="1"] [data-visible-col-index="1"]')!;
+    for (const cell of [first, second]) {
+      const ctrlKey = cell === second;
+      cell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ctrlKey }));
+      window.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, button: 0, ctrlKey }));
+      await settle();
+    }
+    openContextMenu(second);
+    await settle();
+    contextMenuButton("Copy").click();
+    await settle();
+    expect(contextMenuButton(i18n.global.t(label)).disabled).toBe(true);
+    expect(contextMenuButton(i18n.global.t("grid.copyExtractorSqlSelect")).disabled).toBe(false);
+    expect(contextMenuButton(i18n.global.t("grid.copyExtractorConfigure")).disabled).toBe(false);
+    expect(mocks.copyToClipboard).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["raw", "append"],
+    ["raw", "replace"],
+    ["csv", "append"],
+    ["csv", "replace"],
+  ] as const)("keeps pending %s copy bound to its original selection during a result %s", async (extractor, change) => {
+    const original = hydratedResult(1, "first");
+    const { host, settingsStore, replaceResult } = mountGrid(original);
+    settingsStore.updateEditorSettings({ dataGridCopyExtractor: "smart" });
+    const extraction = deferred<{ text: string; rowCount: number; columnCount: number }>();
+    mocks.extractDataGridSelection.mockReturnValueOnce(extraction.promise);
+    mocks.copyToClipboard.mockResolvedValueOnce(true);
+    await settle();
+    columnHeader(host, 1).click();
+    openContextMenu(gridCell(host));
+    await settle();
+    if (extractor === "csv") {
+      contextMenuButton("Copy").dispatchEvent(new MouseEvent("mouseenter", { bubbles: true }));
+      await settle();
+      contextMenuButton("CSV").click();
+    } else {
+      contextMenuButton("Copy").click();
+    }
+    await vi.waitFor(() => expect(mocks.extractDataGridSelection).toHaveBeenCalledWith(expect.objectContaining({ extractor, rows: [["first"]] })));
+    const rows = change === "append" ? [...original.rows, [2, "second"]] : [[2, "replacement"]];
+    replaceResult({ ...original, rows, appended_from_row_count: original.rows.length });
+    await settle();
+    extraction.resolve({ text: "first", rowCount: 1, columnCount: 1 });
+    await settle();
+    if (change === "append") await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledWith("first"));
+    else expect(mocks.copyToClipboard).not.toHaveBeenCalled();
+  });
+
+  it("keeps the original row menu usable when a new row is appended", async () => {
+    const original = hydratedResult(1, "first");
+    const { host, settingsStore, replaceResult } = mountGrid(original);
+    settingsStore.updateEditorSettings({ dataGridCopyExtractor: "json" });
+    mocks.extractDataGridSelection.mockResolvedValueOnce({ text: '[{"id":1,"payload":"first"}]' });
+    mocks.copyToClipboard.mockResolvedValueOnce(true);
+    await settle();
+    openContextMenu(rowNumber(host));
+    await settle();
+    replaceResult({ ...original, rows: [...original.rows, [2, "second"]], appended_from_row_count: original.rows.length });
+    await settle();
+    expect(rowNumber(host, 1)).toBeDefined();
+    contextMenuButton("Copy").click();
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledWith('[{"id":1,"payload":"first"}]'));
+    expect(mocks.extractDataGridSelection).toHaveBeenCalledWith(expect.objectContaining({ extractor: "json", rows: [[1, "first"]] }));
+  });
+
+  it.each(["submenu", "confirmation"])("dismisses the old deletion %s when a new record takes its row index", async (stage) => {
+    const { host, replaceResult, settingsStore } = mountGrid(hydratedResult(1, "original"));
+    settingsStore.updateEditorSettings({ confirmDangerousSqlExecution: true });
+    await settle();
+    openContextMenu(rowNumber(host));
+    await settle();
+    contextMenuButton(i18n.global.t("common.delete")).click();
+    await settle();
+    const deleteRow = contextMenuButton(i18n.global.t("grid.deleteRow"));
+    if (stage === "confirmation") {
+      deleteRow.click();
+      await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+    }
+    replaceResult(hydratedResult(9, "replacement"));
+    await vi.waitFor(() => {
+      expect(gridCell(host).textContent).toContain("replacement");
+      expect(document.querySelector('[role="dialog"], [data-dbx-context-menu]')).toBeNull();
+    });
+  });
+
+  it("copies the targeted value in the saved format when the Copy parent is clicked", async () => {
+    const { host, settingsStore } = mountGrid(hydratedResult(1, "value"));
+    settingsStore.updateEditorSettings({ dataGridCopyExtractor: "json" });
+    mocks.extractDataGridSelection.mockResolvedValueOnce({ text: '[{"payload":"value"}]', mimeType: "application/json", fileExtension: "json", rowCount: 1, columnCount: 1 });
+    mocks.copyToClipboard.mockResolvedValueOnce(true);
+    await settle();
+    openContextMenu(gridCell(host));
+    await settle();
+    contextMenuButton("Copy").click();
+    await vi.waitFor(() => expect(mocks.copyToClipboard).toHaveBeenCalledWith('[{"payload":"value"}]'));
+    expect(mocks.extractDataGridSelection).toHaveBeenCalledWith(expect.objectContaining({ extractor: "json", rows: [["value"]] }));
+  });
+
+  it.each(["table-data", "results"])("applies the grid layout to %s cells, columns and rows", async (context) => {
+    const result = hydratedResult(1, "value");
+    const { host, settingsStore } = mountGrid(result, undefined, "mysql", undefined, undefined, context === "results" ? async () => result : undefined);
+    settingsStore.updateEditorSettings({
+      cellMenuPreferences: { placements: { copy: "hidden", copyName: "hidden", export: "group" }, order: ["refresh", "columnDetails"] },
+    });
+    await settle();
+    const row = rowNumber(host);
+    for (const target of [gridCell(host), columnHeader(host, 1), row]) {
+      openContextMenu(target);
+      await settle();
+      const labels = contextMenuLabels();
+      expect(labels[0]).toEqual(expect.stringContaining(i18n.global.t("grid.refresh")));
+      if (target !== row) expect(labels[1]).toBe(i18n.global.t("grid.openColumnDetailsDialog"));
+      expect(labels).not.toContain("Copy");
+      expect(labels).not.toContain("Copy Column Name");
+      expect(labels.at(-1)).toBe(i18n.global.t("menuCustomization.customize"));
+      contextMenuButton(i18n.global.t("common.more")).click();
+      await settle();
+      expect(contextMenuLabels().some((label) => label?.startsWith(`${i18n.global.t("grid.export")} · `))).toBe(true);
+      document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+      await settle();
+    }
+  });
+
+  it("offers a reset from the real menu after all configurable grid commands are hidden", async () => {
+    const { host, settingsStore } = mountGrid(hydratedResult(1, "value"));
+    settingsStore.updateEditorSettings({ cellMenuPreferences: { placements: Object.fromEntries(cellMenuPreferenceModel.ids.map((id) => [id, "hidden"])), order: [] } });
+    await settle();
+    openContextMenu(gridCell(host));
+    await settle();
+    expect(contextMenuLabels()).toEqual([i18n.global.t("menuCustomization.customize")]);
+    contextMenuButton(i18n.global.t("menuCustomization.customize")).click();
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).not.toBeNull());
+    function dialogButton(label: string) {
+      return [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find((button) => button.textContent?.trim() === label)!;
+    }
+    dialogButton(i18n.global.t("sidebarMenu.reset")).click();
+    dialogButton(i18n.global.t("common.save")).click();
+    await vi.waitFor(() => expect(settingsStore.editorSettings.cellMenuPreferences.placements).toEqual({}));
+    await vi.waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    openContextMenu(gridCell(host));
+    await settle();
+    expect(contextMenuLabels()).toContain("Copy");
+  });
+
+  it("opens the delete submenu on a parent click so the targeted row action needs a separate choice", async () => {
+    const { host } = mountGrid(hydratedResult(1, "value"));
+    await settle();
+    openContextMenu(rowNumber(host));
+    await settle();
+    const deleteRow = i18n.global.t("grid.deleteRow");
+    expect(contextMenuLabels()).not.toContain(deleteRow);
+    contextMenuButton(i18n.global.t("common.delete")).click();
+    await settle();
+    expect(contextMenuLabels()).toContain(deleteRow);
+    expect(host.querySelector('[data-row-index="0"]')).not.toBeNull();
+  });
+
   it("offers original text for a single column spanning multiple rows", async () => {
     const lines = ["CREATE view v_Test as", "\tselect 'quoted' as value", '-- "keep quotes"'];
     mocks.extractDataGridSelection.mockResolvedValueOnce({ text: lines.join("\n"), mimeType: "text/plain", fileExtension: "txt", rowCount: 3, columnCount: 1 });

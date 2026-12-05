@@ -256,6 +256,7 @@ import {
   type ObjectBrowserSortDirection,
   type ObjectBrowserSortKey,
 } from "@/lib/table/objectBrowserRows";
+import { objectBrowserRowTreeNodeType } from "@/lib/table/objectBrowserRows";
 import { isSourceOnlyObjectBrowserRow, resolveRowClickAction, shouldDeferSingleClick, singleClickRowAction, type ObjectBrowserRowAction } from "@/lib/table/objectBrowserRowAction";
 import { computeNearestVirtualScrollTop, resolveObjectBrowserArrowIndex } from "@/lib/table/objectBrowserArrowNavigation";
 import { objectBrowserTableSelectionAnchor, objectBrowserTableSelectionRange } from "@/lib/table/objectBrowserSelection";
@@ -6929,20 +6930,23 @@ function getProcFuncMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
           },
         ]
       : []),
-    ...(item.type === "PROCEDURE" ? [{ label: t("contextMenu.executeProcedure"), action: () => openProcedureExecution(item), icon: Play }] : []),
-    ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
+    ...(item.type === "PROCEDURE" ? [{ sidebarActionId: "contextMenu.executeProcedure", label: t("contextMenu.executeProcedure"), action: () => openProcedureExecution(item), icon: Play }] : []),
+    ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name })
+      ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }]
+      : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
-    ...(canRename(item) ? [{ label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
+    ...(canRename(item) ? [{ sidebarActionId: "contextMenu.renameObject", label: t("contextMenu.renameObject"), action: () => requestRename(item), icon: Pencil }] : []),
     { label: "", separator: true },
     {
+      sidebarActionId: item.type === "PROCEDURE" ? "contextMenu.dropProcedure" : "contextMenu.dropFunction",
       label: item.type === "PROCEDURE" ? t("contextMenu.dropProcedure") : t("contextMenu.dropFunction"),
       action: () => requestDrop(item),
       icon: Trash2,
       variant: "destructive" as const,
     },
     { label: "", separator: true },
-    { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
+    { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
   ];
 }
 
@@ -6955,37 +6959,37 @@ function getTriggerMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
     { label: "", separator: true },
-    ...(enabled !== true ? [{ label: t("contextMenu.enableTrigger"), action: () => runBrowserTriggerAction(item, "enable"), icon: Play, disabled: browserTriggerBusy.value }] : []),
-    ...(enabled !== false ? [{ label: t("contextMenu.disableTrigger"), action: () => runBrowserTriggerAction(item, "disable"), icon: CircleX, disabled: browserTriggerBusy.value }] : []),
-    ...(!oracleCompileUnsupportedReason(databaseType, "TRIGGER", { triggerProfile: metadata }) ? [{ label: t("contextMenu.compileObject"), action: () => runBrowserTriggerAction(item, "compile"), icon: Wrench, disabled: browserTriggerBusy.value }] : []),
+    ...(enabled !== true ? [{ sidebarActionId: "contextMenu.enableTrigger", label: t("contextMenu.enableTrigger"), action: () => runBrowserTriggerAction(item, "enable"), icon: Play, disabled: browserTriggerBusy.value }] : []),
+    ...(enabled !== false ? [{ sidebarActionId: "contextMenu.disableTrigger", label: t("contextMenu.disableTrigger"), action: () => runBrowserTriggerAction(item, "disable"), icon: CircleX, disabled: browserTriggerBusy.value }] : []),
+    ...(!oracleCompileUnsupportedReason(databaseType, "TRIGGER", { triggerProfile: metadata }) ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => runBrowserTriggerAction(item, "compile"), icon: Wrench, disabled: browserTriggerBusy.value }] : []),
     { label: "", separator: true },
-    { label: t("contextMenu.dropTrigger"), action: () => requestDrop(item), icon: Trash2, variant: "destructive" as const, disabled: browserTriggerBusy.value },
+    { sidebarActionId: "contextMenu.dropTrigger", label: t("contextMenu.dropTrigger"), action: () => requestDrop(item), icon: Trash2, variant: "destructive" as const, disabled: browserTriggerBusy.value },
     { label: "", separator: true },
-    { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
+    { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
   ];
 }
 
 function getEventMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   return [
-    { label: t("contextMenu.editObject"), action: () => openEventEditor(item), icon: PencilLine },
-    { label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
+    { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openEventEditor(item), icon: PencilLine },
+    { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
     { label: "", separator: true },
-    { label: t("contextMenu.dropObject"), action: () => requestDrop(item), icon: Trash2, variant: "destructive" as const },
+    { sidebarActionId: "contextMenu.dropObject", label: t("contextMenu.dropObject"), action: () => requestDrop(item), icon: Trash2, variant: "destructive" as const },
     { label: "", separator: true },
-    { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
+    { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
   ];
 }
 
 function getPackageMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   const sequenceTarget = postgresSequenceTargetForRow(item);
   return [
-    ...(props.connection.db_type === "postgres" && item.type === "SEQUENCE" ? [{ label: t("postgresSequence.title"), action: () => openPostgresSequence(sequenceTarget), icon: PencilLine, disabled: !sequenceTarget }] : []),
+    ...(props.connection.db_type === "postgres" && item.type === "SEQUENCE" ? [{ sidebarActionId: "postgresSequence.title", label: t("postgresSequence.title"), action: () => openPostgresSequence(sequenceTarget), icon: PencilLine, disabled: !sequenceTarget }] : []),
     ...((effectiveDatabaseType.value === "oracle" || effectiveDatabaseType.value === "oceanbase-oracle") && (item.type === "PACKAGE" || item.type === "PACKAGE_BODY") ? [{ label: t("objects.packageSaveAsTitle"), action: () => requestPackageSaveAs(item), icon: CopyPlus }] : []),
     ...(effectiveDatabaseType.value === "xugu" && buildXuguCompileSql({ objectType: item.type, schema: item.schema || selectedSchema.value, name: item.name }) ? [{ label: t("contextMenu.compileObject"), action: () => compileXuguObject(item), icon: Wrench }] : []),
     { sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSource(item), icon: PencilLine },
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
     { label: "", separator: true },
-    { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
+    { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
   ];
 }
 
@@ -6995,23 +6999,23 @@ function getTypeMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
   // Oracle-family types expose source alongside read-only TYPE details; Xugu
   // keeps its source entry for TYPE/TYPE_BODY rows.
   if (supportsTypeObjectSource(effectiveDatabaseType.value)) {
-    items.push({ label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 });
+    items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 });
   }
   if (supportsOracleFamilyTypeManagement(effectiveDatabaseType.value)) {
-    items.push({ label: t("contextMenu.editObject"), action: () => openSourceTab(item), icon: PencilLine });
-    items.push({ label: t("contextMenu.dropObject"), action: () => requestDrop(item), icon: Trash2, variant: "destructive" });
+    items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openSourceTab(item), icon: PencilLine });
+    items.push({ sidebarActionId: "contextMenu.dropObject", label: t("contextMenu.dropObject"), action: () => requestDrop(item), icon: Trash2, variant: "destructive" });
   }
   if (capabilities.details && item.type === "TYPE") {
-    items.push({ label: t("contextMenu.viewDetails"), action: () => void openTypeInfo(item), icon: Info });
+    items.push({ sidebarActionId: "contextMenu.viewDetails", label: t("contextMenu.viewDetails"), action: () => void openTypeInfo(item), icon: Info });
     if (capabilities.ddl) {
-      items.push({ label: t("contextMenu.viewDdl"), action: () => openTypeDdl(item), icon: FileCode });
+      items.push({ sidebarActionId: "contextMenu.viewDdl", label: t("contextMenu.viewDdl"), action: () => openTypeDdl(item), icon: FileCode });
     }
   }
   // Only separate when an action precedes copy-name.
   if (items.length > 0) {
     items.push({ label: "", separator: true });
   }
-  items.push({ label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy });
+  items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy });
   return items;
 }
 
@@ -7021,15 +7025,16 @@ function getObjectBrowserActionMenuItems(item: ObjectBrowserRow): ContextMenuIte
     const writable = supportsSchemaIndexes.value && schemaIndexIsSameOwner(target) && !connectionIsEffectivelyReadOnly(props.connection);
     const multiple = selectedTableCount.value > 1 && selectedTableIds.value.has(item.id);
     return [
-      ...(target ? [{ label: t("contextMenu.viewDetails"), action: () => void openTableInfo(item, "indexes"), icon: Info }] : [{ label: t("schemaIndex.parentUnavailable"), disabled: true }]),
+      ...(target ? [{ sidebarActionId: "contextMenu.viewDetails", label: t("contextMenu.viewDetails"), action: () => void openTableInfo(item, "indexes"), icon: Info }] : [{ sidebarActionId: "schemaIndex.parentUnavailable", label: t("schemaIndex.parentUnavailable"), disabled: true }]),
       ...(writable
         ? [
-            { label: t("contextMenu.editStructure"), action: () => openSchemaIndexEditor(item), icon: PencilRuler },
-            { label: t(multiple ? "schemaIndex.editIndividually" : "contextMenu.dropIndex"), action: () => (multiple ? toast(t("schemaIndex.editIndividually"), 4000) : openSchemaIndexEditor(item, "delete")), icon: Trash2, variant: "destructive" as const },
+            { sidebarActionId: "contextMenu.editStructure", label: t("contextMenu.editStructure"), action: () => openSchemaIndexEditor(item), icon: PencilRuler },
+            { sidebarActionId: "contextMenu.dropIndex", label: t(multiple ? "schemaIndex.editIndividually" : "contextMenu.dropIndex"), action: () => (multiple ? toast(t("schemaIndex.editIndividually"), 4000) : openSchemaIndexEditor(item, "delete")), icon: Trash2, variant: "destructive" as const },
           ]
         : []),
-      { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
+      { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
       {
+        sidebarActionId: "grid.refresh",
         label: t("grid.refresh"),
         action: () => {
           refresh();
@@ -7040,9 +7045,9 @@ function getObjectBrowserActionMenuItems(item: ObjectBrowserRow): ContextMenuIte
   }
   if (isMongodb.value) {
     return [
-      { label: t("contextMenu.viewData"), action: () => openViewData(item), icon: Table2 },
+      { sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: () => openViewData(item), icon: Table2 },
       { label: "", separator: true },
-      { label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
+      { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: () => copyName(item), icon: Copy },
     ];
   }
   if (item.type === "TABLE") return getTableMenuItems(item);
@@ -7081,7 +7086,8 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       }),
     );
   }
-  return item.type === "TABLE" || item.type === "VIEW" || item.type === "MATERIALIZED_VIEW" ? presentMenu(items, item.type === "TABLE" ? "table" : "view") : items;
+  const targetType = objectBrowserRowTreeNodeType(item.type);
+  return presentMenu(items, targetType === "table" && item.type !== "TABLE" ? "object-browser" : targetType);
 }
 </script>
 
@@ -7137,7 +7143,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     "
   />
   <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @focusin="onObjectTableFocus" @keydown="onObjectBrowserKeydown">
-    <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
+    <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" v-bind="sidebarMenuPreferences" />
     <div v-if="!isEventEditor" ref="toolbarRef" data-toolbar-row class="flex h-10 shrink-0 items-center gap-2 overflow-hidden border-b px-3">
       <Button v-if="effectiveDatabaseType === 'firebird'" variant="outline" size="sm" @click="firebirdManagerOpen = true">{{ t("tree.firebirdObjectManager") }}</Button>
       <Button v-if="canCreateSchemaIndex" data-create-schema-index variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" @click="createSchemaIndex"> <CopyPlus class="h-3.5 w-3.5" />{{ t("structureEditor.addIndex") }} </Button>

@@ -6,6 +6,7 @@ import { isAiPromptImeCompositionEvent } from "@/lib/ai/aiPromptKeyboard";
 import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 
 import { useUpdateBlocker } from "@/lib/app/updatePreparation";
+import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import { useResultViewUpdateTiming } from "@/composables/useResultViewUpdateTiming";
 import { computed, nextTick, onMounted, onUnmounted, onActivated, onDeactivated, ref, shallowRef, toRaw, useSlots, watch, defineAsyncComponent, type Component, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
@@ -2452,6 +2453,20 @@ function focusSearch(target: Element | null = null): boolean {
 function closeSearch() {
   replaceOpen.value = false;
   dataGridSearch.close();
+}
+
+const sqlSearchPeer = useQuerySearchScope(
+  "results",
+  () => (props.context === "results" ? props.tabId : undefined),
+  (text) => {
+    if (!focusSearch()) return false;
+    searchText.value = text;
+    return true;
+  },
+);
+
+function switchSearchToSql() {
+  if (sqlSearchPeer.value?.(searchText.value)) closeSearch();
 }
 
 function handleGridFindShortcut(event: KeyboardEvent): boolean {
@@ -17009,6 +17024,7 @@ useUpdateBlocker(() => (hasPendingChanges.value || hasPendingDataEditorDraft.val
               @navigate="navigateMatch"
               @replace-current="replaceGridMatches(true)"
               @replace-all="replaceGridMatches()"
+              :switch-to-sql="sqlSearchPeer ? switchSearchToSql : undefined"
               @close="closeSearch"
               @accept-suggestion="
                 suggestionIndex = $event;

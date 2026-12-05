@@ -49,6 +49,7 @@ import { useQueryEditorTextActions } from "./useQueryEditorTextActions";
 import { useQueryEditorIntentions } from "./useQueryEditorIntentions";
 import QueryEditorIntentionPopup from "./QueryEditorIntentionPopup.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
+import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import EditorGotoLinePanel from "./EditorGotoLinePanel.vue";
 import SqlExecutionTargetPicker from "./SqlExecutionTargetPicker.vue";
 import DelimitedListDialog from "./DelimitedListDialog.vue";
@@ -321,6 +322,11 @@ const { pickerVisible, pickerCandidates, pickerActiveIndex, pickerAnchor, captur
   });
 
 const searchPanelRef = ref<InstanceType<typeof EditorSearchPanel>>();
+const resultSearchPeer = useQuerySearchScope(
+  "sql",
+  () => props.tabId,
+  (text) => searchPanelRef.value?.openSearch(text) ?? false,
+);
 const gotoLinePanelRef = ref<InstanceType<typeof EditorGotoLinePanel>>();
 const { intentionPopup, closeIntentionPopup, executeIntentionAction, handleSqlIntentionActions } = useQueryEditorIntentions({ props, view, sqlBehaviorDialect, focusEditor });
 
@@ -3466,7 +3472,7 @@ defineExpose({
     @gesturechange="onEditorGestureChange"
     @gestureend="onEditorGestureEnd"
   >
-    <EditorSearchPanel ref="searchPanelRef" :view="view" docked @open="gotoLinePanelRef?.closeGotoLine()" />
+    <EditorSearchPanel ref="searchPanelRef" :view="view" :switch-to-results="resultSearchPeer" docked @open="gotoLinePanelRef?.closeGotoLine()" />
     <div class="relative min-h-0 w-full flex-1 overflow-hidden">
       <QueryEditorContextMenu :get-state="getContextMenuState" :actions="contextMenuActions" @close="contextMenuOpen = false" v-slot="{ onContextMenu }">
         <div

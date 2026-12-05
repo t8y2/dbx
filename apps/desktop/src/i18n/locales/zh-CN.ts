@@ -2823,6 +2823,8 @@ export default withEnglishFallback({
       empty: "请输入行号",
     },
     search: {
+      switchToSql: "在 SQL 中查找",
+      switchToResults: "在结果中查找",
       find: "查找",
       replace: "替换",
       replaceAll: "全部替换",

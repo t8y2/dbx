@@ -10408,7 +10408,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "Inclure le schéma dans les noms de table copiés",
     sidebarCopyTableNameIncludeSchemaDescription: "Si activé, les noms de table copiés ou glissés utilisent la forme qualifiée par le schéma, selon les règles de citation des identifiants de la connexion active.",
     sidebarTablePageSize: "Taille de page de la barre latérale",
-    sidebarTablePageSizeDescription: "Nombre maximal de tables/objets chargés par page dans l’arborescence de la barre latérale. Augmentez-le si vous avez beaucoup de tables et souhaitez moins de pages.",
+    sidebarTablePageSizeDescription: "Nombre maximal de bases de données/tables/objets chargés par page dans l’arborescence de la barre latérale. Augmentez-le si vous avez beaucoup de tables et souhaitez moins de pages.",
     sidebarTableSearchEnabled: "Activer la recherche de tables dans les bases de données",
     sidebarTableSearchEnabledDescription: "Afficher un champ de recherche de tables local sous les bases de données, schémas ou groupes de tables développés, afin que chaque portée puisse filtrer ses tables indépendamment.",
     sidebarSearchOpenedDatabasesOnly: "Rechercher uniquement dans les bases de données ouvertes",

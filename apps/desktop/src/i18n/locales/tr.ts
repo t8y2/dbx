@@ -8251,7 +8251,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "Kopyalanan tablo adlarına şemayı dâhil et",
     sidebarCopyTableNameIncludeSchemaDescription: "Etkinleştirildiğinde kopyalanan veya sürüklenen tablo adları, etkin bağlantının tanımlayıcı tırnak kurallarıyla şema nitelikli biçimde kullanılır.",
     sidebarTablePageSize: "Kenar çubuğu sayfa boyutu",
-    sidebarTablePageSizeDescription: "Kenar çubuğu ağacında sayfa başına yüklenen en fazla tablo/nesne sayısı. Çok tablonuz varsa ve daha az sayfa istiyorsanız artırın.",
+    sidebarTablePageSizeDescription: "Kenar çubuğu ağacında sayfa başına yüklenen en fazla veritabanı/tablo/nesne sayısı. Çok tablonuz varsa ve daha az sayfa istiyorsanız artırın.",
     sidebarTableSearchEnabled: "Veritabanı içinde tablo aramasını etkinleştir",
     sidebarTableSearchEnabledDescription: "Her kapsamın tabloları bağımsız filtreleyebilmesi için genişletilmiş veritabanları, şemalar veya tablo grupları altında yerel bir tablo arama kutusu göster.",
     sidebarObjectInfoMode: "Kenar çubuğu ek bilgisi",

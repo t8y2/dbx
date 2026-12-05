@@ -9968,7 +9968,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "복사한 테이블 이름에 스키마 포함",
     sidebarCopyTableNameIncludeSchemaDescription: "활성화하면 복사하거나 끌어다 놓은 테이블 이름이 활성 연결의 식별자 따옴표 규칙을 사용하는 스키마.테이블 형식이 됩니다.",
     sidebarTablePageSize: "사이드바 페이지 크기",
-    sidebarTablePageSizeDescription: "사이드바 트리에서 페이지당 로드되는 최대 테이블/객체 수입니다. 테이블이 많고 페이지를 줄이려면 늘리세요.",
+    sidebarTablePageSizeDescription: "사이드바 트리에서 페이지당 로드되는 최대 데이터베이스/테이블/객체 수입니다. 테이블이 많고 페이지를 줄이려면 늘리세요.",
     sidebarTableSearchEnabled: "데이터베이스 내 테이블 검색 활성화",
     sidebarTableSearchEnabledDescription: "확장된 데이터베이스, 스키마 또는 테이블 그룹 아래에 로컬 테이블 검색 상자를 표시하여 각 범위가 독립적으로 테이블을 필터링할 수 있게 합니다.",
     sidebarObjectInfoMode: "사이드바 추가 정보",

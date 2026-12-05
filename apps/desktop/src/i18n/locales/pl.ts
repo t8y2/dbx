@@ -9532,7 +9532,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "Dołączaj schemat w kopiowanych nazwach tabel",
     sidebarCopyTableNameIncludeSchemaDescription: "Gdy włączone, kopiowane lub przeciągane nazwy tabel używają formy kwalifikowanej schematem z zachowaniem reguł cudzysłowów aktywnego połączenia.",
     sidebarTablePageSize: "Rozmiar strony na pasku bocznym",
-    sidebarTablePageSizeDescription: "Maksymalna liczba tabel/obiektów ładowana na stronę w drzewie paska bocznego. Zwiększ, jeśli masz wiele tabel i wolisz mniej stron.",
+    sidebarTablePageSizeDescription: "Maksymalna liczba baz danych/tabel/obiektów ładowana na stronę w drzewie paska bocznego. Zwiększ, jeśli masz wiele tabel i wolisz mniej stron.",
     sidebarTableSearchEnabled: "Włącz wyszukiwanie tabel w bazach danych",
     sidebarTableSearchEnabledDescription: "Wyświetlaj lokalne pole wyszukiwania tabel pod rozwiniętymi bazami danych, schematami lub grupami, aby każdy zakres mógł filtrować niezależnie.",
     sidebarSearchOpenedDatabasesOnly: "Szukaj tylko w otwartych bazach danych",

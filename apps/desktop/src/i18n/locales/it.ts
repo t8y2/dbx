@@ -9832,7 +9832,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "Includi lo schema nei nomi di tabella copiati",
     sidebarCopyTableNameIncludeSchemaDescription: "Se attivato, i nomi copiati o trascinati usano la forma schema.tabella con le regole di quoting dell'identificatore della connessione attiva.",
     sidebarTablePageSize: "Dimensione pagina barra laterale",
-    sidebarTablePageSizeDescription: "Numero massimo di tabelle/oggetti caricati per pagina nell'albero laterale. Aumentalo se hai molte tabelle per ridurre le pagine.",
+    sidebarTablePageSizeDescription: "Numero massimo di database/tabelle/oggetti caricati per pagina nell'albero laterale. Aumentalo se hai molte tabelle per ridurre le pagine.",
     sidebarTableSearchEnabled: "Abilita ricerca tabelle nel database",
     sidebarTableSearchEnabledDescription: "Mostra una casella di ricerca locale sotto database, schema o gruppi di tabelle espansi per filtrare le tabelle separatamente.",
     sidebarObjectInfoMode: "Informazioni aggiuntive laterali",

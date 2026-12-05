@@ -636,6 +636,16 @@ const qualifiedGlobalSearch = computed(() => {
   return splitQualifiedTableQuery(deferredSearchQuery.value);
 });
 
+// Paged database lists (huge ProxySQL schema counts) keep most databases out of
+// the tree; mount the ones this search matches so the filter below can show
+// them. In `schema.table` the first segment names the MySQL database.
+const databaseSearchQuery = computed(() => {
+  const qualified = qualifiedGlobalSearch.value;
+  if (searchableNodeTypes.value && !searchableNodeTypes.value.has("database")) return "";
+  return qualified ? (qualified.database ?? qualified.schema) : deferredSearchQuery.value;
+});
+watch([databaseSearchQuery, regexMode, searchMatchMode], ([query, regex, matchMode]) => void store.revealSidebarDatabaseSearchMatches(query, { regexMode: regex, matchMode }));
+
 // The query only gates whether an index build happens (filtering is client-side
 // and the cache key is query-independent), so pass the bare object name and let
 // the schema qualifier narrow the results here.
@@ -2250,6 +2260,8 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
     return;
   }
 
+  // A huge database list mounts one page; bring the target database into view first.
+  if (!targetCatalog && !findDatabaseNode(store.treeNodes, connId, target.database, undefined, false)) await store.revealPagedDatabase(connId, target.database);
   const dbNode = findDatabaseNode(store.treeNodes, connId, target.database, targetCatalog, usesExactCatalogScope);
   if (!dbNode) return;
   if (targetCatalog) {

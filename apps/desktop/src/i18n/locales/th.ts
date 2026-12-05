@@ -11805,7 +11805,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "รวม Schema ในชื่อตารางที่คัดลอก",
     sidebarCopyTableNameIncludeSchemaDescription: "เมื่อเปิดใช้ ชื่อตารางที่คัดลอกหรือลากจะใช้รูปแบบที่ระบุ Schema พร้อมกฎการใส่เครื่องหมายของการเชื่อมต่อที่ใช้งาน",
     sidebarTablePageSize: "ขนาดหน้า Sidebar",
-    sidebarTablePageSizeDescription: "จำนวนตาราง/ออบเจ็กต์สูงสุดที่โหลดต่อหน้าในต้นไม้ Sidebar เพิ่มค่าเมื่อมีตารางมากและต้องการลดจำนวนหน้า",
+    sidebarTablePageSizeDescription: "จำนวนฐานข้อมูล/ตาราง/ออบเจ็กต์สูงสุดที่โหลดต่อหน้าในต้นไม้ Sidebar เพิ่มค่าเมื่อมีตารางมากและต้องการลดจำนวนหน้า",
     sidebarTableSearchEnabled: "เปิดใช้การค้นหาตารางภายในฐานข้อมูล",
     sidebarTableSearchEnabledDescription: "แสดงช่องค้นหาตารางเฉพาะที่ใต้ฐานข้อมูล Schema หรือกลุ่มตารางที่ขยาย เพื่อให้แต่ละขอบเขตกรองตารางได้อิสระ",
     sidebarSearchOpenedDatabasesOnly: "ค้นหาเฉพาะฐานข้อมูลที่เปิด",

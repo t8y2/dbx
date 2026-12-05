@@ -10213,7 +10213,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "コピーするテーブル名にスキーマを含める",
     sidebarCopyTableNameIncludeSchemaDescription: "有効にすると、コピーまたはドラッグしたテーブル名は、アクティブな接続の識別子クォート規則に従った schema.table 形式になります。",
     sidebarTablePageSize: "サイドバーのページサイズ",
-    sidebarTablePageSizeDescription: "サイドバーツリーで1ページあたりに読み込むテーブル/オブジェクトの最大数です。テーブルが多い場合は増やすとページ切り替えが減ります。",
+    sidebarTablePageSizeDescription: "サイドバーツリーで1ページあたりに読み込むデータベース/テーブル/オブジェクトの最大数です。テーブルが多い場合は増やすとページ切り替えが減ります。",
     sidebarTableSearchEnabled: "データベース内のテーブル検索を有効化",
     sidebarTableSearchEnabledDescription: "展開済みのデータベース、schema、またはテーブルグループの下にローカル検索ボックスを表示し、スコープごとにテーブルを絞り込みます。",
     sidebarObjectInfoMode: "サイドバーの補足情報",

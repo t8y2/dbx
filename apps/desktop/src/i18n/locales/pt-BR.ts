@@ -7966,6 +7966,15 @@ export default withEnglishFallback({
     downloadValueSuccess: "Valor Redis baixado",
     downloadValueJson: "Baixar como JSON",
     downloadValueNotJson: "Este valor não contém um objeto ou array JSON válido",
+    export: {
+      button: "Baixar esta chave",
+      title: "Baixar chave",
+      apply: "Baixar",
+      format: "Formato",
+      formatJson: "JSON (estruturado)",
+      formatCsv: "CSV (tabela plana)",
+      success: "Salvo",
+    },
   },
   mongo: {
     documents: "{count} documentos",

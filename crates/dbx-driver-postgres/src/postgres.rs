@@ -7679,6 +7679,7 @@ async fn postgres_proc_has_prosp(client: &deadpool_postgres::Client) -> Result<b
     Ok(pg_row_try_bool(&row, 0).unwrap_or(false))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn list_objects_rows(
     client: &deadpool_postgres::Client,
     schema: &str,

@@ -3237,6 +3237,7 @@ async fn get_export_table_ddl_isolated(
     schema: String,
     table: String,
     client_session_id: String,
+    separately_exported_or_excluded_tables: Option<Arc<[String]>>,
 ) -> Result<String, String> {
     let task = tokio::spawn(async move {
         crate::schema::get_table_relation_export_ddl_core_for_session(
@@ -3245,8 +3246,8 @@ async fn get_export_table_ddl_isolated(
             &database,
             &schema,
             &table,
-            None,
             Some(&client_session_id),
+            separately_exported_or_excluded_tables.as_deref(),
         )
         .await
     });
@@ -5743,6 +5744,10 @@ async fn export_database_sql_core_inner_with_phases(
         Err(_) => None,
     };
     let metadata_prefetch_capacity = metadata_prefetch_pool_capacity(metadata_prefetch_pool.as_ref());
+    let separately_exported_or_excluded_tables: Option<Arc<[String]>> = (db_type == DatabaseType::Postgres
+        && request.include_structure
+        && !exports_whole_schema(request))
+    .then(|| tables.iter().map(|table| table.name.clone()).chain(request.excluded_tables.iter().cloned()).collect());
     let concurrent_prefetch_is_safe =
         metadata_prefetch_capacity > 1 && concurrent_metadata_prefetch_allowed(metadata_prefetch_pool.as_ref());
     if concurrent_prefetch_is_safe
@@ -5755,6 +5760,7 @@ async fn export_database_sql_core_inner_with_phases(
             tables.iter().enumerate().map(|(index, table_info)| (index, table_info.name.clone())).collect();
         let mut prefetch_stream = futures::stream::iter(prefetch_targets.into_iter().map(|(index, table_name)| {
             let client_session_id = client_session_id.clone();
+            let separately_exported_or_excluded_tables = separately_exported_or_excluded_tables.clone();
             Box::pin(async move {
                 if is_export_cancelled_now(&request.export_id) {
                     return (index, PrefetchedTableMetadata { ddl: None, columns: None });
@@ -5770,6 +5776,7 @@ async fn export_database_sql_core_inner_with_phases(
                                 request.schema.clone(),
                                 table_name.clone(),
                                 client_session_id.clone(),
+                                separately_exported_or_excluded_tables,
                             )),
                         )
                         .await,
@@ -6028,6 +6035,7 @@ async fn export_database_sql_core_inner_with_phases(
                             request.schema.clone(),
                             table_name.clone(),
                             client_session_id.clone(),
+                            separately_exported_or_excluded_tables.clone(),
                         )),
                     )
                     .await
@@ -6163,6 +6171,7 @@ async fn export_database_sql_core_inner_with_phases(
                         request.schema.clone(),
                         table_name.clone(),
                         client_session_id.clone(),
+                        None,
                     )),
                 )
                 .await

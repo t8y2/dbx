@@ -8591,6 +8591,10 @@ export default withEnglishFallback({
     modeOverwrite: "Écraser (TRUNCATE + INSERT)",
     modeReplaceExisting: "Remplacer les objets existants",
     modeUpsert: "Upsert (INSERT ou UPDATE par clé primaire)",
+    skipTargetForeignKeyChecks: "Désactiver temporairement les contrôles de clés étrangères sur la cible",
+    skipTargetForeignKeyChecksHint: "S’applique à ce transfert. MySQL ne revérifie pas les lignes existantes à la reprise des contrôles.",
+    skipTargetForeignKeyChecksRisk:
+      "MySQL ne revérifie pas les lignes existantes lorsque les contrôles de clés étrangères sont réactivés. Écraser une table parente ou omettre des clés référencées peut laisser des lignes orphelines même si le transfert aboutit. DBX ne valide pas les clés étrangères après le transfert et ne signale pas les références manquantes.",
     targetTableNameCase: "Casse des noms de tables cibles",
     targetColumnNameCase: "Casse des noms de colonnes cibles",
     quoteTargetColumnNames: "Mettre les noms de colonnes cibles entre guillemets",

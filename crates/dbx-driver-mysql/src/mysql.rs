@@ -7197,12 +7197,45 @@ pub async fn execute_query_with_max_rows_progress<P>(
 where
     P: MySqlPoolAccess + ?Sized,
 {
+    execute_query_with_max_rows_progress_and_foreign_key_policy(
+        pool,
+        sql,
+        bare,
+        max_rows,
+        dialect,
+        progress_clock,
+        timeout,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_query_with_max_rows_progress_and_foreign_key_policy<P>(
+    pool: &P,
+    sql: &str,
+    bare: bool,
+    max_rows: Option<usize>,
+    dialect: MySqlQueryDialect,
+    progress_clock: std::sync::Arc<crate::execution::StreamProgressClock>,
+    timeout: Option<std::time::Duration>,
+    skip_foreign_key_checks: bool,
+) -> Result<QueryResult, String>
+where
+    P: MySqlPoolAccess + ?Sized,
+{
     let mut conn = get_conn_with_health_check(pool).await?;
     let timeout_error = format!("Query timed out after {} seconds", timeout.map_or(0, |timeout| timeout.as_secs()));
     let clock_for_query = progress_clock.clone();
     let data_charset = pool.data_charset();
     crate::execution::await_stream_with_progress_timeout(
         async move {
+            if skip_foreign_key_checks {
+                // Reset before this connection can be used again, even if the
+                // transfer is cancelled or a statement fails while checks are off.
+                conn.reset_connection(true);
+                conn.query_drop("SET SESSION FOREIGN_KEY_CHECKS = 0").await.map_err(|error| error.to_string())?;
+            }
             execute_query_on_conn_with_limits_progress_with_data_charset(
                 &mut conn,
                 sql,

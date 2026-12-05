@@ -2654,18 +2654,21 @@ impl AppState {
         }
 
         // A static tunnel has already chosen the TCP port, even if it is 1433.
-        db::sqlserver::connect_with_port_explicit_and_init_script(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            config.init_script.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        self.http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(ConnectionTestResult::success("Connection successful"))
     }
 
@@ -2697,18 +2700,22 @@ impl AppState {
             return Ok(PoolKind::agent(client));
         }
 
-        let client = db::sqlserver::connect_with_port_explicit_and_init_script(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            config.init_script.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        let client = self
+            .http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(PoolKind::SqlServer(Arc::new(tokio::sync::Mutex::new(client))))
     }
 

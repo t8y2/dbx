@@ -66,22 +66,27 @@ export function createSchemaDiffTableListLoader(dependencies: SchemaDiffTableLis
   return {
     async load(identity, options) {
       const key = identityKey(identity);
+      // A schema file has no cheap change signal, so it is never served from the
+      // in-memory cache; its contents and parsed snapshot invalidate themselves.
+      const cacheable = !identity.sqlFilePath;
       const inFlight = pending.get(key);
-      if (inFlight) return inFlight;
+      if (inFlight && !options?.refresh) return inFlight;
 
-      const cached = options?.refresh ? undefined : successful.get(key);
+      const cached = cacheable && !options?.refresh ? successful.get(key) : undefined;
       if (cached) {
-        if (!identity.sqlFilePath) await dependencies.ensureConnected(identity.connectionId);
+        await dependencies.ensureConnected(identity.connectionId);
         return cached;
       }
 
       const request = loadTables(dependencies, identity, options ?? {})
         .then((tables) => {
           const normalized = Array.isArray(tables) ? tables : [];
-          successful.set(key, normalized);
+          if (cacheable) successful.set(key, normalized);
           return normalized;
         })
-        .finally(() => pending.delete(key));
+        .finally(() => {
+          if (pending.get(key) === request) pending.delete(key);
+        });
 
       pending.set(key, request);
       return request;

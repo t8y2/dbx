@@ -8527,6 +8527,7 @@ export default {
     keys: "{count} keys",
     loadedKeys: "{loaded} / {total} keys loaded",
     loadingKeys: "Loading keys...",
+    valueSearchProgress: "Checked {checked} keys · matched {matched}",
     searchingValues: "Searching values...",
     searchingAll: "Searching keys and values...",
     fetchMoreKeys: "Fetch more keys",

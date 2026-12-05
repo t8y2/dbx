@@ -7575,6 +7575,7 @@ export default withEnglishFallback({
     keys: "{count} claves",
     loadedKeys: "{loaded} / {total} claves cargadas",
     loadingKeys: "Cargando claves...",
+    valueSearchProgress: "{checked} claves examinadas · {matched} coincidencias",
     searchingValues: "Buscando por valor...",
     searchingAll: "Buscando claves y valores...",
     fetchMoreKeys: "Obtener más claves",

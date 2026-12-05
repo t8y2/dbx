@@ -8493,6 +8493,7 @@ export default withEnglishFallback({
     keys: "{count} 个 key",
     loadedKeys: "已加载 {loaded} / 共 {total} 个 key",
     loadingKeys: "正在加载 key...",
+    valueSearchProgress: "已检查 {checked} 个 key · 命中 {matched} 个",
     searchingValues: "正在按值搜索...",
     searchingAll: "正在搜索 key 和值...",
     fetchMoreKeys: "获取更多",

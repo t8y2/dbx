@@ -540,6 +540,41 @@ describe("SQL completion replacement ranges", () => {
 });
 
 describe("QueryEditor completion provider ownership", () => {
+  it.each([
+    ["WHERE", "SELECT * FROM users WHERE"],
+    ["AND", "SELECT * FROM users WHERE id = 1 AND"],
+    ["ON", "SELECT * FROM users JOIN teams ON"],
+  ])("does not open SQL completion for a space after %s", async (_clause, sql) => {
+    const schema = "CREATE TABLE users (id INT, label TEXT);\nCREATE TABLE teams (team_id INT);\n";
+    const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + sql, database: undefined }, undefined, true);
+
+    const insert = (text: string) => {
+      const from = currentView.state.selection.main.head;
+      currentView.dispatch({ changes: { from, insert: text }, selection: { anchor: from + text.length } });
+      completion.scheduleDeferredCompletionTrigger(currentView, text);
+    };
+
+    insert(" ");
+    const implicit = provide(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await implicit).toBeNull();
+    expect(startCompletion).not.toHaveBeenCalled();
+
+    expect(completion.triggerSqlCompletion(currentView)).toBe(true);
+    const manual = provide();
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await manual)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+
+    completion.activeOrigin = null;
+    startCompletion.mockClear();
+    insert("lab");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(startCompletion).toHaveBeenCalledWith(currentView);
+    const typed = provide(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await typed)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+  });
+
   it.each(["cursor", "document", "view", "composition", "mode"])("rejects asynchronous analysis after a %s change", async (change) => {
     let resolve!: (result: SqlCompletionAnalysisResult) => void;
     const pending = new Promise<SqlCompletionAnalysisResult>((done) => {

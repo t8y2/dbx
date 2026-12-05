@@ -1,7 +1,7 @@
 import { type RoutineCompletionTarget } from "./useQueryEditorCompletionMetadata";
 import { computed } from "vue";
 import { pickedCompletion, type CompletionContext } from "@codemirror/autocomplete";
-import { EditorSelection, StateEffect, Transaction, type ChangeSet } from "@codemirror/state";
+import { EditorSelection, StateEffect, Transaction, type ChangeSet, type Text } from "@codemirror/state";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import { type QueryCompletionItem, type BatchColumnSelectionActionItem } from "./useQueryEditorBatchSelection";
 import type { CompletionMetadataScope } from "./queryEditorTypes";
@@ -339,6 +339,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
   let suppressNextSqlCompletionAutoStartUntil = 0;
 
   let activeCompletionOrigin: SqlCompletionTriggerOrigin | null = null;
+  let whitespaceOnlyInputDoc: Text | null = null;
 
   function markTypedCompletionActivation() {
     typedCompletionActivationUntil = Date.now() + 500;
@@ -911,7 +912,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     try {
       activeCompletionOrigin = originForSqlCompletionProvider(activeCompletionOrigin, context.explicit);
       const origin = activeCompletionOrigin;
-      if (origin !== "explicit" && settingsStore.editorSettings.completionTriggerMode === "manual") return null;
+      if (origin !== "explicit" && (settingsStore.editorSettings.completionTriggerMode === "manual" || whitespaceOnlyInputDoc === currentState.doc || isSqlIndentation(currentState.doc, position))) return null;
       const analysis = await getEditorSqlCompletionAnalysis(fullDoc, position, currentState);
       if (!analysis || context.aborted || epoch !== completionEpoch) return null;
       const localSchema = analysis.localSchema;
@@ -1210,6 +1211,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const delay = settingsStore.editorSettings.completionAutoActivationDelayMs;
     const mode = settingsStore.editorSettings.completionTriggerMode;
     const compositionEnded = insertedText === undefined;
+    // Both auto-open paths use the document from the whitespace-only edit.
+    whitespaceOnlyInputDoc = insertedText && /^[ \t]+$/.test(insertedText) ? expectedDoc : null;
     // CodeMirror can start an implicit query immediately after composition ends.
     compositionCompletionNotBefore = compositionEnded ? Date.now() + delay : 0;
     const stillCurrent = () =>
@@ -1260,6 +1263,10 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     });
   }
 
+  function isSqlIndentation(doc: Text, position: number): boolean {
+    return /^[ \t]+$/.test(doc.sliceString(doc.lineAt(position).from, position));
+  }
+
   async function shouldStartSqlCompletionAfterInput(insertedText: string, removedText: string, currentView: EditorViewType): Promise<boolean> {
     const position = currentView.state.selection.main.head;
     const fullDoc = currentView.state.doc.toString();
@@ -1288,7 +1295,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       return isTableNameCompletionContext(completionContext) || shouldAutoOpenSqlCompletion(fullDoc, position, sqlCompletionDialectOptions());
     }
 
-    // SQL providers: use unified trigger mode policy.
+    if (props.databaseType !== "salesforce" && !isGraphQueryDatabase(props.databaseType) && whitespaceOnlyInputDoc === currentView.state.doc) return false;
+
     return shouldTriggerSqlCompletionForPosition(fullDoc, position);
   }
 
@@ -2179,6 +2187,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     clearDeferredCompletionTrigger,
     invalidateRequests() {
       clearDeferredCompletionTrigger();
+      whitespaceOnlyInputDoc = null;
       completionEpoch++;
       cancelEditorSqlCompletionAnalysis();
     },

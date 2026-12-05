@@ -11436,6 +11436,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "Listar bancos de dados",
     mcpToolListTables: "Listar tabelas",
     mcpToolDescribeTable: "Estrutura da tabela",
+    mcpToolListIndexes: "Listar índices",
+    mcpToolGetTableDdl: "DDL da tabela",
     mcpToolListRoutines: "Listar rotinas",
     mcpToolGetRoutineSource: "Código da rotina",
     mcpToolGetSchemaContext: "Contexto do Schema",

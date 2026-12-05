@@ -7730,6 +7730,7 @@ export default withEnglishFallback({
     keys: "{count}キー",
     loadedKeys: "{loaded}/{total}キー読み込み完了",
     loadingKeys: "キーを読み込み中...",
+    valueSearchProgress: "キーを {checked} 件確認 · {matched} 件一致",
     searchingValues: "値を検索中...",
     searchingAll: "キーと値を検索中...",
     noKeysInScanHint: "現在のスキャン範囲で一致するキーは見つかりません",

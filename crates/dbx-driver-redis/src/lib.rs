@@ -484,7 +484,6 @@ impl RedisDirectConnection {
         // A cloned MultiplexedConnection would share SELECT and the request queue.
         // The client retains the authenticated endpoint, including any DBX tunnel.
         let mut connection = connect_client_with_timeout(&self.client, self.timeout, "Redis").await?;
-        connection.set_response_timeout(self.timeout);
         select_db(&mut connection, db).await?;
         Ok(connection)
     }
@@ -2333,11 +2332,7 @@ pub async fn scan_cluster_values_page_controlled(
     scan_cluster_values_page_with(
         &pool.scan_sessions,
         || async { cluster_master_nodes(pool).await },
-        |endpoint| async move {
-            let mut con = connect_cluster_node_in_db(pool, &endpoint, db).await?;
-            con.set_response_timeout(connection_timeout());
-            Ok(con)
-        },
+        |endpoint| async move { connect_cluster_node_in_db(pool, &endpoint, db).await },
         db,
         cursor,
         pattern,
@@ -10424,6 +10419,39 @@ mod tests {
         let scans: Vec<&String> = con.commands.iter().filter(|packed| packed.contains("\r\nSCAN\r\n")).collect();
         assert_eq!(scans.len(), 2);
         assert!(scans[1].contains("\r\n10000\r\n"), "{:?}", scans[1]);
+    }
+
+    #[tokio::test]
+    async fn value_scan_matches_a_reply_slower_than_the_connect_timeout() {
+        let connect_timeout = Duration::from_secs(1);
+        let (address, server) = sentinel_mock(
+            None,
+            vec![
+                vec![SentinelMockReply::immediate("PING", b"+PONG\r\n")],
+                vec![
+                    SentinelMockReply::immediate("PING", b"+PONG\r\n"),
+                    SentinelMockReply::immediate("SELECT", b"+OK\r\n"),
+                    SentinelMockReply::immediate("DBSIZE", b":1\r\n"),
+                    SentinelMockReply::immediate("SCAN", b"*2\r\n$1\r\n0\r\n*1\r\n$8\r\nslow:key\r\n"),
+                    SentinelMockReply::immediate("TYPE", b"+string\r\n"),
+                    SentinelMockReply::immediate("TTL", b":-1\r\n"),
+                    SentinelMockReply {
+                        command: "GETRANGE",
+                        response: b"$6\r\nneedle\r\n".to_vec(),
+                        delay: connect_timeout + Duration::from_millis(250),
+                    },
+                ],
+            ],
+        )
+        .await;
+        let client = redis::Client::open(format!("redis://{address}")).unwrap();
+        let direct = super::RedisDirectConnection::new(client, connect_timeout).await.unwrap();
+        let mut connection = direct.value_scan_connection(0).await.unwrap();
+
+        let result = super::scan_values_page(&mut connection, 0, "*", "needle", false, 1000).await.unwrap();
+
+        server.await.unwrap();
+        assert_eq!(result.keys.iter().map(|key| key.key_display.as_str()).collect::<Vec<_>>(), ["slow:key"]);
     }
 
     #[tokio::test]

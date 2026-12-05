@@ -118,10 +118,12 @@ pub async fn redis_next_value_scan_core(state: &AppState, scan_id: &str) -> Resu
     let job = state.redis_value_scan_jobs.owned_job(scan_id).await?;
     let mut updates = job.updates.lock().await;
     *job.last_poll.lock().unwrap_or_else(|error| error.into_inner()) = Instant::now();
-    if matches!(*updates.borrow(), RedisValueScanUpdate::Running { .. }) {
-        let _ = tokio::time::timeout(POLL_TIMEOUT, updates.changed()).await;
-    }
-    let update = updates.borrow_and_update().clone();
+    let running = matches!(*updates.borrow(), RedisValueScanUpdate::Running { .. });
+    let update = if running && matches!(tokio::time::timeout(POLL_TIMEOUT, updates.changed()).await, Ok(Err(_))) {
+        RedisValueScanUpdate::Failed { error: "Redis value search ended unexpectedly".to_string() }
+    } else {
+        updates.borrow_and_update().clone()
+    };
     if !matches!(update, RedisValueScanUpdate::Running { .. }) {
         state.redis_value_scan_jobs.0.lock().await.remove(scan_id);
     }
@@ -131,5 +133,34 @@ pub async fn redis_next_value_scan_core(state: &AppState, scan_id: &str) -> Resu
 pub async fn redis_cancel_value_scan_core(state: &AppState, scan_id: &str) {
     if let Ok(job) = state.redis_value_scan_jobs.owned_job(scan_id).await {
         job.cancellation.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn value_scan_poll_fails_and_removes_a_job_with_a_closed_sender() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&dir.path().join("storage.db")).await.unwrap();
+        let state = AppState::new(storage);
+        let scan_id = "closed-scan";
+        let (sender, receiver) = watch::channel(RedisValueScanUpdate::Running { checked: 32, matched: 1 });
+        state.redis_value_scan_jobs.0.lock().await.insert(
+            scan_id.to_string(),
+            Arc::new(RedisValueScanJob {
+                owner: None,
+                cancellation: CancellationToken::new(),
+                updates: Mutex::new(receiver),
+                last_poll: std::sync::Mutex::new(Instant::now()),
+            }),
+        );
+        drop(sender);
+
+        let result = redis_next_value_scan_core(&state, scan_id).await.unwrap();
+
+        assert!(matches!(result, RedisValueScanUpdate::Failed { .. }));
+        assert!(redis_next_value_scan_core(&state, scan_id).await.is_err());
     }
 }

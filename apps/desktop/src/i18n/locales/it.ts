@@ -7372,6 +7372,7 @@ export default withEnglishFallback({
     keys: "{count} chiavi",
     loadedKeys: "{loaded} / {total} chiavi caricate",
     loadingKeys: "Caricamento chiavi...",
+    valueSearchProgress: "{checked} chiavi esaminate · {matched} corrispondenze",
     searchingValues: "Ricerca nei valori...",
     searchingAll: "Ricerca in chiavi e valori...",
     fetchMoreKeys: "Ottieni altre chiavi",

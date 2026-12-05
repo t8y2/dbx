@@ -8904,6 +8904,7 @@ export default withEnglishFallback({
     keys: "Keys {count} รายการ",
     loadedKeys: "โหลด Keys แล้ว {loaded} / {total}",
     loadingKeys: "กำลังโหลด Keys...",
+    valueSearchProgress: "ตรวจสอบแล้ว {checked} คีย์ · ตรงกัน {matched} คีย์",
     searchingValues: "กำลังค้นหา Values...",
     searchingAll: "กำลังค้นหา Keys และ Values...",
     fetchMoreKeys: "ดึง Keys เพิ่ม",

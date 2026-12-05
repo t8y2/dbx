@@ -5704,7 +5704,7 @@ END PKG1;"#;
         let mut statements = Vec::new();
         for ch in sql.chars() {
             let mut buf = [0u8; 4];
-            statements.extend(splitter.push(ch.encode_utf8(&mut buf)));
+            statements.extend(splitter.push_chunk(ch.encode_utf8(&mut buf)));
         }
         statements.extend(splitter.finish());
         assert_eq!(statements, vec!["// note; draft\nSELECT 1", "# hash; draft\nSELECT 2", "#! bang; draft\nSELECT 3"]);

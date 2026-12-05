@@ -11,7 +11,7 @@ import { createSqlStatementAnalysisWorker } from "@/lib/sql/sqlStatementAnalysis
 import { shouldParseQueryEditorSyntax, shouldUseQueryEditorLargeDocumentModeForSize } from "@/lib/editor/queryEditorLargeDocument";
 import { computeBlockFoldRanges, type FoldRange } from "@/lib/editor/codemirrorSqlBlockFolding";
 import { supportsSqlRegionFolding } from "@/lib/editor/sqlRegionDialectPolicy";
-import { sqlRegionFoldRanges } from "@/lib/editor/sqlRegionFoldRanges";
+import { sqlRegionDialect, sqlRegionFoldRanges } from "@/lib/editor/sqlRegionFoldRanges";
 import type { SqlTextRange } from "@/lib/sql/sqlStatementRanges";
 
 type SyntaxTree = ReturnType<typeof syntaxTree>;
@@ -205,7 +205,7 @@ export function useQueryEditorStatementBoundaries(options: QueryEditorStatementB
       boundaries.windowFolded.add(statement.from);
       if (statement.to - statement.from > WINDOW_FOLD_MAX_STATEMENT_LENGTH) continue;
       const text = state.sliceDoc(statement.from, statement.to);
-      const folds = computeBlockFoldRanges(EditorState.create({ doc: text }), databaseType, parseWindowTree(text));
+      const folds = computeBlockFoldRanges(EditorState.create({ doc: text, extensions: [sqlRegionDialect.of(state.facet(sqlRegionDialect))] }), databaseType, parseWindowTree(text));
       for (const range of folds.values()) {
         const absolute = { from: statement.from + range.from, to: statement.from + range.to };
         additions.push(foldRangeMarker.range(absolute.from, absolute.to));

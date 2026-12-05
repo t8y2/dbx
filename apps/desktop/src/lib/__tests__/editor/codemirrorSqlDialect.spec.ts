@@ -55,10 +55,12 @@ describe("codemirrorSqlDialect", () => {
     expect([...sqlRegionFoldRanges(state).keys()]).toEqual([2]);
   });
 
-  it.each(["doris", "starrocks"] as const)("propagates spaceAfterDashes=false to %s highlighting", (databaseType) => {
+  it.each(["doris", "starrocks"] as const)("keeps MySQL-compatible double-dash highlighting while folding compact regions in %s", (databaseType) => {
     const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType);
-    expect(dialect.spec.spaceAfterDashes).toBe(false);
-    expect(nodeNameAt(dialect, "--unspaced\nSELECT 1;", "--unspaced")).toBe("LineComment");
+    expect(dialect.spec.spaceAfterDashes).toBe(true);
+    const sql = ["--region compact", "SELECT 1;", "--endregion"].join("\n");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", databaseType))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([1]);
   });
 
   it("supports CnosDB region folding with conservative flat block comments", () => {

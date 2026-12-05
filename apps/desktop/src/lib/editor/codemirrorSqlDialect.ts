@@ -450,7 +450,6 @@ export function createDbxCodeMirrorSqlDialect(langSql: CodeMirrorSqlLanguageModu
     ...(identifierSpec.identifierQuotes !== undefined ? { identifierQuotes: identifierSpec.identifierQuotes } : {}),
     ...(commentSpec.hashComments !== undefined ? { hashComments: commentSpec.hashComments } : {}),
     ...(commentSpec.slashComments !== undefined ? { slashComments: commentSpec.slashComments } : {}),
-    ...(commentSpec.spaceAfterDashes !== undefined ? { spaceAfterDashes: commentSpec.spaceAfterDashes } : {}),
     clickHouseHashComments: commentSpec.regionClickHouseHashComments ?? false,
     // The patched tokenizer defaults to nesting; flat dialects close at the first */.
     nestedBlockComments: commentSpec.regionNestedBlockComments ?? true,

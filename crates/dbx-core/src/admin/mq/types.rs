@@ -823,6 +823,12 @@ pub struct PeekedMessage {
     pub publish_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_time: Option<String>,
+    /// RabbitMQ exchange name the message was published to (empty string for the AMQP default exchange).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange: Option<String>,
+    /// RabbitMQ redelivered flag reported by the broker for this delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redelivered: Option<bool>,
     #[serde(default)]
     pub properties: HashMap<String, String>,
     #[serde(default)]

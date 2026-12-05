@@ -1,13 +1,17 @@
+import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
+import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
+import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import type { AppThemeMode } from "@/lib/app/appTheme";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { notifySavedSqlLibraryChanged } from "@/lib/savedSql/savedSqlLibraryEvents";
-import { Channel } from "@tauri-apps/api/core";
+import { Channel, Resource } from "@tauri-apps/api/core";
 import { SnapshotCompletionError, unwrapSnapshotCompletion } from "@/lib/export/snapshotCompletion";
 import type { MongoDumpFormat, MongoDumpSourceInput, MongoDumpCatalog, MongoRestoreSourcePreview, MongoDatabaseDumpRequest, MongoDatabaseRestoreRequest, MongoDatabaseDumpProgress } from "./mongodbDumpTypes";
 import type { MongoRestoreUpload, MongoSourceReadOptions } from "./mongodbDumpTypes";
 import type { DamengDumpKind, DamengDumpRequest, DamengDumpProgress } from "./damengDumpTypes";
+import type { OracleDatapumpRequest, OracleDatapumpProgress, OracleDatapumpDirectory } from "./oracleDatapumpTypes";
 import type { UserSkillRootSettings, UserSkillsListResult, UserSkillsReadResult } from "@/types/userSkills";
 import type { McpAccessPolicy, McpAccessRule, McpSubScopeMode, McpToolCatalog, PluginMcpGrant, PluginMcpView } from "@/types/mcpCatalog";
 import type { DatabaseBackupCommand, DatabaseBackupBackgroundStatus } from "@/lib/backup/backgroundDatabaseBackup";
@@ -17,6 +21,7 @@ import type { OracleRoutineSnapshot, OracleRoutineOperation, OracleRoutineOperat
 import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOperationRequest, PlDebugReadRequest, PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
 import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
+import { HOST_OBSERVATION_EVENT, HOST_OBSERVATION_GAP_EVENT, type PluginHostObservationEvent, type PluginHostObservationGap } from "@/types/pluginObservation";
 
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
   return invoke("pl_debug_bootstrap");
@@ -238,7 +243,7 @@ import type { BuildEditableObjectSourceSqlInput, BuildRoutineRenameObjectSourceI
 import type { OracleTriggerSqlInput, PreparedOracleTriggerSql } from "@/lib/database/oracleTriggerSql";
 import type { OracleTableReferenceRewriteInput, OracleViewRenameSource, OracleViewRenameSourceInput, OracleViewRenameSourceReview } from "@/types/database";
 import type { BuildViewDdlInput } from "@/lib/table/viewDdl";
-import type { BuildRenameObjectSqlOptions } from "@/lib/table/objectRenameSql";
+import type { BuildRenameObjectSqlOptions, MysqlRenameDatabaseSqlOptions, MysqlRenameDatabaseStatements } from "@/lib/table/objectRenameSql";
 import type { CreateDatabaseSqlOptions } from "@/lib/database/createDatabaseSql";
 import type {
   DatabaseNameSqlOptions,
@@ -554,6 +559,35 @@ export interface WebDavSyncSecretsStatus {
   hasSavedPassphrase: boolean;
 }
 
+export interface S3Config {
+  endpoint?: string;
+  region?: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey?: string;
+  objectKey?: string;
+  forcePathStyle?: boolean;
+}
+
+export interface S3SyncSummary {
+  bucket: string;
+  objectKey: string;
+  bytes: number;
+  exportedAt?: string;
+  appVersion?: string;
+}
+
+export interface S3SecretStatus {
+  hasSavedSecret: boolean;
+}
+
+export interface S3DownloadResult {
+  summary: S3SyncSummary;
+  editorSettings?: unknown;
+  desktopSettings: DesktopSettings;
+  applySummary: WebDavDownloadResult["applySummary"];
+}
+
 export type SnippetProvider = "github" | "gitee" | "gitlab";
 
 export interface SnippetSyncConfig {
@@ -623,6 +657,10 @@ export interface QueryPaginationExecutionPlanOptions {
   /** Optimizer hint injected into the generated count (dbx_count) and page (dbx_page) SQL.
    *  Example: GaussDB parallel execution hint: + set(query_dop 8). */
   executionHint?: string;
+  /** Connected server version (e.g. ShardingSphere-Proxy) used to avoid proxy-unsafe SQL rewrites. */
+  serverVersion?: string;
+  /** Connected server comment (`@@version_comment`), used alongside `serverVersion` for proxy detection. */
+  serverComment?: string;
 }
 
 export interface QueryPaginationExecutionPlan {
@@ -849,6 +887,7 @@ export async function aiAgentStream(
   _signal?: AbortSignal,
   selectedDatabases?: string[],
   allowSkills = false,
+  pluginConnectionIds: string[] = [],
 ): Promise<string> {
   const unlisten: UnlistenFn = await listen<TauriAgentEvent>("ai-agent-event", (event) => {
     const payload = event.payload;
@@ -874,6 +913,7 @@ export async function aiAgentStream(
       confirmedSchema,
       selectedDatabases,
       allowSkills,
+      pluginConnectionIds,
     });
   } catch (e) {
     unlisten();
@@ -1209,6 +1249,14 @@ export async function loadSavedSqlEditorPositions(): Promise<unknown[] | null> {
   return invoke("load_saved_sql_editor_positions");
 }
 
+export async function loadSqlDocumentBookmarks(documentKey: string): Promise<unknown | null> {
+  return invoke("load_sql_document_bookmarks", { documentKey });
+}
+
+export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: unknown): Promise<void> {
+  return invoke("save_sql_document_bookmarks", { documentKey, bookmarks });
+}
+
 export async function saveSavedSqlEditorPositions(positions: unknown[]): Promise<void> {
   return invoke("save_saved_sql_editor_positions", { positions });
 }
@@ -1338,6 +1386,34 @@ export async function webdavSyncDownload(config: WebDavConfig, secretsPassphrase
   return invoke("webdav_sync_download", { config, secretsPassphrase, restoreSecrets, selection });
 }
 
+export async function s3SyncTest(config: S3Config): Promise<void> {
+  return invoke("s3_sync_test", { config });
+}
+
+export async function s3SecretStatus(config: S3Config): Promise<S3SecretStatus> {
+  return invoke("s3_secret_status", { config });
+}
+
+export async function saveS3SavedSecret(config: S3Config, secretAccessKey: string): Promise<void> {
+  return invoke("save_s3_saved_secret", { config, secretAccessKey });
+}
+
+export async function forgetS3SavedSecret(config: S3Config): Promise<void> {
+  return invoke("forget_s3_saved_secret", { config });
+}
+
+export async function s3SyncInspect(config: S3Config, secretsPassphrase?: string): Promise<SyncSnapshotCatalog> {
+  return invoke("s3_sync_inspect", { config, secretsPassphrase });
+}
+
+export async function s3SyncUpload(config: S3Config, editorSettings?: unknown, secretsPassphrase?: string, includeSecrets = false, selection?: SyncSelection): Promise<S3SyncSummary> {
+  return invoke("s3_sync_upload", { config, editorSettings, secretsPassphrase, includeSecrets, selection });
+}
+
+export async function s3SyncDownload(config: S3Config, secretsPassphrase?: string, restoreSecrets = true, selection?: SyncSelection): Promise<S3DownloadResult> {
+  return invoke("s3_sync_download", { config, secretsPassphrase, restoreSecrets, selection });
+}
+
 export async function snippetSyncTest(config: SnippetSyncConfig): Promise<void> {
   return invoke("snippet_sync_test", { config });
 }
@@ -1382,7 +1458,7 @@ export async function snippetSyncInspect(config: SnippetSyncConfig, snippetPassp
   return invoke("snippet_sync_inspect", { config, snippetPassphrase, secretsPassphrase });
 }
 
-export async function snippetSyncUpload(config: SnippetSyncConfig, editorSettings?: unknown, snippetPassphrase?: string, includeSecrets = false, secretsPassphrase?: string, selection?: SyncSelection, expectedRemoteContentHash?: string): Promise<SnippetSyncSummary> {
+export async function snippetSyncUpload(config: SnippetSyncConfig, editorSettings?: unknown, snippetPassphrase?: string, includeSecrets = false, secretsPassphrase?: string, selection?: SyncSelection, expectedRemoteContentHash?: string, automatic = false): Promise<SnippetSyncSummary> {
   return invoke("snippet_sync_upload", {
     config,
     editorSettings,
@@ -1390,7 +1466,8 @@ export async function snippetSyncUpload(config: SnippetSyncConfig, editorSetting
     includeSecrets,
     secretsPassphrase,
     selection,
-    expectedRemoteContentHash,
+    expectedRemoteContentHash: expectedRemoteContentHash ?? (config.snippetId?.trim() ? readSnippetRemoteContentHash(config.provider, config.instanceUrl, config.snippetId) : undefined),
+    automatic,
   });
 }
 
@@ -1515,6 +1592,18 @@ export async function renameSqlFileInFolder(rootPath: string, filePath: string, 
 
 export async function deleteSqlFileInFolder(rootPath: string, filePath: string): Promise<void> {
   return invoke("delete_sql_file_in_folder", { rootPath, filePath });
+}
+
+export async function moveSqlFileInFolder(rootPath: string, filePath: string, targetRootPath: string, directoryPath: string): Promise<string> {
+  return invoke("move_sql_file_in_folder", { rootPath, filePath, targetRootPath, directoryPath });
+}
+
+export async function watchSqlFileFolder(folderPath: string, recursive: boolean, onChange: () => void): Promise<() => Promise<void>> {
+  const channel = new Channel<null>();
+  channel.onmessage = onChange;
+  const rid = await invoke<number>("watch_sql_file_folder", { folderPath, recursive, onChange: channel });
+  const resource = new Resource(rid);
+  return () => resource.close();
 }
 
 export async function createSqlFolderInFolder(rootPath: string, directoryPath: string, folderName: string): Promise<string> {
@@ -1644,6 +1733,17 @@ export interface AiConversation {
    *  the record keeps the ENTRY the user chose, not the action a send routed
    *  to. Same semantics as `assistantMode`. */
   assistantAction?: string;
+  /** Plugin connections the user attached to this conversation's agent runs.
+   *  Plugin tools are scoped to these open connections (plus the target when it
+   *  is itself a plugin connection); absent/empty means nothing is attached,
+   *  which is the safe default for records written before this field existed. */
+  pluginConnectionIds?: string[];
+  /** Pinned to the top of the history list (#14226). Absent means unpinned, so
+   *  legacy records and records written before the field existed load fine. */
+  pinned?: boolean;
+  /** When the user pinned it. Deliberately separate from `updatedAt` so pinning
+   *  an old conversation does not make it the restore-last target. */
+  pinnedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -1673,6 +1773,21 @@ export interface AiRun {
 
 export async function saveAiConversation(conversation: AiConversation): Promise<void> {
   return invoke("save_ai_conversation", { conversation });
+}
+
+/** Patches only the plugin attachment list, so an old transcript snapshot is
+ *  never re-written over newer messages (attachment toggles + repair path). */
+export async function updateAiConversationPluginConnections(conversationId: string, pluginConnectionIds: string[]): Promise<void> {
+  return invoke("update_ai_conversation_plugin_connections", { conversationId, pluginConnectionIds });
+}
+
+/** Writes only the pin columns (#14226). Pinning is a property toggle, so it must
+ *  not rewrite the transcript: a whole-record write races every streaming
+ *  snapshot and would make a failed pin stick on disk via the snapshot path.
+ *  Resolves `false` when the conversation no longer exists, so the caller drops
+ *  its stale row instead of confirming a pin nothing on disk carries. */
+export async function saveAiConversationPin(id: string, pinned: boolean, pinnedAt?: string): Promise<boolean> {
+  return invoke<boolean>("save_ai_conversation_pin", { id, pinned, pinnedAt: pinnedAt ?? null });
 }
 
 export async function loadAiConversations(): Promise<AiConversation[]> {
@@ -1970,6 +2085,11 @@ export async function listTables(
   });
 }
 
+/** Child tables of one parent table (TDengine super table), paged on demand. */
+export async function listTableChildren(connectionId: string, database: string, schema: string, parentName: string, limit?: number, offset?: number): Promise<TableInfo[]> {
+  return invoke("list_table_children", { connectionId, database, schema, parentName, limit, offset });
+}
+
 export async function getTableComment(connectionId: string, database: string, schema: string, table: string, catalog?: string, exactIdentity?: boolean): Promise<string | null> {
   return invoke("get_table_comment", {
     connectionId,
@@ -2016,8 +2136,8 @@ export async function listObjects(
   });
 }
 
-export async function listObjectStatistics(connectionId: string, database: string, schema: string): Promise<ObjectStatistics[]> {
-  return invoke("list_object_statistics", { connectionId, database, schema });
+export async function listObjectStatistics(connectionId: string, database: string, schema: string, exactIdentity?: boolean): Promise<ObjectStatistics[]> {
+  return invoke("list_object_statistics", { connectionId, database, schema, ...(exactIdentity ? { exactIdentity: true } : {}) });
 }
 
 export async function listCompletionObjects(connectionId: string, database: string, schema: string): Promise<ObjectInfo[]> {
@@ -2590,6 +2710,10 @@ export async function buildRenameDatabaseSql(options: { databaseType?: DatabaseT
     terminateConnections: options.terminateConnections,
     identifierQuote: options.identifierQuote,
   });
+}
+
+export async function buildMysqlRenameDatabaseSql(options: MysqlRenameDatabaseSqlOptions): Promise<MysqlRenameDatabaseStatements> {
+  return invoke("build_mysql_rename_database_sql", { options });
 }
 
 export async function buildRenameDatabasePreflightSql(options: { databaseType?: DatabaseType; databaseName: string }): Promise<string> {
@@ -3407,6 +3531,42 @@ export async function subscribePluginEvents(onEvent: (event: PluginEvent) => voi
 }
 
 /**
+ * Subscribe to host observation events (`host.observe:*`). The plugin bridge
+ * filters each event by the workbench plugin's declared permissions; the
+ * sidecar fan-out lives in the Rust shell.
+ *
+ * `onGap` receives the host's explicit drop notices when the bus could not
+ * keep up. Event `id` gaps are not drop signals: ids are host-global while
+ * delivery is permission-filtered.
+ */
+export async function subscribeHostObservations(onEvent: (event: PluginHostObservationEvent) => void, onGap?: (gap: PluginHostObservationGap) => void): Promise<UnlistenFn> {
+  const unlistenEvent = await listen<PluginHostObservationEvent>(HOST_OBSERVATION_EVENT, (event) => onEvent(event.payload));
+  const unlistenGap = onGap ? await listen<PluginHostObservationGap>(HOST_OBSERVATION_GAP_EVENT, (event) => onGap(event.payload)) : undefined;
+  return () => {
+    unlistenEvent();
+    unlistenGap?.();
+  };
+}
+
+/**
+ * Register a plugin workbench as an observer of the host observation bus.
+ *
+ * The shell's bridges stay subscribed for the whole process, so the Rust bus
+ * cannot infer observers from its receivers; it only builds payloads for
+ * categories with registered interest. `ownerId` is per workbench mount (two
+ * tabs of one plugin are refcounted separately); the permissions are read from
+ * the installed manifest on the Rust side.
+ */
+export async function setPluginObservationInterest(ownerId: string, pluginId: string): Promise<void> {
+  await invoke("set_plugin_observation_interest", { ownerId, pluginId });
+}
+
+/** Drop the interest registered by `setPluginObservationInterest`. */
+export async function clearPluginObservationInterest(ownerId: string): Promise<void> {
+  await invoke("clear_plugin_observation_interest", { ownerId });
+}
+
+/**
  * Subscribe to backend connection-liveness messages (#4339).
  *
  * The listener receives the message unwrapped; the web transport's SSE handler parses the same
@@ -3723,6 +3883,8 @@ export interface UpdateDownloadProgress {
   total: number | null;
 }
 
+export type UpdateDownloadState = { state: "idle" | "installing" } | { state: "downloading"; attempt_id: string; version: string; progress: UpdateDownloadProgress | null } | { state: "ready"; update: DownloadedUpdate };
+
 export interface McpServerStatus {
   installed: boolean;
   installation_source: "native" | "homebrew" | "npm" | null;
@@ -3797,8 +3959,12 @@ export async function downloadUpdate(source: UpdateDownloadSource, latestVersion
   return invoke("download_update", { source, channel, latestVersion, attemptId, releaseNotes, releaseTag });
 }
 
-export async function cancelUpdateDownload(): Promise<void> {
-  return invoke("cancel_update_download");
+export async function cancelUpdateDownload(attemptId: string): Promise<void> {
+  return invoke("cancel_update_download", { attemptId });
+}
+
+export async function getUpdateDownloadState(): Promise<UpdateDownloadState> {
+  return invoke("get_update_download_state");
 }
 
 export async function getDownloadedUpdate(): Promise<DownloadedUpdate | null> {
@@ -4054,8 +4220,8 @@ export async function redisGetTtl(connectionId: string, db: number, keyRaw: stri
   return invoke("redis_get_ttl", { connectionId, db, keyRaw });
 }
 
-export async function redisGetStreamEntries(connectionId: string, db: number, keyRaw: string, cursor?: string): Promise<RedisStreamPage> {
-  return invoke("redis_get_stream_entries", { connectionId, db, keyRaw, cursor });
+export async function redisGetStreamEntries(connectionId: string, db: number, keyRaw: string, cursor?: string, newestFirst?: boolean): Promise<RedisStreamPage> {
+  return invoke("redis_get_stream_entries", { connectionId, db, keyRaw, cursor, ...(newestFirst ? { newestFirst } : {}) });
 }
 
 export async function redisGetStreamGroups(connectionId: string, db: number, keyRaw: string): Promise<RedisStreamGroup[]> {
@@ -5214,6 +5380,10 @@ export async function mongoCreateDatabase(connectionId: string, database: string
   return invoke("mongo_create_database", { connectionId, database });
 }
 
+export async function mongoCreateCollection(connectionId: string, database: string, collection: string): Promise<void> {
+  return invoke("mongo_create_collection", { connectionId, database, collection });
+}
+
 export async function mongoDropDatabase(connectionId: string, database: string): Promise<void> {
   return invoke("mongo_drop_database", { connectionId, database });
 }
@@ -5627,11 +5797,11 @@ export async function mongoUpdateDocuments(connectionId: string, database: strin
   return { affected_rows: affectedRows };
 }
 
-export async function mongoDeleteDocument(connectionId: string, database: string, collection: string, id: string, routing?: string): Promise<number> {
+export async function mongoDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string): Promise<number> {
   return documentDeleteDocument(connectionId, database, collection, id, routing);
 }
 
-export async function documentDeleteDocument(connectionId: string, database: string, collection: string, id: string, routing?: string, documentType?: string): Promise<number> {
+export async function documentDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string, documentType?: string): Promise<number> {
   return invoke("document_delete_document", {
     connectionId,
     database,
@@ -6229,6 +6399,11 @@ export interface TransferRequest {
    * (`select * from t_order where id <= 90000`). Missing/empty = full table.
    */
   tableFilters?: Record<string, string>;
+  /**
+   * Optional explicit target table name per source table (key = source table name).
+   * Wins over `targetTableNameCase`; tables without an entry keep the case option's name.
+   */
+  targetTableNames?: Record<string, string>;
   dropTargetBeforeCreate: boolean;
   dropTargetConfirmed: boolean;
   oraclePackages?: OraclePackageTransferRequest;
@@ -6560,7 +6735,7 @@ export type MongoImportTypeMode = "string" | "auto" | "extendedJson";
 export type MongoImportInferredType = "boolean" | "integer" | "decimal" | "date" | "objectId" | "object" | "array" | "mixed" | "string";
 export type MongoImportStatus = "running" | "done" | "error" | "cancelled";
 export type MongoImportPhase = "preparing" | "parsing" | "writing" | "done";
-export type MongoExportFormat = "csv" | "ndjson" | "bson";
+export type MongoExportFormat = "csv" | "ndjson" | "bson" | "js";
 export type MongoExportStatus = "running" | "done" | "error" | "cancelled";
 
 export interface MongoImportIssue {
@@ -6779,7 +6954,7 @@ export interface DatabaseExportRequest {
   preserveOriginalLanguage?: boolean;
   failOnError?: boolean;
   preventOverwrite?: boolean;
-  outputCompression?: "none" | "gzip" | "nb3";
+  outputCompression?: "none" | "gzip" | "nb3" | "zipByTable";
   insertDialect?: SqlInsertDialect;
   insertMode?: "batch" | "single";
   snapshotSessionId?: string;
@@ -6848,6 +7023,7 @@ export interface TableExportRequest {
   columnComments?: Array<string | null> | null;
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
+  bigintAsText?: boolean;
   primaryKeys?: string[];
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
   primaryKeyMode?: "include" | "exclude-generated" | "exclude-all";
@@ -6916,6 +7092,8 @@ export interface QueryResultExportRequest {
   timeoutSecs?: number;
   keysetOptimizationEnabled: boolean;
   clientSessionId?: string;
+  /** MySQL source session, borrowed while streaming without transferring ownership. */
+  sourceClientSessionId?: string;
   /** Open manual transaction to read through, so the export sees its uncommitted changes. */
   txnSessionId?: string;
   executionId?: string;
@@ -6934,6 +7112,7 @@ export interface QueryResultExportRequest {
   columnComments?: Array<string | null> | null;
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
+  bigintAsText?: boolean;
   autoFilter?: boolean;
   identifierQuote?: string;
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
@@ -7141,6 +7320,64 @@ export async function resolveDamengDumpTool(binDir: string, kind: DamengDumpKind
   return invoke("resolve_dameng_dump_tool", { binDir, kind });
 }
 
+// Oracle Data Pump（agent 调 DBMS_DATAPUMP）——与达梦 dump 相同的
+// "先订阅后调用"编排：进度事件按 taskId 过滤，返回的 Promise 在第一个
+// 终态事件上落定。
+export async function startOracleDatapump(request: OracleDatapumpRequest, onProgress: (progress: OracleDatapumpProgress) => void): Promise<OracleDatapumpProgress> {
+  let unlisten: UnlistenFn | undefined;
+  let settled = false;
+  let resolveTerminal: (progress: OracleDatapumpProgress) => void = () => {};
+  let rejectTerminal: (error: unknown) => void = () => {};
+
+  const terminalProgress = new Promise<OracleDatapumpProgress>((resolve, reject) => {
+    resolveTerminal = resolve;
+    rejectTerminal = reject;
+  });
+
+  const finish = (callback: () => void) => {
+    if (settled) return;
+    settled = true;
+    unlisten?.();
+    callback();
+  };
+
+  try {
+    unlisten = await listen<OracleDatapumpProgress>("oracle-datapump-progress", (event) => {
+      if (event.payload.taskId !== request.taskId) return;
+      onProgress(event.payload);
+      if (event.payload.status === "Error") {
+        finish(() => rejectTerminal(new BackendErrorException(event.payload.error || "Oracle Data Pump task failed")));
+      } else if (event.payload.status === "Done" || event.payload.status === "Cancelled") {
+        finish(() => resolveTerminal(event.payload));
+      }
+    });
+    await invoke("start_oracle_datapump", { request });
+    return await terminalProgress;
+  } catch (error) {
+    if (!settled) {
+      settled = true;
+      unlisten?.();
+    }
+    throw error instanceof BackendErrorException ? error : new BackendErrorException(error);
+  }
+}
+
+export async function cancelOracleDatapump(taskId: string): Promise<void> {
+  await invoke("cancel_oracle_datapump", { taskId });
+}
+
+export async function listOracleDatapumpDirectories(connectionId: string, database: string | null): Promise<OracleDatapumpDirectory[]> {
+  return invoke("list_oracle_datapump_directories", { connectionId, database });
+}
+
+export async function createOracleDatapumpDirectory(connectionId: string, database: string | null, name: string, path: string): Promise<void> {
+  await invoke("create_oracle_datapump_directory", { connectionId, database, name, path });
+}
+
+export async function dropOracleDatapumpDirectory(connectionId: string, database: string | null, name: string): Promise<void> {
+  await invoke("drop_oracle_datapump_directory", { connectionId, database, name });
+}
+
 export async function exportQueryResultCsv(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], csvQuoteMode: CsvQuoteMode = "all", nullLiteral?: string, csvWithoutBom = false): Promise<void> {
   return invoke("export_query_result_csv", {
     request: {
@@ -7169,6 +7406,7 @@ export async function exportQueryResultXlsx(
   autoFilter?: boolean,
   dateTimeFormat?: string,
   headerCommentRows?: boolean,
+  bigintAsText?: boolean,
 ): Promise<void> {
   return invoke("export_query_result_xlsx", {
     request: {
@@ -7182,6 +7420,7 @@ export async function exportQueryResultXlsx(
       autoFilter,
       dateTimeFormat,
       headerCommentRows,
+      ...(bigintAsText && { bigintAsText }),
     },
   });
 }
@@ -7200,6 +7439,7 @@ export async function exportQueryResultsXlsx(
   }[],
   autoFilter?: boolean,
   dateTimeFormat?: string,
+  bigintAsText?: boolean,
 ): Promise<void> {
   return invoke("export_query_results_xlsx", {
     request: {
@@ -7207,6 +7447,7 @@ export async function exportQueryResultsXlsx(
       worksheets,
       autoFilter,
       dateTimeFormat,
+      ...(bigintAsText && { bigintAsText }),
     },
   });
 }
@@ -7221,13 +7462,15 @@ export async function exportQueryResultJson(filePath: string, columns: string[],
   });
 }
 
-export async function exportQueryResultMarkdown(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[]): Promise<void> {
+export async function exportQueryResultMarkdown(filePath: string, columns: string[], rows: readonly (readonly XlsxCellValue[])[], transposedMarkdown?: TransposedMarkdownLabels, columnComments?: MarkdownColumnComments): Promise<void> {
   return invoke("export_query_result_markdown", {
     request: {
       filePath,
       columns,
       rows,
+      transposedMarkdown,
     },
+    ...(columnComments && { columnComments }),
   });
 }
 

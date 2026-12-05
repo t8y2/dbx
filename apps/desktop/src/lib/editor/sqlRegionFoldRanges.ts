@@ -18,7 +18,7 @@ function hasStringPrefix(line: string, index: number, prefix: string): boolean {
   return start >= 0 && line.slice(start, index).toLowerCase() === prefix && (start === 0 || !/[\w$\p{ID_Continue}]/u.test(line[start - 1]));
 }
 
-function hasRawTripleStringPrefix(line: string, index: number): boolean {
+function hasRawBytesStringPrefix(line: string, index: number): boolean {
   const beforeQuote = line.slice(0, index).match(/(?:^|[^\w$\p{ID_Continue}])([bBrR]{1,2})$/u)?.[1] ?? "";
   return beforeQuote.toLowerCase().includes("r");
 }
@@ -145,14 +145,14 @@ export function sqlRegionFoldRanges(state: EditorState): Map<number, FoldRange> 
       } else if (dialect.regionTripleQuotes && (ch === "'" || ch === '"') && line[index + 1] === ch && line[index + 2] === ch) {
         literalEnd = ch.repeat(3);
         // Raw GoogleSQL literals do not treat backslashes as escapes.
-        literalEscapes = !dialect.regionRawStrings || !hasRawTripleStringPrefix(line, index);
+        literalEscapes = !dialect.regionRawStrings || !hasRawBytesStringPrefix(line, index);
         index += 3;
       } else if (ch === "'" || (ch === '"' && dialect.doubleQuotedStrings) || (dialect.identifierQuotes ?? '"').includes(ch)) {
         quote = ch === "[" ? "]" : ch;
         quoteDoubles = ch !== "[" || dialect.regionDoubledBracketEscapes !== false;
         const escapedString = !!dialect.regionEscapeStrings && ch === "'" && hasStringPrefix(line, index, "e");
         const isString = ch === "'" || (ch === '"' && dialect.doubleQuotedStrings);
-        const rawString = isString && dialect.regionRawStrings && hasStringPrefix(line, index, "r");
+        const rawString = isString && dialect.regionRawStrings && (dialect.regionTripleQuotes ? hasRawBytesStringPrefix(line, index) : hasStringPrefix(line, index, "r"));
         quoteEscapes = !rawString && (isString ? !!dialect.backslashEscapes || escapedString : !!dialect.regionIdentifierEscapes);
         index++;
       } else index++;

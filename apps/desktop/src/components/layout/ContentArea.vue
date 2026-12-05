@@ -85,9 +85,15 @@ import QueryMessagesView from "@/components/layout/QueryMessagesView.vue";
 import QueryResultToolbarActions from "@/components/layout/QueryResultToolbarActions.vue";
 import ResultSetNavigator from "@/components/layout/ResultSetNavigator.vue";
 import QueryResultViewSwitcher from "@/components/layout/QueryResultViewSwitcher.vue";
-import ProductionWatermark from "@/components/common/ProductionWatermark.vue";
+import ConnectionWatermark from "@/components/common/ConnectionWatermark.vue";
+import { resolveConnectionWatermark } from "@/lib/connection/connectionWatermark";
 import ObjectDependenciesPanel from "@/components/objects/ObjectDependenciesPanel.vue";
 import OraclePackageMembers from "@/components/objects/OraclePackageMembers.vue";
+import ObjectSourceCompileErrors from "@/components/objects/ObjectSourceCompileErrors.vue";
+import type { OraclePackageSourceContext } from "@/lib/sql/oraclePackageMemberNavigation";
+import ProcedureExecutionDialog from "@/components/objects/ProcedureExecutionDialog.vue";
+import type { OraclePackageMemberEntry } from "@/lib/sql/oraclePackageMembers";
+import type { OraclePackageProcedureTarget } from "@/lib/table/routineParameters";
 import OracleTriggerStatus from "@/components/objects/OracleTriggerStatus.vue";
 import type { OracleTriggerSnapshot, OracleTriggerTarget, OracleTriggerExecutionResult } from "@/lib/database/oracleTriggerPlan";
 const OracleInvalidObjectsDialog = defineAsyncComponent(() => import("@/components/objects/OracleInvalidObjectsDialog.vue"));
@@ -216,7 +222,7 @@ import type { ExportReadControl } from "@/lib/export/snapshotCompletion";
 import type { SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { queryResultExportBaseName } from "@/lib/export/saveTextFile";
-import { applyMongoGridChangesToDocument, applyMongoGridChangesToDocumentBaseline, serializeMongoDocumentId, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
+import { applyMongoGridChangesToDocument, applyMongoGridChangesToDocumentBaseline, serializeMongoDeleteId, serializeMongoDocumentId, type MongoInputValue } from "@/lib/mongo/mongoDocumentValues";
 import { buildMongoQueryResultOperations, formatMongoQueryResultOperationPreview } from "@/lib/mongo/mongoQueryResultEditing";
 import { buildInfluxDbV1DeleteStatements, canDeleteInfluxDbV1Row, resolveInfluxDbV1DeleteTarget } from "@/lib/influxdb/influxDbV1Delete";
 import type { DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
@@ -246,6 +252,7 @@ import { isAiRedisConsoleTarget, type AiConversationBinding } from "@/lib/ai/aiC
 type DataGridHandle = DataGridColumnLayoutHandle & {
   exportMenuItems: LightDropdownItem[];
   exportWarning: string;
+  exportAllResultsHint?: string;
   selectExportMenuItem: (value: string) => void;
   loadAllToolbarState: { visible: boolean; disabled: boolean };
   loadAllRowsAndGoToLast: () => void;
@@ -413,6 +420,10 @@ const { tier: dataToolbarTier } = useToolbarOverflow(dataToolbarRef, [
   // action set grows at that point, so the row must be re-measured.
   () => !!dataGridRef.value?.canOpenTableStructureEditor,
   () => !!dataGridRef.value?.goToColumnToolbarCapability?.visible,
+  // Hidden labels remove text without resizing the row; the breadcrumb shows
+  // the connection name, whose width can change on rename.
+  () => hideToolbarLabels.value,
+  () => props.activeConnection?.name,
 ]);
 const dataToolbarCompact = computed(() => dataToolbarTier.value >= 1);
 const showDataColumnsChip = computed(() => dataToolbarTier.value < 2);
@@ -457,12 +468,58 @@ const activeResultDatabase = computed(() => activeResultExecutionTarget.value?.d
 const activeResultSchema = computed(() => activeResultExecutionTarget.value?.schema ?? props.activeTab.schema);
 const graphViewKey = computed(() => JSON.stringify([props.activeTab.id, props.activeTab.resultViewGeneration, props.activeTab.activeResultRunId, props.activeTab.activeResultIndex, activeResultConnectionId.value, activeResultDatabase.value]));
 const activeEffectiveDatabaseType = computed(() => effectiveDatabaseTypeForConnection(activeResultConnection.value));
+const debugRoutine = computed(() => {
+  const { objectSource, sql, originalSql } = props.activeTab;
+  if (!objectSource || sql !== originalSql) return undefined;
+  const { schema, name, objectType } = objectSource;
+  if (objectType === "PROCEDURE" || objectType === "FUNCTION") return { schema, name, objectType };
+  return undefined;
+});
 const managedTypeSource = computed(() => isOracleFamilyTypeSource(effectiveDatabaseTypeForConnection(props.activeConnection), props.activeTab.objectSource?.objectType));
-const showOraclePackageMembers = computed(() => {
+const showPackageMembers = computed(() => {
   const type = effectiveDatabaseTypeForConnection(props.activeConnection);
   const source = props.activeTab.objectSource?.objectType ?? props.activeTab.objectDetails?.objectType;
-  return (type === "oracle" || type === "oceanbase-oracle") && (source === "PACKAGE" || source === "PACKAGE_BODY");
+  return (type === "oracle" || type === "oceanbase-oracle" || type === "dameng") && (source === "PACKAGE" || source === "PACKAGE_BODY");
 });
+/**
+ * 源码 tab 正在显示的包。编辑器拿它把包内的裸名解析成这个包的成员：包头里点声明跳到包体
+ * 实现，包体里点调用就地跳转，而不是按名字去数据字典找一个并不存在的独立过程。
+ */
+const packageSourceIdentity = computed<OraclePackageSourceContext | undefined>(() => {
+  if (!showPackageMembers.value) return undefined;
+  const tab = props.activeTab;
+  const objectType = tab.objectSource?.objectType ?? tab.objectDetails?.objectType;
+  if (objectType !== "PACKAGE" && objectType !== "PACKAGE_BODY") return undefined;
+  const name = tab.objectSource?.name ?? tab.objectDetails?.name;
+  if (!name) return undefined;
+  return { name, schema: tab.objectSource?.schema ?? tab.objectDetails?.schema ?? tab.schema, objectType };
+});
+const packageProcedureContext = computed(() => {
+  const tab = props.activeTab;
+  const databaseType = effectiveDatabaseTypeForConnection(props.activeConnection);
+  if (databaseType !== "oracle" && databaseType !== "oceanbase-oracle") return undefined;
+  const source = packageSourceIdentity.value;
+  if (!source?.schema) return undefined;
+  return { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: source.schema, packageName: source.name, databaseType };
+});
+const packageProcedureTarget = shallowRef<OraclePackageProcedureTarget & { catalog?: string; databaseType: "oracle" | "oceanbase-oracle" }>();
+const packageProcedureOpen = ref(false);
+
+function openPackageProcedure(member: OraclePackageMemberEntry) {
+  const context = packageProcedureContext.value;
+  if (!context || member.isFunction || queryStore.isTabDirty(props.activeTab)) return;
+  packageProcedureTarget.value = { ...context, member };
+  packageProcedureOpen.value = true;
+}
+
+async function openPackageProcedureSql(sql: string, execute = false) {
+  const target = packageProcedureTarget.value;
+  if (!target) return;
+  const title = `Execute - ${target.packageName}.${target.member.databaseName}`;
+  const tabId = queryStore.createTab(target.connectionId, target.database, title, "query", target.schema, sql, target.catalog, { forceNew: true });
+  if (execute) await queryStore.executeTabSql(tabId, sql);
+}
+
 const unfinishedTypeChange = computed(() => !!props.activeTab.typeManagementDraft && props.activeTab.typeManagementDraft.state !== "complete");
 const verifiedTypeDeletion = computed(() => props.activeTab.typeManagementDraft?.state === "complete" && props.activeTab.typeManagementDraft.operation.startsWith("delete"));
 function resumeTypeManagement() {
@@ -583,6 +640,7 @@ const activeSqlStatementParameterOptions = computed(() =>
   sqlStatementParameterOptionsForCompatibility(activeEffectiveDatabaseType.value, activeEffectiveDatabaseType.value === "opengauss" ? connectionStore.databaseCompatibilityMode(activeResultConnectionId.value, activeResultDatabase.value) : undefined),
 );
 const activeProductionContext = computed(() => productionContextForDatabase(props.activeConnection, props.activeTab.database));
+const activeWatermark = computed(() => resolveConnectionWatermark(props.activeConnection, activeProductionContext.value.active));
 const productionSessionDetail = computed(() => {
   if (!activeProductionContext.value.active) return "";
   if (activeProductionContext.value.reason === "connection") return t("production.connection");
@@ -1116,6 +1174,10 @@ const mongoQueryResultSaveHandler = computed<CustomSaveHandler | undefined>(() =
   if (!tab.result.columns.includes(target.idColumn)) return undefined;
 
   const editTarget = { idColumn: target.idColumn, documentAt: (rowIdx: number) => tab.result?.mongo_documents?.[rowIdx] };
+  function deleteIdForRow(id: unknown, rowIndex: number) {
+    const canonicalDocument = tab.result?.mongo_copy_documents?.[rowIndex] as Record<string, unknown> | undefined;
+    return serializeMongoDeleteId(id, canonicalDocument?._id);
+  }
 
   const save: CustomSaveHandler["save"] = async (changes: MongoQueryGridChanges) => {
     if (changes.newRows.length > 0) {
@@ -1123,16 +1185,16 @@ const mongoQueryResultSaveHandler = computed<CustomSaveHandler | undefined>(() =
     }
     if (!changes.columns.includes(target.idColumn)) throw new Error("No _id column");
     for (const operation of buildMongoQueryResultOperations(changes, editTarget)) {
-      const id = serializeMongoDocumentId(operation.id);
       if (operation.kind === "delete") {
-        await api.mongoDeleteDocument(activeResultConnectionId.value, activeResultDatabase.value, target.collection, id);
+        await api.mongoDeleteDocument(activeResultConnectionId.value, activeResultDatabase.value, target.collection, deleteIdForRow(operation.id, operation.rowIndex));
       } else {
-        await api.mongoUpdateDocument(activeResultConnectionId.value, activeResultDatabase.value, target.collection, id, JSON.stringify(operation.update));
+        await api.mongoUpdateDocument(activeResultConnectionId.value, activeResultDatabase.value, target.collection, serializeMongoDocumentId(operation.id), JSON.stringify(operation.update));
       }
     }
   };
 
-  const preview: CustomSaveHandler["preview"] = async (changes: MongoQueryGridChanges) => buildMongoQueryResultOperations(changes, editTarget).map((operation) => formatMongoQueryResultOperationPreview(target.collection, operation));
+  const preview: CustomSaveHandler["preview"] = async (changes: MongoQueryGridChanges) =>
+    buildMongoQueryResultOperations(changes, editTarget).map((operation) => formatMongoQueryResultOperationPreview(target.collection, operation, operation.kind === "delete" ? deleteIdForRow(operation.id, operation.rowIndex) : undefined));
 
   const applySavedChanges: NonNullable<CustomSaveHandler["applySavedChanges"]> = ({ dirtyRows, columns }) => {
     const documents = tab.result?.mongo_documents;
@@ -1209,6 +1271,7 @@ const editorPaneSize = computed(() => (props.editorOnly || !resultsPaneOpen.valu
 const queryRunningElapsed = ref(0);
 const sourceLoadElapsed = ref(0);
 const ddlLoadElapsed = ref(0);
+const objectSourceSaveElapsed = ref(0);
 
 function toggleResultsPane(): boolean {
   if (props.activeTab.mode !== "query" || !hasQueryOutput.value) return false;
@@ -1355,12 +1418,14 @@ function updateRunningElapsed() {
   sourceLoadElapsed.value = sourceStartedAt ? Math.max(0, Date.now() - sourceStartedAt) : 0;
   const ddlStartedAt = pendingDdlLoadStartedAt();
   ddlLoadElapsed.value = ddlStartedAt ? Math.max(0, Date.now() - ddlStartedAt) : 0;
+  const saveStartedAt = props.activeTab.objectSourceSave?.startedAt;
+  objectSourceSaveElapsed.value = saveStartedAt ? Math.max(0, Date.now() - saveStartedAt) : 0;
 }
 
 function startRunningElapsedTimer() {
   stopRunningElapsedTimer();
   updateRunningElapsed();
-  const isTicking = () => (props.activeTab.isExecuting && !!props.activeTab.queryExecutionStartedAt) || pendingSourceLoadStartedAt() !== undefined || pendingDdlLoadStartedAt() !== undefined;
+  const isTicking = () => (props.activeTab.isExecuting && !!props.activeTab.queryExecutionStartedAt) || pendingSourceLoadStartedAt() !== undefined || pendingDdlLoadStartedAt() !== undefined || !!props.activeTab.objectSourceSave;
   if (!isTicking()) return;
   const updateOnNextFrame = () => {
     updateRunningElapsed();
@@ -1374,10 +1439,44 @@ function startRunningElapsedTimer() {
 const queryRunningElapsedSeconds = computed(() => formatElapsedSeconds(queryRunningElapsed.value));
 const sourceLoadElapsedSeconds = computed(() => formatElapsedSeconds(sourceLoadElapsed.value));
 const ddlLoadElapsedSeconds = computed(() => formatElapsedSeconds(ddlLoadElapsed.value));
-
-watch(() => [props.activeTab.id, props.activeTab.isExecuting, props.activeTab.queryExecutionStartedAt, props.activeTab.sourceLoad?.startedAt, props.activeTab.sourceLoad?.error, props.activeTab.ddlLoad?.startedAt, props.activeTab.ddlLoad?.error] as const, startRunningElapsedTimer, {
-  immediate: true,
+const objectSourceSaveElapsedSeconds = computed(() => formatElapsedSeconds(objectSourceSaveElapsed.value));
+// Saving runs validate -> prepare -> execute -> verify, each a backend round trip.
+// Naming the phase turns a blank wait into visible progress.
+// Compilation errors belong to the object they were reported for; a reused tab must
+// not point its error lines at unrelated source.
+const objectSourceCompileErrors = computed(() => {
+  const reported = props.activeTab.objectSourceCompileErrors;
+  const source = props.activeTab.objectSource;
+  if (!reported || !source || reported.name !== source.name || reported.objectType !== source.objectType) return null;
+  return reported;
 });
+function revealCompileError(position: { line: number; column: number }) {
+  queryStore.revealEditorPosition(props.activeTab.id, position);
+}
+const objectSourceSaveLabel = computed(() => {
+  const stage = props.activeTab.objectSourceSave?.stage;
+  if (!stage) return "";
+  return t(`objects.sourceSaveStage.${stage}`);
+});
+
+watch(
+  () =>
+    [
+      props.activeTab.id,
+      props.activeTab.isExecuting,
+      props.activeTab.queryExecutionStartedAt,
+      props.activeTab.sourceLoad?.startedAt,
+      props.activeTab.sourceLoad?.error,
+      props.activeTab.ddlLoad?.startedAt,
+      props.activeTab.ddlLoad?.error,
+      props.activeTab.objectSourceSave?.startedAt,
+      props.activeTab.objectSourceSave?.stage,
+    ] as const,
+  startRunningElapsedTimer,
+  {
+    immediate: true,
+  },
+);
 
 onUnmounted(() => {
   stopRunningElapsedTimer();
@@ -2380,7 +2479,7 @@ defineExpose({
               <Button v-if="!unfinishedTypeChange && !verifiedTypeDeletion" variant="outline" size="sm" @click="refreshTypeSource">{{ t("structureEditor.refresh") }}</Button>
               <span v-if="verifiedTypeDeletion" role="status" class="text-sm text-muted-foreground">{{ t("objects.typeManagementDeleted") }}</span>
             </div>
-            <ProductionWatermark v-if="activeProductionContext.active" />
+            <ConnectionWatermark v-if="activeWatermark" v-bind="activeWatermark" />
             <ObjectDependenciesPanel :target="activeObjectDependencyTarget" :section="activeObjectSection" @update:section="setObjectSection" @view-sql="viewObjectDependencySql" @open-object="(context, target) => emit('openDependencyObject', context, target)">
               <OracleTriggerStatus
                 v-if="queryStore.oracleTriggerSourceState(activeTab.id)"
@@ -2401,6 +2500,11 @@ defineExpose({
                 <p v-if="activeTab.sourceLoad.error" class="min-w-0 flex-1 break-words text-destructive">{{ activeTab.sourceLoad.error }}</p>
                 <Button v-if="activeTab.sourceLoad.error" variant="outline" size="sm" @click="queryStore.retryObjectSourceTab(activeTab.id)">{{ t("common.retry") }}</Button>
               </div>
+              <div v-if="activeTab.objectSourceSave" class="flex shrink-0 items-center gap-2 border-b bg-muted/40 px-3 py-1.5 text-xs" data-object-source-save-progress>
+                <Loader2 class="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+                <span class="min-w-0 flex-1 truncate font-medium">{{ objectSourceSaveLabel }}</span>
+                <span class="shrink-0 tabular-nums text-muted-foreground">{{ objectSourceSaveElapsedSeconds }}</span>
+              </div>
               <QueryLoadingState v-if="activeTab.sourceLoad && !activeTab.sourceLoad.error && !retainTriggerSourceEditor" class="relative z-0 flex-1" :elapsed-seconds="sourceLoadElapsedSeconds" />
               <div v-else-if="activeTab.sourceLoad?.error && !retainTriggerSourceEditor" class="relative z-0 flex flex-1 min-h-0 flex-col items-center justify-center gap-3 px-6 text-sm" data-object-source-load-error>
                 <p class="max-w-[80%] text-center break-words text-destructive">{{ activeTab.sourceLoad.error }}</p>
@@ -2417,12 +2521,24 @@ defineExpose({
                   {{ t("common.retry") }}
                 </Button>
               </div>
-              <div v-else :class="showOraclePackageMembers ? 'flex min-h-0 min-w-0 flex-1' : 'contents'">
-                <OraclePackageMembers v-if="showOraclePackageMembers" :key="activeTab.id" :source="activeTab.sql" @navigate="queryEditorRef?.focusPackageMember($event)" />
+              <div v-else :class="showPackageMembers ? 'flex min-h-0 min-w-0 flex-1' : 'contents'">
+                <OraclePackageMembers v-if="showPackageMembers" :key="activeTab.id" :source="activeTab.sql" :can-execute-procedure="!!packageProcedureContext && !queryStore.isTabDirty(activeTab)" @navigate="queryEditorRef?.focusPackageMember($event)" @execute-procedure="openPackageProcedure" />
+                <ProcedureExecutionDialog
+                  v-if="packageProcedureTarget"
+                  v-model:open="packageProcedureOpen"
+                  :connection-id="packageProcedureTarget.connectionId"
+                  :database="packageProcedureTarget.database"
+                  :database-type="packageProcedureTarget.databaseType"
+                  :schema="packageProcedureTarget.schema"
+                  :routine-name="packageProcedureTarget.member.databaseName"
+                  :package-procedure="packageProcedureTarget"
+                  @open-sql="openPackageProcedureSql($event)"
+                  @execute="openPackageProcedureSql($event, true)"
+                />
                 <QueryEditor
                   ref="queryEditorRef"
                   class="relative z-0 flex-1"
-                  :class="{ 'min-w-0': showOraclePackageMembers }"
+                  :class="{ 'min-w-0': showPackageMembers }"
                   :auto-focus="sourceSectionActive && autoFocus !== false"
                   :model-value="activeTab.sql"
                   :tab-id="activeTab.id"
@@ -2431,6 +2547,8 @@ defineExpose({
                   :catalog="activeTab.catalog"
                   :database="activeTab.database"
                   :schema="activeTab.schema"
+                  :package-source="packageSourceIdentity"
+                  :debug-routine="debugRoutine"
                   :client-session-id="activeTab.id"
                   :completion-context-version="activeTab.completionContextVersion"
                   :database-type="activeEffectiveDatabaseType"
@@ -2468,7 +2586,7 @@ defineExpose({
                   @preview-changes-available="emit('previewChangesAvailable', activeTab.id, $event)"
                   @viewport-change="(viewport, tabId) => emit('editorViewportChange', tabId ?? activeTab.id, viewport)"
                   @selection-state-change="emit('editorSelectionStateChange', activeTab.id, $event)"
-                  @bookmarks-change="(lines, tabId) => queryStore.updateEditorBookmarks(tabId ?? activeTab.id, lines)"
+                  @bookmarks-change="(lines, tabId) => queryStore.updateEditorBookmarks(tabId ?? activeTab.id, lines, 'editor')"
                   @editor-state-flushed="emit('editorStateFlushed', activeTab.id)"
                   @editor-reveal-consumed="clearEditorRevealRequest(activeTab)"
                   @format-error="emit('formatError', activeTab.id)"
@@ -2486,6 +2604,14 @@ defineExpose({
                   @close-column-panel="onHandleCloseColumnPanel"
                 />
               </div>
+              <ObjectSourceCompileErrors
+                v-if="objectSourceCompileErrors"
+                :messages="objectSourceCompileErrors.messages"
+                :object-name="objectSourceCompileErrors.name"
+                @navigate="revealCompileError"
+                @fix-with-ai="(instruction) => emit('fixWithAi', activeTab.id, instruction)"
+                @dismiss="queryStore.setObjectSourceCompileErrors(activeTab.id, undefined)"
+              />
               <ColumnInfoPanel
                 v-if="showColumnInfo"
                 :columns="columnInfoColumns"
@@ -3012,6 +3138,7 @@ defineExpose({
                     v-if="settingsStore.editorSettings.dataGridExportInToolbar"
                     :items="dataGridRef.exportMenuItems"
                     :warning="dataGridRef.exportWarning"
+                    :all-results-hint="dataGridRef.exportAllResultsHint"
                     :label="t('grid.export')"
                     :compact="standaloneResultToolbarCompact || hideToolbarLabels"
                     :on-select="dataGridRef.selectExportMenuItem"
@@ -3337,7 +3464,15 @@ defineExpose({
                     @open-result-view="openPluginResultView"
                   >
                     <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson && dataGridRef">
-                      <DataGridExportMenu v-if="settingsStore.editorSettings.dataGridExportInToolbar" :items="dataGridRef.exportMenuItems" :warning="dataGridRef.exportWarning" :label="t('grid.export')" :compact="compact" :on-select="dataGridRef.selectExportMenuItem" />
+                      <DataGridExportMenu
+                        v-if="settingsStore.editorSettings.dataGridExportInToolbar"
+                        :items="dataGridRef.exportMenuItems"
+                        :warning="dataGridRef.exportWarning"
+                        :all-results-hint="dataGridRef.exportAllResultsHint"
+                        :label="t('grid.export')"
+                        :compact="compact"
+                        :on-select="dataGridRef.selectExportMenuItem"
+                      />
                       <Button
                         v-if="settingsStore.editorSettings.dataGridLoadAllInToolbar && dataGridRef.loadAllToolbarState?.visible"
                         variant="ghost"
@@ -3395,7 +3530,7 @@ defineExpose({
     <!-- Data mode: full-height grid -->
     <template v-else-if="activeTab.mode === 'data'">
       <div class="flex-1 min-h-0 flex flex-col">
-        <div ref="dataToolbarRef" class="h-9 shrink-0 border-b bg-background/80 px-3 flex items-center gap-2 text-xs overflow-hidden">
+        <div ref="dataToolbarRef" data-toolbar-row class="h-9 shrink-0 border-b bg-background/80 px-3 flex items-center gap-2 text-xs overflow-hidden">
           <!-- Context breadcrumb. The connection and database segments are
                capped so a long connection name can never eat half the row;
                the table name gets the remaining room and is the only filled

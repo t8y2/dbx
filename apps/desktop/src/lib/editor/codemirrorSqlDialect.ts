@@ -1,6 +1,6 @@
 import { styleTags, tags } from "@lezer/highlight";
 import type { SQLDialect } from "@codemirror/lang-sql";
-import { SQL_REGION_DOLLAR_QUOTES, SQL_REGION_IDENTIFIER_POLICIES, SQL_REGION_IDENTIFIER_SPECS, SQL_REGION_COMMENT_POLICIES, SQL_REGION_COMMENT_SPECS, SQL_REGION_STRING_POLICIES, SQL_REGION_STRING_SPECS, type SqlRegionDialectSpec } from "./sqlRegionDialectPolicy";
+import { SQL_REGION_DOLLAR_QUOTES, SQL_REGION_IDENTIFIER_POLICIES, SQL_REGION_IDENTIFIER_SPECS, SQL_REGION_COMMENT_SPECS, SQL_REGION_STRING_POLICIES, SQL_REGION_STRING_SPECS, resolveSqlRegionCommentPolicy, type SqlRegionDialectSpec } from "./sqlRegionDialectPolicy";
 import type { DatabaseType } from "@/types/database";
 import { driverProfileSqlBuiltinTerms } from "@/lib/database/driverProfileExtensions";
 import { withSqlParameterHighlighting } from "./codemirrorSqlParameters";
@@ -388,8 +388,7 @@ function sqlPolicyDatabaseType(dialectName: CodeMirrorSqlDialectName, databaseTy
 
 // Share the nesting decision between the syntax tree and custom region scanner.
 function sqlCommentDialectSpec(dialectName: CodeMirrorSqlDialectName, databaseType?: DatabaseType) {
-  const commentPolicy = databaseType ? SQL_REGION_COMMENT_POLICIES[databaseType] : "dialect";
-  const resolvedCommentPolicy = commentPolicy === "dialect" ? (dialectName === "mysql" ? "mysql" : dialectName === "clickhouse" ? "clickhouse" : dialectName === "oracle" ? "flat" : dialectName === "soql" ? "excluded" : "nested") : commentPolicy;
+  const resolvedCommentPolicy = resolveSqlRegionCommentPolicy(databaseType, dialectName) ?? "mysql";
   return SQL_REGION_COMMENT_SPECS[resolvedCommentPolicy];
 }
 
@@ -451,6 +450,7 @@ export function createDbxCodeMirrorSqlDialect(langSql: CodeMirrorSqlLanguageModu
     ...(identifierSpec.identifierQuotes !== undefined ? { identifierQuotes: identifierSpec.identifierQuotes } : {}),
     ...(commentSpec.hashComments !== undefined ? { hashComments: commentSpec.hashComments } : {}),
     ...(commentSpec.slashComments !== undefined ? { slashComments: commentSpec.slashComments } : {}),
+    ...(commentSpec.spaceAfterDashes !== undefined ? { spaceAfterDashes: commentSpec.spaceAfterDashes } : {}),
     clickHouseHashComments: commentSpec.regionClickHouseHashComments ?? false,
     // The patched tokenizer defaults to nesting; flat dialects close at the first */.
     nestedBlockComments: commentSpec.regionNestedBlockComments ?? true,

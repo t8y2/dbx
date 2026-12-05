@@ -71,6 +71,11 @@ export function mongoCreateDatabasePreview(database: string): string {
   return `db.getSiblingDB(${JSON.stringify(database)}).createCollection("dbx_init");`;
 }
 
+/** Shell preview for the sidebar's create-collection action; options-bearing creation stays a manual shell command. */
+export function mongoCreateCollectionPreview(database: string, collection: string): string {
+  return `db.getSiblingDB(${JSON.stringify(database)}).createCollection(${JSON.stringify(collection)});`;
+}
+
 export function toMongoCollectionKind(kind?: string | null): MongoCollectionKind {
   const normalized = (kind || "collection").toLowerCase();
   if (normalized === "view") return "view";

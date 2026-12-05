@@ -1,5 +1,6 @@
 import type { SQLDialectSpec } from "@codemirror/lang-sql";
 import type { DatabaseType } from "@/types/database";
+import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 
 export type SqlRegionDollarQuotes = "none" | "tagged" | "bare" | "whitespace-bare" | "dialect";
 
@@ -107,6 +108,7 @@ export const SQL_REGION_DOLLAR_QUOTES = {
   influxdb: "none",
   influxdb3: "none",
   victoriametrics: "none",
+  cnosdb: "none",
   jdbc: "dialect",
   spark: "none",
   plugin: "none",
@@ -216,6 +218,7 @@ export const SQL_REGION_STRING_POLICIES = {
   influxdb: "influxql",
   influxdb3: "adapter",
   victoriametrics: "metricsql",
+  cnosdb: "adapter",
   jdbc: "adapter",
   spark: "spark",
   plugin: "adapter",
@@ -327,6 +330,7 @@ export const SQL_REGION_COMMENT_POLICIES = {
   influxdb: "flat",
   influxdb3: "nested",
   victoriametrics: "metricsql",
+  cnosdb: "legacy",
   jdbc: "dialect",
   spark: "spark",
   plugin: "excluded",
@@ -437,8 +441,33 @@ export const SQL_REGION_IDENTIFIER_POLICIES = {
   influxdb: "escaped-double",
   influxdb3: "double",
   victoriametrics: "string-policy",
+  cnosdb: "double",
   jdbc: "dialect",
   spark: "backtick",
   plugin: "excluded",
   salesforce: "excluded",
 } satisfies Record<DatabaseType, SqlRegionIdentifierPolicy>;
+
+export function supportsSqlRegionFolding(databaseType?: DatabaseType): boolean {
+  return !databaseType || SQL_REGION_COMMENT_POLICIES[databaseType] !== "excluded";
+}
+
+export function resolveSqlRegionCommentPolicy(databaseType?: DatabaseType, syntaxDialect?: SqlStatementSyntaxDialect): SqlRegionCommentPolicy | undefined {
+  if (databaseType === "jdbc") {
+    const effective = syntaxDialect ?? "mysql";
+    if (effective === "mysql") return "mysql";
+    if (effective === "clickhouse") return "clickhouse";
+    if (effective === "oracle") return "flat";
+    if (effective === "soql") return "excluded";
+    return "nested";
+  }
+  if (!databaseType) {
+    if (!syntaxDialect) return undefined;
+    if (syntaxDialect === "mysql") return "mysql";
+    if (syntaxDialect === "clickhouse") return "clickhouse";
+    if (syntaxDialect === "oracle") return "flat";
+    if (syntaxDialect === "soql") return "excluded";
+    return "nested";
+  }
+  return SQL_REGION_COMMENT_POLICIES[databaseType];
+}

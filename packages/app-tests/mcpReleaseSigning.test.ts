@@ -5,10 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
-import { afterEach, test, vi } from "vitest";
+import { afterEach, test } from "vitest";
 import { mcpIdentifier, mcpRequirement, signMcp, verifyMcp } from "../../.github/scripts/sign-mcp-macos.mjs";
-
-vi.setConfig({ testTimeout: 120_000 });
 
 const workflow = parse(readFileSync(".github/workflows/mcp-release.yml", "utf8"));
 
@@ -110,7 +108,11 @@ if (security) {
   return {
     root, binary, options, original,
     configure: (value) => writeFileSync(settings, JSON.stringify(value)),
-    commands: () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : [],
+    commands: () => {
+      if (!existsSync(log)) return [];
+      // The polling test can read the log while the child is appending a record.
+      return readFileSync(log, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line));
+    },
     cleaned: () => {
       assert.deepEqual(JSON.parse(readFileSync(state, "utf8")), original);
       assert.ok(!readdirSync(root).some((name) => name.startsWith("dbx-mcp-signing-")));

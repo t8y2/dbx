@@ -16,6 +16,7 @@ import { useToast } from "@/composables/useToast";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { sanitizeTabPageUiState } from "@/lib/tabs/tabUiState";
 import { mapPersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
+import { flushSqlDocumentBookmarks, markSqlDocumentBookmarksChanged, queueSqlDocumentBookmarks, restoreSqlDocumentBookmarks } from "@/lib/editor/sqlDocumentBookmarks";
 import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
 import type { DeletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
 import type {
@@ -30,6 +31,7 @@ import type {
   ObjectBrowserViewport,
   ObjectSource,
   ObjectSourceKind,
+  PackageMemberFocus,
   QueryResult,
   QueryResultSourceColumnRef,
   QueryTab,
@@ -45,8 +47,10 @@ import {
   allEditableColumnsWriteable,
   allPrimaryKeysPresent,
   analyzeEditableQueryEditability,
+  analyzeQueryDisplayStructure,
   analyzeSelectStructureForDisplay,
   foldUnquotedPostgresMetadataIdentifier,
+  flattenSimpleDerivedTablesForDisplay,
   hasTopLevelKeyword,
   hasUnparsedQuerySource,
   resolveMetadataColumnName,
@@ -54,6 +58,7 @@ import {
   sourceColumnsForResult,
   type EditableQueryInfo,
   type EditableQuerySource,
+  type QueryDisplayStructure,
 } from "@/lib/sql/sqlAnalysis";
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
 import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
@@ -93,8 +98,8 @@ import { extractGraphCells, graphResultRows, mergeGraphResults } from "@/lib/gra
 import { formatRedisConsoleValue } from "@/lib/redis/redisValuePresentation";
 import { usesAgentCursorForQuery, usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
-import { canInsertTableRows, canUseKeylessRowPredicate, DBX_ROWID_COLUMN, isViewTableType, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
-import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupported, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { canInsertTableRows, canUseKeylessRowPredicate, DBX_ROWID_COLUMN, isViewTableType, postgresAccessMethodSupportsTupleLocator, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
+import { isPostgresTupleLocatorRejection, markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import { repairRestoredDataTabTableIdentity, tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
@@ -109,6 +114,10 @@ import { loadVirtualRowIdentifier } from "@/lib/table/virtualRowIdentifier";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { MetadataTaskLimiter } from "@/lib/metadata/metadataTaskLimiter";
 import { formatDdlForDisplay } from "@/lib/sql/ddlDisplay";
+import { findOraclePackageMember } from "@/lib/sql/oraclePackageMembers";
+import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
+import { foldUnquotedTableIdentifier, tableStructureIdentifierComparisonKey } from "@/lib/table/tableStructureEditorState";
 import { applyDdlTextPreferences } from "@/lib/sql/ddlPreferences";
 import { buildTableSelectSql, quoteTableDataIdentifier } from "@/lib/table/tableSelectSql";
 import {
@@ -121,7 +130,7 @@ import {
   metadataSchemaForConnection,
   sqlServerQualifiesSqlWithTabSchema,
 } from "@/lib/database/jdbcDialect";
-import { frontendQueryTimeoutDelayMs, frontendQueryTimeoutSecsForSql, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
+import { frontendDeadlineForConnection, frontendQueryTimeoutDelayMs, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
 import { sqlServerCountUsesLocalTempTable } from "@/lib/query/queryResultCountSession";
 import { stripPaginationRowNumber, trimQueryPageProbe } from "@/lib/query/queryPaginationResult";
@@ -253,6 +262,7 @@ export interface ClosedTabHistoryEntry {
   tab: QueryTab;
   groupId?: string;
   indexInGroup?: number;
+  keepQueryDraft?: boolean;
 }
 
 function snapshotClosedTab(tab: QueryTab): QueryTab {
@@ -339,6 +349,8 @@ interface OpenPendingObjectSourceTabOptions {
   initialEditing?: boolean;
   initialSection?: NonNullable<QueryTab["objectDetails"]>["section"];
   request: ObjectSourceRequestIdentity;
+  /** 源码落地后要定位到的包成员；见 `QueryTab.objectSourceFocusMember`。 */
+  focusMember?: PackageMemberFocus;
 }
 
 /**
@@ -794,6 +806,17 @@ function sqlStatementWithoutLeadingComments(statement: string | undefined): stri
   return remaining;
 }
 
+function postgresTransactionBoundary(statement: string): { action: "begin" | "commit" | "rollback"; open: boolean } | undefined {
+  const sql = sqlStatementWithoutLeadingComments(statement);
+  if (!/^(?:BEGIN|START|COMMIT|END|ROLLBACK|ABORT)\b/i.test(sql)) return undefined;
+  const tokens = tokenizeSqlSemantic(sql, "postgres").filter((token) => token.kind !== "comment");
+  const command = tokens.map((token) => token.normalized).join(" ");
+  if (/^(?:begin|start transaction)(?: |$)/.test(command)) return { action: "begin", open: true };
+  const match = /^(commit|end|rollback|abort)(?: (?:work|transaction))?(?: and (chain|no chain))?(?: ;)?$/.exec(command);
+  if (!match) return undefined;
+  return { action: match[1] === "commit" || match[1] === "end" ? "commit" : "rollback", open: match[2] === "chain" };
+}
+
 function isOracleCurrentSchemaStatement(statement: string | undefined): boolean {
   return /^ALTER\s+SESSION\s+SET\s+CURRENT_SCHEMA\s*=/i.test(sqlStatementWithoutLeadingComments(statement));
 }
@@ -1062,6 +1085,7 @@ function expandStarProjectionColumnsForSource(analysis: EditableQueryInfo, sourc
 }
 
 let saveTabsQueue = Promise.resolve();
+const closedDraftRecoveryPaths = new WeakMap<ClosedTabHistoryEntry, string>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistGeneration = 0;
 /** Monotonic id for content-search jump requests; lets repeated clicks on the same result re-trigger the editor reveal. */
@@ -1069,26 +1093,20 @@ let contentRevealSeq = 0;
 /** Monotonic id for data-grid column reveal requests; lets repeated clicks on the same column re-trigger grid scroll and highlight. */
 let gridRevealColumnSeq = 0;
 
-async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace?: EditorWorkspacePersistState): Promise<void> {
+async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace: EditorWorkspacePersistState, closedDrafts: ClosedTabHistoryEntry[]): Promise<void> {
   if (isDetachedWindow()) return;
-  const { savedTabs, spills } = planOpenTabSqlSpill(tabs);
-  if (spills.length > 0) {
-    // Oversized SQL bodies must not be inlined into the session snapshot, or the
-    // next launch has to re-parse megabytes before the workspace can appear.
-    // Spill each body to a recovery file and record where it went.
-    await Promise.all(
-      spills.map(async (spill) => {
-        const path = await writeOpenTabSqlRecovery(spill.tabId, spill.sql);
-        if (!path) return;
-        const saved = savedTabs.find((candidate) => candidate.id === spill.tabId);
-        if (saved) saved.sqlRecoveryPath = path;
-      }),
-    );
-  }
+  const draftById = new Map(closedDrafts.map((draft) => [draft.tab.id, draft]));
+  for (const tab of tabs) draftById.delete(tab.id);
+  const { savedTabs, spills } = planOpenTabSqlSpill([...tabs, ...Array.from(draftById.values(), (draft) => draft.tab)]);
+  const closedQueryDrafts = savedTabs.flatMap((tab) => {
+    const draft = draftById.get(tab.id);
+    return draft ? [{ tab, groupId: draft.groupId, indexInGroup: draft.indexInGroup }] : [];
+  });
   const payload: OpenTabsStatePayload = {
-    tabs: savedTabs,
+    tabs: savedTabs.filter((tab) => !draftById.has(tab.id)),
     activeTabId,
-    ...(workspace && tabs.length > 0
+    ...(closedQueryDrafts.length ? { closedQueryDrafts } : {}),
+    ...(tabs.length > 0
       ? {
           groups: workspace.groups.map((group) => ({ ...group, tabIds: [...group.tabIds] })),
           focusedGroupId: workspace.focusedGroupId,
@@ -1100,6 +1118,19 @@ async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace?
   saveTabsQueue = saveTabsQueue
     .catch(() => undefined)
     .then(async () => {
+      // Keep recovery files and their workspace snapshot in the same save order.
+      // A later reopen must not be overwritten by an earlier close still spilling SQL.
+      await Promise.all(
+        spills.map(async (spill) => {
+          const draft = draftById.get(spill.tabId);
+          const cachedPath = draft && closedDraftRecoveryPaths.get(draft);
+          const path = cachedPath ?? (await writeOpenTabSqlRecovery(spill.tabId, spill.sql));
+          if (!path) return;
+          if (draft) closedDraftRecoveryPaths.set(draft, path);
+          const saved = savedTabs.find((candidate) => candidate.id === spill.tabId);
+          if (saved) saved.sqlRecoveryPath = path;
+        }),
+      );
       if (isTauriRuntime()) await saveWorkspaceWindow(payload);
       if (!isTauriRuntime() || !isDetachedTabWindow()) await api.saveOpenTabsState(payload);
     });
@@ -1316,15 +1347,39 @@ export const useQueryStore = defineStore("query", () => {
     closedTabsHistory.value = [];
   }
 
-  function recordClosedTabHistory(tab: QueryTab, groupId?: string, indexInGroup?: number) {
+  function recordClosedTabHistory(tab: QueryTab, groupId: string | undefined, indexInGroup: number | undefined, discardDraft: boolean) {
+    const keepQueryDraft = !discardDraft && tab.mode === "query" && !tab.isDefaultQuery && !tab.typeManagementDraft && !shouldConfirmUnsavedSqlClose.value && isTabDirty(tab) && !isDetachedWindow() && !isDetachedTabWindow() && settingsStore.editorSettings.openTabsRestoreMode !== "none";
     closedTabsHistory.value.push({
       tab: snapshotClosedTab(tab),
       groupId,
       indexInGroup,
+      ...(keepQueryDraft ? { keepQueryDraft: true } : {}),
     });
     if (closedTabsHistory.value.length > MAX_CLOSED_TABS_HISTORY) {
       closedTabsHistory.value.shift();
     }
+  }
+
+  const persistedClosedQueryDrafts = computed(() => (settingsStore.editorSettings.openTabsRestoreMode === "none" ? [] : closedTabsHistory.value.filter((entry) => entry.keepQueryDraft)));
+
+  function restoreClosedQueryDrafts(saved: OpenTabsStatePayload, validConnectionIds?: Iterable<string>) {
+    if (!Array.isArray(saved.closedQueryDrafts) || settingsStore.editorSettings.openTabsRestoreMode === "none" || isDetachedTabWindow()) return;
+    const seenIds = new Set(tabs.value.map((tab) => tab.id));
+    closedTabsHistory.value = saved.closedQueryDrafts.slice(-MAX_CLOSED_TABS_HISTORY).flatMap((value) => {
+      if (!value || typeof value !== "object") return [];
+      const draft = value as { tab?: unknown; groupId?: unknown; indexInGroup?: unknown };
+      const [tab] = restoreOpenTabsPayload({ tabs: [draft.tab] }, { queryOnly: true, validConnectionIds }).tabs;
+      if (!tab || tab.isDefaultQuery || (!tab.sqlTruncated && !isTabDirty(tab)) || seenIds.has(tab.id)) return [];
+      seenIds.add(tab.id);
+      return [
+        {
+          tab,
+          groupId: typeof draft.groupId === "string" ? draft.groupId : undefined,
+          indexInGroup: typeof draft.indexInGroup === "number" && Number.isInteger(draft.indexInGroup) ? draft.indexInGroup : undefined,
+          keepQueryDraft: true,
+        },
+      ];
+    });
   }
 
   function findGroup(groupId: string): EditorGroup | undefined {
@@ -1744,6 +1799,104 @@ export const useQueryStore = defineStore("query", () => {
       if (tab.mode !== "query" || tab.connectionId !== connectionId || tab.database !== database) continue;
       tab.completionContextVersion = (tab.completionContextVersion ?? 0) + 1;
     }
+  }
+
+  function indexRefreshTargetKey(tab: QueryTab): string {
+    return tableStructureKey(tab.connectionId, tab.database, tab.schema, tab.structureTableName ?? "", true, tab.catalog);
+  }
+
+  function structureTabsWithDrafts() {
+    return [...tabs.value, ...closedTabsHistory.value.map((entry) => entry.tab)].filter((tab) => tab.mode === "structure" && tab.structureTableName && tab.structureDraft);
+  }
+
+  function requestStructureIndexRefresh(targets: ReadonlySet<string>) {
+    if (!targets.size) return;
+    for (const target of structureTabsWithDrafts()) {
+      if (target.structureDraft && targets.has(indexRefreshTargetKey(target))) target.structureDraft = { ...target.structureDraft, indexesRefreshToken: uuid() };
+    }
+  }
+
+  const transactionIndexRefreshTargets = new WeakMap<QueryTab, Set<string>>();
+  // PostgreSQL keeps the manual session ID after an explicit COMMIT or ROLLBACK.
+  const postgresIndexRefreshTransactions = new WeakMap<QueryTab, { sessionId: string; open: boolean }>();
+
+  function flushTransactionIndexRefresh(tab: QueryTab) {
+    const targets = transactionIndexRefreshTargets.get(tab);
+    transactionIndexRefreshTargets.delete(tab);
+    if (targets) requestStructureIndexRefresh(targets);
+  }
+
+  function refreshIndexesAfterQuery(
+    tab: QueryTab,
+    statements: readonly string[],
+    scope: { connectionId: string; database: string; schema?: string; catalog?: string },
+    connection: ConnectionConfig | undefined,
+    databaseType: DatabaseType | undefined,
+    rolledBack = false,
+    hadAutoCommitOpenTransaction = false,
+  ) {
+    if (tab.mode !== "query" || !databaseType) return;
+    const catalogCapable = connectionIsDorisFamilyCatalogCapable(connection);
+    const databaseScoped = connectionUsesDatabaseObjectTreeMode(connection);
+    const identifierKey = (name: string) => tableStructureIdentifierComparisonKey(name, databaseType, connection?.database_info);
+    const matches = (part: { name: string; quoted: boolean }, name: string | undefined) => {
+      if (name === undefined) return false;
+      if (part.quoted) return part.name === name;
+      return identifierKey(foldUnquotedTableIdentifier(part.name, databaseType, connection?.database_info)) === identifierKey(name);
+    };
+    const structures = structureTabsWithDrafts().filter((target) => target.connectionId === scope.connectionId);
+    const existingTargets = transactionIndexRefreshTargets.get(tab);
+    const postgresSessionId = databaseType === "postgres" ? tab.txnSessionId : undefined;
+    if (!structures.length && !existingTargets && !postgresSessionId) return;
+    const previousPostgresTransaction = postgresIndexRefreshTransactions.get(tab);
+    let postgresTransactionOpen = postgresSessionId ? (previousPostgresTransaction && previousPostgresTransaction.sessionId === postgresSessionId ? previousPostgresTransaction.open : true) : hadAutoCommitOpenTransaction;
+    let database = scope.database;
+    const ready = new Set<string>();
+    const pending = existingTargets ?? new Set<string>();
+    for (const statement of statements) {
+      const boundary = databaseType === "postgres" ? postgresTransactionBoundary(statement) : undefined;
+      if (boundary) {
+        if (boundary.action === "commit") {
+          for (const target of pending) ready.add(target);
+        }
+        if (boundary.action !== "begin") pending.clear();
+        postgresTransactionOpen = boundary.open;
+        continue;
+      }
+      const parts = createIndexTable(statement, databaseType);
+      if (parts) {
+        const name = parts[parts.length - 1]!;
+        const qualifier = parts.length >= 2 ? parts[parts.length - 2] : undefined;
+        const outer = parts.length >= 3 ? parts[parts.length - 3] : undefined;
+        const waitForCommit = databaseType === "sqlserver" || (databaseType === "postgres" && postgresTransactionOpen);
+        for (const target of structures) {
+          if (!matches(name, target.structureTableName)) continue;
+          if (catalogCapable && (outer ? !matches(outer, target.catalog) : (target.catalog || "") !== (scope.catalog || ""))) continue;
+          const explicitDatabase = catalogCapable || databaseScoped ? qualifier : outer;
+          if (explicitDatabase ? !matches(explicitDatabase, target.database) : target.database !== database) continue;
+          if (!catalogCapable && !databaseScoped) {
+            const currentSchema = metadataSchemaForConnection(connection, target.database, target.schema);
+            if (qualifier ? !matches(qualifier, currentSchema) : scope.schema && currentSchema !== scope.schema) continue;
+          }
+          (waitForCommit ? pending : ready).add(indexRefreshTargetKey(target));
+        }
+      }
+      database = useDatabaseFromStatement(statement, databaseType) ?? database;
+    }
+    const transactionOpen = postgresSessionId ? postgresTransactionOpen : !!tab.txnSessionId || tab.autoCommitOpenTransaction === true;
+    if (postgresSessionId && !rolledBack) postgresIndexRefreshTransactions.set(tab, { sessionId: postgresSessionId, open: postgresTransactionOpen });
+    else postgresIndexRefreshTransactions.delete(tab);
+    // An error rolls back only the open transaction. Indexes already committed
+    // explicitly or executed outside a transaction still require a fresh read.
+    if (rolledBack) {
+      pending.clear();
+    } else if (!transactionOpen) {
+      for (const target of pending) ready.add(target);
+      pending.clear();
+    }
+    if (pending.size) transactionIndexRefreshTargets.set(tab, pending);
+    else transactionIndexRefreshTargets.delete(tab);
+    requestStructureIndexRefresh(ready);
   }
 
   function tableStructureRefreshVersion(connectionId: string, database: string, schema: string | undefined, tableName: string, exactIdentity = false, catalog?: string): number {
@@ -2973,6 +3126,21 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
+  async function saveWorkspaceTabs(): Promise<void> {
+    tabs.value.forEach(queueSqlDocumentBookmarks);
+    await persistWorkspaceAndBookmarks(() => saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value));
+  }
+
+  async function persistWorkspaceAndBookmarks(saveWorkspace: () => Promise<void>): Promise<void> {
+    // Both writes must be attempted: a bookmark error must not starve drafts.
+    const results = await Promise.allSettled([Promise.resolve().then(saveWorkspace), flushSqlDocumentBookmarks()]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  }
+
+  async function reconcileDocumentBookmarks(restoredTabs: QueryTab[]): Promise<void> {
+    await Promise.all(restoredTabs.map((tab) => restoreSqlDocumentBookmarks(tab, () => true, true).catch((error) => console.warn("[DBX][bookmarks:restore]", error))));
+  }
+
   async function initOpenTabs(options: { validConnectionIds?: Iterable<string>; skipRestore?: boolean } = {}) {
     if (isDetachedWindow()) return;
     if (isOpenTabsLoaded.value) return;
@@ -2985,16 +3153,18 @@ export const useQueryStore = defineStore("query", () => {
     if (saved?.tabs && Array.isArray(saved.tabs)) {
       const restoreWorkspace = !!ownSaved && isDetachedTabWindow();
       const restored = restoreSavedTabsFromPayload(saved, { ...options, restoreWorkspace });
+      await reconcileDocumentBookmarks(restored.tabs);
       applyRestoredOpenTabs(restored);
+      restoreClosedQueryDrafts(saved, options.validConnectionIds);
       notifyTruncatedRestoredTabs(restored.tabs);
       if (!restoreWorkspace && safeLocalStorageGet(UPDATE_RESTORE_KEY) !== "1" && useSettingsStore().editorSettings.openTabsRestoreMode === "none") {
         // Restore is explicitly disabled, so stale saved payloads should not
         // reappear if the user later changes the setting.
         clearLegacySavedTabs();
-        await saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }).catch(() => undefined);
+        await saveWorkspaceTabs().catch(() => undefined);
       }
       await recoverDetachedTabsToMain(options);
-      await saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }).catch(() => undefined);
+      await saveWorkspaceTabs().catch(() => undefined);
       safeLocalStorageRemove(UPDATE_RESTORE_KEY);
       isOpenTabsLoaded.value = true;
       scheduleResultCacheMaintenance();
@@ -3004,6 +3174,7 @@ export const useQueryStore = defineStore("query", () => {
     const legacy = loadLegacySavedTabs();
     if (legacy.rawTabs || legacy.rawActiveTabId) {
       const restored = restoreLegacySavedTabs(options);
+      await reconcileDocumentBookmarks(restored.tabs);
       applyRestoredOpenTabs(restored);
       notifyTruncatedRestoredTabs(restored.tabs);
       if (safeLocalStorageGet(UPDATE_RESTORE_KEY) !== "1" && useSettingsStore().editorSettings.openTabsRestoreMode === "none") {
@@ -3016,7 +3187,7 @@ export const useQueryStore = defineStore("query", () => {
       }
       await recoverDetachedTabsToMain(options);
       try {
-        await saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value });
+        await saveWorkspaceTabs();
         // Keep old desktop installs readable until the async store has the
         // migrated state; only then remove the synchronous startup payload.
         clearLegacySavedTabs();
@@ -3025,7 +3196,7 @@ export const useQueryStore = defineStore("query", () => {
       }
     }
     await recoverDetachedTabsToMain(options);
-    await saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }).catch(() => undefined);
+    await saveWorkspaceTabs().catch(() => undefined);
     isOpenTabsLoaded.value = true;
     scheduleResultCacheMaintenance();
   }
@@ -3042,9 +3213,11 @@ export const useQueryStore = defineStore("query", () => {
       editorViewport: t.editorViewport,
       editorSelection: t.editorSelection,
       editorBookmarks: t.editorBookmarks,
+      editorBookmarksUpdatedAt: t.editorBookmarksUpdatedAt,
       savedSqlId: t.savedSqlId,
       isDefaultQuery: t.isDefaultQuery,
       externalSqlPath: t.externalSqlPath,
+      externalSqlCustomTitle: t.externalSqlCustomTitle,
       externalSqlEncoding: t.externalSqlEncoding,
       externalSqlFileVersion: t.externalSqlFileVersion,
       externalSqlIgnoredFileVersion: t.externalSqlIgnoredFileVersion,
@@ -3102,7 +3275,7 @@ export const useQueryStore = defineStore("query", () => {
 
   const storePersistGeneration = ++persistGeneration;
   watch(
-    [_persistSnapshot, activeTabId, groups, focusedGroupId, orientation, sizes],
+    [_persistSnapshot, activeTabId, groups, focusedGroupId, orientation, sizes, persistedClosedQueryDrafts],
     () => {
       if (storePersistGeneration !== persistGeneration) return;
       if (isTauriRuntime() && !isOpenTabsLoaded.value) return;
@@ -3111,7 +3284,7 @@ export const useQueryStore = defineStore("query", () => {
         if (isDetachedWindow()) {
           void flushDetachedTabPersistence(activeTabId.value ?? undefined).catch(() => {});
         } else {
-          void saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }).catch(() => {});
+          void saveWorkspaceTabs().catch(() => {});
         }
         persistTimer = null;
       }, 300);
@@ -3142,7 +3315,7 @@ export const useQueryStore = defineStore("query", () => {
       clearTimeout(persistTimer);
       persistTimer = null;
     }
-    return saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value });
+    return saveWorkspaceTabs();
   }
 
   async function persistTypeManagementDraft(tabId: string, draft: OracleTypeManagementDraft): Promise<void> {
@@ -3170,7 +3343,7 @@ export const useQueryStore = defineStore("query", () => {
       clearTimeout(persistTimer);
       persistTimer = null;
     }
-    await saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value });
+    await saveWorkspaceTabs();
     const payload = await api.loadOpenTabsState();
     const savedTab = payload?.tabs?.find((item: unknown) => !!item && typeof item === "object" && (item as { id?: unknown }).id === tabId) as { typeManagementDraft?: unknown } | undefined;
     const saved = restoreOracleTypeManagementDraft(savedTab?.typeManagementDraft);
@@ -3235,8 +3408,11 @@ export const useQueryStore = defineStore("query", () => {
 
   async function flushDetachedTabPersistence(tabId?: string, runtime: DetachedTabRuntimeState = {}): Promise<void> {
     if (!isDetachedWindow() || !tabId) return;
-    const handoff = await prepareDetachedTab(tabId, runtime);
-    await api.saveDetachedTabHandoff(tabId, handoff);
+    tabs.value.forEach(queueSqlDocumentBookmarks);
+    await persistWorkspaceAndBookmarks(async () => {
+      const handoff = await prepareDetachedTab(tabId, runtime);
+      await api.saveDetachedTabHandoff(tabId, handoff);
+    });
   }
 
   /**
@@ -3265,6 +3441,7 @@ export const useQueryStore = defineStore("query", () => {
     const restored = restoreOpenTabsPayload({ tabs: [handoff.tab], activeTabId: handoff.tabId });
     const restoredTab = restored.tabs[0];
     if (!restoredTab) throw new Error("Unable to restore detached tab");
+    await reconcileDocumentBookmarks([restoredTab]);
     // serializeOpenTabs() blanks `sql` for a clean saved-SQL-library tab to avoid
     // duplicating on-disk state across app restarts, relying on hydrateSavedSqlTabs()
     // to refill it afterwards. The detach handoff goes through the same serialization
@@ -3498,6 +3675,8 @@ export const useQueryStore = defineStore("query", () => {
     if (loaded) {
       loaded.sourceView = true;
       loaded.objectDetails = sourceDetails(options, options.request, options.initialSection);
+      loaded.objectSourceFocusMember = options.focusMember;
+      revealPendingPackageMember(loaded.id);
       switchTab(loaded.id);
       // 这条路径不经过 ensureConnected，但树上的动作会把该连接设为当前连接
       useConnectionStore().activeConnectionId = options.connectionId;
@@ -3508,6 +3687,7 @@ export const useQueryStore = defineStore("query", () => {
     const existing = findPendingObjectSourceTab(options);
     if (existing) {
       existing.objectDetails = sourceDetails(options, options.request, options.initialSection);
+      existing.objectSourceFocusMember = options.focusMember;
       switchTab(existing.id);
       // 再次点击同一对象 = 再试一次，不新开 tab、不重复占用一个 tab 位
       if (existing.sourceLoad?.error) retryObjectSourceTab(existing.id);
@@ -3517,6 +3697,8 @@ export const useQueryStore = defineStore("query", () => {
     const readOnlyLoaded = findLoadedReadOnlySourceTab(options);
     if (readOnlyLoaded) {
       readOnlyLoaded.objectDetails = sourceDetails(options, options.request, options.initialSection);
+      readOnlyLoaded.objectSourceFocusMember = options.focusMember;
+      revealPendingPackageMember(readOnlyLoaded.id);
       switchTab(readOnlyLoaded.id);
       useConnectionStore().activeConnectionId = options.connectionId;
       // 复用即刷新；有未保存修改时只切换，不覆盖用户内容
@@ -3532,9 +3714,61 @@ export const useQueryStore = defineStore("query", () => {
     if (tab) {
       tab.sourceLoad = { startedAt: Date.now(), initialEditing: options.initialEditing, request: { ...options.request } };
       tab.objectDetails = sourceDetails(options, options.request, options.initialSection);
+      tab.objectSourceFocusMember = options.focusMember;
     }
     void loadObjectSourceIntoTab(id);
     return id;
+  }
+
+  /** 把光标移到指定行列（1-based），走编辑器既有的 reveal 通道。 */
+  function revealEditorPosition(id: string, position: { line: number; column?: number }) {
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    if (!tab) return;
+    tab.editorRevealRequest = { id: ++contentRevealSeq, line: position.line, column: position.column ?? 1 };
+  }
+
+  /**
+   * 记录/清除上一次保存该对象时数据库报回的编译错误。写入时带上对象标识，tab 被复用
+   * 去看别的对象时就能丢弃，避免把错误行指到无关的源码上。
+   */
+  function setObjectSourceCompileErrors(id: string, errors: QueryTab["objectSourceCompileErrors"]) {
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    if (!tab) return;
+    tab.objectSourceCompileErrors = errors?.messages.length ? errors : undefined;
+  }
+
+  /**
+   * 对象源码保存的进行态。保存串了校验、提交、读回三段后端往返，期间编辑器照常可见，
+   * 没有这个状态就只能干等；`stage` 为 undefined 表示保存结束（成功或失败都清掉）。
+   */
+  function setObjectSourceSaveStage(id: string, stage: NonNullable<QueryTab["objectSourceSave"]>["stage"] | undefined) {
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    if (!tab) return;
+    if (!stage) {
+      tab.objectSourceSave = undefined;
+      return;
+    }
+    tab.objectSourceSave = { startedAt: tab.objectSourceSave?.startedAt ?? Date.now(), stage };
+  }
+
+  /**
+   * 把光标放到源码里那个包成员的子程序头上（树上选中包成员时才有定位意图）。
+   * 走编辑器既有的 reveal 通道，和全局搜索跳转同一条路。
+   *
+   * 一次性消费：定位发生后意图就清掉，否则这个 tab 之后的每次刷新、每次重新
+   * 挂载都会把用户自己挪开的光标重新拽回子程序头。源码还没到（`sql` 为空）时
+   * 保留意图，等取源落地后由 `applyLoadedObjectSource` 再调一次。
+   */
+  function revealPendingPackageMember(id: string) {
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    const focus = tab?.objectSourceFocusMember;
+    if (!tab || !focus || !tab.sql) return;
+    tab.objectSourceFocusMember = undefined;
+    const member = findOraclePackageMember(tab.sql, focus);
+    // 包里没有这个子程序（例如只拿到了包头、或者包体里是另一个重载）：停在文件
+    // 开头，不要把光标丢到一个猜出来的位置上——跳错比不跳更难发现。
+    if (!member) return;
+    tab.editorRevealRequest = { id: ++contentRevealSeq, line: member.line, column: 1 };
   }
 
   /**
@@ -3777,6 +4011,8 @@ export const useQueryStore = defineStore("query", () => {
         const snapshot = getObjectSourceIdentitySnapshot(existing);
         if (snapshot) assertSourceIdentity(snapshot);
         clearObjectSourceLoad(tab);
+        // 定位意图跟着内容走：占位 tab 马上就被关掉，光标该落在接手的那个 tab 上。
+        if (tab.objectSourceFocusMember) existing.objectSourceFocusMember = tab.objectSourceFocusMember;
         closeTab(id);
         existing.sourceView = true;
         if (managedType && loaded.initialEditing === true) existing.typeSourceEditing = true;
@@ -3786,6 +4022,7 @@ export const useQueryStore = defineStore("query", () => {
           updateSql(existing.id, loaded.editableSource);
           markTabClean(existing);
         }
+        revealPendingPackageMember(existing.id);
         return;
       }
       updateSql(id, loaded.editableSource);
@@ -3802,6 +4039,7 @@ export const useQueryStore = defineStore("query", () => {
       updateSql(id, keptTriggerDraft);
     } else markTabClean(tab);
     clearObjectSourceLoad(tab);
+    revealPendingPackageMember(id);
   }
 
   /**
@@ -3939,6 +4177,7 @@ export const useQueryStore = defineStore("query", () => {
     const externalTabs = tabs.value.filter((tab) => tab.mode === "query" && tab.externalSqlPath);
     const titles = externalSqlFileDisplayTitles(externalTabs.map((tab) => tab.externalSqlPath!));
     externalTabs.forEach((tab, index) => {
+      if (tab.externalSqlCustomTitle) return;
       tab.title = titles[index];
       tab.customTitle = true;
     });
@@ -3982,6 +4221,7 @@ export const useQueryStore = defineStore("query", () => {
     };
     registerOpenTab(tab);
     refreshExternalSqlFileTitles();
+    restoreDocumentBookmarks(id);
     return id;
   }
 
@@ -3999,7 +4239,7 @@ export const useQueryStore = defineStore("query", () => {
     catalog?: string,
     eventName?: string,
     eventReadOnly = false,
-    initialObjectFilter?: "tables" | "events" | "indexes",
+    initialObjectFilter?: import("@/types/database").ObjectBrowserFilter,
     eventCreateRequestId?: number,
     indexRequest?: { create?: boolean; view?: import("@/types/database").SchemaIndexIdentity },
   ) {
@@ -4037,6 +4277,10 @@ export const useQueryStore = defineStore("query", () => {
           ...(indexRequest?.create ? { indexCreateRequestId: requestId, initialViewTarget: undefined, initialViewRequestId: undefined } : {}),
           ...(indexRequest?.view ? { initialViewTarget: indexRequest.view, initialViewRequestId: requestId, indexCreateRequestId: undefined } : {}),
         };
+      } else if (initialObjectFilter) {
+        // 双击分组行复用同一个对象浏览器标签：改写入参并清掉已选分类，
+        // 让 ObjectBrowser 重新按 initialObjectFilter 选中目标分类。
+        existing.objectBrowser = { ...existing.objectBrowser, initialObjectFilter, filter: undefined };
       }
       switchTab(existing.id);
       return existing.id;
@@ -5067,7 +5311,10 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function markTabClean(tab: QueryTab | undefined) {
-    if (tab) tab.originalSql = tab.sql;
+    if (tab) {
+      tab.originalSql = tab.sql;
+      queueSqlDocumentBookmarks(tab);
+    }
   }
 
   function applyExternalSqlFileSnapshot(id: string, sql: string, version: NonNullable<QueryTab["externalSqlFileVersion"]>) {
@@ -5424,17 +5671,17 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function closeTab(id: string, { force = false, skipHistory = false }: { force?: boolean; skipHistory?: boolean } = {}) {
+  function closeTab(id: string, { force = false, skipHistory = false, discardDraft = false }: { force?: boolean; skipHistory?: boolean; discardDraft?: boolean } = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
     if (tab.typeManagementDraft?.state === "running") {
       useToast().toast(t("objects.typeManagementRunningClose"), 5000);
       return;
     }
-    if (waitForPlDebugRelease(tab, () => closeTab(id, { force, skipHistory }))) return;
+    if (waitForPlDebugRelease(tab, () => closeTab(id, { force, skipHistory, discardDraft }))) return;
     if (needsDefaultQuerySave(tab) || (tab.isDefaultQuery && defaultQuerySaves.has(id))) {
       void flushDefaultQuery(tab)
-        .then(() => closeTab(id, { force, skipHistory }))
+        .then(() => closeTab(id, { force, skipHistory, discardDraft }))
         .catch(reportDefaultQuerySaveError);
       return;
     }
@@ -5444,6 +5691,7 @@ export const useQueryStore = defineStore("query", () => {
     }
     const idx = tabs.value.findIndex((t) => t.id === id);
     if (idx < 0) return;
+    queueSqlDocumentBookmarks(tabs.value[idx]);
     persistSavedSqlEditorPosition(tabs.value[idx]);
     if (tab.mode === "sqlserver-trace") void disposeSqlServerActivityTrace(tab.id);
     clearDataGridPendingSnapshotsForTab(id);
@@ -5469,7 +5717,7 @@ export const useQueryStore = defineStore("query", () => {
     const wasGlobalActive = activeTabId.value === id;
 
     if (!skipHistory) {
-      recordClosedTabHistory(tabs.value[idx], owner?.id, ownerIndexInGroup >= 0 ? ownerIndexInGroup : undefined);
+      recordClosedTabHistory(tabs.value[idx], owner?.id, ownerIndexInGroup >= 0 ? ownerIndexInGroup : undefined, discardDraft);
     }
 
     tabs.value.splice(idx, 1);
@@ -5522,7 +5770,7 @@ export const useQueryStore = defineStore("query", () => {
       isConfirmingWindowClose.value = false;
       return;
     }
-    if (id) closeTab(id, { force: true });
+    if (id) closeTab(id, { force: true, discardDraft: true });
   }
 
   function forceCloseAllPendingTabs() {
@@ -5927,6 +6175,7 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     activateTab(restoredTab.id);
+    if (entry.keepQueryDraft) notifyTruncatedRestoredTabs([restoredTab]);
 
     if (restoredTab.mode === "data") {
       void refreshDataTab(restoredTab.id);
@@ -6114,7 +6363,8 @@ export const useQueryStore = defineStore("query", () => {
 
       // #12647：首开路径同样尊重"该连接的行定位器已被引擎拒绝"的记忆，否则
       // 被降级过的连接每次重新单击表都会再发一次注定失败的定位器查询。
-      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta.tableType) && !rowIdLocatorUnsupported(tab.connectionId) && !postgresTupleLocatorUnsupportedEngine(useConnectionStore().getConfig(tab.connectionId));
+      const locatorTableKey = rowIdLocatorTableKey(tab.connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName);
+      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta.tableType, tableMeta.accessMethod) && !rowIdLocatorUnsupported(tab.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(useConnectionStore().getConfig(tab.connectionId));
       const buildRefreshSql = (includeRowId: boolean) =>
         buildTableSelectSql({
           databaseType: effectiveDbType,
@@ -6132,7 +6382,7 @@ export const useQueryStore = defineStore("query", () => {
           includeDatabaseName: settingsStore.editorSettings.generateSqlIncludeDatabaseName,
           includeRowId,
           whereInput: tab.whereInput,
-          injectDefaultTimeSeriesWhere: true,
+          guardUnboundedScan: true,
           orderBy,
           limit,
           offset,
@@ -6180,7 +6430,7 @@ export const useQueryStore = defineStore("query", () => {
           if (fallbackPublished === false || retryTab !== tab || retryTab.isExecuting) {
             return false;
           }
-          if (shouldKeepRowIdLocatorDisabled(retryTab.result)) markRowIdLocatorUnsupported(tab.connectionId);
+          if (shouldKeepRowIdLocatorDisabled(retryTab.result)) markRowIdLocatorUnsupported(tab.connectionId, locatorTableKey);
         } catch {
           // Fallback execution keeps its own error result visible and must not
           // change the connection capability memory.
@@ -6341,6 +6591,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function setTabSql(tab: QueryTab, sql: string, source: "replacement" | "editor" = "replacement") {
+    const changed = tab.sql !== sql && !!tab.editorBookmarks?.length && !(tab.savedSqlId && tab.sql === "" && tab.originalSql === undefined);
     // Store-driven replacements must update inactive panel/reveal positions too.
     // CodeMirror transactions already map markers and publish bookmarksChange
     // immediately after the SQL event; diffing those again is both redundant
@@ -6350,6 +6601,8 @@ export const useQueryStore = defineStore("query", () => {
       tab.editorBookmarksDocument = sql;
     }
     tab.sql = sql;
+    if (changed) markSqlDocumentBookmarksChanged(tab);
+    else queueSqlDocumentBookmarks(tab);
   }
 
   function updateSql(id: string, sql: string, source: "replacement" | "editor" = "replacement") {
@@ -6361,12 +6614,15 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function updateEditorBookmarks(id: string, lines: number[]) {
+  function updateEditorBookmarks(id: string, lines: number[], source: "explicit" | "editor" = "explicit") {
     const tab = tabs.value.find((item) => item.id === id);
     if (!tab) return;
+    // QueryEditor also emits [] on ordinary typing before async restoration.
+    if (source === "editor" && tab.editorBookmarks === undefined && lines.length === 0) return;
     tab.editorBookmarksDocument = tab.sql;
     if (tab.editorBookmarks?.length === lines.length && tab.editorBookmarks.every((line, index) => line === lines[index])) return;
     tab.editorBookmarks = [...lines];
+    markSqlDocumentBookmarksChanged(tab);
   }
 
   function revealBookmark(id: string, line: number): boolean {
@@ -6548,6 +6804,8 @@ export const useQueryStore = defineStore("query", () => {
     tab.txnStatus = undefined;
     tab.txnAutoRolledBack = false;
     if (tab.txnPossiblyDirty !== undefined) tab.txnPossiblyDirty = false;
+    transactionIndexRefreshTargets.delete(tab);
+    postgresIndexRefreshTransactions.delete(tab);
   }
 
   /** Backend session was removed and rolled back after idle expiry: clear the
@@ -6558,6 +6816,8 @@ export const useQueryStore = defineStore("query", () => {
     clearTxnPossiblyDirty(tab);
     tab.txnSessionId = undefined;
     tab.txnAutoRolledBack = rollbackNoticeRequired;
+    transactionIndexRefreshTargets.delete(tab);
+    postgresIndexRefreshTransactions.delete(tab);
   }
 
   /** An export observed the backend's idle-expiry error for the transaction it
@@ -6608,6 +6868,7 @@ export const useQueryStore = defineStore("query", () => {
         try {
           await api.commitManualTransaction(sessionId);
           if (tab.txnSessionId === sessionId) {
+            flushTransactionIndexRefresh(tab);
             clearManualTransactionSession(tab);
             if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
           }
@@ -6642,6 +6903,7 @@ export const useQueryStore = defineStore("query", () => {
     void (async () => {
       try {
         await api.commitManualTransaction(sessionId);
+        if (tab.txnSessionId === sessionId) flushTransactionIndexRefresh(tab);
       } finally {
         // A mode or target switch may have started a replacement transaction.
         if (tab.txnSessionId === sessionId) clearManualTransactionSession(tab);
@@ -6798,6 +7060,7 @@ export const useQueryStore = defineStore("query", () => {
     const previousTitle = tab.title;
     tab.title = trimmed;
     tab.customTitle = true;
+    if (tab.externalSqlPath) tab.externalSqlCustomTitle = true;
     if (tab.savedSqlId) {
       try {
         const saved = await useSavedSqlStore().renameFile(tab.savedSqlId, trimmed);
@@ -6832,6 +7095,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.savedSqlId = savedSqlId;
     tab.isDefaultQuery = useSavedSqlStore().getFile(savedSqlId)?.isDefaultQuery === true;
     tab.externalSqlPath = undefined;
+    tab.externalSqlCustomTitle = undefined;
     tab.externalSqlEncoding = undefined;
     tab.externalSqlFileVersion = undefined;
     tab.externalSqlIgnoredFileVersion = undefined;
@@ -6840,6 +7104,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.title = title;
       tab.customTitle = true;
     }
+    queueSqlDocumentBookmarks(tab);
   }
 
   function linkExternalSqlPath(id: string, path: string, title?: string, version?: QueryTab["externalSqlFileVersion"], encoding: QueryTab["externalSqlEncoding"] = "auto") {
@@ -6852,7 +7117,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.externalSqlFileMissing = undefined;
     tab.savedSqlId = undefined;
     tab.isDefaultQuery = false;
-    if (title) {
+    if (title && !tab.externalSqlCustomTitle) {
       tab.title = title;
       tab.customTitle = true;
     }
@@ -6901,6 +7166,14 @@ export const useQueryStore = defineStore("query", () => {
     return id;
   }
 
+  function restoreDocumentBookmarks(id: string) {
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    if (!tab) return;
+    void restoreSqlDocumentBookmarks(tab, () => tabs.value.includes(tab)).catch((error) => {
+      console.warn("[DBX][bookmarks:restore]", error);
+    });
+  }
+
   function openSavedSql(file: SavedSqlFile, options: OpenSavedSqlOptions = {}) {
     const targetMode = file.isDefaultQuery ? "saved" : (options.targetMode ?? useSettingsStore().editorSettings.savedSqlOpenTargetMode);
     const currentTarget = currentSavedSqlExecutionTarget();
@@ -6916,6 +7189,8 @@ export const useQueryStore = defineStore("query", () => {
       if (!existing.sql && file.sql && existing.originalSql === undefined) {
         setTabSql(existing, file.sql);
         existing.originalSql = file.sql;
+        queueSqlDocumentBookmarks(existing);
+        restoreDocumentBookmarks(existing.id);
         const restored = restoreSavedSqlEditorPosition(file.id, file.sql);
         existing.editorSelection = restored.selection;
         existing.editorViewport = restored.viewport;
@@ -6952,7 +7227,9 @@ export const useQueryStore = defineStore("query", () => {
       editorSelection: restoredPosition.selection,
       editorViewport: restoredPosition.viewport,
     };
-    return registerOpenTab(tab);
+    registerOpenTab(tab);
+    restoreDocumentBookmarks(id);
+    return id;
   }
 
   async function hydrateSavedSqlTabs() {
@@ -6973,6 +7250,8 @@ export const useQueryStore = defineStore("query", () => {
       tab.title = tab.customTitle ? tab.title : file.name;
       setTabSql(tab, file.sql);
       tab.originalSql = file.sql;
+      queueSqlDocumentBookmarks(tab);
+      restoreDocumentBookmarks(tab.id);
       const restored = restoreSavedSqlEditorPosition(file.id, file.sql);
       tab.editorSelection = restored.selection;
       tab.editorViewport = restored.viewport;
@@ -7395,13 +7674,14 @@ export const useQueryStore = defineStore("query", () => {
    * identifiers keep exact casing. Ambiguous or unresolved columns yield
    * `undefined` (no comment) instead of first-source-wins on a shared name.
    */
-  function resolveResultColumnInfo(dbType: string, analysis: EditableQueryInfo, resultColumns: string[], loadedSources: LoadedEditableSource[]): { comments: Array<string | undefined>; typeLabels: Array<string | undefined>; mapping: Array<QueryResultSourceColumnRef | undefined> } {
-    const refs = resolveSourceColumnsByOrdinal(
-      dbType,
-      analysis,
-      loadedSources.map((loaded) => ({ source: loaded.source, columns: loaded.tableMeta.columns })),
-      resultColumns.length,
-    );
+  function resolveResultColumnInfo(
+    dbType: string,
+    analysis: EditableQueryInfo,
+    resultColumns: string[],
+    loadedSources: LoadedEditableSource[],
+    tableSources?: Array<{ source: EditableQuerySource; columns: readonly { name: string }[] }>,
+  ): { comments: Array<string | undefined>; typeLabels: Array<string | undefined>; mapping: Array<QueryResultSourceColumnRef | undefined> } {
+    const refs = resolveSourceColumnsByOrdinal(dbType, analysis, tableSources ?? loadedSources.map((loaded) => ({ source: loaded.source, columns: loaded.tableMeta.columns })), resultColumns.length);
     const comments: Array<string | undefined> = [];
     const typeLabels: Array<string | undefined> = [];
     const mapping: Array<QueryResultSourceColumnRef | undefined> = [];
@@ -7426,6 +7706,7 @@ export const useQueryStore = defineStore("query", () => {
               characterMaximumLength: column.character_maximum_length,
               numericPrecision: column.numeric_precision,
               numericScale: column.numeric_scale,
+              databaseType: dbType,
             }) || undefined
           : undefined,
       );
@@ -7704,6 +7985,7 @@ export const useQueryStore = defineStore("query", () => {
         tableType: metadata.tableType,
         columns: metadata.columns,
         primaryKeys: metadata.primaryKeys,
+        ...(metadata.accessMethod ? { accessMethod: metadata.accessMethod } : {}),
         ...(metadata.virtualPrimaryKeys?.length ? { virtualPrimaryKeys: metadata.virtualPrimaryKeys } : {}),
       },
     };
@@ -8009,7 +8291,8 @@ export const useQueryStore = defineStore("query", () => {
       const primaryKeys = loaded.tableMeta.primaryKeys;
       const { connectionId, database, schema, catalog, tableName } = target.request;
       const tableKey = JSON.stringify([connectionId, database, schema || "public", catalog, tableName]);
-      const postgresCtidRowId = databaseType === "postgres" && primaryKeys.length === 0 && !postgresTupleLocatorUnsupportedEngine(conn) && !rowIdLocatorUnsupported(tab.connectionId) && !queryTablesWithoutTupleLocator.has(tableKey);
+      const postgresCtidRowId =
+        databaseType === "postgres" && primaryKeys.length === 0 && postgresAccessMethodSupportsTupleLocator(loaded.tableMeta.accessMethod) && !postgresTupleLocatorUnsupportedEngine(conn) && !rowIdLocatorUnsupported(tab.connectionId, tableKey) && !queryTablesWithoutTupleLocator.has(tableKey);
       const syntheticRowId = postgresCtidRowId || ((databaseType === "oracle" || databaseType === "oceanbase-oracle" || databaseType === "xugu") && usesSyntheticRowIdKey(databaseType, primaryKeys, loaded.tableMeta.tableType));
       // Base tables without a natural identifier use the same physical row locator
       // as table-data tabs (Oracle, OceanBase Oracle, Xugu, and PostgreSQL). Confirm
@@ -8053,8 +8336,16 @@ export const useQueryStore = defineStore("query", () => {
     if (tab.mode !== "query" || !tab.connectionId || !tab.result || !tab.result.columns.length) return undefined;
     const conn = connection ?? useConnectionStore().getConfig(tab.connectionId);
     const dbType = conn?.db_type || "";
-    const analysis = analyzeSelectStructureForDisplay(sql);
-    if (!analysis) return undefined;
+    const flattenedSql = flattenSimpleDerivedTablesForDisplay(sql);
+    let analysis = analyzeSelectStructureForDisplay(flattenedSql);
+    // Derived tables the plain parse cannot handle (e.g. UNION ALL branches
+    // with explicit projections) fall back to the derived-aware display parse.
+    let displayStructure: QueryDisplayStructure | undefined;
+    if (!analysis) {
+      displayStructure = analyzeQueryDisplayStructure(flattenedSql) ?? undefined;
+      if (!displayStructure) return undefined;
+      analysis = displayStructure.analysis;
+    }
     const sources = editableQuerySources(analysis);
     if (!sources.length) return undefined;
     try {
@@ -8064,7 +8355,9 @@ export const useQueryStore = defineStore("query", () => {
       // coordinator deduplicates identical tables across concurrent callers,
       // so this path issues no indexes requests and never loads full editable
       // metadata.
-      const targets = sources.map((source) => resolveEditableSourceMetadataTarget(tab, analysis, source, conn, dbType, executionDatabase));
+      // A derived placeholder has no physical table, so it is never loaded.
+      const metadataSources = displayStructure ? sources.filter((source) => !displayStructure!.derivedOutputColumns.has(source.tableName)) : sources;
+      const targets = metadataSources.map((source) => resolveEditableSourceMetadataTarget(tab, analysis!, source, conn, dbType, executionDatabase));
       const limiterScope = `${GROUPED_DISPLAY_LIMITER_SCOPE_PREFIX}${tab.connectionId}`;
       const loadedSources = await Promise.all(
         targets.map((target) =>
@@ -8077,7 +8370,20 @@ export const useQueryStore = defineStore("query", () => {
           }),
         ),
       );
-      const displayInfo = resolveResultColumnInfo(dbType, analysis, tab.result.columns, loadedSources);
+      // Derived placeholders contribute their static output labels so result
+      // ordinals stay aligned; they carry no physical columns, so nothing
+      // resolves to them and their columns simply show no comment.
+      const loadedByKey = new Map(loadedSources.map((loaded) => [loaded.source.key, loaded]));
+      const tableSources = displayStructure
+        ? sources.map((source) => {
+            const derived = displayStructure!.derivedOutputColumns.get(source.tableName);
+            return {
+              source,
+              columns: derived ? derived.map((name) => ({ name })) : (loadedByKey.get(source.key)?.tableMeta.columns ?? []),
+            };
+          })
+        : undefined;
+      const displayInfo = resolveResultColumnInfo(dbType, analysis!, tab.result.columns, loadedSources, tableSources);
       const readOnlyPatch: QueryMetadataPatch = {
         queryAnalysis: undefined,
         querySourceColumns: undefined,
@@ -8087,7 +8393,12 @@ export const useQueryStore = defineStore("query", () => {
         resultColumnTypeLabels: displayInfo.typeLabels,
         queryDisplaySourceColumns: displayInfo.mapping,
       };
-      if (!allowMysqlEditing || dbType !== "mysql" || (conn?.driver_profile || conn?.db_type) !== "mysql") return readOnlyPatch;
+      // Derived-source structures stay display-only regardless of dialect:
+      // comments resolve through the base tables, never the editing surface.
+      if (displayStructure) return readOnlyPatch;
+      // Flattened derived-table queries are display-only: comments resolve
+      // through the base tables, but the editing surface must stay unchanged.
+      if (!allowMysqlEditing || flattenedSql !== sql || dbType !== "mysql" || (conn?.driver_profile || conn?.db_type) !== "mysql") return readOnlyPatch;
       // Mutation safety boundary: the FROM root must remain on the preserved
       // side of the join tree, and GROUP BY must resolve to exactly that table's
       // declared primary key. This makes every editable result row identify one
@@ -8166,7 +8477,10 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     queryExecutionLog("info", "metadata:editability:start", { traceId, elapsed: elapsed?.() });
-    if (hasUnparsedQuerySource(sql)) {
+    // Sources the display parse cannot account for (neither plain tables nor
+    // structurally parseable derived tables) skip comment loading entirely.
+    const flattenedForGate = flattenSimpleDerivedTablesForDisplay(sql);
+    if (hasUnparsedQuerySource(flattenedForGate) && !analyzeQueryDisplayStructure(flattenedForGate)) {
       return {
         queryAnalysis: undefined,
         querySourceColumns: undefined,
@@ -8789,6 +9103,7 @@ export const useQueryStore = defineStore("query", () => {
     let unsubscribeQueryMessages: (() => void) | undefined;
     let paginationRowNumberColumn: string | undefined;
     let executionDispatched = false;
+    let writeWaitExpired = false;
     let clientRequestStartedAt: number | undefined;
     let producedResult = false;
     let refreshFailedPreservingRun = false;
@@ -8876,6 +9191,7 @@ export const useQueryStore = defineStore("query", () => {
       const schemaQualifiesSql = schemaFromExplicitTarget || tab.schemaQualifiesSql === true;
       const executionSchema = connectionQueryExecutionSchema(conn, targetDatabase, sqlServerQualifiesSqlWithTabSchema(conn) && !schemaQualifiesSql ? undefined : targetSchema, tab.mode === "data");
       const executionDatabase = targetDatabase;
+      const indexRefreshScope = { connectionId: executionConnectionId, database: executionDatabase, schema: executionSchema, catalog: executionCatalog };
       const sqlStatementParameterOptions = {
         ...sqlStatementParameterOptionsForCompatibility(effectiveDbType, effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(executionConnectionId, targetDatabase || conn?.database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined),
         syntaxDialect: options?.syntaxDialect,
@@ -9613,6 +9929,8 @@ export const useQueryStore = defineStore("query", () => {
           useAgentCursor,
           firstPageUsesActualSql: hiddenPrimaryKeys.length > 0,
           executionHint: effectiveDbType === "gaussdb" ? gaussdbCountQueryDopHint(conn) : undefined,
+          ...(conn?.database_info?.productVersion ? { serverVersion: conn.database_info.productVersion } : {}),
+          ...(conn?.database_info?.serverComment ? { serverComment: conn.database_info.serverComment } : {}),
         });
         const canPaginateSqlServerUseScript = !!sqlServerUseScript && !!plan.pageSql && typeof plan.pageLimit === "number" && typeof plan.pageOffset === "number";
         if (plan.paginationError) throw new Error(plan.paginationError);
@@ -9637,7 +9955,16 @@ export const useQueryStore = defineStore("query", () => {
         }
         if (!plan.pageSql && !plan.useAgentResultSession && !sqlServerUseScript) {
           batchPagination = await prepareBatchQueryPagination(
-            { sql: sqlBeforePagination, queryBaseSql, databaseType: effectiveDbType, pagination, useAgentCursor, executionHint: effectiveDbType === "gaussdb" ? gaussdbCountQueryDopHint(conn) : undefined },
+            {
+              sql: sqlBeforePagination,
+              queryBaseSql,
+              databaseType: effectiveDbType,
+              pagination,
+              useAgentCursor,
+              executionHint: effectiveDbType === "gaussdb" ? gaussdbCountQueryDopHint(conn) : undefined,
+              ...(conn?.database_info?.productVersion ? { serverVersion: conn.database_info.productVersion } : {}),
+              ...(conn?.database_info?.serverComment ? { serverComment: conn.database_info.serverComment } : {}),
+            },
             api.prepareQueryPaginationExecutionPlan,
             sqlStatementParameterOptions,
             () => tab.executionId !== executionId || tab.isCancelling === true,
@@ -9688,6 +10015,8 @@ export const useQueryStore = defineStore("query", () => {
               databaseType: effectiveDbType,
               pagination,
               useAgentCursor: false,
+              ...(conn?.database_info?.productVersion ? { serverVersion: conn.database_info.productVersion } : {}),
+              ...(conn?.database_info?.serverComment ? { serverComment: conn.database_info.serverComment } : {}),
             });
             if (plan.pageProbeSql) {
               sqlToExecute = plan.pageProbeSql;
@@ -9714,7 +10043,12 @@ export const useQueryStore = defineStore("query", () => {
         const current = findExecutionTab(id);
         return current !== tab || current.executionId !== executionId || current.isCancelling === true || (current.cancelRequestCount ?? 0) !== cancelRequestCountAtStart || manualTransactionTargetEpoch(current) !== executionTargetEpoch;
       };
-      const frontendTimeoutSecs = frontendQueryTimeoutSecsForSql(sqlToExecute, effectiveDbType, queryTimeoutSecs, sqlStatementParameterOptions);
+      // DDL and writes must not be abandoned by the client: a production
+      // partition rebuild legitimately outlives any read budget, and giving up
+      // halfway leaves the server rolling back while it holds metadata locks.
+      const frontendDeadline = frontendDeadlineForConnection(sqlToExecute, effectiveDbType, conn, settingsStore.editorSettings.globalQueryTimeoutSecs, settingsStore.editorSettings.globalWriteTimeoutSecs, sqlStatementParameterOptions);
+      const frontendTimeoutSecs = frontendDeadline.afterSecs;
+      const transactionReadTimeoutSecs = frontendDeadline.cancelOnTimeout ? frontendTimeoutSecs : 0;
       if (tab.mode === "data" && effectiveDbType === "oceanbase-oracle") {
         const meta = tableMetaForDataTab(tab);
         useLargeValuePreview = !!meta && /^(?:BASE )?TABLE$/i.test(meta.tableType ?? "") && columnsAllowDeferredLobMarkers(meta.columns) && meta.columns.some((column) => /^(N?CLOB|BLOB)$/i.test(column.data_type.trim()));
@@ -9921,9 +10255,9 @@ export const useQueryStore = defineStore("query", () => {
                 ] as const;
                 const reportCompilationErrors = tab.mode === "query" && shouldReportOracleCompilationErrors(effectiveDbType, sqlToExecute);
                 const results = await (effectiveDbType === "sqlserver"
-                  ? api.executeInManualTransaction(...args, executionId, frontendTimeoutSecs)
+                  ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs)
                   : deferLobs
-                    ? api.executeInManualTransaction(...args, executionId, frontendTimeoutSecs, undefined, true, ...(reportCompilationErrors ? [true] : []))
+                    ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs, undefined, true, ...(reportCompilationErrors ? [true] : []))
                     : reportCompilationErrors
                       ? api.executeInManualTransaction(...args, undefined, undefined, undefined, undefined, true)
                       : api.executeInManualTransaction(...args));
@@ -9956,6 +10290,23 @@ export const useQueryStore = defineStore("query", () => {
               if (effectiveDbType === "sqlserver" && tab.txnSessionId === txnSessionId) tab.txnStatus = "active";
               return results;
             } catch (error) {
+              if (effectiveDbType === "postgres" && tab.mode === "query" && !options?.pagination?.sessionId && tab.txnSessionId === txnSessionId) {
+                // The manual transaction endpoint returns only the failing statement
+                // number. Earlier COMMITs survive the rollback of the final transaction.
+                const message = normalizeBackendError(error)?.detail ?? (error instanceof Error ? error.message : String(error));
+                const failure = /^Statement ([1-9]\d*) failed:[\s\S]* The manual transaction was rolled back\.$/.exec(message.trim());
+                if (failure) {
+                  const statements = splitSqlStatementRanges(sqlToExecute, effectiveDbType, sqlStatementParameterOptions);
+                  const failedStatement = Number(failure[1]);
+                  if (failedStatement <= statements.length) {
+                    const completed = statements.slice(0, failedStatement - 1).map((statement) => statement.sql);
+                    refreshIndexesAfterQuery(tab, completed, indexRefreshScope, conn, effectiveDbType, true);
+                  }
+                }
+              }
+              if (effectiveDbType === "sqlserver" && writeWaitExpired && findExecutionTab(id) === tab && tab.txnSessionId === txnSessionId) {
+                reportSqlServerTransactionError(tab, error);
+              }
               if (effectiveDbType === "sqlserver" || options?.pagination?.sessionId || manualTransactionRecoveryAttempted || !isManualTransactionSessionExpired(error)) throw error;
               if (tab.executionId !== executionId || tab.autoCommit !== false || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) throw error;
               // Only a session that ran proven read-only statements lost nothing to
@@ -9993,8 +10344,16 @@ export const useQueryStore = defineStore("query", () => {
         if (responseWasAbandoned) void releaseResultLargeValues(...results);
         return results;
       });
-      const responseResults = await withFrontendQueryTimeout(observedExecution, frontendTimeoutSecs, t("editor.queryTimeoutError", { seconds: frontendTimeoutSecs }), () => {
+      const responseResults = await withFrontendQueryTimeout(observedExecution, frontendTimeoutSecs, frontendDeadline.cancelOnTimeout ? t("editor.queryTimeoutError", { seconds: frontendTimeoutSecs }) : t("editor.writeTimeoutDetached", { seconds: frontendTimeoutSecs }), () => {
         responseWasAbandoned = true;
+        // A read-timeout cancel becomes KILL QUERY / pg_cancel_backend on the
+        // server. Doing that to a write aborts it mid-flight, so the caller can
+        // no longer tell whether the rows landed: never cancel those.
+        if (!frontendDeadline.cancelOnTimeout) {
+          writeWaitExpired = true;
+          queryExecutionLog("warn", "frontend-timeout:skip-cancel-for-write", { traceId });
+          return;
+        }
         void api.cancelQuery(executionId).catch((error) => queryExecutionLog("warn", "frontend-timeout:cancel-failed", { traceId, error }));
       });
       for (const result of responseResults) {
@@ -10106,7 +10465,7 @@ export const useQueryStore = defineStore("query", () => {
         const pendingLocatorRetry = pendingQueryLocatorRetries.get(executionId);
         if (pendingLocatorRetry && pendingLocatorRetry.connectionId === executionConnectionId && queryBaseSql.trim() === pendingLocatorRetry.originalSql.trim()) {
           pendingQueryLocatorRetries.delete(executionId);
-          markRowIdLocatorUnsupported(executionConnectionId);
+          markRowIdLocatorUnsupported(executionConnectionId, pendingLocatorRetry.tableKey);
           queryExecutionLog("info", "query-locator-retry:original-sql", { traceId, elapsed: elapsed() });
           scheduleQueryLocatorRetry(tab, pendingLocatorRetry.originalSql, options);
         }
@@ -10132,7 +10491,13 @@ export const useQueryStore = defineStore("query", () => {
       }
       const current = findExecutionTab(id);
       if (current?.executionId === executionId && manualTransactionTargetEpoch(current) === executionTargetEpoch) {
+        const hadAutoCommitOpenTransaction = current.autoCommitOpenTransaction === true;
         if (current.autoCommit !== false) applyAutoCommitTransactionReport(current, results);
+        if (current.mode === "query" && !options?.pagination?.sessionId) {
+          const executedStatements = results.flatMap((result) => (result.sourceStatement && !isQueryExecutionErrorResult(result) ? [result.executedStatement ?? result.sourceStatement] : []));
+          const autoCommitRolledBack = current.autoCommit !== false && results.some((result) => result.auto_commit_explicit_transaction_rolled_back === true || result.auto_commit_session_autocommit_rolled_back === true);
+          refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType, autoCommitRolledBack, hadAutoCommitOpenTransaction);
+        }
         if (results.some((result) => result.execution_error === true && result.rows.some((row) => row.some((cell) => typeof cell === "string" && cell.includes("MYSQL_CLIENT_SESSION_LOST"))))) clearAutoCommitOpenTransaction(current);
         if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
         if (successfulOracleSchemaChanges > 0) {
@@ -10408,7 +10773,9 @@ export const useQueryStore = defineStore("query", () => {
       // Handle manual transaction auto-rollback (idle timeout only for the banner;
       // other statement failures still clear the session without the 5-minute notice).
       if (tab.autoCommit === false && isSqlServerTransactionTab(tab)) {
-        reportSqlServerTransactionError(tab, e);
+        // A local write wait expiry does not end the manual session. Its
+        // in-flight request will update the session state when it settles.
+        if (!writeWaitExpired) reportSqlServerTransactionError(tab, e);
       } else if (tab.autoCommit === false) {
         const errMsg: string = e?.message ?? String(e);
         const idleTimeout = isManualTransactionSessionExpired(e) || errMsg.includes("已自动回滚");
@@ -10420,6 +10787,8 @@ export const useQueryStore = defineStore("query", () => {
           clearTxnPossiblyDirty(tab);
           tab.txnSessionId = undefined;
           tab.txnAutoRolledBack = false;
+          transactionIndexRefreshTargets.delete(tab);
+          postgresIndexRefreshTransactions.delete(tab);
         } else if (tab.txnSessionId && executionDispatched && !options?.pagination?.sessionId && usesProvenReadOnlyStickyTransactionState(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)))) {
           // Frontend timeout/cancel or mid-script failure: the statement may still
           // have executed server-side while the manual session survives, so keep
@@ -11083,7 +11452,7 @@ export const useQueryStore = defineStore("query", () => {
     const virtualColumns = analysis.selectStar ? snapshot.columns.map((name) => ({ name })) : analysis.columns.flatMap((column) => (column.sourceName ? [{ name: column.sourceName }] : []));
     const virtualPrimaryKeys = loadVirtualRowIdentifier(target.request, virtualColumns);
     const settings = { ...settingsStore.editorSettings };
-    const rowIdUnsupported = rowIdLocatorUnsupported(source.connectionId);
+    const rowIdUnsupported = rowIdLocatorUnsupported(source.connectionId, rowIdLocatorTableKey(source.connectionId, target.request.database, target.request.schema, target.request.catalog, target.request.tableName));
     const cells = snapshot.large_value_cells?.filter((cell) => !cell.value_ref) ?? [];
     return {
       read: async (signal) => {
@@ -11131,7 +11500,7 @@ export const useQueryStore = defineStore("query", () => {
               identifierQuote: source.identifierQuote,
               serverVersion: source.serverVersion,
               includeDatabaseName: settings.generateSqlIncludeDatabaseName,
-              includeRowId: shouldIncludeSyntheticRowId(source.databaseType, primaryKeys, loaded.tableMeta.tableType) && !rowIdUnsupported && !postgresTupleLocatorUnsupportedEngine(connection),
+              includeRowId: shouldIncludeSyntheticRowId(source.databaseType, primaryKeys, loaded.tableMeta.tableType, loaded.tableMeta.accessMethod) && !rowIdUnsupported && !postgresTupleLocatorUnsupportedEngine(connection),
               timeoutSecs: queryTimeoutSecsForConnection(connection, settings.globalQueryTimeoutSecs),
             },
             requests,
@@ -11931,6 +12300,8 @@ export const useQueryStore = defineStore("query", () => {
           useAgentCursor,
           firstPageUsesActualSql: true,
           executionHint: effectiveDbType === "gaussdb" ? gaussdbCountQueryDopHint(conn) : undefined,
+          ...(conn?.database_info?.productVersion ? { serverVersion: conn.database_info.productVersion } : {}),
+          ...(conn?.database_info?.serverComment ? { serverComment: conn.database_info.serverComment } : {}),
         });
         if ((probeRowLimit || capture) && plan.paginationError) throw new Error(plan.paginationError);
         if (typeof plan.pageLimit !== "number" || typeof plan.pageOffset !== "number") return cachedResultForExport();
@@ -12031,7 +12402,8 @@ export const useQueryStore = defineStore("query", () => {
     const sourceStatement = sourceResult.sourceStatement;
     const truncated = sourceResult.truncated;
     const sourceTotalRows = tab.resultTotalRowCount;
-    const sourceClientSessionId = tabClientSessionId(tab, "export");
+    const exportClientSessionPrefix = tabClientSessionId(tab, "export");
+    const sourceClientSessionId = tab.resultClientSessionId ?? tabClientSessionId(tab);
     const txnSessionId = exportTxnSessionId(tab);
     const transactionEpoch = manualTransactionTargetEpoch(tab);
     const hasUniqueInsertTarget = tab.tableMeta !== undefined && tab.queryAnalysis?.multiSource !== true && (tab.queryAnalysis?.sources?.length ?? 1) === 1 && (tab.queryWriteTargets?.length ?? 1) <= 1;
@@ -12071,7 +12443,7 @@ export const useQueryStore = defineStore("query", () => {
       const setupSql = batchStatements[resultStatementIndex!]?.sql === sourceStatement ? batchStatements.slice(0, resultStatementIndex).map((statement) => statement.sql) : undefined;
       const rowLimit = settings.exportRowLimitEnabled ? settings.exportRowLimit : null;
       const totalRows = typeof sourceTotalRows === "number" ? (rowLimit === null ? sourceTotalRows : Math.min(sourceTotalRows, rowLimit)) : null;
-      const clientSessionId = `${sourceClientSessionId}:${options.exportId}`;
+      const clientSessionId = `${exportClientSessionPrefix}:${options.exportId}`;
 
       return {
         exportId: options.exportId,
@@ -12096,6 +12468,7 @@ export const useQueryStore = defineStore("query", () => {
         csvWithoutBom: settings.csvWithoutBom,
         csvQuoteMode: settings.csvQuoteMode,
         clientSessionId,
+        ...(conn?.db_type === "mysql" && effectiveDbType === "mysql" && !useAgentCursor && !txnSessionId ? { sourceClientSessionId } : {}),
         txnSessionId,
         nullLiteral: csvNullLiteralForMode(settings.csvNullMode),
         executionId: uuid(),
@@ -12275,6 +12648,10 @@ export const useQueryStore = defineStore("query", () => {
     createTab,
     openObjectSourceTab,
     openObjectSourceTabPending,
+    revealPendingPackageMember,
+    setObjectSourceSaveStage,
+    setObjectSourceCompileErrors,
+    revealEditorPosition,
     retryObjectSourceTab,
     refreshObjectSourceTab,
     loadDdlViewerTab,

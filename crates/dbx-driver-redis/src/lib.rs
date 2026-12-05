@@ -1150,8 +1150,8 @@ pub async fn test_connection(connection: &RedisConnection) -> Result<(), String>
     }
 }
 
-/// Read the Redis server identity without making metadata unavailable when the
-/// INFO command is disabled by ACL or server policy.
+/// Read the server identity (Redis or Valkey) without making metadata unavailable
+/// when the INFO command is disabled by ACL or server policy.
 pub async fn database_connection_info(connection: &RedisConnection) -> Result<DatabaseConnectionInfo, String> {
     match connection {
         RedisConnection::Direct(con) => {
@@ -1183,14 +1183,26 @@ where
                 return Err(format!("Redis INFO command timed out ({}s)", CONNECTION_TIMEOUT_SECS));
             }
         };
-    let product_version = info.lines().find_map(|line| {
-        let (key, value) = line.trim().split_once(':')?;
-        (key.eq_ignore_ascii_case("redis_version") && !value.trim().is_empty()).then(|| value.trim().to_string())
-    });
+    // Valkey servers additionally report their real `valkey_version` (Valkey 8+)
+    // next to the RESP-compatibility `redis_version`. The valkey field identifies
+    // the server and wins over the compatibility value; Valkey 7.2 only reports
+    // `redis_version` and therefore still presents as Redis here.
+    let (product_name, product_version) = match redis_info_field(&info, "valkey_version") {
+        Some(version) => ("Valkey", Some(version)),
+        None => ("Redis", redis_info_field(&info, "redis_version")),
+    };
     Ok(DatabaseConnectionInfo {
-        product_name: Some("Redis".to_string()),
+        product_name: Some(product_name.to_string()),
         product_version,
         ..DatabaseConnectionInfo::default()
+    })
+}
+
+/// Read a `field:value` entry from an `INFO` payload, ignoring blank values.
+fn redis_info_field(info: &str, field: &str) -> Option<String> {
+    info.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once(':')?;
+        (key.eq_ignore_ascii_case(field) && !value.trim().is_empty()).then(|| value.trim().to_string())
     })
 }
 
@@ -4146,15 +4158,28 @@ pub async fn get_stream_entries_page<C>(
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
+    get_stream_entries_page_with_order(con, key, cursor, false).await
+}
+
+pub async fn get_stream_entries_page_with_order<C>(
+    con: &mut C,
+    key: &[u8],
+    cursor: Option<&str>,
+    newest_first: bool,
+) -> Result<RedisStreamPage, String>
+where
+    C: ConnectionLike + Send + Sync + Unpin,
+{
     let cursor = cursor.filter(|value| !value.is_empty());
-    let start = cursor.unwrap_or("-");
-    // XRANGE starts inclusively. Fetch a duplicate candidate and a lookahead
-    // row so this works with Redis 5 and does not skip records after trimming.
+    let (command, first_bound, last_bound) =
+        if newest_first { ("XREVRANGE", cursor.unwrap_or("+"), "-") } else { ("XRANGE", cursor.unwrap_or("-"), "+") };
+    // Both commands include the cursor. Fetch room for that record and one
+    // lookahead, even when the cursor was trimmed between requests.
     let requested_count = stream_entry_page_request_count(cursor);
-    let raw: RedisRawValue = redis::cmd("XRANGE")
+    let raw: RedisRawValue = redis::cmd(command)
         .arg(key)
-        .arg(start)
-        .arg("+")
+        .arg(first_bound)
+        .arg(last_bound)
         .arg("COUNT")
         .arg(requested_count)
         .query_async(con)
@@ -7856,6 +7881,43 @@ mod tests {
         fn get_db(&self) -> i64 {
             0
         }
+    }
+
+    fn info_server_reply(payload: &str) -> Vec<RedisRawValue> {
+        vec![RedisRawValue::BulkString(payload.as_bytes().to_vec())]
+    }
+
+    #[tokio::test]
+    async fn connection_info_reports_valkey_identity_and_real_version() {
+        let mut con =
+            FakeRedisConnection::new(info_server_reply("# Server\r\nredis_version:7.2.5\r\nvalkey_version:8.0.2\r\n"));
+        let info = super::redis_database_connection_info(&mut con).await.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("Valkey"));
+        assert_eq!(info.product_version.as_deref(), Some("8.0.2"));
+    }
+
+    #[tokio::test]
+    async fn connection_info_reports_redis_identity_for_redis_servers() {
+        let mut con = FakeRedisConnection::new(info_server_reply("# Server\r\nredis_version:7.2.5\r\nos:Linux\r\n"));
+        let info = super::redis_database_connection_info(&mut con).await.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("Redis"));
+        assert_eq!(info.product_version.as_deref(), Some("7.2.5"));
+    }
+
+    #[tokio::test]
+    async fn connection_info_keeps_redis_identity_when_info_is_denied() {
+        let mut con = FakeRedisConnection::with_results(vec![Err(noperm("INFO"))]);
+        let info = super::redis_database_connection_info(&mut con).await.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("Redis"));
+        assert_eq!(info.product_version, None);
+    }
+
+    #[tokio::test]
+    async fn connection_info_ignores_blank_version_fields() {
+        let mut con = FakeRedisConnection::new(info_server_reply("# Server\r\nredis_version:  \r\n"));
+        let info = super::redis_database_connection_info(&mut con).await.unwrap();
+        assert_eq!(info.product_name.as_deref(), Some("Redis"));
+        assert_eq!(info.product_version, None);
     }
 
     struct TrackedRedisConnection {
@@ -12974,6 +13036,8 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: dbx_types::models::connection::default_connect_timeout_secs(),
             query_timeout_secs: dbx_types::models::connection::default_query_timeout_secs(),
+
+            write_timeout_secs: 0,
             idle_timeout_secs: dbx_types::models::connection::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: dbx_types::models::connection::default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: dbx_types::models::connection::default_idle_disconnect_secs(),
@@ -13014,6 +13078,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }

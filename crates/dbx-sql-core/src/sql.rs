@@ -865,6 +865,12 @@ impl SqlStatementSplitter {
                     continue;
                 } else if self.previous == Some('*') && ch == '/' {
                     self.block_comment_depth -= 1;
+                    if self.block_comment_depth == 0 {
+                        // The closing slash must not pair with a following `/` or `*`.
+                        self.previous = None;
+                        i += 1;
+                        continue;
+                    }
                 }
                 self.previous = Some(ch);
                 i += 1;
@@ -890,16 +896,8 @@ impl SqlStatementSplitter {
                     i += 1;
                     continue;
                 }
-                if self.options.profile.supports_slash_line_comments && ch == '/' && next == Some('/') {
-                    self.in_line_comment = true;
-                    self.buffer.push(ch);
-                    self.previous = Some(ch);
-                    i += 1;
-                    continue;
-                }
-                if self.options.profile.supports_clickhouse_hash_line_comments
-                    && ch == '#'
-                    && matches!(next, Some(' ') | Some('!'))
+                if self.options.profile.supports_slash_line_comments
+                    && ((self.previous == Some('/') && ch == '/') || (ch == '/' && next == Some('/')))
                 {
                     self.in_line_comment = true;
                     self.buffer.push(ch);
@@ -933,8 +931,8 @@ impl SqlStatementSplitter {
                 }
                 if (self.options.profile.supports_hash_line_comments && ch == '#')
                     || (self.options.profile.supports_clickhouse_hash_line_comments
-                        && ch == '#'
-                        && matches!(next, Some(' ') | Some('!')))
+                        && ((ch == '#' && matches!(next, Some(' ') | Some('!')))
+                            || (self.previous == Some('#') && matches!(ch, ' ' | '!'))))
                 {
                     self.in_line_comment = true;
                     self.buffer.push(ch);
@@ -1464,7 +1462,10 @@ pub fn find_statement_at_cursor_for_database_with_syntax_dialect(
     db_type: DatabaseType,
     syntax_dialect: Option<&str>,
 ) -> String {
-    if db_type == DatabaseType::SqlServer || (db_type == DatabaseType::Jdbc && syntax_dialect == Some("sqlserver")) {
+    if db_type == DatabaseType::SqlServer
+        || (db_type == DatabaseType::Jdbc
+            && syntax_dialect.map(str::trim).is_some_and(|dialect| dialect.eq_ignore_ascii_case("sqlserver")))
+    {
         return find_sqlserver_statement_at_cursor(sql, cursor_pos);
     }
     let mut options = SqlParsingOptions::for_database_type_and_syntax_dialect(db_type, syntax_dialect);
@@ -3554,6 +3555,16 @@ pub fn starts_with_executable_sql_keyword(sql: &str, keywords: &[&str]) -> bool 
     starts_with_executable_sql_keyword_with_options(sql, keywords, SqlParsingOptions::default())
 }
 
+/// Whether `sql` contains `word` in any ASCII letter case, wherever it occurs.
+///
+/// sqlparser matches keywords by their ASCII spelling, so a statement without
+/// this text cannot contain the keyword. Statement checks use it to skip a
+/// full parse (costly for multi-megabyte INSERTs) when the keyword they look
+/// for is absent.
+pub fn contains_ascii_case_insensitive(sql: &str, word: &str) -> bool {
+    word.is_empty() || sql.as_bytes().windows(word.len()).any(|window| window.eq_ignore_ascii_case(word.as_bytes()))
+}
+
 /// Like [`starts_with_executable_sql_keyword`], but requires the leading
 /// executable words to match a whole sequence. Needed for statements such as
 /// GaussDB's `EXECUTE DIRECT`, where the first word alone does not decide
@@ -5109,6 +5120,76 @@ mod tests {
     };
 
     #[test]
+    fn oracle_routine_with_a_loop_stays_one_statement() {
+        // Regression guard: `END LOOP;` leaves the routine's block open, so the
+        // splitter must not cut here and turn the remainder into a second statement
+        // ("Oracle object source must contain exactly one complete object definition").
+        let source = "CREATE OR REPLACE PROCEDURE SCOTT.P(V0 IN NUMBER) IS
+  V_N NUMBER := 0;
+BEGIN
+  FOR i IN 1..10 LOOP
+    V_N := V_N + i;
+  END LOOP;
+  INSERT INTO T(N) VALUES (V_N);
+  COMMIT;
+END P;";
+
+        assert_eq!(split_sql_statements_for_database(source, DatabaseType::Oracle).len(), 1);
+    }
+
+    #[test]
+    fn oracle_package_body_keeps_quoted_name_comments_and_members_together() {
+        // The real shape of a stored package body (SCOTT.PKG1): the stored
+        // ALL_SOURCE text starts at `PACKAGE BODY`, the name is quoted, `as` is
+        // lowercase, block comments hold CJK text, a `/` inside prose, and commented
+        // out code that still contains `end if;`. Each member closes with its own
+        // `END;`, which must not finish the package.
+        let source = r#"CREATE OR REPLACE PACKAGE BODY         "PKG1" as
+  /*标识回写示例（调用方传入的参数说明）
+  1、编号字符串     2 操作类型（1为新增/撤销，2为移动/归档）*/
+  PROCEDURE SET_WRITE_FLAG(V0   ID_LIST_TYPE,
+                           IRET OUT VARCHAR2, --返回错误类型
+                           SRET OUT VARCHAR2 --返回错误输出值
+                           ) IS
+    EX EXCEPTION;
+    VERR   VARCHAR2(200) := '';
+  BEGIN
+    IF (LENGTH(V0(1)) > 0) THEN
+      FOR i IN 1 .. 10 LOOP
+        NULL;
+      END LOOP;
+    END IF;
+    COMMIT;
+  EXCEPTION
+    WHEN EX THEN
+      ROLLBACK;
+      IRET := V_IRET;
+    WHEN OTHERS THEN
+      IRET := -1;
+      SRET := SQLERRM;
+      ROLLBACK;
+  END;
+  /*if (V_STIME IS NOT NULL AND LENGTH(V_STIME) >= 8) then
+     select count(1) into V_NUM from dual;
+  end if;*/
+  ----123
+  PROCEDURE Mark_Job_End(V0   ID_LIST_TYPE,
+                         IRET OUT VARCHAR2, -- 返回错误代码
+                         SRET OUT VARCHAR2 --返回错误内容
+                         ) is
+    V_COUNT NUMBER;
+  BEGIN
+    SELECT COUNT(1) INTO V_COUNT FROM DUAL;
+    if (V_COUNT = 0) then
+      NULL;
+    end if;
+  END;
+END PKG1;"#;
+
+        assert_eq!(split_sql_statements_for_database(source, DatabaseType::Oracle).len(), 1);
+    }
+
+    #[test]
     fn file_directive_boundaries_use_the_dialect_line_comment_rule() {
         let mut mysql = SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::Mysql));
         mysql.push_chunk("--foo\n");
@@ -5616,6 +5697,17 @@ mod tests {
             split_sql_statements_for_database(sql, DatabaseType::ClickHouse),
             vec!["// note; draft\nSELECT 1", "# hash; draft\nSELECT 2", "#! bang; draft\nSELECT 3"]
         );
+
+        // Verify chunk-boundary splitting across `/` + `/` and `#` + ` ` / `!`.
+        let mut splitter =
+            SqlStatementSplitter::with_options(SqlParsingOptions::for_database_type(DatabaseType::ClickHouse));
+        let mut statements = Vec::new();
+        for ch in sql.chars() {
+            let mut buf = [0u8; 4];
+            statements.extend(splitter.push(ch.encode_utf8(&mut buf)));
+        }
+        statements.extend(splitter.finish());
+        assert_eq!(statements, vec!["// note; draft\nSELECT 1", "# hash; draft\nSELECT 2", "#! bang; draft\nSELECT 3"]);
     }
 
     #[test]

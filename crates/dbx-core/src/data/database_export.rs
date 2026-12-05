@@ -32,6 +32,10 @@ static EXPORT_CANCELLED: std::sync::LazyLock<RwLock<HashSet<String>>> =
 
 pub const EXPORT_CANCELLED_ERROR: &str = "Export cancelled";
 const EXPORT_CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+// This sentinel is written only to temporary PostgreSQL/openGauss schema files. The NUL
+// bytes keep it distinct from user SQL comments, literals, and DDL text that the phase
+// combiner must preserve.
+const DATABASE_EXPORT_TABLE_BOUNDARY_MARKER: &str = "\0DBX table export boundary\0";
 
 /// MySQL scripts written by the exporter are always UTF-8: values are decoded off the
 /// wire and reformatted into Rust strings before they are written, so the file encoding
@@ -78,6 +82,8 @@ pub enum DatabaseExportOutputCompression {
     Gzip,
     /// Navicat `.nb3` backup archive (MySQL and PostgreSQL only).
     Nb3,
+    /// ZIP archive with independently named SQL parts in replay order.
+    ZipByTable,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -351,6 +357,12 @@ enum DatabaseExportWriter {
 }
 
 impl DatabaseExportWriter {
+    fn begin_named_sql_part(&mut self, title: &str) {
+        if let Self::SplitZip(writer) = self {
+            writer.begin_named_sql_part(title);
+        }
+    }
+
     fn write_sql_unit(&mut self, unit: &[u8]) -> std::io::Result<()> {
         match self {
             Self::Plain(writer) => writer.write_all(unit),
@@ -408,7 +420,7 @@ struct DatabaseExportObjectCounts {
     tables: usize,
     views: usize,
     sequences: usize,
-    /// Oracle/Kingbase/Vastbase sequences, collected only when they are exported.
+    /// Standalone sequences, collected only when they are exported.
     standalone_sequences: usize,
     extensions: usize,
     enums: usize,
@@ -456,9 +468,22 @@ fn exports_mysql_trigger_objects(db_type: DatabaseType) -> bool {
     matches!(db_type, DatabaseType::Mysql)
 }
 
-/// Standalone sequences (Oracle, Kingbase, Vastbase) are exported before tables so the DDL
+/// Standalone sequences are exported before tables so the DDL
 /// and default expressions replay properly.
 fn exports_standalone_sequence_objects(request: &DatabaseExportRequest, db_type: DatabaseType) -> bool {
+    if db_type == DatabaseType::Sundb {
+        return if exports_whole_schema(request) {
+            request.include_objects || request.include_structure
+        } else {
+            request.include_objects
+                && request.selected_objects.as_ref().is_some_and(|objects| {
+                    objects.iter().any(|object| {
+                        DatabaseExportObjectKind::from_object_type(&object.object_type)
+                            == Some(DatabaseExportObjectKind::Sequence)
+                    })
+                })
+        };
+    }
     if !matches!(db_type, DatabaseType::Oracle | DatabaseType::Kingbase | DatabaseType::Vastbase) {
         return false;
     }
@@ -1142,8 +1167,22 @@ fn quote_export_sql_string_for_database(text: &str, database_type: Option<Databa
         Some(DatabaseType::ClickHouse | DatabaseType::Snowflake) => {
             quote_backslash_escaped_export_sql_string(text, SubControlEscape::Hex)
         }
+        // TDengine also interprets `\` escape sequences in string literals
+        // (verified against 3.4.2.8: `SELECT LENGTH('a\\b')` is 3), so `\` must
+        // double for the export→import round trip (#15456). Its escape table is
+        // smaller than MySQL's — `\0`, `\b`, `\f`, `\Z` and `\xhh` are not
+        // spelled there — so other control bytes stay raw instead of borrowing
+        // the MySQL spellings.
+        Some(DatabaseType::Tdengine) => quote_tdengine_export_sql_string(text),
         _ => quote_standard_export_sql_string(text),
     }
+}
+
+/// TDengine string quoting: `\` doubles (TDengine parses backslash escapes in
+/// single-quoted literals) and `'` doubles as usual; every other byte stays
+/// raw (#15456).
+fn quote_tdengine_export_sql_string(text: &str) -> String {
+    format!("'{}'", text.replace('\\', "\\\\").replace('\'', "''"))
 }
 
 fn quote_dameng_export_sql_string(text: &str) -> String {
@@ -2420,7 +2459,6 @@ pub fn build_database_sql_export(options: BuildDatabaseSqlExportOptions) -> Resu
             );
             lines.push(format!("-- Structure for {}", table.display_name));
             lines.push(ddl);
-            lines.push(String::new());
         }
 
         lines.push(format!("-- Data for {}", table.display_name));
@@ -3800,7 +3838,7 @@ fn write_database_export_rows_with_mode<W: Write>(
         insert_dialect,
     )?;
     for statement in statements {
-        writeln!(file, "{statement}\n").map_err(|error| format!("Failed to write file: {error}"))?;
+        writeln!(file, "{statement}").map_err(|error| format!("Failed to write file: {error}"))?;
     }
     Ok(())
 }
@@ -4528,6 +4566,14 @@ pub async fn export_database_sql_core(
         .get(&request.connection_id)
         .map(|config| config.db_type)
         .ok_or_else(|| format!("Connection config not found: {}", request.connection_id))?;
+    if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
+        if request.split_max_mb.is_some() {
+            return Err("Choose either size-based splitting or table-based splitting".to_string());
+        }
+        if request.schema.trim().is_empty() && matches!(db_type, DatabaseType::Postgres | DatabaseType::OpenGauss) {
+            return Err("Choose one schema to split SQL by table".to_string());
+        }
+    }
     // Keep the large export state machine on the heap. Besides making the
     // caller future small, this prevents the metadata-prefetch locals from
     // exhausting the bounded stack used by test and runtime worker threads.
@@ -4599,16 +4645,22 @@ async fn create_database_export_writer(
     if let Some(parent) = export_destination_parent_dir(&request.file_path) {
         expected_destination_identity = ensure_export_destination_dir(state, parent).await?;
     }
-    if let Some(max_mb) = request.split_max_mb {
-        let zip_path = std::path::Path::new(&request.file_path);
+    let zip_path = std::path::Path::new(&request.file_path);
+    let zip_writer = if request.output_compression == DatabaseExportOutputCompression::ZipByTable {
+        Some(crate::export_split_zip::SplitZipExportWriter::create_by_table(zip_path, request.prevent_overwrite)?)
+    } else if let Some(max_mb) = request.split_max_mb {
         let stem = zip_path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("export");
-        let writer = crate::export_split_zip::SplitZipExportWriter::create_with_overwrite(
+        Some(crate::export_split_zip::SplitZipExportWriter::create_with_overwrite(
             zip_path,
             max_mb,
             stem,
             "sql",
             request.prevent_overwrite,
-        )?;
+        )?)
+    } else {
+        None
+    };
+    if let Some(writer) = zip_writer {
         let opened_destination_identity =
             std::fs::File::open(&request.file_path).ok().as_ref().and_then(export_destination_identity_for_file);
         if export_destination_identity_mismatch(
@@ -4680,6 +4732,7 @@ async fn create_database_export_writer(
     }
     Ok(match request.output_compression {
         DatabaseExportOutputCompression::None => DatabaseExportWriter::Plain(BufWriter::new(file)),
+        DatabaseExportOutputCompression::ZipByTable => unreachable!("ZIP was opened above"),
         DatabaseExportOutputCompression::Gzip => {
             DatabaseExportWriter::Gzip(Box::new(GzEncoder::new(BufWriter::new(file), Compression::default())))
         }
@@ -4909,6 +4962,10 @@ fn copy_postgres_export_phase<W: Write>(
         if source.read_line(&mut chunk).map_err(|e| format!("Failed to read export phase: {e}"))? == 0 {
             break;
         }
+        if chunk.trim() == DATABASE_EXPORT_TABLE_BOUNDARY_MARKER {
+            destination.write_all(b"\n").map_err(|e| format!("Failed to write export phase: {e}"))?;
+            continue;
+        }
         for statement in splitter.push_chunk(&chunk) {
             if is_export_cancelled_now(export_id) {
                 return Err(EXPORT_CANCELLED_ERROR.to_string());
@@ -4949,6 +5006,10 @@ fn combine_schema_sql_export<W: Write>(source: &mut dyn BufRead, destination: &m
         let bytes_read = source.read_line(&mut chunk)?;
         if bytes_read == 0 {
             break;
+        }
+        if chunk.trim() == DATABASE_EXPORT_TABLE_BOUNDARY_MARKER {
+            destination.write_all(b"\n")?;
+            continue;
         }
         for statement in splitter.push_chunk(&chunk) {
             destination.write_all(format!("{statement};\n").as_bytes())?;
@@ -5032,6 +5093,7 @@ async fn export_postgres_all_schemas_sql_core(
                 &schema_request,
                 child_progress,
                 phases.as_mut(),
+                true,
             ))
             .await?;
             let terminal = terminal.lock().expect("export terminal mutex poisoned").clone();
@@ -5222,7 +5284,7 @@ async fn export_database_sql_core_inner(
     request: &DatabaseExportRequest,
     on_progress: impl Fn(ExportProgress) + Sync,
 ) -> Result<(), String> {
-    Box::pin(export_database_sql_core_inner_with_phases(state, request, on_progress, None)).await
+    Box::pin(export_database_sql_core_inner_with_phases(state, request, on_progress, None, false)).await
 }
 
 async fn export_database_sql_core_inner_with_phases(
@@ -5230,6 +5292,7 @@ async fn export_database_sql_core_inner_with_phases(
     request: &DatabaseExportRequest,
     on_progress: impl Fn(ExportProgress) + Sync,
     mut phases: Option<&mut PostgresSchemaExportPhases>,
+    preserve_table_boundaries: bool,
 ) -> Result<(), String> {
     let _snapshot_keep_alive = if let Some(snapshot_session_id) = request.snapshot_session_id.as_deref() {
         Some(crate::query::keep_manual_transaction_alive(state, snapshot_session_id).await?)
@@ -5512,7 +5575,37 @@ async fn export_database_sql_core_inner_with_phases(
     let collects_standalone_sequences = exports_standalone_sequence_objects(request, db_type);
     let collects_packages = exports_package_objects(request, db_type);
 
-    if collects_routines || collects_schema_wide_objects || collects_standalone_sequences || collects_packages {
+    let collects_sundb_sequences = collects_standalone_sequences && db_type == DatabaseType::Sundb;
+    if collects_sundb_sequences {
+        let kinds = ["SEQUENCE".to_string()];
+        match crate::schema::list_objects_core(
+            state,
+            &request.connection_id,
+            &request.database,
+            &request.schema,
+            None,
+            None,
+            None,
+            Some(&kinds),
+            None,
+        )
+        .await
+        {
+            Ok(objects) => standalone_sequences = objects,
+            Err(error) => record_export_error(
+                &mut file,
+                request.fail_on_error,
+                format!("listing SUNDB sequences: {error}"),
+                &mut lenient_errors,
+            )?,
+        }
+    }
+
+    if collects_routines
+        || collects_schema_wide_objects
+        || (collects_standalone_sequences && !collects_sundb_sequences)
+        || collects_packages
+    {
         match crate::schema::list_objects_core(
             state,
             &request.connection_id,
@@ -5533,7 +5626,10 @@ async fn export_database_sql_core_inner_with_phases(
                         continue;
                     }
                     if ot == "SEQUENCE" {
-                        if collects_standalone_sequences && !is_oracle_identity_sequence(&obj.name) {
+                        if collects_standalone_sequences
+                            && !collects_sundb_sequences
+                            && !is_oracle_identity_sequence(&obj.name)
+                        {
                             standalone_sequences.push(obj.clone());
                         }
                         continue;
@@ -5848,6 +5944,14 @@ async fn export_database_sql_core_inner_with_phases(
     }
 
     for (table_index, table_info) in tables.iter().enumerate().filter(|_| exports_database_tables(request)) {
+        if table_index > 0 {
+            if preserve_table_boundaries {
+                writeln!(file, "{DATABASE_EXPORT_TABLE_BOUNDARY_MARKER}")
+                    .map_err(|e| format!("Failed to write file: {e}"))?;
+            }
+            writeln!(file).map_err(|e| format!("Failed to write file: {e}"))?;
+        }
+
         // Check cancellation
         if is_export_cancelled(&request.export_id).await {
             emit_database_export_cancelled(
@@ -5862,6 +5966,7 @@ async fn export_database_sql_core_inner_with_phases(
         }
 
         let table_name = &table_info.name;
+        file.begin_named_sql_part(table_name);
 
         // Emit Running progress
         on_progress(ExportProgress {
@@ -5883,7 +5988,7 @@ async fn export_database_sql_core_inner_with_phases(
         // Export structure
         if request.include_structure {
             if request.drop_table_if_exists {
-                writeln!(file, "{}\n", drop_table_if_exists_sql(table_name, &request.schema, &db_type))
+                writeln!(file, "{}", drop_table_if_exists_sql(table_name, &request.schema, &db_type))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
             }
             for sequence in postgres_sequences.iter().filter(|sequence| {
@@ -5903,7 +6008,7 @@ async fn export_database_sql_core_inner_with_phases(
                     error_summary: None,
                 });
 
-                writeln!(file, "{};\n", generate_postgres_sequence_create_ddl(sequence, &request.schema))
+                writeln!(file, "{};", generate_postgres_sequence_create_ddl(sequence, &request.schema))
                     .map_err(|e| format!("Failed to write file: {e}"))?;
                 object_index += 1;
             }
@@ -5952,7 +6057,7 @@ async fn export_database_sql_core_inner_with_phases(
                         Some(db_type),
                         DdlNormalizeOptions { omit_auto_increment: request.omit_auto_increment },
                     );
-                    writeln!(file, "{ddl}\n").map_err(|e| format!("Failed to write file: {e}"))?;
+                    writeln!(file, "{ddl}").map_err(|e| format!("Failed to write file: {e}"))?;
                     if let Some(phases) = phases.as_deref_mut() {
                         if !ddl.trim().is_empty() {
                             phases.table_structures.push(PostgresExportRelation {
@@ -6377,6 +6482,7 @@ async fn export_database_sql_core_inner_with_phases(
         object_index += 1;
     }
 
+    file.begin_named_sql_part("postamble");
     // Only listed for the table structure or for picked standalone sequences.
     if !postgres_sequences.is_empty() {
         for sequence in &postgres_sequences {
@@ -7708,7 +7814,7 @@ mod tests {
     }
 
     #[test]
-    fn standalone_sequences_are_exported_for_oracle_kingbase_vastbase() {
+    fn standalone_sequence_export_follows_the_selected_scope() {
         use super::exports_standalone_sequence_objects;
 
         let cases = [
@@ -7717,6 +7823,14 @@ mod tests {
             ("vastbase include objects", DatabaseType::Vastbase, export_request(false, false, true, Vec::new()), true),
             ("oracle include objects", DatabaseType::Oracle, export_request(false, false, true, Vec::new()), true),
             ("oracle structure only", DatabaseType::Oracle, export_request(true, false, false, Vec::new()), true),
+            ("sundb structure only", DatabaseType::Sundb, export_request(true, false, false, Vec::new()), true),
+            ("sundb data only", DatabaseType::Sundb, export_request(false, true, false, Vec::new()), false),
+            (
+                "sundb selected table",
+                DatabaseType::Sundb,
+                export_request(true, false, false, vec!["ORDERS".to_string()]),
+                false,
+            ),
             ("postgres include objects", DatabaseType::Postgres, export_request(false, false, true, Vec::new()), false),
             ("mysql include objects", DatabaseType::Mysql, export_request(false, false, true, Vec::new()), false),
         ];
@@ -9219,6 +9333,42 @@ mod tests {
                 "backslash-escaping dialect {database_type:?} must double backslashes"
             );
         }
+    }
+
+    #[test]
+    fn tdengine_export_escapes_backslashes_and_quotes() {
+        // #15456: TDengine parses `\` escape sequences inside single-quoted
+        // literals, so a stored `\\` exported verbatim round-trips as a single
+        // `\` — silent data corruption. The export must double `\` for
+        // TDengine (identifier quoting is backtick per dialect).
+        let statements = build_export_insert_statements(BuildExportInsertStatementsOptions {
+            database_type: Some(DatabaseType::Tdengine),
+            identifier_quote: None,
+            schema: None,
+            table_name: Some("gw1".to_string()),
+            qualified_table_name: None,
+            columns: vec!["json_desc".to_string()],
+            column_types: vec![Some("VARCHAR(1000)".to_string())],
+            column_extras: Vec::new(),
+            spatial_columns: Vec::new(),
+            spatial_values: Vec::new(),
+            rows: vec![vec![json!(r#"{"a":"x\\y"}"#)], vec![json!(r"C:\new\it's")], vec![json!("中文\\日文")]],
+            // batch_size 是「每条 INSERT 最多行数」而不是语句条数；置 1 让每行
+            // 独立成句，便于逐字面量断言（多行合并由既有批量路径覆盖）。
+            batch_size: Some(1),
+            preserve_original_language: false,
+        })
+        .unwrap();
+
+        assert_eq!(
+            statements,
+            vec![
+                r#"INSERT INTO `gw1` (`json_desc`) VALUES ('{"a":"x\\\\y"}');"#,
+                r"INSERT INTO `gw1` (`json_desc`) VALUES ('C:\\new\\it''s');",
+                r"INSERT INTO `gw1` (`json_desc`) VALUES ('中文\\日文');",
+            ],
+            "TDengine must double backslashes so the re-import keeps the stored bytes"
+        );
     }
 
     #[test]
@@ -10873,7 +11023,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `orders` (`id`, `quantity`, `created_at`) VALUES (7, 2, '2026-07-30 08:00:00');\n\n"
+            "INSERT INTO `orders` (`id`, `quantity`, `created_at`) VALUES (7, 2, '2026-07-30 08:00:00');\n"
         );
     }
 
@@ -10899,7 +11049,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO \"dbo\".\"event]log\" (\"enabled\", \"path\") VALUES (TRUE, 'C:\\exports\\O''Hara');\n\n"
+            "INSERT INTO \"dbo\".\"event]log\" (\"enabled\", \"path\") VALUES (TRUE, 'C:\\exports\\O''Hara');\n"
         );
     }
 
@@ -10929,12 +11079,7 @@ mod tests {
         .unwrap();
         drop(file);
 
-        assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `order.items` (`id`) VALUES (1);
-
-"
-        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "INSERT INTO `order.items` (`id`) VALUES (1);\n");
     }
 
     #[test]
@@ -10994,12 +11139,7 @@ mod tests {
         .unwrap();
         drop(file);
 
-        assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO \"app\".\"users\" (\"id\") VALUES (1);
-
-"
-        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "INSERT INTO \"app\".\"users\" (\"id\") VALUES (1);\n");
     }
 
     #[test]
@@ -11028,12 +11168,7 @@ mod tests {
         .unwrap();
         drop(file);
 
-        assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');
-
-"
-        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');\n");
     }
 
     #[test]
@@ -11058,7 +11193,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `app`.`users` (`id`, `name`) VALUES (1, 'Ada');\n\n"
+            "INSERT INTO `app`.`users` (`id`, `name`) VALUES (1, 'Ada');\n"
         );
     }
 
@@ -11088,7 +11223,7 @@ mod tests {
 
         assert_eq!(
             std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');\n\nINSERT INTO `users` (`id`, `name`) VALUES (2, 'Linus');\n\n"
+            "INSERT INTO `users` (`id`, `name`) VALUES (1, 'Ada');\nINSERT INTO `users` (`id`, `name`) VALUES (2, 'Linus');\n"
         );
     }
 
@@ -11112,10 +11247,7 @@ mod tests {
         .unwrap();
         drop(file);
 
-        assert_eq!(
-            std::fs::read_to_string(path).unwrap(),
-            "INSERT INTO \"dbo\".\"sync_state\" (\"id\") VALUES (7);\n\n"
-        );
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "INSERT INTO \"dbo\".\"sync_state\" (\"id\") VALUES (7);\n");
     }
 
     #[test]
@@ -11252,6 +11384,23 @@ mod tests {
             let containing_parts = sql_parts.iter().filter(|(_, contents)| contents.contains(unit)).count();
             assert_eq!(containing_parts, 1, "unit must appear whole in exactly one part: {unit:?}");
         }
+    }
+
+    #[test]
+    fn postgres_spool_readers_keep_table_groups_without_leaking_the_boundary_marker() {
+        let first = "CREATE TABLE sales.orders (id int);\nINSERT INTO sales.orders VALUES (1);\n";
+        let second = "CREATE TABLE archive.orders (id int);\nINSERT INTO archive.orders VALUES (2);\n";
+        let spool = format!("{first}{}\n\n{second}", super::DATABASE_EXPORT_TABLE_BOUNDARY_MARKER);
+        let expected = format!("{first}\n{second}");
+
+        let mut output = Vec::new();
+        combine_schema_sql_export(&mut std::io::Cursor::new(&spool), &mut output).unwrap();
+        assert_eq!(String::from_utf8(output).unwrap(), expected);
+
+        let mut output = Vec::new();
+        super::copy_postgres_export_phase(&mut std::io::Cursor::new(&spool), &mut output, "table-boundary-unit")
+            .unwrap();
+        assert_eq!(String::from_utf8(output).unwrap(), expected);
     }
 
     #[test]
@@ -11574,7 +11723,7 @@ mod tests {
 
         let content = std::fs::read_to_string(path).unwrap();
         assert!(!content.contains("IDENTITY_INSERT"));
-        assert_eq!(content, "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\n\n");
+        assert_eq!(content, "INSERT INTO \"SYSDBA\".\"USERS\" (\"ID\", \"NAME\") VALUES (1, 'Ada');\n");
     }
 
     #[test]
@@ -11662,7 +11811,6 @@ mod tests {
                 String::new(),
                 "-- Structure for users".to_string(),
                 "CREATE TABLE `users` (`id` int);".to_string(),
-                String::new(),
                 "-- Data for users".to_string(),
                 format!("-- Exported rows: 1 (truncated at {DATABASE_EXPORT_ROW_LIMIT})"),
                 "INSERT INTO `users` (`id`) VALUES (1);".to_string(),

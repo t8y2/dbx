@@ -199,6 +199,7 @@ The inventory below was read from `database-drivers.manifest.json`, the generate
 | `influxdb` | SQL | `none` | `influxql` | `flat` | `escaped-double` | Existing adapter/registry; no dollar override |
 | `influxdb3` | SQL | `none` | `adapter` | `nested` | `double` | InfluxDB 3 uses DataFusion's GenericDialect |
 | `victoriametrics` | SQL | `none` | `metricsql` | `metricsql` | `string-policy` | Existing adapter/registry; no dollar override |
+| `cnosdb` | SQL | `none` | `adapter` | `legacy` | `double` | Upstream CnosDB agent reports double-quoted identifiers; conservative flat comment fallback |
 | `jdbc` | SQL | `dialect` | `adapter` | `dialect` | `dialect` | Selected editor dialect; arbitrary JDBC server is not inferred |
 | `spark` | SQL | `none` | `spark` | `spark` | `backtick` | Existing adapter/registry; no dollar override |
 | `plugin` | Excluded | `none` | `adapter` | `excluded` | `excluded` | Excluded by current feature scope |

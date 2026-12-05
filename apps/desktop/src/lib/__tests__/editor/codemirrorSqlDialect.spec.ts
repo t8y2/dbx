@@ -48,6 +48,28 @@ describe("codemirrorSqlDialect", () => {
     expect([...sqlRegionFoldRanges(state).keys()]).toEqual([2]);
   });
 
+  it("does not let raw GoogleSQL rb/br single- or double-quoted strings swallow following regions", () => {
+    const sql = [String.raw`SELECT rb'body\', br"body\"`, "-- region visible", "SELECT 1;", "-- endregion"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "bigquery");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "bigquery"))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([2]);
+  });
+
+  it.each(["doris", "starrocks"] as const)("propagates spaceAfterDashes=false to %s highlighting", (databaseType) => {
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType);
+    expect(dialect.spec.spaceAfterDashes).toBe(false);
+    expect(nodeNameAt(dialect, "--unspaced\nSELECT 1;", "--unspaced")).toBe("LineComment");
+  });
+
+  it("supports CnosDB region folding with conservative flat block comments", () => {
+    const sql = ["/* outer", "/* inner */", "-- region visible", "SELECT 1;", "-- endregion"].join("\n");
+    const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", "cnosdb");
+    const state = EditorState.create({ doc: sql, extensions: [langSql.sql({ dialect }), sqlRegionDialect.of(sqlRegionDialectSpec(dialect, "mysql", "cnosdb"))] });
+    expect([...sqlRegionFoldRanges(state).keys()]).toEqual([3]);
+    const background = analyzeSqlStatements({ sql, databaseType: "cnosdb", includeFolds: true });
+    expect(background.folds?.get(3)).toEqual(sqlRegionFoldRanges(state).get(3));
+  });
+
   it("uses flat block comments for generic JDBC Oracle regions", () => {
     const sql = ["SELECT 1 /* outer /* inner */", "-- region visible", "SELECT 2;", "-- endregion", "*/"].join("\n");
     const dialect = createDbxCodeMirrorSqlDialect(langSql, "oracle", "jdbc");

@@ -1236,6 +1236,7 @@ pub fn openai_stream_reasoning(event: &serde_json::Value) -> Option<&str> {
 }
 
 const MINIMAX_REASONING_DETAILS_PAYLOAD_KEY: &str = "minimax_reasoning_details";
+const MINIMAX_REASONING_CONTENT_PAYLOAD_KEY: &str = "minimax_reasoning_content";
 
 #[derive(Debug, Clone, Copy, Default)]
 enum MiniMaxStreamSemantics {
@@ -1365,6 +1366,7 @@ struct MiniMaxStreamState {
     semantics: MiniMaxStreamSemantics,
     content: MiniMaxTextAccumulator,
     reasoning_fallback: MiniMaxTextAccumulator,
+    reasoning_content: String,
     reasoning_details: Vec<MiniMaxReasoningDetailState>,
 }
 
@@ -1380,8 +1382,18 @@ impl MiniMaxStreamState {
             semantics,
             content: MiniMaxTextAccumulator::new(semantics),
             reasoning_fallback: MiniMaxTextAccumulator::new(semantics),
+            reasoning_content: String::new(),
             reasoning_details: Vec::new(),
         }
+    }
+
+    fn process_tool_event(&mut self, event: &serde_json::Value) -> MiniMaxStreamDelta {
+        // Chat Completions reasoning_content deltas must be replayed verbatim with a tool call.
+        // The display accumulator also supports cumulative snapshots and can coalesce repeated fragments.
+        if let Some(content) = event["choices"][0]["delta"]["reasoning_content"].as_str() {
+            self.reasoning_content.push_str(content);
+        }
+        self.process(event)
     }
 
     fn process(&mut self, event: &serde_json::Value) -> MiniMaxStreamDelta {
@@ -1420,13 +1432,12 @@ impl MiniMaxStreamState {
     }
 
     fn provider_payload(&self) -> Option<serde_json::Value> {
-        (!self.reasoning_details.is_empty()).then(|| {
-            let details =
-                self.reasoning_details.iter().map(MiniMaxReasoningDetailState::replay_value).collect::<Vec<_>>();
-            json!({
-                MINIMAX_REASONING_DETAILS_PAYLOAD_KEY: details,
-            })
-        })
+        if self.reasoning_details.is_empty() {
+            return (!self.reasoning_content.is_empty())
+                .then(|| json!({ MINIMAX_REASONING_CONTENT_PAYLOAD_KEY: self.reasoning_content }));
+        }
+        let details = self.reasoning_details.iter().map(MiniMaxReasoningDetailState::replay_value).collect::<Vec<_>>();
+        Some(json!({ MINIMAX_REASONING_DETAILS_PAYLOAD_KEY: details }))
     }
 }
 
@@ -1615,8 +1626,8 @@ fn apply_chat_completion_thinking_toggle(body: &mut serde_json::Value, config: &
     }
 
     if matches!(config.provider, AiProvider::MiniMax) {
-        // Flash is adaptive-only, even when a saved legacy toggle is off.
-        if !config.model.trim().eq_ignore_ascii_case("MiniMax-M3.1-Flash") {
+        // Adaptive-only models cannot honor a saved legacy off toggle.
+        if !crate::ai_effort::minimax_uses_adaptive_effort(&config.model) {
             body["thinking"] = json!({ "type": "disabled" });
         }
     } else if matches!(config.provider, AiProvider::Ollama) {
@@ -2536,10 +2547,17 @@ pub async fn call_claude(client: &reqwest::Client, request: AiCompletionRequest)
         .to_string())
 }
 
-fn minimax_reasoning_details_from_tool_calls(tool_calls: &[ToolCallRef]) -> Option<serde_json::Value> {
-    tool_calls.iter().filter_map(|tool_call| tool_call.provider_payload.as_ref()).find_map(|payload| {
-        payload.get(MINIMAX_REASONING_DETAILS_PAYLOAD_KEY).filter(|details| details.is_array()).cloned()
-    })
+fn apply_minimax_tool_reasoning(item: &mut serde_json::Value, tool_calls: &[ToolCallRef]) {
+    for payload in tool_calls.iter().filter_map(|call| call.provider_payload.as_ref()) {
+        if let Some(details) = payload.get(MINIMAX_REASONING_DETAILS_PAYLOAD_KEY).filter(|details| details.is_array()) {
+            item["reasoning_details"] = details.clone();
+            return;
+        }
+        if let Some(content) = payload.get(MINIMAX_REASONING_CONTENT_PAYLOAD_KEY).and_then(|text| text.as_str()) {
+            item["reasoning_content"] = json!(content);
+            return;
+        }
+    }
 }
 
 fn build_openai_chat_messages(
@@ -2578,9 +2596,7 @@ fn build_openai_chat_messages(
                 })
                 .collect::<Vec<_>>());
             if matches!(config.provider, AiProvider::MiniMax) {
-                if let Some(reasoning_details) = minimax_reasoning_details_from_tool_calls(&message.tool_calls) {
-                    item["reasoning_details"] = reasoning_details;
-                }
+                apply_minimax_tool_reasoning(&mut item, &message.tool_calls);
             }
         }
         item
@@ -4822,7 +4838,7 @@ async fn stream_openai_with_tools(
                                 }
                                 // Reasoning
                                 if is_minimax {
-                                    let delta = minimax_state.process(&event);
+                                    let delta = minimax_state.process_tool_event(&event);
                                     if let Some(reasoning) = delta.reasoning {
                                         emitted.store(true, std::sync::atomic::Ordering::Relaxed);
                                         on_event(StreamToolEvent::Chunk(AiStreamChunk {
@@ -8468,7 +8484,7 @@ mod tests {
         let (endpoint, server) = spawn_json_capture_server(
             "application/json",
             r#"{"data":[
-            {"id":"MiniMax-M2.7"},{"id":"MiniMax-M3"},{"id":"MiniMax-M3.1-Flash"}
+            {"id":"MiniMax-M2.7"},{"id":"MiniMax-M3"},{"id":"MiniMax-M4"},{"id":"MiniMax-M3.1-Flash"}
         ]}"#,
         )
         .await;
@@ -8477,15 +8493,15 @@ mod tests {
         let models = list_models_core(&config).await.unwrap();
         assert_eq!(
             models.iter().map(|model| model.id.as_str()).collect::<Vec<_>>(),
-            ["MiniMax-M3.1-Flash", "MiniMax-M3"]
+            ["MiniMax-M3.1-Flash", "MiniMax-M4", "MiniMax-M3"]
         );
         assert_eq!(config.model, "MiniMax-M2.7");
         assert!(server.await.unwrap().headers.starts_with("GET /v1/models "));
     }
 
     #[tokio::test]
-    async fn minimax_flash_completion_preserves_model_and_serializes_supported_effort() {
-        for model in ["MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "private-model"] {
+    async fn minimax_completion_preserves_model_and_serializes_supported_effort() {
+        for model in ["MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M3", "MiniMax-M2.7", "private-model"] {
             for effort in [None, Some(AiEffortSelection::ProviderDefault)] {
                 let (endpoint, server) =
                     spawn_json_capture_server("application/json", r#"{"choices":[{"message":{"content":"ok"}}]}"#)
@@ -8499,7 +8515,7 @@ mod tests {
                 assert_eq!(captured.body["model"], model);
                 assert_eq!(captured.body["reasoning_split"], true);
                 assert!(captured.body.get("reasoning_effort").is_none());
-                if model == "MiniMax-M3.1-Flash" || effort.is_some() {
+                if matches!(model, "MiniMax-M4" | "MiniMax-M3.1-Flash") || effort.is_some() {
                     assert!(captured.body.get("thinking").is_none());
                 } else {
                     assert_eq!(captured.body["thinking"]["type"], "disabled");
@@ -8507,17 +8523,49 @@ mod tests {
                 assert!(captured.body.get("service_tier").is_none());
             }
         }
-        for effort in ["low", "medium", "high", "xhigh", "max"] {
-            let (endpoint, server) =
-                spawn_json_capture_server("application/json", r#"{"choices":[{"message":{"content":"ok"}}]}"#).await;
-            let mut request = minimax_test_request(endpoint.trim_end_matches("/messages"));
-            request.config.model = "MiniMax-M3.1-Flash".to_string();
-            request.config.runtime_effort = Some(AiEffortSelection::Enum(effort.to_string()));
-            assert_eq!(complete(&request).await.unwrap(), "ok");
-            let captured = server.await.unwrap();
-            assert_eq!(captured.body["reasoning_effort"], effort);
-            assert!(captured.body.get("thinking").is_none());
+        for model in ["MiniMax-M4", "MiniMax-M3.1-Flash"] {
+            for effort in ["low", "medium", "high", "xhigh", "max"] {
+                let (endpoint, server) =
+                    spawn_json_capture_server("application/json", r#"{"choices":[{"message":{"content":"ok"}}]}"#)
+                        .await;
+                let mut request = minimax_test_request(endpoint.trim_end_matches("/messages"));
+                request.config.model = model.to_string();
+                request.config.runtime_effort = Some(AiEffortSelection::Enum(effort.to_string()));
+                assert_eq!(complete(&request).await.unwrap(), "ok");
+                let captured = server.await.unwrap();
+                assert_eq!(captured.body["reasoning_effort"], effort);
+                assert!(captured.body.get("thinking").is_none());
+            }
         }
+    }
+
+    #[test]
+    fn minimax_tool_followup_replays_plain_reasoning_when_no_details_were_returned() {
+        let mut state = MiniMaxStreamState::default();
+        for text in ["Check", " slot", " slot"] {
+            state.process_tool_event(&serde_json::json!({"choices": [{"delta": {"reasoning_content": text}}]}));
+        }
+        let message = AiMessage {
+            role: "assistant".into(),
+            content: String::new(),
+            images: vec![],
+            tool_call_id: None,
+            tool_calls: vec![ToolCallRef {
+                id: "call_1".into(),
+                name: "lookup_color".into(),
+                arguments: serde_json::json!({"slot": 23}),
+                provider_payload: state.provider_payload(),
+            }],
+        };
+        let mut config = minimax_test_config("https://api.minimaxi.com/v1");
+        config.model = "MiniMax-M4".into();
+        let messages = build_openai_chat_messages(&config, "system", std::slice::from_ref(&message));
+        assert_eq!(messages[1]["reasoning_content"], "Check slot slot");
+        assert_eq!(messages[1]["tool_calls"][0]["id"], "call_1");
+        assert!(messages[1].get("reasoning_details").is_none());
+        config.provider = AiProvider::OpenaiCompatible;
+        let messages = build_openai_chat_messages(&config, "system", &[message]);
+        assert!(messages[1].get("reasoning_content").is_none());
     }
 
     #[test]

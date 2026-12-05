@@ -333,7 +333,8 @@ import type {
   VacuumTableSqlOptions,
 } from "@/lib/database/dbAdminSql";
 import type { BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions } from "@/lib/export/databaseExport";
-import { loadBrowserAppState, saveBrowserAppState, saveBrowserAppStateIfNewer } from "@/lib/backend/browserAppStateStorage";
+import { loadBrowserAppState, loadUpdatedBrowserAppState, saveBrowserAppState, saveBrowserAppStateIfNewer, updateBrowserAppState } from "@/lib/backend/browserAppStateStorage";
+import { reconcileSavedSqlEditorPositions, type SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { DataCompareFromTablesOptions, DataCompareFromTablesPreparation, DataCompareSyncPlan, DataCompareSyncPlanOptions, DataComparePreparation, DataComparePreparationOptions } from "@/lib/dataGrid/dataCompare";
 import { apiUrl, apiWebSocketUrl } from "@/lib/common/webPath";
 import type {
@@ -2923,7 +2924,7 @@ export async function deleteDetachedTabHandoff(_tabId: string): Promise<void> {}
 export async function approveDetachedWindowClose(): Promise<void> {}
 
 export async function loadSavedSqlEditorPositions(): Promise<unknown[] | null> {
-  const value = await loadBrowserAppState("saved_sql_editor_positions");
+  const value = await loadUpdatedBrowserAppState("saved_sql_editor_positions", reconcileSavedSqlEditorPositions);
   return Array.isArray(value) ? value : null;
 }
 
@@ -2935,8 +2936,9 @@ export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: u
   await saveBrowserAppStateIfNewer(`sql_document_bookmarks:${documentKey}`, bookmarks as { updatedAt?: number });
 }
 
-export async function saveSavedSqlEditorPositions(positions: unknown[]): Promise<void> {
-  await saveBrowserAppState("saved_sql_editor_positions", positions);
+export async function saveSavedSqlEditorPositions(update: SavedSqlEditorPositionsUpdate): Promise<void> {
+  const updateKey = update.type === "initialize" ? "initialize" : `file:${update.type === "save" ? update.position.savedSqlId : update.savedSqlId}`;
+  await updateBrowserAppState("saved_sql_editor_positions", updateKey, update, reconcileSavedSqlEditorPositions);
 }
 
 export async function loadTransferTaskLibrary(): Promise<unknown | null> {

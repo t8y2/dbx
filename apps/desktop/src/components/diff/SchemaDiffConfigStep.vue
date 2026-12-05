@@ -907,9 +907,10 @@ async function fetchDbVersion(connectionId: string, database: string, schema: st
       <div class="space-y-3">
         <div class="text-sm font-medium text-blue-500">{{ t("diff.source") }}</div>
 
-        <div v-if="sqlFileSourceAvailable" class="inline-flex rounded-md border p-0.5">
+        <!-- Keep the switch reachable for a restored file source whose target does not accept a dump, so the user can go back to a connection. -->
+        <div v-if="sqlFileSourceAvailable || isSqlFileSource" class="inline-flex rounded-md border p-0.5">
           <button type="button" class="rounded px-2 py-1 text-xs" :class="!isSqlFileSource ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'" :disabled="loading" @click="$emit('update:sourceKind', 'connection')">{{ t("diff.sourceKindConnection") }}</button>
-          <button type="button" class="rounded px-2 py-1 text-xs" :class="isSqlFileSource ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'" :disabled="loading" @click="$emit('update:sourceKind', 'sqlFile')">{{ t("diff.sourceKindSqlFile") }}</button>
+          <button type="button" class="rounded px-2 py-1 text-xs" :class="isSqlFileSource ? 'bg-accent text-accent-foreground' : 'text-muted-foreground'" :disabled="loading || !sqlFileSourceAvailable" @click="$emit('update:sourceKind', 'sqlFile')">{{ t("diff.sourceKindSqlFile") }}</button>
         </div>
 
         <div v-if="!isSqlFileSource" class="space-y-1.5">

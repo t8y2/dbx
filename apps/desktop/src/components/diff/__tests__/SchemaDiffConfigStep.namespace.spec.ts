@@ -219,11 +219,20 @@ function findCompareButton(container: HTMLElement) {
   return [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === i18n.global.t("diff.compare"))!;
 }
 
+function sourceKindButton(container: HTMLElement, label: string) {
+  return [...container.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === label);
+}
+
 it("refuses to compare a schema file against a non-MySQL target", async () => {
   const container = mountSqlFileAgainst("pg-2");
   await flushAsyncSetup();
   expect(findCompareButton(container).disabled).toBe(true);
   expect(container.textContent).toContain(i18n.global.t("diff.sourceSqlFileUnsupportedTarget"));
+
+  // A restored file source against an unsupported target must still let the
+  // user switch back to a connection.
+  expect(sourceKindButton(container, i18n.global.t("diff.sourceKindConnection"))?.disabled).toBe(false);
+  expect(sourceKindButton(container, i18n.global.t("diff.sourceKindSqlFile"))?.disabled).toBe(true);
 });
 
 it("compares a schema file against a MySQL-family target", async () => {

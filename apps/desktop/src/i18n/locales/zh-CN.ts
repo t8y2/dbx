@@ -10197,6 +10197,7 @@ export default withEnglishFallback({
     sourceSqlFile: "结构文件",
     chooseSqlFile: "选择文件",
     sourceSqlFileHint: "使用仅含结构的导出文件（mysqldump --no-data）。会比较表、视图、索引与外键，例程不参与比较。",
+    sourceSqlFileUnsupportedTarget: "结构文件只能与 MySQL 系目标比较。请选择 MySQL 系目标，或改用连接作为源。",
     compatibilityWarnings: "兼容性警告",
     compatibilityWarningsDetected: "兼容性警告：{count}",
     targetServer: "目标服务器",

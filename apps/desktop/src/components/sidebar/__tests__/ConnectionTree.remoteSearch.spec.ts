@@ -3,7 +3,7 @@ import { computed, createApp, defineComponent, h, nextTick, reactive, ref } from
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useSidebarRemoteSearch } from "@/composables/useSidebarRemoteSearch";
 import { collectSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
-import { findNodePathByIdentity, splitQualifiedTableQuery } from "@/lib/sidebar/sidebarSearchTree";
+import { findNodePathByIdentity, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery } from "@/lib/sidebar/sidebarSearchTree";
 import { sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import type { TreeNode } from "@/types/database";
@@ -53,6 +53,7 @@ function mountSearch() {
     useSidebarRemoteSearch,
     runSidebarSearchTasks,
     collectSidebarRemoteSearchResults,
+    qualifiedTableQueryMatchesScope,
     findNodePathByIdentity,
     splitQualifiedTableQuery,
     sidebarIndexedObjectGroupTypes,

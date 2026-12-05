@@ -6,7 +6,7 @@ import { connectionShouldDiscoverJdbcSchemas, connectionUsesDatabaseObjectTreeMo
 import { usesTreeSchemaMode } from "@/lib/database/databaseFeatureSupport";
 import { collectSidebarGlobalSearchIndexes, sidebarIndexedObjectGroupTypes } from "@/lib/sidebar/sidebarGlobalSearchIndex";
 import { collectSidebarRemoteSearchResults, type SidebarRemoteSearchResult } from "@/lib/sidebar/sidebarRemoteSearch";
-import { findNodePathByIdentity, excludesQualifiedSearchSchema, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
+import { findNodePathByIdentity, excludesQualifiedSearchSchema, qualifiedTableQueryMatchesScope, splitQualifiedTableQuery, type SidebarRegexIndexScope } from "@/lib/sidebar/sidebarSearchTree";
 import { resolveSidebarSearchDatabaseScope } from "@/lib/sidebar/sidebarSearchDatabaseScope";
 import type { TableInfo, TreeNode } from "@/types/database";
 import { runSidebarSearchTasks } from "../sidebarSearchTaskRunner";
@@ -71,6 +71,7 @@ function fixture(display: "grouped" | "simple" = "grouped") {
     findNodePathByIdentity,
     splitQualifiedTableQuery,
     excludesQualifiedSearchSchema,
+    qualifiedTableQueryMatchesScope,
     sidebarIndexedObjectGroupTypes,
     resolveSidebarSearchDatabaseScope,
     connectionShouldDiscoverJdbcSchemas,

@@ -72,7 +72,7 @@ async function setupSwitch(databaseType = "mysql") {
     "api",
     "toast",
     "t",
-    "translateBackendError",
+    "connectFailureMessage",
     `${switchSource}\nreturn changeActiveConnection;`,
   )(
     (id: string) => queryStore.tabs.find((candidate) => candidate.id === id),
@@ -86,7 +86,7 @@ async function setupSwitch(databaseType = "mysql") {
     apiMock,
     toastMock,
     (key: string) => key,
-    (_translate: unknown, error: Error) => error.message,
+    (error: Error) => error.message,
   ) as (id: string, connectionId: string) => Promise<void>;
   return { savedSqlStore, original, queryStore, tab, tabId, ensureConnected, getDatabaseOptions, changeActiveConnection, rememberExternalSqlFileTarget, connectionRequiredTabId };
 }

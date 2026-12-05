@@ -241,7 +241,7 @@ export function parseFilterValue(rawValue: string, columnInfo?: Pick<DataGridCol
 export function parseFilterValues(rawValue: string, columnInfo?: Pick<DataGridColumnInfo, "data_type">, databaseType?: DatabaseType): GridCellValue[] {
   return splitFilterValues(rawValue).map(({ value, quoted }) => {
     if (!quoted && value.toLowerCase() === "null") return null;
-    return parseFilterValue(value, columnInfo, databaseType);
+    return parseFilterValue(quoted ? formatFilterRawValue(value, true) : value, columnInfo, databaseType);
   });
 }
 

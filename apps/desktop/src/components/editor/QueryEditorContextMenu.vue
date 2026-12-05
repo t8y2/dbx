@@ -33,6 +33,8 @@ import {
   TextSelect,
   Trash2,
   UnfoldVertical,
+  Undo2,
+  Redo2,
   WandSparkles,
   FileDiff,
   ListPlus,
@@ -59,6 +61,8 @@ export interface QueryEditorContextMenuState {
   expandSelectStar: (() => void) | undefined;
   canExplain?: boolean;
   hasContent?: boolean;
+  canUndo?: boolean;
+  canRedo?: boolean;
   canDebugPlSql?: boolean;
   showExecuteScriptFromHere?: boolean;
   canExecuteScriptFromHere?: boolean;
@@ -100,6 +104,8 @@ export interface QueryEditorContextMenuActions {
   toggleFoldFromContextMenu?: () => void;
   foldAllFromContextMenu?: () => void;
   unfoldAllFromContextMenu?: () => void;
+  undoFromContextMenu?: () => void;
+  redoFromContextMenu?: () => void;
 }
 
 const props = defineProps<{ getState: () => QueryEditorContextMenuState; actions: QueryEditorContextMenuActions }>();
@@ -303,6 +309,22 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
           shortcut: shortcuts.unfoldAll,
         },
       ],
+    },
+    {
+      sidebarActionId: "editor.contextMenu.undo",
+      label: t("settings.shortcutUndo"),
+      action: () => actions.undoFromContextMenu?.(),
+      disabled: !state.canUndo,
+      icon: Undo2,
+      shortcut: shortcuts.undo,
+    },
+    {
+      sidebarActionId: "editor.contextMenu.redo",
+      label: t("settings.shortcutRedo"),
+      action: () => actions.redoFromContextMenu?.(),
+      disabled: !state.canRedo,
+      icon: Redo2,
+      shortcut: shortcuts.redo,
     },
     {
       sidebarActionId: "editor.contextMenu.copySelection",

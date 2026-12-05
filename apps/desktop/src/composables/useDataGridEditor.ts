@@ -8,6 +8,7 @@ import { coerceDataGridCellValue, dataGridCellEditorText } from "@/lib/dataGrid/
 import { focusDataGridEditorWithoutScrolling, preserveDataGridScrollPosition } from "@/lib/dataGrid/dataGridEditorFocus";
 import { normalizeDataGridSaveError } from "@/lib/dataGrid/dataGridSql";
 import { isOpaqueAggregateStateColumnType } from "@/lib/dataGrid/binaryCellDownload";
+import { findColumnIndexByName, findColumnMetadata } from "@/lib/dataGrid/columnNameMatch";
 import { rowStatusFilterAfterAddingRow, type RowStatusFilter } from "@/lib/dataGrid/gridRowStatus";
 import type { GridNewRowMeta, GridNewRowPlacement } from "@/lib/dataGrid/gridNewRowPlacement";
 import { dataGridPendingRowLimit, dataGridPreparationBatchSize, finishDataGridRowPreparation, runDataGridRowPreparation, type DataGridRowPreparationOptions, type DataGridRowPreparationProgress } from "@/lib/dataGrid/dataGridRowPreparation";
@@ -997,7 +998,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     const columnName = sourceColumns.value?.[columnIndex] ?? result.value.columns[columnIndex];
     const sourceTarget = joinedWriteTargets.value?.find((target) => target.sourceColumns[columnIndex] !== undefined);
     const metadata = sourceTarget?.tableMeta ?? tableMeta.value;
-    const info = columnName ? metadata?.columns.find((column) => column.name.toLowerCase() === columnName.toLowerCase()) : undefined;
+    const info = columnName ? findColumnMetadata(metadata?.columns, columnName) : undefined;
     if (isBatching && batchColumnInfoCache) {
       batchColumnInfoCache.set(columnIndex, info);
     }
@@ -1617,13 +1618,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     // columns, reject the paste.
     const valueTargets: Array<{ columnIndex: number; valueIndex: number }> = [];
     if (columnNames?.length) {
-      const nameToColumnIndex = new Map<string, number>();
-      columnIndexes.forEach((columnIndex) => {
-        const name = sourceColumns.value?.[columnIndex] ?? result.value.columns[columnIndex];
-        if (name !== undefined && !nameToColumnIndex.has(name.toLowerCase())) nameToColumnIndex.set(name.toLowerCase(), columnIndex);
-      });
+      const gridColumnNames = columnIndexes.map((columnIndex) => sourceColumns.value?.[columnIndex] ?? result.value.columns[columnIndex]);
       columnNames.forEach((name, valueIndex) => {
-        const columnIndex = nameToColumnIndex.get(name.toLowerCase());
+        const matchIndex = findColumnIndexByName(gridColumnNames, name);
+        const columnIndex = matchIndex === undefined ? undefined : columnIndexes[matchIndex];
         if (columnIndex !== undefined) valueTargets.push({ columnIndex, valueIndex });
       });
       if (valueTargets.length === 0) return { ok: false, reason: "no-matching-columns" };
@@ -1713,11 +1711,11 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
   // new row, otherwise saving fails on a duplicate key. Both the clone-row and
   // the clipboard-paste paths resolve the columns through this predicate.
   function clonedColumnClearPredicate(): (columnIndex: number) => boolean {
-    const columnInfoByName = new Map((tableMeta.value?.columns ?? []).map((column) => [column.name.toLowerCase(), column]));
+    const columns = tableMeta.value?.columns;
     return (columnIndex: number) => {
       const columnName = sourceColumns.value?.[columnIndex] ?? result.value.columns[columnIndex];
       if (columnName === undefined) return false;
-      const columnInfo = columnInfoByName.get(columnName.toLowerCase());
+      const columnInfo = findColumnMetadata(columns, columnName);
       const resultType = result.value.column_types?.[columnIndex]?.trim();
       if (isOpaqueAggregateStateColumnType(resultType || columnInfo?.data_type)) return true;
       return shouldClearClonedColumn(columnName, columnInfo);
@@ -1993,11 +1991,22 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
 
   function saveStatementOptions(snapshot = snapshotPendingSaveChanges()) {
     if (!tableMeta.value) return null;
+    const meta = tableMeta.value;
+    // Older Spark agents expose the partition rule only through DESCRIBE's comment.
+    const saveMeta =
+      resolvedDatabaseType.value === "spark"
+        ? {
+            ...meta,
+            columns: meta.columns.map((column) =>
+              !column.extra && (column.comment?.startsWith("dbx:time-partition:") || column.comment?.startsWith("dbx:manual-partition:") || column.comment?.startsWith("dbx:range-partition:") || column.comment?.startsWith("dbx:group-partition:")) ? { ...column, extra: column.comment } : column,
+            ),
+          }
+        : meta;
     return {
       databaseType: resolvedDatabaseType.value,
       serverVersion: connectionStore.getConfig(connectionId.value ?? "")?.database_info?.productVersion,
       identifierQuote: connectionStore.connectionIdentifierQuote?.(connectionId.value),
-      tableMeta: tableMeta.value,
+      tableMeta: saveMeta,
       columns: result.value.columns,
       sourceColumns: sourceColumns.value,
       rows: result.value.rows,
@@ -2017,6 +2026,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       deletedRows: new Set(stmtOptions.deletedRows),
     });
     const prepared: Awaited<ReturnType<typeof api.prepareDataGridSave>> = { statements: [], rollbackStatements: [], keylessGuards: [] };
+    let rollbackUnavailable = false;
     for (const group of groups) {
       const part = await api.prepareDataGridSave(group, saveDriverProfile());
       if (part.validationError) return part;
@@ -2025,11 +2035,14 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         prepared.boundStatements.push(...(part.boundStatements ?? part.statements.map((sql) => ({ previewSql: sql, sql, blobParameters: [] }))));
       }
       prepared.statements.push(...part.statements);
+      // A joined save must not advertise a rollback that only restores some tables.
+      if (part.statements.length && !part.rollbackStatements.length) rollbackUnavailable = true;
       prepared.rollbackStatements.unshift(...part.rollbackStatements);
       prepared.keylessGuards!.push(...(part.keylessGuards ?? []));
       if (prepared.executionSchema && part.executionSchema && prepared.executionSchema !== part.executionSchema) throw new Error("Joined source tables require incompatible execution schemas.");
       prepared.executionSchema ??= part.executionSchema;
     }
+    if (rollbackUnavailable) prepared.rollbackStatements = [];
     return prepared;
   }
 
@@ -2615,6 +2628,9 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       await finishInterruptedSaveChanges(snapshot, saveRecord);
       return;
     }
+    // SQL preparation may enrich a copy of the table metadata (Spark partition
+    // comments). Track the original table to detect a target change while saving.
+    const saveTarget = tableMeta.value;
     const stmtOptions = saveStatementOptions(snapshot);
     let preparedSave: Awaited<ReturnType<typeof api.prepareDataGridSave>> | undefined;
     if (stmtOptions) {
@@ -2710,7 +2726,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         return;
       }
     }
-    if (!editable.value || stmtOptions?.tableMeta !== tableMeta.value) {
+    if (!editable.value || saveTarget !== tableMeta.value) {
       await finishInterruptedSaveChanges(snapshot, saveRecord);
       return;
     }

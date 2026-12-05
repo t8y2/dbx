@@ -27,6 +27,8 @@ impl ExtensionCatalog {
     }
 }
 
+const RELTUPLES_ESTIMATE: &str = "CAST(CASE WHEN c.reltuples < 0 THEN 0 ELSE c.reltuples END AS BIGINT)";
+
 pub(super) fn object_statistics_query_plan(schema: &str) -> Vec<super::ObjectStatisticsAttempt> {
     vec![
         ("catalog", object_statistics_sql(schema), true),
@@ -34,9 +36,21 @@ pub(super) fn object_statistics_query_plan(schema: &str) -> Vec<super::ObjectSta
         // are an estimate, may be stale, and exclude indexes and TOAST storage.
         (
             "estimated-pages",
-            object_statistics_size_sql(
+            object_statistics_columns_sql(
                 schema,
+                RELTUPLES_ESTIMATE,
                 "CAST(c.relpages AS BIGINT) * CAST(current_setting('block_size') AS BIGINT)",
+            ),
+            true,
+        ),
+        // SQL Server mode on V8 can reject both float4 -> bigint (reltuples)
+        // and int4 -> bigint (relpages). Both functions already return bigint.
+        (
+            "live-tuples",
+            object_statistics_columns_sql(
+                schema,
+                "sys_catalog.sys_stat_get_live_tuples(c.oid)",
+                "pg_catalog.pg_total_relation_size(c.oid)",
             ),
             true,
         ),
@@ -44,13 +58,13 @@ pub(super) fn object_statistics_query_plan(schema: &str) -> Vec<super::ObjectSta
 }
 
 pub(super) fn object_statistics_sql(schema: &str) -> String {
-    object_statistics_size_sql(schema, "sys_total_relation_size(c.oid)")
+    object_statistics_columns_sql(schema, RELTUPLES_ESTIMATE, "sys_total_relation_size(c.oid)")
 }
 
-fn object_statistics_size_sql(schema: &str, size_expression: &str) -> String {
+fn object_statistics_columns_sql(schema: &str, rows_expression: &str, size_expression: &str) -> String {
     format!(
         "SELECT c.relname, n.nspname, \
-                CAST(CASE WHEN c.reltuples < 0 THEN 0 ELSE c.reltuples END AS BIGINT) AS estimated_rows, \
+                {rows_expression} AS estimated_rows, \
                 CAST({size_expression} AS BIGINT) AS total_bytes \
          FROM sys_catalog.sys_class c \
          JOIN sys_catalog.sys_namespace n ON n.oid = c.relnamespace \

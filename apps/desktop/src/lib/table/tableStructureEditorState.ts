@@ -65,6 +65,34 @@ export function structureColumnCommentsForCopy(columns: readonly Pick<EditableSt
  * for a name the user typed (`#9654`) and for a metadata name, which is passed
  * through byte-exact so that an unrelated edit never turns into a bogus rename.
  */
+/**
+ * Characters that are invisible or confusable inside a column name. Cc covers
+ * control characters (tabs, newlines, DEL), Cf covers format characters (zero
+ * width, bidi, soft hyphen, BOM) and Zs covers every Unicode space; U+0020 is
+ * excluded because a normal space is visible and only matters at the edges.
+ */
+const INVISIBLE_COLUMN_NAME_CHARACTERS = /[\p{Cc}\p{Cf}\p{Zs}]+/gu;
+
+/** Leading or trailing ASCII space: preserved byte-for-byte by SQL, but invisible in the input. */
+const EDGE_SPACE_COLUMN_NAME = /^ +| +$/g;
+
+function escapeColumnNameCharacters(characters: string): string {
+  return Array.from(characters)
+    .map((character) => "\\u" + character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0"))
+    .join("");
+}
+
+/**
+ * `name` with invisible characters spelled out as `\\uXXXX`, e.g. `id\\u200B`.
+ * Inner ASCII spaces stay readable; only leading/trailing ones are spelled out
+ * because they are invisible in the input yet preserved byte-for-byte by SQL.
+ * Equal to `name` when nothing is hidden.
+ */
+export function displayColumnNameWithInvisibleCharacters(name: string): string {
+  const escaped = name.replace(INVISIBLE_COLUMN_NAME_CHARACTERS, (characters) => (/^[ ]+$/u.test(characters) ? characters : escapeColumnNameCharacters(characters)));
+  return escaped.replace(EDGE_SPACE_COLUMN_NAME, escapeColumnNameCharacters);
+}
+
 export function draftColumnNameForSql(name: string, originalName?: string | null): string {
   return originalName === name ? name : name.trimEnd();
 }
@@ -108,6 +136,10 @@ function applyIdentifierCase(value: string, identifierCase: NonNullable<Database
   if (identifierCase === "lower") return value.toLowerCase();
   if (identifierCase === "upper") return value.toUpperCase();
   return value;
+}
+
+export function foldUnquotedTableIdentifier(name: string, databaseType?: DatabaseType, databaseInfo?: TableStructureIdentifierCaseInfo): string {
+  return applyIdentifierCase(name, databaseInfo?.unquotedIdentifierCase ?? defaultTableStructureIdentifierCaseInfo(databaseType).unquotedIdentifierCase);
 }
 
 export function tableStructureIdentifierComparisonKey(name: string, databaseType?: DatabaseType, databaseInfo?: TableStructureIdentifierCaseInfo): string {
@@ -167,6 +199,7 @@ function withPostgresArrayTypes(types: readonly string[]): string[] {
 }
 
 export const DATA_TYPE_OPTIONS: Record<string, string[]> = {
+  spark: ["STRING", "BOOLEAN", "TINYINT", "SMALLINT", "INT", "BIGINT", "FLOAT", "DOUBLE", "DECIMAL(10,2)", "DATE", "TIMESTAMP", "TIMESTAMP_NTZ", "BINARY"],
   // Use complete nested declarations so selecting a complex type produces valid SQL.
   starrocks: STARROCKS_DATA_TYPES,
   mysql: [
@@ -1816,6 +1849,7 @@ export interface DataTypeDefaultOptions {
 
 export function getDefaultLengthForType(_dbType: DatabaseType | undefined, baseType: string, options: DataTypeDefaultOptions = {}): string {
   const key = baseType.trim().toLowerCase();
+  if (_dbType === "spark" && isDataTypeLengthDisabled(_dbType, baseType)) return "";
   if (_dbType === "starrocks" && isDataTypeLengthDisabled(_dbType, baseType)) return "";
   if ((_dbType === "oracle" || _dbType === "oceanbase-oracle") && key === "float") return "";
   if (_dbType === "duckdb" && (key === "float" || isDataTypeLengthDisabled(_dbType, baseType))) return "";
@@ -1896,6 +1930,7 @@ function isMysqlDeprecatedDefaultParameterType(baseType: string): boolean {
 
 export function isDataTypeLengthDisabled(_dbType: DatabaseType | undefined, baseType: string): boolean {
   const key = baseType.trim().toLowerCase();
+  if (_dbType === "spark") return !["char", "varchar", "decimal", "numeric"].includes(key);
   if (_dbType === "starrocks") {
     return !["tinyint", "smallint", "int", "integer", "bigint", "largeint", "char", "varchar", "binary", "varbinary", "decimal", "decimal32", "decimal64", "decimal128", "decimal256"].includes(key);
   }

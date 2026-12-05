@@ -14554,6 +14554,8 @@ export default withEnglishFallback({
     openConsole: "เปิด Console",
     consoleUrlMissing: "กำหนดค่า URL ของ Nacos Web Console เพื่อเปิดใน Browser",
     consoleOpenFailed: "เปิด Nacos Console ไม่สำเร็จ",
+    enterZenMode: "ขยาย Workspace",
+    exitZenMode: "ออกจาก Workspace ที่ขยาย",
     dashboard: "Dashboard",
     dashboardTitle: "Dashboard การดำเนินงาน",
     dashboardUpdatedAt: "อัปเดตเมื่อ {time}",

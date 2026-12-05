@@ -51,6 +51,7 @@ export const contentSurfaceEventNames = [
   "focusErrorOffset",
   "openSettings",
   "openConnectionSettings",
+  "toggleZenMode",
   "toggleResultsPane",
 ] as const satisfies Array<keyof ContentAreaSurfaceEmits>;
 

@@ -12678,6 +12678,8 @@ export default withEnglishFallback({
     openConsole: "콘솔 열기",
     consoleUrlMissing: "먼저 Nacos 웹 콘솔 URL을 구성하세요.",
     consoleOpenFailed: "Nacos 콘솔을 열지 못했습니다.",
+    enterZenMode: "작업 공간 확장",
+    exitZenMode: "확장 작업 공간 종료",
     dashboard: "대시보드",
     dashboardTitle: "운영 대시보드",
     dashboardUpdatedAt: "{time}에 업데이트됨",

@@ -11812,6 +11812,8 @@ export default withEnglishFallback({
     openConsole: "Buka Konsol",
     consoleUrlMissing: "Konfigurasikan URL Nacos Web Console untuk membukanya di browser.",
     consoleOpenFailed: "Gagal membuka konsol Nacos.",
+    enterZenMode: "Perluas area kerja",
+    exitZenMode: "Keluar dari area kerja yang diperluas",
     dashboard: "Dashboard",
     dashboardTitle: "Dashboard Operasional",
     dashboardUpdatedAt: "Diperbarui {time}",

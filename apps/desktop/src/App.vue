@@ -6036,6 +6036,7 @@ onUnmounted(() => {
                     :compress-sql-request="compressSqlRequest"
                     :keyword-case-request="keywordCaseRequest"
                     :block-dangerous-redis-commands="blockDangerousRedisCommands"
+                    :zen-mode="isZenMode"
                     @update:active-output-view="
                       (tabId: string, view: TabOutputView) => {
                         if (tabId === queryStore.activeTabId) queryStore.updateTabUiState(tabId, { activeOutputView: view });

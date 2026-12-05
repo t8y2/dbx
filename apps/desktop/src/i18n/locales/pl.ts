@@ -11865,6 +11865,8 @@ export default withEnglishFallback({
     openConsole: "Otwórz konsolę",
     consoleUrlMissing: "Skonfiguruj adres URL konsoli Nacos, aby otworzyć ją w przeglądarce.",
     consoleOpenFailed: "Nie udało się otworzyć konsoli Nacos.",
+    enterZenMode: "Rozwiń obszar roboczy",
+    exitZenMode: "Opuść rozwinięty obszar roboczy",
     dashboard: "Panel główny",
     dashboardTitle: "Pulpit operacyjny",
     dashboardUpdatedAt: "Zaktualizowano {time}",

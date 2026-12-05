@@ -14190,6 +14190,8 @@ export default withEnglishFallback({
     openConsole: "Открыть консоль",
     consoleUrlMissing: "Настройте URL веб-консоли Nacos, чтобы открыть её в браузере.",
     consoleOpenFailed: "Не удалось открыть консоль Nacos.",
+    enterZenMode: "Развернуть рабочую область",
+    exitZenMode: "Выйти из развёрнутой рабочей области",
     dashboard: "Панель мониторинга",
     dashboardTitle: "Панель операций",
     dashboardUpdatedAt: "Обновлено {time}",

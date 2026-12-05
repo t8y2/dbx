@@ -68,6 +68,7 @@ const surfaceProps = computed<ContentAreaSurfaceProps>(() => ({
   compressSqlRequest: props.compressSqlRequest,
   keywordCaseRequest: props.keywordCaseRequest,
   blockDangerousRedisCommands: props.blockDangerousRedisCommands,
+  zenMode: props.zenMode,
 }));
 const contentEmits = createContentSurfaceEventForwarders(emit);
 const surfaceBindings = computed(() => ({ ...surfaceProps.value, ...contentEmits }));

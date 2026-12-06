@@ -445,6 +445,34 @@ describe("queryStore refreshActiveResultRun", () => {
     expect(mocks.executeInManualTransaction.mock.calls[0]?.slice(0, 5)).toEqual(["replay-manual-session", "SELECT 11", "app", undefined, 10]);
   });
 
+  it("reruns an already capped 10-row page despite a 500-row page preference", async () => {
+    mocks.editorSettings.queryResultMaxRowsEnabled = true;
+    mocks.editorSettings.queryResultMaxRows = 10;
+    mocks.prepareQueryPaginationExecutionPlan.mockResolvedValueOnce({
+      sqlToExecute: "SELECT 11 LIMIT 10",
+      pageSql: "SELECT 11 LIMIT 10",
+      pageProbeSql: "SELECT 11 LIMIT 11",
+      pageLimit: 10,
+      pageOffset: 0,
+      useAgentResultSession: false,
+    });
+    mocks.executeMulti.mockResolvedValue([resultOf([[11]])]);
+    const { store, tabId } = await createStore();
+    await store.executeTabSql(tabId, "SELECT 11", { pagination: { limit: 500, offset: 0 } });
+    const [saved] = serializeOpenTabs(store.tabs);
+    expect(saved.resultReplayPlan).toMatchObject({ requestedPageLimit: 500, pageLimit: 10, pageProbeLimit: 11 });
+    store.tabs.splice(0, 1, restoreOpenTabsPayload({ tabs: [saved], activeTabId: tabId }).tabs[0]!);
+    mocks.tabResultSnapshots.clear();
+    mocks.executeMulti.mockClear();
+
+    await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+
+    expect(mocks.executeMulti).toHaveBeenCalledTimes(1);
+    expect(mocks.executeMulti.mock.calls[0]?.[2]).toBe("SELECT 11 LIMIT 11");
+    expect(mocks.executeMulti.mock.calls[0]?.[5]).toMatchObject({ maxRows: 11, fetchSize: 11 });
+    expect(store.tabs[0]?.resultSqlUnavailable).toBeUndefined();
+  });
+
   it.each(["connection", "manual BEGIN"])("does not execute or mark another result unavailable if selected while awaiting %s", async (phase) => {
     mocks.executeMulti.mockResolvedValueOnce([resultOf([[11]])]).mockResolvedValueOnce([resultOf([[22]])]);
     const { store, tabId } = await createStore();

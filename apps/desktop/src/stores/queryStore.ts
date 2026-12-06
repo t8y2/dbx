@@ -13293,7 +13293,8 @@ export const useQueryStore = defineStore("query", () => {
     if (plan.pageLimit === undefined) return plan.pageProbeLimit === undefined;
     if (limit === undefined) return true;
     const remaining = limit - (plan.pageOffset ?? 0);
-    return plan.pageLimit <= remaining && (plan.requestedPageLimit ?? plan.pageLimit) <= remaining && (plan.pageProbeLimit ?? plan.pageLimit) <= remaining + 1;
+    // The requested page size is a UI preference. Only the executed page and its one extra probe row reach the driver.
+    return plan.pageLimit <= remaining && (plan.pageProbeLimit ?? plan.pageLimit) <= plan.pageLimit + 1;
   }
 
   async function recoverResultSql<T extends { resultSqlRecovery?: QueryTab["resultSqlRecovery"] }>(source: T): Promise<T | undefined> {

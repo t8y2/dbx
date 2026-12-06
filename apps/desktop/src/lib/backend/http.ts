@@ -1,3 +1,4 @@
+import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -3451,7 +3452,7 @@ export async function writeExternalSqlFile(_path: string, _content: string, _opt
   throw new Error("Saving external SQL file paths is only available in the desktop app");
 }
 
-export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {
+export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string, _defaultDirectory?: string): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {
   throw new Error("Saving SQL files locally is only available in the desktop app");
 }
 
@@ -4336,15 +4337,13 @@ export async function redisKeyMetadataBatch(connectionId: string, db: number, ke
   });
 }
 
-export async function redisScanValues(connectionId: string, db: number, cursor: number, pattern: string, query: string, count: number, includeKeyMatches = false): Promise<RedisScanResult> {
-  return post("/api/redis/scan-values", {
-    connectionId,
-    db,
-    cursor,
-    pattern,
-    query,
-    includeKeyMatches,
-    count,
+export async function redisScanValues(connectionId: string, db: number, cursor: number, pattern: string, query: string, count: number, includeKeyMatches = false, controls?: RedisValueScanControls): Promise<RedisScanResult> {
+  const request = { connectionId, db, cursor, pattern, query, includeKeyMatches, count };
+  if (!controls) return post("/api/redis/scan-values", request);
+  return runRedisValueScan(controls, {
+    start: () => post("/api/redis/value-scan/start", request),
+    next: (scanId) => post("/api/redis/value-scan/next", { scanId }),
+    cancel: (scanId) => post("/api/redis/value-scan/cancel", { scanId }),
   });
 }
 

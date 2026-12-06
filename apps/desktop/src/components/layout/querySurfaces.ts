@@ -4,6 +4,7 @@ import type { DataGridReloadIntent } from "@/lib/dataGrid/dataGridToolbar";
 import type { DataGridSortMode } from "@/lib/dataGrid/dataGridSort";
 import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 import type { SqlExecutionOverride, SqlExecutionSnapshot } from "@/lib/sql/sqlExecutionTarget";
+import type { SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import type { AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 import type { ObjectDependencyTarget } from "@/lib/database/objectDependencyDetails";
 
@@ -105,7 +106,7 @@ export interface ContentAreaSurfaceEmits {
   editorViewportChange: [tabId: string, viewport: { scrollTop: number; scrollLeft: number }];
   editorSelectionStateChange: [tabId: string, selection: { anchor: number; head: number }];
   editorStateFlushed: [tabId: string];
-  formatError: [tabId: string];
+  formatError: [tabId: string, detail?: SqlFormatErrorDetail];
   reload: [tabId: string, sql?: string, searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent];
   paginate: [tabId: string, offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean];
   sort: [tabId: string, column: string, columnIndex: number, direction: "asc" | "desc" | null, whereInput?: string, mode?: DataGridSortMode, effectiveOrderBy?: string];

@@ -12,6 +12,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { saveTextFile } from "@/lib/export/saveTextFile";
 import { searchKeymapWithoutModD } from "@/lib/editor/codemirrorSearchKeymap";
 import { formatSqlText, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import { formatSqlFormatErrorReason, parseSqlFormatError } from "@/lib/sql/sqlFormatError";
 import {
   DEFAULT_SQL_FORMATTER_SETTINGS,
   SQL_FORMATTER_CONFIG_FORMATTER,
@@ -300,7 +301,7 @@ function schedulePreview() {
       previewStale.value = false;
     } catch (error) {
       if (requestId !== previewRequestId) return;
-      previewError.value = error instanceof Error ? error.message : String(error);
+      previewError.value = formatSqlFormatErrorReason(parseSqlFormatError(error), t);
       previewStale.value = !!previewResult.value;
     } finally {
       if (requestId === previewRequestId) previewLoading.value = false;

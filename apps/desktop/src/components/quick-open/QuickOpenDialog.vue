@@ -233,6 +233,7 @@ watch(globalSearchSettingsVersion, () => {
 // Search settings panel state.
 const searchSettingsOpen = ref(false);
 const indexBusyConnection = ref<string | null>(null);
+let indexBusyGeneration = 0;
 const indexableConnections = computed(() => scopeConnections.value.filter((connection) => isQuickOpenMetadataIndexSupported(connection.db_type)));
 const searchRoots = ref<string[]>([]);
 const extensionsInput = ref("");
@@ -343,36 +344,40 @@ function updateQuickFilterVisibility(value: boolean): void {
 
 async function runIndexBuild(connectionId: string): Promise<void> {
   if (indexBusyConnection.value) return;
+  const busyGeneration = ++indexBusyGeneration;
   indexBusyConnection.value = connectionId;
   try {
     if (await rebuildMetadataIndex(connectionId)) toast(t("quickOpen.indexBuildComplete"), 3000);
   } catch {
     toast(t("quickOpen.indexBuildFailed"), 5000);
   } finally {
-    if (indexBusyConnection.value === connectionId) indexBusyConnection.value = null;
+    if (indexBusyGeneration === busyGeneration) indexBusyConnection.value = null;
   }
 }
 
 async function runAllIndexBuild(): Promise<void> {
   if (indexBusyConnection.value) return;
+  const busyGeneration = ++indexBusyGeneration;
   indexBusyConnection.value = "__all__";
   try {
     if (await rebuildAllMetadataIndexes()) toast(t("quickOpen.indexBuildComplete"), 3000);
   } catch {
     toast(t("quickOpen.indexBuildFailed"), 5000);
   } finally {
-    if (indexBusyConnection.value === "__all__") indexBusyConnection.value = null;
+    if (indexBusyGeneration === busyGeneration) indexBusyConnection.value = null;
   }
 }
 
 function cancelIndexBuild(): void {
   cancelMetadataIndexBuilds();
+  indexBusyGeneration += 1;
   indexBusyConnection.value = null;
   toast(t("quickOpen.indexBuildCancelled"), 3000);
 }
 
 async function runIndexClear(connectionId: string): Promise<void> {
   if (indexBusyConnection.value) return;
+  const busyGeneration = ++indexBusyGeneration;
   indexBusyConnection.value = connectionId;
   try {
     await clearMetadataIndex(connectionId);
@@ -380,7 +385,7 @@ async function runIndexClear(connectionId: string): Promise<void> {
   } catch {
     toast(t("quickOpen.indexClearFailed"), 5000);
   } finally {
-    if (indexBusyConnection.value === connectionId) indexBusyConnection.value = null;
+    if (indexBusyGeneration === busyGeneration) indexBusyConnection.value = null;
   }
 }
 
@@ -685,9 +690,19 @@ function getResultCategoryLabel(category: "objects" | "files" | "commands"): str
 }
 
 const resultGroupCounts = computed(() => {
-  const counts = { objects: 0, files: 0, commands: 0 };
-  for (const item of visibleItems.value) counts[getResultCategory(item)] += 1;
-  return counts;
+  const counts = displayedCategoryCounts.value;
+  const category = activeCategory.value;
+  if (category === "all") {
+    return {
+      objects: counts.connections + counts.databases + counts.objects + counts.fields,
+      files: counts.files + counts.content,
+      commands: counts.commands,
+    };
+  }
+  if (category === "files") return { objects: 0, files: counts.files, commands: 0 };
+  if (category === "content") return { objects: 0, files: counts.content, commands: 0 };
+  if (category === "commands") return { objects: 0, files: 0, commands: counts.commands };
+  return { objects: counts[category] ?? 0, files: 0, commands: 0 };
 });
 
 function getResultCategoryCount(category: "objects" | "files" | "commands"): number {

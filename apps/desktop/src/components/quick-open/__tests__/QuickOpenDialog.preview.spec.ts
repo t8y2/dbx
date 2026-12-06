@@ -1186,4 +1186,59 @@ describe("content search preview navigation", () => {
     expect(mocks.select).not.toHaveBeenCalled();
     expect(mocks.updateOpen).toHaveBeenCalledWith(false);
   });
+
+  it("shows total group counts instead of the current page size when category results are paginated", async () => {
+    mocks.connections = [{ id: "conn-paged", name: "PagedDB", db_type: "mysql", database: "app" }];
+    mocks.treeNodes = [
+      {
+        id: "conn-node-paged",
+        type: "connection",
+        connectionId: "conn-paged",
+        label: "PagedDB",
+        children: [
+          {
+            id: "db-node-paged",
+            type: "database",
+            connectionId: "conn-paged",
+            database: "app",
+            label: "app",
+            children: Array.from({ length: 250 }, (_, index) => ({
+              id: `table-paged-${index}`,
+              type: "table",
+              connectionId: "conn-paged",
+              database: "app",
+              label: `table_${String(index).padStart(3, "0")}`,
+            })),
+          },
+        ],
+      },
+    ];
+
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    app = createApp({
+      render: () =>
+        h(QuickOpenDialog, {
+          open: true,
+          initialContentMode: false,
+          onSelect: mocks.select,
+          "onUpdate:open": mocks.updateOpen,
+        }),
+    });
+    app.use(i18n);
+    app.mount(host);
+    await nextTick();
+
+    const objectsLabel = i18n.global.t("quickOpen.categoryObjects");
+    const objectsTab = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.includes(objectsLabel));
+    expect(objectsTab).toBeDefined();
+    objectsTab!.click();
+    await nextTick();
+
+    const loadMoreBanner = host.querySelector<HTMLElement>("[data-quick-open-load-more]");
+    expect(loadMoreBanner?.textContent).toContain(i18n.global.t("quickOpen.showingPartialResults", { shown: (200).toLocaleString(), total: (250).toLocaleString() }));
+
+    const listGroupHeader = [...host.querySelectorAll<HTMLElement>(".uppercase.tracking-wide")].find((el) => el.textContent?.includes(objectsLabel));
+    expect(listGroupHeader?.textContent).toContain((250).toLocaleString());
+  });
 });

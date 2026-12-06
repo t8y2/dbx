@@ -377,6 +377,95 @@ describe("useQuickOpen", () => {
         scope.stop();
       }
     });
+
+    it("starts a fresh rebuild immediately after cancelMetadataIndexBuilds and ignores late rejection from the cancelled build", async () => {
+      const connection = { id: "cancel-retry", name: "Retry", db_type: "postgres", database: "app" } as const;
+      const firstConnect = deferred<void>();
+      const secondConnect = deferred<void>();
+      const ensureConnected = vi.fn().mockReturnValueOnce(firstConnect.promise).mockReturnValueOnce(secondConnect.promise);
+      vi.mocked(useConnectionStore).mockReturnValue({
+        connections: [connection],
+        treeNodes: [],
+        connectedIds: new Set([connection.id]),
+        ensureConnected,
+        listCompletionDatabases: vi.fn().mockResolvedValue(["app"]),
+        listCompletionSchemas: vi.fn().mockResolvedValue(["public"]),
+        listCompletionObjects: vi.fn().mockResolvedValue([]),
+        listCompletionColumns: vi.fn().mockResolvedValue([]),
+      } as any);
+      vi.mocked(api.loadSchemaCache).mockResolvedValue(null);
+      vi.mocked(api.listTables).mockResolvedValue([{ name: "orders", table_type: "BASE TABLE", schema: "public", comment: null }] as any);
+      vi.mocked(api.saveSchemaCache).mockResolvedValue(undefined);
+      const scope = effectScope();
+      try {
+        const state = scope.run(() => useQuickOpen())!;
+        const firstBuild = state.rebuildMetadataIndex(connection.id);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("building");
+
+        state.cancelMetadataIndexBuilds();
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("not-built");
+
+        // Immediately start a new build while the cancelled build's RPC is still pending.
+        const secondBuild = state.rebuildMetadataIndex(connection.id);
+        expect(ensureConnected).toHaveBeenCalledTimes(2);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("building");
+
+        // A late rejection from the cancelled build must resolve false and not overwrite the active build.
+        firstConnect.reject(new Error("stale connect failed"));
+        await expect(firstBuild).resolves.toBe(false);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("building");
+
+        secondConnect.resolve(undefined);
+        await expect(secondBuild).resolves.toBe(true);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("ready");
+      } finally {
+        scope.stop();
+      }
+    });
+
+    it("starts a fresh rebuild immediately after clearMetadataIndex interrupts an in-flight build", async () => {
+      const connection = { id: "clear-retry", name: "ClearRetry", db_type: "postgres", database: "app" } as const;
+      const firstConnect = deferred<void>();
+      const secondConnect = deferred<void>();
+      const ensureConnected = vi.fn().mockReturnValueOnce(firstConnect.promise).mockReturnValueOnce(secondConnect.promise);
+      vi.mocked(useConnectionStore).mockReturnValue({
+        connections: [connection],
+        treeNodes: [],
+        connectedIds: new Set([connection.id]),
+        ensureConnected,
+        listCompletionDatabases: vi.fn().mockResolvedValue(["app"]),
+        listCompletionSchemas: vi.fn().mockResolvedValue(["public"]),
+        listCompletionObjects: vi.fn().mockResolvedValue([]),
+        listCompletionColumns: vi.fn().mockResolvedValue([]),
+      } as any);
+      vi.mocked(api.loadSchemaCache).mockResolvedValue(null);
+      vi.mocked(api.listTables).mockResolvedValue([{ name: "invoices", table_type: "BASE TABLE", schema: "public", comment: null }] as any);
+      vi.mocked(api.saveSchemaCache).mockResolvedValue(undefined);
+      vi.mocked(api.deleteSchemaCachePrefix).mockResolvedValue(undefined);
+      const scope = effectScope();
+      try {
+        const state = scope.run(() => useQuickOpen())!;
+        const firstBuild = state.rebuildMetadataIndex(connection.id);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("building");
+
+        await state.clearMetadataIndex(connection.id);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("not-built");
+
+        const secondBuild = state.rebuildMetadataIndex(connection.id);
+        expect(ensureConnected).toHaveBeenCalledTimes(2);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("building");
+
+        firstConnect.resolve(undefined);
+        await expect(firstBuild).resolves.toBe(false);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("building");
+
+        secondConnect.resolve(undefined);
+        await expect(secondBuild).resolves.toBe(true);
+        expect(state.metadataIndexStatuses.value[connection.id]?.state).toBe("ready");
+      } finally {
+        scope.stop();
+      }
+    });
   });
 
   describe("recent target snapshots", () => {

@@ -1925,8 +1925,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         };
         return true;
       } catch (error) {
-        if (error instanceof MetadataIndexBuildCancelled) {
-          if (metadataIndexStatuses.value[connectionId]?.state === "building") {
+        if (error instanceof MetadataIndexBuildCancelled || metadataIndexBuildGenerations.get(connectionId) !== buildGeneration) {
+          if (!metadataIndexBuildingConnections.has(connectionId) && metadataIndexStatuses.value[connectionId]?.state === "building") {
             metadataIndexStatuses.value = {
               ...metadataIndexStatuses.value,
               [connectionId]: previousStatus ?? { connectionId, state: "not-built", itemCount: 0 },
@@ -1942,8 +1942,10 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
         };
         throw error;
       } finally {
-        metadataIndexBuildingConnections.delete(connectionId);
-        if (metadataIndexBuildGenerations.get(connectionId) === buildGeneration) metadataIndexPreviousStatuses.delete(connectionId);
+        if (metadataIndexBuildGenerations.get(connectionId) === buildGeneration) {
+          metadataIndexBuildingConnections.delete(connectionId);
+          metadataIndexPreviousStatuses.delete(connectionId);
+        }
       }
     })();
     metadataIndexBuilds.set(connectionId, build);
@@ -1977,7 +1979,9 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     if (!deleteSchemaCachePrefix) return;
     metadataIndexStatusGeneration += 1;
     metadataIndexBuildGenerations.set(connectionId, (metadataIndexBuildGenerations.get(connectionId) ?? 0) + 1);
+    metadataIndexBuilds.delete(connectionId);
     metadataIndexBuildingConnections.delete(connectionId);
+    metadataIndexPreviousStatuses.delete(connectionId);
     metadataIndexClearedConnections.add(connectionId);
     invalidateQuickOpenMetadataCache(connectionId);
     await deleteSchemaCachePrefix(quickOpenMetadataCacheKey(connectionId));
@@ -2371,6 +2375,8 @@ export function useQuickOpen(options: UseQuickOpenOptions = {}) {
     let nextStatuses: Record<string, QuickOpenIndexStatus> | null = null;
     for (const connectionId of metadataIndexBuilds.keys()) {
       metadataIndexBuildGenerations.set(connectionId, (metadataIndexBuildGenerations.get(connectionId) ?? 0) + 1);
+      metadataIndexBuilds.delete(connectionId);
+      metadataIndexBuildingConnections.delete(connectionId);
       if (metadataIndexStatuses.value[connectionId]?.state === "building") {
         nextStatuses ??= { ...metadataIndexStatuses.value };
         nextStatuses[connectionId] = metadataIndexPreviousStatuses.get(connectionId) ?? { connectionId, state: "not-built", itemCount: 0 };

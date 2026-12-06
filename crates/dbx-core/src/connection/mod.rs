@@ -2661,18 +2661,16 @@ impl AppState {
         }
 
         // A static tunnel has already chosen the TCP port, even if it is 1433.
-        let tunneled = config.has_effective_transport_layers();
         self.http_tunnels
             .with_connection_errors(host, port, |port| {
-                db::sqlserver::connect_with_transport_host_and_init_script(
+                db::sqlserver::connect_with_port_explicit_and_init_script(
                     host,
                     port,
-                    config.sqlserver_port_explicit() || tunneled,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
                     &config.username,
                     &config.password,
                     config.database.as_deref(),
                     config.url_params.as_deref(),
-                    tunneled.then_some(config.host.as_str()),
                     config.init_script.as_deref(),
                     connect_timeout,
                 )
@@ -2709,19 +2707,17 @@ impl AppState {
             return Ok(PoolKind::agent(client));
         }
 
-        let tunneled = config.has_effective_transport_layers();
         let client = self
             .http_tunnels
             .with_connection_errors(host, port, |port| {
-                db::sqlserver::connect_with_transport_host_and_init_script(
+                db::sqlserver::connect_with_port_explicit_and_init_script(
                     host,
                     port,
-                    config.sqlserver_port_explicit() || tunneled,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
                     &config.username,
                     &config.password,
                     config.database.as_deref(),
                     config.url_params.as_deref(),
-                    tunneled.then_some(config.host.as_str()),
                     config.init_script.as_deref(),
                     connect_timeout,
                 )
@@ -13194,7 +13190,6 @@ sleep 30
         let mut cases = vec![
             ("sqlserver-legacy", "sqlserverAuth=windows", "native SQL Server driver"),
             ("sqlserver", "sqlserverAuth=unsupported", "Unsupported SQL Server authentication mode"),
-            ("sqlserver", "encrypt=true;sqlserverEncryption=disabled", "Conflicting SQL Server encryption parameters"),
         ];
         if !cfg!(windows) {
             cases.push(("sqlserver", "sqlserverAuth=windows", "requires DBX to run on Windows"));

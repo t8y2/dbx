@@ -167,7 +167,7 @@ import { normalizeRabbitmqAddresses, parseRabbitmqAddress } from "@/lib/connecti
 import { pluginFieldHasValue as pluginFieldHasValueOf, pluginFieldIsRequired, pluginFieldIsVisible } from "@/lib/plugins/pluginFieldConditions";
 import { detectMqUiAuthKind, isMqAuthKindAllowedForSystem, type MqUiAuthKind } from "@/lib/connection/mqAuth";
 import { driverInstallProgressChannel, driverInstallProgressPercent, isDriverInstallProgressForOperation, requestAgentInstallCancellation, resolveAgentInstallOutcome, type DriverInstallProgress } from "@/lib/connection/driverInstallProgressUi";
-import { readSqlServerEncryption, requiresSqlServerLegacyCompatibilityComponent, setSqlServerEncryption, setSqlServerLegacyCompatibilityConfig, sqlServerUsesLegacyCompatibility, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
+import { requiresSqlServerLegacyCompatibilityComponent, setSqlServerLegacyCompatibilityConfig, sqlServerUsesLegacyCompatibility, SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY } from "@/lib/connection/sqlServerLegacyCompatibility";
 import {
   isValidSqlServerCertificateHostName,
   setSqlServerAuthentication,
@@ -2719,29 +2719,27 @@ async function installSqlServerLegacyCompatibilityComponentIfNeeded(): Promise<b
 }
 
 async function setSqlServerDriverMode(mode: "auto" | "legacy") {
-  const draft = form.value;
-  if (draft.db_type !== "sqlserver") return;
-  if (mode === "legacy" && !canSelectSqlServerLegacyDriver.value) return;
+  if (form.value.db_type !== "sqlserver") return;
+  if (mode === "legacy" && sqlServerUsesWindowsAuthentication(form.value)) return;
   // The connection test may still be using the previous compatibility mode.
   resetTestState();
   if (mode === "auto") {
-    setSqlServerLegacyCompatibilityConfig(draft, false);
+    setSqlServerLegacyCompatibilityConfig(form.value, false);
     return;
   }
 
   try {
     const installed = await installSqlServerLegacyCompatibilityComponentIfNeeded();
-    if (form.value !== draft || draft.db_type !== "sqlserver" || !canSelectSqlServerLegacyDriver.value) return;
     if (!installed) {
       // User cancelled the download: never leave the form in legacy mode
       // without the component installed.
-      setSqlServerLegacyCompatibilityConfig(draft, false);
+      setSqlServerLegacyCompatibilityConfig(form.value, false);
       return;
     }
-    setSqlServerLegacyCompatibilityConfig(draft, true);
+    setSqlServerLegacyCompatibilityConfig(form.value, true);
     testResult.value = null;
   } catch {
-    if (form.value === draft && draft.db_type === "sqlserver") setSqlServerLegacyCompatibilityConfig(draft, false);
+    setSqlServerLegacyCompatibilityConfig(form.value, false);
   }
 }
 
@@ -4163,8 +4161,7 @@ const tlsCapableDatabaseTypes = new Set<DatabaseType>([
   "zookeeper",
   "tdengine",
 ]);
-const supportsNativeSqlServerEncryption = computed(() => form.value.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(form.value));
-const supportsTlsToggle = computed(() => supportsNativeSqlServerEncryption.value || tlsCapableDatabaseTypes.has(form.value.db_type) || supportsMysqlTlsTab(form.value.db_type, selectedType.value));
+const supportsTlsToggle = computed(() => tlsCapableDatabaseTypes.has(form.value.db_type) || supportsMysqlTlsTab(form.value.db_type, selectedType.value));
 const supportsCaCertificatePath = computed(() => form.value.db_type === "clickhouse" || form.value.db_type === "victoriametrics" || form.value.db_type === "tdengine");
 const supportsGenericUrlParams = computed(() => form.value.db_type !== "manticoresearch" && form.value.db_type !== "hbase" && form.value.db_type !== "nebula");
 const bareMysqlProfiles = new Set(["doris", "selectdb", "oceanbase"]);
@@ -4637,16 +4634,6 @@ const sqlServerDriverMode = computed<"auto" | "legacy">(() => (sqlServerUsesLega
 const sqlServerAuthMode = computed(() => sqlServerAuthentication(form.value.url_params));
 const sqlServerWindowsAuthSelected = computed(() => sqlServerUsesWindowsAuthentication(form.value));
 const sqlServerWindowsAuthAvailable = isDesktop && isWindows();
-const sqlServerEncryptionSelection = computed(() => readSqlServerEncryption(form.value.url_params));
-const canSelectSqlServerLegacyDriver = computed(() => !sqlServerWindowsAuthSelected.value && (sqlServerDriverMode.value === "legacy" || sqlServerEncryptionSelection.value === "automatic" || sqlServerEncryptionSelection.value === "notRequired"));
-
-function updateSqlServerEncryption(value: unknown) {
-  if (!supportsNativeSqlServerEncryption.value) return;
-  if (value !== "automatic" && value !== "required" && value !== "notRequired") return;
-  if (value === "notRequired" && sqlServerWindowsAuthSelected.value) return;
-  form.value.url_params = setSqlServerEncryption(form.value.url_params, value);
-  resetTestState();
-}
 const sqlServerWindowsTrustServerCertState = computed(() => sqlServerTrustServerCertificate(form.value.url_params));
 const sqlServerWindowsTrustServerCert = computed<boolean>({
   get: () => sqlServerWindowsTrustServerCertState.value === "trust",
@@ -4672,7 +4659,6 @@ const sqlServerWindowsCertHostName = computed<string>({
 const sqlServerAuthError = computed(() => {
   if (form.value.db_type !== "sqlserver") return "";
   if (sqlServerAuthMode.value === "invalid") return t("connection.sqlServerAuthInvalid");
-  if (supportsNativeSqlServerEncryption.value && sqlServerEncryptionSelection.value === "invalid") return t("connection.sqlServerEncryptionInvalidHint");
   if (!sqlServerWindowsAuthSelected.value) return "";
   if (!sqlServerWindowsAuthAvailable) return t("connection.sqlServerWindowsAuthUnsupported");
   if (sqlServerDriverMode.value === "legacy") return t("connection.sqlServerWindowsAuthNativeOnly");
@@ -4917,7 +4903,7 @@ async function testConnection() {
     if (runId !== testRunId) return;
     const rawMessage = mongodbAuthFailureHint(translateBackendError(t, errorMessage(e)));
     const message = config ? connectionErrorWithDriverUpdateHint(config, rawMessage) : rawMessage;
-    const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && !sqlServerUsesWindowsAuthentication(config) && readSqlServerEncryption(config.url_params) !== "required" && isSqlServerTlsHandshakeFailure(message);
+    const shouldShowSqlServerLegacyMode = config?.db_type === "sqlserver" && !sqlServerUsesLegacyCompatibility(config) && !sqlServerUsesWindowsAuthentication(config) && isSqlServerTlsHandshakeFailure(message);
     if (shouldShowSqlServerLegacyMode) {
       configTab.value = "advanced";
     }
@@ -5239,7 +5225,6 @@ function connectionConfigForSshTunnelTest(id: string): ConnectionConfig {
 }
 
 function connectionConfigForSubmit(id: string, generatedName = "", validatePluginRequired = true): ConnectionConfig {
-  if (supportsNativeSqlServerEncryption.value && sqlServerEncryptionSelection.value === "invalid") throw new Error(t("connection.sqlServerEncryptionInvalidHint"));
   let config: LegacyConnectionConfig;
   let preserveExistingShowDatabaseLinks = false;
   if (isPluginConnection.value) {
@@ -9978,7 +9963,7 @@ function openExternalUrl(url: string) {
                       <Label :class="connectionLabelSmallClass">{{ t("connection.driverMode") }}</Label>
                       <div class="col-span-3 flex items-center gap-2">
                         <Button size="sm" :variant="sqlServerDriverMode === 'legacy' ? 'outline' : 'default'" :disabled="agentInstallRunning" @click="setSqlServerDriverMode('auto')">{{ t("connection.mongoDriverAuto") }}</Button>
-                        <Button size="sm" :variant="sqlServerDriverMode === 'legacy' ? 'default' : 'outline'" :disabled="agentInstallRunning || !canSelectSqlServerLegacyDriver" @click="setSqlServerDriverMode('legacy')">{{ t("connection.mongoDriverLegacy") }}</Button>
+                        <Button size="sm" :variant="sqlServerDriverMode === 'legacy' ? 'default' : 'outline'" :disabled="agentInstallRunning || sqlServerWindowsAuthSelected" @click="setSqlServerDriverMode('legacy')">{{ t("connection.mongoDriverLegacy") }}</Button>
                         <Tooltip>
                           <TooltipTrigger as-child>
                             <CircleHelp class="h-3.5 w-3.5 cursor-help text-muted-foreground hover:text-foreground" />
@@ -10599,22 +10584,7 @@ function openExternalUrl(url: string) {
 
             <TabsContent v-if="supportsTlsToggle" value="tls" class="m-0 flex min-h-0 flex-1 flex-col overflow-hidden">
               <div class="connection-form-body grid min-h-0 flex-1 scroll-pb-6 gap-4 overflow-y-auto overflow-x-hidden pt-4 pr-2 pb-6">
-                <div v-if="supportsNativeSqlServerEncryption" class="grid grid-cols-4 items-start gap-4">
-                  <Label for="sqlserver-encryption" :class="connectionLabelSmallPaddedClass">{{ t("connection.sqlServerEncryption") }}</Label>
-                  <div class="col-span-3 space-y-1.5">
-                    <Select :model-value="sqlServerEncryptionSelection" @update:model-value="updateSqlServerEncryption">
-                      <SelectTrigger id="sqlserver-encryption" class="w-full"><SelectValue /></SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="automatic">{{ t("connection.sqlServerEncryptionAutomatic") }}</SelectItem>
-                        <SelectItem value="required">{{ t("connection.sqlServerEncryptionRequired") }}</SelectItem>
-                        <SelectItem value="notRequired" :disabled="sqlServerWindowsAuthSelected">{{ t("connection.sqlServerEncryptionNotRequired") }}</SelectItem>
-                        <SelectItem v-if="sqlServerEncryptionSelection === 'invalid'" value="invalid" disabled>{{ t("connection.sqlServerEncryptionInvalid") }}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <p v-if="sqlServerEncryptionSelection === 'invalid'" class="text-xs text-destructive">{{ t("connection.sqlServerEncryptionInvalidHint") }}</p>
-                  </div>
-                </div>
-                <div v-else-if="!supportsPostgresTlsOptions && !supportsMysqlTlsOptions && form.db_type !== 'consul'" class="grid grid-cols-4 items-center gap-4">
+                <div v-if="!supportsPostgresTlsOptions && !supportsMysqlTlsOptions && form.db_type !== 'consul'" class="grid grid-cols-4 items-center gap-4">
                   <Label :class="connectionLabelSmallClass">SSL/TLS</Label>
                   <label class="col-span-3 flex items-center gap-2 cursor-pointer">
                     <input type="checkbox" v-model="tlsEnabled" class="mr-0" />

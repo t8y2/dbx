@@ -1305,9 +1305,7 @@ impl ConnectionConfig {
                 ext.insert("portExplicit".to_string(), serde_json::Value::Bool(true));
                 config.external_config = Some(serde_json::Value::Object(ext));
             }
-            if sqlserver_legacy_compatibility_param(config.url_params.as_deref())
-                && sqlserver_encryption_mode(config.url_params.as_deref()) == Ok(SqlServerEncryption::NotRequired)
-            {
+            if sqlserver_legacy_compatibility_param(config.url_params.as_deref()) {
                 config.driver_profile = Some("sqlserver-legacy".to_string());
                 config.driver_label = Some("SQL Server legacy compatibility component".to_string());
                 config.url_params = without_sqlserver_legacy_compatibility_param(config.url_params.as_deref());
@@ -2055,38 +2053,6 @@ pub fn sqlserver_url_instance_name(params: Option<&str>) -> Result<Option<String
         return Err("Invalid SQL Server instanceName URL parameter".to_owned());
     }
     Ok((!name.is_empty()).then_some(name))
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SqlServerEncryption {
-    Automatic,
-    Required,
-    NotRequired,
-}
-
-pub fn sqlserver_encryption_mode(params: Option<&str>) -> Result<SqlServerEncryption, String> {
-    let mut selected = None;
-    for (_, part) in sqlserver_url_param_parts(params) {
-        let (key, value) = part.split_once('=').unwrap_or((part, ""));
-        let key = percent_decode_str(key.trim()).decode_utf8_lossy();
-        let key = key.trim();
-        if !key.eq_ignore_ascii_case("encrypt") && !key.eq_ignore_ascii_case("sqlserverEncryption") {
-            continue;
-        }
-        let value = value.trim();
-        let value = value.strip_prefix('{').and_then(|value| value.strip_suffix('}')).unwrap_or(value);
-        let value = percent_decode_str(value).decode_utf8_lossy();
-        let mode = match value.trim().to_ascii_lowercase().as_str() {
-            "required" | "require" | "true" | "1" | "on" | "yes" => SqlServerEncryption::Required,
-            "disabled" | "disable" | "false" | "0" | "off" | "no" => SqlServerEncryption::NotRequired,
-            _ => return Err("Unsupported native SQL Server encrypt setting. Use true or false.".into()),
-        };
-        if selected.is_some_and(|previous| previous != mode) {
-            return Err("Conflicting SQL Server encryption parameters. Set encrypt to true or false.".into());
-        }
-        selected = Some(mode);
-    }
-    Ok(selected.unwrap_or(SqlServerEncryption::Automatic))
 }
 
 fn sqlserver_legacy_compatibility_part(part: &str) -> bool {
@@ -4572,21 +4538,6 @@ mod tests {
             without_sqlserver_legacy_compatibility_param(Some(params)).as_deref(),
             Some("applicationName={DBX}}; Client};encrypt=false")
         );
-    }
-
-    #[test]
-    fn sqlserver_legacy_migration_does_not_drop_a_conflicting_encryption_requirement() {
-        let params = "encrypt=true;sqlserverEncryption=disabled;applicationName={DBX; Client}";
-        let mut config = mysql_config("fixture", "fixture", Some("master"));
-        config.db_type = DatabaseType::SqlServer;
-        config.driver_profile = Some("sqlserver".to_string());
-        config.url_params = Some(params.to_owned());
-
-        let canonical = config.canonicalized();
-
-        assert_eq!(canonical.driver_profile.as_deref(), Some("sqlserver"));
-        assert_eq!(canonical.url_params.as_deref(), Some(params));
-        assert!(super::sqlserver_encryption_mode(canonical.url_params.as_deref()).is_err());
     }
 
     #[test]

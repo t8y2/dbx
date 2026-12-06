@@ -4,16 +4,19 @@ import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { oracleInvalidObjectSourceKind } from "@/lib/database/oracleInvalidObjects";
 import type { PlDebugInspectResult } from "@/lib/debug/plDebugProtocol";
-import type { PlDebugLaunchTarget } from "./plDebugLaunch";
+import { plDebugSourceDraftState, type PlDebugLaunchTarget } from "./plDebugLaunch";
 
 const props = defineProps<{ target: PlDebugLaunchTarget; open: boolean; preparing?: boolean }>();
 const emit = defineEmits<{ compiled: []; edit: [] }>();
 const { t } = useI18n();
 const store = usePlDebugStore();
 const query = useQueryStore();
+const connections = useConnectionStore();
 const inspected = ref<PlDebugInspectResult | null>(null);
+const inspectedConnectionRevision = ref<number | null>(null);
 const loading = ref(false);
 const confirmed = ref(false);
 const message = ref<string | null>(null);
@@ -21,6 +24,7 @@ const preview = computed(() => inspected.value?.compilePreview);
 const observation = computed(() => inspected.value?.compileObservation);
 const original = computed(() => (store.compilationRef?.connectionId === props.target.connectionId ? store.compilationReceipt : null));
 const pending = computed(() => store.compilationRef?.connectionId === props.target.connectionId && store.compilationUnresolved);
+const dirtySource = computed(() => plDebugSourceDraftState(props.target).dirty);
 const readback = computed(() => original.value?.result?.readback as Record<string, unknown> | undefined);
 const diagnostics = computed(() => (Array.isArray(readback.value?.diagnostics) ? readback.value.diagnostics : []) as Array<Record<string, unknown>>);
 const operationErrors = computed(() =>
@@ -68,10 +72,11 @@ watch(
   { immediate: true },
 );
 watch(
-  () => props.target,
+  () => [props.target, connections.connectionStateRevision(props.target.connectionId)] as const,
   () => {
     serial += 1;
     inspected.value = null;
+    inspectedConnectionRevision.value = null;
     confirmed.value = false;
     loading.value = false;
     message.value = null;
@@ -87,15 +92,20 @@ onScopeDispose(() => {
 async function loadPreview() {
   const token = ++serial;
   const target = { ...props.target };
+  const revision = connections.connectionStateRevision(target.connectionId);
   const objectType = target.objectType;
   if (objectType !== "PROCEDURE" && objectType !== "FUNCTION") return;
   loading.value = true;
   confirmed.value = false;
   inspected.value = null;
+  inspectedConnectionRevision.value = null;
   message.value = null;
   try {
     const value = await store.inspectTarget(target.connectionId, target.database, { schema: target.schema, objectType, objectName: target.objectName, packageName: target.packageName, metadataPreparation: "debug_compile" });
-    if (token === serial) inspected.value = value;
+    if (token === serial && revision === connections.connectionStateRevision(target.connectionId)) {
+      inspectedConnectionRevision.value = revision;
+      inspected.value = value;
+    }
   } catch (caught) {
     if (token === serial) message.value = String(caught);
   } finally {
@@ -108,9 +118,14 @@ async function compile() {
   const target = { ...props.target };
   const objectType = target.objectType;
   if (objectType !== "PROCEDURE" && objectType !== "FUNCTION") return;
-  if (!confirmed.value || !current?.compilePreview?.canCompile || loading.value || store.compilationBusy || store.compilationUnresolved) return;
+  if (!confirmed.value || !current?.compilePreview?.canCompile || loading.value || store.workspaceProtected || dirtySource.value) return;
   const signature = fingerprint();
   const token = serial;
+  const owner = store.clientSessionId;
+  const workspaceIntentRevision = store.workspaceIntentRevision;
+  const revision = connections.connectionStateRevision(target.connectionId);
+  if (revision !== inspectedConnectionRevision.value) return;
+  const draft = plDebugSourceDraftState(target);
   message.value = null;
   try {
     await store.compileDebug(
@@ -122,7 +137,16 @@ async function compile() {
         expectedConnectionRevision: current.connectionRevision,
         confirmed: true,
       },
-      () => props.open && confirmed.value && inspected.value === current && fingerprint() === signature,
+      () =>
+        props.open &&
+        confirmed.value &&
+        inspected.value === current &&
+        fingerprint() === signature &&
+        store.clientSessionId === owner &&
+        store.workspaceIntentRevision === workspaceIntentRevision &&
+        connections.connectionStateRevision(target.connectionId) === revision &&
+        !plDebugSourceDraftState(target).dirty &&
+        plDebugSourceDraftState(target).revision === draft.revision,
     );
     if (props.open && token === serial && fingerprint() === signature) {
       confirmed.value = false;
@@ -162,7 +186,7 @@ function editSource() {
         ><input v-model="confirmed" type="checkbox" class="mt-1" :disabled="!preview.canCompile || store.compilationBusy || store.compilationUnresolved" /><span>{{ t("plDebug.compile.confirmImpact") }}</span></label
       >
       <div class="flex flex-wrap gap-2">
-        <Button size="sm" :disabled="!confirmed || !preview.canCompile || store.compilationBusy || store.compilationUnresolved" @click="compile">{{ t("plDebug.compile.execute") }}</Button>
+        <Button size="sm" :disabled="!confirmed || !preview.canCompile || store.workspaceProtected || dirtySource" @click="compile">{{ t("plDebug.compile.execute") }}</Button>
       </div>
     </div>
     <div v-if="observation" class="space-y-1" role="status">

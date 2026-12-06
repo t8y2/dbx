@@ -216,6 +216,9 @@ export default withEnglishFallback({
       unsupported: "Este servidor no admite la depuración PL/SQL.",
       invalidObject: "El objeto no es válido. Revise sus errores de compilación o compílelo explícitamente.",
       anonymousTitle: "Bloque anónimo",
+      editorDeclaration: "Seleccione el nombre de la declaración del procedimiento o función. Para un miembro de paquete, seleccione su declaración a nivel de paquete.",
+      editorContextChanged: "El editor ya no coincide con el objeto original. Vuelva a abrir su código fuente.",
+      finishCurrent: "Finalice o restaure primero la sesión de depuración actual.",
       anonymousInvalid: "No es un bloque anónimo: el texto debe comenzar con DECLARE, BEGIN o <<etiqueta>>.",
       anonymousEmpty: "No hay nada que depurar: seleccione un bloque anónimo o escríbalo en el editor.",
     },
@@ -243,6 +246,7 @@ export default withEnglishFallback({
       textValue: "Valor",
       defaultValue: "Usar valor predeterminado",
       metadataUnavailable: "No hay una firma ejecutable confirmada. Actualice la vista previa o revise el objeto y sus errores.",
+      executionHelp: "Este programa puede escribir datos, confirmar transacciones o ejecutar DDL. Cerrar el depurador no revierte las confirmaciones propias del programa ni las transacciones autónomas; si se pierde la conexión de control, el programa podría continuar ejecutándose.",
       riskAcknowledgement:
         "Entiendo que este programa puede escribir datos, confirmar transacciones o ejecutar DDL. Cerrar el depurador no revierte las confirmaciones propias del programa ni las transacciones autónomas; si se pierde la conexión de control, el programa podría continuar ejecutándose.",
       recover: "Restaurar sesión original",

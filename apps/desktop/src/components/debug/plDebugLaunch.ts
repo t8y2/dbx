@@ -2,7 +2,9 @@ import { ref } from "vue";
 import i18n from "@/i18n";
 import { useToast } from "@/composables/useToast";
 import { usePlDebugStore } from "@/stores/plDebugStore";
+import { useQueryStore } from "@/stores/queryStore";
 import { resolvePlDebugAnonymousBlockText } from "@/lib/debug/plDebugAnonymousBlock";
+import { resolvePlDebugEditorTarget, type PlDebugEditorInput } from "@/lib/debug/plDebugEditorTarget";
 import type { PlDebugProbeResult } from "@/lib/backend/pl-debug-tauri";
 import type { DatabaseType } from "@/types/database";
 import { supportsPlDebugRoutine } from "@/lib/database/databaseFeatureSupport";
@@ -30,13 +32,9 @@ export interface PlDebugLaunchTarget {
    */
   valid?: boolean | null;
   source?: string;
+  sourceTabId?: string;
 }
 
-/** Target currently being prepared, or null when no launch is pending. */
-export const plDebugLaunchTarget = ref<PlDebugLaunchTarget | null>(null);
-
-/** Whether the "Debug PL/SQL" parameter dialog is open. */
-export const plDebugLaunchOpen = ref(false);
 export const plDebugRecoveryConnectionId = ref<string | null>(null);
 
 export function openPlDebugRecovery(connectionId: string) {
@@ -55,15 +53,44 @@ function canOpenPlDebug(target: { connectionId: string; database: string; databa
   return !!target.connectionId && !!target.database;
 }
 
-/**
- * Opens the existing parameter dialog. Its fresh inspect response, selected
- * signature and explicit risk confirmation govern the eventual start.
- */
+/** Observe both the editor we came from and other open edits of the same database object. */
+export function plDebugSourceDraftState(target: PlDebugLaunchTarget): { dirty: boolean; revision: string } {
+  if (target.objectType === "ANONYMOUS") return { dirty: false, revision: "" };
+  const query = useQueryStore();
+  const original = target.sourceTabId ? query.tabs.find((tab) => tab.id === target.sourceTabId) : undefined;
+  const matches = query.tabs.filter((tab) => {
+    const source = tab.objectSource;
+    return (
+      source &&
+      tab.connectionId === target.connectionId &&
+      tab.database === target.database &&
+      source.schema === target.schema &&
+      source.name === (target.packageName ?? target.objectName) &&
+      (target.packageName ? ["PACKAGE", "PACKAGE BODY", "PACKAGE_BODY"].includes(source.objectType) : source.objectType === target.objectType)
+    );
+  });
+  const originalChanged = target.sourceTabId !== undefined && (!original || !matches.includes(original));
+  return { dirty: originalChanged || matches.some((tab) => query.isTabDirty(tab)), revision: JSON.stringify(matches.map((tab) => [tab.id, tab.sql, tab.objectSource])) };
+}
+
+/** Opens a workspace for inspection without dispatching the routine. */
 export async function launchPlDebug(target: PlDebugLaunchTarget): Promise<boolean> {
   if (!canOpenPlDebug(target)) return false;
-  plDebugLaunchTarget.value = { ...target };
-  plDebugLaunchOpen.value = true;
-  return true;
+  const store = usePlDebugStore();
+  if (store.workspaceSourceDirty && !store.workspaceProtected && JSON.stringify(store.workspaceTarget) !== JSON.stringify(target) && !window.confirm(i18n.global.t("oracleTrigger.discardSourceConfirm"))) return false;
+  const prepared = store.prepareWorkspace(target);
+  const original = store.workspaceTarget;
+  if (original || store.publicSnapshot || store.pendingStart) {
+    const shown = original ?? target;
+    useQueryStore().openPlDebugTab({
+      connectionId: shown.connectionId,
+      database: shown.database,
+      schema: shown.schema,
+      title: shown.objectType === "ANONYMOUS" ? i18n.global.t("plDebug.launch.anonymousTitle") : `${shown.packageName ? `${shown.packageName}.` : ""}${shown.objectName}`,
+    });
+  }
+  if (!prepared) useToast().toast(i18n.global.t("plDebug.launch.finishCurrent"), 5000);
+  return prepared;
 }
 
 /** An anonymous block handed to the debugger straight from the SQL editor. */
@@ -78,10 +105,7 @@ export interface PlDebugAnonymousLaunchTarget {
   documentText: string;
 }
 
-/**
- * Opens the same confirmation dialog for a validated editor block, retaining
- * its original source and line numbers. No program executes before confirmation.
- */
+/** Opens a workspace for the validated source and line numbers. */
 export async function launchPlDebugAnonymous(target: PlDebugAnonymousLaunchTarget): Promise<boolean> {
   const resolved = resolvePlDebugAnonymousBlockText(target.selectedText, target.documentText);
   if (!resolved.ok) {
@@ -89,4 +113,18 @@ export async function launchPlDebugAnonymous(target: PlDebugAnonymousLaunchTarge
     return false;
   }
   return launchPlDebug({ connectionId: target.connectionId, database: target.database, databaseType: target.databaseType, schema: target.schema, objectType: "ANONYMOUS", objectName: "", source: resolved.source });
+}
+
+export async function launchPlDebugFromEditor(target: Omit<PlDebugAnonymousLaunchTarget, "selectedText"> & { selection: PlDebugEditorInput["selection"]; tabId?: string }): Promise<boolean> {
+  const tab = target.tabId ? useQueryStore().tabs.find((candidate) => candidate.id === target.tabId) : undefined;
+  if (target.tabId && (!tab || tab.connectionId !== target.connectionId || tab.database !== target.database)) {
+    useToast().toast(i18n.global.t("plDebug.launch.editorContextChanged"), 5000);
+    return false;
+  }
+  const resolved = resolvePlDebugEditorTarget({ documentText: target.documentText, selection: target.selection, schema: target.schema, objectSource: tab?.objectSource });
+  if (!resolved.ok) {
+    useToast().toast(i18n.global.t(resolved.reason === "empty" ? "plDebug.launch.anonymousEmpty" : resolved.reason === "context" ? "plDebug.launch.editorContextChanged" : "plDebug.launch.editorDeclaration"), 5000);
+    return false;
+  }
+  return launchPlDebug({ connectionId: target.connectionId, database: target.database, databaseType: target.databaseType, ...resolved.target, sourceTabId: resolved.target.objectType === "ANONYMOUS" ? undefined : tab?.objectSource ? tab.id : undefined });
 }

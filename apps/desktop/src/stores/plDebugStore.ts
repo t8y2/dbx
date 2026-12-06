@@ -2,11 +2,28 @@ import { defineStore } from "pinia";
 import { computed, onScopeDispose, ref } from "vue";
 import * as backend from "@/lib/backend/api";
 import { formatError, normalizeBackendError } from "@/lib/backend/errorUtils";
-import type { PlDebugAction, PlDebugBootstrap, PlDebugCompileIntent, PlDebugCompileReceipt, PlDebugCompileRef, PlDebugInspectRequest, PlDebugReadRequest, PlDebugReceipt, PlDebugSessionRef, PlDebugSnapshot, PlDebugStartIntent, PlDebugValueContext, PlDebugVariable } from "@/lib/debug/plDebugProtocol";
+import type {
+  PlDebugAction,
+  PlDebugBootstrap,
+  PlDebugCompileIntent,
+  PlDebugCompileReceipt,
+  PlDebugCompileRef,
+  PlDebugInspectRequest,
+  PlDebugReadRequest,
+  PlDebugReceipt,
+  PlDebugSessionRef,
+  PlDebugSnapshot,
+  PlDebugStartIntent,
+  PlDebugTargetSignature,
+  PlDebugValueContext,
+  PlDebugVariable,
+} from "@/lib/debug/plDebugProtocol";
 import { executeWithProductionContextGuard } from "@/lib/database/productionExecutionGuard";
 import { productionContextForDatabase } from "@/lib/database/productionSafety";
+import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { uuid } from "@/lib/common/utils";
+import type { PlDebugLaunchTarget } from "@/components/debug/plDebugLaunch";
 import {
   plDebugDeleteBreakpoints,
   plDebugSetBreakpointEnabled,
@@ -180,6 +197,11 @@ export const usePlDebugStore = defineStore("plDebug", () => {
   const connectionId = ref<string | null>(null);
   const database = ref<string | null>(null);
   const target = ref<PlDebugSessionTarget | null>(null);
+  const workspaceTarget = ref<PlDebugLaunchTarget | null>(null);
+  const workspaceIntentRevision = ref(0);
+  const workspaceInitialSource = ref<string | undefined>();
+  const workspaceSourceDirty = computed(() => workspaceTarget.value?.objectType === "ANONYMOUS" && workspaceTarget.value.source !== workspaceInitialSource.value);
+  const workspaceParameters = ref<{ selected: string; drafts: Record<string, PlDebugParam[]> }>({ selected: "", drafts: {} });
   const probe = ref<PlDebugProbeResult | null>(null);
   let preparedProbe: { connectionId: string; database: string; result: PlDebugProbeResult } | null = null;
   let ruleEventContext = "";
@@ -213,6 +235,33 @@ export const usePlDebugStore = defineStore("plDebug", () => {
       current.executionOutcome !== "unknown"
     );
   });
+  const workspaceProtected = computed(
+    () =>
+      busy.value ||
+      recoveryRequired.value ||
+      recoveryProjectionRequired.value ||
+      !!pendingClose.value ||
+      closeBusy.value ||
+      compilationBusy.value ||
+      compilationUnresolved.value ||
+      Object.keys(pendingOperations.value).length > 0 ||
+      (!!sessionRef.value && (publicSnapshot.value?.releaseState !== "released" || publicSnapshot.value.runtimeExited !== true || publicSnapshot.value.executionOutcome === "unknown")),
+  );
+
+  function prepareWorkspace(next: PlDebugLaunchTarget): boolean {
+    if (workspaceTarget.value && JSON.stringify(workspaceTarget.value) === JSON.stringify(next)) return true;
+    workspaceIntentRevision.value += 1;
+    if (workspaceProtected.value && (workspaceTarget.value || sessionRef.value || pendingStart.value || pendingClose.value || recoveryRequired.value)) return false;
+    if (sessionRef.value) reset();
+    workspaceTarget.value = { ...next };
+    workspaceInitialSource.value = next.source;
+    workspaceParameters.value = { selected: "", drafts: {} };
+    return true;
+  }
+
+  function workspaceSignatureKey(signature: PlDebugTargetSignature): string {
+    return JSON.stringify([signature.schema, signature.packageName, signature.objectName, signature.objectId, signature.subprogramId, signature.objectType, signature.arguments]);
+  }
   const terminated = ref(false);
   const status = ref<PlDebugStatus | null>(null);
   /**
@@ -329,6 +378,33 @@ export const usePlDebugStore = defineStore("plDebug", () => {
       packageName: typeof next.target.packageName === "string" ? next.target.packageName : null,
       source: typeof next.target.source === "string" ? next.target.source : null,
     };
+    const currentWorkspace = workspaceTarget.value;
+    const recoveredTarget = target.value;
+    if (
+      !currentWorkspace ||
+      currentWorkspace.connectionId !== next.connectionId ||
+      currentWorkspace.database !== next.database ||
+      currentWorkspace.objectType !== recoveredTarget.objectType ||
+      currentWorkspace.objectName !== (recoveredTarget.objectName ?? "") ||
+      (currentWorkspace.packageName ?? null) !== recoveredTarget.packageName ||
+      (currentWorkspace.schema != null && currentWorkspace.schema !== recoveredTarget.schema)
+    ) {
+      workspaceTarget.value = {
+        connectionId: next.connectionId,
+        database: next.database,
+        databaseType: effectiveDatabaseTypeForConnection(useConnectionStore().connections.find((connection) => connection.id === next.connectionId)),
+        schema: recoveredTarget.schema ?? undefined,
+        objectType: recoveredTarget.objectType,
+        objectName: recoveredTarget.objectName ?? "",
+        packageName: recoveredTarget.packageName ?? undefined,
+        source: recoveredTarget.source ?? undefined,
+      };
+      workspaceInitialSource.value = workspaceTarget.value.source;
+      const original = next.target as unknown as PlDebugStartRequest;
+      const signature = original.targetSignature;
+      const key = signature ? workspaceSignatureKey(signature) : "";
+      workspaceParameters.value = { selected: key, drafts: key && Array.isArray(original.params) ? { [key]: original.params } : {} };
+    }
     status.value = { ...next, frames: nextFrames, debugId: next.sessionId, terminated: next.executionStopped === true, line: next.line == null ? null : String(next.line), program: typeof next.program === "string" ? next.program : null };
     if (retainedFrames !== undefined) status.value.frames = retainedFrames;
     if (retainedFrameMapping !== undefined && next.frameMappingState === undefined) status.value.frameMappingState = retainedFrameMapping;
@@ -1872,6 +1948,14 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     }
   }
 
+  async function readResultPage(reference: PlDebugSessionRef, generation: number, request: { generation: string; resultId: string; offset: number; limit: number }) {
+    const isCurrent = () => sameDebugReference(sessionRef.value, reference) && publicSnapshot.value?.generation === generation && publicSnapshot.value.executionStopped === true;
+    if (!isCurrent()) throw new Error("The debug result owner is no longer current");
+    const page = await backend.plDebugRead({ ...reference, generation, kind: "result_page", params: request });
+    if (!isCurrent()) throw new Error("The debug result owner changed while reading the page");
+    return page;
+  }
+
   function reset() {
     if (
       recoveryProjectionRequired.value ||
@@ -1895,6 +1979,10 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     connectionId.value = null;
     database.value = null;
     target.value = null;
+    workspaceTarget.value = null;
+    workspaceInitialSource.value = undefined;
+    workspaceIntentRevision.value += 1;
+    workspaceParameters.value = { selected: "", drafts: {} };
     terminated.value = false;
     status.value = null;
     breakpoints.value = [];
@@ -1926,6 +2014,14 @@ export const usePlDebugStore = defineStore("plDebug", () => {
   return {
     clientSessionId,
     sessionRef,
+    readResultPage,
+    workspaceTarget,
+    workspaceIntentRevision,
+    workspaceSourceDirty,
+    workspaceProtected,
+    workspaceParameters,
+    workspaceSignatureKey,
+    prepareWorkspace,
     publicSnapshot,
     pendingStart,
     pendingClose,

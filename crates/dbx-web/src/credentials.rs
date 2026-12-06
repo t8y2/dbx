@@ -498,6 +498,7 @@ mod tests {
         self, ConnectRequest, McpAddConnectionRequest, McpDuplicateConnectionRequest, SaveConnectionsRequest,
     };
     use axum::{extract::State, http::HeaderMap, Json};
+    use dbx_core::models::connection::ConnectionSaveOptions;
     use std::sync::Arc;
 
     fn config() -> ConnectionConfig {
@@ -634,6 +635,7 @@ mod tests {
             Json(SaveConnectionsRequest {
                 configs: listed.iter().map(|response| response.config.clone()).collect(),
                 removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
             }),
         )
         .await
@@ -646,6 +648,7 @@ mod tests {
             Json(SaveConnectionsRequest {
                 configs: listed.iter().map(|response| response.config.clone()).collect(),
                 removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
             }),
         )
         .await
@@ -665,6 +668,7 @@ mod tests {
             Json(SaveConnectionsRequest {
                 configs: listed.into_iter().map(|response| response.config).collect(),
                 removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
             }),
         )
         .await
@@ -703,7 +707,11 @@ mod tests {
         let _ = connection::save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: vec![rename], removed_ids: Vec::new() }),
+            Json(SaveConnectionsRequest {
+                configs: vec![rename],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await
         .unwrap();
@@ -741,7 +749,11 @@ mod tests {
         let _ = connection::save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: vec![changed_url], removed_ids: Vec::new() }),
+            Json(SaveConnectionsRequest {
+                configs: vec![changed_url],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await
         .unwrap();
@@ -766,7 +778,11 @@ mod tests {
         let _ = connection::save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: vec![cleared_url], removed_ids: Vec::new() }),
+            Json(SaveConnectionsRequest {
+                configs: vec![cleared_url],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await
         .unwrap();

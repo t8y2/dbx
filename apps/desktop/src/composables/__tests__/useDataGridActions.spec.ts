@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   buildTableSelectSql: vi.fn(),
   buildSortedQuerySql: vi.fn(),
   executeTabSql: vi.fn(),
+  needsManualCursorRefresh: vi.fn(),
   sortTabResultLocally: vi.fn(),
   getConfig: vi.fn(),
   setExecuting: vi.fn(),
@@ -60,6 +61,7 @@ vi.mock("@/stores/connectionStore", () => ({
 vi.mock("@/stores/queryStore", () => ({
   useQueryStore: () => ({
     executeTabSql: mocks.executeTabSql,
+    needsManualCursorRefresh: mocks.needsManualCursorRefresh,
     sortTabResultLocally: mocks.sortTabResultLocally,
     activeResultExecutionTarget: mocks.activeResultExecutionTarget,
     setExecuting: mocks.setExecuting,
@@ -143,6 +145,7 @@ describe("useDataGridActions", () => {
     resetRowIdLocatorStateForTests();
     vi.clearAllMocks();
     mocks.executeTabSql.mockReset();
+    mocks.needsManualCursorRefresh.mockReset().mockReturnValue(false);
     mocks.deleteSchemaCachePrefix.mockReset().mockResolvedValue(undefined);
     mocks.tabs.length = 0;
     mocks.tableOpenPageSize = 100;
@@ -167,8 +170,9 @@ describe("useDataGridActions", () => {
       txnSessionId: "manual-txn",
       resultPageLimit: 2,
       resultPageOffset: 0,
-      result: { columns: ["id"], rows: [[1], [2]], affected_rows: 0, execution_time_ms: 1, session_id: "manual-cursor", has_more: true, manual_transaction_session_id: "manual-txn", manualCursorRequiresRefresh: true },
+      result: { columns: ["id"], rows: [[1], [2]], affected_rows: 0, execution_time_ms: 1, session_id: "manual-cursor", has_more: true, manual_transaction_session_id: "manual-txn" },
     });
+    mocks.needsManualCursorRefresh.mockReturnValue(true);
     mocks.tabs.push(tab);
     const actions = useDataGridActions(computed(() => tab));
 

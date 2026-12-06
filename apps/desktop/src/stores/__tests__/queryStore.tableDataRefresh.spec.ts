@@ -1,5 +1,5 @@
 import { createPinia, setActivePinia } from "pinia";
-import { effectScope, nextTick } from "vue";
+import { computed, effectScope, nextTick } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDataGridStructuredFilterStates, loadDataGridStructuredFilterState, saveDataGridStructuredFilterState } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSortBuilderMemoryCache, useDataGridSortBuilder } from "@/composables/useDataGridSortBuilder";
@@ -24,6 +24,13 @@ const mocks = vi.hoisted(() => ({
   prepareQueryPaginationExecutionPlan: vi.fn(),
   metadataGeneration: 0,
 }));
+
+vi.mock("vue-i18n", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("vue-i18n")>()),
+  useI18n: () => ({ t: (key: string) => key }),
+}));
+
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
 
 vi.mock("@/lib/backend/api", () => ({
   analyzeEditableQueryEditability: mocks.analyzeEditableQueryEditability,
@@ -726,8 +733,7 @@ describe("queryStore table data refresh", () => {
     expect(tab.result).toBe(selected);
     expect(tab.result?.rows).toEqual([[101], [102]]);
     expect(tab.result?.execution_error).toBeUndefined();
-    expect(tab.result?.manualCursorRequiresRefresh).toBeUndefined();
-    expect(first?.manualCursorRequiresRefresh).toBe(waitingOn === "connect" ? undefined : true);
+    expect(store.needsManualCursorRefresh(tab)).toBe(false);
     if (separateRuns) expect(tab.activeResultRunId).toBe(nextRunId);
     else {
       expect(tab.results?.[0]).toBe(first);
@@ -740,6 +746,7 @@ describe("queryStore table data refresh", () => {
 
     store.setActiveResultIndex(id, 0);
     expect(tab.result).toBe(first);
+    expect(store.needsManualCursorRefresh(tab)).toBe(waitingOn !== "connect");
     if (waitingOn === "connect") {
       expect(await store.executeTabSql(id, sql, pagination)).toBe(true);
       expect(tab.result?.rows).toEqual([[1], [2], [3], [4]]);
@@ -757,7 +764,113 @@ describe("queryStore table data refresh", () => {
     mocks.executeInManualTransaction.mockResolvedValueOnce([page([11, 12], "refreshed-cursor")]);
     expect(await store.executeTabSql(id, sql, { pagination: { limit: 2, offset: 0 } })).toBe(true);
     expect(tab.result?.rows).toEqual([[11], [12]]);
-    expect(tab.result?.manualCursorRequiresRefresh).toBeUndefined();
+    expect(store.needsManualCursorRefresh(tab)).toBe(false);
+  });
+
+  it.each([true, false])("blocks a discarded Oracle page after default run eviction (reply before eviction: %s)", async (replyBeforeEviction) => {
+    const cache = new Map<string, string>();
+    const waitingForWrite = Promise.withResolvers<void>();
+    const allowWrite = Promise.withResolvers<void>();
+    let pausedCacheKey: string | undefined;
+    vi.stubEnv("VITE_DBX_RESULT_CACHE_BACKEND", "http");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string, options?: RequestInit) => {
+        const url = new URL(input, "http://dbx.test");
+        if (url.pathname !== "/api/tab-runtime-cache") return new Response(null, { status: 404 });
+        if (options?.method === "POST") {
+          const { key, payloadBase64 } = JSON.parse(String(options.body)) as { key: string; payloadBase64: string };
+          if (key === pausedCacheKey) {
+            waitingForWrite.resolve();
+            await allowWrite.promise;
+          }
+          cache.set(key, payloadBase64);
+          return new Response(null, { status: 200 });
+        }
+        return Response.json({ payloadBase64: cache.get(url.searchParams.get("key") ?? "") });
+      }),
+    );
+    try {
+      const connectionId = "oracle-cached-cursor";
+      const sql = "SELECT id FROM users";
+      const page = (ids: number[], cursor: string) => ({ columns: ["id"], rows: ids.map((id) => [id]), affected_rows: 0, execution_time_ms: 1, session_id: cursor, has_more: true });
+      mocks.getConnectionConfig.mockReturnValue({ id: connectionId, db_type: "oracle", database: "app" });
+      mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async ({ pagination }) => ({
+        sqlToExecute: sql,
+        pageLimit: pagination.limit,
+        pageOffset: pagination.offset,
+        useAgentResultSession: true,
+      }));
+      const reply = Promise.withResolvers<ReturnType<typeof page>[]>();
+      mocks.executeInManualTransaction
+        .mockResolvedValueOnce([page([101, 102], "cursor-b")])
+        .mockResolvedValueOnce([page([1, 2], "cursor-a")])
+        .mockReturnValueOnce(reply.promise)
+        .mockResolvedValueOnce([page([11, 12], "fresh-cursor")]);
+      const { useQueryStore } = await import("@/stores/queryStore");
+      const store = useQueryStore();
+      const id = store.createTab(connectionId, "app", "users", "query");
+      const tab = store.tabs.find((candidate) => candidate.id === id)!;
+      const { useDataGridActions } = await import("@/composables/useDataGridActions");
+      const actions = useDataGridActions(computed(() => tab));
+      tab.autoCommit = false;
+      tab.txnSessionId = "shared-txn";
+      const initial = { pagination: { limit: 2, offset: 0 }, openInNewResultTab: true };
+      await store.executeTabSql(id, sql, initial);
+      const runB = tab.activeResultRunId!;
+      await store.executeTabSql(id, sql, initial);
+      const runA = tab.activeResultRunId!;
+      const originalResult = tab.result;
+      const cachedRunA = () => tab.resultRuns?.find((run) => run.id === runA);
+      const pagination = { pagination: { limit: 2, offset: 2, sessionId: "cursor-a" }, appendResult: { maxRows: 100 }, refreshActiveResultRun: true };
+      const pending = store.executeTabSql(id, sql, pagination);
+      await vi.waitFor(() => expect(mocks.executeInManualTransaction).toHaveBeenCalledTimes(3));
+      if (replyBeforeEviction) pausedCacheKey = cachedRunA()?.resultCacheKey;
+      expect(await store.setActiveResultRun(id, runB)).toBe(true);
+      let selectedResult = tab.result;
+      expect(store.needsManualCursorRefresh(tab)).toBe(false);
+      if (replyBeforeEviction) {
+        expect(pausedCacheKey).toBeDefined();
+        await waitingForWrite.promise;
+        expect(cachedRunA()?.result).toBe(originalResult);
+      } else {
+        await vi.waitFor(() => expect(cachedRunA()?.resultCacheState).toBe("disk"));
+        expect(await store.setActiveResultRun(id, runA)).toBe(true);
+        expect(tab.result).not.toBe(originalResult);
+        expect(tab.result?.rows).toEqual([[1], [2]]);
+        await actions.onPaginate(id, 2, 2, undefined, undefined, true);
+        expect(mocks.executeInManualTransaction).toHaveBeenCalledTimes(3);
+        expect(await store.setActiveResultRun(id, runB)).toBe(true);
+        selectedResult = tab.result;
+      }
+      reply.resolve([page([3, 4], "cursor-a")]);
+      expect(await pending).toBe(false);
+      expect(tab.result).toBe(selectedResult);
+      expect(tab.result?.rows).toEqual([[101], [102]]);
+      allowWrite.resolve();
+      await vi.waitFor(() => expect(cachedRunA()?.resultCacheState).toBe("disk"));
+      expect(await store.setActiveResultRun(id, runA)).toBe(true);
+      expect(tab.result).not.toBe(originalResult);
+      expect(tab.result?.rows).toEqual([[1], [2]]);
+      expect(tab.result?.session_id).toBeUndefined();
+      expect(tab.result?.manual_transaction_session_id).toBeUndefined();
+      expect(tab.result?.sourceExecutionId).toBe(originalResult?.sourceExecutionId);
+      expect(store.needsManualCursorRefresh(tab)).toBe(true);
+
+      mocks.ensureConnected.mockClear();
+      expect.soft(await store.executeTabSql(id, sql, pagination)).toBe(false);
+      await actions.onPaginate(id, 2, 2, undefined, undefined, true);
+      await actions.onReloadData(id, sql, undefined, undefined, undefined, undefined, undefined, "auto-refresh");
+      expect(mocks.ensureConnected).not.toHaveBeenCalled();
+      expect(mocks.executeInManualTransaction).toHaveBeenCalledTimes(3);
+      expect(tab.result?.rows).toEqual([[1], [2]]);
+      await actions.onReloadData(id, sql, undefined, undefined, undefined, undefined, undefined, "refresh");
+      expect(tab.result?.rows).toEqual([[11], [12]]);
+      expect(store.needsManualCursorRefresh(tab)).toBe(false);
+    } finally {
+      allowWrite.resolve();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("continues and restarts Cassandra table cursors without duplicating page one", async () => {

@@ -1948,8 +1948,6 @@ export interface QueryResult {
   session_id?: string | null;
   /** Frontend-only owner of a manual transaction's result cursor, including retained runs. */
   manual_transaction_session_id?: string;
-  /** A manual cursor may have advanced without publishing its next page. */
-  manualCursorRequiresRefresh?: true;
   has_more?: boolean;
   /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
   page_has_more?: boolean;

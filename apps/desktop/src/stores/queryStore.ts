@@ -10120,6 +10120,19 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
+  const manualCursorPages = new WeakMap<QueryTab, Map<string, { discarded: boolean }>>();
+
+  function manualCursorPageKey(tab: QueryTab): string | undefined {
+    const sourceExecutionId = tab.result?.sourceExecutionId ?? tab.resultViewGeneration;
+    if (!tab.result || !sourceExecutionId) return undefined;
+    return JSON.stringify([tab.activeResultRunId, tab.activeResultIndex ?? 0, sourceExecutionId]);
+  }
+
+  function needsManualCursorRefresh(tab: QueryTab): boolean {
+    const key = manualCursorPageKey(tab);
+    return key !== undefined && manualCursorPages.get(tab)?.has(key) === true;
+  }
+
   async function executeTabSql(
     id: string,
     sql: string,
@@ -10168,8 +10181,9 @@ export const useQueryStore = defineStore("query", () => {
     if (!tab || !sql.trim()) return;
     const requestedCursorId = options?.pagination?.sessionId;
     const displayedResult = tab.result;
-    if (displayedResult?.manualCursorRequiresRefresh && (options?.appendResult || requestedCursorId || (options?.pagination?.offset ?? 0) > 0)) return false;
+    if ((options?.appendResult || requestedCursorId || (options?.pagination?.offset ?? 0) > 0) && needsManualCursorRefresh(tab)) return false;
     const cursorTransactionId = requestedCursorId && requestedCursorId === displayedResult?.session_id ? displayedResult.manual_transaction_session_id : undefined;
+    const cursorPageKey = cursorTransactionId ? manualCursorPageKey(tab) : undefined;
     const cursorRunId = tab.activeResultRunId;
     const cursorResultIndex = tab.activeResultIndex;
     // An append can keep displaying the old page after its native transaction ends.
@@ -10400,11 +10414,10 @@ export const useQueryStore = defineStore("query", () => {
     let mysqlTransactionWasOpen = false;
     let ownsDispatchedMysqlClient: (() => boolean) | undefined;
     let dispatchedManualSessionId: string | undefined;
-    let dispatchedManualCursor = false;
+    const cursorPage = { discarded: false };
+    let dispatchedCursorPages: Map<string, { discarded: boolean }> | undefined;
     const invalidateDiscardedManualCursor = () => {
-      if (dispatchedManualCursor && displayedResult && (!displayedResult.session_id || displayedResult.session_id === requestedCursorId)) {
-        displayedResult.manualCursorRequiresRefresh = true;
-      }
+      if (dispatchedCursorPages) cursorPage.discarded = true;
     };
     // Captured for the catch below: a single-statement failure aborts the whole
     // execute-multi command (the core only returns per-statement error results
@@ -11606,7 +11619,13 @@ export const useQueryStore = defineStore("query", () => {
                 ] as const;
                 const reportCompilationErrors = tab.mode === "query" && shouldReportOracleCompilationErrors(effectiveDbType, sqlToExecute);
                 dispatchedManualSessionId = sessionId;
-                if (cursorTransactionId && useAgentResultSession && resultSessionId === requestedCursorId) dispatchedManualCursor = true;
+                if (cursorPageKey && useAgentResultSession && resultSessionId === requestedCursorId) {
+                  // The result can be evicted while the Agent owns this page. Keep
+                  // its disposition outside the replaceable result payload.
+                  dispatchedCursorPages = manualCursorPages.get(tab) ?? new Map();
+                  dispatchedCursorPages.set(cursorPageKey, cursorPage);
+                  manualCursorPages.set(tab, dispatchedCursorPages);
+                }
                 const results = await (effectiveDbType === "sqlserver"
                   ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs)
                   : oracle || deferLobs
@@ -12319,6 +12338,7 @@ export const useQueryStore = defineStore("query", () => {
         }
       }
     } finally {
+      if (cursorPageKey && !cursorPage.discarded && dispatchedCursorPages?.get(cursorPageKey) === cursorPage) dispatchedCursorPages.delete(cursorPageKey);
       if (mysqlOperation && !mysqlOperation.dispatched && pendingMysqlTransactionOperations.get(tab) === mysqlOperation) pendingMysqlTransactionOperations.delete(tab);
       unsubscribeQueryMessages?.();
       if (tableDataNativeSelectionBlockOwner) finishDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
@@ -14437,6 +14457,7 @@ export const useQueryStore = defineStore("query", () => {
     executeCurrentTab,
     executeCurrentSql,
     executeTabSql,
+    needsManualCursorRefresh,
     dismissBatchSqlRecovery,
     resumeBatchSql,
     activeResultExecutionTarget,

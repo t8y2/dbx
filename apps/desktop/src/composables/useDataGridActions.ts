@@ -323,7 +323,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   async function onReloadData(tabId: string | undefined, sql?: string, _searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
-    if (tab.result?.manualCursorRequiresRefresh) {
+    if (queryStore.needsManualCursorRefresh(tab)) {
       if (intent !== "refresh") return;
       offset = 0;
     }
@@ -787,7 +787,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   }
 
   function canReadResultPage(tab: QueryTab): boolean {
-    if (!tab.result?.manualCursorRequiresRefresh) return true;
+    if (!queryStore.needsManualCursorRefresh(tab)) return true;
     toast(t("grid.dataUnavailable"), 5000);
     return false;
   }

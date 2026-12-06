@@ -3686,7 +3686,7 @@ function transportLayerDisplayName(layer: TransportLayerConfig, index: number): 
   return layer.name?.trim() || target || transportLayerDefaultName(layer, index);
 }
 
-const transportPathSegments = computed(() => transportRouteSegments({ transport_layers: transportLayers.value, host: form.value.host }, t, transportLayerDisplayName));
+const transportPathSegments = computed(() => transportRouteSegments({ transport_layers: transportLayers.value, host: formWithCurrentEndpoints.value.host }, t, transportLayerDisplayName));
 
 function defaultDatabaseForProfile() {
   if (form.value.db_type === "redshift") return "dev";
@@ -5053,7 +5053,7 @@ function hasPendingConnectionUrlInput(): boolean {
 }
 
 const generatedConnectionUrl = computed(() => {
-  if (form.value.db_type === "opengauss" || form.value.driver_profile === "opengauss" || hasPendingConnectionUrlInput()) return null;
+  if (hasPendingConnectionUrlInput()) return null;
   const config = formWithCurrentEndpoints.value;
   // Oracle's JDBC form distinguishes a SID from a service name.
   const standardUrl = config.db_type === "oracle" ? null : buildConnectionUrlCopy(config, "url");

@@ -191,6 +191,53 @@ func plDebugTargetRequest() map[string]interface{} {
 	return map[string]interface{}{"agentSessionId": "a", "objectType": "FUNCTION", "packageName": " Pkg.\"\n ", "objectName": " f.x "}
 }
 
+func TestPLDebugLegacyInspectShowsOnlyStableParameterDefaultSource(t *testing.T) {
+	for _, scenario := range []string{"stable", "changed", "unavailable", "no-default"} {
+		t.Run(scenario, func(t *testing.T) {
+			c := plDebugTargetFixture()
+			if scenario != "no-default" {
+				c.arguments[1][1][9], c.arguments[2][1][9] = "Y", "Y"
+			}
+			c.typedObjects = [][]driver.Value{{c.objects[0][0], "PACKAGE", "VALID", nil}}
+			const declaration = "package \" Pkg.\"\"\n \" as function \" f.x \"(X NUMBER DEFAULT 5, Y OUT NUMBER) return NUMBER; end;"
+			c.typedSource = [][]driver.Value{{"PACKAGE", "1", declaration}}
+			reads := 0
+			c.queryHook = func(number int) error {
+				if !strings.Contains(c.queries[number-1], "SELECT TYPE,LINE,TEXT FROM SYS.ALL_SOURCE") {
+					return nil
+				}
+				reads++
+				if scenario == "unavailable" {
+					return errors.New("source read not permitted")
+				}
+				if scenario == "changed" && reads == 2 {
+					c.typedSource = [][]driver.Value{{"PACKAGE", "1", "changed declaration"}}
+				}
+				return nil
+			}
+			r := plDebugOpenTargetFixture(t, c)
+			request := plDebugTargetRequest()
+			delete(request, "agentSessionId")
+			value := plDebugManagerSnapshot(t, plDebugManagerRPC(t, r, "pl_debug_inspect", map[string]interface{}{"agentSessionId": "a", "target": request}))
+			preview := value["targetPreview"].(map[string]interface{})
+			if len(preview["candidates"].([]map[string]interface{})) != 2 || c.base.execs != 0 || len(r.plNativeEntries) != 0 {
+				t.Fatalf("inspection changed the legacy preview or executed a target: %+v", preview)
+			}
+			source, ok := preview["_parameterDefaultSource"].(map[string]interface{})
+			if ok != (scenario == "stable") {
+				t.Fatalf("unexpected declaration source: %+v", source)
+			}
+			if ok && (source["owner"] != c.owner || source["name"] != request["packageName"] || source["targetVersion"].(plDebugNativeTypeVersion).Source[0].text("TEXT") != declaration) {
+				t.Fatalf("declaration identity or source changed: %+v", source)
+			}
+			expectedReads := map[string]int{"stable": 2, "changed": 2, "unavailable": 1, "no-default": 0}
+			if reads != expectedReads[scenario] {
+				t.Fatalf("read declaration %d times", reads)
+			}
+		})
+	}
+}
+
 func TestPLDebugNativeTargetDoesNotSilentlyDropTypedInput(t *testing.T) {
 	c := plDebugTargetFixture()
 	r := plDebugOpenTargetFixture(t, c)

@@ -814,7 +814,7 @@ pub async fn pl_debug_inspect_core(
             let Some(crate::connection::PoolKind::Agent(client)) = state.pool_handle(&pool_key).await else {
                 return Err("PL/SQL debug inspection requires the connection's metadata Agent".into());
             };
-            let result = client
+            let mut result = client
                 .lock()
                 .await
                 .call_method_with_timeout::<Value>(
@@ -823,12 +823,14 @@ pub async fn pl_debug_inspect_core(
                     Some(if prepare_types { QUICK_TIMEOUT + QUICK_TIMEOUT } else { QUICK_TIMEOUT }),
                 )
                 .await?;
+            if let Some(preview) = result.get_mut("targetPreview") {
+                super::parameter_defaults::enrich(preview);
+            }
             let same_pool = matches!(state.pool_handle(&pool_key).await,
                     Some(crate::connection::PoolKind::Agent(current)) if Arc::ptr_eq(&client, &current));
             if !same_pool || !state.connection_lifecycle_is_current(&request.connection_id, &lifecycle) {
                 return Err("The debug inspection expired; inspect the target again".into());
             }
-            let mut result = result;
             let object = result.as_object_mut().ok_or("Invalid debug inspection response")?;
             object.insert("connectionRevision".into(), json!(connection_revision(state.pl_debug.epoch, &lifecycle)));
             Ok(result)

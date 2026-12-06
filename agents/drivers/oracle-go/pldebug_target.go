@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // Signature selection follows the native Java PlDebugTarget adapter: dictionary
@@ -232,7 +233,7 @@ func (r *runtimeServer) nativeTargetMetadata(params map[string]json.RawMessage, 
 	ctx, cancel := context.WithTimeout(context.Background(), plDebugCallTimeout)
 	defer cancel()
 	if !inspection {
-		return plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params))
+		return plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params), false)
 	}
 	result := map[string]interface{}{"capabilities": session.server.plDebugProbeOnConnection(ctx, session.server.plConnection)}
 	if request != nil {
@@ -246,7 +247,7 @@ func (r *runtimeServer) nativeTargetMetadata(params map[string]json.RawMessage, 
 			}
 			return result, nil
 		}
-		preview, err := plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params))
+		preview, err := plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params), true)
 		if err != nil {
 			return nil, err
 		}
@@ -273,10 +274,10 @@ func (s *server) previewNativeTarget(params map[string]json.RawMessage) (interfa
 		return nil, err
 	}
 	defer conn.Close()
-	return plDebugPreviewNativeTarget(ctx, conn, request, usesOCIProfile(s.params))
+	return plDebugPreviewNativeTarget(ctx, conn, request, usesOCIProfile(s.params), false)
 }
 
-func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, oci bool) (interface{}, error) {
+func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, oci, inspect bool) (interface{}, error) {
 	owner, candidates, err := plDebugLoadNativeTargets(ctx, conn, request)
 	if err != nil {
 		return nil, err
@@ -312,7 +313,50 @@ func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plD
 	if len(candidates) == 0 {
 		result["message"] = "The current connection returned no visible matching signature; refresh metadata or check the target"
 	}
+	if inspect && request.MetadataPreparation == "" {
+		if source := plDebugFreezeParameterDefaultSource(ctx, conn, request, candidates); source != nil {
+			result["_parameterDefaultSource"] = source
+		}
+	}
 	return result, nil
+}
+
+func plDebugFreezeParameterDefaultSource(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, candidates []plDebugNativeCandidate) map[string]interface{} {
+	hasDefault := false
+	for _, candidate := range candidates {
+		for _, arg := range candidate.parameters() {
+			if arg.Mode == "IN" && arg.Defaulted != nil && *arg.Defaulted == "Y" {
+				hasDefault = true
+				break
+			}
+		}
+	}
+	if !hasDefault {
+		return nil
+	}
+	candidate := candidates[0]
+	name, kind := candidate.ObjectName, candidate.ObjectType
+	if candidate.PackageName != nil {
+		name, kind = *candidate.PackageName, "PACKAGE"
+	}
+	// The declaration is optional. Keep the legacy preview if it cannot be confirmed promptly.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	loader := plDebugNativeTypeLoader{ctx: ctx, conn: conn}
+	before, err := loader.containerVersion(candidate.Schema, name, kind)
+	if err != nil {
+		return nil
+	}
+	request.Schema = candidate.Schema
+	_, current, err := plDebugLoadNativeTargets(ctx, conn, request)
+	if err != nil || !reflect.DeepEqual(candidates, current) {
+		return nil
+	}
+	after, err := loader.containerVersion(candidate.Schema, name, kind)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		return nil
+	}
+	return map[string]interface{}{"owner": candidate.Schema, "name": name, "kind": kind, "targetVersion": before}
 }
 
 func plDebugLoadNativeTargets(ctx context.Context, conn *sql.Conn, request plDebugNativeStart) (string, []plDebugNativeCandidate, error) {

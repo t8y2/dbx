@@ -2558,7 +2558,7 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
         Connection connection = requireConnected();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("capabilities", PlDebugCapabilities.probe(connection));
-        if (target != null) result.put("targetPreview", unchecked(() -> PlDebugTarget.preview(connection, target)));
+        if (target != null) result.put("targetPreview", unchecked(() -> PlDebugTarget.preview(connection, target, true)));
         return result;
     }
 

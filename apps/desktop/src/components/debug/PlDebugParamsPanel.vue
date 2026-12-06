@@ -10,6 +10,7 @@ import { bindPlDebugSourceDraft, plDebugSourceDraftState } from "./plDebugLaunch
 import type { PlDebugParam, PlDebugStartRequest } from "@/lib/backend/pl-debug-tauri";
 import type { PlDebugArgument, PlDebugInspectResult } from "@/lib/debug/plDebugProtocol";
 import { resolvePlDebugAnonymousBlockText } from "@/lib/debug/plDebugAnonymousBlock";
+import { encodeRoutineParameters } from "@/lib/debug/plDebugParameters";
 import { canonicalPlDebugScalarType, compositeArgumentShape, compositeInputComplete, compositeNode, emptyCompositeValue, type CompositeRoot, type CompositeValue } from "@/lib/debug/plDebugComposite";
 import PlDebugCompositeEditor from "./PlDebugCompositeEditor.vue";
 
@@ -145,28 +146,7 @@ const startRequest = computed<PlDebugStartRequest>(() => ({
     : {
         targetSignature: selected.value?.signature,
         ...(selected.value?.signature.signatureVersion === 2 ? { metadataPreparation: "type_only" as const } : {}),
-        params: editableParams.value.map((param) => {
-          if (param.mode === "OUT" || param.inputState !== "value") {
-            const value = { ...param, value: null };
-            delete value.typedValue;
-            return value;
-          }
-          if (selected.value?.signature.signatureVersion === 2) {
-            if (param.typedValue?.kind === "record" || param.typedValue?.kind === "collection" || param.typedValue?.kind === "object") return { ...param, value: null };
-            if (param.type === "PL/SQL BOOLEAN") return { ...param, value: null, typedValue: { kind: "boolean" as const, value: param.value === "true" } };
-            if (param.type === "DATE") return { ...param, value: null, typedValue: { kind: "date" as const, value: param.value ?? "" } };
-            if (param.type === "TIMESTAMP") return { ...param, value: null, typedValue: { kind: "timestamp" as const, value: param.value ?? "" } };
-            if (param.type === "CLOB") return { ...param, value: null, typedValue: { kind: "clob" as const, value: param.value ?? "" } };
-            if (param.type === "NCLOB") return { ...param, value: null, typedValue: { kind: "nclob" as const, value: param.value ?? "" } };
-            if (param.type === "BINARY_FLOAT") return { ...param, value: null, typedValue: { kind: "binary_float" as const, value: param.value ?? "" } };
-            if (param.type === "BINARY_DOUBLE") return { ...param, value: null, typedValue: { kind: "binary_double" as const, value: param.value ?? "" } };
-            if (param.type === "NCHAR" || param.type === "NVARCHAR2" || param.type === "INTERVAL YEAR TO MONTH" || param.type === "INTERVAL DAY TO SECOND") return { ...param, value: null, typedValue: { kind: "text" as const, value: param.value ?? "" } };
-            if (param.type === "BLOB") return { ...param, value: null, typedValue: { kind: "blob" as const, value: { encoding: "base64" as const, data: param.value ?? "" } } };
-            if (param.type === "RAW") return { ...param, value: null, typedValue: { kind: "raw" as const, value: { encoding: "base64" as const, data: param.value ?? "" } } };
-            if (canonicalPlDebugScalarType(param.type) === "TIMESTAMP WITH TIME ZONE" || canonicalPlDebugScalarType(param.type) === "TIMESTAMP WITH LOCAL TIME ZONE") return { ...param, value: null };
-          }
-          return { ...param };
-        }),
+        params: encodeRoutineParameters(editableParams.value, selected.value?.signature.signatureVersion === 2),
       }),
 }));
 const previewError = computed(() => {
@@ -278,6 +258,7 @@ async function startDebug() {
                   <option v-if="!shapeFor(index)" value="null">SQL NULL</option>
                   <option v-if="selected?.parameters[index]?.defaulted === 'Y'" value="default">{{ t("plDebug.start.defaultValue") }}</option>
                 </select>
+                <code v-if="param.inputState === 'default' && selected?.parameters[index]?.defaultExpression" class="min-w-0 self-center whitespace-pre-wrap break-all font-mono text-sm">{{ selected.parameters[index]?.defaultExpression }}</code>
                 <div v-if="param.inputState === 'value' && shapeFor(index) && selected && (param.typedValue?.kind === 'record' || param.typedValue?.kind === 'collection' || param.typedValue?.kind === 'object')" class="min-w-0 basis-full space-y-2 py-1">
                   <PlDebugCompositeEditor :model-value="param.typedValue" :signature="selected.signature" :shape="shapeFor(index)!" :label="param.name" :disabled="starting" @update:model-value="updateCompositeParam(param, $event)" />
                   <p v-if="!compositeComplete(param, index)" role="alert" class="text-sm text-destructive">{{ t("plDebug.start.compositeInvalid") }}</p>

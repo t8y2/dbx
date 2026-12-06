@@ -57,10 +57,9 @@ fn source_identity(signature: &Value) -> (&str, &str, &str) {
     }
 }
 
-fn frozen_declaration(signature: &Value) -> Result<String, &'static str> {
+fn frozen_declaration(signature: &Value, version: &Value) -> Result<String, &'static str> {
     let (owner, name, kind) = source_identity(signature);
-    let version = &signature["targetVersion"];
-    if signature["signatureVersion"].as_u64() != Some(2) || owner.is_empty() || name.is_empty() {
+    if owner.is_empty() || name.is_empty() {
         return Err("Routine declaration source is unavailable");
     }
     if version
@@ -116,14 +115,19 @@ pub(super) fn enrich(preview: &mut Value) {
         }
         let signature = &candidate["signature"];
         let (owner, name, kind) = source_identity(signature);
-        let source = if signature.get("targetVersion").is_some() {
-            frozen_declaration(signature)
+        let source = if let Some(version) = signature.get("targetVersion") {
+            if signature["signatureVersion"].as_u64() == Some(2) {
+                frozen_declaration(signature, version)
+            } else {
+                Err("Routine declaration source is unavailable")
+            }
         } else if payload_identity == Some((owner, name, kind)) && !owner.is_empty() && !name.is_empty() {
-            payload
-                .as_ref()
-                .and_then(|payload| payload["source"].as_str())
-                .map(str::to_owned)
-                .ok_or("Routine declaration source is unavailable")
+            let payload = payload.as_ref().expect("matching declaration payload");
+            if let Some(version) = payload.get("targetVersion") {
+                frozen_declaration(signature, version)
+            } else {
+                payload["source"].as_str().map(str::to_owned).ok_or("Routine declaration source is unavailable")
+            }
         } else {
             Err("Routine declaration source is unavailable")
         };
@@ -232,6 +236,26 @@ mod tests {
         invalid["candidates"][0]["signature"]["targetVersion"]["source"][1]["LINE"] = json!("3");
         enrich(&mut invalid);
         assert!(invalid["candidates"][0]["parameters"][0]["defaultExpression"].is_null());
+    }
+
+    #[test]
+    fn legacy_debug_default_requires_the_frozen_objects_exact_identity() {
+        for id in ["1", "replaced"] {
+            let mut value = preview(Some("PACKAGE p AS PROCEDURE x(a NUMBER DEFAULT 999); END;"), "NUMBER");
+            value["candidates"][0]["signature"]["objectId"] = json!("1");
+            value["_parameterDefaultSource"]["targetVersion"] = json!({
+                "reference": {"owner":"S","name":"P"},
+                "objects": [{"OBJECT_TYPE":"PACKAGE","OBJECT_ID":id,"STATUS":"VALID"}],
+                "source": [{"TYPE":"PACKAGE","LINE":"1","TEXT":"PACKAGE p AS PROCEDURE x(a NUMBER DEFAULT 5); END;"}]
+            });
+            let signature = value["candidates"][0]["signature"].clone();
+            enrich(&mut value);
+            let expected = if id == "1" { Some("5") } else { None };
+            assert_eq!(value["candidates"][0]["parameters"][0]["defaultExpression"].as_str(), expected);
+            assert_eq!(value["candidates"][0]["signature"], signature);
+            assert_eq!(value["candidates"][0]["parameterTransport"], "implemented");
+            assert!(value.get("_parameterDefaultSource").is_none());
+        }
     }
 
     #[test]

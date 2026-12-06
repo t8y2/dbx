@@ -860,13 +860,19 @@ describe("public debugger preparation workspace", () => {
   });
 
   it("keeps exact signature, native parameter names and decimal text through explicit confirmation", async () => {
+    const prepared = candidate();
+    const expression = "APP.DEFAULT_SETTINGS.CURRENT_NAME()";
+    prepared.parameters = prepared.parameters.map((param) => (param.name === "T" ? { ...param, defaultExpression: expression } : param));
+    inspection.targetPreview!.candidates = [prepared];
     await openNamed();
+    expect(document.querySelector("code")?.textContent).toBe(expression);
     expect(calls.find((call) => call.path === "inspect")?.body).toMatchObject({ connectionId: "conn", database: "APP", target: { schema: target.schema, objectName: target.objectName, packageName: target.packageName, objectType: "PROCEDURE" } });
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
     input("N", "9007199254740993.123456789");
     await nextTick();
     button("Start debugging").click();
     await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(JSON.stringify(calls.find((call) => call.path === "start")?.body)).not.toContain(expression);
     expect(calls.find((call) => call.path === "start")?.body).toMatchObject({
       expectedConnectionRevision: "epoch:5",
       riskAccepted: true,
@@ -882,7 +888,11 @@ describe("public debugger preparation workspace", () => {
   });
 
   it("requires an overload choice and preserves independent drafts when switching", async () => {
-    inspection.targetPreview!.candidates.push(candidate(8));
+    const first = candidate();
+    const second = candidate(8);
+    first.parameters = first.parameters.map((param) => (param.name === "T" ? { ...param, defaultExpression: "'for the first overload'" } : param));
+    second.parameters = second.parameters.map((param) => (param.name === "T" ? { ...param, defaultExpression: "'for the second overload'" } : param));
+    inspection.targetPreview!.candidates = [first, second];
     await launchPlDebug(target);
     await vi.waitFor(() => expect(document.querySelector('select[aria-label="Routine signature"]')?.children).toHaveLength(3));
     expect(document.querySelector('input[aria-label="N"]')).toBeNull();
@@ -893,12 +903,18 @@ describe("public debugger preparation workspace", () => {
       await nextTick();
     };
     await choose("0");
+    expect(document.querySelector("code")?.textContent).toBe("'for the first overload'");
     input("N", "42");
     await nextTick();
     await choose("1");
+    expect(document.querySelector("code")?.textContent).toBe("'for the second overload'");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("");
     await choose("0");
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("42");
+    inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [candidate(), second] } };
+    button("Refresh preview").click();
+    await vi.waitFor(() => expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')?.value).toBe("42"));
+    expect(document.querySelector("code")).toBeNull();
     expect(calls.some((call) => call.path === "start")).toBe(false);
   });
 

@@ -710,6 +710,10 @@ final class PlDebugTarget {
     }
 
     static Map<String, Object> preview(Connection connection, PlDebugStartRequest request) throws SQLException {
+        return preview(connection, request, false);
+    }
+
+    static Map<String, Object> preview(Connection connection, PlDebugStartRequest request, boolean inspect) throws SQLException {
         String owner = owner(connection, request.getSchema());
         List<Candidate> candidates = load(connection, owner, request);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -717,6 +721,21 @@ final class PlDebugTarget {
         result.put("state", candidates.isEmpty() ? "not_visible" : "available");
         result.put("candidates", candidates.stream().map(Candidate::preview).toList());
         if (candidates.isEmpty()) result.put("message", "The current connection returned no visible matching signature; refresh metadata or check the target");
+        if (inspect && candidates.stream().flatMap(candidate -> candidate.parameters().stream())
+                .anyMatch(argument -> "IN".equals(argument.mode()) && "Y".equals(argument.defaulted()))) {
+            Candidate candidate = candidates.getFirst();
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            try {
+                Map<String, Object> before = targetVersion(connection, candidate, deadline);
+                if (candidates.equals(load(connection, owner, request, deadline)) && before.equals(targetVersion(connection, candidate, deadline))) {
+                    String name = candidate.packageName() == null ? candidate.name() : candidate.packageName();
+                    String kind = candidate.packageName() == null ? candidate.objectType() : "PACKAGE";
+                    result.put("_parameterDefaultSource", Map.of("owner", owner, "name", name, "kind", kind, "targetVersion", before));
+                }
+            } catch (SQLException unavailable) {
+                // The legacy preview remains valid when the declaration cannot be verified for display.
+            }
+        }
         return result;
     }
 

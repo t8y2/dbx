@@ -391,7 +391,16 @@ fn submit_metadata_before(
         let guard = task_guard;
         let owner = &guard.0;
         let Some(app) = weak.upgrade() else { return };
-        let result = with_credential_owner(owner.credential_owner.clone(), run_inspection(&app, owner)).await;
+        let result = with_credential_owner(owner.credential_owner.clone(), run_inspection(&app, owner)).await.map(
+            |mut result| {
+                if owner.compilation.is_none() {
+                    if let Some(preview) = result.get_mut("targetPreview") {
+                        super::super::parameter_defaults::enrich(preview);
+                    }
+                }
+                result
+            },
+        );
         {
             let mut registry = app.pl_debug.lock();
             let mut data = owner.lock();

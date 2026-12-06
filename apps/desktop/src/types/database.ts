@@ -2012,6 +2012,8 @@ export interface BatchSqlExecution {
   total: number;
   startedAt: number;
   executionTarget?: MultiDbExecutionTarget;
+  /** Script runs carry the client deadline opt-out so a batch retry keeps it. */
+  timeoutSecsOverride?: number;
   finishedAt?: number;
   recoveryDismissed?: boolean;
   items: BatchStatementExecutionItem[];

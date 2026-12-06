@@ -202,6 +202,7 @@ describe("EditorGroup mount contract", () => {
       captureExecutionSnapshot: vi.fn(),
       toolbarExecute: vi.fn(),
       toolbarExecuteAll: vi.fn(),
+      toolbarExecuteScript: vi.fn(),
       toolbarExecuteInNewResultTab: vi.fn(),
       cancelExecution: vi.fn(),
       explain: vi.fn(),
@@ -239,6 +240,7 @@ describe("EditorGroup mount contract", () => {
     (toolbar as any).__vueParentComponent.emit("executePointerDown");
     (toolbar as any).__vueParentComponent.emit("toolbarExecute", "pointer");
     (toolbar as any).__vueParentComponent.emit("toolbarExecuteAll", "pointer");
+    (toolbar as any).__vueParentComponent.emit("toolbarExecuteScript", "pointer");
     (toolbar as any).__vueParentComponent.emit("toolbarExecuteInNewResultTab", "pointer");
     (toolbar as any).__vueParentComponent.emit("cancel");
     (toolbar as any).__vueParentComponent.emit("explain");
@@ -250,6 +252,7 @@ describe("EditorGroup mount contract", () => {
     expect(actions.captureExecutionSnapshot).toHaveBeenCalledWith(queryId);
     expect(actions.toolbarExecute).toHaveBeenCalledWith("pointer", queryId);
     expect(actions.toolbarExecuteAll).toHaveBeenCalledWith("pointer", queryId);
+    expect(actions.toolbarExecuteScript).toHaveBeenCalledWith("pointer", queryId);
     expect(actions.toolbarExecuteInNewResultTab).toHaveBeenCalledWith("pointer", queryId);
     expect(actions.cancelExecution).toHaveBeenCalledWith(queryId);
     expect(actions.explain).toHaveBeenCalledWith(queryId);

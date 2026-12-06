@@ -153,6 +153,7 @@ import {
   MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
 } from "@/stores/settingsStore";
 import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatementButtonDom, loadEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
+import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
 import { orderAiConfigsForDisplay } from "@/lib/ai/aiConfigOrdering";
 import { isAiConnectionTestConfigCurrent } from "@/lib/ai/aiConnectionTest";
 import { aiTestErrorPresentationOf } from "@/lib/ai/aiErrorPresentation";
@@ -789,6 +790,7 @@ function createEmptyTableColumnTemplateRow(): TableColumnTemplateGridRow {
 // Local edit state
 const editFontFamily = ref(settingsStore.editorSettings.fontFamily);
 const editFontSize = ref(settingsStore.editorSettings.fontSize);
+const editSqlLineHeight = ref(settingsStore.editorSettings.sqlLineHeight);
 const editAiFontFamily = ref(settingsStore.editorSettings.aiFontFamily);
 const editAiFontSize = ref<number | string>(settingsStore.editorSettings.aiFontSize);
 const aiTypographySaving = ref(false);
@@ -951,6 +953,7 @@ const editDataGridCrosshairRowBg = ref(settingsStore.editorSettings.dataGridCros
 const editDataGridCrosshairColBg = ref(settingsStore.editorSettings.dataGridCrosshairColBg);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
+const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
 const editPageSize = ref(settingsStore.editorSettings.pageSize);
 const editTableOpenPageSize = ref(settingsStore.editorSettings.tableOpenPageSize);
 const editTableOpenSortMode = ref(settingsStore.editorSettings.tableOpenSortMode);
@@ -1389,6 +1392,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
   return {
     fontFamily: editFontFamily.value,
     fontSize: editFontSize.value,
+    sqlLineHeight: editSqlLineHeight.value,
     tableFontFamily: editTableFontFamily.value,
     uiFontFamily: editUiFontFamily.value,
     uiScale: editUiScale.value,
@@ -1491,6 +1495,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridCrosshairColBg: editDataGridCrosshairColBg.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
+    dataGridResultBackground: editDataGridResultBackground.value,
     flatteningMultiLineText: editFlatteningMultiLineText.value,
     dataGridShowWhitespace: editDataGridShowWhitespace.value,
     modelGenerationTemplates: editModelGenerationTemplates.value,
@@ -2250,6 +2255,7 @@ const hasImportedSettingsPendingApply = ref(false);
 function syncEditorSettingsDraftFromStore() {
   editFontFamily.value = settingsStore.editorSettings.fontFamily;
   editFontSize.value = settingsStore.editorSettings.fontSize;
+  editSqlLineHeight.value = settingsStore.editorSettings.sqlLineHeight;
   editAiFontFamily.value = settingsStore.editorSettings.aiFontFamily;
   editAiFontSize.value = settingsStore.editorSettings.aiFontSize;
   editTableFontFamily.value = settingsStore.editorSettings.tableFontFamily;
@@ -2356,6 +2362,7 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridCrosshairColBg.value = settingsStore.editorSettings.dataGridCrosshairColBg;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
+  editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
   editFlatteningMultiLineText.value = settingsStore.editorSettings.flatteningMultiLineText;
   editDataGridShowWhitespace.value = settingsStore.editorSettings.dataGridShowWhitespace;
   editModelGenerationTemplates.value = settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template }));
@@ -2469,6 +2476,7 @@ function syncEditorSettingsDraftFromStore() {
 const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   fontFamily: editFontFamily,
   fontSize: editFontSize,
+  sqlLineHeight: editSqlLineHeight,
   tableFontFamily: editTableFontFamily,
   uiFontFamily: editUiFontFamily,
   uiScale: editUiScale,
@@ -2560,6 +2568,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridCrosshairColBg: editDataGridCrosshairColBg,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
+  dataGridResultBackground: editDataGridResultBackground,
   pageSize: editPageSize,
   tableOpenPageSize: editTableOpenPageSize,
   tableOpenSortMode: editTableOpenSortMode,
@@ -3151,6 +3160,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
   if (tab === "editor") {
     editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
     editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
+    editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
     editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;
     editDefaultTransactionMode.value = DEFAULT_EDITOR_SETTINGS.defaultTransactionMode;
     editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
@@ -3320,6 +3330,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
+    editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
     editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
     editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
     editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
@@ -3380,6 +3391,7 @@ function resetAllDefaults() {
   editingShortcutId.value = null;
   editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
   editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
+  editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
   editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
   editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
@@ -3477,6 +3489,7 @@ function resetAllDefaults() {
   editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
+  editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
   editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
   editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
   editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
@@ -8389,6 +8402,7 @@ const previewSettings = computed<{
 const previewFontStyle = computed<Record<string, string>>(() => ({
   [EDITOR_FONT_SIZE_CSS_VAR]: `${editFontSize.value}px`,
   [EDITOR_FONT_FAMILY_CSS_VAR]: editFontFamily.value,
+  [SQL_EDITOR_LINE_HEIGHT_CSS_VAR]: String(editSqlLineHeight.value),
 }));
 
 const previewSqlNormal = `SELECT u.id, u.name
@@ -8572,9 +8586,7 @@ watch(
   { deep: true },
 );
 
-watch([editFontFamily, editFontSize], () => {
-  previewView.value?.requestMeasure();
-});
+watch([editFontFamily, editFontSize, editSqlLineHeight], () => previewView.value?.requestMeasure(), { flush: "post" });
 
 watch(editSqlSemanticDiagnosticsEnabled, () => {
   updatePreviewSqlDiagnostics();
@@ -8937,6 +8949,14 @@ onUnmounted(() => {
                   <span class="flex-1 border-b border-dashed border-muted-foreground/30" />
                   <span>24px</span>
                 </div>
+              </div>
+
+              <div data-settings-search-id="editor-line-height" :class="['space-y-2', settingsSearchTargetClass('editor-line-height')]">
+                <div class="flex items-center justify-between">
+                  <Label for="sql-editor-line-height">{{ t("settings.sqlLineHeight") }}</Label>
+                  <span class="text-xs text-muted-foreground tabular-nums">{{ editSqlLineHeight }}×</span>
+                </div>
+                <input id="sql-editor-line-height" v-model.number="editSqlLineHeight" type="range" :min="MIN_SQL_EDITOR_LINE_HEIGHT" :max="MAX_SQL_EDITOR_LINE_HEIGHT" step="0.1" class="w-full accent-primary" />
               </div>
 
               <div class="grid grid-cols-2 gap-2 lg:grid-cols-4" data-editor-preview-controls>
@@ -10444,7 +10464,7 @@ onUnmounted(() => {
                   </HelpTooltip>
                 </div>
                 <Select :model-value="editSidebarTableDoubleClickAction" @update:model-value="setSidebarTableDoubleClickAction">
-                  <SelectTrigger id="sidebar-table-double-click-action" class="w-full sm:w-72">
+                  <SelectTrigger id="sidebar-table-double-click-action" class="w-fit max-w-full self-start min-h-8 py-1.5 whitespace-normal text-left data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -10609,12 +10629,21 @@ onUnmounted(() => {
               <div class="grid gap-3 md:grid-cols-2">
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
-                    <Label for="editor-click-table-navigation-ddl">{{ t("settings.clickTableNavigationTarget") }}</Label>
+                    <Label for="editor-click-table-navigation-target">{{ t("settings.clickTableNavigationTarget") }}</Label>
                     <p class="text-xs text-muted-foreground">
                       {{ t("settings.clickTableNavigationTargetDescription") }}
                     </p>
                   </div>
-                  <Switch id="editor-click-table-navigation-ddl" :model-value="editClickTableNavigationTarget === 'ddl'" @update:model-value="editClickTableNavigationTarget = $event ? 'ddl' : 'data'" class="mt-0.5" />
+                  <Select v-model="editClickTableNavigationTarget">
+                    <SelectTrigger id="editor-click-table-navigation-target" class="h-8 w-40 max-w-[50%] shrink-0 px-2 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="data">{{ t("contextMenu.viewData") }}</SelectItem>
+                      <SelectItem value="ddl">{{ t("contextMenu.viewDdl") }}</SelectItem>
+                      <SelectItem value="sidebar">{{ t("sidebar.locateActiveTab") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -11713,6 +11742,21 @@ onUnmounted(() => {
                       </Button>
                     </div>
                     <Switch id="data-grid-striped-rows" v-model="editDataGridStripedRows" />
+                  </div>
+                </div>
+                <div data-settings-search-id="data-grid-result-background" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <Label for="data-grid-result-background">{{ t("settings.dataGridResultBackground") }}</Label>
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      id="data-grid-result-background"
+                      type="color"
+                      class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                      :value="editDataGridResultBackground || (isDark ? '#131416' : '#ffffff')"
+                      @input="editDataGridResultBackground = ($event.target as HTMLInputElement).value"
+                    />
+                    <Button v-if="editDataGridResultBackground" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridResultBackground = ''">
+                      {{ t("settings.reset") }}
+                    </Button>
                   </div>
                 </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">

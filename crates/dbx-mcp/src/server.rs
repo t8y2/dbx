@@ -2947,7 +2947,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_execute_query",
-        description = "Execute a SQL query on a database connection (default 100 rows; pass max_rows to return up to 1000 rows; larger values are clamped; MongoDB shell commands and multi-statement scripts routed through the batch executor stay at 100 rows). For backwards compatibility, multi-statement scripts and stored-procedure scripts are routed through the dialect-aware batch executor.",
+        description = "Execute a SQL query on a database connection (default 100 rows; pass max_rows to return up to 1000 rows; larger values are clamped; MongoDB shell commands and multi-statement scripts routed through the batch executor stay at 100 rows). For backwards compatibility, multi-statement scripts and stored-procedure scripts are routed through the dialect-aware batch executor. This tool can write, so it stays annotated destructive; for read-only queries use dbx_query, which is annotated read-only and rejects writes server-side.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn execute_query_tool(
@@ -3398,7 +3398,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_execute_batch",
-        description = "Execute a SQL script containing multiple statements in one call and return a result per statement. Statements are split with a database-dialect-aware parser, so semicolons inside strings, comments and stored procedures are handled. Stops at the first failing statement unless continue_on_error is true. Pass session_id (from dbx_open_session) when statements must share one connection (e.g. temporary tables, USE/SET). Pass cell_char_offset/cell_char_limit to expand long string cells in every statement's result, exactly like dbx_execute_query. When use_transaction is true and the script has multiple statements, the whole script runs in one transaction and the call returns a single merged result instead of one result per statement (single-statement scripts run normally and return that one result); use_transaction cannot be combined with session_id or continue_on_error, and is rejected when the backend cannot provide a rollbackable transaction or for MySQL-family DDL scripts (DDL implicitly commits and cannot be rolled back).",
+        description = "Execute a SQL script containing multiple statements in one call and return a result per statement. Statements are split with a database-dialect-aware parser, so semicolons inside strings, comments and stored procedures are handled. Stops at the first failing statement unless continue_on_error is true. Pass session_id (from dbx_open_session) when statements must share one connection (e.g. temporary tables, USE/SET). Pass cell_char_offset/cell_char_limit to expand long string cells in every statement's result, exactly like dbx_execute_query. When use_transaction is true and the script has multiple statements, the whole script runs in one transaction and the call returns a single merged result instead of one result per statement (single-statement scripts run normally and return that one result); use_transaction cannot be combined with session_id or continue_on_error, and is rejected when the backend cannot provide a rollbackable transaction or for MySQL-family DDL scripts (DDL implicitly commits and cannot be rolled back). This tool can write, so it stays annotated destructive; a single read-only statement belongs in dbx_query, which is annotated read-only and rejects writes server-side.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn execute_batch_tool(
@@ -11783,6 +11783,7 @@ mod tests {
         }
 
         let read_only_tools = [
+            "dbx_query",
             "dbx_list_connections",
             "dbx_list_databases",
             "dbx_list_tables",
@@ -11799,7 +11800,13 @@ mod tests {
             assert_eq!(annotations.destructive_hint, Some(false), "{name} should not be destructive");
         }
 
+        // The generic SQL execution tools can run writes, so clients must
+        // keep seeing them as destructive; read-only work goes through
+        // dbx_query above, whose gate rejects writes server-side.
         for name in [
+            "dbx_execute_query",
+            "dbx_execute_batch",
+            "dbx_execute_and_show",
             "dbx_remove_connection",
             "dbx_salesforce_apply_write",
             "dbx_commit_transaction",
@@ -14888,6 +14895,49 @@ mod tests {
         let structured = result.structured_content.as_ref().expect("structured content must be populated");
         assert_eq!(structured["result"]["columns"], serde_json::json!(["i"]));
         assert_eq!(structured["result"]["rows"], serde_json::json!([["1"]]));
+    }
+
+    /// Client-facing split behind the annotations: `dbx_query` rejects
+    /// writes server-side, while the generic execution tool still runs
+    /// them under a writable policy (and so stays destructive).
+    #[tokio::test]
+    async fn dbx_query_rejects_writes_that_execute_query_still_runs() {
+        let postgres = connection("pg", "pg", "postgres", "app");
+        let backend = Arc::new(FakeBackend {
+            connections: vec![postgres],
+            policy: McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() },
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+
+        for sql in ["DELETE FROM users WHERE id = 1", "SELECT 1; SELECT 2", "SELECT * FROM users FOR UPDATE"] {
+            let rejected = server
+                .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                    selector: selector("pg"),
+                    database: None,
+                    sql: sql.to_string(),
+                    cell_window: CellWindowArgs::default(),
+                    max_rows: None,
+                }))
+                .await;
+            assert_eq!(rejected.is_error, Some(true), "{sql} must be rejected: {}", result_text(&rejected));
+            assert!(result_text(&rejected).contains("READ_ONLY_QUERY_REJECTED"), "{sql}: {}", result_text(&rejected));
+        }
+        assert!(backend.recorded_arguments.lock().unwrap().is_empty(), "rejected writes must not reach the backend");
+
+        let written = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: "DELETE FROM users WHERE id = 1".to_string(),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+            }))
+            .await;
+        assert_ne!(written.is_error, Some(true), "generic tool must still run writes: {}", result_text(&written));
+        assert_eq!(backend.recorded_arguments.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

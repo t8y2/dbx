@@ -34,7 +34,7 @@ export interface NativeJobSnapshot {
   arguments: NativeJobMetadata<NativeJobArgument[]>;
 }
 
-export type NativeJobEngine = "oracle" | "oceanbase-oracle" | "dameng";
+export type NativeJobEngine = "oracle" | "oceanbase-oracle" | "dameng" | "gaussdb";
 export type NativeJobKind = NativeJobRef["kind"];
 export type NativeJobRow = Record<string, NativeJobValue>;
 

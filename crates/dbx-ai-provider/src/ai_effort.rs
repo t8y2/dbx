@@ -62,6 +62,10 @@ fn normalized_model_id(model_id: &str) -> String {
     model_id.trim().trim_start_matches("models/").to_ascii_lowercase()
 }
 
+pub(crate) fn minimax_uses_adaptive_effort(model_id: &str) -> bool {
+    matches!(normalized_model_id(model_id).as_str(), "minimax-m3.1-flash" | "minimax-m4")
+}
+
 fn matches_family(model: &str, family: &str) -> bool {
     model == family
         || model
@@ -80,7 +84,7 @@ pub fn static_effort_capability(config: &AiConfig, model_id: &str) -> Option<AiE
         AiProvider::Kimi => kimi_capability(&model, source),
         AiProvider::Qwen => qwen_capability(&model, source),
         AiProvider::Zhipu | AiProvider::Ollama => ollama_capability(&model, source),
-        AiProvider::MiniMax if model == "minimax-m3.1-flash" => {
+        AiProvider::MiniMax if minimax_uses_adaptive_effort(model_id) => {
             let mut capability = enum_capability(&["low", "medium", "high", "xhigh", "max"], source);
             if let AiEffortCapability::Enum { default, .. } = &mut capability {
                 *default = AiEffortSelection::Enum("max".to_string());
@@ -359,7 +363,7 @@ fn apply_kimi_effort(object: &mut Map<String, Value>, model_id: &str, selection:
 }
 
 fn apply_minimax_effort(object: &mut Map<String, Value>, model_id: &str, selection: &AiEffortSelection) {
-    if normalized_model_id(model_id) == "minimax-m3.1-flash" {
+    if minimax_uses_adaptive_effort(model_id) {
         if let AiEffortSelection::Enum(value) = selection {
             object.insert("reasoning_effort".to_string(), Value::String(value.clone()));
         }
@@ -536,29 +540,31 @@ mod tests {
     }
 
     #[test]
-    fn minimax_flash_exposes_only_supported_efforts() {
-        let mut config = config(AiProvider::MiniMax, "MiniMax-M3.1-Flash");
-        let AiEffortCapability::Enum { options, default, .. } =
-            static_effort_capability(&config, &config.model).unwrap()
-        else {
-            panic!("expected Flash effort levels");
-        };
-        assert_eq!(
-            options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(),
-            ["low", "medium", "high", "xhigh", "max"]
-        );
-        assert_eq!(default, AiEffortSelection::Enum("max".to_string()));
-        for option in options {
-            config.runtime_effort = Some(option.selection);
-            assert!(validate_runtime_effort(&config).is_ok());
-        }
-        for invalid in [
-            AiEffortSelection::Disabled,
-            AiEffortSelection::Boolean(false),
-            AiEffortSelection::Enum("none".to_string()),
-        ] {
-            config.runtime_effort = Some(invalid);
-            assert!(validate_runtime_effort(&config).is_err());
+    fn minimax_adaptive_models_expose_only_supported_efforts() {
+        for model in ["MiniMax-M4", "MiniMax-M3.1-Flash"] {
+            let mut config = config(AiProvider::MiniMax, model);
+            let AiEffortCapability::Enum { options, default, .. } =
+                static_effort_capability(&config, &config.model).unwrap()
+            else {
+                panic!("expected MiniMax effort levels");
+            };
+            assert_eq!(
+                options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(),
+                ["low", "medium", "high", "xhigh", "max"]
+            );
+            assert_eq!(default, AiEffortSelection::Enum("max".to_string()));
+            for option in options {
+                config.runtime_effort = Some(option.selection);
+                assert!(validate_runtime_effort(&config).is_ok());
+            }
+            for invalid in [
+                AiEffortSelection::Disabled,
+                AiEffortSelection::Boolean(false),
+                AiEffortSelection::Enum("none".to_string()),
+            ] {
+                config.runtime_effort = Some(invalid);
+                assert!(validate_runtime_effort(&config).is_err());
+            }
         }
     }
 

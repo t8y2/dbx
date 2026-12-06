@@ -36,12 +36,26 @@ export async function exportSavedSqlFileContent(sql: string, fileName: string): 
     return "saved";
   }
 
-  const blob = new Blob([sql], { type: "text/plain;charset=utf-8" });
+  downloadSavedSqlBlob(new Blob([sql], { type: "text/plain;charset=utf-8" }), defaultFileName);
+  return "saved";
+}
+
+export async function downloadSavedSqlArchive(entries: Record<string, Uint8Array>, fileName: string) {
+  const { zip } = await import("fflate");
+  const bytes = await new Promise<Uint8Array<ArrayBuffer>>((resolve, reject) => {
+    zip(entries, (error, data) => {
+      if (error) reject(error);
+      else resolve(data.slice());
+    });
+  });
+  downloadSavedSqlBlob(new Blob([bytes], { type: "application/zip" }), fileName);
+}
+
+function downloadSavedSqlBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  anchor.download = defaultFileName;
+  anchor.download = fileName;
   anchor.click();
   URL.revokeObjectURL(url);
-  return "saved";
 }

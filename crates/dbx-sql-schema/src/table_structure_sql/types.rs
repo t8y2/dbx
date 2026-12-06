@@ -125,6 +125,9 @@ pub struct EditableStructureIndex {
     pub concurrently: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<IndexInfo>,
+    /// Oracle-family partial-rebuild recovery: preserve `original` as key metadata but skip its already-committed DROP.
+    #[serde(default)]
+    pub oracle_original_missing: bool,
     #[serde(default)]
     pub marked_for_drop: bool,
 }
@@ -150,6 +153,15 @@ pub struct IndexInfo {
     /// (e.g. sourced from `pg_get_indexdef`), not a plain column name.
     #[serde(default)]
     pub key_is_expression: Vec<bool>,
+    /// Parallel to `columns`: Oracle-family key order (`ASC` or `DESC`).
+    #[serde(default)]
+    pub key_directions: Vec<String>,
+    /// Oracle-family index visibility (`VISIBLE` or `INVISIBLE`).
+    #[serde(default)]
+    pub visibility: Option<String>,
+    /// True only when expression, direction and visibility metadata are aligned and complete.
+    #[serde(default)]
+    pub key_metadata_complete: bool,
     /// Parallel to `columns`: operator class name for each key column, if non-default.
     #[serde(default)]
     pub column_opclasses: Vec<Option<String>>,
@@ -211,9 +223,34 @@ pub struct EditableStructureTrigger {
     #[serde(default)]
     pub statement: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Explicit exact workflow; absence preserves the legacy structured SQL contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_exact: Option<OracleStructureTriggerContext>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original: Option<TriggerInfo>,
     #[serde(default)]
     pub marked_for_drop: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleStructureTriggerContext {
+    pub owner: String,
+    pub parent_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleTriggerStructureOperation {
+    pub draft_id: String,
+    pub action: String,
+    pub owner: String,
+    pub name: String,
+    pub statement_index: usize,
+    pub statement_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -223,6 +260,11 @@ pub struct TriggerInfo {
     pub timing: String,
     #[serde(default)]
     pub statement: Option<String>,
+    /// Catalog-reported `WHEN` clause (Dameng `ALL_TRIGGERS.WHEN_CLAUSE`). A non-empty
+    /// condition means the timing/event/body form cannot rebuild the trigger without
+    /// dropping it.
+    #[serde(default)]
+    pub condition: Option<String>,
     /// Carries the catalog-reported enabled state so SQL Server edits can
     /// restore it after the DROP + CREATE rebuild (`DISABLE TRIGGER`).
     #[serde(default)]
@@ -242,6 +284,9 @@ pub struct TableStructureSqlOptions {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
     pub table_name: String,
+    /// Object kind used by dialects with distinct table/view comment syntax.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_type: Option<String>,
     #[serde(default)]
     pub columns: Vec<EditableStructureColumn>,
     #[serde(default)]
@@ -292,6 +337,131 @@ pub struct TableStructureSqlOptions {
     /// that did not exist before; replacing an existing key never renames it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub primary_key_name: Option<String>,
+    /// An ordered change to an existing Oracle-family primary key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_key_change: Option<ExistingPrimaryKeyChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_foreign_key_changes: Option<Vec<OracleForeignKeyChange>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_constraint_changes: Option<Vec<OracleConstraintChange>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleConstraintChange {
+    pub original: Option<OracleConstraintDefinition>,
+    pub target: Option<OracleConstraintDefinition>,
+    #[serde(default)]
+    pub index_policy: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind", content = "definition")]
+#[allow(clippy::large_enum_variant)]
+pub enum OracleConstraintDefinition {
+    Check(OracleCheckConstraint),
+    Unique(OracleUniqueConstraint),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleCheckConstraint {
+    pub name: String,
+    pub expression: String,
+    pub state: OraclePrimaryKeyState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleUniqueConstraint {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub state: OraclePrimaryKeyState,
+    #[serde(default)]
+    pub rely_raw: String,
+    pub index: OracleConstraintIndex,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleConstraintIndex {
+    pub owner: String,
+    pub name: String,
+    pub table_owner: String,
+    pub table_name: String,
+    pub sharing: String,
+    pub metadata_complete: bool,
+    pub index_type: String,
+    pub uniqueness: String,
+    pub status: String,
+    pub partitioned: bool,
+    pub visibility: String,
+    /// `None` is a catalog NULL only when `metadata_complete` is true.
+    pub secondary: Option<String>,
+    #[serde(default)]
+    pub columns: Vec<String>,
+    #[serde(default)]
+    pub directions: Vec<String>,
+    #[serde(default)]
+    pub key_is_expression: Vec<bool>,
+    #[serde(default)]
+    pub included_columns: Vec<String>,
+    #[serde(default)]
+    pub new_name_available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleForeignKeyChange {
+    pub original: Option<OracleForeignKeyDefinition>,
+    pub target: Option<OracleForeignKeyDefinition>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OracleForeignKeyDefinition {
+    pub name: String,
+    pub columns: Vec<String>,
+    pub ref_schema: String,
+    pub ref_table: String,
+    pub ref_columns: Vec<String>,
+    pub on_delete: String,
+    pub state: OraclePrimaryKeyState,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExistingPrimaryKeyChange {
+    pub name: String,
+    pub original_columns: Vec<String>,
+    /// Empty means remove the existing key.
+    pub columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_index: Option<OraclePrimaryKeyIndex>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_state: Option<OraclePrimaryKeyState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OraclePrimaryKeyState {
+    pub enabled: bool,
+    pub validated: bool,
+    pub deferrable: bool,
+    pub initially_deferred: bool,
+    pub rely: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OraclePrimaryKeyIndex {
+    pub policy: String,
+    pub owner: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -330,8 +500,33 @@ pub struct TablePartitionSqlOptions {
     pub operations: Vec<TablePartitionOperation>,
 }
 
+/// MySQL / GoldenDB table partitioning method used when creating a partitioned
+/// table (`PARTITION BY <METHOD> (...)`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MySqlPartitionMethod {
+    Hash,
+    Key,
+    Range,
+    RangeColumns,
+    List,
+    ListColumns,
+}
+
+/// One inline partition definition for MySQL / GoldenDB `RANGE` or `LIST`
+/// `CREATE TABLE ... PARTITION BY ... (PARTITION ...)`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MySqlInitialPartitionDraft {
+    pub name: String,
+    /// Bound value(s): e.g. `100`, `'2026-01-01'`, `MAXVALUE` for RANGE, or
+    /// `1, 2`, `'a', 'b'` for LIST.
+    pub bound_expression: String,
+}
+
 /// Declarative partitioning for a table being created (`CREATE TABLE ...
-/// PARTITION BY ...`). PostgreSQL only.
+/// PARTITION BY ...`). Used by PostgreSQL/Kingbase and MySQL-family engines
+/// such as GoldenDB.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TablePartitionDefinition {
@@ -343,6 +538,17 @@ pub struct TablePartitionDefinition {
     /// instead of `columns` when non-empty.
     #[serde(default)]
     pub expression: String,
+    /// Optional explicit MySQL/GoldenDB partition method (e.g. `key`,
+    /// `range_columns`, `list_columns`). When omitted on GoldenDB, falls back
+    /// to `kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mysql_method: Option<MySqlPartitionMethod>,
+    /// Number of partitions for `HASH` / `KEY` (`PARTITIONS N`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_count: Option<u32>,
+    /// Inline partition definitions for MySQL/GoldenDB `RANGE` / `LIST` tables.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_partitions: Vec<MySqlInitialPartitionDraft>,
 }
 
 /// One partition maintenance operation. The parent is the edited table unless
@@ -363,13 +569,18 @@ pub struct TablePartitionOperation {
     /// Schema of the partition relation; empty falls back to the parent's schema.
     #[serde(default)]
     pub schema: String,
+    #[serde(default)]
     pub name: String,
-    /// Required for `create`/`attach`; must be absent for `detach`/`drop`.
+    /// Required for `create`/`attach`; must be absent for `detach`/`drop`/`truncate`/`coalesce`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bound: Option<TablePartitionBoundDraft>,
     /// Emit `DETACH PARTITION ... CONCURRENTLY` (PostgreSQL 14+).
     #[serde(default)]
     pub concurrently: bool,
+    /// Partition count for MySQL/GoldenDB `ADD PARTITION PARTITIONS N` or
+    /// `COALESCE PARTITION N` on HASH/KEY tables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,15 +590,18 @@ pub enum TablePartitionOperationKind {
     Attach,
     Detach,
     Drop,
+    Truncate,
+    Coalesce,
 }
 
 /// Partition bound as entered in the UI. Values are SQL literal text; the
-/// builder only wraps them in the PostgreSQL `FOR VALUES` grammar, so `1`,
-/// `'2024-01-01'`, `MINVALUE`, and `MAXVALUE` all round-trip unchanged.
+/// builder wraps them in the target dialect's grammar, so `1`, `'2024-01-01'`,
+/// `MINVALUE`, and `MAXVALUE` all round-trip unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum TablePartitionBoundDraft {
     Range { from: Vec<String>, to: Vec<String> },
+    LessThan { value: String },
     List { values: Vec<String> },
     Hash { modulus: i32, remainder: i32 },
     Default,
@@ -398,6 +612,23 @@ pub enum TablePartitionBoundDraft {
 pub struct TableStructureSqlResult {
     pub statements: Vec<String>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableStructureSqlPlan {
+    #[serde(flatten)]
+    pub sql: TableStructureSqlResult,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trigger_operations: Vec<OracleTriggerStructureOperation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_trigger_contract: Option<u8>,
+}
+
+impl From<TableStructureSqlResult> for TableStructureSqlPlan {
+    fn from(sql: TableStructureSqlResult) -> Self {
+        Self { sql, trigger_operations: Vec::new(), oracle_trigger_contract: None }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

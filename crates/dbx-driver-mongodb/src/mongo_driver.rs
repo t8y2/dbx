@@ -1,7 +1,7 @@
 use mongodb::{
     bson::{doc, oid::ObjectId, Bson, DateTime, Document},
     options::{
-        ClientOptions, Collation, GridFsBucketOptions, IndexOptions, ReadPreference, SelectionCriteria,
+        ClientOptions, Collation, GridFsBucketOptions, IndexOptions, ReadPreference, SelectionCriteria, Socks5Proxy,
         UpdateModifications,
     },
     Client, Cursor, Database, IndexModel,
@@ -78,12 +78,25 @@ pub async fn connect_with_oidc(
     idle_timeout: Duration,
     oidc_browser_opener: Option<MongoOidcBrowserOpener>,
 ) -> Result<Client, String> {
+    connect_with_oidc_and_proxy(url, timeout, idle_timeout, oidc_browser_opener, None).await
+}
+
+pub async fn connect_with_oidc_and_proxy(
+    url: &str,
+    timeout: Duration,
+    idle_timeout: Duration,
+    oidc_browser_opener: Option<MongoOidcBrowserOpener>,
+    proxy: Option<Socks5Proxy>,
+) -> Result<Client, String> {
     let url = normalize_mongo_uri_direct_connection(url);
     let is_multi_host = is_multi_host_mongo_uri(&url);
     let parse_timeout = if is_multi_host { std::cmp::max(timeout * 2, Duration::from_secs(10)) } else { timeout };
 
     with_connection_timeout("MongoDB", parse_timeout, async {
         let mut options = ClientOptions::parse(&url).await.map_err(|e| format!("MongoDB connection failed: {e}"))?;
+        if let Some(proxy) = proxy {
+            options.socks5_proxy = Some(proxy);
+        }
         if let Some(credential) = options.credential.as_mut().filter(|credential| {
             credential
                 .mechanism
@@ -389,6 +402,9 @@ fn collection_stats_field(result: &Document, key: &str) -> serde_json::Value {
     result.get(key).map(bson_to_json).unwrap_or(serde_json::Value::Null)
 }
 
+/// Lists databases visible to the account. `listDatabases` rejects accounts that only hold
+/// database-scoped roles with `Unauthorized`, so fall back to the databases those accounts are
+/// authorized for instead of failing the whole list.
 pub async fn list_databases(client: &Client) -> Result<Vec<String>, String> {
     match client.list_database_names().await {
         Ok(databases) => Ok(databases),
@@ -397,17 +413,32 @@ pub async fn list_databases(client: &Client) -> Result<Vec<String>, String> {
                 .database("admin")
                 .run_command(doc! { "listDatabases": 1, "nameOnly": true })
                 .selection_criteria(list_databases_secondary_selection())
-                .await
-                .map_err(|fallback| fallback.to_string())?;
-            let databases = result
-                .get_array("databases")
-                .map_err(|error| format!("MongoDB listDatabases response is invalid: {error}"))?
-                .iter()
-                .filter_map(|database| database.as_document()?.get_str("name").ok().map(str::to_string))
-                .collect();
-            Ok(databases)
+                .await;
+            match result {
+                Ok(result) => database_names_from_list_databases_result(&result),
+                // The replay fails with `Unauthorized` for the same restricted accounts, so keep
+                // falling back to the databases they are authorized for instead of failing here.
+                Err(replay) if list_databases_requires_authorized_fallback(&replay.kind) => {
+                    authorized_databases_or_error(client, &replay).await
+                }
+                Err(replay) => Err(replay.to_string()),
+            }
+        }
+        Err(error) if list_databases_requires_authorized_fallback(&error.kind) => {
+            authorized_databases_or_error(client, &error).await
         }
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Lists the databases the account is authorized for, returning `error` itself when none can be
+/// derived — the Java agent rethrows the original error in the same case.
+async fn authorized_databases_or_error(client: &Client, error: &mongodb::error::Error) -> Result<Vec<String>, String> {
+    let databases = list_authorized_databases(client).await;
+    if databases.is_empty() {
+        Err(error.to_string())
+    } else {
+        Ok(databases)
     }
 }
 
@@ -422,6 +453,71 @@ fn list_databases_requires_secondary_fallback(error: &str) -> bool {
         || error.contains("notmaster")
         || error.contains("notwritableprimary")
         || error.contains("slaveok=false")
+}
+
+/// Database-scoped accounts receive `Unauthorized` (code 13) for `listDatabases` even though they
+/// can read the databases their roles grant. Mirrors the Java agent's detection.
+fn list_databases_requires_authorized_fallback(kind: &mongodb::error::ErrorKind) -> bool {
+    matches!(
+        kind,
+        mongodb::error::ErrorKind::Command(error)
+            if error.code == 13 || error.code_name.eq_ignore_ascii_case("unauthorized")
+    )
+}
+
+/// Lists the databases the account is authorized for after `listDatabases` was rejected.
+/// MongoDB 4.0.5+ can scope `listDatabases` to those databases, so try that first; older servers
+/// reject the option, so derive the names from the account's resolved privileges instead — the
+/// same `connectionStatus` fallback `MongoAgent.listDatabases` uses on the Java side.
+async fn list_authorized_databases(client: &Client) -> Vec<String> {
+    match client.list_database_names().authorized_databases(true).await {
+        Ok(databases) if !databases.is_empty() => return databases,
+        Ok(_) => {}
+        Err(error) => {
+            log::debug!("[mongo][list-databases:authorized-fallback] authorizedDatabases retry failed: {error}");
+        }
+    }
+
+    match client.database("admin").run_command(doc! { "connectionStatus": 1, "showPrivileges": true }).await {
+        Ok(status) => database_names_from_connection_status(&status),
+        Err(error) => {
+            log::debug!("[mongo][list-databases:authorized-fallback] connectionStatus failed: {error}");
+            Vec::new()
+        }
+    }
+}
+
+fn database_names_from_list_databases_result(result: &Document) -> Result<Vec<String>, String> {
+    let databases =
+        result.get_array("databases").map_err(|error| format!("MongoDB listDatabases response is invalid: {error}"))?;
+    Ok(databases
+        .iter()
+        .filter_map(|database| database.as_document()?.get_str("name").ok().map(str::to_string))
+        .collect())
+}
+
+/// Reads the databases an authenticated account is authorized for from a `connectionStatus`
+/// response. Only the account's own resolved privileges are used, so a database is reported when
+/// the account really holds a privilege on it, regardless of where the granting role is defined.
+fn database_names_from_connection_status(status: &Document) -> Vec<String> {
+    let privileges = status
+        .get_document("authInfo")
+        .ok()
+        .and_then(|auth_info| auth_info.get_array("authenticatedUserPrivileges").ok());
+    let Some(privileges) = privileges else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = privileges
+        .iter()
+        .filter_map(|privilege| privilege.as_document())
+        .filter_map(|privilege| privilege.get_document("resource").ok())
+        .filter_map(|resource| resource.get_str("db").ok())
+        .filter(|database| !database.is_empty())
+        .map(str::to_string)
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 /// MongoDB collection kind from `listCollections` (not GridFS buckets).
@@ -784,6 +880,12 @@ pub async fn drop_collection(client: &Client, database: &str, collection: &str) 
     client.database(database).collection::<Document>(collection).drop().await.map_err(|e| e.to_string())
 }
 
+pub async fn create_collection(client: &Client, database: &str, collection: &str) -> Result<(), String> {
+    let database = validate_mongo_namespace_name(database, "Database")?;
+    let collection = validate_mongo_namespace_name(collection, "Collection")?;
+    client.database(database).create_collection(collection).await.map_err(|e| e.to_string())
+}
+
 /// MongoDB namespace identifiers must reach the server unchanged. In
 /// particular, a collection name may legitimately contain leading or trailing
 /// whitespace, so validation only rejects the empty identifier.
@@ -965,6 +1067,10 @@ fn index_info_from_model(model: IndexModel) -> IndexInfo {
         .and_then(|options| options.partial_filter_expression.as_ref())
         .map(|filter| bson_to_json(&Bson::Document(filter.clone())).to_string());
     IndexInfo {
+        owner: None,
+        key_directions: Vec::new(),
+        visibility: None,
+        key_metadata_complete: false,
         is_unique: model.options.as_ref().and_then(|options| options.unique).unwrap_or(false),
         is_primary: name == "_id_",
         name,
@@ -1276,6 +1382,30 @@ fn validate_find_explain_verbosity(verbosity: &str) -> Result<&str, String> {
     }
 }
 
+/// Parses a find's projection and sort up front, so invalid input fails before
+/// the count and the find start.
+fn parse_find_projection_and_sort(
+    projection: Option<&str>,
+    sort: Option<&str>,
+) -> Result<(Option<Document>, Option<Document>), String> {
+    let projection_doc = match projection {
+        Some(p) if !p.trim().is_empty() => {
+            let json: serde_json::Value =
+                serde_json::from_str(p).map_err(|e| format!("Invalid projection JSON: {e}"))?;
+            Some(json_object_to_document(&json).map_err(|e| format!("Invalid projection: {e}"))?)
+        }
+        _ => None,
+    };
+    let sort_doc = match sort {
+        Some(s) if !s.trim().is_empty() => {
+            let json: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("Invalid sort JSON: {e}"))?;
+            Some(json_object_to_document(&json).map_err(|e| format!("Invalid sort: {e}"))?)
+        }
+        _ => None,
+    };
+    Ok((projection_doc, sort_doc))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn find_documents_with_total(
     client: &Client,
@@ -1300,48 +1430,48 @@ async fn find_documents_with_total(
     };
 
     let collation = parse_find_collation(collation)?;
+    let (projection_doc, sort_doc) = parse_find_projection_and_sort(projection, sort)?;
     let count_is_exact = !filter_doc.is_empty();
-    let total_result = if !include_total {
-        None
-    } else if count_is_exact {
-        let mut count = col.count_documents(filter_doc.clone());
-        if let Some(collation) = collation.clone() {
-            count = count.collation(collation);
+    // The total does not depend on the page, so count while the find runs
+    // rather than before it: a filtered count visits every match, which made
+    // slow queries take roughly twice as long as the find itself.
+    let total = async {
+        if !include_total {
+            None
+        } else if count_is_exact {
+            let mut count = col.count_documents(filter_doc.clone());
+            if let Some(collation) = collation.clone() {
+                count = count.collation(collation);
+            }
+            Some(count.await.map_err(|e| e.to_string()))
+        } else {
+            Some(estimated_document_count(client, database, collection).await)
         }
-        Some(count.await.map_err(|e| e.to_string()))
-    } else {
-        Some(estimated_document_count(client, database, collection).await)
     };
-
-    let mut find = col.find(filter_doc).skip(skip).limit(limit);
-    if let Some(p) = projection {
-        if !p.trim().is_empty() {
-            let json: serde_json::Value =
-                serde_json::from_str(p).map_err(|e| format!("Invalid projection JSON: {e}"))?;
-            let projection_doc = json_object_to_document(&json).map_err(|e| format!("Invalid projection: {e}"))?;
+    let page = async {
+        let mut find = col.find(filter_doc.clone()).skip(skip).limit(limit);
+        if let Some(projection_doc) = projection_doc {
             find = find.projection(projection_doc);
         }
-    }
-    if let Some(s) = sort {
-        if !s.trim().is_empty() {
-            let json: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("Invalid sort JSON: {e}"))?;
-            let sort_doc = json_object_to_document(&json).map_err(|e| format!("Invalid sort: {e}"))?;
+        if let Some(sort_doc) = sort_doc {
             find = find.sort(sort_doc);
         }
-    }
-    if let Some(collation) = collation {
-        find = find.collation(collation);
-    }
+        if let Some(collation) = collation.clone() {
+            find = find.collation(collation);
+        }
 
-    let mut cursor = find.await.map_err(|e| e.to_string())?;
-
-    let mut documents = Vec::new();
-    let mut extended_documents = Vec::new();
-    while cursor.advance().await.map_err(|e| e.to_string())? {
-        let doc = cursor.deserialize_current().map_err(|e| e.to_string())?;
-        documents.push(bson_to_json(&Bson::Document(doc.clone())));
-        extended_documents.push(Bson::Document(doc).into_canonical_extjson());
-    }
+        let mut cursor = find.await.map_err(|e| e.to_string())?;
+        let mut documents = Vec::new();
+        let mut extended_documents = Vec::new();
+        while cursor.advance().await.map_err(|e| e.to_string())? {
+            let doc = cursor.deserialize_current().map_err(|e| e.to_string())?;
+            documents.push(bson_document_to_json(&doc));
+            extended_documents.push(Bson::Document(doc).into_canonical_extjson());
+        }
+        Ok::<_, String>((documents, extended_documents))
+    };
+    let (total_result, page) = tokio::join!(total, page);
+    let (documents, extended_documents) = page?;
     let (total, total_is_exact) = match total_result {
         Some(total_result) => resolve_mongo_find_total(total_result, count_is_exact, skip, documents.len()),
         None => (documents.len() as u64, false),
@@ -1487,6 +1617,46 @@ pub async fn find_documents_extended_json(
     sort: Option<&str>,
     collation: Option<&str>,
 ) -> Result<MongoDocumentResult, String> {
+    find_documents_extended_json_with_total(
+        client, database, collection, skip, limit, filter, projection, sort, collation, true,
+    )
+    .await
+}
+
+/// Like [`find_documents_extended_json`], but without the total-count query. Callers that can
+/// derive the total from the returned page (an explicit `.limit()` that fits in one page) use
+/// this to avoid counting every match.
+#[allow(clippy::too_many_arguments)]
+pub async fn find_documents_extended_json_without_total(
+    client: &Client,
+    database: &str,
+    collection: &str,
+    skip: u64,
+    limit: i64,
+    filter: Option<&str>,
+    projection: Option<&str>,
+    sort: Option<&str>,
+    collation: Option<&str>,
+) -> Result<MongoDocumentResult, String> {
+    find_documents_extended_json_with_total(
+        client, database, collection, skip, limit, filter, projection, sort, collation, false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn find_documents_extended_json_with_total(
+    client: &Client,
+    database: &str,
+    collection: &str,
+    skip: u64,
+    limit: i64,
+    filter: Option<&str>,
+    projection: Option<&str>,
+    sort: Option<&str>,
+    collation: Option<&str>,
+    include_total: bool,
+) -> Result<MongoDocumentResult, String> {
     let col = client.database(database).collection::<Document>(collection);
 
     let filter_doc: Document = match filter {
@@ -1498,48 +1668,51 @@ pub async fn find_documents_extended_json(
     };
 
     let collation = parse_find_collation(collation)?;
+    let (projection_doc, sort_doc) = parse_find_projection_and_sort(projection, sort)?;
     let count_is_exact = !filter_doc.is_empty();
-    let total_result = if count_is_exact {
-        let mut count = col.count_documents(filter_doc.clone());
-        if let Some(collation) = collation.clone() {
-            count = count.collation(collation);
+    // Count alongside the find, as in `find_documents_with_total`.
+    let total = async {
+        if !include_total {
+            None
+        } else if count_is_exact {
+            let mut count = col.count_documents(filter_doc.clone());
+            if let Some(collation) = collation.clone() {
+                count = count.collation(collation);
+            }
+            Some(count.await.map_err(|e| e.to_string()))
+        } else {
+            Some(estimated_document_count(client, database, collection).await)
         }
-        count.await.map_err(|e| e.to_string())
-    } else {
-        estimated_document_count(client, database, collection).await
     };
-
-    let mut find = col.find(filter_doc).skip(skip).limit(limit);
-    if let Some(p) = projection {
-        if !p.trim().is_empty() {
-            let json: serde_json::Value =
-                serde_json::from_str(p).map_err(|e| format!("Invalid projection JSON: {e}"))?;
-            let projection_doc = json_object_to_document(&json).map_err(|e| format!("Invalid projection: {e}"))?;
+    let page = async {
+        let mut find = col.find(filter_doc.clone()).skip(skip).limit(limit);
+        if let Some(projection_doc) = projection_doc {
             find = find.projection(projection_doc);
         }
-    }
-    if let Some(s) = sort {
-        if !s.trim().is_empty() {
-            let json: serde_json::Value = serde_json::from_str(s).map_err(|e| format!("Invalid sort JSON: {e}"))?;
-            let sort_doc = json_object_to_document(&json).map_err(|e| format!("Invalid sort: {e}"))?;
+        if let Some(sort_doc) = sort_doc {
             find = find.sort(sort_doc);
         }
-    }
-    if let Some(collation) = collation {
-        find = find.collation(collation);
-    }
+        if let Some(collation) = collation.clone() {
+            find = find.collation(collation);
+        }
 
-    let mut cursor = find.await.map_err(|e| e.to_string())?;
-
-    let mut documents = Vec::new();
-    let mut extended_documents = Vec::new();
-    while cursor.advance().await.map_err(|e| e.to_string())? {
-        let doc = cursor.deserialize_current().map_err(|e| e.to_string())?;
-        let (document, extended_document) = document_json_views(doc);
-        documents.push(document);
-        extended_documents.push(extended_document);
-    }
-    let (total, total_is_exact) = resolve_mongo_find_total(total_result, count_is_exact, skip, documents.len());
+        let mut cursor = find.await.map_err(|e| e.to_string())?;
+        let mut documents = Vec::new();
+        let mut extended_documents = Vec::new();
+        while cursor.advance().await.map_err(|e| e.to_string())? {
+            let doc = cursor.deserialize_current().map_err(|e| e.to_string())?;
+            let (document, extended_document) = document_json_views(doc);
+            documents.push(document);
+            extended_documents.push(extended_document);
+        }
+        Ok::<_, String>((documents, extended_documents))
+    };
+    let (total_result, page) = tokio::join!(total, page);
+    let (documents, extended_documents) = page?;
+    let (total, total_is_exact) = match total_result {
+        Some(total_result) => resolve_mongo_find_total(total_result, count_is_exact, skip, documents.len()),
+        None => (skip.saturating_add(u64::try_from(documents.len()).unwrap_or(u64::MAX)), false),
+    };
 
     Ok(MongoDocumentResult {
         extended_documents: Some(extended_documents),
@@ -1608,7 +1781,7 @@ pub async fn aggregate_documents(
 
     if explain {
         let result = db.run_command(command).await.map_err(|e| e.to_string())?;
-        let document = bson_to_json(&Bson::Document(result.clone()));
+        let document = bson_document_to_json(&result);
         let extended = Bson::Document(result).into_relaxed_extjson();
         return Ok(MongoDocumentResult {
             documents: vec![document],
@@ -1660,7 +1833,7 @@ async fn drain_document_cursor(
     let mut extended_documents = Vec::new();
     while documents.len() < fetch_limit && cursor.advance().await.map_err(|e| e.to_string())? {
         let doc = cursor.deserialize_current().map_err(|e| e.to_string())?;
-        documents.push(bson_to_json(&Bson::Document(doc.clone())));
+        documents.push(bson_document_to_json(&doc));
         extended_documents.push(Bson::Document(doc).into_relaxed_extjson());
     }
     let total = documents.len() as u64;
@@ -2515,7 +2688,7 @@ fn find_and_modify_array_filters(
 fn single_document_result(document: Option<Document>) -> MongoDocumentResult {
     match document {
         Some(document) => MongoDocumentResult {
-            documents: vec![bson_to_json(&Bson::Document(document.clone()))],
+            documents: vec![bson_document_to_json(&document)],
             raw_documents: None,
             extended_documents: Some(vec![Bson::Document(document).into_canonical_extjson()]),
             total: 1,
@@ -2736,6 +2909,18 @@ pub async fn find_one_and_delete(
     Ok(single_document_result(result))
 }
 
+pub async fn delete_document_by_bson_id(
+    client: &Client,
+    database: &str,
+    collection: &str,
+    id: &serde_json::Value,
+) -> Result<u64, String> {
+    let id = json_object_to_document_extended_json(id).map_err(|e| format!("Invalid BSON document ID: {e}"))?;
+    let col = client.database(database).collection::<Document>(collection);
+    let result = col.delete_one(doc! { "_id": { "$eq": id } }).await.map_err(|e| e.to_string())?;
+    Ok(result.deleted_count)
+}
+
 pub async fn delete_document(client: &Client, database: &str, collection: &str, id: &str) -> Result<u64, String> {
     let col = client.database(database).collection::<Document>(collection);
     for filter in document_id_filters(id) {
@@ -2832,15 +3017,15 @@ fn bson_to_json(bson: &Bson) -> serde_json::Value {
             dt.try_to_rfc3339_string().unwrap_or_else(|_| dt.to_string())
         )),
         Bson::Array(arr) => serde_json::Value::Array(arr.iter().map(bson_to_json).collect()),
-        Bson::Document(doc) => {
-            let mut map = serde_json::Map::new();
-            for (k, v) in doc {
-                map.insert(k.clone(), bson_document_field_to_json(k, v));
-            }
-            serde_json::Value::Object(map)
-        }
+        Bson::Document(doc) => bson_document_to_json(doc),
         _ => serde_json::Value::String(format!("{bson}")),
     }
+}
+
+fn bson_document_to_json(document: &Document) -> serde_json::Value {
+    serde_json::Value::Object(
+        document.iter().map(|(key, value)| (key.clone(), bson_document_field_to_json(key, value))).collect(),
+    )
 }
 
 fn bson_document_field_to_json(key: &str, bson: &Bson) -> serde_json::Value {
@@ -3488,14 +3673,14 @@ mod tests {
 
     /// `CommandError` is `#[non_exhaustive]` with a private field, so tests build it through the
     /// driver's derived `Deserialize`.
-    fn count_command_error(code: i32, code_name: &str) -> mongodb::error::CommandError {
-        serde_json::from_str(&format!(r#"{{"code": {code}, "codeName": "{code_name}", "errmsg": "count failed"}}"#))
+    fn command_error(code: i32, code_name: &str) -> mongodb::error::CommandError {
+        serde_json::from_str(&format!(r#"{{"code": {code}, "codeName": "{code_name}", "errmsg": "command failed"}}"#))
             .unwrap()
     }
 
     #[test]
     fn maps_mongo_namespace_not_found_count_errors_to_zero() {
-        let kind = mongodb::error::ErrorKind::Command(count_command_error(26, "NamespaceNotFound"));
+        let kind = mongodb::error::ErrorKind::Command(command_error(26, "NamespaceNotFound"));
 
         assert_eq!(parse_count_command_error(&kind), Some(0));
     }
@@ -3503,7 +3688,7 @@ mod tests {
     #[test]
     fn propagates_mongo_count_errors_other_than_namespace_not_found() {
         for (code, code_name) in [(13, "Unauthorized"), (17405, "CommandNotFound")] {
-            let kind = mongodb::error::ErrorKind::Command(count_command_error(code, code_name));
+            let kind = mongodb::error::ErrorKind::Command(command_error(code, code_name));
 
             assert_eq!(parse_count_command_error(&kind), None, "code {code} should propagate");
         }
@@ -3523,6 +3708,59 @@ mod tests {
             list_databases_secondary_selection(),
             SelectionCriteria::ReadPreference(ReadPreference::SecondaryPreferred { .. })
         ));
+    }
+
+    #[test]
+    fn detects_mongo_unauthorized_list_databases_errors() {
+        for code_name in ["Unauthorized", "unauthorized"] {
+            let kind = mongodb::error::ErrorKind::Command(command_error(13, code_name));
+            assert!(list_databases_requires_authorized_fallback(&kind), "codeName {code_name} should fall back");
+        }
+        assert!(!list_databases_requires_authorized_fallback(&mongodb::error::ErrorKind::Command(command_error(
+            26,
+            "NamespaceNotFound"
+        ))));
+        assert!(!list_databases_requires_authorized_fallback(&mongodb::error::ErrorKind::Shutdown));
+    }
+
+    #[test]
+    fn parses_database_names_from_list_databases_result() {
+        let result = doc! {
+            "databases": [
+                { "name": "shopdb", "sizeOnDisk": 1024_i64, "empty": false },
+                { "name": "reports" },
+            ],
+            "ok": 1.0,
+        };
+
+        assert_eq!(
+            database_names_from_list_databases_result(&result),
+            Ok(vec!["shopdb".to_string(), "reports".to_string()])
+        );
+        assert!(database_names_from_list_databases_result(&doc! { "ok": 1.0 }).is_err());
+    }
+
+    #[test]
+    fn reads_authorized_database_names_from_connection_status() {
+        let status = doc! {
+            "ok": 1.0,
+            "authInfo": {
+                "authenticatedUserPrivileges": [
+                    { "resource": { "db": "shopdb", "collection": "" }, "actions": ["find", "insert"] },
+                    { "resource": { "db": "shopdb", "collection": "system.js" }, "actions": ["find"] },
+                    { "resource": { "db": "reports", "collection": "" }, "actions": ["find"] },
+                    { "resource": { "db": "" }, "actions": ["find"] },
+                    { "resource": { "anyResource": true }, "actions": ["listDatabases"] },
+                ],
+            },
+        };
+
+        assert_eq!(database_names_from_connection_status(&status), vec!["reports".to_string(), "shopdb".to_string()]);
+        assert!(database_names_from_connection_status(&doc! { "ok": 1.0 }).is_empty());
+        assert!(database_names_from_connection_status(&doc! {
+            "authInfo": { "authenticatedUserPrivileges": [] },
+        })
+        .is_empty());
     }
 
     #[test]
@@ -3759,6 +3997,44 @@ mod tests {
 
         assert_eq!(normalized, "mongodb+srv://read:pass@cluster.example.net/admin?tls=true&replicaSet=rs0");
         assert!(is_multi_host_mongo_uri(&normalized));
+    }
+
+    #[tokio::test]
+    async fn native_mongodb_sends_server_hostname_to_socks_proxy() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let proxy = Socks5Proxy::builder().host("127.0.0.1").port(listener.local_addr().unwrap().port()).build();
+        let timeout = Duration::from_secs(5);
+        let client = connect_with_oidc_and_proxy(
+            "mongodb://member.example.test:27018/app",
+            timeout,
+            Duration::ZERO,
+            None,
+            Some(proxy),
+        )
+        .await
+        .unwrap();
+        let ping = tokio::spawn(async move { client.database("app").run_command(doc! { "ping": 1 }).await });
+
+        tokio::time::timeout(timeout, async {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut greeting = [0; 3];
+            stream.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting, [5, 1, 0]);
+            stream.write_all(&[5, 0]).await.unwrap();
+
+            let mut request = [0; 5];
+            stream.read_exact(&mut request).await.unwrap();
+            assert_eq!(request[..4], [5, 1, 0, 3]);
+            let mut host = vec![0; usize::from(request[4])];
+            stream.read_exact(&mut host).await.unwrap();
+            assert_eq!(host, b"member.example.test");
+            assert_eq!(stream.read_u16().await.unwrap(), 27018);
+        })
+        .await
+        .expect("MongoDB should dial the server using the configured SOCKS5 proxy");
+        ping.abort();
     }
 
     #[test]
@@ -4432,6 +4708,10 @@ mod tests {
     #[test]
     fn index_spec_from_index_info_marks_properties_as_incomplete() {
         let spec = index_spec_from_index_info(&IndexInfo {
+            owner: None,
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
             name: "email_1".to_string(),
             columns: vec!["email".to_string()],
             is_unique: true,
@@ -4460,6 +4740,10 @@ mod tests {
     #[test]
     fn index_spec_from_index_info_falls_back_to_columns_without_an_index_type() {
         let spec = index_spec_from_index_info(&IndexInfo {
+            owner: None,
+            key_directions: Vec::new(),
+            visibility: None,
+            key_metadata_complete: false,
             name: "compound".to_string(),
             columns: vec!["a".to_string(), "b".to_string()],
             is_unique: false,
@@ -4706,6 +4990,10 @@ mod tests {
     fn diff_dropped_index_names_reports_removed_indexes() {
         let before = vec![
             IndexInfo {
+                owner: None,
+                key_directions: Vec::new(),
+                visibility: None,
+                key_metadata_complete: false,
                 name: "_id_".to_string(),
                 columns: vec!["_id".to_string()],
                 is_unique: true,
@@ -4720,6 +5008,10 @@ mod tests {
                 constraint_backed: false,
             },
             IndexInfo {
+                owner: None,
+                key_directions: Vec::new(),
+                visibility: None,
+                key_metadata_complete: false,
                 name: "users_email_unique".to_string(),
                 columns: vec!["email".to_string()],
                 is_unique: true,
@@ -4734,6 +5026,10 @@ mod tests {
                 constraint_backed: false,
             },
             IndexInfo {
+                owner: None,
+                key_directions: Vec::new(),
+                visibility: None,
+                key_metadata_complete: false,
                 name: "users_status_idx".to_string(),
                 columns: vec!["status".to_string()],
                 is_unique: false,

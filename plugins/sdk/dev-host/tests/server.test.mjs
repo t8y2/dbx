@@ -168,10 +168,10 @@ test("refresh cleanup does not disconnect a connection still used by another pag
   assert.equal(closed.value.connections[0].connected, false);
 });
 async function fixture(t, frontend = false, overrides = {}) {
-  const { pluginManifest = manifest, ...hostOverrides } = overrides;
+  const { pluginManifest = manifest, uiHtml = "<html><head></head><body>Test</body></html>", ...hostOverrides } = overrides;
   const root = await mkdtemp(join(tmpdir(), "dbx-mock-test-"));
   await mkdir(join(root, "ui"));
-  await writeFile(join(root, "ui/index.html"), "<html><head></head><body>Test</body></html>");
+  await writeFile(join(root, "ui/index.html"), uiHtml);
   const actual = frontend ? { ...pluginManifest, entrypoints: { ui: pluginManifest.entrypoints.ui }, contributions: pluginManifest.contributions.filter((c) => c.type === "workbench") } : pluginManifest;
   await writeFile(join(root, "manifest.json"), JSON.stringify(actual));
   const host = await createMockHost({
@@ -340,6 +340,26 @@ test("host AI methods enforce permission and keep recommendation state per frame
   assert.equal((await call("host.ai.clearRecommendations", {})).value, null);
   assert.equal((await call("host.ai.setRecommendations", { context: {}, items: Array.from({ length: 6 }, (_, index) => ({ id: `item-${index}`, label: "Item", prompt: "Prompt" })) })).status, 400);
 });
+test("blocked native dialogs surface as diagnostics instead of failing silently", async (t) => {
+  const { host, request } = await fixture(t, true);
+  const frame = (await request("workbenches/open", { contributionId: "example.main" })).value.frame;
+  const document = (await request("frame-document", { frameId: frame.id })).value;
+  const call = (params) => request("bridge", { frameId: frame.id, channel: document.channel, method: "dev.blockedModal", params });
+
+  assert.equal((await call({ name: "confirm", message: "Delete?" })).value, null);
+  assert.equal((await call({ name: "alert" })).value, null);
+  assert.equal((await call({ name: "print" })).status, 400);
+  assert.equal((await call({ name: "prompt", message: "x".repeat(201) })).status, 400);
+
+  const entries = host.diagnostics.snapshot().filter((e) => e.message === "原生弹窗在 DBX 里不会显示，请改用页内对话框");
+  assert.deepEqual(
+    entries.map((e) => [e.level, e.category, e.details.method, e.details.params]),
+    [
+      ["error", "ui", "confirm", { message: "Delete?" }],
+      ["error", "ui", "alert", {}],
+    ],
+  );
+});
 test("srcdoc workbench documents inline local Vite scripts and styles", async (t) => {
   const { root, request } = await fixture(t, true);
   await mkdir(join(root, "ui/assets"));
@@ -439,6 +459,32 @@ test("loopback endpoint rejects cross-origin, forged Host, CSRF and unowned fram
   const boot = await other.json();
   assert.equal((await request("frame-document", { frameId: f.id }, { ...headers, Cookie: other.headers.get("set-cookie").split(";")[0], "X-Mock-Csrf": boot.csrf })).status, 400);
 });
+test("development host opens a self-contained UI larger than 8 MiB (#11286)", async (t) => {
+  const payload = "x".repeat(12 * 1024 * 1024);
+  const uiHtml = `<html><head></head><body><script>/*${payload}*/</script><p>Complete UI</p></body></html>`;
+  const { request } = await fixture(t, true, { uiHtml });
+  const opened = await request("workbenches/open", { contributionId: "example.main" });
+  assert.equal(opened.status, 200);
+  const document = await request("frame-document", { frameId: opened.value.frame.id });
+  assert.equal(document.status, 200);
+  assert.ok(document.value.html.includes(payload), "the UI payload must not be truncated");
+  assert.ok(document.value.html.includes("<p>Complete UI</p>"));
+});
+
+test("asset reader accepts 32 MiB and rejects larger files and directories", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dbx-asset-size-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const bytes = Buffer.alloc(32 * 1024 * 1024, 0x61);
+  await writeFile(join(root, "at-limit.bin"), bytes);
+  const asset = await readAsset(root, "at-limit.bin");
+  assert.equal(asset.contentType, "application/octet-stream");
+  assert.ok(Buffer.from(asset.dataBase64, "base64").equals(bytes));
+  await writeFile(join(root, "too-large.bin"), Buffer.alloc(bytes.length + 1));
+  await assert.rejects(readAsset(root, "too-large.bin"), /Asset exceeds 33554432 byte limit/);
+  await mkdir(join(root, "directory"));
+  await assert.rejects(readAsset(root, "directory"), /Asset is not a file/);
+});
+
 test("asset reader rejects traversal and symlinks outside the UI root", async (t) => {
   const { root } = await fixture(t);
   await writeFile(join(root, "secret"), "test-secret");
@@ -499,7 +545,7 @@ test("icon reads reject unsafe paths, missing files, non-images, symlink escapes
   await mkdir(join(root, "assets"));
   await writeFile(join(outside, "private.svg"), "private-icon-content");
   await symlink(join(outside, "private.svg"), join(root, "assets/link.svg"));
-  await writeFile(join(root, "assets/large.svg"), Buffer.alloc(8 * 1024 * 1024 + 1));
+  await writeFile(join(root, "assets/large.svg"), Buffer.alloc(32 * 1024 * 1024 + 1));
   for (const contribution of pluginManifest.contributions) {
     const result = await request("icon", { contributionId: contribution.id });
     assert.equal(result.status, 400, contribution.icon);
@@ -532,4 +578,54 @@ test("UI root overrides and port collision fallback work without changing the pl
   }
   await writeFile(join(root, "manifest.json"), JSON.stringify({ ...manifest, engines: { host_api: ">=2.0.0" } }));
   await assert.rejects(createMockHost({ project: root }), /does not support Host API/);
+});
+
+test("simulated observation events follow the host.observe permission gate", async (t) => {
+  const observedManifest = { ...manifest, permissions: [...manifest.permissions, "host.observe:queries"] };
+  const { host, request, headers } = await fixture(t, false, { pluginManifest: observedManifest });
+  const response = await fetch(`${host.origin}/api/events?page=observe`, { headers });
+  const reader = response.body.getReader();
+  t.after(() => reader.cancel());
+
+  const delivered = await request("observations/publish", {
+    event: { id: 1, tsMs: Date.now(), kind: "query.started", payload: { sql: "select 1" } },
+  });
+  assert.equal(delivered.value.delivered, true);
+
+  // The SSE frame spreads the event fields next to `type`, matching the shape
+  // the real host bridge posts into the sandbox. The stream opens with
+  // bootstrap frames (`page-frames`, `status`, ...), so scan for ours.
+  let buffer = "";
+  let event;
+  while (!event) {
+    const { value, done } = await reader.read();
+    assert.notEqual(done, true);
+    buffer += Buffer.from(value).toString("utf8");
+    for (const chunk of buffer.split("\n\n")) {
+      const line = chunk.split("\n").find((entry) => entry.startsWith("data: "));
+      if (!line) continue;
+      const parsed = JSON.parse(line.slice("data: ".length));
+      if (parsed.type === "hostevent") {
+        event = parsed;
+        break;
+      }
+    }
+  }
+  assert.equal(event.kind, "query.started");
+  assert.equal(event.payload.sql, "select 1");
+
+  // A kind without a matching permission is dropped even though the manifest
+  // declares a different observe category.
+  const dropped = await request("observations/publish", {
+    event: { id: 2, tsMs: Date.now(), kind: "ai.tool_call_started", payload: {} },
+  });
+  assert.equal(dropped.value.delivered, false);
+
+  // Only registered kinds are delivered: a kind under a category the manifest
+  // does observe still fails closed when it is not in the registry (this
+  // mirrors the exact-kind gate the real bridge applies).
+  const unregistered = await request("observations/publish", {
+    event: { id: 3, tsMs: Date.now(), kind: "query.internal_data", payload: {} },
+  });
+  assert.equal(unregistered.value.delivered, false);
 });

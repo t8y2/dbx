@@ -1,4 +1,5 @@
 import type { DatabaseType } from "@/types/database";
+import type { OracleRoutineKind } from "@/types/schemaDiff";
 
 export type SidebarObjectKind = "TABLE" | "VIEW" | "MATERIALIZED_VIEW" | "PROCEDURE" | "FUNCTION" | "FUNCTION_INTERNAL" | "FUNCTION_UDF" | "TRIGGER" | "EVENT" | "SEQUENCE" | "INDEX" | "SYNONYM" | "JOB" | "PACKAGE" | "PACKAGE_BODY" | "TYPE" | "TYPE_BODY";
 
@@ -31,14 +32,48 @@ const POSTGRES_NO_TYPE_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIA
 // exposes the same parent-table-aware metadata contract.
 const KINGBASE_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "SEQUENCE", "TYPE"];
 const VASTBASE_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION", "SEQUENCE", "TYPE"];
+// Vastbase G100 in Oracle-compatible mode keeps packages in gs_package, the same
+// catalog openGauss uses, so the A-mode tree advertises both package objects
+// (t8y2/dbx#15359).
+const VASTBASE_A_OBJECTS: SidebarObjectKind[] = [...VASTBASE_OBJECTS, "PACKAGE", "PACKAGE_BODY"];
 
 const POSTGRES_LIKE_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION"];
-const ORACLE_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION", "SEQUENCE", "SYNONYM", "PACKAGE", "PACKAGE_BODY"];
-const OCEANBASE_ORACLE_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION", "SEQUENCE", "SYNONYM", "PACKAGE", "PACKAGE_BODY"];
-const DAMENG_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION", "SEQUENCE", "PACKAGE", "PACKAGE_BODY"];
+const ORACLE_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "SEQUENCE", "INDEX", "SYNONYM", "PACKAGE", "PACKAGE_BODY", "TYPE", "TYPE_BODY"];
+const OCEANBASE_ORACLE_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "SEQUENCE", "INDEX", "SYNONYM", "PACKAGE", "PACKAGE_BODY", "TYPE", "TYPE_BODY"];
+const DAMENG_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "MATERIALIZED_VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "SEQUENCE", "INDEX", "PACKAGE", "PACKAGE_BODY", "TYPE", "TYPE_BODY"];
+
+export function supportsSchemaIndexManagement(dbType?: DatabaseType): boolean {
+  return dbType === "oracle" || dbType === "oceanbase-oracle" || dbType === "dameng";
+}
+
+// MySQL-family servers keep leading/trailing spaces inside quoted identifiers
+// (`\` orders \`` is a different table from `\`orders\``). Table-like rows from
+// these databases must carry the driver-reported name byte-for-byte, otherwise
+// the sidebar, object browser and later ALTER statements address the wrong
+// table (#14905). Other dialects keep the historical normalized name.
+const EXACT_TABLE_IDENTIFIER_DATABASES = new Set<DatabaseType>(["mysql", "doris", "starrocks", "goldendb"]);
+
+export function isTableLikeObjectKind(objectKind?: string | null): boolean {
+  if (!objectKind) return false;
+  const normalized = objectKind
+    .trim()
+    .toUpperCase()
+    .replace(/[\s-]+/g, "_");
+  return normalized === "TABLE" || normalized === "VIEW" || normalized === "MATERIALIZED_VIEW";
+}
+
+/**
+ * Whether a table-like object's driver-reported name and schema must be kept
+ * exactly as returned (only emptiness-trimmed) instead of normalized.
+ * `objectKind` must already be a normalized sidebar kind (TABLE/VIEW/
+ * MATERIALIZED_VIEW); callers pass the result of `normalizeSidebarObjectKind`.
+ */
+export function preservesExactTableIdentifier(dbType?: DatabaseType, objectKind?: string | null): boolean {
+  return !!dbType && EXACT_TABLE_IDENTIFIER_DATABASES.has(dbType) && isTableLikeObjectKind(objectKind);
+}
 const XUGU_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "SEQUENCE", "SYNONYM", "PACKAGE", "PACKAGE_BODY", "TYPE", "TYPE_BODY"];
 const FIREBIRD_OBJECTS: SidebarObjectKind[] = ["TABLE", "VIEW", "PROCEDURE", "FUNCTION_INTERNAL", "FUNCTION_UDF", "TRIGGER", "SEQUENCE", "INDEX", "PACKAGE"];
-const PACKAGE_MEMBER_EXPANSION_DATABASES = new Set<DatabaseType>(["oracle", "xugu"]);
+const PACKAGE_MEMBER_EXPANSION_DATABASES = new Set<DatabaseType>(["oracle", "oceanbase-oracle", "xugu"]);
 
 const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
   // postgres
@@ -70,6 +105,10 @@ const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
   ["cloudflare-d1", TABLE_VIEW_OBJECTS],
   ["duckdb", TABLE_VIEW_OBJECTS],
   ["clickhouse", TABLE_VIEW_OBJECTS],
+  ["gbase8s", TABLE_VIEW_OBJECTS],
+  // Informix lists procedures/functions from sysprocedures natively, so keep
+  // the routine-capable set here instead of the TABLE/VIEW-only one.
+  ["informix", ROUTINE_OBJECTS],
   // Doris: backend listing path still uses the generic SHOW TABLES path (see
   // `list_tables_once` for `PoolKind::Mysql` in crates/dbx-core/src/schema/mod.rs)
   // and lacks a MV classifier. Keep Doris on TABLE_VIEW_OBJECTS until a
@@ -97,6 +136,7 @@ const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
   ["ignite", TABLE_VIEW_OBJECTS],
   ["ignite3", TABLE_VIEW_OBJECTS],
   ["tdengine", TABLE_VIEW_OBJECTS],
+  ["cnosdb", TABLE_VIEW_OBJECTS],
   ["iotdb", TABLE_VIEW_OBJECTS],
   ["neo4j", TABLE_VIEW_OBJECTS],
   ["nebula", TABLE_VIEW_OBJECTS],
@@ -112,8 +152,8 @@ const DATABASE_TYPE_OBJECTS = new Map<DatabaseType, SidebarObjectKind[]>([
 ]);
 /**
  * Whether a kind is readable as object source for the given connection type.
- * TYPE/TYPE_BODY only have a real source implementation on Xugu; PostgreSQL-
- * family databases list types without a CREATE TYPE getter this cycle.
+ * TYPE/TYPE_BODY have source getters on Oracle-family databases and Xugu;
+ * PostgreSQL-family databases list types without a CREATE TYPE getter.
  */
 function isSourceReadableObjectKind(kind: SidebarObjectKind, dbType?: DatabaseType): boolean {
   if (kind === "TABLE" || kind === "INDEX") return false;
@@ -133,7 +173,7 @@ export function databaseObjectCapabilities(dbType?: DatabaseType, compatibilityM
 const SCHEMA_DIFF_ROUTINE_KINDS = ["PROCEDURE", "FUNCTION"] as const;
 
 /** Same-dialect families with verified list_objects + get_object_source (or PG catalog) paths. */
-const SCHEMA_DIFF_ROUTINE_FAMILY = new Map<DatabaseType, "postgres" | "mysql" | "sqlserver">([
+const SCHEMA_DIFF_ROUTINE_FAMILY = new Map<DatabaseType, "postgres" | "mysql" | "sqlserver" | "oracle" | "oceanbase-oracle">([
   ["postgres", "postgres"],
   ["opengauss", "postgres"],
   ["gaussdb", "postgres"],
@@ -145,7 +185,15 @@ const SCHEMA_DIFF_ROUTINE_FAMILY = new Map<DatabaseType, "postgres" | "mysql" | 
   ["redshift", "postgres"],
   ["mysql", "mysql"],
   ["sqlserver", "sqlserver"],
+  ["oracle", "oracle"],
+  ["oceanbase-oracle", "oceanbase-oracle"],
 ]);
+
+/** Only the new Oracle JDBC path consumes inferred product identity here; do
+ * not broaden the existing generic-JDBC or other engine comparison contracts. */
+export function schemaDiffRoutineProductType(rawType?: string, productType?: string): DatabaseType | undefined {
+  return (rawType === "jdbc" && (productType === "oracle" || productType === "oceanbase-oracle") ? productType : rawType) as DatabaseType | undefined;
+}
 
 /**
  * Schema Diff routine compare is limited to an allowlist of same-dialect families.
@@ -158,24 +206,35 @@ export function supportsSchemaDiffRoutines(dbType?: DatabaseType): boolean {
   return SCHEMA_DIFF_ROUTINE_KINDS.some((kind) => sidebarObjects.includes(kind) && sourceReadable.includes(kind));
 }
 
-export function schemaDiffRoutineObjectTypes(dbType?: DatabaseType): Array<"PROCEDURE" | "FUNCTION"> {
+export function schemaDiffRoutineObjectTypes(dbType?: DatabaseType, requestedKinds: readonly OracleRoutineKind[] = SCHEMA_DIFF_ROUTINE_KINDS): OracleRoutineKind[] {
   if (!supportsSchemaDiffRoutines(dbType)) return [];
   const { sidebarObjects, sourceReadable } = databaseObjectCapabilities(dbType);
-  return SCHEMA_DIFF_ROUTINE_KINDS.filter((kind) => sidebarObjects.includes(kind) && sourceReadable.includes(kind));
+  const kinds: OracleRoutineKind[] = dbType === "oracle" || dbType === "oceanbase-oracle" ? [...SCHEMA_DIFF_ROUTINE_KINDS, "PACKAGE", "PACKAGE_BODY"] : [...SCHEMA_DIFF_ROUTINE_KINDS];
+  return kinds.filter((kind) => requestedKinds.includes(kind) && sidebarObjects.includes(kind) && sourceReadable.includes(kind));
 }
 
-export function schemaDiffRoutineObjectTypesIntersection(sourceDbType?: DatabaseType, targetDbType?: DatabaseType): Array<"PROCEDURE" | "FUNCTION"> {
+export function schemaDiffRoutineObjectTypesIntersection(sourceDbType?: DatabaseType, targetDbType?: DatabaseType, requestedKinds?: readonly OracleRoutineKind[]): OracleRoutineKind[] {
   if (!sourceDbType || !targetDbType) return [];
   const sourceFamily = SCHEMA_DIFF_ROUTINE_FAMILY.get(sourceDbType);
   const targetFamily = SCHEMA_DIFF_ROUTINE_FAMILY.get(targetDbType);
-  if (!sourceFamily || sourceFamily !== targetFamily) return [];
-  const sourceTypes = new Set(schemaDiffRoutineObjectTypes(sourceDbType));
-  return schemaDiffRoutineObjectTypes(targetDbType).filter((kind) => sourceTypes.has(kind));
+  if (!sourceFamily || !targetFamily) return [];
+  const sourceTypes = new Set(schemaDiffRoutineObjectTypes(sourceDbType, requestedKinds));
+  const shared = schemaDiffRoutineObjectTypes(targetDbType, requestedKinds).filter((kind) => sourceTypes.has(kind));
+  if (sourceFamily === targetFamily) return shared;
+  if ((sourceFamily === "oracle" || sourceFamily === "oceanbase-oracle") && (targetFamily === "oracle" || targetFamily === "oceanbase-oracle")) return shared.filter((kind) => kind === "PACKAGE" || kind === "PACKAGE_BODY");
+  return [];
 }
 
 export function sidebarObjectKindsForDatabase(dbType?: DatabaseType, compatibilityMode?: string): SidebarObjectKind[] {
   if (!dbType) return [...TABLE_VIEW_OBJECTS];
-  if (dbType === "opengauss" && compatibilityMode?.trim().toUpperCase() === "A") return [...OPENGAUSS_A_OBJECTS];
+  const mode = compatibilityMode?.trim().toUpperCase();
+  const inOracleMode = mode === "A";
+  if (dbType === "opengauss" && inOracleMode) return [...OPENGAUSS_A_OBJECTS];
+  // The Vastbase agent reports both the server's raw value (A, O, ORA, ORACLE)
+  // and, for connections that already normalised it, "oracle".
+  if (dbType === "vastbase" && (inOracleMode || mode === "O" || mode === "ORA" || mode === "ORACLE")) {
+    return [...VASTBASE_A_OBJECTS];
+  }
   return DATABASE_TYPE_OBJECTS.get(dbType) ?? [...ROUTINE_OBJECTS];
 }
 
@@ -189,7 +248,24 @@ export function sidebarObjectKindsForDatabase(dbType?: DatabaseType, compatibili
  * before dispatching getObjectSource.
  */
 export function supportsTypeObjectSource(dbType?: DatabaseType): boolean {
-  return dbType === "xugu";
+  return dbType === "oracle" || dbType === "oceanbase-oracle" || dbType === "dameng" || dbType === "xugu";
+}
+
+export function supportsOracleFamilyTypeManagement(dbType?: DatabaseType): boolean {
+  return dbType === "oracle" || dbType === "oceanbase-oracle" || dbType === "dameng";
+}
+
+export function isOracleFamilyTypeSource(dbType: DatabaseType | undefined, objectType: string | undefined): boolean {
+  return supportsOracleFamilyTypeManagement(dbType) && (objectType === "TYPE" || objectType === "TYPE_BODY");
+}
+
+/**
+ * 触发器源码 tab 可以写回数据库的方言：MySQL 系的保存语句由后端生成
+ * DROP+CREATE（MySQL 没有 CREATE OR REPLACE TRIGGER），Oracle 系走专门的
+ * 触发器源码动作；其它方言的保存语义尚未适配，源码 tab 保持只读（#14489）。
+ */
+export function isTriggerSourceSaveSupported(dbType: DatabaseType | undefined): boolean {
+  return dbType === "mysql" || dbType === "goldendb" || dbType === "oracle" || dbType === "oceanbase-oracle" || dbType === "dameng";
 }
 
 export type CustomTypeCapabilities = {
@@ -198,7 +274,9 @@ export type CustomTypeCapabilities = {
   ddl: boolean;
 };
 
-const VERIFIED_CUSTOM_TYPE_DATABASES = new Set<DatabaseType>(["postgres", "opengauss", "gaussdb", "kingbase", "vastbase"]);
+const VERIFIED_CUSTOM_TYPE_DATABASES = new Set<DatabaseType>(["postgres", "opengauss", "gaussdb", "kingbase", "vastbase", "oracle", "oceanbase-oracle", "dameng"]);
+const ORACLE_TYPE_ATTRIBUTE_DATABASES = new Set<DatabaseType>(["oracle", "oceanbase-oracle", "dameng"]);
+const CUSTOM_TYPE_DDL_DATABASES = new Set<DatabaseType>(["postgres", "opengauss", "gaussdb", "kingbase", "vastbase"]);
 
 /**
  * Whether a connection may open read-only custom type details (phase 2).
@@ -207,7 +285,12 @@ const VERIFIED_CUSTOM_TYPE_DATABASES = new Set<DatabaseType>(["postgres", "openg
  */
 export function customTypeCapabilities(dbType?: DatabaseType): CustomTypeCapabilities {
   const supported = !!dbType && VERIFIED_CUSTOM_TYPE_DATABASES.has(dbType);
-  return { details: supported, members: supported, ddl: supported };
+  const hasDdl = !!dbType && CUSTOM_TYPE_DDL_DATABASES.has(dbType);
+  return { details: supported, members: supported, ddl: hasDdl };
+}
+
+export function supportsOracleTypeAttributeExpansion(dbType?: DatabaseType): boolean {
+  return !!dbType && ORACLE_TYPE_ATTRIBUTE_DATABASES.has(dbType);
 }
 
 export function supportsPackageMemberExpansion(dbType?: DatabaseType, compatibilityMode?: string): boolean {

@@ -4,7 +4,7 @@ use tauri::State;
 
 use crate::commands::connection::{ensure_connection_writable, AppState};
 use dbx_core::db::document_result::DocumentQueryResult;
-use dbx_core::document_ops::CollectionInfo;
+use dbx_core::document_ops::{CollectionInfo, DocumentDeleteId};
 
 pub(crate) async fn run_cancellable<T, F>(
     state: &Arc<AppState>,
@@ -60,13 +60,14 @@ pub async fn document_find_documents(
     collation: Option<String>,
     cursor: Option<String>,
     cursor_pagination: Option<bool>,
+    include_total: Option<bool>,
     execution_id: Option<String>,
 ) -> Result<DocumentQueryResult, String> {
     let app = state.inner().clone();
     run_cancellable(
         &app,
         execution_id,
-        dbx_core::document_ops::find_documents_core(
+        dbx_core::document_ops::find_documents_core_with_total(
             &app,
             &connection_id,
             &database,
@@ -79,6 +80,7 @@ pub async fn document_find_documents(
             collation.as_deref(),
             cursor.as_deref(),
             cursor_pagination.unwrap_or(false),
+            include_total.unwrap_or(true),
         ),
     )
     .await
@@ -215,7 +217,7 @@ pub async fn document_delete_document(
     connection_id: String,
     database: String,
     collection: String,
-    id: String,
+    id: DocumentDeleteId,
     routing: Option<String>,
     document_type: Option<String>,
 ) -> Result<u64, String> {
@@ -225,7 +227,7 @@ pub async fn document_delete_document(
         &connection_id,
         &database,
         &collection,
-        &id,
+        id,
         routing.as_deref(),
         document_type.as_deref(),
     )

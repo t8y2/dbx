@@ -4,10 +4,12 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   activeTabExternalSqlFileTarget,
   EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY,
+  forgetExternalSqlFolderTargets,
   MAX_EXTERNAL_SQL_FILE_TARGETS,
   forgetExternalSqlFileTarget,
   moveExternalSqlFileTarget,
   rememberExternalSqlFileTarget,
+  rememberExternalSqlFileTargets,
   resolveExternalSqlFileTarget,
   resolveExternalSqlFileTargetForActiveTab,
   unassociatedExternalSqlFileTarget,
@@ -16,6 +18,22 @@ import {
 describe("external SQL file targets", () => {
   beforeEach(() => {
     localStorage.clear();
+  });
+
+  it("rejects an over-capacity batch without altering selected or unselected targets", () => {
+    const oldTarget = { connectionId: "original", database: "sales" };
+    const newTarget = { connectionId: "replacement", database: "reports" };
+    const paths = Array.from({ length: MAX_EXTERNAL_SQL_FILE_TARGETS }, (_, index) => `/work/${index}.sql`);
+    expect(rememberExternalSqlFileTargets(paths, oldTarget)).toBe("saved");
+    const originalStorage = localStorage.getItem(EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY);
+
+    expect(rememberExternalSqlFileTargets([paths[0]!, "/work/new.sql"], newTarget)).toBe("capacity");
+    expect(localStorage.getItem(EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY)).toBe(originalStorage);
+    expect(resolveExternalSqlFileTarget(paths[1]!, () => true, unassociatedExternalSqlFileTarget())).toMatchObject(oldTarget);
+
+    expect(rememberExternalSqlFileTargets([paths[0]!, paths[2]!], newTarget)).toBe("saved");
+    expect(resolveExternalSqlFileTarget(paths[0]!, () => true, unassociatedExternalSqlFileTarget())).toMatchObject(newTarget);
+    expect(resolveExternalSqlFileTarget(paths[1]!, () => true, unassociatedExternalSqlFileTarget())).toMatchObject(oldTarget);
   });
 
   it("restores the saved data source across normalized file paths", () => {
@@ -155,6 +173,18 @@ describe("external SQL file targets", () => {
 
     forgetExternalSqlFileTarget("C:/work/report.sql");
     expect(resolveExternalSqlFileTarget("C:/work/report.sql", () => true, unassociatedExternalSqlFileTarget())).toEqual(unassociatedExternalSqlFileTarget());
+  });
+
+  it("removes persisted targets for every file in a deleted folder subtree", () => {
+    rememberExternalSqlFileTarget("/work/archive/open.sql", { connectionId: "open-connection", database: "sales" });
+    rememberExternalSqlFileTarget("/work/archive/closed.sql", { connectionId: "closed-connection", database: "analytics" });
+    rememberExternalSqlFileTarget("/work/keep.sql", { connectionId: "keep-connection", database: "default" });
+
+    forgetExternalSqlFolderTargets("/work/archive");
+
+    expect(resolveExternalSqlFileTarget("/work/archive/open.sql", () => true, unassociatedExternalSqlFileTarget())).toEqual(unassociatedExternalSqlFileTarget());
+    expect(resolveExternalSqlFileTarget("/work/archive/closed.sql", () => true, unassociatedExternalSqlFileTarget())).toEqual(unassociatedExternalSqlFileTarget());
+    expect(resolveExternalSqlFileTarget("/work/keep.sql", () => true, unassociatedExternalSqlFileTarget())).toMatchObject({ connectionId: "keep-connection" });
   });
 
   it("ignores malformed persisted state", () => {

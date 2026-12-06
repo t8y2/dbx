@@ -1,5 +1,7 @@
 import { createPinia, setActivePinia } from "pinia";
 import { isActiveResultLoading } from "@/lib/sql/queryExecutionState";
+import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
+import { statementExecutionMarkers } from "@/lib/tabs/tabPresentation";
 import { BackendErrorException } from "@/lib/backend/errorUtils";
 import type { QueryResult } from "@/types/database";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -113,6 +115,90 @@ function structuredSqlError(detail = "duplicate key") {
 }
 
 describe("queryStore multi-statement errors", () => {
+  it.each(["oracle", "mysql", "postgres", "sqlite", "dameng", "db2", "sqlserver", "turso", "cloudflare-d1"] as const)(
+    "marks selected statements at their absolute editor positions for %s",
+    async (databaseType) => {
+      mocks.getConnectionConfig.mockReturnValue({ id: "selection-connection", db_type: databaseType, database: "app" });
+      mocks.executeMulti.mockResolvedValue([
+        { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+        { columns: ["value"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 },
+      ]);
+      const { useQueryStore } = await import("@/stores/queryStore");
+      const store = useQueryStore();
+      const tabId = store.createTab("selection-connection", "app", "Selection");
+      const tab = store.tabs.find((item) => item.id === tabId)!;
+      tab.sql = "SELECT 0;\n\nSELECT 1;\nSELECT 2;\n\nSELECT 3;";
+      const sourceOffset = tab.sql.indexOf("SELECT 1");
+      const selectedSql = tab.sql.slice(sourceOffset, tab.sql.indexOf("\n\nSELECT 3"));
+
+      await store.executeCurrentSql(selectedSql, { tabId, sourceOffset });
+
+      expect(statementExecutionMarkers(tab.sql, tab.results, databaseType, tab.resultBaseSql, tab.resultEditorFingerprint, tab.batchSqlExecution)).toEqual([
+        { from: sourceOffset, status: "success", successCount: 1, errorCount: 0 },
+        { from: tab.sql.indexOf("SELECT 2"), status: "success", successCount: 1, errorCount: 0 },
+      ]);
+    },
+    30_000,
+  );
+
+  it.each(["single", "indexed", "ambiguous", "use", "session_setup"] as const)("retains actual legacy export provenance without guessing statement positions (%s)", async (kind) => {
+    const preview = (index?: number): QueryResult => ({
+      columns: ["ID", "BODY"],
+      rows: [[1, "preview"]],
+      column_types: ["INT", "TEXT"],
+      affected_rows: 0,
+      execution_time_ms: 0,
+      large_value_cells: [{ row_index: 0, column_index: 1, original_bytes: 5000 }],
+      ...(index === undefined ? {} : { statement_index: index }),
+    });
+    const sql =
+      kind === "single"
+        ? "SELECT ID, BODY FROM app.FIRST"
+        : kind === "indexed"
+          ? "SELECT ID, BODY FROM app.FIRST; SELECT ID, BODY FROM app.SECOND"
+          : kind === "ambiguous"
+            ? "CALL p(); SELECT ID, BODY FROM app.SECOND"
+            : kind === "use"
+              ? "USE other; SELECT ID, BODY FROM other.SECOND"
+              : "SET @v = 1; SELECT ID, BODY FROM app.SECOND";
+    const results = kind === "single" ? [preview()] : kind === "indexed" ? [preview(0), preview(1)] : kind === "ambiguous" ? [preview(), preview()] : [{ columns: [], rows: [], affected_rows: 0, execution_time_ms: 0, statement_index: 0 }, preview(1)];
+    mocks.executeMulti.mockResolvedValue(results);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql-1", "app", "Query");
+    await store.executeTabSql(id, sql);
+    const tab = store.tabs.find((item) => item.id === id)!;
+    const source = (tab.results ?? [tab.result!]).at(-1)!.legacy_export_source!;
+    expect(source).toMatchObject({ connectionId: "mysql-1", database: kind === "use" ? "other" : "app", databaseType: "mysql", ordinaryReadSafe: kind !== "ambiguous" && kind !== "session_setup" });
+    expect(source.connectionFingerprint).toMatch(/^[0-9a-f]{16}$/);
+    if (kind === "ambiguous") expect(source.statementSql).toBeUndefined();
+    else expect(source.statementSql).toContain(kind === "single" ? "app.FIRST" : kind === "use" ? "other.SECOND" : "app.SECOND");
+    tab.connectionId = "other";
+    tab.database = "private";
+    expect(source.connectionId).toBe("mysql-1");
+    expect(source.database).toBe(kind === "use" ? "other" : "app");
+  });
+
+  it.each([
+    ["oracle", "BEGIN\n NULL;\n NULL;\nEND;\n/\nSELECT 3;"],
+    ["mysql", "DELIMITER $$\nCREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END$$\nDELIMITER ;\nSELECT 3;"],
+    ["pg", "CREATE FUNCTION f() RETURNS int AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql; SELECT 3;"],
+    ["sqlserver", "SELECT [a;b] FROM #temp;\nGO\nSELECT 3;"],
+  ])("preserves Kingbase %s batch boundaries from the connection metadata", async (mode, sql) => {
+    mocks.getConnectionConfig.mockReturnValue({ id: "kingbase-1", db_type: "kingbase", database: "app", database_info: { compatibilityMode: mode } });
+    mocks.executeMulti.mockResolvedValue([
+      { columns: [], rows: [], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["value"], rows: [[3]], affected_rows: 0, execution_time_ms: 1 },
+    ]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("kingbase-1", "app", "Query");
+    await store.executeTabSql(tabId, sql);
+    const batch = store.tabs.find((item) => item.id === tabId)!.batchSqlExecution;
+    expect(batch?.items).toHaveLength(2);
+    expect(batch?.items[1].sql).toBe("SELECT 3");
+  });
+
   it.each(["oracle", "oceanbase-oracle"])("preserves the intended offset timing scope for %s", async (dbType) => {
     mocks.getConnectionConfig.mockReturnValue({ id: "timing-offset", name: "Timing", db_type: dbType, database: "APP", query_timeout_secs: 30 });
     mocks.analyzeEditableQueryEditability.mockResolvedValue({ editable: false, reason: "complex-query" });
@@ -205,6 +291,80 @@ describe("queryStore multi-statement errors", () => {
     } finally {
       vi.restoreAllMocks();
     }
+  });
+
+  it("keeps the previous query result mounted while a replacement query is slow", async () => {
+    const pendingExecution = deferred<QueryResult[]>();
+    mocks.executeMulti.mockResolvedValueOnce([{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]).mockImplementationOnce(() => pendingExecution.promise);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query", "query", "app");
+
+    await store.executeTabSql(tabId, "SELECT 1 AS value");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    expect(tab.result?.rows).toEqual([[1]]);
+
+    const execution = store.executeTabSql(tabId, "SELECT 2 AS value");
+    await vi.waitFor(() => expect(mocks.executeMulti).toHaveBeenCalledTimes(2));
+
+    expect(tab.isExecuting).toBe(true);
+    expect(tab.result?.rows).toEqual([[1]]);
+
+    pendingExecution.resolve([{ columns: ["value"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 }]);
+    await execution;
+
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result?.rows).toEqual([[2]]);
+  });
+
+  it("clears a previous error result during re-execution so the loading state is displayed", async () => {
+    const pendingExecution = deferred<QueryResult[]>();
+    mocks.executeMulti.mockResolvedValueOnce([{ columns: ["Error"], rows: [["syntax error"]], affected_rows: 0, execution_time_ms: 0, execution_error: true }]).mockImplementationOnce(() => pendingExecution.promise);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query", "query", "app");
+
+    await store.executeTabSql(tabId, "SELECT bad");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    expect(tab.result?.execution_error).toBe(true);
+
+    const execution = store.executeTabSql(tabId, "SELECT 1 AS value");
+    await vi.waitFor(() => expect(mocks.executeMulti).toHaveBeenCalledTimes(2));
+
+    expect(tab.isExecuting).toBe(true);
+    expect(tab.result).toBeUndefined();
+
+    pendingExecution.resolve([{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]);
+    await execution;
+
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result?.rows).toEqual([[1]]);
+    expect(tab.result?.execution_error).toBeUndefined();
+  });
+
+  it("clears a cancelled error result during re-execution so the loading state is displayed", async () => {
+    const pendingExecution = deferred<QueryResult[]>();
+    mocks.executeMulti.mockRejectedValueOnce(new Error("Query canceled")).mockImplementationOnce(() => pendingExecution.promise);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query", "query", "app");
+
+    await store.executeTabSql(tabId, "SELECT sleep(10)");
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+    expect(tab.result?.execution_error).toBe(true);
+    expect(tab.result?.rows[0]?.[0]).toContain("Query canceled");
+
+    const execution = store.executeTabSql(tabId, "SELECT 1 AS value");
+    await vi.waitFor(() => expect(mocks.executeMulti).toHaveBeenCalledTimes(2));
+
+    expect(tab.isExecuting).toBe(true);
+    expect(tab.result).toBeUndefined();
+
+    pendingExecution.resolve([{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]);
+    await execution;
+
+    expect(tab.isExecuting).toBe(false);
+    expect(tab.result?.rows).toEqual([[1]]);
   });
 
   it("opens the first error result from a mixed result batch", async () => {
@@ -428,6 +588,47 @@ describe("queryStore multi-statement errors", () => {
       { index: 1, error: undefined },
       { index: 2, error: undefined },
     ]);
+  });
+
+  it.each([
+    ["retry", 1, ["success", "success", "success", "success", "success"]],
+    ["skip", 2, ["success", "error", "success", "success", "success"]],
+    ["skip-all", 2, ["success", "error", "error", "success", "success"]],
+  ] as const)("preserves MySQL delimiter boundaries and editor offsets on %s", async (action, startIndex, statuses) => {
+    const statements = ["CREATE PROCEDURE completed() BEGIN SELECT 1; SELECT 2; END", "CREATE PROCEDURE failed() BEGIN SELECT 3; SELECT 4; END", "CREATE PROCEDURE later() BEGIN SELECT 5; SELECT 6; END", "CREATE PROCEDURE last_proc() BEGIN SELECT 7; SELECT 8; END", "SELECT 9"];
+    const delimiterPrefix = "DELIMITER //\n";
+    const suffix =
+      statements
+        .slice(0, -1)
+        .map((statement) => `${statement} //\n`)
+        .join("") + "DELIMITER ;\nSELECT 9;";
+    const editorSql = `SELECT 'before';\n${delimiterPrefix}\n${suffix}`;
+    const ok = { columns: [], rows: [], affected_rows: 0, execution_time_ms: 1 };
+    const failure = { ...ok, columns: ["Error"], rows: [["routine already exists"]], execution_error: true, error: structuredSqlError("routine already exists") };
+    mocks.executeMultiWithProgress
+      .mockResolvedValueOnce([
+        { ...ok, statement_index: 0 },
+        { ...failure, statement_index: 1 },
+      ])
+      .mockResolvedValueOnce(statuses.slice(startIndex).map((status, statement_index) => ({ ...(status === "error" ? failure : ok), statement_index })));
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const tabId = store.createTab("mysql-1", "app", "Query", "query", undefined, editorSql);
+    const tab = store.tabs.find((item) => item.id === tabId)!;
+
+    await store.executeTabSql(tabId, delimiterPrefix + suffix, { sourceOffset: editorSql.indexOf(suffix) - delimiterPrefix.length });
+    expect(tab.batchSqlExecution?.items.map((item) => item.status)).toEqual(["success", "error", "skipped", "skipped", "skipped"]);
+    await expect(store.resumeBatchSql(tabId, action)).resolves.toBe(true);
+
+    expect(mocks.executeMultiWithProgress).toHaveBeenCalledTimes(2);
+    const resumedSql = mocks.executeMultiWithProgress.mock.calls[1]?.[2];
+    expect(resumedSql).toBe(delimiterPrefix + suffix.slice(suffix.indexOf(statements[startIndex])));
+    expect(mocks.executeMultiWithProgress.mock.calls[1]?.[5]).toMatchObject({ continueOnError: action === "skip-all" });
+    expect(splitSqlStatementRanges(resumedSql, "mysql").map((range) => range.sql)).toEqual(statements.slice(startIndex));
+    const sourceRanges = statements.map((statement) => ({ from: editorSql.indexOf(statement), to: editorSql.indexOf(statement) + statement.length }));
+    expect(tab.batchSqlExecution?.items).toMatchObject(sourceRanges.map((range, index) => ({ ...range, status: statuses[index] })));
+    expect(tab.results?.map((result) => result.statement_index)).toEqual([0, 1, 2, 3, 4]);
+    expect(tab.results?.map((result) => ({ from: result.sourceFrom, to: result.sourceTo }))).toEqual(sourceRanges);
   });
 
   it("retries against the original execution target after the tab target changes", async () => {
@@ -1436,13 +1637,13 @@ describe("queryStore multi-statement errors", () => {
     expect(tab.activeResultRunId).toBeUndefined();
   });
 
-  async function prepareDiskBackedAutoKeptResult() {
+  async function prepareDiskBackedAutoKeptResult(initialError = false) {
     mocks.defaultAutoKeepResults = true;
     const { useQueryStore } = await import("@/stores/queryStore");
     const cache = await import("@/lib/tabs/tabResultCache");
     const store = useQueryStore();
     const id = store.createTab("mysql-1", "app", "Restore");
-    mocks.executeMulti.mockResolvedValue([{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]);
+    mocks.executeMulti.mockResolvedValue(initialError ? [{ columns: ["Error"], rows: [["ORA-00942 error occur at position: 14"]], execution_error: true, affected_rows: 0, execution_time_ms: 1 }] : [{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]);
     await store.executeCurrentSql("SELECT 1");
     const tab = store.tabs.find((item) => item.id === id)!;
     const run = tab.resultRuns![0]!;
@@ -1462,6 +1663,7 @@ describe("queryStore multi-statement errors", () => {
     const execution = store.executeCurrentSql("SELECT 2");
     expect(tab.isExecuting).toBe(true);
     expect(tab.executionId).toBeTruthy();
+    const preparationId = tab.executionId;
     await expect(store.executeCurrentSql("SELECT 2")).resolves.toBe(false);
     expect(mocks.executeMulti).not.toHaveBeenCalled();
     read.resolve(snapshot);
@@ -1470,10 +1672,100 @@ describe("queryStore multi-statement errors", () => {
     expect(tab.resultRuns).toHaveLength(2);
     expect(tab.isExecuting).toBe(false);
     expect(tab.executionId).toBeUndefined();
+    expect(tab.result?.sourceExecutionId).toBe(mocks.executeMulti.mock.calls[0]?.[4]);
+    expect(tab.result?.sourceExecutionId).not.toBe(preparationId);
   });
 
-  it("cancels result restoration without dispatch and ignores its late payload", async () => {
-    const { store, id, tab, read, snapshot } = await prepareDiskBackedAutoKeptResult();
+  it("does not relabel an old error restored when connection preparation fails", async () => {
+    const { store, tab, read, snapshot } = await prepareDiskBackedAutoKeptResult(true);
+    const oldId = snapshot?.result?.sourceExecutionId;
+    mocks.ensureConnected.mockRejectedValueOnce(new Error("connection preparation failed"));
+    const execution = store.executeCurrentSql("SELECT 2");
+    const preparationId = tab.executionId;
+    read.resolve(snapshot);
+    await expect(execution).resolves.toBe(false);
+    expect(tab.result?.execution_error).toBe(true);
+    expect(tab.result?.sourceExecutionId).toBe(oldId);
+    expect(tab.result?.sourceExecutionId).not.toBe(preparationId);
+    expect(mocks.executeMulti).not.toHaveBeenCalled();
+  });
+
+  it("binds a new caught SQL error to the execution that produced it", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql-1", "app", "Error provenance");
+    mocks.executeMulti.mockRejectedValueOnce(new Error("ORA-00942 error occur at position: 14"));
+    await store.executeCurrentSql("SELECT * FROM missing");
+    const result = store.tabs.find((tab) => tab.id === id)!.result;
+    expect(result?.execution_error).toBe(true);
+    expect(result?.sourceExecutionId).toBe(mocks.executeMulti.mock.calls[0]?.[4]);
+    expect(result?.sourceExecutionId).toBeTruthy();
+  });
+
+  it("binds returned batch errors without relabeling the replaced result group's other members", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql-1", "app", "Group provenance");
+    mocks.executeMulti.mockResolvedValueOnce([
+      { columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["Error"], rows: [["ORA-00942 error occur at position: 14"]], execution_error: true, affected_rows: 0, execution_time_ms: 1 },
+    ]);
+    await store.executeTabSql(id, "SELECT 1; SELECT * FROM missing");
+    const tab = store.tabs.find((tab) => tab.id === id)!;
+    const oldId = tab.results?.[0]?.sourceExecutionId;
+    expect(oldId).toBe(mocks.executeMulti.mock.calls[0]?.[4]);
+    expect(tab.result?.sourceExecutionId).toBe(oldId);
+    store.setActiveResultIndex(id, 0);
+    mocks.executeMulti.mockResolvedValueOnce([{ columns: ["value"], rows: [[2]], affected_rows: 0, execution_time_ms: 1 }]);
+    await store.executeTabSql(id, "SELECT 2", { replaceActiveResultInGroup: true, preserveResultDuringExecution: true });
+    expect(tab.results?.[1]?.sourceExecutionId).toBe(oldId);
+    expect(tab.result?.sourceExecutionId).toBe(mocks.executeMulti.mock.calls[1]?.[4]);
+    expect(tab.result?.sourceExecutionId).not.toBe(oldId);
+  });
+
+  it("does not relabel the displayed result when only advancing its retained cursor", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql-1", "app", "Cursor provenance");
+    mocks.executeMulti.mockResolvedValueOnce([{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]);
+    await store.executeTabSql(id, "SELECT 1");
+    const tab = store.tabs.find((tab) => tab.id === id)!;
+    const oldResult = tab.result;
+    const oldId = oldResult?.sourceExecutionId;
+    mocks.executeMulti.mockResolvedValueOnce([{ columns: ["value"], rows: [[2]], affected_rows: 0, execution_time_ms: 1, session_id: "cursor" }]);
+    await store.executeTabSql(id, "SELECT 2", { retainDisplayedResult: true, preserveResultDuringExecution: true });
+    expect(tab.result).toBe(oldResult);
+    expect(tab.result?.sourceExecutionId).toBe(oldId);
+    expect(tab.result?.sourceExecutionId).not.toBe(mocks.executeMulti.mock.calls[1]?.[4]);
+  });
+
+  it("rejects executeCurrentSql when another query is currently executing", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab("mysql-1", "app", "ConcurrentRun");
+    const tab = store.tabs.find((item) => item.id === id)!;
+    const gate = deferred<QueryResult[]>();
+    mocks.executeMulti.mockReturnValueOnce(gate.promise);
+
+    const firstRun = store.executeCurrentSql("SELECT 1", { tabId: id });
+    expect(tab.isExecuting).toBe(true);
+
+    const secondRun = await store.executeCurrentSql("SELECT 2", { tabId: id });
+    expect(secondRun).toBe(false);
+
+    await vi.waitFor(() => expect(mocks.executeMulti).toHaveBeenCalledTimes(1));
+
+    const thirdRun = await store.executeCurrentSql("SELECT 3", { tabId: id });
+    expect(thirdRun).toBe(false);
+    expect(mocks.executeMulti).toHaveBeenCalledTimes(1);
+
+    gate.resolve([{ columns: ["value"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 }]);
+    await firstRun;
+    expect(tab.isExecuting).toBe(false);
+  });
+
+  it.each([false, true])("cancels result restoration without dispatch and ignores its late payload (old error: %s)", async (initialError) => {
+    const { store, id, tab, read, snapshot } = await prepareDiskBackedAutoKeptResult(initialError);
     const execution = store.executeCurrentSql("SELECT 2");
     await expect(store.cancelTabExecution(id)).resolves.toBe(true);
     expect(tab.isExecuting).toBe(false);
@@ -1485,6 +1777,7 @@ describe("queryStore multi-statement errors", () => {
     await expect(execution).resolves.toBe(false);
     expect(mocks.executeMulti).toHaveBeenCalledTimes(1);
     expect(tab.result?.rows).toEqual([[3]]);
+    expect(tab.result?.sourceExecutionId).toBe(mocks.executeMulti.mock.calls[0]?.[4]);
     expect(tab.isExecuting).toBe(false);
   });
 

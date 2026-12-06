@@ -1,13 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { cssFontFamilyForName, DEFAULT_MONO_FALLBACK_FONTS, DEFAULT_MONO_FONT_FAMILY, FONT_FAMILIES, LEGACY_PRESET_FONT_MAP, normalizeCustomFontFamilyInput, readableFontFamily } from "../appFonts";
+import { cssFontFamilyForName, DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FALLBACK_FONTS, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, FONT_FAMILIES, LEGACY_PRESET_FONT_MAP, normalizeCustomFontFamilyInput, readableFontFamily } from "../appFonts";
 import { displayFontFamily, isPresetFontFamily } from "../fontFamilyOptions";
 
 describe("appFonts", () => {
+  it("keeps Cyrillic-capable system fonts ahead of CJK fallbacks in proportional font stacks", () => {
+    for (const stack of [DEFAULT_UI_FONT_FAMILY, DEFAULT_DATA_GRID_FONT_FAMILY]) {
+      const cjkFallbacks = ['"PingFang SC"', '"Hiragino Sans GB"', '"Microsoft YaHei"'];
+      const cjkIndexes = cjkFallbacks.map((family) => stack.indexOf(family));
+      for (const index of cjkIndexes) expect(index).toBeGreaterThan(-1);
+      const firstCjkFallback = Math.min(...cjkIndexes);
+      for (const family of ['"Segoe UI"', '"Helvetica Neue"', "Arial", '"Noto Sans"', "Roboto", '"Liberation Sans"', '"DejaVu Sans"']) {
+        const familyIndex = stack.indexOf(family);
+        expect(familyIndex, `${family} must be present in ${stack}`).toBeGreaterThan(-1);
+        expect(familyIndex, `${family} must precede the CJK fallbacks`).toBeLessThan(firstCjkFallback);
+      }
+    }
+  });
+
   it("includes CJK fallbacks in DEFAULT_MONO_FALLBACK_FONTS", () => {
     expect(DEFAULT_MONO_FALLBACK_FONTS).toContain("PingFang SC");
     expect(DEFAULT_MONO_FALLBACK_FONTS).toContain("Hiragino Sans GB");
     expect(DEFAULT_MONO_FALLBACK_FONTS).toContain("Microsoft YaHei");
-    expect(DEFAULT_MONO_FALLBACK_FONTS).toMatch(/monospace$/);
+    expect(DEFAULT_MONO_FALLBACK_FONTS.indexOf("monospace")).toBeLessThan(DEFAULT_MONO_FALLBACK_FONTS.indexOf('"PingFang SC"'));
+  });
+
+  it("keeps the system fallback monospaced before proportional CJK fonts", () => {
+    expect(DEFAULT_MONO_FALLBACK_FONTS).toMatch(/^ui-monospace/);
+    expect(DEFAULT_MONO_FALLBACK_FONTS.indexOf("monospace")).toBeGreaterThanOrEqual(0);
+    expect(DEFAULT_MONO_FALLBACK_FONTS.indexOf("monospace")).toBeLessThan(DEFAULT_MONO_FALLBACK_FONTS.indexOf('"Microsoft YaHei"'));
   });
 
   it("appends CJK fallbacks to DEFAULT_MONO_FONT_FAMILY", () => {
@@ -23,8 +43,10 @@ describe("appFonts", () => {
 
   it("maps legacy preset values to updated stacks with CJK fallbacks", () => {
     expect(LEGACY_PRESET_FONT_MAP["'Fira Code', 'Cascadia Code', 'Cascadia Mono', 'JetBrains Mono', monospace"]).toBe(DEFAULT_MONO_FONT_FAMILY);
+    expect(LEGACY_PRESET_FONT_MAP[`'Fira Code', 'Cascadia Code', 'Cascadia Mono', 'JetBrains Mono', "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace`]).toBe(DEFAULT_MONO_FONT_FAMILY);
     expect(LEGACY_PRESET_FONT_MAP["'JetBrains Mono', 'Fira Code', monospace"]).toContain(DEFAULT_MONO_FALLBACK_FONTS);
     expect(LEGACY_PRESET_FONT_MAP["'Consolas', 'Courier New', monospace"]).toContain(DEFAULT_MONO_FALLBACK_FONTS);
+    expect(LEGACY_PRESET_FONT_MAP[`"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace`]).toBe(DEFAULT_MONO_FALLBACK_FONTS);
     expect(LEGACY_PRESET_FONT_MAP["monospace"]).toBe(DEFAULT_MONO_FALLBACK_FONTS);
   });
 

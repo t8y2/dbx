@@ -4,6 +4,7 @@ import { createApp, nextTick } from "vue";
 import { afterEach, describe, expect, it } from "vitest";
 import i18n from "@/i18n";
 import XlsxHeaderDialog from "../XlsxHeaderDialog.vue";
+import type { XlsxExportOptions } from "@/lib/export/xlsxHeader";
 
 describe("XlsxHeaderDialog", () => {
   afterEach(() => {
@@ -51,6 +52,84 @@ describe("XlsxHeaderDialog", () => {
     await nextTick();
 
     expect(selectedOptions).toEqual({ headerMode: "name-comment", autoFilter: false });
+    app.unmount();
+  });
+
+  it("selects queued execution in the existing options confirmation, defaulting to immediate", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    let selectedOptions: XlsxExportOptions | undefined;
+    const app = createApp(XlsxHeaderDialog, {
+      open: true,
+      showExecutionMode: true,
+      onConfirm: (options: XlsxExportOptions) => {
+        selectedOptions = options;
+      },
+    });
+    app.use(i18n);
+    app.mount(container);
+    await nextTick();
+    expect(document.querySelector<HTMLInputElement>('input[value="immediate"]')!.checked).toBe(true);
+    document.querySelector<HTMLInputElement>('input[value="queued"]')!.click();
+    await nextTick();
+    document.querySelector<HTMLButtonElement>("[data-xlsx-header-confirm]")!.click();
+    await nextTick();
+    expect(selectedOptions).toEqual({ headerMode: "name", autoFilter: false, executionMode: "queued" });
+    app.unmount();
+  });
+
+  it("initializes from the supplied default and allows a one-off override", async () => {
+    const container = document.createElement("div");
+    document.body.append(container);
+    let selectedOptions: XlsxExportOptions | undefined;
+    const app = createApp(XlsxHeaderDialog, {
+      open: true,
+      showExecutionMode: true,
+      initialExecutionMode: "queued",
+      onConfirm: (options: XlsxExportOptions) => {
+        selectedOptions = options;
+      },
+    });
+    app.use(i18n);
+    app.mount(container);
+    await nextTick();
+    expect(document.querySelector<HTMLInputElement>('input[value="queued"]')!.checked).toBe(true);
+    document.querySelector<HTMLInputElement>('input[value="immediate"]')!.click();
+    await nextTick();
+    document.querySelector<HTMLButtonElement>("[data-xlsx-header-confirm]")!.click();
+    expect(selectedOptions?.executionMode).toBe("immediate");
+    app.unmount();
+  });
+
+  it("offers an export scope choice for partial query results and emits the chosen scope", async () => {
+    i18n.global.locale.value = "en";
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    let selectedOptions: XlsxExportOptions | undefined;
+    const app = createApp(XlsxHeaderDialog, {
+      open: true,
+      showExportScope: true,
+      loadedRowCount: 100,
+      onConfirm: (options: XlsxExportOptions) => {
+        selectedOptions = options;
+      },
+    });
+    app.use(i18n);
+    app.mount(container);
+    await nextTick();
+
+    const scopeSection = document.querySelector("[data-xlsx-export-scope]")!;
+    expect(scopeSection).toBeTruthy();
+    expect(document.querySelector<HTMLInputElement>('input[value="all"]')!.checked).toBe(true);
+    expect(scopeSection.textContent).toContain("re-executes the query on the database");
+
+    document.querySelector<HTMLInputElement>('input[value="loaded"]')!.click();
+    await nextTick();
+    expect(scopeSection.textContent).toContain("without re-running the query on the database");
+
+    document.querySelector<HTMLButtonElement>("[data-xlsx-header-confirm]")!.click();
+    await nextTick();
+    expect(selectedOptions).toEqual({ headerMode: "name", autoFilter: false, exportScope: "loaded" });
     app.unmount();
   });
 });

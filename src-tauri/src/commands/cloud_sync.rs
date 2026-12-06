@@ -1,19 +1,23 @@
 use std::sync::Arc;
 
 use dbx_core::cloud_sync::{
-    apply_sync_snapshot_with_selection, build_sync_snapshot_with_selection, describe_local_sync_state,
-    describe_sync_snapshot, finalize_snippet_migration, forget_snippet_token, forget_webdav_password,
-    forget_webdav_sync_secrets_passphrase as core_forget_webdav_sync_secrets_passphrase, resolve_snippet_token,
-    resolve_webdav_password, resolve_webdav_sync_secrets_passphrase, retry_pending_snippet_cleanup,
-    save_snippet_sync_id_for_instance as core_save_snippet_sync_id, save_snippet_token, save_webdav_password,
-    save_webdav_sync_secrets_preference as core_save_webdav_sync_secrets_preference, snippet_saved_token_status,
+    apply_file_sync_snapshot, apply_sync_snapshot_with_selection, build_file_sync_snapshot,
+    build_sync_snapshot_with_selection, describe_file_sync_snapshot, describe_local_sync_state, describe_sync_snapshot,
+    finalize_snippet_migration, forget_s3_secret, forget_snippet_passphrase, forget_snippet_token,
+    forget_webdav_password, forget_webdav_sync_secrets_passphrase as core_forget_webdav_sync_secrets_passphrase,
+    resolve_s3_secret, resolve_snippet_passphrase, resolve_snippet_token, resolve_webdav_password,
+    resolve_webdav_sync_secrets_passphrase, retry_pending_snippet_cleanup, s3_saved_secret_status, save_s3_secret,
+    save_snippet_passphrase, save_snippet_sync_id_for_instance as core_save_snippet_sync_id, save_snippet_token,
+    save_webdav_password, save_webdav_sync_secrets_preference as core_save_webdav_sync_secrets_preference,
+    snippet_saved_passphrase_status, snippet_saved_token_status,
     snippet_sync_settings_for_instance as core_snippet_sync_settings, webdav_saved_password_status,
     webdav_sync_secrets_status as core_webdav_sync_secrets_status, ApplySnapshotOptions, ApplySnapshotSummary,
-    SnippetProvider, SnippetSyncClient, SnippetSyncConfig, SnippetSyncSettings, SnippetSyncSummary, SnippetTokenStatus,
-    SyncExportOptions, SyncSelection, SyncSnapshotCatalog, WebDavClient, WebDavConfig, WebDavPasswordStatus,
-    WebDavSyncSecretsStatus, WebDavSyncSummary,
+    S3Client, S3Config, S3SecretStatus, S3SyncSummary, SnippetPassphraseStatus, SnippetProvider, SnippetSyncClient,
+    SnippetSyncConfig, SnippetSyncSettings, SnippetSyncSummary, SnippetTokenStatus, SyncExportOptions, SyncSelection,
+    SyncSnapshotCatalog, WebDavClient, WebDavConfig, WebDavPasswordStatus, WebDavSyncSecretsStatus, WebDavSyncSummary,
 };
 use dbx_core::storage::DesktopSettings;
+use dbx_core::storage::{CredentialResetFailure, CredentialResetPreparation, CredentialResetReport};
 use dbx_core::storage::{MigrationPreflight, MigrationReport};
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -31,6 +35,15 @@ pub struct WebDavDownloadResult {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct S3DownloadResult {
+    pub summary: S3SyncSummary,
+    pub editor_settings: Option<serde_json::Value>,
+    pub desktop_settings: DesktopSettings,
+    pub apply_summary: ApplySnapshotSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SnippetDownloadResult {
     pub summary: SnippetSyncSummary,
     pub editor_settings: Option<serde_json::Value>,
@@ -41,13 +54,18 @@ pub struct SnippetDownloadResult {
 #[tauri::command]
 pub async fn migration_status(
     state: State<'_, Arc<AppState>>,
+    gate: State<'_, Arc<crate::migration_gate::MigrationGate>>,
     retry: Option<bool>,
 ) -> Result<MigrationPreflight, String> {
-    if retry.unwrap_or(false) {
+    let result = if retry.unwrap_or(false) {
         state.storage.retry_data_migration_inspection().await
     } else {
         state.storage.inspect_data_migration().await
-    }
+    };
+    // Restoring the original key must release the native gate too, not just
+    // hide the frontend recovery screen.
+    gate.set_ready(result.as_ref().is_ok_and(|status| status.is_ready()));
+    result
 }
 
 #[tauri::command]
@@ -73,6 +91,27 @@ pub async fn migration_retry(
 #[tauri::command]
 pub async fn migration_cleanup_backups(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     state.storage.cleanup_migration_backups().await
+}
+
+#[tauri::command]
+pub async fn migration_prepare_credential_reset(
+    state: State<'_, Arc<AppState>>,
+) -> Result<CredentialResetPreparation, CredentialResetFailure> {
+    state.storage.prepare_credential_reset().await
+}
+
+#[tauri::command]
+pub async fn migration_reset_credentials(
+    state: State<'_, Arc<AppState>>,
+    gate: State<'_, Arc<crate::migration_gate::MigrationGate>>,
+    confirmation_token: String,
+    confirmed: bool,
+) -> Result<CredentialResetReport, CredentialResetFailure> {
+    gate.set_ready(false);
+    let result = state.storage.reset_credentials(confirmation_token, confirmed).await;
+    // A successful reset still needs the regular startup initialization. The
+    // frontend's subsequent status check drives the existing startup flow.
+    result
 }
 
 #[tauri::command]
@@ -132,27 +171,12 @@ pub async fn webdav_sync_upload(
     selection: Option<SyncSelection>,
 ) -> Result<WebDavSyncSummary, String> {
     resolve_webdav_password(&state.storage, &mut config).await?;
-    let explicit_passphrase = secrets_passphrase.as_deref().and_then(|value| {
-        let value = value.trim();
-        (!value.is_empty()).then_some(value)
-    });
-    let saved_passphrase = if explicit_passphrase.is_none() {
-        resolve_webdav_sync_secrets_passphrase(&state.storage).await?
-    } else {
-        None
-    };
-    let passphrase = explicit_passphrase.or(saved_passphrase.as_deref());
-    let snapshot = build_sync_snapshot_with_selection(
+    let snapshot = build_file_sync_snapshot(
         &state.storage,
         env!("CARGO_PKG_VERSION"),
         editor_settings,
-        SyncExportOptions {
-            include_secrets,
-            sync_passphrase: passphrase,
-            include_ai_secrets: include_secrets,
-            include_tunnel_secrets: include_secrets,
-            include_plugin_secrets: include_secrets,
-        },
+        secrets_passphrase.as_deref(),
+        include_secrets,
         selection.as_ref(),
         Some(&state.plugins),
     )
@@ -170,19 +194,11 @@ pub async fn webdav_sync_download(
 ) -> Result<WebDavDownloadResult, String> {
     resolve_webdav_password(&state.storage, &mut config).await?;
     let (snapshot, summary) = WebDavClient::new(config).get_snapshot().await?;
-    let explicit_passphrase = secrets_passphrase.as_deref().map(str::trim).filter(|value| !value.is_empty());
-    let saved_passphrase = if explicit_passphrase.is_some() {
-        None
-    } else {
-        resolve_webdav_sync_secrets_passphrase(&state.storage).await?
-    };
-    let apply_summary = apply_sync_snapshot_with_selection(
+    let apply_summary = apply_file_sync_snapshot(
         &state.storage,
         &snapshot,
-        ApplySnapshotOptions {
-            secrets_passphrase: explicit_passphrase.or(saved_passphrase.as_deref()),
-            restore_secrets,
-        },
+        secrets_passphrase.as_deref(),
+        restore_secrets,
         selection.as_ref(),
         Some(&state.plugins),
     )
@@ -211,9 +227,94 @@ pub async fn webdav_sync_inspect(
 ) -> Result<SyncSnapshotCatalog, String> {
     resolve_webdav_password(&state.storage, &mut config).await?;
     let (snapshot, _) = WebDavClient::new(config).get_snapshot().await?;
-    let explicit = secrets_passphrase.as_deref().map(str::trim).filter(|value| !value.is_empty());
-    let saved = if explicit.is_none() { resolve_webdav_sync_secrets_passphrase(&state.storage).await? } else { None };
-    describe_sync_snapshot(&snapshot, explicit.or(saved.as_deref()))
+    describe_file_sync_snapshot(&state.storage, &snapshot, secrets_passphrase.as_deref()).await
+}
+
+#[tauri::command]
+pub async fn s3_sync_test(state: State<'_, Arc<AppState>>, mut config: S3Config) -> Result<(), String> {
+    resolve_s3_secret(&state.storage, &mut config).await?;
+    S3Client::new(config)?.test().await
+}
+
+#[tauri::command]
+pub async fn s3_secret_status(state: State<'_, Arc<AppState>>, config: S3Config) -> Result<S3SecretStatus, String> {
+    s3_saved_secret_status(&state.storage, &config).await
+}
+
+#[tauri::command]
+pub async fn save_s3_saved_secret(
+    state: State<'_, Arc<AppState>>,
+    config: S3Config,
+    secret_access_key: String,
+) -> Result<(), String> {
+    save_s3_secret(&state.storage, &config, &secret_access_key).await
+}
+
+#[tauri::command]
+pub async fn forget_s3_saved_secret(state: State<'_, Arc<AppState>>, config: S3Config) -> Result<(), String> {
+    forget_s3_secret(&state.storage, &config).await
+}
+
+#[tauri::command]
+pub async fn s3_sync_upload(
+    state: State<'_, Arc<AppState>>,
+    mut config: S3Config,
+    editor_settings: Option<serde_json::Value>,
+    secrets_passphrase: Option<String>,
+    include_secrets: bool,
+    selection: Option<SyncSelection>,
+) -> Result<S3SyncSummary, String> {
+    resolve_s3_secret(&state.storage, &mut config).await?;
+    let client = S3Client::new(config)?;
+    let snapshot = build_file_sync_snapshot(
+        &state.storage,
+        env!("CARGO_PKG_VERSION"),
+        editor_settings,
+        secrets_passphrase.as_deref(),
+        include_secrets,
+        selection.as_ref(),
+        Some(&state.plugins),
+    )
+    .await?;
+    client.put_snapshot(&snapshot).await
+}
+
+#[tauri::command]
+pub async fn s3_sync_download(
+    state: State<'_, Arc<AppState>>,
+    mut config: S3Config,
+    secrets_passphrase: Option<String>,
+    restore_secrets: bool,
+    selection: Option<SyncSelection>,
+) -> Result<S3DownloadResult, String> {
+    resolve_s3_secret(&state.storage, &mut config).await?;
+    let (snapshot, summary) = S3Client::new(config)?.get_snapshot().await?;
+    let apply_summary = apply_file_sync_snapshot(
+        &state.storage,
+        &snapshot,
+        secrets_passphrase.as_deref(),
+        restore_secrets,
+        selection.as_ref(),
+        Some(&state.plugins),
+    )
+    .await?;
+    Ok(S3DownloadResult {
+        summary,
+        editor_settings: state.storage.load_editor_settings().await?,
+        desktop_settings: state.storage.load_desktop_settings().await?,
+        apply_summary,
+    })
+}
+
+#[tauri::command]
+pub async fn s3_sync_inspect(
+    state: State<'_, Arc<AppState>>,
+    mut config: S3Config,
+    secrets_passphrase: Option<String>,
+) -> Result<SyncSnapshotCatalog, String> {
+    resolve_s3_secret(&state.storage, &mut config).await?;
+    let (snapshot, _) = S3Client::new(config)?.get_snapshot().await?;
+    describe_file_sync_snapshot(&state.storage, &snapshot, secrets_passphrase.as_deref()).await
 }
 
 #[tauri::command]
@@ -245,6 +346,31 @@ pub async fn forget_snippet_saved_token(
     config: SnippetSyncConfig,
 ) -> Result<(), String> {
     forget_snippet_token(&state.storage, &config).await
+}
+
+#[tauri::command]
+pub async fn snippet_passphrase_status(
+    state: State<'_, Arc<AppState>>,
+    config: SnippetSyncConfig,
+) -> Result<SnippetPassphraseStatus, String> {
+    snippet_saved_passphrase_status(&state.storage, &config).await
+}
+
+#[tauri::command]
+pub async fn save_snippet_saved_passphrase(
+    state: State<'_, Arc<AppState>>,
+    config: SnippetSyncConfig,
+    passphrase: String,
+) -> Result<(), String> {
+    save_snippet_passphrase(&state.storage, &config, &passphrase).await
+}
+
+#[tauri::command]
+pub async fn forget_snippet_saved_passphrase(
+    state: State<'_, Arc<AppState>>,
+    config: SnippetSyncConfig,
+) -> Result<(), String> {
+    forget_snippet_passphrase(&state.storage, &config).await
 }
 
 #[tauri::command]
@@ -286,8 +412,11 @@ pub async fn snippet_sync_upload(
     include_secrets: bool,
     secrets_passphrase: Option<String>,
     selection: Option<SyncSelection>,
+    expected_remote_content_hash: Option<String>,
+    automatic: Option<bool>,
 ) -> Result<SnippetSyncSummary, String> {
     resolve_snippet_token(&state.storage, &mut config).await?;
+    let snippet_passphrase = resolve_snippet_passphrase(&state.storage, &config, snippet_passphrase.as_deref()).await?;
     let secrets_passphrase = if include_secrets {
         Some(
             secrets_passphrase
@@ -315,7 +444,15 @@ pub async fn snippet_sync_upload(
     )
     .await?;
     let client = SnippetSyncClient::new(config)?;
-    let mut summary = client.put_snapshot(&snapshot, snippet_passphrase.as_deref(), secrets_passphrase).await?;
+    let mut summary = client
+        .put_snapshot_guarded(
+            &snapshot,
+            snippet_passphrase.as_deref(),
+            secrets_passphrase,
+            expected_remote_content_hash.as_deref(),
+            automatic.unwrap_or(false),
+        )
+        .await?;
     finalize_snippet_migration(&state.storage, &client, &mut summary).await?;
     Ok(summary)
 }
@@ -330,6 +467,7 @@ pub async fn snippet_sync_download(
     selection: Option<SyncSelection>,
 ) -> Result<SnippetDownloadResult, String> {
     resolve_snippet_token(&state.storage, &mut config).await?;
+    let snippet_passphrase = resolve_snippet_passphrase(&state.storage, &config, snippet_passphrase.as_deref()).await?;
     let (snapshot, summary) = SnippetSyncClient::new(config)?.get_snapshot(snippet_passphrase.as_deref()).await?;
     let apply_summary = apply_sync_snapshot_with_selection(
         &state.storage,
@@ -355,6 +493,7 @@ pub async fn snippet_sync_inspect(
     secrets_passphrase: Option<String>,
 ) -> Result<SyncSnapshotCatalog, String> {
     resolve_snippet_token(&state.storage, &mut config).await?;
+    let snippet_passphrase = resolve_snippet_passphrase(&state.storage, &config, snippet_passphrase.as_deref()).await?;
     let (snapshot, _) = SnippetSyncClient::new(config)?.get_snapshot(snippet_passphrase.as_deref()).await?;
     let explicit = secrets_passphrase.as_deref().map(str::trim).filter(|value| !value.is_empty());
     let saved = if explicit.is_none() { resolve_webdav_sync_secrets_passphrase(&state.storage).await? } else { None };

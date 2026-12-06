@@ -3,12 +3,26 @@ import { useI18n } from "vue-i18n";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import * as api from "@/lib/backend/api";
 import { useSettingsStore } from "@/stores/settingsStore";
-import type { UpdateDownloadSource as SettingsUpdateDownloadSource } from "@/stores/settingsStore";
-import type { UpdateDownloadProgress } from "@/lib/backend/tauri";
+import type { UpdateChannel as SettingsUpdateChannel, UpdateDownloadSource as SettingsUpdateDownloadSource } from "@/stores/settingsStore";
+import type { UpdateDownloadProgress, UpdateDownloadState } from "@/lib/backend/tauri";
 import { currentLocale } from "@/i18n";
 import { shouldBlockAppUpdate } from "@/lib/app/appUpdateTaskGuard";
+import { isUpdatePreparationError, UpdatePreparationError } from "@/lib/app/updatePreparation";
+import { displayAppVersion, isPrereleaseBuild, isPromotedBuild, recordPromotedBuild } from "@/lib/app/promotedBuild";
 import { uuid } from "@/lib/common/utils";
 import { isUpdatePreviewMockEnabled, previewAppUpdateInfo } from "@/lib/updates/updatePreviewMock";
+
+type RunningUpdateDownload = Extract<UpdateDownloadState, { state: "downloading" }>;
+const UPDATE_DOWNLOAD_POLL_MS = 500;
+
+function updateProgressPercent(progress: UpdateDownloadProgress | null): number | null {
+  return progress?.total && progress.total > 0 ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100)) : null;
+}
+
+function isDownloadCancellationError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return lower === "canceled" || lower === "cancelled" || lower.includes("download canceled") || lower.includes("download cancelled");
+}
 
 interface UseAppUpdaterOptions {
   getActiveTaskCount?: () => number;
@@ -79,11 +93,44 @@ export function isUpdateIgnored(info: api.UpdateInfo | null, ignoredVersion: str
   return compareParsedUpdateVersions(parsedLatest, parsedIgnored) <= 0;
 }
 
+/**
+ * The update info as the UI should see it. An ignored version is hidden here
+ * rather than in each consumer: the dialog renders from `updateInfo` directly
+ * and only the toolbar badge consulted `isUpdateIgnored`, so "Ignore this
+ * version" cleared the badge but left the dialog still offering the release
+ * (#13626). A downloaded or prepared package is never hidden — the user
+ * already has it and the install action must stay reachable.
+ */
+export function effectiveUpdateInfo(info: api.UpdateInfo | null, ignoredVersion: string | undefined, hasPreparedUpdate: boolean): api.UpdateInfo | null {
+  if (!info || hasPreparedUpdate || !isUpdateIgnored(info, ignoredVersion)) return info;
+  return { ...info, update_available: false };
+}
+
 export function isNewerRemoteVersion(latest: string, cached: string): boolean {
   const parsedLatest = parseUpdateVersion(latest);
   const parsedCached = parseUpdateVersion(cached);
   if (!parsedLatest || !parsedCached) return normalizeUpdateVersion(latest) !== normalizeUpdateVersion(cached);
   return compareParsedUpdateVersions(parsedLatest, parsedCached) > 0;
+}
+
+/**
+ * A prepared package only stays meaningful while it is newer than the running
+ * build. Replacing the app outside this process (manual DMG/installer upgrade,
+ * or a bundle swapped by an external updater) leaves the old package in the
+ * update cache, and the badge then advertises a version the app already runs
+ * (#13562). An unknown version is never treated as obsolete.
+ */
+export function isPreparedUpdateObsolete(preparedVersion: string, currentVersion: string, channel: SettingsUpdateChannel = "stable"): boolean {
+  if (!preparedVersion || !currentVersion) return false;
+  const prepared = parseUpdateVersion(preparedVersion);
+  const current = parseUpdateVersion(currentVersion);
+  if (prepared && current && prepared.core.join(".") === current.core.join(".")) {
+    if (channel === "beta" && prepared.prerelease.length && !current.prerelease.length) return false;
+    // Promotion keeps the beta binary, so a stable manifest with the same
+    // base version does not represent a package the running build needs.
+    if (channel === "stable" && !prepared.prerelease.length && current.prerelease.length) return true;
+  }
+  return !isNewerRemoteVersion(preparedVersion, currentVersion);
 }
 
 export function normalizeUpdateDownloadSource(value: unknown): SettingsUpdateDownloadSource {
@@ -98,9 +145,12 @@ export function tagVersion(version: string): string {
 }
 
 export function resolveUpdateReleaseUrl(info: api.UpdateInfo | null, source: unknown, fallbackUrl: string): string {
+  // Beta releases are mirrored to CNB only after promotion to stable.
+  if (info?.channel === "beta") return info.release_url || fallbackUrl;
   const normalizedSource = normalizeUpdateDownloadSource(source);
-  if (normalizedSource === "cnb" && info?.latest_version) {
-    return `https://cnb.cool/dbxio.com/dbx/-/releases/tag/${tagVersion(info.latest_version)}`;
+  if (normalizedSource === "cnb" && (info?.release_tag || info?.latest_version)) {
+    const tag = info.release_tag ?? tagVersion(info.latest_version);
+    return `https://cnb.cool/dbxio.com/dbx/-/releases/tag/${encodeURIComponent(tag)}`;
   }
   if (normalizedSource === "cnb") return "https://cnb.cool/dbxio.com/dbx/-/releases";
   return info?.release_url || fallbackUrl;
@@ -131,6 +181,7 @@ export async function resolveUpdaterProxy(): Promise<string | undefined> {
 export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const { t } = useI18n();
   const settingsStore = useSettingsStore();
+  const updaterDisabled = import.meta.env.VITE_DBX_DISABLE_UPDATER === "1";
   type Phase = "idle" | "checking" | "downloading" | "ready" | "preparing" | "installing" | "restart";
   const phase = ref<Phase>("idle");
   const downloaded = ref<api.DownloadedUpdate | null>(null);
@@ -139,26 +190,47 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
   const updateCheckFailed = ref(false);
   const showUpdateDialog = ref(false);
   const downloadProgress = ref<number | null>(null);
+  const observedDownload = ref<RunningUpdateDownload | null>(null);
+  const downloadVersion = computed(() => observedDownload.value?.version ?? updateInfo.value?.latest_version);
   const isIgnoringUpdate = ref(false);
   const checkingUpdates = computed(() => phase.value === "checking");
   const isDownloadingUpdate = computed(() => phase.value === "downloading");
   const updateDownloaded = computed(() => downloaded.value !== null);
+  const updateDownloadedVersion = computed(() => downloaded.value?.version ?? "");
   const isPreparingUpdate = computed(() => phase.value === "preparing");
   const isInstallingUpdate = computed(() => phase.value === "installing" || isPreparingUpdate.value);
   const updateReady = computed(() => phase.value === "restart");
   const activeTaskCount = computed(() => Math.max(0, Math.trunc(options.getActiveTaskCount?.() ?? 0)));
   const autoUpdateEnabled = computed(() => settingsStore.editorSettings.autoUpdateApp !== false);
-  const hasUpdateAvailable = computed(() => (updateDownloaded.value || updateReady.value || updateInfo.value?.update_available === true) && !isUpdateIgnored(updateInfo.value, settingsStore.editorSettings.ignoredUpdateVersion));
+  const updateChannel = computed<SettingsUpdateChannel>(() => settingsStore.editorSettings.updateChannel ?? "stable");
+  // Hiding the toolbar update entry opts the app out of background update
+  // nagging (#11041): silent startup/hourly/retry checks stop, while the
+  // explicit "Check for updates" action in settings keeps working.
+  const updateEntryVisible = computed(() => settingsStore.editorSettings.toolbarItems?.checkUpdates !== false);
+  const hasUpdateAvailable = computed(() => isDownloadingUpdate.value || ((updateDownloaded.value || updateReady.value || updateInfo.value?.update_available === true) && !isUpdateIgnored(updateInfo.value, settingsStore.editorSettings.ignoredUpdateVersion)));
+  /** What the update dialog renders: an ignored release stops offering itself. */
+  const visibleUpdateInfo = computed(() => effectiveUpdateInfo(updateInfo.value, settingsStore.editorSettings.ignoredUpdateVersion, updateDownloaded.value || updateReady.value));
+  /**
+   * The ignored version that is currently suppressing an available release.
+   * Without it the dialog fell through to "up to date", which is untrue while a
+   * newer release exists (#13880), and there was no way to undo the ignore.
+   */
+  // `isUpdateIgnored` is only a version comparison, so it also matches once the user
+  // has upgraded past the ignored version; require a release that is actually on offer.
+  const ignoredReleaseVersion = computed(() => (updateDownloaded.value || updateReady.value || updateInfo.value?.update_available !== true || !isUpdateIgnored(updateInfo.value, settingsStore.editorSettings.ignoredUpdateVersion) ? "" : (settingsStore.editorSettings.ignoredUpdateVersion ?? "")));
   const latestReleaseUrl = "https://github.com/t8y2/dbx/releases/latest";
   let generation = 0;
   let activeDownload: Promise<void> | undefined;
+  let ownedDownloadAttemptId: string | undefined;
   let automaticDownload = false;
+  let silentCheck = false;
   let cancellation: Promise<void> | undefined;
   let cancelOperation: Promise<void> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let hourlyTimer: ReturnType<typeof setInterval> | undefined;
   let retries = 0;
   let initialized = false;
+  let startupCacheRestored = false;
   let disposed = false;
   let versionRecheckPending = false;
   let updatePreparationRelease: (() => void) | undefined;
@@ -175,19 +247,19 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     updateCheckFailed.value = false;
     updateCheckMessage.value = "";
   }
-  function scheduleRetry() {
+  function scheduleRetry(options: { downloadAutomatically?: boolean } = {}) {
     clearRetry();
     if (!initialized || disposed || retries >= 3) return;
     const delay = [60_000, 300_000, 900_000][retries++];
     retryTimer = setTimeout(() => {
       retryTimer = undefined;
-      void checkUpdates({ silent: true });
+      void checkUpdates({ silent: true, downloadAutomatically: options.downloadAutomatically });
     }, delay);
   }
-  function setDownloaded(cache: api.DownloadedUpdate) {
+  function setDownloaded(cache: api.DownloadedUpdate, currentVersion = updateInfo.value?.current_version ?? "", nextPhase: "checking" | "ready" = "ready") {
     downloaded.value = cache;
     updateInfo.value = {
-      current_version: updateInfo.value?.current_version ?? "",
+      current_version: currentVersion,
       latest_version: cache.version,
       update_available: true,
       portable_mode: cache.portable_mode,
@@ -195,8 +267,11 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       release_name: tagVersion(cache.version),
       release_url: cache.release_url,
       release_notes: cache.release_notes,
+      channel: cache.channel ?? "stable",
+      release_tag: cache.release_tag ?? tagVersion(cache.version),
+      is_promoted: cache.is_promoted ?? cache.channel !== "beta",
     };
-    phase.value = "ready";
+    phase.value = nextPhase;
     downloadProgress.value = 100;
     retries = 0;
     clearRetry();
@@ -222,14 +297,37 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     if (message.toLowerCase().includes("powershell")) return t("updates.portableHelperFailed", { error: message });
     return t("updates.installFailed", { error: message });
   }
-  async function checkUpdates(checkOptions: { silent?: boolean } = {}) {
-    if (disposed || isIgnoringUpdate.value) return;
+  /**
+   * A beta build promoted to stable is not rebuilt, so the installed binary
+   * keeps its beta version and only the stable manifest names the promotion
+   * (`promoted_from`). A beta-channel check never reads that manifest, so a
+   * user who installs the stable build by hand keeps seeing the beta version
+   * forever (#14739): no update check they can run records the promotion.
+   * When the running build is still a prerelease and the channel check did
+   * not prove a promotion, ask the stable manifest directly. Best-effort:
+   * the channel check already succeeded, and the next hourly check retries.
+   * The stable result never replaces the channel's update info; it only
+   * teaches the app that this build is the stable release.
+   */
+  async function recordPromotionFromStableChannel(info: api.UpdateInfo) {
+    if (updateChannel.value !== "beta" || !isPrereleaseBuild(info.current_version) || isPromotedBuild(info.current_version)) return;
+    try {
+      const stableInfo = await api.checkForUpdates(currentLocale(), normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource), "stable");
+      recordPromotedBuild(stableInfo);
+    } catch {
+      /* Promotion lookup is best-effort; the channel check already succeeded. */
+    }
+  }
+  async function checkUpdates(checkOptions: { silent?: boolean; downloadAutomatically?: boolean } = {}) {
+    if (updaterDisabled || disposed || isIgnoringUpdate.value) return;
+    if (checkOptions.silent && !updateEntryVisible.value) return;
     if (!checkOptions.silent) showUpdateDialog.value = true;
     // A downloaded-but-uninstalled update keeps the app in the ready phase; checks
     // continue so a newer release can replace the cached package.
     if (phase.value !== "idle" && phase.value !== "ready") return;
     clearRetry();
     const token = ++generation;
+    silentCheck = checkOptions.silent === true;
     phase.value = "checking";
     clearError();
     try {
@@ -239,13 +337,47 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         phase.value = "idle";
         return;
       }
-      const info = await api.checkForUpdates(currentLocale(), normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource));
+      if (isTauriRuntime() && !settingsStore.isEditorSettingsLoaded) await settingsStore.initEditorSettings();
+      if (token !== generation || disposed) return;
+      if (checkOptions.silent && !updateEntryVisible.value) {
+        phase.value = downloaded.value ? "ready" : "idle";
+        return;
+      }
+      await restoreStartupCache(token);
+      if (token !== generation || disposed) return;
+      if (isTauriRuntime() && !downloaded.value) {
+        const state = await api.getUpdateDownloadState().catch(() => null);
+        if (token !== generation || disposed) return;
+        // A shared download remains visible even when the release feed is unreachable.
+        if (state?.state === "downloading") {
+          void observeNativeDownload(state, token);
+          return;
+        }
+        if (state?.state === "ready") await adoptNativeDownload(state.update, token, "checking");
+        if (token !== generation || disposed) return;
+      }
+      const info = await api.checkForUpdates(currentLocale(), normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource), updateChannel.value);
       if (token !== generation || disposed) return;
       updateInfo.value = info;
+      recordPromotedBuild(info);
+      await recordPromotionFromStableChannel(info);
+      if (token !== generation || disposed) return;
       // Installation may have started while the check was in flight; only restore
       // the phase this check itself owns.
       if (phase.value === "checking") phase.value = downloaded.value ? "ready" : "idle";
-      if (!info.update_available) updateCheckMessage.value = t("updates.upToDate", { version: info.current_version });
+      if (!info.update_available) {
+        updateCheckMessage.value = t("updates.upToDate", { version: displayAppVersion(info.current_version) });
+        // The remote no longer offers a newer release, but a package from an
+        // earlier download can still sit in the cache. Drop it once the running
+        // build already satisfies it, otherwise the update badge never clears
+        // and the dialog claims an update is downloaded with no way to install
+        // it (#13562).
+        const prepared = downloaded.value;
+        if (prepared && isPreparedUpdateObsolete(prepared.version, info.current_version, info.channel)) {
+          await discardSupersededUpdate(prepared);
+          if (token !== generation || disposed) return;
+        }
+      }
       if (canDownloadAndInstallUpdate(info, isTauriRuntime()) && !isUpdateIgnored(info, settingsStore.editorSettings.ignoredUpdateVersion)) {
         const cached = downloaded.value;
         if (cached && !isNewerRemoteVersion(info.latest_version, cached.version)) {
@@ -255,14 +387,26 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         }
         // A cached package older than the remote release must not mask the newer version.
         if (cached && !(await discardSupersededUpdate(cached))) return;
-        if (!autoUpdateEnabled.value) return;
+        if (token !== generation || disposed) return;
+        const nativeState = await api.getUpdateDownloadState().catch(() => null);
+        if (token !== generation || disposed) return;
+        if (nativeState?.state === "downloading") {
+          void observeNativeDownload(nativeState, token);
+          return;
+        }
+        if (nativeState?.state === "ready") {
+          if (await adoptNativeDownload(nativeState.update, token)) return;
+          if (token !== generation || disposed || (nativeState.update.channel ?? "stable") !== updateChannel.value || !isNewerRemoteVersion(info.latest_version, nativeState.update.version)) return;
+          if (!(await discardSupersededUpdate(nativeState.update)) || token !== generation || disposed) return;
+        }
+        if (nativeState?.state === "installing" || !autoUpdateEnabled.value || checkOptions.downloadAutomatically === false) return;
         await downloadUpdateInBackground(true);
       }
     } catch (error) {
       if (token !== generation || disposed) return;
       if (phase.value === "checking") phase.value = downloaded.value ? "ready" : "idle";
       fail(error);
-      scheduleRetry();
+      scheduleRetry({ downloadAutomatically: checkOptions.downloadAutomatically });
     }
   }
   async function discardSupersededUpdate(cache: api.DownloadedUpdate): Promise<boolean> {
@@ -280,13 +424,58 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       return false;
     }
   }
+  async function adoptNativeDownload(cache: api.DownloadedUpdate, token: number, nextPhase: "checking" | "ready" = "ready"): Promise<boolean> {
+    const currentVersion = updateInfo.value?.current_version || (await api.getAppVersion().catch(() => ""));
+    if (token !== generation || disposed) return false;
+    const channel = cache.channel ?? "stable";
+    const offer = updateInfo.value;
+    if (channel !== updateChannel.value || (offer?.update_available && isNewerRemoteVersion(offer.latest_version, cache.version)) || isPreparedUpdateObsolete(cache.version, currentVersion, channel)) return false;
+    if (isUpdateIgnored({ latest_version: cache.version } as api.UpdateInfo, settingsStore.editorSettings.ignoredUpdateVersion)) return false;
+    setDownloaded(cache, currentVersion, nextPhase);
+    return true;
+  }
+
+  async function observeNativeDownload(initial: RunningUpdateDownload, token: number) {
+    let state: UpdateDownloadState = initial;
+    clearError();
+    clearRetry();
+    phase.value = "downloading";
+    try {
+      while (state.state === "downloading") {
+        observedDownload.value = state;
+        downloadProgress.value = updateProgressPercent(state.progress);
+        await new Promise<void>((resolve) => setTimeout(resolve, UPDATE_DOWNLOAD_POLL_MS));
+        if (token !== generation || disposed) return;
+        state = await api.getUpdateDownloadState();
+        if (token !== generation || disposed) return;
+      }
+      if (state.state === "ready") await adoptNativeDownload(state.update, token);
+    } catch (error) {
+      if (token === generation && !disposed) fail(error);
+    } finally {
+      if (token === generation && !disposed) {
+        observedDownload.value = null;
+        if (phase.value === "downloading") {
+          phase.value = "idle";
+          downloadProgress.value = null;
+        }
+      }
+    }
+    if (token === generation && !disposed && (state.state === "idle" || state.state === "ready") && !updateInfo.value) {
+      // Refresh after the shared attempt ends without a usable package or release offer.
+      void checkUpdates({ silent: true, downloadAutomatically: false });
+    }
+  }
+
   async function downloadUpdateInBackground(automatic = false) {
-    if (disposed || isIgnoringUpdate.value || phase.value !== "idle" || downloaded.value || !canDownloadAndInstallUpdate(updateInfo.value, isTauriRuntime())) return;
+    if (updaterDisabled || disposed || isIgnoringUpdate.value || phase.value !== "idle" || activeDownload || downloaded.value || !canDownloadAndInstallUpdate(updateInfo.value, isTauriRuntime())) return;
     if (automatic && !autoUpdateEnabled.value) return;
     automaticDownload = automatic;
     const version = updateInfo.value!.latest_version;
+    const channel = updateChannel.value;
     const token = ++generation;
     const attemptId = uuid();
+    ownedDownloadAttemptId = attemptId;
     phase.value = "downloading";
     downloadProgress.value = null;
     clearError();
@@ -299,18 +488,47 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
         const { listen } = await import("@tauri-apps/api/event");
         unlisten = await listen<UpdateDownloadProgress>("update-download-progress", ({ payload }) => {
           if (token !== generation || payload.attempt_id !== attemptId || payload.version !== version) return;
-          downloadProgress.value = payload.total && payload.total > 0 ? Math.min(100, Math.round((payload.downloaded / payload.total) * 100)) : null;
+          downloadProgress.value = updateProgressPercent(payload);
         });
         if (token !== generation || disposed) return;
-        const cache = await api.downloadUpdate(normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource), version, attemptId, updateInfo.value?.release_notes);
+        const source = normalizeUpdateDownloadSource(settingsStore.editorSettings.updateDownloadSource);
+        const releaseTag = updateInfo.value?.release_tag;
+        const cache = releaseTag ? await api.downloadUpdate(source, version, attemptId, updateInfo.value?.release_notes, channel, releaseTag) : await api.downloadUpdate(source, version, attemptId, updateInfo.value?.release_notes, channel);
         if (token !== generation || disposed) return;
         if (cache.version !== version) throw new Error("Downloaded update version changed; check for updates again.");
         setDownloaded(cache);
       } catch (error) {
         if (token !== generation || disposed) return;
+        const message = error instanceof Error ? error.message : String(error);
+        if (message === "UPDATE_BUSY") {
+          ownedDownloadAttemptId = undefined;
+          const state = await api.getUpdateDownloadState().catch(() => null);
+          if (token !== generation || disposed) return;
+          if (state?.state === "downloading") {
+            await observeNativeDownload(state, token);
+            return;
+          }
+          if (state?.state === "ready" && (await adoptNativeDownload(state.update, token))) return;
+          if (token !== generation || disposed) return;
+          phase.value = "idle";
+          if (state?.state !== "idle") {
+            updateCheckFailed.value = true;
+            updateCheckMessage.value = t("updates.updating");
+          }
+          scheduleRetry();
+          return;
+        }
         phase.value = "idle";
+        if (isDownloadCancellationError(message)) {
+          // Another window can cancel this attempt, so this window's generation
+          // is unchanged. Treat the backend cancellation as terminal instead of
+          // scheduling a retry that silently starts the download again.
+          clearError();
+          clearRetry();
+          return;
+        }
         fail(error);
-        if ((String(error).includes("VERSION_CHANGED") || String(error).toLowerCase().includes("version changed")) && !versionRecheckPending) {
+        if ((message.includes("VERSION_CHANGED") || message.toLowerCase().includes("version changed")) && !versionRecheckPending) {
           versionRecheckPending = true;
           setTimeout(() => {
             void checkUpdates({ silent: true }).finally(() => {
@@ -323,35 +541,48 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       }
     };
     activeDownload = run();
-    await activeDownload;
-    activeDownload = undefined;
-    automaticDownload = false;
+    try {
+      await activeDownload;
+    } finally {
+      activeDownload = undefined;
+      ownedDownloadAttemptId = undefined;
+      automaticDownload = false;
+    }
   }
-  function cancelDownload(): Promise<void> {
+  function cancelDownload(cancelObserved = false): Promise<void> {
     if (cancelOperation) return cancelOperation;
-    cancelOperation = cancelDownloadImpl().finally(() => {
+    cancelOperation = cancelDownloadImpl(cancelObserved).finally(() => {
       cancelOperation = undefined;
     });
     return cancelOperation;
   }
-  async function cancelDownloadImpl() {
+  async function cancelDownloadImpl(cancelObserved: boolean) {
     clearRetry();
-    generation++;
+    const token = ++generation;
     const running = activeDownload;
-    if (phase.value === "checking") phase.value = "idle";
-    if (!running) return;
-    const pending = api.cancelUpdateDownload();
+    const observed = observedDownload.value;
+    const attemptId = ownedDownloadAttemptId ?? (cancelObserved ? observed?.attempt_id : undefined);
+    observedDownload.value = null;
+    if (phase.value === "checking") phase.value = downloaded.value ? "ready" : "idle";
+    if (!running && !observed) return;
+    const pending = attemptId ? api.cancelUpdateDownload(attemptId) : undefined;
     cancellation = pending;
     try {
       await pending;
       await running;
-      if (!disposed) {
+      if (attemptId && token === generation && !disposed) {
         const cache = await api.getDownloadedUpdate();
-        if (cache && !isUpdateIgnored({ latest_version: cache.version } as api.UpdateInfo, settingsStore.editorSettings.ignoredUpdateVersion)) setDownloaded(cache);
+        if (cache && token === generation && !disposed) await adoptNativeDownload(cache, token);
       }
     } finally {
       if (cancellation === pending) cancellation = undefined;
-      if (phase.value === "downloading") phase.value = "idle";
+      if (token === generation && phase.value === "downloading") {
+        phase.value = "idle";
+        downloadProgress.value = null;
+      }
+    }
+    if (cancelObserved && observed && token === generation && !disposed && !updateInfo.value) {
+      void checkUpdates({ silent: true, downloadAutomatically: false });
     }
   }
   async function changeUpdateDownloadSource(source: SettingsUpdateDownloadSource) {
@@ -359,8 +590,23 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     try {
       await settingsStore.updateEditorSettingsAndPersist({ updateDownloadSource: source });
       if (downloaded.value || updateReady.value || isInstallingUpdate.value) return;
-      await cancelDownload();
+      await cancelDownload(true);
       retries = 0;
+      await checkUpdates();
+    } catch (error) {
+      fail(error);
+    }
+  }
+  async function changeUpdateChannel(channel: SettingsUpdateChannel) {
+    if (isIgnoringUpdate.value || isInstallingUpdate.value) return;
+    try {
+      await cancelDownload(true);
+      const cache = downloaded.value ?? (await api.getDownloadedUpdate().catch(() => null));
+      downloaded.value = null;
+      updateInfo.value = null;
+      phase.value = "idle";
+      if (cache && (cache.channel ?? "stable") !== channel) await api.discardDownloadedUpdate(cache.cache_id);
+      if (updateChannel.value !== channel) await settingsStore.updateEditorSettingsAndPersist({ updateChannel: channel });
       await checkUpdates();
     } catch (error) {
       fail(error);
@@ -371,18 +617,35 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     if (!version || isIgnoringUpdate.value || isInstallingUpdate.value || updateReady.value) return;
     isIgnoringUpdate.value = true;
     try {
-      await cancelDownload();
+      await cancelDownload(true);
       await settingsStore.updateEditorSettingsAndPersist({ ignoredUpdateVersion: version });
-      const cache = downloaded.value;
+      const cache = downloaded.value ?? (await api.getDownloadedUpdate().catch(() => null));
       downloaded.value = null;
       phase.value = "idle";
-      if (cache) await api.discardDownloadedUpdate(cache.cache_id);
+      if (cache?.version === version) await api.discardDownloadedUpdate(cache.cache_id);
       showUpdateDialog.value = false;
     } catch (error) {
       fail(error);
     } finally {
       isIgnoringUpdate.value = false;
     }
+  }
+  /** Undoes "ignore this version" so the release is offered again (#13880). */
+  async function restoreIgnoredVersion() {
+    if (!settingsStore.editorSettings.ignoredUpdateVersion || isIgnoringUpdate.value) return;
+    isIgnoringUpdate.value = true;
+    try {
+      await settingsStore.updateEditorSettingsAndPersist({ ignoredUpdateVersion: "" });
+    } catch (error) {
+      fail(error);
+      return;
+    } finally {
+      isIgnoringUpdate.value = false;
+    }
+    // Release the guard first: checkUpdates() returns early while isIgnoringUpdate is set,
+    // and a silent check is skipped when the toolbar entry is hidden. The dialog is open
+    // here, so a normal check cannot surprise anyone.
+    await checkUpdates();
   }
   async function performInstall(restartOnly: boolean) {
     if (!isTauriRuntime() || isInstallingUpdate.value || isIgnoringUpdate.value || (!restartOnly && !downloaded.value)) return;
@@ -395,7 +658,7 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     try {
       release = await options.prepareForUpdate?.();
       updatePreparationRelease = release;
-      if (shouldBlockAppUpdate(activeTaskCount.value)) throw new Error(t("updates.activeTasksBlockUpdate", { count: activeTaskCount.value }));
+      if (shouldBlockAppUpdate(activeTaskCount.value)) throw new UpdatePreparationError(t("updates.activeTasksBlockUpdate", { count: activeTaskCount.value }), "tasks");
       phase.value = "installing";
       if (!restartOnly && cache) {
         await api.installDownloadedUpdate(cache.cache_id, cache.version);
@@ -405,15 +668,18 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       // Windows installers and the portable helper own process replacement/relaunch.
       if (!cache?.portable_mode && !navigator.userAgent.includes("Windows")) {
         phase.value = "restart";
-        const { relaunch } = await import("@tauri-apps/plugin-process");
-        await relaunch();
+        await api.relaunchApp();
       }
     } catch (error) {
       failed = true;
       phase.value = installed ? "restart" : "ready";
       updateCheckFailed.value = true;
       const message = error instanceof Error ? error.message : String(error);
-      updateCheckMessage.value = installed ? t("updates.restartFailed", { error: message }) : formatInstallError(message);
+      // A held-back update was never attempted: say that plainly and keep the
+      // reason (which dialog to close) instead of calling it an install failure.
+      if (installed) updateCheckMessage.value = t("updates.restartFailed", { error: message });
+      else if (isUpdatePreparationError(error)) updateCheckMessage.value = t("updates.updateBlocked", { error: message });
+      else updateCheckMessage.value = formatInstallError(message);
     } finally {
       // Successful handoff must keep every window frozen until the process exits.
       if (failed) {
@@ -434,32 +700,50 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     }
   }
   async function installDownloadedUpdate() {
+    if (updaterDisabled) return;
     await performInstall(false);
   }
   async function restartApp() {
+    if (updaterDisabled) return;
     if (updateReady.value) await performInstall(true);
   }
+  async function restoreStartupCache(token: number) {
+    if (!isTauriRuntime() || startupCacheRestored) return;
+    try {
+      const cache = await api.getDownloadedUpdate();
+      if (token !== generation || disposed) return;
+      if (cache) {
+        const channel = cache.channel ?? "stable";
+        const currentVersion = await api.getAppVersion().catch(() => updateInfo.value?.current_version ?? "");
+        if (token !== generation || disposed) return;
+        const ignored = isUpdateIgnored({ latest_version: cache.version } as api.UpdateInfo, settingsStore.editorSettings.ignoredUpdateVersion);
+        // An upgrade outside this process can leave a package for a version we already run (#13562).
+        if (channel !== updateChannel.value || ignored || isPreparedUpdateObsolete(cache.version, currentVersion, channel)) await api.discardDownloadedUpdate(cache.cache_id);
+        else setDownloaded(cache, currentVersion, "checking");
+      }
+      if (token === generation && !disposed) startupCacheRestored = true;
+    } catch (error) {
+      if (token === generation && !disposed) fail(error);
+    }
+  }
   async function initialize() {
+    if (initialized || disposed || updaterDisabled) return;
+    if (isTauriRuntime() && !settingsStore.isEditorSettingsLoaded) {
+      try {
+        await settingsStore.initEditorSettings();
+      } catch (error) {
+        if (!disposed) fail(error);
+        return;
+      }
+    }
     if (initialized || disposed) return;
     initialized = true;
-    if (isTauriRuntime()) {
+    // The first check also restores the cache if it started before initialization.
+    if (isTauriRuntime() && phase.value === "idle" && !activeDownload) {
+      const token = ++generation;
       phase.value = "checking";
-      try {
-        const cache = await api.getDownloadedUpdate();
-        if (disposed) return;
-        if (cache) {
-          const ignored = isUpdateIgnored({ latest_version: cache.version } as api.UpdateInfo, settingsStore.editorSettings.ignoredUpdateVersion);
-          if (ignored) await api.discardDownloadedUpdate(cache.cache_id);
-          else {
-            setDownloaded(cache);
-            updateInfo.value!.current_version = await api.getAppVersion();
-          }
-        }
-      } catch (error) {
-        fail(error);
-      } finally {
-        if (phase.value === "checking") phase.value = "idle";
-      }
+      await restoreStartupCache(token);
+      if (token === generation && phase.value === "checking") phase.value = downloaded.value ? "ready" : "idle";
     }
     if (disposed) return;
     hourlyTimer = setInterval(() => {
@@ -484,11 +768,35 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
       })
       .catch(fail);
   });
+  const stopChannelWatch = watch(updateChannel, (channel, previous) => {
+    // Startup restores persisted settings after this composable is created.
+    // initialize() owns the first silent check; hydration is not a user switch.
+    if (!initialized || disposed || channel === previous || isIgnoringUpdate.value) return;
+    void changeUpdateChannel(channel).catch(fail);
+  });
+  // Hiding the toolbar entry mid-session must also stop background activity,
+  // and re-showing it resumes the silent checks.
+  const stopUpdateEntryWatch = watch(updateEntryVisible, (visible) => {
+    if (disposed) return;
+    if (!visible) {
+      clearRetry();
+      if (automaticDownload || (checkingUpdates.value && silentCheck)) void cancelDownload().catch(fail);
+      return;
+    }
+    if (!initialized) return;
+    void (cancelOperation ?? Promise.resolve())
+      .then(() => {
+        if (updateEntryVisible.value && !disposed) void checkUpdates({ silent: true });
+      })
+      .catch(fail);
+  });
   function dispose() {
     disposed = true;
     clearRetry();
     clearInterval(hourlyTimer);
     stopSettingsWatch();
+    stopChannelWatch();
+    stopUpdateEntryWatch();
     updatePreparationRelease?.();
     updatePreparationRelease = undefined;
     void cancelDownload().catch(() => {});
@@ -498,12 +806,15 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     phase,
     checkingUpdates,
     updateInfo,
+    visibleUpdateInfo,
     updateCheckMessage,
     updateCheckFailed,
     showUpdateDialog,
     isDownloadingUpdate,
     downloadProgress,
+    downloadVersion,
     updateDownloaded,
+    updateDownloadedVersion,
     isInstallingUpdate,
     isPreparingUpdate,
     updateReady,
@@ -516,9 +827,12 @@ export function useAppUpdater(options: UseAppUpdaterOptions = {}) {
     formatUpdateError,
     openLatestRelease,
     changeUpdateDownloadSource,
+    changeUpdateChannel,
     ignoreCurrentVersion,
+    restoreIgnoredVersion,
+    ignoredReleaseVersion,
     downloadUpdateInBackground,
-    cancelDownload,
+    cancelDownload: () => cancelDownload(true),
     installDownloadedUpdate,
     restartApp,
     initialize,

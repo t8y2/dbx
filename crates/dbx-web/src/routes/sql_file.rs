@@ -9,7 +9,7 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::sse::{Event, Sse};
 use axum::response::Response;
 use axum::Json;
-use dbx_core::sql::{self, SqlFileProgress, SqlFileRequest, SqlFileStatus};
+use dbx_core::sql::{SqlFileEncoding, SqlFileProgress, SqlFileRequest, SqlFileStatus};
 use dbx_core::sql_file_import::{
     execute_sql_file_paths, execute_sql_file_zip_package_paths, export_sql_file_failure_log as derive_failure_log_file,
     prune_sql_file_failure_logs, sql_file_error_progress, sql_file_failure_log_text as derive_failure_log_text,
@@ -160,6 +160,20 @@ pub fn sql_file_upload_max_bytes_from_value(value: Option<&str>) -> usize {
     mb.clamp(SQL_FILE_UPLOAD_MIN_BYTES, SQL_FILE_UPLOAD_MAX_BYTES_LIMIT)
 }
 
+/// Failure-log owner for the Web runtime (dbx#11619): the authenticated
+/// session token when one exists. Deployments that disable password protection
+/// (`DBX_DISABLE_PASSWORD`) never log in, so the browser carries no
+/// `dbx_session` cookie even though the auth middleware lets every API call
+/// through; without this fallback those deployments could not execute SQL
+/// files at all ("Not authenticated"), while every other feature worked.
+/// Anonymous deployments share one owner, exactly how the desktop runtime
+/// shares "desktop": with no sessions there is nothing to isolate.
+const ANONYMOUS_FAILURE_LOG_OWNER: &str = "web-shared";
+
+fn web_failure_log_owner(headers: &HeaderMap) -> String {
+    crate::auth::session_token_from_headers(headers).unwrap_or_else(|| ANONYMOUS_FAILURE_LOG_OWNER.to_string())
+}
+
 pub fn sql_file_upload_hard_cap_bytes() -> usize {
     SQL_FILE_UPLOAD_MAX_BYTES_LIMIT.saturating_add(1024 * 1024)
 }
@@ -192,6 +206,8 @@ pub struct CancelSqlFileRequest {
 #[serde(rename_all = "camelCase")]
 pub struct InspectSqlFileTablesRequest {
     pub file_path: String,
+    #[serde(default)]
+    pub encoding: SqlFileEncoding,
 }
 
 pub async fn inspect_sql_file_tables(
@@ -199,11 +215,38 @@ pub async fn inspect_sql_file_tables(
     Json(body): Json<InspectSqlFileTablesRequest>,
 ) -> Result<Json<Vec<dbx_core::sql_file_import::SqlFileTable>>, AppError> {
     let path = validated_uploaded_sql_path(&state.data_dir, &body.file_path)?;
-    Ok(Json(dbx_core::sql_file_import::inspect_sql_file_tables(&path).await.map_err(AppError::from)?))
+    Ok(Json(
+        dbx_core::sql_file_import::inspect_sql_file_tables_with_encoding(&path, body.encoding)
+            .await
+            .map_err(AppError::from)?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+pub struct SqlFilePreviewOptions {
+    #[serde(default)]
+    pub encoding: SqlFileEncoding,
+}
+
+pub async fn refresh_sql_file_preview(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<InspectSqlFileTablesRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let path = validated_uploaded_sql_path(&state.data_dir, &body.file_path)?;
+    let content = dbx_core::sql_file_import::read_sql_file_preview_with_encoding(&path, 1_000_000, body.encoding)
+        .await
+        .map_err(AppError::from)?;
+    let analysis = dbx_core::sql_file_import::mysql_like_sql_file_bootstrap_analysis(&content);
+    Ok(Json(serde_json::json!({
+        "preview": content.chars().take(20_000).collect::<String>(),
+        "canExecuteWithoutSelectedDatabase": analysis.can_execute_without_selected_database,
+        "establishesDatabaseContext": analysis.establishes_database_context,
+    })))
 }
 
 pub async fn preview_sql_file(
     State(state): State<Arc<WebState>>,
+    Query(options): Query<SqlFilePreviewOptions>,
     mut multipart: Multipart,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let tmp_dir = state.data_dir.join("tmp").join("sql_file");
@@ -221,7 +264,9 @@ pub async fn preview_sql_file(
         let file_path = safe_uploaded_sql_path(&tmp_dir, &file_name)?;
         std::fs::write(&file_path, &data).map_err(|e| AppError::from(e.to_string()))?;
 
-        return preview_uploaded_sql_file(&file_path, &file_name, data.len() as u64).await.map(Json);
+        return preview_uploaded_sql_file_with_encoding(&file_path, &file_name, data.len() as u64, options.encoding)
+            .await
+            .map(Json);
     }
 
     Err(AppError::from("No file uploaded".to_string()))
@@ -231,6 +276,15 @@ async fn preview_uploaded_sql_file(
     file_path: &Path,
     file_name: &str,
     size_bytes: u64,
+) -> Result<serde_json::Value, AppError> {
+    preview_uploaded_sql_file_with_encoding(file_path, file_name, size_bytes, SqlFileEncoding::Auto).await
+}
+
+async fn preview_uploaded_sql_file_with_encoding(
+    file_path: &Path,
+    file_name: &str,
+    size_bytes: u64,
+    encoding: SqlFileEncoding,
 ) -> Result<serde_json::Value, AppError> {
     let tmp_dir = file_path.parent().ok_or_else(|| AppError::from("Invalid SQL file path".to_string()))?;
 
@@ -246,8 +300,10 @@ async fn preview_uploaded_sql_file(
             .into_iter()
             .map(|path| path.to_string_lossy().to_string())
             .collect::<Vec<_>>();
-        let content = sql::decode_sql_file_bytes(&std::fs::read(&paths[0]).map_err(|e| AppError::from(e.to_string()))?)
-            .map_err(AppError::from)?;
+        let content =
+            dbx_core::sql_file_import::read_sql_file_preview_with_encoding(Path::new(&paths[0]), 1_000_000, encoding)
+                .await
+                .map_err(AppError::from)?;
         let preview: String = content.chars().take(20_000).collect();
         let bootstrap_analysis = dbx_core::sql_file_import::mysql_like_sql_file_bootstrap_analysis(&content);
         return Ok(serde_json::json!({
@@ -262,8 +318,9 @@ async fn preview_uploaded_sql_file(
         }));
     }
 
-    let content =
-        dbx_core::sql_file_import::read_sql_file_preview(file_path, 1_000_000).await.map_err(AppError::from)?;
+    let content = dbx_core::sql_file_import::read_sql_file_preview_with_encoding(file_path, 1_000_000, encoding)
+        .await
+        .map_err(AppError::from)?;
     let preview: String = content.chars().take(20_000).collect();
     let bootstrap_analysis = dbx_core::sql_file_import::mysql_like_sql_file_bootstrap_analysis(&content);
 
@@ -283,10 +340,12 @@ pub async fn execute_sql_file(
     Json(body): Json<SqlFileExecuteWrapper>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     let req = body.request;
+    if req.resolve_includes {
+        return Err(AppError::from("Local SQL includes are only available in the desktop application".to_string()));
+    }
     // The failure log of this run belongs to the session that started it: the
     // export/copy routes look it up by this owner, never by path (dbx#11619).
-    let log_owner = crate::auth::session_token_from_headers(&headers)
-        .ok_or_else(|| AppError::from("Not authenticated".to_string()))?;
+    let log_owner = web_failure_log_owner(&headers);
 
     let requested_paths = if body.file_paths.is_empty() { vec![req.file_path.clone()] } else { body.file_paths };
     let file_paths = requested_paths
@@ -514,8 +573,7 @@ pub async fn sql_file_failure_log_info(
     AxumPath(execution_id): AxumPath<String>,
     headers: HeaderMap,
 ) -> Result<Json<Option<serde_json::Value>>, AppError> {
-    let owner = crate::auth::session_token_from_headers(&headers)
-        .ok_or_else(|| AppError::from("Not authenticated".to_string()))?;
+    let owner = web_failure_log_owner(&headers);
     let info = state.sql_file_failure_logs.info(&owner, &execution_id);
     Ok(Json(info.map(|info| {
         serde_json::json!({
@@ -540,8 +598,7 @@ pub async fn sql_file_failure_log_download(
     Query(query): Query<SqlFileFailureLogDownloadQuery>,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let owner = crate::auth::session_token_from_headers(&headers)
-        .ok_or_else(|| AppError::from("Not authenticated".to_string()))?;
+    let owner = web_failure_log_owner(&headers);
     let format = match query.format.as_deref() {
         Some(value) => SqlFileFailureLogFormat::parse(value)
             .ok_or_else(|| AppError::from(format!("Unsupported log format: {value}")))?,
@@ -598,8 +655,7 @@ pub async fn sql_file_failure_log_text(
     headers: HeaderMap,
     Json(body): Json<SqlFileFailureLogTextRequest>,
 ) -> Result<Json<SqlFileFailureLogTextResponse>, AppError> {
-    let owner = crate::auth::session_token_from_headers(&headers)
-        .ok_or_else(|| AppError::from("Not authenticated".to_string()))?;
+    let owner = web_failure_log_owner(&headers);
     let format = match body.format.as_deref() {
         Some(value) => SqlFileFailureLogFormat::parse(value)
             .ok_or_else(|| AppError::from(format!("Unsupported log format: {value}")))?,
@@ -770,6 +826,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn web_execution_rejects_local_includes_before_reading_any_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(restore_state(directory.path()).await);
+        let request = serde_json::from_value(serde_json::json!({
+            "executionId": "includes", "connectionId": "missing", "database": "app",
+            "filePath": "/not-an-upload/main.sql", "continueOnError": false, "resolveIncludes": true
+        }))
+        .unwrap();
+        let error = execute_sql_file(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(SqlFileExecuteWrapper { request, file_paths: vec![] }),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("only available in the desktop"));
+        assert!(state.sql_file_executions.read().await.is_empty());
+    }
+
+    #[tokio::test]
     async fn restored_preview_uses_a_managed_copy_and_release_cannot_remove_the_backup() {
         let directory = tempfile::tempdir().unwrap();
         let state = restore_state(directory.path()).await;
@@ -906,6 +983,82 @@ mod tests {
         assert!(source.exists());
         assert!(!token.is_cancelled());
         assert!(state.sql_file_executions.read().await.contains_key("existing-job"));
+    }
+
+    #[test]
+    fn failure_log_owner_falls_back_to_a_shared_owner_without_a_session_cookie() {
+        // Deployments with password protection disabled never log in, so the
+        // browser sends no `dbx_session`; everything must still work.
+        assert_eq!(web_failure_log_owner(&HeaderMap::new()), ANONYMOUS_FAILURE_LOG_OWNER);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, "dbx_session=session-token-1".parse().unwrap());
+        assert_eq!(web_failure_log_owner(&headers), "session-token-1");
+    }
+
+    #[tokio::test]
+    async fn anonymous_deployment_executes_sql_files_without_a_session_cookie() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(restore_state(directory.path()).await);
+        let upload_dir = directory.path().join("tmp").join("sql_file");
+        std::fs::create_dir_all(&upload_dir).unwrap();
+        let file = upload_dir.join("upload-anon.sql");
+        std::fs::write(&file, "SELECT 1;").unwrap();
+        let request = serde_json::from_value(serde_json::json!({
+            "executionId": "anon-run", "connectionId": "missing", "database": "app",
+            "filePath": file, "continueOnError": false
+        }))
+        .unwrap();
+        let response = execute_sql_file(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(SqlFileExecuteWrapper { request, file_paths: vec![] }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.0["executionId"], "anon-run");
+        // Drain the spawned run; the connection id does not exist, so it fails
+        // immediately and registers its (empty) failure log under the shared owner.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if !state.sql_file_executions.read().await.contains_key("anon-run") {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(state.sql_file_failure_logs.info(ANONYMOUS_FAILURE_LOG_OWNER, "anon-run").is_some());
+    }
+
+    #[tokio::test]
+    async fn failure_log_info_without_a_session_reads_the_shared_owner_log() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(restore_state(directory.path()).await);
+        let log_dir = directory.path().join("sql-file-logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let path = log_dir.join("exec-anon.jsonl");
+        std::fs::write(&path, "{}\n").unwrap();
+        let handle = dbx_core::sql_file_import::SqlFileFailureLogHandle::unavailable("test".to_string());
+        state.sql_file_failure_logs.register(
+            ANONYMOUS_FAILURE_LOG_OWNER,
+            "exec-anon",
+            Some(path),
+            handle.status_probe(),
+        );
+        let response =
+            sql_file_failure_log_info(State(state.clone()), AxumPath("exec-anon".to_string()), HeaderMap::new())
+                .await
+                .unwrap();
+        assert!(response.0.is_some());
+
+        // A real session token still scopes lookups to that session.
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, "dbx_session=session-token-2".parse().unwrap());
+        let response =
+            sql_file_failure_log_info(State(state), AxumPath("exec-anon".to_string()), headers).await.unwrap();
+        assert!(response.0.is_none());
     }
 
     #[test]

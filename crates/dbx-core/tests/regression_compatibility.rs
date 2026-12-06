@@ -1,4 +1,9 @@
-use dbx_core::data_compare::{DataCompareFromTablesPreparation, DataComparePreparation, DataCompareResult};
+use std::collections::HashMap;
+
+use dbx_core::data_compare::{
+    build_data_compare_sync_plan, DataCompareFromTablesPreparation, DataComparePreparation, DataCompareResult,
+    DataCompareRow, DataCompareSyncPlanOptions, DataCompareSyncPlanTableOptions,
+};
 use dbx_core::models::connection::DatabaseType;
 use dbx_core::schema_diff::{
     generate_schema_sync_sql, prepare_schema_diff, SchemaDiffPreparation, SchemaDiffPreparationOptions, TableDiff,
@@ -27,6 +32,8 @@ fn col(name: &str, data_type: &str) -> ColumnInfo {
         name: name.to_string(),
         data_type: data_type.to_string(),
         resolved_schema: None,
+        resolved_table: None,
+        resolved_object_type: None,
         is_nullable: false,
         column_default: None,
         is_primary_key: false,
@@ -155,6 +162,7 @@ fn generate_schema_sync_sql_output_invariant() {
         target_ddl: None,
         source_table_comment: None,
         target_table_comment: None,
+        table_charset: None,
         sync_sql: None,
     }];
 
@@ -231,7 +239,7 @@ fn sql_risk_multi_statement_invariant() {
 #[test]
 fn data_compare_from_tables_preparation_optional_fields_default() {
     let prep = DataCompareFromTablesPreparation {
-        result: DataCompareResult { added: vec![], removed: vec![], modified: vec![] },
+        result: DataCompareResult { added: vec![], removed: vec![], modified: vec![], ignored_only_count: 0 },
         sync_statements: vec![],
         sync_sql: String::new(),
         pre_sync_statements: vec![],
@@ -240,6 +248,7 @@ fn data_compare_from_tables_preparation_optional_fields_default() {
         source_truncated: false,
         target_truncated: false,
         row_budget: 100_000,
+        sync_eligible: true,
         degradation_level: None,
         sampling_rate: None,
         confidence_score: None,
@@ -255,6 +264,7 @@ fn data_compare_from_tables_preparation_optional_fields_default() {
     assert!(json.get("syncSql").is_some(), "syncSql must be present");
     // The row budget travels with the preparation so the UI can flag a partial compare.
     assert_eq!(json.get("rowBudget").and_then(|value| value.as_u64()), Some(100_000));
+    assert_eq!(json.get("syncEligible").and_then(|value| value.as_bool()), Some(true));
 
     // New optional fields should be absent when None
     assert!(json.get("degradationLevel").is_none(), "degradationLevel should be absent");
@@ -284,16 +294,47 @@ fn data_compare_from_tables_preparation_deserializes_old_format() {
 
     assert_eq!(prep.source_row_count, 100);
     assert_eq!(prep.target_row_count, 100);
+    assert!(!prep.sync_eligible, "legacy payloads without completeness evidence must fail closed");
     assert!(prep.degradation_level.is_none());
     assert!(prep.sampling_rate.is_none());
     assert!(prep.confidence_score.is_none());
+}
+
+#[test]
+fn incomplete_data_compare_cannot_generate_sync_sql() {
+    let plan = build_data_compare_sync_plan(DataCompareSyncPlanOptions {
+        tables: vec![DataCompareSyncPlanTableOptions {
+            table_name: "users".to_string(),
+            schema: Some("public".to_string()),
+            columns: vec!["id".to_string()],
+            key_columns: vec!["id".to_string()],
+            column_info: Vec::new(),
+            diff: DataCompareResult {
+                ignored_only_count: 0,
+                added: vec![DataCompareRow {
+                    key: "1".to_string(),
+                    key_values: HashMap::from([(String::from("id"), serde_json::json!(1))]),
+                    values: HashMap::from([(String::from("id"), serde_json::json!(1))]),
+                }],
+                removed: Vec::new(),
+                modified: Vec::new(),
+            },
+            database_type: Some(DatabaseType::Postgres),
+            pre_sync_statements: Vec::new(),
+            sync_eligible: false,
+        }],
+    });
+
+    assert_eq!(plan.statement_count, 0);
+    assert!(plan.sync_statements.is_empty());
+    assert!(plan.sync_sql.is_empty());
 }
 
 /// Verify that DataComparePreparation (the original struct) remains unchanged
 #[test]
 fn data_compare_preparation_format_stable() {
     let prep = DataComparePreparation {
-        result: DataCompareResult { added: vec![], removed: vec![], modified: vec![] },
+        result: DataCompareResult { added: vec![], removed: vec![], modified: vec![], ignored_only_count: 0 },
         sync_statements: vec!["INSERT INTO t VALUES (1)".to_string()],
         sync_sql: "INSERT INTO t VALUES (1)".to_string(),
     };

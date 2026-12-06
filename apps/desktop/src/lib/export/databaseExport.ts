@@ -5,6 +5,8 @@ import { uuid } from "@/lib/common/utils.ts";
 import { SINGLE_DATABASE_TYPES } from "@/lib/database/databaseCapabilitySets";
 import { isXuguSyntheticScope } from "@/lib/sidebar/xuguPublicSynonyms";
 import type { SqlInsertDialect } from "@/lib/export/sqlInsertMode";
+import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
+import { isManualTransactionSessionExpired } from "@/lib/backend/errorUtils.ts";
 
 export const DATABASE_EXPORT_ROW_LIMIT = 10_000;
 export const DATABASE_EXPORT_PAGE_SIZE = 500;
@@ -102,6 +104,7 @@ export interface DatabaseBackupSnapshotOptions {
   connectionId: string;
   database: string;
   enabled: boolean;
+  reportCompletion?: boolean;
 }
 
 export function buildInsertStatements(options: BuildExportInsertStatementsOptions): Promise<string[]> {
@@ -128,7 +131,38 @@ export function shouldUseDatabaseBackupSnapshot(databaseType: DatabaseType | und
   return desktopRuntime && includeData && (databaseType === "mysql" || databaseType === "postgres");
 }
 
-export async function runDatabaseExportUntilTerminal(request: api.DatabaseExportRequest, onProgress: (progress: api.ExportProgress) => void): Promise<api.ExportProgress> {
+export async function runDatabaseExportUntilTerminal(request: api.DatabaseExportRequest, onProgress: (progress: api.ExportProgress) => void, reportCompletion = false): Promise<api.ExportProgress> {
+  if (reportCompletion) {
+    const outcome: { terminal?: api.ExportProgress } = {};
+    let complete!: (progress: api.ExportProgress) => void;
+    const terminalProgress = new Promise<api.ExportProgress>((resolve) => {
+      complete = resolve;
+    });
+    try {
+      await api.exportDatabaseSql(
+        request,
+        (progress) => {
+          if (progress.status === "Done" || progress.status === "Cancelled" || progress.status === "Error" || progress.status === "Unknown") {
+            outcome.terminal = progress;
+            complete(progress);
+          }
+          onProgress(progress);
+        },
+        reportCompletion,
+      );
+    } catch (error) {
+      if (!outcome.terminal) {
+        // A failed SnapshotCompletionError proves the native invoke never
+        // started; a generic rejection may still have an export in flight.
+        if (error instanceof SnapshotCompletionError) throw error;
+        throw new SnapshotCompletionError("unknown", error instanceof Error ? error.message : String(error));
+      }
+    }
+    const terminal = await terminalProgress;
+    if (terminal.status === "Unknown") throw new SnapshotCompletionError("unknown", terminal.error || "Export cleanup completion was not confirmed");
+    if (terminal.status === "Error") throw new SnapshotCompletionError("failed", terminal.error || "Export failed");
+    return terminal;
+  }
   return new Promise<api.ExportProgress>((resolve, reject) => {
     api
       .exportDatabaseSql(request, (progress) => {
@@ -145,6 +179,41 @@ export async function runDatabaseExportUntilTerminal(request: api.DatabaseExport
 
 export async function runWithDatabaseBackupSnapshot<T>(options: DatabaseBackupSnapshotOptions, operation: (snapshotSessionId: string | undefined) => Promise<T>, shouldPropagateCleanupError: (result: T) => boolean = () => true): Promise<T> {
   if (!options.enabled) return operation(undefined);
+
+  if (options.reportCompletion) {
+    let sessionId: string;
+    try {
+      sessionId = (await api.beginDatabaseBackupSnapshot(options.connectionId, options.database)).sessionId;
+    } catch (error) {
+      throw new SnapshotCompletionError("unknown", error instanceof Error ? error.message : String(error));
+    }
+    let result: T | undefined;
+    let operationError: unknown;
+    let failed = false;
+    try {
+      result = await operation(sessionId);
+    } catch (error) {
+      failed = true;
+      operationError = error;
+    }
+    try {
+      await api.rollbackManualTransaction(sessionId);
+    } catch (error) {
+      // A failed export stream already rolled the snapshot back on the
+      // backend, so "session not found" confirms cleanup instead of leaving
+      // it unknown. Keep the export's own outcome rather than masking its
+      // real error (timeout, dropped connection) behind the cleanup reply.
+      const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+      if (message === "Transaction session not found" || isManualTransactionSessionExpired(error)) {
+        if (failed) throw operationError;
+        return result as T;
+      }
+      if (operationError instanceof SnapshotCompletionError && operationError.status === "unknown") throw operationError;
+      throw new SnapshotCompletionError("unknown", error instanceof Error ? error.message : String(error));
+    }
+    if (failed) throw operationError;
+    return result as T;
+  }
 
   const snapshot = await api.beginDatabaseBackupSnapshot(options.connectionId, options.database);
   let result: T | undefined;

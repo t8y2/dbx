@@ -7,6 +7,16 @@
 export function normalizeJsonArgument(value: string): string | null {
   const trimmed = value.trim();
   if (!trimmed) return "{}";
+  // Generated filters and batches commonly arrive as strict JSON. Preserve their original
+  // text so large integer literals reach the backend without a JavaScript number round-trip.
+  if (/^(?:\[\s*)?\{\s*"/.test(trimmed)) {
+    try {
+      JSON.parse(trimmed);
+      return trimmed;
+    } catch {
+      // A quoted first key can still be followed by shell syntax such as ObjectId(...).
+    }
+  }
   const withRegexLiterals = replaceMongoRegexLiterals(trimmed);
   if (!withRegexLiterals) return null;
   const withoutComments = stripMongoJsonComments(withRegexLiterals).trim();
@@ -14,7 +24,8 @@ export function normalizeJsonArgument(value: string): string | null {
   const withoutEjsonDeserialize = replaceMongoEjsonDeserialize(withoutComments);
   // Rewrite mongo shell constructors that are not valid JSON into extended JSON
   // (mongo_driver::json_value_to_bson): ObjectId / ISODate / new Date / NumberLong /
-  // NumberInt / NumberDecimal / UUID / BinData / Timestamp / MinKey / MaxKey.
+  // NumberInt / NumberDecimal / UUID / BinData / Timestamp / MinKey / MaxKey, plus the
+  // mongosh names Int32 / Long / Double / Decimal128.
   const withExtendedJson = replaceMongoShellConstructors(withoutEjsonDeserialize);
   const preprocessed = quoteUnquotedObjectKeys(convertSingleQuotedStrings(withExtendedJson));
   try {
@@ -35,12 +46,6 @@ interface MongoRegexLiteral {
   end: number;
   pattern: string;
   options: string;
-}
-
-function mongoRegexLiteralAt(source: string, index: number): MongoRegexLiteral | null {
-  if (source[index] !== "/" || !isMongoRegexValuePosition(source, index)) return null;
-
-  return readMongoRegexLiteral(source, index);
 }
 
 function readMongoRegexLiteral(source: string, index: number): MongoRegexLiteral | null {
@@ -88,12 +93,48 @@ function readMongoRegexLiteral(source: string, index: number): MongoRegexLiteral
   return { end: cursor, pattern, options: options.join("") };
 }
 
+// Shell arguments are data. Only a substitution-free template has a value here.
+function readMongoTemplate(source: string, start: number): { value: string; end: number } | null {
+  let value = "";
+  const escapes: Record<string, string> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "\\": "\\", "`": "`", $: "$", "'": "'", '"': '"', "/": "/" };
+  for (let i = start + 1; i < source.length; i++) {
+    const ch = source[i]!;
+    if (ch === "`") return { value, end: i + 1 };
+    if (ch === "$" && source[i + 1] === "{") return null;
+    if (ch === "\\") {
+      const next = source[++i];
+      if (next === "\r" || next === "\n") {
+        if (next === "\r" && source[i + 1] === "\n") i++;
+        continue;
+      }
+      if (next === undefined || !Object.hasOwn(escapes, next)) return null;
+      value += escapes[next];
+    } else if (ch === "\r") {
+      if (source[i + 1] === "\n") i++;
+      value += "\n";
+    } else {
+      value += ch;
+    }
+  }
+  return null;
+}
+
 function replaceMongoRegexLiterals(source: string): string | null {
   let result = "";
   let index = 0;
+  const hasSlash = source.includes("/");
+  let expectsValue = true;
 
   while (index < source.length) {
     const char = source[index] ?? "";
+    if (char === "`") {
+      const template = readMongoTemplate(source, index);
+      if (!template) return null;
+      result += JSON.stringify(template.value);
+      index = template.end;
+      expectsValue = false;
+      continue;
+    }
     if (char === '"' || char === "'") {
       const start = index;
       const quote = char;
@@ -107,6 +148,7 @@ function replaceMongoRegexLiterals(source: string): string | null {
         else if (current === quote) break;
       }
       result += source.slice(start, index);
+      expectsValue = false;
       continue;
     }
 
@@ -117,66 +159,26 @@ function replaceMongoRegexLiterals(source: string): string | null {
       continue;
     }
 
-    if (char !== "/" || !isMongoRegexValuePosition(source, index)) {
+    if (char !== "/" || !expectsValue) {
+      if (hasSlash && !/\s/.test(char)) expectsValue = startsMongoValueAfter(char);
       result += char;
       index += 1;
       continue;
     }
 
-    const literal = mongoRegexLiteralAt(source, index);
+    const literal = readMongoRegexLiteral(source, index);
     if (!literal) return null;
     result += JSON.stringify({ $regularExpression: { pattern: literal.pattern, options: literal.options } });
     index = literal.end;
+    expectsValue = false;
   }
 
   return result;
 }
 
-function isMongoRegexValuePosition(source: string, index: number): boolean {
-  let previousSignificant: string | null = null;
-  let cursor = 0;
-
-  while (cursor < index) {
-    const char = source[cursor] ?? "";
-    if (char === '"' || char === "'") {
-      const quote = char;
-      cursor += 1;
-      let escaped = false;
-      while (cursor < index) {
-        const current = source[cursor] ?? "";
-        cursor += 1;
-        if (escaped) escaped = false;
-        else if (current === "\\") escaped = true;
-        else if (current === quote) break;
-      }
-      previousSignificant = "value";
-      continue;
-    }
-
-    const commentEnd = mongoCommentEndAt(source, cursor);
-    if (commentEnd !== null) {
-      cursor = Math.min(commentEnd, index);
-      continue;
-    }
-
-    if (char === "/" && isMongoRegexValuePrefix(previousSignificant)) {
-      const literal = readMongoRegexLiteral(source, cursor);
-      if (literal && literal.end <= index) {
-        previousSignificant = "value";
-        cursor = literal.end;
-        continue;
-      }
-    }
-
-    if (!/\s/.test(char)) previousSignificant = char;
-    cursor += 1;
-  }
-
-  return isMongoRegexValuePrefix(previousSignificant);
-}
-
-function isMongoRegexValuePrefix(previousSignificant: string | null): boolean {
-  return previousSignificant === null || previousSignificant === ":" || previousSignificant === "[" || previousSignificant === "," || previousSignificant === "(";
+// Comments and whitespace leave the previous token's value position unchanged.
+function startsMongoValueAfter(char: string): boolean {
+  return char === ":" || char === "[" || char === "," || char === "(";
 }
 
 /** Object-shaped shell arg (options documents, etc.). */
@@ -196,16 +198,16 @@ export function parseCollectionMethodTarget(source: string, method: string): { c
   const escapedMethod = escapeRegExp(method);
   const direct = new RegExp(`^db\\s*\\.\\s*([A-Za-z_$][\\w$]*)\\s*\\.\\s*${escapedMethod}\\s*\\(`).exec(source);
   if (direct) {
-    return { collection: direct[1]!, methodCallIndex: findChainedMethodCallIndex(source, method) };
+    return { collection: direct[1]!, methodCallIndex: direct[0].lastIndexOf(".") };
   }
   const getCollection = new RegExp(`^db\\s*\\.\\s*getCollection\\s*\\(\\s*(["'])(.*?)\\1\\s*\\)\\s*\\.\\s*${escapedMethod}\\s*\\(`).exec(source);
   if (getCollection) {
-    return { collection: getCollection[2]!, methodCallIndex: findChainedMethodCallIndex(source, method) };
+    return { collection: getCollection[2]!, methodCallIndex: getCollection[0].lastIndexOf(".") };
   }
   // db["orders-2024"] reaches names that are not valid identifiers, the same way the shell does.
   const bracket = new RegExp(`^db\\s*\\[\\s*(["'])(.*?)\\1\\s*\\]\\s*\\.\\s*${escapedMethod}\\s*\\(`).exec(source);
   if (bracket) {
-    return { collection: bracket[2]!, methodCallIndex: findChainedMethodCallIndex(source, method) };
+    return { collection: bracket[2]!, methodCallIndex: bracket[0].lastIndexOf(".") };
   }
   return null;
 }
@@ -228,9 +230,11 @@ export function splitTopLevel(source: string): string[] {
   let depth = 0;
   let quote: string | null = null;
   let escaped = false;
+  const hasSlash = source.includes("/");
+  let expectsValue = true;
 
   for (let i = 0; i < source.length; i += 1) {
-    const char = source[i];
+    const char = source[i]!;
     if (quote) {
       if (escaped) escaped = false;
       else if (char === "\\") escaped = true;
@@ -244,13 +248,15 @@ export function splitTopLevel(source: string): string[] {
       continue;
     }
 
-    const regexLiteral = mongoRegexLiteralAt(source, i);
+    const regexLiteral = char === "/" && expectsValue ? readMongoRegexLiteral(source, i) : null;
     if (regexLiteral) {
+      expectsValue = false;
       i = regexLiteral.end - 1;
       continue;
     }
 
-    if (char === '"' || char === "'") quote = char;
+    if (hasSlash && !/\s/.test(char)) expectsValue = startsMongoValueAfter(char);
+    if (char === '"' || char === "'" || char === "`") quote = char;
     else if (char === "{" || char === "[" || char === "(") depth += 1;
     else if (char === "}" || char === "]" || char === ")") depth -= 1;
     else if (char === "," && depth === 0) {
@@ -268,9 +274,11 @@ export function findMatchingParen(source: string, openIndex: number): number {
   let depth = 0;
   let quote: string | null = null;
   let escaped = false;
+  const hasSlash = source.includes("/");
+  let expectsValue = true;
 
   for (let i = openIndex; i < source.length; i += 1) {
-    const char = source[i];
+    const char = source[i]!;
     if (quote) {
       if (escaped) escaped = false;
       else if (char === "\\") escaped = true;
@@ -284,13 +292,15 @@ export function findMatchingParen(source: string, openIndex: number): number {
       continue;
     }
 
-    const regexLiteral = mongoRegexLiteralAt(source, i);
+    const regexLiteral = char === "/" && expectsValue ? readMongoRegexLiteral(source, i) : null;
     if (regexLiteral) {
+      expectsValue = false;
       i = regexLiteral.end - 1;
       continue;
     }
 
-    if (char === '"' || char === "'") quote = char;
+    if (hasSlash && !/\s/.test(char)) expectsValue = startsMongoValueAfter(char);
+    if (char === '"' || char === "'" || char === "`") quote = char;
     else if (char === "(") depth += 1;
     else if (char === ")") {
       depth -= 1;
@@ -306,6 +316,8 @@ export function hasUnclosedMongoDelimiters(source: string): boolean {
   const stack: string[] = [];
   let quote: string | null = null;
   let escaped = false;
+  const hasSlash = source.includes("/");
+  let expectsValue = true;
   for (let i = 0; i < source.length; i += 1) {
     const char = source[i] ?? "";
     if (quote) {
@@ -319,12 +331,14 @@ export function hasUnclosedMongoDelimiters(source: string): boolean {
       i = commentEnd - 1;
       continue;
     }
-    const regexLiteral = mongoRegexLiteralAt(source, i);
+    const regexLiteral = char === "/" && expectsValue ? readMongoRegexLiteral(source, i) : null;
     if (regexLiteral) {
+      expectsValue = false;
       i = regexLiteral.end - 1;
       continue;
     }
-    if (char === '"' || char === "'") {
+    if (hasSlash && !/\s/.test(char)) expectsValue = startsMongoValueAfter(char);
+    if (char === '"' || char === "'" || char === "`") {
       quote = char;
       continue;
     }
@@ -356,7 +370,7 @@ export function stripMongoJsonComments(source: string): string {
       continue;
     }
 
-    if (char === '"' || char === "'") {
+    if (char === '"' || char === "'" || char === "`") {
       quote = char;
       result += char;
       continue;
@@ -468,7 +482,7 @@ export function quoteUnquotedObjectKeys(source: string): string {
       continue;
     }
 
-    if (char === '"' || char === "'") {
+    if (char === '"' || char === "'" || char === "`") {
       quote = char;
       result += char;
       continue;
@@ -546,7 +560,9 @@ function replaceMongoEjsonDeserialize(source: string): string {
  * `Date` is only recognised after `new`, matching the shell where a bare `Date()`
  * returns a string rather than a date.
  */
-const SHELL_CONSTRUCTORS = new Set(["ObjectId", "ISODate", "Date", "NumberLong", "NumberInt", "NumberDecimal", "UUID", "BinData", "Timestamp", "MinKey", "MaxKey"]);
+const SHELL_CONSTRUCTORS = new Set(["ObjectId", "ISODate", "Date", "NumberLong", "NumberInt", "NumberDecimal", "Int32", "Long", "Double", "Decimal128", "UUID", "BinData", "Timestamp", "MinKey", "MaxKey"]);
+/** mongosh's BSON type names for the legacy number constructors. */
+const NUMBER_CONSTRUCTOR_ALIASES: Record<string, string> = { Int32: "NumberInt", Long: "NumberLong", Decimal128: "NumberDecimal" };
 /** `MinKey` / `MaxKey` are also valid without parentheses, as in `{ $lt: MaxKey }`. */
 const BARE_KEY_CONSTANT = /^(MinKey|MaxKey)(?![\w$])/;
 const CONSTRUCTOR_CALL = /^(new\s+)?([A-Za-z_$][\w$]*)\s*\(/;
@@ -614,6 +630,8 @@ function keyConstantJson(name: string): string {
 
 /** Rewrite one `Name(...)` / `new Name(...)` call at {@link index}, or null when it is not a known constructor. */
 function matchShellConstructorCall(source: string, index: number): { json: string; end: number } | null {
+  // Only at the start of a name, so `myLong(1)` is not read as `Long(1)`.
+  if (index > 0 && /[\w$.]/.test(source[index - 1]!)) return null;
   const match = CONSTRUCTOR_CALL.exec(source.slice(index));
   if (!match) return null;
   const name = match[2]!;
@@ -637,7 +655,7 @@ function shellConstructorToExtendedJson(name: string, args: string[]): string | 
   const arg = args[0]?.trim();
   const literal = arg ? (QUOTED_ARGUMENT.exec(arg)?.[2] ?? null) : null;
 
-  switch (name) {
+  switch (NUMBER_CONSTRUCTOR_ALIASES[name] ?? name) {
     case "MinKey":
     case "MaxKey":
       return arg ? null : keyConstantJson(name);
@@ -656,15 +674,17 @@ function shellConstructorToExtendedJson(name: string, args: string[]): string | 
       return INTEGER_ARGUMENT.test(arg) && fitsIntegerBounds(arg, INT64_BOUNDS) ? `{"$date":{"$numberLong":${JSON.stringify(arg)}}}` : null;
     case "NumberLong":
     case "NumberInt": {
+      const long = name === "NumberLong" || name === "Long";
       const value = literal ?? arg;
       if (value === undefined || !INTEGER_ARGUMENT.test(value)) return null;
-      if (!fitsIntegerBounds(value, name === "NumberLong" ? INT64_BOUNDS : INT32_BOUNDS)) return null;
-      return wrap(name === "NumberLong" ? "$numberLong" : "$numberInt", value);
+      if (!fitsIntegerBounds(value, long ? INT64_BOUNDS : INT32_BOUNDS)) return null;
+      return wrap(long ? "$numberLong" : "$numberInt", value);
     }
-    case "NumberDecimal": {
+    case "NumberDecimal":
+    case "Double": {
       const value = literal ?? arg;
       if (value === undefined || !DECIMAL_ARGUMENT.test(value)) return null;
-      return wrap("$numberDecimal", value);
+      return wrap(name === "Double" ? "$numberDouble" : "$numberDecimal", value);
     }
     default:
       return null;

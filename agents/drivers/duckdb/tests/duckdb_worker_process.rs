@@ -16,6 +16,27 @@ use tokio_util::sync::CancellationToken;
 
 static TEMP_DB_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[path = "../../../../crates/dbx-core/tests/support/duckdb_export.rs"]
+mod export_regressions;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_query_pages_preserve_one_execution() {
+    let _guard = duckdb_worker_process_test_guard().await;
+    export_regressions::run_query_pages(PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_parquet_exports_preserve_rows_and_project_totals() {
+    let _guard = duckdb_worker_process_test_guard().await;
+    export_regressions::run_parquet_exports(PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn worker_export_snapshots_preserve_values_and_cleanup() {
+    let _guard = duckdb_worker_process_test_guard().await;
+    export_regressions::run_snapshot_cleanup(PathBuf::from(env!("CARGO_BIN_EXE_dbx-duckdb-driver")));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn worker_process_reads_view_source() {
     let _guard = duckdb_worker_process_test_guard().await;
@@ -157,24 +178,35 @@ async fn worker_process_recovers_after_registered_cancel_interrupt() {
     let execution_id = "duckdb-worker-cancel-test";
     let registered = running_queries
         .register_task(execution_id.to_string(), RunningTaskMetadata::query("duckdb-conn", "main", None));
-    let cancel_client = client.clone();
-    running_queries.register_interrupt(execution_id, move || {
-        let cancel_client = cancel_client.clone();
-        tokio::spawn(async move {
-            let _ = cancel_client.cancel().await;
-        });
-    });
+    // Query dispatch signals the operation token from the registry callback.
+    // A detached worker kill can arrive after the next query reconnects.
+    let operation_cancel = CancellationToken::new();
+    let interrupt_token = operation_cancel.clone();
+    running_queries.register_interrupt(execution_id, move || interrupt_token.cancel());
 
     let long_query = client.execute(
         None,
         "SELECT sum(sin(i::DOUBLE) * cos(i::DOUBLE / 3.0)) FROM range(100000000000) AS t(i)".to_string(),
         Some(10),
-        Some(registered.token()),
+        Some(operation_cancel),
         Some(Duration::from_secs(30)),
     );
     tokio::pin!(long_query);
 
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    let wait_until_busy = async {
+        loop {
+            match client.list_databases().await {
+                Err(error) if error == "DuckDB worker is executing a query" => break,
+                Err(error) => panic!("failed to check whether the query started: {error}"),
+                Ok(_) => tokio::time::sleep(Duration::from_millis(10)).await,
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        result = &mut long_query => panic!("long query finished before cancellation: {result:?}"),
+        ready = tokio::time::timeout(Duration::from_secs(5), wait_until_busy) => ready.expect("worker should start executing the query"),
+    }
     assert!(running_queries.cancel(execution_id));
 
     let cancelled = tokio::time::timeout(Duration::from_secs(5), &mut long_query)

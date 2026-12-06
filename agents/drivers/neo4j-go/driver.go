@@ -13,10 +13,7 @@ import (
 	"strings"
 	"time"
 
-	neo4j "github.com/neo4j/neo4j-go-driver/v6/neo4j"
-	neo4jauth "github.com/neo4j/neo4j-go-driver/v6/neo4j/auth"
-	"github.com/neo4j/neo4j-go-driver/v6/neo4j/config"
-	neo4jdb "github.com/neo4j/neo4j-go-driver/v6/neo4j/db"
+	neo4j "github.com/t8y2/dbx/agents/drivers/neo4j-go/internal/neo4jcompat"
 )
 
 const (
@@ -65,6 +62,9 @@ func openVerifiedRuntime(params connectParams) (*connectionRuntime, error) {
 		// Older Bolt versions supply numeric IDs in the element-ID fields.
 		runtime.legacySingleDatabase = info.ProtocolVersion().Major < 4
 		runtime.legacyGraphIDs = info.ProtocolVersion().Major < 5
+		// Memgraph reports itself as a Neo4j-compatible server, so the product
+		// name is the only way to tell them apart.
+		runtime.memgraph = strings.Contains(strings.ToLower(info.Agent()), "memgraph")
 	}
 	return runtime, nil
 }
@@ -78,7 +78,7 @@ func openDriver(params connectParams) (neo4j.Driver, error) {
 	if params.Username != "" || params.Password != "" {
 		authToken = neo4j.BasicAuth(params.Username, params.Password, "")
 	}
-	configurers := []func(*config.Config){func(driverConfig *config.Config) {
+	configurers := []func(*neo4j.Config){func(driverConfig *neo4j.Config) {
 		driverConfig.ReadBufferSize = optimizedReadBuffer
 		driverConfig.MaxConnectionPoolSize = defaultConnectionLimit
 		driverConfig.ConnectionAcquisitionTimeout = 30 * time.Second
@@ -96,7 +96,7 @@ func openDriver(params connectParams) (neo4j.Driver, error) {
 	return neo4j.NewDriver(uri, authToken, configurers...)
 }
 
-func neo4jTLSConfigurer(params connectParams) (func(*config.Config), error) {
+func neo4jTLSConfigurer(params connectParams) (func(*neo4j.Config), error) {
 	var tlsConfig *tls.Config
 	if params.CACertPath != "" {
 		certificate, err := os.ReadFile(params.CACertPath)
@@ -112,12 +112,12 @@ func neo4jTLSConfigurer(params connectParams) (func(*config.Config), error) {
 		}
 		tlsConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}
 	}
-	var clientCertificateProvider neo4jauth.ClientCertificateProvider
+	var clientCertificateProvider neo4j.ClientCertificateProvider
 	if params.ClientCertPath != "" || params.ClientKeyPath != "" {
 		if params.ClientCertPath == "" || params.ClientKeyPath == "" {
 			return nil, errors.New("both client certificate and client key are required")
 		}
-		provider, err := neo4jauth.NewStaticClientCertificateProvider(neo4jauth.ClientCertificate{
+		provider, err := neo4j.NewStaticClientCertificateProvider(neo4j.ClientCertificate{
 			CertFile: params.ClientCertPath,
 			KeyFile:  params.ClientKeyPath,
 		})
@@ -129,7 +129,7 @@ func neo4jTLSConfigurer(params connectParams) (func(*config.Config), error) {
 	if tlsConfig == nil && clientCertificateProvider == nil {
 		return nil, nil
 	}
-	return func(driverConfig *config.Config) {
+	return func(driverConfig *neo4j.Config) {
 		if tlsConfig != nil {
 			driverConfig.TlsConfig = tlsConfig
 		}
@@ -234,6 +234,12 @@ func directConnectionParams(params connectParams) (connectParams, bool) {
 // server reports that cluster routing is unavailable.
 const routingUnsupportedMessage = "does not support: routing"
 
+// memgraphRoutingUnsupportedMessage is how Memgraph refuses the routing-table
+// procedure. Memgraph speaks Bolt and accepts `neo4j://`, so it is reachable
+// through the Neo4j connection type, but a single instance is not a cluster and
+// answers with this instead of the Neo4j wording (#11947).
+const memgraphRoutingUnsupportedMessage = "cannot fetch routing table"
+
 // isRoutingUnsupported reports whether err is the driver's "routing requires a
 // cluster" failure. The driver flattens its typed feature error into a usage
 // error, so the message is inspected as well as the type.
@@ -241,11 +247,12 @@ func isRoutingUnsupported(err error) bool {
 	if err == nil {
 		return false
 	}
-	var featureErr *neo4jdb.FeatureNotSupportedError
+	var featureErr *neo4j.FeatureNotSupportedError
 	if errors.As(err, &featureErr) && strings.EqualFold(featureErr.Feature, "routing") {
 		return true
 	}
-	return strings.Contains(strings.ToLower(err.Error()), routingUnsupportedMessage)
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, routingUnsupportedMessage) || strings.Contains(message, memgraphRoutingUnsupportedMessage)
 }
 
 func isNeo4jScheme(value string) bool {
@@ -335,7 +342,28 @@ func (s *server) databaseName(override string) string {
 	if value := strings.TrimSpace(override); value != "" {
 		return value
 	}
+	// Memgraph exposes exactly one database named `memgraph`, and sending the
+	// Neo4j default `neo4j` fails with "Tried to retrieve an unknown database".
+	// Omit the name unless the user configured one, so the server picks its own
+	// default (#11947).
+	if s.runtime != nil && s.runtime.memgraph && !hasConfiguredDatabase(s.params) {
+		return ""
+	}
 	return configuredDatabase(s.params)
+}
+
+// hasConfiguredDatabase reports whether a database name came from the user
+// (the form field or the connection string) rather than the Neo4j default.
+func hasConfiguredDatabase(params connectParams) bool {
+	if strings.TrimSpace(params.Database) != "" {
+		return true
+	}
+	value := strings.TrimPrefix(strings.TrimSpace(params.ConnectionString), "jdbc:")
+	parsed, err := url.Parse(value)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(parsed.Query().Get("database")) != "" || strings.Trim(strings.TrimSpace(parsed.Path), "/") != ""
 }
 
 func configuredDatabase(params connectParams) string {

@@ -1,15 +1,19 @@
-import { ref, watch } from "vue";
-import type { SqlFilePreview } from "@/lib/backend/api";
+import { nextTick, ref, watch } from "vue";
+import type { DatabaseExportSelectedObject, SqlFilePreview } from "@/lib/backend/api";
+import { useExportTracker, type ExportTask } from "@/composables/useExportTracker";
 import { useI18n } from "vue-i18n";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import { rememberExportPassphrase } from "@/lib/backend/exportPassphraseSession";
 import { hasSidebarLayoutEntries } from "@/lib/sidebar/sidebarLayout";
 import type { ConnectionConfigBundle } from "@/lib/connection/connectionConfigTransfer";
-import type { ConnectionConfig, SidebarLayout } from "@/types/database";
+import type { ConnectionConfig, DatabaseType, SidebarLayout } from "@/types/database";
+import type { ConnectionListSortMode } from "@/lib/sidebar/connectionListSort";
 
 const showTransferDialog = ref(false);
 const transferTaskId = ref<string | null>(null);
+const transferReexecuteTask = ref<ExportTask | null>(null);
 const showSchemaDiffDialog = ref(false);
 const showDataCompareDialog = ref(false);
 const showSqlFileDialog = ref(false);
@@ -22,6 +26,14 @@ const showMongoDatabaseDumpDialog = ref(false);
 const mongoDatabaseDumpPrefillConnectionId = ref("");
 const mongoDatabaseDumpPrefillDatabase = ref("");
 const mongoDatabaseDumpMode = ref<"dump" | "restore">("dump");
+const showDamengDumpDialog = ref(false);
+const damengDumpPrefillConnectionId = ref("");
+const damengDumpPrefillDatabase = ref("");
+const damengDumpMode = ref<"export" | "import">("export");
+const showOracleDatapumpDialog = ref(false);
+const oracleDatapumpPrefillConnectionId = ref("");
+const oracleDatapumpPrefillDatabase = ref("");
+const oracleDatapumpMode = ref<"export" | "import">("export");
 const showTableDataGenerateDialog = ref(false);
 const tableDataGenerateSessionId = ref<string | null>(null);
 const showFieldLineageDialog = ref(false);
@@ -39,9 +51,10 @@ const showConfigConnectionSelectDialog = ref(false);
 const configConnectionSelectMode = ref<"export" | "import">("export");
 const configConnectionSelectList = ref<ConnectionConfig[]>([]);
 const configConnectionSelectLayout = ref<SidebarLayout | null>(null);
+const configConnectionSelectSortMode = ref<ConnectionListSortMode>("manual");
 const pendingExportConnectionIds = ref<string[]>([]);
 const pendingImportPreview = ref<ConnectionConfigBundle | null>(null);
-const pendingImportSource = ref<"dbx" | "navicat" | "dbeaver" | "datagrip">("dbx");
+const pendingImportSource = ref<"dbx" | "navicat" | "dbeaver" | "datagrip" | "sqlark" | "rdm" | "another-redis">("dbx");
 const applyingImportSelection = ref(false);
 
 const transferPrefillConnectionId = ref("");
@@ -49,6 +62,7 @@ const transferPrefillDatabase = ref("");
 const transferPrefillCatalog = ref("");
 const transferPrefillSchema = ref("");
 const transferPrefillTables = ref<string[]>([]);
+const transferPrefillViews = ref<string[]>([]);
 const transferPrefillTargetConnectionId = ref("");
 const transferPrefillTargetDatabase = ref("");
 const transferPrefillTargetSchema = ref("");
@@ -71,6 +85,7 @@ const sqlFilePrefillPreview = ref<SqlFilePreview>();
 const diagramPrefillConnectionId = ref("");
 const diagramPrefillDatabase = ref("");
 const diagramPrefillSchema = ref("");
+const diagramPrefillCatalog = ref<string>();
 const diagramFocusTableName = ref("");
 const diagramFocusTableNames = ref<string[]>([]);
 const docsPrefillConnectionId = ref("");
@@ -92,6 +107,7 @@ const tableDataGeneratePrefillDatabase = ref("");
 const tableDataGeneratePrefillSchema = ref("");
 const tableDataGeneratePrefillTable = ref("");
 const lineagePrefillConnectionId = ref("");
+const lineagePrefillDatabaseType = ref<DatabaseType>();
 const lineagePrefillDatabase = ref("");
 const lineagePrefillSchema = ref("");
 const lineagePrefillTable = ref("");
@@ -104,6 +120,7 @@ const databaseExportPrefillDatabase = ref("");
 const databaseExportPrefillSchema = ref("");
 const databaseExportPrefillTable = ref("");
 const databaseExportPrefillTables = ref<string[]>([]);
+const databaseExportPrefillObjects = ref<DatabaseExportSelectedObject[]>([]);
 const databaseExportAllDatabases = ref(false);
 
 let watchersRegistered = false;
@@ -114,6 +131,7 @@ function clearTransferPrefill() {
   transferPrefillCatalog.value = "";
   transferPrefillSchema.value = "";
   transferPrefillTables.value = [];
+  transferPrefillViews.value = [];
   transferPrefillTargetConnectionId.value = "";
   transferPrefillTargetDatabase.value = "";
   transferPrefillTargetSchema.value = "";
@@ -131,6 +149,16 @@ export function openDataCompareSession(sessionId: string): void {
 
 export function openDataTransferTask(taskId: string): void {
   transferTaskId.value = taskId;
+  transferReexecuteTask.value = null;
+  showTransferDialog.value = true;
+}
+
+export function reexecuteDataTransferTask(taskOrId: ExportTask | string): void {
+  const tracker = useExportTracker();
+  const task = typeof taskOrId === "string" ? tracker.tasks.value.find((t) => t.exportId === taskOrId) : taskOrId;
+  if (!task || !task.dataTransferRequest) return;
+  transferTaskId.value = null;
+  transferReexecuteTask.value = task;
   showTransferDialog.value = true;
 }
 
@@ -146,6 +174,7 @@ export function openDataGenerateSession(sessionId: string, target: { connectionI
 export function useDialogSources() {
   const { t } = useI18n();
   const connectionStore = useConnectionStore();
+  const settingsStore = useSettingsStore();
   const { toast } = useToast();
 
   // Watchers for store source triggers (register only once)
@@ -162,6 +191,7 @@ export function useDialogSources() {
           transferPrefillCatalog.value = v.catalog ?? "";
           transferPrefillSchema.value = v.schema ?? "";
           transferPrefillTables.value = v.tables ?? [];
+          transferPrefillViews.value = v.views ?? [];
           transferPrefillTargetConnectionId.value = v.targetConnectionId ?? "";
           transferPrefillTargetDatabase.value = v.targetDatabase ?? "";
           transferPrefillTargetSchema.value = v.targetSchema ?? "";
@@ -174,6 +204,7 @@ export function useDialogSources() {
     watch(showTransferDialog, (open) => {
       if (!open) {
         transferTaskId.value = null;
+        transferReexecuteTask.value = null;
         clearTransferPrefill();
       }
     });
@@ -252,6 +283,7 @@ export function useDialogSources() {
           diagramPrefillConnectionId.value = v.connectionId;
           diagramPrefillDatabase.value = v.database;
           diagramPrefillSchema.value = v.schema ?? "";
+          diagramPrefillCatalog.value = v.catalog;
           diagramFocusTableName.value = v.tableName ?? "";
           diagramFocusTableNames.value = v.tableNames ?? (v.tableName ? [v.tableName] : []);
           showDiagramDialog.value = true;
@@ -329,6 +361,40 @@ export function useDialogSources() {
     );
 
     watch(
+      () => connectionStore.damengDumpSource,
+      (source) => {
+        if (!source) return;
+        damengDumpPrefillConnectionId.value = source.connectionId;
+        damengDumpPrefillDatabase.value = source.database;
+        damengDumpMode.value = source.mode;
+        showDamengDumpDialog.value = true;
+        connectionStore.damengDumpSource = null;
+      },
+    );
+
+    watch(
+      () => connectionStore.oracleDatapumpSource,
+      (source) => {
+        if (!source) return;
+        oracleDatapumpPrefillConnectionId.value = source.connectionId;
+        oracleDatapumpPrefillDatabase.value = source.database;
+        oracleDatapumpMode.value = source.mode;
+        // 已打开（可能处于最小化态）时先脉冲 false→true 强制重挂载，
+        // 否则 open 不变化、resetConfigure 不触发、用户永远进不了新表单。
+        // 任务状态在 composable 里，重挂载不丢失。
+        if (showOracleDatapumpDialog.value) {
+          showOracleDatapumpDialog.value = false;
+          nextTick(() => {
+            showOracleDatapumpDialog.value = true;
+          });
+        } else {
+          showOracleDatapumpDialog.value = true;
+        }
+        connectionStore.oracleDatapumpSource = null;
+      },
+    );
+
+    watch(
       () => connectionStore.tableDataGenerateSource,
       (v) => {
         if (v) {
@@ -352,6 +418,7 @@ export function useDialogSources() {
       (v) => {
         if (v) {
           lineagePrefillConnectionId.value = v.connectionId;
+          lineagePrefillDatabaseType.value = v.databaseType;
           lineagePrefillDatabase.value = v.database;
           lineagePrefillSchema.value = v.schema ?? "";
           lineagePrefillTable.value = v.tableName;
@@ -384,6 +451,7 @@ export function useDialogSources() {
           databaseExportPrefillSchema.value = v.schema ?? "";
           databaseExportPrefillTable.value = v.tableName ?? "";
           databaseExportPrefillTables.value = v.tableNames ?? [];
+          databaseExportPrefillObjects.value = v.objects ?? [];
           databaseExportAllDatabases.value = v.allDatabases ?? false;
           showDatabaseExportDialog.value = true;
           connectionStore.databaseExportSource = null;
@@ -398,6 +466,7 @@ export function useDialogSources() {
     pendingImportSource.value = "dbx";
     configConnectionSelectList.value = [];
     configConnectionSelectLayout.value = null;
+    configConnectionSelectSortMode.value = "manual";
     configPassphraseError.value = "";
   }
 
@@ -405,25 +474,28 @@ export function useDialogSources() {
     pendingExportConnectionIds.value = [];
     configConnectionSelectList.value = [];
     configConnectionSelectLayout.value = null;
+    configConnectionSelectSortMode.value = "manual";
     configPassphraseError.value = "";
   }
 
-  function openConnectionSelect(mode: "export" | "import", connections: ConnectionConfig[], layout?: SidebarLayout | null) {
+  function openConnectionSelect(mode: "export" | "import", connections: ConnectionConfig[], layout?: SidebarLayout | null, sortMode: ConnectionListSortMode = "manual") {
     configConnectionSelectMode.value = mode;
     configConnectionSelectList.value = connections;
     configConnectionSelectLayout.value = layout ?? null;
+    configConnectionSelectSortMode.value = sortMode;
     showConfigConnectionSelectDialog.value = true;
   }
 
-  function importSuccessMessage(source: "dbx" | "navicat" | "dbeaver" | "datagrip", count: number, keychainFilled = 0) {
+  function importSuccessMessage(source: "dbx" | "navicat" | "dbeaver" | "datagrip" | "sqlark" | "rdm" | "another-redis", count: number, keychainFilled = 0) {
     if (count <= 0) return t("configExport.importNone");
     if (source === "navicat") return t("configExport.importNavicatSuccess", { count });
     if (source === "dbeaver") return t("configExport.importDbeaverSuccess", { count });
     if (source === "datagrip") return t("configExport.importDatagripSuccess", { count, filled: keychainFilled });
+    if (source === "sqlark") return t("configExport.importSqlarkSuccess", { count, passwords: connectionStore.lastSqlarkImportStats?.passwords ?? 0 });
     return t("configExport.importSuccess", { count });
   }
 
-  async function finishImport(source: "dbx" | "navicat" | "dbeaver" | "datagrip", count: number, layout?: SidebarLayout) {
+  async function finishImport(source: "dbx" | "navicat" | "dbeaver" | "datagrip" | "sqlark" | "rdm" | "another-redis", count: number, layout?: SidebarLayout) {
     let keychainFilled = 0;
     if (source === "datagrip" && count > 0) {
       keychainFilled = await connectionStore.applyDataGripKeychainPasswords();
@@ -431,6 +503,10 @@ export function useDialogSources() {
     toast(importSuccessMessage(source, count, keychainFilled), source === "dbx" ? 2000 : 4000);
     if (source === "datagrip" && (connectionStore.lastDataGripFallbackUsernamesCount ?? 0) > 0) {
       toast(t("configExport.importDatagripUsernamesFallbackWarning"), 5000);
+    }
+    const sqlarkSkipped = source === "sqlark" ? (connectionStore.lastSqlarkImportStats?.skipped ?? 0) : 0;
+    if (sqlarkSkipped > 0) {
+      toast(t("configExport.importSqlarkSkipped", { count: sqlarkSkipped }), 5000);
     }
     if (hasSidebarLayoutEntries(layout)) {
       pendingImportLayout.value = layout;
@@ -442,7 +518,7 @@ export function useDialogSources() {
   // Config export/import helpers
   function onExportClick() {
     clearPendingExportState();
-    openConnectionSelect("export", connectionStore.connections, connectionStore.sidebarLayout);
+    openConnectionSelect("export", connectionStore.connections, connectionStore.sidebarLayout, settingsStore.editorSettings.sidebarConnectionSortMode);
   }
 
   function onExportConnectionsSelected(connectionIds: string[]) {
@@ -507,7 +583,7 @@ export function useDialogSources() {
     if (!open) showConfigPassphraseDialog.value = true;
   }
 
-  async function onImportClick(source: "dbx" | "navicat" | "dbeaver" | "datagrip" = "dbx") {
+  async function onImportClick(source: "dbx" | "navicat" | "dbeaver" | "datagrip" | "sqlark" | "rdm" | "another-redis" = "dbx") {
     try {
       const result = await connectionStore.readImportFile(source);
       if (!result) return;
@@ -522,7 +598,7 @@ export function useDialogSources() {
       }
       const preview = await connectionStore.parseConnectionsImport(result.content, null);
       pendingImportPreview.value = preview;
-      if (source === "dbx") {
+      if (source === "dbx" || source === "rdm" || source === "another-redis") {
         openConnectionSelect("import", preview.connections, preview.layout);
         return;
       }
@@ -589,6 +665,7 @@ export function useDialogSources() {
   return {
     showTransferDialog,
     transferTaskId,
+    transferReexecuteTask,
     showSchemaDiffDialog,
     showDataCompareDialog,
     showSqlFileDialog,
@@ -601,6 +678,14 @@ export function useDialogSources() {
     mongoDatabaseDumpPrefillConnectionId,
     mongoDatabaseDumpPrefillDatabase,
     mongoDatabaseDumpMode,
+    showDamengDumpDialog,
+    showOracleDatapumpDialog,
+    oracleDatapumpPrefillConnectionId,
+    oracleDatapumpPrefillDatabase,
+    oracleDatapumpMode,
+    damengDumpPrefillConnectionId,
+    damengDumpPrefillDatabase,
+    damengDumpMode,
     showTableDataGenerateDialog,
     tableDataGenerateSessionId,
     showFieldLineageDialog,
@@ -619,11 +704,13 @@ export function useDialogSources() {
     configConnectionSelectMode,
     configConnectionSelectList,
     configConnectionSelectLayout,
+    configConnectionSelectSortMode,
     transferPrefillConnectionId,
     transferPrefillDatabase,
     transferPrefillCatalog,
     transferPrefillSchema,
     transferPrefillTables,
+    transferPrefillViews,
     transferPrefillTargetConnectionId,
     transferPrefillTargetDatabase,
     transferPrefillTargetSchema,
@@ -646,6 +733,7 @@ export function useDialogSources() {
     diagramPrefillConnectionId,
     diagramPrefillDatabase,
     diagramPrefillSchema,
+    diagramPrefillCatalog,
     diagramFocusTableName,
     diagramFocusTableNames,
     docsPrefillConnectionId,
@@ -667,6 +755,7 @@ export function useDialogSources() {
     tableDataGeneratePrefillSchema,
     tableDataGeneratePrefillTable,
     lineagePrefillConnectionId,
+    lineagePrefillDatabaseType,
     lineagePrefillDatabase,
     lineagePrefillSchema,
     lineagePrefillTable,
@@ -679,6 +768,7 @@ export function useDialogSources() {
     databaseExportPrefillSchema,
     databaseExportPrefillTable,
     databaseExportPrefillTables,
+    databaseExportPrefillObjects,
     databaseExportAllDatabases,
     onExportClick,
     onExportConfirm,

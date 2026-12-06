@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import az from "../locales/docs/az";
 import en from "../locales/docs/en";
 import es from "../locales/docs/es";
+import fr from "../locales/docs/fr";
 import id from "../locales/docs/id";
 import it_ from "../locales/docs/it";
 import ja from "../locales/docs/ja";
@@ -9,6 +10,7 @@ import ko from "../locales/docs/ko";
 import ptBR from "../locales/docs/pt-BR";
 import ru from "../locales/docs/ru";
 import tr from "../locales/docs/tr";
+import th from "../locales/docs/th";
 import zhCN from "../locales/docs/zh-CN";
 import zhTW from "../locales/docs/zh-TW";
 
@@ -22,6 +24,7 @@ import zhTW from "../locales/docs/zh-TW";
 const locales: Array<[string, Record<string, unknown>]> = [
   ["az", az],
   ["es", es],
+  ["fr", fr],
   ["id", id],
   ["it", it_],
   ["ja", ja],
@@ -29,6 +32,7 @@ const locales: Array<[string, Record<string, unknown>]> = [
   ["pt-BR", ptBR],
   ["ru", ru],
   ["tr", tr],
+  ["th", th],
   ["zh-CN", zhCN],
   ["zh-TW", zhTW],
 ];

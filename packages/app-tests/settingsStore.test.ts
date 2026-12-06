@@ -1,5 +1,6 @@
 import { beforeEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createPinia, setActivePinia } from "pinia";
 import { DEFAULT_SQL_FORMATTER_SETTINGS } from "../../apps/desktop/src/lib/sql/sqlFormatterConfig.ts";
 import { DEFAULT_TABLE_COLUMN_TEMPLATE_FIELDS } from "../../apps/desktop/src/lib/table/tableColumnTemplates.ts";
@@ -139,6 +140,36 @@ test("table DDL wrapping defaults on and normalizes saved booleans independently
   const settings = normalizeEditorSettings({ tableDdlWordWrap: false, wordWrap: true });
   assert.equal(settings.tableDdlWordWrap, false);
   assert.equal(settings.wordWrap, true);
+});
+
+test("compact browser width defaults safely and preserves supported saved widths", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.objectBrowserCompactWidth, 160);
+  for (const width of [160, 200, 240] as const) {
+    assert.equal(normalizeEditorSettings({ objectBrowserCompactWidth: width }).objectBrowserCompactWidth, width);
+  }
+  for (const value of [undefined, null, "200", 0, -1, 180, Infinity, NaN]) {
+    assert.equal(normalizeEditorSettings({ objectBrowserCompactWidth: value as any }).objectBrowserCompactWidth, 160);
+  }
+});
+
+test("compact browser width persists and reloads through editor settings", async () => {
+  await withMockLocalStorage({}, async () => {
+    setActivePinia(createPinia());
+    const store = useSettingsStore();
+    await store.initEditorSettings();
+    store.updateEditorSettings({ objectBrowserCompactWidth: 240 });
+    assert.equal(store.editorSettings.objectBrowserCompactWidth, 240);
+    await vi.waitFor(() => {
+      assert.equal(saveEditorSettingsMock.mock.calls.at(-1)?.[0]?.objectBrowserCompactWidth, 240);
+      assert.equal(JSON.parse(localStorage.getItem("dbx-app-state:editor_settings") || "{}").objectBrowserCompactWidth, 240);
+    });
+    setActivePinia(createPinia());
+    const restored = useSettingsStore();
+    await restored.initEditorSettings();
+    assert.equal(restored.editorSettings.objectBrowserCompactWidth, 240);
+    restored.updateEditorSettings({ objectBrowserCompactWidth: -1 as any });
+    assert.equal(restored.editorSettings.objectBrowserCompactWidth, 160);
+  });
 });
 
 test("data grid column width mode defaults to content and normalizes saved values", () => {
@@ -506,6 +537,7 @@ test("defaults shortcut settings", () => {
   assert.equal(settings.shortcuts.pasteSidebarSelection, "Mod+V");
   assert.equal(settings.shortcuts.editSidebarConnection, "Mod+E");
   assert.equal(settings.shortcuts.disconnectSidebarConnection, "Shift+Mod+E");
+  assert.equal(settings.shortcuts.editSidebarTableStructure, "F4");
 });
 
 test("keeps saved shortcut overrides", () => {
@@ -634,24 +666,46 @@ test("defaults sidebar horizontal scroll to off", () => {
 });
 
 test("defaults data grid header display settings", () => {
+  assert.equal(DEFAULT_EDITOR_SETTINGS.dataGridTransposeMetadataInInfoColumn, false);
+  assert.equal(normalizeEditorSettings({}).dataGridTransposeMetadataInInfoColumn, false);
+  assert.equal(DEFAULT_EDITOR_SETTINGS.dataGridColumnCommentsInInfoArea, false);
+  assert.equal(normalizeEditorSettings({}).dataGridColumnCommentsInInfoArea, false);
   assert.equal(DEFAULT_EDITOR_SETTINGS.showColumnCommentsInHeader, true);
-  assert.equal(DEFAULT_EDITOR_SETTINGS.dataGridShowTransposeFieldMetadata, false);
+  assert.equal(DEFAULT_EDITOR_SETTINGS.dataGridShowTransposeFieldMetadata, true);
   assert.equal(DEFAULT_EDITOR_SETTINGS.compactColumnHeaderActions, true);
   assert.equal(normalizeEditorSettings({}).showColumnCommentsInHeader, true);
-  assert.equal(normalizeEditorSettings({}).dataGridShowTransposeFieldMetadata, false);
+  assert.equal(normalizeEditorSettings({}).dataGridShowTransposeFieldMetadata, true);
   assert.equal(normalizeEditorSettings({}).compactColumnHeaderActions, true);
 });
 
 test("keeps saved data grid header display settings", () => {
   const settings = normalizeEditorSettings({
+    dataGridTransposeMetadataInInfoColumn: true,
+    dataGridColumnCommentsInInfoArea: true,
     showColumnCommentsInHeader: true,
-    dataGridShowTransposeFieldMetadata: true,
+    dataGridShowTransposeFieldMetadata: false,
     compactColumnHeaderActions: false,
   } as any);
 
   assert.equal(settings.showColumnCommentsInHeader, true);
-  assert.equal(settings.dataGridShowTransposeFieldMetadata, true);
+  assert.equal(settings.dataGridTransposeMetadataInInfoColumn, true);
+  assert.equal(settings.dataGridColumnCommentsInInfoArea, true);
+  assert.equal(settings.dataGridShowTransposeFieldMetadata, false);
   assert.equal(settings.compactColumnHeaderActions, false);
+});
+
+test("updates column comment placement through the store", () => {
+  setActivePinia(createPinia());
+  const store = useSettingsStore();
+  store.updateEditorSettings({ dataGridColumnCommentsInInfoArea: true });
+  assert.equal(store.editorSettings.dataGridColumnCommentsInInfoArea, true);
+  store.updateEditorSettings({ dataGridColumnCommentsInInfoArea: false });
+  assert.equal(store.editorSettings.dataGridColumnCommentsInInfoArea, false);
+  store.updateEditorSettings({ dataGridTransposeMetadataInInfoColumn: true });
+  assert.equal(store.editorSettings.dataGridTransposeMetadataInInfoColumn, true);
+  assert.equal(store.editorSettings.dataGridColumnCommentsInInfoArea, false);
+  store.updateEditorSettings({ dataGridTransposeMetadataInInfoColumn: false });
+  assert.equal(store.editorSettings.dataGridTransposeMetadataInInfoColumn, false);
 });
 
 test("defaults column header hover tooltips to on", () => {
@@ -696,7 +750,7 @@ test("normalizes table font size", () => {
   assert.equal(normalizeEditorSettings({ tableFontSize: 12 }).tableFontSize, 12);
   assert.equal(normalizeEditorSettings({ tableFontSize: 14.6 }).tableFontSize, 15);
   assert.equal(normalizeEditorSettings({ tableFontSize: 8 }).tableFontSize, 8);
-  assert.equal(normalizeEditorSettings({ tableFontSize: 20 }).tableFontSize, 16);
+  assert.equal(normalizeEditorSettings({ tableFontSize: 28 }).tableFontSize, 28);
   assert.equal(normalizeEditorSettings({ tableFontSize: "large" as any }).tableFontSize, 13);
 });
 
@@ -984,7 +1038,7 @@ test("AI provider presets include common hosted and local providers", () => {
   assert.equal(AI_PROVIDER_PRESETS.deepseek.endpoint, "https://api.deepseek.com/v1");
   assert.equal(AI_PROVIDER_PRESETS.deepseek.model, "deepseek-v4-flash");
   assert.equal(AI_PROVIDER_PRESETS.minimax.endpoint, "https://api.minimax.io/v1");
-  assert.equal(AI_PROVIDER_PRESETS.minimax.model, "MiniMax-M3");
+  assert.equal(AI_PROVIDER_PRESETS.minimax.model, "MiniMax-M3.1-Flash");
   assert.equal(AI_PROVIDER_PRESETS.minimax.authMethod, "bearer");
   assert.equal(AI_PROVIDER_PRESETS.minimax.requiresApiKey, true);
   assert.equal(AI_PROVIDER_PRESETS.minimax.iconSlug, "minimax");
@@ -1043,21 +1097,44 @@ test("AI provider presets include common hosted and local providers", () => {
 });
 
 test("AI partner presets reuse a supported runtime adapter", () => {
-  const jalapeno = AI_PROVIDER_PARTNER_PRESETS.find((preset) => preset.id === "jalapeno-cloud");
+  assert.ok(AI_PROVIDER_PARTNER_PRESETS.length > 0);
 
-  assert.ok(jalapeno);
-  assert.equal(jalapeno.provider, "openai-compatible");
-  assert.equal(jalapeno.endpoint, "https://api.jalapeno-cloud.ai/v1");
-  assert.ok(jalapeno.model);
-  assert.ok(jalapeno.models.some(({ name }) => name === jalapeno.model));
-  assert.equal(jalapeno.requiresApiKey, true);
-  assert.equal(jalapeno.websiteUrl, "https://www.jalapeno-cloud.ai/dbx");
-  assert.equal(jalapeno.apiKeyUrl, "https://www.jalapeno-cloud.ai/dbx");
-  assert.equal(getAiProviderPreset("openai-compatible", "https://api.jalapeno-cloud.ai/v1/").label, "Jalapeno Cloud");
-  assert.equal(getAiProviderPresetId("openai-compatible", "https://api.jalapeno-cloud.ai/v1/"), "jalapeno-cloud");
+  for (const preset of AI_PROVIDER_PARTNER_PRESETS) {
+    assert.equal(preset.provider, "openai-compatible");
+    assert.ok(preset.endpoint.trim());
+    assert.ok(preset.websiteUrl);
+    assert.ok(preset.apiKeyUrl);
+    assert.equal(preset.requiresApiKey, true);
+    if (preset.model) {
+      assert.ok(preset.models?.some(({ name }) => name === preset.model));
+    }
+    assert.equal(getAiProviderPreset(preset.provider, `${preset.endpoint}/`).label, preset.label);
+    assert.equal(getAiProviderPresetId(preset.provider, `${preset.endpoint}/`), preset.id);
+  }
+
   assert.equal(getAiProviderPreset("openai-compatible", "https://api.example.com/v1").label, "OpenAI Compatible");
 });
 
+test("API AI provider settings expose and persist a default model ID", () => {
+  const source = readFileSync("apps/desktop/src/components/editor/EditorSettingsDialog.vue", "utf8");
+  const modelControl = source.indexOf('<Input v-model="aiEditModel"');
+
+  assert.ok(modelControl >= 0);
+  assert.match(source.slice(modelControl - 300, modelControl + 300), /v-if="!aiIsCcSwitchProvider && !aiIsCliProvider"[\s\S]*t\("ai\.defaultModel"\)[\s\S]*t\('ai\.manualModelPlaceholder'\)/);
+  assert.match(source, /model:\s*aiEditModel\.value/);
+});
+
+test("AI connection test uses the model currently entered in the config form", () => {
+  const source = readFileSync("apps/desktop/src/components/editor/EditorSettingsDialog.vue", "utf8");
+  const testConnectionStart = source.indexOf("async function aiTestConn()");
+  const testConnectionEnd = source.indexOf("async function copyAiTestError()", testConnectionStart);
+  const testConnection = source.slice(testConnectionStart, testConnectionEnd);
+
+  assert.notEqual(testConnectionStart, -1);
+  assert.notEqual(testConnectionEnd, -1);
+  assert.match(testConnection, /const config = currentAiEditConfig\(\);[\s\S]*aiTestConnection\(config\)/);
+  assert.doesNotMatch(testConnection, /activeModel|config\.model\s*=/);
+});
 test("normalizes legacy AI config and fills provider defaults", () => {
   const legacy = normalizeAiConfig({
     provider: "openai",
@@ -1119,9 +1196,11 @@ test("normalizes legacy AI config and fills provider defaults", () => {
     provider: "opencode-cli",
     opencodeCliPath: " /opt/homebrew/bin/opencode ",
     opencodeCliEnv: { HTTPS_PROXY: "http://proxy:9800" },
+    opencodeCliVersion: " v2 ",
   } as any);
   assert.equal(openCode.opencodeCliPath, "/opt/homebrew/bin/opencode");
   assert.deepEqual(openCode.opencodeCliEnv, { HTTPS_PROXY: "http://proxy:9800" });
+  assert.equal(openCode.opencodeCliVersion, "v2");
   assert.equal(openCode.model, "default");
   const grokCli = normalizeAiConfig({
     provider: "grok-cli",

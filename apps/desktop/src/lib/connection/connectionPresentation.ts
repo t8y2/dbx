@@ -14,6 +14,21 @@ export function connectionIconType(connection?: Pick<ConnectionConfig, "db_type"
   return connection?.driver_profile || connection?.db_type || "postgres";
 }
 
+/**
+ * Server-dashboard header badge label in the redis/valkey style: "Product Version".
+ * Long `version()` strings that already lead with a product name (openGauss,
+ * KingbaseES, Greenplum report "PostgreSQL x.y (...)") are shown as-is instead
+ * of being prefixed again.
+ */
+export function serverIdentityLabel(productName: string, version: string): string {
+  const name = productName.trim();
+  const trimmedVersion = version.trim();
+  if (!trimmedVersion) return name;
+  if (trimmedVersion.toLowerCase().startsWith(name.toLowerCase())) return trimmedVersion;
+  if (!/^v?\d/i.test(trimmedVersion)) return trimmedVersion;
+  return `${name} ${trimmedVersion}`;
+}
+
 export function connectionDriverLabel(connection?: Pick<ConnectionConfig, "db_type" | "driver_label">): string {
   return connection?.driver_label || connection?.db_type.toUpperCase() || "";
 }
@@ -35,6 +50,13 @@ export function connectionEndpointLabel(connection?: ConnectionPresentationConfi
     return `${endpointHost}:${endpoint.port}`;
   }
   return endpoint.host || connection.database || "";
+}
+
+export function connectionEndpointUserLabel(connection?: ConnectionPresentationConfig & Pick<ConnectionConfig, "username">): string {
+  const endpoint = connectionEndpointLabel(connection);
+  if (!endpoint) return "";
+  const username = connection?.username?.trim() ?? "";
+  return username ? `${endpoint}@${username}` : endpoint;
 }
 
 function normalizedPresentationEndpoint(connection: ConnectionPresentationConfig): { host: string; port: number } {
@@ -209,6 +231,9 @@ export function connectionUrlPlaceholder(dbType: DatabaseType, driverProfile?: s
     case "access":
       return "jdbc:ucanaccess:///absolute/path/to/database.accdb";
 
+    case "h2":
+      return driverProfile === "file" ? "jdbc:h2:file:/path/to/database" : "jdbc:h2:tcp://host:9092/database";
+
     case "mongodb":
       return "mongodb://user:password@host:port/database";
 
@@ -220,6 +245,9 @@ export function connectionUrlPlaceholder(dbType: DatabaseType, driverProfile?: s
 
     case "clickhouse":
       return "clickhouse://user:password@host:port/database";
+
+    case "databend":
+      return "databend://user:password@host:443/default?warehouse=default";
 
     case "sqlserver":
       return "mssql://user:password@host:port/database";
@@ -272,10 +300,10 @@ export function connectionUrlPlaceholder(dbType: DatabaseType, driverProfile?: s
       return "jdbc:inceptor2://host:10000/default";
 
     case "influxdb":
-      return "influxdb://user:password@host:port/database";
+      return "influxdb://user:password@host:port";
 
     case "influxdb3":
-      return "influxdb3://token@host:8181/database";
+      return "influxdb3://token@host:8181";
 
     case "victoriametrics":
       return "http://user:password@host:port/prometheus";

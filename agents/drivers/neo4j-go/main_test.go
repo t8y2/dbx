@@ -9,8 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	neo4j "github.com/neo4j/neo4j-go-driver/v6/neo4j"
-	neo4jdb "github.com/neo4j/neo4j-go-driver/v6/neo4j/db"
+	neo4j "github.com/t8y2/dbx/agents/drivers/neo4j-go/internal/neo4jcompat"
 )
 
 func TestHandshakeAdvertisesNativeCapabilities(t *testing.T) {
@@ -78,6 +77,53 @@ func TestConfiguredDatabaseUsesConnectionString(t *testing.T) {
 	}
 	if got := configuredDatabase(connectParams{ConnectionString: "neo4j://db:7687/archive"}); got != "archive" {
 		t.Fatalf("configuredDatabase() = %q, want archive", got)
+	}
+}
+
+// #11947: Memgraph has a single database named `memgraph`, so the Neo4j default
+// `neo4j` must not be sent — Memgraph fails the session with "Tried to retrieve
+// an unknown database" rather than falling back to its own default.
+func TestMemgraphOmitsTheNeo4jDefaultDatabase(t *testing.T) {
+	memgraph := &connectionRuntime{memgraph: true}
+	if got := (&server{runtime: memgraph}).databaseName(""); got != "" {
+		t.Fatalf("Memgraph without a configured database must send no name, got %q", got)
+	}
+	// A user who did configure one keeps it: Memgraph may grow multi-database
+	// support, and silently ignoring an explicit choice would be worse.
+	if got := (&server{runtime: memgraph}).databaseName("analytics"); got != "analytics" {
+		t.Fatalf("explicit override must win, got %q", got)
+	}
+	if got := (&server{runtime: memgraph, params: connectParams{Database: "mydb"}}).databaseName(""); got != "mydb" {
+		t.Fatalf("configured database must win, got %q", got)
+	}
+	if got := (&server{runtime: memgraph, params: connectParams{ConnectionString: "neo4j://db:7687/archive"}}).databaseName(""); got != "archive" {
+		t.Fatalf("connection-string database must win, got %q", got)
+	}
+
+	// Neo4j itself keeps the default: only Memgraph is special-cased.
+	neo4j := &connectionRuntime{}
+	if got := (&server{runtime: neo4j}).databaseName(""); got != defaultDatabase {
+		t.Fatalf("Neo4j must keep the %q default, got %q", defaultDatabase, got)
+	}
+}
+
+func TestHasConfiguredDatabase(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		params connectParams
+		want   bool
+	}{
+		{name: "nothing configured", params: connectParams{}, want: false},
+		{name: "form field", params: connectParams{Database: "mydb"}, want: true},
+		{name: "connection string query", params: connectParams{ConnectionString: "neo4j://db:7687?database=movies"}, want: true},
+		{name: "connection string path", params: connectParams{ConnectionString: "neo4j://db:7687/archive"}, want: true},
+		{name: "connection string without database", params: connectParams{ConnectionString: "bolt://db:7687"}, want: false},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := hasConfiguredDatabase(testCase.params); got != testCase.want {
+				t.Fatalf("hasConfiguredDatabase(%+v) = %t, want %t", testCase.params, got, testCase.want)
+			}
+		})
 	}
 }
 
@@ -177,8 +223,21 @@ func TestIsRoutingUnsupported(t *testing.T) {
 			err:  errors.New("feature not supported: Server 127.0.0.1:17690 does not support: routing (requires cluster setup)"),
 			want: true,
 		},
-		{name: "typed feature error", err: &neo4jdb.FeatureNotSupportedError{Server: "db:7687", Feature: "routing", Reason: "requires cluster setup"}, want: true},
-		{name: "typed route-to-database error", err: &neo4jdb.FeatureNotSupportedError{Server: "db:7687", Feature: "route to database", Reason: "requires at least server v4"}, want: false},
+		{name: "typed feature error", err: &neo4j.FeatureNotSupportedError{Server: "db:7687", Feature: "routing", Reason: "requires cluster setup"}, want: true},
+		// #11947: Memgraph speaks Bolt and accepts `neo4j://`, but refuses the
+		// routing-table procedure with its own wording, so the direct fallback
+		// has to recognise it too.
+		{
+			name: "memgraph single-instance routing refusal",
+			err:  errors.New("Neo4jError: Memgraph.TransientError.MemgraphError.MemgraphError (You cannot fetch routing table from an instance which is not part of a cluster.)"),
+			want: true,
+		},
+		{
+			name: "memgraph routing table wording without neo4j error prefix",
+			err:  errors.New("You cannot fetch routing table from an instance which is not part of a cluster."),
+			want: true,
+		},
+		{name: "typed route-to-database error", err: &neo4j.FeatureNotSupportedError{Server: "db:7687", Feature: "route to database", Reason: "requires at least server v4"}, want: false},
 		{name: "unrelated error", err: errors.New("connection refused"), want: false},
 		{name: "nil error", err: nil, want: false},
 	} {
@@ -228,7 +287,7 @@ func TestNormalizeQueryValuesPreservesLegacyStringRows(t *testing.T) {
 }
 
 func TestClassifyNeo4jErrors(t *testing.T) {
-	syntax := classifyRPCError("execute_query", "session-1", &neo4jdb.Neo4jError{
+	syntax := classifyRPCError("execute_query", "session-1", &neo4j.Neo4jError{
 		Code: "Neo.ClientError.Statement.SyntaxError", Msg: "invalid input",
 	})
 	if syntax.Data.Category != "sql" || syntax.Data.SQLState != "" || syntax.Data.AgentSessionID != "session-1" {
@@ -240,7 +299,7 @@ func TestClassifyNeo4jErrors(t *testing.T) {
 	if syntax.Message == "" || !strings.Contains(syntax.Message, "Neo.ClientError.Statement.SyntaxError") {
 		t.Fatalf("Neo4j error code was lost: %q", syntax.Message)
 	}
-	resource := classifyRPCError("execute_query", "session-1", &neo4jdb.Neo4jError{
+	resource := classifyRPCError("execute_query", "session-1", &neo4j.Neo4jError{
 		Code: "Neo.TransientError.General.DatabaseUnavailable", Msg: "database unavailable",
 	})
 	if resource.Data.Category != "resource" || resource.Data.SessionDisposition != "replace_runtime" {

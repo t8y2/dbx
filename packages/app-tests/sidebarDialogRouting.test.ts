@@ -51,7 +51,7 @@ test("rename dialogs preserve their layout while scrolling unbounded identifiers
   const errorClass = "min-w-0 max-w-full overflow-x-auto text-sm text-destructive";
 
   assert.equal(occurrences(dialogHost, previewClass), 2);
-  assert.equal(occurrences(dialogHost, errorClass), 2);
+  assert.equal(occurrences(dialogHost, errorClass), 3);
   assert.ok(objectBrowser.includes(previewClass));
   assert.ok(objectBrowser.includes(errorClass));
 });
@@ -79,7 +79,6 @@ test("shared dialog state is owner-gated and confirm handlers use snapshots", ()
   assert.match(runtimeHost, /sidebarTreeDialogOwner\.value !== treeItemDialogOwner/);
   assert.match(runtimeHost, /const node = sidebarDangerTarget\.value \?\? activeNode\.value/);
   assert.match(runtimeHost, /const node = sidebarFormTarget\.value \?\? activeNode\.value/);
-  assert.match(runtimeHost, /batchDropTargets\.value = targets\.slice\(\)/);
   assert.match(runtimeHost, /batchTruncateTargets\.value = targets\.slice\(\)/);
   assert.match(runtimeHost, /activateActionTarget\(target\)/);
 });

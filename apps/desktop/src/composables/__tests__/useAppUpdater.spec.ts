@@ -2,27 +2,39 @@
 import { createApp, defineComponent, h, reactive, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import { isNewerRemoteVersion, resolveReleaseTagUrl, useAppUpdater } from "@/composables/useAppUpdater";
+import { effectiveUpdateInfo, isNewerRemoteVersion, isPreparedUpdateObsolete, resolveReleaseTagUrl, resolveUpdateReleaseUrl, useAppUpdater } from "@/composables/useAppUpdater";
+import { displayAppVersion } from "@/lib/app/promotedBuild";
 const mocks = vi.hoisted(() => ({
   checkForUpdates: vi.fn(),
   downloadUpdate: vi.fn(),
   cancelUpdateDownload: vi.fn(),
   installDownloadedUpdate: vi.fn(),
   getDownloadedUpdate: vi.fn(),
+  getUpdateDownloadState: vi.fn(),
   discardDownloadedUpdate: vi.fn(),
   getAppVersion: vi.fn(),
+  initEditorSettings: vi.fn(),
   listen: vi.fn(),
-  relaunch: vi.fn(),
+  relaunchApp: vi.fn(),
   persist: vi.fn(),
   toast: vi.fn(),
 }));
 vi.mock("@/lib/backend/api", () => mocks);
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
-vi.mock("@tauri-apps/plugin-process", () => ({ relaunch: mocks.relaunch }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
-const settings = reactive({ updateDownloadSource: "official", ignoredUpdateVersion: "", updateNotificationsEnabled: true, autoDownloadUpdates: true, autoUpdateApp: true });
-vi.mock("@/stores/settingsStore", () => ({ useSettingsStore: () => ({ editorSettings: settings, updateEditorSettingsAndPersist: mocks.persist }) }));
+const settings = reactive({ updateDownloadSource: "official", updateChannel: "stable", ignoredUpdateVersion: "", updateNotificationsEnabled: true, autoDownloadUpdates: true, autoUpdateApp: true, toolbarItems: { checkUpdates: true } });
+const settingsLoad = reactive({ loaded: true });
+vi.mock("@/stores/settingsStore", () => ({
+  useSettingsStore: () => ({
+    editorSettings: settings,
+    get isEditorSettingsLoaded() {
+      return settingsLoad.loaded;
+    },
+    initEditorSettings: mocks.initEditorSettings,
+    updateEditorSettingsAndPersist: mocks.persist,
+  }),
+}));
 const info = { current_version: "1.0.0", latest_version: "1.1.0", update_available: true, portable_mode: false, manual_update_only: false, release_name: "v1.1.0", release_url: "https://example.com", release_notes: "Changes" };
 const cache = { cache_id: "cached", version: "1.1.0", portable_mode: false, release_url: "https://example.com", release_notes: "Changes", downloaded_at: 1 };
 let app: App;
@@ -55,14 +67,20 @@ async function flush() {
 }
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.stubEnv("VITE_DBX_DISABLE_UPDATER", "");
+  settingsLoad.loaded = true;
+  mocks.initEditorSettings.mockResolvedValue(undefined);
   settings.updateDownloadSource = "official";
+  settings.updateChannel = "stable";
   settings.ignoredUpdateVersion = "";
   settings.updateNotificationsEnabled = true;
   settings.autoDownloadUpdates = true;
   settings.autoUpdateApp = true;
+  settings.toolbarItems.checkUpdates = true;
   mocks.checkForUpdates.mockResolvedValue(info);
   mocks.downloadUpdate.mockResolvedValue(cache);
   mocks.getDownloadedUpdate.mockResolvedValue(null);
+  mocks.getUpdateDownloadState.mockResolvedValue({ state: "idle" });
   mocks.getAppVersion.mockResolvedValue("1.0.0");
   mocks.listen.mockResolvedValue(vi.fn());
   mocks.persist.mockImplementation(async (values) => Object.assign(settings, values));
@@ -70,8 +88,18 @@ beforeEach(() => {
 afterEach(() => {
   app?.unmount();
   vi.useRealTimers();
+  vi.unstubAllEnvs();
 });
 describe("older version release pages", () => {
+  it("opens the GitHub beta release before it has been mirrored to CNB", () => {
+    const releaseUrl = "https://github.com/t8y2/dbx/releases/tag/v1.1.0-beta.20261028.1";
+    expect(resolveUpdateReleaseUrl({ ...info, channel: "beta", release_tag: "v1.1.0-beta.20261028.1", release_url: releaseUrl }, "cnb", "fallback")).toBe(releaseUrl);
+  });
+
+  it("uses the original beta tag on CNB after promotion to stable", () => {
+    expect(resolveUpdateReleaseUrl({ ...info, channel: "stable", release_tag: "v1.1.0-beta.20261028.1" }, "cnb", "fallback")).toBe("https://cnb.cool/dbxio.com/dbx/-/releases/tag/v1.1.0-beta.20261028.1");
+  });
+
   it("maps a historical version to the matching GitHub release page", () => {
     expect(resolveReleaseTagUrl("0.5.59", "official")).toBe("https://github.com/t8y2/dbx/releases/tag/v0.5.59");
     expect(resolveReleaseTagUrl("v0.5.59", "official")).toBe("https://github.com/t8y2/dbx/releases/tag/v0.5.59");
@@ -81,6 +109,15 @@ describe("older version release pages", () => {
     expect(resolveReleaseTagUrl("v0.5.59", "cnb")).toBe("https://cnb.cool/dbxio.com/dbx/-/releases/tag/v0.5.59");
   });
 
+  it("passes the beta release tag through to the download cache", async () => {
+    settings.updateChannel = "beta";
+    const betaInfo = { ...info, channel: "beta" as const, release_tag: "v1.1.0-beta.20261028.1" };
+    mocks.checkForUpdates.mockResolvedValue(betaInfo);
+    const updater = mount();
+    await updater.checkUpdates({ silent: true });
+    expect(mocks.downloadUpdate).toHaveBeenCalledWith("official", "1.1.0", expect.any(String), "Changes", "beta", "v1.1.0-beta.20261028.1");
+  });
+
   it("treats only strictly older releases as rollback candidates", () => {
     expect(isNewerRemoteVersion("0.5.60", "v0.5.59")).toBe(true);
     expect(isNewerRemoteVersion("0.5.60", "v0.5.60")).toBe(false);
@@ -88,7 +125,405 @@ describe("older version release pages", () => {
   });
 });
 
+describe("prepared update reconciliation (#13562)", () => {
+  it("treats a package the running build already satisfies as obsolete", () => {
+    expect(isPreparedUpdateObsolete("0.5.60", "0.5.60")).toBe(true);
+    expect(isPreparedUpdateObsolete("0.5.59", "v0.5.60")).toBe(true);
+    expect(isPreparedUpdateObsolete("0.5.61", "0.5.60")).toBe(false);
+    expect(isPreparedUpdateObsolete("", "0.5.60")).toBe(false);
+    expect(isPreparedUpdateObsolete("0.5.61", "")).toBe(false);
+    expect(isPreparedUpdateObsolete("0.6.60-beta.20261029.1", "0.6.60", "beta")).toBe(false);
+    expect(isPreparedUpdateObsolete("0.6.60-beta.20261029.1", "0.6.60", "stable")).toBe(true);
+    expect(isPreparedUpdateObsolete("0.6.60", "0.6.60-beta.20261029.1", "stable")).toBe(true);
+    expect(isPreparedUpdateObsolete("0.6.61", "0.6.60-beta.20261029.1", "stable")).toBe(false);
+  });
+});
+
 describe("silent update lifecycle", () => {
+  it("restores the saved beta channel without opening the update center before initialization", async () => {
+    const version = "0.6.65-beta.20261103.1";
+    mocks.checkForUpdates.mockResolvedValue({ ...info, current_version: version, latest_version: version, channel: "beta", update_available: false });
+    const updater = mount();
+
+    // Settings are loaded asynchronously after the composable is created.
+    settings.updateChannel = "beta";
+    await flush();
+
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    expect(updater.showUpdateDialog.value).toBe(false);
+
+    await updater.initialize();
+    await flush();
+
+    // The beta-channel check runs first; because the running build is a
+    // prerelease with no recorded promotion, the stable manifest is also
+    // consulted for the promotion (#14739). The beta manifest answers both
+    // here, so nothing is recorded.
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(mocks.checkForUpdates).toHaveBeenNthCalledWith(1, "en", "official", "beta");
+    expect(mocks.checkForUpdates).toHaveBeenNthCalledWith(2, "en", "official", "stable");
+    expect(updater.updateInfo.value?.update_available).toBe(false);
+    expect(updater.showUpdateDialog.value).toBe(false);
+
+    // An explicit check must still open the center, even when already up to date.
+    await updater.checkUpdates();
+    expect(updater.showUpdateDialog.value).toBe(true);
+  });
+
+  it("keeps an early manual download and its progress through initialization and reopening", async () => {
+    settings.autoUpdateApp = false;
+    const pending = deferred<typeof cache>();
+    mocks.downloadUpdate.mockReturnValueOnce(pending.promise).mockRejectedValue("UPDATE_BUSY");
+    const updater = mount();
+    await updater.checkUpdates();
+    const downloading = updater.downloadUpdateInBackground();
+    await vi.waitFor(() => expect(mocks.downloadUpdate).toHaveBeenCalledOnce());
+    const progress = mocks.listen.mock.calls[0][1];
+    const attemptId = mocks.downloadUpdate.mock.calls[0][2];
+    progress({ payload: { downloaded: 30, total: 100, attempt_id: attemptId, version: cache.version } });
+
+    await updater.initialize();
+    updater.showUpdateDialog.value = false;
+    await updater.checkUpdates();
+    progress({ payload: { downloaded: 65, total: 100, attempt_id: attemptId, version: cache.version } });
+
+    expect(updater.showUpdateDialog.value).toBe(true);
+    expect(updater.isDownloadingUpdate.value).toBe(true);
+    expect(updater.downloadProgress.value).toBe(65);
+    await updater.downloadUpdateInBackground();
+    expect(mocks.downloadUpdate).toHaveBeenCalledOnce();
+
+    pending.resolve(cache);
+    await downloading;
+    expect(updater.updateDownloadedVersion.value).toBe(cache.version);
+    expect(updater.downloadProgress.value).toBe(100);
+    expect(updater.updateCheckFailed.value).toBe(false);
+  });
+
+  it("recovers the startup cache before an early check even when the network is offline", async () => {
+    settings.autoUpdateApp = false;
+    const stored = deferred<typeof cache>();
+    const remote = deferred<typeof info>();
+    mocks.getDownloadedUpdate.mockReturnValue(stored.promise);
+    mocks.checkForUpdates.mockReturnValue(remote.promise);
+    const updater = mount();
+
+    const checking = updater.checkUpdates();
+    await updater.initialize();
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    stored.resolve(cache);
+    await vi.waitFor(() => expect(mocks.checkForUpdates).toHaveBeenCalledOnce());
+    remote.reject(new Error("offline"));
+    await checking;
+
+    expect(mocks.getDownloadedUpdate).toHaveBeenCalledOnce();
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+    expect(updater.phase.value).toBe("ready");
+    expect(updater.updateDownloadedVersion.value).toBe(cache.version);
+  });
+
+  it("waits for the persisted beta channel before restoring a package on an early check", async () => {
+    settingsLoad.loaded = false;
+    const settingsReady = deferred<void>();
+    mocks.initEditorSettings.mockReturnValue(settingsReady.promise);
+    const betaCache = { ...cache, version: "1.1.0-beta.1", channel: "beta" };
+    mocks.getDownloadedUpdate.mockResolvedValue(betaCache);
+    mocks.checkForUpdates.mockRejectedValue(new Error("offline"));
+    const updater = mount();
+    const checking = updater.checkUpdates();
+    const initializing = updater.initialize();
+    await flush();
+
+    expect(mocks.getDownloadedUpdate).not.toHaveBeenCalled();
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    settings.updateChannel = "beta";
+    settings.autoUpdateApp = false;
+    settingsLoad.loaded = true;
+    settingsReady.resolve();
+    await Promise.all([checking, initializing]);
+
+    expect(mocks.discardDownloadedUpdate).not.toHaveBeenCalled();
+    expect(mocks.checkForUpdates).toHaveBeenCalledExactlyOnceWith("en", "official", "beta");
+    expect(updater.updateDownloadedVersion.value).toBe(betaCache.version);
+    expect(updater.phase.value).toBe("ready");
+  });
+
+  it("preserves the cache when editor settings cannot be loaded", async () => {
+    settingsLoad.loaded = false;
+    mocks.initEditorSettings.mockRejectedValue(new Error("settings unavailable"));
+    mocks.getDownloadedUpdate.mockResolvedValue({ ...cache, channel: "beta" });
+    const updater = mount();
+    await updater.checkUpdates();
+
+    expect(mocks.getDownloadedUpdate).not.toHaveBeenCalled();
+    expect(mocks.discardDownloadedUpdate).not.toHaveBeenCalled();
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    expect(updater.updateCheckMessage.value).toContain("settings unavailable");
+  });
+
+  it("recovers an already downloaded package when the backend rejects a duplicate request", async () => {
+    settings.autoUpdateApp = false;
+    const updater = mount();
+    await updater.checkUpdates();
+    mocks.downloadUpdate.mockRejectedValueOnce("UPDATE_BUSY");
+    mocks.getUpdateDownloadState.mockResolvedValueOnce({ state: "ready", update: cache });
+
+    await updater.downloadUpdateInBackground();
+
+    expect(mocks.downloadUpdate).toHaveBeenCalledOnce();
+    expect(updater.updateDownloadedVersion.value).toBe(cache.version);
+    expect(updater.updateCheckFailed.value).toBe(false);
+  });
+
+  it.each([false, true])("observes the shared progress and adopts the result without another download (raced: %s)", async (raced) => {
+    vi.useFakeTimers();
+    settings.autoUpdateApp = false;
+    const updater = mount();
+    if (raced) await updater.checkUpdates();
+    mocks.downloadUpdate.mockRejectedValueOnce("UPDATE_BUSY");
+    const active = { state: "downloading", attempt_id: "other-window", version: cache.version, progress: { attempt_id: "other-window", version: cache.version, downloaded: 35, total: 100 } };
+    mocks.getUpdateDownloadState
+      .mockResolvedValueOnce(active)
+      .mockResolvedValueOnce({ ...active, progress: { ...active.progress, downloaded: 70 } })
+      .mockResolvedValue({ state: "ready", update: cache });
+
+    const observing = raced ? updater.downloadUpdateInBackground() : updater.checkUpdates();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(updater.isDownloadingUpdate.value).toBe(true);
+    expect(updater.downloadProgress.value).toBe(35);
+    expect(updater.downloadVersion.value).toBe(cache.version);
+    expect(updater.updateCheckFailed.value).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(updater.downloadProgress.value).toBe(70);
+    await vi.advanceTimersByTimeAsync(500);
+    await observing;
+
+    expect(updater.updateDownloadedVersion.value).toBe(cache.version);
+    expect(updater.phase.value).toBe("ready");
+    expect(mocks.downloadUpdate).toHaveBeenCalledTimes(raced ? 1 : 0);
+  });
+
+  it("does not retry the originating window after another window cancels the shared download", async () => {
+    vi.useFakeTimers();
+    const pending = deferred<typeof cache>();
+    const active = { state: "downloading" as const, attempt_id: "originating-window", version: cache.version, progress: null };
+    let sharedState: typeof active | { state: "idle" } = { state: "idle" };
+    mocks.downloadUpdate.mockReturnValue(pending.promise);
+    mocks.getUpdateDownloadState.mockImplementation(async () => sharedState);
+
+    const originatingUpdater = mount();
+    const originatingDownload = originatingUpdater.checkUpdates({ silent: true });
+    await vi.waitFor(() => expect(mocks.downloadUpdate).toHaveBeenCalledOnce());
+
+    sharedState = active;
+    const observingUpdater = mount();
+    const observingCheck = observingUpdater.checkUpdates();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(observingUpdater.isDownloadingUpdate.value).toBe(true);
+
+    mocks.cancelUpdateDownload.mockImplementation(async (attemptId: string) => {
+      expect(attemptId).toBe(active.attempt_id);
+      sharedState = { state: "idle" };
+      pending.reject(new Error("Download canceled by user."));
+    });
+    await observingUpdater.cancelDownload();
+    await vi.advanceTimersByTimeAsync(500);
+    await observingCheck;
+    await originatingDownload;
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(mocks.downloadUpdate).toHaveBeenCalledOnce();
+    expect(originatingUpdater.phase.value).toBe("idle");
+    expect(originatingUpdater.updateCheckFailed.value).toBe(false);
+  });
+
+  it("follows a native download without relying on the release feed or prior update information", async () => {
+    vi.useFakeTimers();
+    settings.autoUpdateApp = false;
+    mocks.checkForUpdates.mockRejectedValue(new Error("update source offline"));
+    mocks.getUpdateDownloadState.mockResolvedValueOnce({ state: "downloading", attempt_id: "other-window", version: cache.version, progress: { downloaded: 42, total: 100 } }).mockResolvedValue({ state: "ready", update: cache });
+    const updater = mount();
+    await updater.checkUpdates();
+
+    expect(updater.updateInfo.value).toBeNull();
+    expect(updater.phase.value).toBe("downloading");
+    expect(updater.downloadProgress.value).toBe(42);
+    expect(updater.downloadVersion.value).toBe(cache.version);
+    expect(updater.updateCheckFailed.value).toBe(false);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(updater.phase.value).toBe("ready");
+    expect(updater.updateDownloadedVersion.value).toBe(cache.version);
+    expect(updater.updateInfo.value?.current_version).toBe(info.current_version);
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the offer without automatically restarting a canceled shared download", async () => {
+    vi.useFakeTimers();
+    mocks.getUpdateDownloadState.mockResolvedValueOnce({ state: "downloading", attempt_id: "other-window", version: cache.version, progress: null }).mockResolvedValue({ state: "idle" });
+    const updater = mount();
+    await updater.checkUpdates();
+    expect(updater.phase.value).toBe("downloading");
+
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(updater.phase.value).toBe("idle");
+    expect(updater.hasUpdateAvailable.value).toBe(true);
+    expect(updater.updateDownloaded.value).toBe(false);
+    expect(mocks.checkForUpdates).toHaveBeenCalledOnce();
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+    expect(mocks.cancelUpdateDownload).not.toHaveBeenCalled();
+  });
+
+  it("stops bounded retries when a shared download ends offline without an update offer", async () => {
+    vi.useFakeTimers();
+    const active = { state: "downloading", attempt_id: "other-window", version: cache.version, progress: null };
+    mocks.getUpdateDownloadState.mockResolvedValueOnce(active).mockResolvedValue({ state: "idle" });
+    mocks.checkForUpdates.mockRejectedValue(new Error("update source offline"));
+    const updater = mount();
+    await updater.initialize();
+    for (let index = 0; index < 8 && updater.phase.value === "checking"; index += 1) await Promise.resolve();
+    expect(updater.phase.value).toBe("downloading");
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(mocks.checkForUpdates).toHaveBeenCalledOnce();
+    expect(updater.updateCheckFailed.value).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(300_000);
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(4);
+
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(4);
+  });
+
+  it("discards a package completed during channel switching before downloading the new channel", async () => {
+    settings.autoUpdateApp = false;
+    const pending = deferred<typeof cache>();
+    const betaCache = { ...cache, cache_id: "beta-package", version: "1.2.0-beta.1", channel: "beta" };
+    mocks.downloadUpdate.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(betaCache);
+    mocks.cancelUpdateDownload.mockImplementation(async () => {
+      mocks.getDownloadedUpdate.mockResolvedValueOnce({ ...cache, channel: "stable" });
+      pending.resolve(cache);
+    });
+    mocks.checkForUpdates.mockImplementation(async (_locale, _source, channel) => (channel === "beta" ? { ...info, latest_version: betaCache.version, channel: "beta" } : info));
+    const updater = mount();
+    await updater.checkUpdates();
+    const download = updater.downloadUpdateInBackground();
+    await vi.waitFor(() => expect(mocks.downloadUpdate).toHaveBeenCalledOnce());
+
+    const switchChannel = updater.changeUpdateChannel("beta");
+    await vi.waitFor(() => expect(mocks.cancelUpdateDownload).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.discardDownloadedUpdate).toHaveBeenCalledWith(cache.cache_id));
+    await switchChannel;
+    await download;
+    await updater.checkUpdates();
+    await updater.downloadUpdateInBackground();
+
+    expect(mocks.downloadUpdate).toHaveBeenLastCalledWith("official", betaCache.version, expect.any(String), "Changes", "beta");
+    expect(updater.updateDownloadedVersion.value).toBe(betaCache.version);
+  });
+
+  it("keeps automatic retries in check-only mode after a shared cancellation", async () => {
+    vi.useFakeTimers();
+    const active = { state: "downloading", attempt_id: "other-window", version: cache.version, progress: null };
+    mocks.getUpdateDownloadState.mockResolvedValueOnce(active).mockResolvedValue({ state: "idle" });
+    mocks.checkForUpdates.mockRejectedValueOnce(new Error("temporary feed failure")).mockResolvedValue(info);
+    const updater = mount();
+    await updater.initialize();
+    for (let index = 0; index < 8 && updater.phase.value === "checking"; index += 1) await Promise.resolve();
+    expect(updater.phase.value).toBe("downloading");
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(updater.updateCheckMessage.value).toContain("temporary feed failure");
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+    expect(updater.updateDownloaded.value).toBe(false);
+  });
+
+  it("cancels the observed attempt only when the user explicitly cancels", async () => {
+    vi.useFakeTimers();
+    settings.autoUpdateApp = false;
+    const active = { state: "downloading", attempt_id: "other-window", version: cache.version, progress: null };
+    mocks.getUpdateDownloadState.mockResolvedValue(active);
+    const updater = mount();
+    await updater.checkUpdates();
+    mocks.cancelUpdateDownload.mockImplementation(async () => {
+      mocks.getUpdateDownloadState.mockResolvedValue({ state: "idle" });
+    });
+    await updater.changeUpdateDownloadSource("cnb");
+    expect(updater.isDownloadingUpdate.value).toBe(false);
+    expect(mocks.cancelUpdateDownload).toHaveBeenCalledExactlyOnceWith(active.attempt_id);
+  });
+
+  it("cancels an observed attempt before ignoring its version", async () => {
+    vi.useFakeTimers();
+    const active = { state: "downloading", attempt_id: "other-window", version: cache.version, progress: null };
+    mocks.getUpdateDownloadState.mockResolvedValue(active);
+    const updater = mount();
+    await updater.checkUpdates();
+    await Promise.resolve();
+    updater.updateInfo.value = info;
+    mocks.cancelUpdateDownload.mockImplementation(async () => {
+      mocks.getUpdateDownloadState.mockResolvedValue({ state: "idle" });
+    });
+    await updater.ignoreCurrentVersion();
+
+    expect(mocks.cancelUpdateDownload).toHaveBeenCalledExactlyOnceWith(active.attempt_id);
+    expect(mocks.persist).toHaveBeenCalledWith({ ignoredUpdateVersion: info.latest_version });
+    expect(updater.isDownloadingUpdate.value).toBe(false);
+  });
+
+  it.each([
+    { ...cache, version: "1.0.5" },
+    { ...cache, channel: "beta" },
+  ])("does not adopt a busy updater's older package or a package from another channel", async (otherCache) => {
+    settings.autoUpdateApp = false;
+    const updater = mount();
+    await updater.checkUpdates();
+    mocks.downloadUpdate.mockRejectedValueOnce("UPDATE_BUSY");
+    mocks.getUpdateDownloadState.mockResolvedValueOnce({ state: "ready", update: otherCache });
+
+    await updater.downloadUpdateInBackground();
+
+    expect(updater.updateDownloaded.value).toBe(false);
+    expect(updater.updateInfo.value?.latest_version).toBe(info.latest_version);
+    expect(updater.updateCheckFailed.value).toBe(true);
+  });
+
+  it("discards the promoted stable cache when its beta binary is already running", async () => {
+    mocks.getAppVersion.mockResolvedValue("1.1.0-beta.20261029.1");
+    mocks.getDownloadedUpdate.mockResolvedValue(cache);
+    mocks.checkForUpdates.mockResolvedValue({ ...info, current_version: "1.1.0-beta.20261029.1", channel: "stable", update_available: false });
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+
+    expect(mocks.discardDownloadedUpdate).toHaveBeenCalledWith(cache.cache_id);
+    expect(updater.updateDownloaded.value).toBe(false);
+    expect(updater.hasUpdateAvailable.value).toBe(false);
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+  });
+
+  it("does not check or download updates when disabled for an isolated dev client", async () => {
+    vi.stubEnv("VITE_DBX_DISABLE_UPDATER", "1");
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+    await updater.checkUpdates();
+    await updater.downloadUpdateInBackground();
+    await updater.installDownloadedUpdate();
+
+    expect(mocks.getDownloadedUpdate).not.toHaveBeenCalled();
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+    expect(mocks.installDownloadedUpdate).not.toHaveBeenCalled();
+  });
+
   it("checks and shows a badge without downloading when automatic downloads are disabled", async () => {
     settings.autoUpdateApp = false;
     const updater = mount();
@@ -122,7 +557,7 @@ describe("silent update lifecycle", () => {
     expect(mocks.installDownloadedUpdate).not.toHaveBeenCalled();
     mocks.downloadUpdate.mockResolvedValue({ ...cache, version: "1.2.0" });
     await updater.downloadUpdateInBackground();
-    expect(mocks.downloadUpdate).toHaveBeenCalledWith("official", "1.2.0", expect.any(String), "Changes");
+    expect(mocks.downloadUpdate).toHaveBeenCalledWith("official", "1.2.0", expect.any(String), "Changes", "stable");
     expect(updater.updateDownloaded.value).toBe(true);
   });
   it("preserves a prepared package with automatic downloads disabled", async () => {
@@ -182,13 +617,13 @@ describe("silent update lifecycle", () => {
   it("automatically downloads without surfacing or installing, even while idle", async () => {
     const updater = mount();
     await updater.checkUpdates({ silent: true });
-    expect(mocks.downloadUpdate).toHaveBeenCalledWith("official", "1.1.0", expect.any(String), "Changes");
+    expect(mocks.downloadUpdate).toHaveBeenCalledWith("official", "1.1.0", expect.any(String), "Changes", "stable");
     expect(updater.phase.value).toBe("ready");
     expect(updater.hasUpdateAvailable.value).toBe(true);
     expect(updater.showUpdateDialog.value).toBe(false);
     expect(mocks.toast).not.toHaveBeenCalled();
     expect(mocks.installDownloadedUpdate).not.toHaveBeenCalled();
-    expect(mocks.relaunch).not.toHaveBeenCalled();
+    expect(mocks.relaunchApp).not.toHaveBeenCalled();
   });
   it("keeps the cloud icon available while downloading, and closing does not cancel", async () => {
     const pending = deferred<typeof cache>();
@@ -215,7 +650,7 @@ describe("silent update lifecycle", () => {
     expect(mocks.downloadUpdate).not.toHaveBeenCalled();
     expect(mocks.installDownloadedUpdate).toHaveBeenCalledWith("cached", "1.1.0");
     expect(prepare.mock.invocationCallOrder[0]).toBeLessThan(mocks.installDownloadedUpdate.mock.invocationCallOrder[0]);
-    expect(mocks.installDownloadedUpdate.mock.invocationCallOrder[0]).toBeLessThan(mocks.relaunch.mock.invocationCallOrder[0]);
+    expect(mocks.installDownloadedUpdate.mock.invocationCallOrder[0]).toBeLessThan(mocks.relaunchApp.mock.invocationCallOrder[0]);
     expect(release).not.toHaveBeenCalled();
   });
   it("preparation failure retains the package and repeated clicks cannot bypass preparation", async () => {
@@ -239,19 +674,29 @@ describe("silent update lifecycle", () => {
     expect(mocks.installDownloadedUpdate).not.toHaveBeenCalled();
   });
   it("retries only restart after relaunch fails", async () => {
-    mocks.relaunch.mockRejectedValueOnce(new Error("restart failed"));
+    mocks.relaunchApp.mockRejectedValueOnce(new Error("restart failed"));
     const updater = mount();
     await updater.checkUpdates({ silent: true });
     await updater.installDownloadedUpdate();
     await updater.restartApp();
     expect(mocks.installDownloadedUpdate).toHaveBeenCalledOnce();
-    expect(mocks.relaunch).toHaveBeenCalledTimes(2);
+    expect(mocks.relaunchApp).toHaveBeenCalledTimes(2);
   });
   it("persists ignore before deleting a ready cache", async () => {
     const updater = mount();
     await updater.checkUpdates({ silent: true });
     await updater.ignoreCurrentVersion();
     expect(mocks.persist).toHaveBeenCalledWith({ ignoredUpdateVersion: "1.1.0" });
+    expect(mocks.discardDownloadedUpdate).toHaveBeenCalledWith("cached");
+    expect(updater.updateDownloaded.value).toBe(false);
+  });
+  it("deletes a shared ready cache when this window has not adopted it", async () => {
+    const updater = mount();
+    await updater.checkUpdates({ silent: true });
+    mocks.getDownloadedUpdate.mockResolvedValueOnce(cache);
+
+    await updater.ignoreCurrentVersion();
+
     expect(mocks.discardDownloadedUpdate).toHaveBeenCalledWith("cached");
     expect(updater.updateDownloaded.value).toBe(false);
   });
@@ -319,11 +764,31 @@ describe("silent update lifecycle", () => {
     expect(mocks.downloadUpdate).toHaveBeenCalledOnce();
     expect(mocks.checkForUpdates).toHaveBeenCalledOnce();
   });
+  it("rechecks immediately when the persisted update channel changes", async () => {
+    mocks.checkForUpdates.mockResolvedValue({ ...info, update_available: false });
+    const updater = mount();
+    await updater.initialize();
+    mocks.checkForUpdates.mockClear();
+
+    settings.updateChannel = "beta";
+    await vi.waitFor(() => expect(mocks.checkForUpdates).toHaveBeenCalled());
+
+    expect(mocks.checkForUpdates).toHaveBeenLastCalledWith("en", "official", "beta");
+  });
+  it("discards a cached update from another channel before checking", async () => {
+    mocks.checkForUpdates.mockResolvedValue({ ...info, update_available: false });
+    mocks.getDownloadedUpdate.mockResolvedValue({ ...cache, channel: "beta" });
+    const updater = mount();
+    await updater.initialize();
+
+    expect(mocks.discardDownloadedUpdate).toHaveBeenCalledWith(cache.cache_id);
+    expect(updater.updateDownloaded.value).toBe(false);
+  });
   it("reconciles a download that commits just before cancellation without installing it", async () => {
     const pending = deferred<typeof cache>();
     mocks.downloadUpdate.mockReturnValue(pending.promise);
-    mocks.getDownloadedUpdate.mockResolvedValue(cache);
     mocks.cancelUpdateDownload.mockImplementation(async () => {
+      mocks.getDownloadedUpdate.mockResolvedValue(cache);
       pending.resolve(cache);
     });
     const updater = mount();
@@ -351,7 +816,7 @@ describe("silent update lifecycle", () => {
     await updater.installDownloadedUpdate();
     expect(updater.phase.value).toBe("idle");
     expect(updater.updateDownloaded.value).toBe(false);
-    expect(mocks.relaunch).not.toHaveBeenCalled();
+    expect(mocks.relaunchApp).not.toHaveBeenCalled();
   });
 
   it("holds the preparation barrier through install and releases it only on failure", async () => {
@@ -420,7 +885,7 @@ describe("silent update lifecycle", () => {
     await updater.initialize();
     await vi.waitFor(() => expect(mocks.downloadUpdate).toHaveBeenCalled());
     expect(mocks.discardDownloadedUpdate).toHaveBeenCalledWith("cached");
-    expect(mocks.downloadUpdate).toHaveBeenCalledWith("official", "1.2.0", expect.any(String), "Changes");
+    expect(mocks.downloadUpdate).toHaveBeenCalledWith("official", "1.2.0", expect.any(String), "Changes", "stable");
     expect(updater.updateDownloaded.value).toBe(true);
     expect(updater.updateInfo.value?.latest_version).toBe("1.2.0");
     expect(updater.phase.value).toBe("ready");
@@ -450,6 +915,35 @@ describe("silent update lifecycle", () => {
     expect(updater.phase.value).toBe("ready");
   });
 
+  it("discards a prepared package the running build already satisfies", async () => {
+    mocks.getDownloadedUpdate.mockResolvedValue(cache);
+    mocks.getAppVersion.mockResolvedValue("1.1.0");
+    mocks.checkForUpdates.mockResolvedValue({ ...info, current_version: "1.1.0", latest_version: "1.1.0", update_available: false });
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+
+    expect(mocks.discardDownloadedUpdate).toHaveBeenCalledWith("cached");
+    expect(updater.updateDownloaded.value).toBe(false);
+    expect(updater.hasUpdateAvailable.value).toBe(false);
+    expect(updater.updateInfo.value?.update_available).toBe(false);
+    expect(updater.phase.value).toBe("idle");
+  });
+
+  it("keeps a prepared package installable when the remote stops advertising it", async () => {
+    mocks.getDownloadedUpdate.mockResolvedValue({ ...cache, version: "1.2.0" });
+    mocks.checkForUpdates.mockResolvedValue({ ...info, latest_version: "1.1.0", update_available: false });
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+
+    expect(mocks.discardDownloadedUpdate).not.toHaveBeenCalled();
+    expect(updater.updateDownloaded.value).toBe(true);
+    expect(updater.updateDownloadedVersion.value).toBe("1.2.0");
+    expect(updater.updateInfo.value?.latest_version).toBe("1.1.0");
+    expect(updater.phase.value).toBe("ready");
+  });
+
   it("does not disturb an installation that starts while a recheck is in flight", async () => {
     mocks.getDownloadedUpdate.mockResolvedValue(cache);
     const gate = deferred<typeof info>();
@@ -475,5 +969,278 @@ describe("silent update lifecycle", () => {
     expect(mocks.downloadUpdate).not.toHaveBeenCalled();
     expect(updater.updateDownloaded.value).toBe(true);
     expect(updater.updateCheckMessage.value).toContain("file busy");
+  });
+});
+
+describe("toolbar update entry visibility (#11041)", () => {
+  it("does not start an automatic download when a silent check completes after the entry is hidden", async () => {
+    const pendingCheck = deferred<typeof info>();
+    mocks.checkForUpdates.mockReturnValue(pendingCheck.promise);
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+    expect(mocks.checkForUpdates).toHaveBeenCalledOnce();
+
+    settings.toolbarItems.checkUpdates = false;
+    await flush();
+    pendingCheck.resolve(info);
+    await flush();
+
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+    expect(updater.hasUpdateAvailable.value).toBe(false);
+  });
+
+  it("skips silent checks while the toolbar update entry is hidden", async () => {
+    settings.toolbarItems.checkUpdates = false;
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    expect(updater.showUpdateDialog.value).toBe(false);
+  });
+
+  it("keeps the explicit check-for-updates action working while the entry is hidden", async () => {
+    settings.toolbarItems.checkUpdates = false;
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+    await updater.checkUpdates();
+    expect(mocks.checkForUpdates).toHaveBeenCalledOnce();
+    expect(updater.showUpdateDialog.value).toBe(true);
+  });
+
+  it("resumes silent checks when the entry is shown again", async () => {
+    settings.toolbarItems.checkUpdates = false;
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+    expect(mocks.checkForUpdates).not.toHaveBeenCalled();
+    settings.toolbarItems.checkUpdates = true;
+    await flush();
+    expect(mocks.checkForUpdates).toHaveBeenCalledOnce();
+  });
+
+  it("stops an in-flight automatic download when the entry is hidden mid-session", async () => {
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+    expect(mocks.checkForUpdates).toHaveBeenCalledOnce();
+    let releaseDownload!: (value: typeof cache) => void;
+    mocks.downloadUpdate.mockReturnValue(new Promise<typeof cache>((resolve) => (releaseDownload = resolve)));
+    const background = updater.downloadUpdateInBackground(true);
+    settings.toolbarItems.checkUpdates = false;
+    await flush();
+    expect(mocks.cancelUpdateDownload).toHaveBeenCalled();
+    releaseDownload(cache);
+    await background;
+  });
+});
+
+describe("ignoring a version (#13626)", () => {
+  it("stops the update dialog from offering the ignored release", async () => {
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+    expect(updater.updateInfo.value?.update_available).toBe(true);
+
+    await updater.ignoreCurrentVersion();
+    await flush();
+
+    expect(mocks.persist).toHaveBeenCalledWith({ ignoredUpdateVersion: "1.1.0" });
+    expect(updater.hasUpdateAvailable.value).toBe(false);
+    expect(updater.visibleUpdateInfo.value?.update_available).toBe(false);
+  });
+
+  it("keeps a newer release visible after an older one was ignored", async () => {
+    settings.ignoredUpdateVersion = "1.0.5";
+    mocks.checkForUpdates.mockResolvedValue({ ...info, latest_version: "1.1.0" });
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+
+    expect(updater.hasUpdateAvailable.value).toBe(true);
+    expect(updater.visibleUpdateInfo.value?.update_available).toBe(true);
+  });
+
+  it("discards an ignored cached package at startup and keeps the dialog quiet", async () => {
+    settings.ignoredUpdateVersion = "1.1.0";
+    mocks.getDownloadedUpdate.mockResolvedValue(cache);
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+
+    expect(mocks.discardDownloadedUpdate).toHaveBeenCalledWith("cached");
+    expect(updater.visibleUpdateInfo.value?.update_available).toBe(false);
+  });
+
+  it("keeps a prepared package visible even when its version is ignored", () => {
+    expect(effectiveUpdateInfo(info, "1.1.0", true)).toBe(info);
+    expect(effectiveUpdateInfo(info, "1.1.0", false)).toEqual({ ...info, update_available: false });
+    expect(effectiveUpdateInfo(info, "1.0.5", false)).toBe(info);
+    expect(effectiveUpdateInfo(null, "1.1.0", false)).toBeNull();
+  });
+
+  it("reports the ignored version instead of claiming the app is up to date", async () => {
+    settings.ignoredUpdateVersion = "1.1.0";
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+
+    expect(updater.ignoredReleaseVersion.value).toBe("1.1.0");
+    expect(updater.visibleUpdateInfo.value?.update_available).toBe(false);
+  });
+
+  it("offers the release again once the ignore is undone", async () => {
+    settings.ignoredUpdateVersion = "1.1.0";
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+    mocks.checkForUpdates.mockClear();
+
+    await updater.restoreIgnoredVersion();
+    await flush();
+
+    expect(mocks.persist).toHaveBeenCalledWith({ ignoredUpdateVersion: "" });
+    // The guard must be released before the re-check, otherwise checkUpdates() returns early
+    // and the dialog keeps a stale snapshot.
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(updater.ignoredReleaseVersion.value).toBe("");
+    expect(updater.hasUpdateAvailable.value).toBe(true);
+    expect(updater.visibleUpdateInfo.value?.update_available).toBe(true);
+  });
+
+  it("does not report an ignored version when no release is being offered", async () => {
+    // The user ignored 1.1.0 and then upgraded to it; the backend now says up to date.
+    settings.ignoredUpdateVersion = "1.1.0";
+    mocks.checkForUpdates.mockResolvedValue({ ...info, current_version: "1.1.0", update_available: false });
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+
+    expect(updater.updateInfo.value?.update_available).toBe(false);
+    expect(updater.ignoredReleaseVersion.value).toBe("");
+  });
+
+  it("clears the reported ignored version when a newer release is published", async () => {
+    settings.ignoredUpdateVersion = "1.0.5";
+    const updater = mount();
+    await updater.initialize();
+    await flush();
+
+    expect(updater.ignoredReleaseVersion.value).toBe("");
+  });
+});
+
+describe("promoted build recognition on the beta channel (#14739)", () => {
+  // A beta build promoted to stable is not rebuilt: the binary keeps its beta
+  // version, and only the stable manifest names the promotion. A user on the
+  // beta channel who installs the stable build by hand would otherwise keep
+  // seeing the beta version forever, because their checks only ever read the
+  // beta manifest, which carries no promoted_from.
+  function channelManifests(build: string, stableVersion: string) {
+    const beta = { ...info, current_version: build, latest_version: build, channel: "beta" as const, update_available: false, promoted_from: undefined };
+    const stable = { ...info, current_version: build, latest_version: stableVersion, channel: "stable" as const, update_available: false, promoted_from: build };
+    return { beta, stable };
+  }
+
+  it("consults the stable manifest when a beta-channel check runs a prerelease build", async () => {
+    const build = "0.6.69-beta.20261110.1";
+    const { beta, stable } = channelManifests(build, "0.6.69");
+    settings.updateChannel = "beta";
+    mocks.checkForUpdates.mockImplementation(async (_locale: string, _source: string, channel: string) => (channel === "stable" ? stable : beta));
+    const updater = mount();
+    await updater.checkUpdates();
+    await flush();
+
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(mocks.checkForUpdates).toHaveBeenNthCalledWith(1, "en", "official", "beta");
+    expect(mocks.checkForUpdates).toHaveBeenNthCalledWith(2, "en", "official", "stable");
+    expect(updater.updateInfo.value?.channel).toBe("beta");
+    expect(displayAppVersion(build)).toBe("0.6.69");
+  });
+
+  it("does not consult the stable manifest twice on the stable channel", async () => {
+    const build = "0.6.69-beta.20261110.2";
+    const { stable } = channelManifests(build, "0.6.69");
+    settings.updateChannel = "stable";
+    mocks.checkForUpdates.mockResolvedValue(stable);
+    const updater = mount();
+    await updater.checkUpdates();
+    await flush();
+
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(mocks.checkForUpdates).toHaveBeenCalledWith("en", "official", "stable");
+    expect(displayAppVersion(build)).toBe("0.6.69");
+  });
+
+  it("does not consult the stable manifest when the running build is not a prerelease", async () => {
+    const build = "0.6.69";
+    const beta = { ...info, current_version: build, latest_version: build, channel: "beta" as const, update_available: false };
+    settings.updateChannel = "beta";
+    mocks.checkForUpdates.mockResolvedValue(beta);
+    const updater = mount();
+    await updater.checkUpdates();
+    await flush();
+
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(displayAppVersion(build)).toBe("0.6.69");
+  });
+
+  it("does not consult the stable manifest again once the promotion is recorded", async () => {
+    const build = "0.6.69-beta.20261110.3";
+    const { beta, stable } = channelManifests(build, "0.6.69");
+    settings.updateChannel = "beta";
+    mocks.checkForUpdates.mockImplementation(async (_locale: string, _source: string, channel: string) => (channel === "stable" ? stable : beta));
+    const updater = mount();
+    await updater.checkUpdates();
+    await flush();
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(displayAppVersion(build)).toBe("0.6.69");
+
+    mocks.checkForUpdates.mockClear();
+    await updater.checkUpdates();
+    await flush();
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(1);
+    expect(mocks.checkForUpdates).toHaveBeenCalledWith("en", "official", "beta");
+  });
+
+  it("keeps the channel check result when the stable lookup fails", async () => {
+    const build = "0.6.69-beta.20261110.4";
+    const { beta } = channelManifests(build, "0.6.69");
+    settings.updateChannel = "beta";
+    mocks.checkForUpdates.mockImplementation(async (_locale: string, _source: string, channel: string) => {
+      if (channel === "stable") throw new Error("offline");
+      return beta;
+    });
+    const updater = mount();
+    await updater.checkUpdates();
+    await flush();
+
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(2);
+    expect(updater.updateInfo.value?.current_version).toBe(build);
+    expect(updater.updateCheckFailed.value).toBe(false);
+    expect(displayAppVersion(build)).toBe(build);
+  });
+
+  it("ignores a check disposed while its stable promotion lookup is pending", async () => {
+    const build = "0.6.69-beta.20261110.9";
+    const { beta, stable } = channelManifests(build, "0.6.69");
+    const pendingStable = deferred<typeof stable>();
+    settings.updateChannel = "beta";
+    mocks.checkForUpdates.mockImplementation(async (_locale: string, _source: string, channel: string) => (channel === "stable" ? pendingStable.promise : beta));
+    const updater = mount();
+    const check = updater.checkUpdates();
+    await flush();
+    expect(mocks.checkForUpdates).toHaveBeenCalledTimes(2);
+    updater.dispose();
+    await flush();
+    const message = updater.updateCheckMessage.value;
+
+    pendingStable.resolve(stable);
+    await check;
+
+    expect(updater.updateCheckMessage.value).toBe(message);
+    expect(mocks.downloadUpdate).not.toHaveBeenCalled();
+    expect(mocks.discardDownloadedUpdate).not.toHaveBeenCalled();
   });
 });

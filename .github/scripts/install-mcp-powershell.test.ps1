@@ -39,7 +39,14 @@ function New-Fixture([string]$Platform, [string]$Mode) {
     $packageBin = Join-Path $script:fixture 'source/package/bin'
     [IO.Directory]::CreateDirectory($packageBin) | Out-Null
     [IO.File]::WriteAllText((Join-Path $packageBin 'dbx-mcp.exe'), 'fixture binary')
-    & $realTar -czf (Join-Path $script:fixture 'npm.tgz') -C (Join-Path $script:fixture 'source') 'package/bin/dbx-mcp.exe'
+    # GNU tar rejects absolute archive paths on Windows ("Cannot connect to C: resolve
+    # failed"), so create the fixture through a relative name from inside the directory.
+    Push-Location $script:fixture
+    try {
+        & $realTar -czf 'npm.tgz' -C 'source' 'package/bin/dbx-mcp.exe'
+    } finally {
+        Pop-Location
+    }
     if ($LASTEXITCODE) { throw 'Fixture tar failed' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($packageBin, (Join-Path $script:fixture 'github.zip'))
@@ -73,11 +80,16 @@ try {
             Assert-True ($output.Contains((ConvertTo-Json -InputObject $binary -Compress))) 'Config is not the escaped absolute path'
             Assert-True ($configuredPath -eq (Split-Path $binary)) 'PATH target differs'
             Assert-True (!(Get-ChildItem -LiteralPath (Split-Path $binary) -Directory -Force)) 'Temporary install directory leaked'
+            $stale = Join-Path (Split-Path $binary) 'dbx-mcp.exe~RF8c73e4f.TMP'
+            [IO.File]::WriteAllText($stale, 'old executable')
             $rerun = Install-DbxMcp | Out-String
             Assert-True ($rerun.Contains('dbx-mcp 0.4.96 already up to date')) 'Rerun not idempotent'
+            Assert-True (!(Test-Path -LiteralPath $stale)) 'Up-to-date install left replacement temp file'
+            [IO.File]::WriteAllText($stale, 'old executable')
             '0.4.95' | Set-Content -LiteralPath $marker
             $updated = Install-DbxMcp | Out-String
             Assert-True ($updated.Contains('Installed dbx-mcp 0.4.96')) 'Marker-based upgrade failed'
+            Assert-True (!(Test-Path -LiteralPath $stale)) 'Upgrade left replacement temp file'
             Remove-Item -LiteralPath $binary
             $repaired = Install-DbxMcp | Out-String
             Assert-True ($repaired.Contains('Installed dbx-mcp 0.4.96')) 'Orphan marker prevented installation'
@@ -85,6 +97,23 @@ try {
             Write-Output "PASS $platformName $sourceMode install/rerun/update/configs"
         }
     }
+    # Model Windows PowerShell 5.1 returning the JSON array as one pipeline item,
+    # so the same regression is exercised when this suite runs under pwsh 7.
+    $script:originalReadJson = ${function:Read-Json}
+    function Read-Json([string]$Path) {
+        $value = & $script:originalReadJson $Path
+        if ($script:mode -eq 'github' -and $script:requests[-1] -like '*/matching-refs/*') {
+            return ,@($value)
+        }
+        return $value
+    }
+    New-Fixture 'win32-x64' 'github'
+    $nestedTagsOutput = Install-DbxMcp | Out-String
+    Assert-True ($nestedTagsOutput.Contains('Installed dbx-mcp 0.4.96')) 'Nested tags did not select the latest stable version'
+    Assert-True ((Get-Content -LiteralPath $marker -Raw).Trim() -eq '0.4.96') 'Nested tags wrote the wrong version marker'
+    ${function:Read-Json} = $script:originalReadJson
+    $script:count++
+    Write-Output 'PASS GitHub fallback handles nested tag array'
     foreach ($sourceMode in @('npm', 'github', 'offline')) {
         New-Fixture 'win32-x64' 'npm'
         Install-DbxMcp | Out-Null
@@ -107,6 +136,87 @@ try {
     Assert-True ((Get-Content -LiteralPath $marker -Raw).Trim() -eq '0.4.97') 'Downgrade changed marker'
     $script:count++
     Write-Output 'PASS older mirror cannot downgrade installation'
+    $installDir = Split-Path $binary
+    $preservedNames = @('dbx-mcp.exe', '.dbx-mcp-version', 'other.tmp', 'dbx-mcp.exe~RFxyz.TMP', 'dbx-mcp.exe~RF.TMP', 'dbx-mcp.exe.RFxyz.TMP', 'dbx-mcp.exe.RF.TMP')
+    foreach ($name in $preservedNames | Select-Object -Skip 2) {
+        [IO.File]::WriteAllText((Join-Path $installDir $name), 'preserve')
+    }
+    $nested = Join-Path $installDir 'dbx-mcp.exe~RF123.TMP'
+    [IO.Directory]::CreateDirectory($nested) | Out-Null
+    $nestedFile = Join-Path $nested 'dbx-mcp.exe~RFabc.TMP'
+    [IO.File]::WriteAllText($nestedFile, 'nested')
+    $stale = Join-Path $installDir 'DBX-MCP.EXE~rfABC123.tmp'
+    [IO.File]::WriteAllText($stale, 'old executable')
+    # ReplaceFile also writes the dot-separated form (#13009); it must be swept too.
+    $staleDot = Join-Path $installDir 'dbx-mcp.exe.RF1A2B3C4D.TMP'
+    [IO.File]::WriteAllText($staleDot, 'old executable')
+    Remove-McpReplacementTempFiles $installDir
+    Assert-True (!(Test-Path -LiteralPath $stale)) 'Case-insensitive replacement cleanup failed'
+    Assert-True (!(Test-Path -LiteralPath $staleDot)) 'Dot-form replacement cleanup failed'
+    foreach ($name in $preservedNames) {
+        Assert-True (Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf) "Cleanup removed $name"
+    }
+    Assert-True ((Get-Content -LiteralPath $binary -Raw) -eq 'fixture binary') 'Cleanup changed active binary'
+    Assert-True ((Get-Content -LiteralPath $marker -Raw).Trim() -eq '0.4.97') 'Cleanup changed version marker'
+    Assert-True ((Get-Content -LiteralPath $nestedFile -Raw) -eq 'nested') 'Cleanup recursed into a directory'
+    Remove-McpReplacementTempFiles (Join-Path $testRoot 'missing')
+    $script:count++
+    Write-Output 'PASS cleanup preserves active binary, marker, unrelated files and directories'
+    $readonlyPath = Join-Path $installDir 'dbx-mcp.exe~RF8c73e4f.TMP'
+    [IO.File]::WriteAllText($readonlyPath, 'readonly leftover')
+    [IO.File]::SetAttributes($readonlyPath, [IO.FileAttributes]::ReadOnly)
+    Remove-McpReplacementTempFiles $installDir
+    Assert-True (!(Test-Path -LiteralPath $readonlyPath)) 'Cleanup kept a read-only replacement temp file'
+    $script:count++
+    Write-Output 'PASS cleanup removes read-only replacement temp files'
+    $linkTarget = Join-Path $testRoot 'linked-target'
+    [IO.Directory]::CreateDirectory($linkTarget) | Out-Null
+    $targetFile = Join-Path $linkTarget 'dbx-mcp.exe~RF789.TMP'
+    [IO.File]::WriteAllText($targetFile, 'preserve link target')
+    $directoryLink = Join-Path $installDir 'dbx-mcp.exe~RF789.TMP'
+    $linkType = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { 'Junction' } else { 'SymbolicLink' }
+    New-Item -ItemType $linkType -Path $directoryLink -Target $linkTarget | Out-Null
+    Remove-McpReplacementTempFiles $installDir
+    Remove-McpReplacementTempFiles $directoryLink
+    Assert-True ((Get-Content -LiteralPath $targetFile -Raw) -eq 'preserve link target') 'Cleanup followed directory link'
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        $fileLink = Join-Path $installDir 'dbx-mcp.exe~RFabc.TMP'
+        New-Item -ItemType SymbolicLink -Path $fileLink -Target $targetFile | Out-Null
+        Remove-McpReplacementTempFiles $installDir
+        Assert-True ((Get-Item -LiteralPath $fileLink).Attributes -band [IO.FileAttributes]::ReparsePoint) 'Cleanup removed file link'
+    }
+    $script:count++
+    Write-Output 'PASS cleanup skips links'
+    if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        $lockedPath = Join-Path $installDir 'dbx-mcp.exe~RF456.TMP'
+        [IO.File]::WriteAllText($lockedPath, 'locked')
+        $locked = [IO.File]::Open($lockedPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+        try {
+            [IO.File]::WriteAllText($stale, 'old executable')
+            Remove-McpReplacementTempFiles $installDir
+            Assert-True (Test-Path -LiteralPath $lockedPath) 'Cleanup removed locked file'
+            Assert-True (!(Test-Path -LiteralPath $stale)) 'Locked file prevented cleanup of other files'
+        } finally { $locked.Dispose() }
+        Remove-McpReplacementTempFiles $installDir
+        Assert-True (!(Test-Path -LiteralPath $lockedPath)) 'Cleanup did not retry released file'
+        $script:count++
+        Write-Output 'PASS cleanup skips locked files and retries after release'
+    }
+    # The installer edits the raw registry text: writing the expanded value back
+    # froze %VAR% references such as %JAVA_HOME%\bin.
+    $listed = Join-Path $testRoot 'PATH scenario'
+    $updated = Get-UpdatedUserPath '%JAVA_HOME%\bin;C:\Windows' $listed
+    Assert-True ($updated -eq "$listed;%JAVA_HOME%\bin;C:\Windows") 'Updated PATH expanded %VAR% references or changed other entries'
+    Assert-True ($null -eq (Get-UpdatedUserPath $updated $listed)) 'Updated PATH lists the directory twice'
+    $previousInstallerDir = [Environment]::GetEnvironmentVariable('DBX_TEST_INSTALLER_DIR', 'Process')
+    try {
+        $env:DBX_TEST_INSTALLER_DIR = "$listed\"
+        Assert-True ($null -eq (Get-UpdatedUserPath '%DBX_TEST_INSTALLER_DIR%;C:\Windows' $listed)) 'Updated PATH duplicated a variable-form directory'
+    } finally {
+        [Environment]::SetEnvironmentVariable('DBX_TEST_INSTALLER_DIR', $previousInstallerDir, 'Process')
+    }
+    $script:count++
+    Write-Output 'PASS user PATH keeps %VAR% references and lists the directory once'
     Write-Output "PowerShell installer scenarios passed: $script:count"
 } finally {
     Set-Variable HOME -Scope Global -Force -Value $originalHome

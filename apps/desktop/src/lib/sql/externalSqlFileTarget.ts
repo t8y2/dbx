@@ -60,21 +60,29 @@ function loadExternalSqlFileTargets(): StoredExternalSqlFileTarget[] {
   }
 }
 
-function saveExternalSqlFileTargets(targets: StoredExternalSqlFileTarget[]) {
+function saveExternalSqlFileTargets(targets: StoredExternalSqlFileTarget[]): boolean {
   try {
     localStorage.setItem(EXTERNAL_SQL_FILE_TARGETS_STORAGE_KEY, JSON.stringify(targets));
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export function rememberExternalSqlFileTarget(path: string, target: ExternalSqlFileTarget) {
-  const normalizedPath = normalizeExternalSqlPath(path);
-  if (!normalizedPath) return;
-  const remaining = loadExternalSqlFileTargets().filter((item) => item.path !== normalizedPath);
-  if (!target.connectionId) {
-    saveExternalSqlFileTargets(remaining);
-    return;
-  }
-  saveExternalSqlFileTargets([{ path: normalizedPath, ...target, updatedAt: Date.now() }, ...remaining].slice(0, MAX_EXTERNAL_SQL_FILE_TARGETS));
+  rememberExternalSqlFileTargets([path], target, { allowEviction: true });
+}
+
+export function rememberExternalSqlFileTargets(paths: readonly string[], target: ExternalSqlFileTarget, options: { allowEviction?: boolean } = {}): "saved" | "capacity" | "storage-error" {
+  const normalizedPaths = new Set(paths.map(normalizeExternalSqlPath).filter(Boolean));
+  if (normalizedPaths.size === 0) return "saved";
+  const remaining = loadExternalSqlFileTargets().filter((item) => !normalizedPaths.has(item.path));
+  if (!target.connectionId) return saveExternalSqlFileTargets(remaining) ? "saved" : "storage-error";
+  if (!options.allowEviction && normalizedPaths.size + remaining.length > MAX_EXTERNAL_SQL_FILE_TARGETS) return "capacity";
+  const updatedAt = Date.now();
+  const updated = [...normalizedPaths].map((path) => ({ path, ...target, updatedAt }));
+  const targets = [...updated, ...remaining].slice(0, MAX_EXTERNAL_SQL_FILE_TARGETS);
+  return saveExternalSqlFileTargets(targets) ? "saved" : "storage-error";
 }
 
 export function moveExternalSqlFileTarget(previousPath: string, nextPath: string) {
@@ -91,10 +99,30 @@ export function moveExternalSqlFileTarget(previousPath: string, nextPath: string
   saveExternalSqlFileTargets([{ ...target, path: next, updatedAt: Date.now() }, ...remaining].slice(0, MAX_EXTERNAL_SQL_FILE_TARGETS));
 }
 
+export function moveExternalSqlFolderTargets(previousPath: string, nextPath: string) {
+  const previous = normalizeExternalSqlPath(previousPath);
+  const next = normalizeExternalSqlPath(nextPath);
+  if (!previous || !next || previous === next) return;
+  const prefix = `${previous}/`;
+  const targets = loadExternalSqlFileTargets();
+  const moved = targets.filter((item) => item.path === previous || item.path.startsWith(prefix)).map((item) => ({ ...item, path: `${next}${item.path.slice(previous.length)}`, updatedAt: Date.now() }));
+  // Historical bindings at the destination must not attach to unrelated files
+  // that now occupy that directory, even when the source had no saved binding.
+  const remaining = targets.filter((item) => item.path !== previous && !item.path.startsWith(prefix) && item.path !== next && !item.path.startsWith(`${next}/`));
+  saveExternalSqlFileTargets([...moved, ...remaining].slice(0, MAX_EXTERNAL_SQL_FILE_TARGETS));
+}
+
 export function forgetExternalSqlFileTarget(path: string) {
   const normalizedPath = normalizeExternalSqlPath(path);
   if (!normalizedPath) return;
   saveExternalSqlFileTargets(loadExternalSqlFileTargets().filter((item) => item.path !== normalizedPath));
+}
+
+export function forgetExternalSqlFolderTargets(path: string) {
+  const normalized = normalizeExternalSqlPath(path);
+  if (!normalized) return;
+  const prefix = `${normalized}/`;
+  saveExternalSqlFileTargets(loadExternalSqlFileTargets().filter((item) => item.path !== normalized && !item.path.startsWith(prefix)));
 }
 
 export function resolveExternalSqlFileTarget(path: string, connectionExists: (connectionId: string) => boolean, fallback: ExternalSqlFileTarget): ExternalSqlFileTarget {

@@ -70,6 +70,7 @@ pub struct DocumentFindRequest {
     pub cursor: Option<String>,
     #[serde(default)]
     pub cursor_pagination: bool,
+    pub include_total: Option<bool>,
     pub execution_id: Option<String>,
 }
 
@@ -141,7 +142,7 @@ pub struct DocumentDeleteRequest {
     pub connection_id: String,
     pub database: String,
     pub collection: String,
-    pub id: String,
+    pub id: dbx_core::document_ops::DocumentDeleteId,
     pub routing: Option<String>,
     pub document_type: Option<String>,
 }
@@ -342,7 +343,7 @@ pub async fn find_documents(
     let result = run_cancellable(
         &state,
         req.execution_id,
-        dbx_core::document_ops::find_documents_core(
+        dbx_core::document_ops::find_documents_core_with_total(
             &state.app,
             &req.connection_id,
             &req.database,
@@ -355,6 +356,7 @@ pub async fn find_documents(
             req.collation.as_deref(),
             req.cursor.as_deref(),
             req.cursor_pagination,
+            req.include_total.unwrap_or(true),
         ),
     )
     .await?;
@@ -493,7 +495,7 @@ pub async fn delete_document(
         &req.connection_id,
         &req.database,
         &req.collection,
-        &req.id,
+        req.id,
         req.routing.as_deref(),
         req.document_type.as_deref(),
     )

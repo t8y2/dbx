@@ -177,6 +177,16 @@ function deferred<T>() {
 }
 
 describe("connectionStore completion assistant", () => {
+  it.each([["routine", "sequence"], ["function", "sequence"], ["sequence"]] as const)("preserves requested OceanBase sequence candidates for %j", async (...objectKinds) => {
+    const completionAssistantSearch = vi.fn().mockResolvedValue({ candidates: [{ name: "ORDER_SEQ", kind: "sequence", schema: "APP" }], incomplete: false, fallback_used: false });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn(), completionAssistantSearch }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oceanBaseOracleConnection()];
+    store.connectedIds.add("oceanbase-oracle-1");
+    expect(await store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "ORDER", 20, "APP", undefined, false, "APP", [...objectKinds])).toEqual([expect.objectContaining({ name: "ORDER_SEQ", type: "sequence", schema: "APP" })]);
+  });
   beforeEach(() => {
     vi.resetModules();
     vi.unstubAllGlobals();
@@ -211,6 +221,40 @@ describe("connectionStore completion assistant", () => {
     expect(store.connectedIds.has("pg-1")).toBe(true);
     expect(store.activeConnectionId).toBe("already-active");
     expect(tables).toEqual([{ name: "users", schema: "public", type: "table", detail: "→ Application users" }]);
+  });
+
+  it("preserves materialized view candidates from the remote completion catalog", async () => {
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [{ name: "daily_orders_mv", kind: "materialized_view", schema: "public" }],
+      incomplete: false,
+      fallback_used: false,
+    });
+
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), completionAssistantSearch }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [postgresConnection()];
+    store.connectedIds.add("pg-1");
+
+    await expect(store.listCompletionTables("pg-1", "app", "daily_orders_mv", 20, "public")).resolves.toEqual([{ name: "daily_orders_mv", schema: "public", type: "materialized_view" }]);
+  });
+
+  it("does not connect when metadata search explicitly disallows connection activation", async () => {
+    const connectDb = vi.fn().mockResolvedValue("pg-1");
+    const completionAssistantSearch = vi.fn().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
+
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ connectDb, completionAssistantSearch }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [postgresConnection()];
+
+    await expect(store.listCompletionTables("pg-1", "app", "users", 20, undefined, true, undefined, undefined, { activateConnection: false, allowConnection: false })).resolves.toEqual([]);
+    expect(connectDb).not.toHaveBeenCalled();
+    expect(completionAssistantSearch).not.toHaveBeenCalled();
   });
 
   it("falls back to the server COMMAND catalog when COMMAND DOCS is unsupported", async () => {
@@ -782,6 +826,46 @@ describe("connectionStore completion assistant", () => {
     expect(getColumns).toHaveBeenCalledWith("oracle-1", "ORCL", "", "ORDERS", undefined, "tab-a");
     expect(columns).toEqual([expect.objectContaining({ name: "REPORT_ID", table: "ORDERS", schema: undefined, dataType: "NUMBER" })]);
     expect(store.lookupLocalCompletionColumns("oracle-1", "ORCL", "ORDERS")).toEqual([]);
+  });
+
+  // #14075: a busy metadata pool made completion give up on the first failure,
+  // so one large-schema load left the editor without columns.
+  it("retries a busy metadata pool instead of returning no columns", async () => {
+    const getColumns = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("DBX metadata pool is busy; please retry"))
+      .mockResolvedValueOnce([{ name: "REPORT_ID", data_type: "NUMBER", is_nullable: false, column_default: null, is_primary_key: true, extra: null, comment: null }]);
+
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      getColumns,
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oracleConnection()];
+    store.connectedIds.add("oracle-1");
+
+    const columns = await store.listCompletionColumns("oracle-1", "ORCL", "ORDERS", undefined, { clientSessionId: "tab-a", version: 0 });
+
+    expect(getColumns).toHaveBeenCalledTimes(2);
+    expect(columns).toEqual([expect.objectContaining({ name: "REPORT_ID", table: "ORDERS" })]);
+  });
+
+  it("passes OceanBase synonym lookup context separately and isolates selected schemas", async () => {
+    const getColumns = vi.fn().mockResolvedValue([{ name: "ID", data_type: "NUMBER", is_nullable: false }]);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ getColumns, checkConnectionHealth: vi.fn().mockResolvedValue(undefined) }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oceanBaseOracleConnection()];
+    store.connectedIds.add("oceanbase-oracle-1");
+    await store.listCompletionColumns("oceanbase-oracle-1", "OBORCL", "Alias", undefined, { currentSchema: "MixedOwner" });
+    expect(getColumns).toHaveBeenLastCalledWith("oceanbase-oracle-1", "OBORCL", "", "Alias", undefined, undefined, "MixedOwner");
+    await store.listCompletionColumns("oceanbase-oracle-1", "OBORCL", "Alias", undefined, { currentSchema: "OtherOwner" });
+    expect(getColumns).toHaveBeenLastCalledWith("oceanbase-oracle-1", "OBORCL", "", "Alias", undefined, undefined, "OtherOwner");
+    expect(getColumns).toHaveBeenCalledTimes(2);
   });
 
   it("lets a JDBC connection to Oracle resolve CURRENT_SCHEMA for unqualified column completion, same as the native Oracle driver", async () => {
@@ -1600,6 +1684,101 @@ describe("connectionStore completion assistant", () => {
     expect(columns).toEqual([expect.objectContaining({ name: "EXPLICIT_ID", schema: "REPORTING" })]);
   });
 
+  it("filters OceanBase routines on the server and preserves case-distinct names", async () => {
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [
+        { name: "CALC", kind: "procedure", schema: "APP", data_type: "PROCEDURE" },
+        { name: "Calc", kind: "function", schema: "APP", data_type: "FUNCTION" },
+      ],
+      incomplete: false,
+      fallback_used: false,
+    });
+    const listCompletionObjects = vi.fn();
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn(), completionAssistantSearch, listCompletionObjects }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oceanBaseOracleConnection()];
+    store.connectedIds.add("oceanbase-oracle-1");
+    const objects = await store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "CA", 20, "APP");
+    expect(objects.map((object) => object.name)).toEqual(["CALC", "Calc"]);
+    expect(completionAssistantSearch).toHaveBeenCalledWith(expect.objectContaining({ mask: "CA", parent_schema: "APP", max_results: 20, object_kinds: ["routine"] }));
+    expect(listCompletionObjects).not.toHaveBeenCalled();
+    expect((await store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "Ca", 20, "APP", undefined, false, "APP", ["function"], true)).map((object) => object.name)).toEqual(["Calc"]);
+  });
+
+  it("retains OceanBase legacy-agent fallback without treating an empty search as unsupported", async () => {
+    const completionAssistantSearch = vi.fn().mockRejectedValueOnce(new Error("OceanBase agent does not support filtered routine completion")).mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false });
+    const listCompletionObjects = vi.fn().mockResolvedValue([{ name: "P", object_type: "PROCEDURE", schema: "APP" }]);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn(), completionAssistantSearch, listCompletionObjects }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oceanBaseOracleConnection()];
+    store.connectedIds.add("oceanbase-oracle-1");
+    expect((await store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "P", 20, "APP")).map((object) => object.name)).toEqual(["P"]);
+    expect(await store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "ZZ", 20, "APP")).toEqual([]);
+    expect(listCompletionObjects).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves OceanBase package overload identities and isolates quoted package caches", async () => {
+    const completionAssistantSearch = vi.fn(async (request: { parent_name: string; parent_schema: string }) => ({
+      candidates: [1, 2].map((id) => ({ name: "RUN", kind: "procedure", schema: request.parent_schema, parent_schema: request.parent_schema, parent_name: request.parent_name, routine_id: `${request.parent_name}:${id}`, signature: id === 1 ? "" : null })),
+      incomplete: false,
+      fallback_used: false,
+    }));
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn(), completionAssistantSearch }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oceanBaseOracleConnection()];
+    store.connectedIds.add("oceanbase-oracle-1");
+    const upper = await store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "R", 20, "APP", "PKG");
+    const mixed = await store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "R", 20, "APP", "Pkg");
+    expect(upper.map((object) => [object.routineId, object.signature])).toEqual([
+      ["PKG:1", ""],
+      ["PKG:2", undefined],
+    ]);
+    expect(mixed.map((object) => object.routineId)).toEqual(["Pkg:1", "Pkg:2"]);
+    expect(completionAssistantSearch).toHaveBeenCalledTimes(2);
+    expect(await store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "R", 20, "APP", "PKG")).toEqual(upper);
+    expect(completionAssistantSearch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not turn an OceanBase package query failure into standalone routines", async () => {
+    const completionAssistantSearch = vi.fn().mockRejectedValue(new Error("package dictionary permission denied"));
+    const listCompletionObjects = vi.fn();
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn(), completionAssistantSearch, listCompletionObjects }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oceanBaseOracleConnection()];
+    store.connectedIds.add("oceanbase-oracle-1");
+    await expect(store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "R", 20, "APP", "PKG")).rejects.toThrow("package dictionary permission denied");
+    expect(listCompletionObjects).not.toHaveBeenCalled();
+  });
+
+  it("does not restore invalidated OceanBase routine results or their local index", async () => {
+    const stale = deferred<{ candidates: Array<{ name: string; kind: string; schema: string }>; incomplete: boolean; fallback_used: boolean }>();
+    const completionAssistantSearch = vi
+      .fn()
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue({ candidates: [{ name: "P_NEW", kind: "procedure", schema: "APP" }], incomplete: false, fallback_used: false });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn(), completionAssistantSearch }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oceanBaseOracleConnection()];
+    store.connectedIds.add("oceanbase-oracle-1");
+    const pending = store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "P", 20, "APP");
+    await vi.waitFor(() => expect(completionAssistantSearch).toHaveBeenCalledTimes(1));
+    store.invalidateCompletionTableCache("oceanbase-oracle-1", "OBORCL", "P_OLD", "APP");
+    await store.listCompletionObjects("oceanbase-oracle-1", "OBORCL", "P", 20, "APP");
+    stale.resolve({ candidates: [{ name: "P_OLD", kind: "procedure", schema: "APP" }], incomplete: false, fallback_used: false });
+    expect((await pending).map((object) => object.name)).toEqual(["P_NEW"]);
+    expect(store.lookupLocalCompletionObjects("oceanbase-oracle-1", "OBORCL", "P", 20, "APP").map((object) => object.name)).toEqual(["P_NEW"]);
+  });
+
   it("maps Oracle package members without scanning every schema", async () => {
     const completionAssistantSearch = vi.fn().mockResolvedValue({
       candidates: [{ name: "CALCULATE_BONUS", kind: "function", schema: "HR", parent_schema: "HR", parent_name: "PAYROLL", data_type: "FUNCTION" }],
@@ -1773,9 +1952,9 @@ describe("connectionStore completion assistant", () => {
   });
 
   it.each([
-    ["empty", vi.fn().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false })],
-    ["permission error", vi.fn().mockRejectedValue(new Error("permission denied for sequence"))],
-  ])("returns an empty sequence fallback for %s metadata", async (_caseName, completionAssistantSearch) => {
+    ["empty", vi.fn().mockResolvedValue({ candidates: [], incomplete: false, fallback_used: false }), false],
+    ["permission error", vi.fn().mockRejectedValue(new Error("permission denied for sequence")), true],
+  ])("returns an empty sequence fallback for %s metadata", async (_caseName, completionAssistantSearch, expectMetadataCall) => {
     const listCompletionObjects = vi.fn().mockResolvedValue([{ name: "not_a_sequence", object_type: "FUNCTION" }]);
 
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
@@ -1783,6 +1962,7 @@ describe("connectionStore completion assistant", () => {
       checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
       completionAssistantSearch,
       listCompletionObjects,
+      listSchemas: vi.fn().mockResolvedValue(["public"]),
     }));
 
     const { useConnectionStore } = await import("@/stores/connectionStore");
@@ -1791,7 +1971,11 @@ describe("connectionStore completion assistant", () => {
     store.connectedIds.add("pg-1");
 
     await expect(store.listCompletionObjects("pg-1", "app", "missing", 20, undefined, undefined, false, undefined, ["sequence"])).resolves.toEqual([]);
-    expect(listCompletionObjects).not.toHaveBeenCalled();
+    // The sequence-only error fallback loads schema-level objects (filtered to
+    // sequences), so the metadata call goes through on permission errors; the
+    // empty-metadata case returns [] without touching the metadata API.
+    if (expectMetadataCall) expect(listCompletionObjects).toHaveBeenCalled();
+    else expect(listCompletionObjects).not.toHaveBeenCalled();
   });
 
   it("searches the server-reported SQL Server default schema without treating the username as a schema", async () => {
@@ -1978,12 +2162,90 @@ describe("connectionStore completion assistant", () => {
     const internal = await store.listCompletionTables("doris-1", "sales", "orders", 20);
     const external = await store.listCompletionTables("doris-1", "sales", "orders", 20, undefined, false, undefined, "hive_catalog");
 
-    expect(listTables).toHaveBeenNthCalledWith(1, "doris-1", "sales", "sales", "orders", 20);
-    expect(listTables).toHaveBeenNthCalledWith(2, "doris-1", "sales", "", "orders", 20, undefined, undefined, "hive_catalog");
+    expect(listTables).toHaveBeenNthCalledWith(1, "doris-1", "sales", "sales", undefined, undefined);
+    expect(listTables).toHaveBeenNthCalledWith(2, "doris-1", "sales", "", undefined, undefined, undefined, undefined, "hive_catalog");
     expect(internal).toEqual([{ name: "internal_orders", catalog: undefined, type: "table" }]);
     expect(external).toEqual([{ name: "external_orders", catalog: "hive_catalog", type: "table" }]);
     expect(store.lookupLocalCompletionTables("doris-1", "sales", "", 20)).toEqual(internal);
     expect(store.lookupLocalCompletionTables("doris-1", "sales", "", 20, undefined, "hive_catalog")).toEqual(external);
+  });
+
+  it.each([{ db_type: "mysql" }, { db_type: "mysql", driver_profile: "tidb" }, { db_type: "sqlite" }] as const)("recovers leading-prefix table names from a saturated metadata lookup (%j)", async (profile) => {
+    const looseMatches = Array.from({ length: 200 }, (_, index) => ({ name: `aa_dense_${index}`, table_type: "BASE TABLE", comment: null }));
+    const listTables = vi.fn().mockResolvedValueOnce(looseMatches).mockResolvedValueOnce(looseMatches.slice(0, 1));
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [{ name: "dense_policy", kind: "view", schema: "app", comment: "Live policy" }],
+      incomplete: false,
+      fallback_used: false,
+    });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, completionAssistantSearch }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), ...profile };
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    const tables = await store.listCompletionTables(config.id, "app", "dense", 200);
+    expect(tables).toHaveLength(200);
+    expect(tables[0]).toEqual(expect.objectContaining({ name: "dense_policy", type: "view", detail: expect.stringContaining("Live policy") }));
+    expect(tables.map((table) => table.name)).toContain("aa_dense_0");
+    expect(completionAssistantSearch).toHaveBeenCalledWith(expect.objectContaining({ object_kinds: ["table", "view"], mask: "dense", match_mode: "prefix", max_results: 200 }));
+    const refreshed = await store.refreshCompletionTables(config.id, "app", "dense", 200);
+    expect(refreshed[0]?.name).toBe("dense_policy");
+    expect(refreshed).toHaveLength(200);
+    await store.listCompletionTables(config.id, "app", "aa_dense_0", 200);
+    expect(completionAssistantSearch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps broad table matches when the supplemental prefix request fails", async () => {
+    const table = { name: "archived_policy", table_type: "BASE TABLE", comment: null };
+    const listTables = vi.fn().mockResolvedValue([table]);
+    const completionAssistantSearch = vi.fn().mockRejectedValue(new Error("prefix metadata unavailable"));
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, completionAssistantSearch }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = mysqlConnection();
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+
+    await expect(store.listCompletionTables(config.id, "app", "policy", 1)).resolves.toEqual([expect.objectContaining({ name: table.name })]);
+    expect(completionAssistantSearch).toHaveBeenCalledOnce();
+  });
+
+  it("shares a full Doris table and view list across prefixes, including misses", async () => {
+    const objects = [
+      ...Array.from({ length: 1963 }, (_, i) => ({ name: `base_${i}`, table_type: "BASE TABLE", comment: null })),
+      ...Array.from({ length: 58 }, (_, i) => ({ name: `report_${i}`, table_type: "VIEW", comment: null })),
+      { name: "report_zebra", table_type: "VIEW", comment: "Year-end warehouse" },
+    ];
+    const listTables = vi.fn(async (_id: string, _database: string, _schema: string, filter?: string, limit?: number) => objects.filter((table) => !filter || table.name.includes(filter)).slice(0, limit ?? objects.length));
+    const getColumns = vi.fn();
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({ checkConnectionHealth: vi.fn().mockResolvedValue(undefined), listTables, getColumns }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [dorisConnection()];
+    store.connectedIds.add("doris-1");
+
+    const [prefetch, typed] = await Promise.all([store.listCompletionTables("doris-1", "sales", "", 500), store.listCompletionTables("doris-1", "sales", "report_z", 20)]);
+    expect(prefetch).toHaveLength(500);
+    expect(prefetch.some((table) => table.name === "report_zebra")).toBe(false);
+    expect(typed).toEqual([expect.objectContaining({ name: "report_zebra", type: "view" })]);
+    expect(store.lookupLocalCompletionTables("doris-1", "sales", "warehouse", 20)).toEqual(typed);
+    expect(await store.refreshCompletionTables("doris-1", "sales", "no_matches", 20)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(1);
+    expect(getColumns).not.toHaveBeenCalled();
+
+    listTables.mockResolvedValueOnce([{ name: "report_new", table_type: "VIEW", comment: null }]);
+    store.invalidateCompletionCache("doris-1", "sales");
+    expect(await store.listCompletionTables("doris-1", "sales", "report", 20)).toEqual([expect.objectContaining({ name: "report_new", type: "view" })]);
+    expect(store.lookupLocalCompletionTables("doris-1", "sales", "report_z", 20)).toEqual([]);
+    expect(listTables).toHaveBeenCalledTimes(2);
   });
 
   it("passes Doris catalog to column metadata and isolates same-name table caches", async () => {
@@ -2093,5 +2355,131 @@ describe("connectionStore completion assistant", () => {
     await store.listCompletionSchemas("pg-1", "db_0");
 
     expect(listSchemas).toHaveBeenCalledTimes(52);
+  });
+
+  it("searches local completion tables and column prefixes by comment (#12033)", async () => {
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [
+        { name: "t_user", kind: "table", schema: "public", comment: "用户基础信息表" },
+        { name: "t_order", kind: "table", schema: "public", comment: "订单表" },
+      ],
+      incomplete: false,
+      fallback_used: false,
+    });
+
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      completionAssistantSearch,
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [postgresConnection()];
+    store.connectedIds.add("pg-1");
+
+    await store.listCompletionTables("pg-1", "app", "", 20, "public");
+
+    // Match by Chinese comment
+    const matchedByComment = store.lookupLocalCompletionTables("pg-1", "app", "用户", 20, "public");
+    expect(matchedByComment.map((t) => t.name)).toEqual(["t_user"]);
+
+    // Match by comment pinyin initials
+    const matchedByPinyin = store.lookupLocalCompletionTables("pg-1", "app", "ddb", 20, "public");
+    expect(matchedByPinyin.map((t) => t.name)).toEqual(["t_order"]);
+  });
+
+  it("loads an Oracle simple-tree table for locate regardless of schema identifier case (#15212)", async () => {
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      listTables: vi.fn().mockResolvedValue([{ name: "EMP", table_type: "TABLE", comment: null }]),
+      listTablesByPage: vi.fn(),
+    }));
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const settings = useSettingsStore();
+    settings.editorSettings.sidebarObjectDisplay = "simple";
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [oracleConnection()];
+    store.connectedIds.add("oracle-1");
+    store.treeNodes = [
+      {
+        id: "oracle-1",
+        label: "Oracle",
+        type: "connection",
+        connectionId: "oracle-1",
+        children: [{ id: "oracle-1:HR:HR", label: "HR", type: "schema", connectionId: "oracle-1", database: "HR", schema: "HR", children: [] }],
+      },
+    ];
+
+    const loaded = await store.loadTableForLocate({ connectionId: "oracle-1", database: "hr", schema: "hr", tableName: "EMP" });
+    expect(loaded).toBe(true);
+    expect(store.treeNodes[0]?.children?.[0]?.children?.map((child) => child.label)).toContain("EMP");
+  });
+
+  it("uses currentSchema for Dameng non-global table assistant searches (#15630)", async () => {
+    const completionAssistantSearch = vi.fn().mockResolvedValue({
+      candidates: [{ name: "SYS_USER", kind: "table", schema: "YJ1235" }],
+      incomplete: false,
+      fallback_used: false,
+    });
+
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      completionAssistantSearch,
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [damengConnection()];
+    store.connectedIds.add("dameng-1");
+
+    const tables = await store.listCompletionTables("dameng-1", "", "", 500, undefined, false, "YJ1235");
+
+    expect(completionAssistantSearch).toHaveBeenCalledWith(expect.objectContaining({ schema: "YJ1235", parent_schema: "YJ1235", global_search: false }));
+    expect(tables).toEqual([{ name: "SYS_USER", schema: "YJ1235", type: "table" }]);
+  });
+
+  it("forwards identifier quoting as case_sensitive and avoids caching empty column results (#15630)", async () => {
+    const completionAssistantSearch = vi
+      .fn()
+      .mockResolvedValueOnce({ candidates: [], incomplete: false, fallback_used: false })
+      .mockResolvedValueOnce({
+        candidates: [{ name: "id", kind: "column", schema: "YJ1235", parent_schema: "YJ1235", parent_name: "SYS_USER", data_type: "VARCHAR(36 CHAR)" }],
+        incomplete: false,
+        fallback_used: false,
+      })
+      .mockResolvedValueOnce({
+        candidates: [{ name: "ExactId", kind: "column", schema: "YJ1235", parent_schema: "YJ1235", parent_name: "Sys_User", data_type: "BIGINT" }],
+        incomplete: false,
+        fallback_used: false,
+      });
+    const getColumns = vi.fn().mockResolvedValueOnce([]);
+
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      completionAssistantSearch,
+      getColumns,
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [damengConnection()];
+    store.connectedIds.add("dameng-1");
+
+    // Transient empty response must not poison the column cache.
+    await expect(store.listCompletionColumns("dameng-1", "", "sys_user", "YJ1235", { tableQuoted: false, schemaQuoted: false })).resolves.toEqual([]);
+    const retried = await store.listCompletionColumns("dameng-1", "", "sys_user", "YJ1235", { tableQuoted: false, schemaQuoted: false });
+    expect(retried).toEqual([expect.objectContaining({ name: "id", table: "SYS_USER", schema: "YJ1235" })]);
+
+    // Quoted identifiers set case_sensitive: true.
+    const quoted = await store.listCompletionColumns("dameng-1", "", "Sys_User", "YJ1235", { tableQuoted: true, schemaQuoted: false });
+    expect(quoted).toEqual([expect.objectContaining({ name: "ExactId", table: "Sys_User", schema: "YJ1235" })]);
+    expect(completionAssistantSearch).toHaveBeenNthCalledWith(1, expect.objectContaining({ parent_name: "SYS_USER", parent_schema: "YJ1235", case_sensitive: false }));
+    expect(completionAssistantSearch).toHaveBeenNthCalledWith(3, expect.objectContaining({ parent_name: "Sys_User", parent_schema: "YJ1235", case_sensitive: true }));
   });
 });

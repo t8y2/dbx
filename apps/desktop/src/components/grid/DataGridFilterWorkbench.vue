@@ -4,6 +4,8 @@ import { Copy, Plus, RotateCcw, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import DataGridFilterBuilder from "@/components/grid/DataGridFilterBuilder.vue";
+import DataGridLocalFilterSummary from "@/components/grid/DataGridLocalFilterSummary.vue";
+import type { DataGridLocalFilterSummaryItem } from "@/components/grid/DataGridLocalFilterSummary.vue";
 import type { DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
 import type { DataGridContextFilterMode } from "@/lib/dataGrid/dataGridSql";
 import type { DataGridDistinctValueSource, DataGridDistinctValueSuggestionState, DataGridDistinctValueSuggestionTarget } from "@/lib/dataGrid/dataGridDistinctValueSuggestions";
@@ -14,10 +16,14 @@ const props = defineProps<{
   rules: DataGridStructuredFilterRule[];
   columns: string[];
   filteredColumns: string[];
+  commentByColumn?: ReadonlyMap<string, string>;
   modeOptions: Array<{ value: DataGridContextFilterMode; labelKey: string }>;
   columnSearch: string;
   applyOnlyBusy?: boolean;
   disabled?: boolean;
+  hasLocalColumnFilters?: boolean;
+  localFilterCount?: number;
+  localFilterSummaries?: DataGridLocalFilterSummaryItem[];
   valueSuggestions?: DataGridDistinctValueSuggestionState;
 }>();
 
@@ -29,6 +35,7 @@ const emit = defineEmits<{
   apply: [];
   reset: [];
   clear: [];
+  clearLocalFilter: [columnIndex?: number];
   copySql: [];
   removeRule: [id: string];
   moveRule: [id: string, targetIndex: number];
@@ -41,10 +48,18 @@ const emit = defineEmits<{
   toggleValueSuggestion: [option: DataGridLocalFilterOption];
   toggleAllValueSuggestions: [];
   applyValueSuggestions: [];
+  customModeOrder: [];
 }>();
 
 const { t } = useI18n();
 const rulesScrollerRef = ref<HTMLElement>();
+const filterBuilderRef = ref<InstanceType<typeof DataGridFilterBuilder>>();
+
+function focusRuleValue(ruleId: string) {
+  filterBuilderRef.value?.focusFilterRuleValue(ruleId);
+}
+
+defineExpose({ focusRuleValue });
 const previewText = computed(() => props.sqlPreview || t("grid.filterSqlPreviewEmpty"));
 
 onMounted(() => emit("ensureRule"));
@@ -64,14 +79,18 @@ watch(
 
 <template>
   <section data-grid-filter-workbench class="shrink-0 border-b bg-muted/10 text-foreground">
+    <slot name="filter-group-controls" />
     <div ref="rulesScrollerRef" data-filter-rules-scroll class="filter-rules-scroll min-h-11 overflow-auto px-3 py-2">
+      <DataGridLocalFilterSummary v-if="hasLocalColumnFilters" class="mb-1.5" :count="localFilterCount ?? 0" :summaries="localFilterSummaries ?? []" @clear-all="emit('clearLocalFilter')" @clear-column="(columnIndex) => emit('clearLocalFilter', columnIndex)" />
       <DataGridFilterBuilder
+        ref="filterBuilderRef"
         class="min-w-[560px]"
         :rules="rules"
         :show-apply-only="true"
         :apply-only-busy="applyOnlyBusy"
         :columns="columns"
         :filtered-columns="filteredColumns"
+        :comment-by-column="commentByColumn"
         :mode-options="modeOptions"
         :column-search="columnSearch"
         :disabled="disabled"
@@ -96,6 +115,7 @@ watch(
         @toggle-value-suggestion="emit('toggleValueSuggestion', $event)"
         @toggle-all-value-suggestions="emit('toggleAllValueSuggestions')"
         @apply-value-suggestions="emit('applyValueSuggestions')"
+        @custom-mode-order="emit('customModeOrder')"
       />
     </div>
 

@@ -210,6 +210,11 @@ const DATABASE_METHODS = [
   { label: "serverStatus", detail: "Show server status", apply: "serverStatus()" },
   { label: "createUser", detail: "Create a database user", apply: 'createUser({ user: "${name}", pwd: "${password}", roles: [] })' },
   { label: "createCollection", detail: "Create a collection", apply: 'createCollection("${name}")' },
+  { label: "createView", detail: "Create a view over a collection", apply: 'createView("${name}", "${source}", [\n  { $match: {} }\n])' },
+  { label: "getUsers", detail: "List the users of this database", apply: "getUsers()" },
+  { label: "getUser", detail: "Show one user of this database", apply: 'getUser("${name}")' },
+  { label: "getRoles", detail: "List the roles of this database", apply: "getRoles()" },
+  { label: "getRole", detail: "Show one role of this database", apply: 'getRole("${name}")' },
   { label: "dropDatabase", detail: "Drop the current database", apply: "dropDatabase()" },
 ] as const;
 
@@ -288,6 +293,7 @@ const METHOD_ARG_ROLES: Record<string, readonly MongoArgRole[]> = {
   dropIndexes: ["indexName"],
   // Database-level helpers whose argument is a document.
   createCollection: ["name", "options"],
+  createView: ["name", "name", "pipeline", "options"],
   runCommand: ["options"],
   createUser: ["options"],
 };
@@ -493,6 +499,14 @@ export function buildMongoCompletionItemsFromContext(context: MongoCompletionCon
       break;
     case "root":
       items = rootItems(prefix);
+      if (prefix === "db") {
+        const names = collectionNameItems("", collections).map((item) => ({
+          ...item,
+          filterText: `db.${item.label}`,
+          apply: `db.${item.apply}`,
+        }));
+        items = [...names, ...items];
+      }
       break;
     case "database":
       items = databaseItems(prefix, input.databases ?? []);
@@ -618,8 +632,8 @@ export function mongoCompletionNeedsFields(mode: MongoCompletionMode): boolean {
 }
 
 /** Modes whose items are built from the database's collection names. */
-export function mongoCompletionNeedsCollections(mode: MongoCompletionMode): boolean {
-  return mode === "collection" || mode === "collectionOrMethod" || mode === "collectionRef";
+export function mongoCompletionNeedsCollections({ mode, prefix }: MongoCompletionContext): boolean {
+  return (mode === "root" && prefix === "db") || mode === "collection" || mode === "collectionOrMethod" || mode === "collectionRef";
 }
 
 /** Modes whose items are built from the target collection's indexes. */
@@ -781,6 +795,8 @@ export function shouldAutoOpenMongoDocumentQueryCompletion(text: string, cursor:
  * of the identifier and are safe to keep.
  */
 export function getMongoCompletionResultValidFor(context?: MongoCompletionContext): RegExp {
+  // Bare db adds live collection names. Refetch when typing or deleting across that boundary.
+  if (context?.mode === "root") return context.prefix === "db" ? /^db$/ : /^(?!db$)["']?[\w_$-]*$/;
   if (!context || !DOT_SCOPED_MODES.has(context.mode)) {
     if (context?.mode === "value") return /(?:new\s+)?["']?[\w_$.-]*$/;
     return /["']?[\w_$.-]*$/;
@@ -1167,7 +1183,7 @@ function classifyCursorInCall(method: string, scan: MongoCallScan): MongoCursorC
       }
       return scan.stack.length === 0 ? { mode: "indexName", method } : { mode: "none" };
     case "pipeline":
-      return classifyPipeline(scan);
+      return method === "createView" ? classifyPipeline(scan, findPipelineArrayIndex(scan.stack), "view") : classifyPipeline(scan);
     case "operations":
       return classifyBulkWriteOperations(scan);
     case "options":
@@ -1744,6 +1760,8 @@ function rootItems(prefix: string): MongoCompletionItem[] {
 const SHOW_SUBCOMMANDS = [
   { label: "dbs", detail: "List available databases", apply: "dbs", boost: 210 },
   { label: "databases", detail: "List available databases", apply: "databases", boost: 200 },
+  { label: "users", detail: "List the users of this database", apply: "users", boost: 190 },
+  { label: "roles", detail: "List the roles of this database", apply: "roles", boost: 180 },
 ] as const;
 
 function showSubcommandItems(prefix: string): MongoCompletionItem[] {
@@ -1769,16 +1787,13 @@ function collectionItems(prefix: string, collections: string[], siblingRoot = fa
 }
 
 function collectionNameItems(prefix: string, collections: string[], boost = 120): MongoCompletionItem[] {
-  return collections
-    .filter((collection) => matchesFuzzyPrefix(collection, prefix))
-    .slice(0, 100)
-    .map((collection) => ({
-      label: collection,
-      type: "table" as const,
-      detail: "collection",
-      apply: needsGetCollectionSyntax(collection) ? `getCollection("${escapeDoubleQuoted(collection)}")` : collection,
-      boost: startsWithPrefix(collection, prefix) ? boost : boost - 30,
-    }));
+  return firstMatchingNames(collections, prefix).map((collection) => ({
+    label: collection,
+    type: "table" as const,
+    detail: "collection",
+    apply: needsGetCollectionSyntax(collection) ? `getCollection("${escapeDoubleQuoted(collection)}")` : collection,
+    boost: startsWithPrefix(collection, prefix) ? boost : boost - 30,
+  }));
 }
 
 function collectionOrMethodItems(prefix: string, collections: string[]): MongoCompletionItem[] {
@@ -1804,32 +1819,26 @@ function collectionOrMethodItems(prefix: string, collections: string[]): MongoCo
  */
 function databaseItems(prefix: string, databases: string[]): MongoCompletionItem[] {
   const quoted = prefix.startsWith('"') || prefix.startsWith("'");
-  return databases
-    .filter((database) => matchesFuzzyPrefix(database, prefix))
-    .slice(0, 100)
-    .map((database) => ({
-      label: database,
-      type: "table" as const,
-      detail: "database",
-      apply: quoted ? quoteMongoString(database, prefix) : database,
-      boost: startsWithPrefix(database, prefix) ? 120 : 90,
-    }));
+  return firstMatchingNames(databases, prefix).map((database) => ({
+    label: database,
+    type: "table" as const,
+    detail: "database",
+    apply: quoted ? quoteMongoString(database, prefix) : database,
+    boost: startsWithPrefix(database, prefix) ? 120 : 90,
+  }));
 }
 
 function collectionRefItems(prefix: string, collections: string[]): MongoCompletionItem[] {
-  return collections
-    .filter((collection) => matchesFuzzyPrefix(collection, prefix))
-    .slice(0, 100)
-    .map((collection) => {
-      const apply = quoteMongoString(collection, prefix);
-      return {
-        label: collection,
-        type: "table" as const,
-        detail: "collection",
-        apply,
-        boost: startsWithPrefix(collection, prefix) ? 120 : 90,
-      };
-    });
+  return firstMatchingNames(collections, prefix).map((collection) => {
+    const apply = quoteMongoString(collection, prefix);
+    return {
+      label: collection,
+      type: "table" as const,
+      detail: "collection",
+      apply,
+      boost: startsWithPrefix(collection, prefix) ? 120 : 90,
+    };
+  });
 }
 
 function indexNameItems(prefix: string, indexes: Array<string | MongoCompletionIndex>, method?: string): MongoCompletionItem[] {
@@ -1839,16 +1848,13 @@ function indexNameItems(prefix: string, indexes: Array<string | MongoCompletionI
   const candidates = excludeProtected ? normalized.filter((idx) => idx.name !== "_id_") : normalized;
 
   return dedupeAndSort(
-    candidates
-      .filter((idx) => matchesFuzzyPrefix(idx.name, normalizedPrefix))
-      .slice(0, 100)
-      .map((idx) => ({
-        label: idx.name,
-        type: "keyword" as const,
-        detail: idx.keyPattern || undefined,
-        apply: quoteMongoString(idx.name, prefix),
-        boost: startsWithPrefix(idx.name, normalizedPrefix) ? 120 : 90,
-      })),
+    firstMatchingNames(candidates, normalizedPrefix).map((idx) => ({
+      label: idx.name,
+      type: "keyword" as const,
+      detail: idx.keyPattern || undefined,
+      apply: quoteMongoString(idx.name, prefix),
+      boost: startsWithPrefix(idx.name, normalizedPrefix) ? 120 : 90,
+    })),
   );
 }
 
@@ -1887,48 +1893,39 @@ function cursorMethodItems(prefix: string, countable: boolean, find: boolean): M
 function fieldItems(prefix: string, fields: MongoCompletionField[]): MongoCompletionItem[] {
   const normalizedPrefix = normalizeMongoKeyPrefix(prefix);
   return dedupeAndSort(
-    fields
-      .filter((field) => matchesFuzzyPrefix(field.name, normalizedPrefix))
-      .slice(0, 100)
-      .map((field) => ({
-        label: field.name,
-        type: "column" as const,
-        detail: describeField(field, "observed field"),
-        apply: `${quoteMongoFieldName(field.name, prefix)}: `,
-        boost: startsWithPrefix(field.name, normalizedPrefix) ? 120 : 85,
-      })),
+    firstMatchingNames(fields, normalizedPrefix).map((field) => ({
+      label: field.name,
+      type: "column" as const,
+      detail: describeField(field, "observed field"),
+      apply: `${quoteMongoFieldName(field.name, prefix)}: `,
+      boost: startsWithPrefix(field.name, normalizedPrefix) ? 120 : 85,
+    })),
   );
 }
 
 function fieldPathItems(prefix: string, fields: MongoCompletionField[]): MongoCompletionItem[] {
   const normalizedPrefix = normalizeMongoKeyPrefix(prefix);
   return dedupeAndSort(
-    fields
-      .filter((field) => matchesFuzzyPrefix(field.name, normalizedPrefix))
-      .slice(0, 100)
-      .map((field) => ({
-        label: field.name,
-        type: "column" as const,
-        detail: describeField(field, "observed field"),
-        apply: quoteMongoString(field.name, prefix),
-        boost: startsWithPrefix(field.name, normalizedPrefix) ? 120 : 85,
-      })),
+    firstMatchingNames(fields, normalizedPrefix).map((field) => ({
+      label: field.name,
+      type: "column" as const,
+      detail: describeField(field, "observed field"),
+      apply: quoteMongoString(field.name, prefix),
+      boost: startsWithPrefix(field.name, normalizedPrefix) ? 120 : 85,
+    })),
   );
 }
 
 function fieldRefItems(prefix: string, fields: MongoCompletionField[], baseBoost = 100): MongoCompletionItem[] {
   const normalizedPrefix = normalizeFieldRefPrefix(prefix);
   return dedupeAndSort(
-    fields
-      .filter((field) => matchesFuzzyPrefix(field.name, normalizedPrefix))
-      .slice(0, 100)
-      .map((field) => ({
-        label: `$${field.name}`,
-        type: "column" as const,
-        detail: describeField(field, "field reference"),
-        apply: quoteMongoString(`$${field.name}`, prefix),
-        boost: startsWithPrefix(field.name, normalizedPrefix) ? baseBoost + 20 : baseBoost - 15,
-      })),
+    firstMatchingNames(fields, normalizedPrefix).map((field) => ({
+      label: `$${field.name}`,
+      type: "column" as const,
+      detail: describeField(field, "field reference"),
+      apply: quoteMongoString(`$${field.name}`, prefix),
+      boost: startsWithPrefix(field.name, normalizedPrefix) ? baseBoost + 20 : baseBoost - 15,
+    })),
   );
 }
 
@@ -2134,7 +2131,7 @@ function matchSiblingCollectionPrefix(beforeCursor: string): boolean {
   return !!lastCodeMatch(new RegExp(String.raw`(?:^|[\s;(])${SIBLING_ROOT_PATTERN}\s*\.([A-Za-z_][\w$-]*(?:\.[\w$-]*)*)$`), beforeCursor);
 }
 
-const MONGO_COMMAND_LINE_START_PATTERN = /(?:use\b|show\s+(?:dbs|databases|collections)\b|db(?:\s*\.|\b))/iy;
+const MONGO_COMMAND_LINE_START_PATTERN = /(?:use\b|show\s+(?:dbs|databases|collections|users|roles)\b|db(?:\s*\.|\b))/iy;
 
 function isMongoCommandLineStart(text: string, index: number): boolean {
   MONGO_COMMAND_LINE_START_PATTERN.lastIndex = index;
@@ -2326,6 +2323,7 @@ function skipMongoStringOrComment(text: string, i: number, end: number): number 
  * document, which is several times the price of the native regex scans it is there to qualify.
  */
 let cachedLiteralText = "";
+let cachedMaskedText: string | undefined;
 let cachedLiteralRanges: Array<[number, number]> = [];
 
 function mongoLiteralRanges(text: string): Array<[number, number]> {
@@ -2341,6 +2339,7 @@ function mongoLiteralRanges(text: string): Array<[number, number]> {
       i++;
     }
   }
+  cachedMaskedText = undefined;
   cachedLiteralText = text;
   cachedLiteralRanges = ranges;
   return ranges;
@@ -2413,20 +2412,22 @@ function isAfterCallResultDot(beforeCursor: string): boolean {
 
 /** Blank out string/comment CONTENT (preserving length, so offsets stay valid) before pattern matching. */
 function maskMongoLiterals(text: string): string {
-  const chars = [...text];
-  let i = 0;
-  while (i < chars.length) {
-    const skipped = skipMongoStringOrComment(text, i, text.length);
-    if (skipped > i) {
-      for (let j = i; j < skipped; j++) {
-        if (chars[j] !== "\n") chars[j] = " ";
-      }
-      i = skipped;
-    } else {
-      i++;
-    }
+  const ranges = mongoLiteralRanges(text);
+  if (ranges.length === 0) return text;
+  if (cachedMaskedText !== undefined) return cachedMaskedText;
+
+  const parts: string[] = [];
+  let start = 0;
+  for (const [from, to] of ranges) {
+    parts.push(
+      text.slice(start, from),
+      text.slice(from, to).replace(/[^\n]+/g, (run) => " ".repeat(run.length)),
+    );
+    start = to;
   }
-  return chars.join("");
+  parts.push(text.slice(start));
+  cachedMaskedText = parts.join("");
+  return cachedMaskedText;
 }
 
 function findInnermostMongoCall(beforeCursor: string): { method: string; openParenIndex: number } | null {
@@ -2659,10 +2660,27 @@ function startsWithPrefix(value: string, prefix: string): boolean {
   return value.toLowerCase().startsWith(prefix.toLowerCase().replace(/\s+/g, " "));
 }
 
+function normalizedSearchPrefix(prefix: string): string {
+  return normalizeMongoKeyPrefix(prefix).toLowerCase().replace(/\s+/g, " ");
+}
+
+function firstMatchingNames<T extends string | { name: string }>(items: T[], prefix: string): T[] {
+  const search = normalizedSearchPrefix(prefix);
+  if (!search) return items.slice(0, 100);
+  const matches: T[] = [];
+  for (const item of items) {
+    const name = typeof item === "string" ? item : item.name;
+    if (name.toLowerCase().includes(search)) {
+      matches.push(item);
+      if (matches.length === 100) break;
+    }
+  }
+  return matches;
+}
+
 function matchesFuzzyPrefix(value: string, prefix: string): boolean {
-  const normalizedPrefix = normalizeMongoKeyPrefix(prefix).toLowerCase().replace(/\s+/g, " ");
-  if (!normalizedPrefix) return true;
-  return value.toLowerCase().includes(normalizedPrefix);
+  const search = normalizedSearchPrefix(prefix);
+  return !search || value.toLowerCase().includes(search);
 }
 
 function dedupeAndSort(items: MongoCompletionItem[]): MongoCompletionItem[] {

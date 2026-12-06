@@ -20,6 +20,8 @@ function mountMenu(layout: "full" | "grouped" = "full") {
   const state = reactive<QueryEditorContextMenuState>({ readOnly: false, hideExecutionControls: false, databaseType: "mysql", selectedSql: "", executableSql: "", previewContextSql: "", contextObjectTarget: null, shortcuts: { ...DEFAULT_SHORTCUT_SETTINGS }, expandSelectStar: undefined });
   const actions = {
     executeFromContextMenu: vi.fn(),
+    executeAllFromContextMenu: vi.fn(),
+    executeScriptFromContextPosition: vi.fn(),
     executeInNewResultTabFromContextMenu: vi.fn(),
     explainFromContextMenu: vi.fn(),
     requestPreviewChanges: vi.fn(),
@@ -40,12 +42,16 @@ function mountMenu(layout: "full" | "grouped" = "full") {
     openFindReplaceFromContextMenu: vi.fn(),
     deleteEmptyLines: vi.fn(),
     selectAllSqlFromContextMenu: vi.fn(),
+    copyCurrentStatementFromContextMenu: vi.fn(),
     emitContextObjectAction: vi.fn(),
     openCodeSnapshot: vi.fn(),
+    openClipboardCompare: vi.fn(),
     sendSelectionToAi: vi.fn(),
     toggleFoldFromContextMenu: vi.fn(),
     foldAllFromContextMenu: vi.fn(),
     unfoldAllFromContextMenu: vi.fn(),
+    undoFromContextMenu: vi.fn(),
+    redoFromContextMenu: vi.fn(),
   } satisfies QueryEditorContextMenuActions;
   const onClose = vi.fn();
   let synchronize = () => {};
@@ -93,6 +99,19 @@ function button(label: string) {
 }
 
 describe("QueryEditor extracted context menu", () => {
+  it("offers copying the statement at the cursor next to selecting it", async () => {
+    const { state, actions, open } = mountMenu("full");
+    state.selectedSql = "SELECT 1";
+    state.executableSql = "SELECT 1";
+    await open();
+    const select = button("editor.contextMenu.selectCurrentStatement");
+    expect(select).toBeDefined();
+    const copy = button("editor.contextMenu.copyCurrentStatement");
+    expect(copy).toBeDefined();
+    copy.click();
+    expect(actions.copyCurrentStatementFromContextMenu).toHaveBeenCalledExactlyOnceWith();
+  });
+
   it("keeps primary actions direct and groups clipboard, structure and result operations", async () => {
     const { state, actions, open } = mountMenu("grouped");
     state.selectedSql = "SELECT * FROM orders";
@@ -100,18 +119,49 @@ describe("QueryEditor extracted context menu", () => {
     state.contextObjectTarget = { type: "table", name: "orders", database: "demo" };
     await open();
     const labels = [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].map((entry) => entry.textContent!);
-    expect(labels.indexOf("sidebarMenu.groups.structure")).toBeLessThan(labels.indexOf("sidebarMenu.groups.execution"));
-    expect(labels.indexOf("sidebarMenu.groups.copy")).toBeLessThan(labels.indexOf("sidebarMenu.groups.execution"));
+    expect(labels).toContain("common.more");
+    expect(labels).not.toContain("sidebarMenu.groups.sqlEditor");
     expect(labels.some((label) => label.includes("editor.contextMenu.uppercaseSelection"))).toBe(true);
-    button("sidebarMenu.groups.sqlEditor").click();
+    button("common.more").click();
     await nextTick();
     button("editor.contextMenu.uppercaseSelection").click();
     expect(actions.convertSelectedSqlCase).toHaveBeenCalledExactlyOnceWith("upper");
     await open();
-    button("sidebarMenu.groups.structure").click();
+    button("common.more").click();
     await nextTick();
     button("contextMenu.editStructure").click();
     expect(actions.emitContextObjectAction).toHaveBeenCalledExactlyOnceWith("edit-table-structure");
+  });
+
+  it("places execute-script-from-here in More for the grouped SQL editor menu", async () => {
+    const { state, actions, open } = mountMenu("grouped");
+    state.showExecuteScriptFromHere = true;
+    state.canExecuteScriptFromHere = true;
+    await open();
+
+    expect([...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].some((entry) => entry.textContent?.includes("editor.contextMenu.executeScriptFromHere"))).toBe(false);
+    button("common.more").click();
+    await nextTick();
+    const menus = document.querySelectorAll<HTMLElement>("[data-dbx-context-menu]");
+    const submenu = menus[menus.length - 1]!;
+    const labels = [...submenu.querySelectorAll<HTMLButtonElement>("button")].map((entry) => entry.textContent ?? "");
+    expect(labels[labels.length - 2]).toBe("editor.contextMenu.executeScriptFromHere");
+    expect(labels[labels.length - 1]).toContain("toolbar.executeAllSql");
+    button("editor.contextMenu.executeScriptFromHere").click();
+    expect(actions.executeScriptFromContextPosition).toHaveBeenCalledExactlyOnceWith();
+  });
+
+  it("places execute-script-from-here above execute-all in the full SQL editor menu", async () => {
+    const { state, open } = mountMenu("full");
+    state.showExecuteScriptFromHere = true;
+    state.canExecuteScriptFromHere = true;
+    await open();
+
+    const labels = [...document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")].map((entry) => entry.textContent ?? "");
+    const executeScriptIndex = labels.findIndex((label) => label.includes("editor.contextMenu.executeScriptFromHere"));
+    const executeAllIndex = labels.findIndex((label) => label.includes("toolbar.executeAllSql"));
+    expect(executeScriptIndex).toBeGreaterThanOrEqual(0);
+    expect(executeAllIndex).toBe(executeScriptIndex + 1);
   });
 
   it("updates the open menu when switching layouts without clearing the accepted target", async () => {
@@ -133,7 +183,7 @@ describe("QueryEditor extracted context menu", () => {
     await nextTick();
     expect(onClose).not.toHaveBeenCalled();
     expect(button("sidebarMenu.useFull").getAttribute("aria-pressed")).toBe("false");
-    button("sidebarMenu.groups.structure").click();
+    button("common.more").click();
     await nextTick();
     expect(button("contextMenu.editStructure").disabled).toBe(false);
   });
@@ -147,9 +197,10 @@ describe("QueryEditor extracted context menu", () => {
     settings.editorSettings.sidebarMenuHiddenPrimaryActions["sql-editor"] = ["editor.contextMenu.uppercaseSelection"];
     await open();
     expect([...document.querySelectorAll("[data-dbx-context-menu] button")].some((entry) => entry.textContent === "editor.contextMenu.uppercaseSelection")).toBe(false);
-    button("sidebarMenu.groups.sqlEditor").click();
+    button("common.more").click();
     await nextTick();
-    expect(button("editor.contextMenu.uppercaseSelection").disabled).toBe(false);
+    // Opting out hides the action for good; it must not reappear in its group (#12791).
+    expect([...document.querySelectorAll("[data-dbx-context-menu] button")].some((entry) => entry.textContent === "editor.contextMenu.uppercaseSelection")).toBe(false);
   });
 
   it("promotes saved editor actions without changing the preferences of table menus", async () => {
@@ -166,7 +217,7 @@ describe("QueryEditor extracted context menu", () => {
   it("preserves disabled export guards when flattening the result submenu", async () => {
     const { open } = mountMenu("grouped");
     await open();
-    button("sidebarMenu.groups.execution").click();
+    button("common.more").click();
     await nextTick();
     expect(button("CSV").disabled).toBe(true);
   });
@@ -271,6 +322,40 @@ describe("QueryEditor extracted context menu", () => {
     await open();
     button(label).click();
     expect(actions[action]).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Compare with Clipboard only while the editor has content, even when read-only", async () => {
+    const { state, actions, open } = mountMenu();
+    state.readOnly = true;
+    await open();
+    expect(button("editor.contextMenu.compareWithClipboard").disabled).toBe(true);
+
+    await open(() => {
+      state.hasContent = true;
+    });
+    expect(button("editor.contextMenu.compareWithClipboard").disabled).toBe(false);
+    button("editor.contextMenu.compareWithClipboard").click();
+    expect(actions.openClipboardCompare).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["full", "grouped"] as const)("offers Undo and Redo only while there is something to step through (%s menu)", async (layout) => {
+    const { state, actions, open } = mountMenu(layout);
+    await open();
+    expect(button("settings.shortcutUndo").disabled).toBe(true);
+    expect(button("settings.shortcutRedo").disabled).toBe(true);
+
+    await open(() => {
+      state.canUndo = true;
+    });
+    expect(button("settings.shortcutRedo").disabled).toBe(true);
+    button("settings.shortcutUndo").click();
+    expect(actions.undoFromContextMenu).toHaveBeenCalledTimes(1);
+
+    await open(() => {
+      state.canRedo = true;
+    });
+    button("settings.shortcutRedo").click();
+    expect(actions.redoFromContextMenu).toHaveBeenCalledTimes(1);
   });
 
   it("enables explain plan only when executable SQL exists and explain is permitted", async () => {

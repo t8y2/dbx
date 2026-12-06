@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { getTableMetadataCapabilities, isStructureMetadataTabSupported } from "@/lib/table/tableMetadataCapabilities";
 
 describe("tableMetadataCapabilities", () => {
+  it.each(["oracle", "oceanbase-oracle", "dameng"] as const)("keeps legacy %s JDBC facets while hiding unsupported exact facets", (type) => {
+    const legacy = getTableMetadataCapabilities(type);
+    expect(getTableMetadataCapabilities(type, { connectionType: "jdbc" })).toEqual(legacy);
+    expect(getTableMetadataCapabilities(type, { connectionType: type, exactIdentity: true })).toEqual(legacy);
+    expect(getTableMetadataCapabilities(type, { connectionType: "jdbc", exactIdentity: true })).toEqual({ ...legacy, foreignKeys: false, constraints: false, triggers: false, partitions: false });
+  });
   it("exposes only collection indexes for MongoDB table information", () => {
     expect(getTableMetadataCapabilities("mongodb")).toEqual({
       columns: false,
@@ -42,15 +48,16 @@ describe("tableMetadataCapabilities", () => {
     expect(getTableMetadataCapabilities(undefined).constraints).toBe(false);
   });
 
-  it("exposes partitions only for dialects with declarative partitioning metadata", () => {
+  it("exposes partitions for dialects with declarative or GaussDB catalog metadata", () => {
     expect(getTableMetadataCapabilities("postgres").partitions).toBe(true);
     expect(getTableMetadataCapabilities("kingbase").partitions).toBe(true);
+    expect(getTableMetadataCapabilities("goldendb").partitions).toBe(true);
+    // GaussDB/openGauss are read from pg_partition by the driver.
+    expect(getTableMetadataCapabilities("opengauss").partitions).toBe(true);
+    expect(getTableMetadataCapabilities("gaussdb").partitions).toBe(true);
     expect(getTableMetadataCapabilities("mysql").partitions).toBe(false);
     expect(getTableMetadataCapabilities("oracle").partitions).toBe(false);
-    // openGauss-based engines use a different partition catalog and stay off.
-    expect(getTableMetadataCapabilities("opengauss").partitions).toBe(false);
     expect(getTableMetadataCapabilities("vastbase").partitions).toBe(false);
-    expect(getTableMetadataCapabilities("gaussdb").partitions).toBe(false);
     expect(getTableMetadataCapabilities(undefined).partitions).toBe(false);
   });
 

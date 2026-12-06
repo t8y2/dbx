@@ -53,7 +53,9 @@ Set **Notes file** in the connection's **Advanced** settings (stored as `docs_no
 
 Keys are `schema.table` and `schema.table.column`, folded to match how the engine treats identifier case. Writes are atomic — the file is written beside its target and renamed — so an interrupted save cannot leave a half-written file where your prose used to be.
 
-<Callout type="warn">A missing notes file is fine and starts empty. A malformed one is a hard error, deliberately: proceeding would render apparently-complete documentation while silently discarding writing.</Callout>
+The AI assistant reads the same notes file when it builds its schema context. A table or column note becomes that object's description and takes precedence over the database comment, so business meanings written here reach the model without issuing `COMMENT ON`.
+
+<Callout type="warn">A missing notes file is fine and starts empty. A malformed one is a hard error in the documentation viewer, deliberately: proceeding would render apparently-complete documentation while silently discarding writing. The AI assistant stays usable instead: it falls back to database comments and tells the model that local notes are unavailable.</Callout>
 
 ## Warnings
 
@@ -83,6 +85,20 @@ Commit the result and let CI fail on unreviewed schema drift:
 - run: dbx dbml prod --notes docs/dbx-docs.json --out docs/schema.dbml
 - run: git diff --exit-code docs/schema.dbml
 ```
+
+## HTML Export
+
+**Export HTML** in the documentation viewer writes the current snapshot to one self-contained `.html` file: the styles and viewer script are embedded, so it opens in a browser without DBX or a database connection. The file is written in the app language when that language is supported, and in English otherwise.
+
+The CLI produces the same file headlessly:
+
+```bash
+dbx docs <connection> [--out path] [--notes path] [--lang code] [--schema name] [--database name] [--tables a,b]
+```
+
+Without `--out` the HTML goes to stdout. `--lang` defaults to `en`; the supported values are `en`, `es`, `it`, `ja`, `ko`, `pt-BR`, `zh-CN`, and `zh-TW`. Notes are merged only when `--notes` names a file, and snapshot warnings are printed to stderr.
+
+An exported file is a point-in-time copy: re-export after changing the schema or notes.
 
 ## Support and Boundaries
 

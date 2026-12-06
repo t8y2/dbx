@@ -1,5 +1,6 @@
 use crate::ai::{
-    AiApiStyle, AiCapabilitySource, AiConfig, AiEffortCapability, AiEffortOption, AiEffortSelection, AiProvider,
+    supports_openai_compatible_effort_levels, AiApiStyle, AiCapabilitySource, AiConfig, AiEffortCapability,
+    AiEffortOption, AiEffortSelection, AiProvider,
 };
 use serde_json::{json, Map, Value};
 
@@ -79,6 +80,13 @@ pub fn static_effort_capability(config: &AiConfig, model_id: &str) -> Option<AiE
         AiProvider::Kimi => kimi_capability(&model, source),
         AiProvider::Qwen => qwen_capability(&model, source),
         AiProvider::Zhipu | AiProvider::Ollama => ollama_capability(&model, source),
+        AiProvider::MiniMax if model == "minimax-m3.1-flash" => {
+            let mut capability = enum_capability(&["low", "medium", "high", "xhigh", "max"], source);
+            if let AiEffortCapability::Enum { default, .. } = &mut capability {
+                *default = AiEffortSelection::Enum("max".to_string());
+            }
+            Some(capability)
+        }
         AiProvider::MiniMax if matches_family(&model, "minimax-m3") => Some(boolean_capability(source)),
         AiProvider::MiniMax => None,
         AiProvider::AnthropicCompatible | AiProvider::OpenaiCompatible | AiProvider::Custom => {
@@ -147,7 +155,10 @@ fn gemini_capability(model: &str, source: AiCapabilitySource) -> Option<AiEffort
 }
 
 fn deepseek_capability(model: &str, source: AiCapabilitySource) -> Option<AiEffortCapability> {
-    if matches_family(model, "deepseek-v4-flash") || matches_family(model, "deepseek-v4-pro") {
+    if matches_family(model, "deepseek-flash")
+        || matches_family(model, "deepseek-v4-flash")
+        || matches_family(model, "deepseek-v4-pro")
+    {
         let mut capability = enum_capability(&["high", "max"], source);
         if let AiEffortCapability::Enum { options, default, .. } = &mut capability {
             options.insert(0, option("off", "Off", AiEffortSelection::Disabled));
@@ -261,9 +272,13 @@ pub fn validate_runtime_effort(config: &AiConfig) -> Result<(), String> {
         AiEffortCapability::Boolean { .. } => {
             matches!(selection, AiEffortSelection::Boolean(_) | AiEffortSelection::Disabled)
         }
-        AiEffortCapability::FreeText { .. } => {
-            matches!(selection, AiEffortSelection::Text(value) if valid_custom_effort(value))
-        }
+        AiEffortCapability::FreeText { .. } => match selection {
+            AiEffortSelection::Text(value) => valid_custom_effort(value),
+            AiEffortSelection::Enum(value) => {
+                supports_openai_compatible_effort_levels(config) && valid_custom_effort(value)
+            }
+            _ => false,
+        },
         AiEffortCapability::Unsupported => false,
     };
 
@@ -288,7 +303,7 @@ pub fn apply_runtime_effort(body: &mut Value, config: &AiConfig) {
         AiProvider::Kimi => apply_kimi_effort(object, &config.model, selection),
         AiProvider::Qwen => apply_qwen_effort(object, selection),
         AiProvider::Zhipu | AiProvider::Ollama => apply_openai_effort(object, &config.api_style, selection),
-        AiProvider::MiniMax => apply_minimax_effort(object, selection),
+        AiProvider::MiniMax => apply_minimax_effort(object, &config.model, selection),
         AiProvider::Openai | AiProvider::OpenaiCompatible => apply_openai_effort(object, &config.api_style, selection),
         AiProvider::Custom => {
             if config.api_style == AiApiStyle::AnthropicMessages {
@@ -343,7 +358,13 @@ fn apply_kimi_effort(object: &mut Map<String, Value>, model_id: &str, selection:
     }
 }
 
-fn apply_minimax_effort(object: &mut Map<String, Value>, selection: &AiEffortSelection) {
+fn apply_minimax_effort(object: &mut Map<String, Value>, model_id: &str, selection: &AiEffortSelection) {
+    if normalized_model_id(model_id) == "minimax-m3.1-flash" {
+        if let AiEffortSelection::Enum(value) = selection {
+            object.insert("reasoning_effort".to_string(), Value::String(value.clone()));
+        }
+        return;
+    }
     let thinking_type = match selection {
         AiEffortSelection::Disabled | AiEffortSelection::Boolean(false) => "disabled",
         AiEffortSelection::Boolean(true) => "adaptive",
@@ -417,7 +438,7 @@ fn apply_qwen_effort(object: &mut Map<String, Value>, selection: &AiEffortSelect
     }
 }
 
-fn valid_custom_effort(value: &str) -> bool {
+pub(crate) fn valid_custom_effort(value: &str) -> bool {
     let value = value.trim();
     !value.is_empty() && value.chars().count() <= 64 && !value.chars().any(char::is_control)
 }
@@ -482,6 +503,7 @@ mod tests {
             pi_agent_cli_env: Default::default(),
             opencode_cli_path: None,
             opencode_cli_env: Default::default(),
+            opencode_cli_version: None,
             cursor_cli_path: None,
             cursor_cli_env: Default::default(),
             grok_cli_path: None,
@@ -510,6 +532,33 @@ mod tests {
                 panic!("expected free-text capability");
             };
             assert_eq!(placeholder, None);
+        }
+    }
+
+    #[test]
+    fn minimax_flash_exposes_only_supported_efforts() {
+        let mut config = config(AiProvider::MiniMax, "MiniMax-M3.1-Flash");
+        let AiEffortCapability::Enum { options, default, .. } =
+            static_effort_capability(&config, &config.model).unwrap()
+        else {
+            panic!("expected Flash effort levels");
+        };
+        assert_eq!(
+            options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(),
+            ["low", "medium", "high", "xhigh", "max"]
+        );
+        assert_eq!(default, AiEffortSelection::Enum("max".to_string()));
+        for option in options {
+            config.runtime_effort = Some(option.selection);
+            assert!(validate_runtime_effort(&config).is_ok());
+        }
+        for invalid in [
+            AiEffortSelection::Disabled,
+            AiEffortSelection::Boolean(false),
+            AiEffortSelection::Enum("none".to_string()),
+        ] {
+            config.runtime_effort = Some(invalid);
+            assert!(validate_runtime_effort(&config).is_err());
         }
     }
 
@@ -669,6 +718,18 @@ mod tests {
     }
 
     #[test]
+    fn deepseek_flash_alias_has_thinking_capability() {
+        let config = config(AiProvider::Deepseek, "deepseek-flash");
+        let capability = static_effort_capability(&config, "deepseek-flash").unwrap();
+        let AiEffortCapability::Enum { options, default, .. } = capability else {
+            panic!("expected enum capability");
+        };
+        assert_eq!(options[0].selection, AiEffortSelection::Disabled);
+        assert_eq!(default, AiEffortSelection::Disabled);
+        assert!(options.iter().any(|option| option.selection == AiEffortSelection::Enum("max".to_string())));
+    }
+
+    #[test]
     fn qwen_boolean_effort_maps_to_enable_thinking() {
         let mut config = config(AiProvider::Qwen, "qwen3");
         config.runtime_effort = Some(AiEffortSelection::Boolean(true));
@@ -790,5 +851,18 @@ mod tests {
 
         config.runtime_effort = Some(AiEffortSelection::Text("invalid\nvalue".to_string()));
         assert!(validate_runtime_effort(&config).is_err());
+    }
+
+    #[test]
+    fn validate_runtime_effort_accepts_enum_for_openai_compatible_gateways() {
+        let mut cfg = config(AiProvider::OpenaiCompatible, "custom-model");
+        cfg.api_style = AiApiStyle::Completions;
+        cfg.runtime_effort = Some(AiEffortSelection::Enum("high".to_string()));
+        assert!(validate_runtime_effort(&cfg).is_ok());
+
+        let mut anthropic_cfg = config(AiProvider::Custom, "custom-model");
+        anthropic_cfg.api_style = AiApiStyle::AnthropicMessages;
+        anthropic_cfg.runtime_effort = Some(AiEffortSelection::Enum("high".to_string()));
+        assert!(validate_runtime_effort(&anthropic_cfg).is_err());
     }
 }

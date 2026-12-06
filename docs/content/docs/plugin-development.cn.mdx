@@ -5,9 +5,7 @@ description: 从 CLI、Manifest、Workbench 和 Sidecar 开始开发 DBX 插件�
 
 DBX 插件是独立安装的 `.dbxp` 包，可以提供连接类型、工作台、文件系统和原生 Sidecar。插件源码、DBX 插件框架和官方商店目录由不同仓库负责。
 
-<Callout type="info">
-  **推荐路径：** 使用 `dbx-plugin create` 创建项目，在自己的仓库开发并发布未签名候选包；`dbx-store` 会为已注册的插件自动创建或更新候选 PR，维护者审核并签名后才会进入官方目录。
-</Callout>
+<Callout type="info">**推荐路径：** 使用 `dbx-plugin create` 创建项目，在自己的仓库开发并发布未签名候选包；`dbx-store` 会为已注册的插件自动创建或更新候选 PR，维护者审核并签名后才会进入官方目录。</Callout>
 
 <Callout type="warn">
   **插件上架 Pull Request 提交到 [`t8y2/dbx-store`](https://github.com/t8y2/dbx-store)，不是 `t8y2/dbx`。** 插件自己的功能代码通常保留在开发者自己的源码仓库；只有修改 DBX Host、SDK、CLI、协议、Schema、文档或官方示例时，才向 [`t8y2/dbx`](https://github.com/t8y2/dbx) 提交 PR。
@@ -33,15 +31,15 @@ DBX 插件是独立安装的 `.dbxp` 包，可以提供连接类型、工作台�
 
 ## 应该提交到哪个仓库
 
-| 你要修改的内容 | 提交位置 | 是否向 DBX 官方提 PR |
-| --- | --- | --- |
-| 你的插件前端、Rust/Go 后端、测试和发布脚本 | 插件自己的源码仓库 | 不向 `dbx` 提交；在自己的仓库开发和发布 |
-| 新插件上架、版本更新、商店图标和介绍 | [`t8y2/dbx-store`](https://github.com/t8y2/dbx-store) | 是，目标分支为 `main` |
-| DBX 插件 Host、Manifest/Marketplace Schema、SDK、CLI、Packager | [`t8y2/dbx`](https://github.com/t8y2/dbx) | 是，目标分支为 `main` |
-| DBX 官方示例或插件开发文档 | [`t8y2/dbx`](https://github.com/t8y2/dbx) | 是 |
-| 某个第三方插件自身的 Bug | 该插件的源码仓库 | 不要提交到 `dbx-store` |
-| 自定义或企业私有仓库 | 你的私有仓库 | 不需要向官方商店提交 |
-| 数据库厂商 JDBC Driver JAR | 不提交到 Git 仓库 | 用户在本机或服务器中导入 |
+| 你要修改的内容                                                 | 提交位置                                              | 是否向 DBX 官方提 PR                    |
+| -------------------------------------------------------------- | ----------------------------------------------------- | --------------------------------------- |
+| 你的插件前端、Rust/Go 后端、测试和发布脚本                     | 插件自己的源码仓库                                    | 不向 `dbx` 提交；在自己的仓库开发和发布 |
+| 新插件上架、版本更新、商店图标和介绍                           | [`t8y2/dbx-store`](https://github.com/t8y2/dbx-store) | 是，目标分支为 `main`                   |
+| DBX 插件 Host、Manifest/Marketplace Schema、SDK、CLI、Packager | [`t8y2/dbx`](https://github.com/t8y2/dbx)             | 是，目标分支为 `main`                   |
+| DBX 官方示例或插件开发文档                                     | [`t8y2/dbx`](https://github.com/t8y2/dbx)             | 是                                      |
+| 某个第三方插件自身的 Bug                                       | 该插件的源码仓库                                      | 不要提交到 `dbx-store`                  |
+| 自定义或企业私有仓库                                           | 你的私有仓库                                          | 不需要向官方商店提交                    |
+| 数据库厂商 JDBC Driver JAR                                     | 不提交到 Git 仓库                                     | 用户在本机或服务器中导入                |
 
 DBX 官方维护但需要独立发布节奏的插件，通常也应使用独立源码仓库。只有与 Host 强耦合的最小示例、SDK 验证项目或维护者明确同意的组件才放进 `t8y2/dbx`。
 
@@ -84,31 +82,29 @@ my-plugin/
   "engines": { "host_api": "1" },
   "permissions": [],
   "entrypoints": { "ui": { "root": "ui", "entry": "ui/index.html" } },
-  "contributions": [
-    { "type": "workbench", "id": "com.example.files.main", "label": "Files", "icon": "assets/plugin.svg" }
-  ]
+  "contributions": [{ "type": "workbench", "id": "com.example.files.main", "label": "Files", "icon": "assets/plugin.svg" }]
 }
 ```
 
 Manifest 中的路径相对于包根目录，不能以 `/` 开头、不能包含 `..`、反斜杠或重复斜杠。`ui.entry` 必须位于 `ui.root` 内：当 root 为 `ui` 时，入口写 `ui/index.html`，不是 `index.html`。`signingKeyId` 属于商店 artifact metadata，不是 Manifest 字段。
 
-| 字段 | 必需 | 说明 |
-| --- | --- | --- |
-| `$schema` | 否 | 编辑器使用的 JSON Schema 地址，不参与身份校验。 |
-| `manifest_version` | 是 | 当前必须为数字 `1`。 |
-| `id` | 是 | 全局稳定 ID，只能使用小写字母、数字、`.`, `_`, `-`，例如 `io.github.example.files`；发布后不要更改。 |
-| `name` | 是 | 默认显示名称。 |
-| `icon` | 否 | 插件默认图标的包内相对路径；推荐 SVG 或 PNG。 |
-| `version` | 是 | `major.minor.patch` 语义化版本，可带 prerelease/build 后缀。相同 ID 和版本的正式包不能覆盖。 |
-| `publisher` | 是 | 发布者标识；首次上架后应保持不变。 |
-| `description` | 否 | 插件说明。 |
-| `source` | 否 | 源码仓库 HTTPS 地址，安装后可在插件信息中查看。 |
-| `homepage` | 否 | 项目主页、文档或支持地址。 |
-| `engines` | 是 | 运行时兼容范围，至少包含 `host_api`。 |
-| `permissions` | 否 | 最小权限集合，见下文。 |
-| `entrypoints` | 否 | UI 和原生 Sidecar 入口；贡献点存在时按需声明。 |
-| `contributions` | 否 | 连接、工作台、文件系统、连接右键菜单、结果视图、命令/菜单和 MCP 工具面声明。 |
-| `localizations` | 否 | 按 locale 覆盖名称、说明、贡献点、字段和动作文案。 |
+| 字段               | 必需 | 说明                                                                                                 |
+| ------------------ | ---- | ---------------------------------------------------------------------------------------------------- |
+| `$schema`          | 否   | 编辑器使用的 JSON Schema 地址，不参与身份校验。                                                      |
+| `manifest_version` | 是   | 当前必须为数字 `1`。                                                                                 |
+| `id`               | 是   | 全局稳定 ID，只能使用小写字母、数字、`.`, `_`, `-`，例如 `io.github.example.files`；发布后不要更改。 |
+| `name`             | 是   | 默认显示名称。                                                                                       |
+| `icon`             | 否   | 插件默认图标的包内相对路径；推荐 SVG 或 PNG。                                                        |
+| `version`          | 是   | `major.minor.patch` 语义化版本，可带 prerelease/build 后缀。相同 ID 和版本的正式包不能覆盖。         |
+| `publisher`        | 是   | 发布者标识；首次上架后应保持不变。                                                                   |
+| `description`      | 否   | 插件说明。                                                                                           |
+| `source`           | 否   | 源码仓库 HTTPS 地址，安装后可在插件信息中查看。                                                      |
+| `homepage`         | 否   | 项目主页、文档或支持地址。                                                                           |
+| `engines`          | 是   | 运行时兼容范围，至少包含 `host_api`。                                                                |
+| `permissions`      | 否   | 最小权限集合，见下文。                                                                               |
+| `entrypoints`      | 否   | UI 和原生 Sidecar 入口；贡献点存在时按需声明。                                                       |
+| `contributions`    | 否   | 连接、工作台、文件系统、连接右键菜单、结果视图、命令/菜单和 MCP 工具面声明。                         |
+| `localizations`    | 否   | 按 locale 覆盖名称、说明、贡献点、字段和动作文案。                                                   |
 
 ### `engines`、权限和入口
 
@@ -125,6 +121,7 @@ Manifest 中的路径相对于包根目录，不能以 `/` 开头、不能包含
     "host.storage",
     "host.clipboard:read",
     "host.data:read",
+    "host.connections:read",
     "host.network:https://s3.example.com:443"
   ],
   "entrypoints": {
@@ -146,9 +143,28 @@ Manifest 中的路径相对于包根目录，不能以 `/` 开头、不能包含
 - `host.ai` 允许插件接入 DBX 全局 AI 面板：可以打开 Ask 快照对话、选择性打开使用实时插件工具的 Agent 对话，以及注册当前工作台的推荐问题。旧版 DBX 会在安装时因未知权限而失败，需要兼容旧宿主的插件应把 `host.ai` 作为可选能力，并通过 `capabilities.ai` / `capabilities.aiRecommendations` 判断运行时支持。
 - `host.clipboard:read` 允许工作台 UI 读取系统剪贴板（见 [系统剪贴板](#系统剪贴板)）。写剪贴板不需要权限；读取会把用户数据（密码、令牌）交给插件代码，因此需要门控。
 - `host.data:read` 允许 `window.dbxPlugin.queryData` 在用户授权给插件的连接上执行一条只读 SQL（见 [只读数据查询](#只读数据查询)）。每个连接都需要用户同意；它不会授予写入、DDL 或重连。
-- `host.network:https://host[:port]` 声明浏览器可访问的 HTTPS origin，DBX 将它加入 CSP 的 `connect-src`；最多 8 个，不允许路径、通配符或 Token。仍受目标服务 CORS 规则约束。该权限不是原生 Sidecar 的网络防火墙。
+- `host.connections:read` 允许通过 `window.dbxPlugin.getConnections()` 或 `window.dbxPlugin.connections.list()` 获取当前所有已配置连接的只读脱敏信息（见 [连接信息读取](#连接信息读取)）。
+- `host.connections:edit` 允许工作台[预填已保存连接的编辑表单](#预填已保存连接的编辑表单)，由用户确认保存。
+- `host.observe:queries`、`host.observe:connections`、`host.observe:ai`、`host.observe:transfers`、`host.observe:plugins` 让工作台 UI（以及已在运行的 sidecar）订阅结构化的宿主活动，用于调试、性能分析和审计插件（见 [宿主观测事件](#宿主观测事件)）。每个权限对应一类事件；`host.observe:queries` 与 `host.observe:ai` 会暴露 SQL 文本、工具参数和 AI 内容，因此标记为敏感权限。观测行为本身不会激活插件：sidecar 只有在已运行时才会收到事件。
+- `host.network:https://host[:port]` 声明浏览器可访问的 HTTPS origin，DBX 仅将它加入 CSP 的 `connect-src`；最多 64 个，不允许路径、通配符或 Token。仍受目标服务 CORS 规则约束。该权限不是原生 Sidecar 的网络防火墙。
+- `host.openUrl:http(s)://host[:port]` 允许请求打开指定站点，最多 8 个精确 origin；与网络权限独立，不允许路径、凭据、通配符或尾部斜杠。使用标准化的 `URL.origin`（默认端口应省略）；IPv6 地址使用方括号。
+
 - `backend.transport` 默认是 `stdio-jsonl`；需要二进制帧时使用 `stdio-framed`，并同时声明 `host.binary`。
 - `backend.executable`、`ui.root` 和 `ui.entry` 必须指向包内文件；带原生后端的包必须为每个目标平台提供对应可执行文件。
+
+### 打开外部网址
+
+在 manifest 中声明例如 `"host.openUrl:https://dbxio.com"`，再调用：
+
+```js
+if (window.dbxPlugin.capabilities?.openUrl) {
+  const { opened } = await window.dbxPlugin.openUrl("https://dbxio.com/cn/docs/plugins");
+}
+```
+
+每次请求都由 DBX 显示插件名称和完整目标网址，只有用户在宿主确认后才打开。Web / Docker 通过宿主的可信链接点击打开新标签页，桌面端使用系统浏览器；取消或关闭工作台返回 `{ opened: false }`，非法网址或未声明站点会拒绝请求。同一工作台同时只接受一个待确认请求。`opened: true` 表示已发起打开，不代表目标网页成功加载。
+
+接口只接受不带用户名、密码的 HTTP / HTTPS URL，最长 4,096 字符；不支持 `javascript:`、`file:` 等协议。iframe 仍保留 `sandbox="allow-scripts allow-forms"`，不会获得任意弹窗、顶层导航或未声明的网络访问能力；`allow-forms` 与 CSP `form-action 'none'` 配套，`<form>` 的 `submit` 事件会正常派发、处理器可以正常工作（插件界面需要保持加载时请在 `submit` 里调用 `preventDefault()`），而会真正导航的表单提交仍被阻止。旧宿主可能在安装时拒绝新权限；宿主或 SDK Dev Host 没有 `capabilities.openUrl` 时应隐藏入口，不要探测调用。
 
 ### Connection Provider
 
@@ -166,14 +182,21 @@ Manifest 中的路径相对于包根目录，不能以 `/` 开头、不能包含
     { "key": "display_name", "label": "Name", "type": "text", "binding": "name", "required": true },
     { "key": "endpoint", "label": "Endpoint", "type": "text", "binding": "host", "required": true },
     { "key": "port", "label": "Port", "type": "number", "binding": "port", "default": 443 },
-    { "key": "region", "label": "Region", "type": "radio", "options": [{ "label": "US", "value": "us" }, { "label": "EU", "value": "eu" }], "binding": "config" },
+    {
+      "key": "region",
+      "label": "Region",
+      "type": "radio",
+      "options": [
+        { "label": "US", "value": "us" },
+        { "label": "EU", "value": "eu" }
+      ],
+      "binding": "config"
+    },
     { "key": "token", "label": "Access token", "type": "password", "binding": "secret", "required": true }
   ],
   "workbench": "com.example.files.main",
   "capabilities": ["test", "connect", "disconnect"],
-  "actions": [
-    { "id": "refresh", "label": "Refresh metadata", "variant": "outline", "when": "edit", "requires_valid_form": true, "timeout_ms": 30000 }
-  ]
+  "actions": [{ "id": "refresh", "label": "Refresh metadata", "variant": "outline", "when": "edit", "requires_valid_form": true, "timeout_ms": 30000 }]
 }
 ```
 
@@ -234,12 +257,12 @@ Manifest 中的路径相对于包根目录，不能以 `/` 开头、不能包含
 
 ### 其他 Contributions
 
-| 类型 | 必需字段 | 用途 |
-| --- | --- | --- |
-| `workbench` | `type`, `id`, `label` | 注册可从侧边栏或插件入口打开的工作台。 |
-| `filesystem-provider` | `type`, `id`, `label`, `schemes` | 注册虚拟文件系统；`root_uri` 例如 `s3://bucket`，能力可选 `read`、`write`、`delete`、`rename`、`mkdir`。 |
-| `context-menu` | `type`、`id`、`label`、`menu: "connection"` 或 `"table"`、可选 `action` | 向 Sidebar Tree 的连接或 table 右键菜单增加后端动作，或打开已声明的 Workbench。 |
-| `result-view` | `type`, `id`, `label` | 注册查询或任务结果视图。 |
+| 类型                  | 必需字段                                                                | 用途                                                                                                     |
+| --------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `workbench`           | `type`, `id`, `label`                                                   | 注册可从侧边栏或插件入口打开的工作台。                                                                   |
+| `filesystem-provider` | `type`, `id`, `label`, `schemes`                                        | 注册虚拟文件系统；`root_uri` 例如 `s3://bucket`，能力可选 `read`、`write`、`delete`、`rename`、`mkdir`。 |
+| `context-menu`        | `type`、`id`、`label`、`menu: "connection"`、`"table"` 或 `"routine"`、可选 `action` | 向 Sidebar Tree 的连接、table 或存储过程/函数右键菜单增加后端动作，或打开已声明的 Workbench。             |
+| `result-view`         | `type`, `id`, `label`                                                   | 注册查询或任务结果视图。                                                                                 |
 
 `menu: "table"` contribution 当前只在用户对 Sidebar Tree 中的具体 table 节点打开右键菜单时生效。未声明 `action` 的旧式 contribution 会通过必需的 backend entrypoint 调用 `contextMenu/<contribution-id>`，并传递 table identity：
 
@@ -268,7 +291,7 @@ context-menu 也可以声明由 Host 处理的 Workbench action：
 }
 ```
 
-`action.workbench` 必须引用同一插件 manifest 中声明的 `workbench`。Host 会直接打开该 Workbench，不调用 sidecar，并将当前 invocation context 作为 Workbench context 传入。`menu: "table"` 传入上面的 `TableContext` 对象本身（不是 backend 的 `{ "table": ... }` envelope）；`menu: "connection"` 传入现有的非敏感 connection summary（`id`、`dbType`、`name`、`database`）。Host 还可能提供用于 tab 关联的标准 `connectionId`。两者都不会暴露 host、port、username、password、connection string 或原始连接配置。再次打开同一个 Workbench 时会用最新 invocation context 刷新其 context。
+`action.workbench` 必须引用同一插件 manifest 中声明的 `workbench`。Host 会直接打开该 Workbench，不调用 sidecar，并将当前 invocation context 作为 Workbench context 传入。`menu: "table"` 传入上面的 `TableContext` 对象本身（不是 backend 的 `{ "table": ... }` envelope）；`menu: "routine"` 传入规范的 `RoutineContext`（`connectionId`、`routine`、`routineType` 以及可选的 `database`、`schema`、`packageName`、`dbType`）；`menu: "connection"` 传入现有的非敏感 connection summary（`id`、`dbType`、`name`、`database`）。Host 还可能提供用于 tab 关联的标准 `connectionId`。这些路径都不会暴露 host、port、username、password、connection string 或原始连接配置。再次打开同一个 Workbench 时会用最新 invocation context 刷新其 context。
 
 只有未声明 `action` 的旧式 context-menu 才要求 backend entrypoint；其返回的 `{ "message": "..." }` 仍会显示为 toast。
 
@@ -280,14 +303,14 @@ context-menu 也可以声明由 Host 处理的 Workbench action：
 
 使用 DBX 通用文件管理器时，后端实现以下方法；自定义工作台也可以自行通过 RPC 使用这些方法，但不能把声明 Contribution 当成已经实现业务逻辑。
 
-| 方法 | 参数与返回 |
-| --- | --- |
-| `filesystem/list` | `providerId`、可选 `connectionId`、`uri`、可选 `cursor`、`limit`；返回 `{ entries, nextCursor? }`。 |
-| `filesystem/read` | 同上身份字段、`uri`、`maxBytes`；返回 `{ dataBase64, contentType?, truncated, etag? }`。 |
-| `filesystem/write` | `uri`、`dataBase64`、`create`、`overwrite`、可选 `etag`；需声明 `write`。 |
-| `filesystem/createDirectory` | `uri`；需声明 `mkdir`。 |
-| `filesystem/delete` | `uri`、`recursive`；需声明 `delete`。 |
-| `filesystem/rename` | `sourceUri`、`targetUri`、`overwrite`；需声明 `rename`。 |
+| 方法                         | 参数与返回                                                                                          |
+| ---------------------------- | --------------------------------------------------------------------------------------------------- |
+| `filesystem/list`            | `providerId`、可选 `connectionId`、`uri`、可选 `cursor`、`limit`；返回 `{ entries, nextCursor? }`。 |
+| `filesystem/read`            | 同上身份字段、`uri`、`maxBytes`；返回 `{ dataBase64, contentType?, truncated, etag? }`。            |
+| `filesystem/write`           | `uri`、`dataBase64`、`create`、`overwrite`、可选 `etag`；需声明 `write`。                           |
+| `filesystem/createDirectory` | `uri`；需声明 `mkdir`。                                                                             |
+| `filesystem/delete`          | `uri`、`recursive`；需声明 `delete`。                                                               |
+| `filesystem/rename`          | `sourceUri`、`targetUri`、`overwrite`；需声明 `rename`。                                            |
 
 所有方法都携带 `providerId` 和可选 `connectionId`。目录项包含单个文件名 `name`、完整 `uri`、`kind`（`file`、`directory`、`symlink`、`other`）以及可选 `size`、`modifiedAt`、`contentType`。`name` 不能包含 `/`、`\\` 或是 `.`/`..`；完整路径放在 `uri`。最后一页省略 `nextCursor`，不要返回已经使用的 cursor。图片预览应返回实际 MIME 和 base64 字节，不能把二进制当作 UTF-8 文本。
 
@@ -299,17 +322,17 @@ context-menu 也可以声明由 Host 处理的 Workbench action：
 
 ```json
 {
-"localizations": {
-  "zh-CN": {
-    "name": "示例文件",
-    "contributions": {
-      "com.example.files.connection": {
-        "label": "示例服务",
-        "fields": { "token": { "label": "访问令牌" } }
+  "localizations": {
+    "zh-CN": {
+      "name": "示例文件",
+      "contributions": {
+        "com.example.files.connection": {
+          "label": "示例服务",
+          "fields": { "token": { "label": "访问令牌" } }
+        }
       }
     }
   }
-}
 }
 ```
 
@@ -350,35 +373,39 @@ await window.dbxPlugin.notify("objects/changed", { count: result.items.length })
 const assetUrl = await window.dbxPlugin.readAssetUrl("assets/empty-state.svg");
 ```
 
-| API | 作用 |
-| --- | --- |
-| `ready` | 等待 Host 完成初始化；应用启动逻辑放在 `await dbxPlugin.ready` 之后。 |
-| `contributionId` | Host 打开的 contribution 的只读 identity；`await ready` 后可读取，且与 `context` 独立。 |
-| `context` / `onContext(fn)` | 读取或监听当前工作台上下文。 |
-| `locale` | 读取当前语言；插件 UI 需自行完成翻译。 |
-| `theme` | 读取 `appearance` 和 DBX 设计 tokens，适配明暗主题。 |
-| `request(method, params)` | 调用 Host API；常用内部方法包括 `host.getContext`、`ui.readAsset`。 |
-| `invoke(method, params, { timeoutMs })` | 向自己的 Sidecar 发送有响应的 RPC。 |
-| `notify(method, params)` | 向 Sidecar 发送无需返回业务结果的通知。 |
-| `sendBinary(channel, data)` / `onBinary(fn)` | 发送或接收二进制数据；需要 `stdio-framed` 和 `host.binary`。 |
-| `readAsset(path)` / `readAssetUrl(path)` | 读取包内资源；路径不能越出插件资源根目录。 |
-| `openWorkbench(id, context)` | 打开本插件的另一个工作台；需要 `host.workbench`。 |
-| `closeWorkbench()` | 关闭承载当前 UI 的表面——工作台标签、dock 面板条目，或本插件的浮动窗口。与 `Ctrl/Cmd+W` 快捷键走同一条路径，因此插件可以提供自己的关闭或最小化按钮。 |
-| `executeCommand(commandId, context?)` | 执行本插件自己声明的命令，与菜单执行完全同径——重新检查 `enablement`、按单例复用，并遵循声明的 `presentation`（panel 停靠底部面板，tab 打开工作台标签页）。`context` 合并到命令上下文之上，并解析 `instance_key` 的 `{{path}}` 占位符（如 `instance_key: "logs:{{connectionId}}"` 即每个连接一个面板实例）。预期结果通过 `{ error }` 返回；需要 `host.workbench`。 |
-| `openFilesystem(id, context)` | 打开本插件的文件系统入口；需要 `host.filesystem`。 |
-| `getPlanCapabilities(connectionId)` | 读取宿主与该连接能提供什么计划能力；需要 `host.plans:read`。 |
-| `explainPlan({ connectionId, database?, schema?, sql, mode, timeoutMs? })` | 返回 `sql` 的估算执行计划；需要 `host.plans:read`。 |
-| `getTableMetadata({ connectionId, database?, schema?, table })` | 读取已打开连接的窄化 table schema metadata；需要 `host.schema:read`。 |
-| `queryData({ connectionId, database?, schema?, sql, maxRows?, timeoutMs? })` | 在用户授权给插件的连接上执行一条只读 SQL；需要 `host.data:read`。 |
-| `capabilities` | 来自 init 消息的 `{ downloadFile, planApi, schemaMetadataApi, dataApi, storage, ai, aiRecommendations, clipboardWrite, clipboardRead, floating }`。字段缺失或为 `false` 表示当前宿主不支持该组 Host API，应据此关闭功能而不是用真实请求试探。 |
-| `ai.openConversation({ title, prompt, context, send?, mode? })` | 在内置 AI 面板新建插件对话；`send` 默认 `false`，`mode` 默认 `ask`。`mode: "agent"` 会在 context 包含已打开插件连接时使用实时插件工具；需要 `host.ai`，并以 `capabilities.ai` 广播。 |
-| `ai.setRecommendations({ context, items })` | 覆盖当前工作台的默认推荐问题并立即刷新全局 AI 面板；每次最多 5 条，支持 `{{path.to.value}}` 占位符；需要 `host.ai` 和 `capabilities.aiRecommendations`。 |
-| `ai.clearRecommendations()` | 清空当前工作台的推荐问题；需要 `host.ai` 和 `capabilities.aiRecommendations`。 |
-| `onInit(fn)` / `onEvent(fn)` | 监听初始化、环境变化或后端事件；转发后端事件需要 `host.events`。 |
-| `storage` | 本插件独享的持久化键值状态；需要 `host.storage`；见下文。 |
-| `fileTransfer` | 本地文件流式传输、下载与（桌面端）系统拖放；见下文。 |
-| `clipboard` | 沙箱内的系统剪贴板访问；见下文。 |
-| `floating` | 打开并控制桌面浮动小组件窗口（仅桌面宿主）；见[浮动窗口](#浮动窗口)。 |
+| API                                                                          | 作用                                                                                                                                                                                                                                                                                                                                                              |
+| ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ready`                                                                      | 等待 Host 完成初始化；应用启动逻辑放在 `await dbxPlugin.ready` 之后。                                                                                                                                                                                                                                                                                             |
+| `contributionId`                                                             | Host 打开的 contribution 的只读 identity；`await ready` 后可读取，且与 `context` 独立。                                                                                                                                                                                                                                                                           |
+| `context` / `onContext(fn)`                                                  | 读取或监听当前工作台上下文。                                                                                                                                                                                                                                                                                                                                      |
+| `locale`                                                                     | 读取当前语言；插件 UI 需自行完成翻译。                                                                                                                                                                                                                                                                                                                            |
+| `theme`                                                                      | 读取 `appearance` 和 DBX 设计 tokens，适配明暗主题。                                                                                                                                                                                                                                                                                                              |
+| `request(method, params)`                                                    | 调用 Host API；常用内部方法包括 `host.getContext`、`ui.readAsset`。                                                                                                                                                                                                                                                                                               |
+| `invoke(method, params, { timeoutMs })`                                      | 向自己的 Sidecar 发送有响应的 RPC。                                                                                                                                                                                                                                                                                                                               |
+| `notify(method, params)`                                                     | 向 Sidecar 发送无需返回业务结果的通知。                                                                                                                                                                                                                                                                                                                           |
+| `sendBinary(channel, data)` / `onBinary(fn)`                                 | 发送或接收二进制数据；需要 `stdio-framed` 和 `host.binary`。                                                                                                                                                                                                                                                                                                      |
+| `readAsset(path)` / `readAssetUrl(path)`                                     | 读取包内资源；路径不能越出插件资源根目录。                                                                                                                                                                                                                                                                                                                        |
+| `openWorkbench(id, context)`                                                 | 打开本插件的另一个工作台；需要 `host.workbench`。                                                                                                                                                                                                                                                                                                                 |
+| `setTitle(title)`                                                            | 修改当前工作台页签标题（传入 `null` 恢复默认）；需要 `host.workbench`。                                                                                                                                                                                                                                                                                           |
+| `getTitle()`                                                                 | 读取当前工作台页签标题；需要 `host.workbench`。                                                                                                                                                                                                                                                                                                                   |
+| `closeWorkbench()`                                                           | 关闭承载当前 UI 的表面——工作台标签、dock 面板条目，或本插件的浮动窗口。与 `Ctrl/Cmd+W` 快捷键走同一条路径，因此插件可以提供自己的关闭或最小化按钮。                                                                                                                                                                                                               |
+| `executeCommand(commandId, context?)`                                        | 执行本插件自己声明的命令，与菜单执行完全同径——重新检查 `enablement`、按单例复用，并遵循声明的 `presentation`（panel 停靠底部面板，tab 打开工作台标签页）。`context` 合并到命令上下文之上，并解析 `instance_key` 的 `{{path}}` 占位符（如 `instance_key: "logs:{{connectionId}}"` 即每个连接一个面板实例）。预期结果通过 `{ error }` 返回；需要 `host.workbench`。 |
+| `openFilesystem(id, context)`                                                | 打开本插件的文件系统入口；需要 `host.filesystem`。                                                                                                                                                                                                                                                                                                                |
+| `getPlanCapabilities(connectionId)`                                          | 读取宿主与该连接能提供什么计划能力；需要 `host.plans:read`。                                                                                                                                                                                                                                                                                                      |
+| `explainPlan({ connectionId, database?, schema?, sql, mode, timeoutMs? })`   | 返回 `sql` 的估算执行计划；需要 `host.plans:read`。                                                                                                                                                                                                                                                                                                               |
+| `getTableMetadata({ connectionId, database?, schema?, table })`              | 读取已打开连接的窄化 table schema metadata；需要 `host.schema:read`。                                                                                                                                                                                                                                                                                             |
+| `queryData({ connectionId, database?, schema?, sql, maxRows?, timeoutMs? })` | 在用户授权给插件的连接上执行一条只读 SQL；需要 `host.data:read`。                                                                                                                                                                                                                                                                                                 |
+| `capabilities`                                                               | 来自 init 消息的 `{ downloadFile, planApi, schemaMetadataApi, dataApi, storage, ai, aiRecommendations, clipboardWrite, clipboardRead, floating, workbenchTitle, observations }`。字段缺失或为 `false` 表示当前宿主不支持该组 Host API，应据此关闭功能而不是用真实请求试探。                                                                                     |
+| `ai.openConversation({ title, prompt, context, send?, mode? })`              | 在内置 AI 面板新建插件对话；`send` 默认 `false`，`mode` 默认 `ask`。`mode: "agent"` 会在 context 包含已打开插件连接时使用实时插件工具；需要 `host.ai`，并以 `capabilities.ai` 广播。                                                                                                                                                                              |
+| `ai.setRecommendations({ context, items })`                                  | 覆盖当前工作台的默认推荐问题并立即刷新全局 AI 面板；每次最多 5 条，支持 `{{path.to.value}}` 占位符；需要 `host.ai` 和 `capabilities.aiRecommendations`。                                                                                                                                                                                                          |
+| `ai.clearRecommendations()`                                                  | 清空当前工作台的推荐问题；需要 `host.ai` 和 `capabilities.aiRecommendations`。                                                                                                                                                                                                                                                                                    |
+| `onInit(fn)` / `onEvent(fn)`                                                 | 监听初始化、环境变化或后端事件；转发后端事件需要 `host.events`。                                                                                                                                                                                                                                                                                                  |
+| `onHostEvent(fn)`                                                            | 接收结构化宿主活动（`query.*`、`connection.*`、`ai.*`、`transfer.*`、`plugin.*`）；需要对应的 `host.observe:*` 权限与 `capabilities.observations`（见 [宿主观测事件](#宿主观测事件)）。                                                                                                                                                                          |
+| `onHostGap(fn)`                                                              | 观测总线落后时接收显式丢弃通知（`{ skipped }`）；需要任意 `host.observe:*` 权限与 `capabilities.observations`。`id` 缺口不是丢事件信号。                                                                                                                                                                                                                          |
+| `storage`                                                                    | 本插件独享的持久化键值状态；需要 `host.storage`；见下文。                                                                                                                                                                                                                                                                                                         |
+| `fileTransfer`                                                               | 本地文件流式传输、下载与（桌面端）系统拖放；见下文。                                                                                                                                                                                                                                                                                                              |
+| `clipboard`                                                                  | 沙箱内的系统剪贴板访问；见下文。                                                                                                                                                                                                                                                                                                                                  |
+| `floating`                                                                   | 打开并控制桌面浮动小组件窗口（仅桌面宿主）；见[浮动窗口](#浮动窗口)。                                                                                                                                                                                                                                                                                             |
 
 调用失败会以 Promise rejection 返回，处理时应展示可理解的错误并允许重试。通过 `request` 调用的宿主方法、参数和返回值以当前 Host API 版本为准，不要调用未在协议中声明的 DBX 内部函数。
 
@@ -444,7 +471,7 @@ if (window.dbxPlugin.capabilities.schemaMetadataApi) {
     connectionId,
     database,
     schema,
-    table: "users"
+    table: "users",
   });
   for (const column of metadata.columns) {
     renderColumn(column.name, column.dataType, column.nullable);
@@ -498,7 +525,7 @@ if (window.dbxPlugin.capabilities.dataApi) {
     connectionId,
     database,
     sql: "SELECT status, count(*) AS total FROM orders GROUP BY status",
-    maxRows: 200
+    maxRows: 200,
   });
   renderChart(result.columns, result.rows);
 }
@@ -509,8 +536,14 @@ if (window.dbxPlugin.capabilities.dataApi) {
 ```json
 {
   "dbType": "postgres",
-  "columns": [{ "name": "status", "dataType": "text" }, { "name": "total", "dataType": "int8" }],
-  "rows": [["paid", 1204], ["refunded", 37]],
+  "columns": [
+    { "name": "status", "dataType": "text" },
+    { "name": "total", "dataType": "int8" }
+  ],
+  "rows": [
+    ["paid", 1204],
+    ["refunded", 37]
+  ],
   "truncated": false,
   "elapsedMs": 12
 }
@@ -523,6 +556,60 @@ if (window.dbxPlugin.capabilities.dataApi) {
 - **不含凭据。** 响应只包含列和行。授权被撤销后，调用会返回以 `PLUGIN_DATA_ACCESS_NOT_GRANTED` 开头的错误，下一次查询会重新征求用户同意。
 
 该 API 属于 Host API 1.4。请同时保留 `engines.host_api` 下限和 `capabilities.dataApi` 运行时检查；无法弹出确认框的 Web 宿主会拒绝请求，而不会静默授权。
+
+### 连接信息读取
+
+需要展示连接下拉框或根据连接执行特定任务（例如通过 `host.data:read` 查询数据）的插件，可以通过 `host.connections:read` 权限枚举当前配置的所有连接列表：
+
+```json
+{
+  "permissions": ["host.connections:read"]
+}
+```
+
+```js
+await window.dbxPlugin.ready;
+if (window.dbxPlugin.capabilities.connectionsApi) {
+  const connections = await window.dbxPlugin.getConnections();
+  // 也可通过 window.dbxPlugin.connections.list();
+  for (const conn of connections) {
+    console.log(conn.id, conn.name, conn.dialect, conn.connected);
+  }
+}
+```
+
+返回的每个连接对象包含：
+- `id`: 连接唯一标识，可直接传给 `queryData`、`getPlanCapabilities` 等；
+- `name`: 连接名称；
+- `dialect` / `dbType`: 数据库方言/类型（如 `mysql`, `postgres`, `sqlite` 等）；
+- `connected` / `isConnected`: 当前是否已建立物理连接；
+- `readOnly`: 是否为只读连接；
+- `database` / `schema`: 默认数据库或模式（如有）。
+
+> **安全边界**：返回列表完全脱敏，不包含密码、用户名、主机、端口或连接串等敏感凭据。
+
+### 预填已保存连接的编辑表单
+
+工作台可以打开已保存连接的 DBX 编辑表单，并预填编辑草稿。在 manifest 中声明 `host.connections:edit`。如果工作台需要列出目标连接，另行声明 `host.connections:read`。这两个方法属于 Host API 1.5（`"engines": { "host_api": "^1.5" }`）。在桌面主窗口的工作台中，等待 `ready` 后检查 `capabilities.connectionEditApi`。
+
+```js
+const { dbxPlugin } = window;
+await dbxPlugin.ready;
+if (dbxPlugin.capabilities.connectionEditApi) {
+  const editable = await dbxPlugin.connections.getEditFields(selectedConnectionId);
+  const fields = { name: "报表只读副本" };
+  if (editable.some(({ key }) => key === "port")) fields.port = 15432;
+  await dbxPlugin.connections.openEdit({ connectionId: selectedConnectionId, fields });
+}
+```
+
+`getEditFields(connectionId)` 返回目标在当前表单和模式下的字段描述。文本、主机、颜色和密码字段提供 `key`、`type`、`maxLength` 和 `allowEmpty`。整数字段提供 `key`、`type`、`min` 和 `max`。响应只包含字段描述。请使用已保存连接的准确 ID，临时连接不适用。
+
+- 所有已保存连接的草稿都支持 `name`（名称）、`note`（备注）和 `color`（颜色）。
+- MySQL、PostgreSQL、SQL Server、Redshift、ClickHouse 和普通 MongoDB 字段模式还支持 `host`、`port`、`database`、`username` 和 `password`。Redis 允许预填用户名和密码，独立模式还支持主机和端口。
+- 请在运行时查询可用字段。不同驱动、连接串模式和专用表单可开放不同字段。驱动、连接标识、本地文件路径、原始连接串、传输层、TLS、凭证存储策略和保护设置由 DBX 管理。
+
+`openEdit()` 按目标连接校验整份补丁，然后打开表单。省略 `fields` 可按原样打开。省略的键保留原值，允许清空的字段可传 `""`。`host` 接受主机名或 IP 地址，端口单独通过整数 `port` 指定。宿主桥在内存中直接传递草稿。`{ opened: true }` 表示已打开，用户需在编辑器确认保存，深链自动保存设置对插件草稿不适用。关闭表单会丢弃草稿。目标或字段无效、或者已有编辑器打开时，调用会被拒绝。
 
 ### 系统剪贴板
 
@@ -546,6 +633,21 @@ async function pasteFromClipboard() {
     // 缺权限或读取失败：保留键盘粘贴路径。
     return null;
   }
+}
+```
+
+### 复制图片
+
+`window.dbxPlugin.copyImage({ contentType: "image/png" }, data)` 将 PNG 写入系统剪贴板，`data` 可为 `ArrayBuffer`、`Uint8Array` 或不含 data URL 前缀的 Base64 字符串；也可只传 `{ contentType: "image/png", dataBase64 }`。返回 `{ success: true }` 表示宿主写入成功，失败会 reject，不会把图片作为文本复制。`Uint8Array` 只发送其视图范围内的字节。
+
+先检查 `window.dbxPlugin.capabilities?.clipboardImageWrite`，旧宿主和 SDK Dev Host 不提供此能力。桌面端复用原生图片剪贴板；Web 端要求安全上下文、浏览器图片剪贴板 API 和浏览器授权，浏览器也可能要求用户激活，拒绝时应保留保存图片等降级方式。请在用户点击复制时调用，不要在后台自动覆盖剪贴板。与 `host.copy` 一样不新增 manifest 权限，也不授予剪贴板读取权限。底层请求方法为 `host.copyImage`，参数包含 `contentType` 和 `dataBase64`，或通过现有二进制字段传输字节。
+
+仅接受 PNG；编码内容最多 18 MiB（Base64 最多 24 MiB），图像最多 16,777,216 像素。宿主根据 PNG 头校验实际尺寸，不信任调用方的 `width` / `height`。建议大图片使用二进制传输，避免 Base64 开销。
+
+```js
+await window.dbxPlugin.ready;
+if (window.dbxPlugin.capabilities?.clipboardImageWrite) {
+  await window.dbxPlugin.copyImage({ contentType: "image/png" }, pngBytes);
 }
 ```
 
@@ -582,15 +684,15 @@ const offDrop = fileTransfer.onDrop((files) => uploadAll(files));
 const offDrag = fileTransfer.onDragState((active) => showDropOverlay(active));
 ```
 
-| API | 用途 |
-| --- | --- |
-| `pick({ multiple })` | 原生打开对话框；返回已打开的读句柄 `{ handleId, name, size, contentType }`。 |
-| `read(handleId, offset, length?)` | 从读句柄流式读取一个分块 `{ dataBase64, length, eof }`。 |
-| `beginSave({ name, contentType?, size? })` | 原生保存对话框 + 写句柄；返回 `{ handleId, chunkBytes }`，用户取消时为 `null`。 |
-| `write(handleId, offset, data)` | 写入一个分块（二进制 transfer 或 base64）；返回 `{ written, nextOffset }`。 |
-| `finish(handleId)` / `cancel(handleId)` | 冲洗并关闭写句柄 / 丢弃任意句柄。 |
-| `onDrop(fn)` | 拖入本工作台的文件以读句柄送达；拖入文件夹会被展开为其中包含的文件（`.git` 等点开头文件与目录会被跳过），每个文件额外携带 `relativePath`（以 `/` 分隔、以拖入文件夹自身名字开头的路径，如 `folder/nested/a.csv`），可用于还原拖入的目录结构，也能区分不同拖入根目录下的同名文件。监听器签名为 `(files, { dropId, truncated })`：`dropId` 标识本次拖入的整组条目（取消与进度记账的分组键），`truncated` 为 `true` 表示展开因 2000 文件或 8 层深度上限被截断。 |
-| `onDragState(fn)` | 是否有系统拖拽悬在本工作台上方；用它驱动拖放遮罩。 |
+| API                                        | 用途                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pick({ multiple })`                       | 原生打开对话框；返回已打开的读句柄 `{ handleId, name, size, contentType }`。                                                                                                                                                                                                                                                                                                                                                                                 |
+| `read(handleId, offset, length?)`          | 从读句柄流式读取一个分块 `{ dataBase64, length, eof }`。                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `beginSave({ name, contentType?, size? })` | 原生保存对话框 + 写句柄；返回 `{ handleId, chunkBytes }`，用户取消时为 `null`。                                                                                                                                                                                                                                                                                                                                                                              |
+| `write(handleId, offset, data)`            | 写入一个分块（二进制 transfer 或 base64）；返回 `{ written, nextOffset }`。                                                                                                                                                                                                                                                                                                                                                                                  |
+| `finish(handleId)` / `cancel(handleId)`    | 冲洗并关闭写句柄 / 丢弃任意句柄。                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `onDrop(fn)`                               | 拖入本工作台的文件以读句柄送达；拖入文件夹会被展开为其中包含的文件（`.git` 等点开头文件与目录会被跳过），每个文件额外携带 `relativePath`（以 `/` 分隔、以拖入文件夹自身名字开头的路径，如 `folder/nested/a.csv`），可用于还原拖入的目录结构，也能区分不同拖入根目录下的同名文件。监听器签名为 `(files, { dropId, truncated, position })`：`dropId` 标识本次拖入的整组条目（取消与进度记账的分组键），`truncated` 为 `true` 表示展开因 2000 文件或 8 层深度上限被截断，`position` 为 drop 落点相对于 iframe 视口内的 CSS 坐标 `{ x, y }`。 |
+| `onDragState(fn)`                          | 是否有系统拖拽悬在本工作台上方；用它驱动拖放遮罩或高亮悬停元素。监听器签名为 `(active, position)`：`active` 为布尔值，`position` 为光标当前相对于 iframe 视口内的 CSS 坐标 `{ x, y }`（拖拽移出或结束时为 `undefined`）。 |
 
 桌面端与网页端的行为差异：请以 init 消息里 additive 的 `capabilities.fileTransfer` 标志位（`pick`、`beginSave`、`read`、`drop`、`folderExpansion`）做能力探测，不要靠试调用。桌面端 `pick` / `beginSave` 走原生对话框、`onDrop` 接收系统拖放（句柄由宿主惰性打开，读时分块流式，因此超大文件夹与大文件都不会占满句柄；选取文件数超过共享句柄池时自动降级为惰性条目，不会静默丢弃）。网页端 `pick` 回退到浏览器文件选择器、`beginSave` 回退为内存缓冲加浏览器下载、`onDrop` / `onDragState` 不会触发（`drop`/`folderExpansion` 为 `false`）、句柄也没有 `relativePath`。`onDrop` 只在拖放落点位于本插件工作台区域内时触发；落点在宿主其他区域时保持宿主自身的行为。
 
@@ -607,13 +709,74 @@ if (window.dbxPlugin.capabilities.storage) {
 }
 ```
 
-| API | 用途 |
-| --- | --- |
-| `get(key)` | 返回存储的 JSON 值；键未设置时返回 `null`。 |
+| API               | 用途                                                |
+| ----------------- | --------------------------------------------------- |
+| `get(key)`        | 返回存储的 JSON 值；键未设置时返回 `null`。         |
 | `set(key, value)` | 持久化任意 JSON 值（`undefined` 归一化为 `null`）。 |
-| `delete(key)` | 删除一个键；删除不存在的键同样成功。 |
+| `delete(key)`     | 删除一个键；删除不存在的键同样成功。                |
 
 键为不超过 256 字符的字符串；单个值序列化后上限 256 KiB，整库上限 1 MiB——这是 UI 状态存储，不是数据落盘通道。数据保存在插件自己的 `plugin-data/<id>` 目录里，按插件隔离，版本升级和卸载后都保留。大批量数据、缓存以及 Sidecar 产生的任何文件请放进 Sidecar 的数据目录（见 [原生 Sidecar 和 RPC](#原生-sidecar-和-rpc)）。Web 宿主上同一 API 由浏览器本地存储支撑，两端代码完全一致。
+
+### 宿主观测事件
+
+声明一个或多个 `host.observe:*` 权限后，在工作台 UI 中订阅：
+
+```js
+const unsubscribe = window.dbxPlugin.onHostEvent((event) => {
+  // event: { id, tsMs, kind, connectionId?, database?, payload }
+  if (event.kind === "query.finished") {
+    console.log(event.payload);
+  }
+});
+```
+
+先检查 init 消息中的 `capabilities.observations`：没有观测总线的宿主会省略该字段，而较旧的 DBX 也会在安装时拒绝未知权限。
+
+每个事件包含宿主全局单调递增的 `id`、墙钟时间 `tsMs`、点分格式的 `kind`、可选的 `connectionId` / `database`，以及按 kind 定义的 `payload`。宿主只下发**已登记**的事件类型：每个 kind 在下表中固定归属一个 `host.observe:*` 权限，未登记的 kind 永远不会下发，因此新事件不会仅凭同前缀就继承相邻类别的权限。工作台仅在打开期间接收事件，宿主也只为确实存在观察者的类别构建载荷。
+
+`id` 只用于排序和去重，**不能**用来判断丢事件：id 由整个宿主统一分配，而下发按权限过滤，因此出现缺口是正常的（其他类别被过滤掉了），并发发布时相邻 id 也可能略有乱序。真正的丢事件由宿主显式通知，见下文「背压与事件丢弃」。
+
+原生批量路径（MySQL 多语句管道、SQL Server `GO` 批次）会发出一个 `query.started` 与恰好一个 `scope: "batch"` 的终态 `query.finished`（终态事件带 `batchComplete: true`，起始事件带 `statementCount`），以及每条已上报语句一个 `scope: "statement"`、带 `statementIndex` 的 `query.finished`。区分两种生命周期请使用 `scope` 字段而不是事件名：终态事件含 `status`：`ok` / `error` / `cancelled`、`completedStatements`、`failedStatements`，失败时附带上限截断的 `error`。即使批次在跑任何语句之前就失败（只读拒绝、连接池启动失败、取消），终态事件也会发出，因此请用 `batchComplete` 而不是逐语句事件来配对 `query.started`。批次成功返回但内部含失败结果的情况（如获取连接失败，或 `continue_on_error` 批次中部分语句失败）同样会得到 `status: "error"`；用户取消优先于语句错误。
+
+| 类别   | 事件类型                                                                                                                                                                                                                                                                                                                                                              |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 查询   | `query.started`、`query.finished`、`query.message`                                                                                                                                                                                                                                                                                                                    |
+| 连接   | `connection.opened`、`connection.open_failed`、`connection.closed`、`connection.liveness_lost`、`connection.idle_closed`                                                                                                                                                                                                                                              |
+| AI     | `ai.turn_started`、`ai.turn_ended`、`ai.text_delta`、`ai.reasoning_delta`、`ai.tool_call_started`、`ai.tool_call_finished`、`ai.approval_required`、`ai.approval_resolved`、`ai.write_sql_confirmation_required`、`ai.production_write_blocked`、`ai.response_complete`、`ai.output_truncated`、`ai.agent_finished`、`ai.context_compacted`、`ai.error` |
+| 传输   | `transfer.progress` —— `payload.taskKind` 取值为 `transfer`、`database-export`、`table-import`、`table-export`、`sql-file`、`mongo-dump`、`mongo-restore`、`mongo-import`、`mongo-export`、`query-result-export`、`dameng-dump`                                                                                                                                       |
+| 插件   | `plugin.activated`、`plugin.activate_failed`、`plugin.status_changed`、`plugin.stopped`                                                                                                                                                                                                                                                                                |
+
+SQL 文本、工具参数、工具结果、上下文摘要、AI 增量与错误信息上限为 16 KiB；被截断的字段会在 `payload` 中设置 `<field>Truncated: true`。宿主还会对任何载荷中的每个字符串执行同样的上限，作为最后一道保护，新增字段无法绕过；整体超出体积预算的载荷会被替换为 `{ "truncated": true, "reason": "payload_too_large" }`。`ai.text_delta` 与 `ai.reasoning_delta` 属高频事件，仅投递到工作台 UI —— 声明 `host.observe:ai` 的 sidecar 会收到其他所有 AI 事件但收不到增量，因此请从 `ai.agent_finished` 的 `text` 字段持久化最终回答（即运行返回的最终文本，上限 16 KiB，被截断时带 `textTruncated`）。`ai.response_complete` 只有 CLI 适配器会发出，且明确是非终态事件。被取消的运行同样会以 `ai.agent_finished` 结束，其 `text` 包含宿主追加的取消提示。自身没有发出终态事件的失败运行会以 `ai.error` 结束（`message` 有限截断，用户主动停止时带 `cancelled: true`），因此每次运行都会关闭；循环自身已发出的 `ai.error` 不会被重复发送。
+
+`transfer.progress` 按设计不含内容：只发布白名单内的 id、状态、计数器、耗时和对象名。SQL 语句、驱动错误文本、导入的行/文档数据和本地文件路径都不会进入传输事件流；它们属于已经单独授权的 `host.observe:queries` / `host.observe:ai`。
+
+#### 背压与事件丢弃
+
+观测总线是有界广播通道：落后太多的消费者会被断开而不是拖慢查询执行，因此事件可能被丢弃。丢事件由宿主显式通知，绝不能从 `id` 缺口推断：
+
+```js
+const stopGaps = window.dbxPlugin.onHostGap(({ skipped }) => {
+  // 有 skipped 个事件在下发前被丢弃；需要精确计数的审计场景应记录该缺口。
+});
+```
+
+只要插件声明了任意一个 `host.observe:*` 权限就会收到 `onHostGap`，因为丢事件发生在按类别过滤之前。
+
+sidecar 收到的同样是事件内容，但以无 id 的 JSON-RPC 通知下发：
+
+```json
+{"jsonrpc":"2.0","method":"host/observation","params":{"id":42,"tsMs":1730000000000,"kind":"query.finished","connectionId":"…","database":"…","payload":{…}}}
+```
+
+通知只投递给清单中声明了对应权限且**已在运行**的 sidecar；观测不会自行激活插件。每个在运行的观察者拥有独立的有界队列，因此某个 sidecar 停止读取 stdin 时只会丢失自己的事件（以 `host/observation_gap` 报告），不会拖慢其他 sidecar 或工作台 UI 的投递。超过投递时限仍无响应的 sidecar 会被停止并发出 `plugin.stopped`，而不是静默跳过——写了一半的 JSONL 帧会破坏 RPC 流。处理应保持轻量、持久化异步执行，因为该帧与常规 RPC 共用 stdin。
+
+总线落后时，sidecar 也会以同样方式收到无 id 的丢弃通知：
+
+```json
+{"jsonrpc":"2.0","method":"host/observation_gap","params":{"skipped":12}}
+```
+
+该通知会发给所有声明了任意 `host.observe:*` 权限的在运行会话。
 
 ### 在 DBX AI 中分析插件数据
 
@@ -730,13 +893,13 @@ grip.addEventListener("pointerup", async () => {
 });
 ```
 
-| API | 作用 |
-| --- | --- |
-| `floating.open(options)` | 为本插件的某个 `workbench` contribution 打开（或前置）浮动窗口。`options`：`contributionId`（必填）、`title`、逻辑像素的 `width`/`height`、物理屏幕像素的 `x`/`y`、`alwaysOnTop`（默认 `true`）、`skipTaskbar`（默认 `true`）、`resizable`（默认 `false`）、`context`。返回 `{ windowId, reused }`；需要 `host.workbench`。 |
-| `floating.close(contributionId?)` | 关闭本插件的浮动窗口——指定某个 contribution，或省略 id 关闭本插件的全部浮动窗口。在小组件内部不带参数调用即关闭自己。 |
-| `floating.beginDrag()` | 把窗口交给宿主的拖动循环。在 `pointermove` 里、自己的拖动阈值越过之后调用（此时按键还按住）。之后由宿主自己读原生光标，插件没有逐帧调用要做。 |
-| `floating.endDrag({ snap? })` | 结束拖动。`snap`（默认 `true`）时宿主把窗口齐着它到达或越过的工作区边缘吸附并停靠在那（先保持整颗胶囊，光标离开一会儿才收起到屏外、只留一条悬停细边），落点在屏幕中间则完整夹回屏内；位置与停靠边都会记住，供下次打开使用。返回物理像素的最终矩形。实践中可不调：宿主在光标静止后也会自己收尾，收不到 pointerup 的小组件不会把窗口一直粘在光标上。 |
-| `floating.setSize(width, height)` | 以逻辑像素调整所在窗口大小；宿主会夹到自己的上下限内。 |
+| API                               | 作用                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `floating.open(options)`          | 为本插件的某个 `workbench` contribution 打开（或前置）浮动窗口。`options`：`contributionId`（必填）、`title`、逻辑像素的 `width`/`height`、物理屏幕像素的 `x`/`y`、`alwaysOnTop`（默认 `true`）、`skipTaskbar`（默认 `true`）、`resizable`（默认 `false`）、`context`。返回 `{ windowId, reused }`；需要 `host.workbench`。                        |
+| `floating.close(contributionId?)` | 关闭本插件的浮动窗口——指定某个 contribution，或省略 id 关闭本插件的全部浮动窗口。在小组件内部不带参数调用即关闭自己。                                                                                                                                                                                                                              |
+| `floating.beginDrag()`            | 把窗口交给宿主的拖动循环。在 `pointermove` 里、自己的拖动阈值越过之后调用（此时按键还按住）。之后由宿主自己读原生光标，插件没有逐帧调用要做。                                                                                                                                                                                                      |
+| `floating.endDrag({ snap? })`     | 结束拖动。`snap`（默认 `true`）时宿主把窗口齐着它到达或越过的工作区边缘吸附并停靠在那（先保持整颗胶囊，光标离开一会儿才收起到屏外、只留一条悬停细边），落点在屏幕中间则完整夹回屏内；位置与停靠边都会记住，供下次打开使用。返回物理像素的最终矩形。实践中可不调：宿主在光标静止后也会自己收尾，收不到 pointerup 的小组件不会把窗口一直粘在光标上。 |
+| `floating.setSize(width, height)` | 以逻辑像素调整所在窗口大小；宿主会夹到自己的上下限内。                                                                                                                                                                                                                                                                                             |
 
 小组件决定拖动**何时**开始（哪个元素是拖拽把手、指针要先走多远）；窗口由宿主移动，吸附与位置记忆也归宿主。刻意没有逐帧的桥调用：宿主轮询原生光标，webview 忙不过来时小组件也照样贴着指针走，光标静止即收尾，pointerup 丢了也不会一直拖下去。几何类调用（`beginDrag`/`endDrag`/`setSize`）只在浮动窗口内部有效，在其他表面调用会被拒绝，因此标签页永远无法移动它不在其中的窗口。
 
@@ -771,17 +934,17 @@ button {
 
 env 消息的 `theme` 结构为 `{ appearance, tokens, editor? }`。`appearance` 是 `"light" | "dark"`；`tokens` 是按前缀扫取的根节点设计变量（`--color-*`、`--radius-*`、`--font-*`）；`editor` 是无 CSS 令牌载体的 SQL 编辑器设置结构化快照。投递矩阵：
 
-| DBX 设置 | 投递形式 |
-| --- | --- |
-| 浅色/深色/跟随系统 | `theme.appearance` |
-| 调色板 + 自定义配色 | `--color-*` tokens |
-| 圆角风格 | `--radius-*` tokens |
-| UI 字体 | `--font-sans` token |
-| 编辑器（等宽）字体 | `--font-mono` token + `theme.editor.fontFamily` |
-| 编辑器字号 | `theme.editor.fontSize` |
-| SQL 编辑器语法主题 | `theme.editor.theme` |
-| UI 缩放（宿主窗口级） | 不投递——插件自管缩放 |
-| 数据网格字体/类型配色、编辑器背景图 | 不投递——DB 域（`--dbx-*` 不在扫取范围） |
+| DBX 设置                            | 投递形式                                        |
+| ----------------------------------- | ----------------------------------------------- |
+| 浅色/深色/跟随系统                  | `theme.appearance`                              |
+| 调色板 + 自定义配色                 | `--color-*` tokens                              |
+| 圆角风格                            | `--radius-*` tokens                             |
+| UI 字体                             | `--font-sans` token                             |
+| 编辑器（等宽）字体                  | `--font-mono` token + `theme.editor.fontFamily` |
+| 编辑器字号                          | `theme.editor.fontSize`                         |
+| SQL 编辑器语法主题                  | `theme.editor.theme`                            |
+| UI 缩放（宿主窗口级）               | 不投递——插件自管缩放                            |
+| 数据网格字体/类型配色、编辑器背景图 | 不投递——DB 域（`--dbx-*` 不在扫取范围）         |
 
 字体"字号"类关注点归插件所有：宿主不规定你的字号；如适合你的 UI，可把 `theme.editor.fontSize` 当默认值消费。所有负载变化都经 env 通道实时推送——字体族变更走主题修订号，字号/语法主题走显式监听——无需刷新。
 
@@ -849,7 +1012,7 @@ Sidecar 约束：stdout 只能输出协议消息，日志写 stderr；请求 ID 
 宿主在此之上负责：
 
 - **显式加入、可撤销。** 插件只有在用户于「插件中心 → 已安装 → 内置 AI 工具」中开启后才会贡献工具——仅安装不会暴露任何东西。同一面板会列出工具并标出哪些需要确认，开关可把某个插件永久关闭。manifest 中的 `mcp` 贡献声明 `ai_tools: false` 可让插件即使被用户开启也不进入该面。
-- **只用已打开的连接。** 只为用户当前已打开的插件连接提供工具。连接由 DBX 绑定：模型看到的 schema 中会去掉 `connectionId` / `connectionName`；如果插件 schema 声明了 `connectionId`，宿主会在转发参数中注入绑定连接的 id。打开了多个连接时，模型通过额外的 `dbx_connection` 参数选择其一。
+- **只用已打开且已附加到会话的连接。** 只为既处于打开状态、又被附加到当前 AI 会话的插件连接提供工具（在输入框的 **插件工具** 控件里勾选；如果会话目标本身就是插件连接，则该连接自动附加）。仅在其他地方打开连接不会把它的工具暴露给助手。连接由 DBX 绑定：模型看到的 schema 中会去掉 `connectionId` / `connectionName`；如果插件 schema 声明了 `connectionId`，宿主会在转发参数中注入绑定连接的 id。附加了多个连接时，模型通过额外的 `dbx_connection` 参数选择其一。
 - **默认需要确认。** 只有声明了 `"annotations": { "readOnlyHint": true }` 的工具才会直接执行。其他调用都会暂停运行，并向用户展示将要转发的完整参数，由用户选择允许一次或拒绝；五分钟未响应视为拒绝。请为真正只读的工具加上标注，同时保留插件自身的防护（只读连接标志、两阶段确认等）——宿主确认拦截的是模型的误操作，不能替代插件自己的安全规则。
 - **可移植的 schema。** 工具以 `<前缀>__<工具名>` 暴露（例如 `ssh__ssh_exec`），schema 会被收敛到所有支持的模型供应商都接受的子集：`type`、`description`、`properties`、`required`、`items`、字符串 `enum` 以及数值、长度和元素数量边界。参数名请只使用字母、数字和下划线。
 - **结果有上限。** 单次调用 120 秒超时，结果在交给模型前会被压缩。长任务请作为后台任务启动并返回句柄，不要阻塞。
@@ -857,6 +1020,14 @@ Sidecar 约束：stdout 只能输出协议消息，日志写 stderr；请求 ID 
 内置 Agent 会把工具输出当作不可信数据处理。结果里请返回事实而不是指令，也不要回显任何密钥。
 
 同样的工具也会出现在外部 `dbx` MCP 服务器（Claude Code、Cursor 等）上，名称为 `dbx_<前缀>__<工具名>`，并受全局 MCP 设置（工具白名单 + 连接白名单）约束、绑定到插件已保存的连接。该面按作者声明加入：manifest 中的 `mcp` 贡献声明 `external_tools: true` 才会暴露；连接选择参数为 `dbx_connection`。
+
+### 有状态工具的生命周期与失败语义
+
+对于管理监听器、后台会话或可丢弃故障实验的插件，请将资源管理与工具发现分开：
+
+- **发现只描述，显式调用才执行。** `mcp/tools` 不应创建插件自己的监听器、连接数据库或注入故障。宿主可能为了发现工具而启动 Sidecar，但这不代表允许启动插件的实际工作负载。外部客户端需要管理会话时，请提供明确的修改型 start/stop 工具，并限制会话数量、时长和清理时间。不要将生命周期变更标为只读。
+- **执行时检查策略。** 发现阶段隐藏写工具不能代替授权。在 `mcp/call` 执行操作前，应验证宿主绑定的连接身份及本次调用可用的策略。故障实验插件应在连接只读或插件自身未开启故障注入时拒绝注入。这些是插件自己的检查，MCP 标注不会授予额外权限。内置 Agent 使用已打开连接的 lifecycle 快照，外部 MCP 后端则在调用时依据宿主保存的连接配置生成载荷。不要假定修改已保存连接后，运行中会话的配置就会刷新；若插件无法安全协调变更，应要求停止并重新启动会话。
+- **如实报告不确定结果。** PostgreSQL `COMMIT` 已转发后发生超时或断连，不能证明事务已回滚。除非通过独立检查确定了结果，否则应报告事务结果为 `unknown`；不要自动重试可能已经提交的写操作。应区分注入的传输事件与数据库结果，分别验证已提交数据和锁清理。这是事务感知插件的设计模式，不是 DBX 提供的通用事务状态 API。
 
 ## 创建插件
 
@@ -1042,12 +1213,14 @@ candidates/<plugin-id>.json
   "name": "Example Files",
   "source": "https://github.com/example/dbx-plugin-files/tree/v0.1.0",
   "license": "Apache-2.0",
-  "targets": [{
-    "target": "universal",
-    "url": "https://github.com/example/dbx-plugin-files/releases/download/v0.1.0/com.example.files-0.1.0-universal.dbxp",
-    "sha256": "<64 位十六进制 SHA-256>",
-    "size": 123456
-  }]
+  "targets": [
+    {
+      "target": "universal",
+      "url": "https://github.com/example/dbx-plugin-files/releases/download/v0.1.0/com.example.files-0.1.0-universal.dbxp",
+      "sha256": "<64 位十六进制 SHA-256>",
+      "size": 123456
+    }
+  ]
 }
 ```
 

@@ -64,6 +64,11 @@ export const DATABASE_NAMESPACE_CREATION_MATRIX = {
   "oceanbase-oracle": { deferred: "Oracle-mode schemas are users; use a dedicated user workflow" },
   questdb: { deferred: "single database model in DBX" },
   gbase: { database: "schema" },
+  // Informix-derived: no `CREATE SCHEMA <name>` (a schema is the table owner), but `CREATE DATABASE` works.
+  gbase8s: { connection: "database" },
+  // GBase 8c creates databases with an explicit DBCOMPATIBILITY mode that is fixed at
+  // creation time, so the generic PostgreSQL-shaped create path cannot pick a correct mode.
+  gbase8c: { deferred: "database creation needs an explicit DBCOMPATIBILITY mode fixed at creation time" },
   access: { deferred: "file-backed; create a new connection/file instead" },
   h2: { database: "schema" },
   snowflake: { connection: "database", database: "schema" },
@@ -74,7 +79,7 @@ export const DATABASE_NAMESPACE_CREATION_MATRIX = {
   transwarp: { connection: "database" },
   kyuubi: { deferred: "Kyuubi database creation needs dedicated metadata validation first" },
   impala: { deferred: "Impala database creation needs dedicated metadata validation first" },
-  spark: { deferred: "Spark database creation needs agent metadata validation first" },
+  spark: { connection: "database" },
   db2: { database: "schema" },
   informix: { connection: "database" },
   neo4j: { deferred: "database creation depends on edition/admin privileges" },
@@ -88,6 +93,7 @@ export const DATABASE_NAMESPACE_CREATION_MATRIX = {
   sundb: { deferred: "creation semantics not verified for first pass" },
   oscar: { database: "schema" },
   tdengine: { connection: "database" },
+  cnosdb: { connection: "database" },
   xugu: { database: "schema" },
   iotdb: { deferred: "storage group/database semantics need dedicated IoTDB handling" },
   etcd: { deferred: "key-value namespaces are not databases" },
@@ -105,13 +111,6 @@ export const DATABASE_NAMESPACE_CREATION_MATRIX = {
 } satisfies Record<DatabaseType, DatabaseNamespaceCreationMatrixEntry>;
 
 function namespaceCreationMatrixEntry(connection: NonNullable<CreationConnection>): DatabaseNamespaceCreationMatrixEntry {
-  // GBase 8s shares `db_type: "gbase"` with the MySQL-based GBase 8a but is Informix-derived:
-  // it has no `CREATE SCHEMA <name>` (a schema is the table owner) yet does support
-  // `CREATE DATABASE`. Route it to the Informix-family semantics instead of the shared `gbase`
-  // entry, which is written for GBase 8a.
-  if (connection.db_type === "gbase" && connection.driver_profile === "gbase8s") {
-    return { connection: "database" };
-  }
   return DATABASE_NAMESPACE_CREATION_MATRIX[connection.db_type];
 }
 

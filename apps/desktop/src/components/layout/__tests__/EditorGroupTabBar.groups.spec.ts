@@ -5,7 +5,8 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
 import { createI18n } from "vue-i18n";
-import { createApp, nextTick, reactive } from "vue";
+import { createApp, h, nextTick, reactive, ref } from "vue";
+import { TAB_WINDOW_TRANSFER, type useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
 import EditorGroupTabBar from "../EditorGroupTabBar.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
@@ -48,15 +49,14 @@ async function settle() {
   await nextTick();
 }
 
-function mountBar(groupId: string, tabs: ReturnType<ReturnType<typeof useQueryStore>["tabs"]>[number][], activeTabId: string | null, activePinia: ReturnType<typeof createPinia>, extraProps: Record<string, unknown> = {}) {
+function mountBar(groupId: string, tabs: ReturnType<ReturnType<typeof useQueryStore>["tabs"]>[number][], activeTabId: string | null, activePinia: ReturnType<typeof createPinia>, extraProps: Record<string, unknown> = {}, windowTransfer?: ReturnType<typeof useTabWindowTransfer>) {
   const host = createHost();
-  const app = createApp(EditorGroupTabBar, {
-    groupId,
-    tabs,
-    activeTabId,
-    ...extraProps,
+  const activeTab = reactive({ id: activeTabId });
+  const app = createApp({
+    render: () => h(EditorGroupTabBar, { groupId, tabs, activeTabId: activeTab.id, ...extraProps }),
   });
   app.use(activePinia);
+  if (windowTransfer) app.provide(TAB_WINDOW_TRANSFER, windowTransfer);
   app.use(
     createI18n({
       legacy: false,
@@ -64,17 +64,26 @@ function mountBar(groupId: string, tabs: ReturnType<ReturnType<typeof useQuerySt
       messages: {
         en: {
           contextMenu: {
+            splitTab: "Split",
+            batchCloseTabs: "Close multiple tabs",
+            copyTabName: "Copy tab name",
             renameTab: "Rename",
             duplicateTab: "Duplicate",
             copyName: "Copy name",
             closeTab: "Close",
+            reopenClosedTab: "Reopen closed tab",
             closeOtherTabs: "Close other tabs",
             closeLeftTabs: "Close left tabs",
             closeRightTabs: "Close right tabs",
+            closeTabsAbove: "Close tabs above",
+            closeTabsBelow: "Close tabs below",
             closeAllTabs: "Close all tabs",
+            saveAllTabs: "Save all tabs",
             closeTabGroup: "Close group",
             editTabGroup: "Edit group",
             resetTabGroup: "Reset group",
+            openTabGroupInNewWindow: "Open group in new window",
+            moveTabGroupToAnotherWindow: "Move group to another window",
             collapseAll: "Collapse all",
             expandAll: "Expand all",
             pinTab: "Pin",
@@ -114,6 +123,8 @@ function mountBar(groupId: string, tabs: ReturnType<ReturnType<typeof useQuerySt
             openTabs: "Open tabs",
             searchOpenTabs: "Search",
             noMatchingTabs: "No matching tabs",
+            pluginTabs: "Plugins",
+            ungroupedTabs: "Ungrouped",
           },
           common: { cancel: "Cancel", save: "Save" },
           toolbar: { formatSqlFailed: "Format failed" },
@@ -124,7 +135,7 @@ function mountBar(groupId: string, tabs: ReturnType<ReturnType<typeof useQuerySt
     }),
   );
   app.mount(host);
-  return { app, host };
+  return { app, host, activeTab };
 }
 
 describe("EditorGroupTabBar group behavior", () => {
@@ -148,6 +159,63 @@ describe("EditorGroupTabBar group behavior", () => {
     }));
     pinia = createPinia();
     setActivePinia(pinia);
+  });
+
+  it.each([
+    { groupMode: "connection", rows: "single", selector: '.tab-group-header[title="pg-1"]', otherDatabase: true },
+    { groupMode: "connection", rows: "two-row", selector: '.tab-group-header[title="pg-1"]', otherDatabase: true },
+    { groupMode: "sidebar", rows: "single", selector: '[data-tree-level="connection"][title="pg-1"]', otherDatabase: true },
+    { groupMode: "sidebar", rows: "single", selector: '[data-tree-level="database"]', otherDatabase: false },
+  ] as const)("opens the local $groupMode $rows group in one new window ($selector)", async ({ groupMode, rows, selector, otherDatabase }) => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = groupMode;
+    settings.editorSettings.tabGroupRows = rows;
+    settings.editorSettings.tabPlacement = rows === "two-row" ? "top" : "left";
+    const first = store.createTab("pg-1", "app", "First");
+    const second = store.createTab("pg-1", "app", "Second");
+    const audit = store.createTab("pg-1", "audit", "Audit");
+    store.createTab("mysql-1", "app", "Unrelated");
+    const otherPane = store.createTab("pg-1", "app", "Other pane");
+    const mainGroupId = store.groups[0].id;
+    store.splitTabRight(otherPane);
+    store.focusGroup(mainGroupId);
+    const localTabs = store.groups[0].tabIds.map((id) => store.tabs.find((tab) => tab.id === id)!);
+    const coordinator = {
+      openTabsInNewWindow: vi.fn(async () => {}),
+      moveTabsToWindow: vi.fn(async () => {}),
+      otherTabWindows: ref([{ label: "dbx-tab-target", title: "Target" }]),
+      tabWindowTargetLabel: () => "Target",
+      refreshOtherTabWindows: vi.fn(async () => {}),
+    } as unknown as ReturnType<typeof useTabWindowTransfer>;
+    const { app, host } = mountBar(mainGroupId, localTabs, second, pinia, { canDetachTabs: true }, coordinator);
+    try {
+      await settle();
+      const header = otherDatabase ? host.querySelector<HTMLElement>(selector)! : (host.querySelector(`[data-tab-id="${first}"]`)!.closest(".tab-group-entry")!.previousElementSibling as HTMLElement);
+      expect(header).not.toBeNull();
+      header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await settle();
+      const open = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Open group in new window"));
+      expect(open).toBeDefined();
+      open!.click();
+      const sentTabs = vi.mocked(coordinator.openTabsInNewWindow).mock.calls[0][0];
+      expect(sentTabs.map((tab) => tab.id)).toEqual(otherDatabase ? [first, second, audit] : [first, second]);
+      expect(sentTabs.map((tab) => tab.id)).not.toContain(otherPane);
+
+      header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await settle();
+      const move = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Move group to another window"));
+      expect(move).toBeDefined();
+      move!.click();
+      await settle();
+      const target = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.trim() === "Target");
+      expect(target).toBeDefined();
+      target!.click();
+      expect(coordinator.moveTabsToWindow).toHaveBeenCalledWith(sentTabs, "dbx-tab-target");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
   });
 
   it.each((["none", "connection"] as const).flatMap((groupMode) => (["top", "bottom"] as const).flatMap((placement) => (["wrap", "scroll"] as const).map((tabLayout) => ({ groupMode, placement, tabLayout })))))(
@@ -185,13 +253,158 @@ describe("EditorGroupTabBar group behavior", () => {
     },
   );
 
+  it.each(["classic", "separated"] as const)("keeps only the active horizontal grouped tab tinted across placement changes in %s layout", async (layout) => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    const connectionStore = useConnectionStore();
+    connectionStore.connections = [{ id: "pg-1", name: "Postgres", db_type: "postgres", driver_profile: "postgres", color: "#3b82f6" } as ConnectionConfig];
+    settings.editorSettings.appLayout = layout;
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabPlacement = "top";
+    const activeTabId = store.createTab("pg-1", "app", "PG 1", "query");
+    const inactiveTabId = store.createTab("pg-1", "app", "PG 2", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), activeTabId, pinia);
+
+    try {
+      for (const placement of ["top", "bottom"] as const) {
+        settings.editorSettings.tabPlacement = placement;
+        await settle();
+        // Changing placement may replace the strip's nodes; inspect the
+        // currently rendered tabs instead of retaining horizontal elements.
+        const activeTab = host.querySelector<HTMLElement>(`[data-tab-id="${activeTabId}"]`)!;
+        const inactiveTab = host.querySelector<HTMLElement>(`[data-tab-id="${inactiveTabId}"]`)!;
+        expect(activeTab.getAttribute("data-active-tab")).toBe("true");
+        expect(activeTab.style.getPropertyValue("--app-tab-background")).not.toBe("");
+        expect(inactiveTab.getAttribute("data-active-tab")).toBe("false");
+        expect(inactiveTab.style.getPropertyValue("--app-tab-background")).toBe("");
+        // Vertical grouped selection can be painted by CSS instead of an
+        // inline background. Returning to horizontal must restore its wash.
+        settings.editorSettings.tabPlacement = "left";
+        await settle();
+      }
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("marks the active horizontal grouped tab with a full-width group-colored underline", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    const connectionStore = useConnectionStore();
+    connectionStore.connections = [{ id: "pg-1", name: "Postgres", db_type: "postgres", driver_profile: "postgres", color: "#3b82f6" } as ConnectionConfig];
+    settings.editorSettings.appLayout = "separated";
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabPlacement = "top";
+    const activeTabId = store.createTab("pg-1", "app", "PG 1", "query");
+    store.createTab("pg-1", "app", "PG 2", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), activeTabId, pinia);
+    const styles = document.createElement("style");
+    styles.textContent = `html { font-size: 16px; } .h-full { height: 100%; }\n${sharedStyles}`;
+    document.head.appendChild(styles);
+
+    try {
+      await settle();
+      // Exactly one pill carries the active state.
+      const activeTabs = host.querySelectorAll('.tab-group-tab[data-active-tab="true"]');
+      expect(activeTabs).toHaveLength(1);
+      expect(activeTabs[0]!.getAttribute("data-tab-id")).toBe(activeTabId);
+
+      // The old primary ::before top accent was removed; the active grouped tab
+      // is marked by a single full-width underline on its bottom edge instead.
+      const beforeSelectors: string[] = [];
+      for (const sheet of document.styleSheets) {
+        for (const rule of sheet.cssRules) {
+          const styleRule = rule as CSSStyleRule;
+          if (styleRule.selectorText?.includes(".tab-group-tab") && styleRule.selectorText.includes('[data-active-tab="true"]') && styleRule.selectorText.endsWith("::before")) {
+            beforeSelectors.push(styleRule.selectorText);
+          }
+        }
+      }
+      expect(beforeSelectors).toHaveLength(0);
+
+      // Geometry and paint: the underline spans the pill (no inline inset) and
+      // uses the group color, so it is not confused with the classic dark
+      // selected-state bar injected inline by tabColorStyle.
+      const underlineStart = sharedStyles.indexOf('.tab-group-tab[data-active-tab="true"]::after');
+      expect(underlineStart).toBeGreaterThan(-1);
+      const underlineBlock = sharedStyles.slice(underlineStart, sharedStyles.indexOf("}", underlineStart) + 1);
+      expect(underlineBlock).toContain("var(--tab-group-color)");
+      expect(underlineBlock).toContain("left: 0");
+      expect(underlineBlock).toContain("right: 0");
+
+      // Group headers keep their color on the marker/underline instead of the
+      // label itself, which previously used the same group color as the tinted
+      // header background and was hard to read.
+      const headerStart = sharedStyles.lastIndexOf(".app-tab-bar:not(.vertical-tab-layout) .tab-group-header {");
+      expect(headerStart).toBeGreaterThan(-1);
+      const headerBlock = sharedStyles.slice(headerStart, sharedStyles.indexOf("}", headerStart) + 1);
+      expect(headerBlock).toContain("color: var(--foreground)");
+    } finally {
+      app.unmount();
+      host.remove();
+      styles.remove();
+    }
+  });
+
+  it.each(["classic", "separated"] as const)("keeps configured connection colors on inactive horizontal tabs when grouping is off in %s layout", async (layout) => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    const connectionStore = useConnectionStore();
+    connectionStore.connections = [{ id: "pg-1", name: "Postgres", db_type: "postgres", driver_profile: "postgres", color: "#3b82f6" } as ConnectionConfig, { id: "pg-2", name: "Auto", db_type: "postgres", driver_profile: "postgres", color: "" } as ConnectionConfig];
+    settings.editorSettings.appLayout = layout;
+    settings.editorSettings.tabGroupMode = "none";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.colorizeConnectionTabs = true;
+    const activeTabId = store.createTab("pg-1", "app", "PG 1", "query");
+    const configuredTabId = store.createTab("pg-1", "app", "PG 2", "query");
+    const autoTabId = store.createTab("pg-2", "app", "PG 3", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), activeTabId, pinia);
+
+    try {
+      for (const placement of ["top", "bottom"] as const) {
+        settings.editorSettings.tabPlacement = placement;
+        await settle();
+        const activeTab = host.querySelector<HTMLElement>(`[data-tab-id="${activeTabId}"]`)!;
+        const configuredTab = host.querySelector<HTMLElement>(`[data-tab-id="${configuredTabId}"]`)!;
+        const autoTab = host.querySelector<HTMLElement>(`[data-tab-id="${autoTabId}"]`)!;
+        const activeBackground = activeTab.style.getPropertyValue("--app-tab-background");
+        const configuredBackground = configuredTab.style.getPropertyValue("--app-tab-background");
+        expect(configuredTab.getAttribute("data-active-tab")).toBe("false");
+        // A color the user picked in the connection settings keeps marking its
+        // tabs when no group header/rail carries it; auto-generated hues stay
+        // quiet and the active tab still reads stronger than its peers.
+        expect(configuredBackground).toBe(layout === "classic" ? "rgba(59, 130, 246, 0.07)" : "rgba(59, 130, 246, 0.09)");
+        expect(autoTab.style.getPropertyValue("--app-tab-background")).toBe("");
+        expect(activeBackground).toBe("rgba(59, 130, 246, 0.24)");
+      }
+
+      // Restricting connection-tab colors to active tab silences the inactive wash.
+      settings.editorSettings.colorizeConnectionTabsScope = "active";
+      await settle();
+      expect(host.querySelector<HTMLElement>(`[data-tab-id="${configuredTabId}"]`)!.style.getPropertyValue("--app-tab-background")).toBe("");
+      expect(host.querySelector<HTMLElement>(`[data-tab-id="${activeTabId}"]`)!.style.getPropertyValue("--app-tab-background")).toBe("rgba(59, 130, 246, 0.24)");
+      settings.editorSettings.colorizeConnectionTabsScope = "all";
+      await settle();
+
+      // Turning the connection-tab colors off must silence the inactive wash
+      // even for a configured connection color.
+      settings.editorSettings.colorizeConnectionTabs = false;
+      await settle();
+      expect(host.querySelector<HTMLElement>(`[data-tab-id="${configuredTabId}"]`)!.style.getPropertyValue("--app-tab-background")).toBe("");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
   it("renders one header per connection cluster and collapses it to a count badge", async () => {
     const store = useQueryStore();
     const settings = useSettingsStore();
     settings.editorSettings.tabGroupMode = "connection";
     const pgA = store.createTab("pg-1", "app", "PG 1", "query");
     store.createTab("pg-1", "app", "PG 2", "query");
-    const my = store.createTab("mysql-1", "app", "MY 1", "query");
+    store.createTab("mysql-1", "app", "MY 1", "query");
     const mainGroup = store.groups[0];
     const { app, host } = mountBar(mainGroup.id, store.tabs.slice(), pgA, pinia);
     await settle();
@@ -244,6 +457,16 @@ describe("EditorGroupTabBar group behavior", () => {
       expect(inactiveTab.style.getPropertyValue("--app-tab-background")).toBe("rgba(59, 130, 246, 0.09)");
       expect(inactiveTab.style.getPropertyValue("--app-tab-hover-background")).toBe("rgba(59, 130, 246, 0.16)");
       expect(inactiveTab.style.borderColor).toBe("rgba(59, 130, 246, 0.18)");
+
+      // Restricting connection-tab colors to active tab keeps active accents but removes inactive styles.
+      settings.editorSettings.colorizeConnectionTabsScope = "active";
+      await settle();
+      expect(tab.style.getPropertyValue("--app-tab-background")).toBe("rgba(34, 197, 94, 0.24)");
+      expect(tab.style.getPropertyValue("--app-tab-active-border")).toBe("rgba(34, 197, 94, 0.72)");
+      expect(tab.style.getPropertyValue("--app-tab-active-accent")).toBe("#22c55e");
+      expect(inactiveTab.style.getPropertyValue("--app-tab-background")).toBe("");
+      expect(inactiveTab.style.getPropertyValue("--app-tab-hover-background")).toBe("");
+      expect(inactiveTab.style.borderColor).toBe("");
 
       settings.editorSettings.colorizeConnectionTabs = false;
       await settle();
@@ -353,7 +576,7 @@ describe("EditorGroupTabBar group behavior", () => {
     settings.editorSettings.tabGroupMode = "database";
     const pgApp = store.createTab("pg-1", "app", "PG app", "query");
     store.createTab("mysql-1", "app", "MY app", "query");
-    const pgConn = store.createTab("pg-1", "", "PG conn", "query");
+    store.createTab("pg-1", "", "PG conn", "query");
     const mainGroup = store.groups[0];
     const { app, host } = mountBar(mainGroup.id, store.tabs.slice(), pgApp, pinia);
     await settle();
@@ -433,12 +656,12 @@ describe("EditorGroupTabBar group behavior", () => {
     host.remove();
   });
 
-  it("renders standalone plugin workbenches outside the connection hierarchy", async () => {
+  it.each(["plugin-workbench", "plugin-filesystem"] as const)("renders standalone %s tabs outside the connection hierarchy", async (mode) => {
     const store = useQueryStore();
     const settings = useSettingsStore();
     settings.editorSettings.tabGroupMode = "sidebar";
     settings.editorSettings.tabPlacement = "left";
-    const pluginTabId = store.openPluginWorkbench("io.dbx.ssh", "io.dbx.ssh.workbench", { title: "SSH server" });
+    const pluginTabId = mode === "plugin-workbench" ? store.openPluginWorkbench("io.dbx.ssh", "io.dbx.ssh.workbench", { title: "SSH server" }) : store.openPluginFilesystem("io.dbx.ssh", "io.dbx.ssh.files", { title: "SSH server" });
     const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), pluginTabId, pinia);
     await settle();
 
@@ -449,7 +672,32 @@ describe("EditorGroupTabBar group behavior", () => {
     host.remove();
   });
 
-  it("uses plugin-aware icons for sidebar connection headers", async () => {
+  it.each((["connection", "database", "database-type"] as const).flatMap((groupMode) => (["single", "two-row"] as const).map((rows) => ({ groupMode, rows }))))("labels connectionless plugins with the plugin center icon in $groupMode $rows groups", async ({ groupMode, rows }) => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = groupMode;
+    settings.editorSettings.tabGroupRows = rows;
+    settings.editorSettings.tabPlacement = rows === "single" ? "left" : "top";
+    const workbenchId = store.openPluginWorkbench("io.dbx.ssh", "io.dbx.ssh.workbench", { title: "SSH server" });
+    const filesystemId = store.openPluginFilesystem("io.dbx.ssh", "io.dbx.ssh.files", { title: "SSH files" });
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), workbenchId, pinia);
+
+    try {
+      await settle();
+      const headers = host.querySelectorAll<HTMLButtonElement>(".tab-group-header");
+      expect(headers).toHaveLength(1);
+      expect(headers[0]!.title).toBe("Plugins");
+      expect(headers[0]!.querySelector(".lucide-plug-zap.text-violet-600")).not.toBeNull();
+      expect(headers[0]!.querySelector("img.database-logo")).toBeNull();
+      expect(host.querySelector(`[data-tab-id="${workbenchId}"]`)?.textContent).toContain("SSH server");
+      expect(host.querySelector(`[data-tab-id="${filesystemId}"]`)?.textContent).toContain("SSH files");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it.each((["connection", "sidebar"] as const).flatMap((groupMode) => (["single", "two-row"] as const).map((rows) => ({ groupMode, rows }))))("uses the plugin center icon for real plugin connections in $groupMode $rows headers", async ({ groupMode, rows }) => {
     const connectionStore = useConnectionStore();
     connectionStore.connections = [
       {
@@ -466,18 +714,185 @@ describe("EditorGroupTabBar group behavior", () => {
     ];
     const store = useQueryStore();
     const settings = useSettingsStore();
-    settings.editorSettings.tabGroupMode = "sidebar";
-    settings.editorSettings.tabPlacement = "left";
+    settings.editorSettings.tabGroupMode = groupMode;
+    settings.editorSettings.tabGroupRows = rows;
+    settings.editorSettings.tabPlacement = rows === "single" ? "left" : "top";
     const pluginTabId = store.openPluginWorkbench("io.dbx.ssh", "io.dbx.ssh.workbench", { title: "SSH server", connectionId: "ssh-1" });
     const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), pluginTabId, pinia);
-    for (let index = 0; index < 20 && !host.querySelector("[data-tree-level='connection'] img"); index += 1) {
-      await new Promise((resolveTimeout) => setTimeout(resolveTimeout, 5));
+    try {
+      await settle();
+      const header = host.querySelector<HTMLButtonElement>(".tab-group-header")!;
+      expect(header.title).toBe("SSH");
+      expect(header.querySelector(".lucide-plug-zap.text-violet-600")).not.toBeNull();
+      expect(header.querySelector("img")).toBeNull();
+      // The group uses the common plugin icon; the page keeps its own asset.
+      for (let index = 0; index < 20 && !host.querySelector(`[data-tab-id="${pluginTabId}"] img`); index += 1) {
+        await new Promise((resolveTimeout) => setTimeout(resolveTimeout, 5));
+      }
+      expect(host.querySelector(`[data-tab-id="${pluginTabId}"] img`)).not.toBeNull();
+    } finally {
+      app.unmount();
+      host.remove();
     }
+  });
 
-    expect(host.querySelector("[data-tree-level='connection'] img")).not.toBeNull();
+  it("keeps connectionless plugin and SQL groups separate when switching the two-row rail", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabPlacement = "top";
+    const pluginTabId = store.openPluginWorkbench("io.dbx.ssh", "io.dbx.ssh.workbench", { title: "SSH server" });
+    const queryTabId = store.createTab("", "", "Unbound SQL", "query");
+    const { app, host, activeTab } = mountBar(store.groups[0]!.id, store.tabs.slice(), queryTabId, pinia, {
+      "onActivate-tab": (tabId: string) => {
+        activeTab.id = tabId;
+      },
+    });
 
-    app.unmount();
-    host.remove();
+    try {
+      await settle();
+      const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"));
+      expect(headers.map((header) => header.title).sort()).toEqual(["Plugins", "Ungrouped"]);
+      const pluginHeader = headers.find((header) => header.title === "Plugins")!;
+      const queryHeader = headers.find((header) => header.title === "Ungrouped")!;
+      expect(pluginHeader.querySelector(".lucide-plug-zap")).not.toBeNull();
+      expect(queryHeader.querySelector(".lucide-database")).not.toBeNull();
+      expect(host.querySelector(".tab-group-header img[src$='/pulsar.svg']")).toBeNull();
+      expect(host.querySelector(`[data-tab-id="${queryTabId}"]`)).not.toBeNull();
+      expect(host.querySelector(`[data-tab-id="${pluginTabId}"]`)).toBeNull();
+      expect(host.querySelector(".tab-overflow-control")).not.toBeNull();
+
+      pluginHeader.click();
+      await settle();
+      expect(host.querySelector(`[data-tab-id="${pluginTabId}"]`)).not.toBeNull();
+      expect(host.querySelector(`[data-tab-id="${queryTabId}"]`)).toBeNull();
+      expect(host.querySelector(".tab-overflow-control")).not.toBeNull();
+
+      queryHeader.click();
+      await settle();
+      expect(host.querySelector(`[data-tab-id="${queryTabId}"]`)).not.toBeNull();
+      expect(host.querySelector(`[data-tab-id="${pluginTabId}"]`)).toBeNull();
+      expect(host.querySelector(".tab-overflow-control")).not.toBeNull();
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("keeps the tab overflow control available for every multi-tab group in two-row mode", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabPlacement = "top";
+    const mysqlTabId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    store.createTab("mysql-1", "app", "MySQL 2", "query");
+    store.createTab("mongo-1", "app", "Mongo 1", "query");
+    store.createTab("mongo-1", "app", "Mongo 2", "query");
+    const { app, host, activeTab } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlTabId, pinia, {
+      "onActivate-tab": (tabId: string) => {
+        activeTab.id = tabId;
+      },
+    });
+
+    try {
+      await settle();
+      expect(host.querySelector(".tab-overflow-control")).not.toBeNull();
+
+      const mongoHeader = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header")).find((header) => header.title === "mongo-1");
+      expect(mongoHeader).not.toBeUndefined();
+      mongoHeader!.click();
+      await settle();
+      expect(host.querySelector(".tab-overflow-control")).not.toBeNull();
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("hides the horizontal strip scrollbar in two-row wrap mode and only renders it on real overflow in scroll mode", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabLayout = "wrap";
+    settings.editorSettings.tabPlacement = "top";
+    const mysqlTabId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    store.createTab("mysql-1", "app", "MySQL 2", "query");
+    store.createTab("mongo-1", "app", "Mongo 1", "query");
+    const { app, host, activeTab } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlTabId, pinia, {
+      "onActivate-tab": (tabId: string) => {
+        activeTab.id = tabId;
+      },
+    });
+
+    try {
+      await settle();
+      const scrollEl = host.querySelector<HTMLElement>(".app-tab-scroll")!;
+      let clientWidth = 400;
+      let scrollWidth = 400;
+      Object.defineProperty(scrollEl, "clientWidth", { configurable: true, get: () => clientWidth });
+      Object.defineProperty(scrollEl, "scrollWidth", { configurable: true, get: () => scrollWidth });
+
+      // Two-row wrap mode keeps the tab-list control but must never render the horizontal scrollbar.
+      expect(host.querySelector(".tab-overflow-control")).not.toBeNull();
+      expect(host.querySelector(".app-tab-strip .app-tab-scrollbar")).toBeNull();
+
+      // Even if scroll geometry reports horizontal excess, wrap mode does not scroll horizontally.
+      scrollWidth = 900;
+      scrollEl.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(host.querySelector(".app-tab-strip .app-tab-scrollbar")).toBeNull();
+
+      // Switching to scroll mode with genuine overflow renders the horizontal scrollbar.
+      settings.editorSettings.tabLayout = "scroll";
+      await settle();
+      scrollEl.dispatchEvent(new Event("scroll"));
+      await settle();
+      expect(host.querySelector(".tab-overflow-control")).not.toBeNull();
+      expect(host.querySelector(".app-tab-strip .app-tab-scrollbar")).not.toBeNull();
+
+      // Switching back to wrap mode hides the horizontal scrollbar again.
+      settings.editorSettings.tabLayout = "wrap";
+      await settle();
+      expect(host.querySelector(".app-tab-strip .app-tab-scrollbar")).toBeNull();
+
+      // In scroll mode without overflow, the tab-list control stays while the scrollbar stays hidden.
+      settings.editorSettings.tabLayout = "scroll";
+      scrollWidth = 400;
+      const mongoHeader = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header")).find((header) => header.title === "mongo-1");
+      mongoHeader!.click();
+      await settle();
+      expect(host.querySelector(".tab-overflow-control")).not.toBeNull();
+      expect(host.querySelector(".app-tab-strip .app-tab-scrollbar")).toBeNull();
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it.each(["single", "two-row"] as const)("keeps database icons for database-bound plugin pages in %s groups", async (rows) => {
+    const connectionStore = useConnectionStore();
+    connectionStore.connections = [{ id: "pg-1", name: "Postgres", db_type: "postgres", driver_profile: "postgres" } as ConnectionConfig];
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = rows;
+    settings.editorSettings.tabPlacement = rows === "single" ? "left" : "top";
+    const pluginTabId = store.openPluginWorkbench("io.dbx.example", "io.dbx.example.workbench", { title: "Database tool", connectionId: "pg-1" });
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), pluginTabId, pinia);
+
+    try {
+      await settle();
+      const header = host.querySelector<HTMLButtonElement>(".tab-group-header")!;
+      expect(header.title).toBe("Postgres");
+      expect(header.querySelector("img[src$='/postgres.svg']")).not.toBeNull();
+      expect(header.querySelector(".lucide-plug-zap")).toBeNull();
+    } finally {
+      app.unmount();
+      host.remove();
+    }
   });
 
   it("labels Redis database branches with their indexes and aliases", async () => {
@@ -598,6 +1013,64 @@ describe("EditorGroupTabBar group behavior", () => {
     host.remove();
   });
 
+  it.each([
+    { groupMode: "connection", menuTarget: "tab" },
+    { groupMode: "connection", menuTarget: "header" },
+    { groupMode: "sidebar", menuTarget: "tab" },
+    { groupMode: "sidebar", menuTarget: "header" },
+  ] as const)("preserves other $groupMode groups when closing the active group from its $menuTarget", async ({ groupMode, menuTarget }) => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = groupMode;
+    settings.editorSettings.tabPlacement = "left";
+    const survivor = store.createTab("mysql-1", "app", "Survivor", "query");
+    store.createTab("oracle-1", "audit", "Expanded", "query");
+    const closing = store.createTab("pg-1", "reports", "Closing", "query");
+    const { app, host } = mountBar(store.focusedGroupId, store.tabs, closing, pinia, {
+      get tabs() {
+        return store.tabs;
+      },
+      get activeTabId() {
+        return store.activeTabId;
+      },
+    });
+    try {
+      await settle();
+      const survivorHeader = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header")).find((header) => header.title === "mysql-1")!;
+      survivorHeader.click();
+      await settle();
+      expect(survivorHeader.getAttribute("aria-expanded")).toBe("false");
+      const states = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header"), (header) => [header.title, header.getAttribute("aria-expanded")]);
+      const target = menuTarget === "tab" ? host.querySelector<HTMLElement>(`[data-tab-id="${closing}"]`)! : Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header")).find((header) => header.title === "pg-1")!;
+      target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+      await settle();
+      // Current main nests tab batch actions in a submenu; the original base
+      // exposes them directly. Exercise the actual menu in either layout.
+      const batchClose = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Close multiple tabs"));
+      if (batchClose) {
+        batchClose.click();
+        await settle();
+      }
+      const closeGroup = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Close group"));
+      expect(closeGroup).toBeDefined();
+      closeGroup!.click();
+      await settle();
+      expect(store.tabs.map((tab) => tab.id)).not.toContain(closing);
+      expect(store.activeTabId).toBe(survivor);
+      for (const header of host.querySelectorAll<HTMLButtonElement>(".tab-group-header")) {
+        expect([header.title, header.getAttribute("aria-expanded")]).toEqual(states.find(([title]) => title === header.title));
+      }
+      store.activateTab(store.tabs.find((tab) => tab.id !== survivor)!.id);
+      await settle();
+      store.activateTab(survivor);
+      await settle();
+      expect(survivorHeader.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
   it("closing a group stays within the invoking pane, sparing the same-key cluster elsewhere", async () => {
     const store = useQueryStore();
     const settings = useSettingsStore();
@@ -622,7 +1095,11 @@ describe("EditorGroupTabBar group behavior", () => {
 
     const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]")!;
     expect(menu).not.toBeNull();
-    const closeGroupItem = Array.from(menu.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("Close group"));
+    Array.from(menu.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.includes("Close multiple tabs"))!
+      .click();
+    await settle();
+    const closeGroupItem = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Close group"));
     expect(closeGroupItem).toBeDefined();
     closeGroupItem!.click();
     await settle();
@@ -654,7 +1131,11 @@ describe("EditorGroupTabBar group behavior", () => {
     pgPill.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
     await settle();
     const menu = document.body.querySelector<HTMLElement>("[data-dbx-context-menu]")!;
-    const closeGroupItem = Array.from(menu.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("Close group"));
+    Array.from(menu.querySelectorAll<HTMLButtonElement>("button"))
+      .find((button) => button.textContent?.includes("Close multiple tabs"))!
+      .click();
+    await settle();
+    const closeGroupItem = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Close group"));
     expect(closeGroupItem).toBeDefined();
     closeGroupItem!.click();
     await settle();
@@ -697,6 +1178,49 @@ describe("EditorGroupTabBar group behavior", () => {
 
     app.unmount();
     host.remove();
+  });
+
+  it.each([
+    { placement: "left", groupMode: "database-type" },
+    { placement: "left", groupMode: "connection" },
+    { placement: "left", groupMode: "sidebar" },
+    { placement: "left", groupMode: "none" },
+    { placement: "right", groupMode: "sidebar" },
+    { placement: "top", groupMode: "connection" },
+    { placement: "bottom", groupMode: "connection" },
+  ] as const)("opens every tab type in a new window with $placement $groupMode navigation", async ({ placement, groupMode }) => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabPlacement = placement;
+    settings.editorSettings.tabGroupMode = groupMode;
+    for (const mode of ["query", "data", "objects", "structure", "mongo"] as const) {
+      store.createTab("pg-1", "app", mode, mode);
+    }
+    store.openPluginWorkbench("io.dbx.ssh", "io.dbx.ssh.workbench", { title: "SSH server", connectionId: "pg-1", forceNew: true });
+    const coordinator = {
+      openTabInNewWindow: vi.fn(async () => {}),
+      otherTabWindows: ref([]),
+      refreshOtherTabWindows: vi.fn(async () => {}),
+    } as unknown as ReturnType<typeof useTabWindowTransfer>;
+    const detached = vi.fn();
+    const { app, host } = mountBar(store.groups[0].id, store.tabs.slice(), store.activeTabId, pinia, { canDetachTabs: true, "onDetach-tab": detached }, coordinator);
+    try {
+      await settle();
+      for (const tab of store.tabs) {
+        host.querySelector<HTMLElement>(`[data-tab-id="${tab.id}"]`)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+        await settle();
+        const open = Array.from(document.body.querySelectorAll<HTMLButtonElement>("[data-dbx-context-menu] button")).find((button) => button.textContent?.includes("Open in new window"));
+        expect(open, `${tab.mode} tab`).toBeDefined();
+        open!.click();
+        await settle();
+        expect(coordinator.openTabInNewWindow).toHaveBeenLastCalledWith(tab);
+      }
+      expect(coordinator.openTabInNewWindow).toHaveBeenCalledTimes(store.tabs.length);
+      expect(detached).not.toHaveBeenCalled();
+    } finally {
+      app.unmount();
+      host.remove();
+    }
   });
 
   it("renders plugin workbench tabs with the plugin icon instead of the code fallback", async () => {
@@ -745,6 +1269,23 @@ describe("EditorGroupTabBar special page navigation", () => {
     return { ...mounted, store, settings, tabId, specialPageTabs, events };
   }
 
+  it("returns from a special page when the current two-row group is clicked", async () => {
+    const activate = vi.fn();
+    const { app, host, settings, tabId } = mountSpecialBar({ "onActivate-tab": activate });
+    settings.editorSettings.tabGroupRows = "two-row";
+    try {
+      await settle();
+      const group = host.querySelector<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header");
+      expect(group).not.toBeNull();
+      group!.click();
+      await settle();
+      expect(activate).toHaveBeenCalledWith(tabId);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
   it.each(["classic", "separated"] as const)("keeps grouped tabs and both special pages at every placement in %s layout", async (layout) => {
     const { app, host, settings, store, tabId } = mountSpecialBar();
     settings.editorSettings.appLayout = layout;
@@ -759,6 +1300,8 @@ describe("EditorGroupTabBar special page navigation", () => {
       expect(store.activeTabId).toBe(tabId);
       const vertical = placement === "left" || placement === "right";
       expect(host.querySelector(".app-tab-bar")?.classList.contains("vertical-tab-layout")).toBe(vertical);
+      // The vertical rail keeps the classic top bar's muted tone (#13236).
+      expect(host.querySelector(".app-tab-bar")?.classList.contains("bg-muted")).toBe(vertical || layout === "classic");
       const special = host.querySelector<HTMLElement>("[data-settings-page-tab]")!;
       expect(special.classList.contains("h-8")).toBe(vertical);
       expect(special.style.boxShadow).toBe(vertical ? "" : layout === "classic" ? "inset 0 -2px 0 color-mix(in srgb, var(--foreground) 72%, transparent)" : "");

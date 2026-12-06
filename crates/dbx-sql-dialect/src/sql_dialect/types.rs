@@ -74,11 +74,17 @@ pub struct TableDataSelectSqlOptions {
     pub use_driver_row_offset: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub where_input: Option<String>,
-    /// Time-series quick-open ergonomics: inject a rolling `time` window
-    /// when no WHERE was supplied. Opt-in so sampling and export callers
-    /// keep the historical unbounded scan semantics.
+    /// Table-data callers opt in so engines can reject an unbounded scan
+    /// when the user supplied no condition (TDengine super tables). Sampling
+    /// and export callers leave it off and keep the full read.
     #[serde(default)]
-    pub inject_default_time_series_where: bool,
+    pub guard_unbounded_scan: bool,
     #[serde(default)]
     pub include_row_id: bool,
+    /// Select exactly `columns` instead of the engine's default projection
+    /// (`SELECT *` for most engines). Opt-in for SQL the user reads or copies,
+    /// for example after hiding columns in the data grid; table loading keeps
+    /// the default projection.
+    #[serde(default)]
+    pub project_columns: bool,
 }

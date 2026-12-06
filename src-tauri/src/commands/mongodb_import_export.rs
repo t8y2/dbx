@@ -7,8 +7,8 @@ use tokio::sync::RwLock;
 use crate::commands::connection::{ensure_connection_writable, AppState};
 
 pub use dbx_core::mongodb_import_export::{
-    MongoExportProgress, MongoExportRequest, MongoExportSummary, MongoImportPreview, MongoImportPreviewRequest,
-    MongoImportProgress, MongoImportRequest, MongoImportSummary,
+    MongoExportProgress, MongoExportRequest, MongoImportPreview, MongoImportPreviewRequest, MongoImportProgress,
+    MongoImportRequest, MongoImportSummary,
 };
 
 static CANCELLED_IMPORTS: OnceLock<RwLock<HashSet<String>>> = OnceLock::new();
@@ -17,11 +17,13 @@ fn cancelled_imports() -> &'static RwLock<HashSet<String>> {
     CANCELLED_IMPORTS.get_or_init(|| RwLock::new(HashSet::new()))
 }
 
-fn emit_import_progress(app: &AppHandle, progress: MongoImportProgress) {
+fn emit_import_progress(app: &AppHandle, state: &AppState, progress: MongoImportProgress) {
+    crate::commands::observability::publish_transfer_progress(state, "mongo-import", &progress.import_id, &progress);
     let _ = app.emit("mongo-import-progress", progress);
 }
 
-fn emit_export_progress(app: &AppHandle, progress: MongoExportProgress) {
+fn emit_export_progress(app: &AppHandle, state: &AppState, progress: MongoExportProgress) {
+    crate::commands::observability::publish_transfer_progress(state, "mongo-export", &progress.export_id, &progress);
     let _ = app.emit("mongo-export-progress", progress);
 }
 
@@ -53,7 +55,7 @@ pub async fn import_mongodb_file(
             let import_id = import_id.to_string();
             Box::pin(async move { is_cancelled(&import_id).await })
         },
-        |progress| emit_import_progress(&app, progress),
+        |progress| emit_import_progress(&app, &state, progress),
     )
     .await
     .map_err(|error| error.display_message());
@@ -72,7 +74,21 @@ pub async fn export_mongodb_query(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     request: MongoExportRequest,
-) -> Result<MongoExportSummary, String> {
+    report_outcome: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    if report_outcome == Some(true) {
+        let outcome = dbx_core::mongodb_import_export::export_mongodb_query_reported(
+            &state,
+            &request,
+            |export_id| {
+                let export_id = export_id.to_string();
+                Box::pin(async move { dbx_core::transfer::is_cancelled(&export_id).await })
+            },
+            |progress| emit_export_progress(&app, &state, progress),
+        )
+        .await;
+        return serde_json::to_value(outcome).map_err(|error| error.to_string());
+    }
     dbx_core::mongodb_import_export::export_mongodb_query_core(
         &state,
         &request,
@@ -80,9 +96,10 @@ pub async fn export_mongodb_query(
             let export_id = export_id.to_string();
             Box::pin(async move { dbx_core::transfer::is_cancelled(&export_id).await })
         },
-        |progress| emit_export_progress(&app, progress),
+        |progress| emit_export_progress(&app, &state, progress),
     )
     .await
+    .and_then(|summary| serde_json::to_value(summary).map_err(|error| error.to_string()))
 }
 
 #[tauri::command]

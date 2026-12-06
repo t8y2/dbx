@@ -2,7 +2,9 @@ use std::{collections::HashMap, sync::Arc, sync::Mutex};
 
 use async_trait::async_trait;
 use dbx_core::{
-    agent_events::ToolResult, agent_tools::AgentSqlPermissions, models::connection::ConnectionConfig,
+    agent_events::ToolResult,
+    agent_tools::AgentSqlPermissions,
+    models::connection::{ConnectionConfig, DatabaseType},
     storage::McpGlobalPolicy,
 };
 use dbx_mcp::{with_legacy_discovery_fallback, DbxBackend, DbxMcpServer, McpScope};
@@ -12,53 +14,6 @@ use rmcp::{
 };
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
-
-struct EmptyBackend;
-
-#[async_trait]
-impl DbxBackend for EmptyBackend {
-    async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
-        Ok(McpGlobalPolicy::default())
-    }
-
-    async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
-        Ok(Vec::new())
-    }
-
-    async fn execute_agent_tool(
-        &self,
-        _connection: &ConnectionConfig,
-        _database: &str,
-        tool_name: &str,
-        _arguments: Value,
-        _permissions: AgentSqlPermissions,
-    ) -> ToolResult {
-        ToolResult {
-            tool_call_id: "protocol-test".to_string(),
-            tool_name: tool_name.to_string(),
-            content: "ok".to_string(),
-            is_error: false,
-            explain_data: None,
-        }
-    }
-
-    async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
-        Ok(config)
-    }
-
-    async fn duplicate_connection_for_mcp(
-        &self,
-        _source_id: &str,
-        _copy_id: &str,
-        _copy_name: &str,
-    ) -> Result<ConnectionConfig, String> {
-        Err("not exercised".to_string())
-    }
-
-    async fn remove_connection_for_mcp(&self, _connection_id: &str) -> Result<bool, String> {
-        Ok(true)
-    }
-}
 
 struct PolicyBackend {
     policy: McpGlobalPolicy,
@@ -328,6 +283,27 @@ fn test_connection(id: &str, name: &str) -> ConnectionConfig {
     .expect("test connection")
 }
 
+fn catalog_connections() -> Vec<ConnectionConfig> {
+    DatabaseType::ALL
+        .iter()
+        .enumerate()
+        .map(|(index, db_type)| {
+            serde_json::from_value(json!({
+                "id": format!("catalog-{index}"),
+                "name": format!("catalog-{db_type:?}"),
+                "db_type": db_type,
+                "host": "",
+                "port": 0,
+                "username": "",
+                "password": "",
+                "database": "",
+                "ssl": false
+            }))
+            .expect("catalog test connection")
+        })
+        .collect()
+}
+
 fn mysql_connection(id: &str, name: &str) -> ConnectionConfig {
     serde_json::from_value(json!({
         "id": id,
@@ -382,7 +358,7 @@ async fn list_results_include_complete_discriminator_for_modern_stdio_clients() 
     for hide_tools in [false, true] {
         let backend = PolicyBackend {
             policy: McpGlobalPolicy { allowed_tool_names: hide_tools.then(Vec::new), ..Default::default() },
-            connections: Vec::new(),
+            connections: hide_tools.then(Vec::new).unwrap_or_else(|| vec![test_connection("local", "local-db")]),
             group_paths: Ok(HashMap::new()),
         };
         let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
@@ -418,7 +394,15 @@ async fn list_results_include_complete_discriminator_for_modern_stdio_clients() 
 async fn list_results_preserve_legacy_stdio_shapes_after_initialize() {
     for requested_version in ["2025-03-26", "2025-06-18", "2025-11-25", "2026-07-28"] {
         let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
-        let server = DbxMcpServer::with_runtime_options(Arc::new(EmptyBackend), McpScope::default(), false);
+        let server = DbxMcpServer::with_runtime_options(
+            Arc::new(PolicyBackend {
+                policy: McpGlobalPolicy::default(),
+                connections: vec![test_connection("local", "local-db")],
+                group_paths: Ok(HashMap::new()),
+            }),
+            McpScope::default(),
+            false,
+        );
         let server_task =
             tokio::spawn(async move { server.serve(with_legacy_discovery_fallback(server_transport)).await });
         let mut client = BufReader::new(client_transport);
@@ -459,17 +443,58 @@ async fn list_results_preserve_legacy_stdio_shapes_after_initialize() {
 
 #[tokio::test]
 async fn initializes_lists_tools_and_calls_a_tool() {
+    let connections = catalog_connections();
+    // The full catalog includes Salesforce writes only after an explicit
+    // per-connection DML opt-in; the global SQL ceiling is not that consent.
+    let connection_policies = connections
+        .iter()
+        .filter(|connection| connection.db_type == DatabaseType::Salesforce)
+        .map(|connection| {
+            serde_json::from_value(json!({
+                "connectionId": connection.id,
+                "executionModeConfigured": false,
+                "allowSalesforceDml": true
+            }))
+            .expect("Salesforce catalog policy")
+        })
+        .collect();
     let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
-    let server = DbxMcpServer::with_runtime_options(Arc::new(EmptyBackend), McpScope::default(), false);
+    let server = DbxMcpServer::with_runtime_options(
+        Arc::new(PolicyBackend {
+            policy: McpGlobalPolicy { allow_dangerous_sql: true, connection_policies, ..Default::default() },
+            connections,
+            group_paths: Ok(HashMap::new()),
+        }),
+        McpScope::default(),
+        false,
+    );
     let server_task = tokio::spawn(async move { server.serve(server_transport).await });
     let client = ().serve(client_transport).await.expect("initialize MCP client");
 
     let tools = client.peer().list_tools(None).await.expect("list tools");
+    let add_connection = tools
+        .tools
+        .iter()
+        .find(|tool| tool.name == "dbx_add_connection")
+        .expect("add connection tool should be advertised");
+    assert_eq!(add_connection.input_schema["properties"]["external_config"]["type"], "object");
+    assert!(!add_connection.input_schema["required"].as_array().unwrap().contains(&json!("external_config")));
+
+    let nacos_registration = tools
+        .tools
+        .iter()
+        .find(|tool| tool.name == "dbx_nacos_register_instance")
+        .expect("Nacos registration tool should be advertised");
+    let metadata = &nacos_registration.input_schema["properties"]["metadata"];
+    assert!(metadata.is_object(), "strict MCP clients reject boolean property schemas: {metadata}");
+    assert_eq!(metadata["type"], "object");
+    assert!(!nacos_registration.input_schema["required"].as_array().unwrap().contains(&json!("metadata")));
     let names = tools.tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
+    // Includes the 22 product-provider tools (14 Nacos + 8 Consul).
     #[cfg(feature = "mq-admin")]
-    assert_eq!(names.len(), 25);
+    assert_eq!(names.len(), 49);
     #[cfg(not(feature = "mq-admin"))]
-    assert_eq!(names.len(), 23);
+    assert_eq!(names.len(), 47);
     #[cfg(feature = "mq-admin")]
     assert!(names.contains(&"dbx_peek_messages"));
     #[cfg(not(feature = "mq-admin"))]
@@ -483,6 +508,7 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     assert!(names.contains(&"dbx_salesforce_apply_write"));
     assert!(names.contains(&"dbx_execute_and_show"));
     assert!(names.contains(&"dbx_execute_batch"));
+    assert!(names.contains(&"dbx_query"));
     assert!(names.contains(&"dbx_list_routines"));
     assert!(names.contains(&"dbx_get_routine_source"));
     assert!(names.contains(&"dbx_open_session"));
@@ -513,11 +539,58 @@ async fn initializes_lists_tools_and_calls_a_tool() {
         panic!("connections resource should be text");
     };
     assert_eq!(mime_type.as_deref(), Some("text/markdown"));
-    assert_eq!(text, "No connections configured in DBX.");
+    assert!(text.contains("catalog-"), "{text}");
 
     let result = client.peer().call_tool(CallToolRequestParams::new("dbx_list_connections")).await.expect("call tool");
     let response = result.content[0].as_text().expect("text response");
-    assert_eq!(response.text, "No connections configured in DBX.");
+    assert!(response.text.contains("catalog-"), "{}", response.text);
+
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn salesforce_write_tools_require_explicit_connection_opt_in() {
+    let connection = catalog_connections()
+        .into_iter()
+        .find(|connection| connection.db_type == DatabaseType::Salesforce)
+        .expect("Salesforce catalog connection");
+    let connection_id = connection.id.clone();
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server = DbxMcpServer::with_runtime_options(
+        Arc::new(PolicyBackend {
+            policy: McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() },
+            connections: vec![connection],
+            group_paths: Ok(HashMap::new()),
+        }),
+        McpScope::default(),
+        false,
+    );
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+
+    let tools = client.peer().list_tools(None).await.expect("list tools");
+    let names = tools.tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
+    assert!(names.contains(&"dbx_salesforce_current_user"));
+    assert!(names.contains(&"dbx_execute_query"));
+    assert!(!names.contains(&"dbx_salesforce_prepare_write"));
+    assert!(!names.contains(&"dbx_salesforce_apply_write"));
+
+    // Hiding tools is not sufficient: a client that already knows the name
+    // must still be denied when it sends a valid write request directly.
+    let result = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("dbx_salesforce_prepare_write").with_arguments(
+            json!({"connection_id": connection_id, "op": "insert", "object": "Account", "fields": {"Name": "Acme"}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ))
+        .await
+        .expect("receive denied write result");
+    assert_eq!(result.is_error, Some(true));
+    let response = result.content[0].as_text().expect("text response");
+    assert!(response.text.contains("SALESFORCE_DML_DISABLED"), "{}", response.text);
 
     client.cancel().await.expect("close MCP client");
     server_task.abort();
@@ -632,6 +705,153 @@ async fn kafka_peek_round_trips_over_mcp_in_local_and_web_modes() {
             )
             .await;
         assert!(invalid.is_err() || invalid.unwrap().is_error == Some(true));
+        assert_eq!(backend.calls.lock().unwrap().len(), 1);
+        client.cancel().await.unwrap();
+        server_task.abort();
+    }
+}
+
+#[cfg(feature = "mq-admin")]
+#[tokio::test]
+async fn rabbitmq_peek_round_trips_over_mcp_in_local_and_web_modes() {
+    struct RabbitPeekBackend {
+        connection: ConnectionConfig,
+        calls: Mutex<Vec<Value>>,
+    }
+
+    #[async_trait]
+    impl DbxBackend for RabbitPeekBackend {
+        async fn peek_messages(
+            &self,
+            connection: &ConnectionConfig,
+            topic: dbx_core::mq::TopicRef,
+            count: u32,
+            options: dbx_core::mq::PeekMessagesOptions,
+        ) -> Result<dbx_core::mq::PeekMessagesResult, String> {
+            self.calls.lock().unwrap().push(json!({
+                "connection": connection.id,
+                "tenant": topic.tenant,
+                "namespace": topic.namespace,
+                "topic": topic.topic,
+                "count": count,
+                "options": options,
+            }));
+            Ok(dbx_core::mq::PeekMessagesResult::complete(vec![dbx_core::mq::PeekedMessage {
+                position: 1,
+                message_id: Some("42".into()),
+                key: Some("orders.created".into()),
+                exchange: Some("orders".into()),
+                redelivered: Some(true),
+                payload_base64: "eyJvcmRlciI6IjEyMzQ1Njc4OTAifQ==".into(),
+                payload_text: Some(r#"{"order":"1234567890"}"#.into()),
+                ..Default::default()
+            }]))
+        }
+
+        async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
+            Ok(McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() })
+        }
+
+        async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
+            Ok(vec![self.connection.clone()])
+        }
+
+        async fn execute_agent_tool(
+            &self,
+            _connection: &ConnectionConfig,
+            _database: &str,
+            tool_name: &str,
+            _arguments: Value,
+            _permissions: AgentSqlPermissions,
+        ) -> ToolResult {
+            ToolResult {
+                tool_call_id: "rabbit-peek-test".to_string(),
+                tool_name: tool_name.to_string(),
+                content: "ok".to_string(),
+                is_error: false,
+                explain_data: None,
+            }
+        }
+
+        async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
+            Ok(config)
+        }
+
+        async fn duplicate_connection_for_mcp(
+            &self,
+            _source_id: &str,
+            _copy_id: &str,
+            _copy_name: &str,
+        ) -> Result<ConnectionConfig, String> {
+            Err("not exercised".to_string())
+        }
+
+        async fn remove_connection_for_mcp(&self, _connection_id: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    let mut connection = test_connection("rabbit", "RabbitMQ");
+    connection.db_type = dbx_core::models::connection::DatabaseType::MessageQueue;
+    connection.external_config = Some(json!({
+        "systemKind": "rabbitmq",
+        "adminUrl": "",
+        "auth": {"kind": "basic", "username": "guest", "password": "guest"},
+        "extra": {"addresses": "localhost:5672", "virtualHost": "/"}
+    }));
+    for web_mode in [false, true] {
+        let backend = Arc::new(RabbitPeekBackend { connection: connection.clone(), calls: Mutex::new(vec![]) });
+        let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), web_mode);
+        let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+        let client = ().serve(client_transport).await.unwrap();
+        let result = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_peek_messages").with_arguments(
+                    json!({
+                        "connection_name": "RabbitMQ",
+                        "topic": "orders.dlq",
+                        "namespace": "/prod",
+                        "count": 10,
+                        "payload_char_limit": 10
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true), "{result:?}");
+        let body: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+        assert_eq!(body["incomplete"], false);
+        assert_eq!(body["outputTruncated"], false);
+        assert_eq!(body["messages"][0]["exchange"], "orders");
+        assert_eq!(body["messages"][0]["redelivered"], true);
+        assert_eq!(body["messages"][0]["key"], "orders.created");
+        assert_eq!(body["messages"][0]["payloadText"], r#"{"order":""#);
+        assert_eq!(body["messages"][0]["payloadTruncated"], true);
+        assert!(body["messages"][0].get("payloadBase64").is_none());
+        assert_eq!(
+            backend.calls.lock().unwrap()[0],
+            json!({
+                "connection": "rabbit",
+                "tenant": "_rabbitmq",
+                "namespace": "/prod",
+                "topic": "orders.dlq",
+                "count": 10,
+                "options": {}
+            })
+        );
+        let invalid = client
+            .peer()
+            .call_tool(CallToolRequestParams::new("dbx_peek_messages").with_arguments(
+                json!({"connection_id": "rabbit", "topic": "orders.dlq", "partition": 0}).as_object().unwrap().clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid.is_error, Some(true));
         assert_eq!(backend.calls.lock().unwrap().len(), 1);
         client.cancel().await.unwrap();
         server_task.abort();
@@ -831,6 +1051,93 @@ async fn read_only_policy_allows_read_only_show_statements() {
         client.cancel().await.expect("close MCP client");
         server_task.abort();
     }
+}
+
+/// `dbx_query` is the read-only sibling of `dbx_execute_query`: its gate must
+/// reject writes even when the MCP policy permits them, before the backend is
+/// reached.
+#[tokio::test]
+async fn dbx_query_rejects_writes_before_dispatch_even_when_writes_are_allowed() {
+    for sql in [
+        "INSERT INTO users (id) VALUES (1)",
+        "UPDATE users SET name = 'x'",
+        "DELETE FROM users",
+        "DROP TABLE users",
+        "SELECT 1; SELECT 2",
+        "SELECT 1; DELETE FROM users",
+        "EXPLAIN ANALYZE SELECT 1",
+        "EXPLAIN (ANALYZE, BUFFERS) SELECT 1",
+        "SELECT * FROM users FOR UPDATE",
+        "SELECT * FROM users LOCK IN SHARE MODE",
+        "USE other_db",
+    ] {
+        let backend = PolicyBackend {
+            // Writes are explicitly allowed here, so only the dbx_query gate
+            // can stop these statements.
+            policy: McpGlobalPolicy { read_only: false, allow_dangerous_sql: true, ..Default::default() },
+            connections: vec![mysql_connection("mysql", "reporting")],
+            group_paths: Ok(HashMap::new()),
+        };
+        let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+        let server = DbxMcpServer::with_runtime_options(Arc::new(backend), McpScope::default(), false);
+        let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+        let client = ().serve(client_transport).await.expect("initialize MCP client");
+
+        let result = client
+            .peer()
+            .call_tool(CallToolRequestParams::new("dbx_query").with_arguments(
+                json!({ "connection_id": "mysql", "sql": sql }).as_object().cloned().unwrap_or_else(Map::new),
+            ))
+            .await
+            .expect("call dbx_query");
+        let text = result.content[0].as_text().expect("tool result text").text.clone();
+        assert_eq!(result.is_error, Some(true), "{sql} reached the backend");
+        assert!(text.contains("READ_ONLY_QUERY_REJECTED"), "expected READ_ONLY_QUERY_REJECTED for {sql}, got: {text}");
+        assert!(!text.contains("query should have been blocked"), "{sql} reached the backend");
+
+        client.cancel().await.expect("close MCP client");
+        server_task.abort();
+    }
+}
+
+/// `dbx_query` must advertise the MCP read-only annotation clients use to skip
+/// plan-mode prompts, and a valid SELECT must reach the backend unchanged.
+#[tokio::test]
+async fn dbx_query_advertises_read_only_annotation_and_runs_select() {
+    let backend = Arc::new(CapturingBackend {
+        policy: McpGlobalPolicy::default(),
+        connections: vec![mysql_connection("mysql", "reporting")],
+        calls: Mutex::new(Vec::new()),
+    });
+    let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+    let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+    let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+    let client = ().serve(client_transport).await.expect("initialize MCP client");
+
+    let tools = client.peer().list_tools(None).await.expect("list tools");
+    let dbx_query = tools.tools.iter().find(|tool| tool.name == "dbx_query").expect("dbx_query tool");
+    assert_eq!(
+        dbx_query.annotations.as_ref().and_then(|annotations| annotations.read_only_hint),
+        Some(true),
+        "dbx_query must advertise readOnlyHint"
+    );
+
+    let result = client
+        .peer()
+        .call_tool(CallToolRequestParams::new("dbx_query").with_arguments(
+            json!({ "connection_id": "mysql", "sql": "SELECT 1" }).as_object().cloned().unwrap_or_else(Map::new),
+        ))
+        .await
+        .expect("call dbx_query");
+    assert_ne!(result.is_error, Some(true), "read-only SELECT should reach the backend");
+    // Snapshot the captures so the lock is released before the closing await
+    // (clippy::await_holding_lock does not accept an explicit `drop` here).
+    let captured = backend.calls.lock().expect("lock captures").clone();
+    assert_eq!(captured.len(), 1);
+    assert_eq!(captured[0]["sql"], json!("SELECT 1"));
+
+    client.cancel().await.expect("close MCP client");
+    server_task.abort();
 }
 
 #[tokio::test]

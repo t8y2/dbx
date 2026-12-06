@@ -56,6 +56,17 @@ pub async fn mongo_create_database(
 }
 
 #[tauri::command]
+pub async fn mongo_create_collection(
+    state: State<'_, Arc<AppState>>,
+    connection_id: String,
+    database: String,
+    collection: String,
+) -> Result<(), String> {
+    ensure_connection_writable(&state, &connection_id, "Create collection").await?;
+    dbx_core::mongo_ops::mongo_create_collection_core(&state, &connection_id, &database, &collection).await
+}
+
+#[tauri::command]
 pub async fn mongo_drop_database(
     state: State<'_, Arc<AppState>>,
     connection_id: String,
@@ -138,6 +149,7 @@ pub async fn mongo_find_documents(
         projection,
         sort,
         collation,
+        None,
         None,
         None,
         execution_id,
@@ -670,7 +682,7 @@ pub async fn mongo_delete_document(
         connection_id,
         database,
         collection,
-        id,
+        dbx_core::document_ops::DocumentDeleteId::Text(id),
         routing,
         None,
     )

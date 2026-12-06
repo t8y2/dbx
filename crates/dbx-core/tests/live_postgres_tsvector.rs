@@ -16,6 +16,7 @@ fn grid_column(column: &dbx_core::types::ColumnInfo) -> DataGridColumnInfo {
         is_primary_key: column.is_primary_key,
         column_default: column.column_default.clone(),
         extra: column.extra.clone(),
+        collation: None,
     }
 }
 
@@ -76,10 +77,12 @@ async fn postgres_tsvector_generated_columns_are_readable_and_omitted_from_inser
         column_types: None,
         source_columns: None,
         rows: result.rows.clone(),
-        exclude_primary_keys: false,
+        primary_key_mode: dbx_core::data_grid_sql::DataGridPrimaryKeyMode::Include,
         include_computed_columns: false,
         include_database_name: true,
         insert_mode: DataGridCopyInsertMode::Merged,
+        spatial_columns: None,
+        spatial_values: None,
     })
     .expect("copy insert");
     assert!(copy_insert.contains("\"id\", \"title\", \"body\""));

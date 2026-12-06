@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   scrollerRefresh: vi.fn(),
   ensureConnected: vi.fn(),
   redisScanKeysBatch: vi.fn(),
+  redisKeyMetadataBatch: vi.fn(),
   redisScanValues: vi.fn(),
   redisGetValue: vi.fn(),
   redisSetString: vi.fn(),
@@ -46,6 +47,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/backend/api", () => ({
   redisScanKeysBatch: mocks.redisScanKeysBatch,
+  redisKeyMetadataBatch: mocks.redisKeyMetadataBatch,
   redisScanValues: mocks.redisScanValues,
   redisGetValue: mocks.redisGetValue,
   redisSetString: mocks.redisSetString,
@@ -375,6 +377,7 @@ function resetApiMocks() {
   mocks.queryResultMaxRowsEnabled = true;
   mocks.queryResultMaxRows = 5000;
   mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 0, keys: [], total_keys: 0 });
+  mocks.redisKeyMetadataBatch.mockReset().mockResolvedValue([]);
   mocks.redisScanValues.mockReset().mockResolvedValue({ cursor: 0, keys: [], total_keys: 0 });
 }
 
@@ -485,9 +488,7 @@ describe("RedisKeyBrowser infinite scroll auto-continue (issue #6022)", () => {
     mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 0, keys, total_keys: keys.length });
     const host = mountBrowser();
     await settleThoroughly();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    await settleThoroughly();
-    expect(host.querySelector('[role="button"]')).not.toBeNull();
+    await vi.waitFor(() => expect(host.querySelector('[role="button"]')).not.toBeNull());
     const frames: FrameRequestCallback[] = [];
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
       frames.push(callback);
@@ -654,6 +655,17 @@ function keyInfo(rawKey: string): RedisKeyInfo {
   return { key_display: rawKey, key_raw: rawKey, key_type: "string", ttl: -1, size: 0, value_preview: "" };
 }
 
+/**
+ * A key the server listed without metadata.
+ *
+ * The payload leaves the type and the TTL out entirely instead of sending a
+ * sentinel, so the frontend sees `undefined` for both. The fixtures have to
+ * use that shape: a -2 sentinel is not what the server sends.
+ */
+function keyInfoWithoutMetadata(name: string): RedisKeyInfo {
+  return { key_display: name, key_raw: btoa(name) };
+}
+
 async function searchByValue(host: HTMLElement, mode: "value" | "all" = "value") {
   const modeIndex = mode === "value" ? 1 : 2;
   host.querySelectorAll<HTMLButtonElement>(".redis-search-mode-button")[modeIndex]?.click();
@@ -668,7 +680,7 @@ async function searchByValue(host: HTMLElement, mode: "value" | "all" = "value")
 }
 
 function clickLoadMore(host: HTMLElement) {
-  const button = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((candidate) => candidate.textContent?.includes("redis.loadMoreKeys") && !candidate.disabled);
+  const button = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((candidate) => candidate.textContent?.includes("redis.fetchMoreKeys") && !candidate.disabled);
   expect(button, "load more button").toBeDefined();
   button!.click();
 }
@@ -678,6 +690,59 @@ function clickFetchAll(host: HTMLElement) {
   expect(button, "fetch all button").toBeDefined();
   button!.click();
 }
+
+describe("RedisKeyBrowser value search cancellation (issue #16301)", () => {
+  it.each(["value", "all"] as const)("stops a pending %s page, retains its partial hits, and can resume from zero", async (mode) => {
+    const aborted = vi.fn();
+    mocks.redisScanValues
+      .mockImplementationOnce((_id, _db, _cursor, _pattern, _query, _count, _all, controls) => {
+        return new Promise((resolve) => {
+          controls?.onProgress({ checked: 32, matched: 1 });
+          controls?.signal.addEventListener("abort", () => {
+            aborted();
+            resolve({ cursor: 0, keys: [keyInfo("partial-match")], total_keys: 1000, cancelled: true });
+          });
+        });
+      })
+      .mockResolvedValueOnce({ cursor: 0, keys: [keyInfo("partial-match"), keyInfo("next-match")], total_keys: 1000 });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    await searchByValue(host, mode);
+    expect(host.textContent).toContain("redis.valueSearchProgress");
+    const stop = Array.from(host.querySelectorAll("button")).find((button) => button.textContent?.trim() === "redis.collectionSearchStop");
+    expect(stop).toBeDefined();
+    stop!.click();
+    await vi.waitFor(() => expect(host.textContent).toContain("partial-match"));
+
+    expect(aborted).toHaveBeenCalledOnce();
+    expect(mocks.redisScanValues).toHaveBeenCalledTimes(1);
+    clickLoadMore(host);
+    await vi.waitFor(() => expect(host.textContent).toContain("next-match"));
+    expect(mocks.redisScanValues.mock.calls[1]?.[2]).toBe(0);
+    expect(host.textContent?.match(/partial-match/g)).toHaveLength(1);
+  });
+
+  it("cancels the old page when switching back to keys and ignores its late hits", async () => {
+    const partialPage = deferred<{ cursor: number; keys: RedisKeyInfo[]; total_keys: number; cancelled: boolean }>();
+    const aborted = vi.fn();
+    mocks.redisScanValues.mockImplementationOnce((_id, _db, _cursor, _pattern, _query, _count, _all, controls) => {
+      controls?.signal.addEventListener("abort", aborted);
+      return partialPage.promise;
+    });
+    const host = mountBrowser();
+    await settleThoroughly();
+    await searchByValue(host, "all");
+
+    mocks.redisScanKeysBatch.mockResolvedValue({ cursor: 0, keys: [keyInfo("needle-key")], total_keys: 1 });
+    host.querySelectorAll<HTMLButtonElement>(".redis-search-mode-button")[0]!.click();
+    await vi.waitFor(() => expect(host.textContent).toContain("needle-key"));
+    expect(aborted).toHaveBeenCalledOnce();
+    partialPage.resolve({ cursor: 0, keys: [keyInfo("stale-match")], total_keys: 1000, cancelled: true });
+    await settleThoroughly();
+    expect(host.textContent).not.toContain("stale-match");
+  });
+});
 
 describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
   describe.each([
@@ -698,15 +763,15 @@ describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
       await settleThoroughly(10);
 
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(1);
-      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 0, "*", "needle", pageSize, searchBoth);
-      expect(host.textContent).toContain("redis.loadMoreKeys");
+      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 0, "*", "needle", pageSize, searchBoth, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      expect(host.textContent).toContain("redis.fetchMoreKeys");
 
       clickLoadMore(host);
       await settleThoroughly(10);
 
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(2);
-      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 41, "*", "needle", pageSize, searchBoth);
-      expect(host.textContent).toContain("redis.loadMoreKeys");
+      expect(mocks.redisScanValues).toHaveBeenLastCalledWith("connection", 0, 41, "*", "needle", pageSize, searchBoth, expect.objectContaining({ signal: expect.any(AbortSignal) }));
+      expect(host.textContent).toContain("redis.fetchMoreKeys");
     });
 
     it.each(REDIS_SCAN_PAGE_SIZE_OPTIONS)("uses configured COUNT %i throughout explicit Fetch all", async (pageSize) => {
@@ -724,16 +789,23 @@ describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
       clickFetchAll(host);
       await settleThoroughly();
 
-      expect(mocks.redisScanValues.mock.calls).toEqual([0, 11, 12].map((cursor) => ["connection", 0, cursor, "*", "needle", pageSize, searchBoth]));
+      expect(mocks.redisScanValues.mock.calls.map((args) => args.slice(0, 7))).toEqual([0, 11, 12].map((cursor) => ["connection", 0, cursor, "*", "needle", pageSize, searchBoth]));
       expect(host.textContent).toContain("last");
     });
 
-    it("stops Fetch all after the in-flight configured page and retains its prior cursor", async () => {
+    it("stops Fetch all during a page, publishes partial hits, and resumes at that page", async () => {
       mocks.redisScanPageSize = 5000;
-      const pending = deferred<{ cursor: number; keys: RedisKeyInfo[]; total_keys: number }>();
+      const aborted = vi.fn();
       mocks.redisScanValues
         .mockResolvedValueOnce({ cursor: 41, keys: [], total_keys: 5_000_000 })
-        .mockReturnValueOnce(pending.promise)
+        .mockImplementationOnce((_id, _db, _cursor, _pattern, _query, _count, _all, controls) => {
+          return new Promise((resolve) => {
+            controls.signal.addEventListener("abort", () => {
+              aborted();
+              resolve({ cursor: 41, keys: [keyInfo("partial")], total_keys: 0, cancelled: true });
+            });
+          });
+        })
         .mockResolvedValue({ cursor: 0, keys: [keyInfo("resumed")], total_keys: 0 });
 
       const host = mountBrowser();
@@ -742,17 +814,17 @@ describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
       clickFetchAll(host);
       await settleThoroughly();
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(2);
-      const stop = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.includes("redis.stopFetchAll") && !button.disabled);
-      expect(stop, "stop fetch all button").toBeDefined();
+      const stop = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.trim() === "redis.collectionSearchStop");
+      expect(stop).toBeDefined();
       stop!.click();
-      pending.resolve({ cursor: 73, keys: [], total_keys: 0 });
-      await settleThoroughly(10);
+      await vi.waitFor(() => expect(host.textContent).toContain("partial"));
 
+      expect(aborted).toHaveBeenCalledOnce();
       expect(mocks.redisScanValues).toHaveBeenCalledTimes(2);
       clickLoadMore(host);
-      await settleThoroughly();
-      expect(mocks.redisScanValues.mock.calls).toEqual([0, 41, 41].map((cursor) => ["connection", 0, cursor, "*", "needle", 5000, searchBoth]));
-      expect(host.textContent).toContain("resumed");
+      await vi.waitFor(() => expect(host.textContent).toContain("resumed"));
+      expect(mocks.redisScanValues.mock.calls.map((args) => args.slice(0, 7))).toEqual([0, 41, 41].map((cursor) => ["connection", 0, cursor, "*", "needle", 5000, searchBoth]));
+      expect(host.textContent).toContain("partial");
     });
   });
 
@@ -784,7 +856,7 @@ describe("RedisKeyBrowser bounded value search (issue #7779)", () => {
     await settleThoroughly(10);
     expect(mocks.redisScanValues).toHaveBeenCalledTimes(3);
     expect(mocks.redisScanValues.mock.calls[2]?.[2]).toBe(73);
-    expect(mocks.redisScanValues.mock.calls).toEqual([0, 41, 73].map((cursor) => ["connection", 0, cursor, "*", "needle", 5000, mode === "all"]));
+    expect(mocks.redisScanValues.mock.calls.map((args) => args.slice(0, 7))).toEqual([0, 41, 73].map((cursor) => ["connection", 0, cursor, "*", "needle", 5000, mode === "all"]));
     expect(host.textContent).toContain("sparse");
   });
 
@@ -1251,5 +1323,379 @@ describe("RedisKeyBrowser group subtree fill on expand (issue #7162)", () => {
 
     expect(scanCallsWithPattern("grp:*")).toBe(0);
     expect(host.textContent).toContain("b");
+  });
+});
+
+// The footer is a permanent action bar. "Load more" only fills the rest of
+// the keyspace (unchanged semantics). "Fetch all" has two levels: while
+// something is left to fill it continues from the current scan cursor (the
+// historical behaviour), and once the keyspace is exhausted it turns into
+// "Reload all", which rescans from cursor 0 and can be repeated. The bar used
+// to disappear as soon as the scan cursor reached the end, which left the
+// user without any way to refresh the list.
+describe("RedisKeyBrowser footer actions (permanent action bar)", () => {
+  it("keeps the footer visible after the keyspace was scanned completely", async () => {
+    mocks.infiniteScroll = false;
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 0, keys: [keyInfo("a")], total_keys: 1 });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+
+    const loadMore = host.querySelector<HTMLButtonElement>("[data-redis-load-more]");
+    const fetchAll = host.querySelector<HTMLButtonElement>("[data-redis-fetch-all]");
+    expect(loadMore, "load more button").not.toBeNull();
+    expect(fetchAll, "fetch all button").not.toBeNull();
+    // Nothing left to fill: the button stays visible but disabled.
+    expect(loadMore!.disabled).toBe(true);
+    // Nothing is left to fill either, so the action becomes the full reload.
+    expect(fetchAll!.disabled).toBe(false);
+    expect(fetchAll!.textContent).toContain("redis.refetchAllKeys");
+  });
+
+  it("fills the rest of the keyspace first and only rescans from cursor 0 on the second click", async () => {
+    mocks.infiniteScroll = false;
+    mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, cursor: number) => {
+      if (cursor === 0) return Promise.resolve({ cursor: 42, keys: [keyInfo("a")], total_keys: 10 });
+      return Promise.resolve({ cursor: 0, keys: [keyInfo("b")], total_keys: 10 });
+    });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+
+    const fetchAll = host.querySelector<HTMLButtonElement>("[data-redis-fetch-all]")!;
+    // Something is left to fill, so the button offers the continuation.
+    expect(fetchAll.textContent).toContain("redis.fetchAllKeys");
+
+    const callsBeforeFill = mocks.redisScanKeysBatch.mock.calls.length;
+    fetchAll.click();
+    await settleThoroughly();
+
+    // The first click continues from the current cursor instead of starting over.
+    expect(mocks.redisScanKeysBatch.mock.calls[callsBeforeFill]?.[2]).toBe(42);
+    expect(host.textContent).toContain("b");
+    // The finished sweep turns the same button into the reload action.
+    expect(host.querySelector<HTMLButtonElement>("[data-redis-fetch-all]")!.textContent).toContain("redis.refetchAllKeys");
+
+    const callsBeforeReload = mocks.redisScanKeysBatch.mock.calls.length;
+    host.querySelector<HTMLButtonElement>("[data-redis-fetch-all]")!.click();
+    await settleThoroughly();
+
+    // The second click restarts at cursor 0 and replaces the current list.
+    expect(mocks.redisScanKeysBatch.mock.calls[callsBeforeReload]?.[2]).toBe(0);
+  });
+
+  it("clears the list when a reload finds no keys at all", async () => {
+    mocks.infiniteScroll = false;
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 0, keys: [{ ...keyInfo("a"), key_raw: btoa("a") }], total_keys: 1 });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+
+    const leaf = `[data-redis-leaf="${btoa("a")}"]`;
+    expect(host.querySelector(leaf)).not.toBeNull();
+
+    // Every key is gone, so the reload has to publish an empty snapshot
+    // instead of keeping the rows of the previous one.
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 0, keys: [], total_keys: 0 });
+    const fetchAll = host.querySelector<HTMLButtonElement>("[data-redis-fetch-all]")!;
+    expect(fetchAll.textContent).toContain("redis.refetchAllKeys");
+    fetchAll.click();
+    await settleThoroughly();
+
+    expect(host.querySelector(leaf)).toBeNull();
+  });
+
+  it("drops a row from the no-expiry filter once the server resolves its expiry", async () => {
+    mocks.infiniteScroll = false;
+    const withoutMetadata = keyInfoWithoutMetadata("a");
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 0, keys: [withoutMetadata], total_keys: 1 });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    // The automatic backfill is debounced, so it needs a real timer turn.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+
+    const leaf = `[data-redis-leaf="${btoa("a")}"]`;
+    expect(host.querySelector(leaf)).not.toBeNull();
+
+    // An unknown expiry is a member of the "no expiry" filter until the
+    // server says the key really expires.
+    host.querySelector<HTMLButtonElement>("[data-redis-no-expiry-filter]")!.click();
+    await settleThoroughly();
+    expect(host.querySelector(leaf)).not.toBeNull();
+
+    // The server answers with a real expiry, so the row leaves the filter.
+    mocks.redisKeyMetadataBatch.mockResolvedValueOnce([{ key_raw: btoa("a"), key_type: "string", ttl: 3600 }]);
+    host.querySelector<HTMLButtonElement>("[data-redis-backfill-metadata]")!.click();
+    await settleThoroughly();
+
+    expect(host.querySelector(leaf)).toBeNull();
+  });
+
+  it("keeps a row with an unresolved expiry in the no-expiry filter", async () => {
+    mocks.infiniteScroll = false;
+    // The server listed the key without metadata: the payload omits the type
+    // and the TTL instead of sending a sentinel.
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 0, keys: [keyInfoWithoutMetadata("a")], total_keys: 1 });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    // The automatic backfill is debounced, so it needs a real timer turn.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+
+    const leaf = `[data-redis-leaf="${btoa("a")}"]`;
+    host.querySelector<HTMLButtonElement>("[data-redis-no-expiry-filter]")!.click();
+    await settleThoroughly();
+    // An unknown expiry is not "it expires": the row stays in the filter
+    // until the server answers for it.
+    expect(host.querySelector(leaf)).not.toBeNull();
+
+    // The row is reachable for the backfill, so the backend is asked for it.
+    mocks.redisKeyMetadataBatch.mockResolvedValueOnce([{ key_raw: btoa("a"), key_type: "string", ttl: -1 }]);
+    host.querySelector<HTMLButtonElement>("[data-redis-backfill-metadata]")!.click();
+    await settleThoroughly();
+
+    const metadataCalls = mocks.redisKeyMetadataBatch.mock.calls;
+    expect(metadataCalls[metadataCalls.length - 1]?.[2]).toEqual([btoa("a")]);
+    // The key never expires, so it stays in the filter and shows its badge.
+    expect(host.querySelector(leaf)).not.toBeNull();
+    expect(host.querySelector(`[data-redis-key-raw="${btoa("a")}"]`)!.textContent).toContain("string");
+  });
+
+  it("removes a key that the server reports as gone during the backfill", async () => {
+    mocks.infiniteScroll = false;
+    const withoutMetadata = keyInfoWithoutMetadata("a");
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 0, keys: [withoutMetadata], total_keys: 1 });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    // The automatic backfill is debounced, so it needs a real timer turn.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+
+    const leaf = `[data-redis-leaf="${btoa("a")}"]`;
+    expect(host.querySelector(leaf)).not.toBeNull();
+
+    // The server answers that the key does not exist any more, so it leaves
+    // the list instead of staying behind with an unknown expiry.
+    mocks.redisKeyMetadataBatch.mockResolvedValueOnce([{ key_raw: btoa("a"), key_type: "none", ttl: -2 }]);
+    host.querySelector<HTMLButtonElement>("[data-redis-backfill-metadata]")!.click();
+    await settleThoroughly();
+
+    expect(host.querySelector(leaf)).toBeNull();
+  });
+
+  it("keeps a running sweep alive when a backfill reports a vanished key", async () => {
+    mocks.infiniteScroll = false;
+    const withoutMetadata = keyInfoWithoutMetadata("a");
+    const sweep = deferred<{ cursor: number; keys: RedisKeyInfo[]; total_keys: number }>();
+    mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, cursor: number) => {
+      // The first page leaves the keyspace open and the sweep keeps running on
+      // it, so the sweep owns the list while the backfill answers.
+      if (cursor === 0) return Promise.resolve({ cursor: 42, keys: [withoutMetadata], total_keys: 100 });
+      return sweep.promise;
+    });
+    const answer = deferred<{ key_raw: string; key_type: string; ttl: number }[]>();
+    mocks.redisKeyMetadataBatch.mockReturnValue(answer.promise);
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    // The automatic backfill is debounced, so it needs a real timer turn.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+    // The backfill is in flight and its answer is still on the way.
+    expect(mocks.redisKeyMetadataBatch).toHaveBeenCalled();
+
+    // The sweep starts while that request is still open.
+    host.querySelector<HTMLButtonElement>("[data-redis-fetch-all]")!.click();
+    await settleThoroughly();
+    expect(host.textContent).toContain("redis.stopFetchAll");
+
+    // The server answers that the key does not exist any more. The row cannot
+    // leave the list now: removing it would abort the sweep.
+    answer.resolve([{ key_raw: btoa("a"), key_type: "none", ttl: -2 }]);
+    await settleThoroughly();
+
+    // The sweep is still running, so it did not lose everything it collected.
+    expect(host.textContent).toContain("redis.stopFetchAll");
+    expect(host.querySelector(`[data-redis-leaf="${btoa("a")}"]`)).not.toBeNull();
+  });
+
+  it("does not ask the backend for metadata while a sweep is running", async () => {
+    mocks.infiniteScroll = false;
+    const withoutMetadata = keyInfoWithoutMetadata("a");
+    const sweep = deferred<{ cursor: number; keys: RedisKeyInfo[]; total_keys: number }>();
+    mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, cursor: number) => {
+      if (cursor === 0) return Promise.resolve({ cursor: 42, keys: [withoutMetadata], total_keys: 100 });
+      return sweep.promise;
+    });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    // The automatic backfill is debounced, so it needs a real timer turn. It
+    // answers nothing, so the row still misses its metadata afterwards.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+    const callsBeforeSweep = mocks.redisKeyMetadataBatch.mock.calls.length;
+    expect(callsBeforeSweep).toBeGreaterThan(0);
+
+    // The sweep takes the list over until it publishes it.
+    host.querySelector<HTMLButtonElement>("[data-redis-fetch-all]")!.click();
+    await settleThoroughly();
+    expect(host.textContent).toContain("redis.stopFetchAll");
+
+    // Scrolling during the sweep must not ask the backend for metadata: the
+    // sweep owns the list and the answer could remove a row from under it.
+    const scroller = host.querySelector<HTMLElement>(".redis-key-scroller")!;
+    scroller.scrollTop = 200;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+
+    expect(mocks.redisKeyMetadataBatch.mock.calls.length).toBe(callsBeforeSweep);
+    // The sweep is still running.
+    expect(host.textContent).toContain("redis.stopFetchAll");
+  });
+
+  it("asks a key that came back for its metadata again", async () => {
+    mocks.infiniteScroll = false;
+    const withoutMetadata = keyInfoWithoutMetadata("a");
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 42, keys: [withoutMetadata], total_keys: 100 }).mockResolvedValueOnce({ cursor: 0, keys: [withoutMetadata], total_keys: 100 });
+    // The server reports the key as gone, so it leaves the list. The next page
+    // lists it again, because the key was created again in the meantime.
+    mocks.redisKeyMetadataBatch.mockResolvedValueOnce([{ key_raw: btoa("a"), key_type: "none", ttl: -2 }]).mockResolvedValueOnce([{ key_raw: btoa("a"), key_type: "string", ttl: 3600 }]);
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    // The automatic backfill is debounced, so it needs a real timer turn.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+
+    const leaf = `[data-redis-leaf="${btoa("a")}"]`;
+    expect(host.querySelector(leaf)).toBeNull();
+
+    clickLoadMore(host);
+    await settleThoroughly();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+
+    // The key is back in the list and it is a new key now, so its metadata is
+    // asked again instead of being taken from the answer of the old key.
+    expect(host.querySelector(leaf)).not.toBeNull();
+    const metadataCalls = mocks.redisKeyMetadataBatch.mock.calls;
+    expect(metadataCalls[metadataCalls.length - 1]?.[2]).toEqual([btoa("a")]);
+    const row = `[data-redis-key-raw="${btoa("a")}"]`;
+    expect(host.querySelector(row)!.textContent).toContain("string");
+  });
+
+  it("still refreshes the other rows when a batch also reports a gone key", async () => {
+    mocks.infiniteScroll = false;
+    const withoutMetadata = keyInfoWithoutMetadata;
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 0, keys: [withoutMetadata("a"), withoutMetadata("b")], total_keys: 2 });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    // The automatic backfill is debounced, so it needs a real timer turn.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+
+    const goneLeaf = `[data-redis-leaf="${btoa("a")}"]`;
+    const keptLeaf = `[data-redis-leaf="${btoa("b")}"]`;
+    // The badge lives in the row, not in the checkbox of the leaf.
+    const keptRow = `[data-redis-key-raw="${btoa("b")}"]`;
+    expect(host.querySelector(goneLeaf)).not.toBeNull();
+    expect(host.querySelector(keptLeaf)).not.toBeNull();
+    // The type badge only shows up once the server answered for the key.
+    expect(host.querySelector(keptRow)!.textContent).not.toContain("string");
+
+    // One key is gone, the other one gets its real type and expiry.
+    mocks.redisKeyMetadataBatch.mockResolvedValueOnce([
+      { key_raw: btoa("a"), key_type: "none", ttl: -2 },
+      { key_raw: btoa("b"), key_type: "string", ttl: 3600 },
+    ]);
+    host.querySelector<HTMLButtonElement>("[data-redis-backfill-metadata]")!.click();
+    await settleThoroughly();
+
+    expect(host.querySelector(goneLeaf)).toBeNull();
+    // The row that survived still has to show the metadata of this batch.
+    expect(host.querySelector(keptRow)!.textContent).toContain("string");
+  });
+
+  it("removes the gone key from the Fetch All snapshot and refreshes the other rows", async () => {
+    mocks.infiniteScroll = false;
+    const withoutMetadata = keyInfoWithoutMetadata;
+    mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, cursor: number) => {
+      if (cursor === 0) return Promise.resolve({ cursor: 0, keys: [withoutMetadata("a"), withoutMetadata("b")], total_keys: 2 });
+      return Promise.resolve({ cursor: 0, keys: [], total_keys: 0 });
+    });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+
+    // The sweep publishes a stable row snapshot: the rendered rows do not
+    // follow the flat list any more.
+    host.querySelector<HTMLButtonElement>("[data-redis-fetch-all]")!.click();
+    await settleThoroughly();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+
+    const keptRow = `[data-redis-key-raw="${btoa("b")}"]`;
+    expect(host.querySelector(keptRow)).not.toBeNull();
+    expect(host.querySelector(keptRow)!.textContent).not.toContain("string");
+    const goneRow = `[data-redis-key-raw="${btoa("a")}"]`;
+    expect(host.querySelector(goneRow)).not.toBeNull();
+
+    mocks.redisKeyMetadataBatch.mockResolvedValueOnce([
+      { key_raw: btoa("a"), key_type: "none", ttl: -2 },
+      { key_raw: btoa("b"), key_type: "string", ttl: 3600 },
+    ]);
+    host.querySelector<HTMLButtonElement>("[data-redis-backfill-metadata]")!.click();
+    await settleThoroughly();
+
+    // The row of the vanished key leaves the published snapshot as well.
+    expect(host.querySelector(goneRow)).toBeNull();
+    expect(host.querySelector(keptRow)!.textContent).toContain("string");
+  });
+
+  it("keeps the load-more action incremental instead of rescanning", async () => {
+    mocks.infiniteScroll = false;
+    mocks.redisScanKeysBatch.mockImplementation((_connectionId: string, _db: number, cursor: number) => {
+      if (cursor === 0) return Promise.resolve({ cursor: 42, keys: [keyInfo("a")], total_keys: 10 });
+      return Promise.resolve({ cursor: 0, keys: [keyInfo("b")], total_keys: 10 });
+    });
+
+    const host = mountBrowser();
+    await settleThoroughly();
+
+    const loadMore = host.querySelector<HTMLButtonElement>("[data-redis-load-more]")!;
+    expect(loadMore.disabled).toBe(false);
+    loadMore.click();
+    await settleThoroughly();
+
+    // The page continues from the previous cursor; it does not start over.
+    const scanCalls = mocks.redisScanKeysBatch.mock.calls;
+    expect(scanCalls[scanCalls.length - 1]?.[2]).toBe(42);
+    expect(host.textContent).toContain("b");
+  });
+
+  it("fills the missing type and expiry metadata of the listed rows", async () => {
+    mocks.infiniteScroll = false;
+    const withoutMetadata = keyInfoWithoutMetadata("a");
+    mocks.redisScanKeysBatch.mockResolvedValueOnce({ cursor: 0, keys: [withoutMetadata], total_keys: 1 });
+    mocks.redisKeyMetadataBatch.mockResolvedValueOnce([{ key_raw: btoa("a"), key_type: "string", ttl: 3600 }]);
+
+    const host = mountBrowser();
+    await settleThoroughly();
+    // The backfill is debounced, so it needs a real timer turn.
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await settleThoroughly();
+
+    expect(mocks.redisKeyMetadataBatch).toHaveBeenCalled();
+    const metadataCalls = mocks.redisKeyMetadataBatch.mock.calls;
+    expect(metadataCalls[metadataCalls.length - 1]?.[2]).toEqual([btoa("a")]);
+    // The type badge of the row is filled in by the backfill.
+    expect(host.textContent).toContain("string");
   });
 });

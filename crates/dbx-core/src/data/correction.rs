@@ -455,6 +455,7 @@ mod tests {
             target_ddl: None,
             source_table_comment: None,
             target_table_comment: None,
+            table_charset: None,
             sync_sql: Some(format!("-- SQL for {name}")),
         }
     }
@@ -499,6 +500,7 @@ mod tests {
                         target: json!("Bobby"),
                     }],
                 }],
+                ignored_only_count: 0,
             },
             sync_statements: vec![
                 "INSERT INTO \"public\".\"users\" (\"id\", \"name\") VALUES (1, 'Ada');".to_string(),
@@ -513,6 +515,7 @@ mod tests {
             source_truncated: false,
             target_truncated: false,
             row_budget: 100_000,
+            sync_eligible: true,
             degradation_level: Some("full".to_string()),
             sampling_rate: Some(1.0),
             confidence_score: Some(1.0),

@@ -1,4 +1,5 @@
 import { isElasticsearchCompatibleDatabaseType, isSolrDatabaseType, type DatabaseType } from "@/types/database";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 
 /**
  * Resolve the data type to display in a data-grid column header.
@@ -16,15 +17,23 @@ import { isElasticsearchCompatibleDatabaseType, isSolrDatabaseType, type Databas
 export interface HeaderColumnTypeSources {
   /** Type from table metadata for this column (looked up by name), if any. */
   tableColumnType?: string;
+  /**
+   * Type label from multi-source display enrichment (by result ordinal), used
+   * when a single `tableMeta` cannot cover every JOIN source column.
+   */
+  displayColumnType?: string;
   /** `QueryResult.column_types`, parallel to `result.columns` (by index). */
   resultColumnTypes?: readonly string[];
   /** Index of the column within `result.columns`. */
   actualColIdx: number;
 }
 
-export function resolveHeaderColumnType({ tableColumnType, resultColumnTypes, actualColIdx }: HeaderColumnTypeSources): string | undefined {
+export function resolveHeaderColumnType({ tableColumnType, displayColumnType, resultColumnTypes, actualColIdx }: HeaderColumnTypeSources): string | undefined {
   const fromMeta = tableColumnType?.trim();
   if (fromMeta) return fromMeta;
+
+  const fromDisplay = displayColumnType?.trim();
+  if (fromDisplay) return fromDisplay;
 
   const fromResult = resultColumnTypes?.[actualColIdx]?.trim();
   return fromResult ? fromResult : undefined;
@@ -34,17 +43,19 @@ export function compactHeaderColumnType(dataType: string): string {
   return /^enum\s*\(/i.test(dataType.trim()) ? "enum" : dataType;
 }
 
-const CHARACTER_LENGTH_TYPE_PATTERN = /^(?:char|varchar|nchar|nvarchar|varchar2|nvarchar2|character|character\s+varying|national\s+character|national\s+character\s+varying)$/i;
+const CHARACTER_LENGTH_TYPE_PATTERN = /^(?:char|bpchar|varchar|nchar|nvarchar|varchar2|nvarchar2|character|character\s+varying|national\s+character|national\s+character\s+varying)$/i;
 
 export interface MetadataColumnTypeLabel {
   dataType: string;
   characterMaximumLength?: number | null;
   numericPrecision?: number | null;
   numericScale?: number | null;
+  /** Enables display-only type spelling normalization for PostgreSQL. */
+  databaseType?: DatabaseType | string | null;
 }
 
-export function formatMetadataColumnTypeLabel({ dataType, characterMaximumLength, numericPrecision, numericScale }: MetadataColumnTypeLabel): string {
-  const typeName = dataType.trim();
+export function formatMetadataColumnTypeLabel({ dataType, characterMaximumLength, numericPrecision, numericScale, databaseType }: MetadataColumnTypeLabel): string {
+  const typeName = displayColumnDataType(databaseType, dataType).trim();
   if (!typeName || /\([^)]*\)\s*$/.test(typeName)) return typeName;
   if (characterMaximumLength != null && characterMaximumLength > 0 && CHARACTER_LENGTH_TYPE_PATTERN.test(typeName)) {
     return `${typeName}(${characterMaximumLength})`;
@@ -53,6 +64,27 @@ export function formatMetadataColumnTypeLabel({ dataType, characterMaximumLength
     return `${typeName}(${numericPrecision},${numericScale ?? 0})`;
   }
   return typeName;
+}
+
+/** Shorten verbose SQL type names while preserving a trailing `(length)` / `(p,s)` suffix. */
+export function shortHeaderTypeName(dataType: string): string {
+  const trimmed = dataType.trim();
+  const match = /^(.*?)(\([^)]*\))$/.exec(trimmed);
+  const base = (match?.[1] ?? trimmed).trim();
+  const suffix = match?.[2] ?? "";
+  const lower = base.toLowerCase();
+  if (lower === "character varying") return `varchar${suffix}`;
+  if (lower === "character") return `char${suffix}`;
+  if (lower === "double precision") return `double${suffix}`;
+  if (lower === "timestamp without time zone") return `timestamp${suffix}`;
+  if (lower === "timestamp with time zone") return `timestamptz${suffix}`;
+  if (lower === "time without time zone") return `time${suffix}`;
+  if (lower === "time with time zone") return `timetz${suffix}`;
+  if (lower === "boolean") return `bool${suffix}`;
+  if (lower === "integer") return `int${suffix}`;
+  if (lower === "smallint") return `int2${suffix}`;
+  if (lower === "real") return `float4${suffix}`;
+  return trimmed;
 }
 
 /**
@@ -154,6 +186,7 @@ const NUMERIC_COLUMN_TYPE_BASES = new Set([
   "smallmoneyn",
   "binary_float",
   "binary_double",
+  "bignum",
   // Elasticsearch numeric mapping types.
   "half_float",
   "scaled_float",
@@ -166,6 +199,9 @@ export function isNumericColumnType(dataType: string | undefined): boolean {
     const openIndex = normalized.indexOf("(");
     if (openIndex <= 0 || !TRANSPARENT_NUMERIC_TYPE_WRAPPERS.has(normalized.slice(0, openIndex).trim())) break;
     normalized = normalized.slice(openIndex + 1, -1).trim();
+  }
+  if (normalized.startsWith("unsigned ") || normalized.startsWith("signed ")) {
+    normalized = normalized.slice(normalized.indexOf(" ") + 1).trim();
   }
   const base = normalized.split(/[\s([]/, 1)[0];
   return NUMERIC_COLUMN_TYPE_BASES.has(base);
@@ -182,6 +218,13 @@ const INTEGER_COLUMN_TYPE_BASES = new Set([
   "int",
   "integer",
   "bigint",
+  "hugeint",
+  "uhugeint",
+  "utinyint",
+  "usmallint",
+  "uinteger",
+  "ubigint",
+  "bignum",
   "serial",
   "smallserial",
   "bigserial",
@@ -227,6 +270,7 @@ const STRING_COLUMN_TYPE_BASES = new Set([
   "nvarchar2",
   "text",
   "char",
+  "bpchar",
   "nchar",
   "ntext",
   "string",
@@ -303,6 +347,12 @@ function dataGridColumnTypeBase(dataType: string): { base: string; array: boolea
   return { base, array: unwrapped.array };
 }
 
+export function isUuidColumnType(dataType: string | undefined): boolean {
+  if (!dataType?.trim()) return false;
+  const { base, array } = dataGridColumnTypeBase(dataType);
+  return !array && (base === "uuid" || base === "uniqueidentifier");
+}
+
 /**
  * Collapse driver-specific SQL type names into the small semantic palette used
  * by grid headers and values. Unknown types deliberately stay neutral.
@@ -312,7 +362,7 @@ export function resolveDataGridTypeVisualKind(dataType: string | undefined, data
   const { base, array } = dataGridColumnTypeBase(dataType);
   if (array) return "structured";
   if (databaseType === "sqlserver" && (base === "timestamp" || base === "rowversion")) return "binary";
-  if (databaseType === "postgres" && (base === "bit" || base === "bit varying")) return "binary";
+  if (databaseType === "postgres" && (base === "bit" || base === "bit varying" || base === "varbit")) return "binary";
   if ((isElasticsearchCompatibleDatabaseType(databaseType) || isSolrDatabaseType(databaseType)) && ELASTICSEARCH_ONLY_INTEGER_COLUMN_TYPE_BASES.has(base)) return "integer";
   if (INTEGER_COLUMN_TYPE_BASES.has(base)) return "integer";
   if (isSolrDatabaseType(databaseType)) {

@@ -21,6 +21,8 @@ fn col(name: &str, data_type: &str) -> ColumnInfo {
         name: name.to_string(),
         data_type: data_type.to_string(),
         resolved_schema: None,
+        resolved_table: None,
+        resolved_object_type: None,
         is_nullable: false,
         column_default: None,
         is_primary_key: false,
@@ -200,6 +202,7 @@ fn generate_schema_sync_sql_mysql_output_format() {
         target_ddl: None,
         source_table_comment: None,
         target_table_comment: None,
+        table_charset: None,
         sync_sql: None,
     }];
 
@@ -224,6 +227,7 @@ fn generate_schema_sync_sql_postgres_output_format() {
         target_ddl: None,
         source_table_comment: None,
         target_table_comment: None,
+        table_charset: None,
         sync_sql: None,
     }];
 
@@ -247,6 +251,7 @@ fn generate_schema_sync_sql_sqlite_output_format() {
         target_ddl: None,
         source_table_comment: None,
         target_table_comment: None,
+        table_charset: None,
         sync_sql: None,
     }];
 

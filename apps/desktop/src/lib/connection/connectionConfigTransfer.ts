@@ -1,5 +1,7 @@
 import type { ConnectionConfig, SidebarLayout, TunnelProfile } from "@/types/database";
 import { filterSidebarLayoutByConnectionIds as filterLayoutByConnectionIds, remapSidebarLayoutConnectionIds } from "@/lib/sidebar/sidebarLayout";
+import { buildOracleTnsConnectionString, parseOracleTnsConnectionString } from "@/lib/connection/oracleTnsConnection";
+import { parseSqlServerJdbcParams } from "@/lib/connection/sqlServerLegacyCompatibility";
 
 export type ConnectionExportProtection = { mode: "encrypted"; passphrase: string } | { mode: "plaintext" };
 
@@ -12,6 +14,9 @@ export interface ConnectionConfigBundle {
 export interface ConnectionConfigSnapshotOptions {
   connectTimeoutSecs: (connection: ConnectionConfig) => number;
   queryTimeoutSecs: (connection: ConnectionConfig) => number;
+  writeTimeoutSecs?: (connection: ConnectionConfig) => number;
+  idleDisconnectSecs?: (connection: ConnectionConfig) => number;
+  keepaliveIntervalSecs?: (connection: ConnectionConfig) => number;
 }
 
 export function selectedConnectionIdSet(connectionIds: Iterable<string> | undefined): Set<string> | undefined {
@@ -57,6 +62,9 @@ export function snapshotConnectionsForExport(connections: ConnectionConfig[], op
     ...connection,
     connect_timeout_secs: connection.connect_timeout_inherit === true ? options.connectTimeoutSecs(connection) : connection.connect_timeout_secs,
     query_timeout_secs: connection.query_timeout_inherit === true ? options.queryTimeoutSecs(connection) : connection.query_timeout_secs,
+    write_timeout_secs: connection.write_timeout_inherit === true && options.writeTimeoutSecs ? options.writeTimeoutSecs(connection) : connection.write_timeout_secs,
+    idle_disconnect_secs: connection.idle_disconnect_inherit === true && options.idleDisconnectSecs ? options.idleDisconnectSecs(connection) : connection.idle_disconnect_secs,
+    keepalive_interval_secs: connection.keepalive_interval_inherit === true && options.keepaliveIntervalSecs ? options.keepaliveIntervalSecs(connection) : connection.keepalive_interval_secs,
   }));
 }
 
@@ -64,9 +72,14 @@ export function snapshotConnectionsForExport(connections: ConnectionConfig[], op
 export function scrubConnectionForPlaintextExport(connection: ConnectionConfig): ConnectionConfig {
   const scrubbed: ConnectionConfig = JSON.parse(JSON.stringify(connection)) as ConnectionConfig;
   scrubbed.password = "";
-  scrubbed.url_params = scrubUrlParams(scrubbed.url_params);
+  scrubbed.url_params = scrubUrlParams(scrubbed.url_params, scrubbed.db_type === "sqlserver");
   scrubbed.init_script = undefined;
-  scrubbed.connection_string = undefined;
+  // An Oracle TNS connection keeps its alias and the TNS_ADMIN directory that
+  // resolves it in `connection_string`. Blanking it drops the directory, so a
+  // re-imported link cannot resolve the alias and has to be reconfigured from
+  // scratch (issue #12672). The value DBX builds carries no credentials, and
+  // the guard below refuses to keep anything else.
+  scrubbed.connection_string = preservedOracleTnsConnectionString(connection);
   scrubbed.redis_sentinel_password = "";
   scrubbed.connection_secrets = {};
   scrubbed.transport_layers = (scrubbed.transport_layers ?? []).map((layer) => {
@@ -114,18 +127,44 @@ function scrubExternalConfig(value: unknown): unknown {
   return output;
 }
 
-function scrubUrlParams(value: string | undefined): string | undefined {
+function scrubUrlParams(value: string | undefined, sqlServer = false): string | undefined {
   if (typeof value !== "string") return value;
-  return value
-    .split("&")
-    .map((part) => {
-      const separator = part.indexOf("=");
-      if (separator < 0) return part;
-      const key = part.slice(0, separator);
-      const normalized = key.trim().toLowerCase().replace(/[_-]/g, "");
-      return /password|passphrase|secret|token|apikey|privatekey|clientsecret/.test(normalized) ? key + "=" : part;
-    })
-    .join("&");
+  const scrubPart = (part: string): string => {
+    const separator = part.indexOf("=");
+    if (separator < 0) return part;
+    const key = part.slice(0, separator);
+    const normalized = key.trim().toLowerCase().replace(/[_-]/g, "");
+    const secret = /password|passphrase|secret|token|apikey|privatekey|clientsecret/.test(normalized) || (sqlServer && key.trim().toLowerCase() === "pwd");
+    return secret ? key + "=" : part;
+  };
+  if (sqlServer) {
+    const parsed = parseSqlServerJdbcParams(value);
+    // An unclosed value can hide later credentials, so omit malformed parameters.
+    if (parsed.unterminatedValue) return undefined;
+    const prefix = value.trim().startsWith("?") ? "?" : "";
+    return prefix + parsed.parts.map((part) => `${part.separator}${scrubPart(part.value)}`).join("");
+  }
+  return value.split("&").map(scrubPart).join("&");
+}
+
+/**
+ * The only `connection_string` a plaintext bundle keeps: a DBX-built Oracle TNS
+ * string (`jdbc:oracle:thin:@<alias>?TNS_ADMIN=<dir>`), which holds no
+ * credentials of its own — username and password live in their own fields.
+ * Anything else (JDBC URLs, DSNs, ad-hoc strings) is credential-bearing and is
+ * still dropped.
+ */
+function preservedOracleTnsConnectionString(connection: ConnectionConfig): string | undefined {
+  if (connection.db_type !== "oracle" || connection.oracle_connection_type !== "tns") return undefined;
+  const parsed = parseOracleTnsConnectionString(connection.connection_string);
+  if (!parsed?.tnsAdmin) return undefined;
+  // Rebuild the string from the only two fields a plaintext bundle may carry
+  // instead of forwarding the stored one. A query name only has to *decode* to
+  // `user`/`password` to be read as a credential by the JDBC layer, which decodes
+  // every name with URLDecoder and trims it (`?%70assword=`, `?+password=`,
+  // `?password%20=`), so matching names in the raw text cannot prove the string
+  // credential-free. Rebuilding drops every parameter but TNS_ADMIN.
+  return buildOracleTnsConnectionString(parsed.alias, parsed.tnsAdmin);
 }
 
 export function buildConnectionConfigBundle(connections: ConnectionConfig[], layout: SidebarLayout | null | undefined, tunnelProfiles: TunnelProfile[], selectedIds?: Iterable<string>): ConnectionConfigBundle {

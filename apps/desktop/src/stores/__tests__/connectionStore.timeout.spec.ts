@@ -202,11 +202,12 @@ describe("connectionStore timeout recovery", () => {
     expect(store.connections[0]?.keepalive_interval_secs).toBe(30);
   });
 
-  it("loads persisted editor settings before startup timeout migration", async () => {
+  it.each([undefined, false, true])("loads persisted editor settings before startup migrations (%s user visibility)", async (legacyVisible) => {
     const callOrder: string[] = [];
     const loadEditorSettings = vi.fn(async () => {
       callOrder.push("settings");
       return {
+        sidebarShowUserAdmin: legacyVisible,
         appLayout: "separated",
         uiFontFamily: "persisted-font",
         snippets: [{ id: "persisted", label: "Persisted", prefix: "persisted", body: "SELECT 42", enabled: true }],
@@ -241,6 +242,7 @@ describe("connectionStore timeout recovery", () => {
     await useConnectionStore().initFromDisk();
 
     expect(callOrder).toEqual(["settings", "connections"]);
+    expect(loadConnections).toHaveBeenCalledWith(legacyVisible !== false);
     expect(saveEditorSettings).toHaveBeenCalledWith(
       expect.objectContaining({
         appLayout: "separated",
@@ -264,6 +266,25 @@ describe("connectionStore timeout recovery", () => {
     await expect(useConnectionStore().initFromDisk()).rejects.toThrow("settings unavailable");
     expect(loadConnections).not.toHaveBeenCalled();
     expect(saveEditorSettings).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed visibility migration with the original legacy opt-out", async () => {
+    const loadConnections = vi.fn().mockRejectedValueOnce(new Error("migration failed")).mockResolvedValue([]);
+    vi.doMock("@/lib/backend/api", () => ({
+      loadEditorSettings: vi.fn().mockResolvedValue({ sidebarShowUserAdmin: false }),
+      loadConnections,
+      loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
+      loadSidebarLayout: vi.fn().mockResolvedValue(null),
+      loadTableVGroups: vi.fn().mockResolvedValue({}),
+      loadTunnelProfiles: vi.fn().mockResolvedValue([]),
+      saveEditorSettings: vi.fn().mockResolvedValue(undefined),
+      saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    await expect(store.initFromDisk()).rejects.toThrow("migration failed");
+    await store.initFromDisk();
+    expect(loadConnections.mock.calls).toEqual([[false], [false]]);
   });
 
   it("migrates legacy timeout defaults to global inheritance and preserves custom overrides", async () => {
@@ -536,6 +557,105 @@ describe("connectionStore timeout recovery", () => {
       query_timeout_inherit: true,
     });
     expect(click).toHaveBeenCalledOnce();
+  });
+
+  it("applies global write, idle-disconnect, and keepalive values only to inheriting connections", async () => {
+    const saveConnections = vi.fn().mockResolvedValue(undefined);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+      loadEditorSettings: vi.fn().mockResolvedValue(null),
+      loadConnections: vi.fn().mockResolvedValue([
+        postgresConnection({
+          id: "inherited",
+          write_timeout_secs: 0,
+          write_timeout_inherit: true,
+          idle_disconnect_secs: 0,
+          idle_disconnect_inherit: true,
+          keepalive_interval_secs: 30,
+          keepalive_interval_inherit: true,
+        }),
+        postgresConnection({
+          id: "local",
+          write_timeout_secs: 9,
+          write_timeout_inherit: false,
+          idle_disconnect_secs: 120,
+          idle_disconnect_inherit: false,
+          keepalive_interval_secs: 15,
+          keepalive_interval_inherit: false,
+        }),
+      ]),
+      loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
+      loadSidebarLayout: vi.fn().mockResolvedValue(null),
+      loadTableVGroups: vi.fn().mockResolvedValue({}),
+      loadTunnelProfiles: vi.fn().mockResolvedValue([]),
+      saveConnections,
+      saveEditorSettings: vi.fn().mockResolvedValue(undefined),
+      saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    await store.initFromDisk();
+    await store.applyGlobalTimeouts({ writeTimeoutSecs: 45, idleDisconnectSecs: 600, keepaliveIntervalSecs: 20 });
+
+    expect(store.getConfig("inherited")).toMatchObject({
+      write_timeout_secs: 45,
+      write_timeout_inherit: true,
+      idle_disconnect_secs: 600,
+      idle_disconnect_inherit: true,
+      keepalive_interval_secs: 20,
+      keepalive_interval_inherit: true,
+    });
+    expect(store.getConfig("local")).toMatchObject({
+      write_timeout_secs: 9,
+      write_timeout_inherit: false,
+      idle_disconnect_secs: 120,
+      idle_disconnect_inherit: false,
+      keepalive_interval_secs: 15,
+      keepalive_interval_inherit: false,
+    });
+    expect(saveConnections).toHaveBeenCalled();
+  });
+
+  it("defaults missing write/idle-disconnect/keepalive inherit flags to false for existing connections", async () => {
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+      loadEditorSettings: vi.fn().mockResolvedValue({
+        globalWriteTimeoutSecs: 99,
+        globalIdleDisconnectSecs: 700,
+        globalKeepaliveIntervalSecs: 5,
+      }),
+      loadConnections: vi.fn().mockResolvedValue([
+        postgresConnection({
+          id: "legacy",
+          write_timeout_secs: 12,
+          idle_disconnect_secs: 180,
+          keepalive_interval_secs: 40,
+        }),
+      ]),
+      loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
+      loadSidebarLayout: vi.fn().mockResolvedValue(null),
+      loadTableVGroups: vi.fn().mockResolvedValue({}),
+      loadTunnelProfiles: vi.fn().mockResolvedValue([]),
+      saveConnections: vi.fn().mockResolvedValue(undefined),
+      saveEditorSettings: vi.fn().mockResolvedValue(undefined),
+      saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    await store.initFromDisk();
+
+    expect(store.getConfig("legacy")).toMatchObject({
+      write_timeout_secs: 12,
+      write_timeout_inherit: false,
+      idle_disconnect_secs: 180,
+      idle_disconnect_inherit: false,
+      keepalive_interval_secs: 40,
+      keepalive_interval_inherit: false,
+    });
   });
 
   it("reports cancellation when the native export save dialog is dismissed", async () => {

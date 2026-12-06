@@ -12,14 +12,20 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr};
 
-mod webdav_snapshot;
+mod s3;
+mod snapshot_file;
+
+pub use s3::{
+    forget_s3_secret, resolve_s3_secret, s3_saved_secret_status, save_s3_secret, S3Client, S3Config, S3SecretStatus,
+    S3SyncSummary,
+};
 
 use crate::ai::AiConfigItem;
 use crate::connection_secrets::{
-    plugin_connection_secret_key, CASSANDRA_KEYSTORE_PASSWORD_KEY, CASSANDRA_TRUSTSTORE_PASSWORD_KEY,
-    MQTT_AUTH_PASSWORD_KEY, MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY, MQ_AUTH_PASSWORD_KEY,
-    MQ_AUTH_TOKEN_KEY, MQ_TOKEN_SIGNING_KEY, NACOS_AUTH_PASSWORD_KEY, NACOS_RNACOS_CONSOLE_PASSWORD_KEY,
-    PLUGIN_CONNECTION_SECRET_PREFIX,
+    is_rocketmq_connection, normalize_rocketmq_credentials, plugin_connection_secret_key,
+    CASSANDRA_KEYSTORE_PASSWORD_KEY, CASSANDRA_TRUSTSTORE_PASSWORD_KEY, MQTT_AUTH_PASSWORD_KEY,
+    MQ_AUTH_API_KEY_VALUE_KEY, MQ_AUTH_CLIENT_SECRET_KEY, MQ_AUTH_PASSWORD_KEY, MQ_AUTH_TOKEN_KEY,
+    MQ_TOKEN_SIGNING_KEY, NACOS_AUTH_PASSWORD_KEY, NACOS_RNACOS_CONSOLE_PASSWORD_KEY, PLUGIN_CONNECTION_SECRET_PREFIX,
 };
 use crate::models::connection::{ConnectionConfig, DatabaseType, TransportLayerConfig};
 use crate::saved_sql::SavedSqlLibrary;
@@ -78,6 +84,7 @@ const DESKTOP_DEVICE_LOCAL_SETTINGS: &[&str] = &[
 ];
 const NON_SYNCABLE_DESKTOP_SETTINGS: &[&str] = &["debug_logging_enabled"];
 const NON_SYNCABLE_EDITOR_SETTINGS: &[&str] = &[
+    "sidebarShowUserAdmin",
     "updateNotificationsEnabled",
     "autoDownloadUpdates",
     "autoUpdateApp",
@@ -132,6 +139,12 @@ pub struct SnippetSyncConfig {
 #[serde(rename_all = "camelCase")]
 pub struct SnippetTokenStatus {
     pub has_saved_token: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnippetPassphraseStatus {
+    pub has_saved_passphrase: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -788,6 +801,12 @@ pub struct SnippetSyncSummary {
     pub bytes: usize,
     pub exported_at: Option<String>,
     pub app_version: Option<String>,
+    /// SHA-256 of the encrypted remote file content. Used by manual and
+    /// automatic uploaders to detect changes from another device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_content_hash: Option<String>,
+    #[serde(default)]
+    pub unchanged: bool,
     /// A new encrypted snippet was created, but the old plaintext snippet
     /// could not be removed. The caller must surface this id for manual cleanup.
     #[serde(default)]
@@ -1055,6 +1074,9 @@ fn clear_device_local_connection_paths(config: &mut ConnectionConfig) {
         DatabaseType::Cassandra => {
             clear_external_config_path_fields(config, "tls", &["truststore_path", "keystore_path"])
         }
+        DatabaseType::MessageQueue => {
+            clear_external_config_path_fields(config, "tls", &["ca_cert_path", "client_cert_path", "client_key_path"])
+        }
         _ => {}
     }
 }
@@ -1144,6 +1166,12 @@ fn preserve_local_transport_paths(remote: &mut ConnectionConfig, local: &Connect
             DatabaseType::Cassandra => {
                 preserve_external_config_path_fields(remote, local, "tls", &["truststore_path", "keystore_path"])
             }
+            DatabaseType::MessageQueue => preserve_external_config_path_fields(
+                remote,
+                local,
+                "tls",
+                &["ca_cert_path", "client_cert_path", "client_key_path"],
+            ),
             _ => {}
         }
     }
@@ -1228,7 +1256,22 @@ pub async fn apply_sync_snapshot_with_selection(
     validate_sync_snapshot_metadata(snapshot)?;
 
     let selection = restore_selection.or(snapshot.selection.as_ref());
-    let merge_selected_items = selection.is_some();
+    let merge_connections = !(snapshot.selection.as_ref().is_none_or(|selection| selection.connections.is_none())
+        && restore_selection.is_none_or(|selection| selection.connections.is_none()));
+    let merge_tunnel_profiles =
+        !(snapshot.selection.as_ref().is_none_or(|selection| selection.tunnel_profiles.is_none())
+            && restore_selection.is_none_or(|selection| selection.tunnel_profiles.is_none()));
+    let merge_saved_sql = !(snapshot
+        .selection
+        .as_ref()
+        .is_none_or(|selection| selection.saved_sql_folders.is_none() && selection.saved_sql_files.is_none())
+        && restore_selection
+            .is_none_or(|selection| selection.saved_sql_folders.is_none() && selection.saved_sql_files.is_none()));
+    let merge_ai_configs = !(snapshot
+        .selection
+        .as_ref()
+        .is_none_or(|selection| selection.include_secrets && selection.ai_configs.is_none())
+        && restore_selection.is_none_or(|selection| selection.include_secrets && selection.ai_configs.is_none()));
     let selected_connections =
         select_by_id(&snapshot.connections, selection.and_then(|selection| selection.connections.as_ref()), |item| {
             item.id.clone()
@@ -1404,12 +1447,27 @@ pub async fn apply_sync_snapshot_with_selection(
                     .connection_secrets
                     .iter()
                     .filter(|secret| {
-                        !(matches!(
+                        let forbidden_rocketmq_auth =
+                            secret.key.starts_with(crate::connection_secrets::MQ_AUTH_SECRET_PREFIX)
+                                && connections.iter().any(|config| {
+                                    config.id == secret.connection_id
+                                        && is_rocketmq_connection(config)
+                                        && (!config.save_password
+                                            || config
+                                                .external_config
+                                                .as_ref()
+                                                .and_then(|external| external.get("auth"))
+                                                .and_then(|auth| auth.get("kind"))
+                                                .and_then(serde_json::Value::as_str)
+                                                == Some("none"))
+                                });
+                        let password_like_secret_unsaved = matches!(
                             secret.key.as_str(),
                             "password" | NACOS_AUTH_PASSWORD_KEY | NACOS_RNACOS_CONSOLE_PASSWORD_KEY
                         ) && connections
                             .iter()
-                            .any(|config| config.id == secret.connection_id && !config.save_password))
+                            .any(|config| config.id == secret.connection_id && !config.save_password);
+                        !(forbidden_rocketmq_auth || password_like_secret_unsaved)
                     })
                     .map(|secret| SyncImportSecret {
                         connection_id: secret.connection_id.clone(),
@@ -1523,22 +1581,23 @@ pub async fn apply_sync_snapshot_with_selection(
     storage
         .apply_sync_import_transaction(SyncImportPlan {
             connections,
-            merge_connections: merge_selected_items,
+            merge_connections,
             tunnel_profiles: sync_tunnel_profiles,
             tunnel_secret_profiles,
-            merge_tunnel_profiles: merge_selected_items,
+            merge_tunnel_profiles,
             sidebar_layout: if selection.and_then(|selection| selection.sidebar_layout) == Some(false) {
                 None
             } else {
                 snapshot.sidebar_layout.clone()
             },
+            merge_sidebar_layout: merge_connections,
             pinned_tree_node_ids: if selection.and_then(|selection| selection.pinned_tree_node_ids) == Some(false) {
                 None
             } else {
                 Some(snapshot.pinned_tree_node_ids.clone())
             },
             saved_sql: selected_saved_sql,
-            merge_saved_sql: merge_selected_items,
+            merge_saved_sql,
             desktop_settings: snapshot.desktop_settings.clone(),
             desktop_settings_keys,
             editor_settings: select_syncable_editor_settings(
@@ -1553,7 +1612,7 @@ pub async fn apply_sync_snapshot_with_selection(
             preserve_plugin_secrets,
             sync_credentials,
             ai_configs,
-            merge_ai_configs: merge_selected_items,
+            merge_ai_configs,
         })
         .await?;
     write_plugin_ui_storage_restore(plugin_ui_storage_restore)?;
@@ -1667,6 +1726,47 @@ pub async fn save_snippet_token(storage: &Storage, config: &SnippetSyncConfig, t
 
 pub async fn forget_snippet_token(storage: &Storage, config: &SnippetSyncConfig) -> Result<(), String> {
     storage.delete_webdav_password_blob(&snippet_token_account(config)?).await
+}
+
+pub async fn snippet_saved_passphrase_status(
+    storage: &Storage,
+    config: &SnippetSyncConfig,
+) -> Result<SnippetPassphraseStatus, String> {
+    let account = snippet_passphrase_account(config)?;
+    Ok(SnippetPassphraseStatus { has_saved_passphrase: storage.load_webdav_password_blob(&account).await?.is_some() })
+}
+
+pub async fn save_snippet_passphrase(
+    storage: &Storage,
+    config: &SnippetSyncConfig,
+    passphrase: &str,
+) -> Result<(), String> {
+    let passphrase = normalized_passphrase(Some(passphrase))
+        .ok_or_else(|| "A snippet encryption password is required to save it.".to_string())?;
+    let secret = storage.load_or_create_local_device_secret().await?;
+    let blob = encrypt_text_with_secret(passphrase, &secret)?;
+    let value = serde_json::to_value(blob).map_err(|e| e.to_string())?;
+    storage.save_webdav_password_blob(&snippet_passphrase_account(config)?, &value).await
+}
+
+pub async fn forget_snippet_passphrase(storage: &Storage, config: &SnippetSyncConfig) -> Result<(), String> {
+    storage.delete_webdav_password_blob(&snippet_passphrase_account(config)?).await
+}
+
+pub async fn resolve_snippet_passphrase(
+    storage: &Storage,
+    config: &SnippetSyncConfig,
+    passphrase: Option<&str>,
+) -> Result<Option<String>, String> {
+    if let Some(passphrase) = normalized_passphrase(passphrase) {
+        return Ok(Some(passphrase.to_string()));
+    }
+    let Some(value) = storage.load_webdav_password_blob(&snippet_passphrase_account(config)?).await? else {
+        return Ok(None);
+    };
+    let blob: EncryptedSecretsBlob = serde_json::from_value(value).map_err(|e| e.to_string())?;
+    let secret = storage.load_or_create_local_device_secret().await?;
+    Ok(Some(decrypt_text_with_secret(&blob, &secret)?))
 }
 
 pub async fn snippet_sync_settings(
@@ -1807,6 +1907,74 @@ pub async fn resolve_webdav_sync_secrets_passphrase(storage: &Storage) -> Result
     decrypt_text_with_secret(&blob, &secret).map(Some)
 }
 
+/// Resolves the sync-secrets passphrase for file snapshot transports (WebDAV
+/// and S3 share one preference): an explicit non-blank passphrase wins,
+/// otherwise the remembered one is used when sensitive sync is enabled.
+pub async fn resolve_file_sync_passphrase(storage: &Storage, explicit: Option<&str>) -> Result<Option<String>, String> {
+    match normalized_passphrase(explicit) {
+        Some(passphrase) => Ok(Some(passphrase.to_string())),
+        None => resolve_webdav_sync_secrets_passphrase(storage).await,
+    }
+}
+
+/// Builds the snapshot uploaded by file snapshot transports (WebDAV, S3).
+pub async fn build_file_sync_snapshot(
+    storage: &Storage,
+    app_version: impl Into<String>,
+    editor_settings: Option<serde_json::Value>,
+    secrets_passphrase: Option<&str>,
+    include_secrets: bool,
+    selection: Option<&SyncSelection>,
+    plugin_registry: Option<&crate::plugins::PluginRegistry>,
+) -> Result<SyncSnapshot, String> {
+    let passphrase = resolve_file_sync_passphrase(storage, secrets_passphrase).await?;
+    build_sync_snapshot_with_selection(
+        storage,
+        app_version,
+        editor_settings,
+        SyncExportOptions {
+            include_secrets,
+            sync_passphrase: passphrase.as_deref(),
+            include_ai_secrets: include_secrets,
+            include_tunnel_secrets: include_secrets,
+            include_plugin_secrets: include_secrets,
+        },
+        selection,
+        plugin_registry,
+    )
+    .await
+}
+
+/// Applies a snapshot downloaded by a file snapshot transport (WebDAV, S3).
+pub async fn apply_file_sync_snapshot(
+    storage: &Storage,
+    snapshot: &SyncSnapshot,
+    secrets_passphrase: Option<&str>,
+    restore_secrets: bool,
+    selection: Option<&SyncSelection>,
+    plugin_registry: Option<&crate::plugins::PluginRegistry>,
+) -> Result<ApplySnapshotSummary, String> {
+    let passphrase = resolve_file_sync_passphrase(storage, secrets_passphrase).await?;
+    apply_sync_snapshot_with_selection(
+        storage,
+        snapshot,
+        ApplySnapshotOptions { secrets_passphrase: passphrase.as_deref(), restore_secrets },
+        selection,
+        plugin_registry,
+    )
+    .await
+}
+
+/// Describes a snapshot downloaded by a file snapshot transport (WebDAV, S3).
+pub async fn describe_file_sync_snapshot(
+    storage: &Storage,
+    snapshot: &SyncSnapshot,
+    secrets_passphrase: Option<&str>,
+) -> Result<SyncSnapshotCatalog, String> {
+    let passphrase = resolve_file_sync_passphrase(storage, secrets_passphrase).await?;
+    describe_sync_snapshot(snapshot, passphrase.as_deref())
+}
+
 impl WebDavClient {
     pub fn new(config: WebDavConfig) -> Self {
         let builder = Client::builder();
@@ -1837,7 +2005,7 @@ impl WebDavClient {
 
     pub async fn put_snapshot(&self, snapshot: &SyncSnapshot) -> Result<WebDavSyncSummary, String> {
         let remote_path = self.remote_path();
-        let (bytes, content_type) = webdav_snapshot::encode(snapshot, &remote_path)?;
+        let (bytes, content_type) = snapshot_file::encode(snapshot, &remote_path)?;
         let byte_count = bytes.len();
         self.ensure_parent_collections(&remote_path).await?;
         let response = self
@@ -1849,7 +2017,7 @@ impl WebDavClient {
             .map_err(|e| e.to_string())?;
         let status = response.status();
         if !status.is_success() {
-            return Err(webdav_snapshot::upload_error(status, content_type));
+            return Err(snapshot_file::webdav_upload_error(status, content_type));
         }
         Ok(WebDavSyncSummary {
             remote_path,
@@ -1866,8 +2034,8 @@ impl WebDavClient {
         if !status.is_success() {
             return Err(format!("WebDAV download failed with HTTP {status}"));
         }
-        let bytes = webdav_snapshot::read_response(response).await?;
-        let snapshot = webdav_snapshot::decode(&bytes)?;
+        let bytes = snapshot_file::read_response(response).await?;
+        let snapshot = snapshot_file::decode(&bytes)?;
         let summary = WebDavSyncSummary {
             remote_path,
             bytes: bytes.len(),
@@ -1977,12 +2145,55 @@ impl SnippetSyncClient {
         snippet_passphrase: Option<&str>,
         secrets_passphrase: Option<&str>,
     ) -> Result<SnippetSyncSummary, String> {
+        self.put_snapshot_guarded(snapshot, snippet_passphrase, secrets_passphrase, None, false).await
+    }
+
+    pub async fn put_snapshot_with_expected_remote_hash(
+        &self,
+        snapshot: &SyncSnapshot,
+        snippet_passphrase: Option<&str>,
+        secrets_passphrase: Option<&str>,
+        expected_remote_content_hash: Option<&str>,
+    ) -> Result<SnippetSyncSummary, String> {
+        self.put_snapshot_guarded(snapshot, snippet_passphrase, secrets_passphrase, expected_remote_content_hash, true)
+            .await
+    }
+
+    /// Manual uploads also require the version last successfully uploaded or
+    /// restored on this device. Inspecting a remote snapshot is not a baseline.
+    pub async fn put_snapshot_guarded(
+        &self,
+        snapshot: &SyncSnapshot,
+        snippet_passphrase: Option<&str>,
+        secrets_passphrase: Option<&str>,
+        expected_remote_content_hash: Option<&str>,
+        automatic: bool,
+    ) -> Result<SnippetSyncSummary, String> {
         self.require_token()?;
         let passphrase = required_snippet_passphrase(snippet_passphrase)?;
         let existing_id = normalized_snippet_id(self.config.snippet_id.as_deref());
+        if expected_remote_content_hash.is_some() && existing_id.is_none() {
+            return Err("Snippet upload needs a snippet ID and a previous successful upload or download.".to_string());
+        }
+        if let Some(expected_hash) = expected_remote_content_hash {
+            if expected_hash.len() != 64 || !expected_hash.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(
+                    "Snippet upload has an invalid saved remote version. Download and review the latest snippet before uploading."
+                        .to_string(),
+                );
+            }
+        }
         let legacy_snapshot = if let Some(id) = existing_id {
             let existing_content = self.load_snippet_content(id).await?;
+            if expected_remote_content_hash
+                .is_some_and(|expected_hash| !content_hash(&existing_content).eq_ignore_ascii_case(expected_hash))
+            {
+                return Err("The remote snippet changed since this device last synchronized. Upload was stopped to avoid overwriting newer changes. Back up any local changes, then download and review the latest snippet before uploading again.".to_string());
+            }
             if !is_encrypted_snippet_snapshot(&existing_content) {
+                if automatic && expected_remote_content_hash.is_some() && is_legacy_dbx_snapshot(&existing_content) {
+                    return Err("Automatic upload is paused because the remote snippet uses a legacy unencrypted snapshot. Migrate it manually before enabling automatic uploads.".to_string());
+                }
                 // Never delete an arbitrary snippet merely because it is not an
                 // encrypted DBX envelope. It must first prove to be a legacy DBX
                 // snapshot, and the caller must explicitly request migration.
@@ -2006,11 +2217,32 @@ impl SnippetSyncClient {
                 if self.config.replace_legacy_snippet {
                     return Err("The selected snippet is already encrypted; use the normal upload action.".to_string());
                 }
+                if expected_remote_content_hash.is_none() {
+                    return Err("This device has no saved version of this snippet. Upload was stopped to avoid overwriting remote changes. Back up any local changes, then download and review the latest snippet before uploading.".to_string());
+                }
                 // Refuse a PATCH unless the supplied snippet encryption
                 // password decrypts the currently stored envelope. Otherwise
                 // an accidental password change would silently lock out the
                 // user's other devices.
-                parse_snippet_snapshot(&existing_content, Some(passphrase))?;
+                let existing_snapshot = parse_snippet_snapshot(&existing_content, Some(passphrase))?;
+                if automatic && expected_remote_content_hash.is_some() {
+                    if existing_snapshot.encrypted_secrets.is_some() {
+                        return Err("Automatic upload is paused because this snippet includes encrypted credentials. Use manual upload to keep the credentials protected.".to_string());
+                    }
+                    if sync_snapshot_content_eq(&existing_snapshot, snapshot) {
+                        return Ok(SnippetSyncSummary {
+                            provider: self.config.provider,
+                            snippet_id: id.to_string(),
+                            bytes: existing_content.len(),
+                            exported_at: Some(existing_snapshot.exported_at),
+                            app_version: Some(existing_snapshot.app_version),
+                            remote_content_hash: Some(content_hash(&existing_content)),
+                            unchanged: true,
+                            legacy_cleanup_required_id: None,
+                            legacy_cleanup_expected_content_hash: None,
+                        });
+                    }
+                }
                 None
             }
         } else {
@@ -2024,6 +2256,7 @@ impl SnippetSyncClient {
         let encrypted = encrypt_snippet_snapshot(snapshot_to_upload, passphrase)?;
         let bytes = serde_json::to_vec_pretty(&encrypted).map_err(|e| e.to_string())?;
         let content = String::from_utf8(bytes.clone()).map_err(|e| e.to_string())?;
+        let remote_content_hash = content_hash(&content);
         // A migration must create a separate snippet. Updating the legacy
         // snippet would retain its plaintext revision history on the provider.
         let update_id = if legacy_snapshot.is_some() { None } else { existing_id };
@@ -2077,6 +2310,8 @@ impl SnippetSyncClient {
             bytes: bytes.len(),
             exported_at,
             app_version,
+            remote_content_hash: Some(remote_content_hash),
+            unchanged: false,
             legacy_cleanup_required_id,
             legacy_cleanup_expected_content_hash: legacy_snapshot.map(|(_, _, hash)| hash),
         })
@@ -2097,6 +2332,8 @@ impl SnippetSyncClient {
             bytes: content.len(),
             exported_at: Some(snapshot.exported_at.clone()),
             app_version: Some(snapshot.app_version.clone()),
+            remote_content_hash: Some(content_hash(&content)),
+            unchanged: false,
             legacy_cleanup_required_id: None,
             legacy_cleanup_expected_content_hash: None,
         };
@@ -2328,6 +2565,7 @@ fn valid_mqtt_filter(topic: &str) -> bool {
 }
 
 fn scrub_connection_secrets(config: &mut ConnectionConfig) {
+    normalize_rocketmq_credentials(config);
     config.password.clear();
     for layer in &mut config.transport_layers {
         match layer {
@@ -2425,6 +2663,10 @@ fn collect_connection_secrets(
     config: &ConnectionConfig,
     include_plugin_secrets: bool,
 ) -> Result<(), String> {
+    // Legacy snapshots may arrive without passing through local storage.
+    let mut normalized = config.clone();
+    normalize_rocketmq_credentials(&mut normalized);
+    let config = &normalized;
     // A transient password must not become durable through a sync snapshot.
     if config.save_password {
         push_secret(secrets, &config.id, "password", &config.password);
@@ -2454,7 +2696,9 @@ fn collect_connection_secrets(
     if let Some(connection_string) = &config.connection_string {
         push_secret(secrets, &config.id, "connection_string", connection_string);
     }
-    push_mq_external_config_secrets(secrets, config);
+    if !is_rocketmq_connection(config) || config.save_password {
+        push_mq_external_config_secrets(secrets, config);
+    }
     push_mqtt_external_config_secret(secrets, config);
     push_cassandra_tls_secrets(secrets, config);
     if config.save_password {
@@ -3057,6 +3301,19 @@ fn content_hash(content: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+fn sync_snapshot_content_eq(left: &SyncSnapshot, right: &SyncSnapshot) -> bool {
+    let mut left = left.clone();
+    let mut right = right.clone();
+    left.exported_at.clear();
+    right.exported_at.clear();
+    left.app_version.clear();
+    right.app_version.clear();
+    match (serde_json::to_value(left), serde_json::to_value(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
 fn snippet_pending_cleanup(summary: &SnippetSyncSummary) -> Result<Option<SnippetPendingCleanup>, String> {
     match (summary.legacy_cleanup_required_id.as_deref(), summary.legacy_cleanup_expected_content_hash.as_deref()) {
         (None, None) => Ok(None),
@@ -3119,6 +3376,10 @@ fn snippet_provider_storage_key(provider: SnippetProvider, instance_url: Option<
 
 fn snippet_token_account(config: &SnippetSyncConfig) -> Result<String, String> {
     Ok(format!("snippet-token:{}", snippet_provider_storage_key(config.provider, config.instance_url.as_deref())?))
+}
+
+fn snippet_passphrase_account(config: &SnippetSyncConfig) -> Result<String, String> {
+    Ok(format!("snippet-passphrase:{}", snippet_provider_storage_key(config.provider, config.instance_url.as_deref())?))
 }
 
 fn validate_snippet_id(provider: SnippetProvider, id: &str) -> Result<(), String> {
@@ -3275,13 +3536,13 @@ fn parent_collection_paths(remote_path: &str) -> Vec<String> {
 mod tests {
     use super::{
         apply_sensitive_payload, apply_sync_snapshot, build_sensitive_payload, build_sync_snapshot,
-        build_sync_snapshot_with_options, build_sync_snapshot_with_saved_secrets, decrypt_sensitive_payload,
-        describe_local_sync_state, encrypt_sensitive_payload, encrypt_snippet_snapshot, finalize_snippet_migration,
-        forget_webdav_sync_secrets_passphrase, gitee_snippet_payload, gitlab_instance_url, is_legacy_dbx_snapshot,
-        normalized_remote_path, parent_collection_paths, parse_legacy_dbx_snapshot, parse_snippet_snapshot,
-        prepare_legacy_snippet_snapshot, resolve_snippet_token, resolve_webdav_password,
-        resolve_webdav_sync_secrets_passphrase, retry_pending_snippet_cleanup, save_snippet_sync_id,
-        save_snippet_sync_id_for_instance, save_snippet_token, save_webdav_password,
+        build_sync_snapshot_with_options, build_sync_snapshot_with_saved_secrets, clear_device_local_connection_paths,
+        decrypt_sensitive_payload, describe_local_sync_state, encrypt_sensitive_payload, encrypt_snippet_snapshot,
+        finalize_snippet_migration, forget_webdav_sync_secrets_passphrase, gitee_snippet_payload, gitlab_instance_url,
+        is_legacy_dbx_snapshot, normalized_remote_path, parent_collection_paths, parse_legacy_dbx_snapshot,
+        parse_snippet_snapshot, prepare_legacy_snippet_snapshot, preserve_local_transport_paths, resolve_snippet_token,
+        resolve_webdav_password, resolve_webdav_sync_secrets_passphrase, retry_pending_snippet_cleanup,
+        save_snippet_sync_id, save_snippet_sync_id_for_instance, save_snippet_token, save_webdav_password,
         save_webdav_sync_secrets_preference, scrub_connection_secrets, snapshot_for_snippet_upload,
         snippet_file_content, snippet_provider_storage_key, snippet_response_id, snippet_saved_token_status,
         snippet_sync_settings, snippet_sync_settings_for_instance, validate_snippet_id,
@@ -3298,6 +3559,17 @@ mod tests {
         default_redis_key_separator, ConnectionConfig, DatabaseType, SshTunnelConfig, TransportLayerConfig,
     };
     use crate::persistence::secret_codec::{managed_key_path, SecretKeyPolicy};
+
+    #[test]
+    fn sidebar_user_admin_migration_input_is_not_cloud_synced() {
+        let settings = serde_json::json!({ "sidebarShowUserAdmin": false, "sidebarFontSize": 14 });
+        for selection in [None, Some(vec!["sidebarShowUserAdmin".into(), "sidebarFontSize".into()])] {
+            assert_eq!(
+                super::select_syncable_editor_settings(Some(settings.clone()), selection.as_ref()),
+                Some(serde_json::json!({ "sidebarFontSize": 14 }))
+            );
+        }
+    }
 
     fn make_test_config(name: &str, is_default: bool) -> AiConfigItem {
         AiConfigItem {
@@ -3330,6 +3602,7 @@ mod tests {
                 pi_agent_cli_env: Default::default(),
                 opencode_cli_path: None,
                 opencode_cli_env: Default::default(),
+                opencode_cli_version: None,
                 cursor_cli_path: None,
                 cursor_cli_env: Default::default(),
                 grok_cli_path: None,
@@ -3360,6 +3633,21 @@ mod tests {
                 while !request.windows(4).any(|window| window == b"\r\n\r\n") {
                     let read = socket.read(&mut chunk).await.unwrap();
                     assert!(read > 0, "request ended before headers were complete");
+                    request.extend_from_slice(&chunk[..read]);
+                }
+                // Consume the upload body before closing the socket, including
+                // larger encrypted-credential snapshots, to avoid TCP resets.
+                let header_end = request.windows(4).position(|window| window == b"\r\n\r\n").unwrap() + 4;
+                let headers = String::from_utf8_lossy(&request[..header_end]);
+                let content_length = headers
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                    .map(|(_, value)| value.trim().parse::<usize>().unwrap())
+                    .unwrap_or(0);
+                while request.len() < header_end + content_length {
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "request ended before body was complete");
                     request.extend_from_slice(&chunk[..read]);
                 }
                 let request = String::from_utf8(request).unwrap();
@@ -3541,13 +3829,18 @@ mod tests {
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
+            show_native_jobs: None,
+            show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
             color: None,
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
+            manual_transaction_timeout_secs: 300,
+            idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,
             ca_cert_path: String::new(),
@@ -3584,6 +3877,8 @@ mod tests {
             read_only: false,
             is_production: false,
             production_databases: vec![],
+            production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -3602,6 +3897,49 @@ mod tests {
             }
         }));
         config
+    }
+
+    fn kafka_mq_connection(id: &str) -> ConnectionConfig {
+        let mut config = postgres_connection(id, "");
+        config.name = "Kafka".to_string();
+        config.db_type = DatabaseType::MessageQueue;
+        config.port = 0;
+        config.external_config = Some(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "tls": {
+                "ca_cert_path": "/certs/ca-chain.pem",
+                "client_cert_path": "/certs/client.crt",
+                "client_key_path": "/certs/client.key"
+            }
+        }));
+        config
+    }
+
+    #[test]
+    fn kafka_tls_paths_are_cleared_from_sync_snapshot() {
+        let mut config = kafka_mq_connection("kafka");
+        clear_device_local_connection_paths(&mut config);
+        let tls = config.external_config.as_ref().and_then(|external| external.get("tls")).unwrap();
+        assert!(tls.get("ca_cert_path").is_none());
+        assert!(tls.get("client_cert_path").is_none());
+        assert!(tls.get("client_key_path").is_none());
+        // 密码类字段不存在、也不会被误伤（Kafka TLS 无密码）。
+        assert!(tls.get("truststore_password").is_none());
+    }
+
+    #[test]
+    fn kafka_tls_paths_survive_cloud_restore() {
+        // 远端快照在上传时已清空路径字段，但 tls section 本身保留为空对象，
+        // 恢复时据此把本机路径回填回去。
+        let mut remote = kafka_mq_connection("kafka");
+        remote.external_config = Some(serde_json::json!({ "systemKind": "kafka", "adminUrl": "", "tls": {} }));
+        let local = kafka_mq_connection("kafka");
+        preserve_local_transport_paths(&mut remote, &local);
+        let tls = remote.external_config.as_ref().and_then(|external| external.get("tls")).unwrap();
+        assert_eq!(tls["ca_cert_path"], "/certs/ca-chain.pem");
+        assert_eq!(tls["client_cert_path"], "/certs/client.crt");
+        assert_eq!(tls["client_key_path"], "/certs/client.key");
     }
 
     fn nacos_connection(id: &str, password: &str) -> ConnectionConfig {
@@ -3629,13 +3967,18 @@ mod tests {
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
+            show_native_jobs: None,
+            show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: None,
             color: None,
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
+            manual_transaction_timeout_secs: 300,
+            idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,
             ca_cert_path: String::new(),
@@ -3680,6 +4023,8 @@ mod tests {
             read_only: false,
             is_production: false,
             production_databases: vec![],
+            production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -3888,6 +4233,64 @@ mod tests {
     }
 
     #[test]
+    fn rocketmq_legacy_sync_secrets_use_auth_and_never_leak_extra_copies() {
+        let mut config = postgres_connection("rocket", "");
+        config.db_type = DatabaseType::MessageQueue;
+        config.external_config =
+            Some(serde_json::json!({"systemKind":"rocketmq", "extra":{"accessKey":"ak", "secretKey":"legacy-sk"}}));
+        let mut secrets = Vec::new();
+        super::collect_connection_secrets(&mut secrets, &config, false).unwrap();
+        assert!(secrets.iter().any(|secret| secret.key == super::MQ_AUTH_PASSWORD_KEY && secret.secret == "legacy-sk"));
+        let mut public = config.clone();
+        scrub_connection_secrets(&mut public);
+        assert_eq!(public.external_config.as_ref().unwrap()["auth"]["username"], "ak");
+        assert_eq!(public.external_config.as_ref().unwrap()["auth"]["password"], "");
+        assert!(!serde_json::to_string(&public).unwrap().contains("secretKey"));
+        config.save_password = false;
+        let mut secrets = Vec::new();
+        super::collect_connection_secrets(&mut secrets, &config, false).unwrap();
+        assert!(secrets.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rocketmq_legacy_snapshot_restore_obeys_secret_consent_and_save_preference() {
+        for (label, restore_secrets, save_password, auth_none) in [
+            ("restore", true, true, false),
+            ("metadata", false, true, false),
+            ("transient", true, false, false),
+            ("none", true, true, true),
+        ] {
+            let path = temp_db_path(&format!("rocketmq-sync-{label}"));
+            let storage = crate::persistence::test_storage::open(&path).await.unwrap();
+            let mut snapshot = build_sync_snapshot(&storage, "test", None, None).await.unwrap();
+            let mut config = postgres_connection("rocket", "");
+            config.db_type = DatabaseType::MessageQueue;
+            config.save_password = save_password;
+            config.external_config =
+                Some(serde_json::json!({"systemKind":"rocketmq", "extra":{"accessKey":"ak", "secretKey":"legacy-sk"}}));
+            if auth_none {
+                config.external_config.as_mut().unwrap()["auth"] = serde_json::json!({"kind":"none"});
+            }
+            snapshot.connections = vec![config];
+            apply_sync_snapshot(
+                &storage,
+                &snapshot,
+                ApplySnapshotOptions { secrets_passphrase: None, restore_secrets },
+            )
+            .await
+            .unwrap();
+            let expected = if restore_secrets && save_password && !auth_none { Some("legacy-sk") } else { None };
+            assert_eq!(
+                storage.get_secret("rocket", super::MQ_AUTH_PASSWORD_KEY).await.unwrap().as_deref(),
+                expected,
+                "{label}"
+            );
+            let loaded = storage.load_connections().await.unwrap();
+            assert_eq!(loaded[0].external_config.as_ref().unwrap()["extra"], serde_json::json!({}));
+        }
+    }
+
+    #[test]
     fn scrubs_connection_secret_fields() {
         let mut config = ConnectionConfig {
             oracle_oci_nls_lang: None,
@@ -3912,6 +4315,8 @@ mod tests {
             show_system_schemas: false,
             sidebar_auto_load_all_tables: false,
             show_database_links: None,
+            show_native_jobs: None,
+            show_user_admin: None,
             attached_databases: Vec::new(),
             init_script: Some("CREATE SECRET (TYPE quack, TOKEN 'token-value');".to_string()),
             color: None,
@@ -3929,8 +4334,10 @@ mod tests {
                     key_passphrase: "hop-passphrase".to_string(),
                     connect_timeout_secs: 5,
                     expose_lan: false,
+                    local_port: None,
                     use_ssh_agent: false,
                     ssh_agent_sock_path: String::new(),
+                    ssh_agent_key_fingerprint: String::new(),
                     auth_method: "password".to_string(),
                     allow_exec_channel_proxy: false,
                     proxy_command: String::new(),
@@ -3942,12 +4349,16 @@ mod tests {
                     enabled: true,
                     url: "https://dbx.example.com/dbx_tunnel.php".to_string(),
                     token: "tunnel-token".to_string(),
+                    protocol: crate::models::connection::HttpTunnelProtocol::DbxTcp,
                     connect_timeout_secs: 10,
                 }),
             ],
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
+            manual_transaction_timeout_secs: 300,
+            idle_disconnect_secs: 0,
             keepalive_interval_secs: 0,
             ssl: false,
             ca_cert_path: String::new(),
@@ -3985,6 +4396,8 @@ mod tests {
             read_only: false,
             is_production: false,
             production_databases: vec![],
+            production_badge_scope: None,
+            watermark: None,
             database_info: None,
         };
         config.connection_secrets.insert("api_token".to_string(), "plugin-secret".to_string());
@@ -4206,7 +4619,10 @@ mod tests {
             base,
         );
 
-        assert!(client.put_snapshot(&snapshot, Some("wrong-password"), None).await.is_err());
+        let hash = super::content_hash(&serde_json::to_string(&encrypted).unwrap());
+        let error =
+            client.put_snapshot_guarded(&snapshot, Some("wrong-password"), None, Some(&hash), false).await.unwrap_err();
+        assert!(!error.contains("saved version"));
         assert_eq!(server.await.unwrap(), vec!["GET /gists/existing-id HTTP/1.1"]);
     }
 
@@ -4231,8 +4647,80 @@ mod tests {
             base,
         );
 
-        client.put_snapshot(&snapshot, Some("correct-password"), None).await.unwrap();
+        let hash = super::content_hash(&serde_json::to_string(&encrypted).unwrap());
+        client.put_snapshot_guarded(&snapshot, Some("correct-password"), None, Some(&hash), false).await.unwrap();
         assert_eq!(server.await.unwrap(), vec!["GET /gists/existing-id HTTP/1.1", "PATCH /gists/existing-id HTTP/1.1"]);
+    }
+
+    #[tokio::test]
+    async fn manual_snippet_upload_rejects_missing_stale_and_invalid_versions_without_writing() {
+        let storage = crate::persistence::test_storage::open(&temp_db_path("snippet-manual-conflict")).await.unwrap();
+        let snapshot = build_sync_snapshot(&storage, "test-version", None, None).await.unwrap();
+        let encrypted = encrypt_snippet_snapshot(&snapshot, "password").unwrap();
+        let content = serde_json::to_string(&encrypted).unwrap();
+        for provider in [SnippetProvider::GitHub, SnippetProvider::Gitee] {
+            for (expected, error) in [
+                (None, "no saved version"),
+                (Some("0".repeat(64)), "remote snippet changed"),
+                (Some("invalid".to_string()), "invalid saved remote version"),
+            ] {
+                let responses =
+                    if error.starts_with("invalid") { vec![] } else { vec![github_snippet_response(&content)] };
+                let (base, server) = spawn_snippet_server(responses).await;
+                let client = SnippetSyncClient::with_api_base(
+                    SnippetSyncConfig {
+                        provider,
+                        instance_url: None,
+                        token: Some("test-token".to_string()),
+                        snippet_id: Some("existing-id".to_string()),
+                        replace_legacy_snippet: false,
+                    },
+                    base,
+                );
+                let result =
+                    client.put_snapshot_guarded(&snapshot, Some("password"), None, expected.as_deref(), false).await;
+                assert!(result.unwrap_err().contains(error));
+                let requests = server.await.unwrap();
+                assert!(requests.iter().all(|request| request.starts_with("GET ")));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn manual_snippet_upload_with_matching_version_allows_encrypted_credentials() {
+        let storage = crate::persistence::test_storage::open(&temp_db_path("snippet-manual-secrets")).await.unwrap();
+        storage.save_connections(&[postgres_connection("pg", "secret")]).await.unwrap();
+        let snapshot = build_sync_snapshot(&storage, "test-version", None, Some("secrets-password")).await.unwrap();
+        assert!(snapshot.encrypted_secrets.is_some());
+        let encrypted = encrypt_snippet_snapshot(&snapshot, "password").unwrap();
+        let content = serde_json::to_string(&encrypted).unwrap();
+        for provider in [SnippetProvider::GitHub, SnippetProvider::Gitee] {
+            let (base, server) = spawn_snippet_server(vec![
+                github_snippet_response(&content),
+                serde_json::json!({"id": "existing-id"}).to_string(),
+            ])
+            .await;
+            let client = SnippetSyncClient::with_api_base(
+                SnippetSyncConfig {
+                    provider,
+                    instance_url: None,
+                    token: Some("test-token".to_string()),
+                    snippet_id: Some("existing-id".to_string()),
+                    replace_legacy_snippet: false,
+                },
+                base,
+            );
+            let hash = super::content_hash(&content);
+            let result = client
+                .put_snapshot_guarded(&snapshot, Some("password"), Some("secrets-password"), Some(&hash), false)
+                .await
+                .unwrap();
+            assert!(result.remote_content_hash.is_some());
+            let requests = server.await.unwrap();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[0].starts_with("GET /gists/existing-id"));
+            assert!(requests[1].starts_with("PATCH /gists/existing-id"));
+        }
     }
 
     #[tokio::test]
@@ -4644,7 +5132,7 @@ mod tests {
         let encrypted = serde_json::to_string(&encrypt_snippet_snapshot(&snapshot, "password").unwrap()).unwrap();
         let (base, server) = spawn_gitlab_server(vec![
             serde_json::json!({"files": [{"path": "dbx-sync.json"}]}).to_string(),
-            encrypted,
+            encrypted.clone(),
             serde_json::json!({"id": 42}).to_string(),
         ])
         .await;
@@ -4658,7 +5146,10 @@ mod tests {
             },
             base,
         );
-        client.put_snapshot(&snapshot, Some("password"), None).await.unwrap();
+        client
+            .put_snapshot_guarded(&snapshot, Some("password"), None, Some(&super::content_hash(&encrypted)), false)
+            .await
+            .unwrap();
         let requests = server.await.unwrap();
         assert_eq!(requests.len(), 3);
         assert!(requests[2].starts_with("PUT /api/v4/snippets/42 HTTP/1.1"));
@@ -4671,6 +5162,7 @@ mod tests {
         let storage = crate::persistence::test_storage::open(&temp_db_path("gitlab-wrong-password")).await.unwrap();
         let snapshot = build_sync_snapshot(&storage, "test-version", None, None).await.unwrap();
         let encrypted = serde_json::to_string(&encrypt_snippet_snapshot(&snapshot, "correct").unwrap()).unwrap();
+        let hash = super::content_hash(&encrypted);
         let (base, server) =
             spawn_gitlab_server(vec![serde_json::json!({"files": [{"path": "dbx-sync.json"}]}).to_string(), encrypted])
                 .await;
@@ -4684,7 +5176,8 @@ mod tests {
             },
             base,
         );
-        assert!(client.put_snapshot(&snapshot, Some("wrong"), None).await.is_err());
+        let error = client.put_snapshot_guarded(&snapshot, Some("wrong"), None, Some(&hash), false).await.unwrap_err();
+        assert!(!error.contains("saved version"));
         assert_eq!(server.await.unwrap().len(), 2);
     }
 
@@ -5612,8 +6105,10 @@ mod tests {
             key_passphrase: String::new(),
             connect_timeout_secs: 5,
             expose_lan: false,
+            local_port: None,
             use_ssh_agent: false,
             ssh_agent_sock_path: String::new(),
+            ssh_agent_key_fingerprint: String::new(),
             auth_method: "password".to_string(),
             allow_exec_channel_proxy: false,
             proxy_command: String::new(),
@@ -5752,5 +6247,319 @@ mod tests {
         assert_eq!(loaded[0].name, "openai");
         assert_eq!(loaded[0].config.model, "snapshot-model");
         assert!(loaded[0].is_default);
+    }
+
+    #[tokio::test]
+    async fn full_category_sync_removes_deleted_connections_and_preserves_sidebar_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&directory.path().join("source.db")).await.unwrap();
+        let target = crate::persistence::test_storage::open(&directory.path().join("target.db")).await.unwrap();
+
+        let keep = postgres_connection("conn-keep", "keep-secret");
+        let deleted = postgres_connection("conn-del", "del-secret");
+        target.save_connections(&[keep.clone(), deleted]).await.unwrap();
+        target
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [{ "id": "group-auth", "name": "auth", "collapsed": false }],
+                "order": [{
+                    "type": "group",
+                    "id": "group-auth",
+                    "children": [
+                        { "type": "connection", "id": "conn-keep" },
+                        { "type": "connection", "id": "conn-del" }
+                    ]
+                }]
+            }))
+            .await
+            .unwrap();
+
+        // Source deleted conn-del and kept conn-keep inside folder `auth`.
+        source.save_connections(std::slice::from_ref(&keep)).await.unwrap();
+        let source_layout = serde_json::json!({
+            "groups": [{ "id": "group-auth", "name": "auth", "collapsed": false }],
+            "order": [{
+                "type": "group",
+                "id": "group-auth",
+                "children": [{ "type": "connection", "id": "conn-keep" }]
+            }]
+        });
+        source.save_sidebar_layout(&source_layout).await.unwrap();
+
+        let upload_selection = super::SyncSelection {
+            connections: None,
+            connection_secrets: Some(vec![]),
+            tunnel_profiles: None,
+            tunnel_secrets: Some(vec![]),
+            saved_sql_folders: None,
+            saved_sql_files: None,
+            desktop_settings: Some(vec!["app_theme_mode".to_string()]),
+            editor_settings: Some(vec![]),
+            ai_configs: Some(vec![]),
+            plugin_ui_storage: Some(vec![]),
+            sidebar_layout: Some(true),
+            pinned_tree_node_ids: Some(true),
+            include_secrets: false,
+            sync_credentials: false,
+        };
+        let snapshot = super::build_sync_snapshot_with_selection(
+            &source,
+            "test-version",
+            None,
+            SyncExportOptions::default(),
+            Some(&upload_selection),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(snapshot.selection.as_ref().unwrap().connections.is_none());
+
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&upload_selection),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let restored = target.load_connections().await.unwrap();
+        assert_eq!(restored.iter().map(|item| item.id.as_str()).collect::<Vec<_>>(), vec!["conn-keep"]);
+        assert_eq!(target.get_secret("conn-del", "password").await.unwrap(), None);
+        assert_eq!(target.load_sidebar_layout().await.unwrap(), Some(source_layout));
+    }
+
+    #[tokio::test]
+    async fn partial_connection_restore_preserves_unselected_local_connections_and_their_sidebar_folders() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&directory.path().join("source.db")).await.unwrap();
+        let target = crate::persistence::test_storage::open(&directory.path().join("target.db")).await.unwrap();
+
+        let conn_keep = postgres_connection("conn-keep", "s1");
+        let conn_local_auth = postgres_connection("conn-local-auth", "s2");
+        let conn_local_other = postgres_connection("conn-local-other", "s3");
+        let conn_new = postgres_connection("conn-new", "s4");
+
+        target.save_connections(&[conn_keep.clone(), conn_local_auth, conn_local_other]).await.unwrap();
+        target
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [
+                    { "id": "group-auth", "name": "auth", "collapsed": false },
+                    { "id": "group-local", "name": "local-only", "collapsed": false }
+                ],
+                "order": [
+                    {
+                        "type": "group",
+                        "id": "group-auth",
+                        "children": [
+                            { "type": "connection", "id": "conn-keep" },
+                            { "type": "connection", "id": "conn-local-auth" }
+                        ]
+                    },
+                    {
+                        "type": "group",
+                        "id": "group-local",
+                        "children": [{ "type": "connection", "id": "conn-local-other" }]
+                    }
+                ]
+            }))
+            .await
+            .unwrap();
+
+        source.save_connections(&[conn_keep, conn_new]).await.unwrap();
+        source
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [
+                    { "id": "group-auth", "name": "auth", "collapsed": false },
+                    { "id": "group-prod", "name": "prod", "collapsed": false }
+                ],
+                "order": [
+                    {
+                        "type": "group",
+                        "id": "group-auth",
+                        "children": [{ "type": "connection", "id": "conn-keep" }]
+                    },
+                    {
+                        "type": "group",
+                        "id": "group-prod",
+                        "children": [{ "type": "connection", "id": "conn-new" }]
+                    }
+                ]
+            }))
+            .await
+            .unwrap();
+
+        let snapshot = build_sync_snapshot(&source, "test-version", None, None).await.unwrap();
+        let partial_restore = super::SyncSelection {
+            connections: Some(vec!["conn-new".to_string()]),
+            sidebar_layout: Some(true),
+            ..Default::default()
+        };
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&partial_restore),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let mut restored_ids = target.load_connections().await.unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
+        restored_ids.sort();
+        assert_eq!(restored_ids, vec!["conn-keep", "conn-local-auth", "conn-local-other", "conn-new"]);
+
+        let layout = target.load_sidebar_layout().await.unwrap().unwrap();
+        let order = layout["order"].as_array().unwrap();
+        // No local connection was evicted to root level.
+        assert!(order.iter().all(|entry| entry["type"] == "group"), "unexpected root connection in layout: {layout}");
+        let auth_children = order.iter().find(|entry| entry["id"] == "group-auth").unwrap()["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(auth_children, vec!["conn-keep", "conn-local-auth"]);
+        let local_children = order.iter().find(|entry| entry["id"] == "group-local").unwrap()["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(local_children, vec!["conn-local-other"]);
+        let prod_children = order.iter().find(|entry| entry["id"] == "group-prod").unwrap()["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(prod_children, vec!["conn-new"]);
+    }
+
+    #[tokio::test]
+    async fn partial_snapshot_upload_merges_connections_and_sidebar_layout_even_on_full_restore() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&directory.path().join("source.db")).await.unwrap();
+        let target = crate::persistence::test_storage::open(&directory.path().join("target.db")).await.unwrap();
+
+        source
+            .save_connections(&[postgres_connection("conn-1", "s1"), postgres_connection("conn-2", "s2")])
+            .await
+            .unwrap();
+        source
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [
+                    { "id": "group-auth", "name": "auth", "collapsed": false },
+                    { "id": "group-prod", "name": "prod", "collapsed": false }
+                ],
+                "order": [
+                    { "type": "group", "id": "group-auth", "children": [{ "type": "connection", "id": "conn-1" }] },
+                    { "type": "group", "id": "group-prod", "children": [{ "type": "connection", "id": "conn-2" }] }
+                ]
+            }))
+            .await
+            .unwrap();
+
+        target.save_connections(&[postgres_connection("conn-local", "s3")]).await.unwrap();
+        target
+            .save_sidebar_layout(&serde_json::json!({
+                "groups": [{ "id": "group-local", "name": "local", "collapsed": false }],
+                "order": [
+                    { "type": "group", "id": "group-local", "children": [{ "type": "connection", "id": "conn-local" }] }
+                ]
+            }))
+            .await
+            .unwrap();
+
+        let partial_upload = super::SyncSelection {
+            connections: Some(vec!["conn-1".to_string()]),
+            sidebar_layout: Some(true),
+            ..Default::default()
+        };
+        let snapshot = super::build_sync_snapshot_with_selection(
+            &source,
+            "test-version",
+            None,
+            SyncExportOptions::default(),
+            Some(&partial_upload),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let full_restore = super::SyncSelection { connections: None, sidebar_layout: Some(true), ..Default::default() };
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&full_restore),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let mut restored_ids = target.load_connections().await.unwrap().into_iter().map(|c| c.id).collect::<Vec<_>>();
+        restored_ids.sort();
+        assert_eq!(restored_ids, vec!["conn-1", "conn-local"]);
+
+        let layout = target.load_sidebar_layout().await.unwrap().unwrap();
+        let order = layout["order"].as_array().unwrap();
+        assert_eq!(order.len(), 2);
+        assert!(order.iter().any(|entry| entry["id"] == "group-local"));
+        assert!(order.iter().any(|entry| entry["id"] == "group-auth"));
+        assert!(!order.iter().any(|entry| entry["id"] == "group-prod"));
+    }
+
+    #[tokio::test]
+    async fn full_category_sync_clears_connections_when_all_deleted_but_omitted_category_preserves_local() {
+        let directory = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&directory.path().join("source.db")).await.unwrap();
+        let target = crate::persistence::test_storage::open(&directory.path().join("target.db")).await.unwrap();
+
+        target.save_connections(&[postgres_connection("conn-existing", "s1")]).await.unwrap();
+
+        let omitted_upload = super::SyncSelection { connections: Some(vec![]), ..Default::default() };
+        let omitted_snapshot = super::build_sync_snapshot_with_selection(
+            &source,
+            "test-version",
+            None,
+            SyncExportOptions::default(),
+            Some(&omitted_upload),
+            None,
+        )
+        .await
+        .unwrap();
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &omitted_snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&super::SyncSelection { connections: None, ..Default::default() }),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(target.load_connections().await.unwrap().len(), 1);
+
+        let full_empty_upload = super::SyncSelection { connections: None, ..Default::default() };
+        let full_empty_snapshot = super::build_sync_snapshot_with_selection(
+            &source,
+            "test-version",
+            None,
+            SyncExportOptions::default(),
+            Some(&full_empty_upload),
+            None,
+        )
+        .await
+        .unwrap();
+        super::apply_sync_snapshot_with_selection(
+            &target,
+            &full_empty_snapshot,
+            ApplySnapshotOptions { secrets_passphrase: None, restore_secrets: false },
+            Some(&full_empty_upload),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(target.load_connections().await.unwrap().is_empty());
     }
 }

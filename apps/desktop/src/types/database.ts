@@ -1,12 +1,58 @@
 import type { BackendError } from "@/lib/backend/errorUtils";
-import type { TransferContent, TransferMode, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/tauri";
+import type { TransferColumnNameCase, TransferContent, TransferMode, TransferObjectKind, TransferTableNameCase } from "@/lib/backend/tauri";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DatabaseType } from "@/types/generated/databaseTypes";
 import type { PluginAiRecommendation } from "@/types/pluginAiRecommendations";
 import type { GraphResult } from "@/lib/graph/graphResult";
+import type { OracleRoutinePlanDraft } from "@/types/schemaDiff";
 
 export type { DatabaseType } from "@/types/generated/databaseTypes";
+
+export interface OracleViewRenameSourceInput {
+  source: string;
+  owner: string;
+  viewName: string;
+  oldName: string;
+  newName: string;
+  targetViewName?: string;
+}
+
+export interface OracleViewRenameSource {
+  source: string;
+  fingerprint: string;
+  references: OracleViewRenameReference[];
+}
+
+export interface OracleViewRenameReference {
+  owner: string;
+  name: string;
+}
+
+export interface OracleViewRenameIssue {
+  code: string;
+  message: string;
+  viewName?: string;
+  hintText?: string | null;
+  location?: { line: number; column: number; endLine?: number; endColumn?: number } | null;
+  repairable: boolean;
+}
+
+export interface OracleViewRenameSourceReview {
+  source: OracleViewRenameSource | null;
+  references: OracleViewRenameReference[];
+  issues: OracleViewRenameIssue[];
+}
+
+export interface OracleTableReferenceRewriteInput {
+  databaseType: Extract<DatabaseType, "oracle" | "oceanbase-oracle">;
+  objectType: "PROCEDURE" | "FUNCTION" | "TRIGGER";
+  schema: string;
+  oldName: string;
+  newName: string;
+  source: string;
+}
 
 export function isElasticsearchCompatibleDatabaseType(dbType?: DatabaseType): boolean {
   return dbType === "elasticsearch" || dbType === "easysearch";
@@ -52,7 +98,7 @@ export interface SqlShortcutAction {
 
 export type CompletionAssistantObjectKind = "database" | "schema" | "table" | "view" | "routine" | "procedure" | "function" | "column" | "sequence";
 
-export type CompletionAssistantCandidateKind = "database" | "schema" | "table" | "view" | "procedure" | "function" | "column" | "sequence" | "object";
+export type CompletionAssistantCandidateKind = "database" | "schema" | "table" | "view" | "materialized_view" | "procedure" | "function" | "column" | "sequence" | "object";
 
 export type CompletionAssistantMatchMode = "prefix" | "contains";
 
@@ -83,6 +129,11 @@ export interface CompletionAssistantCandidate {
   comment?: string | null;
   data_type?: string | null;
   signature?: string | null;
+  routine_id?: string | null;
+  /** For synonyms: the object the synonym resolves to. */
+  target_schema?: string | null;
+  target_name?: string | null;
+  target_type?: string | null;
 }
 
 export interface CompletionAssistantResponse {
@@ -94,6 +145,8 @@ export interface CompletionAssistantResponse {
 export interface ConnectionConfig {
   id: string;
   name: string;
+  /** Read-only response identity retained when a saved JDBC URL is protected. */
+  readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -110,8 +163,10 @@ export interface ConnectionConfig {
   visible_database_patterns?: string[];
   visible_schemas?: Record<string, string[]>;
   show_system_schemas?: boolean;
-  /** Whether to show Oracle / OceanBase-Oracle database links node in the sidebar tree. Defaults to true. */
+  /** Connection-level sidebar display preferences. Absent means shown. */
   show_database_links?: boolean;
+  show_native_jobs?: boolean;
+  show_user_admin?: boolean;
   /** Load every page when the sidebar's Tables group is opened for this connection. */
   sidebar_auto_load_all_tables?: boolean;
   attached_databases?: AttachedDatabaseConfig[];
@@ -127,9 +182,24 @@ export interface ConnectionConfig {
   connect_timeout_secs?: number;
   connect_timeout_inherit?: boolean;
   query_timeout_secs?: number;
+  /** Timeout for data writes. 0 (default) means unlimited; schema changes ignore it. */
+  write_timeout_secs?: number;
+  write_timeout_inherit?: boolean;
   query_timeout_inherit?: boolean;
   idle_timeout_secs?: number;
+  /** Seconds a manual transaction may sit idle before DBX rolls it back. */
+  manual_transaction_timeout_secs?: number;
+  /**
+   * 空闲自动断开阈值（秒）：后端在连接池层面实现，连接在此秒数内无任何查询活动时自动关闭其
+   * 连接池；前端据此把连接标记为未连接并保留已打开的页签与结果，供用户下次操作时自动重连。
+   *
+   * 0（默认）表示不启用。与 `idle_timeout_secs` 语义不同：后者只回收连接池内的空闲物理连接，
+   * 不会关闭整个连接池；本字段关闭的是整个连接池。所有方言均适用（与方言无关）。
+   */
+  idle_disconnect_secs?: number;
+  idle_disconnect_inherit?: boolean;
   keepalive_interval_secs?: number;
+  keepalive_interval_inherit?: boolean;
   ssl?: boolean;
   ca_cert_path?: string;
   client_cert_path?: string;
@@ -181,13 +251,28 @@ export interface ConnectionConfig {
   is_production?: boolean;
   /** Database-level production markers for multi-database connections. */
   production_databases?: string[];
+  /** Sidebar presentation only; absent means database/schema rows plus sticky context. */
+  production_badge_scope?: ProductionBadgeScope;
+  watermark?: ConnectionWatermarkConfig;
   /** Metadata captured from the latest successful connection test for the saved config. */
   database_info?: DatabaseConnectionInfo;
 }
 
+export type ConnectionWatermarkMode = "auto" | "custom" | "off";
+
+export interface ConnectionWatermarkConfig {
+  mode: ConnectionWatermarkMode;
+  text?: string;
+  font_size?: number;
+  color?: string;
+}
+
+export type ProductionBadgeScope = "connection" | "database" | "table";
+
 export type IdentifierCase = "lower" | "upper" | "mixed";
 
 export interface DatabaseConnectionInfo {
+  compatibilityMode?: string;
   productName?: string;
   productVersion?: string;
   currentDatabase?: string;
@@ -226,6 +311,15 @@ export type ConnectionLivenessFailureKind = "probe_failed" | "timed_out";
  */
 export type ConnectionLivenessMessage = { kind: "lost"; connectionId: string; failureKind: ConnectionLivenessFailureKind } | { kind: "resync" };
 
+/**
+ * 后端「空闲自动断开」事件（`dbx:connection-idle-closed`）的载荷：某个连接的连接池因空闲
+ * 超过 `idle_disconnect_secs` 被后端自动关闭。前端收到后把该连接标记为未连接并保留页签。
+ *
+ * `closedAtMs` 是后端关闭时的墙钟时间（Unix 毫秒）：事件通道可能有缓冲，若本连接在事件
+ * 到达之前已经重新建立，说明这次断开描述的是上一个会话，前端必须忽略，否则会关掉新会话。
+ */
+export type ConnectionIdleClosedEvent = { connectionId: string; closedAtMs?: number };
+
 export type TransportLayerConfig = ({ type: "ssh" } & SshTunnelConfig) | ({ type: "proxy" } & ProxyTunnelConfig) | ({ type: "http_tunnel" } & HttpTunnelConfig);
 
 /**
@@ -248,8 +342,21 @@ export interface SshTunnelConfig {
   key_passphrase?: string;
   connect_timeout_secs?: number;
   expose_lan?: boolean;
+  /**
+   * Fixed local port (1-65535) the tunnel listens on while the connection is
+   * open, so other local tools can reuse it. Only the last enabled layer uses
+   * it, and only when it is an inline SSH layer (not a shared tunnel profile).
+   * Absent means a random free port. It binds `0.0.0.0` instead of `127.0.0.1`
+   * when `expose_lan` is on.
+   */
+  local_port?: number;
   use_ssh_agent?: boolean;
   ssh_agent_sock_path?: string;
+  /**
+   * SHA-256 fingerprint (`SHA256:...`) of the one SSH agent identity to use.
+   * Empty means every identity the agent reports is tried, in order.
+   */
+  ssh_agent_key_fingerprint?: string;
   /**
    * UI-facing choice of login method. Drives which credential inputs the
    * connection dialog shows; the backend still probes "none" then falls
@@ -279,6 +386,12 @@ export interface SshTunnelConfig {
    * and `enabled` are kept).
    */
   profile_id?: string;
+}
+
+export interface SshAgentIdentity {
+  fingerprint: string;
+  algorithm: string;
+  comment: string;
 }
 
 export interface SshConfigHostEntry {
@@ -311,6 +424,7 @@ export interface HttpTunnelConfig {
   enabled?: boolean;
   url: string;
   token?: string;
+  protocol?: "dbx_tcp" | "navicat_mysql" | "sqlyog_mysql";
   connect_timeout_secs?: number;
   /** See {@link SshTunnelConfig.profile_id}. */
   profile_id?: string;
@@ -326,6 +440,12 @@ export interface PluginDriverManifest {
   label: string;
   kind: string;
   database_type?: string;
+}
+
+export interface PluginCapabilityManifest {
+  id: string;
+  label: string;
+  kind?: string;
 }
 
 export type PluginFormFieldType = "text" | "password" | "number" | "boolean" | "select" | "radio" | "textarea";
@@ -516,13 +636,25 @@ export interface PluginFilesystemMutationResult {
   entry?: PluginFilesystemEntry;
 }
 
-export type PluginContextMenuTarget = "connection" | "table";
+export type PluginContextMenuTarget = "connection" | "table" | "routine";
 
 export interface PluginTableContext {
   connectionId: string;
   database?: string;
   schema?: string;
   table: string;
+}
+
+export type PluginRoutineType = "PROCEDURE" | "FUNCTION";
+
+export interface PluginRoutineContext {
+  connectionId: string;
+  database?: string;
+  schema?: string;
+  routine: string;
+  routineType: PluginRoutineType;
+  packageName?: string;
+  dbType?: string;
 }
 
 export interface PluginContextMenuContribution {
@@ -641,6 +773,12 @@ export interface PluginMcpContribution {
   description?: string;
   ai_tools?: boolean;
   external_tools?: boolean;
+  /** Optional grouping of the plugin's tools for the MCP settings UI. */
+  toolsets?: Array<{ id: string; title: string; description?: string }>;
+  /** Optional per-tool declarations keyed by tool name. */
+  tools?: Record<string, { toolset?: string; access?: "read" | "write" | "full" }>;
+  /** Optional sub-scope below a connection (e.g. a Kubernetes namespace). */
+  scope?: { kind: string; title: string; argument: string; list_method?: string };
 }
 
 /**
@@ -719,6 +857,7 @@ export interface PluginManifest {
   homepage?: string;
   executable?: string;
   drivers: PluginDriverManifest[];
+  capabilities?: PluginCapabilityManifest[];
   contributions?: PluginContribution[];
   localizations?: Record<string, PluginManifestLocalization>;
 }
@@ -772,11 +911,30 @@ export interface PluginMarketplaceArtifact {
   size?: number;
 }
 
+/** Host verdict for one catalog version, computed by the backend from the catalog's compatibility table. */
+export interface PluginVersionCompatibility {
+  compatible: boolean;
+  /** Declared `engines.dbx` requirement, echoed for display. */
+  dbx?: string;
+  /** Declared `engines.host_api` requirement, echoed for display. */
+  hostApi?: string;
+  /** Which requirement failed; absent when the version is compatible. */
+  blockedBy?: "dbx" | "hostApi";
+  /**
+   * `true` when a newer DBX could satisfy the failing requirement, `false` when it could not
+   * (upper bound such as `<0.7.0`, exact older version, or an unsatisfied host API range);
+   * absent when the version is compatible.
+   */
+  upgradeRequired?: boolean;
+}
+
 export interface PluginMarketplaceVersion {
   version: string;
   releasedAt?: string;
   releaseNotes?: string;
   artifacts: PluginMarketplaceArtifact[];
+  /** Absent when the catalog declares no engine requirement for this version (treated as compatible). */
+  compatibility?: PluginVersionCompatibility;
 }
 
 export interface PluginMarketplacePlugin {
@@ -788,6 +946,8 @@ export interface PluginMarketplacePlugin {
   icon?: string;
   tags: string[];
   permissions: string[];
+  /** The plugin provides MCP tools (manifest declares an `mcp` contribution). */
+  mcpTools?: boolean;
   source?: string;
   homepage?: string;
   license?: string;
@@ -984,6 +1144,11 @@ export interface TableInfo {
   /** Optional validity populated by status-aware object loaders. */
   valid?: boolean | null;
   comment?: string | null;
+  /**
+   * Schema that owns this object. The backend list does not return it (it is the
+   * schema that was queried), so the sidebar table index fills it in.
+   */
+  schema?: string | null;
   parent_schema?: string | null;
   parent_name?: string | null;
 }
@@ -1031,6 +1196,16 @@ export interface ObjectStatistics {
 
 export type ObjectSourceKind = "VIEW" | "MATERIALIZED_VIEW" | "PROCEDURE" | "FUNCTION" | "TRIGGER" | "EVENT" | "SEQUENCE" | "SYNONYM" | "JOB" | "PACKAGE" | "PACKAGE_BODY" | "TYPE" | "TYPE_BODY";
 
+/**
+ * 包内某个子程序的身份：打开包源码后用它把光标定位到该子程序上。
+ * `signature` 是数据字典给出的形参文本，仅用于重载消歧。
+ */
+export interface PackageMemberFocus {
+  name: string;
+  kind: "procedure" | "function";
+  signature?: string;
+}
+
 export type RoutineParameterMetadataMode = "IN" | "OUT" | "INOUT" | "RETURN" | "UNKNOWN";
 
 export interface RoutineParameterMetadata {
@@ -1053,6 +1228,7 @@ export interface ObjectSource {
   editable?: boolean;
   /** Optional structured metadata exposed by generic JDBC sidecars. */
   routine_parameters?: RoutineParameterMetadata[];
+  trigger?: TriggerInfo | null;
 }
 
 export interface MysqlEventInfo {
@@ -1077,7 +1253,7 @@ export interface MysqlEventInfo {
   source?: string | null;
 }
 
-export type CustomTypeKind = "base" | "composite" | "domain" | "enum" | "range" | "multirange";
+export type CustomTypeKind = "base" | "composite" | "domain" | "enum" | "range" | "multirange" | "object" | "collection" | "other";
 
 export interface CustomTypeMember {
   name: string;
@@ -1122,6 +1298,75 @@ export interface CustomTypeDdl {
   warnings?: string[];
 }
 
+export interface TypeMetadataRead {
+  state: "available" | "incomplete" | "unavailable" | "unsupported";
+  reason?: string | null;
+}
+
+export interface OracleTypeAttribute {
+  name: string;
+  ordinal?: number | null;
+  typeOwner?: string | null;
+  typeName?: string | null;
+  typeModifier?: string | null;
+  length?: number | null;
+  precision?: number | null;
+  scale?: number | null;
+}
+
+export interface OracleTypeMethodParameter {
+  name?: string | null;
+  ordinal?: number | null;
+  mode?: string | null;
+  typeOwner?: string | null;
+  typeName?: string | null;
+  typeModifier?: string | null;
+}
+
+export interface OracleTypeMethod {
+  name: string;
+  number?: number | null;
+  kind?: string | null;
+  parameterCount?: number | null;
+  resultCount?: number | null;
+  parameters: OracleTypeMethodParameter[];
+  results: OracleTypeMethodParameter[];
+  parametersRead: TypeMetadataRead;
+  resultsRead: TypeMetadataRead;
+}
+
+export interface OracleTypeCollection {
+  kind?: string | null;
+  upperBound?: number | null;
+  elementOwner?: string | null;
+  elementName?: string | null;
+  elementModifier?: string | null;
+  length?: number | null;
+  precision?: number | null;
+  scale?: number | null;
+}
+
+export interface OracleTypeMetadata {
+  status?: string | null;
+  typeCode?: string | null;
+  isFinal?: boolean | null;
+  instantiable?: boolean | null;
+  supertypeOwner?: string | null;
+  supertypeName?: string | null;
+  attributeCount?: number | null;
+  methodCount?: number | null;
+  bodyVisible?: boolean | null;
+  bodyStatus?: string | null;
+  propertiesRead: TypeMetadataRead;
+  bodyRead: TypeMetadataRead;
+  attributesRead: TypeMetadataRead;
+  methodsRead: TypeMetadataRead;
+  collectionRead: TypeMetadataRead;
+  attributes: OracleTypeAttribute[];
+  methods: OracleTypeMethod[];
+  collection?: OracleTypeCollection | null;
+}
+
 export interface CustomTypeDetails {
   name: string;
   schema: string;
@@ -1130,12 +1375,211 @@ export interface CustomTypeDetails {
   members: CustomTypeMember[];
   properties: CustomTypeProperties;
   ddl?: CustomTypeDdl | null;
+  oracleMetadata?: OracleTypeMetadata | null;
+}
+
+export interface TypeRecoveryContext {
+  planId: string;
+  stepId: string;
+}
+
+export interface TypeExecutionBinding extends TypeRecoveryContext {
+  executionId: string;
+  connectionId: string;
+  database: string;
+  schema: string | null;
+  sql: string;
+}
+
+export interface OracleTypeManagementTarget {
+  connectionId: string;
+  database: string;
+  owner: string;
+  name: string;
+}
+
+export interface OracleTypeManagementObjectKey {
+  owner: string;
+  name: string;
+  objectType: string;
+}
+
+export interface OracleTypeDataRelationKey {
+  owner: string;
+  name: string;
+}
+export interface OracleTypeDataField {
+  sourcePath: string[];
+  objectNull: boolean;
+  oldColumn: string;
+  expectedColumn: string;
+  targetPath: string[];
+  targetObjectNull?: boolean;
+  unchanged: boolean;
+}
+export interface OracleTypeDataMappingInput {
+  id: string;
+  source: OracleTypeDataRelationKey;
+  old: OracleTypeDataRelationKey;
+  expected: OracleTypeDataRelationKey;
+  target: OracleTypeDataRelationKey;
+  fields: OracleTypeDataField[];
+}
+export interface OracleTypeDataProjection {
+  path: string[];
+  objectNull: boolean;
+  dataType: string;
+}
+export interface OracleTypeDataRelation {
+  relation: OracleTypeDataRelationKey;
+  objectId: string;
+  readOnly: boolean | null;
+  structure: string;
+  projection: OracleTypeDataProjection[];
+}
+export interface OracleTypeDataBaseline {
+  relation: OracleTypeDataRelation;
+  rowCount: number;
+  fingerprint: string;
+}
+export interface OracleTypeDataManifest {
+  mapping: OracleTypeDataMappingInput;
+  original: OracleTypeDataBaseline;
+  old: OracleTypeDataBaseline;
+  expected: OracleTypeDataBaseline;
+  preparedTarget?: OracleTypeDataBaseline | null;
+  verifiedTarget?: OracleTypeDataBaseline | null;
+}
+export interface OracleTypeDataRequest {
+  target: OracleTypeManagementTarget;
+  action: "describe" | "register" | "verify" | "validate_insert";
+  relation?: OracleTypeDataRelationKey;
+  mapping?: OracleTypeDataMappingInput;
+  manifest?: OracleTypeDataManifest;
+  sql?: string;
+}
+export interface OracleTypeDataResult {
+  relation?: OracleTypeDataRelation | null;
+  manifest?: OracleTypeDataManifest | null;
+  insertSql?: string | null;
+}
+
+/** Database-native evolution keeps data in place. These guards contain no row values. */
+export interface OracleTypeEvolutionManifest {
+  target: OracleTypeManagementTarget;
+  sourceBefore: string;
+  sourceAfter: string;
+  statements: string[];
+  metadata: string;
+  phase: number;
+}
+export interface OracleTypeEvolutionRequest {
+  target: OracleTypeManagementTarget;
+  sourceBefore: string;
+  sourceAfter: string;
+  manifest?: OracleTypeEvolutionManifest;
+}
+
+export interface OracleTypeManagementPrivilege {
+  grantee: string;
+  privilege: string;
+  grantable?: boolean | null;
+  hierarchy?: boolean | null;
+  grantor?: string | null;
+  privilegeId?: string | null;
+  privilegeType?: string | null;
+  columnId?: string | null;
+}
+
+export interface OracleTypeManagementObject {
+  owner: string;
+  name: string;
+  objectType: string;
+  exists?: boolean | null;
+  objectId?: string | null;
+  status?: string | null;
+  statusRead: TypeMetadataRead;
+  triggerEnabled?: boolean | null;
+  triggerEnabledRead?: TypeMetadataRead | null;
+  source?: string | null;
+  sourceRead: TypeMetadataRead;
+  sourceFingerprint?: string | null;
+  errors: OracleTypeManagementError[];
+  errorsRead: TypeMetadataRead;
+  directPrivileges: OracleTypeManagementPrivilege[];
+  privilegesRead: TypeMetadataRead;
+}
+
+export interface OracleTypeManagementError {
+  line: number;
+  position: number;
+  text: string;
+}
+
+export interface OracleTypeManagementDependency {
+  owner: string;
+  name: string;
+  objectType: string;
+  referencedOwner: string;
+  referencedName: string;
+  referencedType: string;
+  referencedLink?: string | null;
+}
+
+export interface OracleTypeManagementReference {
+  owner: string;
+  tableName: string;
+  columnName?: string | null;
+  dataTypeOwner?: string | null;
+  dataType?: string | null;
+  tableStatus?: string | null;
+  tableReadOnly?: boolean | null;
+}
+
+export interface OracleTypeManagementSnapshot {
+  target: OracleTypeManagementTarget;
+  visibilityScope: string;
+  actingUser?: string | null;
+  actingUserRead: TypeMetadataRead;
+  details?: CustomTypeDetails | null;
+  detailsRead: TypeMetadataRead;
+  typeSource?: string | null;
+  typeSourceRead: TypeMetadataRead;
+  bodySource?: string | null;
+  bodySourceRead: TypeMetadataRead;
+  objects: OracleTypeManagementObject[];
+  dependencies: OracleTypeManagementDependency[];
+  dependenciesRead: TypeMetadataRead;
+  persistentReferences: OracleTypeManagementReference[];
+  persistentReferencesRead: TypeMetadataRead;
+  directPrivileges: OracleTypeManagementPrivilege[];
+  privilegesRead: TypeMetadataRead;
+}
+
+export type OracleTypeManagementSqlOperation = "save_spec" | "save_body" | "drop_spec" | "drop_body" | "grant_execute" | "grant_privilege" | "rebuild_source" | "compile_spec" | "compile_trigger";
+export interface OracleTypeManagementSqlInput {
+  databaseType: DatabaseType;
+  operation: OracleTypeManagementSqlOperation;
+  owner: string;
+  name: string;
+  source?: string | null;
+  grantee?: string | null;
+  grantable?: boolean;
+  objectType?: ObjectSourceKind;
+  privilege?: string;
+  triggerEnabled?: boolean;
+}
+export interface OracleTypeManagementSqlResult {
+  statements: string[];
+  sourceFingerprint?: string | null;
 }
 
 export interface ColumnInfo {
   name: string;
   data_type: string;
   resolved_schema?: string;
+  resolved_table?: string;
+  resolved_object_type?: string;
   is_nullable: boolean;
   column_default: string | null;
   is_primary_key: boolean;
@@ -1158,6 +1602,8 @@ export interface SqlServerColumnMetadata extends ColumnInfo {
 }
 
 export interface IndexInfo {
+  /** Dictionary-derived index owner; absent in older or non-owner metadata. */
+  owner?: string | null;
   name: string;
   columns: string[];
   is_unique: boolean;
@@ -1168,6 +1614,12 @@ export interface IndexInfo {
   comment?: string | null;
   /** Parallel to `columns`: true at index i means columns[i] is a raw expression, not a plain column name. */
   key_is_expression?: boolean[] | null;
+  /** Parallel to `columns`: Oracle-family key ordering (`ASC` or `DESC`). */
+  key_directions?: string[] | null;
+  /** Oracle-family index visibility (`VISIBLE` or `INVISIBLE`). */
+  visibility?: string | null;
+  /** True only when expression, direction and visibility metadata are aligned and complete. */
+  key_metadata_complete?: boolean;
   /** Parallel to `columns`: operator class name for each key column (PostgreSQL), if non-default. */
   column_opclasses?: (string | null)[] | null;
   /**
@@ -1204,6 +1656,44 @@ export interface TriggerInfo {
   comment?: string | null;
   created_at?: string | null;
   statement?: string | null;
+  oracle_metadata?: OracleTriggerMetadata | null;
+}
+
+/** Missing metadata means a provider has not established exact identity. */
+export interface MetadataReadOptions {
+  lightweight?: boolean;
+  identityMode?: "exact";
+  catalog?: string;
+}
+
+export interface OracleTriggerParent {
+  owner: string;
+  name: string;
+  objectType: "TABLE" | "VIEW";
+  objectId?: string | null;
+}
+
+export interface OracleTriggerReadState {
+  state: "available" | "empty" | "denied" | "unavailable" | "unsupported" | "error" | "incomplete";
+  message?: string | null;
+}
+
+export interface OracleTriggerMetadata {
+  contractVersion: 1;
+  identityMode: "exact";
+  engine: "oracle" | "oceanbase-oracle" | "dm";
+  engineVersion?: string | null;
+  owner: string;
+  name: string;
+  scope: "TABLE" | "VIEW" | "SCHEMA" | "DATABASE" | "TIMER" | "OTHER" | "UNKNOWN";
+  scopeType?: string | null;
+  scopeOwner?: string | null;
+  parent?: OracleTriggerParent | null;
+  objectId?: string | null;
+  lastDdlTime?: string | null;
+  definition?: { origin: string; format: "ddl" | "declaration" | "body"; complete: boolean } | null;
+  errors?: { sequence: number; line: number; position: number; text: string; severity?: string | null }[] | null;
+  reads: Partial<Record<"identity" | "scope" | "parent" | "enabled" | "validity" | "definition" | "errors", OracleTriggerReadState>>;
 }
 
 export interface ConstraintInfo {
@@ -1221,6 +1711,39 @@ export interface ConstraintInfo {
   initially_deferred?: boolean | null;
   enabled?: boolean | null;
   valid?: boolean | null;
+  oracle_metadata?: OracleConstraintMetadata | null;
+}
+
+export interface OracleConstraintMetadata {
+  metadataComplete: boolean;
+  owner: string;
+  constraintType: string | null;
+  status: string | null;
+  validated: string | null;
+  deferrable: string | null;
+  deferred: string | null;
+  rely: string | null;
+  indexOwner: string | null;
+  indexName: string | null;
+  indexSharing: string | null;
+  index: OracleConstraintIndexMetadata | null;
+}
+
+export interface OracleConstraintIndexMetadata {
+  metadataComplete: boolean;
+  owner: string;
+  tableOwner: string;
+  tableName: string;
+  indexType: string;
+  uniqueness: string;
+  status: string;
+  partitioned: boolean;
+  visibility: string;
+  secondary: string | null;
+  columns: string[];
+  directions: string[];
+  keyIsExpression: boolean[];
+  includedColumns: string[];
 }
 
 export interface PartitionInfo {
@@ -1320,6 +1843,8 @@ export interface QueryResult {
   appended_from_row_count?: number;
   /** Set for synthesized query execution failures. */
   execution_error?: true;
+  /** Frontend execution that published this result; absent on older cached results. */
+  sourceExecutionId?: string;
   /** Set only for SQL Server informational messages emitted by the backend. */
   server_message?: true;
   /** Manual-transaction UX marker for sticky proven-read-only dialects (Oracle,
@@ -1389,9 +1914,52 @@ export interface QueryResult {
   total_is_exact?: boolean;
   truncated?: boolean;
   /** Variable-length cells represented by bounded previews in `rows`. */
-  large_value_cells?: Array<{ row_index: number; column_index: number; original_bytes: number }>;
+  large_value_cells?: Array<{
+    row_index: number;
+    column_index: number;
+    /** With value_ref, zero can mean an unknown byte size, not an empty value. */
+    original_bytes: number;
+    value_ref?: string;
+    pending_decode?: boolean;
+  }>;
+  /** Authoritative original keys for internal reads; never derive these from interpreted display text. */
+  raw_key_cells?: Array<{ row_index: number; column_index: number; value: string | number | boolean | null }>;
+  /** Frontend-only original result connection, independent of the currently active tab. */
+  large_value_context?: { connectionId: string; database: string; clientSessionId?: string; txnSessionId?: string; catalog?: string };
+  /** Retained result refs also cover cells already hydrated into complete local values. */
+  large_value_refs?: string[];
+  /** Frontend-only dispatch identity; absent on results without captured provenance. */
+  legacy_export_source?: {
+    connectionId: string;
+    database: string;
+    schema?: string;
+    catalog?: string;
+    databaseType?: DatabaseType;
+    connectionFingerprint: string;
+    identifierQuote?: string;
+    serverVersion?: string;
+    statementSql?: string;
+    hiddenPrimaryKeys?: Array<{ sourceName: string; alias: string }>;
+    ordinaryReadSafe: boolean;
+  };
   session_id?: string | null;
+  /** Frontend-only owner of a manual transaction's result cursor, including retained runs. */
+  manual_transaction_session_id?: string;
   has_more?: boolean;
+  /** Frontend-only SQL page lookahead, independent of the driver's cursor has_more. */
+  page_has_more?: boolean;
+  /** Frontend-only page state, owned by the result rather than the active tab. */
+  sqlPage?: {
+    sql: string;
+    executedSql: string;
+    limit: number;
+    offset: number;
+    executedLimit: number;
+    executedOffset: number;
+    probe: boolean;
+    countSql?: string;
+    exactQueryRowBound?: number;
+  };
   /** For Elasticsearch REST search results parsed into a _source table,
    *  this carries the raw HTTP response body so the UI can toggle between
    *  the tabular view and the original JSON. */
@@ -1437,6 +2005,7 @@ export interface BatchStatementExecutionItem {
 export interface BatchSqlExecution {
   executionId: string;
   submittedSql: string;
+  mysqlDelimiterCommands?: readonly MysqlDelimiterCommand[];
   editorFingerprint: string;
   sourceOffset: number;
   completed: number;
@@ -1464,6 +2033,8 @@ export interface QueryResultSourceColumnRef {
 
 export interface QueryResultRun {
   id: string;
+  /** Source connection retained when the editor switches to another connection. */
+  connectionId?: string;
   title: string;
   sequence: number;
   sql: string;
@@ -1492,6 +2063,8 @@ export interface QueryResultRun {
    * disk eviction/restore. See `dataGridViewStateCache.ts`.
    */
   resultViewGeneration?: string;
+  /** Identifies the latest successful refresh for automatic column sizing. */
+  resultColumnWidthRevision?: string;
   result?: QueryResult;
   results?: QueryResult[];
   activeResultIndex?: number;
@@ -1506,6 +2079,7 @@ export interface QueryResultRun {
   resultSortMode?: "database" | "local";
   resultLocalSortOriginalRows?: QueryResult["rows"];
   resultLocalSortOriginalLargeValueCells?: QueryResult["large_value_cells"];
+  resultLocalSortOriginalRawKeyCells?: QueryResult["raw_key_cells"];
   resultLocalSortOriginalMongoDocuments?: QueryResult["mongo_documents"];
   resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
   orderByInput?: string;
@@ -1528,6 +2102,7 @@ export interface QueryResultRun {
   querySourceColumns?: QueryTab["querySourceColumns"];
   queryWriteTargets?: QueryTab["queryWriteTargets"];
   resultColumnComments?: QueryTab["resultColumnComments"];
+  resultColumnTypeLabels?: QueryTab["resultColumnTypeLabels"];
   queryDisplaySourceColumns?: QueryTab["queryDisplaySourceColumns"];
   queryEditabilityReason?: QueryTab["queryEditabilityReason"];
   mongoEditTarget?: QueryTab["mongoEditTarget"];
@@ -1555,6 +2130,12 @@ export interface TransactionLog {
   error?: string;
 }
 
+/**
+ * 1-based line and column range in SQL text.
+ * Both `start_column` and `end_column` are 1-based and inclusive.
+ * For example, a 1-character token at line 1, column 5 has:
+ * `{ start_line: 1, start_column: 5, end_line: 1, end_column: 5 }`.
+ */
 export interface SqlTextSpan {
   start_line: number;
   start_column: number;
@@ -1584,6 +2165,16 @@ export interface SqlGroupByViolation {
   qualifier?: string | null;
 }
 
+/**
+ * A two-part column qualifier that names neither a table nor an alias visible
+ * in the statement, e.g. `b.id` when only `a` and `qb` are declared.
+ * The span covers the qualifier itself.
+ */
+export interface SqlUnknownQualifier {
+  qualifier: string;
+  span: SqlTextSpan;
+}
+
 export interface SqlReferenceScope {
   id: number;
   parent_id?: number | null;
@@ -1594,6 +2185,7 @@ export interface SqlReferenceAnalysis {
   columns: SqlColumnReference[];
   scopes?: SqlReferenceScope[];
   group_by_violations?: SqlGroupByViolation[];
+  unknown_qualifiers?: SqlUnknownQualifier[];
 }
 
 export type TreeNodeType =
@@ -1637,6 +2229,7 @@ export type TreeNodeType =
   | "group-materialized-views"
   | "group-procedures"
   | "group-functions"
+  | "postgres-aggregate-functions"
   | "group-internal-functions"
   | "group-udf-functions"
   | "group-types"
@@ -1646,6 +2239,7 @@ export type TreeNodeType =
   | "oracle-db-link"
   | "group-jobs"
   | "group-packages"
+  | "group-package-bodies"
   | "group-partitions"
   | "group-extensions"
   | "group-event-triggers"
@@ -1659,6 +2253,7 @@ export type TreeNodeType =
   | "dameng-users"
   | "dameng-roles"
   | "dameng-job-admin"
+  | "database-job-admin"
   | "saved-sql-root"
   | "saved-sql-folder"
   | "saved-sql-file"
@@ -1702,6 +2297,7 @@ export interface ConnectionGroup {
   id: string;
   name: string;
   collapsed: boolean;
+  color?: string;
 }
 
 export type SidebarOrderEntry = { type: "group"; id: string; children?: SidebarOrderEntry[]; connectionIds?: string[] } | { type: "connection"; id: string };
@@ -1725,6 +2321,8 @@ export interface TreeNode {
   id: string;
   label: string;
   type: TreeNodeType;
+  /** Color of a sidebar connection group or the color inherited by a connection row. */
+  sidebarColor?: string;
   /** Additional values matched by sidebar search without rendering them. */
   searchAliases?: string[];
   children?: TreeNode[];
@@ -1746,7 +2344,12 @@ export interface TreeNode {
   nacosNamespaceName?: string;
   schema?: string;
   tableName?: string;
+  columnIndexKind?: "primary" | "unique" | "index";
   objectName?: string;
+  /** Native PostgreSQL sequence identifiers were read without display normalization. Absent on legacy cached nodes. */
+  postgresSequenceExactIdentity?: true;
+  /** Distinguishes schema indexes from the existing table-child index actions. */
+  objectScope?: "schema";
   signature?: string;
   customTypeKind?: CustomTypeKind;
   hasMembers?: boolean;
@@ -1774,6 +2377,7 @@ export interface TreeNode {
   partitionParentName?: string;
   hiddenChildren?: TreeNode[];
   tableSearchParentId?: string;
+  indexSearchOnly?: boolean;
   savedSqlId?: string;
   savedSqlFolderId?: string;
   /** Set on synthetic table virtual-group container nodes. */
@@ -1783,8 +2387,12 @@ export interface TreeNode {
   meta?: ColumnInfo | IndexInfo | ForeignKeyInfo | TriggerInfo | ConstraintInfo | PartitionInfo | SubpartitionInfo | ExtensionInfo | EventTriggerInfo | VectorCollectionMeta | MongoCollectionMeta | CustomTypeTreeMemberMeta;
   loadMore?: {
     parentId: string;
+    objectType?: "INDEX";
     offset: number;
     pageSize: number;
+    /** Backend filter and global-search identity for OceanBase metadata pages. */
+    searchFilter?: string;
+    searchQuery?: string;
     /**
      * Identity of the row that was expected to open this page: the peek row the
      * previous page fetched but did not display. Offset paging is not snapshot
@@ -1807,7 +2415,7 @@ export interface TableNameFilter {
   excludePatterns: string[];
 }
 
-export type TableInfoTab = "info" | "columns" | "indexes" | "foreignKeys" | "constraints" | "triggers" | "partitions" | "ddl";
+export type TableInfoTab = "info" | "columns" | "indexes" | "foreignKeys" | "constraints" | "triggers" | "partitions" | "ddl" | "relations";
 
 /** PostgreSQL declarative partitioning strategy (`pg_partitioned_table.partstrat`). */
 export type PgPartitionKind = "range" | "list" | "hash";
@@ -1848,6 +2456,17 @@ export interface PgTablePartitioning {
 export interface TableStructureEditorTarget {
   kind: "column" | "index";
   name: string;
+  /** Raw schema-index owner; omitted by legacy table-child navigation. */
+  owner?: string;
+  /** Schema-index requests are consumed once by the existing draft editor. */
+  action?: "create" | "delete";
+}
+
+export interface SchemaIndexIdentity {
+  schema: string;
+  name: string;
+  parentSchema: string;
+  parentName: string;
 }
 
 export interface TableStructureEditorDraft {
@@ -1858,8 +2477,13 @@ export interface TableStructureEditorDraft {
   /** Original DDL and display preference retained so restoring a draft cannot change its baseline. */
   rawDdlContent?: string;
   excludeDdlStorage?: boolean;
+  includeDdlStorage?: boolean;
+  compactDdlSql?: boolean;
+  separateDdlIndexes?: boolean;
   /** Edited DDL script, or null/undefined when the DDL tab was left untouched. */
   ddlDraft?: string | null;
+  /** The database definition must be reread when the DDL draft can be safely refreshed. */
+  ddlNeedsRefresh?: boolean;
   newTableName: string;
   tableComment: string;
   originalTableComment: string;
@@ -1867,13 +2491,35 @@ export interface TableStructureEditorDraft {
   originalMysqlAutoIncrementValue?: string;
   mysqlTableEngine?: string;
   originalMysqlTableEngine?: string;
+  mysqlTableCharset?: string;
+  originalMysqlTableCharset?: string;
+  mysqlTableCollation?: string;
+  originalMysqlTableCollation?: string;
   physicalOptions?: import("@/lib/table/tablePhysicalOptions").TablePhysicalOptionsDraft;
+  starrocksLayoutDraft?: import("@/lib/table/starrocksAlterOptions").StarRocksLayoutDraft;
+  starrocksSortColumns?: string[];
+  starrocksPhysicalOptions?: import("@/lib/table/starrocksPhysicalOptions").StarRocksPhysicalOptionsDraft;
+  postgresForeignTable?: import("@/lib/table/postgresForeignTable").PostgresForeignTableDraft;
   tableOwner?: string;
   originalTableOwner?: string;
   columns: import("@/lib/table/tableStructureEditorSql").EditableStructureColumn[];
   indexes: import("@/lib/table/tableStructureEditorSql").EditableStructureIndex[];
   foreignKeys: import("@/lib/table/tableStructureEditorSql").EditableStructureForeignKey[];
   constraints?: ConstraintInfo[];
+  existingPrimaryKey?: NonNullable<import("@/lib/table/tableStructureEditorSql").BuildTableStructureChangeSqlOptions["primaryKeyChange"]>;
+  oracleConstraintChange?: import("@/lib/table/tableStructureEditorSql").OracleConstraintChange;
+  oracleForeignKeyCreateRecovery?: {
+    tableName: string;
+    tableExists: boolean;
+    details: string;
+    remaining: import("@/lib/table/tableStructureEditorSql").OracleForeignKeyDefinition[];
+    uncertainSteps: string[];
+  };
+  oracleTriggerStructureRecovery?: {
+    target: import("@/lib/database/oracleTriggerStructurePlan").OracleTriggerStructureTarget;
+    steps: import("@/lib/database/oracleTriggerPlan").OracleTriggerStructureStepResult[];
+    details: string;
+  };
   constraintsLoaded?: boolean;
   triggers: import("@/lib/table/tableStructureEditorSql").EditableStructureTrigger[];
   triggersLoaded?: boolean;
@@ -1884,10 +2530,23 @@ export interface TableStructureEditorDraft {
   createPartitioningKind?: import("@/types/database").PgPartitionKind;
   createPartitioningColumns?: string[];
   createPartitioningExpression?: string;
+  createPartitioningMysqlMethod?: import("@/lib/table/tableStructureEditorSql").MySqlPartitionMethod;
+  createPartitioningCount?: string;
+  createPartitioningInitialPartitions?: Array<{ id: string; name: string; boundExpression: string }>;
   loadedMetadataFacets?: import("@/lib/metadata/objectMetadataCache").ObjectMetadataFacet[];
+  /** A successful query-side index change requires a fresh index list. */
+  indexesRefreshToken?: string;
+  /** A failed index read must keep restored index edits blocked until an explicit reload succeeds. */
+  indexMetadataReadError?: string;
   scrollPositions?: Partial<Record<TableInfoTab, TableStructureEditorViewport>>;
   /** Request id of the structureInitialTab the editor already applied; remounts must not replay a consumed initial tab over the restored draft. */
   appliedInitialTabRequestId?: number;
+  appliedInitialTargetRequestId?: number;
+  oracleIndexRecovery?: {
+    target: string;
+    completedCreates: import("@/lib/database/oracleIndexes").OracleIndexDefinition[];
+    refreshError?: string;
+  };
   initialized: boolean;
 }
 
@@ -1896,9 +2555,9 @@ export interface TableStructureEditorViewport {
   scrollLeft: number;
 }
 
-export type ObjectBrowserViewMode = "list" | "grid";
+export type ObjectBrowserViewMode = "list" | "grid" | "compact";
 
-export type ObjectBrowserFilter = "all" | "tables" | "views" | "materializedViews" | "procedures" | "functions" | "triggers" | "events" | "sequences" | "packages" | "types";
+export type ObjectBrowserFilter = "all" | "tables" | "views" | "materializedViews" | "procedures" | "functions" | "triggers" | "events" | "sequences" | "indexes" | "packages" | "types";
 
 export interface ObjectBrowserViewport {
   scrollTop: number;
@@ -1937,7 +2596,16 @@ export interface TabUiState {
   activeOutputView?: TabOutputView;
   /** Redis query results default to grid; a per-tab override selects command-line output. */
   redisResultViewMode?: RedisResultViewMode;
+  resultTransposeEnabled?: boolean;
   resultPaneOpen?: boolean;
+  /** Tracks whether the active output view was auto-switched to "messages" by live server output during execution. */
+  autoSwitchedToMessagesDuringExecution?: boolean;
+  /**
+   * Execution id whose batch run already auto-switched the output view to the
+   * summary. Keying the switch by run keeps it to once per execution, so a user
+   * who picks another view mid-run stays there.
+   */
+  batchSummaryExecutionId?: string;
   /** Small JSON-compatible snapshots owned by special-page components. */
   page?: Record<string, TabPageUiState>;
 }
@@ -1956,7 +2624,7 @@ export interface DatabaseSearchResultItem {
   searchScope?: DatabaseSearchScope;
   columnName?: string;
   columnComment?: string;
-  structureMatchIn?: Array<"name" | "comment">;
+  structureMatchIn?: Array<"name" | "comment" | "tableComment">;
 }
 
 export interface DatabaseSearchTableTask {
@@ -1967,6 +2635,7 @@ export interface DatabaseSearchTableTask {
 export interface DatabaseSearchTabState {
   keyword: string;
   searchScope?: DatabaseSearchScope;
+  selectedObjects?: string[];
   perTableLimit: number;
   progressDone: number;
   progressTotal: number;
@@ -1980,6 +2649,7 @@ export interface DatabaseSearchTabState {
 }
 
 export interface QueryTab {
+  isDefaultQuery?: boolean;
   id: string;
   /** Stable creation time used when tabs are displayed in creation order. */
   createdAt?: number;
@@ -1995,6 +2665,11 @@ export interface QueryTab {
    */
   titleNumber?: number;
   titleNumberKey?: string;
+  /**
+   * User-chosen suffix shown after the tab title (set from the tab context menu).
+   * It replaces the automatic `titleNumber` for this tab and is persisted with it.
+   */
+  titleSuffix?: string;
   /** Force the editor to word-wrap regardless of the global setting, e.g. for auto-generated single-line templates. */
   forceWordWrap?: boolean;
   connectionId: string;
@@ -2007,12 +2682,25 @@ export interface QueryTab {
   /** Optional branch context for a driver-profile database workspace. */
   workspaceBranch?: string;
   schema?: string;
+  /**
+   * 该 Schema 是否由用户为当前页签显式选择（工具栏 / 侧栏 Schema 节点）。
+   *
+   * SQL Server 没有会话级 Schema 切换，后端会把未限定的表名按页签 Schema
+   * 改写（#8951）。只有显式选择才能参与改写：连接默认 Schema、恢复的页签、
+   * 保存的 SQL、外部文件带来的 Schema 只用于浏览/补全/预填，否则
+   * `SELECT * FROM t` 会被错误地限定到非默认 Schema。
+   *
+   * 该字段是运行时状态，不随页签持久化，恢复的页签因此回到服务器默认解析。
+   */
+  schemaQualifiesSql?: boolean;
   /** Doris / StarRocks multi-catalog: the external catalog this tab's
    * database belongs to (undefined for internal/default catalog). */
   catalog?: string;
   sql: string;
   savedSqlId?: string;
   externalSqlPath?: string;
+  /** An explicit tab rename takes precedence over the external file display name. */
+  externalSqlCustomTitle?: boolean;
   externalSqlEncoding?: "auto" | "utf8" | "utf8Bom" | "utf16le" | "utf16be" | "gbk";
   externalSqlFileVersion?: ExternalSqlFileVersion;
   externalSqlIgnoredFileVersion?: ExternalSqlFileVersion;
@@ -2029,6 +2717,7 @@ export interface QueryTab {
   resultSortMode?: "database" | "local";
   resultLocalSortOriginalRows?: QueryResult["rows"];
   resultLocalSortOriginalLargeValueCells?: QueryResult["large_value_cells"];
+  resultLocalSortOriginalRawKeyCells?: QueryResult["raw_key_cells"];
   resultLocalSortOriginalMongoDocuments?: QueryResult["mongo_documents"];
   resultLocalSortOriginalMongoCopyDocuments?: QueryResult["mongo_copy_documents"];
   orderByInput?: string;
@@ -2069,6 +2758,7 @@ export interface QueryTab {
   resultGridRevision?: string;
   /** Logical-result identity for the tab-switch view snapshot cache; see QueryResultRun. */
   resultViewGeneration?: string;
+  resultColumnWidthRevision?: string;
   resultRuns?: QueryResultRun[];
   activeResultRunId?: string;
   /** Undefined inherits the default on open; false preserves an explicit per-tab opt-out. */
@@ -2092,6 +2782,12 @@ export interface QueryTab {
     scrollTop: number;
     scrollLeft: number;
   };
+  /** One-based bookmarked lines, saved with the open SQL tab. */
+  editorBookmarks?: number[];
+  /** Last actual document/bookmark edit; passive workspace saves preserve it. */
+  editorBookmarksUpdatedAt?: number;
+  /** Runtime-only document associated with mapped bookmark lines; not session data. */
+  editorBookmarksDocument?: string;
   editorSelection?: {
     anchor: number;
     head: number;
@@ -2148,8 +2844,10 @@ export interface QueryTab {
     | "dameng-users"
     | "dameng-roles"
     | "dameng-jobs"
+    | "database-jobs"
     | "processlist"
     | "sqlserver-trace"
+    | "pl-debug"
     | "mysql-dashboard"
     | "postgres-dashboard"
     | "xugu-dashboard"
@@ -2163,6 +2861,7 @@ export interface QueryTab {
     commandId?: string;
     pluginId: string;
     contributionId: string;
+    defaultTitle?: string;
     context?: Record<string, unknown>;
   };
   pluginFilesystem?: {
@@ -2173,6 +2872,8 @@ export interface QueryTab {
   };
   /** Ephemeral navigation intent; it is consumed by HBaseBrowser and is not persisted. */
   hbaseCreateTableOnOpen?: boolean;
+  /** Connection-level native Job selection; bodies and backend context IDs are not persisted. */
+  nativeJobAdmin?: { kind: "scheduler"; owner: string; name: string } | { kind: "legacy"; jobId: string } | { kind: "dameng-native"; jobId: string; name: string };
   mqTenant?: string;
   mqInitialTab?: "topics";
   mqttInitialTopic?: string;
@@ -2184,11 +2885,24 @@ export interface QueryTab {
   nacosTargetRequestId?: number;
   nacosConfigEditorViewport?: NacosConfigEditorViewport;
   structureTableName?: string;
+  structureExactIdentity?: boolean;
   /** Navigation type of the opened structure object; views matter for "view data" routing. */
-  structureTableType?: "table" | "view";
+  structureTableType?: "table" | "view" | "materialized_view";
   structureInitialTab?: TableInfoTab;
   structureInitialTabRequestId?: number;
   structureInitialTarget?: TableStructureEditorTarget;
+  /** Runtime-only request to locate an object in the existing read-only properties. */
+  objectPropertiesRequest?: {
+    requestId: string;
+    connectionId: string;
+    database: string;
+    schema: string;
+    catalog?: string;
+    name: string;
+    objectType: "TABLE" | "VIEW" | "MATERIALIZED_VIEW";
+    initialTab: TableInfoTab;
+    focusObject?: { owner: string; name: string; type: "INDEX" };
+  };
   structureDraft?: TableStructureEditorDraft;
   databaseSearchState?: DatabaseSearchTabState;
   objectBrowser?: {
@@ -2200,18 +2914,35 @@ export interface QueryTab {
     eventOpenRequestId?: number;
     /** 显式的"新建事件"请求：单调递增，用于让已复用 tab 也能重复进入 CREATE 编辑器 */
     eventCreateRequestId?: number;
-    initialObjectFilter?: "tables" | "events";
+    initialObjectFilter?: ObjectBrowserFilter;
+    indexRequestSequence?: number;
+    indexCreateRequestId?: number;
+    initialViewTarget?: SchemaIndexIdentity;
+    initialViewRequestId?: number;
     filter?: ObjectBrowserFilter;
     searchQuery?: string;
     viewport?: ObjectBrowserViewport;
   };
   /** Opened to view object source, including objects without editable source metadata. */
   sourceView?: boolean;
+  /** Stable object identity and local section, independent of pending source loading. */
+  objectDetails?: {
+    connectionId: string;
+    database: string;
+    schema: string;
+    catalog?: string;
+    name: string;
+    objectType: ObjectSourceKind;
+    section: "source" | "dependencies" | "dependents" | "foreignKeys" | "ownership";
+  };
   ddlViewer?: {
     schema?: string;
+    explicitOwner?: string;
     tableName: string;
     objectType?: ObjectSourceKind;
     formatDialect?: SqlFormatDialect;
+    displaySource?: string;
+    separateIndexes?: boolean;
   };
   /**
    * 「先出 tab 再加载」的中间态：DDL 新标签已经可见，但 DDL 还在路上
@@ -2232,6 +2963,43 @@ export interface QueryTab {
     objectType: ObjectSourceKind;
     signature?: string;
   };
+  /**
+   * 上一次保存该对象时数据库报回来的编译错误。Oracle 接受 DDL 后对象会变成 INVALID，
+   * 错误带着行列号躺在 readback 里，以前只被拼成一行塞进 toast，一闪而过；留在 tab 上
+   * 才能列出来、点着跳到出错行、交给 AI 修。
+   *
+   * 带上对象标识：tab 可能被复用去看另一个对象，那时旧错误必须丢弃，否则会把错误行
+   * 指到一份无关的源码上。纯运行期字段，不进落盘白名单。
+   */
+  objectSourceCompileErrors?: {
+    name: string;
+    objectType: ObjectSourceKind;
+    messages: { attribute: string; line: number; position: number; text: string }[];
+  };
+  /**
+   * 保存对象源码的进行态。保存要先校验、再提交 DDL、最后读回验证，每一步都是一次
+   * 后端往返，合起来能到十几秒；在此期间编辑器原样可见，没有这个字段就完全没有反馈，
+   * 用户只能干等到成功或失败的 toast（issue：保存点下去像没反应）。
+   *
+   * 纯运行期字段，不进 openTabsPersistence 的落盘白名单。
+   */
+  objectSourceSave?: {
+    startedAt: number;
+    /** 当前阶段；`verifying` 覆盖提交 DDL 之后的读回校验。 */
+    stage: "validating" | "preparing" | "executing" | "verifying";
+  };
+  /**
+   * 源码落地后要把光标定位到的包成员（树上点中某个子程序时写入）。编辑区解析出
+   * 它在源码里的偏移、移动光标后立刻清空：这是一次导航意图，不是 tab 的状态，
+   * 留着会让后续的刷新/切回重新跳一次，把用户自己挪过的光标又拽走。
+   *
+   * 纯运行期字段，刻意不进 openTabsPersistence 的落盘白名单。
+   */
+  objectSourceFocusMember?: PackageMemberFocus;
+  /** Durable TYPE definitions and step records; restored plans require fresh verification. */
+  typeManagementDraft?: import("@/lib/table/oracleTypeManagement").OracleTypeManagementDraft;
+  /** Explicit edit mode; TYPE source opens read-only and restores read-only. */
+  typeSourceEditing?: boolean;
   /**
    * 「先出 UI 再加载」的中间态：源码 tab 已经可见，但源码还在路上
    * （ensureConnected + getObjectSource）。让 tab 栏与编辑区在等待期间就有反馈，
@@ -2266,6 +3034,8 @@ export interface QueryTab {
     database?: string;
     columns: ColumnInfo[];
     primaryKeys: string[];
+    /** PostgreSQL table access method (`pg_am.amname`); non-`heap` storage rejects the ctid tuple locator. */
+    accessMethod?: string;
     /** User-declared row identifier columns, used only when no automatic stable identifier exists. */
     virtualPrimaryKeys?: string[];
     /** Physical primary keys used for table-open default sorting; excludes unique and synthetic row identifiers. */
@@ -2341,6 +3111,14 @@ export interface QueryTab {
    */
   resultColumnComments?: Array<string | undefined>;
   /**
+   * Display-only column type labels for multi-source (or otherwise enriched)
+   * query results, indexed by result-column ordinal. Built from resolved base
+   * column metadata so headers can show declared length/precision (e.g.
+   * `varchar(50)`) even when ResultSet `column_types` only carry bare type
+   * names. `undefined` entries fall back to ResultSet / single-table metadata.
+   */
+  resultColumnTypeLabels?: Array<string | undefined>;
+  /**
    * Display-only result-column to source mapping for multi-source results,
    * indexed by result-column ordinal. Each entry carries the source identity
    * (sourceKey + canonical source column name), so comments resolve per source
@@ -2354,12 +3132,25 @@ export interface QueryTab {
     collection: string;
     idColumn: "_id";
   };
+  /**
+   * MongoDB query tabs only. "sql" compiles the editor text to a mongo-shell
+   * command before the existing execution path runs it. Absent means shell.
+   */
+  mongoQueryLanguage?: "shell" | "sql";
+  /** Shell text produced by the latest SQL-mode execution. Not persisted. */
+  mongoGeneratedShell?: string;
   mongoBucket?: {
     bucketName: string;
   };
   resultEvicted?: boolean;
   whereInput?: string;
   previewSql?: string;
+  /** Session restore truncated this tab's SQL because it exceeded the persistence cap. */
+  sqlTruncated?: boolean;
+  /** Original SQL length before truncation. */
+  sqlTruncatedChars?: number;
+  /** Path of the recovery file that holds the full SQL, when it was spilled. */
+  sqlRecoveryPath?: string;
   /** Whether to use auto-commit mode (default true). When false, multiple statements are
    *  wrapped in a single transaction. */
   autoCommit?: boolean;
@@ -2408,6 +3199,8 @@ export interface SavedSqlFolder {
 }
 
 export interface SavedSqlFile {
+  /** The persistent, autosaved query for this connection/catalog/database. */
+  isDefaultQuery?: boolean;
   id: string;
   connectionId: string;
   folderId?: string;
@@ -2431,6 +3224,8 @@ export interface SavedSqlLibrary {
 }
 
 /** Serializable configuration of a saved data-transfer task. */
+export type TransferPackageDraft = Pick<OracleRoutinePlanDraft, "identity" | "sourceName" | "sql" | "packageBodySource" | "packageContract" | "confirmPackagePair"> & { reviewedTargetDraft?: boolean };
+
 export interface TransferTaskConfig {
   sourceConnectionId: string;
   /** Undefined means the connection's built-in/default catalog. */
@@ -2443,13 +3238,19 @@ export interface TransferTaskConfig {
   targetSchema?: string;
   /** Selected object names grouped by object kind (TABLE, VIEW, ...). */
   objects: Partial<Record<TransferObjectKind, string[]>>;
+  oraclePackageDrafts?: TransferPackageDraft[];
   content: TransferContent;
   mode: TransferMode;
   targetTableNameCase: TransferTableNameCase;
+  targetColumnNameCase?: TransferColumnNameCase;
   quoteTargetColumnNames: boolean;
   batchSize: number;
+  /** Per-operation timeout for this task. Undefined inherits each connection; 0 disables the limit. */
+  operationTimeoutSecs?: number;
   /** Optional per-source-table transfer filter (bare WHERE or a full SELECT). */
   tableFilters?: Record<string, string>;
+  /** Optional explicit target table name per source table. */
+  targetTableNames?: Record<string, string>;
   /** Legacy-compatible rebuild flag; true takes precedence over the saved DML mode. */
   dropTargetBeforeCreate?: boolean;
   /** Legacy field only. Saved confirmation is always ignored and reset to false. */

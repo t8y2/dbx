@@ -1,6 +1,10 @@
 use super::dialect::{is_oracle_like, StructureDialect};
 use super::types::{EditableStructureColumn, TableStructureSqlOptions};
-use super::util::{clean, format_default_for_sql, normalize_default, quote_ident, quote_string};
+use super::util::{
+    clean, format_default_for_sql, mysql_temporal_default_carries_on_update, normalize_default, quote_ident,
+    quote_string,
+};
+use crate::models::connection::DatabaseType;
 
 /// Drops the `CHARACTER SET` / `COLLATE` inputs of MySQL columns that merely
 /// inherit the table's default collation, so the generated DDL does not spell
@@ -36,8 +40,13 @@ pub(super) fn strip_inherited_mysql_column_charsets(options: &mut TableStructure
     }
 }
 
-pub(super) fn column_definition(dialect: StructureDialect, column: &EditableStructureColumn) -> String {
-    let data_type = column_data_type(dialect, column);
+pub(super) fn column_definition(
+    dialect: StructureDialect,
+    column: &EditableStructureColumn,
+    database_type: Option<DatabaseType>,
+) -> String {
+    let data_type = column_data_type(dialect, column, database_type);
+    let firebird = database_type == Some(DatabaseType::Firebird);
     let mut parts = vec![quote_ident(dialect, &column.name), data_type];
     // QuestDB SQL Syntax: ```ALTER TABLE tableName ADD COLUMN [IF NOT EXISTS] columnName typeDef```
     if dialect == StructureDialect::Questdb {
@@ -57,7 +66,11 @@ pub(super) fn column_definition(dialect: StructureDialect, column: &EditableStru
     if let Some(generated_clause) = mysql_generated_clause.as_ref() {
         parts.push(generated_clause.clone());
     }
-    if !column.is_nullable && !is_oracle_like(dialect) && dialect != StructureDialect::ClickHouse {
+    if !column.is_nullable
+        && !is_oracle_like(dialect)
+        && !matches!(dialect, StructureDialect::ClickHouse | StructureDialect::Sundb)
+        && !firebird
+    {
         parts.push("NOT NULL".to_string());
     } else if column.is_nullable
         && dialect == StructureDialect::Mysql
@@ -82,9 +95,17 @@ pub(super) fn column_definition(dialect: StructureDialect, column: &EditableStru
     if dialect == StructureDialect::Oracle && !column.is_nullable && !column.is_primary_key {
         parts.push("NOT NULL".to_string());
     }
+    // Firebird's column grammar is `col type [DEFAULT expr] [NOT NULL]`; emitting
+    // NOT NULL first produced `NOT NULL DEFAULT ...` and failed to recreate the table.
+    if (firebird || dialect == StructureDialect::Sundb) && !column.is_nullable {
+        parts.push("NOT NULL".to_string());
+    }
     if mysql_generated_clause.is_none() {
         if let Some(on_update) = column.extra.as_ref().and_then(|e| e.on_update_current_timestamp).filter(|v| *v) {
-            if on_update && dialect == StructureDialect::Mysql {
+            if on_update
+                && dialect == StructureDialect::Mysql
+                && !mysql_temporal_default_carries_on_update(&default_value)
+            {
                 parts.push(mysql_on_update_current_timestamp_clause(&column.data_type));
             }
         }
@@ -93,6 +114,9 @@ pub(super) fn column_definition(dialect: StructureDialect, column: &EditableStru
         && !clean(&column.comment).is_empty()
     {
         parts.push(format!("COMMENT {}", quote_string(&clean(&column.comment))));
+    }
+    if dialect == StructureDialect::Spark && !clean(&column.comment).is_empty() {
+        parts.push(format!("COMMENT {}", super::util::spark_string(&clean(&column.comment))));
     }
     parts.join(" ")
 }
@@ -263,7 +287,7 @@ pub(super) fn column_extra_clause(dialect: StructureDialect, column: &EditableSt
                 Some(clauses.join(" "))
             }
         }
-        StructureDialect::Postgres | StructureDialect::H2 => {
+        StructureDialect::Postgres | StructureDialect::H2 | StructureDialect::Sundb => {
             if let Some(identity) = &extra.identity {
                 let generation = identity.generation.as_deref().unwrap_or("BY DEFAULT");
                 let mut clause = format!("GENERATED {generation} AS IDENTITY");
@@ -331,7 +355,18 @@ pub(super) fn is_dameng_identity_compatible_type(data_type: &str) -> bool {
     }
 }
 
-pub(super) fn column_data_type(dialect: StructureDialect, column: &EditableStructureColumn) -> String {
+pub(super) fn column_data_type(
+    dialect: StructureDialect,
+    column: &EditableStructureColumn,
+    database_type: Option<DatabaseType>,
+) -> String {
+    if matches!(database_type, Some(DatabaseType::Oracle | DatabaseType::OceanbaseOracle)) {
+        let data_type = column.data_type.trim();
+        let base_type = data_type.split('(').next().unwrap_or(data_type).trim();
+        if base_type.eq_ignore_ascii_case("float") {
+            return data_type.to_string();
+        }
+    }
     if dialect == StructureDialect::ClickHouse {
         return clickhouse_column_type(column);
     }
@@ -340,6 +375,19 @@ pub(super) fn column_data_type(dialect: StructureDialect, column: &EditableStruc
     }
     if dialect == StructureDialect::Questdb {
         return questdb_column_type(column);
+    }
+    if dialect == StructureDialect::Spark {
+        let data_type = column.data_type.trim();
+        if let Some((base, args)) = data_type.split_once('(') {
+            let base = base.trim();
+            if matches!(
+                base.to_ascii_lowercase().as_str(),
+                "bigint" | "int" | "integer" | "smallint" | "tinyint" | "string"
+            ) && args.strip_suffix(')').is_some_and(|width| width.trim().parse::<u32>().is_ok())
+            {
+                return base.to_string();
+            }
+        }
     }
     let normalized = normalize_column_data_type(dialect, &column.data_type);
     // Dameng only recognizes its built-in type keywords in the canonical

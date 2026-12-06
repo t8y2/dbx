@@ -1,6 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import { executionCandidateForMode } from "@/lib/sql/sqlExecutionTarget";
-import { buildExecutionCandidates, currentExecutableStatementRange, executableStatementRanges, fullSqlRange, hasMultipleExecutionTargets, splitSqlStatementRanges, statementRangeAtCursor, stripMysqlClientDisplayCommand, supportsExecutionTargetPicker } from "@/lib/sql/sqlStatementRanges";
+import {
+  buildExecutionCandidates,
+  currentExecutableStatementRange,
+  executableStatementRanges,
+  fullSqlRange,
+  hasMultipleExecutionTargets,
+  splitSqlStatementRanges,
+  sqlServerResultBatchRanges,
+  statementRangeAtCursor,
+  stripMysqlClientDisplayCommand,
+  supportsExecutionTargetPicker,
+} from "@/lib/sql/sqlStatementRanges";
 
 function indexOf(sql: string, needle: string, occurrence = 1): number {
   let from = 0;
@@ -1781,6 +1792,12 @@ AND ts = toDateTime('2026-07-15 12:00:00');`;
     expect(rangeSqlTexts(executableStatementRanges(sql, "postgres"))).toEqual([explainSql, "SELECT 2"]);
   });
 
+  it("keeps cursor execution recovery after an unclosed PostgreSQL EXPLAIN with UNION", () => {
+    const sql = "EXPLAIN (FORMAT JSON\nSELECT 1\nUNION\nSELECT 2\nSELECT 3";
+    const cursor = sql.indexOf("SELECT 2");
+    expect(currentExecutableStatementRange(sql, cursor, "postgres")?.sql).toBe("SELECT 2");
+  });
+
   it("does not treat a DESCRIBE subquery paren as EXPLAIN options", () => {
     const sql = "DESCRIBE (SELECT 1)\nSELECT 2;";
 
@@ -2680,6 +2697,92 @@ WHERE t2.product_name = '12345'
     const ranges = executableStatementRanges(`${batch}\n-- gap\nSELECT 999;`, "sqlserver");
 
     expect(rangeSqlTexts(ranges)).toEqual([batch, "SELECT 999"]);
+  });
+});
+
+describe("SQL Server implicit SELECT batch ranges", () => {
+  it("splits same-line SELECTs while keeping a set operation, nested query and quoted text intact", () => {
+    const first = "SELECT (SELECT 1) AS n UNION /* outer /* inner */ SELECT ignored */ ALL SELECT 2";
+    const second = "SELECT [x]] SELECT y;] AS n, 'SELECT fake' AS note, @select FROM #select";
+    const third = "SELECT #{SELECT}, ${SELECT}";
+    const sql = `${first} ${second} ${third};`;
+    const ranges = sqlServerResultBatchRanges(sql);
+
+    expect(ranges?.hasImplicitBoundary).toBe(true);
+    expect(ranges?.statements?.map((range) => range.sql)).toEqual([first, second, third]);
+    expect(ranges?.statements?.slice(1).map((range) => range.hitFrom)).toEqual([first.length + 1, first.length + second.length + 2]);
+  });
+
+  it("ignores a SELECT inside a nested comment in a single query", () => {
+    const sql = "SELECT * FROM t\n/* outer\n  /* nested */\n  SELECT ignored FROM other;\n*/\nORDER BY id;";
+
+    expect(sqlServerResultBatchRanges(sql)).toBeUndefined();
+    expect(executableStatementRanges(sql, "sqlserver").map((range) => range.sql)).toEqual([sql.slice(0, -1)]);
+  });
+
+  it("keeps nested comments out of the statement ranges on either side", () => {
+    const sql = "SELECT 1 /* outer /* inner */ SELECT ignored */ SELECT 2;";
+    expect(sqlServerResultBatchRanges(sql)?.statements?.map((range) => range.sql)).toEqual(["SELECT 1", "SELECT 2"]);
+  });
+
+  it.each([
+    "SELECT id FROM a EXEC p SELECT id FROM b;",
+    "SELECT id FROM a\nDECLARE @x INT = 1\nSELECT id FROM b;",
+    "SELECT id FROM a DELETE FROM #t SELECT id FROM b;",
+    "SELECT id FROM a ORDER BY id\nPRINT 'done';",
+    "SELECT id FROM a ORDER BY id\nSET NOCOUNT ON;",
+    "SELECT id FROM a ORDER BY id\nUSE other;",
+  ])("detects implicit batches without guessing their output sources (%s)", (sql) => {
+    expect(sqlServerResultBatchRanges(sql)).toEqual({ hasImplicitBoundary: true });
+  });
+
+  it.each(["SELECT id FROM a ORDER BY id\nDESC", "SELECT id,\nshow,\nSET#1,\nUSE#1,\nPRINT#1\nFROM a", "SELECT TOP 2\nWITH TIES id FROM a\nWITH /* a hint */ (NOLOCK) ORDER BY id"])("does not treat a multiline T-SQL continuation as a new statement (%s)", (first) => {
+    expect(sqlServerResultBatchRanges(first)).toBeUndefined();
+    const second = "SELECT id FROM b";
+    const batch = sqlServerResultBatchRanges(first + "\n" + second);
+    expect(batch?.hasImplicitBoundary).toBe(true);
+    expect(batch?.statements?.map(({ sql }) => sql)).toEqual([first, second]);
+  });
+
+  it("identifies setup and message statements without joining the adjacent SELECTs", () => {
+    const sql = "USE other;\nSET NOCOUNT ON;\nSELECT * FROM a\nPRINT 'note' SELECT * FROM b PRINT 'end';";
+    expect(sqlServerResultBatchRanges(sql)?.statements?.map(({ keyword, sql }) => [keyword, sql])).toEqual([
+      ["USE", "USE other"],
+      ["SET", "SET NOCOUNT ON"],
+      ["SELECT", "SELECT * FROM a"],
+      ["PRINT", "PRINT 'note'"],
+      ["SELECT", "SELECT * FROM b"],
+      ["PRINT", "PRINT 'end'"],
+    ]);
+  });
+
+  it("does not treat variable or temporary-table names as set operators", () => {
+    const sql = "SELECT @union SELECT * FROM #except SELECT 3;";
+    expect(sqlServerResultBatchRanges(sql)?.statements?.map((range) => range.sql)).toEqual(["SELECT @union", "SELECT * FROM #except", "SELECT 3"]);
+  });
+
+  it.each(["AS throw", "throw"])("allows a THROW alias before another SELECT (%s)", (alias) => {
+    const first = `SELECT id FROM a ${alias}`;
+    const sql = `${first} SELECT id FROM b;`;
+    expect(sqlServerResultBatchRanges(sql)?.statements?.map((range) => range.sql)).toEqual([first, "SELECT id FROM b"]);
+    expect(sqlServerResultBatchRanges(`${first}; THROW 51000, 'failed', 1; SELECT id FROM b;`)).toBeUndefined();
+  });
+
+  it("ends the set operation at its parenthesized operand", () => {
+    const first = "SELECT id FROM a UNION ALL (SELECT id FROM b)";
+    const second = "SELECT id FROM c UNION /* outer /* inner */ a */ ALL SELECT id FROM d";
+    const sql = `${first} ${second};`;
+    expect(sqlServerResultBatchRanges(sql)?.statements?.map((range) => range.sql)).toEqual([first, second]);
+  });
+
+  it("keeps chained set operations together across consecutive line boundaries", () => {
+    const first = ["SELECT id FROM a", "UNION ALL -- keep reading the first query", "SELECT id FROM b", "INTERSECT", "SELECT id FROM c", "EXCEPT", "SELECT id FROM d"].join("\n");
+    const second = "SELECT id FROM e\nUNION\nSELECT id FROM f";
+    const third = "SELECT id FROM g";
+    const sql = `${first}\n${second}\n${third};`;
+
+    expect(sqlServerResultBatchRanges(sql)?.statements?.map((range) => range.sql)).toEqual([first, second, third]);
+    expect(executableStatementRanges(sql, "sqlserver").map((range) => range.sql)).toEqual([first, second, third]);
   });
 });
 

@@ -40,7 +40,7 @@ vi.mock("@/stores/connectionStore", () => ({
 
 vi.mock("@/stores/settingsStore", () => ({
   useSettingsStore: () => ({
-    editorSettings: { autoCalculateTotalRows: false, pageSize: 100, continueOnErrorOnBatch: false, defaultAutoKeepResults: false },
+    editorSettings: { autoCalculateTotalRows: false, pageSize: 200, queryResultMaxRowsEnabled: true, queryResultMaxRows: 1000, continueOnErrorOnBatch: false, defaultAutoKeepResults: false },
   }),
 }));
 
@@ -65,7 +65,7 @@ function executedSchema(): string | undefined {
   return call![3] as string | undefined;
 }
 
-describe("SQL Server 页签 Schema 的显式作用域", () => {
+describe("SQL Server 查询执行", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
@@ -101,6 +101,146 @@ describe("SQL Server 页签 Schema 的显式作用域", () => {
       return results;
     });
   });
+
+  it.each(["\n", " "])("按原文执行无分号的 SELECT 批次并标记结果来源（分隔符 %j）", async (separator) => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const first = "SELECT * FROM tms_Zone A WHERE A.charge_group = 'EXW'";
+    const second = "SELECT * FROM tms_ZoneDetails A WHERE A.charge_group = 'EXW'";
+    const sql = `${first}${separator}${second};`;
+    const tabId = store.createTab("sql-1", "app", "Query", "query", undefined, sql);
+    mocks.executeMulti.mockImplementation(async (_id, _database, _sql, _schema, _executionId, options) => [
+      { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 },
+      { columns: ["detail_id"], rows: Array.from({ length: 350 }, (_, index) => [index + 1]).slice(0, options.maxRows), affected_rows: 0, execution_time_ms: 1 },
+    ]);
+
+    await store.executeTabSql(tabId, sql, { sourceOffset: 0 });
+
+    expect(mocks.prepareQueryPaginationExecutionPlan).not.toHaveBeenCalled();
+    expect(mocks.executeMultiWithProgress).not.toHaveBeenCalled();
+    expect(mocks.executeMulti).toHaveBeenCalledTimes(1);
+    expect(mocks.executeMulti.mock.calls[0]![2]).toBe(sql);
+    expect(mocks.executeMulti.mock.calls[0]![5]).toMatchObject({ maxRows: 1000 });
+    const results = store.tabs.find((tab) => tab.id === tabId)?.results;
+    expect(results?.map((result) => [result.sourceLabel, result.sourceStatement, result.sourceFrom, result.rows.length])).toEqual([
+      ["app.tms_Zone", first, 0, 1],
+      ["app.tms_ZoneDetails", second, first.length + 1, 350],
+    ]);
+  });
+
+  it("SQL Server 批次结果只能用独立行的前置注释命名", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const sql = "-- name: Zones\nSELECT * FROM tms_Zone -- comment on the first query\nSELECT * FROM tms_ZoneDetails\n-- name: Archive\nSELECT * FROM tms_Archive";
+    const tabId = store.createTab("sql-1", "app", "Query", "query", undefined, sql);
+    mocks.executeMulti.mockResolvedValueOnce(Array.from({ length: 3 }, () => ({ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 })));
+
+    await store.executeTabSql(tabId, sql, { sourceOffset: 0 });
+
+    expect(store.tabs.find((tab) => tab.id === tabId)?.results?.map((result) => result.sourceLabel)).toEqual(["Zones", "app.tms_ZoneDetails", "Archive"]);
+  });
+
+  it("SQL Server 批次的设置和消息不占用数据结果的位置", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const first = "SELECT id FROM products";
+    const second = "SELECT id FROM archive";
+    const sql = `SET NOCOUNT ON;\n${first} PRINT 'note' ${second}`;
+    const tabId = store.createTab("sql-1", "app", "Query", "query", undefined, sql);
+    const dataResult = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const message = { columns: ["Message"], rows: [["note"]], affected_rows: 0, execution_time_ms: 0, server_message: true };
+    mocks.executeMulti.mockResolvedValueOnce([dataResult, message, { ...message }, { ...dataResult }]);
+
+    await store.executeTabSql(tabId, sql, { sourceOffset: 0 });
+
+    expect(mocks.prepareQueryPaginationExecutionPlan).not.toHaveBeenCalled();
+    expect(mocks.executeMulti.mock.calls[0]![2]).toBe(sql);
+    expect(mocks.executeMulti.mock.calls[0]![5]).toMatchObject({ maxRows: 1000 });
+    expect(store.tabs.find((tab) => tab.id === tabId)?.results?.map((result) => result.sourceLabel)).toEqual(["app.products", undefined, undefined, "app.archive"]);
+  });
+
+  it("带分号的 SQL Server 查询也会跳过警告并给数据页签标记来源", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const first = "SELECT SUM(id) FROM products";
+    const second = "SELECT id FROM archive";
+    const sql = `-- name: Products\n${first};\n${second};`;
+    const tabId = store.createTab("sql-1", "app", "Query", "query", undefined, sql);
+    const dataResult = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const warning = { columns: ["Message"], rows: [["warning"]], affected_rows: 0, execution_time_ms: 0, server_message: true };
+    mocks.executeMulti.mockResolvedValueOnce([dataResult, warning, { ...dataResult }]);
+
+    await store.executeTabSql(tabId, sql, { sourceOffset: 0 });
+
+    expect(mocks.prepareQueryPaginationExecutionPlan).toHaveBeenCalled();
+    expect(mocks.executeMulti.mock.calls[0]![2]).toBe(sql);
+    expect(store.tabs.find((tab) => tab.id === tabId)?.results?.map((result) => [result.sourceLabel, result.sourceStatement])).toEqual([
+      ["Products", first],
+      [undefined, undefined],
+      ["app.archive", second],
+    ]);
+  });
+
+  it("带分号的 SQL Server 批次含 SET 和 PRINT 时也按数据结果对齐来源", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const first = "SELECT id FROM products";
+    const second = "SELECT id FROM archive";
+    const sql = `SET NOCOUNT ON;\n-- name: Products\n${first};\nPRINT 'note';\n${second};`;
+    const tabId = store.createTab("sql-1", "app", "Query", "query", undefined, sql);
+    const dataResult = { columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 };
+    const message = { columns: ["Message"], rows: [["note"]], affected_rows: 0, execution_time_ms: 0, server_message: true };
+    mocks.executeMulti.mockResolvedValueOnce([dataResult, message, { ...dataResult }]);
+
+    await store.executeTabSql(tabId, sql, { sourceOffset: 0 });
+
+    expect(store.tabs.find((tab) => tab.id === tabId)?.results?.map((result) => [result.sourceLabel, result.sourceStatement])).toEqual([
+      ["Products", first],
+      [undefined, undefined],
+      ["app.archive", second],
+    ]);
+  });
+
+  it("从原始文档恢复选区前的行注释名称并忽略嵌套块注释", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const prefix = "DECLARE @id int\r\n  -- name: Products\r\n  ";
+    const sql = "SELECT id FROM products /* outer /* inner */\n-- name: Fake */ SELECT id FROM archive";
+    const tabId = store.createTab("sql-1", "app", "Query", "query", undefined, prefix + sql);
+    mocks.executeMulti.mockResolvedValueOnce(Array.from({ length: 2 }, () => ({ columns: ["id"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 })));
+
+    await store.executeTabSql(tabId, sql, { sourceOffset: prefix.length });
+
+    expect(store.tabs.find((tab) => tab.id === tabId)?.results?.map((result) => [result.sourceLabel, result.sourceFrom])).toEqual([
+      ["Products", prefix.length],
+      ["app.archive", prefix.length + sql.indexOf("SELECT id FROM archive")],
+    ]);
+  });
+
+  it("SQL Server 批次返回的结果无法逐个对应时不猜测来源", async () => {
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const sql = "SELECT * INTO #copied FROM products\nSELECT * FROM #copied";
+    const tabId = store.createTab("sql-1", "app", "Query", "query");
+
+    await store.executeTabSql(tabId, sql);
+
+    expect(store.tabs.find((tab) => tab.id === tabId)?.result?.sourceLabel).toBeUndefined();
+    expect(mocks.executeMulti.mock.calls[0]![2]).toBe(sql);
+  });
+
+  it.each(["SELECT * FROM products", "SELECT * FROM products\nUNION ALL\nSELECT * FROM archive", "SELECT * FROM (\nSELECT * FROM products\n) AS p", "SELECT * FROM products\n/* outer /* inner */\nSELECT fake FROM archived_products\n*/\nORDER BY id"])(
+    "单条 SQL Server 查询仍使用分页计划（%s）",
+    async (sql) => {
+      const { useQueryStore } = await import("@/stores/queryStore");
+      const store = useQueryStore();
+      const tabId = store.createTab("sql-1", "app", "Query", "query");
+
+      await store.executeTabSql(tabId, sql);
+
+      expect(mocks.prepareQueryPaginationExecutionPlan).toHaveBeenCalledWith(expect.objectContaining({ queryBaseSql: sql, pagination: { limit: 200, offset: 0 } }));
+    },
+  );
 
   it("隐式 Schema（连接默认/恢复的页签/保存的 SQL）不参与 SQL Server 改写", async () => {
     const { useQueryStore } = await import("@/stores/queryStore");

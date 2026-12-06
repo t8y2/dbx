@@ -4381,14 +4381,14 @@ pub async fn execute_batch_with_max_rows_metadata_stopping(
     sql: &str,
     max_rows: Option<usize>,
 ) -> Result<Vec<SqlServerBatchResult>, String> {
-    execute_batch_with_max_rows_metadata_inner(client, sql, max_rows, sqlserver_can_stop_at_row_limit(sql)).await
+    execute_batch_with_max_rows_metadata_inner(client, sql, max_rows, true).await
 }
 
 async fn execute_batch_with_max_rows_metadata_inner(
     client: &mut SqlServerClient,
     sql: &str,
     max_rows: Option<usize>,
-    stop_at_row_limit: bool,
+    allow_stop_at_row_limit: bool,
 ) -> Result<Vec<SqlServerBatchResult>, String> {
     let start = Instant::now();
     let result_offset = crate::query_result_sql::sqlserver_result_offset(sql);
@@ -4419,7 +4419,10 @@ async fn execute_batch_with_max_rows_metadata_inner(
         )]);
     }
 
-    if is_single_sqlserver_select(sql) {
+    // The projection rewrite wraps the entire SQL and reads only the first
+    // result. Require the same single-query proof as early stream termination.
+    if sqlserver_can_stop_at_row_limit(sql) {
+        let stop_at_row_limit = allow_stop_at_row_limit;
         match sqlserver_unsafe_type_query(client, sql).await {
             Ok(Some(query)) => {
                 let (result, messages) = capture_sqlserver_messages(async {
@@ -8558,6 +8561,44 @@ mod tests {
         assert!(rewritten.sql.contains("CAST("));
         assert!(rewritten.sql.contains("AS NVARCHAR(MAX))"));
         assert!(rewritten.sql.contains("FROM dbo.t"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires DBX_LIVE_SQLSERVER_HOST/PORT/USER/PASSWORD"]
+    async fn live_sqlserver_implicit_batch_keeps_all_special_type_results() {
+        let host = std::env::var("DBX_LIVE_SQLSERVER_HOST").unwrap();
+        let port = std::env::var("DBX_LIVE_SQLSERVER_PORT").unwrap().parse().unwrap();
+        let user = std::env::var("DBX_LIVE_SQLSERVER_USER").unwrap();
+        let password = std::env::var("DBX_LIVE_SQLSERVER_PASSWORD").unwrap();
+        for (expression, expected_variant) in [
+            ("CAST(1 AS sql_variant)", Some(serde_json::json!(1))),
+            ("CAST(N'中文' AS sql_variant)", Some(serde_json::json!("中文"))),
+            ("CAST(CAST(12.34 AS decimal(4, 2)) AS sql_variant)", Some(serde_json::json!("12.34"))),
+            (
+                "CAST(CAST(-0.12345678901234567890123456789012345678 AS decimal(38, 38)) AS sql_variant)",
+                Some(serde_json::json!("-0.12345678901234567890123456789012345678")),
+            ),
+            ("CAST(NULL AS sql_variant)", Some(serde_json::Value::Null)),
+            ("geometry::Point(1, 2, 0)", None),
+            ("hierarchyid::Parse('/1/')", None),
+        ] {
+            let mut client =
+                super::connect(&host, port, &user, &password, Some("tempdb"), None, std::time::Duration::from_secs(10))
+                    .await
+                    .unwrap();
+            let single = format!("SELECT {expression} AS value");
+            let batch = format!("{single} SELECT 7 AS second_result");
+            let single_result = super::execute_batch_with_max_rows(&mut client, &single, Some(200)).await.unwrap();
+            assert_eq!(single_result[0].rows.len(), 1, "{expression}");
+            let results = super::execute_batch_with_max_rows(&mut client, &batch, Some(200)).await.unwrap();
+            assert_eq!(results.len(), 2, "{expression}");
+            if let Some(expected) = expected_variant {
+                assert_eq!(results[0].rows, vec![vec![expected]], "{expression}");
+            } else {
+                assert!(results[0].rows[0][0].as_str().is_some_and(|value| value.starts_with("0x")), "{expression}");
+            }
+            assert_eq!(results[1].rows, vec![vec![serde_json::json!(7)]]);
+        }
     }
 
     #[tokio::test]

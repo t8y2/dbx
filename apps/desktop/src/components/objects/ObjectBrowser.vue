@@ -15,6 +15,7 @@ import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { scrollbarGutterWidth } from "@/lib/dataGrid/dataGridScrollGutter";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
 import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
+import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
 import { computed, createApp, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
@@ -1430,8 +1431,30 @@ const selectedTableRows = computed(() => {
 });
 const selectedTableCount = computed(() => selectedTableRows.value.length);
 const canCompileSelectedDamengViews = computed(() => effectiveDatabaseType.value === "dameng" && selectedTableCount.value > 1 && selectedTableRows.value.every((row) => row.type === "VIEW"));
+const hiddenSelectedObjectCount = computed(() => {
+  if (selectedTableCount.value === 0) return 0;
+  const selected = selectedTableIds.value;
+  const visibleSelectedCount = visibleSelectableRows.value.reduce((count, row) => count + Number(selected.has(row.id)), 0);
+  return selectedTableCount.value - visibleSelectedCount;
+});
 const hasSelectedSchemaIndexes = computed(() => selectedTableRows.value.some((row) => row.type === "INDEX"));
 const hasSelectedTablesOnly = computed(() => selectedTableRows.value.length > 0 && selectedTableRows.value.every((row) => row.type === "TABLE"));
+// The table export request carries a database and schema, with no catalog field.
+const canExportSelectedTablesXlsx = computed(() => hasSelectedTablesOnly.value && selectedTableCount.value > 1 && !props.catalog);
+const { exportDataXlsx: exportSelectedTablesXlsx } = useSidebarTreeExportRuntime({
+  connectionStore,
+  settingsStore,
+  selectedTables: () =>
+    canExportSelectedTablesXlsx.value
+      ? selectedTableRows.value.map((row) => ({
+          id: row.id,
+          label: row.name,
+          connectionId: props.connection.id,
+          database: props.database,
+          schema: row.schema || selectedSchema.value,
+        }))
+      : [],
+});
 const batchDropConfirmTitle = computed(() => (hasSelectedTablesOnly.value ? t("objects.confirmBatchDropTitle") : t("contextMenu.confirmBatchDropTitle")));
 const batchDropConfirmMessage = computed(() => (hasSelectedTablesOnly.value ? t("objects.confirmBatchDropMessage", { count: selectedTableCount.value }) : t("contextMenu.confirmBatchDropMessage", { count: selectedTableCount.value })));
 const canBatchDropCascade = computed(() => supportsDropTableCascade(effectiveDatabaseType.value) && selectedTableRows.value.some((row) => row.type === "TABLE"));
@@ -7428,10 +7451,24 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       </div>
     </div>
     <div v-if="selectedTableCount > 0 && supportsBatchTableActions" class="flex h-9 shrink-0 items-center gap-2 overflow-x-auto border-b bg-muted/30 px-3 text-xs">
-      <div class="min-w-0 flex-1 truncate text-muted-foreground">
+      <div class="mr-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
         {{ t(hasSelectedTablesOnly ? "objects.selectedTables" : "objects.selectedObjects", { count: selectedTableCount }) }}
+        <span v-if="hiddenSelectedObjectCount > 0" class="text-warning">· {{ t("objects.hiddenSelectedObjects", { count: hiddenSelectedObjectCount }) }}</span>
       </div>
-      <Button v-if="supportsBatchTableActions && !hasSelectedSchemaIndexes" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openBatchDatabaseExport">
+      <DropdownMenu v-if="canExportSelectedTablesXlsx">
+        <DropdownMenuTrigger as-child>
+          <Button variant="ghost" size="sm" class="h-7 px-2 text-xs">
+            <Upload class="mr-1.5 h-3.5 w-3.5" />
+            {{ t("objects.exportSelected") }}
+            <ChevronDown class="ml-1 h-3 w-3" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuItem @select="openBatchDatabaseExport">SQL</DropdownMenuItem>
+          <DropdownMenuItem @select="exportSelectedTablesXlsx">Excel (.xlsx)</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button v-else-if="!hasSelectedSchemaIndexes" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openBatchDatabaseExport">
         <Upload class="mr-1.5 h-3.5 w-3.5" />
         {{ t("objects.exportSelected") }}
       </Button>

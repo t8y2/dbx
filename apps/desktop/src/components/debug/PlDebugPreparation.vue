@@ -93,8 +93,8 @@ function prepareTypePreview() {
     @refresh="refreshPreview"
     @prepare-types="prepareTypePreview"
   >
-    <template #compilation>
-      <PlDebugCompilePanel v-if="['oracle', 'oceanbase-oracle'].includes(target.databaseType ?? '') && target.objectType !== 'ANONYMOUS'" :target="target" open :preparing="loading" @compiled="refreshPreview" @edit="emit('edit')" />
+    <template #compilation="{ starting }">
+      <PlDebugCompilePanel v-if="['oracle', 'oceanbase-oracle'].includes(target.databaseType ?? '') && target.objectType !== 'ANONYMOUS'" :target="target" open :preparing="loading || starting" @edit="emit('edit')" />
     </template>
   </PlDebugParamsPanel>
 </template>

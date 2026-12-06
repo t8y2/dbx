@@ -60,6 +60,8 @@ export default withEnglishFallback({
       requires_compile: "需要编译",
       unknown: "待确认",
       ddlImpact: "此 DDL 可能隐式提交，并使依赖对象失效、影响其他调用者。",
+      onStart: "开始调试可能会先编译例程。编译可能隐式提交，并影响其他调用者。",
+      preparationUnavailable: "无法确认调试信息。请检查对象及调试元数据读取权限。",
       packageImpact: "将编译整个 PACKAGE BODY，包括所有成员和初始化代码，现有包状态可能失效。",
       settingsImpact: "编译设置可能重新取自编译会话。",
       sourceUnavailable: "无法取得完整源码或精确对象身份。请修正权限或源码后重新读取预览。",

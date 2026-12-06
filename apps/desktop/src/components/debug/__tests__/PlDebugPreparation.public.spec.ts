@@ -28,6 +28,10 @@ let loseCompilation: boolean;
 let compilationReadbackFailure: boolean;
 let currentDiagnostic: string;
 let compileGate: Promise<void> | null;
+let preparationState: "ready" | "requires_compile" | "unknown";
+let compileStatus: "VALID" | "INVALID";
+let compileReleaseState: "released" | "unconfirmed";
+let replaceDefinitionAfterCompile: boolean;
 let snapshot: PlDebugSnapshot;
 let rejectStart: boolean;
 let unconfirmedStart: boolean;
@@ -62,6 +66,10 @@ beforeEach(() => {
   compilationReadbackFailure = false;
   currentDiagnostic = "current dictionary diagnostic";
   compileGate = null;
+  preparationState = "ready";
+  compileStatus = "INVALID";
+  compileReleaseState = "released";
+  replaceDefinitionAfterCompile = false;
   guard.run.mockClear();
   savedSource.read.mockReset();
   savedSource.editable.mockReset();
@@ -73,27 +81,38 @@ beforeEach(() => {
     calls.push({ path, body });
     let result: unknown;
     if (path === "bootstrap") result = { serverEpoch: "epoch", heartbeatSeconds: 3600, leaseSeconds: 120, cleanupSeconds: 60 };
-    else if (path === "inspect")
-      result =
-        body.target?.metadataPreparation === "debug_compile"
-          ? {
-              connectionRevision: "epoch:5",
-              capabilities: { supported: true },
-              compilePreview: {
-                schema: target.schema,
-                objectName: target.packageName,
-                objectType: "PACKAGE BODY",
-                sql: 'ALTER PACKAGE "Mixed""Owner"." A Pkg " COMPILE DEBUG BODY REUSE SETTINGS',
-                reusesSettings: true,
-                sources: [],
-                canCompile: true,
-                state: "available",
-                settings: { state: "unknown" },
+    else if (path === "inspect") {
+      if (body.target?.metadataPreparation === "debug_compile") {
+        const { schema, objectType, objectName, packageName } = body.target;
+        const unit = { schema: schema ?? target.schema, objectName: packageName ?? objectName, objectType: packageName ? "PACKAGE BODY" : objectType };
+        result = {
+          connectionRevision: "epoch:5",
+          capabilities: { supported: true },
+          compilePreview: {
+            ...unit,
+            sql: 'ALTER PACKAGE "Mixed""Owner"." A Pkg " COMPILE DEBUG BODY REUSE SETTINGS',
+            reusesSettings: true,
+            sources: [
+              {
+                owner: unit.schema,
+                name: unit.objectName,
+                objectType: unit.objectType,
+                objectId: "compile-object-id",
+                state: "candidate",
+                status: "VALID",
+                lastDdl: compileResult ? "later" : "before",
+                lines: [{ number: 1, text: compileResult && replaceDefinitionAfterCompile ? "changed" : "original" }],
               },
-              compileObservation: { schema: target.schema, objectName: target.packageName, objectType: "PACKAGE BODY", readback: { status: "INVALID", diagnosticsComplete: true, diagnostics: [{ line: "5", position: "3", text: currentDiagnostic }] } },
-            }
-          : inspection;
-    else if (path === "compile") {
+            ],
+            signatures: inspection.targetPreview?.candidates.map((entry) => entry.signature),
+            canCompile: true,
+            state: "available",
+            settings: { state: compileResult && compileStatus === "VALID" && preparationState === "requires_compile" ? "ready" : preparationState },
+          },
+          compileObservation: { ...unit, readback: { status: "VALID", diagnosticsComplete: true, diagnostics: [{ line: "5", position: "3", text: currentDiagnostic }] } },
+        };
+      } else result = inspection;
+    } else if (path === "compile") {
       if (compileGate) await compileGate;
       if (compilationReadbackFailure) currentDiagnostic = "new dictionary diagnostic after DDL";
       compileResult = {
@@ -105,13 +124,15 @@ beforeEach(() => {
         dispatched: true,
         ddlState: "executed",
         finished: true,
-        releaseState: "released",
+        releaseState: compileReleaseState,
         error: null,
         cleanupError: null,
-        result: compilationReadbackFailure ? { readbackError: "initial readback lost" } : { readback: { status: "INVALID", diagnosticsComplete: true, diagnostics: [{ line: "5", position: "3", text: "PLS-00201: missing name" }] } },
+        result: compilationReadbackFailure
+          ? { readbackError: "initial readback lost" }
+          : { readback: { objectId: "compile-object-id", status: compileStatus, settings: { state: "ready" }, diagnosticsComplete: true, diagnostics: compileStatus === "VALID" ? [] : [{ line: "5", position: "3", text: "PLS-00201: missing name", attribute: "ERROR" }] } },
       };
       if (loseCompilation) throw new Error("compile response lost");
-      result = compileResult;
+      result = { ...compileResult, dispatched: false, ddlState: "not_started", finished: false, releaseState: "unconfirmed", result: null };
     } else if (path === "compile-status") result = compileResult;
     else if (path === "start") {
       if (rejectStart)
@@ -872,6 +893,8 @@ describe("public debugger preparation workspace", () => {
     await nextTick();
     button("Start debugging").click();
     await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.some((call) => call.path === "inspect" && call.body.target?.metadataPreparation === "debug_compile")).toBe(true);
+    expect(calls.filter((call) => call.path === "compile")).toHaveLength(0);
     expect(JSON.stringify(calls.find((call) => call.path === "start")?.body)).not.toContain(expression);
     expect(calls.find((call) => call.path === "start")?.body).toMatchObject({
       expectedConnectionRevision: "epoch:5",
@@ -1146,22 +1169,20 @@ describe("public debugger preparation workspace", () => {
     await vi.waitFor(() => expect(document.body.textContent).toContain('ALTER PACKAGE "Mixed""Owner"." A Pkg " COMPILE DEBUG BODY REUSE SETTINGS'));
     expect(document.body.textContent).toContain("entire PACKAGE BODY");
     expect(document.body.textContent).toContain("implicitly commit");
-    expect(button("Compile debug information").disabled).toBe(true);
+    expect([...document.querySelectorAll("button")].some((element) => element.textContent?.trim() === "Compile debug information")).toBe(false);
+    expect(document.body.textContent).not.toContain("I confirm this object");
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(0);
+    expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("123.45");
   });
 
-  it("compiles only after separate confirmation, preserves INVALID diagnostics and drafts, and never starts", async () => {
+  it("compiles only from Start, preserves INVALID diagnostics and drafts, and never starts the target", async () => {
+    preparationState = "requires_compile";
     await openNamed();
     input("N", "987.654");
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(button("Compile debug information").disabled).toBe(true));
-    const confirmation = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!;
-    confirmation.click();
     await nextTick();
-    button("Compile debug information").click();
+    button("Start debugging").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("PLS-00201: missing name"));
-    await vi.waitFor(() => expect(calls.filter((call) => call.path === "inspect" && call.body.target?.metadataPreparation !== "debug_compile")).toHaveLength(2));
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("987.654");
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(1);
     expect(calls.find((call) => call.path === "compile")?.body.productionConfirmed).toBe(false);
@@ -1171,27 +1192,92 @@ describe("public debugger preparation workspace", () => {
     expect(tab.source).toHaveBeenCalledWith(expect.objectContaining({ schema: target.schema, initialEditing: true, request: { name: target.packageName, objectType: "PACKAGE_BODY" } }));
   });
 
+  it.each(["requires_compile", "unknown"] as const)("starts once after verified compilation and refreshed parameters for %s settings", async (state) => {
+    preparationState = state;
+    compileStatus = "VALID";
+    await launchPlDebug({ ...target, databaseType: state === "unknown" ? "oceanbase-oracle" : "oracle" });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    input("N", "123.45");
+    await nextTick();
+    const start = button("Start debugging");
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start")).toHaveLength(0);
+    start.click();
+    start.click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(["compile", "start"]);
+    const compiled = calls.findIndex((call) => call.path === "compile");
+    const started = calls.findIndex((call) => call.path === "start");
+    expect(calls.slice(compiled + 1, started).filter((call) => call.path === "compile-status")).toHaveLength(1);
+    expect(calls.slice(compiled + 1, started).some((call) => call.path === "inspect" && call.body.target?.metadataPreparation !== "debug_compile")).toBe(true);
+    expect(calls[started]?.body.target.params[0]).toMatchObject({ inputState: "value", value: "123.45" });
+  });
+
+  it.each(["unconfirmed release", "changed Oracle source", "changed OceanBase source"] as const)("does not start after %s", async (failure) => {
+    const oceanbase = failure === "changed OceanBase source";
+    preparationState = oceanbase ? "unknown" : "requires_compile";
+    compileStatus = "VALID";
+    compileReleaseState = failure === "unconfirmed release" ? "unconfirmed" : "released";
+    replaceDefinitionAfterCompile = failure !== "unconfirmed release";
+    await launchPlDebug({ ...target, databaseType: oceanbase ? "oceanbase-oracle" : "oracle" });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().compilationReceipt?.finished).toBe(true));
+    await vi.waitFor(() => expect(document.body.textContent).toContain(replaceDefinitionAfterCompile ? "Cannot confirm debug information" : "Resource release is not yet confirmed"));
+    expect(calls.filter((call) => call.path === "compile")).toHaveLength(1);
+    expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
+  });
+
   it("recovers a compilation's lost response by the original status endpoint without replay", async () => {
+    preparationState = "requires_compile";
     await openNamed();
     loseCompilation = true;
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
-    [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!.click();
-    await nextTick();
-    button("Compile debug information").click();
-    await vi.waitFor(() => expect(usePlDebugStore().compilationRef).not.toBeNull());
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("compile response lost"));
     await usePlDebugStore().recoverCompilation();
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(1);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
     expect(usePlDebugStore().compilationUnresolved).toBe(false);
   });
 
-  it("invalidates compilation confirmation when its target changes during production review", async () => {
+  it("reuses an OceanBase compilation after recovery only on a new explicit Start", async () => {
+    preparationState = "unknown";
+    compileStatus = "VALID";
+    loseCompilation = true;
+    await launchPlDebug({ ...target, databaseType: "oceanbase-oracle" });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("compile response lost"));
+    await usePlDebugStore().recoverCompilation();
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(["compile"]);
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(["compile", "start"]);
+  });
+
+  it("does not continue to Start when the original source becomes dirty after compile submission", async () => {
+    preparationState = "requires_compile";
+    compileStatus = "VALID";
+    const installed = "CREATE OR REPLACE PACKAGE BODY example AS END;";
+    tab.drafts.push({ id: "package-body", connectionId: "conn", database: "APP", sql: installed, originalSql: installed, objectSource: { schema: target.schema, name: target.packageName, objectType: "PACKAGE BODY" } });
     await openNamed();
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
-    [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!.click();
-    await nextTick();
+    let release!: () => void;
+    compileGate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(calls.filter((call) => call.path === "compile")).toHaveLength(1));
+    tab.drafts[0]!.sql = "modified during DDL";
+    release();
+    await vi.waitFor(() => expect(usePlDebugStore().compilationReceipt?.finished).toBe(true));
+    expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
+    expect(tab.drafts[0]!.sql).toBe("modified during DDL");
+    expect(button("Start debugging").disabled).toBe(true);
+  });
+
+  it("invalidates compilation confirmation when its target changes during production review", async () => {
+    preparationState = "requires_compile";
+    await openNamed();
     let release!: () => Promise<unknown>;
     guard.run.mockImplementation(
       (options: { execute: () => Promise<unknown> }) =>
@@ -1199,7 +1285,7 @@ describe("public debugger preparation workspace", () => {
           release = () => options.execute().then(resolve, reject);
         }),
     );
-    button("Compile debug information").click();
+    button("Start debugging").click();
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     await launchPlDebug({ ...target, objectName: "Other" });
     await nextTick();
@@ -1211,15 +1297,12 @@ describe("public debugger preparation workspace", () => {
   });
 
   it("checks an implicit compile target against the resolved schema's original source again after approval", async () => {
+    preparationState = "requires_compile";
     settings.productionDatabases = [target.schema];
     const installed = "CREATE OR REPLACE PACKAGE BODY example AS END;";
     tab.drafts.push({ id: "package-body", connectionId: "conn", database: "DEV", sql: installed, originalSql: installed, objectSource: { schema: target.schema, name: target.packageName, objectType: "PACKAGE BODY" } });
     await launchPlDebug({ ...target, database: "DEV", schema: undefined });
-    await vi.waitFor(() => expect(button("Preview debug compilation").disabled).toBe(false));
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
-    const confirmation = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!;
-    confirmation.click();
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
     let release!: () => Promise<unknown>;
     guard.run.mockImplementationOnce((options: { database: string; execute: (approved: boolean) => Promise<unknown> }) => {
       expect(options.database).toBe(target.schema);
@@ -1228,25 +1311,21 @@ describe("public debugger preparation workspace", () => {
       });
     });
     await nextTick();
-    button("Compile debug information").click();
+    button("Start debugging").click();
     await vi.waitFor(() => expect(release).toBeTypeOf("function"));
     tab.drafts[0]!.sql = " \n";
     await release();
     await vi.waitFor(() => expect(document.body.textContent).toContain("compilation preview changed"));
     expect(calls.some((call) => call.path === "compile")).toBe(false);
-    expect(button("Compile debug information").disabled).toBe(true);
+    expect(button("Start debugging").disabled).toBe(true);
   });
 
   it("rereads current dictionary diagnostics separately from a retained DDL readback failure", async () => {
+    preparationState = "requires_compile";
     await openNamed();
     compilationReadbackFailure = true;
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
-    [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!.click();
-    await nextTick();
-    button("Compile debug information").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("new dictionary diagnostic after DDL"));
-    expect(document.body.textContent).toContain("Current dictionary readback");
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("initial readback lost"));
     expect(document.body.textContent).toContain("initial readback lost");
     expect(usePlDebugStore().compilationReceipt?.ddlState).toBe("executed");
     expect(usePlDebugStore().compilationReceipt?.result?.readbackError).toBe("initial readback lost");
@@ -1256,21 +1335,19 @@ describe("public debugger preparation workspace", () => {
     currentDiagnostic = "newer dictionary diagnostic";
     button("Preview debug compilation").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("newer dictionary diagnostic"));
+    expect(document.body.textContent).toContain("Current dictionary readback");
     expect(usePlDebugStore().compilationRef?.operationId).toBe(originalId);
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(1);
   });
 
   it("does not query an original operation before its submission response or failure arrives", async () => {
+    preparationState = "requires_compile";
     await openNamed();
-    button("Preview debug compilation").click();
-    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
-    [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!.click();
-    await nextTick();
     let release!: () => void;
     compileGate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    button("Compile debug information").click();
+    button("Start debugging").click();
     await vi.waitFor(() => expect(calls.filter((call) => call.path === "compile")).toHaveLength(1));
     await nextTick();
     expect(calls.filter((call) => call.path === "compile-status")).toHaveLength(0);

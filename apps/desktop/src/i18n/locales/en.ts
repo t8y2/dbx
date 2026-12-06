@@ -114,6 +114,8 @@ export default {
       requires_compile: "Compilation required",
       unknown: "Not confirmed",
       ddlImpact: "This DDL may implicitly commit. It can invalidate dependent objects and affect other callers.",
+      onStart: "Start debugging may compile the routine for debugging. Compilation can implicitly commit and affect other callers.",
+      preparationUnavailable: "Cannot confirm debug information. Check the object and access to debug metadata.",
       packageImpact: "The entire PACKAGE BODY is compiled, including all members and initialization code. Existing package state may be invalidated.",
       settingsImpact: "Compiler settings may be taken from the compilation session.",
       sourceUnavailable: "The complete source or exact object identity is unavailable. Read the preview again after correcting permissions or the source.",

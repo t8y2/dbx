@@ -8,8 +8,9 @@ import { usePlDebugStore } from "@/stores/plDebugStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { bindPlDebugSourceDraft, plDebugSourceDraftState } from "./plDebugLaunch";
 import type { PlDebugParam, PlDebugStartRequest } from "@/lib/backend/pl-debug-tauri";
-import type { PlDebugArgument, PlDebugInspectResult } from "@/lib/debug/plDebugProtocol";
+import type { PlDebugArgument, PlDebugCompilePreview, PlDebugInspectRequest, PlDebugInspectResult } from "@/lib/debug/plDebugProtocol";
 import { resolvePlDebugAnonymousBlockText } from "@/lib/debug/plDebugAnonymousBlock";
+import { confirmedDebugCompilation, hasDebugCompilationObservation } from "@/lib/debug/plDebugCompilationProof";
 import { encodeRoutineParameters } from "@/lib/debug/plDebugParameters";
 import { canonicalPlDebugScalarType, compositeArgumentShape, compositeInputComplete, compositeNode, emptyCompositeValue, type CompositeRoot, type CompositeValue } from "@/lib/debug/plDebugComposite";
 import PlDebugCompositeEditor from "./PlDebugCompositeEditor.vue";
@@ -56,6 +57,7 @@ const resolvedSourceTarget = computed(() => {
 const starting = ref(false);
 const errorMessage = ref<string | null>(null);
 const signatureKey = (candidate: (typeof candidates.value)[number]) => store.workspaceSignatureKey(candidate.signature);
+let compilationAnchor: { operationId: string; revision: string; database: string; preview: PlDebugCompilePreview } | undefined;
 
 function parameterDraft(param: PlDebugArgument, signature: (typeof candidates.value)[number]["signature"]): PlDebugParam {
   const draft: PlDebugParam = { name: param.name ?? "", mode: param.mode, type: param.type, value: param.type === "PL/SQL BOOLEAN" ? "false" : "", ...(param.mode === "OUT" ? {} : { inputState: param.defaulted === "Y" ? "default" : "value" }) };
@@ -182,6 +184,81 @@ async function recoverDebug() {
   }
 }
 
+async function prepareNamedStart(request: PlDebugStartRequest, context: { connectionId: string; database: string; revision: string; isCurrent: () => boolean; verifySource?: () => Promise<void> }) {
+  const { connectionId, database, revision, isCurrent, verifySource } = context;
+  const { objectType, objectName, schema, packageName, targetSignature } = request;
+  if (objectType === "ANONYMOUS") return request;
+  const unavailable = () => new Error(t("plDebug.compile.preparationUnavailable"));
+  const changed = () => new Error(t("objects.sourceIdentityChanged"));
+  if ((objectType !== "PROCEDURE" && objectType !== "FUNCTION") || !schema || !objectName || !targetSignature) throw unavailable();
+  const target: NonNullable<PlDebugInspectRequest["target"]> = { schema, objectType, objectName, packageName: packageName ?? undefined, metadataPreparation: "debug_compile" };
+  const matchesUnit = (unit?: Pick<PlDebugCompilePreview, "schema" | "objectType" | "objectName">) => unit?.schema === schema && unit.objectName === (packageName ?? objectName) && unit.objectType === (packageName ? "PACKAGE BODY" : objectType);
+  const checkCurrent = (inspected: PlDebugInspectResult) => {
+    if (!isCurrent() || inspected.connectionRevision !== revision) throw changed();
+  };
+  const inspected = await store.inspectTarget(connectionId, database, target);
+  checkCurrent(inspected);
+  const preview = inspected.compilePreview;
+  if (!preview || !preview.settings) throw unavailable();
+  if (!matchesUnit(preview) || (inspected.compileObservation && !matchesUnit(inspected.compileObservation))) throw changed();
+  if (inspected.compileObservation?.readback?.status === "INVALID") throw new Error(t("plDebug.launch.invalidObject"));
+  if (preview.settings.state === "ready") return request;
+
+  const unobservable = preview.settings.state === "unknown" && store.workspaceTarget?.databaseType === "oceanbase-oracle";
+  if (preview.settings.state !== "requires_compile" && !unobservable) throw unavailable();
+  if (!preview.canCompile || preview.state !== "available") throw new Error(t("plDebug.compile.sourceUnavailable"));
+  const key = store.workspaceSignatureKey(targetSignature);
+  if (!preview.signatures?.some((signature) => store.workspaceSignatureKey(signature) === key)) throw changed();
+  if (unobservable && !hasDebugCompilationObservation(preview)) throw unavailable();
+
+  let receipt = store.compilationReceipt;
+  if (unobservable && receipt?.connectionId === connectionId && receipt.clientSessionId === store.clientSessionId && matchesUnit(receipt.target) && receipt.ddlState === "executed") {
+    // A recovered write may be reused only with its original frozen source and the current observation.
+    if (compilationAnchor?.operationId !== receipt.operationId || compilationAnchor.revision !== revision || compilationAnchor.database !== database || !confirmedDebugCompilation(receipt, compilationAnchor.preview, preview)) throw unavailable();
+  } else {
+    const previousOperation = store.compilationRef?.operationId;
+    try {
+      receipt = (await store.compileDebug({ connectionId, database, target, preview, expectedConnectionRevision: revision, confirmed: true }, isCurrent, verifySource)) ?? null;
+    } finally {
+      const reference = store.compilationRef;
+      if (reference && reference.operationId !== previousOperation && reference.connectionId === connectionId && reference.clientSessionId === store.clientSessionId) {
+        compilationAnchor = { operationId: reference.operationId, revision, database, preview };
+      }
+    }
+    if (!receipt) return;
+    const operationId = receipt.operationId;
+    const deadline = performance.now() + 65_000;
+    while ((!receipt.finished || (receipt.releaseState !== "released" && receipt.ddlState !== "unknown")) && performance.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      if (!isCurrent() || store.compilationRef?.operationId !== operationId) throw changed();
+      const original = await store.recoverCompilation();
+      if (!original || original.operationId !== operationId) throw changed();
+      receipt = original;
+    }
+    if (!isCurrent()) throw changed();
+    if (!receipt.finished || receipt.releaseState !== "released" || receipt.ddlState === "unknown") throw new Error(t("plDebug.compile.releasePending"));
+    const readback = receipt.result?.readback as NonNullable<PlDebugInspectResult["compileObservation"]>["readback"];
+    if (!receipt.dispatched || receipt.ddlState !== "executed" || receipt.error || receipt.cleanupError || !matchesUnit(receipt.target) || readback?.status !== "VALID") throw unavailable();
+    if (!unobservable && readback.settings?.state !== "ready") throw unavailable();
+    const observed = await store.inspectTarget(connectionId, database, target);
+    checkCurrent(observed);
+    if (!observed.compilePreview || !confirmedDebugCompilation(receipt, preview, observed.compilePreview) || (!unobservable && observed.compilePreview.settings?.state !== "ready")) throw unavailable();
+  }
+
+  const refreshed = await store.inspectTarget(connectionId, database, { ...target, metadataPreparation: request.metadataPreparation });
+  checkCurrent(refreshed);
+  const next = refreshed.targetPreview?.candidates.find((candidate) => store.workspaceSignatureKey(candidate.signature) === key);
+  if (
+    !next ||
+    next.signature.status !== "VALID" ||
+    next.parameterTransport !== "implemented" ||
+    next.signature.signatureVersion !== targetSignature.signatureVersion ||
+    JSON.stringify([next.signature.typeBindings, next.signature.typeGraph?.nodes, next.signature.targetVersion?.source]) !== JSON.stringify([targetSignature.typeBindings, targetSignature.typeGraph?.nodes, targetSignature.targetVersion?.source])
+  )
+    throw changed();
+  return { ...request, targetSignature: next.signature };
+}
+
 async function startDebug() {
   if (!canStart.value) return;
   starting.value = true;
@@ -211,7 +288,9 @@ async function startDebug() {
       JSON.stringify(startRequest.value) === fingerprint &&
       (!source || source.isCurrent());
     if (!isCurrent()) return;
-    const result = await store.start(connectionId, database, request, { riskAccepted: true, expectedConnectionRevision: revision, isCurrent, verifySource: source?.verifySource });
+    const confirmed = await prepareNamedStart(request, { connectionId, database, revision, isCurrent, verifySource: source?.verifySource });
+    if (!confirmed || !isCurrent()) return;
+    const result = await store.start(connectionId, database, confirmed, { riskAccepted: true, expectedConnectionRevision: revision, isCurrent, verifySource: source?.verifySource });
     if (!disposed && store.workspaceTarget === workspace) emit("started", result.debugId ?? "");
   } catch (caught) {
     errorMessage.value = String(caught);
@@ -327,9 +406,10 @@ async function startDebug() {
       </table>
     </div>
     <p v-if="previewError" role="alert" class="text-sm text-destructive">{{ previewError }}</p>
-    <slot name="compilation" />
+    <slot name="compilation" :starting="starting" />
     <p v-if="selected?.signature.typeBindings?.length" class="text-sm text-muted-foreground">{{ t("plDebug.start.compositeInitializerWarning") }}</p>
     <p class="text-xs text-muted-foreground">{{ t("plDebug.start.executionHelp") }}</p>
+    <p v-if="!anonymous" class="text-xs text-muted-foreground">{{ t("plDebug.compile.onStart") }}</p>
     <p v-if="errorMessage" class="text-xs text-destructive">{{ errorMessage }}</p>
     <div class="flex items-center justify-end gap-2">
       <Button v-if="store.recoveryRequired || store.pendingStart" variant="outline" :disabled="starting" @click="recoverDebug">{{ t("plDebug.start.recover") }}</Button>

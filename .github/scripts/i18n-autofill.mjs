@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
 import { pathToFileURL } from "node:url";
 
 // A model answer that parsed but is unusable (truncated JSON, a missing key, a
@@ -12,35 +12,45 @@ class TranslationShapeError extends Error {}
 
 const LOCALES_DIR = "apps/desktop/src/i18n/locales";
 const SOURCE_LOCALE = "zh-CN";
-const TARGET_LOCALES = ["en", "es", "it", "ja", "ko", "pt-BR", "ru", "th", "zh-TW"];
 // `git show <ref>:<path>` needs forward slashes even on Windows, where
 // `path.join()` yields backslashes. Allow an override (CI keeps the default).
 const refPath = (path) => path.replaceAll("\\", "/");
+// Every UI locale except the zh-CN source. Keep in sync with `supportedLocales`
+// in apps/desktop/src/i18n/index.ts; i18n-autofill.test.mjs enforces it so a new
+// locale cannot silently miss autofilled keys.
 const TARGET_LABELS = {
+  az: "Azerbaijani",
   en: "English",
   es: "Spanish",
+  fr: "French",
+  id: "Indonesian",
   it: "Italian",
   ja: "Japanese",
   ko: "Korean",
+  pl: "Polish",
   "pt-BR": "Brazilian Portuguese",
   ru: "Russian",
   th: "Thai",
+  tr: "Turkish",
   "zh-TW": "Traditional Chinese used in Taiwan",
 };
+const TARGET_LOCALES = Object.keys(TARGET_LABELS);
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has("--dry-run") || !args.has("--write");
 const mockTranslations = args.has("--mock-translations") || process.env.I18N_MOCK_TRANSLATIONS === "1";
 const baseRef = valueArg("--base-ref") || process.env.I18N_BASE_REF || "origin/main";
+const headRef = valueArg("--head-ref");
 const apiKey = process.env.DEEPSEEK_API_KEY || "";
 const apiUrl = process.env.DEEPSEEK_API_URL || "https://api.deepseek.com/chat/completions";
 const model = process.env.DEEPSEEK_MODEL || "deepseek-v4-pro";
 
 async function main() {
   const sourcePath = localePath(SOURCE_LOCALE);
-  const baseSourceText = readBaseFile(sourcePath);
-  const headSource = parseLocaleFile(readFileSync(sourcePath, "utf8"), sourcePath);
-  const baseSource = parseLocaleFile(baseSourceText, `${baseRef}:${sourcePath}`);
+  const baseReader = localeBlobReader(baseRef);
+  const headReader = headRef ? localeBlobReader(headRef) : readWorktreeFile;
+  const headSource = parseLocaleFile(requireLocale(headReader, sourcePath), sourcePath, headReader);
+  const baseSource = parseLocaleFile(requireLocale(baseReader, sourcePath), sourcePath, headRef ? baseReader : headReader);
 
   // Only PR-new Chinese source keys are eligible for auto-fill; historical
   // locale gaps intentionally stay untouched to keep bot patches scoped.
@@ -65,10 +75,8 @@ async function main() {
 
   for (const locale of TARGET_LOCALES) {
     const path = localePath(locale);
-    if (!existsSync(path)) throw new Error(`Missing locale file: ${path}`);
-
-    const text = readFileSync(path, "utf8");
-    const parsed = parseLocaleFile(text, path);
+    const text = requireLocale(headReader, path);
+    const parsed = parseLocaleFile(text, path, headReader);
     const targetLeaves = flattenLeaves(parsed.root);
     const missingKeys = newSourceKeys.filter((key) => !targetLeaves.has(key));
 
@@ -87,8 +95,11 @@ async function main() {
       throw new Error(`${path}: expected changes for missing keys, but patch was empty`);
     }
 
-    parseLocaleFile(updated, path);
-    if (!dryRun) writeFileSync(path, updated);
+    parseLocaleFile(updated, path, headReader);
+    if (!dryRun) {
+      if (headRef) mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, updated);
+    }
     patchedFiles += 1;
     summary.updatedLocales.push({ locale, count: missingKeys.length });
   }
@@ -116,12 +127,37 @@ function localePath(locale) {
   return join(LOCALES_DIR, `${locale}.ts`);
 }
 
-function readBaseFile(path) {
-  try {
-    return execFileSync("git", ["show", `${baseRef}:${refPath(path)}`], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
-  } catch (error) {
-    throw new Error(`Unable to read ${path} from ${baseRef}: ${error.message}`);
+function readWorktreeFile(path) {
+  return existsSync(path) ? readFileSync(path, "utf8") : undefined;
+}
+
+function requireLocale(reader, path) {
+  const text = reader(path);
+  if (text === undefined) throw new Error(`Missing locale file: ${path}`);
+  return text;
+}
+
+function localeBlobReader(ref) {
+  const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  const commit = git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`).trim();
+  const files = new Map();
+  for (const entry of git("ls-tree", "-rz", commit, "--", LOCALES_DIR).split("\0").filter(Boolean)) {
+    const tab = entry.indexOf("\t");
+    files.set(entry.slice(tab + 1), entry.slice(0, tab).split(" "));
   }
+  const texts = new Map();
+  return (path) => {
+    const key = posix.normalize(refPath(path));
+    if (!key.startsWith(`${LOCALES_DIR}/`) || !key.endsWith(".ts")) {
+      throw new Error(`Locale import outside ${LOCALES_DIR}: ${path}`);
+    }
+    const entry = files.get(key);
+    if (!entry) return undefined;
+    const [mode, type, oid] = entry;
+    if (mode !== "100644" || type !== "blob") throw new Error(`Not a regular locale file: ${path}`);
+    if (!texts.has(key)) texts.set(key, git("cat-file", "blob", oid));
+    return texts.get(key);
+  };
 }
 
 function writeSummary(summary) {
@@ -417,10 +453,10 @@ function flattenExternalObject(name, object, path, result, externalObjects, acti
   activeExternalObjects.delete(name);
 }
 
-function parseLocaleFile(text, file) {
+function parseLocaleFile(text, file, readModule) {
   const parser = new Parser(text, file);
   const root = parser.parseLocaleRoot();
-  root.externalObjects = parseImportedObjects(text, file);
+  root.externalObjects = parseImportedObjects(text, file, readModule);
   for (const [name, object] of parseDeclaredObjects(text, file)) {
     root.externalObjects.set(name, object);
   }
@@ -442,19 +478,17 @@ function parseDeclaredObjects(text, file) {
   return result;
 }
 
-function parseImportedObjects(text, file, visited = new Set()) {
+function parseImportedObjects(text, file, readModule, visited = new Set()) {
   const result = new Map();
-  const actualFile = existsSync(file) ? file : file.slice(file.indexOf(":") + 1);
-  const resolvedFile = resolve(actualFile);
-  if (visited.has(resolvedFile)) return result;
-  visited.add(resolvedFile);
+  if (visited.has(file)) return result;
+  visited.add(file);
   const importPattern = /import\s*\{([^}]+)\}\s*from\s*["'](\.\.?\/[^"']+)["'];?/g;
 
   for (const match of text.matchAll(importPattern)) {
-    const modulePath = resolve(dirname(actualFile), `${match[2]}.ts`);
-    if (!existsSync(modulePath)) continue;
-    const moduleText = readFileSync(modulePath, "utf8");
-    for (const [name, object] of parseImportedObjects(moduleText, modulePath, visited)) {
+    const modulePath = join(dirname(file), `${match[2]}.ts`);
+    const moduleText = readModule(modulePath);
+    if (moduleText === undefined) continue;
+    for (const [name, object] of parseImportedObjects(moduleText, modulePath, readModule, visited)) {
       if (!result.has(name)) result.set(name, object);
     }
     for (const specifier of match[1].split(",")) {
@@ -668,7 +702,7 @@ class Parser {
   }
 }
 
-export { placeholders, requestTranslations, translateKeys, translateMissing, TranslationShapeError };
+export { placeholders, requestTranslations, SOURCE_LOCALE, TARGET_LOCALES, translateKeys, translateMissing, TranslationShapeError };
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main().catch((error) => {

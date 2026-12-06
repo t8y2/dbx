@@ -1,3 +1,4 @@
+import { encodeSpreadsheetTsvCell } from "@/lib/common/spreadsheetTsv";
 import type { ColumnInfo } from "@/types/database";
 
 export type TableStructureCopyFormat = "tsv" | "markdown";
@@ -16,7 +17,12 @@ function cellValue(value: unknown): string {
 }
 
 function tsvCell(value: unknown): string {
-  return cellValue(value).replace(/\t/g, " ").replace(/\r?\n/g, " ").trim();
+  return encodeSpreadsheetTsvCell(
+    cellValue(value)
+      .replace(/\t/g, " ")
+      .replace(/\r\n?|\n/g, " ")
+      .trim(),
+  );
 }
 
 function markdownCell(value: unknown): string {

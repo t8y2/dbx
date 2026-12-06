@@ -1470,7 +1470,10 @@ async fn get_table_comment_core_with_pool_key(
                     .await?;
                 return single_table_comment_from_query_result(result);
             }
-            if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Kingbase) {
+            if db_config
+                .as_ref()
+                .is_some_and(|config| matches!(config.db_type, DatabaseType::Kingbase | DatabaseType::Sundb))
+            {
                 let timeout = agent_metadata_timeout(db_config.as_ref());
                 let mut client = client.lock().await;
                 return client.get_table_comment::<Option<String>>(database, schema, table, timeout).await;
@@ -2144,52 +2147,66 @@ fn should_query_oracle_columns_via_sql_first(db_type: &DatabaseType, client_sess
     *db_type == DatabaseType::Oracle && client_session_id.is_some_and(|session_id| !session_id.trim().is_empty())
 }
 
-fn oracle_object_statistics_sql(schema: &str) -> String {
-    oracle_object_statistics_owner_segments_sql(schema, "ALL_SEGMENTS")
+fn object_statistics_owner_filter(schema: &str, exact_identity: bool) -> String {
+    if exact_identity && !schema.is_empty() {
+        sql_string(schema)
+    } else {
+        oracle_owner_filter(schema)
+    }
 }
 
-fn oracle_object_statistics_dba_segments_sql(schema: &str) -> String {
-    oracle_object_statistics_owner_segments_sql(schema, "DBA_SEGMENTS")
+fn oracle_object_statistics_sql(schema: &str, exact_identity: bool) -> String {
+    oracle_object_statistics_owner_segments_sql(schema, "ALL_SEGMENTS", exact_identity)
 }
 
-fn oracle_object_statistics_owner_segments_sql(schema: &str, segment_view: &str) -> String {
+fn oracle_object_statistics_dba_segments_sql(schema: &str, exact_identity: bool) -> String {
+    oracle_object_statistics_owner_segments_sql(schema, "DBA_SEGMENTS", exact_identity)
+}
+
+fn oracle_object_statistics_owner_segments_sql(schema: &str, segment_view: &str, exact_identity: bool) -> String {
+    let owner = object_statistics_owner_filter(schema, exact_identity);
     format!(
-        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES \
+        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES, \
+                TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT, \
+                TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT \
          FROM ALL_TABLES t \
+         LEFT JOIN ALL_OBJECTS o \
+           ON o.OWNER = {owner} AND o.OBJECT_NAME = t.TABLE_NAME AND o.OBJECT_TYPE = 'TABLE' AND o.SUBOBJECT_NAME IS NULL \
          LEFT JOIN ( \
            SELECT owner, table_name, SUM(bytes) AS BYTES \
            FROM ( \
              SELECT s.OWNER, s.SEGMENT_NAME AS TABLE_NAME, s.BYTES \
              FROM {segment_view} s \
-             WHERE s.OWNER = {} AND s.SEGMENT_TYPE IN ('TABLE','TABLE PARTITION','TABLE SUBPARTITION') \
+             WHERE s.OWNER = {owner} AND s.SEGMENT_TYPE IN ('TABLE','TABLE PARTITION','TABLE SUBPARTITION') \
              UNION ALL \
              SELECT i.TABLE_OWNER AS OWNER, i.TABLE_NAME, s.BYTES \
              FROM ALL_INDEXES i \
              JOIN {segment_view} s ON s.OWNER = i.OWNER AND s.SEGMENT_NAME = i.INDEX_NAME \
-             WHERE i.TABLE_OWNER = {} AND s.SEGMENT_TYPE IN ('INDEX','INDEX PARTITION','INDEX SUBPARTITION') \
+             WHERE i.TABLE_OWNER = {owner} AND s.SEGMENT_TYPE IN ('INDEX','INDEX PARTITION','INDEX SUBPARTITION') \
              UNION ALL \
              SELECT l.OWNER, l.TABLE_NAME, s.BYTES \
              FROM ALL_LOBS l \
              JOIN {segment_view} s ON s.OWNER = l.OWNER AND s.SEGMENT_NAME IN (l.SEGMENT_NAME, l.INDEX_NAME) \
-             WHERE l.OWNER = {} AND s.SEGMENT_TYPE IN ('LOBSEGMENT','LOB PARTITION','LOB SUBPARTITION','LOBINDEX') \
+             WHERE l.OWNER = {owner} AND s.SEGMENT_TYPE IN ('LOBSEGMENT','LOB PARTITION','LOB SUBPARTITION','LOBINDEX') \
            ) \
            GROUP BY owner, table_name \
          ) s ON s.OWNER = t.OWNER AND s.TABLE_NAME = t.TABLE_NAME \
-         WHERE t.OWNER = {} AND t.NESTED = 'NO' \
-         ORDER BY t.TABLE_NAME",
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
+         WHERE t.OWNER = {owner} AND t.NESTED = 'NO' \
+         ORDER BY t.TABLE_NAME"
     )
 }
 
-fn oracle_object_statistics_user_segments_sql(schema: &str) -> String {
+fn oracle_object_statistics_user_segments_sql(schema: &str, exact_identity: bool) -> String {
+    let owner = object_statistics_owner_filter(schema, exact_identity);
     // USER_SEGMENTS exposes objects owned by the login/current user, while DBX
     // may switch CURRENT_SCHEMA before metadata queries for cross-schema browsing.
     format!(
-        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES \
+        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES, \
+                TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT, \
+                TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT \
          FROM ALL_TABLES t \
+         LEFT JOIN USER_OBJECTS o \
+           ON o.OBJECT_NAME = t.TABLE_NAME AND o.OBJECT_TYPE = 'TABLE' AND o.SUBOBJECT_NAME IS NULL \
          LEFT JOIN ( \
            SELECT table_name, SUM(bytes) AS BYTES \
            FROM ( \
@@ -2200,30 +2217,41 @@ fn oracle_object_statistics_user_segments_sql(schema: &str) -> String {
              SELECT i.TABLE_NAME, s.BYTES \
              FROM ALL_INDEXES i \
              JOIN USER_SEGMENTS s ON s.SEGMENT_NAME = i.INDEX_NAME \
-             WHERE i.TABLE_OWNER = {} AND s.SEGMENT_TYPE IN ('INDEX','INDEX PARTITION','INDEX SUBPARTITION') \
+             WHERE i.TABLE_OWNER = {owner} AND s.SEGMENT_TYPE IN ('INDEX','INDEX PARTITION','INDEX SUBPARTITION') \
              UNION ALL \
              SELECT l.TABLE_NAME, s.BYTES \
              FROM ALL_LOBS l \
              JOIN USER_SEGMENTS s ON s.SEGMENT_NAME IN (l.SEGMENT_NAME, l.INDEX_NAME) \
-             WHERE l.OWNER = {} AND s.SEGMENT_TYPE IN ('LOBSEGMENT','LOB PARTITION','LOB SUBPARTITION','LOBINDEX') \
+             WHERE l.OWNER = {owner} AND s.SEGMENT_TYPE IN ('LOBSEGMENT','LOB PARTITION','LOB SUBPARTITION','LOBINDEX') \
            ) \
            GROUP BY table_name \
          ) s ON s.TABLE_NAME = t.TABLE_NAME \
-         WHERE t.OWNER = {} AND t.OWNER = USER AND t.NESTED = 'NO' \
-         ORDER BY t.TABLE_NAME",
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
-        oracle_owner_filter(schema),
+         WHERE t.OWNER = {owner} AND t.OWNER = USER AND t.NESTED = 'NO' \
+         ORDER BY t.TABLE_NAME"
     )
 }
 
-fn oracle_object_statistics_rows_only_sql(schema: &str) -> String {
+fn oracle_object_statistics_rows_and_timestamps_sql(schema: &str, exact_identity: bool) -> String {
+    let owner = object_statistics_owner_filter(schema, exact_identity);
+    format!(
+        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, CAST(NULL AS NUMBER) AS TOTAL_BYTES, \
+                TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT, \
+                TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT \
+         FROM ALL_TABLES t \
+         LEFT JOIN ALL_OBJECTS o \
+           ON o.OWNER = {owner} AND o.OBJECT_NAME = t.TABLE_NAME AND o.OBJECT_TYPE = 'TABLE' AND o.SUBOBJECT_NAME IS NULL \
+         WHERE t.OWNER = {owner} AND t.NESTED = 'NO' \
+         ORDER BY t.TABLE_NAME"
+    )
+}
+
+fn oracle_object_statistics_rows_only_sql(schema: &str, exact_identity: bool) -> String {
     format!(
         "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, CAST(NULL AS NUMBER) AS TOTAL_BYTES \
          FROM ALL_TABLES t \
          WHERE t.OWNER = {} AND t.NESTED = 'NO' \
          ORDER BY t.TABLE_NAME",
-        oracle_owner_filter(schema),
+        object_statistics_owner_filter(schema, exact_identity),
     )
 }
 
@@ -2255,16 +2283,17 @@ fn dameng_object_statistics_rows_only_sql(schema: &str) -> String {
 /// of falling through to the next attempt.
 type ObjectStatisticsAttempt = (&'static str, String, bool);
 
-fn oracle_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAttempt> {
+fn oracle_object_statistics_query_plan(schema: &str, exact_identity: bool) -> Vec<ObjectStatisticsAttempt> {
     vec![
-        ("all-segments", oracle_object_statistics_sql(schema), true),
-        ("dba-segments", oracle_object_statistics_dba_segments_sql(schema), true),
-        ("user-segments", oracle_object_statistics_user_segments_sql(schema), false),
-        ("rows-only", oracle_object_statistics_rows_only_sql(schema), true),
+        ("all-segments", oracle_object_statistics_sql(schema, exact_identity), true),
+        ("dba-segments", oracle_object_statistics_dba_segments_sql(schema, exact_identity), true),
+        ("user-segments", oracle_object_statistics_user_segments_sql(schema, exact_identity), false),
+        ("rows-and-timestamps", oracle_object_statistics_rows_and_timestamps_sql(schema, exact_identity), true),
+        ("rows-only", oracle_object_statistics_rows_only_sql(schema, exact_identity), true),
     ]
 }
 
-fn oceanbase_oracle_object_statistics_sql(schema: &str) -> String {
+fn oceanbase_oracle_object_statistics_sql(schema: &str, exact_identity: bool) -> String {
     format!(
         r#"WITH locations AS (
   SELECT DISTINCT DATABASE_NAME, TABLE_NAME, TABLE_ID, TABLE_TYPE,
@@ -2304,14 +2333,14 @@ FROM ALL_TABLES t
 LEFT JOIN sizes s ON s.DATABASE_NAME = t.OWNER AND s.TABLE_NAME = t.TABLE_NAME
 WHERE t.OWNER = {owner} AND t.NESTED = 'NO'
 ORDER BY t.TABLE_NAME"#,
-        owner = oracle_owner_filter(schema),
+        owner = object_statistics_owner_filter(schema, exact_identity),
     )
 }
 
-fn oceanbase_oracle_object_statistics_query_plan(schema: &str) -> Vec<ObjectStatisticsAttempt> {
+fn oceanbase_oracle_object_statistics_query_plan(schema: &str, exact_identity: bool) -> Vec<ObjectStatisticsAttempt> {
     vec![
-        ("tablet-replicas", oceanbase_oracle_object_statistics_sql(schema), true),
-        ("rows-only", oracle_object_statistics_rows_only_sql(schema), true),
+        ("tablet-replicas", oceanbase_oracle_object_statistics_sql(schema, exact_identity), true),
+        ("rows-only", oracle_object_statistics_rows_only_sql(schema, exact_identity), true),
     ]
 }
 
@@ -2345,6 +2374,10 @@ fn query_result_cell_i64(row: &[serde_json::Value], index: usize) -> Option<i64>
         .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
 }
 
+fn oracle_timestamp_cell(row: &[serde_json::Value], index: usize) -> Option<String> {
+    query_result_cell_string(row, index).map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+}
+
 fn oracle_object_statistics_from_query_result(result: db::QueryResult) -> Vec<db::ObjectStatistics> {
     result
         .rows
@@ -2359,6 +2392,8 @@ fn oracle_object_statistics_from_query_result(result: db::QueryResult) -> Vec<db
                 schema: query_result_cell_string(&row, 1),
                 estimated_rows: query_result_cell_i64(&row, 2),
                 total_bytes: query_result_cell_i64(&row, 3),
+                created_at: oracle_timestamp_cell(&row, 4),
+                updated_at: oracle_timestamp_cell(&row, 5),
                 ..Default::default()
             })
         })
@@ -2618,15 +2653,21 @@ async fn oracle_agent_list_object_statistics(
     client: Arc<db::agent_driver::PooledAgentClient>,
     database: &str,
     schema: &str,
+    exact_identity: bool,
     timeout_duration: Option<Duration>,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
-    object_statistics_from_query_plan("Oracle", schema, oracle_object_statistics_query_plan(schema), |sql| {
-        let client = client.clone();
-        async move {
-            let mut client = client.lock().await;
-            agent_object_statistics_query(&mut client, database, schema, &sql, timeout_duration).await
-        }
-    })
+    object_statistics_from_query_plan(
+        "Oracle",
+        schema,
+        oracle_object_statistics_query_plan(schema, exact_identity),
+        |sql| {
+            let client = client.clone();
+            async move {
+                let mut client = client.lock().await;
+                agent_object_statistics_query(&mut client, database, schema, &sql, timeout_duration).await
+            }
+        },
+    )
     .await
 }
 
@@ -2695,7 +2736,7 @@ fn external_driver_statistics_dialect(config: &ConnectionConfig) -> Option<Exter
         _ => return None,
     }
     let url = config.connection_string.as_deref().map(str::trim).filter(|url| !url.is_empty())?.to_ascii_lowercase();
-    if url.starts_with("jdbc:dm:") {
+    if url.starts_with("jdbc:dm:") || url.starts_with("jdbc:dm6:") {
         Some(ExternalDriverStatisticsDialect::Dameng)
     } else if url.starts_with("jdbc:kingbase") {
         Some(ExternalDriverStatisticsDialect::Kingbase)
@@ -2707,10 +2748,13 @@ fn external_driver_statistics_dialect(config: &ConnectionConfig) -> Option<Exter
 fn external_driver_statistics_query_plan(
     dialect: ExternalDriverStatisticsDialect,
     schema: &str,
+    exact_identity: bool,
 ) -> Vec<ObjectStatisticsAttempt> {
     match dialect {
-        ExternalDriverStatisticsDialect::Oracle => oracle_object_statistics_query_plan(schema),
-        ExternalDriverStatisticsDialect::OceanbaseOracle => oceanbase_oracle_object_statistics_query_plan(schema),
+        ExternalDriverStatisticsDialect::Oracle => oracle_object_statistics_query_plan(schema, exact_identity),
+        ExternalDriverStatisticsDialect::OceanbaseOracle => {
+            oceanbase_oracle_object_statistics_query_plan(schema, exact_identity)
+        }
         ExternalDriverStatisticsDialect::Dameng => dameng_object_statistics_query_plan(schema),
         ExternalDriverStatisticsDialect::Kingbase => kingbase::object_statistics_query_plan(schema),
     }
@@ -2731,12 +2775,13 @@ async fn external_driver_list_object_statistics(
     dialect: ExternalDriverStatisticsDialect,
     database: &str,
     schema: &str,
+    exact_identity: bool,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
     let timeout_duration = agent_metadata_timeout(Some(config));
     object_statistics_from_query_plan(
         external_driver_statistics_vendor(dialect),
         schema,
-        external_driver_statistics_query_plan(dialect, schema),
+        external_driver_statistics_query_plan(dialect, schema, exact_identity),
         |sql| {
             let session = session.clone();
             async move {
@@ -3751,8 +3796,9 @@ mod tests {
         is_sqlserver_external_driver_config, metadata_error_action, metadata_name_or_comment_matches,
         mysql_auto_increment_from_query_result, mysql_auto_increment_metadata_sql, mysql_browser_interactive_budget,
         mysql_database_list_timeout, mysql_external_driver_ddl_from_query_result, mysql_external_driver_ddl_sql,
-        mysql_object_source_ddl_column_index, mysql_object_source_sql, mysql_table_list_source_for_config,
-        mysql_table_metadata_catalog, normalize_information_schema_table_type, oracle_columns_from_query_result,
+        mysql_object_source_ddl_column_index, mysql_object_source_sql, mysql_show_create_trigger_is_unsupported,
+        mysql_table_list_source_for_config, mysql_table_metadata_catalog, mysql_trigger_source_ddl_from_cells,
+        mysql_trigger_source_sql, normalize_information_schema_table_type, oracle_columns_from_query_result,
         oracle_columns_sql, oracle_columns_sql_for_resolved_owner, oracle_completion_synonyms_sql,
         oracle_current_schema_from_query_result, oracle_database_link_name, oracle_database_link_user_sql,
         oracle_identifier_from_query_result, oracle_object_statistics_dba_segments_sql,
@@ -4900,15 +4946,15 @@ done
 
     #[test]
     fn external_driver_statistics_query_plan_reuses_vendor_sql() {
-        let oracle = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Oracle, "dbx_test");
+        let oracle = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Oracle, "dbx_test", false);
         assert_eq!(
             oracle.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
-            vec!["all-segments", "dba-segments", "user-segments", "rows-only"]
+            vec!["all-segments", "dba-segments", "user-segments", "rows-and-timestamps", "rows-only"]
         );
-        assert_eq!(oracle[0].1, oracle_object_statistics_sql("dbx_test"));
+        assert_eq!(oracle[0].1, oracle_object_statistics_sql("dbx_test", false));
         assert!(oracle[0].1.contains("t.OWNER = 'DBX_TEST'"));
 
-        let dameng = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Dameng, "dbx_test");
+        let dameng = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Dameng, "dbx_test", false);
         assert_eq!(
             dameng.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
             vec!["table-used-pages", "rows-only"]
@@ -4916,10 +4962,15 @@ done
         assert_eq!(dameng[0].1, dameng_object_statistics_sql("dbx_test"));
         assert!(dameng.iter().all(|(_, _, accept_empty)| *accept_empty));
 
-        let kingbase = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Kingbase, "public");
-        assert_eq!(kingbase.len(), 2);
-        assert!(kingbase[1].1.contains("current_setting('block_size')"));
+        let kingbase =
+            external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Kingbase, "public", false);
+        assert_eq!(
+            kingbase.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
+            vec!["catalog", "estimated-pages", "live-tuples"]
+        );
         assert!(kingbase[0].1.contains("sys_catalog.sys_class"));
+        assert!(kingbase[1].1.contains("current_setting('block_size')"));
+        assert!(kingbase[2].1.contains("sys_catalog.sys_stat_get_live_tuples(c.oid)"));
     }
 
     #[test]
@@ -5189,6 +5240,96 @@ done
             mysql_object_source_sql("tenant_db", "before_insert", &db::ObjectSourceKind::Trigger),
             "SHOW CREATE TRIGGER `tenant_db`.`before_insert`"
         );
+    }
+
+    #[test]
+    fn mysql_trigger_source_sql_reads_the_information_schema_row() {
+        assert_eq!(
+            mysql_trigger_source_sql("tenant_db", "before_insert"),
+            "SELECT TRIGGER_NAME, DEFINER, ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_STATEMENT \
+             FROM information_schema.TRIGGERS \
+             WHERE TRIGGER_SCHEMA = BINARY 'tenant_db' AND TRIGGER_NAME = BINARY 'before_insert'"
+        );
+    }
+
+    #[test]
+    fn mysql_trigger_source_sql_escapes_quotes_in_identifiers() {
+        let sql = mysql_trigger_source_sql("tenant'db", "o'brien");
+        assert!(sql.contains("TRIGGER_SCHEMA = BINARY 'tenant''db'"));
+        assert!(sql.contains("TRIGGER_NAME = BINARY 'o''brien'"));
+    }
+
+    #[test]
+    fn mysql_trigger_fallback_rebuilds_the_definition_from_the_row() {
+        let cells = [
+            Some("before_insert".to_string()),
+            Some("root@localhost".to_string()),
+            Some("BEFORE".to_string()),
+            Some("INSERT".to_string()),
+            Some("orders".to_string()),
+            Some("BEGIN SET NEW.total = 0; END".to_string()),
+        ];
+        assert_eq!(
+            mysql_trigger_source_ddl_from_cells(&cells, "tenant_db").unwrap(),
+            "CREATE DEFINER=`root`@`localhost` TRIGGER `before_insert` BEFORE INSERT ON `tenant_db`.`orders` FOR EACH ROW BEGIN SET NEW.total = 0; END"
+        );
+    }
+
+    #[test]
+    fn mysql_trigger_fallback_splits_a_definer_at_the_last_at_sign() {
+        let cells = [
+            Some("touch_row".to_string()),
+            Some("a@b@localhost".to_string()),
+            Some("AFTER".to_string()),
+            Some("UPDATE".to_string()),
+            Some("orders".to_string()),
+            Some("BEGIN SET NEW.total = 0; END".to_string()),
+        ];
+        assert_eq!(
+            mysql_trigger_source_ddl_from_cells(&cells, "tenant_db").unwrap(),
+            "CREATE DEFINER=`a@b`@`localhost` TRIGGER `touch_row` AFTER UPDATE ON `tenant_db`.`orders` FOR EACH ROW BEGIN SET NEW.total = 0; END"
+        );
+    }
+
+    #[test]
+    fn mysql_trigger_fallback_rejects_an_incomplete_row() {
+        let cells = [
+            Some("before_insert".to_string()),
+            None,
+            Some("BEFORE".to_string()),
+            None,
+            Some("orders".to_string()),
+            Some("BEGIN SET NEW.total = 0; END".to_string()),
+        ];
+        let error = mysql_trigger_source_ddl_from_cells(&cells, "tenant_db").unwrap_err();
+        assert!(error.contains("EVENT_MANIPULATION"), "{error}");
+    }
+
+    #[test]
+    fn mysql_trigger_fallback_omits_a_missing_definer() {
+        let cells = [
+            Some("touch_row".to_string()),
+            None,
+            Some("AFTER".to_string()),
+            Some("UPDATE".to_string()),
+            Some("orders".to_string()),
+            Some("BEGIN SET NEW.total = 0; END".to_string()),
+        ];
+        assert_eq!(
+            mysql_trigger_source_ddl_from_cells(&cells, "tenant_db").unwrap(),
+            "CREATE TRIGGER `touch_row` AFTER UPDATE ON `tenant_db`.`orders` FOR EACH ROW BEGIN SET NEW.total = 0; END"
+        );
+    }
+
+    #[test]
+    fn mysql_show_create_trigger_fallback_only_fires_on_a_syntax_error() {
+        assert!(mysql_show_create_trigger_is_unsupported(
+            "Server error: ERROR 1064 (42000): You have an error in your SQL syntax; check the manual near 'TRIGGER `shop`.`taiuc_pos_bill_header`' at line 1"
+        ));
+        assert!(!mysql_show_create_trigger_is_unsupported("ERROR 1360 (HY000): Trigger does not exist"));
+        assert!(!mysql_show_create_trigger_is_unsupported("ERROR 1360 (HY000): Trigger 'db.t1064' does not exist"));
+        assert!(!mysql_show_create_trigger_is_unsupported("Access denied for user 'app'@'%'"));
+        assert!(!mysql_show_create_trigger_is_unsupported("Lost connection to MySQL server during query"));
     }
 
     #[test]
@@ -7761,9 +7902,14 @@ done
 
     #[test]
     fn oracle_object_statistics_sql_reads_rows_and_segment_bytes() {
-        let sql = oracle_object_statistics_sql("app's");
+        let sql = oracle_object_statistics_sql("app's", false);
 
         assert!(sql.contains("ALL_TABLES"));
+        assert!(sql.contains("ALL_OBJECTS"));
+        assert!(sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
+        assert!(sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
+        assert!(sql.contains("o.OWNER = 'APP''S'"));
+        assert!(sql.contains("o.SUBOBJECT_NAME IS NULL"));
         assert!(sql.contains("ALL_SEGMENTS"));
         assert!(sql.contains("ALL_INDEXES"));
         assert!(sql.contains("ALL_LOBS"));
@@ -7771,20 +7917,41 @@ done
         assert!(sql.contains("OWNER = 'APP''S'"));
         assert!(sql.contains("t.NESTED = 'NO'"));
 
-        let dba_sql = oracle_object_statistics_dba_segments_sql("app's");
+        let dba_sql = oracle_object_statistics_dba_segments_sql("app's", false);
         assert!(dba_sql.contains("DBA_SEGMENTS"));
+        assert!(dba_sql.contains("ALL_OBJECTS"));
         assert!(!dba_sql.contains("ALL_SEGMENTS"));
 
-        let user_sql = oracle_object_statistics_user_segments_sql("app's");
+        let user_sql = oracle_object_statistics_user_segments_sql("app's", false);
         assert!(user_sql.contains("USER_SEGMENTS"));
+        assert!(user_sql.contains("USER_OBJECTS"));
         assert!(user_sql.contains("OWNER = 'APP''S'"));
         assert!(user_sql.contains("t.OWNER = USER"));
         assert!(!user_sql.contains("CURRENT_SCHEMA"));
 
-        let rows_only_sql = oracle_object_statistics_rows_only_sql("app's");
+        let rows_and_timestamps_sql = super::oracle_object_statistics_rows_and_timestamps_sql("app's", false);
+        assert!(rows_and_timestamps_sql.contains("ALL_TABLES"));
+        assert!(rows_and_timestamps_sql.contains("ALL_OBJECTS"));
+        assert!(rows_and_timestamps_sql.contains("o.OWNER = 'APP''S'"));
+        assert!(rows_and_timestamps_sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
+        assert!(rows_and_timestamps_sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
+        assert!(!rows_and_timestamps_sql.contains("ALL_SEGMENTS"));
+
+        let rows_only_sql = oracle_object_statistics_rows_only_sql("app's", false);
         assert!(rows_only_sql.contains("ALL_TABLES"));
         assert!(rows_only_sql.contains("CAST(NULL AS NUMBER) AS TOTAL_BYTES"));
         assert!(!rows_only_sql.contains("ALL_SEGMENTS"));
+        assert!(!rows_only_sql.contains("ALL_OBJECTS"));
+
+        for dialect in [ExternalDriverStatisticsDialect::Oracle, ExternalDriverStatisticsDialect::OceanbaseOracle] {
+            for (source, sql, _) in external_driver_statistics_query_plan(dialect, "Mixed'Owner", true) {
+                assert!(sql.contains("t.OWNER = 'Mixed''Owner'"));
+                assert!(!sql.contains("'MIXED''OWNER'"));
+                if matches!(source, "all-segments" | "dba-segments" | "rows-and-timestamps") {
+                    assert!(sql.contains("o.OWNER = 'Mixed''Owner'"), "{source}: {sql}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -7812,7 +7979,7 @@ done
             ).unwrap();
             conn.execute_batch(mutation).unwrap();
             let actual: (i64, Option<i64>) = conn.query_row(
-                &super::oceanbase_oracle_object_statistics_sql("APP"),
+                &super::oceanbase_oracle_object_statistics_sql("APP", false),
                 [],
                 |row| Ok((row.get(2)?, row.get(3)?)),
             ).unwrap();
@@ -7825,7 +7992,7 @@ done
         let stats = super::object_statistics_from_query_plan(
             "OceanBase Oracle",
             "APP",
-            super::oceanbase_oracle_object_statistics_query_plan("APP"),
+            super::oceanbase_oracle_object_statistics_query_plan("APP", false),
             |sql| async move {
                 if sql.contains("DBA_OB_TABLET_REPLICAS") {
                     Err("insufficient privilege".to_string())
@@ -7922,6 +8089,38 @@ done
     }
 
     #[tokio::test]
+    async fn kingbase_object_statistics_falls_back_on_sqlserver_cast_errors() {
+        let mut queries = Vec::new();
+        let stats = super::object_statistics_from_query_plan(
+            "Kingbase",
+            "dbo",
+            super::kingbase::object_statistics_query_plan("dbo"),
+            |sql| {
+                queries.push(sql.clone());
+                async move {
+                    if sql.contains("c.reltuples") || sql.contains("c.relpages") {
+                        return Err("cannot cast type float4 to bigint".to_string());
+                    }
+                    Ok(statistics_query_result(vec![vec![
+                        serde_json::json!("orders"),
+                        serde_json::json!("dbo"),
+                        serde_json::json!("362"),
+                        serde_json::json!("188416"),
+                    ]]))
+                }
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(queries.len(), 3);
+        assert!(queries[2].contains("sys_catalog.sys_stat_get_live_tuples(c.oid) AS estimated_rows"));
+        assert!(queries[2].contains("pg_catalog.pg_total_relation_size(c.oid)"));
+        assert_eq!(stats[0].name, "orders");
+        assert_eq!(stats[0].estimated_rows, Some(362));
+        assert_eq!(stats[0].total_bytes, Some(188416));
+    }
+
+    #[tokio::test]
     async fn kingbase_object_statistics_keeps_successful_size_results() {
         for bytes in [None, Some(0), Some(8192)] {
             let mut calls = 0;
@@ -7952,7 +8151,7 @@ done
     }
 
     #[tokio::test]
-    async fn kingbase_object_statistics_reports_error_when_both_queries_fail() {
+    async fn kingbase_object_statistics_reports_error_when_all_queries_fail() {
         let mut calls = 0;
         let result = super::object_statistics_from_query_plan(
             "Kingbase",
@@ -7964,7 +8163,7 @@ done
             },
         )
         .await;
-        assert_eq!(calls, 2);
+        assert_eq!(calls, 3);
         assert_eq!(result.unwrap_err(), "permission denied");
     }
 
@@ -8088,6 +8287,62 @@ done
         assert_eq!(stats[0].total_bytes, Some(65536));
         assert_eq!(stats[1].estimated_rows, None);
         assert_eq!(stats[1].total_bytes, Some(8192));
+        assert_eq!(stats[0].created_at, None);
+        assert_eq!(stats[0].updated_at, None);
+    }
+
+    #[test]
+    fn oracle_object_statistics_from_query_result_maps_optional_timestamps() {
+        let result = db::QueryResult {
+            columns: vec![
+                "TABLE_NAME".to_string(),
+                "OWNER".to_string(),
+                "NUM_ROWS".to_string(),
+                "TOTAL_BYTES".to_string(),
+                "CREATED_AT".to_string(),
+                "UPDATED_AT".to_string(),
+            ],
+            column_types: Vec::new(),
+            deferred_large_value_cells: Vec::new(),
+            column_sortables: Vec::new(),
+            spatial_columns: vec![],
+            raw_key_cells: Vec::new(),
+            spatial_values: vec![],
+            rows: vec![
+                vec![
+                    serde_json::json!("ORDERS"),
+                    serde_json::json!("APP"),
+                    serde_json::json!(10),
+                    serde_json::json!(4096),
+                    serde_json::json!(" 2026-01-01 08:00:00 "),
+                    serde_json::json!("2026-01-02 09:30:00"),
+                ],
+                vec![
+                    serde_json::json!("AUDIT_LOG"),
+                    serde_json::json!("APP"),
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                    serde_json::json!("   "),
+                    serde_json::Value::Null,
+                ],
+            ],
+            affected_rows: 0,
+            execution_time_ms: 0,
+            server_execute_time_us: None,
+            query_timings_ms: None,
+            truncated: false,
+            session_id: None,
+            has_more: false,
+            elasticsearch_raw_body: None,
+            messages: Vec::new(),
+        };
+
+        let stats = oracle_object_statistics_from_query_result(result);
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0].created_at.as_deref(), Some("2026-01-01 08:00:00"));
+        assert_eq!(stats[0].updated_at.as_deref(), Some("2026-01-02 09:30:00"));
+        assert_eq!(stats[1].created_at, None);
+        assert_eq!(stats[1].updated_at, None);
     }
 
     #[test]
@@ -8425,6 +8680,16 @@ pub async fn list_object_statistics_core(
     database: &str,
     schema: &str,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
+    list_object_statistics_core_with_identity(state, connection_id, database, schema, false).await
+}
+
+pub async fn list_object_statistics_core_with_identity(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    exact_identity: bool,
+) -> Result<Vec<db::ObjectStatistics>, String> {
     let metadata_session =
         EphemeralAgentMetadataSession::open(state, connection_id, Some(database), "object-statistics").await;
     let result = retry_metadata_connection_for_session(
@@ -8432,7 +8697,16 @@ pub async fn list_object_statistics_core(
         connection_id,
         Some(database),
         metadata_session.client_session_id(),
-        || list_object_statistics_once(state, connection_id, database, schema, metadata_session.client_session_id()),
+        || {
+            list_object_statistics_once(
+                state,
+                connection_id,
+                database,
+                schema,
+                exact_identity,
+                metadata_session.client_session_id(),
+            )
+        },
     )
     .await;
     metadata_session.finish(state, connection_id, Some(database)).await;
@@ -8904,6 +9178,7 @@ async fn list_object_statistics_once(
     connection_id: &str,
     database: &str,
     schema: &str,
+    exact_identity: bool,
     client_session_id: Option<&str>,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
     let pool_key =
@@ -8917,7 +9192,15 @@ async fn list_object_statistics_once(
         if let Some(dialect) = external_driver_statistics_dialect(config.as_ref()) {
             let config = config.clone();
             let session = session.clone();
-            return external_driver_list_object_statistics(session, config.as_ref(), dialect, database, schema).await;
+            return external_driver_list_object_statistics(
+                session,
+                config.as_ref(),
+                dialect,
+                database,
+                schema,
+                exact_identity,
+            )
+            .await;
         }
     }
     if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
@@ -8929,7 +9212,7 @@ async fn list_object_statistics_once(
             return object_statistics_from_query_plan(
                 "OceanBase Oracle",
                 schema,
-                oceanbase_oracle_object_statistics_query_plan(schema),
+                oceanbase_oracle_object_statistics_query_plan(schema, exact_identity),
                 |sql| {
                     let client = client.clone();
                     async move {
@@ -8945,6 +9228,7 @@ async fn list_object_statistics_once(
                 client,
                 database,
                 schema,
+                exact_identity,
                 agent_metadata_timeout(db_config.as_ref()),
             )
             .await;
@@ -8996,7 +9280,7 @@ async fn list_object_statistics_once(
                 object_statistics_from_query_plan(
                     "OceanBase Oracle",
                     schema,
-                    oceanbase_oracle_object_statistics_query_plan(schema),
+                    oceanbase_oracle_object_statistics_query_plan(schema, exact_identity),
                     |sql| async move { db::mysql::execute_query(p, &sql, true).await },
                 )
                 .await
@@ -10807,6 +11091,11 @@ pub async fn list_partitions_core(
         let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
         let db_config = connection_config(state, connection_id).await;
         let pool_handle = state.pool_handle(&pool_key).await;
+        if let Some(PoolKind::Mysql(pool, mode)) = pool_handle.as_ref() {
+            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(is_native_mysql_browser_config) {
+                return db::mysql::list_partitions(pool, mysql_table_metadata_catalog(database, schema), table).await;
+            }
+        }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
             let mut client = client.lock().await;
             return client.list_partitions(database, schema, table, agent_metadata_timeout(db_config.as_ref())).await;
@@ -10856,6 +11145,17 @@ pub async fn table_partition_status_core(
                         is_foreign: status.is_foreign,
                     });
                 }
+                if db_config
+                    .as_ref()
+                    .is_some_and(|config| matches!(config.db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss))
+                {
+                    let partitioned = db::postgres::gaussdb_table_is_partitioned(pool, schema, table).await?;
+                    return Ok(TablePartitionStatus {
+                        is_partitioned_parent: partitioned,
+                        is_partition: false,
+                        is_foreign: false,
+                    });
+                }
                 let info = db::postgres::get_table_partition_info(pool, schema, table).await?;
                 Ok(TablePartitionStatus {
                     is_partitioned_parent: info.key.is_some(),
@@ -10867,6 +11167,16 @@ pub async fn table_partition_status_core(
                 // Resolve the config once: it gates the arm and feeds the RPC
                 // timeout.
                 let db_config = connection_config(state, connection_id).await;
+                if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Goldendb) {
+                    return goldendb_table_partition_status_from_agent(
+                        client,
+                        database,
+                        schema,
+                        table,
+                        agent_metadata_timeout(db_config.as_ref()),
+                    )
+                    .await;
+                }
                 if !db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Kingbase) {
                     return Ok(TablePartitionStatus::default());
                 }
@@ -10914,12 +11224,28 @@ pub async fn get_table_partitioning_core(
                 {
                     return db::greenplum::get_table_partitioning(pool, &gp_caps, schema, table).await;
                 }
+                if db_config
+                    .as_ref()
+                    .is_some_and(|config| matches!(config.db_type, DatabaseType::Gaussdb | DatabaseType::OpenGauss))
+                {
+                    return db::postgres::get_table_partitioning_gaussdb(pool, schema, table).await;
+                }
                 db::postgres::get_table_partitioning(pool, schema, table).await
             }
             Some(PoolKind::Agent(client)) => {
                 // Resolve the config once: it gates the arm and feeds the RPC
                 // timeout.
                 let db_config = connection_config(state, connection_id).await;
+                if db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Goldendb) {
+                    return goldendb_table_partitioning_from_agent(
+                        client,
+                        database,
+                        schema,
+                        table,
+                        agent_metadata_timeout(db_config.as_ref()),
+                    )
+                    .await;
+                }
                 if !db_config.as_ref().is_some_and(|config| config.db_type == DatabaseType::Kingbase) {
                     return Ok(db::PgTablePartitioning::default());
                 }
@@ -10944,6 +11270,239 @@ pub async fn get_table_partitioning_core(
         }
     })
     .await
+}
+
+fn escape_mysql_literal(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('\'', "''")
+}
+
+fn mysql_partition_kind(method: Option<&str>) -> Option<db::PgPartitionKind> {
+    let upper = method?.trim().to_ascii_uppercase();
+    if upper.contains("RANGE") {
+        Some(db::PgPartitionKind::Range)
+    } else if upper.contains("LIST") {
+        Some(db::PgPartitionKind::List)
+    } else if upper.contains("HASH") || upper.contains("KEY") {
+        Some(db::PgPartitionKind::Hash)
+    } else {
+        None
+    }
+}
+
+fn cell_as_string(row: &[serde_json::Value], idx: usize) -> Option<String> {
+    match row.get(idx)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        other => Some(other.to_string()),
+    }
+}
+
+fn cell_as_i64(row: &[serde_json::Value], idx: usize) -> Option<i64> {
+    match row.get(idx)? {
+        serde_json::Value::Null => None,
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_u64().and_then(|v| i64::try_from(v).ok()))
+            .or_else(|| n.as_f64().filter(|v| v.is_finite()).map(|v| v as i64)),
+        serde_json::Value::String(s) => s.trim().parse::<i64>().ok(),
+        _ => None,
+    }
+}
+
+async fn goldendb_table_partition_status_from_agent(
+    client: &db::agent_driver::PooledAgentClient,
+    database: &str,
+    schema: &str,
+    table: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<TablePartitionStatus, String> {
+    let mut client = client.lock().await;
+    let effective_schema = if schema.trim().is_empty() { database } else { schema };
+    let sql = format!(
+        "SELECT 1 \
+         FROM information_schema.PARTITIONS \
+         WHERE TABLE_SCHEMA = '{}' \
+           AND TABLE_NAME = '{}' \
+           AND PARTITION_NAME IS NOT NULL \
+         LIMIT 1",
+        escape_mysql_literal(effective_schema),
+        escape_mysql_literal(table)
+    );
+    match client
+        .execute_query_with_timeout::<db::QueryResult>(
+            agent_execute_query_params(
+                &sql,
+                if database.is_empty() { None } else { Some(database) },
+                None,
+                QueryExecutionOptions { max_rows: Some(1), ..Default::default() },
+            ),
+            timeout,
+        )
+        .await
+    {
+        Ok(res) => Ok(TablePartitionStatus {
+            is_partitioned_parent: !res.rows.is_empty(),
+            is_partition: false,
+            is_foreign: false,
+        }),
+        Err(err) => {
+            log::warn!("[schema][goldendb:table_partition_status] schema={effective_schema} table={table} error={err}");
+            Ok(TablePartitionStatus::default())
+        }
+    }
+}
+
+async fn goldendb_table_partitioning_from_agent(
+    client: &db::agent_driver::PooledAgentClient,
+    database: &str,
+    schema: &str,
+    table: &str,
+    timeout: Option<std::time::Duration>,
+) -> Result<db::PgTablePartitioning, String> {
+    let mut client = client.lock().await;
+    let effective_schema = if schema.trim().is_empty() { database } else { schema };
+    let sql = format!(
+        "SELECT PARTITION_NAME, SUBPARTITION_NAME, PARTITION_ORDINAL_POSITION, \
+                PARTITION_METHOD, SUBPARTITION_METHOD, PARTITION_EXPRESSION, \
+                SUBPARTITION_EXPRESSION, PARTITION_DESCRIPTION, \
+                TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH \
+         FROM information_schema.PARTITIONS \
+         WHERE TABLE_SCHEMA = '{}' \
+           AND TABLE_NAME = '{}' \
+           AND PARTITION_NAME IS NOT NULL \
+         ORDER BY PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION",
+        escape_mysql_literal(effective_schema),
+        escape_mysql_literal(table)
+    );
+    let result = match client
+        .execute_query_with_timeout::<db::QueryResult>(
+            agent_execute_query_params(
+                &sql,
+                if database.is_empty() { None } else { Some(database) },
+                None,
+                QueryExecutionOptions { max_rows: Some(2000), ..Default::default() },
+            ),
+            timeout,
+        )
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            log::warn!("[schema][goldendb:get_table_partitioning] schema={effective_schema} table={table} error={err}");
+            return Ok(db::PgTablePartitioning::default());
+        }
+    };
+
+    Ok(goldendb_table_partitioning_from_query_result(effective_schema, &result))
+}
+
+fn goldendb_table_partitioning_from_query_result(
+    effective_schema: &str,
+    result: &db::QueryResult,
+) -> db::PgTablePartitioning {
+    if result.rows.is_empty() {
+        return db::PgTablePartitioning::default();
+    }
+
+    let first_row = &result.rows[0];
+    let top_method = cell_as_string(first_row, 3);
+    let sub_method = cell_as_string(first_row, 4);
+    let top_expr = cell_as_string(first_row, 5);
+    let sub_expr = cell_as_string(first_row, 6);
+    let top_strategy = mysql_partition_kind(top_method.as_deref());
+    let sub_strategy = mysql_partition_kind(sub_method.as_deref());
+
+    let mut nodes: Vec<db::PgPartitionNode> = Vec::new();
+    let mut index_by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for row in &result.rows {
+        let Some(part_name) = cell_as_string(row, 0) else {
+            continue;
+        };
+        let subpart_name = cell_as_string(row, 1);
+        let ordinal = cell_as_i64(row, 2);
+        let description = cell_as_string(row, 7);
+        let rows_est = cell_as_i64(row, 8);
+        let data_len = cell_as_i64(row, 9).unwrap_or(0);
+        let index_len = cell_as_i64(row, 10).unwrap_or(0);
+        let total_bytes = if cell_as_i64(row, 9).is_some() || cell_as_i64(row, 10).is_some() {
+            Some(data_len.saturating_add(index_len))
+        } else {
+            None
+        };
+
+        let bound_definition = description.clone().or_else(|| match (top_method.as_deref(), ordinal) {
+            (Some(method), Some(pos)) => Some(format!("{method} #{pos}")),
+            (Some(method), None) => Some(method.to_string()),
+            _ => None,
+        });
+
+        let parent_idx = if let Some(&idx) = index_by_name.get(&part_name) {
+            idx
+        } else {
+            let idx = nodes.len();
+            index_by_name.insert(part_name.clone(), idx);
+            nodes.push(db::PgPartitionNode {
+                schema: effective_schema.to_string(),
+                name: part_name.clone(),
+                strategy: if subpart_name.is_some() { sub_strategy } else { None },
+                key_definition: if subpart_name.is_some() { sub_expr.clone() } else { None },
+                bound: None,
+                bound_definition: bound_definition.clone(),
+                is_leaf: subpart_name.is_none(),
+                row_estimate: if subpart_name.is_some() { Some(0) } else { rows_est },
+                total_bytes: if subpart_name.is_some() { Some(0) } else { total_bytes },
+                children: Vec::new(),
+            });
+            idx
+        };
+
+        if let Some(sub_name) = subpart_name {
+            let parent = &mut nodes[parent_idx];
+            parent.is_leaf = false;
+            if let Some(r) = rows_est {
+                parent.row_estimate = Some(parent.row_estimate.unwrap_or(0).saturating_add(r));
+            }
+            if let Some(b) = total_bytes {
+                parent.total_bytes = Some(parent.total_bytes.unwrap_or(0).saturating_add(b));
+            }
+            parent.children.push(db::PgPartitionNode {
+                schema: effective_schema.to_string(),
+                name: sub_name,
+                strategy: None,
+                key_definition: None,
+                bound: None,
+                bound_definition: sub_method.clone(),
+                is_leaf: true,
+                row_estimate: rows_est,
+                total_bytes,
+                children: Vec::new(),
+            });
+        }
+    }
+
+    db::PgTablePartitioning {
+        is_partitioned: !nodes.is_empty(),
+        is_partition: false,
+        parent: None,
+        parent_schema: None,
+        parent_table: None,
+        own_bound: None,
+        strategy: top_strategy,
+        key_definition: top_expr.clone(),
+        key_columns: Vec::new(),
+        key_expression: top_expr,
+        default_partition: None,
+        partitions: nodes,
+        server_version_num: None,
+    }
 }
 
 /// Same-table index names whose `pg_index.indisvalid` is `false` (left behind
@@ -11501,16 +12060,31 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     database: &str,
     schema: &str,
     table: &str,
-    object_type: Option<db::ObjectSourceKind>,
     client_session_id: Option<&str>,
+    separately_exported_or_excluded_tables: Option<&[String]>,
 ) -> Result<String, String> {
+    if let Some(tables) = separately_exported_or_excluded_tables {
+        if let Some(ddl) = get_postgres_selected_partition_ddl(
+            state,
+            connection_id,
+            database,
+            schema,
+            table,
+            tables,
+            client_session_id,
+        )
+        .await?
+        {
+            return Ok(rewrite_postgres_standard_serial_defaults(&ddl, schema));
+        }
+    }
     let ddl = get_table_ddl_core_with_options(
         state,
         connection_id,
         database,
         schema,
         table,
-        object_type,
+        None,
         TableDdlOptions::RELATION_EXPORT,
         client_session_id,
     )
@@ -12213,7 +12787,7 @@ fn uses_oracle_metadata_object_source(config: Option<&ConnectionConfig>, object_
 
 fn supports_agent_table_paging(config: &ConnectionConfig) -> bool {
     // Keep paging opt-in until each legacy agent is known to apply metadata constraints server-side.
-    matches!(config.db_type, DatabaseType::Tdengine | DatabaseType::OceanbaseOracle)
+    matches!(config.db_type, DatabaseType::Tdengine | DatabaseType::Cnosdb | DatabaseType::OceanbaseOracle)
         || crate::agent_catalog::agent_key(&config.db_type, config.driver_profile.as_deref()) == Some("cache")
         || is_default_oracle_agent_config(config)
 }
@@ -13099,6 +13673,77 @@ pub fn mysql_object_source_sql(database: &str, name: &str, kind: &db::ObjectSour
     }
 }
 
+/// Fallback query used when the server rejects `SHOW CREATE TRIGGER`.
+///
+/// Some MySQL-compatible servers stop parsing at the `TRIGGER` keyword with
+/// `ERROR 1064`, even though `information_schema.TRIGGERS` has existed since
+/// MySQL 5.0 and the table-structure editor already renders triggers from those
+/// columns. Reading the same row lets the object-source view stay usable there.
+///
+/// `DEFINER` is selected on purpose: the primary `SHOW CREATE TRIGGER` path
+/// reports it, and the object-source dialog lets the user edit and save the
+/// text (a `DROP TRIGGER` + `CREATE TRIGGER` replay), so dropping it would
+/// silently hand the trigger to whoever is connected.
+pub(crate) fn mysql_trigger_source_sql(database: &str, name: &str) -> String {
+    format!(
+        "SELECT TRIGGER_NAME, DEFINER, ACTION_TIMING, EVENT_MANIPULATION, EVENT_OBJECT_TABLE, ACTION_STATEMENT \
+         FROM information_schema.TRIGGERS \
+         WHERE TRIGGER_SCHEMA = BINARY {} AND TRIGGER_NAME = BINARY {}",
+        sql_string(database),
+        sql_string(name)
+    )
+}
+
+/// Whether a failed `SHOW CREATE TRIGGER` looks like the server does not
+/// support the statement at all.
+///
+/// The fallback is a second round trip, so it must not fire for a missing
+/// trigger (`ERROR 1360`), a permission problem or a dropped connection: those
+/// errors are the answer the caller wants, not a reason to hide them behind a
+/// fallback failure.
+pub(crate) fn mysql_show_create_trigger_is_unsupported(error: &str) -> bool {
+    error.contains("ERROR 1064")
+}
+
+/// Rebuilds the `CREATE TRIGGER` text from an `information_schema.TRIGGERS`
+/// row selected by [`mysql_trigger_source_sql`].
+///
+/// Cell order: name, definer, timing, manipulation, table, statement. Every
+/// mandatory cell must be present; a missing one would otherwise render a
+/// definition MySQL cannot parse (for example `CREATE TRIGGER `x`  ON ...`).
+pub(crate) fn mysql_trigger_source_ddl_from_cells(cells: &[Option<String>], database: &str) -> Result<String, String> {
+    let required = [
+        (0usize, "TRIGGER_NAME"),
+        (2, "ACTION_TIMING"),
+        (3, "EVENT_MANIPULATION"),
+        (4, "EVENT_OBJECT_TABLE"),
+        (5, "ACTION_STATEMENT"),
+    ];
+    for (index, column) in required {
+        let present =
+            cells.get(index).and_then(|cell| cell.as_deref()).map(str::trim).is_some_and(|value| !value.is_empty());
+        if !present {
+            return Err(format!("information_schema.TRIGGERS returned no {column}"));
+        }
+    }
+    let cell = |index: usize| -> &str { cells.get(index).and_then(|cell| cell.as_deref()).unwrap_or_default().trim() };
+    // The definer is optional: some servers report it as NULL, and a missing
+    // one is legitimate (the trigger then belongs to the executing user).
+    let definer = match cell(1).rsplit_once('@') {
+        Some((user, host)) => format!("DEFINER={}@{} ", mysql_ident(user), mysql_ident(host)),
+        None => String::new(),
+    };
+    Ok(format!(
+        "CREATE {definer}TRIGGER {} {} {} ON {}.{} FOR EACH ROW {}",
+        mysql_ident(cell(0)),
+        cell(2),
+        cell(3),
+        mysql_ident(database),
+        mysql_ident(cell(4)),
+        cell(5)
+    ))
+}
+
 /// Column index of the DDL text in the row returned by the statements generated
 /// by [`mysql_object_source_sql`].
 ///
@@ -13241,6 +13886,22 @@ async fn mysql_object_source(
 
     match read_mysql_object_source_row(&mut conn, &primary_sql, primary_column_index).await {
         Ok(source) => Ok(source),
+        Err(primary_err)
+            if matches!(kind, db::ObjectSourceKind::Trigger)
+                && mysql_show_create_trigger_is_unsupported(&primary_err) =>
+        {
+            // Servers that predate SHOW CREATE TRIGGER (or forks that never
+            // implemented it) reject the statement at the TRIGGER keyword.
+            // information_schema.TRIGGERS still carries the definer, timing,
+            // event, table and statement, so the definition can be rebuilt.
+            let fallback_sql = mysql_trigger_source_sql(database, name);
+            read_mysql_trigger_source_row(&mut conn, &fallback_sql, database).await.map_err(|fallback_err| {
+                format!(
+                    "fallback query against information_schema.TRIGGERS failed ({fallback_err}); \
+                         SHOW CREATE TRIGGER error was ({primary_err})"
+                )
+            })
+        }
         Err(primary_err) if matches!(kind, db::ObjectSourceKind::MaterializedView) => {
             // StarRocks predating PR 73396 rejects SHOW CREATE MATERIALIZED VIEW for
             // sync MVs. Fall back to the persistent definition exposed by
@@ -13275,6 +13936,30 @@ async fn read_mysql_object_source_row(
                 .map(|b| String::from_utf8_lossy(&b).to_string())
         })
         .ok_or_else(|| "Failed to read object source".to_string())
+}
+
+/// Reads the fallback `information_schema.TRIGGERS` row and rebuilds the
+/// definition. Column order must match [`mysql_trigger_source_sql`]; the
+/// mapping and validation live in [`mysql_trigger_source_ddl_from_cells`] so
+/// they can be tested without a live server.
+async fn read_mysql_trigger_source_row(
+    conn: &mut mysql_async::Conn,
+    sql: &str,
+    database: &str,
+) -> Result<String, String> {
+    use mysql_async::prelude::*;
+    let result = conn.query_iter(sql).await.map_err(|e| e.to_string())?;
+    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
+    let row = rows.first().ok_or("Trigger source not found")?;
+    let cell = |index: usize| -> Option<String> {
+        row.get_opt::<String, usize>(index).and_then(|result| result.ok()).or_else(|| {
+            row.get_opt::<Vec<u8>, usize>(index)
+                .and_then(|result| result.ok())
+                .map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+        })
+    };
+    let cells = [cell(0), cell(1), cell(2), cell(3), cell(4), cell(5)];
+    mysql_trigger_source_ddl_from_cells(&cells, database)
 }
 
 /// Whether a connection may serve custom type details (phase 2). Kept
@@ -14239,12 +14924,25 @@ pub fn oracle_list_objects_sql(schema: &str) -> String {
 fn oracle_list_objects_sql_for_owner(owner: &str, type_owner: &str) -> String {
     format!(
         "SELECT o.object_name, CASE o.object_type WHEN 'PACKAGE BODY' THEN 'PACKAGE_BODY' WHEN 'TYPE BODY' THEN 'TYPE_BODY' ELSE o.object_type END AS object_type, o.owner, \
-         i.table_owner AS parent_schema, i.table_name AS parent_name \
+         i.table_owner AS parent_schema, i.table_name AS parent_name, o.status AS object_status, \
+         TO_CHAR(o.created, 'YYYY-MM-DD HH24:MI:SS') AS created_at, \
+         TO_CHAR(o.last_ddl_time, 'YYYY-MM-DD HH24:MI:SS') AS updated_at \
          FROM all_objects o LEFT JOIN all_indexes i ON o.object_type = 'INDEX' AND i.owner = o.owner AND i.index_name = o.object_name \
          WHERE ((o.owner = {owner} AND o.object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX')) \
             OR (o.owner = {type_owner} AND o.object_type IN ('TYPE', 'TYPE BODY'))) \
          ORDER BY CASE o.object_type WHEN 'TABLE' THEN 0 WHEN 'VIEW' THEN 1 WHEN 'PROCEDURE' THEN 2 WHEN 'FUNCTION' THEN 3 WHEN 'SEQUENCE' THEN 4 WHEN 'PACKAGE' THEN 5 WHEN 'PACKAGE BODY' THEN 6 ELSE 7 END, o.object_name, o.object_type"
     )
+}
+
+/// Maps Oracle's `ALL_OBJECTS.STATUS` to the tri-state validity the object browser
+/// renders. Unknown or absent values stay `None` so unsupported dictionaries and
+/// non-code objects degrade to no badge instead of a false INVALID marker.
+pub(crate) fn oracle_object_validity(status: Option<&str>) -> Option<bool> {
+    match status.map(|value| value.trim().to_ascii_uppercase()).as_deref() {
+        Some("VALID") => Some(true),
+        Some("INVALID") => Some(false),
+        _ => None,
+    }
 }
 
 /// Oracle synonym names whose target is a table or a view, for table-name completion.
@@ -14316,7 +15014,7 @@ async fn oracle_agent_list_objects(
         oracle_list_objects_sql(schema)
     };
     if index_only {
-        sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name FROM ({sql}) WHERE object_type = 'INDEX'");
+        sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status, created_at, updated_at FROM ({sql}) WHERE object_type = 'INDEX'");
         if let Some(filter) = filter.map(str::trim).filter(|value| !value.is_empty()) {
             let pattern = crate::sql::fuzzy_like_pattern_with_escape(&filter.to_lowercase(), |value| {
                 value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
@@ -14333,7 +15031,7 @@ async fn oracle_agent_list_objects(
     while objects.len() < requested {
         let page_size = PAGE_SIZE.min(requested - objects.len());
         let end = start.checked_add(page_size).ok_or("Oracle metadata page overflow")?;
-        let page_sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name FROM (SELECT dbx_objects.*, ROWNUM dbx_row_number FROM ({sql}) dbx_objects WHERE ROWNUM <= {end}) WHERE dbx_row_number > {start}");
+        let page_sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status, created_at, updated_at FROM (SELECT dbx_objects.*, ROWNUM dbx_row_number FROM ({sql}) dbx_objects WHERE ROWNUM <= {end}) WHERE dbx_row_number > {start}");
         let params = agent_execute_query_params(
             &page_sql,
             (!database.is_empty()).then_some(database),
@@ -14353,13 +15051,13 @@ async fn oracle_agent_list_objects(
                 name,
                 object_type,
                 schema,
-                valid: None,
+                valid: oracle_object_validity(row.get(5).and_then(|value| value.as_str())),
                 signature: None,
                 custom_type_kind: None,
                 has_members: None,
                 comment: None,
-                created_at: None,
-                updated_at: None,
+                created_at: oracle_timestamp_cell(&row, 6),
+                updated_at: oracle_timestamp_cell(&row, 7),
                 parent_schema: row.get(3).and_then(|value| value.as_str()).map(str::to_owned),
                 parent_name: row.get(4).and_then(|value| value.as_str()).map(str::to_owned),
                 trigger: None,
@@ -15627,6 +16325,20 @@ mod object_source_tests {
         assert!(sql.contains("owner = 'HR'"));
         assert!(sql.contains("'INDEX'"));
         assert!(sql.contains("i.table_owner AS parent_schema, i.table_name AS parent_name"));
+        assert!(sql.contains("o.status AS object_status"));
+        assert!(sql.contains("TO_CHAR(o.created, 'YYYY-MM-DD HH24:MI:SS') AS created_at"));
+        assert!(sql.contains("TO_CHAR(o.last_ddl_time, 'YYYY-MM-DD HH24:MI:SS') AS updated_at"));
+    }
+
+    #[test]
+    fn oracle_object_validity_maps_dictionary_status() {
+        assert_eq!(oracle_object_validity(Some("VALID")), Some(true));
+        assert_eq!(oracle_object_validity(Some("INVALID")), Some(false));
+        assert_eq!(oracle_object_validity(Some(" valid ")), Some(true));
+        assert_eq!(oracle_object_validity(Some("invalid")), Some(false));
+        assert_eq!(oracle_object_validity(Some("UNUSABLE")), None);
+        assert_eq!(oracle_object_validity(Some("")), None);
+        assert_eq!(oracle_object_validity(None), None);
     }
 
     #[test]
@@ -15634,29 +16346,51 @@ mod object_source_tests {
         // Execute the dictionary query against fixture rows so a missing object
         // kind or a widened owner predicate cannot silently empty the transfer list.
         let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.create_scalar_function("TO_CHAR", 2, rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+            ctx.get::<Option<String>>(0)
+        })
+        .unwrap();
         conn.execute_batch(
-            "CREATE TABLE all_objects (owner TEXT, object_name TEXT, object_type TEXT);
+            "CREATE TABLE all_objects (owner TEXT, object_name TEXT, object_type TEXT, status TEXT, created TEXT, last_ddl_time TEXT);
              CREATE TABLE all_indexes (owner TEXT, index_name TEXT, table_owner TEXT, table_name TEXT, generated TEXT);
              INSERT INTO all_objects VALUES
-               ('APP', 'QR_CODE_MAIL_TEMPLATE', 'TABLE'),
-               ('APP', 'SEQ_QR_CODE_MAIL_TEMPLATE', 'SEQUENCE'),
-               ('APP', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER'),
-               ('OTHER', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER');",
+               ('APP', 'QR_CODE_MAIL_TEMPLATE', 'TABLE', 'VALID', '2026-01-01 10:00:00', '2026-01-02 11:00:00'),
+               ('APP', 'SEQ_QR_CODE_MAIL_TEMPLATE', 'SEQUENCE', 'VALID', '2026-01-01 10:00:00', '2026-01-01 10:00:00'),
+               ('APP', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID', '2026-01-03 08:00:00', '2026-01-04 09:00:00'),
+               ('OTHER', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID', '2026-01-05 08:00:00', '2026-01-06 09:00:00');",
         )
         .unwrap();
 
-        for owner in ["APP", "OTHER"] {
+        for (owner, expected_created, expected_updated) in [
+            ("APP", "2026-01-03 08:00:00", "2026-01-04 09:00:00"),
+            ("OTHER", "2026-01-05 08:00:00", "2026-01-06 09:00:00"),
+        ] {
             let sql = format!(
-                "SELECT object_name, owner FROM ({}) WHERE object_type = 'TRIGGER'",
+                "SELECT object_name, owner, created_at, updated_at FROM ({}) WHERE object_type = 'TRIGGER'",
                 oracle_list_objects_sql(owner)
             );
             let mut statement = conn.prepare(&sql).unwrap();
             let triggers = statement
-                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
-            assert_eq!(triggers, vec![("TRIGGER_QR_CODE_MAIL_TEMPLATE".to_string(), owner.to_string())]);
+            assert_eq!(
+                triggers,
+                vec![(
+                    "TRIGGER_QR_CODE_MAIL_TEMPLATE".to_string(),
+                    owner.to_string(),
+                    Some(expected_created.to_string()),
+                    Some(expected_updated.to_string()),
+                )]
+            );
         }
     }
 
@@ -18097,6 +18831,46 @@ pub async fn pg_ddl_with_partitions(
     table: &str,
 ) -> Result<String, String> {
     let tree = db::postgres::fetch_postgres_partition_tree(pool, schema, table).await?;
+    render_fetched_postgres_partition_tree_ddl(pool, schema, table, tree).await
+}
+
+/// A selected parent already supplies the rows of its partitions. Include their
+/// definitions together when the caller is not handling any of them separately.
+pub(crate) async fn get_postgres_selected_partition_ddl(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    separately_handled_tables: &[String],
+    client_session_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    if !connection_config(state, connection_id).await.as_ref().is_some_and(is_native_postgres_config) {
+        return Ok(None);
+    }
+    let pool_key =
+        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+    let Some(PoolKind::Postgres(pool)) = clone_metadata_pool(state, &pool_key).await else { return Ok(None) };
+    let schema = if schema.is_empty() { "public" } else { schema };
+    let tree = db::postgres::fetch_postgres_partition_tree(&pool, schema, table).await?;
+    if tree.len() < 2
+        || tree.iter().any(|node| {
+            node.schema != schema
+                || node.partition_info.is_foreign
+                || (node.table != table && separately_handled_tables.contains(&node.table))
+        })
+    {
+        return Ok(None);
+    }
+    render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await.map(Some)
+}
+
+async fn render_fetched_postgres_partition_tree_ddl(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    tree: Vec<db::postgres::PostgresPartitionTreeNode>,
+) -> Result<String, String> {
     let tree_oids: HashSet<i64> = tree.iter().map(|node| node.oid).collect();
     // The requested relation is the tree root: it's the only node whose parent
     // (if it has one at all — it may itself be a partition of a table outside
@@ -19713,4 +20487,144 @@ fn sanitize_ddl_string_removes_nul_characters() {
         "CREATE TABLE t (name VARCHAR DEFAULT '');"
     );
     assert_eq!(sanitize_ddl_string("no nul chars".to_string()), "no nul chars");
+}
+
+#[cfg(test)]
+mod goldendb_partitioning_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn make_query_result(rows: Vec<Vec<serde_json::Value>>) -> db::QueryResult {
+        db::QueryResult {
+            columns: vec![
+                "PARTITION_NAME".into(),
+                "SUBPARTITION_NAME".into(),
+                "PARTITION_ORDINAL_POSITION".into(),
+                "PARTITION_METHOD".into(),
+                "SUBPARTITION_METHOD".into(),
+                "PARTITION_EXPRESSION".into(),
+                "SUBPARTITION_EXPRESSION".into(),
+                "PARTITION_DESCRIPTION".into(),
+                "TABLE_ROWS".into(),
+                "DATA_LENGTH".into(),
+                "INDEX_LENGTH".into(),
+            ],
+            column_types: Vec::new(),
+            deferred_large_value_cells: Vec::new(),
+            column_sortables: Vec::new(),
+            spatial_columns: Vec::new(),
+            raw_key_cells: Vec::new(),
+            spatial_values: Vec::new(),
+            rows,
+            affected_rows: 0,
+            execution_time_ms: 0,
+            server_execute_time_us: None,
+            query_timings_ms: None,
+            truncated: false,
+            session_id: None,
+            has_more: false,
+            elasticsearch_raw_body: None,
+            messages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn goldendb_table_partitioning_parses_hash_partitions() {
+        let result = make_query_result(vec![
+            vec![
+                json!("p0"),
+                json!(null),
+                json!(1),
+                json!("HASH"),
+                json!(null),
+                json!("`tenant_id`"),
+                json!(null),
+                json!(null),
+                json!(120),
+                json!(16384),
+                json!(8192),
+            ],
+            vec![
+                json!("p1"),
+                json!(null),
+                json!("2"),
+                json!("HASH"),
+                json!(null),
+                json!("`tenant_id`"),
+                json!(null),
+                json!(null),
+                json!(80.0),
+                json!(16384),
+                json!(0),
+            ],
+        ]);
+        let parsed = goldendb_table_partitioning_from_query_result("app_db", &result);
+        assert!(parsed.is_partitioned);
+        assert_eq!(parsed.strategy, Some(db::PgPartitionKind::Hash));
+        assert_eq!(parsed.key_definition.as_deref(), Some("`tenant_id`"));
+        assert_eq!(parsed.partitions.len(), 2);
+        assert_eq!(parsed.partitions[0].name, "p0");
+        assert_eq!(parsed.partitions[0].bound_definition.as_deref(), Some("HASH #1"));
+        assert_eq!(parsed.partitions[0].row_estimate, Some(120));
+        assert_eq!(parsed.partitions[0].total_bytes, Some(24576));
+        assert!(parsed.partitions[0].is_leaf);
+        assert_eq!(parsed.partitions[1].name, "p1");
+        assert_eq!(parsed.partitions[1].bound_definition.as_deref(), Some("HASH #2"));
+        assert_eq!(parsed.partitions[1].row_estimate, Some(80));
+        assert_eq!(parsed.partitions[1].total_bytes, Some(16384));
+    }
+
+    #[test]
+    fn goldendb_table_partitioning_parses_range_with_subpartitions() {
+        let result = make_query_result(vec![
+            vec![
+                json!("p2025"),
+                json!("p2025sp0"),
+                json!(1),
+                json!("RANGE"),
+                json!("HASH"),
+                json!("`created_day`"),
+                json!("`id`"),
+                json!("20260101"),
+                json!(50),
+                json!(4096),
+                json!(1024),
+            ],
+            vec![
+                json!("p2025"),
+                json!("p2025sp1"),
+                json!(1),
+                json!("RANGE"),
+                json!("HASH"),
+                json!("`created_day`"),
+                json!("`id`"),
+                json!("20260101"),
+                json!(30),
+                json!(2048),
+                json!(1024),
+            ],
+        ]);
+        let parsed = goldendb_table_partitioning_from_query_result("app_db", &result);
+        assert!(parsed.is_partitioned);
+        assert_eq!(parsed.strategy, Some(db::PgPartitionKind::Range));
+        assert_eq!(parsed.partitions.len(), 1);
+        let parent = &parsed.partitions[0];
+        assert_eq!(parent.name, "p2025");
+        assert_eq!(parent.bound_definition.as_deref(), Some("20260101"));
+        assert_eq!(parent.strategy, Some(db::PgPartitionKind::Hash));
+        assert!(!parent.is_leaf);
+        assert_eq!(parent.row_estimate, Some(80));
+        assert_eq!(parent.total_bytes, Some(8192));
+        assert_eq!(parent.children.len(), 2);
+        assert_eq!(parent.children[0].name, "p2025sp0");
+        assert_eq!(parent.children[1].name, "p2025sp1");
+    }
+
+    #[test]
+    fn goldendb_table_partitioning_empty_rows_returns_default() {
+        let result = make_query_result(vec![]);
+        let parsed = goldendb_table_partitioning_from_query_result("app_db", &result);
+        assert!(!parsed.is_partitioned);
+        assert!(parsed.partitions.is_empty());
+    }
 }

@@ -58,6 +58,10 @@ impl From<&ConnectionConfig> for ConnectionSummary {
     }
 }
 
+/// `bridge_request` error when the desktop app cannot be reached. Any other
+/// bridge error is the app's own reply, e.g. a failed statement.
+pub const DBX_NOT_RUNNING_MESSAGE: &str = "DBX is not running. Please start DBX first.";
+
 pub(crate) fn legacy_mcp_allow_writes() -> Option<bool> {
     parse_legacy_mcp_allow_writes(&std::env::var("DBX_MCP_ALLOW_WRITES").ok()?)
 }
@@ -530,7 +534,7 @@ pub trait DbxBackend: Send + Sync {
     }
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let _ = (path, body);
-        Err("DBX is not running. Please start DBX first.".to_string())
+        Err(DBX_NOT_RUNNING_MESSAGE.to_string())
     }
     async fn approve_high_risk_sql(&self, connection_id: &str, database: &str, sql: &str) -> Result<String, String> {
         let _ = (connection_id, database, sql);
@@ -1878,13 +1882,13 @@ impl DbxBackend for LocalBackend {
     async fn bridge_request(&self, path: &str, body: Value) -> Result<(), String> {
         let port = tokio::fs::read_to_string(self.data_dir.join("mcp-bridge-port"))
             .await
-            .map_err(|_| "DBX is not running. Please start DBX first.".to_string())?;
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
         let response = reqwest::Client::new()
             .post(format!("http://127.0.0.1:{}{}", port.trim(), path))
             .json(&body)
             .send()
             .await
-            .map_err(|_| "DBX is not running. Please start DBX first.".to_string())?;
+            .map_err(|_| DBX_NOT_RUNNING_MESSAGE.to_string())?;
         if response.status().is_success() {
             Ok(())
         } else {
@@ -4453,6 +4457,83 @@ mod tests {
         assert_eq!(result.messages[0].payload_base64, "/w==");
         assert_eq!(result.messages[0].message_id.as_deref(), Some("2:17"));
         assert_eq!(result.messages[0].headers.get("type").map(String::as_str), Some("binary"));
+        server.join().unwrap();
+    }
+
+    #[cfg(feature = "mq-admin")]
+    #[tokio::test]
+    async fn web_peek_messages_forwards_rabbitmq_namespace_and_preserves_delivery_metadata() {
+        use dbx_core::mq::{PeekMessagesOptions, TopicRef};
+        use std::io::BufRead;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut reader = std::io::BufReader::new(&mut stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "POST /api/mq/subscriptions/peek-messages HTTP/1.1");
+            let mut content_length = 0;
+            loop {
+                line.clear();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        content_length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["connectionId"], "rabbit-peek");
+            assert_eq!(body["topic"]["tenant"], "_rabbitmq");
+            assert_eq!(body["topic"]["namespace"], "/orders");
+            assert_eq!(body["topic"]["topic"], "orders.dlq");
+            assert_eq!(body["count"], 5);
+            let response = r#"{"messages":[{"position":1,"messageId":"42","key":"orders.failed","exchange":"orders.dlx","redelivered":true,"payloadBase64":"e30=","payloadText":"{}"}],"incomplete":false}"#;
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", response.len(), response).unwrap();
+        });
+        let backend =
+            WebBackend::new_with_config(format!("http://{address}"), String::new(), None, None, None, false, None)
+                .unwrap();
+        backend.auth.lock().await.checked = true;
+        let connection = new_connection_config(
+            "rabbit-peek".into(),
+            "RabbitMQ".into(),
+            DatabaseType::MessageQueue,
+            "localhost".into(),
+            5672,
+            String::new(),
+            String::new(),
+            None,
+            false,
+            None,
+        )
+        .unwrap();
+        let result = backend
+            .peek_messages(
+                &connection,
+                TopicRef {
+                    tenant: "_rabbitmq".into(),
+                    namespace: "/orders".into(),
+                    topic: "orders.dlq".into(),
+                    ..Default::default()
+                },
+                5,
+                PeekMessagesOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(!result.incomplete);
+        assert_eq!(result.messages[0].exchange.as_deref(), Some("orders.dlx"));
+        assert_eq!(result.messages[0].redelivered, Some(true));
+        assert_eq!(result.messages[0].key.as_deref(), Some("orders.failed"));
+        assert_eq!(result.messages[0].payload_text.as_deref(), Some("{}"));
         server.join().unwrap();
     }
 

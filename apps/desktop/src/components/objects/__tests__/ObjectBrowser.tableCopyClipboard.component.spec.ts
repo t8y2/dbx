@@ -234,18 +234,18 @@ describe("ObjectBrowser table copy", () => {
     {
       action: "contextMenu.copyStructureAsMarkdown",
       expected:
-        "### users\n\n| contextMenu.structureDocColumn | contextMenu.structureDocType | contextMenu.structureDocPrimaryKey | contextMenu.structureDocNullable | contextMenu.structureDocDefault | contextMenu.structureDocComment |\n| --- | --- | --- | --- | --- | --- |\n| id | INT | contextMenu.structureDocYes | contextMenu.structureDocNo |  |  |\n| note | TEXT | contextMenu.structureDocNo | contextMenu.structureDocYes | x\\|y | line1<br>line2 |\n",
+        "### users\n\n| contextMenu.structureDocColumn | contextMenu.structureDocType | contextMenu.structureDocPrimaryKey | contextMenu.structureDocNullable | contextMenu.structureDocDefault | contextMenu.structureDocComment |\n| --- | --- | --- | --- | --- | --- |\n| id | INT | contextMenu.structureDocYes | contextMenu.structureDocNo |  |  |\n| note | TEXT | contextMenu.structureDocNo | contextMenu.structureDocYes | x\\|y | =label<br>line2 |\n",
     },
     {
       action: "contextMenu.copyStructureAsTsv",
       expected:
-        "contextMenu.structureDocColumn\tcontextMenu.structureDocType\tcontextMenu.structureDocPrimaryKey\tcontextMenu.structureDocNullable\tcontextMenu.structureDocDefault\tcontextMenu.structureDocComment\nid\tINT\tcontextMenu.structureDocYes\tcontextMenu.structureDocNo\t\t\nnote\tTEXT\tcontextMenu.structureDocNo\tcontextMenu.structureDocYes\tx|y\tline1 line2\n",
+        "contextMenu.structureDocColumn\tcontextMenu.structureDocType\tcontextMenu.structureDocPrimaryKey\tcontextMenu.structureDocNullable\tcontextMenu.structureDocDefault\tcontextMenu.structureDocComment\nid\tINT\tcontextMenu.structureDocYes\tcontextMenu.structureDocNo\t\t\nnote\tTEXT\tcontextMenu.structureDocNo\tcontextMenu.structureDocYes\tx|y\t'=label line2\n",
     },
   ])("copies the table structure as $action from the row context menu", async ({ action, expected }) => {
     connection.id = `mysql-copy-structure-${action}`;
     mocks.getColumns.mockResolvedValue([
       { name: "id", data_type: "INT", is_nullable: false, column_default: null, is_primary_key: true, extra: null, comment: null },
-      { name: "note", data_type: "TEXT", is_nullable: true, column_default: "x|y", is_primary_key: false, extra: null, comment: "line1\nline2" },
+      { name: "note", data_type: "TEXT", is_nullable: true, column_default: "x|y", is_primary_key: false, extra: null, comment: "=label\nline2" },
     ]);
     const host = await mountBrowser();
     rowFor(host, "users").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 12, clientY: 14 }));

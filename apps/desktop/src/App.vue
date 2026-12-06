@@ -2,6 +2,7 @@
 import { blockingDesktopAiRunsForUpdate } from "@/lib/ai/desktopAiRunRegistry";
 import { setupUpdatePreparation, prepareUpdateWithDraftRecovery, isUpdatePreparationActive, UpdatePreparationError } from "@/lib/app/updatePreparation";
 import { describeConfigUpdateBlock, type UpdateBlockingConfigState, type UpdateConfigTranslator } from "@/lib/app/updatePreparationSurfaces";
+import { allowsNativeContextMenu } from "@/lib/app/nativeContextMenu";
 import { ref, computed, watch, onMounted, onUnmounted, nextTick, defineAsyncComponent, provide } from "vue";
 import { MCP_CALL_HISTORY_OPEN_EVENT, type McpCallHistoryRequest } from "@/lib/mcp/mcpCallHistory";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
@@ -40,6 +41,7 @@ import { enforceRightSidebarPanelExclusivity, RIGHT_SIDEBAR_PANEL_IDS, transitio
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { usePromptTemplateStore } from "@/stores/promptTemplateStore";
 import { useToast } from "@/composables/useToast";
+import { formatSqlFormatErrorToast, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import ToastHost from "@/components/common/ToastHost.vue";
 import { useTheme } from "@/composables/useTheme";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
@@ -91,6 +93,7 @@ import { finishAppCloseWithRequiredPersist } from "@/lib/app/appClosePersistence
 import { useSaveSqlFolderSelection } from "@/composables/useSaveSqlFolderSelection";
 import "@/i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import * as api from "@/lib/backend/api";
 import { connectionRedactedNameLabel } from "@/lib/connection/connectionPresentation";
 import { quickConnectionOpenTarget } from "@/lib/connection/connectionOpenTarget";
@@ -222,6 +225,7 @@ import { eventTargetAllowsNativeClipboard, shouldBlockAppNativeSelectAll } from 
 import { APP_FONT_SANS_CSS_VAR, DATA_GRID_FONT_FAMILY_CSS_VAR, DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_MONO_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, EDITOR_FONT_FAMILY_CSS_VAR, FONT_MONO_CSS_VAR } from "@/lib/app/appFonts";
 import { DATA_GRID_TYPE_COLOR_KEYS, dataGridTypeColorCssVar, resolveActiveDataGridTypeColors } from "@/lib/dataGrid/dataGridTypeColorScheme";
 import { rankSavedSqlHistory } from "@/lib/savedSql/savedSqlHistory";
+import { getSqlFileDefaultSaveDirectory } from "@/lib/sqlFile/sqlFileUiState";
 import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import { createUiScaleApplyQueue } from "@/lib/app/uiScaleApplyQueue";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
@@ -229,7 +233,7 @@ import { savedSqlExportFileName } from "@/lib/savedSql/savedSqlExport";
 import { subscribeSavedSqlLibraryChanges } from "@/lib/savedSql/savedSqlLibraryEvents";
 import { savedSqlDefaultTargetForWrite } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { countActiveUpdateBlockingTasks } from "@/lib/app/appUpdateTaskGuard";
-import { initSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
+import { initSavedSqlEditorPositions, refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { consumeDetachedTabTransfer, markTabWindowTransferAccepted, tabWindowTransferEntries } from "@/lib/tabs/tabWindowTransfer";
 import { TAB_WINDOW_TRANSFER, useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
 import { restoreWorkspaceWindows } from "@/lib/app/workspaceWindows";
@@ -354,7 +358,24 @@ connectionStore.setBeforeConnectHandler(async (config) => {
     await connectionStore.updateConnection(config);
   }
 });
-const { toast } = useToast();
+const { toast, dismissToast } = useToast();
+
+function handleSqlFormatError(tabId: string, detail?: SqlFormatErrorDetail) {
+  const message = detail ? formatSqlFormatErrorToast(detail, t) : t("toolbar.formatSqlFailed");
+  const duration = detail ? 5000 : 3000;
+  const action =
+    detail?.line !== undefined
+      ? {
+          label: t("toolbar.formatSqlErrorLocate"),
+          onClick: () => {
+            dismissToast();
+            if (!queryStore.activateTab(tabId)) return;
+            queryStore.revealEditorPosition(tabId, { line: detail.line!, column: detail.column ?? 1 });
+          },
+        }
+      : undefined;
+  toast(message, duration, action);
+}
 const { isDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
 const { activeCount: activeBackgroundTaskCount, tasks: backgroundTasks, cancelTask: cancelBackgroundTask } = useExportTracker();
 const tableCopyTasks = useTableCopyTaskStore();
@@ -576,24 +597,48 @@ watch(
 const sqlFileLocateRequest = ref<{ id: number; path: string } | null>(null);
 let sqlFileLocateRequestId = 0;
 const showSqlFilePanel = ref(safeLocalStorageGet("dbx-sql-file-panel-open") === "true");
+const sqlFilesDockOnLeft = ref(safeLocalStorageGet("dbx-sql-files-dock-side") === "left");
+const showLeftSqlFilesDock = ref(sqlFilesDockOnLeft.value && showSqlFilePanel.value);
+if (sqlFilesDockOnLeft.value) showSqlFilePanel.value = false;
+const sqlFilesDockOpen = computed(() => showSqlFilePanel.value || showLeftSqlFilesDock.value);
+const leftSqlFilesDockTarget = ref<HTMLDivElement | null>(null);
+const rightSqlFilesDockTarget = ref<HTMLDivElement | null>(null);
+const sqlFilesDockTarget = computed(() => (sqlFilesDockOnLeft.value ? leftSqlFilesDockTarget.value : rightSqlFilesDockTarget.value));
 const sqlFilesDockTab = ref<"files" | "bookmarks">(safeLocalStorageGet("dbx-sql-files-dock-tab") === "bookmarks" ? "bookmarks" : "files");
 watch(sqlFilesDockTab, (tab) => safeLocalStorageSet("dbx-sql-files-dock-tab", tab));
+function setSqlFilesDockOpen(open: boolean) {
+  if (!sqlFilesDockOnLeft.value) {
+    setRightSidebarPanelOpen("sqlFile", open);
+    return;
+  }
+  if (open) {
+    if (isSpecialPageActive.value) activateQuerySurface();
+    if (!sidebarOpen.value) setSidebarOpen(true);
+  }
+  showLeftSqlFilesDock.value = open;
+}
+function moveSqlFilesDock() {
+  sqlFilesDockOnLeft.value = !sqlFilesDockOnLeft.value;
+  safeLocalStorageSet("dbx-sql-files-dock-side", sqlFilesDockOnLeft.value ? "left" : "right");
+  setSqlFilesDockOpen(true);
+  if (sqlFilesDockOnLeft.value) closeRightSidebarPanel("sqlFile");
+  else showLeftSqlFilesDock.value = false;
+}
 function openBookmarksPanel() {
   sqlFilesDockTab.value = "bookmarks";
   isZenMode.value = false;
-  openRightSidebarPanel("sqlFile");
+  setSqlFilesDockOpen(true);
 }
 function toggleSqlFilesPanel() {
-  if (showSqlFilePanel.value && sqlFilesDockTab.value === "bookmarks") {
-    sqlFilesDockTab.value = "files";
-    return;
-  }
+  const visible = sqlFilesDockOpen.value && (!sqlFilesDockOnLeft.value || sidebarOpen.value);
+  const wasViewingBookmarks = sqlFilesDockTab.value === "bookmarks";
   sqlFilesDockTab.value = "files";
-  toggleRightSidebarPanel("sqlFile");
+  setSqlFilesDockOpen(!visible || wasViewingBookmarks);
 }
 watch(
-  showSqlFilePanel,
+  sqlFilesDockOpen,
   (open) => {
+    if (!isDetachedWindowContext) safeLocalStorageSet("dbx-sql-file-panel-open", String(open));
     if (!open) sqlFileLocateRequest.value = null;
   },
   { flush: "sync" },
@@ -607,10 +652,19 @@ const rightSidebarPanelRefs: Record<RightSidebarPanelId, typeof showAiPanel> = {
 const rightSidebarPanelStorageKeys: Partial<Record<RightSidebarPanelId, string>> = {
   ai: "dbx-ai-panel-open",
   sqlLibrary: "dbx-sql-library-open",
-  sqlFile: "dbx-sql-file-panel-open",
 };
 let lastOpenedRightSidebarPanel = RIGHT_SIDEBAR_PANEL_IDS.find((panelId) => rightSidebarPanelRefs[panelId].value);
-const sidebarOpen = ref(safeLocalStorageGet("dbx-sidebar-open") !== "false");
+const narrowWebViewport = isDesktop ? undefined : window.matchMedia?.("(width < 760px)");
+const narrowWebLayout = ref(narrowWebViewport?.matches ?? false);
+const wideSidebarOpen = ref(safeLocalStorageGet("dbx-sidebar-open") !== "false");
+const narrowSidebarOpen = ref(false);
+const sidebarOpen = computed(() => (narrowWebLayout.value ? narrowSidebarOpen.value : wideSidebarOpen.value));
+const showWebSidebarOverlay = computed(() => narrowWebLayout.value && narrowSidebarOpen.value && !isZenMode.value);
+
+function updateNarrowWebLayout(event: MediaQueryListEvent) {
+  narrowWebLayout.value = event.matches;
+  narrowSidebarOpen.value = false;
+}
 const aiPanelReady = ref(false);
 void loadUiTuning();
 const { sidebarWidth, aiPanelWidth, historyWidth, sqlLibraryWidth, sqlFilePanelWidth, tabBarWidth, tabBarCollapsed, startSidebarResize, startAiPanelResize, startHistoryResize, startSqlLibraryResize, startSqlFilePanelResize, startLeftTabBarResize, startRightTabBarResize, setTabBarCollapsed } =
@@ -1581,6 +1635,7 @@ async function openImmediateSync() {
 type MainContentSurface = "query" | "settings" | "driverStore" | "pluginCenter";
 
 function activateMainContentSurface(surface: MainContentSurface) {
+  if (showWebSidebarOverlay.value) setSidebarOpen(false);
   settingsStore.settingsPageActive = surface === "settings";
   driverStoreActive.value = surface === "driverStore";
   pluginCenterActive.value = surface === "pluginCenter";
@@ -2040,7 +2095,7 @@ const appUiFontFamilyStyle = computed<Record<string, string>>(() => {
   };
 });
 
-const appShellMinSizeStyle = computed(() => appShellMinSizeStyleForScale(appliedUiScale.value));
+const appShellMinSizeStyle = computed(() => (isDesktop ? appShellMinSizeStyleForScale(appliedUiScale.value) : undefined));
 
 function isGlobalUiZoomTarget(target: EventTarget | null): target is Element {
   if (!(target instanceof Element)) return false;
@@ -2388,8 +2443,19 @@ async function addToAi(nodesInput: TreeNode | TreeNode[]) {
       handle.openExternalContext({ target: binding, tableMentions });
     });
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, node.connectionId) }), 5000);
   }
+}
+
+/**
+ * A connection failure message that also states how the connection was routed,
+ * so a dead tunnel is distinguishable from one that never carried the traffic
+ * (#16101). Takes the id because that is what every call site already holds;
+ * an id with no saved connection behind it yields the plain backend message.
+ */
+function connectFailureMessage(error: unknown, connectionId?: string): string {
+  const config = connectionId ? connectionStore.getConfig(connectionId) : undefined;
+  return appendConnectionErrorHints(config, translateBackendError(t, error), t);
 }
 
 function openAiPanel() {
@@ -3192,7 +3258,8 @@ async function saveExternalSqlTabAs(tab: QueryTab): Promise<boolean> {
     const isMongo = databaseType === "mongodb";
     const filterExtension = currentFileName.includes(".") ? currentFileName.split(".").pop()?.toLowerCase() : isMongo ? "js" : undefined;
     const defaultName = currentFileName || defaultSavedQueryFileName(tab.title, databaseType);
-    const saved = await api.saveExternalSqlFile(defaultName, await formattedSqlForSave(tab), filterExtension, tab.externalSqlEncoding === "auto" ? "utf8" : tab.externalSqlEncoding);
+    const defaultDirectory = getSqlFileDefaultSaveDirectory(tab.connectionId);
+    const saved = await api.saveExternalSqlFile(defaultName, await formattedSqlForSave(tab), filterExtension, tab.externalSqlEncoding === "auto" ? "utf8" : tab.externalSqlEncoding, defaultDirectory);
     if (!saved) return false;
     queryStore.linkExternalSqlPath(tab.id, saved.path, sqlFileTitleFromPath(saved.path), saved.version, tab.externalSqlEncoding);
     rememberExternalSqlFileTarget(saved.path, { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema });
@@ -3548,7 +3615,7 @@ async function newQuery(options: NewQueryOptions = {}) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, target.connectionId),
         }),
         5000,
       );
@@ -3567,7 +3634,7 @@ async function newQuery(options: NewQueryOptions = {}) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, target.connectionId),
         }),
         5000,
       );
@@ -3625,7 +3692,7 @@ async function newQuery(options: NewQueryOptions = {}) {
   } catch (e: any) {
     toast(
       t("connection.connectFailed", {
-        message: translateBackendError(t, e),
+        message: connectFailureMessage(e, target.connectionId),
       }),
       5000,
     );
@@ -3649,7 +3716,7 @@ async function openConnectionQuery(connectionId: string) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, connectionId),
         }),
         5000,
       );
@@ -3662,7 +3729,7 @@ async function openConnectionQuery(connectionId: string) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, connectionId),
         }),
         5000,
       );
@@ -3676,7 +3743,7 @@ async function openConnectionQuery(connectionId: string) {
     } catch (e: any) {
       toast(
         t("connection.connectFailed", {
-          message: translateBackendError(t, e),
+          message: connectFailureMessage(e, connectionId),
         }),
         5000,
       );
@@ -3707,7 +3774,7 @@ async function openConnectionQuery(connectionId: string) {
   } catch (e: any) {
     toast(
       t("connection.connectFailed", {
-        message: translateBackendError(t, e),
+        message: connectFailureMessage(e, connectionId),
       }),
       5000,
     );
@@ -3717,6 +3784,7 @@ async function openConnectionQuery(connectionId: string) {
 async function openSavedSqlFromWelcome(fileId: string) {
   const file = await savedSqlStore.ensureFileContent(fileId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   const openedConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   if (openedConnectionId) connectionStore.activeConnectionId = openedConnectionId;
@@ -3770,7 +3838,24 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
   }
   const target = tableTargetFromActiveTab(table, context);
   if (!target) return;
-  const action = resolveTableClickAction(sqlObjectNavigationSourceKind(table), settingsStore.editorSettings.clickTableNavigationTarget);
+  const sourceKind = sqlObjectNavigationSourceKind(table);
+  const navigationTarget = settingsStore.editorSettings.clickTableNavigationTarget;
+  if (navigationTarget === "sidebar" && !sourceKind && !context && !isDetachedWindowContext && activeTab.value) {
+    isZenMode.value = false;
+    await locateTabInSidebar({
+      id: activeTab.value.id,
+      title: target.tableName,
+      connectionId: target.connectionId,
+      database: target.database,
+      catalog: target.catalog,
+      schema: target.schema,
+      mode: "data",
+      sql: "",
+      isExecuting: false,
+    });
+    return;
+  }
+  const action = resolveTableClickAction(sourceKind, navigationTarget === "sidebar" ? "data" : navigationTarget);
   if (action.kind === "dialog") {
     // Definition navigation for routines, sequences and synonyms; views only open their
     // definition while the navigation setting is "ddl". A view falls back to its data view
@@ -3780,14 +3865,14 @@ async function onClickTable(table: SqlObjectNavigationTarget, context?: SqlObjec
     showQueryEditorDdlDialog.value = true;
     return;
   }
-  if (settingsStore.editorSettings.clickTableNavigationTarget === "ddl") {
+  if (navigationTarget === "ddl") {
     queryStore.openTableStructure(target.connectionId, target.database, target.schema, target.tableName, "ddl", undefined, target.catalog);
     return;
   }
   try {
     await openObjectBrowserTableTarget(target);
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
   }
 }
 
@@ -3797,7 +3882,7 @@ async function onViewTableData(table: SqlObjectNavigationTarget) {
   try {
     await openObjectBrowserTableTarget(target);
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
   }
 }
 
@@ -3871,7 +3956,7 @@ function onOpenObjectSource(table: SqlObjectNavigationTarget, initialEditing: bo
     };
     showQueryEditorObjectSourceDialog.value = true;
   } catch (e: any) {
-    toast(t("connection.connectFailed", { message: translateBackendError(t, e) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(e, target.connectionId) }), 5000);
   }
 }
 
@@ -3924,7 +4009,7 @@ async function changeActiveConnection(tabId: string, connectionId: string) {
     if (!isCurrentTarget()) return;
     toast(
       t("connection.connectFailed", {
-        message: translateBackendError(t, e),
+        message: connectFailureMessage(e, connectionId),
       }),
       5000,
     );
@@ -3982,7 +4067,11 @@ function openDbxWebsite() {
 
 function setSidebarOpen(open: boolean) {
   sidebarRevealRef.value?.dismiss();
-  sidebarOpen.value = open;
+  if (narrowWebLayout.value) {
+    narrowSidebarOpen.value = open;
+    return;
+  }
+  wideSidebarOpen.value = open;
   safeLocalStorageSet("dbx-sidebar-open", open ? "true" : "false");
 }
 
@@ -3990,7 +4079,7 @@ function locateSqlFile(tab: QueryTab) {
   const path = queryTabExternalFilePath(tab);
   if (!path || isDetachedWindowContext) return;
   isZenMode.value = false;
-  openRightSidebarPanel("sqlFile");
+  setSqlFilesDockOpen(true);
   sqlFileLocateRequest.value = { id: ++sqlFileLocateRequestId, path };
   sqlFilesDockTab.value = "files";
 }
@@ -4373,6 +4462,7 @@ async function handleQuickOpenSelect(item: any) {
   if (item.type === "sql_library_file" && item.sqlFileId) {
     const file = await savedSqlStore.ensureFileContent(item.sqlFileId);
     if (!file) return;
+    await refreshSavedSqlEditorPositions();
     const tabId = queryStore.openSavedSql(file);
     connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
     void savedSqlStore.recordFileUsage(file.id);
@@ -4402,7 +4492,7 @@ async function handleQuickOpenSelect(item: any) {
     await connectionStore.ensureConnected(item.connectionId);
   } catch (error) {
     console.error("Failed to connect:", error);
-    toast(t("connection.connectFailed", { message: translateBackendError(t, error) }), 5000);
+    toast(t("connection.connectFailed", { message: connectFailureMessage(error, item.connectionId) }), 5000);
     return;
   }
 
@@ -5185,7 +5275,9 @@ async function handleKeydown(e: KeyboardEvent) {
     return;
   }
   if (switchTabIndex != null) {
-    if (activateTabByIndex(switchTabIndex)) {
+    const tabIds = contentAreaRef.value?.tabIdsInDisplayOrder() ?? queryStore.groups.flatMap((group) => group.tabIds);
+    const tabId = tabIds[switchTabIndex];
+    if (tabId && activateQueryTab(tabId)) {
       e.preventDefault();
       e.stopPropagation();
     }
@@ -5506,31 +5598,15 @@ function restoreActiveConnectionContext() {
 function handleContextMenu(e: MouseEvent) {
   const target = e.target as HTMLElement;
 
-  // Check if target is a standard editable input element
-  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+  if (allowsNativeContextMenu(target)) {
     if (import.meta.env.DEV) {
-      console.debug("[contextmenu] Allowing for input/textarea:", target);
+      console.debug("[contextmenu] Allowing native menu for:", target);
     }
     return;
   }
 
-  // Check if target or any parent has contenteditable attribute
-  if (target.isContentEditable || target.closest("[contenteditable]")) {
-    if (import.meta.env.DEV) {
-      console.debug("[contextmenu] Allowing for contenteditable:", target);
-    }
-    return;
-  }
-
-  // Check if target is within a custom context menu container or collection item
-  if (target.closest("[data-reka-collection-item], [data-radix-vue-collection-item], [data-context-menu]")) {
-    if (import.meta.env.DEV) {
-      console.debug("[contextmenu] Allowing for custom context menu container:", target);
-    }
-    return;
-  }
-
-  // Prevent default context menu for all other elements
+  // Suppress the WebView's native menu everywhere else: its Reload entry
+  // reloads the whole client and drops workspace state (#15930).
   if (import.meta.env.DEV) {
     console.debug("[contextmenu] Preventing default for:", target);
   }
@@ -5624,6 +5700,7 @@ let unregisterCopyActiveResultShortcut: (() => void) | undefined;
 onMounted(async () => {
   clearStartupPreloadRetry();
   markStartupPhase("app-mounted");
+  narrowWebViewport?.addEventListener("change", updateNarrowWebLayout);
   window.addEventListener("keydown", handleNativeSelectAll, true);
   console.log("[STARTUP] onMounted begin");
   const mountStart = performance.now();
@@ -5742,6 +5819,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  narrowWebViewport?.removeEventListener("change", updateNarrowWebLayout);
   disposeUpdater();
   updatePreparation?.dispose();
   connectionLivenessUnlisten?.();
@@ -5800,8 +5878,8 @@ onUnmounted(() => {
       <div
         data-app-shell
         :inert="isQuitPrepared"
-        class="h-screen w-screen max-w-full flex flex-col bg-background text-foreground overflow-hidden"
-        :class="{ 'dbx-desktop-window-frame': drawDesktopWindowFrame, 'pointer-events-none': isQuitPrepared }"
+        class="w-screen max-w-full flex flex-col bg-background text-foreground overflow-hidden"
+        :class="[isDesktop ? 'h-screen' : 'h-dvh', { 'dbx-desktop-window-frame': drawDesktopWindowFrame, 'pointer-events-none': isQuitPrepared }]"
         :style="[appUiFontFamilyStyle, appShellMinSizeStyle]"
       >
         <AppToolbar
@@ -5818,7 +5896,7 @@ onUnmounted(() => {
           :has-closed-tabs="queryStore.canReopenClosedTab"
           :show-sql-library="showSqlLibraryPanel"
           :sql-library-save-feedback-id="sqlLibrarySaveFeedbackId"
-          :show-sql-file-panel="showSqlFilePanel"
+          :show-sql-file-panel="sqlFilesDockOpen"
           :show-driver-store="showDriverStore"
           :show-plugin-center="showPluginCenter"
           :show-settings-page="showSettingsPage"
@@ -5866,26 +5944,43 @@ onUnmounted(() => {
 
         <div class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
-          <SidebarReveal v-if="!isDetachedWindowContext" ref="sidebarRevealRef" :pinned="sidebarOpen" :hover-enabled="settingsStore.editorSettings.sidebarHoverEnabled" :hover-delay="settingsStore.editorSettings.sidebarHoverDelay" :enabled="!isZenMode" :classic-layout="isClassicLayout">
-            <AppSidebar
-              ref="appSidebarRef"
-              :sidebar-width="sidebarWidth"
-              :classic-layout="isClassicLayout"
-              @import="dialogs.onImportClick"
-              @export="dialogs.onExportClick"
-              @start-resize="startSidebarResize"
-              @collapse="setSidebarOpen(false)"
-              @open-settings="(initialTab) => openSettings(initialTab ?? 'appearance')"
-              @open-connection-settings="(connectionId) => openConnectionSettings(connectionId, 'advanced')"
-              @add-to-ai="addToAi"
-              @open-dependency-object="onOpenDependencyObject"
-              @mousedown="rememberSidebarSearchSurface"
-              @focusin="rememberSidebarSearchSurface"
-            />
+          <button v-if="showWebSidebarOverlay" type="button" class="absolute inset-0 z-20 bg-black/30" :aria-label="t('sidebar.collapse')" @click="setSidebarOpen(false)" />
+          <SidebarReveal
+            v-if="!isDetachedWindowContext"
+            ref="sidebarRevealRef"
+            :pinned="sidebarOpen"
+            :overlay-pinned="narrowWebLayout"
+            :hover-enabled="!narrowWebLayout && settingsStore.editorSettings.sidebarHoverEnabled"
+            :hover-delay="settingsStore.editorSettings.sidebarHoverDelay"
+            :enabled="!isZenMode"
+            :classic-layout="isClassicLayout"
+          >
+            <div class="flex h-full min-h-0 flex-col">
+              <AppSidebar
+                ref="appSidebarRef"
+                class="min-h-0 flex-1"
+                :sidebar-width="sidebarWidth"
+                :style="narrowWebLayout ? { maxWidth: 'calc(100vw - 2rem)' } : undefined"
+                :resize-enabled="!narrowWebLayout"
+                :classic-layout="isClassicLayout"
+                @import="dialogs.onImportClick"
+                @export="dialogs.onExportClick"
+                @start-resize="startSidebarResize"
+                @collapse="setSidebarOpen(false)"
+                @open-settings="(initialTab) => openSettings(initialTab ?? 'appearance')"
+                @open-connection-settings="(connectionId) => openConnectionSettings(connectionId, 'advanced')"
+                @add-to-ai="addToAi"
+                @open-dependency-object="onOpenDependencyObject"
+                @mousedown="rememberSidebarSearchSurface"
+                @focusin="rememberSidebarSearchSurface"
+              />
+              <div v-show="showLeftSqlFilesDock && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized" ref="leftSqlFilesDockTarget" class="h-2/5 min-h-0 shrink-0 overflow-hidden border-t bg-background" />
+            </div>
           </SidebarReveal>
 
           <div
             data-editor-content
+            :inert="showWebSidebarOverlay"
             v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode"
             :class="isDetachedWindowContext ? 'flex-1 min-w-0 overflow-hidden bg-background' : isClassicLayout ? 'flex-1 min-w-0 overflow-hidden' : 'flex-1 min-w-0 overflow-hidden dbx-panel bg-background'"
             @mousedown="rememberEditorContentSurface"
@@ -6072,7 +6167,7 @@ onUnmounted(() => {
                     @editor-viewport-change="(tabId: string, viewport: { scrollTop: number; scrollLeft: number }) => queryStore.updateEditorViewport(tabId, viewport)"
                     @editor-selection-state-change="(tabId: string, selection: { anchor: number; head: number }) => queryStore.updateEditorSelection(tabId, selection)"
                     @editor-state-flushed="(tabId: string) => void queryStore.flushEditorState(tabId)"
-                    @format-error="toast(t('toolbar.formatSqlFailed'))"
+                    @format-error="handleSqlFormatError"
                     @save-sql="(tabId: string) => void openSaveSqlDialog(tabId)"
                     @reload="(tabId: string, sql: any, searchText: any, whereInput: any, orderBy: any, limit: any, offset: any, intent: any) => onReloadData(tabId, sql, searchText, whereInput, orderBy, limit, offset, intent)"
                     @paginate="(tabId: string, offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => onPaginate(tabId, offset, limit, whereInput, orderBy, appendResult)"
@@ -6115,6 +6210,14 @@ onUnmounted(() => {
                       (tabId: string, commentChanged: boolean, createdTableName?: string) => {
                         const tab = queryStore.tabs.find((candidate) => candidate.id === tabId);
                         if (!tab) return;
+                        const databaseType = effectiveDatabaseTypeForConnection(connectionStore.getConfig(tab.connectionId));
+                        if (createdTableName && (databaseType === 'starrocks' || databaseType === 'spark')) {
+                          const target = { connectionId: tab.connectionId, database: tab.database, schema: tab.schema, catalog: tab.catalog, tableName: createdTableName };
+                          connectionStore.invalidateCompletionTableCache(target.connectionId, target.database, target.tableName, target.schema, target.catalog);
+                          void openTableTarget(target, { onOpened: () => queryStore.closeTab(tabId, { skipHistory: true }) });
+                          void connectionStore.refreshObjectListTreeNode(target.connectionId, target.database, target.schema || undefined).catch((error) => toast(String(error), 5000));
+                          return;
+                        }
                         if (createdTableName) {
                           tab.structureTableName = createdTableName;
                           tab.title = t('structureEditor.editTabTitle', { tableName: createdTableName });
@@ -6254,16 +6357,17 @@ onUnmounted(() => {
           </div>
 
           <div
-            v-if="!isDetachedWindowContext && showSqlFilePanel"
-            v-show="!isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
+            v-if="!isDetachedWindowContext"
+            v-show="showSqlFilePanel && !isSpecialPageActive && !isAiPanelMaximized && !isHistoryPanelMaximized && !isZenMode"
             :class="isClassicLayout ? 'h-full shrink-0 relative z-30 isolate bg-background' : 'h-full shrink-0 relative z-30 isolate dbx-panel bg-background'"
             :style="{ width: sqlFilePanelWidth + 'px' }"
           >
-            <div class="h-full min-h-0 overflow-hidden rounded-[inherit]">
-              <SqlFilesBookmarksDock v-model="sqlFilesDockTab" :locate-request="sqlFileLocateRequest" @locate-handled="finishSqlFileLocate" @close="closeRightSidebarPanel('sqlFile')" />
-            </div>
+            <div ref="rightSqlFilesDockTarget" class="h-full min-h-0 overflow-hidden rounded-[inherit]" />
             <div class="panel-resize-handle panel-resize-handle--left" @pointerdown="startSqlFilePanelResize" />
           </div>
+          <Teleport v-if="sqlFilesDockOpen && sqlFilesDockTarget" :to="sqlFilesDockTarget">
+            <SqlFilesBookmarksDock v-model="sqlFilesDockTab" :locate-request="sqlFileLocateRequest" :left="sqlFilesDockOnLeft" @locate-handled="finishSqlFileLocate" @move="moveSqlFilesDock" @close="setSqlFilesDockOpen(false)" />
+          </Teleport>
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('right-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
         </div>
 

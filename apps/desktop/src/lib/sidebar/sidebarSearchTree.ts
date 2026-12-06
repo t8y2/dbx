@@ -11,7 +11,7 @@ const preserveMatchedSubtreeTypes = new Set(["connection", "database", "schema",
 // groups whose children ARE real objects, so their children stay searchable
 // and the group only survives through a child hit. saved-sql-root is exempt:
 // its saved queries are real searchable files rather than a shortcut.
-const hiddenSearchNodeTypes = new Set<TreeNodeType>(["user-admin", "xugu-user-admin", "dameng-users", "dameng-roles", "dameng-job-admin", "database-job-admin", "group-tablespaces", "oracle-db-links"]);
+export const hiddenSearchNodeTypes = new Set<TreeNodeType>(["user-admin", "xugu-user-admin", "dameng-users", "dameng-roles", "dameng-job-admin", "database-job-admin", "group-tablespaces", "oracle-db-links"]);
 
 function bestMatch(matchLabel: SidebarLabelMatcher, label: string, comment?: string | null, aliases?: readonly string[]) {
   let best = matchLabel(label);
@@ -83,7 +83,7 @@ export function reuseLiveSidebarTreeNodes(indexedNodes: TreeNode[], liveNodes: r
 }
 
 export const localTableSearchParentTypes = new Set<TreeNodeType>(["database", "schema", "linked-server-schema", "group-tables", "group-views", "group-materialized-views"]);
-const localTableSearchChildTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
+export const localTableSearchChildTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
 
 interface LocalTableSearchOptions {
   enabled: boolean;
@@ -95,7 +95,7 @@ interface LocalTableSearchOptions {
  * Splits a `schema.table` local-search query into its qualifier and object name.
  * Null for an unqualified query (or an empty side), so plain matching is untouched.
  */
-function splitQualifiedLocalTableQuery(query: string): { qualifier: string; name: string } | null {
+export function splitQualifiedLocalTableQuery(query: string): { qualifier: string; name: string } | null {
   const dot = query.lastIndexOf(".");
   if (dot <= 0 || dot === query.length - 1) return null;
   const qualifier = query.slice(0, dot).trim();

@@ -30,7 +30,7 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 		return fmt.Sprintf("%s.OWNER = :%d", alias, len(args))
 	}
 	typeColumn := "OBJECT_TYPE"
-	selectList := "OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS"
+	selectList := "OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT"
 	orderSQL := oracleListObjectsOrderSQL
 	parentColumns := ", CAST(NULL AS VARCHAR2(128)) AS PARENT_SCHEMA, CAST(NULL AS VARCHAR2(128)) AS PARENT_NAME"
 	if tablesOnly {
@@ -39,15 +39,24 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 		orderSQL = oracleListTablesOrderSQL
 		parentColumns = ""
 	}
-	// Object lists carry oracle validity (ALL_OBJECTS.STATUS) as a sixth column;
-	// tables/synonyms/indexes have no status and project NULL so no badge renders.
-	// listTables (tablesOnly) keeps its three-column shape untouched.
+	// Object lists carry oracle validity (ALL_OBJECTS.STATUS) and timestamps
+	// (CREATED / LAST_DDL_TIME); tables and synonyms stay on their specialized
+	// dictionaries and project NULL timestamps until enrichObjectTimestamps fills
+	// only the returned page. listTables (tablesOnly) keeps its three-column shape.
 	statusProjection := func(expr string) string {
 		if tablesOnly {
 			return ""
 		}
 		return ", " + expr + " AS OBJECT_STATUS"
 	}
+	timestampProjection := func(createdExpr, updatedExpr string) string {
+		if tablesOnly {
+			return ""
+		}
+		return ", " + createdExpr + " AS CREATED_AT, " + updatedExpr + " AS UPDATED_AT"
+	}
+	objectTimestamps := timestampProjection("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS')", "TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS')")
+	nullTimestamps := timestampProjection("CAST(NULL AS VARCHAR2(19))", "CAST(NULL AS VARCHAR2(19))")
 	projection := func(name, kind string) string {
 		comments := "CAST(NULL AS VARCHAR2(4000))"
 		if kind == "TABLE" || kind == "VIEW" || kind == "MATERIALIZED_VIEW" {
@@ -73,7 +82,7 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 		if sessionUser {
 			mvOwner = ""
 		}
-		branches = append(branches, projection("t.TABLE_NAME", "TABLE")+statusProjection("CAST(NULL AS VARCHAR2(8))")+
+		branches = append(branches, projection("t.TABLE_NAME", "TABLE")+statusProjection("CAST(NULL AS VARCHAR2(8))")+nullTimestamps+
 			" FROM "+prefix+"TABLES t"+commentJoin("t", "t.TABLE_NAME", "TABLE")+" WHERE "+ownerPredicate("t", schema)+" AND t.NESTED = 'NO'"+
 			" AND NOT EXISTS (SELECT 1 FROM "+prefix+"MVIEWS mv WHERE "+mvOwner+"mv.MVIEW_NAME = t.TABLE_NAME)")
 	}
@@ -84,7 +93,7 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 		} else {
 			// ALL_OBJECTS is the canonical dictionary for view status (same source
 			// the broad object list and DBeaver use); ALL_VIEWS has no STATUS.
-			branches = append(branches, projection("o.OBJECT_NAME", "VIEW")+statusProjection("o.STATUS")+
+			branches = append(branches, projection("o.OBJECT_NAME", "VIEW")+statusProjection("o.STATUS")+objectTimestamps+
 				" FROM "+prefix+"OBJECTS o"+commentJoin("o", "o.OBJECT_NAME", "VIEW")+" WHERE "+ownerPredicate("o", schema)+" AND o.OBJECT_TYPE = 'VIEW'")
 		}
 	}
@@ -93,7 +102,7 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 			branches = append(branches, projection("mv.MVIEW_NAME", "MATERIALIZED_VIEW")+
 				" FROM "+prefix+"MVIEWS mv"+commentJoin("mv", "mv.MVIEW_NAME", "MATERIALIZED_VIEW")+" WHERE "+ownerPredicate("mv", schema))
 		} else {
-			branches = append(branches, projection("o.OBJECT_NAME", "MATERIALIZED_VIEW")+statusProjection("o.STATUS")+
+			branches = append(branches, projection("o.OBJECT_NAME", "MATERIALIZED_VIEW")+statusProjection("o.STATUS")+objectTimestamps+
 				" FROM "+prefix+"OBJECTS o"+commentJoin("o", "o.OBJECT_NAME", "MATERIALIZED_VIEW")+" WHERE "+ownerPredicate("o", schema)+" AND o.OBJECT_TYPE = 'MATERIALIZED VIEW'")
 		}
 	}
@@ -110,7 +119,7 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 				return
 			}
 			branches = append(branches, "SELECT o.OBJECT_NAME, REPLACE(o.OBJECT_TYPE, ' ', '_') AS OBJECT_TYPE, "+
-				"CAST(NULL AS VARCHAR2(4000)) AS COMMENTS"+parentColumns+statusProjection("o.STATUS")+
+				"CAST(NULL AS VARCHAR2(4000)) AS COMMENTS"+parentColumns+statusProjection("o.STATUS")+objectTimestamps+
 				" FROM "+prefix+"OBJECTS o WHERE "+ownerPredicate("o", owner)+
 				" AND o.OBJECT_TYPE IN ("+strings.Join(objectTypes, ",")+")")
 		}
@@ -127,12 +136,12 @@ func oracleRequestedMetadataListQuery(schema, typeOwner string, constraints meta
 			}
 			branches = append(branches, "SELECT i.INDEX_NAME AS OBJECT_NAME, 'INDEX' AS OBJECT_TYPE, "+
 				"CAST(NULL AS VARCHAR2(4000)) AS COMMENTS, i.TABLE_OWNER AS PARENT_SCHEMA, i.TABLE_NAME AS PARENT_NAME"+
-				statusProjection("o.STATUS")+
+				statusProjection("o.STATUS")+objectTimestamps+
 				" FROM "+prefix+"INDEXES i LEFT JOIN "+prefix+"OBJECTS o ON "+indexJoin+" AND o.OBJECT_TYPE = 'INDEX'"+
 				" WHERE "+ownerPredicate("i", schema))
 		}
 		if requested["SYNONYM"] {
-			branches = append(branches, projection("s.SYNONYM_NAME", "SYNONYM")+statusProjection("CAST(NULL AS VARCHAR2(8))")+
+			branches = append(branches, projection("s.SYNONYM_NAME", "SYNONYM")+statusProjection("CAST(NULL AS VARCHAR2(8))")+nullTimestamps+
 				" FROM "+prefix+"SYNONYMS s WHERE "+ownerPredicate("s", schema))
 		}
 	}

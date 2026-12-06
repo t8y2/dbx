@@ -20,6 +20,8 @@ vi.mock("@/lib/backend/api", () => ({
   listSchemas: (...args: unknown[]) => mocks.listSchemas(...args),
   listObjectStatistics: (...args: unknown[]) => mocks.listObjectStatistics(...args),
   executeQuery: (...args: unknown[]) => mocks.executeQuery(...args),
+  getTableComment: vi.fn().mockResolvedValue(null),
+  getTableDisplayDdl: vi.fn().mockResolvedValue(""),
 }));
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
@@ -908,9 +910,9 @@ describe("ObjectBrowser common columns and timestamps (#14944)", () => {
     expect(JSON.parse(localStorage.getItem(storageKey)!)).toEqual({ totalBytes: false });
   });
 
-  it.each(["postgres", "mysql", "dameng"] as const)("merges statistics timestamps into the %s list and cached rows", async (databaseType) => {
+  it.each(["postgres", "mysql", "dameng", "oracle"] as const)("merges statistics timestamps into the %s list and cached rows", async (databaseType) => {
     connection.db_type = databaseType;
-    const target = databaseType === "mysql" ? mysqlScope : { ...scope, ...(databaseType === "dameng" ? { exactIdentity: true, oracleTriggerContract: 1 as const } : {}) };
+    const target = databaseType === "mysql" ? mysqlScope : { ...scope, ...(databaseType === "dameng" || databaseType === "oracle" ? { exactIdentity: true, oracleTriggerContract: 1 as const } : {}) };
     mocks.listObjects.mockResolvedValue([{ name: "orders", object_type: "TABLE", schema: target.schema, comment: "Order history" }]);
     mocks.listObjectStatistics.mockResolvedValue([{ name: "orders", schema: target.schema, created_at: createdAt, updated_at: updatedAt }]);
     const host = await mountBrowser(ref("public"), ref("pgdemo"), "all");
@@ -955,5 +957,30 @@ describe("ObjectBrowser common columns and timestamps (#14944)", () => {
     await vi.waitFor(() => expect(restored.textContent).toContain("Order history"));
     expect(mocks.listObjectStatistics).toHaveBeenCalledTimes(1);
     expect(mocks.listObjects).not.toHaveBeenCalled();
+  });
+
+  it("falls back to row timestamps in the table overview panel when statistics return blank values", async () => {
+    connection.db_type = "oracle";
+    mocks.listObjects.mockResolvedValue([{ name: "orders", object_type: "TABLE", schema: "public", created_at: createdAt, updated_at: updatedAt }]);
+    mocks.listObjectStatistics.mockResolvedValue([{ name: "orders", schema: "public", created_at: "   ", updated_at: "" }]);
+    const host = await mountBrowser(ref("public"), ref("pgdemo"), "all");
+    await vi.waitFor(() => expect(host.textContent).toContain("orders"));
+
+    const row = host.querySelector<HTMLElement>('[data-object-row="orders"]') ?? Array.from(host.querySelectorAll<HTMLElement>("div")).find((el) => el.textContent?.trim() === "orders");
+    expect(row).toBeDefined();
+    row!.click();
+    let overviewTab: HTMLButtonElement | undefined;
+    await vi.waitFor(() => {
+      overviewTab = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find((button) => button.textContent?.trim() === "grid.tableInfoOverview");
+      expect(overviewTab).toBeDefined();
+    });
+    overviewTab!.click();
+
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain("grid.tableInfoCreatedAt");
+      expect(host.textContent).toContain("grid.tableInfoUpdatedAt");
+      expect(host.textContent).toContain(createdAt);
+      expect(host.textContent).toContain(updatedAt);
+    });
   });
 });

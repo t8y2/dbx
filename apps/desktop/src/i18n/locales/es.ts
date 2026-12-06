@@ -7896,6 +7896,15 @@ export default withEnglishFallback({
     downloadValueSuccess: "Valor de Redis descargado",
     downloadValueJson: "Descargar como JSON",
     downloadValueNotJson: "El valor no contiene un objeto o array JSON válido",
+    export: {
+      button: "Descargar esta clave",
+      title: "Descargar clave",
+      apply: "Descargar",
+      format: "Formato",
+      formatJson: "JSON (estructurado)",
+      formatCsv: "CSV (tabla plana)",
+      success: "Guardado",
+    },
   },
   mongo: {
     documents: "{count} documentos",

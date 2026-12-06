@@ -7925,6 +7925,8 @@ export default withEnglishFallback({
     fontSize: "Yazı Tipi Boyutu",
     sqlLineHeight: "Satır Yüksekliği",
     toolbarTitle: "Araç çubuğu",
+    toolbarShowPrimaryLabels: "Sol araç çubuğu etiketlerini göster",
+    toolbarShowPrimaryLabelsDescription: "Ana düğmelerde, Diğer menüsünde ve bağlantı kenar çubuğundaki İçe / Dışa Aktar düğmesinde metin gösterir. Yalnızca simgeleri görmek için kapatın.",
     toolbarHiddenHint: 'Gizlenen veya taşan bazı düğmeler "Daha fazla" menüsünde görünür.',
     webLogoPosition: "Web Logo Konumu",
     webLogoPositionDescription: "Web araç çubuğundaki DBX logosunun konumunu değiştirin veya sol tarafta yer açmak için gizleyin.",

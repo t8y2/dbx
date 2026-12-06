@@ -11485,6 +11485,8 @@ export default withEnglishFallback({
     fontSize: "ขนาดฟอนต์",
     sqlLineHeight: "ความสูงของบรรทัด",
     toolbarTitle: "Toolbar",
+    toolbarShowPrimaryLabels: "แสดงข้อความบนแถบเครื่องมือด้านซ้าย",
+    toolbarShowPrimaryLabelsDescription: "แสดงข้อความของปุ่มหลัก เมนูเพิ่มเติม และปุ่มนำเข้า / ส่งออกในแถบการเชื่อมต่อ เมื่อปิดจะแสดงเฉพาะไอคอน",
     toolbarHiddenHint: 'ปุ่มที่ซ่อนหรือล้นจะแสดงในเมนู "เพิ่มเติม"',
     webLogoPosition: "ตำแหน่งโลโก้เว็บ",
     webLogoPositionDescription: "เปลี่ยนตำแหน่งโลโก้ DBX ใน Toolbar เว็บ หรือซ่อนเพื่อเพิ่มพื้นที่ด้านซ้าย",

@@ -9653,6 +9653,8 @@ export default withEnglishFallback({
     fontSize: "글꼴 크기",
     sqlLineHeight: "줄 높이",
     toolbarTitle: "도구 모음",
+    toolbarShowPrimaryLabels: "왼쪽 도구 모음의 텍스트 표시",
+    toolbarShowPrimaryLabelsDescription: "주요 버튼, 더 보기 및 연결 사이드바의 가져오기 / 내보내기 버튼에 텍스트를 표시합니다. 끄면 아이콘만 표시합니다.",
     toolbarHiddenHint: '숨겨지거나 넘친 일부 버튼은 "더보기" 드롭다운에 나타납니다.',
     webLogoPosition: "웹 로고 위치",
     webLogoPositionDescription: "상단 툴바에서 DBX 로고의 표시 위치를 변경하거나 숨겨서 왼쪽 작업 영역을 확보합니다.",

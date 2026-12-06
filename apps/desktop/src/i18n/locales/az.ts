@@ -8038,6 +8038,8 @@ export default withEnglishFallback({
     fontSize: "Şrift ölçüsü",
     sqlLineHeight: "Sətir hündürlüyü",
     toolbarTitle: "Alətlər paneli",
+    toolbarShowPrimaryLabels: "Sol alətlər panelində mətn göstər",
+    toolbarShowPrimaryLabelsDescription: "Əsas düymələrin, «Daha çox» menyusunun və bağlantı yan panelindəki «İdxal / ixrac» düyməsinin mətnini göstərir. Söndürüldükdə yalnız nişanlar görünür.",
     toolbarHiddenHint: 'Bəzi gizli və ya yer çatmadığı üçün göstərilməyən düymələr "Daha çox" açılan menyusunda görünür.',
     webLogoPosition: "Veb Loqo Mövqeyi",
     webLogoPositionDescription: "Veb alətlər panelində DBX loqosunun mövqeyini dəyişdirin və ya sol tərəfdə yer açmaq üçün gizlədin.",

@@ -9914,6 +9914,8 @@ export default withEnglishFallback({
     fontSize: "フォントサイズ",
     sqlLineHeight: "行の高さ",
     toolbarTitle: "ツールバー",
+    toolbarShowPrimaryLabels: "左側ツールバーのラベルを表示",
+    toolbarShowPrimaryLabelsDescription: "左側の主なボタン、「その他」、接続サイドバーの「インポート / エクスポート」に文字を表示します。オフにするとアイコンのみ表示します。",
     toolbarHiddenHint: "非表示または幅が足りない一部のボタンは、「もっと見る」ドロップダウン内に表示されます。",
     webLogoPosition: "Web版ロゴの位置",
     webLogoPositionDescription: "上部ツールバーのDBXロゴの表示位置を変更するか、非表示にして左側の操作領域を広くします。",

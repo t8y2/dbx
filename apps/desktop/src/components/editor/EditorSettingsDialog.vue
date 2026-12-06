@@ -10033,6 +10033,16 @@ onUnmounted(() => {
                       </HelpTooltip>
                     </div>
                     <div class="settings-row-group">
+                      <SettingsRow
+                        data-settings-search-id="appearance-toolbar-primary-labels"
+                        :class="settingsSearchTargetClass('appearance-toolbar-primary-labels')"
+                        :label="t('settings.toolbarShowPrimaryLabels')"
+                        :description="t('settings.toolbarShowPrimaryLabelsDescription')"
+                        control-id="toolbar-primary-labels"
+                      >
+                        <span id="toolbar-primary-labels-description" class="sr-only">{{ t("settings.toolbarShowPrimaryLabelsDescription") }}</span>
+                        <Switch id="toolbar-primary-labels" v-model="editToolbarItems.showPrimaryLabels" aria-describedby="toolbar-primary-labels-description" />
+                      </SettingsRow>
                       <SettingsRow v-if="isWeb" data-settings-search-id="appearance-web-logo-position" :class="settingsSearchTargetClass('appearance-web-logo-position')" :label="t('settings.webLogoPosition')" :description="t('settings.webLogoPositionDescription')" control-id="web-logo-position">
                         <Select :model-value="editWebLogoPosition" @update:model-value="editWebLogoPosition = $event as WebLogoPosition">
                           <SelectTrigger id="web-logo-position" class="h-8">

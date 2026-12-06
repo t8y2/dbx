@@ -9210,6 +9210,8 @@ export default withEnglishFallback({
     fontSize: "Rozmiar czcionki",
     sqlLineHeight: "Wysokość wiersza",
     toolbarTitle: "Pasek narzędzi",
+    toolbarShowPrimaryLabels: "Pokaż etykiety na lewym pasku narzędzi",
+    toolbarShowPrimaryLabelsDescription: "Pokazuje tekst głównych przycisków, menu Więcej i przycisku Import / eksport w panelu połączeń. Wyłącz tę opcję, aby wyświetlać tylko ikony.",
     toolbarHiddenHint: "Niektóre ukryte lub niemieszczące się przyciski pojawiają się w menu rozwijanym „Więcej”.",
     webLogoPosition: "Pozycja logo w wersji Web",
     webLogoPositionDescription: "Zmień miejsce wyświetlania logo DBX na pasku narzędzi w przeglądarce lub ukryj je, aby zwolnić miejsce po lewej stronie.",

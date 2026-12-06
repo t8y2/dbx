@@ -135,13 +135,30 @@ describe("createSidebarSearchHighlightResolver", () => {
     const dbNode: TreeNode = { id: "db", label: "user_db", type: "database" };
     const groupNode: TreeNode = { id: "g", label: "tree.tables", type: "group-tables" };
     const utilityNode: TreeNode = { id: "u", label: "user_admin", type: "user-admin" };
+    const savedSqlRoot: TreeNode = { id: "q", label: "savedSql.queries", type: "saved-sql-root" };
+    const linkedServerRoot: TreeNode = { id: "ls", label: "tree.linkedServers", type: "linked-server-root" };
     const tableNode: TreeNode = { id: "t", label: "sys_user", type: "table", comment: "用户表" };
 
     expect(resolver(dbNode)).toBeNull();
     expect(resolver(groupNode)).toBeNull();
     expect(resolver(utilityNode)).toBeNull();
+    expect(resolver(savedSqlRoot)).toBeNull();
+    expect(resolver(linkedServerRoot)).toBeNull();
     expect(resolver(tableNode)?.matchLabel("sys_user")).toEqual([[4, 8]]);
     expect(resolver(tableNode)?.matchComment).not.toBeNull();
+
+    const unconstrained = createSidebarSearchHighlightResolver({
+      globalQuery: "queries",
+      regexMode: false,
+      matchMode: "fuzzy",
+      qualifiedGlobalSearch: null,
+      scopedTableQueries: null,
+      scopedIndexQueries: null,
+    })!;
+    const savedSqlFile: TreeNode = { id: "qf", label: "user_queries.sql", type: "saved-sql-file" };
+    expect(unconstrained(savedSqlRoot)).toBeNull();
+    expect(unconstrained(linkedServerRoot)).toBeNull();
+    expect(unconstrained(savedSqlFile)?.matchLabel("user_queries.sql")).toEqual([[5, 12]]);
   });
 
   it("disables comment and secondary highlighting in exact non-regex mode", () => {
@@ -257,5 +274,74 @@ describe("createSidebarSearchHighlightResolver", () => {
     // ES index highlights both global ("app") and scoped ("logs")
     expect(highlightedTexts("logs_2026", resolver(esIndex)!.matchLabel("logs_2026"))).toEqual(["logs"]);
     expect(highlightedTexts("app_logs", resolver(esIndex)!.matchSecondary!("app_logs"))).toEqual(["app", "logs"]);
+  });
+
+  it("memoizes node matchers per resolver instance so TreeItem caches can hit", () => {
+    const resolver = createSidebarSearchHighlightResolver({
+      globalQuery: "user",
+      regexMode: false,
+      matchMode: "fuzzy",
+      qualifiedGlobalSearch: null,
+      scopedTableQueries: null,
+      scopedIndexQueries: null,
+    })!;
+    const tableNode: TreeNode = { id: "t1", label: "sys_user", type: "table" };
+
+    const first = resolver(tableNode);
+    const second = resolver(tableNode);
+    expect(first).not.toBeNull();
+    expect(second).toBe(first);
+  });
+
+  it("resolves Doris three-part catalog.database.table queries and MongoDB database nodes", () => {
+    const dorisQuery = splitQualifiedTableQuery("hive.sales.orders");
+    const dorisResolver = createSidebarSearchHighlightResolver({
+      globalQuery: "hive.sales.orders",
+      regexMode: false,
+      matchMode: "fuzzy",
+      qualifiedGlobalSearch: dorisQuery,
+      scopedTableQueries: null,
+      scopedIndexQueries: null,
+    })!;
+
+    const hiveCatalog: TreeNode = { id: "c:hive", label: "hive", type: "doris-catalog", catalog: "hive" };
+    const matchingSalesDb: TreeNode = {
+      id: "c:hive:sales",
+      label: "sales",
+      type: "database",
+      catalog: "hive",
+      database: "sales",
+      children: [{ id: "c:hive:sales:orders", label: "orders", type: "table", catalog: "hive", database: "sales" }],
+    };
+    const otherCatalogSalesDb: TreeNode = {
+      id: "c:other:sales",
+      label: "sales",
+      type: "database",
+      catalog: "other",
+      database: "sales",
+      children: [{ id: "c:other:sales:orders", label: "orders", type: "table", catalog: "other", database: "sales" }],
+    };
+    const matchingTable: TreeNode = matchingSalesDb.children![0]!;
+
+    expect(dorisResolver(hiveCatalog)?.matchLabel("hive")).toEqual([[0, 4]]);
+    expect(dorisResolver(matchingSalesDb)?.matchLabel("sales")).toEqual([[0, 5]]);
+    expect(dorisResolver(otherCatalogSalesDb)).toBeNull();
+    expect(dorisResolver(matchingTable)?.matchLabel("orders")).toEqual([[0, 6]]);
+
+    const mongoQuery = splitQualifiedTableQuery("shop.users");
+    const mongoResolver = createSidebarSearchHighlightResolver({
+      globalQuery: "shop.users",
+      regexMode: false,
+      matchMode: "fuzzy",
+      qualifiedGlobalSearch: mongoQuery,
+      scopedTableQueries: null,
+      scopedIndexQueries: null,
+    })!;
+    const mongoDb: TreeNode = { id: "m:shop", label: "shop", type: "mongo-db", database: "shop" };
+    const mongoCollection: TreeNode = { id: "m:shop:users", label: "users", type: "mongo-collection", database: "shop" };
+
+    expect(mongoResolver(mongoDb)?.matchLabel("shop")).toEqual([[0, 4]]);
+    expect(mongoResolver(mongoCollection)?.matchLabel("users")).toEqual([[0, 5]]);
+    expect(dorisResolver(mongoDb)).toBeNull();
   });
 });

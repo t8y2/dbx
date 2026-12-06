@@ -129,6 +129,7 @@ afterEach(() => {
   document.body.replaceChildren();
   editorSettings.sidebarHiddenTablePrefixes = [];
   editorSettings.sidebarObjectInfoMode = "none";
+  editorSettings.sidebarDensity = "default";
 });
 
 describe("TreeItem search highlighting", () => {
@@ -185,5 +186,49 @@ describe("TreeItem search highlighting", () => {
     const esContainer = await mountTreeItem(esNode, "ow");
     const aliasMarks = [...esContainer.querySelectorAll("mark.sidebar-search-highlight")].map((el) => el.textContent);
     expect(aliasMarks).toEqual(["o", "w"]);
+  });
+
+  it("reuses cached label highlight segments across v-if/v-for and reactive re-renders", async () => {
+    const node: TreeNode = { id: "t1", label: "dict_item", type: "table", connectionId: "connection-1", database: "app" };
+    const container = document.createElement("div");
+    document.body.append(container);
+
+    const resolver = createSidebarSearchHighlightResolver({
+      globalQuery: "item",
+      regexMode: false,
+      matchMode: "fuzzy",
+      qualifiedGlobalSearch: null,
+      scopedTableQueries: null,
+      scopedIndexQueries: null,
+    })!;
+    const matcher = resolver(node)!;
+    const matchLabelSpy = vi.spyOn(matcher, "matchLabel");
+
+    const treeContext: SidebarTreeContext = {
+      getVisibleNodes: () => [node],
+      getVisibleNodeIndex: () => 0,
+      getSearchHighlight: (target) => resolver(target),
+    };
+
+    const app = createApp(
+      defineComponent({
+        setup: () => () => h(TreeItem, { node, depth: 2 }),
+      }),
+    );
+    mountedApps.push(app);
+    const runtime = createSidebarTreeRuntime();
+    runtime.bindHost(runtimeHost());
+    app.use(i18n);
+    app.provide(sidebarTreeRuntimeKey, runtime);
+    app.provide(sidebarTreeContextKey, treeContext);
+    app.mount(container);
+    await nextTick();
+
+    // Trigger an unrelated reactive re-render on TreeItem.
+    editorSettings.sidebarDensity = "compact";
+    await nextTick();
+
+    expect(matchLabelSpy).toHaveBeenCalledTimes(1);
+    expect([...container.querySelectorAll(".tree-object-label mark.sidebar-search-highlight")].map((el) => el.textContent)).toEqual(["item"]);
   });
 });

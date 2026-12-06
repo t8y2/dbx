@@ -16,7 +16,7 @@ export interface SidebarNodeHighlightMatcher {
 
 export type SidebarNodeHighlightResolver = (node: TreeNode) => SidebarNodeHighlightMatcher | null;
 
-const NON_HIGHLIGHTABLE_SYNTHETIC_TYPES = new Set<TreeNodeType>(["table-search-control", "load-more", "object-browser"]);
+const NON_HIGHLIGHTABLE_SYNTHETIC_TYPES = new Set<TreeNodeType>(["table-search-control", "load-more", "object-browser", "saved-sql-root", "linked-server-root"]);
 const ELLIPSIS_PREFIX_LENGTH = 3;
 
 export function isSidebarHighlightEligibleNode(node: TreeNode): boolean {
@@ -211,7 +211,9 @@ export function createSidebarSearchHighlightResolver(options: SidebarSearchHighl
     return matcher;
   };
 
-  return (node: TreeNode): SidebarNodeHighlightMatcher | null => {
+  const nodeMatcherCache = new WeakMap<TreeNode, SidebarNodeHighlightMatcher | null>();
+
+  const resolveNodeMatcher = (node: TreeNode): SidebarNodeHighlightMatcher | null => {
     if (!isSidebarHighlightEligibleNode(node)) return null;
 
     const labelMatchers: SidebarHighlightMatcher[] = [];
@@ -226,10 +228,20 @@ export function createSidebarSearchHighlightResolver(options: SidebarSearchHighl
           if (!exactNameOnly) commentMatchers.push(qualifiedLiteralConnectionMatcher);
         } else if (node.type === "connection-group") {
           // Connection groups do not participate in qualified database/schema.table matching.
-        } else if (node.type === "database" || node.type === "doris-catalog") {
-          const isFlatDatabase = !node.children?.some((child) => child.type === "schema" || child.type === "linked-server-schema");
-          const scopeMatcher = qualifiedDatabaseMatcher ?? (isFlatDatabase ? qualifiedSchemaMatcher : null);
+        } else if (node.type === "doris-catalog") {
+          const hasChildContainers = !!node.children?.some((child) => child.type === "database" || child.type === "schema" || child.type === "linked-server-schema");
+          const scopeMatcher = qualifiedDatabaseMatcher ?? (!hasChildContainers ? qualifiedSchemaMatcher : null);
           if (scopeMatcher) labelMatchers.push(scopeMatcher);
+        } else if (node.type === "mongo-db") {
+          if (!qualifiedDatabaseMatcher && qualifiedSchemaMatcher) labelMatchers.push(qualifiedSchemaMatcher);
+        } else if (node.type === "database") {
+          const isFlatDatabase = !node.children?.some((child) => child.type === "schema" || child.type === "linked-server-schema");
+          if (qualifiedDatabaseMatcher && node.catalog && isFlatDatabase) {
+            if (qualifiedSchemaMatcher && qualifiedTableQueryMatchesScope(qualifiedGlobalSearch, node)) labelMatchers.push(qualifiedSchemaMatcher);
+          } else {
+            const scopeMatcher = qualifiedDatabaseMatcher ?? (isFlatDatabase ? qualifiedSchemaMatcher : null);
+            if (scopeMatcher) labelMatchers.push(scopeMatcher);
+          }
         } else if (node.type === "schema" || node.type === "linked-server-schema") {
           if (qualifiedSchemaMatcher && qualifiedTableQueryMatchesScope(qualifiedGlobalSearch, node)) labelMatchers.push(qualifiedSchemaMatcher);
         } else if (qualifiedNameMatcher && qualifiedTableQueryMatchesScope(qualifiedGlobalSearch, node)) {
@@ -269,5 +281,12 @@ export function createSidebarSearchHighlightResolver(options: SidebarSearchHighl
       matchComment: commentMatchers.length > 0 ? combineHighlightMatchers(commentMatchers) : null,
       matchSecondary: secondaryMatchers.length > 0 ? combineHighlightMatchers(secondaryMatchers) : null,
     };
+  };
+
+  return (node: TreeNode): SidebarNodeHighlightMatcher | null => {
+    if (nodeMatcherCache.has(node)) return nodeMatcherCache.get(node) ?? null;
+    const matcher = resolveNodeMatcher(node);
+    nodeMatcherCache.set(node, matcher);
+    return matcher;
   };
 }

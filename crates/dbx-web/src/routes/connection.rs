@@ -2313,7 +2313,7 @@ for line in sys.stdin:
         assert_eq!(std::fs::read_to_string(&requests).unwrap().lines().collect::<Vec<_>>(), attempts);
         let mut stale_protected = protected;
         stale_protected.name = "Renamed from an older Web tab".into();
-        save_connections(
+        let Json(_) = save_connections(
             State(state.clone()),
             cookie_headers("other"),
             Json(SaveConnectionsRequest {
@@ -3316,7 +3316,7 @@ done
 
         let mut renamed = crate::credentials::redact(&saved);
         renamed.name = "Renamed".into();
-        save_connections(
+        let Json(_) = save_connections(
             State(state.clone()),
             owner.clone(),
             Json(SaveConnectionsRequest {
@@ -3327,7 +3327,9 @@ done
         )
         .await
         .unwrap();
-        load_connections(State(state.clone()), owner.clone(), Query(LoadConnectionsQuery::default())).await.unwrap();
+        let Json(_) = load_connections(State(state.clone()), owner.clone(), Query(LoadConnectionsQuery::default()))
+            .await
+            .unwrap();
         let persisted = state.app.storage.load_connections().await.unwrap().remove(0);
         assert_eq!(persisted.name, "Renamed");
         assert!(persisted.save_password);
@@ -3346,7 +3348,7 @@ done
             .await;
         }
 
-        save_connections(
+        let Json(_) = save_connections(
             State(state.clone()),
             owner,
             Json(SaveConnectionsRequest {
@@ -3398,7 +3400,7 @@ done
             )
             .await
             .is_err());
-            save_connections(State(state.clone()), headers, opts()).await.unwrap();
+            let Json(_) = save_connections(State(state.clone()), headers, opts()).await.unwrap();
             let actual = state.app.storage.load_connections().await.unwrap().remove(0);
             assert!(actual.password.is_empty());
             assert_eq!(serde_json::to_value(&actual).unwrap()["redis_auth_mode"], "none");
@@ -3991,7 +3993,7 @@ done
 
         let Json(closed) = close(headers.clone(), old, true).await.unwrap();
         assert!(!closed);
-        disconnect_db(
+        let Json(()) = disconnect_db(
             State(state.clone()),
             headers.clone(),
             Json(DisconnectRequest { connection_id: id.into(), client_attempt: Some(1) }),

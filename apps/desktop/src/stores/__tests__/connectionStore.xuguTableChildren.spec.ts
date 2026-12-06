@@ -136,7 +136,10 @@ describe("connectionStore table child metadata", () => {
 
   it("loads native MySQL partition boundaries and keeps zero estimates distinct from unknown", async () => {
     const partition = { name: "pmax", position: 2, value: "MAXVALUE", partition_type: "RANGE COLUMNS", partition_key: "created_on" };
-    const listPartitions = vi.fn().mockResolvedValue([{ ...partition, estimated_rows: 0 }, { ...partition, name: "p2026", position: 1, value: "'2027-01-01'" }]);
+    const listPartitions = vi.fn().mockResolvedValue([
+      { ...partition, estimated_rows: 0 },
+      { ...partition, name: "p2026", position: 1, value: "'2027-01-01'" },
+    ]);
     const { api, config, store, tableId } = await setup("mysql", { listPartitions });
     const partitions = findNode(store.treeNodes, `${tableId}:__table-partitions`)!;
     expect(partitions).toBeDefined();

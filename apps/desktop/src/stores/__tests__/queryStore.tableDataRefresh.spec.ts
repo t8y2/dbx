@@ -10,9 +10,12 @@ import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
 
 const mocks = vi.hoisted(() => ({
   analyzeEditableQueryEditability: vi.fn(),
+  beginManualTransaction: vi.fn(),
   buildTableSelectSql: vi.fn(),
   closeClientConnectionSession: vi.fn(),
   closeQuerySession: vi.fn(),
+  ensureConnected: vi.fn(),
+  executeInManualTransaction: vi.fn(),
   executeMulti: vi.fn(),
   getConnectionConfig: vi.fn(),
   saveOpenTabsState: vi.fn(),
@@ -24,9 +27,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/backend/api", () => ({
   analyzeEditableQueryEditability: mocks.analyzeEditableQueryEditability,
+  beginManualTransaction: mocks.beginManualTransaction,
   buildTableSelectSql: mocks.buildTableSelectSql,
   closeClientConnectionSession: mocks.closeClientConnectionSession,
   closeQuerySession: mocks.closeQuerySession,
+  executeInManualTransaction: mocks.executeInManualTransaction,
   executeMulti: mocks.executeMulti,
   prepareQueryPaginationExecutionPlan: mocks.prepareQueryPaginationExecutionPlan,
   saveOpenTabsState: mocks.saveOpenTabsState,
@@ -34,7 +39,7 @@ vi.mock("@/lib/backend/api", () => ({
 
 vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () => ({
-    ensureConnected: vi.fn().mockResolvedValue(undefined),
+    ensureConnected: mocks.ensureConnected,
     getConfig: mocks.getConnectionConfig,
     recordConnectionLostError: vi.fn(),
     metadataGenerationFor: () => mocks.metadataGeneration,
@@ -75,6 +80,7 @@ describe("queryStore table data refresh", () => {
     resetRowIdLocatorStateForTests();
     setActivePinia(createPinia());
     mocks.metadataGeneration = 0;
+    mocks.ensureConnected.mockResolvedValue(undefined);
     mocks.analyzeEditableQueryEditability.mockResolvedValue({ editable: false, reason: "complex-query" });
     mocks.prepareQueryPaginationExecutionPlan.mockResolvedValue({ useAgentResultSession: false });
     mocks.getConnectionConfig.mockReturnValue({
@@ -538,6 +544,85 @@ describe("queryStore table data refresh", () => {
 
     expect(mocks.buildTableSelectSql).toHaveBeenCalledWith(expect.not.objectContaining({ useDriverRowOffset: true }));
     expect(mocks.executeMulti).toHaveBeenCalledWith("yasdb-1", "app", "SELECT * FROM app.users", undefined, expect.any(String), expect.not.objectContaining({ rowOffset: expect.anything() }));
+  });
+
+  it("keeps an Oracle page without reusing its cursor after the originating transaction ends", async () => {
+    const connectionId = "oracle-manual-cursor";
+    const sql = "SELECT id FROM users";
+    const page = (rows: number[], cursor: string) => ({
+      columns: ["id"],
+      rows: rows.map((id) => [id]),
+      affected_rows: 0,
+      execution_time_ms: 1,
+      session_id: cursor,
+      has_more: true,
+    });
+    mocks.getConnectionConfig.mockReturnValue({ id: connectionId, db_type: "oracle", database: "app" });
+    mocks.prepareQueryPaginationExecutionPlan.mockImplementation(async ({ pagination }) => ({
+      sqlToExecute: sql,
+      pageLimit: pagination.limit,
+      pageOffset: pagination.offset,
+      useAgentResultSession: true,
+    }));
+    mocks.beginManualTransaction.mockResolvedValue("fresh-txn");
+    mocks.executeInManualTransaction
+      .mockResolvedValueOnce([page([1, 2], "original-cursor")])
+      .mockResolvedValueOnce([page([3, 4], "original-cursor")])
+      .mockRejectedValueOnce({
+        version: 1,
+        code: "DBX-TXN-1005",
+        messageKey: "backendErrors.transaction.connectionLost",
+        messageParams: {},
+        source: "legacyBackend",
+        origin: { subsystem: "database", adapter: "native" },
+        operationOutcome: "unknown",
+        transactionOutcome: "unknown",
+        detail: "ORA-03113: end-of-file on communication channel",
+        diagnostics: { sessionEnded: true },
+      })
+      .mockResolvedValueOnce([page([7, 8], "fresh-cursor")]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    const id = store.createTab(connectionId, "app", "users", "query");
+    const tab = store.tabs.find((candidate) => candidate.id === id)!;
+    tab.autoCommit = false;
+    tab.txnSessionId = "original-txn";
+    const firstPage = { pagination: { limit: 2, offset: 0 } };
+    await store.executeTabSql(id, sql, firstPage);
+    const appendPage = (offset: number) => ({
+      pagination: { limit: 2, offset, sessionId: "original-cursor" },
+      appendResult: { maxRows: 100 },
+      preserveResultDuringExecution: true,
+    });
+    await store.executeTabSql(id, sql, appendPage(2));
+    expect(mocks.executeInManualTransaction.mock.calls[1]?.[0]).toBe("original-txn");
+    expect(mocks.executeInManualTransaction.mock.calls[1]?.[7]).toBe("original-cursor");
+    const loadedResult = tab.result;
+    expect(loadedResult?.rows).toEqual([[1], [2], [3], [4]]);
+    expect(loadedResult?.manual_transaction_session_id).toBe("original-txn");
+
+    expect(await store.executeTabSql(id, sql, appendPage(4))).toBe(false);
+    expect(tab.txnStatus).toBe("lost");
+    expect(tab.txnSessionId).toBeUndefined();
+    expect(tab.result).toBe(loadedResult);
+    expect(tab.result?.session_id).toBe("original-cursor");
+    mocks.ensureConnected.mockClear();
+
+    expect(await store.executeTabSql(id, sql, appendPage(4))).toBe(false);
+    tab.txnSessionId = "replacement-txn";
+    expect(await store.executeTabSql(id, sql, appendPage(4))).toBe(false);
+    expect.soft(mocks.ensureConnected).not.toHaveBeenCalled();
+    expect.soft(mocks.beginManualTransaction).not.toHaveBeenCalled();
+    expect.soft(mocks.executeInManualTransaction).toHaveBeenCalledTimes(3);
+    expect(tab.result).toBe(loadedResult);
+
+    tab.txnSessionId = undefined;
+    await store.executeTabSql(id, sql, firstPage);
+    expect(mocks.beginManualTransaction).toHaveBeenCalledOnce();
+    expect(mocks.executeInManualTransaction.mock.calls[3]?.[0]).toBe("fresh-txn");
+    expect(mocks.executeInManualTransaction.mock.calls[3]?.[7]).toBeUndefined();
+    expect(tab.result?.rows).toEqual([[7], [8]]);
+    expect(tab.result?.session_id).toBe("fresh-cursor");
   });
 
   it("continues and restarts Cassandra table cursors without duplicating page one", async () => {

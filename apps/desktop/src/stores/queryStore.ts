@@ -10166,6 +10166,12 @@ export const useQueryStore = defineStore("query", () => {
     assertUpdateAllowsInteraction();
     const tab = findExecutionTab(id);
     if (!tab || !sql.trim()) return;
+    const requestedCursorId = options?.pagination?.sessionId;
+    const displayedResult = tab.result;
+    const cursorTransactionId = requestedCursorId && requestedCursorId === displayedResult?.session_id ? displayedResult.manual_transaction_session_id : undefined;
+    // An append can keep displaying the old page after its native transaction ends.
+    const ownsManualResultCursor = () => !cursorTransactionId || (tab.autoCommit === false && tab.txnSessionId === cursorTransactionId);
+    if (!ownsManualResultCursor()) return false;
     if (workspaceCloseInProgress) return false;
     if (pendingMysqlTransactionOperations.has(tab)) return false;
     if (transactionInteractionBlocked(tab) && !options?.[explicitSettlement]) return false;
@@ -10397,7 +10403,7 @@ export const useQueryStore = defineStore("query", () => {
         });
       }
       await waitForTabSessionReset(id);
-      if (manualTransactionTargetEpoch(tab) !== executionTargetEpoch || !stillOwnsResultReplay()) return false;
+      if (manualTransactionTargetEpoch(tab) !== executionTargetEpoch || !stillOwnsResultReplay() || !ownsManualResultCursor()) return false;
       const connStore = useConnectionStore();
       let conn = connStore.getConfig(executionConnectionId);
       let mongoGeneratedShell: string | undefined;
@@ -10433,7 +10439,7 @@ export const useQueryStore = defineStore("query", () => {
         queryExecutionLog("info", "ensure-connected:done", { traceId, elapsed: elapsed() });
       }
       conn = connStore.getConfig(executionConnectionId);
-      if (manualTransactionTargetEpoch(tab) !== executionTargetEpoch || !stillOwnsResultReplay()) return false;
+      if (manualTransactionTargetEpoch(tab) !== executionTargetEpoch || !stillOwnsResultReplay() || !ownsManualResultCursor()) return false;
       if (parsedMongoCommands === undefined && conn?.db_type === "mongodb") {
         applyMongoSql(conn.db_type);
         mongoCommands = splitMongoCommandRanges(sqlToExecute);
@@ -11412,7 +11418,7 @@ export const useQueryStore = defineStore("query", () => {
       if (tab.mode === "query" && tab.objectSource && !usesExternalExecutionTarget && effectiveDbType && tabs.value.includes(tab) && executionConnectionId === tab.connectionId && executionDatabase === tab.database) {
         await prepareObjectSourceRoutineRun(tab, effectiveDbType, executionDatabase, sqlToExecute, sqlStatementParameterOptions, traceId);
       }
-      const ownsDispatch = () => !isReplayCancelled();
+      const ownsDispatch = () => !isReplayCancelled() && ownsManualResultCursor();
       let dispatchedReplayProof: Promise<string | undefined> | undefined;
       const captureResultTargetProof = () => {
         if (tab.mode !== "query") return;

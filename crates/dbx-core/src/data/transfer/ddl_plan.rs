@@ -22,6 +22,79 @@ pub(crate) struct PreparedTableDdl {
     pub source_evidence: Option<serde_json::Value>,
 }
 
+#[derive(Deserialize)]
+struct XuguTableSource {
+    object_type: String,
+    schema: String,
+    name: String,
+    source: String,
+    foreign_key_targets: Option<Vec<XuguForeignKeyTarget>>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct XuguForeignKeyTarget {
+    pub schema: String,
+    pub table: String,
+    #[serde(default)]
+    pub columns: Vec<String>,
+}
+
+pub(super) async fn prepare_xugu_table_ddl(
+    state: &AppState,
+    request: &TransferRequest,
+    source_pool_key: &str,
+    table: &str,
+    target_table: &str,
+) -> Result<(PreparedTableDdl, Vec<XuguForeignKeyTarget>), String> {
+    if table != target_table {
+        return Err(format!("Creating Xugu table '{target_table}' requires the exact source table name '{table}'"));
+    }
+    let (_, _, _, timeout) = transfer_pool_context(state, source_pool_key).await;
+    let Some(PoolKind::Agent(client)) = state.pool_handle(source_pool_key).await else {
+        return Err(format!("Reading complete Xugu DDL for '{table}' requires a native Xugu Agent connection"));
+    };
+    let source: XuguTableSource = client
+        .lock()
+        .await
+        .get_object_source(
+            &request.source_database,
+            &request.source_schema,
+            table,
+            &"TABLE",
+            query_timeout_duration(timeout),
+        )
+        .await
+        .map_err(|error| format!("Cannot read complete Xugu DDL for '{table}': {error}"))?;
+    if source.object_type != "TABLE" || source.schema != request.source_schema || source.name != table {
+        return Err(format!("The Xugu Agent returned a different table definition for '{table}'"));
+    }
+    if xugu_table_ddl_is_unavailable(&source.source) {
+        return Err(format!("The Xugu Agent did not return complete table DDL for '{table}'"));
+    }
+    let ddl = rewrite_xugu_schema_qualifier(&source.source, &request.source_schema, &request.target_schema);
+    let targets = source
+        .foreign_key_targets
+        .ok_or_else(|| format!("The Xugu Agent did not return foreign key dependencies for '{table}'"))?;
+    if targets.iter().any(|target| {
+        target.schema.trim().is_empty()
+            || target.table.trim().is_empty()
+            || target.columns.is_empty()
+            || target.columns.iter().any(String::is_empty)
+    }) {
+        return Err(format!("The Xugu Agent returned incomplete foreign key dependencies for '{table}'"));
+    }
+    Ok((
+        PreparedTableDdl {
+            ddl,
+            reused_source_ddl: true,
+            deferred_fk_alters: Vec::new(),
+            deferred_fk_names: Vec::new(),
+            source_evidence: None,
+        },
+        targets,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn prepare_table_ddl(
     state: &AppState,
@@ -35,6 +108,9 @@ pub(super) async fn prepare_table_ddl(
     table_comment: Option<&str>,
     known_foreign_keys: &HashMap<String, Vec<db::ForeignKeyInfo>>,
 ) -> Result<PreparedTableDdl, String> {
+    if matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu)) {
+        return prepare_xugu_table_ddl(state, request, source_pool_key, table, target_table).await.map(|(ddl, _)| ddl);
+    }
     if mysql_xugu::is_pair(source_db_type, target_db_type) {
         let ddl = crate::schema::get_table_transfer_ddl_core(
             state,
@@ -209,21 +285,9 @@ pub(super) async fn prepare_table_ddl(
                 }
             };
             match source_ddl {
-                Ok(ddl)
-                    if matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu))
-                        && xugu_table_ddl_is_unavailable(&ddl) =>
-                {
-                    return Err(format!(
-                        "Cannot transfer Xugu table '{table}': the source Agent could not return complete table DDL. \
-                         Check metadata privileges and retry; generating a reduced table definition could lose identity, \
-                         constraints, indexes, or partitioning."
-                    ));
-                }
                 Ok(ddl) => (ddl, true),
                 Err(e)
-                    if rebuild
-                        || matches!((source_db_type, target_db_type), (DatabaseType::H2, DatabaseType::H2))
-                        || matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu)) =>
+                    if rebuild || matches!((source_db_type, target_db_type), (DatabaseType::H2, DatabaseType::H2)) =>
                 {
                     // Rebuilds and H2-to-H2 transfers must not silently discard source
                     // constraints or generated columns when native DDL cannot be read.

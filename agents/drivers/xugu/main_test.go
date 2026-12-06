@@ -3477,10 +3477,10 @@ func (c *xuguPublicSynonymSourceConn) QueryContext(_ context.Context, query stri
 type xuguTableDDLDriver struct{}
 
 func (d *xuguTableDDLDriver) Open(name string) (driver.Conn, error) {
-	return &xuguTableDDLConn{}, nil
+	return &xuguTableDDLConn{scenario: name}, nil
 }
 
-type xuguTableDDLConn struct{}
+type xuguTableDDLConn struct{ scenario string }
 
 func (c *xuguTableDDLConn) Prepare(query string) (driver.Stmt, error) {
 	return nil, errors.New("not supported")
@@ -3489,44 +3489,550 @@ func (c *xuguTableDDLConn) Close() error              { return nil }
 func (c *xuguTableDDLConn) Begin() (driver.Tx, error) { return nil, errors.New("not supported") }
 func (c *xuguTableDDLConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	upper := strings.ToUpper(query)
+	if fragment, denied := strings.CutPrefix(c.scenario, "deny "); denied && strings.Contains(upper, fragment) {
+		return nil, errors.New("permission denied")
+	}
 	constraintColumns := []string{"CONS_NAME", "CONS_TYPE", "DEFINE", "SCHEMA_NAME", "TABLE_NAME", "MATCH_TYPE", "UPDATE_ACTION", "DELETE_ACTION", "DEFERRABLE", "INITDEFERRED", "ENABLE", "VALID", "IS_SYS"}
 	switch {
 	case strings.Contains(upper, "SELECT S.SCHEMA_NAME, T.TABLE_NAME") && strings.Contains(upper, "FROM ALL_TABLES"):
+		if c.scenario == "mixed case foreign key listing" {
+			rows := &xuguStaticRows{columns: []string{"SCHEMA_NAME", "TABLE_NAME"}}
+			if strings.Contains(query, "s.SCHEMA_NAME = 'App'") && strings.Contains(query, "t.TABLE_NAME = 'Child'") {
+				rows.values = [][]driver.Value{{"App", "Child"}}
+			}
+			return rows, nil
+		}
 		return &xuguStaticRows{columns: []string{"SCHEMA_NAME", "TABLE_NAME"}, values: [][]driver.Value{{"APP", "CHILD"}}}, nil
 	case strings.Contains(upper, "C.CONS_TYPE = 'P'"):
 		return &xuguStaticRows{columns: []string{"DEFINE"}, values: [][]driver.Value{{`"ID"`}}}, nil
-	case strings.Contains(upper, "C.CONS_TYPE <> 'F'"):
-		return &xuguStaticRows{columns: constraintColumns, values: [][]driver.Value{
+	case strings.Contains(upper, "SELECT C.CONS_NAME, C.CONS_TYPE"):
+		constraints := [][]driver.Value{
 			{"PK_CHILD", "P", `"ID"`, nil, nil, nil, nil, nil, false, false, true, true, false},
 			{"UK_CHILD_ID", "U", `"ID"`, nil, nil, nil, nil, nil, false, false, true, true, false},
 			{"UK_SYS_ID", "U", `"ID"`, nil, nil, nil, nil, nil, false, false, true, true, true},
-		}}, nil
-	case strings.Contains(upper, "C.CONS_TYPE = 'F'"):
-		return &xuguStaticRows{columns: constraintColumns, values: [][]driver.Value{{"FK_CHILD_PARENT", "F", `("PARENT_ID")("ID")`, "APP", "PARENT", "U", "n", "c", false, false, true, true, false}}}, nil
-	case strings.Contains(upper, "C.IS_SERIAL"):
-		return &xuguStaticRows{
-			columns: []string{"COL_NAME", "MIN_VAL", "STEP_VAL", "IS_SYS"},
-			values:  [][]driver.Value{{"ID", int64(1), int64(1), true}},
-		}, nil
+		}
+		switch c.scenario {
+		case "missing primary key definition":
+			constraints[0][2] = nil
+		case "malformed unique definition":
+			constraints[1][2] = `"ID",`
+		case "malformed check definition":
+			constraints = append(constraints, []driver.Value{"CK_CHILD", "C", `("ID" >= 0`, nil, nil, nil, nil, nil, nil, nil, true, true, nil})
+		case "faithful catalog ddl":
+			constraints = append(constraints,
+				[]driver.Value{"CK_CHILD", "C", `("ID") >= (0) AND 'a,b)' = 'a,b)'`, nil, nil, nil, nil, nil, nil, nil, false, true, nil},
+				[]driver.Value{"FK_REVERSE", "R", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil})
+		}
+		if strings.Contains(upper, "C.CONS_TYPE <> 'F'") {
+			return &xuguStaticRows{columns: constraintColumns, values: constraints}, nil
+		}
+		key := []driver.Value{"FK_CHILD_PARENT", "F", `("PARENT_ID")("ID")`, "APP", "PARENT", "U", "n", "c", false, false, true, true, false}
+		switch c.scenario {
+		case "mixed case foreign key listing":
+			if !strings.Contains(query, "s.SCHEMA_NAME = 'App'") || !strings.Contains(query, "t.TABLE_NAME = 'Child'") {
+				return &xuguStaticRows{columns: constraintColumns}, nil
+			}
+			key[3], key[4] = "App", "Parent"
+		case "missing foreign key name":
+			key[0] = nil
+		case "missing foreign key schema":
+			key[3] = nil
+		case "missing foreign key table":
+			key[4] = nil
+		case "missing foreign key match":
+			key[5] = nil
+		case "missing foreign key update action":
+			key[6] = nil
+		case "missing foreign key delete action":
+			key[7] = nil
+		case "single foreign key column group":
+			key[2] = `("PARENT_ID","ID")`
+		case "unequal foreign key column groups":
+			key[2] = `("PARENT_ID","ID")("ID")`
+		case "missing foreign key column":
+			key[2] = `("PARENT_ID",)("ID")`
+		case "empty foreign key column name":
+			key[2] = `("")("ID")`
+		case "quoted composite foreign key":
+			key[2] = `("列""值","a'b--")(ID,"ref,name")`
+			key[3] = `pre"APP`
+		}
+		if strings.Contains(upper, "C.CONS_TYPE = 'F'") {
+			return &xuguStaticRows{columns: constraintColumns, values: [][]driver.Value{key}}, nil
+		}
+		if c.scenario == "missing constraint type" {
+			constraints = append(constraints, []driver.Value{"UNKNOWN", nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil})
+		}
+		return &xuguStaticRows{columns: constraintColumns, values: append(constraints, key)}, nil
+	case strings.Contains(upper, "Q.MIN_VAL"):
+		rows := &xuguStaticRows{columns: []string{"COL_NAME", "MIN_VAL", "STEP_VAL", "IS_SYS"}}
+		if c.scenario == "missing identity sequence" {
+			if strings.Contains(upper, "LEFT JOIN ALL_SEQUENCES") {
+				rows.values = [][]driver.Value{{"ID", nil, nil, nil}}
+			}
+		} else {
+			rows.values = [][]driver.Value{{"ID", int64(1), int64(1), true}}
+		}
+		return rows, nil
 	case strings.Contains(upper, "FROM ALL_COLUMNS"):
-		return &xuguStaticRows{
-			columns: []string{"COL_NAME", "TYPE_NAME", "NOT_NULL", "DEF_VAL", "ON_NULL", "COMMENTS", "SCALE", "VARYING"},
-			values: [][]driver.Value{
-				{"ID", "INTEGER", true, nil, int64(0), nil, int64(-1), false},
-				{"PARENT_ID", "INTEGER", false, nil, int64(0), nil, int64(-1), false},
-			},
-		}, nil
+		onNull := strings.Contains(upper, "C.ON_NULL")
+		if c.scenario == "legacy columns" && onNull {
+			return nil, errors.New("E10049: unknown column ON_NULL")
+		}
+		return xuguTableDDLCatalogColumns(c.scenario, onNull, strings.Contains(upper, "C.TIMESTAMP_T")), nil
 	case strings.Contains(upper, "T.TEMP_TYPE"):
+		if c.scenario == "missing table properties" {
+			return &xuguStaticRows{columns: []string{"TEMP_TYPE"}}, nil
+		}
+		properties := []driver.Value{int64(0), false, int64(0), int64(0), int64(0), int64(0), nil, int64(0), int64(0), int64(0), int64(0), nil, nil}
+		switch c.scenario {
+		case "missing table partitions", "missing table subpartitions", "complete partition metadata",
+			"offline partition", "unknown partition status":
+			properties[4], properties[5], properties[6] = int64(1), int64(1), `"ID"`
+			if c.scenario == "missing table subpartitions" {
+				properties[9], properties[10], properties[11] = int64(2), int64(1), `"PARENT_ID"`
+			}
+			if c.scenario == "complete partition metadata" {
+				properties[9], properties[10], properties[11] = int64(3), int64(2), `"PARENT_ID"`
+			}
+		case "faithful catalog ddl":
+			properties[4], properties[5], properties[6] = int64(3), int64(2), `"ID"`
+			properties[12] = "  raw table comment  "
+		}
+		columns := []string{"TEMP_TYPE", "ON_COMMIT_DEL", "PCTFREE", "COPY_NUM", "PARTI_TYPE", "PARTI_NUM", "PARTI_KEY", "AUTO_PARTI_TYPE", "AUTO_PARTI_SPAN", "SUBPARTI_TYPE", "SUBPARTI_NUM", "SUBPARTI_KEY", "COMMENTS"}
+		if strings.Contains(upper, "T.TABLE_TYPE, T.FIELD_NUM") {
+			tableKind, fields := int64(0), int64(2)
+			var encrypted, policy, label, labelOption driver.Value = false, nil, nil, nil
+			switch c.scenario {
+			case "index-organized table":
+				tableKind = 1
+			case "missing visible column":
+				fields = 3
+			case "quoted composite foreign key":
+				fields = 4
+			case "faithful catalog ddl":
+				fields = 7
+			case "encrypted table":
+				encrypted = true
+			case "unknown encryption":
+				encrypted = nil
+			case "row security policy":
+				policy, label, labelOption = int64(1048578), int64(2), int64(0)
+			case "hidden security marker":
+				labelOption = int64(1)
+			}
+			properties = append(properties, tableKind, fields, encrypted, policy, label, labelOption)
+			columns = append(columns, "TABLE_TYPE", "FIELD_NUM", "IS_ENCRY", "XLS_PID", "XLS_COL_NO", "XLS_COL_OPT")
+		}
 		return &xuguStaticRows{
-			columns: []string{"TEMP_TYPE", "ON_COMMIT_DEL", "PCTFREE", "COPY_NUM", "PARTI_TYPE", "PARTI_NUM", "PARTI_KEY", "AUTO_PARTI_TYPE", "AUTO_PARTI_SPAN", "SUBPARTI_TYPE", "SUBPARTI_NUM", "SUBPARTI_KEY", "COMMENTS"},
-			values:  [][]driver.Value{{int64(0), false, int64(0), int64(0), int64(0), int64(0), nil, int64(0), int64(0), int64(0), int64(0), nil, nil}},
+			columns: columns,
+			values:  [][]driver.Value{properties},
 		}, nil
 	case strings.Contains(upper, "FROM ALL_PARTIS"):
-		return &xuguStaticRows{columns: []string{"PARTI_NO", "PARTI_NAME", "PARTI_VAL", "ONLINE", "PARTI_TYPE", "PARTI_KEY", "AUTO_PARTI_TYPE", "AUTO_PARTI_SPAN"}}, nil
+		rows := &xuguStaticRows{columns: []string{"PARTI_NO", "PARTI_NAME", "PARTI_VAL", "ONLINE", "PARTI_TYPE", "PARTI_KEY", "AUTO_PARTI_TYPE", "AUTO_PARTI_SPAN"}}
+		switch c.scenario {
+		case "missing table subpartitions", "complete partition metadata":
+			rows.values = [][]driver.Value{{int64(1), "P1", "10", true, int64(1), `"ID"`, int64(0), int64(0)}}
+		case "offline partition", "unknown partition status":
+			var status driver.Value = false
+			if c.scenario == "unknown partition status" {
+				status = nil
+			}
+			rows.values = [][]driver.Value{{int64(1), "P1", "10", status, int64(1), `"ID"`, int64(0), int64(0)}}
+		case "faithful catalog ddl":
+			rows.values = [][]driver.Value{
+				{int64(0), "PART1", "0", true, int64(3), `"ID"`, int64(0), int64(0)},
+				{int64(1), "PART2", "1", true, int64(3), `"ID"`, int64(0), int64(0)},
+			}
+		}
+		return rows, nil
 	case strings.Contains(upper, "FROM ALL_SUBPARTIS"):
 		return &xuguStaticRows{columns: []string{"SUBPARTI_NO", "SUBPARTI_NAME", "SUBPARTI_VAL", "SUBPARTI_TYPE", "SUBPARTI_KEY"}}, nil
+	case strings.Contains(upper, "I.KEYS"):
+		columns := []string{"INDEX_NAME", "KEYS", "IS_UNIQUE", "IS_PRIMARY", "INDEX_TYPE", "FILTER"}
+		index := []driver.Value{"IDX_CHILD_PARENT", `"PARENT_ID"`, false, false, int64(0), nil}
+		var filter, vocable, lexer driver.Value
+		switch c.scenario {
+		case "missing independent index keys":
+			index[1] = nil
+		case "missing index uniqueness":
+			index[2] = nil
+		case "full-text index filter":
+			index[4], filter = int64(2), "TXT_FILTER"
+		case "full-text index vocabulary":
+			index[4], vocable = int64(2), "STOP_WORDS"
+		case "full-text index lexer":
+			index[4], lexer = int64(2), "TEXT_LEXER"
+		}
+		index[5] = filter
+		indexes := [][]driver.Value{index}
+		if c.scenario == "faithful catalog ddl" {
+			indexes = append(indexes, []driver.Value{"PK_BACKING", `"ID"`, true, true, int64(0), nil},
+				[]driver.Value{"UK_BACKING", `"ID"`, true, false, int64(0), nil})
+		}
+		if strings.Contains(upper, "I.VOCABLE") {
+			columns = append(columns, "VOCABLE", "LEXER", "WORD_LEN", "FIELD_NUM", "VALID")
+			for i := range indexes {
+				indexes[i] = append(indexes[i], vocable, lexer, int64(0), int64(1), int64(1))
+			}
+		}
+		return &xuguStaticRows{columns: columns, values: indexes}, nil
+	case strings.Contains(upper, "I.IS_LOCAL"):
+		rows := &xuguStaticRows{columns: []string{"INDEX_NAME", "IS_LOCAL", "PARTI_TYPE", "PARTI_NUM", "PARTI_KEY", "SUBPARTI_TYPE", "SUBPARTI_NUM", "SUBPARTI_KEY"}}
+		if c.scenario == "missing index attributes" {
+			return rows, nil
+		}
+		index := []driver.Value{"IDX_CHILD_PARENT", false, int64(0), int64(0), nil, int64(0), int64(0), nil}
+		switch c.scenario {
+		case "missing index locality":
+			index[1] = nil
+		case "missing index partitions", "partial index partitions", "missing index subpartitions", "complete partition metadata":
+			index[2], index[3], index[4] = int64(1), int64(1), `"PARENT_ID"`
+			if c.scenario == "partial index partitions" {
+				index[3] = int64(2)
+			}
+			if c.scenario == "missing index subpartitions" || c.scenario == "complete partition metadata" {
+				index[5], index[6], index[7] = int64(2), int64(1), `"ID"`
+			}
+		case "faithful catalog ddl":
+			index[1], index[2], index[3], index[4] = true, int64(3), int64(2), `"ID"`
+		}
+		rows.values = [][]driver.Value{index}
+		if c.scenario == "faithful catalog ddl" {
+			rows.values = append(rows.values,
+				[]driver.Value{"PK_BACKING", true, int64(3), int64(2), `"ID"`, int64(0), int64(0), nil},
+				[]driver.Value{"UK_BACKING", true, int64(3), int64(2), `"ID"`, int64(0), int64(0), nil})
+		}
+		return rows, nil
+	case strings.Contains(upper, "FROM ALL_IDX_PARTIS"):
+		rows := &xuguStaticRows{columns: []string{"INDEX_NAME", "PARTI_NO", "PARTI_NAME", "PARTI_VAL"}}
+		switch c.scenario {
+		case "partial index partitions", "missing index subpartitions", "complete partition metadata":
+			rows.values = [][]driver.Value{{"IDX_CHILD_PARENT", int64(1), "I1", "10"}}
+		}
+		return rows, nil
+	case strings.Contains(upper, "FROM ALL_IDX_SUBPARTIS"):
+		rows := &xuguStaticRows{columns: []string{"INDEX_NAME", "SUBPARTI_NO", "SUBPARTI_NAME", "SUBPARTI_VAL"}}
+		if c.scenario == "complete partition metadata" {
+			rows.values = [][]driver.Value{{"IDX_CHILD_PARENT", int64(1), "IS1", "1"}}
+		}
+		return rows, nil
 	default:
 		return nil, fmt.Errorf("unexpected DDL catalog query: %s", query)
+	}
+}
+
+func xuguTableDDLCatalogColumns(scenario string, onNull, strict bool) *xuguStaticRows {
+	type column struct {
+		name, dataType, timestamp string
+		scale                     int64
+		notNull, serial           bool
+		hidden, deleted           bool
+		comment, virtual          driver.Value
+		collator                  driver.Value
+		domain                    int64
+	}
+	catalog := []column{
+		{name: "ID", dataType: "INTEGER", timestamp: "n", scale: -1, notNull: true, serial: true},
+		{name: "PARENT_ID", dataType: "INTEGER", timestamp: "n", scale: -1},
+	}
+	switch scenario {
+	case "quoted composite foreign key":
+		catalog = append(catalog, column{name: `列"值`, dataType: "INTEGER", timestamp: "n", scale: -1},
+			column{name: "a'b--", dataType: "INTEGER", timestamp: "n", scale: -1})
+	case "faithful catalog ddl":
+		catalog[0].comment = "  'raw column comment'  "
+		catalog = append(catalog,
+			column{name: "INSERTED_ON", dataType: "DATETIME", timestamp: "i", scale: 3},
+			column{name: "UPDATED_ON", dataType: "DATETIME WITH TIME ZONE", timestamp: "u", scale: 0},
+			column{name: "SPAN", dataType: "INTERVAL DAY TO SECOND", timestamp: "n", scale: 2*65536 + 3, comment: "  "},
+			column{name: "HIDDEN", dataType: "ROWID", timestamp: "n", scale: -1, hidden: true},
+			column{name: "DELETED", dataType: "INTEGER", timestamp: "n", scale: -1, deleted: true})
+	case "virtual column":
+		catalog[1].virtual = true
+	case "domain column":
+		catalog[1].domain = 47
+	case "column collator":
+		catalog[1].collator = "CUSTOM_COLLATOR"
+	case "unknown interval precision":
+		catalog[1].dataType, catalog[1].scale = "INTERVAL YEAR TO MONTH", 9*65536+2
+	case "schema-qualified object type":
+		catalog[1].dataType = "APP.TYPE_OBJECT"
+	}
+	columns := []string{"COL_NAME", "TYPE_NAME", "NOT_NULL", "DEF_VAL"}
+	if onNull {
+		columns = append(columns, "ON_NULL")
+	}
+	columns = append(columns, "COMMENTS", "SCALE", "VARYING")
+	if strict {
+		columns = append(columns, "COL_NO", "IS_HIDE", "DELETED", "IS_SERIAL", "TIMESTAMP_T", "COLLATOR", "DOMAIN_ID", "IS_VIRTUAL")
+	}
+	rows := &xuguStaticRows{columns: columns}
+	for ordinal, item := range catalog {
+		if item.hidden && !strict {
+			continue
+		}
+		row := []driver.Value{item.name, item.dataType, item.notNull, nil}
+		if onNull {
+			row = append(row, int64(0))
+		}
+		row = append(row, item.comment, item.scale, false)
+		if strict {
+			row = append(row, int64(ordinal), item.hidden, item.deleted, item.serial, item.timestamp, item.collator, item.domain, item.virtual)
+		}
+		rows.values = append(rows.values, row)
+	}
+	return rows
+}
+
+func TestTableObjectSourceRequiresCompleteCatalogAccess(t *testing.T) {
+	for _, scenario := range []string{
+		"deny FROM ALL_TABLES", "deny FROM ALL_COLUMNS",
+		"deny T.TEMP_TYPE", "missing table properties", "deny Q.MIN_VAL",
+		"deny FROM ALL_CONSTRAINTS", "deny FROM ALL_PARTIS",
+		"deny FROM ALL_SUBPARTIS", "deny I.KEYS", "deny I.IS_LOCAL",
+		"deny FROM ALL_IDX_PARTIS", "deny FROM ALL_IDX_SUBPARTIS",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			db, err := sql.Open("xugu-test-table-ddl", scenario)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			s := newServer()
+			s.db = db
+			if result, err := s.getObjectSource("APP", "CHILD", "TABLE"); err == nil || result != nil {
+				t.Fatalf("expected strict catalog failure, got %+v, %v", result, err)
+			} else if !strings.Contains(err.Error(), "permission denied") && !strings.Contains(err.Error(), "table properties unavailable") {
+				t.Fatalf("expected the catalog error, got: %v", err)
+			}
+		})
+	}
+}
+
+func TestTableObjectSourceRequiresCompleteIdentityAndPartitionMetadata(t *testing.T) {
+	for _, tc := range []struct{ scenario, wantError string }{
+		{"missing identity sequence", "incomplete identity metadata"},
+		{"missing table partitions", "incomplete partition metadata for table"},
+		{"missing table subpartitions", "incomplete partition metadata for table"},
+		{"missing index attributes", "incomplete index attributes"},
+		{"missing index partitions", "incomplete partition metadata for index"},
+		{"partial index partitions", "incomplete partition metadata for index"},
+		{"missing index subpartitions", "incomplete partition metadata for index"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			db, err := sql.Open("xugu-test-table-ddl", tc.scenario)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			s := newServer()
+			s.db = db
+			if result, err := s.getObjectSource("APP", "CHILD", "TABLE"); result != nil || err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected %q, got %+v, %v", tc.wantError, result, err)
+			}
+			if ddl, err := s.buildTableDDL("APP", "CHILD"); err != nil || !strings.Contains(ddl, "CREATE TABLE") {
+				t.Fatalf("ordinary DDL browsing must remain best-effort, got %s, %v", ddl, err)
+			}
+			if indexes, err := s.listIndexes("APP", "CHILD"); err != nil || len(indexes) != 1 {
+				t.Fatalf("ordinary index browsing must remain best-effort, got %+v, %v", indexes, err)
+			}
+		})
+	}
+}
+
+func TestTableObjectSourceRejectsCatalogDefinitionsItCannotPreserve(t *testing.T) {
+	for _, tc := range []struct{ scenario, wantError string }{
+		{"index-organized table", "cannot copy table kind 1"},
+		{"encrypted table", "cannot copy encrypted Xugu table"},
+		{"unknown encryption", "cannot confirm encryption state"},
+		{"row security policy", "row security or a security label column"},
+		{"hidden security marker", "row security or a security label column"},
+		{"offline partition", "cannot copy offline partition"},
+		{"unknown partition status", "unknown online state for partition"},
+		{"missing visible column", "incomplete column metadata"},
+		{"virtual column", "cannot preserve virtual column"},
+		{"domain column", "cannot preserve domain 47"},
+		{"column collator", "cannot preserve collator"},
+		{"unknown interval precision", "unsupported interval precision"},
+		{"schema-qualified object type", "schema-qualified object type"},
+		{"missing constraint type", `"" constraint metadata`},
+		{"missing primary key definition", `"P" constraint metadata`},
+		{"malformed unique definition", `"U" constraint metadata`},
+		{"malformed check definition", `"C" constraint metadata`},
+		{"missing independent index keys", "incomplete keys for index"},
+		{"missing index uniqueness", "incomplete uniqueness, primary-key status or locality"},
+		{"missing index locality", "incomplete uniqueness, primary-key status or locality"},
+		{"full-text index filter", "cannot preserve full-text FILTER"},
+		{"full-text index vocabulary", "cannot preserve full-text VOCABLE"},
+		{"full-text index lexer", "cannot preserve full-text LEXER"},
+	} {
+		t.Run(tc.scenario, func(t *testing.T) {
+			db, err := sql.Open("xugu-test-table-ddl", tc.scenario)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			s := newServer()
+			s.db = db
+			if result, err := s.getObjectSource("APP", "CHILD", "TABLE"); result != nil || err == nil || !strings.Contains(err.Error(), tc.wantError) {
+				t.Fatalf("expected %q, got %+v, %v", tc.wantError, result, err)
+			}
+			if ddl, err := s.buildTableDDL("APP", "CHILD"); err != nil || !strings.Contains(ddl, "CREATE TABLE") {
+				t.Fatalf("ordinary DDL browsing must remain best-effort, got %s, %v", ddl, err)
+			}
+		})
+	}
+}
+
+func TestTableObjectSourceReplaysValidatedCatalogWithoutChangingSemantics(t *testing.T) {
+	db, err := sql.Open("xugu-test-table-ddl", "faithful catalog ddl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := newServer()
+	s.db = db
+	result, err := s.getObjectSource("APP", "CHILD", "TABLE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddl := result["source"].(string)
+	for _, fragment := range []string{
+		`"INSERTED_ON" TIMESTAMP(3)`,
+		`"UPDATED_ON" TIMESTAMP(0) WITH TIME ZONE AUTO UPDATE`,
+		`"SPAN" INTERVAL DAY(2) TO SECOND(3) COMMENT '  '`,
+		`COMMENT '  ''raw column comment''  '`,
+		`COMMENT '  raw table comment  '`,
+		`CHECK (("ID") >= (0) AND 'a,b)' = 'a,b)')`,
+		`DISABLE CONSTRAINT "CK_CHILD"`,
+		`INDEXTYPE IS BTREE LOCAL`,
+	} {
+		if !strings.Contains(ddl, fragment) {
+			t.Fatalf("missing %q from table DDL: %s", fragment, ddl)
+		}
+	}
+	for _, omitted := range []string{`"HIDDEN"`, `"DELETED"`, `"FK_REVERSE"`, `"PK_BACKING"`, `"UK_BACKING"`} {
+		if strings.Contains(ddl, omitted) {
+			t.Fatalf("unexpected %q in table DDL: %s", omitted, ddl)
+		}
+	}
+}
+
+func TestTableObjectSourceReplaysCompletePartitionMetadata(t *testing.T) {
+	db, err := sql.Open("xugu-test-table-ddl", "complete partition metadata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := newServer()
+	s.db = db
+	result, err := s.getObjectSource("APP", "CHILD", "TABLE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddl := result["source"].(string)
+	for _, fragment := range []string{
+		`PARTITION BY RANGE ("ID") PARTITIONS (`,
+		`SUBPARTITION BY HASH ("PARENT_ID") SUBPARTITIONS 2`,
+		`GLOBAL PARTITION BY RANGE ("PARENT_ID") PARTITIONS (`,
+		`SUBPARTITION BY LIST ("ID") SUBPARTITIONS (`,
+	} {
+		if !strings.Contains(ddl, fragment) {
+			t.Fatalf("missing %q from table DDL: %s", fragment, ddl)
+		}
+	}
+}
+
+func TestTableObjectSourceRequiresCompleteForeignKeys(t *testing.T) {
+	for _, scenario := range []string{
+		"missing foreign key name", "missing foreign key schema", "missing foreign key table",
+		"missing foreign key match", "missing foreign key update action", "missing foreign key delete action",
+		"single foreign key column group", "unequal foreign key column groups",
+		"missing foreign key column", "empty foreign key column name",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			db, err := sql.Open("xugu-test-table-ddl", scenario)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			s := newServer()
+			s.db = db
+			if result, err := s.getObjectSource("APP", "CHILD", "TABLE"); err == nil || result != nil ||
+				!strings.Contains(err.Error(), "incomplete foreign key metadata for APP.CHILD") {
+				t.Fatalf("expected incomplete foreign key metadata error, got %+v, %v", result, err)
+			}
+			if _, err := s.buildTableDDL("APP", "CHILD"); err != nil {
+				t.Fatalf("ordinary DDL browsing must remain best-effort: %v", err)
+			}
+		})
+	}
+}
+
+func TestTableObjectSourcePreservesQuotedCompositeForeignKey(t *testing.T) {
+	db, err := sql.Open("xugu-test-table-ddl", "quoted composite foreign key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := newServer()
+	s.db = db
+	result, err := s.getObjectSource("APP", "CHILD", "TABLE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddl := result["source"].(string)
+	want := `FOREIGN KEY ("列""值", "a'b--") REFERENCES "pre""APP"."PARENT" ("ID", "ref,name")`
+	if !strings.Contains(ddl, want) {
+		t.Fatalf("missing %q from table DDL: %s", want, ddl)
+	}
+	targets := result["foreign_key_targets"].([]xuguForeignKeyTarget)
+	wantTargets := []xuguForeignKeyTarget{{Schema: `pre"APP`, Table: "PARENT", Columns: []string{"ID", "ref,name"}}}
+	if !reflect.DeepEqual(targets, wantTargets) {
+		t.Fatalf("unexpected dependency targets: %+v", targets)
+	}
+}
+
+func TestListForeignKeysPreservesExactSchemaAndTableCase(t *testing.T) {
+	db, err := sql.Open("xugu-test-table-ddl", "mixed case foreign key listing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := newServer()
+	s.db = db
+	keys, err := s.listForeignKeys("App", "Child")
+	if err != nil || len(keys) != 1 || keys[0].RefSchema == nil || *keys[0].RefSchema != "App" || keys[0].RefTable != "Parent" {
+		t.Fatalf("expected a mixed-case parent in the exact schema, got %+v, %v", keys, err)
+	}
+}
+
+func TestTableObjectSourcePreservesExactIdentityAndSharedDDL(t *testing.T) {
+	for _, scenario := range []string{"", "legacy columns"} {
+		db, err := sql.Open("xugu-test-table-ddl", scenario)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := newServer()
+		s.db = db
+		result, err := s.getObjectSource("APP", "CHILD", "TABLE")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result["object_type"] != "TABLE" || result["schema"] != "APP" || result["name"] != "CHILD" {
+			t.Fatalf("unexpected table identity: %+v", result)
+		}
+		ddl := result["source"].(string)
+		for _, fragment := range []string{`CREATE TABLE "APP"."CHILD"`, "IDENTITY", "FK_CHILD_PARENT", `CREATE INDEX "IDX_CHILD_PARENT"`} {
+			if !strings.Contains(ddl, fragment) {
+				t.Fatalf("missing %q from table DDL: %s", fragment, ddl)
+			}
+		}
+		if _, err := s.getObjectSource("APP", "Child", "TABLE"); err == nil {
+			t.Fatal("a case-folded table response must be rejected")
+		}
+		db.Close()
 	}
 }
 

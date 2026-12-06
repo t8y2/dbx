@@ -2388,6 +2388,8 @@ export interface TreeNode {
   loadMore?: {
     parentId: string;
     objectType?: "INDEX";
+    /** Pages a client-side list held by the store (databases, schemas, indices, collections) instead of a backend page. */
+    pagedList?: boolean;
     offset: number;
     pageSize: number;
     /** Backend filter and global-search identity for OceanBase metadata pages. */

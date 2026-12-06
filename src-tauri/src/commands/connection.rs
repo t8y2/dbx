@@ -1604,16 +1604,15 @@ async fn test_redis_connection(
         return Ok(info);
     }
     if config.uses_redis_sentinel() {
-        let connection = db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
-            state.connect_redis_sentinel(tunnel_id, config).await?,
-        ));
+        let connection =
+            db::redis_driver::RedisConnection::Direct(state.connect_redis_sentinel(tunnel_id, config).await?);
         let info = db::redis_driver::database_connection_info(&connection).await.ok();
         drop(connection);
         return Ok(info);
     }
-    let connection = db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+    let connection = db::redis_driver::RedisConnection::Direct(
         db::redis_driver::connect_standalone(config, host, port, connect_timeout).await?,
-    ));
+    );
     let info = db::redis_driver::database_connection_info(&connection).await.ok();
     drop(connection);
     Ok(info)
@@ -2478,13 +2477,11 @@ async fn connect_db_inner(
                 let con = if db_config.uses_redis_cluster() {
                     db::redis_driver::RedisConnection::Cluster(state.connect_redis_cluster(&id, &db_config).await?)
                 } else if db_config.uses_redis_sentinel() {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
-                        state.connect_redis_sentinel(&id, &db_config).await?,
-                    ))
+                    db::redis_driver::RedisConnection::Direct(state.connect_redis_sentinel(&id, &db_config).await?)
                 } else {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+                    db::redis_driver::RedisConnection::Direct(
                         db::redis_driver::connect_standalone(&db_config, &host, port, connect_timeout).await?,
-                    ))
+                    )
                 };
                 PoolKind::Redis(Arc::new(con))
             }

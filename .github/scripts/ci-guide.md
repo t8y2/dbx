@@ -24,8 +24,11 @@ policy, so a maintainer retrigger cannot bypass contributor limits.
 up to 100 pending runs rather than replacing earlier pending PRs. Further runs
 beyond that limit are cancelled by GitHub. Superseded commits on the same
 contributor PR (base `main`) are cancelled by the separate
-`cancel-superseded-ci.yml` workflow: on `synchronize` it re-reads the PR and
-cancels that PR's older runs unless the event SHA is once again the head.
+`cancel-superseded-ci.yml` workflow. When a new PR CI run is requested, the
+default-branch workflow verifies that the run matches the open PR's current head
+and cancels only earlier runs for the same PR on different commits. Fork runs
+without a PR association require a unique PR in the source branch's history.
+Manual CI reruns do not emit the `requested` event.
 
 The repository owner (`t8y2` here, compared with `github.repository_owner`) is
 exempt from author-level limits. Owner PRs retain one cancellation group per PR,

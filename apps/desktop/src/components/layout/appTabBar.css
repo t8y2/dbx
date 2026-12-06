@@ -516,7 +516,7 @@
   display: none;
 }
 
-.tab-group-header[draggable="true"] {
+.tab-group-header[data-tab-group-draggable="true"] {
   cursor: grab;
 }
 

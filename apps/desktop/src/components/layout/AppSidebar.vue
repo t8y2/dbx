@@ -24,6 +24,7 @@ import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 defineProps<{
   sidebarWidth: number;
   classicLayout?: boolean;
+  resizeEnabled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -352,7 +353,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
       </div>
       <PluginShortcutBar v-if="settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === 'sidebar-bottom'" position="sidebar-bottom" />
     </div>
-    <div class="panel-resize-handle panel-resize-handle--right" @pointerdown="emit('startResize', $event)" />
+    <div v-if="resizeEnabled !== false" class="panel-resize-handle panel-resize-handle--right" @pointerdown="emit('startResize', $event)" />
     <Dialog v-model:open="showDeleteSelectedConfirm">
       <DialogContent class="sm:max-w-[400px]">
         <DialogHeader>

@@ -6,8 +6,9 @@ import { useQueryStore } from "@/stores/queryStore";
 import { resolvePlDebugAnonymousBlockText } from "@/lib/debug/plDebugAnonymousBlock";
 import { resolvePlDebugEditorTarget, type PlDebugEditorInput } from "@/lib/debug/plDebugEditorTarget";
 import type { PlDebugProbeResult } from "@/lib/backend/pl-debug-tauri";
-import type { DatabaseType } from "@/types/database";
+import type { DatabaseType, ObjectSourceKind } from "@/types/database";
 import { supportsPlDebugRoutine } from "@/lib/database/databaseFeatureSupport";
+import { buildEditableObjectSource, getObjectSource } from "@/lib/backend/api";
 
 /**
  * A routine the user asked to debug, before its parameters are loaded.
@@ -34,6 +35,7 @@ export interface PlDebugLaunchTarget {
   source?: string;
   sourceTabId?: string;
   editorSource?: string;
+  editorPackageSourceKind?: "PACKAGE" | "PACKAGE_BODY";
 }
 
 export const plDebugRecoveryConnectionId = ref<string | null>(null);
@@ -55,8 +57,8 @@ function canOpenPlDebug(target: { connectionId: string; database: string; databa
 }
 
 /** Observe both the editor we came from and other open edits of the same database object. */
-export function plDebugSourceDraftState(target: PlDebugLaunchTarget): { dirty: boolean; revision: string } {
-  if (target.objectType === "ANONYMOUS") return { dirty: false, revision: "" };
+export function plDebugSourceDraftState(target: PlDebugLaunchTarget): { dirty: boolean; verifySavedSource: boolean; revision: string } {
+  if (target.objectType === "ANONYMOUS") return { dirty: false, verifySavedSource: false, revision: "" };
   const query = useQueryStore();
   const original = target.sourceTabId ? query.tabs.find((tab) => tab.id === target.sourceTabId) : undefined;
   const matches = query.tabs.filter((tab) => {
@@ -70,11 +72,32 @@ export function plDebugSourceDraftState(target: PlDebugLaunchTarget): { dirty: b
       (target.packageName ? ["PACKAGE", "PACKAGE BODY", "PACKAGE_BODY"].includes(source.objectType) : source.objectType === target.objectType)
     );
   });
-  // A saved SQL file can still differ from the executable database object. Only
-  // a tab bound to the matching database source can establish its saved version.
-  const originalChanged = (target.sourceTabId !== undefined || target.editorSource !== undefined) && (!original || !matches.includes(original) || (target.editorSource !== undefined && original.sql.replaceAll("\r\n", "\n") !== target.editorSource));
+  const originalChanged =
+    (target.sourceTabId !== undefined || target.editorSource !== undefined) &&
+    (!original || (original.objectSource ? !matches.includes(original) : target.editorSource === undefined || query.isTabDirty(original)) || (target.editorSource !== undefined && original.sql.replaceAll("\r\n", "\n") !== target.editorSource));
   const dirty = matches.some((tab) => tab.originalSql === undefined || tab.sql !== tab.originalSql || query.isTabDirty(tab));
-  return { dirty: originalChanged || dirty, revision: JSON.stringify([original?.id, original?.sql, matches.map((tab) => [tab.id, tab.sql, tab.originalSql, tab.objectSource])]) };
+  const verifySavedSource = Boolean(original && !original.objectSource && target.editorSource !== undefined && !originalChanged && !dirty);
+  return { dirty: originalChanged || dirty, verifySavedSource, revision: JSON.stringify([original?.id, original?.sql, original?.originalSql, matches.map((tab) => [tab.id, tab.sql, tab.originalSql, tab.objectSource])]) };
+}
+
+/** A saved SQL document can only launch the matching executable database unit. */
+export async function matchesSavedPlDebugEditorSource(target: PlDebugLaunchTarget): Promise<boolean> {
+  const { databaseType, schema, editorSource } = target;
+  const objectType: ObjectSourceKind | undefined = target.packageName ? target.editorPackageSourceKind : target.objectType === "PROCEDURE" || target.objectType === "FUNCTION" ? target.objectType : undefined;
+  if (!databaseType || !schema || !objectType || !editorSource?.trim()) return false;
+  const name = target.packageName ?? target.objectName;
+  const result = await getObjectSource(target.connectionId, target.database, schema, name, objectType, undefined, undefined, { identityMode: "exact" });
+  if (result.schema !== schema || result.name !== name || result.object_type !== objectType || !result.source?.trim()) return false;
+  const normalize = (source: string) =>
+    source
+      .replace(/\r\n?/g, "\n")
+      .trim()
+      .replace(/\n[ \t]*\/$/, "")
+      .trimEnd();
+  const expected = normalize(editorSource);
+  if (expected === normalize(result.source)) return true;
+  const editableSource = await buildEditableObjectSource({ databaseType, objectType, schema, name, source: result.source });
+  return normalize(editableSource) === expected;
 }
 
 /** Opens a workspace for inspection without dispatching the routine. */
@@ -136,6 +159,6 @@ export async function launchPlDebugFromEditor(target: Omit<PlDebugAnonymousLaunc
     database: target.database,
     databaseType: target.databaseType,
     ...resolved.target,
-    ...(named ? { sourceTabId: tab?.id, editorSource: target.documentText.replaceAll("\r\n", "\n") } : {}),
+    ...(named ? { sourceTabId: tab?.id, editorSource: target.documentText.replaceAll("\r\n", "\n"), editorPackageSourceKind: resolved.packageSourceKind } : {}),
   });
 }

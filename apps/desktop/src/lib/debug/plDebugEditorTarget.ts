@@ -16,7 +16,7 @@ export interface PlDebugEditorInput {
   objectSource?: { schema?: string; name: string; objectType: string };
 }
 
-type EditorTarget = { ok: true; target: NamedTarget & { source?: string } } | { ok: false; reason: "empty" | "declaration" | "context" };
+type EditorTarget = { ok: true; target: NamedTarget & { source?: string }; packageSourceKind?: "PACKAGE" | "PACKAGE_BODY" } | { ok: false; reason: "empty" | "declaration" | "context" };
 
 function identifier(token?: SqlSemanticToken): string | undefined {
   if (token?.kind === "word") return token.text.toUpperCase();
@@ -125,7 +125,7 @@ export function resolvePlDebugEditorTarget(input: PlDebugEditorInput): EditorTar
     if (tokens[index].depth === 0 && (word(index, "procedure") || word(index, "function"))) {
       const member = tokens[index + 1];
       const memberName = identifier(member);
-      if (memberName && selectedName(member)) return { ok: true, target: { schema, packageName: objectName, objectName: memberName, objectType: tokens[index].normalized.toUpperCase() } };
+      if (memberName && selectedName(member)) return { ok: true, target: { schema, packageName: objectName, objectName: memberName, objectType: tokens[index].normalized.toUpperCase() }, packageSourceKind: objectType === "PACKAGE BODY" ? "PACKAGE_BODY" : "PACKAGE" };
       index = skipRoutine(index);
     } else index++;
   }

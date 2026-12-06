@@ -7,6 +7,8 @@ import type { PlDebugInspectResult, PlDebugReceipt, PlDebugSnapshot, PlDebugTarg
 const tab = vi.hoisted(() => ({ open: vi.fn(), source: vi.fn(), drafts: [] as Array<{ id: string; connectionId: string; database: string; sql: string; originalSql: string; externalSqlPath?: string; objectSource?: { name: string; schema: string; objectType: string } }> }));
 const guard = vi.hoisted(() => ({ run: vi.fn() }));
 const settings = vi.hoisted(() => ({ productionDatabases: [] as string[] }));
+const savedSource = vi.hoisted(() => ({ read: vi.fn(), editable: vi.fn() }));
+vi.mock("@/lib/backend/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/backend/api")>()), getObjectSource: savedSource.read, buildEditableObjectSource: savedSource.editable }));
 vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tabs: tab.drafts, isTabDirty: (source: (typeof tab.drafts)[number]) => Boolean(source.sql.trim() && source.sql !== source.originalSql), openPlDebugTab: tab.open, openObjectSourceTabPending: tab.source }) }));
 vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "conn", name: "Fixture", production_databases: settings.productionDatabases }], connectionStateRevision: () => 5 }) }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
@@ -61,6 +63,8 @@ beforeEach(() => {
   currentDiagnostic = "current dictionary diagnostic";
   compileGate = null;
   guard.run.mockClear();
+  savedSource.read.mockReset();
+  savedSource.editable.mockReset();
   guard.run.mockImplementation((options: { execute: () => Promise<unknown> }) => options.execute());
   inspection = { connectionRevision: "epoch:5", capabilities: { supported: true }, targetPreview: { schema: target.schema, state: "available", candidates: [candidate()] } };
   fetchMock = vi.fn(async (url: string, options: RequestInit) => {
@@ -929,6 +933,61 @@ describe("public debugger preparation workspace", () => {
     await nextTick();
     expect(button("Start debugging").disabled).toBe(true);
     button("Start debugging").click();
+    expect(calls.some((call) => call.path === "start")).toBe(false);
+  });
+
+  it.each([
+    { objectType: "PROCEDURE", name: "P_DEMO", packageName: null, documentText: "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;", selectedName: "" },
+    { objectType: "PACKAGE_BODY", name: "PKG", packageName: "PKG", documentText: "CREATE OR REPLACE PACKAGE BODY APP.PKG AS PROCEDURE P_DEMO AS BEGIN NULL; END; END PKG;", selectedName: "P_DEMO" },
+  ])("starts a clean SQL document only after matching the current $objectType source", async ({ objectType, name, packageName, documentText, selectedName }) => {
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName } }] };
+    savedSource.read.mockResolvedValue({ schema: "APP", name, object_type: objectType, source: documentText.replace(/^CREATE OR REPLACE /, "") });
+    savedSource.editable.mockResolvedValue(documentText);
+    const editorText = documentText + "\r\n/";
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: editorText, originalSql: editorText, externalSqlPath: "D:/drafts/p_demo.sql" });
+    const from = selectedName ? editorText.indexOf(selectedName) : 0;
+    await launchPlDebugFromEditor({ ...target, schema: "APP", documentText: editorText, tabId: "source", selection: { from, to: from + selectedName.length, head: from } });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    expect(savedSource.read).not.toHaveBeenCalled();
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(savedSource.read).toHaveBeenCalledExactlyOnceWith("conn", "APP", "APP", name, objectType, undefined, undefined, { identityMode: "exact" });
+    expect(calls.find((call) => call.path === "start")?.body.target).toMatchObject({ schema: "APP", objectName: "P_DEMO" });
+  });
+
+  it("keeps differently saved database text out of execution even when the SQL file is clean", async () => {
+    const documentText = "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;";
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName: null } }] };
+    const installed = documentText.replace("NULL;", "GET_REPORT;");
+    savedSource.read.mockResolvedValue({ schema: "APP", name: "P_DEMO", object_type: "PROCEDURE", source: installed });
+    savedSource.editable.mockResolvedValue(installed);
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: documentText, originalSql: documentText });
+    await launchPlDebugFromEditor({ ...target, schema: "APP", documentText, tabId: "source", selection: { from: 0, to: 0, head: 0 } });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().error).toBeTruthy());
+    expect(savedSource.read).toHaveBeenCalledTimes(1);
+    expect(calls.some((call) => call.path === "start")).toBe(false);
+  });
+
+  it("ignores a matching source received after the initiating editor changes", async () => {
+    const documentText = "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;";
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName: null } }] };
+    let release!: () => void;
+    savedSource.read.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ schema: "APP", name: "P_DEMO", object_type: "PROCEDURE", source: documentText });
+        }),
+    );
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: documentText, originalSql: documentText });
+    await launchPlDebugFromEditor({ ...target, schema: "APP", documentText, tabId: "source", selection: { from: 0, to: 0, head: 0 } });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    tab.drafts[0]!.sql = "";
+    release();
+    await vi.waitFor(() => expect(usePlDebugStore().error).toContain("confirm the new preview"));
     expect(calls.some((call) => call.path === "start")).toBe(false);
   });
 

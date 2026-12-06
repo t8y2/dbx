@@ -54,7 +54,7 @@ describe("editor PL/SQL debugger target", () => {
 END pkg;`;
 
   it("selects the real package member after nested blocks and local routines", () => {
-    expect(resolve(body, "target_p", 1)).toEqual({ ok: true, target: { schema: "APP", packageName: "PKG", objectName: "TARGET_P", objectType: "PROCEDURE" } });
+    expect(resolve(body, "target_p", 1)).toEqual({ ok: true, target: { schema: "APP", packageName: "PKG", objectName: "TARGET_P", objectType: "PROCEDURE" }, packageSourceKind: "PACKAGE_BODY" });
   });
 
   it("does not mistake a same-named nested routine for the package member", () => {
@@ -73,7 +73,7 @@ END pkg;`;
 
   it("keeps package spec overloads as one metadata-resolved target", () => {
     const source = "CREATE PACKAGE pkg AS PROCEDURE p(n NUMBER); PROCEDURE p(s VARCHAR2); END;";
-    expect(resolve(source, "p", 2)).toMatchObject({ ok: true, target: { packageName: "PKG", objectName: "P" } });
+    expect(resolve(source, "p", 2)).toMatchObject({ ok: true, target: { packageName: "PKG", objectName: "P" }, packageSourceKind: "PACKAGE" });
   });
 
   it("does not parse fake declarations in comments or q-quoted strings", () => {

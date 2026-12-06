@@ -1012,7 +1012,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     }
   }
 
-  async function start(targetConnectionId: string, targetDatabase: string, request: PlDebugStartRequest, confirmation?: { riskAccepted: boolean; expectedConnectionRevision: string; isCurrent?: () => boolean }) {
+  async function start(targetConnectionId: string, targetDatabase: string, request: PlDebugStartRequest, confirmation?: { riskAccepted: boolean; expectedConnectionRevision: string; isCurrent?: () => boolean; verifySource?: () => Promise<void> }) {
     if (
       busy.value ||
       pendingStart.value ||
@@ -1046,7 +1046,14 @@ export const usePlDebugStore = defineStore("plDebug", () => {
         reviewText: `PL/SQL DEBUG ${describeTarget(frozen)}`,
         source: "PL/SQL debugger",
         execute: async (productionConfirmed) => {
-          if (confirmation.isCurrent?.() === false || debugProductionScope(currentConnection(), targetDatabase, frozen.schema).fingerprint !== scope.fingerprint) throw new Error("The debug target or parameters changed; confirm the new preview");
+          const verifyConfirmation = () => {
+            if (confirmation.isCurrent?.() === false || debugProductionScope(currentConnection(), targetDatabase, frozen.schema).fingerprint !== scope.fingerprint) throw new Error("The debug target or parameters changed; confirm the new preview");
+          };
+          verifyConfirmation();
+          if (confirmation.verifySource) {
+            await confirmation.verifySource();
+            verifyConfirmation();
+          }
           const operationId = uuid();
           const intent: PlDebugStartIntent = {
             serverEpoch: current.serverEpoch,

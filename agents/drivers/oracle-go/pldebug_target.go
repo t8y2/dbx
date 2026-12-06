@@ -47,10 +47,17 @@ func (a plDebugNativeArgument) scalar() bool {
 	return a.Level == 0 && a.TypeOwner == nil && a.TypeName == nil && a.TypeSubname == nil
 }
 func (a plDebugNativeArgument) cursorOutput() bool {
-	if a.Type != "REF CURSOR" || a.Level != 0 || a.Position <= 0 || a.Mode != "OUT" {
+	if a.Type != "REF CURSOR" || a.Level != 0 || a.Position < 0 || a.Mode != "OUT" || (a.Position == 0 && a.Name != nil) {
 		return false
 	}
-	return a.scalar() || a.TypeOwner != nil && *a.TypeOwner == "SYS" && a.TypeName != nil && *a.TypeName == "STANDARD" && a.TypeSubname != nil && *a.TypeSubname == "SYS_REFCURSOR"
+	if a.scalar() {
+		return true
+	}
+	if a.TypeOwner == nil || *a.TypeOwner != "SYS" || a.TypeName == nil {
+		return false
+	}
+	return (*a.TypeName == "SYS_REFCURSOR" && a.TypeSubname == nil) ||
+		(*a.TypeName == "STANDARD" && a.TypeSubname != nil && *a.TypeSubname == "SYS_REFCURSOR")
 }
 
 func (a plDebugNativeArgument) adapted() bool {

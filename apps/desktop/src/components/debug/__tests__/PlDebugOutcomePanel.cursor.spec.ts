@@ -119,6 +119,33 @@ describe("debug retained cursor outcome", () => {
     expect([...root.querySelectorAll("section button")].some((element) => element.textContent?.trim() === en.plDebug.results.next)).toBe(false);
   });
 
+  it("selects and reads a function return cursor separately from its OUT cursor", async () => {
+    state.publicSnapshot.executionStopped = state.publicSnapshot.runtimeExited = true;
+    const out = { generation: "g", resultId: "out-cursor", kind: "rows", columns: [{ name: "OUT", typeName: "VARCHAR2" }], length: 1, lengthUnit: "rows", complete: true, truncated: false, state: "available" };
+    const returned = { ...out, resultId: "returned-cursor", columns: [{ name: "RETURNED", typeName: "VARCHAR2" }] };
+    state.status = {
+      outParams: [{ name: "P_ROWS", mode: "OUT", type: "REF CURSOR", state: "value", value: null, resultRef: out }],
+      returnValue: { type: "REF CURSOR", state: "value", value: null, resultRef: returned },
+    };
+    state.readResultPage.mockImplementation(async (_reference, _generation, { resultId }) => {
+      const result = resultId === out.resultId ? out : returned;
+      const value = resultId === out.resultId ? "from OUT" : "from RETURN";
+      return { ...result, offset: 0, nextOffset: 1, eof: true, rows: [[{ state: "value", value }]] };
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(PlDebugOutcomePanel).use(pinia);
+    app.use(createI18n({ legacy: false, locale: "en", messages: { en } })).mount(root);
+    await vi.waitFor(() => expect(root.querySelector("section tbody td")?.textContent).toBe("from OUT"));
+    const selectReturn = [...root.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.trim() === en.plDebug.outcome.returnLabel);
+    expect(selectReturn).toBeDefined();
+    selectReturn!.click();
+    await vi.waitFor(() => expect(root.querySelector("section tbody td")?.textContent).toBe("from RETURN"));
+    expect(state.readResultPage).toHaveBeenNthCalledWith(1, state.sessionRef, 4, { generation: "g", resultId: "out-cursor", offset: 0, limit: 100 });
+    expect(state.readResultPage).toHaveBeenNthCalledWith(2, state.sessionRef, 4, { generation: "g", resultId: "returned-cursor", offset: 0, limit: 100 });
+    expect(state.readResultPage).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps an older agent's inline cursor preview and not-open state without requesting a result page", () => {
     state.status = {
       outParams: [{ name: "C", mode: "OUT", type: "REF CURSOR", value: null, cursorPreview: { columns: ["RAW"], rows: [[null], ["NULL"]], complete: true } }],

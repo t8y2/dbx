@@ -246,6 +246,34 @@ describe("public debugger preparation workspace", () => {
     expect(submitted.params[0].typedValue).toEqual({ kind: "collection", value: [{ index: "1", value: { kind: "number", value: "7" } }] });
   });
 
+  it("prepares and starts a named function with a cursor return without submitting it as an argument", async () => {
+    const returned: PlDebugTargetSignature["arguments"][number] = { name: null, position: 0, sequence: 1, dataLevel: 0, mode: "OUT", type: "REF CURSOR", typeOwner: "SYS", typeName: "STANDARD", typeSubname: "SYS_REFCURSOR", defaulted: "N" };
+    const out = { ...returned, name: "P_ROWS", position: 1, sequence: 2, typeOwner: null, typeName: null, typeSubname: null };
+    const legacy = {
+      ...candidate(),
+      signature: { ...candidate().signature, objectType: "FUNCTION" as const, arguments: [returned, out] },
+      parameters: [out],
+      returnValue: returned,
+    };
+    inspection.targetPreview!.candidates = [legacy];
+    await launchPlDebug({ ...target, objectType: "FUNCTION" });
+    await vi.waitFor(() => expect(button("Load parameter types").disabled).toBe(false));
+    expect(document.body.textContent).toContain("Return type: REF CURSOR");
+    const signature: PlDebugTargetSignature = { ...legacy.signature, signatureVersion: 2, metadataPreparation: "type_only", argumentDetails: [], typeBindings: [], typeGraph: { nodes: [], versions: [] }, targetVersion: { objects: [], source: [] } };
+    inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [{ ...legacy, signature }] } };
+    button("Load parameter types").click();
+    await vi.waitFor(() => expect(calls.filter((call) => call.path === "inspect").at(-1)?.body.target).toMatchObject({ objectType: "FUNCTION", metadataPreparation: "type_only" }));
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.find((call) => call.path === "start")?.body.target).toMatchObject({
+      objectType: "FUNCTION",
+      targetSignature: signature,
+      params: [{ name: "P_ROWS", mode: "OUT", type: "REF CURSOR", value: null }],
+    });
+    expect(calls.find((call) => call.path === "start")?.body.target.params).toHaveLength(1);
+  });
+
   it("edits exact record fields and sparse decimal indexes through the public launch path", async () => {
     inspection.targetPreview!.candidates = [compositeCandidate()];
     await launchPlDebug({ ...target, databaseType: "oceanbase-oracle" });

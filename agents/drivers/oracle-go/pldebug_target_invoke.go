@@ -882,7 +882,11 @@ func (c *plDebugNativeNamedCall) result(capture plDebugNativeCapture, executionE
 			}
 			partial = partial || cursor.state == "error" || cursor.state == "partial"
 			pending = pending || cursor.state == "pending"
-			params = append(params, item)
+			if a.Position == 0 {
+				returned = item
+			} else {
+				params = append(params, item)
+			}
 			continue
 		}
 		if a.timezone() {

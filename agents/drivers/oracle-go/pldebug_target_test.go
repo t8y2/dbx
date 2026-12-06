@@ -19,6 +19,8 @@ type plDebugTargetTestConnector struct {
 	mu                      sync.Mutex
 	objects                 [][]driver.Value
 	objectsByType           map[string][][]driver.Value
+	typedObjects            [][]driver.Value
+	typedSource             [][]driver.Value
 	sourceRows              [][]driver.Value
 	sourceReads             int
 	sourceNext              [][]driver.Value
@@ -125,6 +127,10 @@ func (c *plDebugTargetTestConnection) QueryContext(ctx context.Context, query st
 		if s.sourceReads > 1 && s.sourceNext != nil {
 			rows = s.sourceNext
 		}
+	case s.typedSource != nil && strings.Contains(query, "SELECT TYPE,LINE,TEXT FROM SYS.ALL_SOURCE"):
+		columns, rows = []string{"TYPE", "LINE", "TEXT"}, s.typedSource
+	case s.typedObjects != nil && strings.Contains(query, "FROM SYS.ALL_OBJECTS") && strings.Contains(query, "LAST_DDL_TIME"):
+		columns, rows = []string{"OBJECT_ID", "OBJECT_TYPE", "STATUS", "LAST_DDL_TIME"}, s.typedObjects
 	case strings.Contains(query, "FROM SYS.ALL_OBJECTS"):
 		columns = []string{"OBJECT_ID", "STATUS"}
 		rows = s.objects
@@ -134,6 +140,9 @@ func (c *plDebugTargetTestConnection) QueryContext(ctx context.Context, query st
 	case strings.Contains(query, "FROM SYS.ALL_PROCEDURES"):
 		columns = []string{"SUBPROGRAM_ID"}
 		rows = s.subprograms
+	case s.typedObjects != nil && strings.Contains(query, "SELECT * FROM SYS.ALL_ARGUMENTS"):
+		columns = []string{"ARGUMENT_NAME", "POSITION", "SEQUENCE", "DATA_LEVEL", "IN_OUT", "DATA_TYPE", "TYPE_OWNER", "TYPE_NAME", "TYPE_SUBNAME", "DEFAULTED"}
+		rows = s.arguments[args[2].Value.(int64)]
 	case strings.Contains(query, "FROM SYS.ALL_ARGUMENTS"):
 		columns = []string{"NAME", "POSITION", "SEQUENCE", "LEVEL", "MODE", "TYPE", "OWNER", "TYPE_NAME", "SUBNAME", "DEFAULTED"}
 		rows = s.arguments[args[2].Value.(int64)]

@@ -72,13 +72,13 @@ function wordWrapExtension(wordWrap = settingsStore.editorSettings.wordWrap) {
   return wordWrap ? EditorView.lineWrapping : [];
 }
 
-async function resolveThemeExtension(): Promise<Extension> {
+async function resolveThemeExtension(): Promise<Extension | null> {
   const settings = settingsStore.editorSettings;
   const appAppearance = editorThemeAppearanceFor(isDark.value ? "dark" : "light", themePalette.value, themePalette.value === "custom" ? activeCustomUiColors.value : undefined);
   try {
     return await loadEditorTheme(settings.theme, appAppearance, resolveEditorThemeColors(settings), themePalette.value);
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -87,7 +87,7 @@ async function applyTheme(): Promise<void> {
   const target = view;
   if (!target) return;
   const extension = await resolveThemeExtension();
-  if (view !== target || revision !== themeRevision) return;
+  if (!extension || view !== target || revision !== themeRevision) return;
   target.dispatch({ effects: themeCompartment.reconfigure(extension) });
 }
 
@@ -104,7 +104,7 @@ async function mountEditor(): Promise<void> {
       doc: props.modelValue,
       extensions: [
         basicSetup,
-        themeCompartment.of(theme),
+        themeCompartment.of(theme ?? []),
         languageCompartment.of(languageExtension(props.format)),
         readOnlyCompartment.of(readOnlyExtensions(props.readOnly)),
         wordWrapCompartment.of(wordWrapExtension()),

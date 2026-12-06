@@ -207,4 +207,63 @@ describe("KvValueEditor theme integration", () => {
     expect(view).not.toBeNull();
     expect(view!.state.doc.toString()).toContain("log:");
   });
+
+  it("preserves the active theme when a subsequent theme reload rejects", async () => {
+    const { host } = mountEditor();
+    await flushMicrotasks();
+
+    const view = findEditorView(host)!;
+    expect(view.state.facet(EditorView.darkTheme)).toBe(true);
+
+    state.loadEditorTheme.mockRejectedValueOnce(new Error("theme chunk unavailable"));
+    editorSettings.theme = "nord";
+    await flushMicrotasks();
+
+    expect(findEditorView(host)).toBe(view);
+    expect(view.state.facet(EditorView.darkTheme)).toBe(true);
+  });
+
+  it("derives follow-app appearance from custom UI background luminance when themePalette is custom", async () => {
+    themePalette.value = "custom";
+    activeCustomUiColors.value = {
+      ...activeCustomUiColors.value,
+      background: "#f8fafc",
+    };
+
+    const { host } = mountEditor();
+    await flushMicrotasks();
+
+    const view = findEditorView(host)!;
+    expect(state.loadEditorTheme).toHaveBeenCalledWith("app", "light", editorSettings.customThemeColors, "custom");
+    expect(view.state.facet(EditorView.darkTheme)).toBe(false);
+
+    activeCustomUiColors.value = {
+      ...activeCustomUiColors.value,
+      background: "#121418",
+    };
+    await flushMicrotasks();
+
+    expect(state.loadEditorTheme).toHaveBeenLastCalledWith("app", "dark", editorSettings.customThemeColors, "custom");
+    expect(view.state.facet(EditorView.darkTheme)).toBe(true);
+  });
+
+  it("applies the real dark theme extension for YAML via loadEditorTheme", async () => {
+    const actual = await vi.importActual<typeof import("@/lib/editor/editorThemes")>("@/lib/editor/editorThemes");
+    let themeLoad: Promise<Extension> | undefined;
+    state.loadEditorTheme.mockImplementationOnce((...args) => {
+      themeLoad = actual.loadEditorTheme(...args);
+      return themeLoad;
+    });
+
+    const { host } = mountEditor();
+    await nextTick();
+    expect(themeLoad).toBeDefined();
+    await themeLoad;
+    await flushMicrotasks();
+
+    const view = findEditorView(host)!;
+    expect(view).not.toBeNull();
+    expect(view.state.facet(EditorView.darkTheme)).toBe(true);
+    expect(view.dom.classList.contains("cm-editor")).toBe(true);
+  });
 });

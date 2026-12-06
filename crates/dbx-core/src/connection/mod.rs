@@ -1221,10 +1221,17 @@ impl PoolRoutingControl {
                 return false;
             }
             if replace_agent_runtime {
+                // `shares_runtime_with` is false for every client without a shared runtime, the
+                // failed one included. A dedicated Agent process is its own runtime, so its route
+                // has to match too: `fail_stop()` below kills the process either way, and a route
+                // left in place fails every later call with `Agent stdin not available`.
+                let uses_replaced_runtime = |client: &Arc<db::agent_driver::PooledAgentClient>| {
+                    Arc::ptr_eq(client, expected_client) || expected_client.shares_runtime_with(client)
+                };
                 let runtime_keys = connections
                     .iter()
                     .filter_map(|(key, pool)| match pool {
-                        PoolKind::Agent(client) if expected_client.shares_runtime_with(client) => Some(key.clone()),
+                        PoolKind::Agent(client) if uses_replaced_runtime(client) => Some(key.clone()),
                         _ => None,
                     })
                     .collect::<Vec<_>>();
@@ -2655,18 +2662,21 @@ impl AppState {
         }
 
         // A static tunnel has already chosen the TCP port, even if it is 1433.
-        db::sqlserver::connect_with_port_explicit_and_init_script(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            config.init_script.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        self.http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(ConnectionTestResult::success("Connection successful"))
     }
 
@@ -2698,18 +2708,22 @@ impl AppState {
             return Ok(PoolKind::agent(client));
         }
 
-        let client = db::sqlserver::connect_with_port_explicit_and_init_script(
-            host,
-            port,
-            config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
-            &config.username,
-            &config.password,
-            config.database.as_deref(),
-            config.url_params.as_deref(),
-            config.init_script.as_deref(),
-            connect_timeout,
-        )
-        .await?;
+        let client = self
+            .http_tunnels
+            .with_connection_errors(host, port, |port| {
+                db::sqlserver::connect_with_port_explicit_and_init_script(
+                    host,
+                    port,
+                    config.sqlserver_port_explicit() || config.has_effective_transport_layers(),
+                    &config.username,
+                    &config.password,
+                    config.database.as_deref(),
+                    config.url_params.as_deref(),
+                    config.init_script.as_deref(),
+                    connect_timeout,
+                )
+            })
+            .await?;
         Ok(PoolKind::SqlServer(Arc::new(tokio::sync::Mutex::new(client))))
     }
 
@@ -16415,6 +16429,108 @@ for line in sys.stdin:
         assert!(!state.connections.read().await.contains_key(pool_key));
         assert!(!state.connections.read().await.contains_key(sibling_pool_key));
         assert!(runtime.is_failed());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn runtime_replacement_detaches_the_current_dedicated_agent_route() {
+        let (state, dir) = test_app_state().await;
+        let client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::test_stub(),
+        ));
+        let pool_key = "conn:analytics";
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Agent(client.clone()));
+        state.pool_activity.write().await.insert(pool_key.to_string(), super::PoolActivity::now());
+
+        // A dedicated Agent process is its own runtime: the route goes with the process.
+        assert!(state.detach_agent_pool_if_current(pool_key, &client, true).await);
+
+        assert!(!state.connections.read().await.contains_key(pool_key));
+        assert!(!state.pool_activity.read().await.contains_key(pool_key));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn runtime_replacement_keeps_a_newer_dedicated_agent_route() {
+        let (state, dir) = test_app_state().await;
+        let stale_client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::test_stub(),
+        ));
+        let current_client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::test_stub(),
+        ));
+        let pool_key = "conn:analytics";
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Agent(current_client.clone()));
+
+        assert!(!state.detach_agent_pool_if_current(pool_key, &stale_client, true).await);
+
+        let connections = state.connections.read().await;
+        let PoolKind::Agent(routed_client) = connections.get(pool_key).expect("newer route must remain") else {
+            panic!("current route must remain an Agent pool");
+        };
+        assert!(std::sync::Arc::ptr_eq(routed_client, &current_client));
+        drop(connections);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn health_probe_replaces_a_dedicated_agent_pool_abandoned_mid_call() {
+        let (state, dir) = test_app_state().await;
+        let script_path = dir.join("abandoned-dedicated-agent.py");
+        let started_path = dir.join("abandoned-dedicated-request-started");
+        let started = serde_json::to_string(&started_path.to_string_lossy()).unwrap();
+        std::fs::write(
+            &script_path,
+            format!(
+                r#"import json, pathlib, sys, time
+started = pathlib.Path({started})
+print(json.dumps({{'ready': True}}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['method'] == 'list_databases':
+        started.write_text('started')
+        time.sleep(30)
+        result = []
+    elif req['method'] == 'handshake':
+        result = {{'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': []}}
+    else:
+        result = {{}}
+    print(json.dumps({{'jsonrpc': '2.0', 'id': req['id'], 'result': result}}), flush=True)
+"#
+            ),
+        )
+        .unwrap();
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let client = std::sync::Arc::new(crate::db::agent_driver::PooledAgentClient::new(
+            crate::db::agent_driver::AgentDriverClient::spawn(
+                crate::db::agent_driver::AgentLaunchSpec::new(python)
+                    .with_args([script_path.to_string_lossy().to_string()]),
+            )
+            .await
+            .unwrap(),
+        ));
+        let pool_key = "conn:analytics";
+        state.connections.write().await.insert(pool_key.to_string(), PoolKind::Agent(client.clone()));
+        state.pool_activity.write().await.insert(pool_key.to_string(), super::PoolActivity::now());
+
+        // A cancelled query drops its call while the Agent is still working on the request.
+        let pending_client = client.clone();
+        let pending =
+            tokio::spawn(async move { pending_client.lock().await.list_databases::<Vec<String>>(None).await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !started_path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        pending.abort();
+        assert!(pending.await.unwrap_err().is_cancelled());
+
+        // The probe must retire the route, so the next request acquires a fresh Agent.
+        assert!(state.remove_stale_connection_pool(pool_key).await);
+        assert!(!state.connections.read().await.contains_key(pool_key));
+        assert!(!state.pool_activity.read().await.contains_key(pool_key));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -4,8 +4,10 @@ import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadC
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import type { AppThemeMode } from "@/lib/app/appTheme";
+import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { notifySavedSqlLibraryChanged } from "@/lib/savedSql/savedSqlLibraryEvents";
 import { Channel, Resource } from "@tauri-apps/api/core";
 import { SnapshotCompletionError, unwrapSnapshotCompletion } from "@/lib/export/snapshotCompletion";
@@ -1257,8 +1259,8 @@ export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: u
   return invoke("save_sql_document_bookmarks", { documentKey, bookmarks });
 }
 
-export async function saveSavedSqlEditorPositions(positions: unknown[]): Promise<void> {
-  return invoke("save_saved_sql_editor_positions", { positions });
+export async function saveSavedSqlEditorPositions(update: SavedSqlEditorPositionsUpdate): Promise<void> {
+  return invoke("save_saved_sql_editor_positions", { update });
 }
 
 export async function loadTransferTaskLibrary(): Promise<unknown | null> {
@@ -6391,6 +6393,7 @@ export interface TransferRequest {
   batchSize: number;
   /** Per-operation timeout for this transfer. Undefined inherits each connection; 0 disables the limit. */
   operationTimeoutSecs?: number;
+  skipTargetForeignKeyChecks?: boolean;
   /**
    * Optional per-source-table transfer filter.
    * Key = source table name; value = a bare `WHERE` predicate
@@ -6487,7 +6490,7 @@ export interface TransferProgress {
 }
 
 export async function startTransfer(request: TransferRequest, onProgress: (progress: TransferProgress) => void, onStarted?: () => void): Promise<void> {
-  const { operationTimeoutSecs, ...backendRequest } = request;
+  const { operationTimeoutSecs, skipTargetForeignKeyChecks, ...backendRequest } = request;
   return new Promise((resolve, reject) => {
     let unlisten: UnlistenFn | null = null;
     void (async () => {
@@ -6501,7 +6504,7 @@ export async function startTransfer(request: TransferRequest, onProgress: (progr
           }
         });
 
-        await invoke("start_transfer", { request: backendRequest, operationTimeoutSecs });
+        await invoke("start_transfer", { request: backendRequest, operationTimeoutSecs, ...(skipTargetForeignKeyChecks ? { skipTargetForeignKeyChecks } : {}) });
         onStarted?.();
       } catch (e) {
         unlisten?.();
@@ -6589,6 +6592,7 @@ export interface TableImportPreview {
   sizeBytes: number;
   columns: string[];
   rows: unknown[][];
+  additionalInferenceRows?: unknown[][];
   totalRows: number;
   totalRowsExact?: boolean;
   sourceFingerprint: string;
@@ -7121,7 +7125,13 @@ export interface QueryResultExportRequest {
   primaryKeys?: string[];
 }
 
+const activeTableExports = new Map<string, { started: Promise<boolean>; cancelRequested: boolean }>();
+
 export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void, reportCompletion = false): Promise<TableExportProgress> {
+  if (activeTableExports.has(request.exportId)) throw new BackendErrorException("A table export with this ID is already running");
+  let finishStarting: (accepted: boolean) => void = () => {};
+  const operation = { started: new Promise<boolean>((resolve) => (finishStarting = resolve)), cancelRequested: false };
+  activeTableExports.set(request.exportId, operation);
   let unlisten: UnlistenFn | undefined;
   let invoked = false;
   let settled = false;
@@ -7140,22 +7150,40 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
     callback();
   };
 
+  let accepted = false;
   try {
-    unlisten = await listen<TableExportProgress>("table-export-progress", (event) => {
-      if (event.payload.exportId !== request.exportId) return;
-      onProgress(event.payload);
-      if (event.payload.status === "Unknown") {
-        finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
-      } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
-        if (event.payload.status === "Error") {
-          finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
-        } else {
-          finish(() => resolveTerminal(event.payload));
-        }
+    try {
+      unlisten = await listen<TableExportProgress>(
+        "table-export-progress",
+        (event) => {
+          if (event.payload.exportId !== request.exportId) return;
+          onProgress(event.payload);
+          if (event.payload.status === "Unknown") {
+            finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
+          } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
+            if (event.payload.status === "Error") {
+              finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
+            } else {
+              finish(() => resolveTerminal(event.payload));
+            }
+          }
+        },
+        { target: { kind: "WebviewWindow", label: getCurrentWebviewWindow().label } },
+      );
+      if (operation.cancelRequested) {
+        const cancelled: TableExportProgress = { exportId: request.exportId, tableName: request.tableName, rowsExported: 0, totalRows: null, status: "Cancelled" };
+        finish(() => {
+          onProgress(cancelled);
+          resolveTerminal(cancelled);
+        });
+      } else {
+        invoked = true;
+        await invoke("start_table_export", { request });
+        accepted = true;
       }
-    });
-    invoked = true;
-    await invoke("start_table_export", { request });
+    } finally {
+      finishStarting(accepted);
+    }
     return await terminalProgress;
   } catch (error) {
     if (!settled) {
@@ -7166,10 +7194,18 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
       throw new SnapshotCompletionError("failed", error instanceof Error ? error.message : String(error));
     }
     throw error instanceof BackendErrorException ? error : new BackendErrorException(error);
+  } finally {
+    activeTableExports.delete(request.exportId);
   }
 }
 
 export async function cancelTableExport(exportId: string): Promise<void> {
+  // The native side only accepts cancellation for an active task. Let this
+  // window finish registering its invocation before forwarding an early click.
+  const operation = activeTableExports.get(exportId);
+  if (!operation) return;
+  operation.cancelRequested = true;
+  if (!(await operation.started)) return;
   return invoke("cancel_table_export", { exportId });
 }
 

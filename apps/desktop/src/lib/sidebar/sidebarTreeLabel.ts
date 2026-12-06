@@ -1,4 +1,4 @@
-import type { TreeNode, DatabaseType, CustomTypeTreeMemberMeta } from "@/types/database";
+import type { TreeNode, DatabaseType, CustomTypeTreeMemberMeta, PartitionInfo } from "@/types/database";
 import { isTreeGroupNodeType } from "@/lib/sidebar/treeNodeGroup";
 import { xuguSchemaDisplayName } from "@/lib/sidebar/xuguPublicSynonyms";
 import { elasticsearchIndexAliasLabel } from "@/lib/sidebar/elasticsearchIndexActions";
@@ -27,6 +27,10 @@ export function sidebarTreeDisplayLabel(node: TreeNode, t: SidebarTreeTranslate,
 }
 
 export function sidebarTreeSecondaryValue(node: TreeNode, t: SidebarTreeTranslate, databaseType?: DatabaseType): string | undefined {
+  if (node.type === "partition") {
+    const count = (node.meta as PartitionInfo | undefined)?.estimated_rows;
+    return count == null ? undefined : `~${t("grid.rowsCount", { count })}`;
+  }
   if (node.type === "type" && node.customTypeKind) {
     const kindKey = supportsOracleTypeAttributeExpansion(databaseType) ? `oracleType.kinds.${node.customTypeKind in { object: true, collection: true } ? node.customTypeKind : "other"}` : `customType.kinds.${node.customTypeKind}`;
     return t(kindKey);

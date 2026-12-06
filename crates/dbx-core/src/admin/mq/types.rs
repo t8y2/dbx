@@ -603,6 +603,8 @@ pub struct KafkaConsumerGroupPartitionLag {
     pub topic: String,
     pub partition: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leader_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current_offset: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_offset: Option<i64>,
@@ -727,6 +729,20 @@ mod kafka_consumer_group_snapshot_tests {
         assert_eq!(snapshot.groups[0].partitions[0].current_offset, Some(8));
         assert_eq!(snapshot.groups[0].partitions[0].end_offset, None);
         assert_eq!(snapshot.groups[0].partitions[0].lag, None);
+        assert_eq!(snapshot.groups[0].partitions[0].leader_host, None);
+    }
+
+    #[test]
+    fn preserves_leader_host_on_the_frontend_wire() {
+        let value = serde_json::json!({
+            "topic": "orders",
+            "partition": 0,
+            "leaderHost": "broker-0.example",
+            "lag": 12
+        });
+        let partition: super::KafkaConsumerGroupPartitionLag = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(partition.leader_host.as_deref(), Some("broker-0.example"));
+        assert_eq!(serde_json::to_value(partition).unwrap(), value);
     }
 }
 

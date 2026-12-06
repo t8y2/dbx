@@ -207,22 +207,56 @@ fn validate_mysql_export_source_id(client_session_id: Option<&str>, token: Optio
     Ok(())
 }
 
+#[cfg(windows)]
+#[path = "windows_export_security.rs"]
+mod windows_export_security;
+
 pub struct StagedExportTarget {
     destination: PathBuf,
     temporary: tempfile::TempPath,
+    replace_existing: bool,
+    #[cfg(windows)]
+    policy: Option<windows_export_security::FilePolicy>,
 }
 
 impl StagedExportTarget {
-    pub fn new(destination: &str) -> Result<Self, String> {
-        let destination = PathBuf::from(destination);
+    pub fn new(destination: impl AsRef<Path>) -> Result<Self, String> {
+        Self::new_with_overwrite_policy(destination.as_ref(), true)
+    }
+
+    /// Preserves the caller's no-replacement decision through publication.
+    pub fn new_exclusive(destination: impl AsRef<Path>) -> Result<Self, String> {
+        Self::new_with_overwrite_policy(destination.as_ref(), false)
+    }
+
+    fn new_with_overwrite_policy(destination: &Path, allow_replacement: bool) -> Result<Self, String> {
         let parent = destination.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or(Path::new("."));
         let file_name = destination.file_name().and_then(|name| name.to_str()).unwrap_or("query-result");
-        let temporary = tempfile::Builder::new()
-            .prefix(&format!(".{file_name}.dbx-export-"))
-            .tempfile_in(parent)
-            .map_err(|error| format!("Failed to create temporary export file: {error}"))?
-            .into_temp_path();
-        Ok(Self { destination, temporary })
+        let prefix = format!(".{file_name}.dbx-export-");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(&prefix);
+        let new_temporary = || builder.tempfile_in(parent).map(tempfile::NamedTempFile::into_temp_path);
+        #[cfg(windows)]
+        let (temporary, policy) = if allow_replacement {
+            windows_export_security::create_stage(&builder, parent, destination)
+        } else {
+            new_temporary().map(|temporary| (temporary, None))
+        }
+        .map_err(|error| format!("Failed to create temporary export file: {error}"))?;
+        #[cfg(windows)]
+        let replace_existing = policy.is_some();
+        #[cfg(not(windows))]
+        let replace_existing = allow_replacement
+            && destination.try_exists().map_err(|error| format!("Failed to inspect export destination: {error}"))?;
+        #[cfg(not(windows))]
+        let temporary = new_temporary().map_err(|error| format!("Failed to create temporary export file: {error}"))?;
+        Ok(Self {
+            destination: destination.to_path_buf(),
+            temporary,
+            replace_existing,
+            #[cfg(windows)]
+            policy,
+        })
     }
 
     pub fn path(&self) -> &Path {
@@ -237,31 +271,54 @@ impl StagedExportTarget {
     }
 
     pub fn commit(self) -> Result<(), String> {
-        self.commit_inner(false).result
+        self.commit_inner(false, || Ok(())).result
     }
 
     pub fn commit_with_completion(self) -> crate::table_export::ExportCompletion {
-        self.commit_inner(true)
+        self.commit_inner(true, || Ok(()))
     }
 
-    fn prepare_commit(&self) -> Result<(), String> {
+    /// Callees can close cancellation admission after synchronization and just before publication.
+    pub fn commit_with_completion_after(
+        self,
+        before_replacing: impl FnOnce() -> Result<(), String>,
+    ) -> crate::table_export::ExportCompletion {
+        self.commit_inner(true, before_replacing)
+    }
+
+    fn prepare_commit(&self) -> Result<File, String> {
         let staged_file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(self.path())
             .map_err(|error| format!("Failed to open staged export file: {error}"))?;
-        if let Ok(metadata) = std::fs::metadata(&self.destination) {
-            staged_file
-                .set_permissions(metadata.permissions())
-                .map_err(|error| format!("Failed to preserve export destination permissions: {error}"))?;
+        if self.replace_existing {
+            if let Ok(metadata) = std::fs::metadata(&self.destination) {
+                staged_file
+                    .set_permissions(metadata.permissions())
+                    .map_err(|error| format!("Failed to preserve export destination permissions: {error}"))?;
+            }
         }
         staged_file.sync_all().map_err(|error| format!("Failed to synchronize export file: {error}"))?;
-        drop(staged_file);
-        Ok(())
+        Ok(staged_file)
     }
 
-    fn commit_inner(self, report_completion: bool) -> crate::table_export::ExportCompletion {
-        if let Err(error) = self.prepare_commit() {
+    fn commit_inner(
+        self,
+        report_completion: bool,
+        before_replacing: impl FnOnce() -> Result<(), String>,
+    ) -> crate::table_export::ExportCompletion {
+        let prepared = self.prepare_commit().and_then(|staged_file| {
+            before_replacing()?;
+            #[cfg(windows)]
+            if let Some(policy) = self.policy.as_ref() {
+                windows_export_security::confirm_stage(&self.destination, &staged_file, policy)
+                    .map_err(|error| format!("Failed to verify export destination permissions: {error}"))?;
+            }
+            drop(staged_file);
+            Ok(())
+        });
+        if let Err(error) = prepared {
             let cleanup = if report_completion {
                 self.discard()
             } else {
@@ -270,12 +327,29 @@ impl StagedExportTarget {
             };
             return crate::table_export::ExportCompletion { result: Err(error), cleanup };
         }
-        match self.temporary.persist(&self.destination) {
+        let publication = if self.replace_existing {
+            self.temporary.persist(&self.destination)
+        } else {
+            // A file appearing at this path after staging belongs to someone else.
+            self.temporary.persist_noclobber(&self.destination)
+        };
+        match publication {
             Ok(()) => crate::table_export::ExportCompletion { result: Ok(()), cleanup: Ok(()) },
             Err(error) => {
-                let message = format!("Failed to replace export destination: {}", error.error);
+                let message = if self.replace_existing {
+                    format!("Failed to replace export destination: {}", error.error)
+                } else {
+                    format!("Failed to publish new export destination: {}", error.error)
+                };
                 let cleanup = if report_completion {
-                    Self { destination: self.destination, temporary: error.path }.discard()
+                    Self {
+                        destination: self.destination,
+                        temporary: error.path,
+                        replace_existing: self.replace_existing,
+                        #[cfg(windows)]
+                        policy: self.policy,
+                    }
+                    .discard()
                 } else {
                     drop(error.path);
                     Ok(())
@@ -286,6 +360,17 @@ impl StagedExportTarget {
     }
 
     pub fn discard(self) -> Result<(), String> {
+        // On Windows copying permissions from an existing destination can make our
+        // temporary file read-only, which otherwise prevents removal on failure.
+        #[cfg(windows)]
+        if let Ok(metadata) = std::fs::metadata(self.path()) {
+            let mut permissions = metadata.permissions();
+            if permissions.readonly() {
+                permissions.set_readonly(false);
+                std::fs::set_permissions(self.path(), permissions)
+                    .map_err(|error| format!("Failed to clear staged export file's read-only flag: {error}"))?;
+            }
+        }
         match self.temporary.close() {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -2546,12 +2631,17 @@ mod tests {
 
         let blocked_destination = dir.path().join("destination-directory");
         std::fs::create_dir(&blocked_destination).unwrap();
-        let target = StagedExportTarget::new(blocked_destination.to_str().unwrap()).unwrap();
-        let staged = target.path().to_path_buf();
-        let completion = target.commit_with_completion();
-        assert!(completion.result.is_err());
-        assert!(completion.cleanup.is_ok());
-        assert!(!staged.exists());
+        #[cfg(windows)]
+        assert!(StagedExportTarget::new(&blocked_destination).is_err());
+        #[cfg(not(windows))]
+        {
+            let target = StagedExportTarget::new(&blocked_destination).unwrap();
+            let staged = target.path().to_path_buf();
+            let completion = target.commit_with_completion();
+            assert!(completion.result.is_err());
+            assert!(completion.cleanup.is_ok());
+            assert!(!staged.exists());
+        }
         assert!(blocked_destination.is_dir());
     }
 
@@ -2571,6 +2661,57 @@ mod tests {
         drop(second);
 
         assert_eq!(std::fs::read_to_string(destination).expect("read destination"), "replacement");
+    }
+
+    #[test]
+    fn staged_export_never_overwrites_a_destination_created_at_publication() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let destination = dir.path().join("result.csv");
+        let target = StagedExportTarget::new(&destination).expect("target");
+        let staged = target.path().to_path_buf();
+        std::fs::write(&staged, "export contents").expect("write staged export");
+
+        let completion = target.commit_with_completion_after(|| {
+            std::fs::write(&destination, "file created by another process")
+                .expect("create competing destination after preparing publication");
+            Ok(())
+        });
+
+        assert!(completion.result.is_err());
+        assert!(completion.cleanup.is_ok());
+        assert_eq!(std::fs::read_to_string(destination).unwrap(), "file created by another process");
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn staged_export_publishes_when_the_destination_stays_absent() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let destination = dir.path().join("result.csv");
+        let target = StagedExportTarget::new(&destination).expect("target");
+        let staged = target.path().to_path_buf();
+        std::fs::write(&staged, "export contents").expect("write staged export");
+
+        target.commit().expect("publish new export");
+
+        assert_eq!(std::fs::read_to_string(destination).unwrap(), "export contents");
+        assert!(!staged.exists());
+    }
+
+    #[test]
+    fn staged_export_keeps_the_callers_no_replace_decision() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let destination = dir.path().join("result.csv");
+        std::fs::write(&destination, "file created before staging").unwrap();
+        let target = StagedExportTarget::new_exclusive(&destination).unwrap();
+        let staged = target.path().to_path_buf();
+        std::fs::write(&staged, "export contents").unwrap();
+
+        let completion = target.commit_with_completion();
+
+        assert!(completion.result.is_err());
+        assert!(completion.cleanup.is_ok());
+        assert_eq!(std::fs::read_to_string(destination).unwrap(), "file created before staging");
+        assert!(!staged.exists());
     }
 
     #[test]

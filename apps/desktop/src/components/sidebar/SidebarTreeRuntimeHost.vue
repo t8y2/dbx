@@ -4875,7 +4875,7 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
     return;
   }
 
-  const { connectionId, database, schema } = node;
+  const { connectionId, database, schema, catalog } = node;
   function ensureSchemaTabsAreClosed() {
     if (queryStore.tabs.some((tab) => tab.connectionId === connectionId && tab.database === database && tab.schema === schema)) {
       throw new Error(t("contextMenu.renameSchemaCloseTabs"));
@@ -4904,7 +4904,7 @@ async function renamePostgresSchema(node: TreeNode, newName: string) {
   toast(t("contextMenu.renameObjectSuccess", { oldName: schema, newName }), 3000);
   connectionStore.invalidateMetadataCache(connectionId, database, schema);
   try {
-    await connectionStore.updateSidebarPreferencesAfterSchemaRename(connectionId, database, schema, newName);
+    await connectionStore.updateSidebarPreferencesAfterSchemaRename(connectionId, database, schema, newName, catalog);
   } catch (error) {
     toast(t("connection.saveFailed", { message: translateBackendError(t, error) }), { persistent: true });
   }

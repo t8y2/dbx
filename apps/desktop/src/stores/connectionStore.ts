@@ -6837,24 +6837,43 @@ export const useConnectionStore = defineStore("connection", () => {
     await updateNavigationVisibility(connectionId, database, { filterSchemas: true, schemaNames });
   }
 
-  async function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string) {
-    const index = connections.value.findIndex((connection) => connection.id === connectionId);
-    const config = connections.value[index];
-    if (!config) return;
-    const visibleSchemas = config.visible_schemas?.[database];
-    const renamedVisibleSchemas = visibleSchemas?.includes(oldName) ? [...new Set(visibleSchemas.map((name) => (name === oldName ? newName : name)))] : undefined;
-    const updateDefaultSchema = config.default_schema === oldName && resolveDefaultDatabase(config, []) === database;
-    if (!renamedVisibleSchemas && !updateDefaultSchema) return;
+  async function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string, catalog?: string) {
+    if (oldName === newName) return;
+    const container: RelationalNavigationContainer = { connectionId, database, catalog, kind: "schema" };
+    const selection = relationalNavigationSelections.value[relationalNavigationContainerKey(container)];
+    if (selection?.kind === "named" && selection.name === oldName) {
+      setRelationalNavigationSelection(container, { ...selection, name: newName });
+    }
 
-    const updated = [...connections.value];
-    updated[index] = {
-      ...config,
-      default_schema: updateDefaultSchema ? newName : config.default_schema,
-      visible_schemas: renamedVisibleSchemas ? { ...config.visible_schemas, [database]: renamedVisibleSchemas } : config.visible_schemas,
-    };
-    await persistConnections(updated);
-    connections.value = updated;
-    rebuildTreeNodes();
+    await runConnectionConfigWrite(connectionId, async () => {
+      const config = connections.value.find((connection) => connection.id === connectionId);
+      if (!config) return;
+
+      const key = schemaVisibilityDatabaseKey(config, database);
+      const visibleSchemas = config.visible_schemas?.[key];
+      const renamedVisibleSchemas = visibleSchemas?.includes(oldName) ? [...new Set(visibleSchemas.map((name) => (name === oldName ? newName : name)))] : undefined;
+      const visibility = config.schema_visibility;
+      const overrides = visibility?.databases[key];
+      let renamedVisibility = visibility;
+      if (visibility && overrides && Object.prototype.hasOwnProperty.call(overrides, oldName)) {
+        const renamedOverrides = { ...overrides, [newName]: overrides[oldName] };
+        delete renamedOverrides[oldName];
+        renamedVisibility = { ...visibility, databases: { ...visibility.databases, [key]: renamedOverrides } };
+      }
+
+      const defaultSchema = config.default_schema === oldName && resolveDefaultDatabase(config, []) === database ? newName : config.default_schema;
+      if (!renamedVisibleSchemas && renamedVisibility === visibility && defaultSchema === config.default_schema) return;
+
+      const patch = {
+        default_schema: defaultSchema,
+        visible_schemas: renamedVisibleSchemas ? { ...config.visible_schemas, [key]: renamedVisibleSchemas } : config.visible_schemas,
+        schema_visibility: renamedVisibility,
+      };
+      await persistConnections([{ ...config, ...patch }]);
+      connections.value = connections.value.map((connection) => (connection.id === connectionId ? { ...connection, ...patch } : connection));
+      invalidateCompletionCache(connectionId, database);
+      rebuildTreeNodes();
+    });
   }
 
   // Catalog-less generic JDBC servers (e.g. Zenith / GaussDB 100) only report the

@@ -125,6 +125,21 @@ describe("navigation visibility coordinated saves", () => {
     expect(persisted.get("a")?.visible_schemas).toEqual({ first: ["A"], second: ["B"] });
   });
 
+  it("renames Schema preferences using the latest queued visibility edit", async () => {
+    const { store, writes, persisted } = await fixture();
+    store.connections[0] = { ...store.connections[0], default_schema: "old", visible_schemas: { app: ["old"] } };
+    const edit = store.updateNavigationVisibility("a", "archive", { filterSchemas: true, schemaNames: ["history"] });
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    const rename = store.updateSidebarPreferencesAfterSchemaRename("a", "app", "old", "renamed");
+    writes[0].commit();
+    await edit;
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    expect(writes[1].configs).toEqual([expect.objectContaining({ id: "a", default_schema: "renamed", visible_schemas: { app: ["renamed"], archive: ["history"] } })]);
+    writes[1].commit();
+    await rename;
+    expect(persisted.get("a")?.visible_schemas).toEqual({ app: ["renamed"], archive: ["history"] });
+  });
+
   it("keeps a newly saved visibility range when an old connection form changes the target", async () => {
     const { store, writes, persisted } = await fixture();
     const old = { ...store.getConfig("a")! };

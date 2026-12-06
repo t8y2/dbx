@@ -8,8 +8,12 @@ import { useExportTracker } from "@/composables/useExportTracker";
 
 const mocks = vi.hoisted(() => ({
   native: false,
+  dialogProps: null as Record<string, unknown> | null,
+  dialogResult: { headerMode: "name-comment", autoFilter: false } as { headerMode: string; autoFilter: boolean; exportScope?: "all" | "loaded" },
+  exportQueryResultXlsx: vi.fn().mockResolvedValue(undefined),
   exportQueryResultsXlsx: vi.fn(),
   startQueryResultExport: vi.fn().mockResolvedValue({ exportId: "export-1", tableName: "Query Result", rowsExported: 1, totalRows: 1, status: "Done" }),
+  startTableExport: vi.fn().mockResolvedValue({ exportId: "export-2", tableName: "users", rowsExported: 1, totalRows: 1, status: "Done" }),
   toast: vi.fn(),
 }));
 
@@ -17,9 +21,11 @@ vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => mocks.nativ
 
 vi.mock("@/components/export/XlsxHeaderDialog.vue", () => ({
   default: {
+    props: ["open", "showExecutionMode", "initialExecutionMode", "showExportScope", "loadedRowCount", "showHeaderOptions"],
     emits: ["confirm"],
-    mounted(this: { $emit: (event: string, value: { headerMode: string; autoFilter: boolean }) => void }) {
-      queueMicrotask(() => this.$emit("confirm", { headerMode: "name-comment", autoFilter: false }));
+    mounted(this: { $props: Record<string, unknown>; $emit: (event: string, value: { headerMode: string; autoFilter: boolean; exportScope?: "all" | "loaded" }) => void }) {
+      mocks.dialogProps = { ...this.$props };
+      queueMicrotask(() => this.$emit("confirm", { ...mocks.dialogResult }));
     },
     render() {
       return null;
@@ -59,9 +65,12 @@ vi.mock("@/stores/settingsStore", () => ({
 }));
 
 vi.mock("@/lib/backend/api", () => ({
+  exportQueryResultXlsx: mocks.exportQueryResultXlsx,
   exportQueryResultsXlsx: mocks.exportQueryResultsXlsx,
   startQueryResultExport: mocks.startQueryResultExport,
   cancelQueryResultExport: vi.fn(),
+  startTableExport: mocks.startTableExport,
+  cancelTableExport: vi.fn(),
 }));
 
 function queryResult(columns: string[], rows: QueryResult["rows"]): QueryResult {
@@ -74,7 +83,7 @@ function queryResult(columns: string[], rows: QueryResult["rows"]): QueryResult 
   };
 }
 
-function createOptions(): UseDataGridExportOptions {
+function createOptions(overrides: Partial<UseDataGridExportOptions> = {}): UseDataGridExportOptions {
   return {
     columns: computed(() => ["id"]),
     displayItems: computed(() => []),
@@ -109,14 +118,33 @@ function createOptions(): UseDataGridExportOptions {
       { sheetName: "Ids", result: queryResult(["id"], [[1]]) },
       { sheetName: "Names", result: queryResult(["name"], [["Ada"]]) },
     ]),
+    ...overrides,
   };
 }
 
 describe("useDataGridExport XLSX headers", () => {
   beforeEach(() => {
+    mocks.native = false;
+    mocks.dialogProps = null;
+    mocks.dialogResult = { headerMode: "name-comment", autoFilter: false };
     vi.clearAllMocks();
     const tracker = useExportTracker();
     for (const task of tracker.tasks.value) tracker.removeTask(task.exportId);
+  });
+
+  it("projects a grid column subset onto the backend table export with aligned header comments (issue #14732)", async () => {
+    const state = useDataGridExport(
+      createOptions({
+        context: computed(() => "table-data"),
+        columns: computed(() => ["id", "name"]),
+        sourceColumns: computed(() => ["id", "name"]),
+        columnTypes: computed(() => ["int", "varchar"]),
+      }),
+    );
+
+    await state.exportXlsx({ columnIndexes: [1] });
+
+    expect(mocks.startTableExport).toHaveBeenCalledWith(expect.objectContaining({ format: "xlsx", tableName: "users", columns: ["name"], columnTypes: ["varchar"], columnComments: ["name (Display name)"] }), expect.any(Function));
   });
 
   it("maps combined headers independently for every result sheet", async () => {
@@ -204,6 +232,8 @@ describe("useDataGridExport XLSX headers", () => {
 describe("useDataGridExport paged multi-result full export completion", () => {
   beforeEach(() => {
     mocks.native = false;
+    mocks.dialogProps = null;
+    mocks.dialogResult = { headerMode: "name-comment", autoFilter: false };
     vi.clearAllMocks();
     const tracker = useExportTracker();
     for (const task of tracker.tasks.value) tracker.removeTask(task.exportId);
@@ -247,5 +277,97 @@ describe("useDataGridExport paged multi-result full export completion", () => {
     expect(options.fullExportResult).toHaveBeenCalledOnce();
     expect(mocks.exportQueryResultsXlsx).not.toHaveBeenCalled();
     expect(mocks.toast).toHaveBeenCalledWith("grid.exportFailed", 5000);
+  });
+});
+
+describe("useDataGridExport query result export scope and progress (#16058)", () => {
+  beforeEach(() => {
+    mocks.native = false;
+    mocks.dialogProps = null;
+    mocks.dialogResult = { headerMode: "name", autoFilter: false };
+    vi.clearAllMocks();
+    const tracker = useExportTracker();
+    for (const task of tracker.tasks.value) tracker.removeTask(task.exportId);
+  });
+
+  function partialQueryOptions() {
+    const progressDialog = ref(false);
+    const progressState = ref({
+      title: "",
+      tableName: "",
+      format: "",
+      rowsExported: 0,
+      totalRows: null as number | null,
+      status: "",
+      runningMessage: undefined as string | undefined,
+      errorMessage: null as string | null,
+      filePath: null as string | null,
+      startedAt: undefined as number | undefined,
+      finishedAt: undefined as number | undefined,
+    });
+    const fullExportResult = vi.fn();
+    const queryResultExportRequest = vi.fn(async (request) => ({
+      ...request,
+      connectionId: "connection-1",
+      database: "dbx",
+      databaseType: "mysql" as const,
+      sql: "SELECT id FROM users",
+      queryBaseSql: "SELECT id FROM users",
+      executionId: "exec-1",
+      useAgentCursor: false,
+      pageSize: 1000,
+      keysetOptimizationEnabled: true,
+    }));
+    const options = createOptions({
+      context: computed(() => "results"),
+      hasCompleteLocalResult: computed(() => false),
+      displayItems: computed(() => [
+        { id: 1, sourceIndex: 0, isNew: false, isDeleted: false, isDirtyCol: [false], data: [101] },
+        { id: 2, sourceIndex: 1, isNew: false, isDeleted: false, isDirtyCol: [false], data: [102] },
+      ]),
+      fullExportResult,
+      queryResultExportRequest,
+      exportProgressDialog: progressDialog,
+      exportProgressState: progressState,
+    });
+    return { options, progressDialog, progressState, fullExportResult, queryResultExportRequest };
+  }
+
+  it("exports loaded rows directly without re-executing SQL when the user switches scope to loaded", async () => {
+    mocks.dialogResult = { headerMode: "name", autoFilter: false, exportScope: "loaded" };
+    const { options, fullExportResult, queryResultExportRequest } = partialQueryOptions();
+
+    await useDataGridExport(options).exportXlsx();
+
+    expect(mocks.dialogProps).toEqual(expect.objectContaining({ showExportScope: true, loadedRowCount: 2 }));
+    expect(queryResultExportRequest).not.toHaveBeenCalled();
+    expect(mocks.startQueryResultExport).not.toHaveBeenCalled();
+    expect(fullExportResult).not.toHaveBeenCalled();
+    expect(mocks.exportQueryResultXlsx).toHaveBeenCalledWith(expect.any(String), "users", ["id"], ["int"], undefined, [[101], [102]], true, false, undefined, false);
+  });
+
+  it("sets query-result title and re-executing message when exporting all rows through the backend", async () => {
+    mocks.dialogResult = { headerMode: "name", autoFilter: false, exportScope: "all" };
+    const { options, progressDialog, progressState } = partialQueryOptions();
+
+    await useDataGridExport(options).exportXlsx();
+
+    expect(mocks.dialogProps).toEqual(expect.objectContaining({ showExportScope: true, loadedRowCount: 2 }));
+    expect(mocks.startQueryResultExport).toHaveBeenCalledOnce();
+    expect(progressDialog.value).toBe(true);
+    expect(progressState.value.title).toBe("exportProgress.queryResultTitle");
+    expect(progressState.value.runningMessage).toBe("exportProgress.executingQuery");
+  });
+
+  it("does not show the scope switch when the full result is already loaded locally", async () => {
+    const { options } = partialQueryOptions();
+    options.hasCompleteLocalResult = computed(() => true);
+    options.completeLocalResult = computed(() => queryResult(["id"], [[101], [102]]));
+
+    await useDataGridExport(options).exportXlsx();
+
+    expect(mocks.dialogProps).toEqual(expect.objectContaining({ showExportScope: false }));
+    expect(mocks.startQueryResultExport).not.toHaveBeenCalled();
+    expect(mocks.exportQueryResultXlsx).toHaveBeenCalledOnce();
   });
 });

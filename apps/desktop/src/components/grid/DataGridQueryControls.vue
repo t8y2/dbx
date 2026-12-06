@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from "vue";
-import { ArrowUpDown, Filter, Trash2, X } from "@lucide/vue";
+import { ArrowUpDown, Filter, Trash2 } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import DataGridConditionEditor from "@/components/grid/DataGridConditionEditor.vue";
 import DataGridFilterBuilder from "@/components/grid/DataGridFilterBuilder.vue";
+import DataGridLocalFilterSummary from "@/components/grid/DataGridLocalFilterSummary.vue";
+import type { DataGridLocalFilterSummaryItem } from "@/components/grid/DataGridLocalFilterSummary.vue";
 import DataGridSortBuilder from "@/components/grid/DataGridSortBuilder.vue";
 import type { DataGridConditionColumnOption } from "@/composables/useDataGridConditionEditor";
 import type { DataGridStructuredFilterRule } from "@/composables/useDataGridFilterBuilder";
@@ -18,48 +20,52 @@ import type { DataGridFilterEditorView } from "@/stores/settingsStore";
 import type { DatabaseType } from "@/types/database";
 import { clampSearchSplitWidth, MIN_SEARCH_SPLIT_PANE_WIDTH } from "@/lib/dataGrid/dataGridSearchSplit";
 
-type LocalFilterSummary = {
-  columnIndex: number;
-  columnName: string;
-  values: string[];
-  hiddenValueCount: number;
-};
+type LocalFilterSummary = DataGridLocalFilterSummaryItem;
 
-const props = defineProps<{
-  whereInput: string;
-  orderByInput: string;
-  columns: readonly string[];
-  commentByColumn?: ReadonlyMap<string, string>;
-  conditionColumns: readonly DataGridConditionColumnOption[];
-  identifierQuote?: string;
-  databaseType?: DatabaseType;
-  historyScope: DataGridConditionHistoryScope;
-  canUseWhereSearch: boolean;
-  compact: boolean;
-  leadingBorder: boolean;
-  filterBuilderOpen: boolean;
-  filterEditorView: DataGridFilterEditorView;
-  filterButtonActive: boolean;
-  filterButtonCount: number;
-  hasLocalColumnFilters: boolean;
-  localFilterCount: number;
-  localFilterSummaries: LocalFilterSummary[];
-  rules: DataGridStructuredFilterRule[];
-  filteredColumns: string[];
-  modeOptions: Array<{ value: DataGridContextFilterMode; labelKey: string }>;
-  columnSearch: string;
-  applyOnlyBusy?: boolean;
-  valueSuggestions?: DataGridDistinctValueSuggestionState;
-  applyWhere: (value?: string) => void | boolean | Promise<void | boolean>;
-  applyOrderBy: (value?: string) => void | boolean | Promise<void | boolean>;
-  clearOrderBy: () => void | Promise<void>;
-  sortBuilderOpen?: boolean;
-  sortButtonActive?: boolean;
-  sortButtonCount?: number;
-  sortRules?: readonly DataGridStructuredSortRule[];
-  sortBuilderBusy?: boolean;
-  sortApplyOnlyBusy?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    whereInput: string;
+    orderByInput: string;
+    columns: readonly string[];
+    quickBuilderColumns?: readonly string[];
+    commentByColumn?: ReadonlyMap<string, string>;
+    conditionColumns: readonly DataGridConditionColumnOption[];
+    identifierQuote?: string;
+    databaseType?: DatabaseType;
+    historyScope: DataGridConditionHistoryScope;
+    canUseWhereSearch: boolean;
+    compact: boolean;
+    leadingBorder: boolean;
+    filterBuilderOpen: boolean;
+    filterEditorView: DataGridFilterEditorView;
+    filterButtonActive: boolean;
+    filterButtonCount: number;
+    hasLocalColumnFilters: boolean;
+    localFilterCount: number;
+    localFilterSummaries: LocalFilterSummary[];
+    rules: DataGridStructuredFilterRule[];
+    filteredColumns: string[];
+    modeOptions: Array<{ value: DataGridContextFilterMode; labelKey: string }>;
+    columnSearch: string;
+    applyOnlyBusy?: boolean;
+    valueSuggestions?: DataGridDistinctValueSuggestionState;
+    applyWhere: (value?: string) => void | boolean | Promise<void | boolean>;
+    applyOrderBy: (value?: string) => void | boolean | Promise<void | boolean>;
+    clearOrderBy: () => void | Promise<void>;
+    sortBuilderOpen?: boolean;
+    sortButtonActive?: boolean;
+    sortButtonCount?: number;
+    sortRules?: readonly DataGridStructuredSortRule[];
+    sortBuilderBusy?: boolean;
+    sortApplyOnlyBusy?: boolean;
+    showOrderBy?: boolean;
+    wherePaneRatio?: number;
+  }>(),
+  {
+    showOrderBy: true,
+    wherePaneRatio: 0.5,
+  },
+);
 
 const emit = defineEmits<{
   "update:whereInput": [value: string];
@@ -96,6 +102,12 @@ const emit = defineEmits<{
   applySortRules: [];
 }>();
 
+const quickFilteredColumns = computed(() => {
+  if (!props.quickBuilderColumns) return props.filteredColumns;
+  const matching = new Set(props.filteredColumns);
+  return props.quickBuilderColumns.filter((column) => matching.has(column));
+});
+
 const { t } = useI18n();
 const containerRef = ref<HTMLDivElement>();
 const whereEditorRef = ref<InstanceType<typeof DataGridConditionEditor>>();
@@ -110,17 +122,23 @@ defineExpose({ focusWhere });
 const filterBuilderRef = ref<InstanceType<typeof DataGridFilterBuilder>>();
 const pendingFirstEmptyRuleColumnSearch = ref(false);
 let openingFirstEmptyRuleColumnSearch = false;
-const DEFAULT_WHERE_PANE_RATIO = 0.7;
 const whereWidth = ref<number | null>(null);
 const resizing = ref(false);
 let resizeStartX = 0;
 let resizeStartWidth = 0;
 
-const wherePaneStyle = computed(() => ({
-  // Give conditions more room by default, but retain the dragged preference and
-  // keep ORDER BY visible when the container shrinks.
-  flex: `0 0 clamp(min(${MIN_SEARCH_SPLIT_PANE_WIDTH}px, 50%), ${whereWidth.value == null ? `${DEFAULT_WHERE_PANE_RATIO * 100}%` : `${whereWidth.value}px`}, max(50%, calc(100% - ${MIN_SEARCH_SPLIT_PANE_WIDTH}px)))`,
-}));
+const effectiveShowOrderBy = computed(() => props.showOrderBy);
+const effectiveWhereRatio = computed(() => (typeof props.wherePaneRatio === "number" && Number.isFinite(props.wherePaneRatio) && props.wherePaneRatio >= 0.2 && props.wherePaneRatio <= 0.85 ? props.wherePaneRatio : 0.5));
+
+const wherePaneStyle = computed(() => {
+  if (!effectiveShowOrderBy.value) {
+    return { flex: "1 1 100%", width: "100%" };
+  }
+  const defaultRatio = effectiveWhereRatio.value;
+  return {
+    flex: `0 0 clamp(min(${MIN_SEARCH_SPLIT_PANE_WIDTH}px, 50%), ${whereWidth.value == null ? `${defaultRatio * 100}%` : `${whereWidth.value}px`}, max(50%, calc(100% - ${MIN_SEARCH_SPLIT_PANE_WIDTH}px)))`,
+  };
+});
 
 function containerWidth(): number {
   return containerRef.value?.getBoundingClientRect().width ?? 0;
@@ -132,7 +150,7 @@ function onResizeStart(event: MouseEvent) {
   event.preventDefault();
   resizing.value = true;
   resizeStartX = event.clientX;
-  resizeStartWidth = clampSearchSplitWidth({ containerWidth: width, desiredWidth: whereWidth.value ?? undefined, defaultRatio: DEFAULT_WHERE_PANE_RATIO });
+  resizeStartWidth = clampSearchSplitWidth({ containerWidth: width, desiredWidth: whereWidth.value ?? undefined, defaultRatio: effectiveWhereRatio.value });
   whereWidth.value = resizeStartWidth;
   document.body.classList.add("select-none", "cursor-col-resize");
   window.addEventListener("mousemove", onResizeMove);
@@ -219,7 +237,7 @@ onUnmounted(onResizeEnd);
 
 <template>
   <div ref="containerRef" class="flex flex-1 min-w-0">
-    <div class="flex flex-1 items-center gap-1 px-2 py-0.5 min-w-0 relative" :class="{ 'border-l': leadingBorder }" :style="wherePaneStyle">
+    <div class="flex flex-1 items-center gap-1 px-2 py-0.5 min-w-0 relative" :class="[{ 'border-l': leadingBorder }, !effectiveShowOrderBy ? 'border-r' : '']" :style="wherePaneStyle">
       <template v-if="filterEditorView === 'quick'">
         <Popover :open="filterBuilderOpen" @update:open="updateQuickFilterBuilderOpen">
           <PopoverTrigger as-child>
@@ -241,34 +259,18 @@ onUnmounted(onResizeEnd);
               <Button variant="ghost" size="sm" class="h-6 px-2 text-xs" @click="emit('clearFilters')"><Trash2 class="mr-1 h-3.5 w-3.5" />{{ t("grid.clearFilter") }}</Button>
             </div>
 
-            <div v-if="hasLocalColumnFilters" class="space-y-1.5 rounded-md border border-primary/20 bg-primary/5 px-2 py-1.5">
-              <div class="flex items-center justify-between gap-2">
-                <div class="flex min-w-0 items-center gap-2 text-xs font-medium text-primary">
-                  <Filter class="h-3.5 w-3.5 shrink-0" /><span class="truncate">{{ t("grid.localFiltersActive", { count: localFilterCount }) }}</span>
-                </div>
-                <Button variant="ghost" size="sm" class="h-6 shrink-0 px-2 text-xs" @click="emit('clearLocalFilter')"><X class="mr-1 h-3.5 w-3.5" />{{ t("grid.clearLocalFiltersShort") }}</Button>
-              </div>
-              <div class="space-y-0.5">
-                <div v-for="summary in localFilterSummaries" :key="summary.columnIndex" class="grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.6fr)_auto] items-center gap-1.5 rounded border border-primary/10 bg-background/70 px-2 py-0.5 text-xs">
-                  <span class="truncate font-medium text-foreground" :title="summary.columnName">{{ summary.columnName }}</span>
-                  <span class="min-w-0 truncate font-mono text-muted-foreground">
-                    <template v-for="(value, valueIndex) in summary.values" :key="valueIndex"
-                      ><span v-if="valueIndex > 0">, </span><span>{{ value }}</span></template
-                    >
-                    <span v-if="summary.hiddenValueCount">{{ t("grid.localFilterMoreValues", { count: summary.hiddenValueCount }) }}</span>
-                  </span>
-                  <Button variant="ghost" size="icon" class="h-5 w-5 text-muted-foreground hover:text-destructive" :title="t('grid.clearFilter')" @click="emit('clearLocalFilter', summary.columnIndex)"><X class="h-3.5 w-3.5" /></Button>
-                </div>
-              </div>
-            </div>
+            <slot name="filter-group-controls" />
+
+            <DataGridLocalFilterSummary v-if="hasLocalColumnFilters" :count="localFilterCount" :summaries="localFilterSummaries" @clear-all="emit('clearLocalFilter')" @clear-column="(columnIndex) => emit('clearLocalFilter', columnIndex)" />
 
             <DataGridFilterBuilder
               ref="filterBuilderRef"
               :rules="rules"
               :show-apply-only="true"
               :apply-only-busy="applyOnlyBusy"
-              :columns="[...columns]"
-              :filtered-columns="filteredColumns"
+              :columns="[...(quickBuilderColumns ?? columns)]"
+              :filtered-columns="quickFilteredColumns"
+              :comment-by-column="commentByColumn"
               :mode-options="modeOptions"
               :column-search="columnSearch"
               :disabled="!canUseWhereSearch"
@@ -328,6 +330,7 @@ onUnmounted(onResizeEnd);
       />
     </div>
     <button
+      v-if="effectiveShowOrderBy"
       type="button"
       class="group relative flex w-2 shrink-0 cursor-col-resize items-center justify-center border-l border-r border-border/80 bg-muted/15 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary"
       aria-label="Resize WHERE and ORDER BY"
@@ -336,7 +339,7 @@ onUnmounted(onResizeEnd);
     >
       <span class="h-5 w-px bg-border group-hover:bg-primary/60" />
     </button>
-    <div class="flex flex-1 items-center gap-1 px-2 py-0.5 border-r min-w-0">
+    <div v-if="effectiveShowOrderBy" class="flex flex-1 items-center gap-1 px-2 py-0.5 border-r min-w-0">
       <template v-if="filterEditorView === 'quick'">
         <Popover :open="sortBuilderOpen" @update:open="updateSortBuilderOpen">
           <PopoverTrigger as-child>
@@ -354,7 +357,7 @@ onUnmounted(onResizeEnd);
           <PopoverContent data-sort-rules-scroll align="start" :collision-padding="8" class="max-h-[var(--reka-popover-content-available-height)] w-fit max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain p-2.5">
             <DataGridSortBuilder
               :rules="sortRules ?? []"
-              :columns="columns"
+              :columns="quickBuilderColumns ?? columns"
               :comment-by-column="commentByColumn"
               :busy="sortBuilderBusy"
               :apply-only-busy="sortApplyOnlyBusy"

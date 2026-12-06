@@ -1,6 +1,6 @@
 import { createPinia, setActivePinia } from "pinia";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { overlayProjectedTableGroupChildren } from "@/lib/sidebar/sidebarSearchTree";
+import { filterLocallySearchedTables } from "@/lib/sidebar/sidebarSearchTree";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 
 function installLocalStorage() {
@@ -26,7 +26,7 @@ function mysqlConnection(): ConnectionConfig {
 }
 
 async function setupStore() {
-  const getColumns = vi.fn().mockResolvedValue([{ name: "id", data_type: "INT", is_nullable: false, column_default: null, is_primary_key: true, extra: null, comment: null }]);
+  const getColumns = vi.fn().mockResolvedValue([{ name: "id", data_type: "INT", is_nullable: false, column_default: null, is_primary_key: true, extra: null, comment: "Primary identifier" }]);
   vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
   vi.doMock("@/lib/backend/api", () => ({
     checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
@@ -68,9 +68,16 @@ async function setupStore() {
 }
 
 const TABLE_ID = "mysql-1:app:orders";
+const DB_NODE = "mysql-1:app";
 
-async function loadProjectedTableGroups(store: Awaited<ReturnType<typeof setupStore>>["store"]) {
-  await store.loadTableGroups("mysql-1", "app", "orders", undefined, TABLE_ID, undefined, "table");
+function localHit(store: Awaited<ReturnType<typeof setupStore>>["store"]): TreeNode {
+  const options = {
+    enabled: true,
+    queries: { [DB_NODE]: "orders" },
+    indexedResults: { [DB_NODE]: [{ name: "orders", table_type: "TABLE" }] },
+    resolveIndexedTable: store.resolveSidebarSearchDetailTable,
+  };
+  return filterLocallySearchedTables(store.treeNodes, options)[0].children![0].children![0];
 }
 
 beforeEach(() => {
@@ -79,88 +86,43 @@ beforeEach(() => {
   setActivePinia(createPinia());
 });
 
-describe("projected table group children (#14748)", () => {
-  it("caches table groups for a search-projected row without touching the live tree", async () => {
-    const { store } = await setupStore();
-    await loadProjectedTableGroups(store);
+describe("locally indexed table details (#14748)", () => {
+  it("reuses the retained table and shows its column comment without adding it to the live page", async () => {
+    const { store, connection, getColumns } = await setupStore();
+    const indexedTable = localHit(store);
+    expect(indexedTable.id).toBe(TABLE_ID);
+    store.retainSidebarSearchDetailTable(indexedTable);
+    await store.loadTableGroups(connection.id, "app", "orders", undefined, TABLE_ID);
 
-    const cached = store.projectedTableGroupChildren.get(TABLE_ID);
-    expect(cached?.map((child) => child.type)).toEqual(["group-columns", "group-indexes", "group-fkeys", "group-triggers"]);
-    expect(cached?.[0]?.id).toBe(`${TABLE_ID}:__columns`);
-    // The projection must never leak into the live tree.
-    expect(store.treeNodes[0].children?.[0].children).toEqual([]);
-  });
+    const table = localHit(store);
+    expect(table).toBe(store.resolveSidebarSearchDetailTable(indexedTable));
+    const columnsGroup = table.children?.find((node) => node.type === "group-columns");
+    expect(columnsGroup).toBeDefined();
+    await store.loadColumns(connection.id, "app", "orders", undefined, columnsGroup!.id);
 
-  it("reuses the cached groups on re-expansion and un-collapses", async () => {
-    const { store } = await setupStore();
-    await loadProjectedTableGroups(store);
-    const first = store.projectedTableGroupChildren.get(TABLE_ID);
-
-    await loadProjectedTableGroups(store);
-    expect(store.projectedTableGroupChildren.get(TABLE_ID)).toBe(first);
-
-    store.setProjectedTableGroupExpanded(TABLE_ID, false);
-    expect(store.projectedTableGroupCollapsedIds.has(TABLE_ID)).toBe(true);
-    await loadProjectedTableGroups(store);
-    expect(store.projectedTableGroupCollapsedIds.has(TABLE_ID)).toBe(false);
-  });
-
-  it("loads columns into the projected columns group", async () => {
-    const { store, getColumns } = await setupStore();
-    await loadProjectedTableGroups(store);
-
-    const columnsGroupId = `${TABLE_ID}:__columns`;
-    await store.loadColumns("mysql-1", "app", "orders", undefined, columnsGroupId);
-
-    const group = store.projectedTableGroupChildren.get(TABLE_ID)?.find((child) => child.id === columnsGroupId);
-    expect(group?.children?.map((child) => child.id)).toEqual([`${columnsGroupId}:id`]);
-    expect(group?.children?.[0].label).toBe("id (INT)");
+    const visibleTable = localHit(store);
+    expect(visibleTable.children?.find((node) => node.id === columnsGroup!.id)?.children).toMatchObject([{ label: "id (INT)", meta: { name: "id", comment: "Primary identifier" } }]);
     expect(getColumns).toHaveBeenCalledTimes(1);
+    expect(store.treeNodes[0].children?.[0].children).toEqual([]);
+
+    visibleTable.isExpanded = false;
+    expect(localHit(store).isExpanded).toBe(false);
+    visibleTable.isExpanded = true;
+    expect(localHit(store).children?.find((node) => node.id === columnsGroup!.id)?.children).toHaveLength(1);
   });
 
-  it("ignores collapse requests for tables that exist in the live tree", async () => {
-    const { store } = await setupStore();
-    await loadProjectedTableGroups(store);
-    (store.treeNodes[0].children![0].children as TreeNode[]).push({ id: TABLE_ID, label: "orders", type: "table", connectionId: "mysql-1", database: "app", isExpanded: false, children: [] });
+  it("prefers the live table once its page arrives and returns a fresh projection after clearing", async () => {
+    const { store, connection } = await setupStore();
+    const indexedTable = localHit(store);
+    store.retainSidebarSearchDetailTable(indexedTable);
+    await store.loadTableGroups(connection.id, "app", "orders", undefined, TABLE_ID);
+    expect(localHit(store).children?.length).toBeGreaterThan(0);
 
-    store.setProjectedTableGroupExpanded(TABLE_ID, false);
-    expect(store.projectedTableGroupCollapsedIds.has(TABLE_ID)).toBe(false);
-  });
-
-  it("clears projected groups per connection", async () => {
-    const { store } = await setupStore();
-    await loadProjectedTableGroups(store);
-    store.projectedTableGroupChildren.set("pg-1:app:users", []);
-
-    store.clearProjectedTableGroupChildrenForConnection("mysql-1");
-    expect(store.projectedTableGroupChildren.has(TABLE_ID)).toBe(false);
-    expect(store.projectedTableGroupCollapsedIds.has(TABLE_ID)).toBe(false);
-    expect(store.projectedTableGroupChildren.has("pg-1:app:users")).toBe(true);
-  });
-});
-
-describe("overlayProjectedTableGroupChildren", () => {
-  const groups: TreeNode[] = [{ id: "t:__columns", label: "tree.columns", type: "group-columns", isExpanded: false, children: [] }];
-
-  it("attaches cached groups to childless rows and leaves loaded rows untouched", () => {
-    const nodes: TreeNode[] = [
-      { id: "t", label: "t", type: "table", isExpanded: false, children: [] },
-      { id: "live", label: "live", type: "table", isExpanded: true, children: [{ id: "live:__columns", label: "tree.columns", type: "group-columns", isExpanded: true, children: [] }] },
-    ];
-    const out = overlayProjectedTableGroupChildren(nodes, new Map([["t", groups]]), new Set());
-    expect(out[0].children).toBe(groups);
-    expect(out[0].isExpanded).toBe(true);
-    expect(out[1]).toBe(nodes[1]);
-  });
-
-  it("keeps collapsed projected rows collapsed with children attached", () => {
-    const out = overlayProjectedTableGroupChildren([{ id: "t", label: "t", type: "table", isExpanded: false, children: [] }], new Map([["t", groups]]), new Set(["t"]));
-    expect(out[0].isExpanded).toBe(false);
-    expect(out[0].children).toBe(groups);
-  });
-
-  it("returns the same array when nothing is cached", () => {
-    const nodes: TreeNode[] = [{ id: "t", label: "t", type: "table", isExpanded: false, children: [] }];
-    expect(overlayProjectedTableGroupChildren(nodes, new Map(), new Set())).toBe(nodes);
+    const livePage = store.treeNodes[0].children![0].children!;
+    livePage.push({ ...indexedTable, isExpanded: false, children: [] });
+    expect(localHit(store)).toMatchObject({ id: TABLE_ID, isExpanded: false, children: [] });
+    livePage.pop();
+    store.clearSidebarSearchDetailTables();
+    expect(localHit(store).children ?? []).toEqual([]);
   });
 });

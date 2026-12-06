@@ -25,7 +25,7 @@ import { isQueryTimeoutErrorMessage } from "@/lib/sql/queryError";
 import type { SqlInsertDialect, SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { revealExportedPath } from "@/lib/export/exportPath";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { databaseExportFileStem, loadSavedDatabaseExportOptions, MAX_SPLIT_SQL_PART_MB, MIN_SPLIT_SQL_PART_MB, saveDatabaseExportOptions, sortDatabaseTableNames } from "@/lib/export/databaseExportOptions";
+import { databaseExportFileStem, loadSavedDatabaseExportOptions, MAX_ROWS_PER_TABLE_LIMIT, MAX_SPLIT_SQL_PART_MB, MIN_ROWS_PER_TABLE_LIMIT, MIN_SPLIT_SQL_PART_MB, normalizeRowsPerTableLimit, saveDatabaseExportOptions, sortDatabaseTableNames } from "@/lib/export/databaseExportOptions";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import ExportExecutionMode from "@/components/export/ExportExecutionMode.vue";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
@@ -94,6 +94,10 @@ const omitDatabaseQualifier = ref(savedOptions.omitDatabaseQualifier);
 const preserveOriginalLanguage = ref(savedOptions.preserveOriginalLanguage);
 const splitSqlOutput = ref(savedOptions.splitSqlOutput);
 const splitSqlPartMaxMb = ref(savedOptions.splitSqlPartMaxMb);
+const limitRowsPerTable = ref(savedOptions.limitRowsPerTable);
+const rowsPerTableLimitInput = ref<string>(savedOptions.rowsPerTableLimit.toString());
+const rowLimitSortColumnInput = ref(savedOptions.rowLimitSortColumn);
+const rowLimitSortDescending = ref(savedOptions.rowLimitSortDescending);
 const executionMode = ref<ManualExportMode>("immediate");
 const desktopTaskStatus = ref<ExportTask["status"] | null>(null);
 let disposed = false;
@@ -112,6 +116,10 @@ function applyStoredExportOptions() {
   preserveOriginalLanguage.value = saved.preserveOriginalLanguage;
   splitSqlOutput.value = saved.splitSqlOutput;
   splitSqlPartMaxMb.value = saved.splitSqlPartMaxMb;
+  limitRowsPerTable.value = saved.limitRowsPerTable;
+  rowsPerTableLimitInput.value = saved.rowsPerTableLimit.toString();
+  rowLimitSortColumnInput.value = saved.rowLimitSortColumn;
+  rowLimitSortDescending.value = saved.rowLimitSortDescending;
 }
 
 function persistExportOptions() {
@@ -128,12 +136,24 @@ function persistExportOptions() {
     preserveOriginalLanguage: preserveOriginalLanguage.value,
     splitSqlOutput: splitSqlOutput.value,
     splitSqlPartMaxMb: normalizedSplitSqlPartMaxMb(),
+    limitRowsPerTable: limitRowsPerTable.value,
+    rowsPerTableLimit: normalizedRowsPerTableLimit(),
+    rowLimitSortColumn: rowLimitSortColumnInput.value.trim(),
+    rowLimitSortDescending: rowLimitSortDescending.value,
   });
 }
 // `AUTO_INCREMENT` stripping is a MySQL-only DDL transform (backend gates on
 // db_type == mysql, which also covers MariaDB / TiDB / OceanBase-MySQL-mode).
 const isMysqlFamily = computed(() => store.getConfig(connectionId.value)?.db_type === "mysql");
 const isPostgresAllSchemas = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres" && schema.value === POSTGRES_ALL_SCHEMAS);
+const canSplitSqlByTable = computed(() => (exportAllDatabases.value || !isPostgresAllSchemas.value) && (includeStructure.value || includeData.value));
+const splitSqlBySize = computed(() => splitSqlOutput.value === true);
+const splitSqlByTable = computed(() => canSplitSqlByTable.value && splitSqlOutput.value === "table");
+const sqlOutputIsZip = computed(() => splitSqlBySize.value || splitSqlByTable.value);
+const sqlSplitOptions = computed<Pick<api.DatabaseExportRequest, "splitMaxMb" | "outputCompression">>(() => {
+  if (splitSqlByTable.value) return { outputCompression: "zipByTable" };
+  return splitSqlBySize.value ? { splitMaxMb: normalizedSplitSqlPartMaxMb() } : {};
+});
 
 // Export state
 const isExporting = ref(false);
@@ -262,6 +282,40 @@ function normalizedSplitSqlPartMaxMb(): number {
   const value = Number(splitSqlPartMaxMb.value);
   if (!Number.isFinite(value)) return 100;
   return Math.min(MAX_SPLIT_SQL_PART_MB, Math.max(MIN_SPLIT_SQL_PART_MB, Math.round(value)));
+}
+
+/**
+ * The rows-per-table cap as the request carries it: `undefined` when the user
+ * did not enable the limit, a positive safe integer otherwise. Invalid or blank
+ * input falls back to the smallest cap instead of silently disabling the
+ * enabled toggle.
+ */
+function rowsPerTableLimitRequest(): number | undefined {
+  if (!limitRowsPerTable.value) return undefined;
+  return normalizeRowsPerTableLimit(Number(rowsPerTableLimitInput.value));
+}
+
+/** The rows-per-table cap as the preference stores it, so a reload keeps the user's intent. */
+function normalizedRowsPerTableLimit(): number {
+  return normalizeRowsPerTableLimit(Number(rowsPerTableLimitInput.value));
+}
+
+/**
+ * Sort column for the per-table cap (review on #14799): `undefined` when the
+ * limit is off or the field is blank — blank keeps the existing read order.
+ */
+function rowLimitSortColumnRequest(): string | undefined {
+  if (!limitRowsPerTable.value) return undefined;
+  return rowLimitSortColumnInput.value.trim() || undefined;
+}
+
+/**
+ * Direction for the sort column; only carried when a column is set, so the
+ * backend never applies a direction to the default read order.
+ */
+function rowLimitSortDescendingRequest(): boolean | undefined {
+  if (rowLimitSortColumnRequest() === undefined) return undefined;
+  return rowLimitSortDescending.value;
 }
 
 // Lenient exports write per-object failures into the SQL file as `-- ERROR`
@@ -459,7 +513,7 @@ async function startDesktopExport() {
     tables: [...selectedTables.value],
     objectNames: selectedObjectNames(),
     mode: executionMode.value,
-    split: splitSqlOutput.value,
+    split: sqlOutputIsZip.value,
     request: {
       selectedTables: selectedTablesRequest(),
       selectedObjects: selectedObjectsRequest(),
@@ -474,7 +528,10 @@ async function startDesktopExport() {
       omitDatabaseQualifier: omitDatabaseQualifier.value,
       preserveOriginalLanguage: preserveOriginalLanguage.value,
       batchSize: 1000,
-      splitMaxMb: splitSqlOutput.value ? normalizedSplitSqlPartMaxMb() : undefined,
+      ...sqlSplitOptions.value,
+      rowLimitPerTable: rowsPerTableLimitRequest(),
+      rowLimitSortColumn: rowLimitSortColumnRequest(),
+      rowLimitSortDescending: rowLimitSortDescendingRequest(),
     },
   };
   let destination: string;
@@ -698,8 +755,8 @@ async function startExport() {
     try {
       const safeName = sanitizeFileName(databaseExportFileStem(database.value || "database", selectedObjectNames()) || "database");
       const path = await promptExportSavePath({
-        defaultFileName: `${safeName}.${splitSqlOutput.value ? "zip" : "sql"}`,
-        filters: [{ name: splitSqlOutput.value ? "ZIP" : "SQL", extensions: [splitSqlOutput.value ? "zip" : "sql"] }],
+        defaultFileName: `${safeName}.${sqlOutputIsZip.value ? "zip" : "sql"}`,
+        filters: [{ name: sqlOutputIsZip.value ? "ZIP" : "SQL", extensions: [sqlOutputIsZip.value ? "zip" : "sql"] }],
       });
       if (!path) return;
       filePath = path;
@@ -711,7 +768,7 @@ async function startExport() {
     }
   } else {
     // Web mode: use a temp path; the server will handle the file
-    filePath = `__web_export_${exportId.value}.sql`;
+    filePath = `__web_export_${exportId.value}.${splitSqlByTable.value ? "zip" : "sql"}`;
   }
   exportFilePath.value = filePath;
 
@@ -767,7 +824,10 @@ async function startExport() {
           preserveOriginalLanguage: preserveOriginalLanguage.value,
           snapshotSessionId,
           batchSize: 1000,
-          splitMaxMb: splitSqlOutput.value ? normalizedSplitSqlPartMaxMb() : undefined,
+          ...sqlSplitOptions.value,
+          rowLimitPerTable: rowsPerTableLimitRequest(),
+          rowLimitSortColumn: rowLimitSortColumnRequest(),
+          rowLimitSortDescending: rowLimitSortDescendingRequest(),
         };
         return runDatabaseExportUntilTerminal(request, (progress) => {
           exportProgress.value = { ...progress };
@@ -887,7 +947,7 @@ async function startAllDatabasesExport() {
       batchDatabaseIndex.value = index + 1;
       const currentExportId = `${batchId}-${index + 1}`;
       activeDatabaseExportId.value = currentExportId;
-      const filePath = isTauriRuntime() ? joinExportPath(directoryPath, `${sanitizeFileName(item.fileStem)}.${splitSqlOutput.value ? "zip" : "sql"}`) : `__web_export_${currentExportId}.${splitSqlOutput.value ? "zip" : "sql"}`;
+      const filePath = isTauriRuntime() ? joinExportPath(directoryPath, `${sanitizeFileName(item.fileStem)}.${sqlOutputIsZip.value ? "zip" : "sql"}`) : `__web_export_${currentExportId}.${sqlOutputIsZip.value ? "zip" : "sql"}`;
       if (!firstExportedFilePath && isTauriRuntime()) {
         firstExportedFilePath = filePath;
       }
@@ -919,7 +979,10 @@ async function startAllDatabasesExport() {
               preserveOriginalLanguage: preserveOriginalLanguage.value,
               snapshotSessionId,
               batchSize: 1000,
-              splitMaxMb: splitSqlOutput.value ? normalizedSplitSqlPartMaxMb() : undefined,
+              ...sqlSplitOptions.value,
+              rowLimitPerTable: rowsPerTableLimitRequest(),
+              rowLimitSortColumn: rowLimitSortColumnRequest(),
+              rowLimitSortDescending: rowLimitSortDescendingRequest(),
             },
             (progress) => {
               const nextRowsExported = Math.max(0, progress.rowsExported);
@@ -1187,11 +1250,31 @@ watch(
   { immediate: true },
 );
 
-watch([includeStructure, includeData, insertDialect, insertMode, includeObjects, includeCreateDatabase, dropTableIfExists, omitAutoIncrement, omitDatabaseQualifier, preserveOriginalLanguage, splitSqlOutput, splitSqlPartMaxMb], () => {
-  if (open.value) {
-    persistExportOptions();
-  }
-});
+watch(
+  [
+    includeStructure,
+    includeData,
+    insertDialect,
+    insertMode,
+    includeObjects,
+    includeCreateDatabase,
+    dropTableIfExists,
+    omitAutoIncrement,
+    omitDatabaseQualifier,
+    preserveOriginalLanguage,
+    splitSqlOutput,
+    splitSqlPartMaxMb,
+    limitRowsPerTable,
+    rowsPerTableLimitInput,
+    rowLimitSortColumnInput,
+    rowLimitSortDescending,
+  ],
+  () => {
+    if (open.value) {
+      persistExportOptions();
+    }
+  },
+);
 </script>
 
 <template>
@@ -1394,13 +1477,13 @@ watch([includeStructure, includeData, insertDialect, insertMode, includeObjects,
               {{ t("databaseExport.includeObjects") }}
             </div>
             <div class="flex items-center justify-between gap-2 text-xs">
-              <button type="button" class="flex min-w-0 items-center gap-2 text-left" @click="splitSqlOutput = !splitSqlOutput">
-                <CheckSquare v-if="splitSqlOutput" class="w-3.5 h-3.5 text-primary shrink-0" />
+              <button type="button" class="flex min-w-0 items-center gap-2 text-left" :aria-pressed="splitSqlBySize" @click="splitSqlOutput = !splitSqlBySize">
+                <CheckSquare v-if="splitSqlBySize" class="w-3.5 h-3.5 text-primary shrink-0" />
                 <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
                 <span>{{ t("databaseExport.splitSqlOutput") }}</span>
               </button>
               <Input
-                v-if="splitSqlOutput"
+                v-if="splitSqlBySize"
                 v-model.number="splitSqlPartMaxMb"
                 type="number"
                 inputmode="numeric"
@@ -1411,9 +1494,56 @@ watch([includeStructure, includeData, insertDialect, insertMode, includeObjects,
                 @blur="splitSqlPartMaxMb = normalizedSplitSqlPartMaxMb()"
               />
             </div>
-            <p v-if="splitSqlOutput" class="pl-5 text-[11px] text-muted-foreground">
+            <p v-if="splitSqlBySize" class="pl-5 text-[11px] text-muted-foreground">
               {{ t("databaseExport.splitSqlOutputDescription", { min: MIN_SPLIT_SQL_PART_MB, max: MAX_SPLIT_SQL_PART_MB }) }}
             </p>
+            <button v-if="canSplitSqlByTable" type="button" class="flex min-w-0 items-center gap-2 text-left text-xs" :aria-pressed="splitSqlByTable" @click="splitSqlOutput = splitSqlByTable ? false : 'table'">
+              <CheckSquare v-if="splitSqlByTable" class="w-3.5 h-3.5 text-primary shrink-0" />
+              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+              <span>{{ t("databaseExport.splitSqlByTable") }}</span>
+            </button>
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <button type="button" class="flex min-w-0 items-center gap-2 text-left" :class="includeData ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" :disabled="!includeData" @click="includeData && (limitRowsPerTable = !limitRowsPerTable)">
+                <CheckSquare v-if="limitRowsPerTable" class="w-3.5 h-3.5 text-primary shrink-0" />
+                <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
+                <span>{{ t("databaseExport.limitRowsPerTable") }}</span>
+              </button>
+              <Input
+                v-if="includeData && limitRowsPerTable"
+                v-model="rowsPerTableLimitInput"
+                type="number"
+                inputmode="numeric"
+                :min="MIN_ROWS_PER_TABLE_LIMIT"
+                :max="MAX_ROWS_PER_TABLE_LIMIT"
+                class="h-7 w-28 text-xs"
+                :aria-label="t('databaseExport.rowsPerTableLimit')"
+                @blur="rowsPerTableLimitInput = normalizedRowsPerTableLimit().toString()"
+              />
+            </div>
+            <p v-if="includeData && limitRowsPerTable" class="pl-5 text-[11px] text-muted-foreground">
+              {{ t("databaseExport.limitRowsPerTableDescription") }}
+            </p>
+            <div v-if="includeData && limitRowsPerTable" class="pl-5 space-y-1.5">
+              <div class="flex items-center gap-2">
+                <label for="database-export-row-limit-sort-column" class="shrink-0 text-xs text-muted-foreground">
+                  {{ t("databaseExport.rowLimitSortColumn") }}
+                </label>
+                <Input id="database-export-row-limit-sort-column" v-model="rowLimitSortColumnInput" class="h-7 w-44 text-xs" :placeholder="t('databaseExport.rowLimitSortColumnPlaceholder')" :aria-label="t('databaseExport.rowLimitSortColumn')" />
+              </div>
+              <div class="flex items-center gap-4 text-xs" role="radiogroup" :aria-label="t('databaseExport.rowLimitSortDirection')">
+                <label class="flex cursor-pointer items-center gap-1.5">
+                  <input v-model="rowLimitSortDescending" type="radio" :value="false" name="row-limit-sort-direction" class="accent-primary" />
+                  <span>{{ t("databaseExport.rowLimitSortEarliestFirst") }}</span>
+                </label>
+                <label class="flex cursor-pointer items-center gap-1.5">
+                  <input v-model="rowLimitSortDescending" type="radio" :value="true" name="row-limit-sort-direction" class="accent-primary" />
+                  <span>{{ t("databaseExport.rowLimitSortLatestFirst") }}</span>
+                </label>
+              </div>
+              <p class="text-[11px] text-muted-foreground">
+                {{ t("databaseExport.rowLimitSortDescription") }}
+              </p>
+            </div>
             <ExportExecutionMode v-if="isTauriRuntime()" v-model="executionMode" />
           </div>
         </div>

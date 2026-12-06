@@ -1141,6 +1141,141 @@ END;`;
   it("still splits Firebird ALTER TRIGGER metadata commands (#12407)", () => {
     expect(rangeSqlTexts(splitSqlStatementRanges("ALTER TRIGGER TR_USERS INACTIVE; SELECT 1 FROM RDB$DATABASE;", "firebird"))).toEqual(["ALTER TRIGGER TR_USERS INACTIVE", "SELECT 1 FROM RDB$DATABASE"]);
   });
+
+  it("keeps DB2 SQL PL procedure with internal DECLARE statements together", () => {
+    const procedure = `CREATE OR REPLACE PROCEDURE NRCBREPORT.P_XRXC (
+	IN IN_DATE VARCHAR(20),
+	OUT OUT_SQLCODE INTEGER,
+	OUT OUT_MSG VARCHAR(255)
+)
+	SPECIFIC XRXC
+	LANGUAGE SQL
+BEGIN
+	DECLARE ACCOUNTING_DATE DATE;
+	DECLARE V_IDS BIGINT DEFAULT 1;
+
+	SET ACCOUNTING_DATE = DATE(TO_DATE(IN_DATE,'yyyy-MM-dd'));
+
+	DECLARE GLOBAL TEMPORARY TABLE SESSION.TEMP_X (
+	CUSTNO INTEGER,
+	LAST_FUNDVOL DECIMAL(16,2)
+	) ON COMMIT PRESERVE ROWS;
+
+	INSERT INTO SESSION.TEMP_X
+	SELECT CUSTNO, LAST_FUNDVOL FROM FDS.FWS_BAL_FUND WHERE EFF_DT <= ACCOUNTING_DATE;
+END;`;
+    const sql = `${procedure}\nSELECT 1 FROM SYSIBM.SYSDUMMY1;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "db2"))).toEqual([procedure, "SELECT 1 FROM SYSIBM.SYSDUMMY1"]);
+  });
+
+  it("keeps a DB2 routine whose body mixes loops, labeled compounds and CASE expressions together", () => {
+    const procedure = `CREATE PROCEDURE P_BALANCE ()
+	DYNAMIC RESULT SETS 0
+	MODIFIES SQL DATA
+	LANGUAGE SQL
+BEGIN
+	DECLARE V_IDS BIGINT DEFAULT 1;
+	DECLARE V_TOTAL BIGINT DEFAULT 0;
+	DECLARE V_VOL DECIMAL(16,2) DEFAULT 0;
+	LOOP_DX_1:
+	LOOP
+		IF (V_IDS <= V_TOTAL) THEN
+			SET V_VOL = (SELECT CASE WHEN V_IDS > 1 THEN LAST_FUNDVOL ELSE 0 END FROM SESSION.TEMP_BAL WHERE IDS = V_IDS);
+			LOOP_DX_2:
+			LOOP
+				INSERT INTO SESSION.LICAI_MX SELECT * FROM SESSION.TEMP_BAL WHERE IDS = V_IDS;
+				SET V_IDS = V_IDS + 1;
+			END LOOP LOOP_DX_2;
+		ELSE
+			LEAVE LOOP_DX_1;
+		END IF;
+	END LOOP LOOP_DX_1;
+	GOTO ERROR_RETURN;
+	ERROR_RETURN:
+	ROLLBACK;
+END;`;
+    const sql = `${procedure}\nSELECT 1 FROM SYSIBM.SYSDUMMY1;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "db2"))).toEqual([procedure, "SELECT 1 FROM SYSIBM.SYSDUMMY1"]);
+  });
+
+  it("keeps a DB2 routine closed by a bare END without a trailing semicolon", () => {
+    const procedure = `CREATE PROCEDURE P_NO_TRAILING ()
+	LANGUAGE SQL
+BEGIN
+	DELETE FROM NRCBREPORT.T_TARGET WHERE DATE_ID = '2026-01-01';
+	INSERT INTO NRCBREPORT.T_TARGET SELECT * FROM NRCBREPORT.T_SOURCE;
+END`;
+    const sql = `${procedure}\n\n-- trailing script comment`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "db2"))).toEqual([procedure]);
+  });
+
+  it("ends a DB2 routine at its closing END; and splits the following statements", () => {
+    const sql = `CREATE PROCEDURE P_TWO ()
+	LANGUAGE SQL
+BEGIN
+	INSERT INTO T_A VALUES (1);
+END;
+SELECT 1 FROM SYSIBM.SYSDUMMY1;
+SELECT 2 FROM SYSIBM.SYSDUMMY1;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "db2"))).toEqual([sql.slice(0, sql.indexOf("\nSELECT 1")), "SELECT 1 FROM SYSIBM.SYSDUMMY1", "SELECT 2 FROM SYSIBM.SYSDUMMY1"]);
+  });
+
+  it("still splits DB2 scalar CREATE FUNCTION without a body block", () => {
+    expect(rangeSqlTexts(splitSqlStatementRanges("CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42;", "db2"))).toEqual(["CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42"]);
+    expect(rangeSqlTexts(splitSqlStatementRanges("CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42; SELECT 1 FROM SYSIBM.SYSDUMMY1;", "db2"))).toEqual(["CREATE FUNCTION F_ANSWER() RETURNS INTEGER RETURN 42", "SELECT 1 FROM SYSIBM.SYSDUMMY1"]);
+  });
+
+  it("does not give DB2 routine-block handling to other databases", () => {
+    const sql = `CREATE PROCEDURE P_BAD ()
+	LANGUAGE SQL
+BEGIN
+	INSERT INTO T_A VALUES (1);
+END;
+SELECT 1 FROM SYSIBM.SYSDUMMY1;`;
+
+    expect(rangeSqlTexts(splitSqlStatementRanges(sql, "postgres")).length).toBeGreaterThan(1);
+  });
+
+  it("keeps a large DB2 routine body together and resets the scan for following statements", () => {
+    const innerStatements = Array.from({ length: 2000 }, (_, index) => `\tSET counter_${index + 1} = counter_${index + 1} + 1;`).join("\n");
+    const firstRoutine = `CREATE PROCEDURE P_LARGE ()
+	LANGUAGE SQL
+BEGIN
+	DECLARE counter_1 INTEGER DEFAULT 0;
+	LOOP_OUTER:
+	LOOP
+		WHILE counter_1 < 10 DO
+			CASE
+				WHEN counter_1 > 5 THEN
+					SET marker_1 = marker_1 + 1;
+				ELSE
+					SET marker_2 = marker_2 + 1;
+			END CASE;
+		END WHILE;
+	END LOOP LOOP_OUTER;
+${innerStatements}
+END;`;
+    const secondRoutine = `CREATE PROCEDURE P_LARGE_2 ()
+	LANGUAGE SQL
+BEGIN
+	SET done_1 = 1;
+END;`;
+    const trailing = ["SELECT 1 FROM SYSIBM.SYSDUMMY1;", "SELECT 2 FROM SYSIBM.SYSDUMMY1;", "UPDATE T SET C = 1;", "DELETE FROM T WHERE ID = 2;", "INSERT INTO T VALUES (3);", "CALL P_OTHER();"];
+    const sql = [firstRoutine, ...trailing, secondRoutine].join("\n");
+
+    const statements = splitSqlStatementRanges(sql, "db2");
+    // The 2000 inner SETs, the labeled loops and the CASE all stay inside the routine;
+    // the routine + 6 ordinary statements + the second routine split exactly.
+    expect(statements).toHaveLength(8);
+    expect(statements[0].sql).toBe(firstRoutine);
+    expect(statements[7].sql).toBe(secondRoutine);
+    expect(statements.slice(1, 7).map((statement) => statement.sql.trim())).toEqual(trailing.map((statement) => statement.slice(0, -1)));
+    expect(statements.slice(1, 7).every((statement) => !statement.sql.includes("SET counter_") && !statement.sql.includes("SET marker_"))).toBe(true);
+  });
 });
 
 describe("statementRangeAtCursor", () => {
@@ -2680,6 +2815,81 @@ WHERE t2.product_name = '12345'
     const ranges = executableStatementRanges(`${batch}\n-- gap\nSELECT 999;`, "sqlserver");
 
     expect(rangeSqlTexts(ranges)).toEqual([batch, "SELECT 999"]);
+  });
+});
+
+describe("nested execution candidates (#15213)", () => {
+  it("offers the peeled subquery and keeps current mode on the full statement", () => {
+    const sql = "INSERT INTO t (a) SELECT a FROM (SELECT 1 AS a) src;";
+    const cursor = indexOf(sql, "1 AS a");
+    const candidates = buildExecutionCandidates(sql, cursor);
+
+    expect(candidateKinds(candidates)).toEqual(["nested", "all"]);
+    expect(candidates[0].sql).toBe("SELECT 1 AS a");
+    // The bracket peel must drop the `src` alias — running `SELECT 1 AS a) src`
+    // would be a syntax error, and keeping the alias would run the outer shape.
+    expect(candidates[0].sql.endsWith(") src")).toBe(false);
+    // cursor 候选的真实契约包含结尾分号（statementRangeAtCursor 语义）
+    expect(executionCandidateForMode(candidates, "current")?.sql).toBe(sql);
+  });
+
+  it("sorts nested candidates innermost-first across nesting levels", () => {
+    const sql = "SELECT * FROM (SELECT * FROM (SELECT 1) x) y;";
+    const cursor = indexOf(sql, "SELECT 1");
+    const candidates = buildExecutionCandidates(sql, cursor);
+
+    expect(candidateKinds(candidates)).toEqual(["nested", "nested", "all"]);
+    expect(candidates[0].sql).toBe("SELECT 1");
+    expect(candidates[0].level).toBe(1);
+    // The middle peel keeps `x`: it is the inner subquery's alias inside the
+    // middle FROM clause, so the executable form of the middle query needs it.
+    expect(candidates[1].sql).toBe("SELECT * FROM (SELECT 1) x");
+    expect(candidates[1].level).toBe(2);
+  });
+
+  it("offers nothing when the cursor is outside every bracket group", () => {
+    const sql = "SELECT * FROM (SELECT 1) x WHERE id = 1;";
+    const cursor = indexOf(sql, "id = 1");
+    const candidates = buildExecutionCandidates(sql, cursor);
+
+    expect(candidateKinds(candidates)).toEqual(["all"]);
+  });
+
+  it("does not treat function-argument or value-list brackets as executable queries", () => {
+    const callSql = "SELECT f(a, (1 + 2)) FROM t;";
+    expect(buildExecutionCandidates(callSql, indexOf(callSql, "1 + 2")).every((item) => item.kind !== "nested")).toBe(true);
+
+    const valuesSql = "INSERT INTO t VALUES (1, 2);";
+    expect(buildExecutionCandidates(valuesSql, indexOf(valuesSql, "1, 2")).every((item) => item.kind !== "nested")).toBe(true);
+  });
+
+  it("ignores brackets inside string literals", () => {
+    const sql = "SELECT '(' FROM t WHERE c = ')';";
+    const cursor = indexOf(sql, "FROM t");
+    expect(buildExecutionCandidates(sql, cursor).every((item) => item.kind !== "nested")).toBe(true);
+  });
+
+  it("offers nothing for an unterminated bracket group", () => {
+    const sql = "SELECT * FROM (SELECT 1";
+    expect(buildExecutionCandidates(sql, indexOf(sql, "SELECT 1")).every((item) => item.kind !== "nested")).toBe(true);
+  });
+
+  it("skips nested collection inside Oracle PL/SQL anonymous blocks", () => {
+    const sql = "BEGIN UPDATE t SET a = 1 WHERE b IN (SELECT c FROM d); END;";
+    const cursor = indexOf(sql, "SELECT c");
+    expect(buildExecutionCandidates(sql, cursor, "oracle").every((item) => item.kind !== "nested")).toBe(true);
+  });
+
+  it("adds a nested candidate next to cursor + all for later statements", () => {
+    const inner = "SELECT 2";
+    const sql = `SELECT 1;\nINSERT INTO t SELECT * FROM (${inner}) s;`;
+    const cursor = indexOf(sql, inner);
+    const candidates = buildExecutionCandidates(sql, cursor);
+
+    expect(candidateKinds(candidates)).toEqual(["nested", "cursor", "all"]);
+    expect(candidates[0].sql).toBe(inner);
+    // 非文末语句的分号是分隔符，不进 cursor 候选（文末语句则含尾分号）
+    expect(executionCandidateForMode(candidates, "current")?.sql).toBe(`INSERT INTO t SELECT * FROM (${inner}) s`);
   });
 });
 

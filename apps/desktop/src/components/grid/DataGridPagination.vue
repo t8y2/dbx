@@ -21,6 +21,7 @@ const props = withDefaults(
     selectionSummary: { cellCount: number; rowCount: number } | null;
     selectionSummarySumText: string;
     selectionSummaryAverageText: string;
+    selectionSummaryMedianText: string;
     selectionSummaryMinText: string;
     selectionSummaryMaxText: string;
     selectionSummaryCount?: number;
@@ -36,9 +37,12 @@ const props = withDefaults(
     canExport?: boolean;
     pageSize: number;
     defaultPageSize: number;
+    allowTablePageSizeDefault?: boolean;
+    hasTablePageSizeDefault?: boolean;
     pageSizeMenuItems: LightDropdownItem[];
     exportMenuItems: LightDropdownItem[];
     exportWarning?: string;
+    exportAllResultsHint?: string;
     currentPage: number;
     maxPage?: number;
     canGoNextPage: boolean;
@@ -70,6 +74,8 @@ const emit = defineEmits<{
   loadAllRows: [];
   selectExport: [value: string];
   applyCustomPageSizeAndSetDefault: [];
+  applyCustomPageSizeAndSaveForTable: [];
+  resetTablePageSizeDefault: [];
   // 载荷是聚合值当前显示出来的文本，保证复制到的就是用户看到的那个数
   copySelectionSummary: [text: string];
 }>();
@@ -77,6 +83,7 @@ const emit = defineEmits<{
 const selectionMetrics = computed<Array<{ key: DataGridSelectionSummaryMetric; label: string; value: string }>>(() => [
   { key: "sum", label: t("grid.selectionStatisticsSum"), value: props.selectionSummarySumText },
   { key: "average", label: t("grid.selectionStatisticsAverage"), value: props.selectionSummaryAverageText },
+  { key: "median", label: t("grid.selectionStatisticsMedian"), value: props.selectionSummaryMedianText },
   { key: "min", label: t("grid.selectionStatisticsMin"), value: props.selectionSummaryMinText },
   { key: "max", label: t("grid.selectionStatisticsMax"), value: props.selectionSummaryMaxText },
   { key: "count", label: t("grid.selectionStatisticsCount"), value: props.selectionSummaryPending ? "…" : String(props.selectionSummaryCount ?? 0) },
@@ -170,6 +177,7 @@ function handlePageInputKeydown(event: KeyboardEvent) {
                 :data-selection-summary-copy="metric.key"
                 :data-selection-summary-sum="metric.key === 'sum' ? '' : undefined"
                 :data-selection-summary-average="metric.key === 'average' ? '' : undefined"
+                :data-selection-summary-median="metric.key === 'median' ? '' : undefined"
                 :data-selection-summary-min="metric.key === 'min' ? '' : undefined"
                 :data-selection-summary-max="metric.key === 'max' ? '' : undefined"
                 @click="copySelectionSummaryValue(metric.value)"
@@ -225,6 +233,10 @@ function handlePageInputKeydown(event: KeyboardEvent) {
           <button type="button" class="flex-1 whitespace-nowrap rounded-md border px-2 py-1.5 text-center text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground" @click.stop="emit('applyCustomPageSize')">{{ t("grid.applyForThisQuery") }}</button>
           <button type="button" class="flex-1 whitespace-nowrap rounded-md bg-primary px-2 py-1.5 text-center text-xs text-primary-foreground hover:bg-primary/90" @click.stop="emit('applyCustomPageSizeAndSetDefault')">{{ t("grid.applyAndSetDefault") }}</button>
         </div>
+        <div v-if="allowTablePageSizeDefault" class="flex flex-col gap-1.5 px-2 pb-2">
+          <button type="button" class="rounded-md border px-2 py-1.5 text-xs hover:bg-accent hover:text-accent-foreground" @click.stop="emit('applyCustomPageSizeAndSaveForTable')">{{ t("grid.setTablePageSizeDefault") }}</button>
+          <button v-if="hasTablePageSizeDefault" type="button" class="rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground" @click.stop="emit('resetTablePageSizeDefault')">{{ t("grid.resetTablePageSizeDefault") }}</button>
+        </div>
       </LightDropdown>
       <Button variant="ghost" size="icon" class="h-5 w-5 shrink-0" :disabled="loading || currentPage <= 1" @click="emit('firstPage')"><ChevronsLeft class="h-3 w-3" /></Button>
       <Button variant="ghost" size="icon" class="h-5 w-5 shrink-0" :disabled="loading || currentPage <= 1" @click="emit('previousPage')"><ChevronLeft class="h-3 w-3" /></Button>
@@ -250,6 +262,6 @@ function handlePageInputKeydown(event: KeyboardEvent) {
       </TooltipTrigger>
       <TooltipContent side="bottom">{{ t("grid.loadAllAndGoToLastRow") }}</TooltipContent>
     </Tooltip>
-    <DataGridExportMenu v-if="canExport" :items="exportMenuItems" :warning="exportWarning" :label="t('grid.export')" :on-select="(value) => emit('selectExport', value)" />
+    <DataGridExportMenu v-if="canExport" :items="exportMenuItems" :warning="exportWarning" :all-results-hint="exportAllResultsHint" :label="t('grid.export')" :on-select="(value) => emit('selectExport', value)" />
   </div>
 </template>

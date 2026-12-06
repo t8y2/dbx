@@ -10,9 +10,12 @@ import { isValidPluginAiRecommendationTemplate, resolvePluginAiRecommendationUpd
 import type { PluginAiRecommendation } from "@/types/pluginAiRecommendations";
 import { MAX_PLUGIN_SCHEMA_METADATA_NAME_CHARS, PLUGIN_SCHEMA_METADATA_CAPABILITY, PLUGIN_SCHEMA_METADATA_PERMISSION, type PluginTableContext, type PluginTableMetadata } from "@/types/pluginSchemaMetadata";
 import { MAX_PLUGIN_DATA_MAX_ROWS, MAX_PLUGIN_DATA_NAME_CHARS, MAX_PLUGIN_DATA_SQL_CHARS, MAX_PLUGIN_DATA_TIMEOUT_MS, PLUGIN_DATA_ACCESS_NOT_GRANTED, PLUGIN_DATA_CAPABILITY, PLUGIN_DATA_READ_PERMISSION, type PluginDataQueryRequest, type PluginDataQueryResult } from "@/types/pluginData";
-import { PLUGIN_CONNECTIONS_CAPABILITY, PLUGIN_CONNECTIONS_READ_PERMISSION, type PluginConnectionSummary } from "@/types/pluginConnection";
+import { PLUGIN_CONNECTIONS_CAPABILITY, PLUGIN_CONNECTIONS_READ_PERMISSION, PLUGIN_CONNECTION_EDIT_CAPABILITY, PLUGIN_CONNECTION_EDIT_PERMISSION, type PluginConnectionEditor, type PluginConnectionEditRequest, type PluginConnectionSummary } from "@/types/pluginConnection";
+import { requirePluginConnectionEditFields } from "@/lib/connection/pluginConnectionEdit";
 import { floatingWindowLabel } from "@/lib/app/windowContext";
 import { parseFloatingWindowRequest, type FloatingRect, type OpenFloatingWindowRequest, type OpenFloatingWindowResult } from "@/lib/plugins/pluginFloatingWindow";
+import { declaresAnyObservationPermission, pluginObservationPermission } from "./pluginObservation";
+import type { PluginHostObservationEvent, PluginHostObservationGap } from "@/types/pluginObservation";
 
 const PLUGIN_MESSAGE_SOURCE = "dbx-plugin";
 const HOST_MESSAGE_SOURCE = "dbx-host";
@@ -221,6 +224,8 @@ export interface PluginHostBridgeApi {
    */
   listConnections?(pluginId: string, options?: { all?: boolean }): PluginConnectionSummary[];
   listAllConnections?(): PluginConnectionSummary[];
+  /** Host-owned field discovery and edit drafts. Only the user can submit a draft. */
+  connectionEditor?: PluginConnectionEditor;
   /**
    * Estimated plan capability metadata for one connection. Requires the plugin
    * to declare `host.plans:read`. The host only reads the stored connection
@@ -313,6 +318,8 @@ export interface PluginHostBridgeApi {
   closeFileHandle?(pluginId: string, handleId: string): Promise<void>;
   /** Whether this host receives OS file drops on the plugin's behalf (desktop only). */
   receiveOsDrops?: boolean;
+  /** Whether this host can subscribe to host observation events; presence gates the `observations` capability. */
+  subscribeHostObservations?(onEvent: (event: PluginHostObservationEvent) => void, onGap?: (gap: PluginHostObservationGap) => void): Promise<() => void> | (() => void);
   /** Persistent per-plugin key-value storage for sandboxed UIs; resolves null when the key is unset. */
   storageGet?(pluginId: string, key: string): Promise<unknown>;
   storageSet?(pluginId: string, key: string, value: unknown): Promise<void>;
@@ -549,6 +556,11 @@ export class PluginHostBridge {
           folderExpansion: !!this.api.receiveOsDrops,
         },
         [PLUGIN_CONNECTIONS_CAPABILITY]: !!this.api.listConnections || !!this.api.listAllConnections,
+        [PLUGIN_CONNECTION_EDIT_CAPABILITY]: !!this.api.connectionEditor && this.hasPermission(PLUGIN_CONNECTION_EDIT_PERMISSION),
+        // Host observation bus: advertised only to a plugin that declared a
+        // host.observe:* permission on a host that can subscribe; each event is
+        // still filtered by the matching permission in forwardObservation.
+        observations: !!this.api.subscribeHostObservations && declaresAnyObservationPermission(this.plugin.manifest.permissions),
       },
       context: snapshotPluginWorkbenchContext(this.context),
     });
@@ -620,6 +632,45 @@ export class PluginHostBridge {
     if (!target) return;
     const buffer = base64ToBytes(event.dataBase64);
     target.postMessage({ source: HOST_MESSAGE_SOURCE, version: BRIDGE_VERSION, type: "binary", channel: event.channel, data: buffer }, "*", [buffer]);
+  }
+
+  /**
+   * Forward one host observation event when the workbench plugin declared the
+   * matching `host.observe:*` permission. Unknown kinds are dropped (fail
+   * closed) so a future kind without a mapping cannot leak through.
+   */
+  forwardObservation(event: PluginHostObservationEvent): void {
+    const permission = pluginObservationPermission(event.kind);
+    if (!permission || !this.hasPermission(permission)) return;
+    this.post({
+      source: HOST_MESSAGE_SOURCE,
+      version: BRIDGE_VERSION,
+      type: "hostevent",
+      id: event.id,
+      kind: event.kind,
+      tsMs: event.tsMs,
+      connectionId: event.connectionId,
+      database: event.database,
+      payload: event.payload,
+    });
+  }
+
+  /**
+   * Forward an explicit drop notice from the host observation bus.
+   *
+   * Gaps are stream-level: the drop happens before the per-category filter, so
+   * any plugin that declared a `host.observe:*` permission receives them,
+   * regardless of which categories it subscribed to. Consumers must count
+   * drops from this signal, never from `id` gaps.
+   */
+  forwardObservationGap(gap: PluginHostObservationGap): void {
+    if (!declaresAnyObservationPermission(this.plugin.manifest.permissions)) return;
+    this.post({
+      source: HOST_MESSAGE_SOURCE,
+      version: BRIDGE_VERSION,
+      type: "hosteventgap",
+      skipped: gap.skipped,
+    });
   }
 
   /** Tell the plugin whether an OS-level file drag is currently over its workbench. */
@@ -857,6 +908,17 @@ export class PluginHostBridge {
       const input = requireRecord(params, "host.reopenConnection params");
       await this.api.reopenConnection(this.plugin.manifest.id, requireProtocolName(input.connectionId, "connectionId"));
       return { ok: true };
+    }
+    if (method === "host.getConnectionEditFields" || method === "host.openConnectionEdit") {
+      this.requirePermission(PLUGIN_CONNECTION_EDIT_PERMISSION);
+      const editor = this.api.connectionEditor;
+      if (!editor) throw new Error("Host connection editing is unavailable");
+      const input = requireRecord(params, "Connection edit request");
+      if (method === "host.getConnectionEditFields") {
+        return editor.getFields(requireConnectionEditId(input.connectionId));
+      }
+      editor.openEdit(requirePluginConnectionEditRequest(input));
+      return { opened: true };
     }
     if (method === "host.getConnections") {
       this.requirePermission(PLUGIN_CONNECTIONS_READ_PERMISSION);
@@ -1165,9 +1227,14 @@ export class PluginHostBridge {
 
 /**
  * Parse `host.network:<origin>` permission entries into CSP connect-src
- * origins. Must stay aligned with `parse_host_network_permission` in
- * crates/dbx-plugin-runtime/src/plugins/manifest.rs.
+ * origins. Must stay aligned with `parse_host_network_permission` and
+ * `MAX_PLUGIN_NETWORK_ORIGINS` in crates/dbx-plugin-runtime/src/plugins/manifest.rs:
+ * the manifest validator rejects a plugin beyond that bound, so this only
+ * mirrors it instead of silently dropping origins a plugin declared legally
+ * (t8y2/dbx#14299 — 8 was too tight for bookmark collections).
  */
+const MAX_PLUGIN_NETWORK_ORIGINS = 64;
+
 export function pluginNetworkOrigins(permissions: readonly string[] | undefined): string[] {
   const origins = new Set<string>();
   for (const permission of permissions || []) {
@@ -1175,7 +1242,7 @@ export function pluginNetworkOrigins(permissions: readonly string[] | undefined)
     const origin = permission.slice("host.network:".length);
     if (!/^https:\/\/[A-Za-z0-9._-]+(?::[0-9]+)?$/.test(origin)) continue;
     origins.add(origin);
-    if (origins.size >= 8) break;
+    if (origins.size >= MAX_PLUGIN_NETWORK_ORIGINS) break;
   }
   return [...origins];
 }
@@ -1203,9 +1270,16 @@ export interface PluginSandboxOptions {
 export function pluginSandboxDocument(html: string, permissions?: readonly string[], theme?: PluginBridgeTheme, options?: PluginSandboxOptions): string {
   const networkOrigins = pluginNetworkOrigins(permissions);
   const connectSrc = networkOrigins.length > 0 ? `connect-src ${networkOrigins.join(" ")};` : "connect-src 'none';";
+  // `form-action` does not inherit from `default-src`, so it is pinned to 'none'
+  // explicitly: `allow-forms` restores `submit` dispatch for plugin `<form>`s
+  // (handlers call `preventDefault()`), but a navigating submission must never
+  // leave the document. Declared `host.network:` origins live in `connect-src`
+  // only (CORS-governed fetch); mirroring them into `form-action` would allow
+  // non-CORS cross-origin form POSTs and real iframe navigation.
+  const formAction = "form-action 'none';";
   const assetSource = pluginAssetCspSource(options?.baseUrl);
   const scriptSrc = options?.allowUnsafeEval ? "script-src 'unsafe-inline' 'unsafe-eval'" : "script-src 'unsafe-inline'";
-  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ${scriptSrc} blob:${assetSource}; style-src 'unsafe-inline' blob:; img-src data: blob:${assetSource}; font-src data: blob:${assetSource}; ${connectSrc} media-src data: blob:${assetSource};">`;
+  const csp = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; ${scriptSrc} blob:${assetSource}; style-src 'unsafe-inline' blob:; img-src data: blob:${assetSource}; font-src data: blob:${assetSource}; ${connectSrc} ${formAction} media-src data: blob:${assetSource};">`;
   // <base> must precede relative URLs resolved from the srcdoc itself (such as
   // inlined CSS url() references), so it leads the injection.
   const base = options?.baseUrl && assetSource ? `<base href="${escapeHtmlAttribute(options.baseUrl)}">` : "";
@@ -1344,7 +1418,7 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
     .replace(/\u2029/g, "\\u2029");
   return `(() => {
     const pending = new Map();
-    const listeners = { event: new Set(), binary: new Set(), init: new Set(), context: new Set(), filedrop: new Set(), dragstate: new Set(), close: new Set() };
+    const listeners = { event: new Set(), binary: new Set(), init: new Set(), context: new Set(), filedrop: new Set(), dragstate: new Set(), close: new Set(), hostevent: new Set(), hosteventgap: new Set() };
     let sequence = 0;
     let contributionId;
     let context;
@@ -1528,6 +1602,8 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
       connections: Object.freeze({
         list: (options) => request('host.listConnections', options || {}),
         getAll: () => request('host.getConnections', {}),
+        getEditFields: (connectionId) => request('host.getConnectionEditFields', { connectionId }),
+        openEdit: (editRequest) => request('host.openConnectionEdit', editRequest),
       }),
       // Estimated plans only: mode must be sent explicitly so a plugin states
       // its intent, and the host refuses anything other than "estimated".
@@ -1602,6 +1678,8 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
       }),
       onEvent: (listener) => { listeners.event.add(listener); return () => listeners.event.delete(listener); },
       onBinary: (listener) => { listeners.binary.add(listener); return () => listeners.binary.delete(listener); },
+      onHostEvent: (listener) => { listeners.hostevent.add(listener); return () => listeners.hostevent.delete(listener); },
+      onHostGap: (listener) => { listeners.hosteventgap.add(listener); return () => listeners.hosteventgap.delete(listener); },
       onContext: (listener) => { listeners.context.add(listener); return () => listeners.context.delete(listener); },
       onInit: (listener) => { listeners.init.add(listener); if (context !== undefined) listener(context); return () => listeners.init.delete(listener); },
       // §8.3 workbench/close handshake: the host sends workbench/close before
@@ -1652,6 +1730,21 @@ export function pluginSdkSource(initialTheme?: PluginBridgeTheme): string {
         const payload = { channel: message.channel, data: message.data ? new Uint8Array(message.data) : new Uint8Array(0) };
         listeners.binary.forEach((listener) => listener(payload));
         document.dispatchEvent(new CustomEvent('dbx-plugin-binary', { detail: payload }));
+      } else if (message.type === 'hostevent') {
+        const observation = {
+          id: typeof message.id === 'number' ? message.id : 0,
+          kind: typeof message.kind === 'string' ? message.kind : '',
+          tsMs: typeof message.tsMs === 'number' ? message.tsMs : Date.now(),
+          connectionId: typeof message.connectionId === 'string' ? message.connectionId : undefined,
+          database: typeof message.database === 'string' ? message.database : undefined,
+          payload: message.payload,
+        };
+        listeners.hostevent.forEach((listener) => listener(observation));
+        document.dispatchEvent(new CustomEvent('dbx-plugin-host-event', { detail: observation }));
+      } else if (message.type === 'hosteventgap') {
+        const gap = { skipped: typeof message.skipped === 'number' ? message.skipped : 0 };
+        listeners.hosteventgap.forEach((listener) => listener(gap));
+        document.dispatchEvent(new CustomEvent('dbx-plugin-host-gap', { detail: gap }));
       } else if (message.type === 'filedrop') {
         const files = Array.isArray(message.files) ? message.files : [];
         const position = (message.position && typeof message.position.x === 'number' && typeof message.position.y === 'number')
@@ -1723,6 +1816,23 @@ function requireProtocolName(value: unknown, label: string): string {
 function requireTimeout(value: unknown): number {
   if (typeof value !== "number" || !Number.isFinite(value)) throw new Error("timeoutMs must be a number");
   return Math.min(120_000, Math.max(1, Math.round(value)));
+}
+
+function requireConnectionEditId(value: unknown): string {
+  if (typeof value !== "string" || !value.trim() || value.length > 256 || /\p{Cc}/u.test(value)) {
+    throw new Error("A valid connection ID is required for editing");
+  }
+  return value;
+}
+
+function requirePluginConnectionEditRequest(input: Record<string, unknown>): PluginConnectionEditRequest {
+  if (Object.keys(input).some((key) => key !== "connectionId" && key !== "fields")) throw new Error("Unsupported connection edit parameter");
+  const connectionId = requireConnectionEditId(input.connectionId);
+  if (input.fields === undefined) return { connectionId, fields: {} };
+  const fields = requireRecord(input.fields, "Connection edit fields");
+  const prototype = Object.getPrototypeOf(fields);
+  if (prototype !== Object.prototype && prototype !== null) throw new Error("Connection edit fields must be a plain object");
+  return { connectionId, fields: requirePluginConnectionEditFields(fields) };
 }
 
 /** A connection id, database, or schema name: bounded, trimmed, never empty. */

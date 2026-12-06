@@ -19,7 +19,6 @@ const connectionStore = {
   connectedIds: new Set<string>(),
   canUseLoadedTreeNodeToggle: vi.fn(() => true),
   releaseCollapsedTreeNodeChildren: vi.fn(),
-  setProjectedTableGroupExpanded: vi.fn(),
   getConfig: vi.fn(() => ({ db_type: "mysql", name: "connection" })),
   getEtcdAccessCapabilities: vi.fn(() => ({ admin: true, writable: true, writePermissions: null })),
   ensureConnected: vi.fn(async () => undefined),
@@ -71,6 +70,8 @@ const settingsStore = {
   editorSettings: {
     sidebarActivation: "single" as "single" | "double",
     sidebarBrowseObjectsOnDatabaseActivation: false,
+    sidebarAutoExpandOnDatabaseActivation: false,
+    sidebarTableDoubleClickAction: "default",
     shortcuts: { openDataInNewTab: "" },
   },
 };
@@ -126,6 +127,8 @@ afterEach(() => {
   queryStore.tabs = [];
   settingsStore.editorSettings.sidebarActivation = "single";
   settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = false;
+  settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation = false;
+  settingsStore.editorSettings.sidebarTableDoubleClickAction = "default";
   vi.clearAllMocks();
   connectionStore.canUseLoadedTreeNodeToggle.mockReturnValue(true);
   connectionStore.getConfig.mockReturnValue({ db_type: "mysql", name: "connection" });
@@ -241,6 +244,37 @@ describe("SidebarTreeRuntimeHost expansion", () => {
     window.removeEventListener(OBJECT_BROWSER_SEARCH_FOCUS_EVENT, focusRequested);
   });
 
+  it.each([
+    ["single", false],
+    ["single", true],
+    ["double", false],
+    ["double", true],
+  ] as const)("keeps expansion %s/%s while opening objects without loading the tree", async (activation, isExpanded) => {
+    const database: TreeNode = { id: "mysql:inventory", label: "inventory", type: "database", connectionId: "mysql", database: "inventory", isExpanded, children: [] };
+    settingsStore.editorSettings.sidebarActivation = activation;
+    settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = true;
+    settingsStore.editorSettings.sidebarTableDoubleClickAction = "new-tab";
+    const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
+    const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: database, depth: 0 }) }));
+    mountedApps.push(app);
+    const container = document.createElement("div");
+    document.body.append(container);
+    app.use(i18n);
+    app.mount(container);
+
+    // Exercise the complete browser event sequence in either activation mode.
+    host.value!.handleRowClick(database, 1, true);
+    host.value!.handleRowClick(database, 2, true);
+    host.value!.handleRowDoubleClick(database, new MouseEvent("dblclick"));
+    await vi.waitFor(() => expect(queryStore.openObjectBrowser).toHaveBeenCalledOnce());
+    expect(database.isExpanded).toBe(isExpanded);
+    expect(connectionStore.loadTables).not.toHaveBeenCalled();
+
+    // The preference must not block explicit arrow expansion/collapse.
+    host.value!.toggleNode(database);
+    await vi.waitFor(() => expect(database.isExpanded).toBe(!isExpanded));
+  });
+
   it("toggles an expanded database closed on double-click in double-click activation mode", async () => {
     const database: TreeNode = {
       id: "mysql:dbx_test",
@@ -253,6 +287,7 @@ describe("SidebarTreeRuntimeHost expansion", () => {
     };
     settingsStore.editorSettings.sidebarActivation = "double";
     settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = true;
+    settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation = true;
 
     const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
     const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: database, depth: 0 }) }));
@@ -280,6 +315,7 @@ describe("SidebarTreeRuntimeHost expansion", () => {
     };
     settingsStore.editorSettings.sidebarActivation = "single";
     settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = true;
+    settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation = true;
 
     const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
     const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: database, depth: 0 }) }));
@@ -372,6 +408,7 @@ describe("SidebarTreeRuntimeHost expansion", () => {
     });
     connectionStore.ensureConnected.mockReturnValue(connection);
     settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = true;
+    settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation = true;
 
     const database: TreeNode = {
       id: "mysql:inventory",
@@ -1547,5 +1584,152 @@ describe("SidebarTreeRuntimeHost expansion", () => {
 
     expect(loaderMock).toHaveBeenCalledWith(connectionId, ...(extraCallArgs ?? []));
     expect(connectionNode.children?.map((node) => node.label)).toEqual([`${dbType} child`]);
+  });
+
+  it.each([
+    ["group-tables", "tables"],
+    ["group-views", "views"],
+    ["group-procedures", "procedures"],
+    ["group-functions", "functions"],
+    ["group-triggers", "triggers"],
+    ["group-events", "events"],
+  ] as const)("double-clicking %s opens the object browser on the %s filter", async (type, expectedFilter) => {
+    settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = true;
+    const group: TreeNode = {
+      id: `mysql:basic:__${type}`,
+      label: `tree.${type}`,
+      type,
+      connectionId: "mysql",
+      database: "basic",
+      isExpanded: false,
+      children: [{ id: `mysql:basic:__${type}:item`, label: "ITEM", type: "table", connectionId: "mysql", database: "basic" }],
+    };
+    const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
+    const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: group, depth: 0 }) }));
+    mountedApps.push(app);
+    const container = document.createElement("div");
+    document.body.append(container);
+    app.use(i18n);
+    app.mount(container);
+
+    host.value!.handleRowDoubleClick(group, new MouseEvent("dblclick"));
+
+    await vi.waitFor(() => expect(queryStore.openObjectBrowser).toHaveBeenCalledOnce());
+    expect(queryStore.openObjectBrowser.mock.calls[0].slice(0, 7)).toEqual(["mysql", "basic", undefined, undefined, undefined, false, expectedFilter]);
+  });
+
+  function mountGroup(group: TreeNode) {
+    const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
+    const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: group, depth: 0 }) }));
+    mountedApps.push(app);
+    const container = document.createElement("div");
+    document.body.append(container);
+    app.use(i18n);
+    app.mount(container);
+    return host;
+  }
+
+  function tablesGroup(isExpanded = false): TreeNode {
+    return reactive<TreeNode>({
+      id: "mysql:basic:__group-tables",
+      label: "tree.group-tables",
+      type: "group-tables",
+      connectionId: "mysql",
+      database: "basic",
+      isExpanded,
+      children: [{ id: "mysql:basic:__group-tables:item", label: "ITEM", type: "table", connectionId: "mysql", database: "basic" }],
+    });
+  }
+
+  it("double-clicking an object group toggles it instead of opening the object browser when browsing on activation is off", async () => {
+    settingsStore.editorSettings.sidebarActivation = "double";
+    const group = tablesGroup();
+    const host = mountGroup(group);
+
+    host.value!.handleRowDoubleClick(group, new MouseEvent("dblclick"));
+    await vi.waitFor(() => expect(group.isExpanded).toBe(true));
+
+    host.value!.handleRowDoubleClick(group, new MouseEvent("dblclick"));
+    await vi.waitFor(() => expect(group.isExpanded).toBe(false));
+    expect(queryStore.openObjectBrowser).not.toHaveBeenCalled();
+  });
+
+  it("trailing dblclick on an object group stays inert in single-click mode when browsing on activation is off", async () => {
+    const group = tablesGroup();
+    const host = mountGroup(group);
+
+    host.value!.handleRowDoubleClick(group, new MouseEvent("dblclick", { detail: 2 }));
+    await Promise.resolve();
+
+    expect(queryStore.openObjectBrowser).not.toHaveBeenCalled();
+    expect(group.isExpanded).toBe(false);
+  });
+
+  it("double-clicking an object group in double-click mode opens the object browser and expands it when auto-expand is on", async () => {
+    settingsStore.editorSettings.sidebarActivation = "double";
+    settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = true;
+    settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation = true;
+    const group = tablesGroup();
+    const host = mountGroup(group);
+
+    host.value!.handleRowDoubleClick(group, new MouseEvent("dblclick"));
+
+    await vi.waitFor(() => expect(queryStore.openObjectBrowser).toHaveBeenCalledOnce());
+    expect(queryStore.openObjectBrowser.mock.calls[0][6]).toBe("tables");
+    await vi.waitFor(() => expect(group.isExpanded).toBe(true));
+  });
+
+  it("double-clicking an object group in double-click mode leaves it collapsed when auto-expand is off", async () => {
+    settingsStore.editorSettings.sidebarActivation = "double";
+    settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation = true;
+    const group = tablesGroup();
+    const host = mountGroup(group);
+
+    host.value!.handleRowDoubleClick(group, new MouseEvent("dblclick"));
+
+    await vi.waitFor(() => expect(queryStore.openObjectBrowser).toHaveBeenCalledOnce());
+    expect(group.isExpanded).toBe(false);
+  });
+
+  it("double-clicking the saved queries group in double-click mode collapses it again", async () => {
+    settingsStore.editorSettings.sidebarActivation = "double";
+    const group = reactive<TreeNode>({
+      id: "mysql:basic:queries",
+      label: "tree.queries",
+      type: "saved-sql-root",
+      connectionId: "mysql",
+      database: "basic",
+      isExpanded: true,
+      children: [{ id: "mysql:basic:queries:item", label: "q.sql", type: "saved-sql-file", connectionId: "mysql", database: "basic" }],
+    });
+    const host = mountGroup(group);
+
+    host.value!.handleRowDoubleClick(group, new MouseEvent("dblclick"));
+
+    await vi.waitFor(() => expect(group.isExpanded).toBe(false));
+  });
+
+  it("single-clicking an object group expands the list without opening the object browser", async () => {
+    const group: TreeNode = {
+      id: "mysql:basic:__events",
+      label: "tree.events",
+      type: "group-events",
+      connectionId: "mysql",
+      database: "basic",
+      isExpanded: false,
+      children: [{ id: "mysql:basic:__events:item", label: "EV", type: "event", connectionId: "mysql", database: "basic" }],
+    };
+    const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
+    const app = createApp(defineComponent({ setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: group, depth: 0 }) }));
+    mountedApps.push(app);
+    const container = document.createElement("div");
+    document.body.append(container);
+    app.use(i18n);
+    app.mount(container);
+
+    host.value!.handleRowClick(group, 1);
+    await vi.waitFor(() => expect(group.isExpanded).toBe(true));
+
+    expect(queryStore.openObjectBrowser).not.toHaveBeenCalled();
   });
 });

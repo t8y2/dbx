@@ -149,6 +149,14 @@ describe("tableEditing", () => {
     expect(canUseKeylessRowPredicate("postgres", ["id"])).toBe(false);
   });
 
+  it("allows inserts over generic JDBC while keeping existing rows primary-key guarded", () => {
+    expect(canInsertTableRows("jdbc")).toBe(true);
+    expect(isTableDataEditable("jdbc", [], "TABLE")).toBe(true);
+    expect(canEditExistingTableRows("jdbc", undefined, [])).toBe(false);
+    expect(canEditExistingTableRows("jdbc", undefined, ["id"])).toBe(true);
+    expect(supportsDataGridTransaction("jdbc")).toBe(false);
+  });
+
   it("uses unique indexes as row identifiers when primary keys are absent", () => {
     const columns = [column("email"), column("name")].map((value) => ({ ...value, is_nullable: false }));
     expect(editableRowIdentifierColumns("postgres", columns, [index(["email", "name"]), index(["email"])])).toEqual(["email"]);
@@ -162,6 +170,20 @@ describe("tableEditing", () => {
     expect(editableRowIdentifierColumns("postgres", columns, [index(["email"])])).toEqual([]);
     expect(editableRowIdentifierColumns("postgres", columns, [{ ...index(["tenant_id"]), key_is_expression: [true] }])).toEqual([]);
     expect(editableRowIdentifierColumns("postgres", columns, [index(["missing"])])).toEqual([]);
+  });
+
+  it("uses the complete StarRocks DDL primary key despite incomplete column flags", () => {
+    const primary = { ...index(["id", "partition_day"]), name: "PRIMARY", index_type: "PRIMARY KEY", is_primary: true };
+    const columns = [column("id", true), column("partition_day"), column("name")];
+    expect(editableRowIdentifierColumns("starrocks", columns, [primary], "TABLE")).toEqual(["id", "partition_day"]);
+    expect(
+      editableRowIdentifierColumns(
+        "starrocks",
+        columns.filter((col) => col.name !== "partition_day"),
+        [primary],
+        "TABLE",
+      ),
+    ).toEqual([]);
   });
 
   it("recognizes Doris/StarRocks composite unique keys with nullable columns as row identifier", () => {

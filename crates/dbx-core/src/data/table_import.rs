@@ -25,6 +25,7 @@ use sqlparser::dialect::{GenericDialect, MsSqlDialect, MySqlDialect, OracleDiale
 use sqlparser::parser::Parser;
 
 use crate::connection::{task_client_session_id, AppState, PoolKind};
+#[cfg(feature = "duckdb-sidecar")]
 use crate::db;
 use crate::models::connection::{ConnectionConfig, DatabaseType};
 use crate::sql::SqlParsingOptions;
@@ -34,6 +35,9 @@ use crate::transfer::{
     normalize_integer_literal, normalize_thousands_numeric_literal, qualified_table, quote_identifier,
     supports_primary_key_upsert, SqlBatchLimits,
 };
+
+mod delimited_reader;
+use delimited_reader::DelimitedReader;
 
 pub const DEFAULT_PREVIEW_LIMIT: usize = 50;
 pub const DEFAULT_BATCH_SIZE: usize = 500;
@@ -552,6 +556,8 @@ pub struct TableImportPreview {
     pub size_bytes: u64,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub additional_inference_rows: Vec<Vec<serde_json::Value>>,
     pub total_rows: usize,
     pub total_rows_exact: bool,
     pub source_fingerprint: String,
@@ -761,10 +767,12 @@ async fn duckdb_import_context_for_source(
     }
 }
 
+#[cfg(feature = "duckdb-sidecar")]
 fn duckdb_sql_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+#[cfg(feature = "duckdb-sidecar")]
 fn duckdb_parquet_scan_sql(path: &str, limit: usize, offset: Option<usize>) -> String {
     let mut sql = format!("SELECT * FROM read_parquet({}) LIMIT {}", duckdb_sql_string_literal(path), limit);
     if let Some(offset) = offset {
@@ -773,10 +781,12 @@ fn duckdb_parquet_scan_sql(path: &str, limit: usize, offset: Option<usize>) -> S
     sql
 }
 
+#[cfg(feature = "duckdb-sidecar")]
 fn duckdb_parquet_count_sql(path: &str) -> String {
     format!("SELECT COUNT(*) AS dbx_total_rows FROM read_parquet({})", duckdb_sql_string_literal(path))
 }
 
+#[cfg(feature = "duckdb-sidecar")]
 fn duckdb_count_result(result: &db::QueryResult) -> Result<usize, String> {
     let value = result
         .rows
@@ -826,7 +836,7 @@ fn unique_import_headers(headers: impl IntoIterator<Item = String>) -> Vec<Strin
 
 #[derive(Debug, Clone)]
 pub struct DelimitedParseConfig {
-    pub delimiter: u8,
+    pub delimiter: Vec<u8>,
     pub decimal_separator: char,
     pub trim_values: bool,
     pub empty_string_as_null: bool,
@@ -878,20 +888,17 @@ pub fn effective_delimited_config(
     options: &TableImportParseOptions,
 ) -> Result<DelimitedParseConfig, String> {
     let default_delimiter = match source_format {
-        TableImportSourceFormat::Tsv => b'\t',
-        _ => b',',
+        TableImportSourceFormat::Tsv => b"\t",
+        _ => b",",
     };
-    let delimiter = match options.delimiter.as_deref() {
+    let delimiter: &[u8] = match options.delimiter.as_deref() {
         None | Some("") => default_delimiter,
-        Some("\\t") | Some("tab") | Some("TAB") => b'\t',
-        Some(value) => {
-            let bytes = value.as_bytes();
-            if bytes.len() != 1 {
-                return Err("Delimiter must be a single-byte character".to_string());
-            }
-            bytes[0]
-        }
+        Some("\\t") | Some("tab") | Some("TAB") => b"\t",
+        Some(value) => value.as_bytes(),
     };
+    if delimiter.len() > 1 && delimiter.iter().any(|byte| matches!(byte, b'"' | b'\r' | b'\n')) {
+        return Err("A multi-character delimiter cannot contain a double quote or a line break".to_string());
+    }
 
     let null_literal = effective_delimited_null_literal(options.null_literal.as_deref());
     let decimal_separator = match options.decimal_separator.as_deref() {
@@ -901,7 +908,7 @@ pub fn effective_delimited_config(
     };
 
     Ok(DelimitedParseConfig {
-        delimiter,
+        delimiter: delimiter.to_vec(),
         decimal_separator,
         trim_values: options.trim_values.unwrap_or(false),
         // 配了 NULL 字面量时空字段一律是空串：否则字面量刚把 NULL 和空串分开，
@@ -958,7 +965,7 @@ pub fn csv_value(value: &str) -> serde_json::Value {
     csv_value_with_config(
         value,
         &DelimitedParseConfig {
-            delimiter: b',',
+            delimiter: b",".to_vec(),
             decimal_separator: '.',
             trim_values: false,
             empty_string_as_null: true,
@@ -1287,15 +1294,14 @@ fn open_delimited_csv_reader_with_progress(
     source_format: TableImportSourceFormat,
     options: &TableImportParseOptions,
     on_encoding_progress: impl FnMut(u64),
-) -> Result<(csv::Reader<StrictTranscodingReader<File>>, DelimitedParseConfig, TableImportTextEncoding), String> {
+) -> Result<(DelimitedReader<StrictTranscodingReader<File>>, DelimitedParseConfig, TableImportTextEncoding), String> {
     let config = effective_delimited_config(source_format, options)?;
     let (encoding, bom_len) =
         resolve_text_encoding_from_file_with_progress(path, options.encoding, on_encoding_progress)?;
     let mut file = File::open(path).map_err(|error| error.to_string())?;
     file.seek(SeekFrom::Start(bom_len as u64)).map_err(|error| error.to_string())?;
     let transcoded = StrictTranscodingReader::new(file, encoding)?;
-    let reader =
-        csv::ReaderBuilder::new().delimiter(config.delimiter).has_headers(false).flexible(true).from_reader(transcoded);
+    let reader = DelimitedReader::new(transcoded, &config.delimiter);
     Ok((reader, config, encoding))
 }
 
@@ -1313,8 +1319,7 @@ fn parse_decoded_delimited_reader<R: IoRead>(
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
 ) -> Result<ParsedImportFile, String> {
-    let reader =
-        csv::ReaderBuilder::new().delimiter(config.delimiter).has_headers(false).flexible(true).from_reader(reader);
+    let reader = DelimitedReader::new(reader, &config.delimiter);
     parse_csv_reader(reader, config, preview_limit, effective_encoding)
 }
 
@@ -1371,7 +1376,7 @@ pub fn parse_delimited_file_with_options(
 }
 
 fn parse_csv_reader<R: IoRead>(
-    mut reader: csv::Reader<R>,
+    mut reader: DelimitedReader<R>,
     config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
@@ -1380,16 +1385,16 @@ fn parse_csv_reader<R: IoRead>(
 }
 
 fn parse_csv_reader_bounded<R: IoRead>(
-    mut reader: csv::Reader<R>,
+    reader: impl Into<DelimitedReader<R>>,
     config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
 ) -> Result<ParsedImportFile, String> {
-    parse_csv_reader_inner(&mut reader, config, preview_limit.max(1), effective_encoding, false)
+    parse_csv_reader_inner(&mut reader.into(), config, preview_limit.max(1), effective_encoding, false)
 }
 
 fn parse_csv_reader_inner<R: IoRead>(
-    reader: &mut csv::Reader<R>,
+    reader: &mut DelimitedReader<R>,
     config: &DelimitedParseConfig,
     preview_limit: usize,
     effective_encoding: TableImportTextEncoding,
@@ -1400,7 +1405,7 @@ fn parse_csv_reader_inner<R: IoRead>(
     let mut columns = Vec::new();
     let mut record = csv::StringRecord::new();
     let mut index = 0usize;
-    while reader.read_record(&mut record).map_err(|e| e.to_string())? {
+    while reader.read_record(&mut record)? {
         index += 1;
         let row_number = index;
         if config.row_range.title_row == Some(row_number) {
@@ -1982,6 +1987,10 @@ fn sql_import_number_value(raw: &str, context: &str) -> Result<serde_json::Value
     Err(format!("{context}: unsupported numeric literal '{raw}'"))
 }
 
+fn sql_import_is_bit_literal(raw: &str) -> bool {
+    !raw.is_empty() && raw.bytes().all(|byte| byte == b'0' || byte == b'1')
+}
+
 // SQL imports round-trip rows through the preview and prepared-source JSON. Keep
 // allowlisted server-evaluated expressions as a fixed marker so the SQL builder
 // can emit only its own canonical expression, never arbitrary frontend text.
@@ -2025,6 +2034,13 @@ fn sql_import_expr_value(expr: &Expr, context: &str) -> Result<serde_json::Value
             SqlValue::Number(raw, _) => sql_import_number_value(raw.as_str(), context),
             SqlValue::Boolean(flag) => Ok(serde_json::Value::Bool(*flag)),
             SqlValue::Null => Ok(serde_json::Value::Null),
+            // 位串字面量（如 MySQL/Postgres 的 b'0'、b'1'、B'101'）：由 0 与 1 构成，
+            // 能够无损作为文本导入并在写入目标列（如 bit/bit(1)）时还原为位字面量。
+            SqlValue::SingleQuotedByteStringLiteral(raw) | SqlValue::DoubleQuotedByteStringLiteral(raw)
+                if sql_import_is_bit_literal(raw.as_str()) =>
+            {
+                Ok(serde_json::Value::String(raw.clone()))
+            }
             // 二进制/十六进制字面量无法无损地作为文本导入，明确拒绝而非静默改写。
             SqlValue::HexStringLiteral(_)
             | SqlValue::SingleQuotedByteStringLiteral(_)
@@ -2663,6 +2679,9 @@ impl ImportRowSource {
         first_batch_rows: usize,
         duckdb_context: Option<DuckDbImportContext>,
     ) -> Result<Self, String> {
+        // Parquet 导入仅在 duckdb-sidecar 构建下读取该上下文。
+        #[cfg(not(feature = "duckdb-sidecar"))]
+        let _ = duckdb_context;
         if source_format == TableImportSourceFormat::Sql {
             let bytes_read = Arc::new(AtomicU64::new(0));
             let mut stream = SqlImportRowStream::open(file_path, parse_options, Some(bytes_read.clone())).await?;
@@ -2863,11 +2882,115 @@ fn xlsx_datetime_label(value: &ExcelDateTime, temporal_kind: Option<XlsxTemporal
     }
 }
 
-fn xlsx_string_value(value: &str, empty_string_as_null: bool) -> serde_json::Value {
+fn xlsx_escape_code_unit(value: &str) -> Option<u16> {
+    let digits = value.strip_prefix("_x")?.get(..5)?.strip_suffix('_')?;
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    u16::from_str_radix(digits, 16).ok()
+}
+
+fn xlsx_escaped_character(value: &str) -> Option<(char, usize)> {
+    let first = xlsx_escape_code_unit(value)?;
+    if let Some(character) = char::from_u32(first.into()) {
+        return Some((character, 7));
+    }
+    let second = xlsx_escape_code_unit(value.get(7..)?)?;
+    let character = char::decode_utf16([first, second]).next()?.ok()?;
+    Some((character, 14))
+}
+
+/// Decode SpreadsheetML ST_Xstring escapes in one pass over the original text.
+/// The underscore in `_x005F_x000D_` protects the literal `_x000D_`.
+fn decode_xlsx_text(value: &str) -> Cow<'_, str> {
+    let mut decoded = None;
+    let mut copied = 0;
+    for (start, _) in value.match_indices("_x") {
+        if start < copied {
+            continue;
+        }
+        let Some((character, length)) = xlsx_escaped_character(&value[start..]) else {
+            continue;
+        };
+        let output = decoded.get_or_insert_with(|| String::with_capacity(value.len()));
+        output.push_str(&value[copied..start]);
+        output.push(character);
+        copied = start + length;
+    }
+    match decoded {
+        Some(mut output) => {
+            output.push_str(&value[copied..]);
+            Cow::Owned(output)
+        }
+        None => Cow::Borrowed(value),
+    }
+}
+
+/// A rich-text run owns its escapes. Joining runs first could turn literal text into a control character.
+fn read_xlsx_rich_text<R: BufRead>(
+    reader: &mut XmlReader<R>,
+    end: &[u8],
+    buffer: &mut Vec<u8>,
+    is_cancelled: impl Fn() -> bool,
+) -> Result<Option<String>, String> {
+    let mut value = String::new();
+    let mut has_text = false;
+    let mut run_start = None;
+    let mut phonetic_depth = 0usize;
+    loop {
+        if is_cancelled() {
+            return Err("Import cancelled".to_string());
+        }
+        buffer.clear();
+        let event = reader.read_event_into(buffer).map_err(|error| {
+            if is_cancelled() {
+                "Import cancelled".to_string()
+            } else {
+                error.to_string()
+            }
+        })?;
+        match event {
+            Event::Start(element) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
+                phonetic_depth += 1;
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
+                phonetic_depth = phonetic_depth.saturating_sub(1);
+            }
+            Event::Eof => return Err("Unexpected end of Excel rich text".to_string()),
+            _ if phonetic_depth > 0 => {}
+            Event::Start(element) if xml_local_name_eq(element.name().as_ref(), b"t") => {
+                has_text = true;
+                run_start = Some(value.len());
+            }
+            Event::Empty(element) if xml_local_name_eq(element.name().as_ref(), b"t") => {
+                has_text = true;
+            }
+            Event::Text(text) if run_start.is_some() => {
+                value.push_str(&text.unescape().map_err(|error| error.to_string())?)
+            }
+            Event::CData(text) if run_start.is_some() => {
+                value.push_str(&text.decode().map_err(|error| error.to_string())?)
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"t") => {
+                if let Some(start) = run_start.take() {
+                    if let Cow::Owned(decoded) = decode_xlsx_text(&value[start..]) {
+                        value.replace_range(start.., &decoded);
+                    }
+                }
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), end) => {
+                return Ok(has_text.then_some(value))
+            }
+            _ => {}
+        }
+    }
+}
+
+fn xlsx_string_value(value: Cow<'_, str>, empty_string_as_null: bool) -> serde_json::Value {
     if empty_string_as_null && value.is_empty() {
         serde_json::Value::Null
     } else {
-        serde_json::Value::String(value.to_string())
+        serde_json::Value::String(value.into_owned())
     }
 }
 
@@ -2888,7 +3011,7 @@ fn xlsx_cell_value_with_temporal_kind(
 ) -> serde_json::Value {
     match cell {
         Data::Empty => serde_json::Value::Null,
-        Data::String(s) => xlsx_string_value(s, empty_string_as_null),
+        Data::String(s) => xlsx_string_value(s.as_str().into(), empty_string_as_null),
         Data::Float(n) => xlsx_number_value(*n),
         Data::Int(n) => serde_json::Value::Number((*n).into()),
         Data::Bool(v) => serde_json::Value::Bool(*v),
@@ -2967,8 +3090,8 @@ fn xlsx_cell_ref_value_with_temporal_kind(
 ) -> serde_json::Value {
     match cell {
         DataRef::Empty => serde_json::Value::Null,
-        DataRef::String(s) => xlsx_string_value(s, empty_string_as_null),
-        DataRef::SharedString(s) => xlsx_string_value(s, empty_string_as_null),
+        DataRef::String(s) => xlsx_string_value(s.as_str().into(), empty_string_as_null),
+        DataRef::SharedString(s) => xlsx_string_value((*s).into(), empty_string_as_null),
         DataRef::Float(n) => xlsx_number_value(*n),
         DataRef::Int(n) => serde_json::Value::Number((*n).into()),
         DataRef::Bool(v) => serde_json::Value::Bool(*v),
@@ -3249,6 +3372,25 @@ fn xlsx_cell_ref_position(reference: &str) -> Option<(usize, usize)> {
     (saw_column && saw_row).then_some((row, column))
 }
 
+fn xlsx_row_number<R>(reader: &XmlReader<R>, row: &BytesStart<'_>, previous: usize) -> usize {
+    xml_attr_value(reader, row, b"r")
+        .and_then(|value| value.parse().ok())
+        .filter(|row| *row > 0)
+        .unwrap_or_else(|| previous.saturating_add(1))
+}
+
+fn xlsx_cell_position<R>(
+    reader: &XmlReader<R>,
+    cell: &BytesStart<'_>,
+    row: usize,
+    previous_column: usize,
+) -> (usize, usize) {
+    xml_attr_value(reader, cell, b"r")
+        .as_deref()
+        .and_then(xlsx_cell_ref_position)
+        .unwrap_or_else(|| (row.max(1), previous_column.saturating_add(1)))
+}
+
 fn parse_xlsx_sheet_cell_styles<R: BufRead>(
     source: R,
     styles: &[XlsxCellStyle],
@@ -3258,11 +3400,20 @@ fn parse_xlsx_sheet_cell_styles<R: BufRead>(
     reader.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut cell_styles = HashMap::new();
+    let (mut row, mut column) = (0, 0);
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                if xml_local_name_eq(element.name().as_ref(), b"row") =>
+            {
+                row = xlsx_row_number(&reader, &element, row);
+                column = 0;
+            }
+            Ok(Event::Start(element)) | Ok(Event::Empty(element))
                 if xml_local_name_eq(element.name().as_ref(), b"c") =>
             {
+                let position = xlsx_cell_position(&reader, &element, row, column);
+                (row, column) = position;
                 let Some(style_id) =
                     xml_attr_value(&reader, &element, b"s").and_then(|value| value.parse::<usize>().ok())
                 else {
@@ -3273,12 +3424,8 @@ fn parse_xlsx_sheet_cell_styles<R: BufRead>(
                     buf.clear();
                     continue;
                 };
-                if let Some(position) =
-                    xml_attr_value(&reader, &element, b"r").and_then(|reference| xlsx_cell_ref_position(&reference))
-                {
-                    if style.temporal_kind.is_some() || text_columns.contains(&position.1) {
-                        cell_styles.insert(position, style.clone());
-                    }
+                if style.temporal_kind.is_some() || text_columns.contains(&position.1) {
+                    cell_styles.insert(position, style.clone());
                 }
             }
             Ok(Event::Eof) => break,
@@ -3335,54 +3482,40 @@ fn read_xlsx_shared_strings(
     if needed.is_empty() {
         return Ok(HashMap::new());
     }
-    let max_needed = needed.iter().copied().max().unwrap_or_default();
     let file = zip.by_name("xl/sharedStrings.xml").map_err(|error| error.to_string())?;
     let mut reader = XmlReader::from_reader(BufReader::new(file));
     reader.config_mut().trim_text(false);
     let mut buf = Vec::new();
+    let mut skip_buffer = Vec::new();
     let mut index = 0usize;
-    let mut in_item = false;
-    let mut in_text = false;
-    let mut phonetic_depth = 0usize;
-    let mut current = String::new();
     let mut strings = HashMap::new();
     loop {
+        buf.clear();
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                in_item = true;
-                current.clear();
-            }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = phonetic_depth == 0;
-            }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_add(1);
-            }
-            Ok(Event::Text(text)) if in_item && in_text => {
-                current.push_str(&text.unescape().map_err(|error| error.to_string())?);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = false;
-            }
-            Ok(Event::End(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_sub(1);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
                 if needed.contains(&index) {
-                    strings.insert(index, current.clone());
+                    strings.insert(
+                        index,
+                        read_xlsx_rich_text(&mut reader, b"si", &mut buf, || false)?.unwrap_or_default(),
+                    );
+                } else {
+                    skip_buffer.clear();
+                    reader.read_to_end_into(element.name(), &mut skip_buffer).map_err(|error| error.to_string())?;
                 }
-                if index >= max_needed && strings.len() == needed.len() {
-                    break;
+            }
+            Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
+                if needed.contains(&index) {
+                    strings.insert(index, String::new());
                 }
-                index += 1;
-                in_item = false;
-                phonetic_depth = 0;
             }
             Ok(Event::Eof) => break,
             Err(error) => return Err(error.to_string()),
-            _ => {}
+            _ => continue,
         }
-        buf.clear();
+        if strings.len() == needed.len() {
+            break;
+        }
+        index += 1;
     }
     Ok(strings)
 }
@@ -3532,39 +3665,16 @@ fn open_xlsx_shared_strings_with_control(
     let mut reader = XmlReader::from_reader(BufReader::new(controlled));
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
-    let mut in_item = false;
-    let mut in_text = false;
-    let mut phonetic_depth = 0usize;
-    let mut current = String::new();
     loop {
         if is_cancelled() {
             return Err("Import cancelled".to_string());
         }
         match reader.read_event_into(&mut buffer) {
             Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                in_item = true;
-                current.clear();
+                strings
+                    .push(&read_xlsx_rich_text(&mut reader, b"si", &mut buffer, is_cancelled)?.unwrap_or_default())?;
             }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = phonetic_depth == 0;
-            }
-            Ok(Event::Start(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_add(1);
-            }
-            Ok(Event::Text(text)) if in_item && in_text => {
-                current.push_str(&text.unescape().map_err(|error| error.to_string())?);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                in_text = false;
-            }
-            Ok(Event::End(element)) if in_item && xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                phonetic_depth = phonetic_depth.saturating_sub(1);
-            }
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => {
-                strings.push(&current)?;
-                in_item = false;
-                phonetic_depth = 0;
-            }
+            Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"si") => strings.push("")?,
             Ok(Event::Eof) => break,
             Err(error) => {
                 return Err(if is_cancelled() { "Import cancelled".to_string() } else { error.to_string() });
@@ -3594,10 +3704,12 @@ fn xlsx_preview_cell_value(
             .parse::<usize>()
             .ok()
             .and_then(|index| shared_strings.get(&index))
-            .map_or(serde_json::Value::Null, |value| xlsx_string_value(value, empty_string_as_null)),
-        "inlineStr" if cell.has_inline_value => xlsx_string_value(&cell.inline_value, empty_string_as_null),
+            .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.as_str().into(), empty_string_as_null)),
+        "inlineStr" if cell.has_inline_value => {
+            xlsx_string_value(cell.inline_value.as_str().into(), empty_string_as_null)
+        }
         "inlineStr" => serde_json::Value::Null,
-        "str" if cell.has_value => xlsx_string_value(&cell.value, empty_string_as_null),
+        "str" if cell.has_value => xlsx_string_value(decode_xlsx_text(&cell.value), empty_string_as_null),
         "str" => serde_json::Value::Null,
         "d" | "e" => csv_value(&cell.value),
         "b" => serde_json::Value::Bool(matches!(cell.value.trim(), "1" | "true" | "TRUE")),
@@ -3689,8 +3801,6 @@ fn parse_xlsx_preview_file_with_options(
         let mut current_row = 0usize;
         let mut current_column = 0usize;
         let mut in_value = false;
-        let mut in_inline_text = false;
-        let mut inline_phonetic_depth = 0usize;
         loop {
             match reader.read_event_into(&mut buf) {
                 Ok(Event::Start(element)) | Ok(Event::Empty(element))
@@ -3698,11 +3808,10 @@ fn parse_xlsx_preview_file_with_options(
                 {
                     dimension = xml_attr_value(&reader, &element, b"ref").as_deref().and_then(xlsx_dimension_bounds);
                 }
-                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"row") => {
-                    current_row = xml_attr_value(&reader, &element, b"r")
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .filter(|row| *row > 0)
-                        .unwrap_or_else(|| current_row.saturating_add(1).max(1));
+                Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                    if xml_local_name_eq(element.name().as_ref(), b"row") =>
+                {
+                    current_row = xlsx_row_number(&reader, &element, current_row);
                     current_column = 0;
                     if row_range.last_data_row.is_some_and(|last| current_row > last)
                         || (first_content_row.is_some()
@@ -3715,10 +3824,7 @@ fn parse_xlsx_preview_file_with_options(
                     }
                 }
                 Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                    let position = xml_attr_value(&reader, &element, b"r")
-                        .as_deref()
-                        .and_then(xlsx_cell_ref_position)
-                        .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                    let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                     current_row = position.0;
                     current_column = position.1;
                     if current_row >= min_import_row {
@@ -3729,10 +3835,7 @@ fn parse_xlsx_preview_file_with_options(
                     }
                 }
                 Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                    let position = xml_attr_value(&reader, &element, b"r")
-                        .as_deref()
-                        .and_then(xlsx_cell_ref_position)
-                        .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                    let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                     current_row = position.0;
                     current_column = position.1;
                     current_position = Some(position);
@@ -3749,30 +3852,17 @@ fn parse_xlsx_preview_file_with_options(
                 Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => {
                     current_cell.has_value = true;
                 }
-                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                    current_cell.has_inline_value = true;
-                    in_inline_text = inline_phonetic_depth == 0;
-                }
-                Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                    current_cell.has_inline_value = true;
-                }
-                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                    inline_phonetic_depth = inline_phonetic_depth.saturating_add(1);
+                Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"is") => {
+                    if let Some(text) = read_xlsx_rich_text(&mut reader, b"is", &mut buf, || false)? {
+                        current_cell.has_inline_value = true;
+                        current_cell.inline_value = text;
+                    }
                 }
                 Ok(Event::Text(text)) if in_value => {
                     current_cell.value.push_str(&text.unescape().map_err(|error| error.to_string())?);
                 }
-                Ok(Event::Text(text)) if in_inline_text => {
-                    current_cell.inline_value.push_str(&text.unescape().map_err(|error| error.to_string())?);
-                }
                 Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => {
                     in_value = false;
-                }
-                Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                    in_inline_text = false;
-                }
-                Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                    inline_phonetic_depth = inline_phonetic_depth.saturating_sub(1);
                 }
                 Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
                     if let Some((row, column)) = current_position.take() {
@@ -3795,8 +3885,6 @@ fn parse_xlsx_preview_file_with_options(
                             }
                         }
                     }
-                    inline_phonetic_depth = 0;
-                    in_inline_text = false;
                 }
                 Ok(Event::Eof) => break,
                 Err(error) => return Err(error.to_string()),
@@ -3965,6 +4053,107 @@ pub fn parse_xlsx_file_with_options(
     parse_xlsx_file_with_options_and_text_columns(path, options, preview_limit, &HashSet::new())
 }
 
+/// Calamine flattens rich text. Recover run boundaries from XML only for strings that
+/// look like escapes and will actually be returned to the caller.
+fn resolve_xlsx_range_escapes(
+    path: &str,
+    sheet_name: &str,
+    range: &mut Range<DataRef<'_>>,
+    row_range: ImportRowRange,
+    preview_limit: usize,
+) -> Result<(), String> {
+    let (row_offset, column_offset) = range.start().unwrap_or_default();
+    let mut pending = HashSet::new();
+    let mut data_rows = 0;
+    for (row_index, row) in range.rows().enumerate() {
+        let row_number = row_offset as usize + row_index + 1;
+        if row_range.last_data_row.is_some_and(|last| row_number > last) {
+            break;
+        }
+        if row_range.title_row != Some(row_number) {
+            if row_number < row_range.data_start_row {
+                continue;
+            }
+            if data_rows >= preview_limit {
+                break;
+            }
+            data_rows += usize::from(!row.iter().all(xlsx_cell_ref_is_empty));
+        }
+        for (column_index, cell) in row.iter().enumerate() {
+            let text = match cell {
+                DataRef::SharedString(text) => *text,
+                DataRef::String(text) => text.as_str(),
+                _ => continue,
+            };
+            if text.match_indices("_x").any(|(index, _)| xlsx_escape_code_unit(&text[index..]).is_some()) {
+                pending.insert((row_number, column_offset as usize + column_index + 1));
+            }
+        }
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut zip = zip::ZipArchive::new(File::open(path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let workbook = read_xlsx_zip_text(&mut zip, "xl/workbook.xml")?;
+    let rels = read_xlsx_zip_text(&mut zip, "xl/_rels/workbook.xml.rels").unwrap_or_default();
+    let sheet_path = xlsx_sheet_path_for_name(&workbook, &rels, sheet_name)
+        .ok_or_else(|| format!("Workbook sheet not found: {sheet_name}"))?;
+    let sheet = zip.by_name(&sheet_path).map_err(|e| e.to_string())?;
+    let mut reader = XmlReader::from_reader(BufReader::new(sheet));
+    let mut buffer = Vec::new();
+    let mut position = (0usize, 0usize);
+    let mut wanted = false;
+    let mut in_value = false;
+    let mut shared_positions = HashMap::<usize, Vec<(u32, u32)>>::new();
+    while !pending.is_empty() || wanted {
+        match reader.read_event_into(&mut buffer).map_err(|e| e.to_string())? {
+            Event::Start(element) | Event::Empty(element) if xml_local_name_eq(element.name().as_ref(), b"row") => {
+                position = (xlsx_row_number(&reader, &element, position.0), 0);
+            }
+            Event::Start(element) | Event::Empty(element) if xml_local_name_eq(element.name().as_ref(), b"c") => {
+                position = xlsx_cell_position(&reader, &element, position.0, position.1);
+                wanted = pending.remove(&position);
+            }
+            Event::Start(element) if wanted && xml_local_name_eq(element.name().as_ref(), b"is") => {
+                if let Some(text) = read_xlsx_rich_text(&mut reader, b"is", &mut buffer, || false)? {
+                    range.set_value((position.0 as u32 - 1, position.1 as u32 - 1), DataRef::String(text));
+                }
+                wanted = false;
+            }
+            Event::Start(element) if wanted && xml_local_name_eq(element.name().as_ref(), b"v") => {
+                let address = (position.0 as u32 - 1, position.1 as u32 - 1);
+                if let Some(DataRef::String(text)) = range.get_value(address) {
+                    let decoded = decode_xlsx_text(text).into_owned();
+                    range.set_value(address, DataRef::String(decoded));
+                    wanted = false;
+                } else {
+                    in_value = true;
+                }
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"v") => in_value = false,
+            Event::Text(text) if wanted && in_value => {
+                if let Ok(index) = text.unescape().map_err(|e| e.to_string())?.trim().parse::<usize>() {
+                    shared_positions.entry(index).or_default().push((position.0 as u32 - 1, position.1 as u32 - 1));
+                    wanted = false;
+                }
+            }
+            Event::End(element) if xml_local_name_eq(element.name().as_ref(), b"c") => wanted = false,
+            Event::Eof => break,
+            _ => {}
+        }
+        buffer.clear();
+    }
+    drop(reader);
+    let shared = read_xlsx_shared_strings(&mut zip, &shared_positions.keys().copied().collect())?;
+    for (index, positions) in shared_positions {
+        let text = shared.get(&index).ok_or_else(|| format!("Invalid Excel shared string index {index}"))?;
+        for address in positions {
+            range.set_value(address, DataRef::String(text.clone()));
+        }
+    }
+    Ok(())
+}
+
 fn parse_xlsx_file_with_options_and_text_columns(
     path: &str,
     options: &TableImportParseOptions,
@@ -3985,8 +4174,9 @@ fn parse_xlsx_file_with_options_and_text_columns(
     };
     let legacy_xls = is_legacy_xls_path(path);
     if excel_path_streams_incrementally(path) {
-        let range = workbook.worksheet_range_ref(&sheet_name).map_err(|e| e.to_string())?;
+        let mut range = workbook.worksheet_range_ref(&sheet_name).map_err(|e| e.to_string())?;
         let row_range = effective_import_row_range(options)?;
+        resolve_xlsx_range_escapes(path, &sheet_name, &mut range, row_range, preview_limit)?;
         let style_selection_columns =
             xlsx_style_selection_columns(&range, row_range, xlsx_cell_ref_label_with_temporal_kind);
         let text_worksheet_columns = style_selection_columns
@@ -4076,7 +4266,7 @@ fn xlsx_stream_cell_value(
     };
     Ok(shared_strings
         .get(index)?
-        .map_or(serde_json::Value::Null, |value| xlsx_string_value(&value, empty_string_as_null)))
+        .map_or(serde_json::Value::Null, |value| xlsx_string_value(value.into(), empty_string_as_null)))
 }
 
 fn xlsx_cell_ref_text_value(cell: &DataRef<'_>, style: Option<&XlsxCellStyle>) -> Option<String> {
@@ -4429,12 +4619,10 @@ fn stream_xlsx_rows_to_channel_with_control(
     let mut current_position = None;
     let mut current_cell = XlsxPreviewRawCell::default();
     let mut in_value = false;
-    let mut in_inline_text = false;
-    let mut inline_phonetic_depth = 0usize;
     loop {
         // Convert the uncompressed worksheet offset into an approximate archive-byte offset so
         // progress remains monotonic without scanning the ZIP twice.
-        if cancelled.load(Ordering::Acquire) {
+        if is_cancelled() {
             return Err("Import cancelled".to_string());
         }
         let progress = shared_progress_end.saturating_add(
@@ -4451,21 +4639,17 @@ fn stream_xlsx_rows_to_channel_with_control(
             {
                 rows.dimension = xml_attr_value(&reader, &element, b"ref").as_deref().and_then(xlsx_dimension_bounds);
             }
-            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"row") => {
-                current_row = xml_attr_value(&reader, &element, b"r")
-                    .and_then(|value| value.parse::<usize>().ok())
-                    .filter(|row| *row > 0)
-                    .unwrap_or_else(|| current_row.saturating_add(1).max(1));
+            Ok(Event::Start(element)) | Ok(Event::Empty(element))
+                if xml_local_name_eq(element.name().as_ref(), b"row") =>
+            {
+                current_row = xlsx_row_number(&reader, &element, current_row);
                 current_column = 0;
                 if !scan_full_worksheet && rows.selected_range_finished(current_row) {
                     break;
                 }
             }
             Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                let position = xml_attr_value(&reader, &element, b"r")
-                    .as_deref()
-                    .and_then(xlsx_cell_ref_position)
-                    .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                 current_row = position.0;
                 current_column = position.1;
                 if current_row >= min_import_row && !rows.selected_range_finished(current_row) {
@@ -4473,10 +4657,7 @@ fn stream_xlsx_rows_to_channel_with_control(
                 }
             }
             Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
-                let position = xml_attr_value(&reader, &element, b"r")
-                    .as_deref()
-                    .and_then(xlsx_cell_ref_position)
-                    .unwrap_or_else(|| (current_row.max(1), current_column.saturating_add(1).max(1)));
+                let position = xlsx_cell_position(&reader, &element, current_row, current_column);
                 current_row = position.0;
                 current_column = position.1;
                 current_position = Some(position);
@@ -4493,27 +4674,16 @@ fn stream_xlsx_rows_to_channel_with_control(
             Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => {
                 current_cell.has_value = true;
             }
-            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                current_cell.has_inline_value = true;
-                in_inline_text = inline_phonetic_depth == 0;
-            }
-            Ok(Event::Empty(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => {
-                current_cell.has_inline_value = true;
-            }
-            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                inline_phonetic_depth = inline_phonetic_depth.saturating_add(1);
+            Ok(Event::Start(element)) if xml_local_name_eq(element.name().as_ref(), b"is") => {
+                if let Some(text) = read_xlsx_rich_text(&mut reader, b"is", &mut buffer, is_cancelled)? {
+                    current_cell.has_inline_value = true;
+                    current_cell.inline_value = text;
+                }
             }
             Ok(Event::Text(text)) if in_value => {
                 current_cell.value.push_str(&text.unescape().map_err(|error| error.to_string())?);
             }
-            Ok(Event::Text(text)) if in_inline_text => {
-                current_cell.inline_value.push_str(&text.unescape().map_err(|error| error.to_string())?);
-            }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"v") => in_value = false,
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"t") => in_inline_text = false,
-            Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"rPh") => {
-                inline_phonetic_depth = inline_phonetic_depth.saturating_sub(1);
-            }
             Ok(Event::End(element)) if xml_local_name_eq(element.name().as_ref(), b"c") => {
                 if let Some((row, column)) = current_position.take() {
                     if row >= min_import_row && !rows.selected_range_finished(row) {
@@ -4530,8 +4700,6 @@ fn stream_xlsx_rows_to_channel_with_control(
                     }
                     current_cell = XlsxPreviewRawCell::default();
                 }
-                inline_phonetic_depth = 0;
-                in_inline_text = false;
             }
             Ok(Event::Eof) => break,
             Err(error) => return Err(error.to_string()),
@@ -7107,13 +7275,14 @@ fn delimited_record_to_row(
 }
 
 fn delimited_columns_and_first_record<R: std::io::Read>(
-    reader: &mut csv::Reader<R>,
+    reader: &mut DelimitedReader<R>,
     config: &DelimitedParseConfig,
 ) -> Result<(Vec<String>, Option<csv::StringRecord>), String> {
     let mut columns = Vec::new();
-    for (index, record) in reader.records().enumerate() {
-        let record = record.map_err(|e| e.to_string())?;
-        let row_number = index + 1;
+    let mut record = csv::StringRecord::new();
+    let mut row_number = 0;
+    while reader.read_record(&mut record)? {
+        row_number += 1;
         if config.row_range.title_row == Some(row_number) {
             columns = unique_import_headers(
                 record
@@ -7171,7 +7340,7 @@ fn stream_delimited_rows_to_channel(
             record
         } else {
             let mut record = csv::StringRecord::new();
-            if !reader.read_record(&mut record).map_err(|error| error.to_string())? {
+            if !reader.read_record(&mut record)? {
                 break;
             }
             record
@@ -7248,19 +7417,44 @@ fn validated_prepared_import_source(
     })
 }
 
+fn prepared_create_table_sample(
+    prepared: Option<&ParsedImportFile>,
+    total_rows_exact: bool,
+) -> Option<&ParsedImportFile> {
+    let prepared = prepared?;
+    let required_rows = if total_rows_exact {
+        prepared.total_rows.min(CREATE_TABLE_INFERENCE_ROWS)
+    } else {
+        CREATE_TABLE_INFERENCE_ROWS
+    };
+    (!prepared.columns.is_empty() && !prepared.rows.is_empty() && prepared.rows.len() >= required_rows)
+        .then_some(prepared)
+}
+
 async fn preview_table_import_file_with_context(
     request: TableImportPreviewRequest,
     duckdb_context: Option<&DuckDbImportContext>,
 ) -> Result<TableImportPreview, String> {
     let format = effective_source_format(&request.file_path, request.source_format)?;
-    let (parsed, total_rows_exact, sheets) = parse_import_preview_file_with_context(
+    let visible_limit = request.preview_limit.unwrap_or(DEFAULT_PREVIEW_LIMIT);
+    let sample_limit = if format == TableImportSourceFormat::Sql {
+        visible_limit.max(CREATE_TABLE_INFERENCE_ROWS)
+    } else {
+        visible_limit
+    };
+    let (mut parsed, total_rows_exact, sheets) = parse_import_preview_file_with_context(
         &request.file_path,
         format,
         &request.parse_options,
-        request.preview_limit.unwrap_or(DEFAULT_PREVIEW_LIMIT),
+        sample_limit,
         duckdb_context,
     )
     .await?;
+    let additional_inference_rows = if format == TableImportSourceFormat::Sql && parsed.rows.len() > visible_limit {
+        parsed.rows.split_off(visible_limit)
+    } else {
+        Vec::new()
+    };
     let metadata = tokio::fs::metadata(&request.file_path).await.map_err(|e| e.to_string())?;
     let source_fingerprint = import_source_fingerprint(&request.file_path, format, &request.parse_options)?;
     let file_name = Path::new(&request.file_path)
@@ -7276,6 +7470,7 @@ async fn preview_table_import_file_with_context(
         size_bytes: metadata.len(),
         columns: parsed.columns,
         rows: parsed.rows,
+        additional_inference_rows,
         total_rows: parsed.total_rows,
         total_rows_exact,
         source_fingerprint,
@@ -7973,6 +8168,10 @@ where
     let mut import_parse_options = request.parse_options.clone();
     if let Some((encoding, _)) = validated_text_encoding {
         import_parse_options.encoding = Some(encoding);
+    } else if source_format == TableImportSourceFormat::Sql {
+        if let Some(encoding) = prepared_source.as_ref().and_then(|prepared| prepared.effective_encoding) {
+            import_parse_options.encoding = Some(encoding);
+        }
     }
 
     let mut create_table_sample: Option<ParsedImportFile> = None;
@@ -7988,20 +8187,9 @@ where
                 "Cannot truncate a table that is being created by the import",
             ));
         }
-        let required_sample_rows = if prepared_source_total_exact {
-            prepared_source
-                .as_ref()
-                .map(|prepared| prepared.total_rows.min(CREATE_TABLE_INFERENCE_ROWS))
-                .unwrap_or(CREATE_TABLE_INFERENCE_ROWS)
-        } else {
-            CREATE_TABLE_INFERENCE_ROWS
-        };
-        let parsed = if let Some(prepared) =
-            prepared_source.as_ref().filter(|prepared| prepared.rows.len() >= required_sample_rows).cloned()
-        {
-            prepared
-        } else {
-            match parse_import_preview_file_with_context(
+        let parsed = match prepared_create_table_sample(prepared_source.as_ref(), prepared_source_total_exact) {
+            Some(prepared) => prepared.clone(),
+            None => match parse_import_preview_file_with_context(
                 &request.file_path,
                 source_format,
                 &import_parse_options,
@@ -8014,7 +8202,7 @@ where
                 Err(error) => {
                     return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
                 }
-            }
+            },
         };
         let total_rows = parsed.total_rows;
         let plan = match build_import_create_table_plan_with_identifier_quote(
@@ -9350,6 +9538,7 @@ mod tests {
         assert_eq!(import_file_kind("sales.parquet").unwrap(), ImportFileKind::Parquet);
     }
 
+    #[cfg(feature = "duckdb-sidecar")]
     #[test]
     fn parquet_scan_sql_escapes_paths_and_adds_offset_after_limit() {
         let sql = duckdb_parquet_scan_sql(r"C:\data\customer's.parquet", 250, Some(500));
@@ -9648,6 +9837,73 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    #[tokio::test]
+    async fn csv_preview_with_zero_limit_keeps_first_row_visible() {
+        let path = std::env::temp_dir().join(format!("dbx-import-zero-limit-{}.csv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"name\nAda\nGrace\n").unwrap();
+        let preview = preview_table_import_file_with_request(TableImportPreviewRequest {
+            file_path: path.to_string_lossy().into_owned(),
+            source_format: Some(TableImportSourceFormat::Csv),
+            preview_limit: Some(0),
+            connection_id: None,
+            database: None,
+            source_ref: None,
+            parse_options: TableImportParseOptions::default(),
+        })
+        .await;
+        let _ = std::fs::remove_file(path);
+        let preview = preview.unwrap();
+        assert_eq!(preview.rows, vec![vec![serde_json::json!("Ada")]]);
+        assert!(preview.additional_inference_rows.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sql_preview_retains_type_inference_rows_beyond_the_display_limit() {
+        let path = std::env::temp_dir().join(format!("dbx-import-inference-{}.sql", uuid::Uuid::new_v4()));
+        let values = (1..=100)
+            .map(|id| if id == 51 { format!("({id}, 'late text')") } else { format!("({id}, {id})") })
+            .collect::<Vec<_>>()
+            .join(",");
+        std::fs::write(&path, format!("INSERT INTO sample (id, amount) VALUES {values};")).unwrap();
+        let preview = preview_table_import_file_with_request(TableImportPreviewRequest {
+            file_path: path.to_string_lossy().into_owned(),
+            source_format: Some(TableImportSourceFormat::Sql),
+            preview_limit: Some(50),
+            connection_id: None,
+            database: None,
+            source_ref: None,
+            parse_options: TableImportParseOptions::default(),
+        })
+        .await;
+        let _ = std::fs::remove_file(path);
+        let preview = preview.unwrap();
+        assert_eq!(preview.rows.len(), 50);
+        assert_eq!(preview.additional_inference_rows.len(), 50);
+        assert_eq!(preview.additional_inference_rows[0][1], serde_json::json!("late text"));
+        let mut prepared = ParsedImportFile {
+            columns: preview.columns,
+            rows: preview.rows,
+            total_rows: preview.total_rows,
+            effective_encoding: preview.effective_encoding,
+        };
+        assert!(prepared_create_table_sample(Some(&prepared), true).is_none());
+        assert!(prepared_create_table_sample(Some(&prepared), false).is_none());
+        prepared.rows.extend(preview.additional_inference_rows);
+        let sample = prepared_create_table_sample(Some(&prepared), true).unwrap();
+        let mapping = TableImportColumnMapping {
+            source_column: "amount".to_string(),
+            target_column: "amount".to_string(),
+            target_data_type: None,
+            generator: None,
+        };
+        let plan = build_import_create_table_plan(sample, &[mapping], "target", "", &DatabaseType::Mysql).unwrap();
+        assert_eq!(plan.columns[0].data_type, "TEXT");
+        prepared.rows.truncate(3);
+        prepared.total_rows = 3;
+        assert!(prepared_create_table_sample(Some(&prepared), true).is_some());
+        assert!(prepared_create_table_sample(Some(&prepared), false).is_none());
+    }
+
     fn write_xlsx_test_entry<W: Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, path: &str, content: &str) {
         let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         zip.start_file(path, options).unwrap();
@@ -9663,9 +9919,6 @@ mod tests {
         dimension_ref: Option<&str>,
         cells: &[(S, usize, f64)],
     ) -> Vec<u8> {
-        let cursor = Cursor::new(Vec::new());
-        let mut zip = zip::ZipWriter::new(cursor);
-        let workbook_pr = if date1904 { r#"<workbookPr date1904="1"/>"# } else { "" };
         let mut rows = std::collections::BTreeMap::<usize, String>::new();
         for (reference, style_id, value) in cells {
             let reference = reference.as_ref();
@@ -9674,7 +9927,13 @@ mod tests {
         }
         let rows_xml =
             rows.into_iter().map(|(row, cells)| format!(r#"<row r="{row}">{cells}</row>"#)).collect::<String>();
+        build_styled_test_xlsx_with_sheet_data(date1904, dimension_ref, &rows_xml)
+    }
 
+    fn build_styled_test_xlsx_with_sheet_data(date1904: bool, dimension_ref: Option<&str>, rows_xml: &str) -> Vec<u8> {
+        let cursor = Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(cursor);
+        let workbook_pr = if date1904 { r#"<workbookPr date1904="1"/>"# } else { "" };
         write_xlsx_test_entry(
             &mut zip,
             "[Content_Types].xml",
@@ -10389,6 +10648,170 @@ mod tests {
     #[test]
     fn xlsx_defaults_explicit_empty_strings_to_null() {
         assert_xlsx_empty_string_option(TableImportParseOptions::default(), vec![serde_json::Value::Null; 5]);
+    }
+
+    #[test]
+    fn xlsx_text_escape_decoder_preserves_invalid_and_protected_sequences() {
+        for (encoded, expected) in [
+            ("a_x000D_\nb", "a\r\nb"),
+            ("a_x000d__x000A_b", "a\r\nb"),
+            ("_x005F_x000D_", "_x000D_"),
+            ("_x005f__x000D_", "_\r"),
+            ("你好_xD83D__xDE00_", "你好😀"),
+            ("_xD83D__x0041__xDE00_", "_xD83D_A_xDE00_"),
+            ("_x+001_ _x000G_ _x0好_ _x000D", "_x+001_ _x000G_ _x0好_ _x000D"),
+        ] {
+            assert_eq!(decode_xlsx_text(encoded), expected);
+        }
+        assert!(matches!(decode_xlsx_text("a\nb"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn xlsx_text_escapes_decode_in_preview_parse_and_streaming() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("escaped-text.xlsx");
+        let sheet_xml = r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <dimension ref="A1:E2"/>
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="s"><v>2</v></c>
+      <c r="B1" t="inlineStr"><is><t>inline</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>formula</t></is></c>
+      <c r="D1" t="inlineStr"><is><t>literal</t></is></c>
+      <c r="E1" t="inlineStr"><is><r><t>lf_x00</t></r><r><t>41_</t></r></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="s"><v>0</v></c>
+      <c r="B2" t="inlineStr"><is><t xml:space="preserve">first_x000D_
+second</t></is></c>
+      <c r="C2" t="str"><f>"first"&amp;CHAR(13)&amp;"second"</f><v>first_x000D_second</v></c>
+      <c r="D2" t="s"><v>1</v></c>
+      <c r="E2" t="inlineStr"><is><t xml:space="preserve">first
+second</t></is></c>
+    </row>
+  </sheetData>
+</worksheet>"#;
+        let shared_strings_xml = r#"<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <si><t xml:space="preserve">first_x000d_
+second</t></si>
+  <si><r><t>_x005F_x000D_:tag_x00</t></r><r><t>41_&amp;<![CDATA[<literal>]]></t></r><rPh sb="0" eb="1"><t>phonetic</t></rPh></si>
+  <si><r><t>shared_x005F_x000D_:tag_x00</t></r><r><t>41_</t></r></si>
+</sst>"#;
+        std::fs::write(&path, build_preview_test_xlsx(sheet_xml, Some(shared_strings_xml))).unwrap();
+        let path = path.to_str().unwrap();
+        let options = TableImportParseOptions::default();
+        let expected_columns = ["shared_x000D_:tag_x0041_", "inline", "formula", "literal", "lf_x0041_"];
+        let expected_rows = serde_json::json!([[
+            "first\r\nsecond",
+            "first\r\nsecond",
+            "first\rsecond",
+            "_x000D_:tag_x0041_&<literal>",
+            "first\nsecond"
+        ]]);
+
+        let parsed = parse_xlsx_file_with_options(path, &options, 10).unwrap();
+        let (preview, _) = parse_xlsx_preview_file_with_options(path, &options, 10).unwrap();
+        assert_eq!(parsed.columns, expected_columns);
+        assert_eq!(serde_json::json!(parsed.rows), expected_rows);
+        assert_eq!(preview.columns, parsed.columns);
+        assert_eq!(preview.rows, parsed.rows);
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        stream_xlsx_rows_to_channel(path, &options, 500, None, HashSet::new(), false, sender).unwrap();
+        let mut streamed_columns = Vec::new();
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(columns) => streamed_columns = columns,
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_columns, parsed.columns);
+        assert_eq!(streamed_rows, parsed.rows);
+
+        let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let mut disk_strings = open_xlsx_shared_strings(&mut zip, 0).unwrap();
+        assert!(matches!(disk_strings, XlsxSharedStrings::Disk(_)));
+        assert_eq!(disk_strings.get(0).unwrap().as_deref(), Some("first\r\nsecond"));
+        assert_eq!(disk_strings.get(1).unwrap().as_deref(), Some("_x000D_:tag_x0041_&<literal>"));
+    }
+
+    #[test]
+    fn xlsx_rich_text_checks_for_cancellation_inside_phonetic_runs() {
+        let xml = "<is><rPh><t>phonetic</t></rPh><t>text</t></is>";
+        let mut reader = XmlReader::from_str(xml);
+        let mut buffer = Vec::new();
+        assert!(matches!(reader.read_event_into(&mut buffer).unwrap(), Event::Start(_)));
+        let checks = std::cell::Cell::new(0);
+        let error = read_xlsx_rich_text(&mut reader, b"is", &mut buffer, || {
+            checks.set(checks.get() + 1);
+            checks.get() == 4
+        })
+        .unwrap_err();
+        assert_eq!(error, "Import cancelled");
+        assert!(reader.buffer_position() < xml.find("</rPh>").unwrap() as u64);
+    }
+
+    #[test]
+    fn xlsx_shared_string_lookup_stops_at_requested_empty_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("empty-shared-item.xlsx");
+        let shared_strings_xml = "<sst><si><t>skip</t></si><si/></broken>";
+        std::fs::write(&path, build_preview_test_xlsx("", Some(shared_strings_xml))).unwrap();
+        let mut zip = zip::ZipArchive::new(File::open(path).unwrap()).unwrap();
+        let strings = read_xlsx_shared_strings(&mut zip, &HashSet::from([1])).unwrap();
+        assert_eq!(strings, HashMap::from([(1, String::new())]));
+    }
+
+    #[test]
+    fn xlsx_full_reader_preserves_calamine_untyped_string_fallback() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("untyped-text.xlsx");
+        let rows_xml = "<row><c><v>old_x0041_</v></c></row>";
+        std::fs::write(&path, build_styled_test_xlsx_with_sheet_data(false, None, rows_xml)).unwrap();
+        let options = TableImportParseOptions { has_header: Some(false), ..Default::default() };
+        let parsed = parse_xlsx_file_with_options(path.to_str().unwrap(), &options, 10).unwrap();
+        assert_eq!(parsed.rows, vec![vec![serde_json::json!("oldA")]]);
+    }
+
+    #[test]
+    fn xlsx_preserves_implicit_positions_after_empty_rows_and_cells() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("implicit-positions.xlsx");
+        let rows_xml = r#"
+            <row r="1"><c t="inlineStr"><is><t>id</t></is></c><c t="inlineStr"><is><t>text</t></is></c><c t="inlineStr"><is><t>code</t></is></c></row>
+            <row/>
+            <row><c/><c t="inlineStr"><is><t>old_x0041_</t></is></c><c s="7"><v>20</v></c></row>
+            <row><c/><c t="inlineStr"><is><t>new_x0042_</t></is></c><c s="7"><v>30</v></c></row>
+        "#;
+        std::fs::write(&path, build_styled_test_xlsx_with_sheet_data(false, Some("A1:C4"), rows_xml)).unwrap();
+        let options = TableImportParseOptions { data_start_row: Some(3), last_data_row: Some(3), ..Default::default() };
+        let path = path.to_str().unwrap();
+        let parsed = parse_xlsx_file_with_options(path, &options, 10).unwrap();
+        let (preview, _) = parse_xlsx_preview_file_with_options(path, &options, 10).unwrap();
+        assert_eq!(parsed.columns, ["id", "text", "code"]);
+        assert_eq!(serde_json::json!(parsed.rows), serde_json::json!([[null, "oldA", 20]]));
+        assert_eq!(preview.columns, parsed.columns);
+        assert_eq!(preview.rows, parsed.rows);
+
+        let text_source_columns = HashSet::from(["code".to_string()]);
+        let mapped = parse_xlsx_file_with_options_and_text_columns(path, &options, 10, &text_source_columns).unwrap();
+        assert_eq!(serde_json::json!(mapped.rows), serde_json::json!([[null, "oldA", "00020"]]));
+
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(16);
+        stream_xlsx_rows_to_channel(path, &options, 10, None, text_source_columns, false, sender).unwrap();
+        let mut streamed_columns = Vec::new();
+        let mut streamed_rows = Vec::new();
+        while let Some(message) = receiver.blocking_recv() {
+            match message.unwrap() {
+                XlsxStreamMessage::Header(columns) => streamed_columns = columns,
+                XlsxStreamMessage::Rows(rows) => streamed_rows.extend(rows),
+                _ => {}
+            }
+        }
+        assert_eq!(streamed_columns, mapped.columns);
+        assert_eq!(streamed_rows, mapped.rows);
     }
 
     /// Excel/LibreOffice keep style-only cells behind when a user inserts a row and leaves it
@@ -11556,6 +11979,48 @@ mod tests {
     #[test]
     fn sql_import_rejects_binary_literals() {
         let error = parse_sql_bytes(b"INSERT INTO t (a) VALUES (X'1A2B');", 10).unwrap_err();
+        assert!(error.contains("binary/hex"));
+    }
+
+    #[test]
+    fn sql_import_supports_bit_literals() {
+        let script = b"INSERT INTO t_calendar (id, workday) VALUES (1, b'1'), (2, b'0'), (3, B'1'), (4, b'101');";
+        let options = sql_import_options(DatabaseType::Mysql);
+        let parsed = parse_sql_bytes_with_options(script, &options, 10).unwrap();
+        assert_eq!(parsed.columns, vec!["id", "workday"]);
+        assert_eq!(parsed.rows[0], vec![serde_json::json!(1), serde_json::json!("1")]);
+        assert_eq!(parsed.rows[1], vec![serde_json::json!(2), serde_json::json!("0")]);
+        assert_eq!(parsed.rows[2], vec![serde_json::json!(3), serde_json::json!("1")]);
+        assert_eq!(parsed.rows[3], vec![serde_json::json!(4), serde_json::json!("101")]);
+
+        let mappings = vec![
+            TableImportColumnMapping {
+                source_column: "id".to_string(),
+                target_column: "id".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+            TableImportColumnMapping {
+                source_column: "workday".to_string(),
+                target_column: "workday".to_string(),
+                target_data_type: None,
+                generator: None,
+            },
+        ];
+        let target_types = vec![("id".to_string(), "int".to_string()), ("workday".to_string(), "bit(8)".to_string())];
+        let batches =
+            build_import_insert_batches(&parsed, &mappings, &target_types, "t_calendar", "", &DatabaseType::Mysql, 500)
+                .unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].sql,
+            "INSERT INTO `t_calendar` (`id`, `workday`) VALUES\n(1, b'1'),\n(2, b'0'),\n(3, b'1'),\n(4, b'101')"
+        );
+    }
+
+    #[test]
+    fn sql_import_rejects_non_bit_byte_literals() {
+        let error = parse_sql_bytes(b"INSERT INTO t (a) VALUES (B'xyz');", 10).unwrap_err();
         assert!(error.contains("binary/hex"));
     }
 

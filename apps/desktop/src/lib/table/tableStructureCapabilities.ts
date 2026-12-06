@@ -2,7 +2,7 @@ import { getStarRocksCapabilities } from "./starrocksCapabilities";
 import type { DatabaseType } from "@/types/database";
 import type { EditableStructureIndex } from "@/lib/table/tableStructureEditorSql";
 
-export type TableStructureDialect = "mysql" | "postgres" | "sqlite" | "duckdb" | "sqlserver" | "oracle" | "h2" | "clickhouse" | "informix" | "influxdb" | "unsupported";
+export type TableStructureDialect = "mysql" | "postgres" | "sqlite" | "duckdb" | "sqlserver" | "oracle" | "h2" | "clickhouse" | "informix" | "influxdb" | "spark" | "unsupported";
 export type TableStructureAlterStrategy = "none" | "direct" | "sqlite-rebuild";
 
 export interface TableStructureCapabilities {
@@ -88,6 +88,18 @@ const mysqlCapabilities = capabilities({
   alterPrimaryKey: true,
   foreignKey: true,
 });
+
+// Doris reuses the MySQL dialect for column/index SQL, but its index DDL is
+// narrower than MySQL's: an existing index cannot be rebuilt (no drop+create
+// flow), `CREATE INDEX` takes a single column and no index type/comment, and
+// there is no unique secondary index. Keep the flags in sync with the backend
+// `TableStructureCapabilities` for `DatabaseType::Doris`.
+const dorisCapabilities: TableStructureCapabilities = {
+  ...mysqlCapabilities,
+  rebuildIndex: false,
+  indexType: false,
+  indexComment: false,
+};
 
 const starrocksCapabilities = capabilities({
   dialect: "mysql",
@@ -292,7 +304,9 @@ const informixCapabilities = capabilities({
 
 const sapHanaCapabilities = capabilities({
   dialect: "oracle",
+  createTable: true,
   addColumn: true,
+  addPrimaryKey: true,
   dropColumn: true,
   renameColumn: true,
   alterExistingColumn: true,
@@ -366,6 +380,11 @@ const questdbCapabilities = capabilities({
   foreignKey: false,
 });
 
+const cnosdbCapabilities = capabilities({
+  dialect: "postgres",
+  createTable: true,
+});
+
 const firebirdCapabilities = capabilities({
   ...postgresCapabilities,
   foreignKey: false,
@@ -373,10 +392,10 @@ const firebirdCapabilities = capabilities({
 
 const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>> = {
   mysql: mysqlCapabilities,
-  doris: mysqlCapabilities,
+  doris: dorisCapabilities,
   starrocks: starrocksCapabilities,
   goldendb: mysqlCapabilities,
-  sundb: mysqlCapabilities,
+  sundb: { ...mysqlCapabilities, reorderColumn: false, indexType: false },
   oscar: damengCapabilities,
   databend: mysqlCapabilities,
   gbase: gbaseCapabilities,
@@ -385,6 +404,7 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   kwdb: postgresCapabilities,
   opengauss: postgresCapabilities,
   questdb: questdbCapabilities,
+  cnosdb: cnosdbCapabilities,
   redshift: redshiftCapabilities,
   vertica: redshiftCapabilities,
   highgo: postgresCapabilities,
@@ -409,6 +429,16 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   informix: informixCapabilities,
   saphana: sapHanaCapabilities,
   transwarp: transwarpCapabilities,
+  spark: capabilities({
+    dialect: "spark",
+    createTable: true,
+    addColumn: true,
+    dropColumn: true,
+    renameColumn: true,
+    alterExistingColumn: true,
+    alterType: true,
+    comment: true,
+  }),
   influxdb: influxdbCapabilities,
   manticoresearch: manticoreSearchCapabilities,
 };
@@ -455,11 +485,17 @@ export function isPhysicalTableColumnOrderChange(dbType: DatabaseType | undefine
   return reorderColumn && originalPosition !== currentPosition;
 }
 
-export function hasLocalTableColumnOrderChange(columns: readonly { originalPosition?: number; original?: unknown; markedForDrop?: boolean }[]): boolean {
+/** Active columns in the order the database holds them once the draft is saved. */
+export function localTableColumnDatabaseOrder<T extends { originalPosition?: number; original?: unknown; markedForDrop?: boolean }>(columns: readonly T[]): T[] {
   const activeColumns = columns.filter((column) => !column.markedForDrop);
   // Databases without physical reorder support keep existing columns in ordinal order
   // and append newly added columns, so compare against that post-save layout.
-  const databaseOrder = [...activeColumns.filter((column) => column.original).sort((left, right) => (left.originalPosition ?? Number.MAX_SAFE_INTEGER) - (right.originalPosition ?? Number.MAX_SAFE_INTEGER)), ...activeColumns.filter((column) => !column.original)];
+  return [...activeColumns.filter((column) => column.original).sort((left, right) => (left.originalPosition ?? Number.MAX_SAFE_INTEGER) - (right.originalPosition ?? Number.MAX_SAFE_INTEGER)), ...activeColumns.filter((column) => !column.original)];
+}
+
+export function hasLocalTableColumnOrderChange(columns: readonly { originalPosition?: number; original?: unknown; markedForDrop?: boolean }[]): boolean {
+  const activeColumns = columns.filter((column) => !column.markedForDrop);
+  const databaseOrder = localTableColumnDatabaseOrder(columns);
   return activeColumns.some((column, index) => column !== databaseOrder[index]);
 }
 

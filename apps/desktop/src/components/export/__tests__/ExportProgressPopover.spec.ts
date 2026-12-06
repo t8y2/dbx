@@ -4,6 +4,13 @@ import { createApp, defineComponent, h, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 
+const popoverControl = vi.hoisted(() => ({ open: () => {} }));
+
+vi.mock("@/lib/backend/browserAppStateStorage", () => ({
+  loadBrowserAppState: vi.fn(async () => null),
+  saveBrowserAppState: vi.fn(async () => undefined),
+}));
+
 vi.mock("@/components/ui/popover", async () => {
   const { defineComponent, h } = await import("vue");
   const passthrough = defineComponent({
@@ -11,7 +18,15 @@ vi.mock("@/components/ui/popover", async () => {
       return () => h("div", slots.default?.());
     },
   });
-  return { Popover: passthrough, PopoverContent: passthrough, PopoverTrigger: passthrough };
+  const Popover = defineComponent({
+    props: { open: Boolean },
+    emits: ["update:open"],
+    setup(props, { emit, slots }) {
+      popoverControl.open = () => emit("update:open", true);
+      return () => h("div", { "data-popover-open": String(props.open) }, slots.default?.());
+    },
+  });
+  return { Popover, PopoverContent: passthrough, PopoverTrigger: passthrough };
 });
 
 vi.mock("@/components/ui/button", async () => {
@@ -35,6 +50,12 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
 import ExportProgressPopover from "@/components/export/ExportProgressPopover.vue";
 import { dataTransferFailureCopyText, sqlFileFailureCopyText } from "@/components/export/failureDetailCopyText";
 import { useExportTracker } from "@/composables/useExportTracker";
+import { reexecuteDataTransferTask } from "@/composables/useDialogSources";
+
+vi.mock("@/composables/useDialogSources", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/composables/useDialogSources")>()),
+  reexecuteDataTransferTask: vi.fn(),
+}));
 import { useToast } from "@/composables/useToast";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import * as api from "@/lib/backend/api";
@@ -183,7 +204,7 @@ describe("data generation background task", () => {
     await mountPopover();
 
     expect(document.body.textContent).toContain("Data generation: app.users");
-    expect(document.body.textContent).toContain("1 / 2 tables · users · 250 / 1,000 rows");
+    expect(document.body.textContent).toContain(`1 / 2 tables · users · 250 / ${(1000).toLocaleString()} rows`);
     const openButton = document.body.querySelector<HTMLButtonElement>('button[title="Open task"]');
     expect(openButton).not.toBeNull();
     openButton?.click();
@@ -292,7 +313,7 @@ describe("ExportProgressPopover task duration", () => {
     await mountPopover();
 
     expect(document.body.textContent).toContain("Database export: demo_2000_tables");
-    expect(document.body.textContent).toContain("Current: t_0123_with_a_long_descriptive_name (123/2,000)");
+    expect(document.body.textContent).toContain(`Current: t_0123_with_a_long_descriptive_name (123/${(2000).toLocaleString()})`);
     expect(document.body.querySelector('[title="t_0123_with_a_long_descriptive_name"]')).not.toBeNull();
   });
 
@@ -880,7 +901,7 @@ describe("ExportProgressPopover file name and reveal action", () => {
     });
   });
 
-  it("does not offer direct re-execution bypass from the task list and routes via task details (#13621)", async () => {
+  it("shows only the task-details entry for completed transfers (#13621)", async () => {
     vi.mocked(api.startTransfer).mockResolvedValue(undefined);
     const tracker = useExportTracker();
     const onOpen = vi.fn();
@@ -930,5 +951,55 @@ describe("ExportProgressPopover file name and reveal action", () => {
     openButton!.click();
     expect(onOpen).toHaveBeenCalledWith(task.exportId);
     expect(api.startTransfer).toHaveBeenCalledTimes(1);
+  });
+
+  it("routes only failed transfers with a retained request through the normal re-execution dialog", async () => {
+    const tracker = useExportTracker();
+    const failed = tracker.addDataTransferTask("failed", "retryable transfer", 1);
+    failed.status = "Error";
+    const request: api.TransferRequest = {
+      transferId: failed.exportId,
+      sourceConnectionId: "source",
+      sourceDatabase: "sdb",
+      targetConnectionId: "target",
+      targetDatabase: "tdb",
+      tables: ["customers"],
+      createTable: true,
+      content: "structureAndData",
+      objects: [],
+      mode: "append",
+      targetTableNameCase: "preserve",
+      quoteTargetColumnNames: true,
+      batchSize: 1000,
+      dropTargetBeforeCreate: false,
+      dropTargetConfirmed: false,
+    };
+    failed.dataTransferRequest = request;
+    for (const status of ["Done", "Cancelled", "Running", "Error"] as const) {
+      const task = tracker.addDataTransferTask(`other-${status}`, `non-retryable ${status}`, 1);
+      task.status = status;
+      if (status !== "Error") task.dataTransferRequest = { ...request, transferId: task.exportId };
+    }
+
+    const start = vi.mocked(api.startTransfer);
+    const reexecute = vi.mocked(reexecuteDataTransferTask);
+    start.mockClear();
+    reexecute.mockClear();
+    await mountPopover();
+    popoverControl.open();
+    await nextTick();
+
+    expect(document.querySelector('[data-popover-open="true"]')).not.toBeNull();
+    for (const status of ["Done", "Cancelled", "Running", "Error"]) {
+      expect(document.body.textContent).toContain(`non-retryable ${status}`);
+    }
+    const buttons = document.body.querySelectorAll<HTMLButtonElement>(`button[title="${i18n.global.t("transfer.reexecute")}"]`);
+    expect(buttons).toHaveLength(1);
+    buttons[0].click();
+    await nextTick();
+
+    expect(reexecute).toHaveBeenCalledExactlyOnceWith(failed);
+    expect(start).not.toHaveBeenCalled();
+    expect(document.querySelector('[data-popover-open="false"]')).not.toBeNull();
   });
 });

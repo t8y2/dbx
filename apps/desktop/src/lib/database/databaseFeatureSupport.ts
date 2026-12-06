@@ -1,11 +1,31 @@
 import type { CatalogInfo, ConnectionConfig, DatabaseType, TreeNodeType } from "@/types/database";
 import { supportsDatabaseFeature } from "@/lib/database/databaseDriverManifest";
 import { canEditTableStructure } from "@/lib/table/tableStructureCapabilities";
-import { CLEARABLE_QUERY_SCHEMA_TYPES, DATABASE_OBJECT_TREE_TYPES, DATABASE_SCHEMA_QUALIFIED_TYPES, FETCH_FIRST_TYPES, PG_LIKE_STRUCTURE_TYPES, PG_VACUUM_TYPES, SCHEMA_AWARE_TYPES, SINGLE_DATABASE_TYPES, TREE_SCHEMA_TYPES } from "@/lib/database/databaseCapabilitySets";
+import { CLEARABLE_QUERY_SCHEMA_TYPES, DATABASE_OBJECT_TREE_TYPES, DATABASE_SCHEMA_QUALIFIED_TYPES, FETCH_FIRST_TYPES, PG_LIKE_STRUCTURE_TYPES, PG_VACUUM_TYPES, SCHEMA_AWARE_TYPES, SHOW_SYSTEM_DATABASES_TYPES, SINGLE_DATABASE_TYPES, TREE_SCHEMA_TYPES } from "@/lib/database/databaseCapabilitySets";
 import { supportsRegisteredConnectionScopedQueryExecution, supportsRegisteredQueryTargetDatabaseListing, usesRegisteredConnectionOnlyQueryTarget } from "@/lib/database/sqlExecutionTargetRegistry";
 
 export function isSchemaAware(dbType?: DatabaseType): boolean {
   return !!dbType && SCHEMA_AWARE_TYPES.has(dbType);
+}
+
+/**
+ * Engines whose "system" namespace lives at the database level instead of
+ * inside a database. MySQL (and its MySQL-compatible family) expose
+ * `information_schema` / `performance_schema` / `mysql` / `sys` as *databases*,
+ * so the "show system objects" setting toggles the database list itself rather
+ * than a schema list.
+ */
+export function supportsShowSystemDatabases(dbType?: DatabaseType): boolean {
+  return !!dbType && SHOW_SYSTEM_DATABASES_TYPES.has(dbType);
+}
+
+/**
+ * Whether the "show system schemas / databases" setting is meaningful for this
+ * engine at either level. Schema-aware engines filter their schema list;
+ * MySQL-family engines filter their database list.
+ */
+export function supportsShowSystemObjectsSetting(dbType?: DatabaseType): boolean {
+  return isSchemaAware(dbType) || supportsShowSystemDatabases(dbType);
 }
 
 export function supportsDatabaseSchemaQualifier(dbType?: DatabaseType): boolean {
@@ -298,7 +318,16 @@ export function pagesTablePartitionsWithRootPage(connection?: Pick<ConnectionCon
   return !(connection.db_type === "gaussdb" && connection.driver_profile?.toLowerCase() === "gaussdb-m");
 }
 
-const TRANSACTION_SUPPORTED_TYPES: readonly string[] = ["postgres", "gaussdb", "opengauss", "mysql", "oracle", "jdbc", "oceanbase-oracle", "dameng", "sqlserver", "kingbase"];
+/**
+ * TDengine's sidebar table group lists only super tables and ordinary tables. A
+ * super table can own a huge number of child tables, so those are paged in when
+ * the super table is expanded instead of being part of the database-level list.
+ */
+export function loadsChildTablesOnDemand(connection?: Pick<ConnectionConfig, "db_type"> | null): boolean {
+  return connection?.db_type === "tdengine";
+}
+
+const TRANSACTION_SUPPORTED_TYPES: readonly string[] = ["postgres", "gaussdb", "opengauss", "mysql", "oracle", "jdbc", "oceanbase-oracle", "dameng", "sqlserver", "kingbase", "highgo"];
 
 /** Oracle-family databases, kept ONLY for the Oracle-specific ALTER SESSION SET
  *  CURRENT_SCHEMA compensation in queryStore. Do not use for toolbar/dirty-bit
@@ -312,9 +341,10 @@ const ORACLE_STICKY_TRANSACTION_TYPES: ReadonlySet<string> = new Set(["oracle", 
  *  Every member must also be in TRANSACTION_SUPPORTED_TYPES above: a database
  *  cannot reach manual mode (and this UX) without explicit transaction control
  *  (#9018). The PostgreSQL family (PostgreSQL, GaussDB, openGauss, Kingbase) and
- *  MySQL use the strict `sql_risk` proof; Oracle keeps its lexical classifier.
+ *  MySQL use the strict `sql_risk` proof; Oracle keeps its lexical classifier;
+ *  Dameng shares the Oracle-like proof but fails closed on unparseable SQL.
  *  Family members like doris join only when their transaction support lands. */
-const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "kingbase"]);
+const PROVEN_READ_ONLY_STICKY_TYPES: ReadonlySet<string> = new Set(["oracle", "oceanbase-oracle", "mysql", "postgres", "gaussdb", "opengauss", "kingbase", "dameng"]);
 
 /**
  * Returns true if the given database type supports explicit transaction control

@@ -116,7 +116,7 @@ const preview = computed(() => {
     .filter((value): value is string => !!value)
     .map(quote)
     .join(".");
-  const inputs = encodeRoutineParameters(params.value, signature.signatureVersion === 2, selected.parameters, selected.signature, selected.constructorParameterDefinitions);
+  const inputs = encodeRoutineParameters(params.value, signature.signatureVersion === 2);
   const args = selected.parameters.flatMap((param, index) => (inputs[index]?.inputState === "default" ? [] : [`${param.name ? `${quote(param.name)} => ` : ""}:p${index + 1}`]));
   return `BEGIN\n  ${signature.objectType === "FUNCTION" ? ":return_value := " : ""}${name}(${args.join(", ")});\nEND;`;
 });

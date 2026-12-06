@@ -200,7 +200,7 @@ export const useRoutineExecutionStore = defineStore("routine-execution", () => {
     if (hasUnverifiedManualTransaction(tab)) return;
     const candidate = workspace.selectedIndex === "" ? undefined : workspace.candidates[Number(workspace.selectedIndex)];
     if (!candidate || candidate.parameterTransport !== "implemented") return;
-    const params = encodeRoutineParameters(workspace.params[Number(workspace.selectedIndex)] ?? [], candidate.signature.signatureVersion === 2, candidate.parameters, candidate.signature, candidate.constructorParameterDefinitions);
+    const params = encodeRoutineParameters(workspace.params[Number(workspace.selectedIndex)] ?? [], candidate.signature.signatureVersion === 2);
     const { connectionId, database, ...target } = workspace.target;
     const frozen = JSON.parse(JSON.stringify({ ...target, params, targetSignature: candidate.signature }));
     // Confirmation and BEGIN can already own newer work before it has an execution ID.

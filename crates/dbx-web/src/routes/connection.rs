@@ -631,6 +631,9 @@ pub async fn connect_db_with_info(
     Json(body): Json<ConnectRequest>,
 ) -> Result<Json<ConnectionConnectResult>, AppError> {
     let mut config = body.config;
+    if body.web_attempt.is_some() && config.db_type != DatabaseType::Redis {
+        return Err(AppError::bad_request("Web connection attempt receipts are only supported for Redis connections"));
+    }
     let redis_session_connect = config.db_type == DatabaseType::Redis
         && !config.save_password
         && (config.redis_auth_mode.is_some() || config.redis_sentinel_auth_mode.is_some());
@@ -4180,6 +4183,97 @@ done
         assert_eq!(
             credentials.get_for_purpose(&active_owner, id, super::REDIS_SENTINEL_PASSWORD_KEY).as_deref(),
             Some("active-sentinel")
+        );
+    }
+
+    #[tokio::test]
+    async fn web_redis_receipt_rejects_non_redis_without_changing_connection_state() {
+        let (state, dir) = test_web_state().await;
+        let id = "redis";
+        let headers = cookie_headers("same-login");
+        let owner = super::connection_credential_owner(&state, &headers);
+        let reserve = || {
+            super::reserve_web_connection_attempt(
+                State(state.clone()),
+                headers.clone(),
+                Json(super::SessionCredentialStatusRequest { connection_id: id.into() }),
+            )
+        };
+        let Json(active) = reserve().await;
+        let active_generation = state.app.begin_web_connection_attempt(id, active, &owner).await.unwrap();
+        super::record_session_credentials(
+            &state.app,
+            &owner,
+            id,
+            &super::NoSaveRuntimeSecrets {
+                primary: Some("existing-data".into()),
+                redis_sentinel: Some("existing-sentinel".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        let path = dir.join("existing-owner.db");
+        std::fs::File::create(&path).unwrap();
+        let pool = dbx_core::db::sqlite::connect_path(&path.to_string_lossy()).await.unwrap();
+        pool.with_connection(|db| {
+            db.execute_batch("CREATE TEMP TABLE active_pool(value INTEGER); INSERT INTO active_pool VALUES (1)")
+                .map_err(|error| error.to_string())
+        })
+        .unwrap();
+        let active_config =
+            ConnectionConfig { db_type: DatabaseType::Redis, save_password: false, ..sqlite_config(id, "127.0.0.1") };
+        dbx_core::session_credentials::with_credential_owner(Some(owner.clone()), async {
+            state.app.insert_connection_pool(id.into(), PoolKind::Sqlite(pool), &active_config).await.unwrap();
+        })
+        .await;
+        let Json(pending) = reserve().await;
+
+        for db_type in [DatabaseType::Postgres, DatabaseType::Mysql] {
+            let config = ConnectionConfig {
+                db_type,
+                save_password: false,
+                port: 1,
+                password: "unexpected-password".into(),
+                ..sqlite_config(id, "127.0.0.1")
+            };
+            let error = super::connect_db_with_info(
+                State(state.clone()),
+                headers.clone(),
+                Json(ConnectRequest { config, client_attempt: Some(1), web_attempt: Some(pending) }),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
+            assert_eq!(error.message, "Web connection attempt receipts are only supported for Redis connections");
+        }
+
+        state.app.ensure_web_connection_attempt_reserved(id, pending, &owner).await.unwrap();
+        state.app.ensure_current_connection_attempt(id, Some(active_generation)).await.unwrap();
+        let Json(status) = super::web_connection_attempt_status(
+            State(state.clone()),
+            headers,
+            Json(super::SessionCredentialStatusRequest { connection_id: id.into() }),
+        )
+        .await;
+        assert!(status.open);
+        assert_eq!(status.attempt, Some(active));
+        let registered = dbx_core::session_credentials::with_credential_owner(Some(owner.clone()), async {
+            state.app.pool_handle(id).await
+        })
+        .await;
+        let Some(PoolKind::Sqlite(registered)) = registered else { panic!("Original pool must still be registered") };
+        let original_marker = registered
+            .with_connection(|db| {
+                db.query_row("SELECT value FROM active_pool", [], |row| row.get::<_, i32>(0))
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        assert_eq!(original_marker, 1);
+        let credentials = &state.app.session_credentials;
+        assert_eq!(credentials.get(&owner, id).as_deref(), Some("existing-data"));
+        assert_eq!(
+            credentials.get_for_purpose(&owner, id, super::REDIS_SENTINEL_PASSWORD_KEY).as_deref(),
+            Some("existing-sentinel")
         );
     }
 

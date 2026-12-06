@@ -24,7 +24,7 @@ export function analyzeSqlStatements(request: SqlStatementAnalysisRequest): SqlS
     const state = EditorState.create({ doc: request.sql, extensions: [langSql.sql({ dialect: createDbxCodeMirrorSqlDialect(langSql, request.syntaxDialect ?? "mysql", request.databaseType, request.driverProfile) })] });
     let tree = ensureSyntaxTree(state, state.doc.length, 1000);
     while (!tree) tree = ensureSyntaxTree(state, state.doc.length, 1000);
-    return { ...result, folds: computeBlockFoldRanges(state, request.databaseType, tree) };
+    return { ...result, folds: computeBlockFoldRanges(state, request.databaseType, tree, result.codeBlocks) };
   }
   return result;
 }

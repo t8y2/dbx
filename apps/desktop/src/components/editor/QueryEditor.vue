@@ -77,6 +77,7 @@ import { statementNavigationTarget, type StatementNavigationDirection } from "@/
 import { looksLikeDmlStatement } from "@/lib/sql/dmlChangePreview";
 
 import { canFormatSqlForDatabaseType, formatSqlText, compressSqlText, type SqlFormatterDiagnostic } from "@/lib/sql/sqlFormatter";
+import { parseSqlFormatError, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import { applySqlKeywordCase, loadSqlKeywordSpans } from "@/lib/sql/sqlKeywordCase";
 import { detectAndFormatStructured } from "@/lib/sql/autoFormat";
 import { restoreSqlFromSourcePaste } from "@/lib/sql/sqlSourcePaste";
@@ -216,7 +217,7 @@ const emit = defineEmits<{
   selectionChange: [value: string];
   cursorChange: [pos: number];
   previewChangesAvailable: [value: boolean];
-  formatError: [message: string];
+  formatError: [message: string, detail?: SqlFormatErrorDetail];
   execute: [source: SqlExecutionOverride];
   executeInNewResultTab: [source: SqlExecutionOverride];
   explain: [];
@@ -2096,7 +2097,12 @@ async function formatCurrentSql() {
       selection: { anchor: from + replacementSelection.anchor, head: from + replacementSelection.head },
     });
   } catch (e: any) {
-    emit("formatError", String(e?.message || e));
+    const startLine = originalState.doc.lineAt(from);
+    const detail = parseSqlFormatError(e, {
+      lineOffset: startLine.number - 1,
+      firstLineColumnOffset: from - startLine.from,
+    });
+    emit("formatError", detail.rawMessage, detail);
   }
 }
 

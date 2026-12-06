@@ -401,7 +401,7 @@ const columnInfoError = ref<string | undefined>(undefined);
 const dataGridRef = ref<DataGridHandle>();
 const queryEditorRef = ref<InstanceType<typeof QueryEditor>>();
 const elasticsearchJsonResponsePanelRef = ref<ElasticsearchJsonResponsePanelHandle>();
-const tableStructureEditorRef = ref<{ applyChanges: () => Promise<boolean>; focusSearch: () => boolean }>();
+const tableStructureEditorRef = ref<{ applyChanges: () => Promise<boolean>; focusSearch: () => boolean; saving: boolean }>();
 const standaloneResultToolbarRef = ref<HTMLElement | null>(null);
 const resultToolbarRef = ref<HTMLElement | null>(null);
 const standaloneResultToolbarWidth = ref(0);
@@ -2458,6 +2458,18 @@ defineExpose({
     </div>
     <!-- Query mode: editor + results -->
     <template v-if="activeTab.mode === 'query'">
+      <div v-if="activeTab.queryCreation" class="flex shrink-0 items-center gap-2 border-b px-3 py-2">
+        <select
+          class="h-8 min-w-0 max-w-full rounded border bg-background px-2 text-sm"
+          :aria-label="t('common.database') + ' / Schema'"
+          :value="activeTab.queryCreation.selected ?? ''"
+          :disabled="activeTab.queryCreation.selected !== undefined || activeTab.isExecuting || activeTab.isExplaining || !!activeTab.txnSessionId || activeTab.autoCommitOpenTransaction"
+          @change="queryStore.selectObjectTemplateTarget(activeTab.id, Number(($event.target as HTMLSelectElement).value))"
+        >
+          <option value="" disabled>—</option>
+          <option v-for="(target, index) in activeTab.queryCreation.targets" :key="index" :value="index">{{ [target.catalog, target.database, target.schema].filter((part, index, parts) => part && (index === 0 || part !== parts[index - 1])).join(" · ") }}</option>
+        </select>
+      </div>
       <Splitpanes horizontal class="query-output-splitpanes flex-1 min-h-0 overflow-hidden" @resize="onResultsSplitResize" @resized="onResultsResized">
         <Pane v-if="!resultOnly" class="min-h-0" :size="editorPaneSize" :min-size="resultsPaneOpen ? 15 : 100">
           <div class="h-full flex flex-col relative">
@@ -2536,6 +2548,9 @@ defineExpose({
                   @execute="openPackageProcedureSql($event, true)"
                 />
                 <QueryEditor
+                  :txn-session-id="activeTab.txnSessionId"
+                  :auto-commit="activeTab.autoCommit"
+                  :is-cancelling="activeTab.isCancelling"
                   ref="queryEditorRef"
                   class="relative z-0 flex-1"
                   :class="{ 'min-w-0': showPackageMembers }"
@@ -4244,8 +4259,21 @@ defineExpose({
 
     <!-- Structure mode: table structure editor -->
     <template v-else-if="activeTab.mode === 'structure'">
-      <div class="flex-1 min-h-0">
+      <div class="flex flex-1 min-h-0 flex-col">
+        <div v-if="activeTab.structureCreationTargets && !activeTab.structureTableName" class="flex shrink-0 items-center gap-2 border-b px-3 py-2">
+          <select
+            class="h-8 min-w-0 max-w-full rounded border bg-background px-2 text-sm"
+            :aria-label="t('common.database') + ' / Schema'"
+            :value="activeTab.structureCreationTargetIndex ?? ''"
+            :disabled="tableStructureEditorRef?.saving"
+            @change="!tableStructureEditorRef?.saving && queryStore.selectTableCreationTarget(activeTab.id, Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option value="" disabled>—</option>
+            <option v-for="(target, index) in activeTab.structureCreationTargets" :key="index" :value="index">{{ [target.catalog, target.database, target.schema].filter((part, index, parts) => part && (index === 0 || part !== parts[index - 1])).join(" · ") }}</option>
+          </select>
+        </div>
         <TableStructureEditor
+          v-if="!activeTab.structureCreationTargets || activeTab.structureCreationTargetIndex !== undefined"
           ref="tableStructureEditorRef"
           :key="`${activeTab.id}-${activeTab.structureTableName || 'new'}`"
           :connection-id="activeTab.connectionId"

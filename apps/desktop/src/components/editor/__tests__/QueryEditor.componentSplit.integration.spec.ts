@@ -8,7 +8,7 @@ import { EditorView } from "@codemirror/view";
 import { toggleLineComment, undo } from "@codemirror/commands";
 import { ensureSyntaxTree, foldable, foldedRanges, syntaxTree } from "@codemirror/language";
 import { diagnosticCount, forceLinting } from "@codemirror/lint";
-import { closeCompletion, completionStatus, currentCompletions, selectedCompletionIndex, startCompletion } from "@codemirror/autocomplete";
+import { acceptCompletion, closeCompletion, completionStatus, currentCompletions, selectedCompletion, selectedCompletionIndex, setSelectedCompletion, startCompletion } from "@codemirror/autocomplete";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import QueryEditor from "../QueryEditor.vue";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -16,8 +16,11 @@ import { useConnectionStore } from "@/stores/connectionStore";
 import { createTableReferenceDropEvent, createTableReferenceHoverEvent, setActiveTableReferencePayload, type QueryEditorTableReferencePayload } from "@/lib/editor/queryEditorTableDrop";
 import type { QueryEditorProps } from "../queryEditorTypes";
 import { focusedQueryEditorView, queryEditorInsertContext } from "@/lib/editor/focusedQueryEditorView";
+import type { SqlCompletionTable } from "@/lib/sql/sqlCompletion";
+import * as api from "@/lib/backend/api";
 
-vi.mock("@/lib/common/clipboard", () => ({
+vi.mock("@/lib/common/clipboard", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/common/clipboard")>()),
   copyToClipboard: vi.fn().mockResolvedValue(undefined),
   readTextFromClipboard: vi.fn().mockResolvedValue("alice\nbob"),
 }));
@@ -592,6 +595,280 @@ describe("QueryEditor component split integration", () => {
     expect(selectedCompletionIndex(view.state)).toBeNull();
     expect(view.state.doc.toString()).toBe("SEL");
     expect(closeCompletion(view)).toBe(true);
+  });
+
+  async function mountOracleColumnActions(databaseType: "oracle" | "oceanbase-oracle", sql: string) {
+    const resolveOwner = vi.spyOn(api, "executeQuery").mockResolvedValue({ columns: ["CURRENT_SCHEMA"], rows: [["SALES"]], affected_rows: 0, execution_time_ms: 0 });
+    const appColumns = [{ name: "APP_ONLY", table: "EMPLOYEES", schema: "APP" }];
+    const salesColumns = [
+      { name: "SALE_ID", table: "EMPLOYEES", schema: "SALES" },
+      { name: "SALE_TOTAL", table: "EMPLOYEES", schema: "SALES" },
+    ];
+    const mounted = await mountEditor(
+      { modelValue: sql, initialSelection: { anchor: sql.length, head: sql.length }, databaseType, syntaxDialect: "oracle", connectionId: "oracle-worksheet", database: "service", schema: "APP", clientSessionId: "worksheet", autoCommit: true },
+      false,
+      ({ connectionStore }) => {
+        vi.spyOn(connectionStore, "lookupLocalCompletionColumns").mockImplementation((_id, _database, _table, schema) => (schema === "APP" ? appColumns : []));
+        vi.spyOn(connectionStore, "listCompletionColumns").mockImplementation(async (_id, _database, _table, schema, context) => (schema === "SALES" || context?.currentSchema === "SALES" ? salesColumns : appColumns));
+      },
+    );
+    mounted.settingsStore.editorSettings.sidebarMenuLayout = "full";
+    mounted.settingsStore.editorSettings.completionTriggerMode = "manual";
+    await nextTick();
+    return { ...mounted, resolveOwner, salesColumns };
+  }
+
+  async function clickExpandSelectStar(view: EditorView, star: number) {
+    vi.spyOn(view, "posAtCoords").mockReturnValue(star);
+    view.contentDOM.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 20, clientY: 20 }));
+    const action = await vi.waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>('[data-dbx-context-menu] [data-menu-action="editor.contextMenu.expandSelectStar"]');
+      expect(button?.disabled).toBe(false);
+      return button!;
+    });
+    action.click();
+  }
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("expands an aliased SELECT star from the %s session's current owner", async (databaseType) => {
+    const sql = "SELECT e.* FROM employees e";
+    const { view, connectionStore, resolveOwner } = await mountOracleColumnActions(databaseType, sql);
+    await clickExpandSelectStar(view, sql.indexOf("*"));
+
+    await vi.waitFor(() => expect(view.state.doc.toString()).toMatch(/^SELECT e\."?SALE_ID"?, e\."?SALE_TOTAL"? FROM employees e$/));
+    expect(resolveOwner).toHaveBeenCalledOnce();
+    expect(connectionStore.listCompletionColumns).toHaveBeenCalledWith(
+      "oracle-worksheet",
+      "service",
+      "EMPLOYEES",
+      databaseType === "oracle" ? "SALES" : undefined,
+      expect.objectContaining({ ...(databaseType === "oceanbase-oracle" ? { currentSchema: "SALES" } : {}), clientSessionId: "worksheet" }),
+      undefined,
+    );
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("expands an explicitly qualified SELECT star in %s without probing the session owner", async (databaseType) => {
+    const sql = "SELECT e.* FROM APP.employees e";
+    const { view, resolveOwner } = await mountOracleColumnActions(databaseType, sql);
+    await clickExpandSelectStar(view, sql.indexOf("*"));
+
+    await vi.waitFor(() => expect(view.state.doc.toString()).toMatch(/^SELECT e\."?APP_ONLY"? FROM APP.employees e$/));
+    expect(resolveOwner).not.toHaveBeenCalled();
+  });
+
+  it("discards pending SELECT star columns after switching to the same Oracle table on another connection", async () => {
+    const sql = "SELECT e.* FROM employees e";
+    const { view, props, connectionStore, salesColumns } = await mountOracleColumnActions("oracle", sql);
+    let finish!: (value: typeof salesColumns) => void;
+    const pending = new Promise<typeof salesColumns>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(connectionStore.listCompletionColumns).mockReturnValueOnce(pending);
+    await clickExpandSelectStar(view, sql.indexOf("*"));
+    await vi.waitFor(() => expect(connectionStore.listCompletionColumns).toHaveBeenCalledOnce());
+
+    props.connectionId = "another-oracle-worksheet";
+    await nextTick();
+    finish(salesColumns);
+    await pending;
+    await nextTick();
+
+    expect(view.state.doc.toString()).toBe(sql);
+    vi.mocked(connectionStore.listCompletionColumns).mockResolvedValueOnce([{ name: "NEW_SALE_ID", table: "EMPLOYEES", schema: "SALES" }]);
+    await clickExpandSelectStar(view, sql.indexOf("*"));
+
+    await vi.waitFor(() => expect(view.state.doc.toString()).toMatch(/^SELECT e\."?NEW_SALE_ID"? FROM employees e$/));
+    expect(vi.mocked(connectionStore.listCompletionColumns).mock.calls.map(([id]) => id)).toEqual(["oracle-worksheet", "another-oracle-worksheet"]);
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("accepts all INSERT columns from the %s session's current owner", async (databaseType) => {
+    const sql = "INSERT INTO employees (";
+    const { view, resolveOwner } = await mountOracleColumnActions(databaseType, sql);
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => {
+      const labels = currentCompletions(view.state).map((option) => option.label.toUpperCase());
+      expect(labels).toContain("EMPLOYEES.*");
+      view.dispatch({ effects: setSelectedCompletion(labels.indexOf("EMPLOYEES.*")) });
+      expect(selectedCompletion(view.state)?.label.toUpperCase()).toBe("EMPLOYEES.*");
+      expect(acceptCompletion(view)).toBe(true);
+    });
+
+    expect(view.state.doc.toString()).toMatch(/^INSERT INTO employees \("?SALE_ID"?, "?SALE_TOTAL"?\) VALUES \(value, value\)$/);
+    expect(resolveOwner).toHaveBeenCalledOnce();
+  });
+
+  async function openPartialTableCompletion() {
+    const sql = "SELECT * FROM monthly";
+    const cached: SqlCompletionTable[] = [
+      { name: "monthly_archive", type: "table" },
+      { name: "monthly_sales", type: "table" },
+    ];
+    let resolveTables!: (tables: SqlCompletionTable[]) => void;
+    const remoteTables = new Promise<SqlCompletionTable[]>((resolve) => {
+      resolveTables = resolve;
+    });
+    const mounted = await mountEditor({ modelValue: sql, initialSelection: { anchor: sql.length, head: sql.length }, database: "shop", connectionId: "completion-test" }, false, ({ connectionStore }) => {
+      vi.spyOn(connectionStore, "lookupLocalCompletionTables").mockReturnValue(cached);
+      vi.spyOn(connectionStore, "lookupLocalCompletionSchemas").mockReturnValue([]);
+      vi.spyOn(connectionStore, "lookupLocalCompletionDatabases").mockReturnValue([]);
+      vi.spyOn(connectionStore, "refreshCompletionSchemas").mockResolvedValue([]);
+      vi.spyOn(connectionStore, "refreshCompletionDatabases").mockResolvedValue([]);
+      vi.spyOn(connectionStore, "refreshCompletionTables").mockImplementation((...args) => {
+        args[8]?.onRemote?.(remoteTables);
+        return remoteTables;
+      });
+    });
+    mounted.settingsStore.editorSettings.completionTriggerMode = "manual";
+    await nextTick();
+    mounted.view.focus();
+    expect(startCompletion(mounted.view)).toBe(true);
+    await vi.waitFor(() => expect(currentCompletions(mounted.view.state).map((option) => option.label)).toContain("monthly_sales"));
+    return {
+      ...mounted,
+      finish() {
+        const results: SqlCompletionTable[] = [{ name: "monthly", type: "table" }, ...cached];
+        vi.mocked(mounted.connectionStore.lookupLocalCompletionTables).mockReturnValue(results);
+        resolveTables(results);
+        return remoteTables;
+      },
+    };
+  }
+
+  it("merges table metadata in the open list and preserves the user's chosen item", async () => {
+    const { view, host, connectionStore, finish } = await openPartialTableCompletion();
+    const originalList = host.querySelector(".cm-tooltip-autocomplete");
+    expect(originalList).toBeTruthy();
+    const picked = currentCompletions(view.state).findIndex((option) => option.label === "monthly_sales");
+    view.dispatch({ effects: setSelectedCompletion(picked) });
+    await vi.waitFor(() => expect(originalList?.querySelector(":scope > .cm-completion-metadata-loading")).not.toBeNull());
+    expect(host.querySelector(".cm-completion-loading")).toBeNull();
+
+    await finish();
+
+    await vi.waitFor(() => expect(currentCompletions(view.state).map((option) => option.label)).toContain("monthly"));
+    expect(host.querySelector(".cm-tooltip-autocomplete")).toBe(originalList);
+    expect(selectedCompletion(view.state)?.label).toBe("monthly_sales");
+    expect(connectionStore.refreshCompletionTables).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".cm-completion-metadata-loading")).toBeNull();
+  });
+
+  async function mountColdTableCompletion(table: string, databaseType: "saphana" | "mysql" = "saphana") {
+    const sql = `SELECT * FROM ${table}`;
+    let finish!: (tables: SqlCompletionTable[]) => void;
+    const remoteTables = new Promise<SqlCompletionTable[]>((resolve) => {
+      finish = resolve;
+    });
+    const mounted = await mountEditor(
+      { modelValue: sql, initialSelection: { anchor: sql.length, head: sql.length }, databaseType, dialect: databaseType, database: "tenant", schema: "SelectedOwner", connectionId: databaseType === "saphana" ? "hana-test" : "mysql-test" },
+      false,
+      ({ connectionStore }) => {
+        vi.spyOn(connectionStore, "lookupLocalCompletionTables").mockReturnValue([]);
+        vi.spyOn(connectionStore, "lookupLocalCompletionSchemas").mockReturnValue([]);
+        vi.spyOn(connectionStore, "lookupLocalCompletionDatabases").mockReturnValue([]);
+        vi.spyOn(connectionStore, "listCompletionSchemas").mockResolvedValue([]);
+        vi.spyOn(connectionStore, "listCompletionDatabases").mockResolvedValue([]);
+        vi.spyOn(connectionStore, "listCompletionTables").mockImplementation((...args) => {
+          if (!args[2]) return Promise.resolve([]);
+          args[8]?.onRemote?.(remoteTables);
+          return remoteTables;
+        });
+      },
+    );
+    mounted.settingsStore.editorSettings.completionTriggerMode = "manual";
+    await nextTick();
+    mounted.view.focus();
+    return { ...mounted, finish };
+  }
+
+  it.each([
+    ["acdoc", "ACDOC", "SelectedOwner"],
+    ['"Act', "Act", "SelectedOwner"],
+    ['"Local""Owner"."Act""i', 'Act"i', 'Local"Owner'],
+    ["saphanadb.acdoc", "ACDOC", "SAPHANADB"],
+  ])("requests SAP HANA completion metadata for %s using the SQL identifier and selected schema", async (table, filter, schema) => {
+    const { view, connectionStore, finish } = await mountColdTableCompletion(table);
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => expect(connectionStore.listCompletionTables).toHaveBeenCalledWith("hana-test", "tenant", filter, expect.any(Number), schema, false, "SelectedOwner", undefined, expect.any(Object)));
+    expect(connectionStore.lookupLocalCompletionTables).toHaveBeenCalledWith("hana-test", "tenant", filter, expect.any(Number), schema, undefined);
+    finish([]);
+    await vi.waitFor(() => expect(completionStatus(view.state)).not.toBe("pending"));
+  });
+
+  it.each(["settled", "scope change"] as const)("shows one SAP HANA loading tooltip after 150 ms until %s", async (end) => {
+    const { view, host, props, connectionStore, finish } = await mountColdTableCompletion("acdoc");
+    const loading = () => host.querySelectorAll(".cm-completion-loading, .cm-completion-metadata-loading");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(startCompletion(view)).toBe(true);
+      await vi.advanceTimersByTimeAsync(149);
+      expect(completionStatus(view.state)).toBe("pending");
+      expect(currentCompletions(view.state)).toHaveLength(0);
+      expect(loading()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(host.querySelector(".cm-completion-loading")).not.toBeNull();
+      expect(loading()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(connectionStore.listCompletionTables).toHaveBeenCalled();
+      expect(loading()).toHaveLength(1);
+      if (end === "scope change") {
+        props.schema = "NewOwner";
+        await nextTick();
+        expect(loading()).toHaveLength(0);
+      }
+      finish([{ name: "ACDOCA", type: "table", schema: "SelectedOwner" }]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(loading()).toHaveLength(0);
+      if (end === "settled") expect(currentCompletions(view.state).map(({ label }) => label)).toContain("ACDOCA");
+      else expect(completionStatus(view.state)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the scoped loading tooltip for an empty MySQL list", async () => {
+    const { view, host, finish } = await mountColdTableCompletion("monthly", "mysql");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(startCompletion(view)).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(completionStatus(view.state)).toBe("pending");
+      expect(host.querySelector(".cm-completion-loading")).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(host.querySelectorAll(".cm-completion-loading")).toHaveLength(1);
+      expect(host.querySelector(".cm-completion-metadata-loading")).toBeNull();
+
+      finish([{ name: "monthly_sales", type: "table" }]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(host.querySelector(".cm-completion-loading")).toBeNull();
+      expect(currentCompletions(view.state).map(({ label }) => label)).toContain("monthly_sales");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(["escape", "blur", "prefix", "scope"] as const)("ignores the previous table request after %s", async (change) => {
+    const { view, props, host, connectionStore, finish } = await openPartialTableCompletion();
+    if (change === "escape") keydown(view.contentDOM, "Escape");
+    else if (change === "blur") {
+      const button = document.createElement("button");
+      host.append(button);
+      button.focus();
+    } else if (change === "prefix") {
+      view.dispatch({ changes: { from: view.state.doc.length, insert: "_new" }, selection: { anchor: view.state.doc.length + 4 }, userEvent: "input.type" });
+    } else {
+      props.database = "other";
+      await nextTick();
+    }
+    const dispatch = vi.spyOn(view, "dispatch");
+
+    await finish();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(currentCompletions(view.state).map((option) => option.label)).not.toContain("monthly");
+    expect(dispatch.mock.calls.flat().some((transaction) => "userEvent" in transaction && transaction.userEvent === "input.type.dbxCompletionRefresh")).toBe(false);
+    expect(connectionStore.refreshCompletionTables).toHaveBeenCalledTimes(1);
+    expect(host.querySelector(".cm-completion-metadata-loading")).toBeNull();
   });
 
   it("advances a single cursor after toggling a line comment and keeps the change undoable", async () => {

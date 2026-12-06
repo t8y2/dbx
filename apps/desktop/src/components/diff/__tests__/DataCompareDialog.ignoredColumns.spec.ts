@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   ensureConnected: vi.fn().mockResolvedValue(undefined),
   listDatabases: vi.fn().mockResolvedValue([]),
   listSchemas: vi.fn(),
+  readVisibleSchemaSelection: vi.fn(),
   listTables: vi.fn(),
   getColumns: vi.fn(),
   buildDataCompareSyncPlan: vi.fn(),
@@ -78,6 +79,7 @@ vi.mock("@/stores/connectionStore", () => {
       },
       getConfig: (id: string) => connections.find((connection) => connection.id === id),
       ensureConnected: mocks.ensureConnected,
+      readVisibleSchemaSelection: mocks.readVisibleSchemaSelection,
     }),
   };
 });
@@ -275,7 +277,9 @@ function configuredSession(): DataCompareSession {
 }
 
 function setupMocks() {
-  mocks.listSchemas.mockResolvedValue(["DBX_TEST", "REPORTING", "SYS"]);
+  const schemas = ["DBX_TEST", "REPORTING", "SYS"];
+  mocks.listSchemas.mockResolvedValue(schemas);
+  mocks.readVisibleSchemaSelection.mockResolvedValue({ visibleNames: schemas });
   mocks.listTables.mockResolvedValue(TABLE_NAMES.map((name) => ({ name, table_type: "TABLE" })));
   mocks.getColumns.mockImplementation((connectionId: string, _database: string, _schema: string, table: string) => {
     const entry = TABLES[table];

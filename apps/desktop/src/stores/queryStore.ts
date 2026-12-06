@@ -7,6 +7,7 @@ import { mergeQueryMessages, queryResultMessages } from "@/lib/query/queryResult
 import { appendNeo4jNodeCells, extractNeo4jNodeCells } from "@/lib/neo4j/neo4jNodeResult";
 import { UPDATE_RESTORE_KEY, assertUpdateAllowsInteraction } from "@/lib/app/updatePreparation";
 import { defineStore } from "pinia";
+import { sidebarObjectTemplateForGroup, sidebarViewTemplateSql } from "@/lib/sidebar/databaseObjectTemplates";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 import { isRedisMonitorCommand, startRedisMonitor } from "@/lib/redis/redisMonitor";
 import { uuid } from "@/lib/common/utils";
@@ -16,8 +17,8 @@ import { useToast } from "@/composables/useToast";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { sanitizeTabPageUiState } from "@/lib/tabs/tabUiState";
 import { mapPersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
-import { flushSqlDocumentBookmarks, markSqlDocumentBookmarksChanged, queueSqlDocumentBookmarks, restoreSqlDocumentBookmarks } from "@/lib/editor/sqlDocumentBookmarks";
 import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
+import { flushSqlDocumentBookmarks, markSqlDocumentBookmarksChanged, queueSqlDocumentBookmarks, restoreSqlDocumentBookmarks } from "@/lib/editor/sqlDocumentBookmarks";
 import type { DeletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
 import type {
   BatchSqlExecution,
@@ -5179,6 +5180,58 @@ export const useQueryStore = defineStore("query", () => {
     return registerOpenTab(tab);
   }
 
+  function openTableCreation(connectionId: string, targets: NonNullable<QueryTab["structureCreationTargets"]>) {
+    if (!targets.length) return;
+    const id = openTableStructure(connectionId, "", undefined, "");
+    const tab = tabs.value.find((tab) => tab.id === id)!;
+    tab.structureCreationTargets = targets.map((target) => ({ ...target }));
+    tab.structureExactIdentity = true;
+    return id;
+  }
+
+  function selectTableCreationTarget(tabId: string, index: number) {
+    const tab = tabs.value.find((tab) => tab.id === tabId);
+    const target = tab?.structureCreationTargets?.[index];
+    if (!tab || tab.mode !== "structure" || tab.structureTableName || !target || !Number.isInteger(index)) return;
+    tab.structureCreationTargetIndex = index;
+    tab.database = target.database;
+    tab.schema = target.schema;
+    tab.catalog = target.catalog;
+  }
+
+  function openObjectTemplateCreation(connectionId: string, targets: NonNullable<QueryTab["queryCreation"]>["targets"]) {
+    if (!targets.length) return;
+    const config = useConnectionStore().getConfig(connectionId);
+    const first = targets[0];
+    const template = first.nodeType === "group-views" ? { titleKey: "contextMenu.createView" } : sidebarObjectTemplateForGroup(config, { type: first.nodeType, database: first.database, schema: first.schema });
+    if (!template) return;
+    const id = createTab(connectionId, "", t(template.titleKey), "query", undefined, "", undefined, { forceNew: true });
+    tabs.value.find((tab) => tab.id === id)!.queryCreation = { targets: targets.map((target) => ({ ...target })) };
+    return id;
+  }
+
+  function selectObjectTemplateTarget(tabId: string, index: number) {
+    const tab = tabs.value.find((item) => item.id === tabId);
+    if (!tab?.queryCreation || tab.queryCreation.selected !== undefined || tab.mode !== "query" || !Number.isInteger(index)) return;
+    const target = tab.queryCreation.targets[index];
+    if (!target || tab.isExecuting || tab.isExplaining || tab.txnSessionId || tab.autoCommitOpenTransaction || pendingResultRunPreparations.has(tab)) return;
+    clearExplain(tab);
+    tab.database = target.database;
+    tab.schema = target.schema;
+    tab.schemaQualifiesSql = target.schema ? true : undefined;
+    tab.catalog = target.catalog;
+    tab.queryCreation.selected = index;
+    if (tab.sql.trim()) return;
+    const connections = useConnectionStore();
+    const config = connections.getConfig(tab.connectionId);
+    const sql =
+      target.nodeType === "group-views"
+        ? sidebarViewTemplateSql(config, target, { identifierQuote: connections.connectionIdentifierQuote(tab.connectionId), includeDatabaseName: useSettingsStore().editorSettings.generateSqlIncludeDatabaseName, quoteIdentifiers: useSettingsStore().editorSettings.generateSqlQuoteIdentifiers })
+        : sidebarObjectTemplateForGroup(config, { type: target.nodeType, database: target.database, schema: target.schema })?.sql;
+    if (sql) updateSql(tabId, sql);
+    if (target.nodeType === "group-views") setObjectSource(tabId, { schema: target.schema, name: "new_view", objectType: "VIEW" });
+  }
+
   const defaultQuerySaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const defaultQuerySaves = new Map<string, Promise<void>>();
 
@@ -7386,7 +7439,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateDatabase(id: string, database: string, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || tab.database === database) return;
+    if (!tab || tab.queryCreation || tab.database === database) return;
     if (tab.isExplaining) void cancelTabExplain(id);
     const connection = useConnectionStore().getConfig(tab.connectionId);
     const preserveMysqlSession = tab.mode === "query" && tab.autoCommit !== false && connection?.db_type === "mysql" && effectiveDatabaseTypeForConnection(connection) === "mysql";
@@ -7423,7 +7476,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateCatalog(id: string, catalog: string | undefined, database: string, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((candidate) => candidate.id === id);
-    if (!tab || (tab.catalog === catalog && tab.database === database)) return;
+    if (!tab || tab.queryCreation || (tab.catalog === catalog && tab.database === database)) return;
     if (tab.isExplaining) void cancelTabExplain(id);
     rollbackTabTransaction(tab);
     void closeResultSession(tab);
@@ -7444,7 +7497,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateSchema(id: string, schema: string | undefined, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return;
+    if (!tab || tab.queryCreation) return;
     if (tab.schema === schema) {
       // 同一个 Schema 再次被显式选择时，也要把它提升为执行作用域。
       if (schema !== undefined && options.schemaQualifiesSql) tab.schemaQualifiesSql = true;
@@ -7474,7 +7527,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateConnection(id: string, connectionId: string, database = "", options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || tab.connectionId === connectionId) return;
+    if (!tab || tab.queryCreation || tab.connectionId === connectionId) return;
     if (tab.isExplaining) void cancelTabExplain(id);
     rollbackTabTransaction(tab, { resetAutoCommit: true, resetAutoCommitDbType: useConnectionStore().getConfig(connectionId)?.db_type });
     void closeResultSession(tab);
@@ -8990,6 +9043,7 @@ export const useQueryStore = defineStore("query", () => {
     assertUpdateAllowsInteraction();
     const tab = findExecutionTab(id);
     if (!tab || !sql.trim()) return;
+    if (tab.queryCreation && tab.queryCreation.selected === undefined) return false;
     if (tab.objectSource?.objectType === "TRIGGER" && oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)))) {
       if (options?.executionTarget || options?.targetContext) throw new Error(t("oracleTrigger.runFullDefinition"));
       await runOracleTriggerSourceAction(id, "replace", sql);
@@ -10994,7 +11048,7 @@ export const useQueryStore = defineStore("query", () => {
   async function explainTabSql(id: string, sql: string, databaseType?: DatabaseType, explainMode?: string) {
     assertUpdateAllowsInteraction();
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return { ok: false as const, reason: "empty" as const };
+    if (!tab || (tab.queryCreation && tab.queryCreation.selected === undefined)) return { ok: false as const, reason: "empty" as const };
     const conn = useConnectionStore().getConfig(tab.connectionId);
     const queryTimeoutSecs = queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs);
     const executionId = uuid();
@@ -12827,6 +12881,10 @@ export const useQueryStore = defineStore("query", () => {
     openPluginConnection,
     clearNacosNavigationTarget,
     openTableStructure,
+    openTableCreation,
+    selectTableCreationTarget,
+    openObjectTemplateCreation,
+    selectObjectTemplateTarget,
     linkSavedSql,
     linkExternalSqlPath,
     openExternalSqlFile,

@@ -2133,6 +2133,7 @@ export async function listObjects(
     executionId,
     ...(readOptions?.identityMode ? { identityMode: readOptions.identityMode } : {}),
     ...(readOptions?.lightweight !== undefined ? { lightweight: readOptions.lightweight } : {}),
+    ...(readOptions?.directoryPage ? { directoryPage: true } : {}),
     ...(options === true ? { exactIdentity: true } : {}),
   });
 }
@@ -2167,12 +2168,12 @@ export async function getEventInfo(connectionId: string, database: string, schem
   return invoke("get_event_info", { connectionId, database, schema, name });
 }
 
-export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false): Promise<string[]> {
-  return invoke("list_schemas", { connectionId, database, applyVisibleFilter });
+export async function listSchemas(connectionId: string, database: string, applyVisibleFilter = false, showSystemSchemas?: boolean): Promise<string[]> {
+  return invoke("list_schemas", { connectionId, database, applyVisibleFilter, ...(showSystemSchemas === undefined ? {} : { showSystemSchemas }) });
 }
 
-export async function listSchemaInfos(connectionId: string, database: string): Promise<SchemaInfo[]> {
-  return invoke("list_schema_infos", { connectionId, database });
+export async function listSchemaInfos(connectionId: string, database: string, showSystemSchemas?: boolean): Promise<SchemaInfo[]> {
+  return invoke("list_schema_infos", { connectionId, database, ...(showSystemSchemas === undefined ? {} : { showSystemSchemas }) });
 }
 
 export async function getCustomTypeDetails(connectionId: string, database: string, schema: string, name: string): Promise<CustomTypeDetails> {

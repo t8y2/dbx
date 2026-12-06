@@ -9,13 +9,14 @@ import type { ConnectionConfig, ObjectInfo } from "@/types/database";
 
 const mocks = vi.hoisted(() => ({
   listObjects: vi.fn(),
+  listSchemas: vi.fn().mockResolvedValue(["public"]),
   getColumns: vi.fn(),
   startTableExport: vi.fn(),
   store: { databaseExportSource: null as unknown },
 }));
 vi.mock("@/lib/backend/api", () => ({
   listObjects: mocks.listObjects,
-  listSchemas: vi.fn().mockResolvedValue(["public"]),
+  listSchemas: mocks.listSchemas,
   listObjectStatistics: vi.fn().mockResolvedValue([]),
   loadSchemaCache: vi.fn().mockResolvedValue(null),
   saveSchemaCache: vi.fn(),
@@ -27,6 +28,11 @@ vi.mock("@/stores/connectionStore", () => ({
   useConnectionStore: () =>
     Object.assign(mocks.store, {
       getConfig: () => connection,
+      schemaChoiceRevision: () => 0,
+      readVisibleSchemaSelection: async () => {
+        const names = await mocks.listSchemas();
+        return { names, infos: [], systemNames: new Set<string>(), visibleNames: names, oracleMaintainedSchemas: undefined };
+      },
       ensureConnected: vi.fn().mockResolvedValue(undefined),
       connectionIdentifierQuote: () => '"',
       tableNameFilterForScope: () => undefined,

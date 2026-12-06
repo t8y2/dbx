@@ -1,17 +1,18 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { schemaOptionsCacheKey, schemaOptionsForConnection, useSchemaOptions } from "@/composables/useSchemaOptions";
+import type { ConnectionConfig } from "@/types/database";
+const store = vi.hoisted(() => {
+  const readSchemas = vi.fn();
+  return { config: undefined as Partial<ConnectionConfig> | undefined, ensureConnected: vi.fn(), schemaChoiceRevision: vi.fn(() => 0), readSchemas, readVisibleSchemaSelection: vi.fn(async (...args: unknown[]) => ({ names: await readSchemas(...args) })) };
+});
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ ...store, getConfig: () => store.config }) }));
 import { invalidateSchemaOptionsCache, schemaOptionsByKey } from "@/lib/database/schemaOptionsCache";
 
-const listSchemas = vi.hoisted(() => vi.fn());
-
-vi.mock("@/stores/connectionStore", () => ({
-  useConnectionStore: () => ({
-    getConfig: () => ({ db_type: "postgres" }),
-    ensureConnected: async () => undefined,
-  }),
-}));
-
-vi.mock("@/lib/backend/api", () => ({ listSchemas }));
+beforeEach(() => {
+  schemaOptionsByKey.value = {};
+  store.readSchemas.mockReset();
+  store.schemaChoiceRevision.mockReturnValue(0);
+});
 
 describe("schemaOptionsForConnection", () => {
   it("sorts schema names with numeric suffixes naturally", () => {
@@ -45,6 +46,103 @@ describe("schemaOptionsForConnection", () => {
 describe("schemaOptionsCacheKey", () => {
   it("separates hidden and visible system-schema results", () => {
     expect(schemaOptionsCacheKey("connection-1", "postgres", false)).not.toBe(schemaOptionsCacheKey("connection-1", "postgres", true));
+  });
+});
+
+describe("live schema options", () => {
+  it("does not mark an in-flight old response current after an empty-override save invalidates candidates", async () => {
+    store.config = { db_type: "postgres", schema_visibility: { migrate_legacy: false, databases: { orders: {} } } };
+    store.schemaChoiceRevision.mockReturnValue(0);
+    let complete!: (names: string[]) => void;
+    store.readSchemas.mockReturnValueOnce(new Promise<string[]>((resolve) => (complete = resolve))).mockResolvedValue(["public", "new_app"]);
+    const options = useSchemaOptions();
+    const pending = options.loadSchemaOptions("c", "orders");
+    await Promise.resolve();
+    store.config = { ...store.config, schema_visibility: { migrate_legacy: false, databases: { orders: {} } } };
+    store.schemaChoiceRevision.mockReturnValue(1);
+    complete(["public"]);
+    await pending;
+    await options.loadSchemaOptions("c", "orders");
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual(["new_app", "public"]);
+    store.schemaChoiceRevision.mockReturnValue(0);
+  });
+  it("keeps the revision increment made synchronously by its own forced read", async () => {
+    store.config = { db_type: "postgres", visible_schemas: { orders: ["public"] } };
+    store.schemaChoiceRevision.mockReturnValue(0);
+    store.readSchemas.mockResolvedValue(["public"]);
+    const options = useSchemaOptions();
+    await options.loadSchemaOptions("c", "orders");
+    store.config = { ...store.config, visible_schemas: { orders: ["new_app"] } };
+    store.readVisibleSchemaSelection.mockImplementationOnce(async () => {
+      store.schemaChoiceRevision.mockReturnValue(1);
+      return { names: ["public", "new_app"] };
+    });
+    await options.loadSchemaOptions("c", "orders");
+    expect(store.readVisibleSchemaSelection).toHaveBeenLastCalledWith("c", "orders", true);
+    store.readVisibleSchemaSelection.mockClear();
+    await options.loadSchemaOptions("c", "orders");
+    expect(store.readVisibleSchemaSelection).not.toHaveBeenCalled();
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual(["new_app"]);
+    store.schemaChoiceRevision.mockReturnValue(0);
+  });
+  it("refreshes newly discovered ordinary candidates even when the saved overrides remain empty", async () => {
+    store.config = { db_type: "postgres", schema_visibility: { migrate_legacy: false, databases: { orders: {} } } };
+    store.schemaChoiceRevision.mockReturnValue(0);
+    store.readSchemas.mockResolvedValueOnce(["public"]).mockResolvedValue(["public", "new_app", "pg_catalog"]);
+    const options = useSchemaOptions();
+    await options.loadSchemaOptions("c", "orders");
+    store.schemaChoiceRevision.mockReturnValue(1);
+    await options.loadSchemaOptions("c", "orders");
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual(["new_app", "public"]);
+    expect(store.readVisibleSchemaSelection).toHaveBeenLastCalledWith("c", "orders", false);
+    store.schemaChoiceRevision.mockReturnValue(0);
+  });
+  it("refreshes shared candidates when a newly selected schema was not cached, without looping on unavailable names", async () => {
+    store.config = { db_type: "postgres", visible_schemas: { orders: ["public"] } };
+    store.readSchemas.mockResolvedValueOnce(["public"]).mockResolvedValue(["public", "new_app"]);
+    const options = useSchemaOptions();
+    await options.loadSchemaOptions("c", "orders");
+    store.config = { ...store.config, visible_schemas: { orders: ["new_app", "unavailable"] } };
+    await options.loadSchemaOptions("c", "orders");
+    expect(store.readVisibleSchemaSelection).toHaveBeenLastCalledWith("c", "orders", true);
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual(["new_app"]);
+    store.readVisibleSchemaSelection.mockClear();
+    await options.loadSchemaOptions("c", "orders");
+    expect(store.readVisibleSchemaSelection).not.toHaveBeenCalled();
+  });
+  it("loads complete candidates before a legacy hidden-system scope becomes an explicit system selection", async () => {
+    store.config = { db_type: "postgres", show_system_schemas: false };
+    store.readSchemas.mockResolvedValueOnce(["public"]).mockResolvedValue(["public", "pg_catalog"]);
+    const options = useSchemaOptions();
+    await options.loadSchemaOptions("c", "orders");
+    expect(store.readVisibleSchemaSelection).toHaveBeenLastCalledWith("c", "orders", false);
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual(["public"]);
+    store.config = { ...store.config, visible_schemas: { orders: ["pg_catalog"] } };
+    await options.loadSchemaOptions("c", "orders");
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual(["pg_catalog"]);
+  });
+  it("filters raw cached names using the latest saved scope without reloading", async () => {
+    store.config = { db_type: "postgres", visible_schemas: { orders: ["public"] } };
+    store.readSchemas.mockResolvedValue(["public", "sales", "pg_catalog"]);
+    const options = useSchemaOptions();
+    await options.loadSchemaOptions("c", "orders");
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual(["public"]);
+    store.config = { ...store.config, visible_schemas: { orders: ["sales", "pg_catalog"] } };
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual(["pg_catalog", "sales"]);
+    store.config = { ...store.config, visible_schemas: { orders: [] } };
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual([]);
+  });
+  it("does not reapply a stale filter when a schema request completes late", async () => {
+    store.config = { db_type: "postgres", visible_schemas: { orders: ["public"] } };
+    let complete!: (names: string[]) => void;
+    store.readSchemas.mockReturnValue(new Promise<string[]>((resolve) => (complete = resolve)));
+    const options = useSchemaOptions();
+    const pending = options.loadSchemaOptions("c", "orders");
+    await Promise.resolve();
+    store.config = { ...store.config, visible_schemas: { orders: ["sales"] } };
+    complete(["public", "sales"]);
+    await pending;
+    expect(options.getSchemaOptionsForDb("c", "orders")).toEqual(["sales"]);
   });
 });
 
@@ -89,27 +187,27 @@ describe("invalidateSchemaOptionsCache (#14582)", () => {
 describe("useSchemaOptions sharing (#14582)", () => {
   beforeEach(() => {
     schemaOptionsByKey.value = {};
-    listSchemas.mockReset();
   });
 
   it("shares one cache across pickers and re-reads it after invalidation", async () => {
+    store.config = { db_type: "postgres" };
     const toolbar = useSchemaOptions();
     const other = useSchemaOptions();
 
-    listSchemas.mockResolvedValue(["public"]);
+    store.readSchemas.mockResolvedValue(["public"]);
     await toolbar.loadSchemaOptions("c1", "app");
     expect(toolbar.getSchemaOptionsForDb("c1", "app")).toEqual(["public"]);
 
     // A second picker reuses the shared list instead of hitting the server again.
     await other.loadSchemaOptions("c1", "app");
-    expect(listSchemas).toHaveBeenCalledTimes(1);
+    expect(store.readSchemas).toHaveBeenCalledTimes(1);
     expect(other.getSchemaOptionsForDb("c1", "app")).toEqual(["public"]);
 
     // After "the schemas changed", the next open re-reads and sees the new schema.
-    listSchemas.mockResolvedValue(["public", "reporting"]);
+    store.readSchemas.mockResolvedValue(["public", "reporting"]);
     invalidateSchemaOptionsCache("c1", "app");
     await other.loadSchemaOptions("c1", "app");
-    expect(listSchemas).toHaveBeenCalledTimes(2);
+    expect(store.readSchemas).toHaveBeenCalledTimes(2);
     expect(other.getSchemaOptionsForDb("c1", "app")).toEqual(["public", "reporting"]);
     expect(toolbar.getSchemaOptionsForDb("c1", "app")).toEqual(["public", "reporting"]);
   });

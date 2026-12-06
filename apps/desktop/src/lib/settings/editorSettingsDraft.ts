@@ -134,6 +134,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "sidebarColumnDoubleClickAction",
   "sidebarObjectDisplay",
   "sidebarSimpleHideIndexes",
+  "sidebarShowTreeTools",
   "routineSourceOpenMode",
   "sidebarTableSearchEnabled",
   "sidebarSearchOpenedDatabasesOnly",

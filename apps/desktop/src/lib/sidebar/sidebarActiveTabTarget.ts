@@ -3,6 +3,7 @@ import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import type { QueryTab, TreeNode } from "@/types/database";
 
 export type ActiveTabSidebarTarget =
+  | { type: "saved-sql-file"; savedSqlId: string }
   | {
       type: "connection";
       connectionId: string;
@@ -100,11 +101,9 @@ export type ActiveTabSidebarTarget =
       catalog?: string;
       database: string;
       schema?: string;
-    }
-  | {
-      type: "saved-sql-file";
-      savedSqlId: string;
     };
+
+const connectionManagementModes = new Set(["processlist", "mysql-dashboard", "postgres-dashboard", "xugu-dashboard", "nacos-dashboard", "solr-admin"]);
 
 /**
  * Resolve a connection root without walking its potentially large object tree.
@@ -136,6 +135,11 @@ export function activeTabSidebarTarget(tab: QueryTab | undefined | null): Active
   if (Object.prototype.hasOwnProperty.call(managementNodeTypes, tab.mode)) {
     if (!tab.connectionId) return null;
     return { type: "management", connectionId: tab.connectionId, nodeType: managementNodeTypes[tab.mode as keyof typeof managementNodeTypes] };
+  }
+
+  if (connectionManagementModes.has(tab.mode)) {
+    if (!tab.connectionId) return null;
+    return { type: "connection", connectionId: tab.connectionId };
   }
 
   if (tab.mode === "databases") {
@@ -277,10 +281,6 @@ export function activeTabSidebarTarget(tab: QueryTab | undefined | null): Active
     return { type: "nacos-namespace", connectionId: tab.connectionId, namespace: tab.nacosNamespace || "" };
   }
 
-  if (tab.savedSqlId) {
-    return { type: "saved-sql-file", savedSqlId: tab.savedSqlId };
-  }
-
   if (tab.mode === "query") {
     if (!tab.connectionId) return null;
     if (!tab.database) return { type: "connection", connectionId: tab.connectionId };
@@ -310,6 +310,7 @@ function schemaMatches(node: TreeNode, schema: string | undefined): boolean {
 }
 
 export function matchesTarget(node: TreeNode, target: ActiveTabSidebarTarget): boolean {
+  if (target.type === "saved-sql-file") return node.type === "saved-sql-file" && node.savedSqlId === target.savedSqlId;
   if (target.type === "connection") {
     return node.type === "connection" && node.connectionId === target.connectionId;
   }
@@ -388,10 +389,6 @@ export function matchesTarget(node: TreeNode, target: ActiveTabSidebarTarget): b
 
   if (target.type === "nacos-namespace") {
     return node.type === "nacos-namespace" && node.connectionId === target.connectionId && (node.nacosNamespace || "") === target.namespace;
-  }
-
-  if (target.type === "saved-sql-file") {
-    return node.type === "saved-sql-file" && node.savedSqlId === target.savedSqlId;
   }
 
   return (
@@ -508,13 +505,13 @@ export function findSidebarNodePath(nodes: readonly TreeNode[], predicate: (node
   return null;
 }
 
-/** Expand loaded ancestors, including runtime Queries containers without metadata load markers. */
+/** Expand loaded ancestors, including static containers without metadata load markers. */
 export function expandSidebarLocatePath(path: readonly TreeNode[], canToggleLoaded: (node: TreeNode) => boolean): void {
   for (let index = 0; index < path.length; index++) {
     const node = path[index]!;
     const next = path[index + 1];
-    const runtimeSqlAncestor = (node.type === "saved-sql-root" || node.type === "saved-sql-folder") && !!next && !!node.children?.some((child) => child.id === next.id);
+    const staticAncestor = ["saved-sql-root", "saved-sql-folder", "connection-extensions"].includes(node.type) && !!next && !!node.children?.some((child) => child.id === next.id);
     // Keep unloaded table/collection leaves collapsed: their columns were not fetched.
-    if (!node.isExpanded && (runtimeSqlAncestor || canToggleLoaded(node))) node.isExpanded = true;
+    if (!node.isExpanded && (staticAncestor || canToggleLoaded(node))) node.isExpanded = true;
   }
 }

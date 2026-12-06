@@ -340,6 +340,7 @@ fn report_execute_multi_progress(
 }
 
 impl ExecuteMultiResult {
+    #[cfg(test)]
     fn execution_error(result: db::QueryResult) -> Self {
         let error = error_from_query_result(&result);
         Self {
@@ -885,6 +886,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+#[cfg(test)]
 fn error_from_query_result(result: &db::QueryResult) -> Option<crate::backend_error::BackendError> {
     result.rows.first()?.first()?.as_str().map(crate::backend_error::BackendError::from_legacy_string)
 }

@@ -23,10 +23,7 @@ use crate::models::connection::{
     is_mysql_jdbc_tls_param, mysql_jdbc_tls_mode, ConnectionConfig, DatabaseConnectionInfo, DatabaseType,
     MysqlJdbcTlsMode,
 };
-use crate::sql::{
-    contains_ascii_case_insensitive, starts_with_executable_sql_keyword,
-    starts_with_executable_sql_keyword_for_database,
-};
+use crate::sql::{contains_ascii_case_insensitive, starts_with_executable_sql_keyword_for_database};
 use crate::types::{
     is_opaque_aggregate_state_type, ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate,
     CompletionAssistantCandidateKind, CompletionAssistantMatchMode, CompletionAssistantObjectKind,

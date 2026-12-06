@@ -27,6 +27,7 @@ import type { StatementExecutionMarker } from "@/lib/tabs/tabPresentation";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import type { DatabaseType } from "@/types/database";
 import type { ComputedRef } from "vue";
+import { watch } from "vue";
 import type { EditorView as EditorViewType } from "@codemirror/view";
 import type { Composer } from "vue-i18n";
 import { DEFAULT_EDITOR_SETTINGS, type useSettingsStore } from "@/stores/settingsStore";
@@ -411,26 +412,91 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     return [procedureCall, procedureSignatures, procedureLookup, tooltip];
   };
 
+  const setCompletionLoading = StateEffect.define<boolean>();
+  function completionLoadingLabel(document: Document) {
+    const label = document.createElement("div");
+    label.className = "cm-completion-metadata-loading";
+    label.textContent = t("common.loading");
+    return label;
+  }
+  const completionLoadingField = StateField.define({
+    create: () => false,
+    update(loading, transaction) {
+      for (const effect of transaction.effects) if (effect.is(setCompletionLoading)) loading = effect.value;
+      return loading;
+    },
+  });
+  const completionLoadingTooltip = showTooltip.compute([completionLoadingField, "selection"], (state) => (state.field(completionLoadingField) ? { pos: state.selection.main.head, above: false, create: (editor) => ({ dom: completionLoadingLabel(editor.dom.ownerDocument) }) } : null));
+  const completionLoadingPlugin = ViewPlugin.fromClass(
+    class {
+      private label: HTMLElement;
+      private queued = false;
+      private destroyed = false;
+      private stopWatching: () => void;
+
+      constructor(private editor: EditorViewType) {
+        this.label = completionLoadingLabel(editor.dom.ownerDocument);
+        this.stopWatching = watch(options.completion.metadataLoading, () => this.update());
+        this.update();
+      }
+
+      update() {
+        if (this.queued) return;
+        this.queued = true;
+        queueMicrotask(() => {
+          this.queued = false;
+          if (this.destroyed) return;
+          const { editor } = this;
+          const status = codeMirrorRuntime.codeMirrorCompletionStatus?.(editor.state);
+          const loading = !!status && options.completion.metadataLoading.value;
+          // Keep the message outside the listbox so it cannot take selection.
+          const listId = editor.contentDOM.getAttribute("aria-controls");
+          const popup = listId ? editor.dom.ownerDocument.getElementById(listId)?.closest(".cm-tooltip-autocomplete") : null;
+          if (loading && popup) {
+            if (this.label.parentElement !== popup) popup.append(this.label);
+          } else this.label.remove();
+          if (editor.state.field(completionLoadingField) !== (loading && !popup)) editor.dispatch({ effects: setCompletionLoading.of(loading && !popup) });
+        });
+      }
+
+      destroy() {
+        this.destroyed = true;
+        this.stopWatching();
+        this.label.remove();
+      }
+    },
+  );
+  const completionLoadingTheme = EditorView.baseTheme({
+    ".cm-completion-metadata-loading": { padding: "4px 12px", color: "var(--muted-foreground)" },
+    ".cm-tooltip-autocomplete > .cm-completion-metadata-loading": { borderTop: "1px solid var(--border)" },
+  });
+
   codeMirrorRuntime.buildSqlCompletionExtension = () => {
     if (!supportsQueryEditorSqlLanguage(props.databaseType)) return [];
-    return autocompletion({
-      activateOnTyping: true,
-      // DBeaver-style auto-activation delay: typing bursts do not pop the list
-      // until the pause elapses (#15340). CodeMirror treats this as the gap
-      // between the last keystroke and activation.
-      activateOnTypingDelay: Math.max(0, Number.isFinite(settingsStore.editorSettings.completionAutoActivationDelayMs) ? settingsStore.editorSettings.completionAutoActivationDelayMs : DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs),
-      defaultKeymap: false,
-      selectOnOpen: settingsStore.editorSettings.selectFirstCompletionOnOpen,
-      compareCompletions: (a, b) => compareSqlCompletions(a, b, settingsStore.editorSettings.sortCompletionColumnsAlphabetically),
-      // Keep normal completion lists virtualized; batch-field selection needs every row in the DOM.
-      maxRenderedOptions: batchSelection.expandedRendering ? Number.MAX_SAFE_INTEGER : 100,
-      optionClass: (completion) => ((completion as QueryCompletionOption).dbxBatchColumnSelectionAction ? "cm-batch-column-selection-action" : ""),
-      addToOptions: [
-        { position: 5, render: renderBatchColumnSelectionActionMarker },
-        { position: 10, render: renderBatchColumnSelectionCheckbox },
-      ],
-      override: [async (context: CompletionContext) => provideSqlCompletions(context)],
-    });
+    return [
+      completionLoadingField,
+      completionLoadingTooltip,
+      completionLoadingPlugin,
+      completionLoadingTheme,
+      autocompletion({
+        activateOnTyping: true,
+        // DBeaver-style auto-activation delay: typing bursts do not pop the list
+        // until the pause elapses (#15340). CodeMirror treats this as the gap
+        // between the last keystroke and activation.
+        activateOnTypingDelay: Math.max(0, Number.isFinite(settingsStore.editorSettings.completionAutoActivationDelayMs) ? settingsStore.editorSettings.completionAutoActivationDelayMs : DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs),
+        defaultKeymap: false,
+        selectOnOpen: settingsStore.editorSettings.selectFirstCompletionOnOpen,
+        compareCompletions: (a, b) => compareSqlCompletions(a, b, settingsStore.editorSettings.sortCompletionColumnsAlphabetically),
+        // Keep normal completion lists virtualized; batch-field selection needs every row in the DOM.
+        maxRenderedOptions: batchSelection.expandedRendering ? Number.MAX_SAFE_INTEGER : 100,
+        optionClass: (completion) => ((completion as QueryCompletionOption).dbxBatchColumnSelectionAction ? "cm-batch-column-selection-action" : ""),
+        addToOptions: [
+          { position: 5, render: renderBatchColumnSelectionActionMarker },
+          { position: 10, render: renderBatchColumnSelectionCheckbox },
+        ],
+        override: [async (context: CompletionContext) => provideSqlCompletions(context)],
+      }),
+    ];
   };
 
   const shellLineCommentHighlightPlugin = createShellLineCommentHighlight({ ViewPlugin, Decoration, highlightingFor, syntaxTree });

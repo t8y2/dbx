@@ -149,6 +149,8 @@ function shouldPersistTabSql(tab: QueryTab) {
 // its request is in flight would restore an empty source tab after restart,
 // because the request itself is intentionally not durable.
 function shouldPersistOpenTab(tab: QueryTab): boolean {
+  if (tab.structureCreationTargets && tab.structureCreationTargetIndex === undefined) return false;
+  if (tab.queryCreation && tab.queryCreation.selected === undefined) return false;
   return !tab.sourceLoad || !!tab.typeManagementDraft;
 }
 

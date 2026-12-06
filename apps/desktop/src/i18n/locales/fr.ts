@@ -4129,6 +4129,7 @@ export default withEnglishFallback({
     loadFailed: "Impossible de charger DBX. Veuillez réessayer.",
   },
   common: {
+    all: "Tout",
     fileNotFound: "Le fichier n'existe pas : {path}",
     loading: "Chargement...",
     stopping: "Arrêt...",
@@ -5079,6 +5080,10 @@ export default withEnglishFallback({
     x6aiSponsored: "Coupon de -20 %",
   },
   contextMenu: {
+    viewObjects: "Afficher les objets",
+    refreshObjects: "Actualiser les objets",
+    confirmDeleteConnectionConfig: "Supprimer la configuration de connexion enregistrée « {name} » ?",
+    confirmDeleteSelectedConnectionConfigs: "Supprimer les {count} configurations de connexion enregistrées sélectionnées ?",
     customizeCellMenu: "Personnaliser le menu des cellules…",
     customizeCellMenuTitle: "Personnaliser le menu des cellules",
     customizeTabMenu: "Personnaliser le menu des onglets…",
@@ -5643,7 +5648,13 @@ export default withEnglishFallback({
     searchMatchCount: "{count} correspondance(s)",
     searchWildcardHint: "La recherche prend en charge le caractère générique % : app_% n'affiche que les bases de données commençant par app_",
   },
+  navigationPreferences: {
+    refreshFailed: "Paramètres enregistrés, mais impossible d’actualiser l’arborescence : {message}",
+    connectionUnavailable: "Cette connexion n’existe plus. Rouvrez la boîte de dialogue.",
+  },
   visibleSchemas: {
+    ordinaryGroup: "Schémas utilisateur",
+    systemGroup: "Schémas système",
     title: "Filtre de schémas",
     detailLabel: "Schémas visibles",
     detailActionLabel: "Configurer les schémas visibles pour « {connection} »",
@@ -5687,6 +5698,7 @@ export default withEnglishFallback({
     manage: "Gérer les liens de base de données",
   },
   tree: {
+    navigationStatus: { denied: "Accès refusé", error: "Échec du chargement", unknown: "État inconnu", unsupported: "Non pris en charge", truncated: "Résultats partiels" },
     savedSql: "Bibliothèque SQL",
     queries: "Requêtes",
     userAdmin: "Utilisateurs et privilèges",
@@ -10345,6 +10357,7 @@ export default withEnglishFallback({
     sidebarActivationDouble: "Double-clic",
     sidebarActivationDoubleDescription: "Un clic simple sélectionne les lignes ; un double-clic ouvre les éléments.",
     sidebarObjectDisplay: "Disposition des objets de la barre latérale",
+    sidebarShowTreeTools: "Afficher les outils et les requêtes enregistrées dans l’arborescence",
     sidebarObjectDisplayGrouped: "Vue avancée",
     sidebarObjectDisplayGroupedDescription: "Regrouper les objets par tables, vues, procédures et fonctions pour les bases de données comportant davantage de types d’objets.",
     sidebarObjectDisplaySimple: "Vue simple",

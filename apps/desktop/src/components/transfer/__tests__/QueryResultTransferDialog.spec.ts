@@ -22,9 +22,11 @@ const storeMocks = vi.hoisted(() => ({
     connections: ConnectionConfig[];
     sidebarLayout: { groups: unknown[]; order: unknown[] };
     ensureConnected: (id: string) => Promise<void>;
+    readVisibleSchemaSelection: (id: string, database: string) => Promise<{ visibleNames: string[] }>;
     getConfig: (id: string) => ConnectionConfig | undefined;
     connectionIdentifierQuote: (id: string) => string | undefined;
   } | null,
+  readVisibleSchemaSelection: vi.fn(),
   settingsStore: { editorSettings: { exportRowLimitEnabled: false, exportRowLimit: 1000 } },
   productionSafetyStore: { requestConfirmation: vi.fn() },
   toast: vi.fn(),
@@ -169,6 +171,7 @@ function configureStore(target: ConnectionConfig): void {
   storeMocks.connectionStore = {
     connections: storeMocks.connections,
     ensureConnected: vi.fn().mockResolvedValue(undefined),
+    readVisibleSchemaSelection: storeMocks.readVisibleSchemaSelection,
     sidebarLayout: { groups: [], order: [] },
     getConfig: (id) => storeMocks.connections.find((connection) => connection.id === id),
     connectionIdentifierQuote: () => undefined,
@@ -266,6 +269,7 @@ describe("QueryResultTransferDialog execution boundaries", () => {
     api.executeMulti.mockReset();
     api.listDatabases.mockReset().mockResolvedValue([{ name: "target_db" }]);
     api.listSchemas.mockReset().mockResolvedValue([]);
+    storeMocks.readVisibleSchemaSelection.mockReset().mockResolvedValue({ visibleNames: [] });
     api.listTables.mockReset().mockResolvedValue([]);
     api.getTableDisplayDdl.mockReset().mockResolvedValue('CREATE TABLE "items" ("id" INTEGER, "name" VARCHAR(32)) ENGINE=InnoDB');
     api.getColumns.mockReset().mockResolvedValue([
@@ -341,11 +345,11 @@ describe("QueryResultTransferDialog execution boundaries", () => {
     ["JDBC Oracle", { ...config("target", "jdbc"), connection_string: "jdbc:oracle:thin:@localhost:1521/XEPDB1" }],
   ] as [string, ConnectionConfig][])("lists %s schemas in the schema picker and keeps them out of the database picker", async (_label, target) => {
     api.listDatabases.mockResolvedValue([{ name: "APP" }, { name: "SALES" }]);
-    api.listSchemas.mockResolvedValue(["APP", "SALES"]);
+    storeMocks.readVisibleSchemaSelection.mockResolvedValue({ visibleNames: ["APP", "SALES"] });
     const { container } = await mountDialog({ ...target, database: "orcl", default_schema: undefined });
 
     expect(api.listDatabases).not.toHaveBeenCalled();
-    expect(api.listSchemas).toHaveBeenCalledWith("target", "orcl", true);
+    expect(storeMocks.readVisibleSchemaSelection).toHaveBeenCalledWith("target", "orcl");
     expect(textInput(container, 0).value).toBe("orcl");
     expect(textInput(container, 0).disabled).toBe(true);
     expect(textInput(container, 0).getAttribute("data-options")).toBe("[]");
@@ -362,9 +366,9 @@ describe("QueryResultTransferDialog execution boundaries", () => {
   });
 
   it("does not require a database for a Dameng target whose connection has none configured", async () => {
-    api.listSchemas.mockResolvedValue(["APP", "SALES"]);
+    storeMocks.readVisibleSchemaSelection.mockResolvedValue({ visibleNames: ["APP", "SALES"] });
     const { container } = await mountDialog({ ...config("target", "dameng"), database: undefined, default_schema: undefined });
-    expect(api.listSchemas).toHaveBeenCalledWith("target", "", true);
+    expect(storeMocks.readVisibleSchemaSelection).toHaveBeenCalledWith("target", "");
     expect(textInput(container, 0).value).toBe("");
     expect(startButton(container).disabled).toBe(true);
 

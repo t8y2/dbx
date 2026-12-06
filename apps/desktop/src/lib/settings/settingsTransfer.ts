@@ -227,6 +227,7 @@ const SETTINGS_TRANSFER_CATEGORY_KEYS: Record<SettingsTransferCategoryId, readon
     "sidebarColumnDoubleClickAction",
     "sidebarObjectDisplay",
     "sidebarSimpleHideIndexes",
+    "sidebarShowTreeTools",
     "routineSourceOpenMode",
     "sidebarTableSearchEnabled",
     "sidebarSearchOpenedDatabasesOnly",

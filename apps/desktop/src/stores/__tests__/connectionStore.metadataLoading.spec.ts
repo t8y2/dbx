@@ -182,6 +182,193 @@ describe("connectionStore metadata loading", () => {
     setActivePinia(createPinia());
   });
 
+  async function sharedSchemaFixture(listSchemaInfos: ReturnType<typeof vi.fn>, executeQuery = vi.fn().mockResolvedValue({ columns: ["DEFAULT_SCHEMA"], rows: [["public"]] })) {
+    const listSchemas = vi.fn().mockResolvedValue(["public", "pg_catalog"]);
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      listSchemaInfos,
+      listSchemas,
+      executeQuery,
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      listInstalledAgents: vi.fn().mockResolvedValue([]),
+      loadSchemaCache: vi.fn().mockResolvedValue(null),
+      saveSchemaCache: vi.fn().mockResolvedValue(undefined),
+      saveConnections: vi.fn().mockResolvedValue(undefined),
+      saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+      deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+    }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const connection = postgresConnection();
+    const node: TreeNode = { id: `${connection.id}:app`, type: "database", label: "app", connectionId: connection.id, database: "app", children: [] };
+    store.connections = [connection];
+    store.connectedIds.add(connection.id);
+    store.treeNodes = [{ id: connection.id, type: "connection", label: connection.name, connectionId: connection.id, children: [node] }];
+    return { store, connection, node, listSchemas };
+  }
+
+  it.each(["navigation-first", "completion-first"])("shares full schema metadata between navigation and completion (%s)", async (order) => {
+    let resolve!: (rows: Array<{ name: string; comment: string }>) => void;
+    const listSchemaInfos = vi.fn().mockReturnValue(
+      new Promise<Array<{ name: string; comment: string }>>((done) => {
+        resolve = done;
+      }),
+    );
+    const { store, connection, node, listSchemas } = await sharedSchemaFixture(listSchemaInfos);
+    let navigation: Promise<void>, completion: Promise<string[]>;
+    if (order === "navigation-first") {
+      navigation = store.loadSchemas(connection.id, "app", { force: true, background: true, connectedOnly: true });
+      completion = store.listCompletionSchemas(connection.id, "app");
+    } else {
+      completion = store.listCompletionSchemas(connection.id, "app");
+      navigation = store.loadSchemas(connection.id, "app", { force: true, background: true, connectedOnly: true });
+    }
+    await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledOnce());
+    resolve([
+      { name: "public", comment: "Application schema" },
+      { name: "pg_catalog", comment: "System schema" },
+    ]);
+    await navigation;
+    expect(await completion).toEqual(["public", "pg_catalog"]);
+    expect(listSchemas).not.toHaveBeenCalled();
+    expect(node.children?.filter((child) => child.type === "schema").map((child) => child.label)).toEqual(["public"]);
+    expect(node.children?.find((child) => child.type === "schema")?.comment).toBe("Application schema");
+    expect(await store.listCompletionSchemas(connection.id, "app")).toEqual(["public", "pg_catalog"]);
+    expect(listSchemaInfos).toHaveBeenCalledOnce();
+  });
+
+  it("reads selected system schemas despite the retired toggle and keeps completion unfiltered", async () => {
+    const listSchemaInfos = vi.fn(async (_id: string, _database: string, override?: boolean) => [{ name: "public", comment: null }, ...(override ? [{ name: "pg_catalog", comment: null }] : [])]);
+    const { store, connection, node } = await sharedSchemaFixture(listSchemaInfos);
+    store.connections = [{ ...connection, show_system_schemas: false, visible_schemas: { app: ["pg_catalog"] } }];
+    await store.loadSchemas(connection.id, "app", { force: true, background: true, connectedOnly: true });
+    expect(node.children?.filter((child) => child.type === "schema").map((child) => child.label)).toEqual(["pg_catalog"]);
+    expect(listSchemaInfos).toHaveBeenCalledWith(connection.id, "app", true);
+    expect(await store.listCompletionSchemas(connection.id, "app")).toEqual(["public", "pg_catalog"]);
+    expect(store.lookupLocalCompletionSchemas(connection.id, "app")).toEqual(["public", "pg_catalog"]);
+  });
+
+  it.each([false, true])("keeps system-schema picker drafts separate from saved configuration (%s)", async (saved) => {
+    const rows = (system: boolean) => [{ name: "public", comment: null }, ...(system ? [{ name: "pg_catalog", comment: null }] : [])];
+    const listSchemaInfos = vi.fn(async (_id: string, _database: string, override?: boolean) => rows(override ?? saved));
+    const { store, connection } = await sharedSchemaFixture(listSchemaInfos);
+    store.connections = [{ ...connection, show_system_schemas: saved }];
+    expect(await store.listCompletionSchemas(connection.id, "app")).toEqual(rows(true).map((row) => row.name));
+    expect(await store.listNavigationSchemaChoices(connection.id, "app", !saved)).toEqual(rows(!saved).map((row) => row.name));
+    expect(listSchemaInfos).toHaveBeenLastCalledWith(connection.id, "app", !saved);
+    expect(store.getConfig(connection.id)?.show_system_schemas).toBe(saved);
+    expect(store.lookupLocalCompletionSchemas(connection.id, "app")).toEqual(rows(true).map((row) => row.name));
+    expect(await store.listCompletionSchemas(connection.id, "app")).toEqual(rows(true).map((row) => row.name));
+    expect(listSchemaInfos).toHaveBeenCalledTimes(saved ? 2 : 1);
+  });
+
+  it("keeps MySQL triggers visible if its event directory is inaccessible", async () => {
+    const listObjects = vi.fn(async (_connectionId: string, _database: string, _schema: string, types: string[]) => {
+      if (types.includes("EVENT")) throw new Error("ERROR 1142: Events cannot be read");
+      return [{ name: "trg_update", object_type: "TRIGGER", schema: "app" }];
+    });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      listObjects,
+      deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+    }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = { ...mysqlConnection(), database: "app" };
+    const context = { connectionId: config.id, database: "app" };
+    const triggers: TreeNode = { ...context, type: "group-triggers", label: "Triggers", id: "triggers" };
+    const events: TreeNode = { ...context, type: "group-events", label: "Events", id: "events" };
+    store.connections = [config];
+    store.connectedIds.add(config.id);
+    store.treeNodes = [{ id: config.id, type: "connection", label: "MySQL", connectionId: config.id, children: [{ ...context, id: "db", type: "database", label: "app", children: [triggers, events] }] }];
+    await expect(store.loadRelationalNavigationGroup({ ...triggers, relationalNavigationSources: [triggers.id, events.id] }, true)).rejects.toThrow("Events cannot be read");
+    expect(triggers.children?.map((node) => node.label)).toEqual(["trg_update"]);
+    expect(events.oracleNavigationStatus?.kind).toBe("denied");
+    expect(listObjects.mock.calls.map((call) => call[3])).toEqual(expect.arrayContaining([["EVENT"], ["TRIGGER"]]));
+  });
+
+  it("shares the Oracle maintained-schema filter between picker drafts and the tree", async () => {
+    const listSchemaInfos = vi.fn().mockResolvedValue([
+      { name: "APP", comment: null },
+      { name: "SYSRAC", comment: null },
+    ]);
+    const executeQuery = vi.fn().mockResolvedValue({ columns: ["USERNAME"], rows: [["SYSRAC"]] });
+    const { store, connection } = await sharedSchemaFixture(listSchemaInfos, executeQuery);
+    store.connections = [{ ...connection, db_type: "oracle", username: "APP", default_schema: "APP", show_system_schemas: true }];
+    expect(await store.listNavigationSchemaChoices(connection.id, "app", false)).toEqual(["APP"]);
+    expect(store.getConfig(connection.id)?.show_system_schemas).toBe(true);
+    store.connections = [{ ...store.getConfig(connection.id)!, show_system_schemas: false }];
+    await store.loadDatabases(connection.id, { force: true, background: true, connectedOnly: true });
+    expect(store.treeNodes[0]!.children!.filter((node) => node.type === "schema").map((node) => node.schema)).toEqual(["APP"]);
+    expect(executeQuery).toHaveBeenCalledOnce();
+  });
+
+  it.each(["configuration", "invalidation", "system-schema setting"])("does not republish superseded shared schemas after %s", async (mode) => {
+    let resolveOld!: (rows: Array<{ name: string; comment: null }>) => void;
+    const listSchemaInfos = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolveOld = done;
+          }),
+      )
+      .mockResolvedValue([{ name: "latest", comment: null }]);
+    const { store, connection } = await sharedSchemaFixture(listSchemaInfos);
+    const old = store.listCompletionSchemas(connection.id, "app");
+    await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledOnce());
+    if (mode === "configuration") store.connections = [{ ...connection, host: "new-host" }];
+    else if (mode === "system-schema setting") store.connections = [{ ...connection, show_system_schemas: true }];
+    else store.invalidateCompletionCache(connection.id, "app");
+    expect(await store.listCompletionSchemas(connection.id, "app")).toEqual(["latest"]);
+    resolveOld([{ name: "stale", comment: null }]);
+    expect(await old).toEqual([]);
+    expect(store.lookupLocalCompletionSchemas(connection.id, "app")).toEqual(["latest"]);
+    expect(await store.listCompletionSchemas(connection.id, "app")).toEqual(["latest"]);
+    expect(listSchemaInfos).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["oracle", "sqlserver"] as const)("shares %s root/schema discovery with completion", async (db_type) => {
+    let finish!: (rows: Array<{ name: string; comment: null }>) => void;
+    const listSchemaInfos = vi.fn().mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { store, connection, listSchemas } = await sharedSchemaFixture(listSchemaInfos);
+    store.connections = [{ ...connection, db_type, default_schema: "APP", show_system_schemas: true }];
+    const completion = store.listCompletionSchemas(connection.id, "app");
+    const navigation = db_type === "oracle" ? store.loadDatabases(connection.id, { force: true, background: true, connectedOnly: true }) : store.loadSqlServerDatabaseObjects(connection.id, "app", { force: true, background: true, connectedOnly: true });
+    await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledOnce());
+    finish([{ name: "APP", comment: null }]);
+    await navigation;
+    expect(await completion).toEqual(["APP"]);
+    expect(listSchemaInfos).toHaveBeenCalledOnce();
+    expect(listSchemas).not.toHaveBeenCalled();
+  });
+
+  it("joins concurrent Oracle default-schema initialization within the same scope", async () => {
+    let finish!: (result: { columns: string[]; rows: string[][] }) => void;
+    const executeQuery = vi.fn((_id: string, _database: string, sql: string) =>
+      sql.includes("ORACLE_MAINTAINED")
+        ? Promise.resolve({ columns: ["USERNAME"], rows: [] })
+        : new Promise((resolve) => {
+            finish = resolve;
+          }),
+    );
+    const listSchemaInfos = vi.fn().mockResolvedValue([{ name: "APP", comment: null }]);
+    const { store, connection } = await sharedSchemaFixture(listSchemaInfos, executeQuery);
+    store.connections = [{ ...connection, db_type: "oracle", show_system_schemas: true }];
+    const first = store.loadDatabases(connection.id, { force: true, background: true, connectedOnly: true });
+    await vi.waitFor(() => expect(executeQuery.mock.calls.filter(([, , sql]) => !sql.includes("ORACLE_MAINTAINED"))).toHaveLength(1));
+    const second = store.loadDatabases(connection.id, { force: true, background: true, connectedOnly: true });
+    await vi.waitFor(() => expect(listSchemaInfos).toHaveBeenCalledOnce());
+    finish({ columns: ["DEFAULT_SCHEMA"], rows: [["APP"]] });
+    await Promise.all([first, second]);
+    expect(executeQuery.mock.calls.filter(([, , sql]) => !sql.includes("ORACLE_MAINTAINED"))).toHaveLength(1);
+  });
+
   it.each([
     ["oracle", "group-triggers"],
     ["oceanbase-oracle", "group-triggers"],
@@ -690,7 +877,7 @@ describe("connectionStore metadata loading", () => {
 
     await store.loadTreeNodeChildren(databaseNode, { force: true });
 
-    expect(listSchemaInfos).toHaveBeenCalledWith(connection.id, "testdb");
+    expect(listSchemaInfos).toHaveBeenCalledWith(connection.id, "testdb", true);
     expect(listTables).not.toHaveBeenCalled();
     expect(databaseNode.children?.map((node) => [node.type, node.label, node.schema])).toEqual([
       ["schema", "app", "app"],
@@ -740,7 +927,7 @@ describe("connectionStore metadata loading", () => {
 
     await store.loadTreeNodeChildren(databaseNode, { force: true });
 
-    expect(listSchemaInfos).toHaveBeenCalledWith(connection.id, "vpnccw");
+    expect(listSchemaInfos).toHaveBeenCalledWith(connection.id, "vpnccw", true);
     expect(listTables).not.toHaveBeenCalled();
     const schemaNode = databaseNode.children!.find((node) => node.type === "schema")!;
     expect([schemaNode.label, schemaNode.schema]).toEqual(["APP", "APP"]);
@@ -931,6 +1118,7 @@ describe("connectionStore metadata loading", () => {
       listDatabases,
       listObjects: vi.fn().mockResolvedValue([]),
       listSchemas,
+      listSchemaInfos: vi.fn(async () => (await listSchemas()).map((name: string) => ({ name, comment: null }))),
       listTables,
       loadSchemaCache: vi.fn().mockResolvedValue(null),
       saveSchemaCache: vi.fn().mockResolvedValue(undefined),
@@ -951,7 +1139,7 @@ describe("connectionStore metadata loading", () => {
     await store.loadDatabases(connection.id, { force: true });
 
     expect(listDatabases).not.toHaveBeenCalled();
-    expect(listSchemas).toHaveBeenCalledWith(connection.id, "");
+    expect(listSchemas).toHaveBeenCalledOnce();
     expect(connectionNode.children?.map((node) => [node.type, node.label, node.database, node.schema])).toEqual([
       ["schema", "DBX_TEST", "DBX_TEST", "DBX_TEST"],
       ["oracle-db-links", "tree.databaseLinks", "", undefined],
@@ -977,7 +1165,7 @@ describe("connectionStore metadata loading", () => {
     await store.loadTreeNodeChildren(schemaNode!, { force: true });
 
     expect(listTables.mock.calls[0]?.slice(0, 3)).toEqual([connection.id, "DBX_TEST", "DBX_TEST"]);
-    expect(schemaNode?.children?.map((node) => [node.type, node.label, node.schema])).toEqual([["table", "sheet", "DBX_TEST"]]);
+    expect(schemaNode?.children?.filter((node) => node.type === "table").map((node) => [node.type, node.label, node.schema])).toEqual([["table", "sheet", "DBX_TEST"]]);
 
     store.toggleTreeNodePin(linkRoot);
     expect(store.isTreeNodePinned(linkRoot)).toBe(true);
@@ -1001,7 +1189,9 @@ describe("connectionStore metadata loading", () => {
       listDatabases,
       listObjects: vi.fn().mockResolvedValue([]),
       listSchemas,
+      listSchemaInfos: vi.fn(async () => (await listSchemas()).map((name: string) => ({ name, comment: null }))),
       listTables: vi.fn().mockResolvedValue([]),
+      executeQuery: vi.fn().mockResolvedValue({ columns: ["USERNAME"], rows: [] }),
       loadSchemaCache: vi.fn().mockResolvedValue(null),
       saveSchemaCache: vi.fn().mockResolvedValue(undefined),
       saveConnections: vi.fn().mockResolvedValue(undefined),
@@ -1060,7 +1250,7 @@ describe("connectionStore metadata loading", () => {
 
     await store.loadTreeNodeChildren(databaseNode, { force: true });
 
-    expect(listSchemaInfos).toHaveBeenCalledWith(connection.id, "testdb");
+    expect(listSchemaInfos).toHaveBeenCalledWith(connection.id, "testdb", true);
     const parent = mode === "simple" ? databaseNode : databaseNode.children!.find((child) => child.type === "group-tables")!;
     if (mode === "grouped") await store.loadTreeNodeChildren(parent);
     expect(listTables).toHaveBeenCalled();
@@ -1125,7 +1315,7 @@ describe("connectionStore metadata loading", () => {
 
     await store.loadTreeNodeChildren(databaseNode, { force: true });
 
-    expect(listSchemaInfos).toHaveBeenCalledWith(connection.id, "dbx_test");
+    expect(listSchemaInfos).toHaveBeenCalledWith(connection.id, "dbx_test", true);
     expect(listTables).toHaveBeenCalled();
     expect(databaseNode.children?.map((node) => [node.type, node.label, node.schema])).toEqual([
       ["table", "connection_smoke", undefined],
@@ -1136,7 +1326,13 @@ describe("connectionStore metadata loading", () => {
   it("renders simple-mode table children without waiting for supplemental objects", async () => {
     const tables: TableInfo[] = [{ name: "users", table_type: "BASE TABLE", comment: null }];
     const listTables = vi.fn().mockResolvedValue(tables);
-    const listObjects = vi.fn(() => new Promise(() => undefined));
+    const finishObjects: Array<(objects: ObjectInfo[]) => void> = [];
+    const listObjects = vi.fn(
+      () =>
+        new Promise<ObjectInfo[]>((resolve) => {
+          finishObjects.push(resolve);
+        }),
+    );
 
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
     vi.doMock("@/lib/backend/api", () => ({
@@ -1190,14 +1386,116 @@ describe("connectionStore metadata loading", () => {
       },
     ];
 
-    const result = await Promise.race([store.loadTables(connection.id, "app", "public").then(() => "done"), new Promise((resolve) => setTimeout(() => resolve("timeout"), 50))]);
-
-    expect(result).toBe("done");
-    // PostgreSQL sidebar pages count top-level relations and append each page's
-    // partitions, so the simple-mode loader opts into root paging.
-    expect(listTables).toHaveBeenCalledWith(connection.id, "app", "public", undefined, 1001, 0, undefined, undefined, undefined, undefined, true);
+    const loading = store.loadTables(connection.id, "app", "public");
+    await vi.waitFor(() => expect(tableTreeLabels(store.projectRelationalNavigationTree(store.treeNodes))).toEqual(["users"]));
+    expect(schemaNode.isLoading).toBe(true);
+    expect(listTables).toHaveBeenCalledWith(connection.id, "app", "public", undefined, 1000, 0, expect.arrayContaining(["TABLE", "VIEW", "MATERIALIZED_VIEW"]));
     expect(listObjects).toHaveBeenCalled();
-    expect(schemaNode.children?.map((node) => node.label)).toEqual(["users"]);
+    listObjects.mockResolvedValue([]);
+    for (const finish of finishObjects) finish([]);
+    await loading;
+    expect(schemaNode.isLoading).toBe(false);
+    const projectedDatabase = store.projectRelationalNavigationTree(store.treeNodes)[0]!.children!.find((node) => node.type === "database")!;
+    expect(projectedDatabase.children?.filter((node) => node.type === "table").map((node) => node.label)).toEqual(["users"]);
+  });
+
+  it("projects large table and procedure directories by page while making the full active schema available to search and completion", async () => {
+    const tables: TableInfo[] = Array.from({ length: 1003 }, (_, index) => ({ name: `table_${String(index).padStart(4, "0")}`, table_type: "TABLE", comment: null }));
+    const procedures: ObjectInfo[] = Array.from({ length: 1002 }, (_, index) => ({ name: `procedure_${String(index).padStart(4, "0")}`, object_type: "PROCEDURE", schema: "public" }));
+    let finishFirstPage!: () => void;
+    const firstPage = new Promise<void>((resolve) => {
+      finishFirstPage = resolve;
+    });
+    const listTables = vi.fn(async (_id, _database, schema, _filter, limit, offset = 0) => {
+      if (offset === 0 && schema === "public") await firstPage;
+      return schema === "public" ? tables.slice(offset, offset + limit) : [];
+    });
+    const listObjects = vi.fn(async (_id, _database, schema, types: string[], _filter, limit, offset = 0) => (schema === "public" && types.includes("PROCEDURE") ? procedures.slice(offset, offset + limit) : []));
+    const completionAssistantSearch = vi.fn().mockRejectedValue(new Error("completion must use the completed directory"));
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
+    vi.doMock("@/lib/backend/api", () => ({
+      checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
+      deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
+      listObjects,
+      listTables,
+      listSchemaInfos: vi.fn().mockResolvedValue([
+        { name: "public", can_create: true },
+        { name: "other", can_create: true },
+      ]),
+      completionAssistantSearch,
+      loadSchemaCache: vi.fn().mockResolvedValue(null),
+      saveSchemaCache: vi.fn().mockResolvedValue(undefined),
+      saveConnections: vi.fn().mockResolvedValue(undefined),
+      saveSidebarLayout: vi.fn().mockResolvedValue(undefined),
+    }));
+
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const { useSettingsStore } = await import("@/stores/settingsStore");
+    const store = useConnectionStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.sidebarObjectDisplay = "grouped";
+    settings.desktopSettings.sidebar_table_page_size = 200;
+    const connection = postgresConnection();
+    const schema = (name: string): TreeNode => ({ id: `${connection.id}:app:${name}`, label: name, type: "schema", connectionId: connection.id, database: "app", schema: name, isExpanded: false, children: [] });
+    store.connections = [connection];
+    store.connectedIds.add(connection.id);
+    store.treeNodes = [
+      {
+        id: connection.id,
+        label: connection.name,
+        type: "connection",
+        connectionId: connection.id,
+        isExpanded: true,
+        children: [{ id: `${connection.id}:app`, label: "app", type: "database", connectionId: connection.id, database: "app", isExpanded: true, children: [schema("public"), schema("other")] }],
+      },
+    ];
+
+    const loading = store.loadTables(connection.id, "app", "public");
+    await vi.waitFor(() => expect(listTables).toHaveBeenCalledOnce());
+    const onRemote = vi.fn();
+    const completion = store.listCompletionTables(connection.id, "app", "table_1002", 20, "public", false, "public", undefined, { onRemote });
+    await vi.waitFor(() => expect(onRemote).toHaveBeenCalled());
+    expect(completionAssistantSearch).not.toHaveBeenCalled();
+    finishFirstPage();
+    await loading;
+    await expect(completion).resolves.toEqual([expect.objectContaining({ name: "table_1002", schema: "public" })]);
+    await vi.waitFor(() => {
+      expect(store.lookupCompleteCompletionTables(connection.id, "app", "table_1002", 20, "public")?.[0]?.name).toBe("table_1002");
+      expect(store.lookupLocalCompletionObjects(connection.id, "app", "procedure_1001", 20, "public")?.[0]?.name).toBe("procedure_1001");
+    });
+    const root = store.treeNodes[0].children![0].children!.find((node) => node.schema === "public")!;
+    const tableGroup = root.children!.find((node) => node.type === "group-tables")!;
+    const procedureGroup = root.children!.find((node) => node.type === "group-procedures")!;
+    expect(tableGroup.objectCount).toBe(tables.length);
+    expect(procedureGroup.objectCount).toBe(procedures.length);
+    expect(tableGroup.children?.filter((node) => node.type === "table")).toHaveLength(200);
+    expect(procedureGroup.children?.filter((node) => node.type === "procedure")).toHaveLength(200);
+    expect(tableGroup.children?.some((node) => node.loadMore?.pagedList)).toBe(true);
+    expect(procedureGroup.children?.some((node) => node.loadMore?.pagedList)).toBe(true);
+    expect(await store.listCompletionTables(connection.id, "app", "table_1002", 20, "public")).toEqual([expect.objectContaining({ name: "table_1002", schema: "public" })]);
+    expect(store.lookupCompleteCompletionTables(connection.id, "app", "table_1002", 20, "other")).toBeUndefined();
+    expect(completionAssistantSearch).not.toHaveBeenCalled();
+    expect(listTables.mock.calls.filter((call) => call[2] === "public").map((call) => [call[4], call[5]])).toEqual([
+      [1000, 0],
+      [1000, 1000],
+    ]);
+    expect(listObjects.mock.calls.some((call) => call[2] === "public" && call[3].includes("PROCEDURE") && call[5] === 1000 && call[6] === 1000)).toBe(true);
+    const objectReads = listObjects.mock.calls.length;
+    const objectMatches = await store.searchSidebarObjects(procedureGroup, "procedure_", new AbortController().signal);
+    expect(objectMatches).toHaveLength(procedures.length);
+    expect(objectMatches.at(-1)?.label).toBe("procedure_1001");
+    expect(listObjects).toHaveBeenCalledTimes(objectReads);
+    const tableReads = listTables.mock.calls.length;
+    const tableIndex = await store.ensureSidebarTableSearchIndex(tableGroup.id, "table_");
+    expect(tableIndex).toHaveLength(tables.length);
+    expect(tableIndex?.at(-1)?.name).toBe("table_1002");
+    expect(listTables).toHaveBeenCalledTimes(tableReads);
+    await store.revealSidebarPagedSearchMatches("procedure_1001", { matchMode: "exact" });
+    expect(procedureGroup.children?.some((node) => node.label === "procedure_1001")).toBe(true);
+    await store.revealSidebarPagedSearchMatches("", { matchMode: "exact" });
+    expect(procedureGroup.children?.some((node) => node.label === "procedure_1001")).toBe(false);
+    store.invalidateMetadataCache(connection.id, "app", "other");
+    expect(store.lookupCompleteCompletionTables(connection.id, "app", "table_1002", 20, "public")?.[0]?.name).toBe("table_1002");
   });
 
   it("keeps concurrent table-tree and local-index refreshes in separate cache entries", async () => {
@@ -1920,7 +2218,7 @@ describe("connectionStore metadata loading", () => {
     expect(reconnectedDatabaseNode.children?.map((child) => child.label)).toEqual(["fresh"]);
   });
 
-  it.each(["opengauss", "kingbase"] as const)("reloads %s sidebar schemas when system visibility changes", async (dbType) => {
+  it.each(["opengauss", "kingbase"] as const)("reloads %s sidebar schemas when per-item system visibility changes", async (dbType) => {
     const listSchemaInfos = vi.fn().mockResolvedValue([
       { name: "information_schema", comment: null },
       { name: "pg_catalog", comment: null },
@@ -1970,12 +2268,13 @@ describe("connectionStore metadata loading", () => {
     await store.loadSchemas(connection.id, "app");
     expect(databaseNode.children?.filter((node) => node.type === "schema").map((node) => node.label)).toEqual(["public"]);
 
-    store.connections[0]!.show_system_schemas = true;
+    store.connections[0]!.schema_visibility!.databases.app = { information_schema: true, pg_catalog: true };
     databaseNode.children = [];
     databaseNode.isExpanded = false;
     await store.loadSchemas(connection.id, "app");
 
-    expect(loadSchemaCache.mock.calls.map(([key]) => key)).toEqual([`${connection.id}:app:schemas-v3:hide-system`, `${connection.id}:app:schemas-v3:show-system`]);
+    expect(loadSchemaCache).toHaveBeenCalledOnce();
+    expect(loadSchemaCache.mock.calls[0][0]).toContain("schemas-v3-visibility-v1");
     expect(databaseNode.children?.filter((node) => node.type === "schema").map((node) => node.label)).toEqual(["information_schema", "pg_catalog", "public"]);
   });
 
@@ -2414,6 +2713,9 @@ describe("connectionStore metadata loading", () => {
       checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
       deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
       listDatabases,
+      listTables: vi.fn().mockResolvedValue([]),
+      listObjects: vi.fn().mockResolvedValue([]),
+      listInstalledAgents: vi.fn().mockResolvedValue([]),
       loadSchemaCache: vi.fn().mockResolvedValue(null),
       saveSchemaCache: vi.fn().mockResolvedValue(undefined),
       saveConnections: vi.fn().mockResolvedValue(undefined),
@@ -2455,11 +2757,12 @@ describe("connectionStore metadata loading", () => {
 
     await store.loadDatabases(connection.id, { force: true });
     expect(listDatabases).toHaveBeenCalledTimes(1);
-    expect(connectionNode.children![0].children?.map((node) => node.type)).toEqual(["saved-sql-root"]);
+    expect(connectionNode.children?.some((node) => node.type === "connection-extensions")).toBe(false);
+    expect(connectionNode.children!.find((node) => node.id === test1Id)?.children?.map((node) => node.type)).toEqual(["saved-sql-root"]);
     expect(store.isTreeNodeChildrenLoaded(test1Id)).toBe(false);
 
     await store.loadTables(connection.id, "test1");
-    expect(connectionNode.children![0].children?.length).toBeGreaterThan(0);
+    expect(connectionNode.children!.find((node) => node.id === test1Id)?.children?.some((node) => node.type !== "saved-sql-root")).toBe(true);
     expect(store.isTreeNodeChildrenLoaded(test1Id)).toBe(true);
   });
 
@@ -2593,7 +2896,7 @@ describe("connectionStore metadata loading", () => {
 
     await store.loadTables(connection.id, "test1");
     expect(listTables).toHaveBeenCalledTimes(1);
-    expect(connectionNode.children![0].children?.some((child) => child.label === "users")).toBe(true);
+    expect(tableTreeLabels(store.projectRelationalNavigationTree(store.treeNodes))).toEqual(["users"]);
   });
 
   it("does not refetch a legitimately empty simple-mode database on re-expand", async () => {
@@ -2661,6 +2964,8 @@ describe("connectionStore metadata loading", () => {
       checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
       deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
       listTables,
+      listObjects: vi.fn().mockResolvedValue([]),
+      listInstalledAgents: vi.fn().mockResolvedValue([]),
       loadSchemaCache: vi.fn().mockResolvedValue(null),
       saveSchemaCache: vi.fn().mockResolvedValue(undefined),
       saveConnections: vi.fn().mockResolvedValue(undefined),
@@ -2709,13 +3014,23 @@ describe("connectionStore metadata loading", () => {
 
     dbNode.children = [];
     listTables.mockClear();
-    await store.loadTables(connection.id, "test1");
+    let finishTables!: (rows: TableInfo[]) => void;
+    listTables.mockImplementationOnce(
+      () =>
+        new Promise<TableInfo[]>((resolve) => {
+          finishTables = resolve;
+        }),
+    );
+    const reloading = store.loadTables(connection.id, "test1");
+    await vi.waitFor(() => expect(finishTables).toBeDefined());
 
     expect(store.isTreeNodeChildrenLoaded(groupId)).toBe(false);
     expect(store.canUseLoadedTreeNodeToggle({ ...tablesGroup!, id: groupId, children: [] } as TreeNode)).toBe(false);
 
     const refreshedTablesGroup = dbNode.children?.find((child) => child.type === "group-tables");
     expect(refreshedTablesGroup).toBeDefined();
+    finishTables(tables);
+    await reloading;
     await store.loadObjectGroupChildren(refreshedTablesGroup!);
     expect(listTables).toHaveBeenCalledTimes(1);
     expect(refreshedTablesGroup?.children?.length).toBeGreaterThan(0);
@@ -2785,8 +3100,8 @@ describe("connectionStore metadata loading", () => {
     resolveTables(tables);
     await loadPromise;
 
-    expect(staleDbNode.children?.length ?? 0).toBe(0);
-    expect(replacementDb.children?.length ?? 0).toBeGreaterThan(0);
+    expect(connectionNode.children).toEqual([replacementDb]);
+    expect(tableTreeLabels(replacementDb.children)).toEqual(["users"]);
     expect(store.isTreeNodeChildrenLoaded(test1Id)).toBe(true);
   });
 
@@ -2883,6 +3198,7 @@ describe("connectionStore metadata loading", () => {
       listDatabases,
       listInstalledAgents: vi.fn().mockResolvedValue([]),
       listTables,
+      listObjects: vi.fn().mockResolvedValue([]),
       loadSchemaCache: vi.fn().mockResolvedValue(null),
       saveSchemaCache: vi.fn().mockResolvedValue(undefined),
       saveConnections: vi.fn().mockResolvedValue(undefined),
@@ -2940,6 +3256,8 @@ describe("connectionStore metadata loading", () => {
       deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
       listDatabases,
       listTables,
+      listObjects: vi.fn().mockResolvedValue([]),
+      listInstalledAgents: vi.fn().mockResolvedValue([]),
       loadSchemaCache: vi.fn().mockResolvedValue(null),
       saveSchemaCache: vi.fn().mockResolvedValue(undefined),
       saveConnections: vi.fn().mockResolvedValue(undefined),
@@ -2976,7 +3294,7 @@ describe("connectionStore metadata loading", () => {
     expect(store.isTreeNodeChildrenLoaded(test1Id)).toBe(true);
   });
 
-  it("adds the Xugu user-permissions utility only to Xugu connection roots", async () => {
+  it("keeps management shortcuts out of Xugu and MySQL object trees", async () => {
     const listDatabases = vi.fn().mockResolvedValue([{ name: "testdb", comment: null }]);
 
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
@@ -3010,9 +3328,13 @@ describe("connectionStore metadata loading", () => {
 
     const xuguRoot = store.treeNodes.find((node) => node.connectionId === xugu.id)!;
     const mysqlRoot = store.treeNodes.find((node) => node.connectionId === mysql.id)!;
-    expect(xuguRoot.children?.filter((node) => node.type === "xugu-user-admin")).toHaveLength(1);
-    expect(mysqlRoot.children?.some((node) => node.type === "xugu-user-admin")).toBe(false);
-    expect(mysqlRoot.children?.some((node) => node.type === "user-admin")).toBe(true);
+    const xuguExtensions = xuguRoot.children?.find((node) => node.type === "connection-extensions");
+    const { sidebarUserAdminVisibility } = await import("@/lib/sidebar/sidebarUserAdminVisibility");
+    const mysqlExtensions = mysqlRoot.children?.find((node) => node.type === "connection-extensions");
+    expect(xuguExtensions).toBeUndefined();
+    expect(mysqlExtensions).toBeUndefined();
+    expect(sidebarUserAdminVisibility([xuguRoot]).nodes[0].children?.some((node) => node.type === "xugu-user-admin")).toBe(false);
+    expect(sidebarUserAdminVisibility([mysqlRoot]).nodes[0].children?.some((node) => node.type === "user-admin")).toBe(false);
   }, 15000);
 
   it("clears connection loading after disconnect even when metadata apply is skipped", async () => {
@@ -3151,13 +3473,15 @@ describe("connectionStore metadata loading", () => {
     resolveOldTables([{ name: "stale_users", table_type: "TABLE", comment: null }]);
     await staleLoad;
 
-    expect(reconnectedDb.children?.some((child) => child.label === "stale_users")).toBe(false);
+    expect(tableTreeLabels(reconnectedDb.children)).not.toContain("stale_users");
     expect(reconnectedDb.isLoading).toBe(true);
-    expect(store.isTreeNodeChildrenLoaded(test1Id)).toBe(false);
+    const pendingTables = reconnectedDb.children!.find((node) => node.type === "group-tables")!;
+    expect(pendingTables).toBeDefined();
+    expect(store.isTreeNodeChildrenLoaded(pendingTables.id)).toBe(false);
 
     resolveNewTables([{ name: "fresh_users", table_type: "TABLE", comment: null }]);
     await freshLoad;
-    expect(reconnectedDb.children?.some((child) => child.label === "fresh_users")).toBe(true);
+    expect(tableTreeLabels(reconnectedDb.children)).toEqual(["fresh_users"]);
     expect(reconnectedDb.isLoading).toBe(false);
   });
 
@@ -3225,7 +3549,7 @@ describe("connectionStore metadata loading", () => {
     resolveTables([{ name: "users", table_type: "TABLE", comment: null }]);
     await loadPromise;
 
-    expect(dbNode.children?.some((child) => child.label === "users")).toBe(true);
+    expect(tableTreeLabels(dbNode.children)).toEqual(["users"]);
     expect(dbNode.isLoading).toBe(false);
   });
 
@@ -3374,9 +3698,11 @@ describe("connectionStore metadata loading", () => {
     resolveTables([{ name: "stale_users", table_type: "TABLE", comment: null }]);
     await staleLoad;
 
-    expect(dbNode.children?.some((child) => child.label === "stale_users")).toBe(false);
+    expect(tableTreeLabels(dbNode.children)).not.toContain("stale_users");
     expect(dbNode.isLoading).toBe(false);
-    expect(store.isTreeNodeChildrenLoaded(test1Id)).toBe(false);
+    const discardedTables = dbNode.children!.find((node) => node.type === "group-tables")!;
+    expect(discardedTables).toBeDefined();
+    expect(store.isTreeNodeChildrenLoaded(discardedTables.id)).toBe(false);
   });
 
   it("does not re-expand a node collapsed while its load is still in flight", async () => {
@@ -3437,7 +3763,7 @@ describe("connectionStore metadata loading", () => {
     const loadPromise = store.loadTables(connection.id, "test1");
     await vi.waitFor(() => expect(listTables).toHaveBeenCalledTimes(1));
     expect(dbNode.isLoading).toBe(true);
-    expect(dbNode.isExpanded).toBe(false);
+    expect(dbNode.isExpanded).toBe(true);
 
     // Simulate the user collapsing the node while the metadata load is still in flight.
     dbNode.isExpanded = false;
@@ -4844,6 +5170,7 @@ describe("connectionStore metadata loading", () => {
       checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
       deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
       listSchemas,
+      listSchemaInfos: async () => (await listSchemas()).map((name) => ({ name, comment: null })),
       loadSchemaCache: vi.fn().mockResolvedValue(null),
       saveSchemaCache: vi.fn().mockResolvedValue(undefined),
       saveConnections: vi.fn().mockResolvedValue(undefined),
@@ -5282,10 +5609,10 @@ describe("connectionStore metadata loading", () => {
     expect(defaultDatabase().isExpanded).toBe(true);
     expect(schemaLabels()).toEqual(["APP_USER", "APP_USER_ARCHIVE", "SYS"]);
 
-    await store.setVisibleSchemas(connection.id, "", ["APP_USER"]);
+    await store.setVisibleSchemas(connection.id, "", ["APP_USER"], { names: ["APP_USER", "APP_USER_ARCHIVE", "SYS"], systemNames: new Set() });
 
     // The saved filter must show without a manual refresh of the connection.
-    expect(store.getConfig(connection.id)?.visible_schemas).toEqual({ "": ["APP_USER"] });
+    expect(store.getConfig(connection.id)?.schema_visibility?.databases[""]).toEqual({ APP_USER_ARCHIVE: false, SYS: false });
     expect(schemaLabels()).toEqual(["APP_USER"]);
   });
 
@@ -5326,14 +5653,14 @@ describe("connectionStore metadata loading", () => {
   });
 
   it("drops the schema picker cache when SQL Server database objects force-reload", async () => {
-    const listSchemas = vi.fn().mockResolvedValue(["dbo", "guest"]);
+    const listSchemaInfos = vi.fn().mockResolvedValue([{ name: "dbo" }, { name: "guest" }]);
 
     vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
     vi.doMock("@/lib/backend/api", () => ({
       checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
       deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
       listInstalledAgents: vi.fn().mockResolvedValue([]),
-      listSchemas,
+      listSchemaInfos,
       loadSchemaCache: vi.fn().mockResolvedValue(null),
       saveSchemaCache: vi.fn().mockResolvedValue(undefined),
       saveConnections: vi.fn().mockResolvedValue(undefined),

@@ -1,6 +1,7 @@
 <script lang="ts">
 // Aliased because `<script setup>` imports the same binding and the two blocks
 // share one module scope.
+import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { reactive as createReactiveMap } from "vue";
 
 /**
@@ -59,6 +60,7 @@ import { computed, defineAsyncComponent, h, nextTick, onMounted, onUnmounted, re
 import { uuid } from "@/lib/common/utils";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
+import { appendConnectionErrorHints } from "@/lib/connection/connectionErrorHints";
 import { deferUntilPanelResizeEnd, isPanelResizing } from "@/lib/app/panelResizeState";
 import {
   ArrowDown,
@@ -2950,7 +2952,7 @@ async function changeConnection(connectionId: string) {
     }
   } catch (e: unknown) {
     const message = e instanceof Error ? e.message : String(e);
-    toast(t("connection.connectFailed", { message: translateBackendError(t, message) }), 5000);
+    toast(t("connection.connectFailed", { message: appendConnectionErrorHints(conn, translateBackendError(t, message), t) }), 5000);
   }
   await rebindConversation(conn, database, schema);
 }
@@ -3853,6 +3855,7 @@ async function openMessageMention(mention: AiMessageMention) {
     if (mention.kind === "sqlFile") {
       const file = await savedSqlStore.ensureFileContent(mention.id);
       if (file) {
+        await refreshSavedSqlEditorPositions();
         const tabId = queryStore.openSavedSql(file);
         connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
       }
@@ -4238,10 +4241,12 @@ function queueAttachmentFiles(files: File[], expectedEpoch = attachmentDraftEpoc
 }
 
 function onPromptPaste(event: ClipboardEvent) {
-  const images = Array.from(event.clipboardData?.files || []).filter(isImageAttachment);
-  if (!images.length || isGenerating.value) return;
+  // A file-manager paste carries the selected files (SQL scripts included);
+  // text-only pastes have no files and keep the editor's normal behavior.
+  const files = Array.from(event.clipboardData?.files || []);
+  if (!files.length || isGenerating.value) return;
   event.preventDefault();
-  void queueAttachmentFiles(images);
+  void queueAttachmentFiles(files);
 }
 
 function hasDraggedFiles(event: DragEvent): boolean {
@@ -8447,7 +8452,7 @@ async function openExternalUrl(url: string) {
             @keydown="onPromptKeydown"
             @paste="onPromptPaste"
           />
-          <input ref="csvFileInputRef" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,.csv,.md,.markdown,.txt,.text,.json,.yaml,.yml,.xml,.log,.tsv" class="hidden" @change="onCsvFileSelected" />
+          <input ref="csvFileInputRef" type="file" multiple accept="image/png,image/jpeg,image/gif,image/webp,.csv,.md,.markdown,.txt,.text,.json,.yaml,.yml,.xml,.log,.tsv,.sql" class="hidden" @change="onCsvFileSelected" />
           <!-- Gentle >60s hint (Issue #6743 feature 1): never asserts the request is
                stuck/hung, only that it is running long and may be waited on or stopped. -->
           <div v-if="statusLongRunningHintVisible" class="mb-1.5 flex items-center gap-1.5 rounded-[7px] border border-warning/30 bg-warning/10 px-[9px] py-[5px] text-[11px] text-warning">

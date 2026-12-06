@@ -177,6 +177,18 @@ pub(super) async fn execute_catalog_query(
     execute_catalog_query_in_session(dialect, pool, database, query, timeout, None).await
 }
 
+/// Fetch size for a native-job catalog query.
+///
+/// The agent sets the JDBC statement's max rows to `limit + 2` (the requested
+/// `limit + 1` plus its overflow probe). DM JDBC rejects a fetch size larger
+/// than that statement max with DMException 6036 ("无效的参数值", SQLSTATE
+/// HY024), which surfaced as `native_job_runtime_identity_failed` when the
+/// identity probe asked for one row with the default 1000-row fetch (#15044).
+/// A catalog query never needs more than its row limit plus the overflow probe.
+fn native_job_fetch_size(limit: usize) -> usize {
+    (limit + 1).min(1_000)
+}
+
 pub(super) async fn execute_catalog_query_in_session(
     dialect: NativeJobCatalogDialect,
     pool: &PoolKind,
@@ -196,7 +208,7 @@ pub(super) async fn execute_catalog_query_in_session(
                 None,
                 QueryExecutionOptions {
                     max_rows: Some(query.limit + 1),
-                    fetch_size: Some(1_000),
+                    fetch_size: Some(native_job_fetch_size(query.limit)),
                     ..Default::default()
                 },
             );
@@ -208,9 +220,15 @@ pub(super) async fn execute_catalog_query_in_session(
                 .await
                 .map_err(|error| NativeJobCatalogFailure::from_agent(dialect, error))
         }
+        PoolKind::Postgres(pool) if dialect == NativeJobCatalogDialect::Gaussdb => {
+            let result = crate::db::postgres::execute_query_with_max_rows(pool, &query.sql, Some(query.limit + 1))
+                .await
+                .map_err(|_| NativeJobCatalogFailure::Query(None))?;
+            serde_json::to_value(result).map_err(|_| NativeJobCatalogFailure::InvalidResponse)
+        }
         PoolKind::ExternalDriver { config, session, .. } => {
             let mut params = serde_json::json!({ "connection": config.as_ref(), "database": database, "sql": query.sql,
-                "maxRows": query.limit + 1, "fetchSize": 1000, "deferLobs": false, "nativeDiagnostics": true });
+                "maxRows": query.limit + 1, "fetchSize": native_job_fetch_size(query.limit), "deferLobs": false, "nativeDiagnostics": true });
             if let Some(physical) = physical {
                 physical.bind(&mut params);
             }
@@ -410,4 +428,20 @@ fn validate_catalog_identity(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::native_job_fetch_size;
+
+    #[test]
+    fn native_job_fetch_size_never_exceeds_the_statement_row_limit() {
+        // The agent sets the JDBC statement max to limit + 2; DM JDBC rejects
+        // fetchSize > statement max (DMException 6036, #15044).
+        assert_eq!(native_job_fetch_size(0), 1);
+        assert_eq!(native_job_fetch_size(1), 2);
+        assert_eq!(native_job_fetch_size(100), 101);
+        assert_eq!(native_job_fetch_size(1_000), 1_000);
+        assert_eq!(native_job_fetch_size(10_000), 1_000);
+    }
 }

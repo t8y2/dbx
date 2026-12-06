@@ -24,6 +24,8 @@ let groupTabDragSourceEl: HTMLElement | null = null;
 
 /** Horizontal distance (px) required before a press becomes a tab drag; absorbs click jitter. */
 const TAB_DRAG_HORIZONTAL_THRESHOLD = 24;
+/** Movement distance (px) required before a press on a group header becomes a group reorder drag. */
+const TAB_GROUP_DRAG_THRESHOLD = 6;
 </script>
 
 <script setup lang="ts">
@@ -385,7 +387,11 @@ function hasHorizontalRowOverflow(): boolean {
   return tabSectionHasOverflow("fixed") || tabSectionHasOverflow("regular");
 }
 
-function onHorizontalTabWheel(event: WheelEvent) {
+function onHorizontalTabWheel(event: WheelEvent, sectionKey: string, pinned: boolean) {
+  if (pinned && tabSectionHasOverflow(sectionKey)) {
+    fixedTabsScroll.onTabsWheel(event);
+    return;
+  }
   // A trackpad can emit vertical and horizontal deltas together. Only let a
   // clearly horizontal gesture reach the row's native horizontal scroller.
   if (Math.abs(event.deltaX) < Math.abs(event.deltaY)) {
@@ -557,62 +563,336 @@ function compareTabGroupKeys(left: string, right: string) {
   return compareSavedTabGroupOrder(left, right) || localized || (left < right ? -1 : 1);
 }
 
-const tabGroupReorderSource = ref<{ key: string; section: string; mode: TabGroupMode } | null>(null);
-const tabGroupReorderTarget = ref<{ key: string; section: string; before: boolean } | null>(null);
+const tabGroupDrag = reactive({
+  pending: false,
+  active: false,
+  key: null as string | null,
+  section: null as string | null,
+  mode: null as TabGroupMode | null,
+  pointerId: null as number | null,
+  startX: 0,
+  startY: 0,
+  targetKey: null as string | null,
+  targetSection: null as string | null,
+  before: false,
+});
+const suppressNextTabGroupClick = ref(false);
+let suppressNextTabGroupClickTimer: number | null = null;
+let tabGroupDragGhost: HTMLElement | null = null;
+let tabGroupDragSourceEl: HTMLElement | null = null;
+let releaseTabGroupDragSelection: (() => void) | undefined;
 
-function startTabGroupReorder(event: DragEvent, key: string, section: string) {
-  if (!canReorderTabGroups.value || !event.dataTransfer) return;
-  tabGroupReorderSource.value = { key, section, mode: settingsStore.editorSettings.tabGroupMode };
-  event.dataTransfer.effectAllowed = "move";
-  event.dataTransfer.setData("application/x-dbx-tab-group", "group");
+function clearSuppressNextTabGroupClickTimer() {
+  if (suppressNextTabGroupClickTimer !== null) {
+    window.clearTimeout(suppressNextTabGroupClickTimer);
+    suppressNextTabGroupClickTimer = null;
+  }
 }
 
-function resetTabGroupReorder() {
-  tabGroupReorderSource.value = null;
-  tabGroupReorderTarget.value = null;
+function createTabGroupDragGhost(sourceEl: HTMLElement, x: number, y: number) {
+  const ghost = document.createElement("div");
+  const labelText = sourceEl.querySelector(".tab-group-label")?.textContent?.trim() || sourceEl.title || "";
+  const countText = sourceEl.querySelector(".tab-group-count")?.textContent?.trim();
+  ghost.textContent = countText ? `${labelText} (${countText})` : labelText;
+  ghost.style.cssText = `position: fixed; pointer-events: none; z-index: 9999; opacity: 0.9; box-shadow: 0 2px 8px rgba(0,0,0,0.15); border-radius: var(--dbx-radius-fixed-6); background: var(--background, #fff); border: 1px solid var(--border, #e5e7eb); max-width: 220px; height: 28px; padding: 0 12px; font-size: 12px; font-weight: 500; line-height: 28px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; left: ${x + 12}px; top: ${y - 14}px;`;
+  document.body.appendChild(ghost);
+  return ghost;
+}
+
+function moveTabGroupDragGhost(x: number, y: number) {
+  if (tabGroupDragGhost) {
+    tabGroupDragGhost.style.left = `${x + 8}px`;
+    tabGroupDragGhost.style.top = `${y - 14}px`;
+  }
+}
+
+function removeTabGroupDragGhost() {
+  tabGroupDragGhost?.remove();
+  tabGroupDragGhost = null;
+}
+
+function cleanupTabGroupDrag(event?: Event, options?: { preserveClickSuppression?: boolean }) {
+  const trackedPointerId = tabGroupDrag.pointerId;
+  if (event && "pointerId" in event && trackedPointerId !== null && (event as PointerEvent).pointerId !== trackedPointerId) {
+    return;
+  }
+  window.removeEventListener("pointermove", handleTabGroupPointerMove);
+  window.removeEventListener("pointerup", handleTabGroupPointerUp);
+  window.removeEventListener("pointercancel", cleanupTabGroupDrag);
+  window.removeEventListener("blur", cleanupTabGroupDrag);
+  releaseTabGroupDragSelection?.();
+  releaseTabGroupDragSelection = undefined;
+  if (!options?.preserveClickSuppression) {
+    clearSuppressNextTabGroupClickTimer();
+    suppressNextTabGroupClick.value = false;
+  }
+  tabGroupDrag.pending = false;
+  tabGroupDrag.active = false;
+  tabGroupDrag.key = null;
+  tabGroupDrag.section = null;
+  tabGroupDrag.mode = null;
+  tabGroupDrag.pointerId = null;
+  tabGroupDrag.targetKey = null;
+  tabGroupDrag.targetSection = null;
+  tabGroupDrag.before = false;
+  tabGroupDragSourceEl = null;
+  removeTabGroupDragGhost();
+  if (!groupTabDrag.active) {
+    document.body.style.cursor = "";
+  }
 }
 
 function isTabGroupReorderTarget(key: string, section: string) {
-  const source = tabGroupReorderSource.value;
-  return canReorderTabGroups.value && source?.mode === settingsStore.editorSettings.tabGroupMode && source.section === section && source.key !== key;
+  return canReorderTabGroups.value && tabGroupDrag.mode === settingsStore.editorSettings.tabGroupMode && tabGroupDrag.section === section && tabGroupDrag.key !== null && tabGroupDrag.key !== key;
 }
 
-function dragOverTabGroup(event: DragEvent, key: string, section: string) {
-  if (!isTabGroupReorderTarget(key, section)) return;
+function resolveTabGroupReorderDropTarget(clientX: number, clientY: number): { key: string; section: string; before: boolean } | null {
+  if (!canReorderTabGroups.value || tabGroupDrag.mode !== settingsStore.editorSettings.tabGroupMode || tabGroupDrag.key === null || !tabGroupDrag.section) {
+    return null;
+  }
+  const section = tabGroupDrag.section;
+  const element = typeof document.elementFromPoint === "function" ? (document.elementFromPoint(clientX, clientY) as HTMLElement | null) : null;
+  const barEl = element?.closest<HTMLElement>("[data-group-id]");
+  if (!barEl || barEl.dataset.groupId !== props.groupId) {
+    return null;
+  }
+
+  const headerEl = element?.closest<HTMLElement>("[data-tab-group-reorder-key]");
+  if (headerEl && headerEl.dataset.tabGroupReorderSection === section && headerEl.dataset.tabGroupReorderKey !== undefined) {
+    const key = headerEl.dataset.tabGroupReorderKey;
+    if (!isTabGroupReorderTarget(key, section)) return null;
+    const rect = headerEl.getBoundingClientRect();
+    const before = isVerticalLayout.value ? clientY < rect.top + rect.height / 2 : clientX < rect.left + rect.width / 2;
+    return { key, section, before };
+  }
+
+  if (section !== "rail") {
+    const ownerEl = element?.closest<HTMLElement>("[data-tab-group-owner-key]");
+    if (ownerEl && ownerEl.dataset.tabGroupReorderSection === section && ownerEl.dataset.tabGroupOwnerKey !== undefined) {
+      const key = ownerEl.dataset.tabGroupOwnerKey;
+      if (!isTabGroupReorderTarget(key, section)) return null;
+      if (isWrapLayout.value) {
+        return { key, section, before: false };
+      }
+      const sectionEl = ownerEl.closest<HTMLElement>(".tab-section");
+      let minStart = Number.POSITIVE_INFINITY;
+      let maxEnd = Number.NEGATIVE_INFINITY;
+      if (sectionEl) {
+        for (const candidate of sectionEl.querySelectorAll<HTMLElement>("[data-tab-group-reorder-key], [data-tab-group-owner-key]")) {
+          if (candidate.dataset.tabGroupReorderSection !== section) continue;
+          const candidateKey = candidate.dataset.tabGroupReorderKey ?? candidate.dataset.tabGroupOwnerKey;
+          if (candidateKey !== key) continue;
+          if (candidate.classList.contains("tab-group-header--hidden") || candidate.classList.contains("tab-group-entry--collapsed")) continue;
+          const rect = candidate.getBoundingClientRect();
+          const start = isVerticalLayout.value ? rect.top : rect.left;
+          const end = isVerticalLayout.value ? rect.bottom : rect.right;
+          if (end <= start) continue;
+          if (start < minStart) minStart = start;
+          if (end > maxEnd) maxEnd = end;
+        }
+      }
+      if (minStart < maxEnd) {
+        const pointerPos = isVerticalLayout.value ? clientY : clientX;
+        return { key, section, before: pointerPos < (minStart + maxEnd) / 2 };
+      }
+      return { key, section, before: false };
+    }
+    return null;
+  }
+
+  const railEl = element?.closest<HTMLElement>(".tab-group-rail-scroll");
+  if (!railEl) return null;
+  const railHeaders = Array.from(railEl.querySelectorAll<HTMLElement>('.tab-group-header[data-tab-group-reorder-section="rail"]')).filter((header) => header.dataset.tabGroupReorderKey !== undefined);
+  if (!railHeaders.length) return null;
+  for (const header of railHeaders) {
+    const rect = header.getBoundingClientRect();
+    if (clientX < rect.left + rect.width / 2) {
+      const key = header.dataset.tabGroupReorderKey!;
+      return isTabGroupReorderTarget(key, "rail") ? { key, section: "rail", before: true } : null;
+    }
+  }
+  const lastKey = railHeaders[railHeaders.length - 1]!.dataset.tabGroupReorderKey!;
+  return isTabGroupReorderTarget(lastKey, "rail") ? { key: lastKey, section: "rail", before: false } : null;
+}
+
+function handleTabGroupPointerDown(event: PointerEvent, key: string, section: string) {
+  if (event.button !== 0) return;
+  if (!canReorderTabGroups.value) return;
+  if (groupTabDrag.active || tabGroupDrag.pending || tabGroupDrag.active) return;
+  clearSuppressNextTabGroupClickTimer();
+  suppressNextTabGroupClick.value = false;
+  if (event.pointerType === "touch") return;
+  // macOS reports a trackpad tap as a mouse pointer with button=0, but
+  // buttons=0. It is a click gesture, not a held primary-button drag.
+  if ((event.buttons & 1) !== 1) return;
+
+  releaseTabGroupDragSelection?.();
+  releaseTabGroupDragSelection = blockTabDragTextSelection();
+  tabGroupDragSourceEl = event.currentTarget as HTMLElement | null;
+  tabGroupDrag.pending = true;
+  tabGroupDrag.active = false;
+  tabGroupDrag.key = key;
+  tabGroupDrag.section = section;
+  tabGroupDrag.mode = settingsStore.editorSettings.tabGroupMode;
+  tabGroupDrag.pointerId = event.pointerId;
+  tabGroupDrag.startX = event.clientX;
+  tabGroupDrag.startY = event.clientY;
+  tabGroupDrag.targetKey = null;
+  tabGroupDrag.targetSection = null;
+  tabGroupDrag.before = false;
+  window.addEventListener("pointermove", handleTabGroupPointerMove);
+  window.addEventListener("pointerup", handleTabGroupPointerUp);
+  window.addEventListener("pointercancel", cleanupTabGroupDrag);
+  window.addEventListener("blur", cleanupTabGroupDrag);
+}
+
+function handleTabGroupPointerMove(event: PointerEvent) {
+  if (!tabGroupDrag.pending && !tabGroupDrag.active) return;
+  if (tabGroupDrag.pointerId !== null && event.pointerId !== tabGroupDrag.pointerId) return;
+  if ((event.buttons & 1) !== 1) {
+    cleanupTabGroupDrag();
+    return;
+  }
+  if (!tabGroupDrag.active) {
+    const distance = isVerticalLayout.value ? Math.abs(event.clientY - tabGroupDrag.startY) : Math.abs(event.clientX - tabGroupDrag.startX);
+    if (distance < TAB_GROUP_DRAG_THRESHOLD) return;
+    tabGroupDrag.pending = false;
+    tabGroupDrag.active = true;
+    suppressNextTabGroupClick.value = true;
+    if (tabGroupDragSourceEl) {
+      tabGroupDragGhost = createTabGroupDragGhost(tabGroupDragSourceEl, event.clientX, event.clientY);
+    }
+    document.body.style.cursor = "grabbing";
+  }
   event.preventDefault();
-  if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-  const before = isVerticalLayout.value ? event.clientY < rect.top + rect.height / 2 : event.clientX < rect.left + rect.width / 2;
-  tabGroupReorderTarget.value = { key, section, before };
+  moveTabGroupDragGhost(event.clientX, event.clientY);
+  const resolved = resolveTabGroupReorderDropTarget(event.clientX, event.clientY);
+  tabGroupDrag.targetKey = resolved?.key ?? null;
+  tabGroupDrag.targetSection = resolved?.section ?? null;
+  tabGroupDrag.before = resolved?.before ?? false;
 }
 
-function leaveTabGroup(event: DragEvent, key: string, section: string) {
-  if (event.relatedTarget instanceof Node && (event.currentTarget as HTMLElement).contains(event.relatedTarget)) return;
-  if (tabGroupReorderTarget.value?.key === key && tabGroupReorderTarget.value.section === section) tabGroupReorderTarget.value = null;
+function visibleTabGroupKeysForSection(section: string): string[] {
+  if (section === "rail") {
+    return twoRowGroupItems.value.map((group) => group.key);
+  }
+  const targetSection = stripSections.value.find((item) => item.key === section);
+  if (!targetSection) return [];
+  const keys: string[] = [];
+  for (const entry of targetSection.entries) {
+    if (entry.kind !== "header" || entry.level !== "connection") continue;
+    const key = tabGroupKey(entry.tab);
+    if (!keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
+function commitTabGroupReorder(sourceKey: string, targetKey: string, section: string, mode: TabGroupMode, before: boolean) {
+  if (mode !== settingsStore.editorSettings.tabGroupMode || sourceKey === targetKey) return;
+  const visibleKeys = visibleTabGroupKeysForSection(section);
+  if (!visibleKeys.includes(sourceKey) || !visibleKeys.includes(targetKey)) return;
+  const currentKeys = [...new Set(props.tabs.map(tabGroupKey))].sort(compareTabGroupKeys);
+  const orders = settingsStore.editorSettings.tabGroupOrders;
+  const order = [...new Set([...(orders?.[mode] ?? []), ...currentKeys])];
+  const next = order.filter((item) => item !== sourceKey);
+  const targetIndex = next.indexOf(targetKey);
+  if (targetIndex < 0) return;
+  next.splice(targetIndex + (before ? 0 : 1), 0, sourceKey);
+  if (next.every((item, index) => item === order[index])) return;
+  void persistTabPreferences({ tabGroupOrders: { ...orders, [mode]: next } });
+}
+
+function handleTabGroupPointerUp(event: PointerEvent) {
+  if (tabGroupDrag.pointerId !== null && event.pointerId !== tabGroupDrag.pointerId) return;
+  const wasActive = tabGroupDrag.active;
+  const sourceKey = tabGroupDrag.key;
+  const section = tabGroupDrag.section;
+  const mode = tabGroupDrag.mode;
+  const targetKey = tabGroupDrag.targetKey;
+  const targetSection = tabGroupDrag.targetSection;
+  const before = tabGroupDrag.before;
+  cleanupTabGroupDrag(undefined, { preserveClickSuppression: wasActive });
+  if (!wasActive) return;
+  event.preventDefault();
+  clearSuppressNextTabGroupClickTimer();
+  suppressNextTabGroupClickTimer = window.setTimeout(() => {
+    suppressNextTabGroupClick.value = false;
+    suppressNextTabGroupClickTimer = null;
+  }, 0);
+  if (sourceKey !== null && targetKey !== null && section && mode && targetSection === section) {
+    commitTabGroupReorder(sourceKey, targetKey, section, mode, before);
+  }
+}
+
+function handleTwoRowGroupClick(group: TwoRowGroupItem) {
+  if (suppressNextTabGroupClick.value) {
+    clearSuppressNextTabGroupClickTimer();
+    suppressNextTabGroupClick.value = false;
+    return;
+  }
+  selectTwoRowGroup(group);
+}
+
+function handleStripGroupHeaderClick(groupId: string) {
+  if (suppressNextTabGroupClick.value) {
+    clearSuppressNextTabGroupClickTimer();
+    suppressNextTabGroupClick.value = false;
+    return;
+  }
+  toggleTabGroupById(groupId);
+}
+
+function lastVisibleEntryKeyForTabGroup(sectionKey: string, groupKey: string): string | null {
+  const section = stripSections.value.find((item) => item.key === sectionKey);
+  if (!section) return null;
+  let lastKey: string | null = null;
+  for (const entry of section.entries) {
+    if (entry.kind === "tab" && !entry.grouping) continue;
+    if (tabGroupKey(entry.tab) !== groupKey) continue;
+    if (isEntryHidden(entry)) continue;
+    lastKey = entry.key;
+  }
+  return lastKey;
 }
 
 function tabGroupReorderStyle(key: string, section: string): CSSProperties | undefined {
-  const target = tabGroupReorderTarget.value;
-  if (target?.key !== key || target.section !== section) return;
-  const offset = target.before ? "2px" : "-2px";
-  return { boxShadow: isVerticalLayout.value ? `inset 0 ${offset} var(--ring)` : `inset ${offset} 0 var(--ring)` };
+  if (!tabGroupDrag.active || tabGroupDrag.section !== section) return undefined;
+  if (tabGroupDrag.key === key) {
+    return { opacity: 0.4 };
+  }
+  if (tabGroupDrag.targetKey !== key || tabGroupDrag.targetSection !== section) return undefined;
+  const offset = tabGroupDrag.before ? "2px" : "-2px";
+  return { boxShadow: `inset ${offset} 0 var(--ring)` };
 }
 
-function dropTabGroup(event: DragEvent, key: string, section: string) {
-  const source = tabGroupReorderSource.value;
-  const target = tabGroupReorderTarget.value;
-  if (!source || target?.key !== key || target.section !== section || !isTabGroupReorderTarget(key, section)) return;
-  event.preventDefault();
-  resetTabGroupReorder();
-  const currentKeys = [...new Set(props.tabs.map(tabGroupKey))].sort(compareTabGroupKeys);
-  if (!currentKeys.includes(source.key) || !currentKeys.includes(key)) return;
-  const orders = settingsStore.editorSettings.tabGroupOrders;
-  const order = [...new Set([...(orders?.[source.mode] ?? []), ...currentKeys])];
-  const next = order.filter((item) => item !== source.key);
-  next.splice(next.indexOf(key) + (target.before ? 0 : 1), 0, source.key);
-  if (next.every((item, index) => item === order[index])) return;
-  void persistTabPreferences({ tabGroupOrders: { ...orders, [source.mode]: next } });
+function tabGroupHeaderReorderStyle(entry: Extract<StripEntry, { kind: "header" }>, section: string): CSSProperties | undefined {
+  if (!tabGroupDrag.active || tabGroupDrag.section !== section) return undefined;
+  const ownerKey = tabGroupKey(entry.tab);
+  if (entry.level === "connection" && tabGroupDrag.key === ownerKey) {
+    return { opacity: 0.4 };
+  }
+  if (tabGroupDrag.targetKey !== ownerKey || tabGroupDrag.targetSection !== section) return undefined;
+  if (tabGroupDrag.before) {
+    if (entry.level !== "connection") return undefined;
+    return { boxShadow: isVerticalLayout.value ? "inset 0 2px var(--ring)" : "inset 2px 0 var(--ring)" };
+  }
+  if (lastVisibleEntryKeyForTabGroup(section, ownerKey) !== entry.key) return undefined;
+  return { boxShadow: isVerticalLayout.value ? "inset 0 -2px var(--ring)" : "inset -2px 0 var(--ring)" };
 }
+
+function tabGroupEntryReorderStyle(entry: Extract<StripEntry, { kind: "tab" }>, section: string): CSSProperties | undefined {
+  if (!tabGroupDrag.active || !entry.grouping || tabGroupDrag.section !== section || tabGroupDrag.before) return undefined;
+  const ownerKey = tabGroupKey(entry.tab);
+  if (tabGroupDrag.targetKey !== ownerKey || tabGroupDrag.targetSection !== section) return undefined;
+  if (lastVisibleEntryKeyForTabGroup(section, ownerKey) !== entry.key) return undefined;
+  return { boxShadow: isVerticalLayout.value ? "inset 0 -2px var(--ring)" : "inset -2px 0 var(--ring)" };
+}
+
+watch(canReorderTabGroups, (allowed) => {
+  if (!allowed && (tabGroupDrag.pending || tabGroupDrag.active)) {
+    cleanupTabGroupDrag();
+  }
+});
 
 // Numbered across every open tab (not just this group's) so a tab keeps the
 // same label when the same query tab is moved between panes.
@@ -1313,7 +1593,7 @@ const twoRowGroupItems = computed<TwoRowGroupItem[]>(() => {
     else groups.set(key, [tab]);
   }
   return [...groups.entries()]
-    .sort(([left], [right]) => compareSavedTabGroupOrder(left, right))
+    .sort(([left], [right]) => compareTabGroupKeys(left, right))
     .map(([key, tabs]) => {
       const tab = tabs[0]!;
       return {
@@ -1601,7 +1881,7 @@ function handleTabPointerDown(event: PointerEvent, tab: QueryTab) {
     return;
   }
   // A drag session is already in progress (second pointer device): ignore.
-  if (groupTabDrag.active) {
+  if (groupTabDrag.active || tabGroupDrag.pending || tabGroupDrag.active) {
     return;
   }
   suppressNextTabClick.value = false;
@@ -2200,6 +2480,8 @@ function handleTabPointerUp(event: PointerEvent) {
 onUnmounted(() => {
   if (groupTabDrag.sourceGroupId === props.groupId) tabWindowTransfer?.cancel();
   cleanupTabDrag();
+  clearSuppressNextTabGroupClickTimer();
+  cleanupTabGroupDrag();
   tabGroupCollapseTimers.forEach((timer) => window.clearTimeout(timer));
   tabGroupCollapseTimers.clear();
 });
@@ -2408,14 +2690,13 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
               :style="[group.colorStyle, tabGroupReorderStyle(group.key, 'rail')]"
               :title="group.label"
               :aria-pressed="twoRowSelectedKey === group.key"
-              :draggable="canReorderTabGroups"
-              @click="selectTwoRowGroup(group)"
+              :data-tab-group-draggable="canReorderTabGroups ? 'true' : undefined"
+              :data-tab-group-reorder-key="canReorderTabGroups ? group.key : undefined"
+              :data-tab-group-reorder-section="canReorderTabGroups ? 'rail' : undefined"
+              @pointerdown="handleTabGroupPointerDown($event, group.key, 'rail')"
+              @dragstart.prevent
+              @click="handleTwoRowGroupClick(group)"
               @contextmenu="openTabGroupContextMenu($event, onContextMenu)"
-              @dragstart="startTabGroupReorder($event, group.key, 'rail')"
-              @dragover="dragOverTabGroup($event, group.key, 'rail')"
-              @dragleave="leaveTabGroup($event, group.key, 'rail')"
-              @drop="dropTabGroup($event, group.key, 'rail')"
-              @dragend="resetTabGroupReorder"
             >
               <span class="tab-group-header-content">
                 <span class="tab-group-marker" aria-hidden="true" />
@@ -2522,7 +2803,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                 class="tab-section"
                 :class="isVerticalLayout ? 'tab-section--vertical' : ['tab-section--horizontal', isClassicLayout && !hasHorizontalFixedRows ? 'h-full' : '']"
                 @scroll="hasHorizontalFixedRows && tabSectionScroll(section.key).updateScrollButtons()"
-                @wheel="hasHorizontalFixedRows && onHorizontalTabWheel($event)"
+                @wheel="hasHorizontalFixedRows && onHorizontalTabWheel($event, section.key, section.pinned)"
               >
                 <template v-for="entry in section.entries" :key="entry.key">
                   <CustomContextMenu v-if="entry.kind === 'header'" :items="() => getTabGroupHeaderMenuItems(entry)" v-slot="{ onContextMenu }">
@@ -2530,18 +2811,18 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                       type="button"
                       class="tab-group-header"
                       :class="{ 'tab-group-header--collapsed': isGroupCollapsed(entry.groupId), 'tab-group-header--active': isGroupActive(entry.groupId), 'tab-group-header--hidden': isEntryHidden(entry) }"
-                      :style="[tabGroupStyleForEntry(entry), tabGroupHeaderDepthStyle(entry), entry.level === 'connection' ? tabGroupReorderStyle(tabGroupKey(entry.tab), section.key) : undefined]"
+                      :style="[tabGroupStyleForEntry(entry), tabGroupHeaderDepthStyle(entry), tabGroupHeaderReorderStyle(entry, section.key)]"
                       :data-tree-level="settingsStore.editorSettings.tabGroupMode === 'sidebar' ? entry.level : undefined"
                       :aria-expanded="!isGroupCollapsed(entry.groupId)"
                       :title="entry.label"
-                      :draggable="canReorderTabGroups && entry.level === 'connection'"
-                      @click="toggleTabGroupById(entry.groupId)"
+                      :data-tab-group-draggable="canReorderTabGroups && entry.level === 'connection' ? 'true' : undefined"
+                      :data-tab-group-reorder-key="canReorderTabGroups && entry.level === 'connection' ? tabGroupKey(entry.tab) : undefined"
+                      :data-tab-group-owner-key="canReorderTabGroups && entry.level === 'database' ? tabGroupKey(entry.tab) : undefined"
+                      :data-tab-group-reorder-section="canReorderTabGroups ? section.key : undefined"
+                      @pointerdown="entry.level === 'connection' && handleTabGroupPointerDown($event, tabGroupKey(entry.tab), section.key)"
+                      @dragstart.prevent
+                      @click="handleStripGroupHeaderClick(entry.groupId)"
                       @contextmenu="openTabGroupContextMenu($event, onContextMenu)"
-                      @dragstart="entry.level === 'connection' && startTabGroupReorder($event, tabGroupKey(entry.tab), section.key)"
-                      @dragover="entry.level === 'connection' && dragOverTabGroup($event, tabGroupKey(entry.tab), section.key)"
-                      @dragleave="entry.level === 'connection' && leaveTabGroup($event, tabGroupKey(entry.tab), section.key)"
-                      @drop="entry.level === 'connection' && dropTabGroup($event, tabGroupKey(entry.tab), section.key)"
-                      @dragend="resetTabGroupReorder"
                     >
                       <TabGroupTreeGuides v-if="showTabTreeGuides" :guides="entry.treeGuides ?? []" :expanded="!isGroupCollapsed(entry.groupId) || !!tabSearchQuery.trim()" />
                       <span class="tab-group-header-content">
@@ -2568,6 +2849,8 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                         },
                       ]"
                       :data-tab-group-id="entry.grouping ? entry.groupId : undefined"
+                      :data-tab-group-owner-key="canReorderTabGroups && entry.grouping && !isTwoRowLayout ? tabGroupKey(entry.tab) : undefined"
+                      :data-tab-group-reorder-section="canReorderTabGroups && entry.grouping && !isTwoRowLayout ? section.key : undefined"
                       :style="tabGroupTreeRowStyle(entry)"
                       :aria-hidden="entry.grouping && !tabSearchQuery.trim() && isEntryHidden(entry)"
                       :inert="entry.grouping && !tabSearchQuery.trim() && isEntryHidden(entry)"
@@ -2589,7 +2872,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
                                 'tab-group-tab--last': entry.grouping && entry.groupLast,
                               },
                             ]"
-                            :style="[tabColorStyle(entry.tab), entry.grouping ? tabGroupStyleForTabEntry(entry) : undefined, tabDropStyle(entry.tab), entry.grouping ? tabGroupTabDepthStyle(entry) : undefined]"
+                            :style="[tabColorStyle(entry.tab), entry.grouping ? tabGroupStyleForTabEntry(entry) : undefined, tabDropStyle(entry.tab), tabGroupEntryReorderStyle(entry, section.key), entry.grouping ? tabGroupTabDepthStyle(entry) : undefined]"
                             :data-active-tab="isTabActive(entry.tab)"
                             :data-tab-id="entry.tab.id"
                             @pointerdown="handleTabPointerDown($event, entry.tab)"

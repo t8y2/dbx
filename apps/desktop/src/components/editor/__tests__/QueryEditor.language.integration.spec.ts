@@ -86,13 +86,12 @@ describe("QueryEditor language capabilities", () => {
       expect(view.state.selection.main.head).toBe(sql.length + 1);
       await vi.advanceTimersByTimeAsync(500);
       expect(completionStatus(view.state)).toBeNull();
-
-      view.dispatch(view.state.replaceSelection("lab"), { userEvent: "input.type" });
-      await vi.advanceTimersByTimeAsync(500);
-      expect(currentCompletions(view.state).some((option) => /^label\b/i.test(option.label))).toBe(true);
     } finally {
       vi.useRealTimers();
     }
+
+    view.dispatch(view.state.replaceSelection("exis"), { userEvent: "input.type" });
+    await vi.waitFor(() => expect(currentCompletions(view.state).some((option) => /^exists\b/i.test(option.label))).toBe(true));
   });
 
   it("updates MyBatis highlighting when parameter substitution settings change", async () => {

@@ -785,4 +785,95 @@ describe("useSidebarTreeExportRuntime", () => {
       expect.any(Function),
     );
   });
+
+  it("exports selectedTables as XLSX without resetting sidebar structure preview state on dispose", async () => {
+    apiMock.getColumns.mockResolvedValueOnce([column("id", true), column("name")]).mockResolvedValueOnce([column("order_id", true)]);
+    const connectionStore = {
+      ensureConnected: vi.fn(),
+      getConfig: vi.fn(() => ({ db_type: "postgres" })),
+      connectionIdentifierQuote: vi.fn(() => '"'),
+      treeNodes: [],
+      selectedTreeNodeIds: [],
+    };
+    const scope = effectScope();
+    showStructurePreviewDialog.value = true;
+    isLoadingStructurePreview.value = true;
+    try {
+      const runtime = scope.run(() =>
+        useSidebarTreeExportRuntime({
+          connectionStore: connectionStore as never,
+          settingsStore: exportSettings() as never,
+          selectedTables: () => [
+            { id: "table:public:users", label: "users", connectionId: "conn-1", database: "app", schema: "public" },
+            { id: "table:public:orders", label: "orders", connectionId: "conn-1", database: "app", schema: "public" },
+          ],
+        }),
+      )!;
+
+      await runtime.exportDataXlsx();
+
+      expect(apiMock.startTableExport).toHaveBeenCalledTimes(2);
+      expect(apiMock.startTableExport).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          connectionId: "conn-1",
+          database: "app",
+          schema: "public",
+          tableName: "users",
+          filePath: "users.xlsx",
+          format: "xlsx",
+          columns: ["id", "name"],
+          primaryKeys: ["id"],
+        }),
+        expect.any(Function),
+      );
+      expect(apiMock.startTableExport).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({
+          connectionId: "conn-1",
+          database: "app",
+          schema: "public",
+          tableName: "orders",
+          filePath: "orders.xlsx",
+          format: "xlsx",
+          columns: ["order_id"],
+          primaryKeys: ["order_id"],
+        }),
+        expect.any(Function),
+      );
+
+      scope.stop();
+      expect(isLoadingStructurePreview.value).toBe(true);
+    } finally {
+      scope.stop();
+      showStructurePreviewDialog.value = false;
+      isLoadingStructurePreview.value = false;
+    }
+  });
+
+  it("sanitizes special characters and deduplicates case-insensitive batch export filenames", async () => {
+    apiMock.getColumns.mockResolvedValue([column("id", true)]);
+    const connectionStore = {
+      ensureConnected: vi.fn(),
+      getConfig: vi.fn(() => ({ db_type: "postgres" })),
+      connectionIdentifierQuote: vi.fn(() => '"'),
+      treeNodes: [],
+      selectedTreeNodeIds: [],
+    };
+    const runtime = useSidebarTreeExportRuntime({
+      connectionStore: connectionStore as never,
+      settingsStore: exportSettings() as never,
+      selectedTables: () => [
+        { id: "t1", label: "Users", connectionId: "conn-1", database: "app", schema: "public" },
+        { id: "t2", label: "users", connectionId: "conn-1", database: "app", schema: "public" },
+        { id: "t3", label: "a/b", connectionId: "conn-1", database: "app", schema: "public" },
+        { id: "t4", label: "a:b", connectionId: "conn-1", database: "app", schema: "public" },
+        { id: "t5", label: "...", connectionId: "conn-1", database: "app", schema: "public" },
+      ],
+    });
+
+    await runtime.exportDataXlsx();
+
+    expect(apiMock.startTableExport.mock.calls.map(([request]) => request.filePath)).toEqual(["Users.xlsx", "users-2.xlsx", "a_b.xlsx", "a_b-2.xlsx", "table.xlsx"]);
+  });
 });

@@ -439,9 +439,12 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     if (/\p{Script=Han}/u.test(prefix)) return true;
     if (/^[a-z0-9]+$/i.test(prefix) && items.some(itemHasHanText)) return true;
     const matchMode = typeof settingsStore !== "undefined" ? settingsStore?.editorSettings?.completionMatchMode : undefined;
+    const normalizedPrefix = prefix.toLowerCase();
     return items.some((item) => {
       const renderedLabel = "displayLabel" in item && typeof item.displayLabel === "string" ? item.displayLabel : item.label;
-      if (renderedLabel.toLowerCase().startsWith(prefix.toLowerCase())) return false;
+      if (renderedLabel.toLowerCase().startsWith(normalizedPrefix)) return false;
+      const filterText = "filterText" in item && typeof item.filterText === "string" ? item.filterText : undefined;
+      if (filterText?.toLowerCase().startsWith(normalizedPrefix)) return false;
       if ("comment" in item && typeof item.comment === "string" && matchesIdentifierSearch(item.comment, prefix, matchMode)) return true;
       if (typeof item.detail === "string" && matchesIdentifierSearch(item.detail, prefix, matchMode)) return true;
       return false;
@@ -456,6 +459,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         const renderedLabel = "displayLabel" in item && typeof item.displayLabel === "string" ? item.displayLabel : item.label;
         if (completionMatchRanges(renderedLabel, prefix, "contains").length > 0) return true;
         if (renderedLabel !== item.label && completionMatchRanges(item.label, prefix, "contains").length > 0) return true;
+        const filterText = "filterText" in item && typeof item.filterText === "string" ? item.filterText : undefined;
+        if (filterText && completionMatchRanges(filterText, prefix, "contains").length > 0) return true;
         if ("comment" in item && typeof item.comment === "string" && matchesIdentifierSearch(item.comment, prefix, "contains")) return true;
         if (typeof item.detail === "string" && matchesIdentifierSearch(item.detail, prefix, "contains")) return true;
         return false;
@@ -469,6 +474,8 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       if (isBatchColumnSelectionAction(item)) return true;
       const renderedLabel = "displayLabel" in item && typeof item.displayLabel === "string" ? item.displayLabel : item.label;
       if (renderedLabel.toLowerCase().startsWith(normalized)) return true;
+      const filterText = "filterText" in item && typeof item.filterText === "string" ? item.filterText : undefined;
+      if (filterText?.toLowerCase().startsWith(normalized)) return true;
       if (itemHasHanText(item)) return true;
       if ("comment" in item && typeof item.comment === "string" && matchesIdentifierSearch(item.comment, prefix, matchMode)) return true;
       if (typeof item.detail === "string" && matchesIdentifierSearch(item.detail, prefix, matchMode)) return true;

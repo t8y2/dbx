@@ -301,8 +301,9 @@ pub fn ensure_mongo_database_execution_scope(
 mod tests {
     use super::{
         connection_allows_salesforce_dml, effective_database_execution_policy, ensure_database_in_connection_scope,
-        resolve_database, MCP_EXECUTION_POLICY_VERSION,
+        ensure_sql_database_execution_scope, resolve_database, MCP_EXECUTION_POLICY_VERSION,
     };
+    use crate::models::connection::{ConnectionConfig, DatabaseType};
     use crate::storage::{McpConnectionPolicy, McpDatabasePolicy, McpDatabaseScope, McpGlobalPolicy};
 
     fn policy(version: Option<u8>) -> McpGlobalPolicy {
@@ -397,6 +398,127 @@ mod tests {
         policy.connection_policies[0].database_scope = McpDatabaseScope::All;
         assert!(ensure_database_in_connection_scope(&policy, "conn", "other").is_ok());
         assert!(ensure_database_in_connection_scope(&policy, "unruled", "other").is_ok());
+    }
+
+    fn sql_scope_connection(db_type: DatabaseType) -> ConnectionConfig {
+        serde_json::from_value(serde_json::json!({
+            "id": "conn",
+            "name": "Scope fixture",
+            "db_type": db_type,
+            "host": "fixture.invalid",
+            "port": 3306,
+            "username": "fixture",
+            "password": "",
+            "database": "db",
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn mysql_insert_scope_checks_the_destination_and_reads_with_the_same_policy() {
+        let connection = sql_scope_connection(DatabaseType::Mysql);
+        let mut selected = policy(Some(MCP_EXECUTION_POLICY_VERSION));
+        let rule = &mut selected.connection_policies[0];
+        rule.database_scope = McpDatabaseScope::Selected;
+        rule.allowed_databases = vec!["db".into(), "neighbor".into()];
+        rule.database_policies.clear();
+
+        for sql in [
+            "INSERT INTO entries (id) VALUES (1)",
+            "INSERT INTO db.entries (id) VALUES (ABS(1))",
+            r#"INSERT /* regular comment */ INTO db.entries (name) VALUES ('# -- "fixture"')"#,
+            "INSERT INTO neighbor.entries (id) SELECT id FROM db.source_rows",
+            "EXPLAIN INSERT INTO db.entries (id) WITH visible AS (SELECT id FROM neighbor.source_rows) SELECT id FROM visible",
+        ] {
+            assert!(ensure_sql_database_execution_scope(&selected, &connection, "db", sql).is_ok(), "{sql}");
+        }
+        for sql in [
+            "INSERT INTO excluded.entries (id) VALUES (1)",
+            "INSERT INTO db.entries (id) WITH hidden AS (SELECT id FROM excluded.source_rows) SELECT id FROM hidden",
+            "INSERT INTO db.entries (id) VALUES (1) ON DUPLICATE KEY UPDATE id = (SELECT id FROM excluded.defaults)",
+            "INSERT INTO db.invalid.entries (id) SELECT id FROM db.source_rows",
+        ] {
+            let error = ensure_sql_database_execution_scope(&selected, &connection, "db", sql).unwrap_err();
+            assert!(error.starts_with("DATABASE_OUT_OF_SCOPE:"), "{error}");
+        }
+
+        selected.connection_policies[0].database_policies.push(McpDatabasePolicy {
+            database_name: "neighbor".to_string(),
+            read_only: true,
+            allow_dangerous_sql: false,
+        });
+        let sql =
+            "INSERT INTO db.entries (id) VALUES (1) ON DUPLICATE KEY UPDATE id = (SELECT id FROM neighbor.defaults)";
+        let error = ensure_sql_database_execution_scope(&selected, &connection, "db", sql).unwrap_err();
+        assert!(error.starts_with("DATABASE_EXECUTION_POLICY_OUT_OF_SCOPE:"), "{error}");
+        assert!(ensure_sql_database_execution_scope(&McpGlobalPolicy::default(), &connection, "db", sql).is_ok());
+    }
+
+    #[test]
+    fn doris_keeps_its_existing_insert_cte_and_literal_scope_checks() {
+        let connection = sql_scope_connection(DatabaseType::Doris);
+        let mut selected = policy(Some(MCP_EXECUTION_POLICY_VERSION));
+        selected.connection_policies[0].database_scope = McpDatabaseScope::Selected;
+        selected.connection_policies[0].allowed_databases = vec!["db".into()];
+
+        for sql in [
+            r"INSERT INTO db.entries (name) VALUES ('fixture\\path')",
+            "INSERT INTO db.entries (id, seq) WITH visible AS (SELECT id FROM db.source_rows) SELECT id, 1 FROM visible",
+        ] {
+            assert!(ensure_sql_database_execution_scope(&selected, &connection, "db", sql).is_ok(), "{sql}");
+        }
+    }
+
+    #[test]
+    fn restricted_mysql_keeps_large_literal_inserts_with_one_provable_destination() {
+        let connection = sql_scope_connection(DatabaseType::Mysql);
+        let mut selected = policy(Some(MCP_EXECUTION_POLICY_VERSION));
+        selected.connection_policies[0].database_scope = McpDatabaseScope::Selected;
+        selected.connection_policies[0].allowed_databases = vec!["db".into()];
+
+        let numeric_rows = vec!["(1)"; 5_000].join(",");
+        let qualified = format!("INSERT INTO db.entries (id) VALUES {numeric_rows}");
+        assert!(ensure_sql_database_execution_scope(&selected, &connection, "db", &qualified).is_ok());
+        let literals = vec!["(-1, 'fixture', DEFAULT, NULL)"; 5_000].join(",");
+        let unqualified = format!("INSERT INTO `entries` (`id`, `name`, `flag`, `note`) VALUES {literals};");
+        assert!(ensure_sql_database_execution_scope(&selected, &connection, "db", &unqualified).is_ok());
+
+        for sql in [
+            format!("INSERT INTO excluded.entries (id) VALUES {numeric_rows}"),
+            format!("INSERT INTO db.entries (id) VALUES {numeric_rows},"),
+            format!("{qualified}, (1, 2)"),
+            format!("{qualified}, (ABS(1))"),
+            format!("{qualified} ON DUPLICATE KEY UPDATE id = 1"),
+            format!("{qualified}; INSERT INTO db.entries (id) VALUES (1)"),
+            format!("{qualified} /*!80000 ON DUPLICATE KEY UPDATE id = 1 */"),
+        ] {
+            let error = ensure_sql_database_execution_scope(&selected, &connection, "db", &sql).unwrap_err();
+            assert!(error.starts_with("DATABASE_OUT_OF_SCOPE:"), "{error}");
+        }
+        selected.connection_policies[0].allowed_databases.push("neighbor".into());
+        let sql = format!("INSERT INTO neighbor.entries (id) VALUES {numeric_rows}");
+        let error = ensure_sql_database_execution_scope(&selected, &connection, "db", &sql).unwrap_err();
+        assert!(error.starts_with("DATABASE_EXECUTION_POLICY_OUT_OF_SCOPE:"), "{error}");
+    }
+
+    #[test]
+    fn restricted_mysql_large_insert_distinguishes_optimizer_hints_from_comments_and_literals() {
+        let connection = sql_scope_connection(DatabaseType::Mysql);
+        let mut selected = policy(Some(MCP_EXECUTION_POLICY_VERSION));
+        selected.connection_policies[0].database_scope = McpDatabaseScope::Selected;
+        selected.connection_policies[0].allowed_databases = vec!["db".into()];
+
+        let rows = vec!["('/*+ QB_NAME(fixture) */')"; 5_000].join(",");
+        let ordinary = format!("INSERT /* + ordinary comment */ INTO db.entries (name) VALUES {rows};");
+        assert!(ensure_sql_database_execution_scope(&selected, &connection, "db", &ordinary).is_ok());
+
+        for sql in [
+            format!("INSERT /*+ QB_NAME(fixture) */ INTO db.entries (name) VALUES {rows};"),
+            format!("INSERT INTO db.entries (name) VALUES {rows}; /*+ QB_NAME(fixture) */"),
+        ] {
+            let error = ensure_sql_database_execution_scope(&selected, &connection, "db", &sql).unwrap_err();
+            assert!(error.starts_with("DATABASE_OUT_OF_SCOPE:"), "{error}");
+        }
     }
 
     #[test]

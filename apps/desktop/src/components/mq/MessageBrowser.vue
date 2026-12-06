@@ -59,6 +59,7 @@ const kafkaMessageDisplayOrder = ref<KafkaMessageDisplayOrder>("newest");
 let messageRequestVersion = 0;
 
 const isKafka = computed(() => props.mqSystemKind === "kafka");
+const maxPeekCount = computed(() => (isKafka.value ? 10_000 : 100));
 const isKafkaOffsetMode = computed(() => kafkaStartPosition.value === "offset");
 const isKafkaTimestampMode = computed(() => kafkaStartPosition.value === "timestamp");
 const isMonitoring = computed(() => props.appearance === "monitoring");
@@ -89,7 +90,7 @@ async function loadMessages() {
   error.value = undefined;
   incomplete.value = false;
   try {
-    const resultLimit = Math.max(1, Math.min(100, Math.trunc(Number(count.value) || 20)));
+    const resultLimit = Math.max(1, Math.min(maxPeekCount.value, Math.trunc(Number(count.value) || 20)));
     count.value = resultLimit;
     const options: PeekMessagesOptions = {};
     const partitionText = String(partition.value).trim();
@@ -276,7 +277,7 @@ watch(kafkaStartPosition, () => {
       <div class="peek-controls">
         <label>
           <span>{{ t("mqMessages.count") }}</span>
-          <input v-model.number="count" data-testid="peek-count" type="number" min="1" max="100" :disabled="loading" />
+          <input v-model.number="count" data-testid="peek-count" type="number" min="1" :max="maxPeekCount" :disabled="loading" />
         </label>
         <label class="peek-checkbox-control">
           <input v-model="decodePayload" data-testid="rabbitmq-decode-payload" type="checkbox" />

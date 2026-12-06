@@ -14,6 +14,7 @@ use chrono::{TimeZone, Utc};
 use uuid::Uuid;
 
 const MAX_PEEK_MESSAGES: u32 = 100;
+const MAX_KAFKA_PEEK_MESSAGES: u32 = 10_000;
 
 /// Test connectivity to the message queue admin endpoint. Successful MQ
 /// adapters are cached so agent-backed systems do not cold-start on every
@@ -541,10 +542,14 @@ pub async fn mq_peek_messages_core(
     if count == 0 {
         return Ok(PeekMessagesResult::default());
     }
-    if count > MAX_PEEK_MESSAGES {
-        return Err(format!("Peek message count must be between 1 and {MAX_PEEK_MESSAGES}"));
-    }
     let adapter = get_adapter(state, conn_id).await?;
+    let max_count = match adapter.system_kind() {
+        MqSystemKind::Kafka => MAX_KAFKA_PEEK_MESSAGES,
+        _ => MAX_PEEK_MESSAGES,
+    };
+    if count > max_count {
+        return Err(format!("Peek message count must be between 1 and {max_count}"));
+    }
     adapter.peek_messages(&topic, &sub, count, options.unwrap_or_default()).await
 }
 

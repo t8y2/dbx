@@ -538,7 +538,7 @@ mod tests {
             );
             let stored = state.app.storage.load_connections().await.unwrap().remove(0);
             assert_eq!(stored.password, original.password);
-            assert_eq!(stored.show_extensions, None);
+            assert_eq!(stored.show_extensions, Some(false));
             let mut redirected = redact(&stored);
             redirected.host = "different-target".into();
             assert!(connection::save_connections(

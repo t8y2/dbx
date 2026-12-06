@@ -6,6 +6,8 @@ import { mqGetTopicStats } from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
 import { extractKafkaPartitionRows } from "@/lib/mq/kafkaTopicStats";
 import RocketMqTopicSelect from "./shared/RocketMqTopicSelect.vue";
+import KafkaCacheDialog from "./KafkaCacheDialog.vue";
+import KafkaMessageScanner from "./KafkaMessageScanner.vue";
 import MessageBrowser from "./MessageBrowser.vue";
 import SendMessagePanel from "./SendMessagePanel.vue";
 
@@ -32,6 +34,8 @@ const statsLoading = ref(false);
 const statsError = ref<string>();
 let statsRequestVersion = 0;
 const openSection = ref<"partitions" | "send">();
+const cacheDialogOpen = ref(false);
+const useLegacyBrowser = ref(false);
 
 function toggleSection(section: "partitions" | "send") {
   openSection.value = openSection.value === section ? undefined : section;
@@ -106,6 +110,9 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
         <button v-if="selectedTopicRef" type="button" class="btn-secondary" :aria-expanded="openSection === 'partitions'" @click="toggleSection('partitions')">
           {{ t("mqMonitoring.kafkaPartitionDetails") }}
         </button>
+        <button type="button" class="btn-secondary" data-testid="kafka-open-cache-dialog" @click="cacheDialogOpen = true">
+          {{ t("mqMessages.kafkaCacheButton") }}
+        </button>
         <button v-if="canSendMessage && selectedTopic" type="button" class="btn-secondary" :aria-expanded="openSection === 'send'" @click="toggleSection('send')">
           {{ t("mqMessages.sendMessage") }}
         </button>
@@ -164,8 +171,10 @@ watch(selectedTopic, (topic) => emit("topicSelected", topic));
       <button v-else-if="!selectedTopicRef" type="button" class="topic-empty-state topic-empty-action" data-testid="kafka-select-topic" @click="topicSelector?.openDropdown()">
         {{ t("mqMessages.selectTopicBeforeLoad") }}
       </button>
-      <MessageBrowser :connection-id="connectionId" :topic="selectedTopicRef" mq-system-kind="kafka" kafka-table />
+      <MessageBrowser v-if="useLegacyBrowser" :connection-id="connectionId" :topic="selectedTopicRef" mq-system-kind="kafka" kafka-table />
+      <KafkaMessageScanner v-else :connection-id="connectionId" :topic="selectedTopicRef" :partition-rows="partitionRows" @fallback-to-legacy="useLegacyBrowser = true" />
     </div>
+    <KafkaCacheDialog :open="cacheDialogOpen" @close="cacheDialogOpen = false" />
   </div>
 </template>
 

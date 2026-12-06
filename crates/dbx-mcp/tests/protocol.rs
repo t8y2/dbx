@@ -492,13 +492,13 @@ async fn initializes_lists_tools_and_calls_a_tool() {
     let names = tools.tools.iter().map(|tool| tool.name.as_ref()).collect::<Vec<_>>();
     // Includes the 22 product-provider tools (14 Nacos + 8 Consul).
     #[cfg(feature = "mq-admin")]
-    assert_eq!(names.len(), 49);
+    assert_eq!(names.len(), 50);
     #[cfg(not(feature = "mq-admin"))]
     assert_eq!(names.len(), 47);
     #[cfg(feature = "mq-admin")]
-    assert!(names.contains(&"dbx_peek_messages"));
+    assert!(names.contains(&"dbx_peek_messages") && names.contains(&"dbx_scan_kafka_messages"));
     #[cfg(not(feature = "mq-admin"))]
-    assert!(!names.contains(&"dbx_peek_messages"));
+    assert!(!names.contains(&"dbx_peek_messages") && !names.contains(&"dbx_scan_kafka_messages"));
     assert!(names.contains(&"dbx_list_connections"));
     assert!(names.contains(&"dbx_list_databases"));
     assert!(names.contains(&"dbx_duplicate_connection"));

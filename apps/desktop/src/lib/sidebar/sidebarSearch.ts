@@ -381,14 +381,13 @@ interface CaseFoldMap {
 function buildCaseFoldMap(label: string): CaseFoldMap | null {
   const lower = label.toLowerCase();
   if (lower.length === label.length) return null;
-  let folded = "";
   const origStart: number[] = [];
   for (let i = 0; i < label.length; i++) {
-    const ch = label[i]!.toLowerCase();
-    folded += ch;
-    for (let k = 0; k < ch.length; k++) origStart.push(i);
+    const foldedLength = label[i]!.toLowerCase().length;
+    for (let k = 0; k < foldedLength; k++) origStart.push(i);
   }
-  return { lower: folded, origStart };
+  // Use the whole label's case mapping, including context-sensitive final sigma.
+  return { lower, origStart };
 }
 
 function mapFoldedRange(start: number, end: number, labelLength: number, foldMap: CaseFoldMap | null): SidebarSearchHighlightRange {

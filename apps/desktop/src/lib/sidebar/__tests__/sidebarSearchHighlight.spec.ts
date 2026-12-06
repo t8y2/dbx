@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createSidebarHighlightMatcher, matchSidebarHighlightRanges, type SidebarSearchHighlightRange } from "@/lib/sidebar/sidebarSearch";
+import { createSidebarHighlightMatcher, matchSidebarHighlightRanges, matchSidebarLabel, type SidebarSearchHighlightRange } from "@/lib/sidebar/sidebarSearch";
 import { buildHighlightSegments, collectScopedSidebarSearchQueries, createSidebarSearchHighlightResolver, matchJoinedAliasHighlightRanges, projectHiddenPrefixHighlightRanges } from "@/lib/sidebar/sidebarSearchHighlight";
 import { splitQualifiedTableQuery } from "@/lib/sidebar/sidebarSearchTree";
 import type { TreeNode } from "@/types/database";
@@ -70,6 +70,14 @@ describe("sidebar search highlight ranges", () => {
     expect(matchSidebarHighlightRanges("user_orders", "/[unclosed/")).toEqual([]);
     expect(matchSidebarHighlightRanges("orders", "^", { regexMode: true })).toEqual([]);
     expect(matchSidebarHighlightRanges("orders", "a*", { regexMode: true })).toEqual([]);
+  });
+
+  it("uses the same contextual case folding as filtering when the folded length changes", () => {
+    const label = "İΣ";
+    const query = "i\u0307ς";
+    expect(matchSidebarLabel(label, query, { matchMode: "exact" })?.kind).toBe("exact");
+    expect(highlightedTexts(label, matchSidebarHighlightRanges(label, query, { matchMode: "exact" }))).toEqual([label]);
+    expect(highlightedTexts(label, matchSidebarHighlightRanges(label, "ς", { matchMode: "contains" }))).toEqual(["Σ"]);
   });
 
   it("handles Unicode case-folding length changes safely without out-of-bounds slicing", () => {

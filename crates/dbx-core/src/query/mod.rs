@@ -8614,10 +8614,7 @@ pub async fn execute_in_manual_transaction_with_options(
                         database,
                         schema,
                         row_limit,
-                        options.table_data_preview,
-                        options.page_size,
-                        options.result_session_id.as_deref(),
-                        options.report_compilation_errors,
+                        &options,
                         cancel.clone(),
                     )
                     .await
@@ -9183,18 +9180,20 @@ async fn execute_manual_txn_agent_statement(
     database: &str,
     schema: Option<&str>,
     row_limit: usize,
-    table_data_preview: bool,
-    page_size: Option<usize>,
-    result_session_id: Option<&str>,
-    report_compilation_errors: bool,
+    options: &ManualTransactionExecutionOptions,
     cancel: Option<CancellationToken>,
 ) -> Result<db::QueryResult, AgentCallError> {
     let sql = sql_for_execution_context_with_identifier_quote(db_type, statement, schema, client.identifier_quote());
     let execution_schema = schema_for_execution_context(db_type, schema);
     let options = QueryExecutionOptions {
         timeout_secs: Some(0),
-        report_compilation_errors,
-        ..manual_txn_agent_query_options(row_limit, table_data_preview, page_size, result_session_id)
+        report_compilation_errors: options.report_compilation_errors,
+        ..manual_txn_agent_query_options(
+            row_limit,
+            options.table_data_preview,
+            options.page_size,
+            options.result_session_id.as_deref(),
+        )
     };
     let request = manual_txn_agent_query_request(
         &sql,

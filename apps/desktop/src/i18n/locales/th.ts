@@ -2756,6 +2756,8 @@ export default withEnglishFallback({
       collapseReplace: "ยุบการแทนที่",
       expandReplace: "ขยายการแทนที่",
       prevMatch: "ก่อนหน้า (Shift+Enter)",
+      switchToSql: "ค้นหาใน SQL",
+      switchToResults: "ค้นหาในผลลัพธ์",
       nextMatch: "ถัดไป (Enter)",
       selectAllLimit: "เลือกทั้งหมดที่ตรงกัน (สูงสุด {limit})",
       selectionTruncated: "พบ {total} รายการ เลือก {limit} รายการแรก",

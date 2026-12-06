@@ -2049,6 +2049,8 @@ export default withEnglishFallback({
       collapseReplace: "Ciutkan ganti",
       expandReplace: "Perluas ganti",
       prevMatch: "Sebelumnya (Shift+Enter)",
+      switchToSql: "Cari di SQL",
+      switchToResults: "Cari di hasil",
       nextMatch: "Berikutnya (Enter)",
       selectAllLimit: "Pilih semua kecocokan (hingga {limit})",
       selectionTruncated: "Ditemukan {total} kecocokan; memilih {limit} pertama.",

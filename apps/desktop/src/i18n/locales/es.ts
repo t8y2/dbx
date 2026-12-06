@@ -2665,6 +2665,8 @@ export default withEnglishFallback({
       collapseReplace: "Contraer reemplazo",
       expandReplace: "Expandir reemplazo",
       prevMatch: "Anterior (Shift+Enter)",
+      switchToSql: "Buscar en SQL",
+      switchToResults: "Buscar en los resultados",
       nextMatch: "Siguiente (Enter)",
       selectAllLimit: "Seleccionar todas las coincidencias (hasta {limit})",
       selectionTruncated: "Se encontraron {total} coincidencias; se seleccionaron las primeras {limit}.",

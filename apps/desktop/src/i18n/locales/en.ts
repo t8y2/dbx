@@ -2908,6 +2908,8 @@ export default {
       empty: "Enter a line number",
     },
     search: {
+      switchToSql: "Find in SQL",
+      switchToResults: "Find in results",
       find: "Find",
       replace: "Replace",
       replaceAll: "Replace All",

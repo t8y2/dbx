@@ -2605,6 +2605,8 @@ export default withEnglishFallback({
       collapseReplace: "Свернуть замену",
       expandReplace: "Развернуть замену",
       prevMatch: "Предыдущее (Shift+Enter)",
+      switchToSql: "Найти в SQL",
+      switchToResults: "Найти в результатах",
       nextMatch: "Следующее (Enter)",
       selectAllLimit: "Выбрать все совпадения (до {limit})",
       selectionTruncated: "Найдено совпадений: {total}; выбраны первые {limit}.",

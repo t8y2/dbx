@@ -1677,6 +1677,7 @@ pub async fn connect_mysql_metadata_pool(
         .await
         {
             Ok(pool) => Ok((pool, MysqlMode::Bare)),
+            Err(err) if err.is_authentication_denial() => Err(err.into()),
             Err(err) => {
                 let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
                 if let Some(fallback_url) = fallback_url {
@@ -1692,6 +1693,7 @@ pub async fn connect_mysql_metadata_pool(
                     )
                     .await
                     .map(|pool| (pool, MysqlMode::Bare))
+                    .map_err(String::from)
                 } else if let Some(db) = db_config.effective_database() {
                     let mut unscoped_config = db_config.clone();
                     unscoped_config.database = None;
@@ -1702,24 +1704,26 @@ pub async fn connect_mysql_metadata_pool(
                         &unscoped_url,
                         connect_timeout,
                         max_connections,
-                        db,
+                        Some(db),
                         &extra_setup_queries,
                     )
                     .await
                     .map(|pool| (pool, MysqlMode::Bare))
+                    .map_err(String::from)
                 } else {
-                    Err(err)
+                    Err(err.into())
                 }
             }
         };
     }
 
-    match db::mysql::connect_with_ca_cert_pool_limit_idle_and_setup(
+    match db::mysql::connect_with_ca_cert_pool_limit_idle_and_setup_database(
         &url,
         Some(&db_config.ca_cert_path),
         connect_timeout,
         max_connections,
         idle_timeout_secs,
+        None,
         &extra_setup_queries,
     )
     .await
@@ -1728,6 +1732,7 @@ pub async fn connect_mysql_metadata_pool(
             let mode = detect_ob_oracle_mode(config, &pool).await;
             Ok((pool, mode))
         }
+        Err(err) if err.is_authentication_denial() => Err(err.into()),
         Err(err) => {
             let fallback_url = mysql_metadata_fallback_url(config, db_config, host, port);
             if let Some(fallback_url) = fallback_url {
@@ -1763,7 +1768,7 @@ pub async fn connect_mysql_metadata_pool(
                 let mode = detect_ob_oracle_mode(config, &pool).await;
                 Ok((pool, mode))
             } else {
-                Err(err)
+                Err(err.into())
             }
         }
     }
@@ -1786,7 +1791,8 @@ pub async fn connect_bare_metadata_pool(
             max_connections,
             &extra_setup_queries,
         )
-        .await;
+        .await
+        .map_err(String::from);
     }
 
     let mut unscoped_config = db_config.clone();
@@ -1800,7 +1806,8 @@ pub async fn connect_bare_metadata_pool(
             max_connections,
             &extra_setup_queries,
         )
-        .await;
+        .await
+        .map_err(String::from);
     }
 
     let preferred =
@@ -1843,26 +1850,16 @@ async fn connect_bare_mysql_pool_with_setup(
     connect_timeout: std::time::Duration,
     max_connections: usize,
     extra_setup_queries: &[String],
-) -> Result<db::mysql::MySqlPool, String> {
-    let pool = if db_config.bare_mysql_uses_tls() {
-        let idle_timeout_secs = Some(db_config.idle_timeout_secs);
-        db::mysql::connect_compatible_with_ca_cert_pool_limit_idle_and_setup(
-            url,
-            Some(&db_config.ca_cert_path),
-            connect_timeout,
-            max_connections,
-            idle_timeout_secs,
-            extra_setup_queries,
-        )
-        .await?
-    } else {
-        db::mysql::connect_bare_with_pool_limit_and_setup(url, connect_timeout, max_connections, extra_setup_queries)
-            .await?
-    };
-    if db::doris::is_config(db_config) {
-        pool.set_doris_metadata_defaults();
-    }
-    Ok(pool)
+) -> Result<db::mysql::MySqlPool, db::mysql::MySqlConnectError> {
+    connect_bare_mysql_pool_with_setup_database(
+        db_config,
+        url,
+        connect_timeout,
+        max_connections,
+        None,
+        extra_setup_queries,
+    )
+    .await
 }
 
 async fn connect_bare_mysql_pool_with_setup_database(
@@ -1870,9 +1867,9 @@ async fn connect_bare_mysql_pool_with_setup_database(
     url: &str,
     connect_timeout: std::time::Duration,
     max_connections: usize,
-    setup_database: &str,
+    setup_database: Option<&str>,
     extra_setup_queries: &[String],
-) -> Result<db::mysql::MySqlPool, String> {
+) -> Result<db::mysql::MySqlPool, db::mysql::MySqlConnectError> {
     // Some MySQL proxies reject the default database in the handshake; pass it
     // separately so DB-layer setup keeps the normal charset/catalog/USE order.
     let pool = if db_config.bare_mysql_uses_tls() {
@@ -1883,7 +1880,7 @@ async fn connect_bare_mysql_pool_with_setup_database(
             connect_timeout,
             max_connections,
             idle_timeout_secs,
-            Some(setup_database),
+            setup_database,
             extra_setup_queries,
         )
         .await?
@@ -1892,7 +1889,7 @@ async fn connect_bare_mysql_pool_with_setup_database(
             url,
             connect_timeout,
             max_connections,
-            Some(setup_database),
+            setup_database,
             extra_setup_queries,
         )
         .await?
@@ -13674,6 +13671,67 @@ sleep 30
         assert_eq!(mysql_metadata_fallback_url(&config, &metadata, &config.host, config.port), None);
     }
 
+    #[tokio::test]
+    async fn mysql_metadata_authentication_denial_does_not_change_login_database() {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use tokio::io::AsyncReadExt;
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        for profile in [None, Some("doris")] {
+            for scoped in [false, true] {
+                let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+                let port = listener.local_addr().unwrap().port();
+                let (finish, mut finished) = tokio::sync::oneshot::channel();
+                let server = tokio::spawn(async move {
+                    let mut attempts = Vec::new();
+                    loop {
+                        let (mut socket, _) = tokio::select! {
+                            biased;
+                            accepted = listener.accept() => accepted.unwrap(),
+                            _ = &mut finished => break,
+                        };
+                        write_mysql_packet(&mut socket, 0, &build_mysql_test_handshake(true)).await;
+                        let mut header = [0u8; 4];
+                        socket.read_exact(&mut header).await.unwrap();
+                        let length = u32::from_le_bytes([header[0], header[1], header[2], 0]) as usize;
+                        assert!((4..=4096).contains(&length));
+                        let mut request = vec![0u8; length];
+                        socket.read_exact(&mut request).await.unwrap();
+                        let capabilities =
+                            Caps::from_bits_truncate(u32::from_le_bytes(request[..4].try_into().unwrap()));
+                        attempts.push(capabilities.contains(Caps::CLIENT_CONNECT_WITH_DB));
+                        write_mysql_packet(&mut socket, 2, b"\xff\x15\x04#28000Access denied during metadata login")
+                            .await;
+                    }
+                    attempts
+                });
+                let mut config = mysql_config(Some("fixture_db"));
+                config.port = port;
+                config.driver_profile = profile.map(str::to_owned);
+                config.url_params = Some("max_allowed_packet=65536&wait_timeout=60".to_owned());
+                let mut initial_config = config.clone();
+                if !scoped {
+                    initial_config.database = None;
+                }
+
+                let result = super::connect_mysql_metadata_pool(
+                    &config,
+                    &initial_config,
+                    &config.host,
+                    port,
+                    Duration::from_secs(2),
+                    1,
+                )
+                .await;
+                finish.send(()).unwrap();
+                assert_eq!(server.await.unwrap(), [scoped], "profile: {profile:?}");
+                assert!(
+                    matches!(result, Err(error) if error.contains("1045 (28000): Access denied during metadata login"))
+                );
+            }
+        }
+    }
+
     #[test]
     fn mysql_database_connection_keeps_requested_database() {
         let config = mysql_config(Some("app"));
@@ -15901,41 +15959,45 @@ for line in sys.stdin:
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    async fn write_mysql_packet(socket: &mut tokio::net::TcpStream, seq: u8, payload: &[u8]) {
+        use tokio::io::AsyncWriteExt;
+
+        let len = payload.len();
+        let header = [(len & 0xff) as u8, ((len >> 8) & 0xff) as u8, ((len >> 16) & 0xff) as u8, seq];
+        let _ = socket.write_all(&header).await;
+        let _ = socket.write_all(payload).await;
+    }
+
+    fn build_mysql_test_handshake(accepts_database: bool) -> Vec<u8> {
+        use mysql_async::consts::CapabilityFlags as Caps;
+
+        let mut caps = Caps::CLIENT_PROTOCOL_41
+            | Caps::CLIENT_SECURE_CONNECTION
+            | Caps::CLIENT_PLUGIN_AUTH
+            | Caps::CLIENT_DEPRECATE_EOF;
+        caps.set(Caps::CLIENT_CONNECT_WITH_DB, accepts_database);
+        let caps = caps.bits();
+        let mut buf = Vec::new();
+        buf.push(10); // protocol version
+        buf.extend_from_slice(b"8.0.19\0");
+        buf.extend_from_slice(&1u32.to_le_bytes()); // conn id
+        buf.extend_from_slice(b"12345678"); // auth-plugin-data-part-1
+        buf.push(0); // filler
+        buf.extend_from_slice(&(caps as u16).to_le_bytes()); // lower caps
+        buf.push(45); // charset utf8mb4
+        buf.extend_from_slice(&2u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
+        buf.extend_from_slice(&((caps >> 16) as u16).to_le_bytes()); // upper caps
+        buf.push(21); // auth plugin data len
+        buf.extend_from_slice(&[0u8; 10]); // reserved
+        buf.extend_from_slice(b"abcdefghijkl\0"); // auth-plugin-data-part-2 (13 bytes)
+        buf.extend_from_slice(b"mysql_native_password\0");
+        buf
+    }
+
     #[tokio::test]
     async fn sweep_idle_connections_and_shutdown_send_com_quit_to_all_mysql_pools() {
         use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        async fn write_mysql_packet(socket: &mut tokio::net::TcpStream, seq: u8, payload: &[u8]) {
-            let len = payload.len();
-            let header = [(len & 0xff) as u8, ((len >> 8) & 0xff) as u8, ((len >> 16) & 0xff) as u8, seq];
-            let _ = socket.write_all(&header).await;
-            let _ = socket.write_all(payload).await;
-        }
-
-        fn build_handshake_v10() -> Vec<u8> {
-            use mysql_async::consts::CapabilityFlags as Caps;
-            let caps = (Caps::CLIENT_PROTOCOL_41
-                | Caps::CLIENT_SECURE_CONNECTION
-                | Caps::CLIENT_PLUGIN_AUTH
-                | Caps::CLIENT_DEPRECATE_EOF)
-                .bits();
-            let mut buf = Vec::new();
-            buf.push(10); // protocol version
-            buf.extend_from_slice(b"8.0.19\0");
-            buf.extend_from_slice(&1u32.to_le_bytes()); // conn id
-            buf.extend_from_slice(b"12345678"); // auth-plugin-data-part-1
-            buf.push(0); // filler
-            buf.extend_from_slice(&(caps as u16).to_le_bytes()); // lower caps
-            buf.push(45); // charset utf8mb4
-            buf.extend_from_slice(&2u16.to_le_bytes()); // SERVER_STATUS_AUTOCOMMIT
-            buf.extend_from_slice(&((caps >> 16) as u16).to_le_bytes()); // upper caps
-            buf.push(21); // auth plugin data len
-            buf.extend_from_slice(&[0u8; 10]); // reserved
-            buf.extend_from_slice(b"abcdefghijkl\0"); // auth-plugin-data-part-2 (13 bytes)
-            buf.extend_from_slice(b"mysql_native_password\0");
-            buf
-        }
+        use tokio::io::AsyncReadExt;
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -15948,7 +16010,7 @@ for line in sys.stdin:
                 let com_quit_h = Arc::clone(&com_quit_s);
                 let abrupt_eof_h = Arc::clone(&abrupt_eof_s);
                 tokio::spawn(async move {
-                    write_mysql_packet(&mut socket, 0, &build_handshake_v10()).await;
+                    write_mysql_packet(&mut socket, 0, &build_mysql_test_handshake(false)).await;
                     let mut hdr = [0u8; 4];
                     if socket.read_exact(&mut hdr).await.is_err() {
                         return;

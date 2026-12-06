@@ -294,6 +294,21 @@ impl ConnectionPoolRegistry {
         let is_current = self.publications.get(pool_key).is_some_and(|current| current.is_same(expected));
         is_current.then(|| self.remove(pool_key)).flatten()
     }
+
+    fn publish_connection_drain(
+        &mut self,
+        liveness: &tokio::sync::broadcast::Sender<ConnectionLivenessMessage>,
+        connection_id: &str,
+        eligible_for_web: bool,
+    ) {
+        // Allocate the generation under the registry lock so replacements cannot overtake it.
+        self.full_drain_generation = self.full_drain_generation.wrapping_add(1);
+        let _ = liveness.send(ConnectionLivenessMessage::Invalidated {
+            connection_id: connection_id.to_owned(),
+            generation: self.full_drain_generation.to_string(),
+            eligible_for_web,
+        });
+    }
 }
 
 impl std::ops::Deref for ConnectionPoolRegistry {
@@ -1211,23 +1226,25 @@ impl PoolRoutingControl {
         expected_client: &Arc<db::agent_driver::PooledAgentClient>,
         expected_publication: Option<&PoolPublication>,
         replace_agent_runtime: bool,
+        keepalive_drain: Option<&KeepaliveDrain<'_>>,
     ) -> bool {
         let removed = {
             let mut connections = self.connections.write().await;
             let publication_is_current = expected_publication.is_none_or(|expected| {
                 connections.publications.get(pool_key).is_some_and(|current| current.is_same(expected))
             });
-            if !publication_is_current {
+            if !publication_is_current || keepalive_drain.is_some_and(|drain| !drain.is_current(&connections, pool_key))
+            {
                 return false;
             }
             let is_current = matches!(
                 connections.get(pool_key),
                 Some(PoolKind::Agent(current)) if Arc::ptr_eq(current, expected_client)
             );
-            if !is_current && !replace_agent_runtime {
+            if !is_current && (!replace_agent_runtime || keepalive_drain.is_some()) {
                 return false;
             }
-            if replace_agent_runtime {
+            let removed = if replace_agent_runtime {
                 // `shares_runtime_with` is false for every client without a shared runtime, the
                 // failed one included. A dedicated Agent process is its own runtime, so its route
                 // has to match too: `fail_stop()` below kills the process either way, and a route
@@ -1269,7 +1286,11 @@ impl PoolRoutingControl {
             } else {
                 let pool = connections.remove(pool_key).expect("current Agent pool must still exist");
                 vec![(pool_key.to_string(), pool)]
+            };
+            if let Some(drain) = keepalive_drain.filter(|_| !removed.is_empty()) {
+                drain.publish_if_last(&mut connections);
             }
+            removed
         };
 
         let detached = !removed.is_empty();
@@ -3002,15 +3023,6 @@ impl AppState {
             // detach on these pools was able to tear down the shared agent runtime
             // (and any open TX) when close timed out — skip probes for them.
             let skip_keepalive = pool_key.contains(":session:manual-txn-");
-            if !skip_keepalive {
-                self.start_keepalive_task(
-                    &pool_key,
-                    &pool,
-                    config,
-                    #[cfg(feature = "mq-admin")]
-                    mq_keepalive_adapter.clone(),
-                );
-            }
             if let Some(stamp) = transport {
                 crate::query::pl_debug::adopt_published_transport(self, &config.id, stamp);
             }
@@ -3023,6 +3035,16 @@ impl AppState {
                 self.session_credentials.remove_pool_owners(std::slice::from_ref(&pool_key));
             }
             let publication = connections.publications[&pool_key].clone();
+            if !skip_keepalive {
+                self.start_keepalive_task(
+                    &pool_key,
+                    &connections[&pool_key],
+                    config,
+                    &publication,
+                    #[cfg(feature = "mq-admin")]
+                    mq_keepalive_adapter.clone(),
+                );
+            }
             break Ok((previous, publication, false));
         };
         drop(transport_guard);
@@ -3226,6 +3248,7 @@ impl AppState {
         pool_key: &str,
         pool: &PoolKind,
         config: &ConnectionConfig,
+        publication: &PoolPublication,
         #[cfg(feature = "mq-admin")] mq_adapter: Option<std::sync::Arc<dyn crate::mq::port::MessageQueueAdmin>>,
     ) {
         let interval_secs = config.keepalive_interval_secs;
@@ -3262,9 +3285,11 @@ impl AppState {
         #[cfg(not(feature = "mq-admin"))]
         let timeout = Duration::from_secs(config.effective_connect_timeout_secs().max(1));
         let routing = self.pool_routing_control();
-        let connections = self.connections.clone();
         let running_queries = self.running_queries.clone();
         let liveness = self.connection_liveness.clone();
+        let publication = publication.clone();
+        let storage = self.storage.clone();
+        let one_time = config.one_time;
         // Liveness is keyed by connection, not by pool: pool keys are per session/role/
         // database derived, so only the connection id identifies "this connection is gone".
         let connection_id = config.id.clone();
@@ -3287,8 +3312,8 @@ impl AppState {
 
                 if let Some(target) = target.as_mut() {
                     let result = tokio::time::timeout(timeout, ping_keepalive_target(target, timeout)).await;
-                    match result {
-                        Ok(Ok(())) => {}
+                    let (failure_kind, replace_runtime) = match result {
+                        Ok(Ok(())) => continue,
                         Ok(Err(err)) => {
                             if !keepalive_failure_proves_pool_dead(&err.to_string()) {
                                 log::debug!(
@@ -3297,77 +3322,39 @@ impl AppState {
                                 continue;
                             }
                             log::warn!("Connection keepalive failed for '{key}': {err}; invalidating pool");
-                            let replace_runtime =
-                                err.recovery_decision().is_some_and(RecoveryDecision::replaces_runtime);
-                            // PoolKind::MessageQueue is a unit marker, so matches_pool cannot
-                            // Arc::ptr_eq. Identity-check the registry adapter before teardown.
-                            #[cfg(feature = "mq-admin")]
-                            if let KeepaliveTarget::MessageQueue(adapter) = target {
-                                if !mq_registry.is_current_adapter(&mq_connection_id, adapter).await {
-                                    log::debug!("Skipping stale MQ keepalive result for replaced pool '{key}'");
-                                    break;
-                                }
-                            }
-                            #[cfg(feature = "mq-admin")]
-                            let drop_mq = matches!(target, KeepaliveTarget::MessageQueue(_));
-                            // Only a pool we actually detached may report liveness loss; a
-                            // probe failure on an already-replaced pool must not.
-                            let detached = detach_and_report_keepalive_loss(
-                                &routing,
-                                &connections,
-                                &liveness,
-                                &key,
-                                target,
-                                &connection_id,
+                            (
                                 ConnectionLivenessFailureKind::ProbeFailed,
-                                replace_runtime,
+                                err.recovery_decision().is_some_and(RecoveryDecision::replaces_runtime),
                             )
-                            .await;
-                            #[cfg(feature = "mq-admin")]
-                            if detached && drop_mq {
-                                mq_registry.drop_connection(&mq_connection_id).await;
-                            }
-                            #[cfg(not(feature = "mq-admin"))]
-                            let _ = detached;
-                            break;
                         }
                         Err(_) => {
                             log::warn!(
                                 "Connection keepalive timed out for '{key}' after {}s; invalidating pool",
                                 timeout.as_secs()
                             );
-                            #[cfg(feature = "mq-admin")]
-                            if let KeepaliveTarget::MessageQueue(adapter) = target {
-                                if !mq_registry.is_current_adapter(&mq_connection_id, adapter).await {
-                                    log::debug!("Skipping stale MQ keepalive timeout for replaced pool '{key}'");
-                                    break;
-                                }
-                            }
-                            #[cfg(feature = "mq-admin")]
-                            let drop_mq = matches!(target, KeepaliveTarget::MessageQueue(_));
-                            // The pool is torn down either way, so a timed-out probe is reported
-                            // too: staying silent would keep the sidebar claiming the connection
-                            // is usable.
-                            let detached = detach_and_report_keepalive_loss(
-                                &routing,
-                                &connections,
-                                &liveness,
-                                &key,
-                                target,
-                                &connection_id,
-                                ConnectionLivenessFailureKind::TimedOut,
-                                false,
-                            )
-                            .await;
-                            #[cfg(feature = "mq-admin")]
-                            if detached && drop_mq {
-                                mq_registry.drop_connection(&mq_connection_id).await;
-                            }
-                            #[cfg(not(feature = "mq-admin"))]
-                            let _ = detached;
+                            (ConnectionLivenessFailureKind::TimedOut, false)
+                        }
+                    };
+                    let eligible_for_web = !one_time && storage.has_shared_saved_connection(&connection_id).await.unwrap_or(false);
+                    let drain = KeepaliveDrain { connection_id: &connection_id, publication: &publication, liveness: &liveness, eligible_for_web };
+                    // PoolKind::MessageQueue is a unit marker; also check the live adapter before teardown.
+                    #[cfg(feature = "mq-admin")]
+                    if let KeepaliveTarget::MessageQueue(adapter) = target {
+                        if !mq_registry.is_current_adapter(&mq_connection_id, adapter).await {
+                            log::debug!("Skipping stale MQ keepalive result for replaced pool '{key}'");
                             break;
                         }
                     }
+                    #[cfg(feature = "mq-admin")]
+                    let drop_mq = matches!(target, KeepaliveTarget::MessageQueue(_));
+                    let detached = detach_and_report_keepalive_loss(&routing, &key, target, &drain, failure_kind, replace_runtime).await;
+                    #[cfg(feature = "mq-admin")]
+                    if detached && drop_mq {
+                        mq_registry.drop_connection(&mq_connection_id).await;
+                    }
+                    #[cfg(not(feature = "mq-admin"))]
+                    let _ = detached;
+                    break;
                 }
             }
         });
@@ -6434,7 +6421,7 @@ impl AppState {
                             drop(agent);
                             return self
                                 .pool_routing_control()
-                                .detach_agent_pool_if_current(pool_key, &client, Some(&checked.publication), true)
+                                .detach_agent_pool_if_current(pool_key, &client, Some(&checked.publication), true, None)
                                 .await;
                         }
                         Err(err) => {
@@ -6442,7 +6429,13 @@ impl AppState {
                             drop(agent);
                             return self
                                 .pool_routing_control()
-                                .detach_agent_pool_if_current(pool_key, &client, Some(&checked.publication), false)
+                                .detach_agent_pool_if_current(
+                                    pool_key,
+                                    &client,
+                                    Some(&checked.publication),
+                                    false,
+                                    None,
+                                )
                                 .await;
                         }
                     }
@@ -6815,7 +6808,7 @@ impl AppState {
         replace_agent_runtime: bool,
     ) -> bool {
         self.pool_routing_control()
-            .detach_agent_pool_if_current(pool_key, expected_client, None, replace_agent_runtime)
+            .detach_agent_pool_if_current(pool_key, expected_client, None, replace_agent_runtime, None)
             .await
     }
 
@@ -7180,17 +7173,15 @@ impl AppState {
             let configs = self.configs.read().await;
             config_for_pool_key(pool_key, &configs).cloned()
         };
-        let client = {
-            match self.pool_handle(pool_key).await.as_ref() {
-                Some(PoolKind::Agent(client)) => Some(client.clone()),
-                _ => None,
+        if let (Some(config), Some(snapshot)) = (config, self.pool_publication_snapshot(pool_key).await) {
+            if !matches!(&snapshot.pool, PoolKind::Agent(_)) {
+                return;
             }
-        };
-        if let (Some(config), Some(client)) = (config, client) {
             self.start_keepalive_task(
                 pool_key,
-                &PoolKind::Agent(client),
+                &snapshot.pool,
                 &config,
+                &snapshot.publication,
                 #[cfg(feature = "mq-admin")]
                 None,
             );
@@ -7234,21 +7225,22 @@ impl AppState {
                 continue;
             };
             routing.stop_keepalive(pool_key);
+            if let Some(stamp) = &transport {
+                crate::query::pl_debug::adopt_published_transport(self, &stamp.connection_id, stamp);
+            }
+            connections.insert_with_binding(pool_key.to_string(), pool, transport.clone(), mongo_binding);
             if let Some(config) = &config {
                 if !pool_key.contains(":session:manual-txn-") {
                     self.start_keepalive_task(
                         pool_key,
-                        &pool,
+                        &connections[pool_key],
                         config,
+                        &connections.publications[pool_key],
                         #[cfg(feature = "mq-admin")]
                         None,
                     );
                 }
             }
-            if let Some(stamp) = &transport {
-                crate::query::pl_debug::adopt_published_transport(self, &stamp.connection_id, stamp);
-            }
-            connections.insert_with_binding(pool_key.to_string(), pool, transport.clone(), mongo_binding);
             activity.insert(pool_key.to_string(), PoolActivity::now());
             break;
         }
@@ -8170,7 +8162,7 @@ impl AppState {
         for (key, client, publication, replace_runtime) in failed_agent_checks {
             if self
                 .pool_routing_control()
-                .detach_agent_pool_if_current(&key, &client, Some(&publication), replace_runtime)
+                .detach_agent_pool_if_current(&key, &client, Some(&publication), replace_runtime, None)
                 .await
             {
                 if let Some(stamp) = publication.transport {
@@ -8507,13 +8499,7 @@ impl AppState {
             }
         }
         if !removed.is_empty() {
-            // Order notifications by registry mutation, which can differ from the order cleanup began.
-            conns.full_drain_generation = conns.full_drain_generation.wrapping_add(1);
-            let _ = self.connection_liveness.send(ConnectionLivenessMessage::Invalidated {
-                connection_id: connection_id.to_owned(),
-                generation: conns.full_drain_generation.to_string(),
-                eligible_for_web,
-            });
+            conns.publish_connection_drain(&self.connection_liveness, connection_id, eligible_for_web);
         }
         removed
     }
@@ -8705,6 +8691,25 @@ fn keepalive_failure_proves_pool_dead(error: &str) -> bool {
     !crate::query::is_pool_saturation_error(error)
 }
 
+struct KeepaliveDrain<'a> {
+    connection_id: &'a str,
+    publication: &'a PoolPublication,
+    liveness: &'a tokio::sync::broadcast::Sender<ConnectionLivenessMessage>,
+    eligible_for_web: bool,
+}
+
+impl KeepaliveDrain<'_> {
+    fn is_current(&self, pools: &ConnectionPoolRegistry, pool_key: &str) -> bool {
+        pools.publications.get(pool_key).is_some_and(|current| current.is_same_pool(self.publication))
+    }
+
+    fn publish_if_last(&self, pools: &mut ConnectionPoolRegistry) {
+        if !pools.keys().any(|key| pool_key_belongs_to_connection(key, self.connection_id)) {
+            pools.publish_connection_drain(self.liveness, self.connection_id, self.eligible_for_web);
+        }
+    }
+}
+
 /// Tells the shells that `connection_id` has no pools left, so the frontend can stop
 /// claiming the connection is connected (#4339).
 ///
@@ -8733,19 +8738,17 @@ async fn report_connection_liveness_lost(
 /// pool was already replaced) reports nothing: its result says nothing about the connection.
 async fn detach_and_report_keepalive_loss(
     routing: &PoolRoutingControl,
-    connections: &Arc<RwLock<ConnectionPoolRegistry>>,
-    liveness: &tokio::sync::broadcast::Sender<ConnectionLivenessMessage>,
     pool_key: &str,
     target: &KeepaliveTarget,
-    connection_id: &str,
+    drain: &KeepaliveDrain<'_>,
     failure_kind: ConnectionLivenessFailureKind,
     replace_agent_runtime: bool,
 ) -> bool {
-    if !detach_keepalive_target_if_current(routing, connections, pool_key, target, replace_agent_runtime).await {
+    if !detach_keepalive_target_if_current(routing, pool_key, target, drain, replace_agent_runtime).await {
         log::debug!("Skipping stale keepalive {failure_kind:?} result for replaced pool '{pool_key}'");
         return false;
     }
-    report_connection_liveness_lost(connections, liveness, connection_id, failure_kind).await;
+    report_connection_liveness_lost(&routing.connections, drain.liveness, drain.connection_id, failure_kind).await;
     true
 }
 
@@ -8776,26 +8779,30 @@ async fn remove_keepalive_pool_if_current(
     connections: &Arc<RwLock<ConnectionPoolRegistry>>,
     pool_key: &str,
     target: &KeepaliveTarget,
+    drain: &KeepaliveDrain<'_>,
 ) -> Option<PoolKind> {
     let mut pools = connections.write().await;
-    if pools.get(pool_key).is_some_and(|pool| target.matches_pool(pool)) {
-        pools.remove(pool_key)
-    } else {
-        None
+    if !drain.is_current(&pools, pool_key) || !pools.get(pool_key).is_some_and(|pool| target.matches_pool(pool)) {
+        return None;
     }
+    let removed = pools.remove(pool_key)?;
+    drain.publish_if_last(&mut pools);
+    Some(removed)
 }
 
 async fn detach_keepalive_target_if_current(
     routing: &PoolRoutingControl,
-    connections: &Arc<RwLock<ConnectionPoolRegistry>>,
     pool_key: &str,
     target: &KeepaliveTarget,
+    drain: &KeepaliveDrain<'_>,
     replace_agent_runtime: bool,
 ) -> bool {
     if let KeepaliveTarget::Agent(expected) = target {
-        return routing.detach_agent_pool_if_current(pool_key, expected, None, replace_agent_runtime).await;
+        return routing
+            .detach_agent_pool_if_current(pool_key, expected, None, replace_agent_runtime, Some(drain))
+            .await;
     }
-    let Some(pool) = remove_keepalive_pool_if_current(connections, pool_key, target).await else {
+    let Some(pool) = remove_keepalive_pool_if_current(&routing.connections, pool_key, target, drain).await else {
         return false;
     };
     routing.finish_detach(vec![(pool_key.to_string(), pool)]).await;
@@ -14126,6 +14133,7 @@ sleep 30
             pool_key,
             &PoolKind::Mysql(checked, MysqlMode::Normal),
             &config,
+            &checked_publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14572,7 +14580,9 @@ for line in sys.stdin:
     #[tokio::test]
     async fn keepalive_probe_failure_reports_a_lost_connection() {
         let (state, dir) = test_app_state().await;
-        let config = keepalive_test_config("conn", 1);
+        let mut config = keepalive_test_config("conn", 1);
+        config.password.clear();
+        state.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
         state.configs.write().await.insert(config.id.clone(), config.clone());
         let client = spawn_keepalive_agent(&dir, "failing-keepalive-agent.py").await;
         state.connections.write().await.insert("conn".to_string(), PoolKind::Agent(std::sync::Arc::clone(&client)));
@@ -14583,10 +14593,12 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
+        expect_keepalive_invalidation(&mut events, true).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("a failing probe must report a liveness loss")
@@ -14600,6 +14612,21 @@ for line in sys.stdin:
         );
         state.stop_keepalive_task("conn").await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    async fn expect_keepalive_invalidation(
+        events: &mut tokio::sync::broadcast::Receiver<ConnectionLivenessMessage>,
+        eligible_for_web: bool,
+    ) {
+        let event = tokio::time::timeout(Duration::from_secs(10), events.recv()).await.unwrap().unwrap();
+        assert_eq!(
+            event,
+            ConnectionLivenessMessage::Invalidated {
+                connection_id: "conn".to_string(),
+                generation: "1".to_string(),
+                eligible_for_web,
+            },
+        );
     }
 
     /// A pool that is busy with a running query is not evidence of a dead connection: the probe
@@ -14623,6 +14650,7 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14654,6 +14682,7 @@ for line in sys.stdin:
             "conn",
             &PoolKind::Agent(stale),
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14681,6 +14710,7 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14849,10 +14879,12 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
+        expect_keepalive_invalidation(&mut events, false).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("a connection reported invalid must report liveness loss")
@@ -14919,6 +14951,7 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -14927,6 +14960,7 @@ for line in sys.stdin:
         assert!(early.is_err(), "a pool that is serving a request must not be probed: {early:?}");
         in_flight.await.unwrap().expect("the in-flight request must survive the keepalive ticks");
 
+        expect_keepalive_invalidation(&mut events, false).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("keepalive must resume probing once the request finished")
@@ -14963,10 +14997,12 @@ for line in sys.stdin:
             "conn",
             &pool,
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
 
+        expect_keepalive_invalidation(&mut events, false).await;
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
             .expect("a probe that hangs on an idle plugin must report liveness loss")
@@ -15000,6 +15036,7 @@ for line in sys.stdin:
             "conn",
             &jdbc_keepalive_pool(&config, &stale),
             &config,
+            &state.pool_publication_snapshot("conn").await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );
@@ -15184,6 +15221,90 @@ for line in sys.stdin:
 
         state.remove_connection_pools_checked("conn").await.unwrap();
         assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn keepalive_publishes_last_pool_drain_before_cleanup_can_be_overtaken_by_reopen() {
+        let (state, dir) = test_app_state().await;
+        let routing = state.pool_routing_control();
+        let mut events = state.subscribe_connection_liveness();
+        let connection_id = "conn";
+        let derived_key = "conn:db:session:tab";
+        let postgres_pool = || {
+            let manager = deadpool_postgres::Manager::new(tokio_postgres::Config::new(), tokio_postgres::NoTls);
+            deadpool_postgres::Pool::builder(manager).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap()
+        };
+        let target = super::KeepaliveTarget::Postgres(postgres_pool());
+        let (old_publication, derived_publication, base_publication) = {
+            let mut pools = state.connections.write().await;
+            pools.insert(derived_key.to_string(), PoolKind::Postgres(postgres_pool()));
+            let old = pools.publications[derived_key].clone();
+            pools.insert(derived_key.to_string(), PoolKind::Postgres(postgres_pool()));
+            pools.insert(connection_id.to_string(), PoolKind::Postgres(postgres_pool()));
+            pools.insert("conn-2".to_string(), PoolKind::Postgres(postgres_pool()));
+            (old, pools.publications[derived_key].clone(), pools.publications[connection_id].clone())
+        };
+        let drain = super::KeepaliveDrain {
+            connection_id,
+            publication: &old_publication,
+            liveness: &state.connection_liveness,
+            eligible_for_web: false,
+        };
+        assert!(
+            !super::detach_and_report_keepalive_loss(
+                &routing,
+                derived_key,
+                &target,
+                &drain,
+                ConnectionLivenessFailureKind::ProbeFailed,
+                false
+            )
+            .await
+        );
+        let current = super::KeepaliveDrain { publication: &derived_publication, ..drain };
+        assert!(
+            super::detach_and_report_keepalive_loss(
+                &routing,
+                derived_key,
+                &target,
+                &current,
+                ConnectionLivenessFailureKind::ProbeFailed,
+                false
+            )
+            .await
+        );
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+        assert!(state.is_connection_open(connection_id).await);
+
+        let activity = state.pool_activity.write().await;
+        let liveness = state.connection_liveness.clone();
+        let detach = tokio::spawn(async move {
+            let drain = super::KeepaliveDrain {
+                connection_id,
+                publication: &base_publication,
+                liveness: &liveness,
+                eligible_for_web: false,
+            };
+            super::detach_and_report_keepalive_loss(
+                &routing,
+                connection_id,
+                &target,
+                &drain,
+                ConnectionLivenessFailureKind::TimedOut,
+                false,
+            )
+            .await
+        });
+        expect_keepalive_invalidation(&mut events, false).await;
+        assert!(!state.has_connection_pools(connection_id).await);
+        state.connections.write().await.insert(connection_id.to_string(), PoolKind::Postgres(postgres_pool()));
+        drop(activity);
+        assert!(detach.await.unwrap());
+        assert!(state.is_connection_open(connection_id).await);
+        assert!(state.has_connection_pools("conn-2").await);
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -15654,6 +15775,7 @@ for line in sys.stdin:
             pool_key,
             &pool,
             &config,
+            &state.pool_publication_snapshot(pool_key).await.unwrap().publication,
             #[cfg(feature = "mq-admin")]
             None,
         );

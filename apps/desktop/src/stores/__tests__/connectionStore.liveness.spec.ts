@@ -194,7 +194,7 @@ describe("connectionStore keepalive liveness", () => {
     expect(afterRestart.isCurrent()).toBe(false);
   });
 
-  it("does not remember a successful row locator fallback that returns after a remote drain", async () => {
+  it("retries a locator when a keepalive drain arrives after the connection reopened during fallback", async () => {
     const connectionStore = await loadStore();
     const { useQueryStore } = await import("@/stores/queryStore");
     const queryStore = useQueryStore();
@@ -220,7 +220,11 @@ describe("connectionStore keepalive liveness", () => {
     const refresh = queryStore.refreshDataTab(tabId);
     await vi.waitFor(() => expect(executeMulti).toHaveBeenCalledTimes(2));
     expect(buildTableSelectSql).toHaveBeenNthCalledWith(2, expect.objectContaining({ includeRowId: false }));
+    connectionIsOpen.mockResolvedValue(true);
+    await connectionStore.syncSharedConnectionState("c1");
     await connectionStore.handleConnectionLivenessMessage({ kind: "invalidated", connectionId: "c1", generation: "1" });
+    await connectionStore.handleConnectionLivenessMessage({ kind: "lost", connectionId: "c1", failureKind: "probe_failed" });
+    expect(connectionStore.connectedIds.has("c1")).toBe(true);
     replyToFallback(result);
     await refresh;
 

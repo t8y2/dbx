@@ -236,7 +236,7 @@ pub async fn run_oracle_datapump_task(
             return;
         }
     };
-    if let Err(detail) = validate_datapump_scope(&request, &tables) {
+    if let Err(detail) = validate_datapump_scope(request, &tables) {
         emit(failed_progress(&task_id, "oracleDatapumpInvalidRequest", detail.into()));
         return;
     }

@@ -2813,7 +2813,7 @@ async fn execute_statement_with_progress(
     success_count: &mut usize,
     failure_count: &mut usize,
     affected_rows: &mut u64,
-    mut mysql_executor: Option<&mut MySqlSqlFileExecutor>,
+    mysql_executor: Option<&mut MySqlSqlFileExecutor>,
     session_id: Option<&str>,
     emit: &mut impl FnMut(SqlFileProgress),
 ) -> Result<bool, String> {
@@ -2876,19 +2876,16 @@ async fn execute_statement_with_progress(
         None,
     ));
 
-    let result = {
-        let mysql_executor = mysql_executor.as_deref_mut();
-        execute_sql_file_statement_with_executor(
-            state,
-            request,
-            &statement.sql,
-            token,
-            statement_index,
-            mysql_executor,
-            session_id,
-        )
-        .await
-    };
+    let result = execute_sql_file_statement_with_executor(
+        state,
+        request,
+        &statement.sql,
+        token,
+        statement_index,
+        mysql_executor,
+        session_id,
+    )
+    .await;
 
     match result {
         Ok(result) => {

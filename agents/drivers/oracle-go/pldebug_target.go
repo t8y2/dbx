@@ -233,7 +233,7 @@ func (r *runtimeServer) nativeTargetMetadata(params map[string]json.RawMessage, 
 	ctx, cancel := context.WithTimeout(context.Background(), plDebugCallTimeout)
 	defer cancel()
 	if !inspection {
-		return plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params), false)
+		return plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params), time.Time{})
 	}
 	result := map[string]interface{}{"capabilities": session.server.plDebugProbeOnConnection(ctx, session.server.plConnection)}
 	if request != nil {
@@ -247,7 +247,7 @@ func (r *runtimeServer) nativeTargetMetadata(params map[string]json.RawMessage, 
 			}
 			return result, nil
 		}
-		preview, err := plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params), true)
+		preview, err := plDebugPreviewNativeTarget(ctx, session.server.plConnection, *request, usesOCIProfile(session.server.params), plDebugParameterDefaultsCutoff(params))
 		if err != nil {
 			return nil, err
 		}
@@ -274,10 +274,18 @@ func (s *server) previewNativeTarget(params map[string]json.RawMessage) (interfa
 		return nil, err
 	}
 	defer conn.Close()
-	return plDebugPreviewNativeTarget(ctx, conn, request, usesOCIProfile(s.params), false)
+	return plDebugPreviewNativeTarget(ctx, conn, request, usesOCIProfile(s.params), time.Time{})
 }
 
-func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, oci, inspect bool) (interface{}, error) {
+func plDebugParameterDefaultsCutoff(params map[string]json.RawMessage) time.Time {
+	var unixMillis int64
+	if json.Unmarshal(params["parameterDefaultsDeadlineUnixMs"], &unixMillis) != nil || unixMillis <= 0 {
+		return time.Time{}
+	}
+	return time.UnixMilli(unixMillis)
+}
+
+func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, oci bool, defaultSourceCutoff time.Time) (interface{}, error) {
 	owner, candidates, err := plDebugLoadNativeTargets(ctx, conn, request)
 	if err != nil {
 		return nil, err
@@ -313,15 +321,23 @@ func plDebugPreviewNativeTarget(ctx context.Context, conn *sql.Conn, request plD
 	if len(candidates) == 0 {
 		result["message"] = "The current connection returned no visible matching signature; refresh metadata or check the target"
 	}
-	if inspect && request.MetadataPreparation == "" {
-		if source := plDebugFreezeParameterDefaultSource(ctx, conn, request, candidates); source != nil {
+	if request.MetadataPreparation == "" && !defaultSourceCutoff.IsZero() {
+		if source := plDebugFreezeParameterDefaultSource(ctx, conn, request, candidates, defaultSourceCutoff); source != nil {
 			result["_parameterDefaultSource"] = source
 		}
 	}
 	return result, nil
 }
 
-func plDebugFreezeParameterDefaultSource(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, candidates []plDebugNativeCandidate) map[string]interface{} {
+func plDebugFreezeParameterDefaultSource(ctx context.Context, conn *sql.Conn, request plDebugNativeStart, candidates []plDebugNativeCandidate, cutoff time.Time) map[string]interface{} {
+	const readBudget = 2 * time.Second
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(cutoff) {
+		cutoff = deadline
+	}
+	deadline := time.Now().Add(readBudget)
+	if deadline.After(cutoff) {
+		return nil
+	}
 	hasDefault := false
 	for _, candidate := range candidates {
 		for _, arg := range candidate.parameters() {
@@ -340,7 +356,7 @@ func plDebugFreezeParameterDefaultSource(ctx context.Context, conn *sql.Conn, re
 		name, kind = *candidate.PackageName, "PACKAGE"
 	}
 	// The declaration is optional. Keep the legacy preview if it cannot be confirmed promptly.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	loader := plDebugNativeTypeLoader{ctx: ctx, conn: conn}
 	before, err := loader.containerVersion(candidate.Schema, name, kind)

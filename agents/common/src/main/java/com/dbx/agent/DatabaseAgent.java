@@ -404,6 +404,10 @@ public interface DatabaseAgent {
         throw new UnsupportedOperationException("PL/SQL debug inspection is not supported");
     }
 
+    default Map<String, Object> plDebugInspect(PlDebugStartRequest target, long parameterDefaultsDeadlineUnixMs) {
+        return plDebugInspect(target);
+    }
+
     /** Read-only metadata for selecting an exact named-target signature. */
     default Map<String, Object> plDebugResolveTarget(PlDebugStartRequest request) {
         throw new UnsupportedOperationException("PL/SQL debug target resolution is not supported");

@@ -934,6 +934,30 @@ class PlDebugTargetTest {
         return request;
     }
 
+    @Test
+    void legacyInspectionKeepsOriginalCandidatesWhenDefaultSourceCannotFitOrBeRead() throws SQLException {
+        Metadata jdbc = overloaded();
+        jdbc.arguments.put(1, List.of(arg("P_IN", 1, "IN", "NUMBER", "Y"), arg("P_IO", 2, "INOUT", "NUMBER", "N")));
+        jdbc.specText = "PACKAGE P_TEST IS PROCEDURE RUN(P_IN NUMBER DEFAULT 5, P_IO IN OUT NUMBER); END;";
+        PlDebugStartRequest target = request("NUMBER");
+        Map<String, Object> baseline = PlDebugTarget.preview(jdbc.connection(), target);
+        assertEquals(baseline, PlDebugTarget.preview(jdbc.connection(), target, System.currentTimeMillis() + 1_900));
+        assertEquals(0, jdbc.sourceReads);
+
+        Map<String, Object> withSource = PlDebugTarget.preview(jdbc.connection(), target, System.currentTimeMillis() + 10_000);
+        var payload = (Map<?, ?>) withSource.get("_parameterDefaultSource");
+        assertNotNull(payload);
+        assertEquals("SCOTT", payload.get("owner"));
+        assertEquals("P_TEST", payload.get("name"));
+        assertNotNull(payload.get("targetVersion"));
+        assertEquals(baseline.get("candidates"), withSource.get("candidates"));
+        assertEquals(2, jdbc.sourceReads);
+
+        jdbc.sourceFailure = new SQLException("source read not permitted");
+        assertEquals(baseline, PlDebugTarget.preview(jdbc.connection(), target, System.currentTimeMillis() + 10_000));
+        assertEquals(3, jdbc.sourceReads);
+    }
+
     static Metadata overloaded() {
         Metadata jdbc = new Metadata();
         jdbc.arguments.put(1, List.of(arg("P_IN", 1, "IN", "NUMBER", "N"), arg("P_IO", 2, "INOUT", "NUMBER", "N"), arg("P_OUT", 3, "OUT", "VARCHAR2", "N")));
@@ -951,6 +975,8 @@ class PlDebugTargetTest {
         final AtomicInteger nativeCalls = new AtomicInteger();
         final AtomicInteger closes = new AtomicInteger();
         SQLException failure;
+        SQLException sourceFailure;
+        int sourceReads;
         String bodyText = "PACKAGE BODY P_TEST IS\nEND;\n";
         String specText = "PACKAGE P_TEST IS\nEND;\n";
 
@@ -975,6 +1001,8 @@ class PlDebugTargetTest {
                         List.of("OBJECT_TYPE", "OBJECT_ID", "STATUS"));
                 }
                 if (sql.startsWith("SELECT TYPE,LINE,TEXT")) {
+                    sourceReads++;
+                    if (sourceFailure != null) throw sourceFailure;
                     return rows(List.of(List.of("PACKAGE", 1, specText), List.of("PACKAGE BODY", 1, bodyText)),
                         List.of("TYPE", "LINE", "TEXT"));
                 }

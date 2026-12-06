@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -768,6 +768,22 @@ fn connection_revision(epoch: Uuid, lifecycle: &ConnectionLifecycleSnapshot) -> 
     format!("{epoch}:{}", lifecycle.generation())
 }
 
+fn inspect_agent_params(target: &Option<PlDebugInspectTarget>, remaining: Duration) -> Value {
+    let mut params = json!({"target": target});
+    if target.as_ref().is_some_and(|target| target.metadata_preparation.is_none()) {
+        // Leave time for the reply and dedicated owner cleanup, even when metadata itself uses most of the RPC budget.
+        let cutoff = remaining
+            .checked_sub(Duration::from_secs(5))
+            .and_then(|available| SystemTime::now().checked_add(available))
+            .and_then(|deadline| deadline.duration_since(UNIX_EPOCH).ok())
+            .and_then(|deadline| u64::try_from(deadline.as_millis()).ok());
+        if let Some(cutoff) = cutoff {
+            params["parameterDefaultsDeadlineUnixMs"] = json!(cutoff);
+        }
+    }
+    params
+}
+
 pub async fn pl_debug_inspect_core(
     state: &AppState,
     access: &PlDebugAccess,
@@ -814,17 +830,19 @@ pub async fn pl_debug_inspect_core(
             let Some(crate::connection::PoolKind::Agent(client)) = state.pool_handle(&pool_key).await else {
                 return Err("PL/SQL debug inspection requires the connection's metadata Agent".into());
             };
-            let mut result = client
-                .lock()
-                .await
-                .call_method_with_timeout::<Value>(
-                    crate::db::agent_driver::AgentMethod::PlDebugInspect,
-                    json!({"target": request.target}),
-                    Some(if prepare_types { QUICK_TIMEOUT + QUICK_TIMEOUT } else { QUICK_TIMEOUT }),
-                )
-                .await?;
+            let timeout = if prepare_types { QUICK_TIMEOUT + QUICK_TIMEOUT } else { QUICK_TIMEOUT };
+            let mut result = {
+                let mut client = client.lock().await;
+                client
+                    .call_method_with_timeout::<Value>(
+                        crate::db::agent_driver::AgentMethod::PlDebugInspect,
+                        inspect_agent_params(&request.target, timeout),
+                        Some(timeout),
+                    )
+                    .await?
+            };
             if let Some(preview) = result.get_mut("targetPreview") {
-                super::parameter_defaults::enrich(preview);
+                super::parameter_defaults::enrich_debug(preview);
             }
             let same_pool = matches!(state.pool_handle(&pool_key).await,
                     Some(crate::connection::PoolKind::Agent(current)) if Arc::ptr_eq(&client, &current));

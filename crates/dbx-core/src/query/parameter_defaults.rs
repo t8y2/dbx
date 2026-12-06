@@ -99,6 +99,14 @@ fn frozen_declaration(signature: &Value, version: &Value) -> Result<String, &'st
 
 /// Display defaults from the Agent's verified declaration source without changing execution metadata.
 pub(super) fn enrich(preview: &mut Value) {
+    enrich_parameters(preview, false);
+}
+
+pub(super) fn enrich_debug(preview: &mut Value) {
+    enrich_parameters(preview, true);
+}
+
+fn enrich_parameters(preview: &mut Value, require_frozen: bool) {
     let payload = preview.as_object_mut().and_then(|object| object.remove("_parameterDefaultSource"));
     let Some(candidates) = preview.get_mut("candidates").and_then(Value::as_array_mut) else {
         return;
@@ -107,6 +115,14 @@ pub(super) fn enrich(preview: &mut Value) {
         payload.as_ref().map(|payload| (text(payload, "owner"), text(payload, "name"), text(payload, "kind")));
     let mut parsed_sources = HashMap::new();
     for candidate in candidates {
+        if require_frozen {
+            if let Some(parameters) = candidate.get_mut("parameters").and_then(Value::as_array_mut) {
+                for parameter in parameters.iter_mut().filter_map(Value::as_object_mut) {
+                    parameter.remove("defaultExpression");
+                    parameter.remove("defaultExpressionError");
+                }
+            }
+        }
         let Some(arguments) = candidate["parameters"].as_array() else {
             continue;
         };
@@ -125,6 +141,8 @@ pub(super) fn enrich(preview: &mut Value) {
             let payload = payload.as_ref().expect("matching declaration payload");
             if let Some(version) = payload.get("targetVersion") {
                 frozen_declaration(signature, version)
+            } else if require_frozen {
+                Err("Routine declaration source is unavailable")
             } else {
                 payload["source"].as_str().map(str::to_owned).ok_or("Routine declaration source is unavailable")
             }
@@ -226,7 +244,7 @@ mod tests {
             ]
         });
         let signature = signature.clone();
-        enrich(&mut value);
+        enrich_debug(&mut value);
         assert_eq!(value["candidates"][0]["parameters"][0]["defaultExpression"], "/* default */ 5");
         assert_eq!(value["candidates"][0]["signature"], signature);
         assert!(value.get("_parameterDefaultSource").is_none());
@@ -249,11 +267,28 @@ mod tests {
                 "source": [{"TYPE":"PACKAGE","LINE":"1","TEXT":"PACKAGE p AS PROCEDURE x(a NUMBER DEFAULT 5); END;"}]
             });
             let signature = value["candidates"][0]["signature"].clone();
-            enrich(&mut value);
+            enrich_debug(&mut value);
             let expected = if id == "1" { Some("5") } else { None };
             assert_eq!(value["candidates"][0]["parameters"][0]["defaultExpression"].as_str(), expected);
             assert_eq!(value["candidates"][0]["signature"], signature);
             assert_eq!(value["candidates"][0]["parameterTransport"], "implemented");
+            assert!(value.get("_parameterDefaultSource").is_none());
+        }
+    }
+
+    #[test]
+    fn debug_ignores_unversioned_source_without_breaking_legacy_preparation() {
+        for source in [Some("PACKAGE p AS PROCEDURE x(a NUMBER DEFAULT 5); END;"), None] {
+            let mut value = preview(source, "NUMBER");
+            if source.is_none() {
+                value.as_object_mut().unwrap().remove("_parameterDefaultSource");
+            }
+            let signature = value["candidates"][0]["signature"].clone();
+            value["candidates"][0]["parameters"][0]["defaultExpression"] = json!("5");
+            enrich_debug(&mut value);
+            assert!(value["candidates"][0]["parameters"][0]["defaultExpression"].is_null());
+            assert_eq!(value["candidates"][0]["parameterTransport"], "implemented");
+            assert_eq!(value["candidates"][0]["signature"], signature);
             assert!(value.get("_parameterDefaultSource").is_none());
         }
     }

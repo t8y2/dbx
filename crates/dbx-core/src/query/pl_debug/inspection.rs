@@ -395,7 +395,7 @@ fn submit_metadata_before(
             |mut result| {
                 if owner.compilation.is_none() {
                     if let Some(preview) = result.get_mut("targetPreview") {
-                        super::super::parameter_defaults::enrich(preview);
+                        super::super::parameter_defaults::enrich_debug(preview);
                     }
                 }
                 result
@@ -565,11 +565,12 @@ async fn inspect_on_channel(
             }
         }
     }
+    let remaining = owner.remaining()?;
     channel
         .call(
             "pl_debug_inspect",
-            json!({"target":owner.request.target}),
-            owner.remaining()?,
+            inspect_agent_params(&owner.request.target, remaining),
+            remaining,
             Some(owner.cancel.clone()),
         )
         .await

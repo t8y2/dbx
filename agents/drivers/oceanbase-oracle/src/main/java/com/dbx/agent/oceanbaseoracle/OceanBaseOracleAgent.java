@@ -2535,6 +2535,11 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
 
     @Override
     public Map<String, Object> plDebugInspect(PlDebugStartRequest target) {
+        return plDebugInspect(target, 0);
+    }
+
+    @Override
+    public Map<String, Object> plDebugInspect(PlDebugStartRequest target, long parameterDefaultsDeadlineUnixMs) {
         if (target != null && "debug_compile".equals(target.getMetadataPreparation())) {
             if (target.getObjectName() == null || target.getObjectName().isEmpty()
                 || !("PROCEDURE".equals(target.getObjectType()) || "FUNCTION".equals(target.getObjectType()))) {
@@ -2558,7 +2563,7 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
         Connection connection = requireConnected();
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("capabilities", PlDebugCapabilities.probe(connection));
-        if (target != null) result.put("targetPreview", unchecked(() -> PlDebugTarget.preview(connection, target, true)));
+        if (target != null) result.put("targetPreview", unchecked(() -> PlDebugTarget.preview(connection, target, parameterDefaultsDeadlineUnixMs)));
         return result;
     }
 

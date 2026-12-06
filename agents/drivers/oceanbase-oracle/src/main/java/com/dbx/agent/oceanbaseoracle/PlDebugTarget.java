@@ -710,10 +710,10 @@ final class PlDebugTarget {
     }
 
     static Map<String, Object> preview(Connection connection, PlDebugStartRequest request) throws SQLException {
-        return preview(connection, request, false);
+        return preview(connection, request, 0);
     }
 
-    static Map<String, Object> preview(Connection connection, PlDebugStartRequest request, boolean inspect) throws SQLException {
+    static Map<String, Object> preview(Connection connection, PlDebugStartRequest request, long parameterDefaultsDeadlineUnixMs) throws SQLException {
         String owner = owner(connection, request.getSchema());
         List<Candidate> candidates = load(connection, owner, request);
         Map<String, Object> result = new LinkedHashMap<>();
@@ -721,7 +721,8 @@ final class PlDebugTarget {
         result.put("state", candidates.isEmpty() ? "not_visible" : "available");
         result.put("candidates", candidates.stream().map(Candidate::preview).toList());
         if (candidates.isEmpty()) result.put("message", "The current connection returned no visible matching signature; refresh metadata or check the target");
-        if (inspect && candidates.stream().flatMap(candidate -> candidate.parameters().stream())
+        if (parameterDefaultsDeadlineUnixMs >= System.currentTimeMillis() + 2_000
+                && candidates.stream().flatMap(candidate -> candidate.parameters().stream())
                 .anyMatch(argument -> "IN".equals(argument.mode()) && "Y".equals(argument.defaulted()))) {
             Candidate candidate = candidates.getFirst();
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);

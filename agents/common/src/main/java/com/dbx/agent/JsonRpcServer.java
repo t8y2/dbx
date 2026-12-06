@@ -534,7 +534,13 @@ public final class JsonRpcServer {
             return agent.plRoutineExecute(gson.fromJson(params.get("target"), PlDebugStartRequest.class));
         }
         if (AgentProtocol.METHOD_PL_DEBUG_INSPECT.equals(method)) {
-            return agent.plDebugInspect(gson.fromJson(params.get("target"), PlDebugStartRequest.class));
+            long unixMillis = 0;
+            try {
+                unixMillis = debugInteger(params, "parameterDefaultsDeadlineUnixMs", 0L);
+            } catch (IllegalArgumentException | ArithmeticException ignored) {
+                // This deadline only permits optional metadata; the original preview remains available.
+            }
+            return agent.plDebugInspect(gson.fromJson(params.get("target"), PlDebugStartRequest.class), unixMillis);
         }
         if (AgentProtocol.METHOD_PL_DEBUG_RESOLVE_TARGET.equals(method)) {
             return agent.plDebugResolveTarget(gson.fromJson(params, PlDebugStartRequest.class));

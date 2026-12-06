@@ -5,6 +5,7 @@ import com.google.gson.JsonParser;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -254,8 +255,13 @@ class PlDebugRpcTest {
     void inspectionUsesOrdinaryMetadataSessionAndPreservesExactTarget() {
         AtomicInteger inspections = new AtomicInteger();
         AtomicInteger starts = new AtomicInteger();
+        List<Long> cutoffs = new ArrayList<>();
         try (MultiSessionJsonRpcServer server = new MultiSessionJsonRpcServer(() -> new DebugAgent(
             "jdbc:h2:mem:pl_debug_inspect", new CountDownLatch(0), new CountDownLatch(0), new AtomicInteger()) {
+            @Override public Map<String, Object> plDebugInspect(PlDebugStartRequest target, long cutoff) {
+                cutoffs.add(cutoff);
+                return super.plDebugInspect(target, cutoff);
+            }
             @Override public Map<String, Object> plDebugInspect(PlDebugStartRequest target) {
                 assertNotNull(requireConnected());
                 inspections.incrementAndGet();
@@ -272,12 +278,16 @@ class PlDebugRpcTest {
             }
         })) {
             assertTrue(request(server, "open_session", "{\"agentSessionId\":\"metadata\",\"username\":\"sa\",\"password\":\"\"}").has("result"));
-            for (String target : List.of("null", "{\"schema\":\" Mixed Owner \",\"packageName\":\" P.kg \",\"objectName\":\"f.x\",\"objectType\":\"FUNCTION\"}")) {
-                JsonObject result = request(server, "pl_debug_inspect", "{\"agentSessionId\":\"metadata\",\"target\":" + target + "}");
+            String named = "{\"schema\":\" Mixed Owner \",\"packageName\":\" P.kg \",\"objectName\":\"f.x\",\"objectType\":\"FUNCTION\"}";
+            for (String payload : List.of("\"target\":null", "\"target\":" + named,
+                "\"target\":" + named + ",\"parameterDefaultsDeadlineUnixMs\":1800000000123",
+                "\"target\":" + named + ",\"parameterDefaultsDeadlineUnixMs\":1.5")) {
+                JsonObject result = request(server, "pl_debug_inspect", "{\"agentSessionId\":\"metadata\"," + payload + "}");
                 assertTrue(result.has("result"), result.toString());
                 assertFalse(result.getAsJsonObject("result").getAsJsonObject("capabilities").get("startVerified").getAsBoolean());
             }
-            assertEquals(2, inspections.get());
+            assertEquals(4, inspections.get());
+            assertEquals(List.of(0L, 0L, 1800000000123L, 0L), cutoffs);
             assertEquals(0, starts.get());
             assertFalse(AgentProtocol.PL_DEBUG_SESSION_METHODS.contains("pl_debug_inspect"));
             assertFalse(AgentProtocol.COMMON_METHODS.contains("pl_debug_inspect"));

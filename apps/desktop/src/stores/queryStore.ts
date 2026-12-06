@@ -100,7 +100,17 @@ import { formatRedisConsoleValue } from "@/lib/redis/redisValuePresentation";
 import { usesAgentCursorForQuery, usesAgentCursorForTableData } from "@/lib/database/databaseDriverManifest";
 import { connectionIsDorisFamilyCatalogCapable, defaultAutoCommitForDbType, supportsClearableQuerySchema, supportsTransaction, usesOracleStickyTransactionState, usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
 import { canInsertTableRows, canUseKeylessRowPredicate, DBX_ROWID_COLUMN, isViewTableType, postgresAccessMethodSupportsTupleLocator, postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId, usesSyntheticRowIdKey } from "@/lib/table/tableEditing";
-import { isPostgresTupleLocatorRejection, isPostgresTupleLocatorRejectionResult, markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import {
+  captureRowIdLocatorScope,
+  isPostgresTupleLocatorRejection,
+  isPostgresTupleLocatorRejectionResult,
+  markRowIdLocatorUnsupported,
+  rowIdLocatorTableKey,
+  rowIdLocatorUnsupported,
+  shouldKeepRowIdLocatorDisabled,
+  shouldRetryWithoutRowIdLocator,
+  type RowIdLocatorScope,
+} from "@/lib/table/tableRowIdSupport";
 import { TABLE_DATA_EXPORT_PAGE_SIZE } from "@/lib/table/tableDataExport";
 import { repairRestoredDataTabTableIdentity, tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import { isDataTabMetadataLifecycleStale } from "@/lib/sidebar/dataTabOpenPolicy";
@@ -6389,8 +6399,9 @@ export const useQueryStore = defineStore("query", () => {
 
       // #12647：首开路径同样尊重"该连接的行定位器已被引擎拒绝"的记忆，否则
       // 被降级过的连接每次重新单击表都会再发一次注定失败的定位器查询。
+      const locatorScope = captureRowIdLocatorScope(connStore, tab.connectionId);
       const locatorTableKey = rowIdLocatorTableKey(tab.connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName);
-      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta.tableType, tableMeta.accessMethod) && !rowIdLocatorUnsupported(tab.connectionId, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(useConnectionStore().getConfig(tab.connectionId));
+      const useRowId = shouldIncludeSyntheticRowId(effectiveDbType, primaryKeys, tableMeta.tableType, tableMeta.accessMethod) && !rowIdLocatorUnsupported(locatorScope, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(useConnectionStore().getConfig(tab.connectionId));
       const buildRefreshSql = (includeRowId: boolean) =>
         buildTableSelectSql({
           databaseType: effectiveDbType,
@@ -6426,7 +6437,7 @@ export const useQueryStore = defineStore("query", () => {
       };
       const connectionId = tab.connectionId;
       const connectionRevision = connStore.connectionStateRevision(connectionId);
-      const stillOwnsConnection = () => tab.connectionId === connectionId && connStore.isCurrentConnectionStateRevision(connectionId, connectionRevision);
+      const stillOwnsConnection = () => tab.connectionId === connectionId && connStore.isCurrentConnectionStateRevision(connectionId, connectionRevision) && locatorScope?.isCurrent() !== false;
       let refreshExecuteError: unknown = undefined;
       let refreshExecutePublished: boolean | undefined;
       try {
@@ -6459,7 +6470,7 @@ export const useQueryStore = defineStore("query", () => {
           if (fallbackPublished === false || retryTab !== tab || retryTab.isExecuting) {
             return false;
           }
-          if (stillOwnsConnection() && shouldKeepRowIdLocatorDisabled(retryTab.result)) markRowIdLocatorUnsupported(connectionId, locatorTableKey);
+          if (stillOwnsConnection() && shouldKeepRowIdLocatorDisabled(retryTab.result)) markRowIdLocatorUnsupported(locatorScope, locatorTableKey);
         } catch {
           // Fallback execution keeps its own error result visible and must not
           // change the connection capability memory.
@@ -7840,7 +7851,7 @@ export const useQueryStore = defineStore("query", () => {
    * hidden PostgreSQL locator projection was rejected by the server (#12647).
    * Keyed by executionId: only the still-current execution may consume it.
    */
-  type QueryLocatorRetry = { connectionId: string; connectionRevision: number; originalSql: string; tableKey: string };
+  type QueryLocatorRetry = { connectionId: string; connectionRevision: number; originalSql: string; tableKey: string; locatorScope: RowIdLocatorScope | undefined };
   const pendingQueryLocatorRetries = new Map<string, QueryLocatorRetry>();
 
   /**
@@ -7849,11 +7860,11 @@ export const useQueryStore = defineStore("query", () => {
    * rewrite (#12647). Keyed by executionId; consumed or dropped when that
    * execution finishes.
    */
-  function registerEditableQueryLocatorRetry(tab: QueryTab, originalSql: string, tableKey: string) {
+  function registerEditableQueryLocatorRetry(tab: QueryTab, originalSql: string, tableKey: string, locatorScope: RowIdLocatorScope | undefined) {
     if (!tab.executionId || !tab.connectionId) return;
     const connectionId = tab.connectionId;
     const connectionRevision = useConnectionStore().connectionStateRevision(connectionId);
-    pendingQueryLocatorRetries.set(tab.executionId, { connectionId, connectionRevision, originalSql, tableKey });
+    pendingQueryLocatorRetries.set(tab.executionId, { connectionId, connectionRevision, originalSql, tableKey, locatorScope });
   }
 
   /**
@@ -7863,19 +7874,20 @@ export const useQueryStore = defineStore("query", () => {
    * ordinary query execution, so its own publication path stays untouched.
    */
   function scheduleQueryLocatorRetry(tab: QueryTab, retry: QueryLocatorRetry, options: Parameters<typeof executeTabSql>[2]) {
-    const { connectionId, connectionRevision, originalSql, tableKey } = retry;
+    const { connectionId, connectionRevision, originalSql, tableKey, locatorScope } = retry;
     const connStore = useConnectionStore();
     const epoch = manualTransactionTargetEpoch(tab);
     const cancelRequestCount = tab.cancelRequestCount;
     const failedResult = tab.result;
     const resultViewGeneration = tab.resultViewGeneration;
-    const stillOwnsTarget = () => tab.cancelRequestCount === cancelRequestCount && manualTransactionTargetEpoch(tab) === epoch && findExecutionTab(tab.id) === tab && tab.connectionId === connectionId && connStore.isCurrentConnectionStateRevision(connectionId, connectionRevision);
+    const stillOwnsTarget = () =>
+      tab.cancelRequestCount === cancelRequestCount && manualTransactionTargetEpoch(tab) === epoch && findExecutionTab(tab.id) === tab && tab.connectionId === connectionId && connStore.isCurrentConnectionStateRevision(connectionId, connectionRevision) && locatorScope?.isCurrent() !== false;
     setTimeout(async () => {
       if (tab.executionId || !stillOwnsTarget() || tab.result !== failedResult || tab.resultViewGeneration !== resultViewGeneration) return;
       try {
         const published = await executeTabSql(tab.id, originalSql, { ...options, resultBaseSql: originalSql, omitPostgresRowId: true });
         if (published && stillOwnsTarget() && !tab.executionId && shouldKeepRowIdLocatorDisabled(tab.result)) {
-          markRowIdLocatorUnsupported(connectionId, tableKey);
+          markRowIdLocatorUnsupported(locatorScope, tableKey);
         }
       } catch {
         // The fallback can publish its own error without changing the table capability.
@@ -8260,6 +8272,7 @@ export const useQueryStore = defineStore("query", () => {
   async function prepareEditableQueryExecution(tab: QueryTab, sql: string, conn: ConnectionConfig | undefined, databaseType: DatabaseType | undefined, executionDatabase: string, traceId: string, elapsed: () => string, omitPostgresRowId = false): Promise<EditableQueryExecutionPreparation> {
     const unchanged = { sql, metadataSql: sql, hiddenPrimaryKeys: [], largeValuePreview: false };
     if (!databaseType || !HIDDEN_QUERY_KEY_DATABASE_TYPES.has(databaseType) || !tab.connectionId) return unchanged;
+    const locatorScope = databaseType === "postgres" && !omitPostgresRowId ? captureRowIdLocatorScope(useConnectionStore(), tab.connectionId) : undefined;
 
     try {
       if (hasTopLevelKeyword(sql, ["GROUP", "HAVING"], databaseType)) return unchanged;
@@ -8355,7 +8368,8 @@ export const useQueryStore = defineStore("query", () => {
       const primaryKeys = loaded.tableMeta.primaryKeys;
       const { connectionId, database, schema, catalog, tableName } = target.request;
       const tableKey = JSON.stringify([connectionId, database, schema || "public", catalog, tableName]);
-      const postgresCtidRowId = databaseType === "postgres" && primaryKeys.length === 0 && postgresAccessMethodSupportsTupleLocator(loaded.tableMeta.accessMethod) && !omitPostgresRowId && !postgresTupleLocatorUnsupportedEngine(conn) && !rowIdLocatorUnsupported(tab.connectionId, tableKey);
+      const postgresCtidRowId =
+        databaseType === "postgres" && primaryKeys.length === 0 && postgresAccessMethodSupportsTupleLocator(loaded.tableMeta.accessMethod) && !omitPostgresRowId && !postgresTupleLocatorUnsupportedEngine(conn) && locatorScope?.isCurrent() !== false && !rowIdLocatorUnsupported(locatorScope, tableKey);
       const syntheticRowId = postgresCtidRowId || ((databaseType === "oracle" || databaseType === "oceanbase-oracle" || databaseType === "xugu") && usesSyntheticRowIdKey(databaseType, primaryKeys, loaded.tableMeta.tableType));
       // Base tables without a natural identifier use the same physical row locator
       // as table-data tabs (Oracle, OceanBase Oracle, Xugu, and PostgreSQL). Confirm
@@ -8371,7 +8385,7 @@ export const useQueryStore = defineStore("query", () => {
         // original SQL now: when this execution lands as an error result, the publication
         // path replays it once and marks the connection, and the next execution skips the
         // locator up front (rowIdLocatorUnsupported above).
-        registerEditableQueryLocatorRetry(tab, sql, tableKey);
+        registerEditableQueryLocatorRetry(tab, sql, tableKey, locatorScope);
       }
       return preparation;
     } catch (error) {
@@ -11532,7 +11546,7 @@ export const useQueryStore = defineStore("query", () => {
     const virtualColumns = analysis.selectStar ? snapshot.columns.map((name) => ({ name })) : analysis.columns.flatMap((column) => (column.sourceName ? [{ name: column.sourceName }] : []));
     const virtualPrimaryKeys = loadVirtualRowIdentifier(target.request, virtualColumns);
     const settings = { ...settingsStore.editorSettings };
-    const rowIdUnsupported = rowIdLocatorUnsupported(source.connectionId, rowIdLocatorTableKey(source.connectionId, target.request.database, target.request.schema, target.request.catalog, target.request.tableName));
+    const locatorTableKey = rowIdLocatorTableKey(source.connectionId, target.request.database, target.request.schema, target.request.catalog, target.request.tableName);
     const cells = snapshot.large_value_cells?.filter((cell) => !cell.value_ref) ?? [];
     return {
       read: async (signal) => {
@@ -11580,7 +11594,8 @@ export const useQueryStore = defineStore("query", () => {
               identifierQuote: source.identifierQuote,
               serverVersion: source.serverVersion,
               includeDatabaseName: settings.generateSqlIncludeDatabaseName,
-              includeRowId: shouldIncludeSyntheticRowId(source.databaseType, primaryKeys, loaded.tableMeta.tableType, loaded.tableMeta.accessMethod) && !rowIdUnsupported && !postgresTupleLocatorUnsupportedEngine(connection),
+              includeRowId:
+                shouldIncludeSyntheticRowId(source.databaseType, primaryKeys, loaded.tableMeta.tableType, loaded.tableMeta.accessMethod) && !rowIdLocatorUnsupported(captureRowIdLocatorScope(connStore, source.connectionId), locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connection),
               timeoutSecs: queryTimeoutSecsForConnection(connection, settings.globalQueryTimeoutSecs),
             },
             requests,

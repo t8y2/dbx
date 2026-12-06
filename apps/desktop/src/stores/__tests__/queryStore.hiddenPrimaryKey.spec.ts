@@ -17,6 +17,7 @@ const apiMocks = vi.hoisted(() => ({
   listObjects: vi.fn(),
   listTables: vi.fn(),
   getConnectionConfig: vi.fn(),
+  connectionRevision: 0,
   lookupLocalCompletionTables: vi.fn(),
   buildSortedQuerySql: vi.fn(),
   buildDataGridCountSql: vi.fn(),
@@ -97,8 +98,8 @@ vi.mock("@/stores/connectionStore", () => ({
     recordConnectionLostError: vi.fn(),
     // 与真实 store 一致：setTableMeta 写入 tableMeta 时记录连接元数据代次
     metadataGenerationFor: () => 0,
-    connectionStateRevision: () => 0,
-    isCurrentConnectionStateRevision: (_id: string, revision: number) => revision === 0,
+    connectionStateRevision: () => apiMocks.connectionRevision,
+    isCurrentConnectionStateRevision: (_id: string, revision: number) => revision === apiMocks.connectionRevision,
   }),
 }));
 
@@ -127,6 +128,7 @@ describe("queryStore hidden primary key editing", () => {
     closeQuerySession.mockResolvedValue(false);
     closeClientConnectionSession.mockResolvedValue(false);
     localStorageValues.clear();
+    apiMocks.connectionRevision = 0;
     const { clearTableMetadataCache } = await import("@/lib/metadata/tableMetadataCache");
     clearTableMetadataCache();
     setActivePinia(createPinia());
@@ -3160,10 +3162,11 @@ describe("queryStore hidden primary key editing", () => {
     expect(tab.queryEditabilityReason).toBe("no-primary-key");
   });
 
-  it("replays the original SQL once when the engine rejects the hidden PostgreSQL locator", async () => {
+  it.each(["reconnect", "host change"] as const)("retries the hidden PostgreSQL locator after a %s", async (connectionChange) => {
     const { resetRowIdLocatorStateForTests } = await import("@/lib/table/tableRowIdSupport");
     resetRowIdLocatorStateForTests();
-    getConnectionConfig.mockReturnValue({ id: "pg-1", name: "Postgres", db_type: "postgres", database: "app", query_timeout_secs: 30 });
+    const config = { id: "pg-1", name: "Postgres", db_type: "postgres", host: "first.example", database: "app", query_timeout_secs: 30 };
+    getConnectionConfig.mockReturnValue(config);
     getColumns.mockResolvedValue([
       { name: "a", data_type: "integer", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
       { name: "b", data_type: "text", is_nullable: true, column_default: null, is_primary_key: false, extra: null },
@@ -3196,6 +3199,12 @@ describe("queryStore hidden primary key editing", () => {
     await store.executeTabSql(tabId, "SELECT * FROM test_no_pk");
     expect(executeMulti).toHaveBeenCalledTimes(3);
     expect(executeMulti.mock.calls[2]?.[2]).toBe("SELECT * FROM test_no_pk");
+
+    if (connectionChange === "reconnect") apiMocks.connectionRevision += 1;
+    else getConnectionConfig.mockReturnValue({ ...config, host: "second.example" });
+    await store.executeTabSql(tabId, "SELECT * FROM test_no_pk");
+    expect(executeMulti).toHaveBeenCalledTimes(4);
+    expect(executeMulti.mock.calls[3]?.[2]).toContain("tableoid");
   });
 
   it("replays the original SQL once when a single-statement execution rejects the hidden locator, per table (#15071)", async () => {

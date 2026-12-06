@@ -5,7 +5,7 @@ import { chunkLegacyLargeValueRequests, fetchLegacyLargeValueRequestChunk, legac
 import { useConnectionStore } from "@/stores/connectionStore";
 import { buildTableSelectSql } from "@/lib/table/tableSelectSql";
 import { postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
-import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
+import { captureRowIdLocatorScope, markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
@@ -300,6 +300,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
   async function hydrateVisibleLargeValuePreviews(generation: number) {
     const sourceResult = options.result.value;
     const tableMeta = options.tableMeta.value;
+    const connectionId = options.connectionId.value;
     const scroller = options.gridScrollerElement();
     if (
       !visibleLargeValuePreviewActive ||
@@ -307,7 +308,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       failedVisibleLargeValuePreviewResults.has(sourceResult) ||
       options.showTranspose.value ||
       (options.databaseType.value !== "mysql" && options.databaseType.value !== "postgres") ||
-      !options.connectionId.value ||
+      !connectionId ||
       !tableMeta?.tableName ||
       tableMeta.primaryKeys.length === 0 ||
       !scroller
@@ -356,14 +357,17 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
     const selectedColumnTypes = selectedColumns.map((column) => tableMeta.columns.find((candidate) => candidate.name.toLocaleLowerCase() === column.toLocaleLowerCase())?.data_type ?? "");
     const originalKeys = requiresOriginalKeys(sourceResult);
     const sourceLocator = createResultKeyLocator(sourceResult, primaryKeyIndexes, originalKeys, options.translate("grid.largeValueOriginalKeyUnavailable"));
+    const connectionStore = useConnectionStore();
+    const locatorScope = captureRowIdLocatorScope(connectionStore, connectionId);
+    const stillOwnsPreview = () => visibleLargeValuePreviewActive && generation === visibleLargeValuePreviewRequestedGeneration && options.result.value === sourceResult && options.connectionId.value === connectionId && locatorScope?.isCurrent() !== false;
     const predicates = await Promise.all([...requests.values()].map((request) => largeValueRowPredicate(request.sourceIndex, primaryKeyIndexes)));
-    if (!visibleLargeValuePreviewActive || generation !== visibleLargeValuePreviewRequestedGeneration || options.result.value !== sourceResult) return;
-    const locatorTableKey = options.connectionId.value ? rowIdLocatorTableKey(options.connectionId.value, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName) : undefined;
+    if (!stillOwnsPreview()) return;
+    const locatorTableKey = rowIdLocatorTableKey(connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName);
     const buildPreviewSql = (includeRowId: boolean) =>
       buildTableSelectSql({
         databaseType: options.databaseType.value,
-        serverVersion: options.getConnectionConfig(options.connectionId.value!)?.database_info?.productVersion,
-        identifierQuote: options.connectionIdentifierQuote(options.connectionId.value),
+        serverVersion: options.getConnectionConfig(connectionId)?.database_info?.productVersion,
+        identifierQuote: options.connectionIdentifierQuote(connectionId),
         database: tableMeta.database,
         schema: tableMeta.schema,
         tableName: tableMeta.tableName,
@@ -379,13 +383,9 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
         includeRowId,
       });
     const sql = await buildPreviewSql(
-      shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType, tableMeta.accessMethod) &&
-        !(options.connectionId.value ? rowIdLocatorUnsupported(options.connectionId.value, locatorTableKey) : false) &&
-        !postgresTupleLocatorUnsupportedEngine(useConnectionStore().getConfig(options.connectionId.value)),
+      shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType, tableMeta.accessMethod) && !rowIdLocatorUnsupported(locatorScope, locatorTableKey) && !postgresTupleLocatorUnsupportedEngine(connectionStore.getConfig(connectionId)),
     );
-    if (!visibleLargeValuePreviewActive || generation !== visibleLargeValuePreviewRequestedGeneration || options.result.value !== sourceResult) return;
-    const connectionId = options.connectionId.value;
-    if (!connectionId) return;
+    if (!stillOwnsPreview()) return;
     const connection = options.getConnectionConfig(connectionId);
     const executionId = options.uuid();
     visibleLargeValuePreviewExecutionIds.set(generation, executionId);
@@ -404,19 +404,18 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       // #15865) fail this preview outright; retry once without it, mirroring
       // the grid's main load fallback, and remember the table on success.
       if (shouldRetryWithoutRowIdLocator(sql, results[0])) {
-        const stillOwnsPreview = () => visibleLargeValuePreviewActive && generation === visibleLargeValuePreviewRequestedGeneration && options.result.value === sourceResult && options.connectionId.value === connectionId;
         const fallbackSql = await buildPreviewSql(false);
         if (!stillOwnsPreview()) return;
         const fallbackResults = await executePreview(fallbackSql);
         if (stillOwnsPreview() && shouldKeepRowIdLocatorDisabled(fallbackResults[0])) {
-          markRowIdLocatorUnsupported(connectionId, locatorTableKey);
+          markRowIdLocatorUnsupported(locatorScope, locatorTableKey);
           results = fallbackResults;
         }
       }
     } finally {
       if (visibleLargeValuePreviewExecutionIds.get(generation) === executionId) visibleLargeValuePreviewExecutionIds.delete(generation);
     }
-    if (!visibleLargeValuePreviewActive || generation !== visibleLargeValuePreviewRequestedGeneration || options.result.value !== sourceResult) return;
+    if (!stillOwnsPreview()) return;
     const result = results[0];
     if (!result || result.execution_error) {
       throw new Error(result?.error ? options.translateBackendError(result.error) : String(result?.rows?.[0]?.[0] ?? options.translate("grid.largeValueLoadFailed")));
@@ -540,7 +539,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       includeRowId:
         !!tableMeta &&
         shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType, tableMeta.accessMethod) &&
-        !(connectionId ? rowIdLocatorUnsupported(connectionId, rowIdLocatorTableKey(connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName)) : false) &&
+        !(connectionId && rowIdLocatorUnsupported(captureRowIdLocatorScope(useConnectionStore(), connectionId), rowIdLocatorTableKey(connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName))) &&
         !postgresTupleLocatorUnsupportedEngine(connection),
       timeoutSecs: queryTimeoutSecsForConnection(connection, options.globalQueryTimeoutSecs.value),
     };

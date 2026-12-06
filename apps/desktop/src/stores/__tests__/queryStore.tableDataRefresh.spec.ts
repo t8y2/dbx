@@ -3,7 +3,8 @@ import { effectScope, nextTick } from "vue";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { clearDataGridStructuredFilterStates, loadDataGridStructuredFilterState, saveDataGridStructuredFilterState } from "@/lib/dataGrid/dataGridFilterBuilderPersistence";
 import { clearDataGridSortBuilderMemoryCache, useDataGridSortBuilder } from "@/composables/useDataGridSortBuilder";
-import { resetRowIdLocatorStateForTests, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { captureRowIdLocatorScope, resetRowIdLocatorStateForTests, rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { canGoNextDataGridPage } from "@/lib/dataGrid/dataGridPagination";
 import type { TableColumnsLoadResult } from "@/lib/metadata/tableMetadataCache";
 import { analyzeEditableQueryEditability } from "@/lib/sql/sqlAnalysis";
@@ -1287,7 +1288,7 @@ describe("queryStore table data refresh", () => {
     } else {
       expect(store.tabs.some((candidate) => candidate.id === tabId)).toBe(false);
     }
-    expect(rowIdLocatorUnsupported("pg-1")).toBe(false);
+    expect(rowIdLocatorUnsupported(captureRowIdLocatorScope(useConnectionStore(), "pg-1"))).toBe(false);
   });
 
   it("returns false for SQL build failures, stores an error result, and clears the busy state", async () => {

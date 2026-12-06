@@ -22,8 +22,6 @@ const mocks = vi.hoisted(() => ({
   buildTableStructureChangeSql: vi.fn(),
   buildMysqlAutoIncrementSql: vi.fn(),
   getMysqlTableAutoIncrement: vi.fn(),
-  executeBatch: vi.fn(),
-  requestConfirmation: vi.fn(),
   loadObjectDdl: vi.fn(),
   invalidateObjectDdl: vi.fn(),
   loadObjectMetadataFacet: vi.fn(),
@@ -207,31 +205,7 @@ vi.mock("@/stores/connectionStore", () => ({
     getConfig: (connectionId: string) => (connectionId === mocks.connection.id ? mocks.connection : undefined),
   }),
 }));
-vi.mock("@/components/editor/QueryEditor.vue", async () => {
-  const { defineComponent, h } = await import("vue");
-  return {
-    __esModule: true,
-    default: defineComponent({
-      name: "QueryEditor",
-      props: {
-        modelValue: { type: String, default: "" },
-        readOnly: { type: Boolean, default: false },
-      },
-      emits: ["update:modelValue"],
-      setup:
-        (props, { emit }) =>
-        () =>
-          h("textarea", {
-            "data-preview-query-editor": "",
-            value: props.modelValue,
-            disabled: props.readOnly,
-            onInput: (event: Event) => emit("update:modelValue", (event.target as HTMLTextAreaElement).value),
-          }),
-    }),
-  };
-});
-
-vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () => ({ requestConfirmation: mocks.requestConfirmation }) }));
+vi.mock("@/stores/productionSafetyStore", () => ({ useProductionSafetyStore: () => ({ requestConfirmation: vi.fn() }) }));
 const queryStoreState = reactive<{
   tabs: Array<{ id: string; structureDraft?: TableStructureEditorDraft }>;
   refreshVersion: number;
@@ -280,7 +254,6 @@ vi.mock("@/lib/backend/api", () => ({
   buildTableStructureChangeSql: mocks.buildTableStructureChangeSql,
   buildMysqlAutoIncrementSql: mocks.buildMysqlAutoIncrementSql,
   getMysqlTableAutoIncrement: mocks.getMysqlTableAutoIncrement,
-  executeBatch: mocks.executeBatch,
 }));
 
 import TableStructureEditor from "@/components/structure/TableStructureEditor.vue";
@@ -388,8 +361,6 @@ beforeEach(() => {
   mocks.buildTableStructureChangeSql.mockResolvedValue({ statements: [], warnings: [] });
   mocks.getMysqlTableAutoIncrement.mockResolvedValue(null);
   mocks.buildMysqlAutoIncrementSql.mockResolvedValue("");
-  mocks.executeBatch.mockResolvedValue([]);
-  mocks.requestConfirmation.mockResolvedValue(true);
   mocks.loadObjectDdl.mockResolvedValue({ ddl: "CREATE TABLE events (id bigint)", cacheStatus: "remote" });
   mocks.loadObjectMetadataFacet.mockResolvedValue({ value: [], cacheStatus: "remote" });
   mocks.createTab.mockReturnValue("tab-query-new");
@@ -487,169 +458,6 @@ describe("TableStructureEditor column filters, statistics, and index SQL editing
 
     expect(mocks.listObjectStatistics).toHaveBeenCalledWith("structure-feature-test", "orcl", "scott", true);
     expect(root.querySelector("[data-refresh-table-statistics]")).not.toBeNull();
-  });
-
-  it("allows editing preview SQL inline, preserves edits after an apply error, and executes edited SQL on retry", async () => {
-    mocks.buildTableStructureChangeSql.mockResolvedValue({
-      statements: ["ALTER TABLE `events` COMMENT = 'old comment';"],
-      warnings: [],
-    });
-    mocks.getColumns.mockResolvedValue(baseDraft().columns.map((column) => column.original!));
-    mocks.executeBatch.mockRejectedValueOnce(new Error("Identifier name is too long")).mockResolvedValueOnce([]);
-
-    const drafts: Array<TableStructureEditorDraft | undefined> = [];
-    const root = await mountEditor({
-      draft: baseDraft({ tableComment: "old comment", originalTableComment: "" }),
-      "onUpdate:draft": (draft: TableStructureEditorDraft | undefined) => drafts.push(draft),
-    });
-
-    await vi.waitFor(() => expect(root.querySelector("[data-edit-preview-sql]")).not.toBeNull());
-    root.querySelector<HTMLButtonElement>("[data-edit-preview-sql]")!.click();
-    await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>("[data-preview-query-editor]")).not.toBeNull());
-
-    const editor = root.querySelector<HTMLTextAreaElement>("[data-preview-query-editor]")!;
-    expect(editor.value).toBe("ALTER TABLE `events` COMMENT = 'old comment';");
-
-    editor.value = "ALTER TABLE `events` COMMENT = 'fixed comment';";
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    await nextTick();
-
-    expect(root.querySelector("[data-preview-sql-custom-badge]")).not.toBeNull();
-    expect(drafts.at(-1)?.customPreviewSql).toBe("ALTER TABLE `events` COMMENT = 'fixed comment';");
-    expect(drafts.at(-1)?.dirty).toBe(true);
-
-    const applyButton = [...root.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("structureEditor.apply"))!;
-    expect(applyButton.disabled).toBe(false);
-    applyButton.click();
-
-    await vi.waitFor(() => expect(mocks.executeBatch).toHaveBeenCalledTimes(1));
-    expect(mocks.executeBatch).toHaveBeenNthCalledWith(1, "structure-feature-test", "app", ["ALTER TABLE `events` COMMENT = 'fixed comment'"], "app", 60, false);
-    // Error preserves the user's edited SQL so they can tweak and retry.
-    await vi.waitFor(() => expect(root.textContent).toContain("Identifier name is too long"));
-    expect(root.querySelector<HTMLTextAreaElement>("[data-preview-query-editor]")?.value).toBe("ALTER TABLE `events` COMMENT = 'fixed comment';");
-
-    editor.value = "ALTER TABLE `events` COMMENT = 'fixed retry';";
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    await nextTick();
-
-    applyButton.click();
-    await vi.waitFor(() => expect(mocks.executeBatch).toHaveBeenCalledTimes(2));
-    expect(mocks.executeBatch).toHaveBeenNthCalledWith(2, "structure-feature-test", "app", ["ALTER TABLE `events` COMMENT = 'fixed retry'"], "app", 60, false);
-    await vi.waitFor(() => expect(root.querySelector("[data-structure-sql-preview-editor]")).toBeNull());
-  });
-
-  it("shows an out-of-sync warning without overwriting edited preview SQL when the form changes, and allows syncing or resetting", async () => {
-    mocks.buildTableStructureChangeSql.mockImplementation(async (options: { tableComment?: string }) => ({
-      statements: [`ALTER TABLE \`events\` COMMENT = '${options.tableComment ?? ""}';`],
-      warnings: [],
-    }));
-
-    const root = await mountEditor({
-      draft: baseDraft({ tableComment: "first", originalTableComment: "" }),
-    });
-
-    await vi.waitFor(() => expect(root.querySelector("[data-edit-preview-sql]")).not.toBeNull());
-    root.querySelector<HTMLButtonElement>("[data-edit-preview-sql]")!.click();
-    await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>("[data-preview-query-editor]")).not.toBeNull());
-
-    const editor = root.querySelector<HTMLTextAreaElement>("[data-preview-query-editor]")!;
-    editor.value = "ALTER TABLE `events` COMMENT = 'manual';";
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    await nextTick();
-
-    // Emptying custom SQL disables Apply.
-    editor.value = "   ";
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    await nextTick();
-    const applyButton = [...root.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("structureEditor.apply"))!;
-    expect(applyButton.disabled).toBe(true);
-
-    editor.value = "ALTER TABLE `events` COMMENT = 'manual';";
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    await nextTick();
-    expect(applyButton.disabled).toBe(false);
-
-    // Changing the form comment triggers out-of-sync notice while keeping the manual SQL intact.
-    const commentInput = root.querySelector<HTMLInputElement>("[data-table-comment-input]")!;
-    commentInput.value = "second";
-    commentInput.dispatchEvent(new Event("input", { bubbles: true }));
-
-    await vi.waitFor(() => expect(root.querySelector("[data-preview-sql-out-of-sync]")).not.toBeNull());
-    expect(editor.value).toBe("ALTER TABLE `events` COMMENT = 'manual';");
-
-    root.querySelector<HTMLButtonElement>("[data-sync-generated-preview-sql]")!.click();
-    await nextTick();
-    expect(root.querySelector("[data-preview-sql-out-of-sync]")).toBeNull();
-    expect(editor.value).toBe("ALTER TABLE `events` COMMENT = 'second';");
-
-    // Restoring a draft with customPreviewSql reopens edit mode with persisted text
-    // and does not flash an out-of-sync warning while the debounced preview is pending or loading.
-    let resolveRestoredPreview: ((result: { statements: string[]; warnings: string[] }) => void) | undefined;
-    mocks.buildTableStructureChangeSql.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveRestoredPreview = resolve;
-        }),
-    );
-    const restoredRoot = await mountEditor({
-      draft: baseDraft({
-        tableComment: "second",
-        originalTableComment: "",
-        customPreviewSql: "ALTER TABLE `events` COMMENT = 'restored';",
-        customPreviewBaseSql: "ALTER TABLE `events` COMMENT = 'second';",
-      }),
-    });
-    await vi.waitFor(() => expect(restoredRoot.querySelector<HTMLTextAreaElement>("[data-preview-query-editor]")?.value).toBe("ALTER TABLE `events` COMMENT = 'restored';"));
-    expect(restoredRoot.querySelector("[data-preview-sql-out-of-sync]")).toBeNull();
-    await vi.waitFor(() => expect(resolveRestoredPreview).toBeTypeOf("function"));
-    expect(restoredRoot.querySelector("[data-preview-sql-out-of-sync]")).toBeNull();
-    resolveRestoredPreview!({ statements: ["ALTER TABLE `events` COMMENT = 'second';"], warnings: [] });
-    await nextTick();
-    await Promise.resolve();
-    expect(restoredRoot.querySelector("[data-preview-sql-out-of-sync]")).toBeNull();
-  });
-
-  it("clears specialized primary-key and constraint drafts after applying custom preview SQL", async () => {
-    mocks.connection = {
-      id: "structure-feature-test",
-      name: "Oracle",
-      db_type: "oracle",
-      driver_profile: "oracle",
-      driver_label: "Oracle",
-    };
-    mocks.getColumns.mockResolvedValue(baseDraft().columns.map((column) => column.original!));
-    mocks.executeBatch.mockResolvedValueOnce([]);
-
-    const drafts: Array<TableStructureEditorDraft | undefined> = [];
-    const root = await mountEditor({
-      database: "orcl",
-      schema: "SCOTT",
-      tableName: "EVENTS",
-      draft: baseDraft({
-        existingPrimaryKey: { name: "PK_EVENTS", originalColumns: ["id"], columns: ["id", "created_at"] },
-        oracleConstraintChange: {
-          original: null,
-          target: { kind: "check", definition: { name: "CK_TITLE", expression: "title IS NOT NULL", state: { enabled: true, validated: true } } },
-        },
-        customPreviewSql: 'ALTER TABLE "SCOTT"."EVENTS" ADD CONSTRAINT "CK_TITLE_CUSTOM" CHECK (title IS NOT NULL);',
-        customPreviewBaseSql: 'ALTER TABLE "SCOTT"."EVENTS" ADD CONSTRAINT "CK_TITLE" CHECK (title IS NOT NULL);',
-      }),
-      "onUpdate:draft": (draft: TableStructureEditorDraft | undefined) => drafts.push(draft),
-    });
-
-    await vi.waitFor(() => expect(root.querySelector<HTMLTextAreaElement>("[data-preview-query-editor]")).not.toBeNull());
-    const applyButton = [...root.querySelectorAll<HTMLButtonElement>("button")].find((btn) => btn.textContent?.includes("structureEditor.apply"))!;
-    await vi.waitFor(() => expect(applyButton.disabled).toBe(false));
-    applyButton.click();
-
-    await vi.waitFor(() => expect(mocks.executeBatch).toHaveBeenCalledTimes(1));
-    await vi.waitFor(() => {
-      const latest = drafts.at(-1);
-      expect(latest?.customPreviewSql).toBeNull();
-      expect(latest?.existingPrimaryKey).toBeUndefined();
-      expect(latest?.oracleConstraintChange).toBeUndefined();
-      expect(latest?.dirty).toBe(false);
-    });
   });
 
   it("edits a new index name in SQL preview and moves standalone CREATE INDEX SQL to a query tab", async () => {

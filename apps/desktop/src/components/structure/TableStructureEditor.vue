@@ -240,7 +240,6 @@ import * as api from "@/lib/backend/api";
 import { EditorView } from "@codemirror/view";
 
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
-const StructureSqlPreviewEditor = defineAsyncComponent(() => import("./StructureSqlPreviewEditor.vue"));
 const TriggerStatementEditor = defineAsyncComponent(() => import("./TriggerStatementEditor.vue"));
 const { t } = useI18n();
 const { isDark, themePalette, activeCustomUiColors } = useTheme();
@@ -283,73 +282,12 @@ onMounted(async () => {
   });
 });
 
-const previewSqlEditMode = ref(false);
-const customPreviewSql = ref<string | null>(null);
-const customPreviewBaseSql = ref<string | null>(null);
 const highlightedSql = computed(() => {
   if (!pendingStatements.value.length) return "";
   const sql = previewSqlText.value;
   return sqlHighlighter.value?.(sql) ?? sql;
 });
 const previewSqlText = computed(() => joinSqlStatementsForScript(pendingStatements.value, databaseType.value));
-const isCustomPreviewSql = computed(() => customPreviewSql.value !== null);
-const effectivePreviewSqlText = computed(() => customPreviewSql.value ?? previewSqlText.value);
-const effectivePreviewStatements = computed(() => {
-  if (customPreviewSql.value === null) return pendingStatements.value;
-  return splitSqlStatementRanges(customPreviewSql.value, databaseType.value)
-    .map((statement) => statement.sql.trim())
-    .filter((statement) => statement.length > 0);
-});
-const previewSqlOutOfSync = computed(() => !sqlPreviewPending.value && !sqlPreviewLoading.value && !hydratingRestoredDraft.value && isCustomPreviewSql.value && customPreviewBaseSql.value !== null && previewSqlText.value.trim() !== customPreviewBaseSql.value.trim());
-const canEditPreviewSql = computed(() => !ddlDirty.value && !saving.value && !loading.value && !triggerStructureRecovery.value && !oracleIndexRefreshGuard.value && (pendingStatements.value.length > 0 || isCustomPreviewSql.value));
-const previewEditorValue = computed({
-  get: () => effectivePreviewSqlText.value,
-  set: (value: string) => onCustomPreviewSqlInput(value),
-});
-
-function clearCustomPreviewSql() {
-  previewSqlEditMode.value = false;
-  customPreviewSql.value = null;
-  customPreviewBaseSql.value = null;
-}
-
-function enterPreviewSqlEditMode() {
-  if (!canEditPreviewSql.value) return;
-  if (sqlPreviewCollapsed.value) {
-    sqlPreviewCollapsed.value = false;
-    safeLocalStorageSet(STRUCTURE_SQL_PREVIEW_COLLAPSED_STORAGE_KEY, "false");
-  }
-  if (customPreviewBaseSql.value === null) customPreviewBaseSql.value = previewSqlText.value;
-  previewSqlEditMode.value = true;
-}
-
-function exitPreviewSqlEditMode() {
-  if (isCustomPreviewSql.value) return;
-  previewSqlEditMode.value = false;
-  customPreviewBaseSql.value = null;
-}
-
-function onCustomPreviewSqlInput(nextSql: string) {
-  if (ddlDirty.value) return;
-  if (customPreviewBaseSql.value === null) customPreviewBaseSql.value = previewSqlText.value;
-  if (nextSql === previewSqlText.value) {
-    if (customPreviewSql.value !== null) {
-      customPreviewSql.value = null;
-      customPreviewBaseSql.value = previewSqlText.value;
-      syncDraftToParent();
-    }
-    return;
-  }
-  customPreviewSql.value = nextSql;
-  syncDraftToParent();
-}
-
-function resetCustomPreviewSql(keepEditMode = false) {
-  customPreviewSql.value = null;
-  customPreviewBaseSql.value = keepEditMode ? previewSqlText.value : null;
-  previewSqlEditMode.value = keepEditMode && pendingStatements.value.length > 0;
-  syncDraftToParent();
-}
 
 const props = defineProps<{
   connectionId: string;
@@ -730,7 +668,7 @@ const starrocksStatusBusy = ref(false);
 const starrocksStatusRevision = ref(0);
 const starrocksSubmittedSql = ref<{ target: string; sql: string }>();
 const starrocksStatusTarget = computed(() => JSON.stringify([props.connectionId, props.database, props.tableName, props.schema, props.catalog]));
-const starrocksDraftDirty = computed(() => hasPendingStructureChanges() || ddlDirty.value || isCustomPreviewSql.value);
+const starrocksDraftDirty = computed(() => hasPendingStructureChanges() || ddlDirty.value);
 const starrocksAlterContext = ref<StarRocksAlterOptions>();
 const starrocksLayoutCopyOpen = ref(false);
 const starrocksSortColumns = ref<string[]>();
@@ -3281,12 +3219,10 @@ function onStructureContentScroll(tab: TableInfoTab, event: Event) {
 
 function createCurrentDraft(initialized = true): TableStructureEditorDraft {
   return {
-    dirty: !!triggerStructureRecovery.value || hasPendingStructureChanges() || ddlDirty.value || isCustomPreviewSql.value,
+    dirty: !!triggerStructureRecovery.value || hasPendingStructureChanges() || ddlDirty.value,
     activeTab: activeTab.value as TableStructureEditorDraft["activeTab"],
     ddlDraft: ddlDraft.value,
     ddlNeedsRefresh: ddlNeedsRefresh.value || undefined,
-    customPreviewSql: customPreviewSql.value,
-    customPreviewBaseSql: customPreviewSql.value === null ? null : customPreviewBaseSql.value,
     // Only carried alongside an actual edit: without a draft the baseline is
     // refetched, and copying every table's DDL into every draft is pure weight.
     ddlContent: ddlDraft.value === null ? undefined : ddlContent.value,
@@ -3398,9 +3334,6 @@ function restoreDraft(draft: TableStructureEditorDraft) {
     ddlFetched.value = !ddlNeedsRefresh.value;
   }
   ddlDraft.value = draft.ddlDraft ?? null;
-  customPreviewSql.value = draft.customPreviewSql ?? null;
-  customPreviewBaseSql.value = customPreviewSql.value === null ? null : (draft.customPreviewBaseSql ?? null);
-  previewSqlEditMode.value = customPreviewSql.value !== null;
   newTableName.value = draft.newTableName || "";
   postgresForeignTable.value = restorePostgresForeignTableDraft(draft.postgresForeignTable);
   tableComment.value = draft.tableComment || "";
@@ -4214,14 +4147,15 @@ const canApply = computed(
     !schemaIndexWriteWarning() &&
     !secondaryMetadataLoading.value &&
     !mysqlTableEngineLoading.value &&
-    (isCustomPreviewSql.value || (!sqlPreviewLoading.value && !sqlPreviewPending.value)) &&
+    !sqlPreviewLoading.value &&
+    !sqlPreviewPending.value &&
     !triggerStructureRecovery.value &&
-    (ddlDirty.value || isCustomPreviewSql.value || (!hydratingRestoredDraft.value && !needsColumnDraftMetadataHydration() && !draftHydrationError.value)) &&
-    effectivePreviewStatements.value.length > 0 &&
-    (isCustomPreviewSql.value || warnings.value.length === 0) &&
+    (ddlDirty.value || (!hydratingRestoredDraft.value && !needsColumnDraftMetadataHydration() && !draftHydrationError.value)) &&
+    pendingStatements.value.length > 0 &&
+    warnings.value.length === 0 &&
     !concurrentAvailabilityInvalidated.value &&
     !(isCreateMode.value && oracleForeignKeyCreateRecovery.value?.uncertainSteps.includes("CREATE")) &&
-    (isCustomPreviewSql.value || ddlDirty.value || !hasSqliteTypeChange.value || !!sqliteSchemaRevision.value) &&
+    (!hasSqliteTypeChange.value || !!sqliteSchemaRevision.value) &&
     !!props.connectionId &&
     (isCreateMode.value ? !!newTableName.value.trim() : !!props.tableName),
 );
@@ -4265,7 +4199,6 @@ function resetState() {
   columns.value = [];
   indexes.value = [];
   pendingStatements.value = [];
-  clearCustomPreviewSql();
   warnings.value = [];
   sqliteSchemaRevision.value = undefined;
   foreignKeys.value = [];
@@ -4350,7 +4283,6 @@ function resetState() {
 
 async function reloadStructureFromDatabase() {
   if (isCreateMode.value) return;
-  clearCustomPreviewSql();
   requestedIndexRefreshToken = undefined;
   void loadCharsetMetadata(true);
   if (oracleIndexRefreshError.value) return retryOracleIndexRefresh();
@@ -6952,7 +6884,7 @@ async function copyColumnNamesText(text: string) {
 const newIndexesInPreview = computed(() => indexes.value.filter((index) => !index.original && index.columns.some((column) => column.trim()) && canEditIndexDraft(index)));
 const standaloneIndexPreview = computed(() => {
   const index = newIndexesInPreview.value[0];
-  if (!index || newIndexesInPreview.value.length !== 1 || !canApply.value || isCreateMode.value || ddlDirty.value || previewSqlEditMode.value || isCustomPreviewSql.value || index.concurrently || oracleIndexRefreshGuard.value) return undefined;
+  if (!index || newIndexesInPreview.value.length !== 1 || !canApply.value || isCreateMode.value || ddlDirty.value || index.concurrently || oracleIndexRefreshGuard.value) return undefined;
   const [statement] = pendingStatements.value;
   if (pendingStatements.value.length !== 1 || !statement || !createIndexTable(statement, databaseType.value)) return undefined;
   if (columns.value.some(columnChanged) || indexes.value.some((draft) => draft.id !== index.id && indexChanged(draft))) return undefined;
@@ -6973,10 +6905,9 @@ function moveIndexSqlToQueryEditor() {
 }
 
 async function copyPreviewSql() {
-  const sql = effectivePreviewSqlText.value;
-  if ((!isCustomPreviewSql.value && (sqlPreviewPending.value || sqlPreviewLoading.value)) || !sql.trim()) return;
+  if (sqlPreviewPending.value || sqlPreviewLoading.value || !previewSqlText.value.trim()) return;
   try {
-    await copyToClipboard(sql);
+    await copyToClipboard(previewSqlText.value);
     toast(t("grid.copied"));
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
@@ -7969,54 +7900,48 @@ async function applyChanges() {
     errorMessage.value = "Index execution may have changed the database. Refresh index metadata before applying again.";
     return false;
   }
-  const usingCustomPreviewSql = isCustomPreviewSql.value;
-  if (!usingCustomPreviewSql) {
-    const oracleIndexMutation = !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle") && indexes.value.some(indexChanged);
-    if (oracleIndexMutation && !oracleIndexOnlyChange()) {
-      errorMessage.value = t("oracleIndex.mixedDraft");
-      return false;
-    }
-    if (existingPrimaryKeyChanged.value) return applyExistingPrimaryKey();
-    if (oracleConstraintPlan.value) return applyOracleConstraintPlan();
-    if (oracleIndexMutation) return applyOracleIndexPlan();
-    if (newOracleForeignKeyPlan.value) return applyOracleForeignKeyCreatePlan();
-    if (existingOracleForeignKeyPlan.value) return applyOracleForeignKeyPlan();
-    if (triggerSourceRefreshRequired.value.size) {
-      errorMessage.value = t("oracleTrigger.reloadBaseline");
-      return false;
-    }
-    // Layer B runtime guard: a stale `concurrently: true` whose availability is
-    // no longer enabled must never be executed — reject the save with an
-    // explicit error even if normalization was skipped (race / non-UI caller).
-    const blockingConcurrentWarning = concurrentIndexBlockingWarning() ?? (concurrentAvailabilityInvalidated.value ? t("structureEditor.concurrentUnavailableBlocksSave") : null);
-    if (blockingConcurrentWarning) {
-      errorMessage.value = blockingConcurrentWarning;
-      return false;
-    }
-  } else if (concurrentAvailabilityInvalidated.value) {
-    errorMessage.value = t("structureEditor.concurrentUnavailableBlocksSave");
+  const oracleIndexMutation = !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle") && indexes.value.some(indexChanged);
+  if (oracleIndexMutation && !oracleIndexOnlyChange()) {
+    errorMessage.value = t("oracleIndex.mixedDraft");
+    return false;
+  }
+  if (existingPrimaryKeyChanged.value) return applyExistingPrimaryKey();
+  if (oracleConstraintPlan.value) return applyOracleConstraintPlan();
+  if (oracleIndexMutation) return applyOracleIndexPlan();
+  if (newOracleForeignKeyPlan.value) return applyOracleForeignKeyCreatePlan();
+  if (existingOracleForeignKeyPlan.value) return applyOracleForeignKeyPlan();
+  if (triggerSourceRefreshRequired.value.size) {
+    errorMessage.value = t("oracleTrigger.reloadBaseline");
+    return false;
+  }
+  // Layer B runtime guard: a stale `concurrently: true` whose availability is
+  // no longer enabled must never be executed — reject the save with an
+  // explicit error even if normalization was skipped (race / non-UI caller).
+  const blockingConcurrentWarning = concurrentIndexBlockingWarning() ?? (concurrentAvailabilityInvalidated.value ? t("structureEditor.concurrentUnavailableBlocksSave") : null);
+  if (blockingConcurrentWarning) {
+    errorMessage.value = blockingConcurrentWarning;
     return false;
   }
   if (triggerStructureRecovery.value) {
     errorMessage.value = t("oracleTrigger.reloadBaseline");
     return false;
   }
-  if (!usingCustomPreviewSql && triggerStructurePlan.value) return applyTriggerStructure();
-  const sql = effectivePreviewSqlText.value;
+  if (triggerStructurePlan.value) return applyTriggerStructure();
+  const sql = previewSqlText.value;
   const submittedStarRocksTarget = starrocksStatusTarget.value;
   const connection = store.getConfig(props.connectionId);
   const exactTarget = props.exactIdentity ? ddlRequest() : undefined;
   const exactRevision = store.connectionStateRevision(props.connectionId);
   const exactConfig = connection ? connectionConfigFingerprint(connection) : "";
   const exactDraft = JSON.stringify(structureChangeOptions());
-  const submittedStatements = [...effectivePreviewStatements.value];
+  const submittedStatements = [...pendingStatements.value];
   const exactContextCurrent = () =>
     !exactTarget ||
     (!primaryKeyUnmounted &&
       JSON.stringify(ddlRequest()) === JSON.stringify(exactTarget) &&
       store.connectionStateRevision(exactTarget.connectionId) === exactRevision &&
       (store.getConfig(exactTarget.connectionId) ? connectionConfigFingerprint(store.getConfig(exactTarget.connectionId)!) : "") === exactConfig);
-  const exactDraftCurrent = () => exactContextCurrent() && (!exactTarget || (sql === effectivePreviewSqlText.value && (usingCustomPreviewSql || exactDraft === JSON.stringify(structureChangeOptions()))));
+  const exactDraftCurrent = () => exactContextCurrent() && (!exactTarget || (sql === previewSqlText.value && exactDraft === JSON.stringify(structureChangeOptions())));
   const productionContext = productionContextForDatabase(connection, props.database);
   if (productionContext.active) {
     const confirmed = await productionSafetyStore.requestConfirmation({
@@ -8032,24 +7957,25 @@ async function applyChanges() {
   saving.value = true;
   if (databaseType.value === "starrocks") starrocksSubmittedSql.value = undefined;
   errorMessage.value = "";
-  // A hand-written DDL or edited preview script can change anything about the
-  // table, so reload every facet instead of leaving the tabs stale.
-  const refreshScope = ddlDirty.value || usingCustomPreviewSql ? { columns: true, indexes: true, foreignKeys: true, constraints: true, triggers: true, partitions: true, tableComment: true } : captureStructureRefreshScope();
-  if (!ddlDirty.value && !usingCustomPreviewSql && mysqlTableCharsetChanged.value) refreshScope.columns = true;
-  const starrocksPhysicalOrderChanged = !ddlDirty.value && !usingCustomPreviewSql && databaseType.value === "starrocks" && structureCapabilities.value.reorderColumn && columns.value.some((column, index) => column.original && column.originalPosition !== index);
+  // A hand-written DDL script can change anything about the table, and the
+  // structure draft it was applied from is clean, so the change-derived scope
+  // would be empty: reload every facet instead of leaving the tabs stale.
+  const refreshScope = ddlDirty.value ? { columns: true, indexes: true, foreignKeys: true, constraints: true, triggers: true, partitions: true, tableComment: true } : captureStructureRefreshScope();
+  if (!ddlDirty.value && mysqlTableCharsetChanged.value) refreshScope.columns = true;
+  const starrocksPhysicalOrderChanged = !ddlDirty.value && databaseType.value === "starrocks" && structureCapabilities.value.reorderColumn && columns.value.some((column, index) => column.original && column.originalPosition !== index);
   // Plan A guard: concurrent builds only run with a long-enough query timeout
   // (a cancelled build leaves an INVALID index behind), and are blocked
   // up-front when a same-name INVALID index already exists.
-  const hasConcurrentIndexBuild = submittedStatements.some((statement) => /\bCONCURRENTLY\b/i.test(statement));
+  const hasConcurrentIndexBuild = pendingStatements.value.some((statement) => statement.includes("CONCURRENTLY"));
   // Partition DDL (create parent + initial partitions, attach/detach/drop
   // chains, ...) must land atomically: a mid-batch failure would otherwise
   // leave a half-created hierarchy behind. CONCURRENTLY statements cannot run
   // inside a transaction block, so their presence keeps the batch on the
   // auto-commit path (the core also refuses that combination).
   const partitionDdlPending = partitionOperations.value.length > 0 || (isCreateMode.value && createPartitioningEnabled.value);
-  const useTransaction = !usingCustomPreviewSql && !hasConcurrentIndexBuild && partitionDdlPending;
+  const useTransaction = !hasConcurrentIndexBuild && partitionDdlPending;
   if (hasConcurrentIndexBuild && !isCreateMode.value && databaseType.value === "postgres" && props.tableName) {
-    const concurrentIndexNames = concurrentIndexNamesInStatements(submittedStatements);
+    const concurrentIndexNames = concurrentIndexNamesInStatements(pendingStatements.value);
     if (concurrentIndexNames.length > 0) {
       try {
         const invalidIndexes = await api.listInvalidIndexes(props.connectionId, props.database, metadataSchema.value, props.tableName);
@@ -8081,14 +8007,14 @@ async function applyChanges() {
   const executionTimeoutSecs = queryTimeoutSecsForConcurrentIndex(configuredTimeoutSecs, hasConcurrentIndexBuild);
   let exactIndexSubmitted = false;
   try {
-    // An edited DDL or edited preview script is always executed as the batch it
-    // previews as; the SQLite rebuild path would rebuild from the structure draft instead.
+    // An edited DDL script is always executed as the batch it previews as; the
+    // SQLite rebuild path would rebuild from the structure draft instead.
     if (!exactDraftCurrent()) return false;
     exactIndexSubmitted = !!exactTarget && refreshScope.indexes;
     const result =
-      hasSqliteTypeChange.value && !ddlDirty.value && !usingCustomPreviewSql
+      hasSqliteTypeChange.value && !ddlDirty.value
         ? await api.applySqliteTableStructureChange(props.connectionId, props.database, structureChangeOptions(), sqliteSchemaRevision.value!)
-        : await api.executeBatch(exactTarget?.connectionId ?? props.connectionId, exactTarget?.database ?? props.database, submittedStatements, exactTarget?.schema ?? props.schema, executionTimeoutSecs, useTransaction);
+        : await api.executeBatch(exactTarget?.connectionId ?? props.connectionId, exactTarget?.database ?? props.database, exactTarget ? submittedStatements : pendingStatements.value, exactTarget?.schema ?? props.schema, executionTimeoutSecs, useTransaction);
     if (databaseType.value === "starrocks") starrocksSubmittedSql.value = { target: submittedStarRocksTarget, sql };
     await recordStructureHistory(sql, startedAt, true, result, undefined, exactTarget);
     if (!exactContextCurrent()) return true;
@@ -8103,20 +8029,6 @@ async function applyChanges() {
     sqlPreviewPending.value = false;
     sqlPreviewLoading.value = false;
     pendingStatements.value = [];
-    clearCustomPreviewSql();
-    if (usingCustomPreviewSql) {
-      existingPrimaryKeyDraft.value = undefined;
-      existingPrimaryKeyPlan.value = undefined;
-      existingPrimaryKeySession.value = undefined;
-      oracleConstraintDraft.value = undefined;
-      oracleConstraintPlan.value = undefined;
-      oracleConstraintSession.value = undefined;
-      existingOracleForeignKeyPlan.value = undefined;
-      existingOracleForeignKeySession.value = undefined;
-      newOracleForeignKeyPlan.value = undefined;
-      newOracleForeignKeySession.value = undefined;
-      triggerStructurePlan.value = undefined;
-    }
     warnings.value = [];
     sqliteSchemaRevision.value = undefined;
     // Partition operations are applied in place; drop them now so the reload
@@ -8135,7 +8047,7 @@ async function applyChanges() {
       // Oracle names are created unquoted and stored upper-folded, plain
       // Informix-family names lower-folded, and every quoted name keeps its
       // exact spelling — mirror the DDL generator's quoting rule here.
-      emit("saved", usingCustomPreviewSql || tableComment.value !== originalTableComment.value, foldCreatedTableName(newTableName.value, databaseType.value));
+      emit("saved", tableComment.value !== originalTableComment.value, foldCreatedTableName(newTableName.value, databaseType.value));
     } else {
       // An old local-only preference must not mask the newly submitted schema order.
       if (starrocksPhysicalOrderChanged) {
@@ -8148,7 +8060,7 @@ async function applyChanges() {
       saving.value = false;
       postSaveRefreshing.value = true;
       skipNextRefreshVersion = true;
-      emit("saved", usingCustomPreviewSql || tableComment.value !== originalTableComment.value);
+      emit("saved", tableComment.value !== originalTableComment.value);
       await refreshStructureAfterSave(refreshScope, characterLengthUnitsAfterSave);
     }
     return true;
@@ -8614,24 +8526,9 @@ watch(draftTargetIdentity, () => {
   editingColumnNameId.value = undefined;
   columnNameFilterOpen.value = false;
   clearColumnFilters();
-  clearCustomPreviewSql();
   invalidateDraftHydration();
   restoredDraftTarget = "";
   draftHydrationError.value = "";
-});
-
-watch(ddlDirty, (dirty) => {
-  if (dirty) clearCustomPreviewSql();
-});
-
-watch([previewSqlText, sqlPreviewLoading, sqlPreviewPending], ([nextPreviewSql, previewLoading, previewPending]) => {
-  if (!previewSqlEditMode.value || isCustomPreviewSql.value) return;
-  if (!previewLoading && !previewPending && !nextPreviewSql.trim()) {
-    previewSqlEditMode.value = false;
-    customPreviewBaseSql.value = null;
-    return;
-  }
-  customPreviewBaseSql.value = nextPreviewSql;
 });
 
 const tableStatisticsScope = computed(() => {
@@ -9309,8 +9206,8 @@ watch(
                 variant="outline"
                 size="sm"
                 :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']"
-                :disabled="loading || saving || hasPendingStructureChanges() || ddlDirty || isCustomPreviewSql"
-                :title="hasPendingStructureChanges() || ddlDirty || isCustomPreviewSql ? t('starrocksLayout.copySaveFirst') : t('starrocksLayout.copyButton')"
+                :disabled="loading || saving || hasPendingStructureChanges() || ddlDirty"
+                :title="hasPendingStructureChanges() || ddlDirty ? t('starrocksLayout.copySaveFirst') : t('starrocksLayout.copyButton')"
                 :aria-label="t('starrocksLayout.copyButton')"
                 @click="starrocksLayoutCopyOpen = true"
                 data-starrocks-layout-copy-button
@@ -10904,19 +10801,11 @@ watch(
       <StarRocksSortKeyEditor v-if="!isCreateMode && databaseType === 'starrocks' && activeTab === 'columns' && starrocksSortColumns" v-model="starrocksSortColumns" :context="starrocksAlterContext" :columns="columns" :disabled="saving || loading" />
       <StarRocksPhysicalOptionsEditor v-if="isCreateMode && databaseType === 'starrocks'" v-model="starrocksPhysicalOptions" :columns="columns" :server-version="connection?.database_info?.productVersion" :disabled="saving" />
 
-      <div :class="['flex min-w-0 shrink-0 flex-col overflow-hidden rounded-md border', sqlPreviewCollapsed ? '' : previewSqlEditMode ? 'h-[32%] min-h-48 max-h-80' : 'h-[28%] min-h-40 max-h-64']">
+      <div :class="['flex min-w-0 shrink-0 flex-col overflow-hidden rounded-md border', sqlPreviewCollapsed ? '' : 'h-[28%] min-h-40 max-h-64']">
         <div class="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)] font-medium">
           <div class="flex items-center gap-1.5">
             <span>{{ t("structureEditor.sqlPreview") }}</span>
-            <Badge v-if="isCustomPreviewSql" variant="secondary" class="h-4 px-1 text-[10px]" data-preview-sql-custom-badge>
-              {{ t("structureEditor.customPreviewSqlBadge") }}
-            </Badge>
-            <Badge
-              v-if="!saving && effectivePreviewStatements.length && (isCustomPreviewSql || warnings.length === 0)"
-              variant="outline"
-              :class="['h-4 px-1 text-[10px]', !isCustomPreviewSql && (sqlPreviewPending || sqlPreviewLoading) ? 'invisible' : '']"
-              :aria-hidden="!isCustomPreviewSql && (sqlPreviewPending || sqlPreviewLoading)"
-            >
+            <Badge v-if="!saving && pendingStatements.length && warnings.length === 0" variant="outline" :class="['h-4 px-1 text-[10px]', sqlPreviewPending || sqlPreviewLoading ? 'invisible' : '']" :aria-hidden="sqlPreviewPending || sqlPreviewLoading">
               <Check class="h-3 w-3" />
               {{ t("structureEditor.ready") }}
             </Badge>
@@ -10936,61 +10825,32 @@ watch(
               <Pencil :class="[structureIconClass, 'mr-1']" />
               {{ t("structureEditor.moveIndexSqlToQueryEditor") }}
             </Button>
-            <Button v-if="!previewSqlEditMode && canEditPreviewSql" variant="ghost" :class="structureToolbarButtonClass" :disabled="sqlPreviewPending || sqlPreviewLoading" :title="t('structureEditor.editPreviewSql')" data-edit-preview-sql @click="enterPreviewSqlEditMode">
-              <Pencil :class="[structureIconClass, 'mr-1']" />
-              {{ t("structureEditor.editPreviewSql") }}
-            </Button>
-            <Button v-else-if="previewSqlEditMode && !isCustomPreviewSql" variant="ghost" :class="structureToolbarButtonClass" :disabled="saving" :title="t('structureEditor.exitPreviewSqlEdit')" data-exit-preview-sql-edit @click="exitPreviewSqlEditMode">
-              <X :class="[structureIconClass, 'mr-1']" />
-              {{ t("structureEditor.exitPreviewSqlEdit") }}
-            </Button>
-            <Button v-if="isCustomPreviewSql" variant="ghost" :class="structureToolbarButtonClass" :disabled="saving" :title="t('structureEditor.resetPreviewSql')" data-reset-preview-sql @click="resetCustomPreviewSql(false)">
-              <RotateCcw :class="[structureIconClass, 'mr-1']" />
-              {{ t("structureEditor.resetPreviewSql") }}
-            </Button>
-            <Button variant="ghost" :class="structureToolbarButtonClass" :disabled="(!isCustomPreviewSql && (sqlPreviewPending || sqlPreviewLoading)) || !effectivePreviewSqlText.trim()" @click="copyPreviewSql">
+            <Button variant="ghost" :class="structureToolbarButtonClass" :disabled="sqlPreviewPending || sqlPreviewLoading || !previewSqlText.trim()" @click="copyPreviewSql">
               <Copy :class="[structureIconClass, 'mr-1']" />
               {{ t("structureEditor.copySql") }}
             </Button>
             <Badge variant="secondary" class="min-w-6 justify-center tabular-nums">
-              <Loader2 v-if="!isCustomPreviewSql && (sqlPreviewPending || sqlPreviewLoading) && !effectivePreviewStatements.length" class="h-3 w-3 animate-spin" />
-              <span v-else>{{ effectivePreviewStatements.length }}</span>
+              <Loader2 v-if="(sqlPreviewPending || sqlPreviewLoading) && !pendingStatements.length" class="h-3 w-3 animate-spin" />
+              <span v-else>{{ pendingStatements.length }}</span>
             </Badge>
           </div>
         </div>
-        <div v-if="!sqlPreviewCollapsed" :class="['min-h-0 flex-1 p-2.5', previewSqlEditMode ? 'flex flex-col overflow-hidden' : 'overflow-auto']" :aria-busy="!isCustomPreviewSql && (sqlPreviewPending || sqlPreviewLoading)">
-          <div v-if="ddlDirty" class="mb-2 flex shrink-0 gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-primary">
+        <div v-if="!sqlPreviewCollapsed" class="min-h-0 flex-1 overflow-auto p-2.5" :aria-busy="sqlPreviewPending || sqlPreviewLoading">
+          <div v-if="ddlDirty" class="mb-2 flex gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-primary">
             <Info :class="[structureIconClass, 'mt-0.5 shrink-0']" />
             <span>{{ t("structureEditor.ddlEditNotice") }}</span>
           </div>
-          <div
-            v-if="previewSqlOutOfSync"
-            class="mb-2 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-amber-700 dark:text-amber-300"
-            data-preview-sql-out-of-sync
-          >
-            <div class="flex min-w-0 flex-1 gap-1.5">
-              <AlertTriangle :class="[structureIconClass, 'mt-0.5 shrink-0']" />
-              <span>{{ t("structureEditor.previewSqlOutOfSyncNotice") }}</span>
-            </div>
-            <Button type="button" variant="outline" size="sm" class="h-6 shrink-0 px-2 text-xs" :disabled="saving || sqlPreviewPending || sqlPreviewLoading" data-sync-generated-preview-sql @click="resetCustomPreviewSql(true)">
-              {{ t("structureEditor.syncGeneratedPreviewSql") }}
-            </Button>
-          </div>
-          <div v-else-if="isCustomPreviewSql" class="mb-2 flex shrink-0 gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-primary" data-preview-sql-custom-notice>
-            <Info :class="[structureIconClass, 'mt-0.5 shrink-0']" />
-            <span>{{ t("structureEditor.previewSqlEditNotice") }}</span>
-          </div>
-          <div v-if="hasSqliteTypeChange && !isCustomPreviewSql" class="mb-2 flex shrink-0 gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-primary">
+          <div v-if="hasSqliteTypeChange" class="mb-2 flex gap-1.5 rounded-md border border-primary/40 bg-primary/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-primary">
             <Info :class="[structureIconClass, 'mt-0.5 shrink-0']" />
             <span>{{ t("structureEditor.sqliteRebuildNotice") }}</span>
           </div>
-          <div v-if="warnings.length && !isCustomPreviewSql" class="mb-2 shrink-0 space-y-1">
+          <div v-if="warnings.length" class="mb-2 space-y-1">
             <div v-for="warning in warnings" :key="warning" class="flex gap-1.5 rounded-md border border-yellow-300/40 bg-yellow-500/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-yellow-700 dark:text-yellow-300">
               <AlertTriangle :class="[structureIconClass, 'mt-0.5 shrink-0']" />
               <span>{{ structureWarningText(warning) }}</span>
             </div>
           </div>
-          <div v-if="newIndexesInPreview.length && !ddlDirty && !previewSqlEditMode && !isCustomPreviewSql" class="mb-2 shrink-0 space-y-1.5">
+          <div v-if="newIndexesInPreview.length && !ddlDirty" class="mb-2 space-y-1.5">
             <div v-for="index in newIndexesInPreview" :key="index.id" class="flex flex-wrap items-center gap-x-2 gap-y-1" data-new-index-preview-fields>
               <label class="flex min-w-0 items-center gap-2 text-[length:var(--structure-font-size)]">
                 <span class="shrink-0 text-muted-foreground">{{ t("structureEditor.indexName") }}</span>
@@ -11002,8 +10862,7 @@ watch(
               <span class="min-w-0 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground" :title="toColumnNames(index.columns)">{{ toColumnNames(index.columns) }}</span>
             </div>
           </div>
-          <StructureSqlPreviewEditor v-if="previewSqlEditMode" v-model="previewEditorValue" :database-type="databaseType" :syntax-dialect="codeMirrorSqlDialectForConnection(connection)" :read-only="saving" :auto-focus="true" />
-          <pre v-else-if="effectivePreviewStatements.length" class="select-text whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2.5 font-mono text-[calc(var(--structure-font-size)+1px)] leading-5" v-html="highlightedSql" />
+          <pre v-if="pendingStatements.length" class="select-text whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2.5 font-mono text-[calc(var(--structure-font-size)+1px)] leading-5" v-html="highlightedSql" />
           <div v-else-if="sqlPreviewPending || sqlPreviewLoading" class="flex h-full items-center justify-center text-muted-foreground">
             <Loader2 class="h-4 w-4 animate-spin" />
           </div>

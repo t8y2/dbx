@@ -78,7 +78,7 @@ export default withEnglishFallback({
     readbackFailed: "Nəticəni oxumaq mümkün olmadı və ya oxunan nəticə nəzərdə tutulan nəticəyə uyğun gəlmədi",
   },
   oceanbasePrimaryKey: {
-    committed: "Dəyişikliklər təsdiqlənib",
+    committed: "Dəyişikliklər verilənlər bazasında təsdiqlənib (COMMIT)",
     rejected: "Rədd edildi",
     unknown: "Nəticə bilinmir",
     notExecuted: "İcra edilməyib",
@@ -4591,9 +4591,9 @@ export default withEnglishFallback({
       batchRemainingUnknown: "Qalan obyektlərin siyahısını təsdiqləmək mümkün olmadı: {message}",
       batchStop: "Növbəti kompilyasiyadan əvvəl dayandır",
       batchRetryRead: "Siyahını yenidən oxu",
-      batchDeleted: "Obyekt artıq yoxdur; heç bir kompilasiya təqdim edilməyib.",
+      batchDeleted: "Obyekt artıq mövcud deyil. Kompilyasiya sorğusu göndərilmədi.",
       batchIdentityUnknown: "Obyektin kimliyini və ya statusunu təsdiqləmək mümkün olmadı. Kompilyasiya sorğusu göndərilmədi.",
-      batchTargetChanged: "Obektin kimliyi və ya dəyişiklik vaxtı dəyişdirildi; heç bir kompilasiya təqdim edilmədi.",
+      batchTargetChanged: "Obyektin kimliyi və ya dəyişiklik vaxtı dəyişib. Kompilyasiya sorğusu göndərilmədi.",
       batchAlreadyValid: "Obyektin statusu artıq VALID-dir. Obyekt kompilyasiya edilmədi.",
       batchGuardDeclined: "Yazma əməliyyatı təsdiqlənmədi. Heç bir obyekt kompilyasiya edilmədi.",
       batchStatus: {

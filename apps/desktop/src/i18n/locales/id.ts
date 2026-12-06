@@ -4921,7 +4921,7 @@ export default withEnglishFallback({
       message: "Galat",
       unsupportedOnEngine: "Jenis objek ini tidak dapat dikompilasi secara otomatis pada versi OceanBase ini. Buka kode sumbernya di tab kueri untuk memperbaikinya.",
       unsupportedType: "Jenis objek ini tidak dapat dikompilasi secara otomatis. Anda masih dapat memeriksa dan memperbaiki di tab kueri.",
-      ddlWarning: "Kompilasi adalah operasi DDL. Operasi ini dapat membuat objek yang bergantung padanya menjadi tidak valid dan tidak dapat dibatalkan dengan ROLLBACK.",
+      ddlWarning: "Kompilasi adalah operasi DDL. Kompilasi dapat membuat objek yang bergantung padanya menjadi tidak valid. Operasi kompilasi tidak dapat dibatalkan dengan ROLLBACK.",
       targetChanged: "Objek diubah atau diganti. Daftar diperbarui; pilih lagi dan konfirmasi kompilasi lagi.",
       compileValid: "Status hasil pembacaan ulang setelah kompilasi: VALID.",
       compileStillInvalid: "Objek masih INVALID. Periksa diagnostiknya atau perbaiki sumbernya sebelum mencoba lagi.",

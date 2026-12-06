@@ -360,13 +360,14 @@ type completionAssistantResponse struct {
 }
 
 type queryOptions struct {
-	SQL         string `json:"sql"`
-	Database    string `json:"database"`
-	Schema      string `json:"schema"`
-	MaxRows     int    `json:"maxRows"`
-	FetchSize   int    `json:"fetchSize"`
-	TimeoutSecs int    `json:"timeoutSecs"`
-	DeferLOBs   bool   `json:"deferLobs"`
+	SQL          string `json:"sql"`
+	Database     string `json:"database"`
+	Schema       string `json:"schema"`
+	MaxRows      int    `json:"maxRows"`
+	FetchSize    int    `json:"fetchSize"`
+	MaxPageBytes int    `json:"maxPageBytes"`
+	TimeoutSecs  int    `json:"timeoutSecs"`
+	DeferLOBs    bool   `json:"deferLobs"`
 	// ReportCompilationErrors is opt-in because SQL file imports and transfers
 	// legitimately create objects that stay INVALID until their dependencies exist.
 	ReportCompilationErrors bool `json:"reportCompilationErrors"`
@@ -480,6 +481,7 @@ type querySession struct {
 	columnTypes    []string
 	pending        []any
 	remaining      int
+	maxPageBytes   int
 	outputIdentity any
 }
 
@@ -860,7 +862,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1"},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -1140,7 +1142,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1", "query_page_bytes_v1"},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -4851,7 +4853,10 @@ func (s *server) runPagedOracleSelect(sqlText string, opts queryOptions, pageSiz
 		if maxRows <= 0 {
 			maxRows = defaultMaxRows
 		}
-		session := &querySession{rows: rows, columns: columns, columnTypes: columnTypes, remaining: maxRows, outputIdentity: s.currentDBMSOutputIdentity()}
+		session := &querySession{
+			rows: rows, columns: columns, columnTypes: columnTypes, remaining: maxRows,
+			maxPageBytes: opts.MaxPageBytes, outputIdentity: s.currentDBMSOutputIdentity(),
+		}
 		result, err := readQuerySessionPage(session, pageSize)
 		result.ExecutionTimeMS = time.Since(start).Milliseconds()
 		if err != nil {
@@ -4912,7 +4917,7 @@ func oraclePagedRetrySQL(sqlText string, loadColumns oracleColumnMetaLoader, err
 func (s *server) fetchQueryPage(sessionID string, pageSize int) (queryPageResult, error) {
 	session := s.sessions[sessionID]
 	if session == nil {
-		return queryPageResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, SessionID: nil, HasMore: false}, nil
+		return queryPageResult{}, errors.New("Query session not found")
 	}
 	s.dbmsOutput.markDirty(session.outputIdentity)
 	result, err := readQuerySessionPage(session, pageSize)
@@ -4961,7 +4966,7 @@ func (s *server) startTableRead(opts queryOptions, pageSize int) (queryPageResul
 func (s *server) fetchTableReadPage(sessionID string, pageSize int) (queryPageResult, error) {
 	session := s.tableReadSessions[sessionID]
 	if session == nil {
-		return queryPageResult{Columns: []string{}, ColumnTypes: []string{}, Rows: [][]any{}, SessionID: nil, HasMore: false}, nil
+		return queryPageResult{}, errors.New("Table read session not found")
 	}
 	s.dbmsOutput.markDirty(session.outputIdentity)
 	result, err := readQuerySessionPage(session, pageSize)
@@ -5033,19 +5038,28 @@ func readQuerySessionPage(session *querySession, pageSize int) (result queryPage
 		pageSize = defaultMaxRows
 	}
 	result = queryPageResult{Columns: session.columns, ColumnTypes: session.columnTypes, Rows: [][]any{}, SessionID: nil, HasMore: false}
-	for len(result.Rows) < pageSize && session.remaining > 0 {
-		if session.pending != nil {
-			result.Rows = append(result.Rows, session.pending)
+	pageBytes := int64(0)
+	for len(result.Rows) < pageSize && session.remaining > 0 &&
+		(session.maxPageBytes <= 0 || pageBytes < int64(session.maxPageBytes)) {
+		row := session.pending
+		if row != nil {
 			session.pending = nil
-			session.remaining--
-			continue
+		} else {
+			if !session.rows.Next() {
+				return result, session.rows.Err()
+			}
+			row, err = scanRow(session.rows, len(session.columns), session.columnTypes)
+			if err != nil {
+				return queryPageResult{}, err
+			}
 		}
-		if !session.rows.Next() {
-			return result, session.rows.Err()
-		}
-		row, err := scanRow(session.rows, len(session.columns), session.columnTypes)
-		if err != nil {
-			return queryPageResult{}, err
+		if session.maxPageBytes > 0 {
+			pageBytes = addPageBytes(pageBytes, pageRowBytes(row))
+			if len(result.Rows) > 0 && pageBytes > int64(session.maxPageBytes) {
+				session.pending = row
+				result.HasMore = true
+				return result, nil
+			}
 		}
 		result.Rows = append(result.Rows, row)
 		session.remaining--
@@ -5057,7 +5071,7 @@ func readQuerySessionPage(session *querySession, pageSize int) (result queryPage
 	// A full page is enough evidence that another page may exist. Do not read
 	// one extra row just to decide has_more: with a prefetch boundary this
 	// forces another Oracle round trip before the first page can be displayed.
-	if len(result.Rows) >= pageSize {
+	if len(result.Rows) >= pageSize || (session.maxPageBytes > 0 && pageBytes >= int64(session.maxPageBytes)) {
 		result.HasMore = true
 		return result, nil
 	}

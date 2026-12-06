@@ -21,7 +21,6 @@ import { provideTabUiState } from "@/lib/tabs/tabUiState";
 import { shouldPinResultRunOnClick } from "@/lib/tabs/resultRunPin";
 import {
   Check,
-  ChevronsDown,
   CheckSquare2,
   Columns3,
   Columns3Cog,
@@ -101,8 +100,7 @@ import { objectDependencyTarget, type ObjectDependencyTarget, type ObjectDetails
 import DataGridFreezeFirstColumnControl from "@/components/grid/DataGridFreezeFirstColumnControl.vue";
 import DataGridStatusSqlControl from "@/components/grid/DataGridStatusSqlControl.vue";
 import DataGridExportOptionsControl from "@/components/grid/DataGridExportOptionsControl.vue";
-import DataGridExportMenu from "@/components/grid/DataGridExportMenu.vue";
-import type { LightDropdownItem } from "@/components/ui/LightDropdown.vue";
+import DataGridToolbarExportActions, { type DataGridExportActionsHandle } from "@/components/grid/DataGridToolbarExportActions.vue";
 import type { DataGridSqlPreview } from "@/components/grid/dataGridSqlPreview";
 import DataGridCopyFormatControl from "@/components/grid/DataGridCopyFormatControl.vue";
 import DataGridFontFamilyControl from "@/components/grid/DataGridFontFamilyControl.vue";
@@ -249,45 +247,40 @@ import { connectionIsEffectivelyReadOnly } from "@/lib/database/readOnlyWriteAcc
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { isAiRedisConsoleTarget, type AiConversationBinding } from "@/lib/ai/aiConversationBinding";
 
-type DataGridHandle = DataGridColumnLayoutHandle & {
-  exportMenuItems: LightDropdownItem[];
-  exportWarning: string;
-  exportAllResultsHint?: string;
-  selectExportMenuItem: (value: string) => void;
-  loadAllToolbarState: { visible: boolean; disabled: boolean };
-  loadAllRowsAndGoToLast: () => void;
-  tableInfoToolbarCapability: DataGridToolbarActionCapability;
-  goToColumnToolbarCapability: DataGridToolbarActionCapability;
-  onToolbarRefresh: () => Promise<void> | void;
-  focusSearch: (target?: Element | null) => boolean;
-  focusWhere: () => boolean;
-  focusGrid: () => boolean;
-  copyActiveResult: (isValid?: () => boolean) => Promise<boolean>;
-  openGoToColumn: () => boolean;
-  openCellDetailSearch: () => boolean;
-  nullColumnsHidden: boolean;
-  allNullColumnCount: number;
-  allEmptyColumnCount: number;
-  canToggleAllNullColumns: boolean;
-  toggleAllNullColumns: () => void;
-  defaultCopyPreference: string;
-  defaultCopyPreferenceLabel: string;
-  copyPreferenceMenuItems: Array<{ value: string; label: string; disabled?: boolean; separatorBefore?: boolean }>;
-  setDefaultCopyPreference: (value: string) => void;
-  openExtractorConfiguration: () => void;
-  showDdl: boolean;
-  toggleDdl: (tab?: TableInfoTab) => void;
-  canOpenTableStructureEditor: boolean;
-  openTableStructureEditor: (tab?: TableInfoTab) => boolean;
-  multiRowTranspose: boolean;
-  setMultiRowTranspose: (value: boolean) => void;
-  exportCsv: () => Promise<void>;
-  exportJson: () => Promise<void>;
-  exportSql: () => Promise<void>;
-  exportXlsx: () => Promise<void>;
-  exportResultSheetsXlsx: (sheets: DataGridExportSheet[]) => Promise<void>;
-  openXlsx: () => Promise<void>;
-};
+type DataGridHandle = DataGridColumnLayoutHandle &
+  DataGridExportActionsHandle & {
+    tableInfoToolbarCapability: DataGridToolbarActionCapability;
+    goToColumnToolbarCapability: DataGridToolbarActionCapability;
+    onToolbarRefresh: () => Promise<void> | void;
+    focusSearch: (target?: Element | null) => boolean;
+    focusWhere: () => boolean;
+    focusGrid: () => boolean;
+    copyActiveResult: (isValid?: () => boolean) => Promise<boolean>;
+    openGoToColumn: () => boolean;
+    openCellDetailSearch: () => boolean;
+    nullColumnsHidden: boolean;
+    allNullColumnCount: number;
+    allEmptyColumnCount: number;
+    canToggleAllNullColumns: boolean;
+    toggleAllNullColumns: () => void;
+    defaultCopyPreference: string;
+    defaultCopyPreferenceLabel: string;
+    copyPreferenceMenuItems: Array<{ value: string; label: string; disabled?: boolean; separatorBefore?: boolean }>;
+    setDefaultCopyPreference: (value: string) => void;
+    openExtractorConfiguration: () => void;
+    showDdl: boolean;
+    toggleDdl: (tab?: TableInfoTab) => void;
+    canOpenTableStructureEditor: boolean;
+    openTableStructureEditor: (tab?: TableInfoTab) => boolean;
+    multiRowTranspose: boolean;
+    setMultiRowTranspose: (value: boolean) => void;
+    exportCsv: () => Promise<void>;
+    exportJson: () => Promise<void>;
+    exportSql: () => Promise<void>;
+    exportXlsx: () => Promise<void>;
+    exportResultSheetsXlsx: (sheets: DataGridExportSheet[]) => Promise<void>;
+    openXlsx: () => Promise<void>;
+  };
 
 type SearchableBrowserHandle = {
   focusSearch: (target?: Element | null) => boolean;
@@ -420,6 +413,8 @@ const { tier: dataToolbarTier } = useToolbarOverflow(dataToolbarRef, [
   // action set grows at that point, so the row must be re-measured.
   () => !!dataGridRef.value?.canOpenTableStructureEditor,
   () => !!dataGridRef.value?.goToColumnToolbarCapability?.visible,
+  () => !!dataGridRef.value?.exportToolbarVisible,
+  () => !!dataGridRef.value?.loadAllToolbarState?.visible,
   // Hidden labels remove text without resizing the row; the breadcrumb shows
   // the connection name, whose width can change on rename.
   () => hideToolbarLabels.value,
@@ -1081,6 +1076,7 @@ const resultMessages = computed<QueryMessage[]>(() => {
 const resultMessageCount = computed(() => resultMessages.value.length);
 const canShowMessagesOutput = computed(() => resultMessageCount.value > 0);
 const showStandaloneResultToolbar = computed(() => activeElasticsearchJsonResponse.value || props.activeOutputView !== "result" || (redisResultViewMode.value === "console" && canShowRedisConsoleOutput.value) || !props.activeTab.result || !hasTabularResult.value);
+const showResultGridExportActions = computed(() => props.activeOutputView === "result" && redisResultViewMode.value === "grid" && hasTabularResult.value && !activeElasticsearchJsonResponse.value && !showElasticsearchRawJson.value && !!dataGridRef.value);
 const standaloneResultToolbarCompact = computed(() => isDataGridToolbarCompact(standaloneResultToolbarWidth.value, standaloneResultToolbarViewportWidth.value));
 
 async function saveGraphProperty(entity: GraphNode | GraphEdge, property: GraphProperty, value: string | boolean): Promise<GraphProperty | undefined> {
@@ -3133,29 +3129,7 @@ defineExpose({
                 @export-archive="exportResultArchive"
                 @open-result-view="openPluginResultView"
               >
-                <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson && dataGridRef">
-                  <DataGridExportMenu
-                    v-if="settingsStore.editorSettings.dataGridExportInToolbar"
-                    :items="dataGridRef.exportMenuItems"
-                    :warning="dataGridRef.exportWarning"
-                    :all-results-hint="dataGridRef.exportAllResultsHint"
-                    :label="t('grid.export')"
-                    :compact="standaloneResultToolbarCompact || hideToolbarLabels"
-                    :on-select="dataGridRef.selectExportMenuItem"
-                  />
-                  <Button
-                    v-if="settingsStore.editorSettings.dataGridLoadAllInToolbar && dataGridRef.loadAllToolbarState?.visible"
-                    variant="ghost"
-                    size="sm"
-                    class="h-5 shrink-0 gap-1 px-2 text-xs"
-                    :disabled="dataGridRef.loadAllToolbarState.disabled"
-                    :title="t('grid.loadAllAndGoToLastRow')"
-                    :aria-label="t('grid.loadAllAndGoToLastRow')"
-                    @click="dataGridRef.loadAllRowsAndGoToLast()"
-                  >
-                    <ChevronsDown class="h-3.5 w-3.5" /><span v-if="!standaloneResultToolbarCompact && !hideToolbarLabels">{{ t("grid.loadAllRows") }}</span>
-                  </Button>
-                </template>
+                <DataGridToolbarExportActions v-if="showResultGridExportActions && dataGridRef" :grid="dataGridRef" :compact="standaloneResultToolbarCompact || hideToolbarLabels" />
               </QueryResultToolbarActions>
             </div>
 
@@ -3353,6 +3327,7 @@ defineExpose({
                 :allow-insert-rows="activeTab.queryAnalysis?.allowInsert ?? activeTab.queryAnalysis?.allowInsertDelete !== false"
                 :allow-delete-rows="activeTab.queryAnalysis?.allowDelete ?? activeTab.queryAnalysis?.allowInsertDelete !== false"
                 context="results"
+                :export-actions-toolbar="showResultGridExportActions ? (showStandaloneResultToolbar ? 'header' : 'grid') : undefined"
                 :reveal-column-request="activeTab.gridRevealColumnRequest"
                 :auto-transpose-single-row="settingsStore.editorSettings.dataGridAutoTransposeSingleRow"
                 :result-transpose-enabled="activeTab.uiState?.resultTransposeEnabled"
@@ -3463,29 +3438,7 @@ defineExpose({
                     @export-archive="exportResultArchive"
                     @open-result-view="openPluginResultView"
                   >
-                    <template v-if="activeOutputView === 'result' && redisResultViewMode === 'grid' && hasTabularResult && !activeElasticsearchJsonResponse && !showElasticsearchRawJson && dataGridRef">
-                      <DataGridExportMenu
-                        v-if="settingsStore.editorSettings.dataGridExportInToolbar"
-                        :items="dataGridRef.exportMenuItems"
-                        :warning="dataGridRef.exportWarning"
-                        :all-results-hint="dataGridRef.exportAllResultsHint"
-                        :label="t('grid.export')"
-                        :compact="compact"
-                        :on-select="dataGridRef.selectExportMenuItem"
-                      />
-                      <Button
-                        v-if="settingsStore.editorSettings.dataGridLoadAllInToolbar && dataGridRef.loadAllToolbarState?.visible"
-                        variant="ghost"
-                        size="sm"
-                        class="h-5 shrink-0 gap-1 px-2 text-xs"
-                        :disabled="dataGridRef.loadAllToolbarState.disabled"
-                        :title="t('grid.loadAllAndGoToLastRow')"
-                        :aria-label="t('grid.loadAllAndGoToLastRow')"
-                        @click="dataGridRef.loadAllRowsAndGoToLast()"
-                      >
-                        <ChevronsDown class="h-3.5 w-3.5" /><span v-if="!compact">{{ t("grid.loadAllRows") }}</span>
-                      </Button>
-                    </template>
+                    <DataGridToolbarExportActions v-if="!showStandaloneResultToolbar && showResultGridExportActions && dataGridRef" :grid="dataGridRef" :compact="compact" />
                   </QueryResultToolbarActions>
                 </template>
                 <template v-if="activeTab.result && isQueryExecutionErrorResult(activeTab.result)" #error-actions="{ errorMessage }">
@@ -3535,7 +3488,7 @@ defineExpose({
                capped so a long connection name can never eat half the row;
                the table name gets the remaining room and is the only filled
                segment, which keeps the hierarchy obvious at a glance. -->
-          <div class="flex min-w-[18rem] flex-1 items-center gap-1 overflow-hidden">
+          <div class="flex flex-1 items-center gap-1 overflow-hidden" :class="dataToolbarTier < 3 ? 'min-w-[18rem]' : 'min-w-0'">
             <button
               v-if="activeConnection?.name?.trim()"
               type="button"
@@ -3569,6 +3522,7 @@ defineExpose({
             </span>
             <span v-if="showDataColumnsChip && activeDataTabTableMeta" class="shrink-0 whitespace-nowrap text-muted-foreground tabular-nums">{{ activeDataTabTableMeta.columns.length }} {{ t("tree.columns") }}</span>
           </div>
+          <DataGridToolbarExportActions v-if="activeTab.result && dataGridRef" :grid="dataGridRef" :compact="dataToolbarCompact || hideToolbarLabels" />
           <LightTooltip v-if="dataGridRef?.canOpenTableStructureEditor" :text="t('contextMenu.editStructure')" side="bottom" nowrap>
             <Button data-edit-table-structure variant="ghost" size="sm" class="h-5 text-xs px-1.5 shrink-0" :aria-label="t('contextMenu.editStructure')" @click="dataGridRef?.openTableStructureEditor('columns')">
               <PencilRuler class="h-3.5 w-3.5" />
@@ -3923,6 +3877,7 @@ defineExpose({
           :custom-save-handler="influxDbV1DeleteSaveHandler"
           :tab-id="activeTab.id"
           context="table-data"
+          :export-actions-toolbar="dataGridRef ? 'header' : undefined"
           @view-sql="viewTableSql"
           :initial-where-input="activeTab.whereInput"
           :database-type="activeEffectiveDatabaseType"

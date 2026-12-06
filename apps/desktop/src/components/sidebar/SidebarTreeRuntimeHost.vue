@@ -9157,7 +9157,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       };
       items.push({
         sidebarActionId: "plDebug.start.title",
-        label: t(node.type === "function" ? "plDebug.start.functionTitle" : "plDebug.start.procedureTitle"),
+        label: t(node.type === "function" ? "menuCustomization.debugFunction" : "menuCustomization.debugProcedure"),
         action: () => {
           void launchPlDebug(target);
         },

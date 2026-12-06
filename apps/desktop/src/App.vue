@@ -41,6 +41,7 @@ import { enforceRightSidebarPanelExclusivity, RIGHT_SIDEBAR_PANEL_IDS, transitio
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { usePromptTemplateStore } from "@/stores/promptTemplateStore";
 import { useToast } from "@/composables/useToast";
+import { formatSqlFormatErrorToast, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import ToastHost from "@/components/common/ToastHost.vue";
 import { useTheme } from "@/composables/useTheme";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
@@ -357,7 +358,24 @@ connectionStore.setBeforeConnectHandler(async (config) => {
     await connectionStore.updateConnection(config);
   }
 });
-const { toast } = useToast();
+const { toast, dismissToast } = useToast();
+
+function handleSqlFormatError(tabId: string, detail?: SqlFormatErrorDetail) {
+  const message = detail ? formatSqlFormatErrorToast(detail, t) : t("toolbar.formatSqlFailed");
+  const duration = detail ? 5000 : 3000;
+  const action =
+    detail?.line !== undefined
+      ? {
+          label: t("toolbar.formatSqlErrorLocate"),
+          onClick: () => {
+            dismissToast();
+            if (!queryStore.activateTab(tabId)) return;
+            queryStore.revealEditorPosition(tabId, { line: detail.line!, column: detail.column ?? 1 });
+          },
+        }
+      : undefined;
+  toast(message, duration, action);
+}
 const { isDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
 const { activeCount: activeBackgroundTaskCount, tasks: backgroundTasks, cancelTask: cancelBackgroundTask } = useExportTracker();
 const tableCopyTasks = useTableCopyTaskStore();
@@ -6147,7 +6165,7 @@ onUnmounted(() => {
                     @editor-viewport-change="(tabId: string, viewport: { scrollTop: number; scrollLeft: number }) => queryStore.updateEditorViewport(tabId, viewport)"
                     @editor-selection-state-change="(tabId: string, selection: { anchor: number; head: number }) => queryStore.updateEditorSelection(tabId, selection)"
                     @editor-state-flushed="(tabId: string) => void queryStore.flushEditorState(tabId)"
-                    @format-error="toast(t('toolbar.formatSqlFailed'))"
+                    @format-error="handleSqlFormatError"
                     @save-sql="(tabId: string) => void openSaveSqlDialog(tabId)"
                     @reload="(tabId: string, sql: any, searchText: any, whereInput: any, orderBy: any, limit: any, offset: any, intent: any) => onReloadData(tabId, sql, searchText, whereInput, orderBy, limit, offset, intent)"
                     @paginate="(tabId: string, offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => onPaginate(tabId, offset, limit, whereInput, orderBy, appendResult)"

@@ -123,7 +123,7 @@ import { sidebarTreeRuntimeKey } from "@/lib/sidebar/sidebarTreeRuntime";
 import { treeNodePinKey } from "@/lib/app/pinnedItems";
 import { customTypeCapabilities, supportsOracleTypeAttributeExpansion } from "@/lib/database/databaseObjectCapabilities";
 import { sidebarTreeDisplayLabel, sidebarTreeSecondaryValue } from "@/lib/sidebar/sidebarTreeLabel";
-import { shouldActivateTreeNodeOnSingleClick } from "@/lib/sidebar/treeNodeClick";
+import { shouldActivateTreeNodeOnSingleClick, sidebarTablePointerClickPolicy } from "@/lib/sidebar/treeNodeClick";
 
 const { t } = useI18n();
 
@@ -1574,8 +1574,7 @@ function onClick(event: MouseEvent) {
   }
   selectSingleTreeNode(props.node);
   rowRef.value?.focus({ preventScroll: true });
-  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
-  const tableClickNavigation = event.detail > 0 && props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure");
+  const tableClickNavigation = event.detail > 0 && props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default";
   if (!tableClickNavigation && !shouldActivateTreeNodeOnSingleClick(props.node.type, settingsStore.editorSettings.sidebarActivation) && props.node.type !== "load-more") return;
   if (props.node.type === "oracle-db-link") {
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
@@ -1589,8 +1588,7 @@ function onClick(event: MouseEvent) {
 }
 
 function onDoubleClick(event: MouseEvent) {
-  const tableDoubleClickAction = settingsStore.editorSettings.sidebarTableDoubleClickAction;
-  if (props.node.type === "table" && (tableDoubleClickAction === "new-tab" || tableDoubleClickAction === "structure") && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
+  if (props.node.type === "table" && sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "default" && (event.shiftKey || event.ctrlKey || event.metaKey)) return;
   if (props.node.type === "oracle-db-link" || props.node.type === "oracle-db-links") {
     sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
     return;

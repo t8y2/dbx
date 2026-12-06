@@ -10209,7 +10209,7 @@ onUnmounted(() => {
                     </SettingsRow>
                     <SettingsRow data-settings-search-id="navigation-table-double-click-action" :label="t('settings.sidebarTableDoubleClickAction')" :description="t('settings.sidebarTableDoubleClickActionDescription')" control-id="sidebar-table-double-click-action">
                       <Select :model-value="editSidebarTableDoubleClickAction" @update:model-value="setSidebarTableDoubleClickAction">
-                        <SelectTrigger id="sidebar-table-double-click-action"><SelectValue /></SelectTrigger>
+                        <SelectTrigger id="sidebar-table-double-click-action" class="min-h-8 py-1.5 whitespace-normal text-left data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none"><SelectValue /></SelectTrigger>
                         <SelectContent>
                           <SelectItem value="default">{{ t("settings.sidebarTableDoubleClickDefault") }}</SelectItem>
                           <SelectItem value="new-tab">{{ t("settings.sidebarTableDoubleClickNewTab") }}</SelectItem>
@@ -15431,6 +15431,10 @@ html.dbx-legacy-webview .settings-layout [data-slot="select-trigger"][data-size=
   height: 2rem !important;
   min-height: 2rem !important;
   box-sizing: border-box !important;
+}
+
+html.dbx-legacy-webview .settings-layout #sidebar-table-double-click-action {
+  height: auto !important;
 }
 
 html.dbx-legacy-webview .settings-layout [data-slot="select-trigger"].h-9 {

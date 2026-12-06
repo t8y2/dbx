@@ -5,6 +5,7 @@ import { Check, Copy } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 import { copyToClipboard } from "@/lib/common/clipboard";
+import { formatRoutineScalar } from "@/lib/debug/plDebugResults";
 import type { PlDebugCursorPreview, PlDebugResultReference } from "@/lib/backend/pl-debug-tauri";
 import PlDebugResultValue from "./PlDebugResultValue.vue";
 
@@ -81,7 +82,7 @@ function valueText(row: OutcomeRow): string {
   if (row.state === "partial") return t("plDebug.results.partial");
   if (["pending", "unavailable", "unknown"].includes(row.state ?? "")) return t("plDebug.variables.unread");
   if (row.value === null) return "SQL NULL";
-  return row.value === "" ? t("plDebug.variables.emptyString") : row.value;
+  return row.value === "" ? t("plDebug.variables.emptyString") : formatRoutineScalar(row.value);
 }
 
 async function copy(key: string, text: string) {
@@ -134,7 +135,7 @@ async function copy(key: string, text: string) {
                     </thead>
                     <tbody>
                       <tr v-for="(cells, index) in row.cursorPreview.rows" :key="index" class="border-t">
-                        <td v-for="(cell, column) in cells" :key="column" class="max-w-72 truncate border-r px-2 py-1 last:border-r-0" :class="cell === null ? 'text-muted-foreground' : ''" :title="cell ?? undefined">{{ cell ?? "NULL" }}</td>
+                        <td v-for="(cell, column) in cells" :key="column" class="max-w-72 truncate border-r px-2 py-1 last:border-r-0" :class="cell === null ? 'text-muted-foreground' : ''" :title="cell ?? undefined">{{ formatRoutineScalar(cell) }}</td>
                       </tr>
                     </tbody>
                   </table>

@@ -481,6 +481,8 @@ type plDebugNativePlan struct {
 	arguments            []plDebugNativeInput
 	typedSignature       *plDebugNativeTypedSignature
 	typesPrepared        bool
+	ordinary             bool
+	implicitResults      bool
 	compositeOutputNodes []plDebugNativeTypeNode
 }
 
@@ -568,13 +570,17 @@ func plDebugSelectNativeTarget(candidates []plDebugNativeCandidate, request plDe
 		if a.Level != 0 || target.NoArgumentPlaceholder != nil {
 			continue
 		}
-		if !a.adapted() && !(typedSignature != nil && plDebugNativeTypedRootAdapter(a)) {
+		if !a.adapted() && !(typedSignature != nil && (plDebugNativeTypedRootAdapter(a) || request.ordinary && plOrdinaryCursorOutput(a))) {
 			return nil, fmt.Errorf("debugger parameter transport is not yet implemented for position %d (%s)", a.Position, a.Type)
 		}
 	}
-	plan := &plDebugNativePlan{target: target, arguments: []plDebugNativeInput{}, typedSignature: typedSignature}
+	plan := &plDebugNativePlan{target: target, arguments: []plDebugNativeInput{}, typedSignature: typedSignature, ordinary: request.ordinary}
 	if typedSignature != nil {
-		plan.compositeOutputNodes, err = plDebugNativeTypedTransport(*typedSignature)
+		if request.ordinary {
+			plan.compositeOutputNodes, err = plNativeTypedCursorTransport(*typedSignature)
+		} else {
+			plan.compositeOutputNodes, err = plDebugNativeTypedTransport(*typedSignature)
+		}
 		if err != nil {
 			return nil, err
 		}

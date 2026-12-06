@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { sidebarMenuFr as sidebarMenu } from "./sidebarMenuMessages";
 import { oceanbaseCloneDialogFr as oceanbaseCloneDialog } from "./oceanbaseCloneDialog";
 import { redisGroupingEn as redisGrouping } from "./redisGrouping";
@@ -65,6 +66,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.fr },
   oracleSecurity: {
     directSqlNotice: "Uniquement les droits directs visibles, pas les permissions effectives de la session ni un script de rejeu complet. L'héritage et les accordants figurent dans les détails de la source.",
     searchOwner: "Rechercher un propriétaire/schéma",

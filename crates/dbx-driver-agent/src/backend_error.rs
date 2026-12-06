@@ -163,6 +163,18 @@ pub struct BackendError {
 }
 
 impl BackendError {
+    pub fn from_rejected_before_dispatch(message: &str) -> Self {
+        Self::new(
+            catalog_entry(CatalogCode::LegacyBackend),
+            BackendErrorSource::LegacyBackend,
+            BackendErrorOrigin::backend(),
+            BackendOperationOutcome::NotStarted,
+            BTreeMap::new(),
+            bounded_detail(message),
+            None,
+        )
+    }
+
     pub fn from_pl_debug_admission_rejection(message: &str) -> Self {
         Self::new(
             catalog_entry(CatalogCode::PlDebugAdmissionRejected),

@@ -19,6 +19,97 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class PlDebugRpcTest {
+    @Test void routineCancellationIsAcceptedBeforeTheWorkerAndIgnoresUnrelatedStatements() throws Exception {
+        var readHeld = new CountDownLatch(1);
+        var releaseRead = new CountDownLatch(1);
+        var active = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        var dispatches = new AtomicInteger();
+        var unrelatedCancels = new AtomicInteger();
+        try (var server = new MultiSessionJsonRpcServer(() -> new DebugAgent(
+            "jdbc:h2:mem:ordinary_cancel_rpc", new CountDownLatch(0), new CountDownLatch(0), new AtomicInteger()) {
+            @Override public Map<String, Object> plRoutineInspect(PlDebugStartRequest target) {
+                try (var tracked = JdbcExecutor.current().trackStatement(routineTestStatement(unrelatedCancels::incrementAndGet))) {
+                    readHeld.countDown();
+                    awaitRoutineTest(releaseRead);
+                    return Map.of("available", true);
+                } catch (java.sql.SQLException error) {
+                    throw new IllegalStateException(error);
+                }
+            }
+
+            @Override public Map<String, Object> plRoutineExecute(PlDebugStartRequest target) {
+                dispatches.incrementAndGet();
+                try (var tracked = JdbcExecutor.current().trackStatement(routineTestStatement(stopped::countDown))) {
+                    active.countDown();
+                    awaitRoutineTest(stopped);
+                    return Map.of("executionOutcome", "cancelled");
+                } catch (java.sql.SQLException error) {
+                    throw new IllegalStateException(error);
+                }
+            }
+        }).withRoutineInspection()) {
+            assertTrue(request(server, "open_session", new com.google.gson.Gson().toJson(Map.of(
+                "agentSessionId", "ordinary", "username", "sa", "password", ""))).has("result"));
+            String base = new com.google.gson.Gson().toJson(Map.of("agentSessionId", "ordinary", "routineExecutionId", "first", "target", Map.of()));
+            var read = submitRoutineTest(server, "pl_routine_inspect", base);
+            assertTrue(readHeld.await(3, TimeUnit.SECONDS));
+            try {
+                var queued = submitRoutineTest(server, "pl_routine_execute", base);
+                JsonObject ack = request(server, "pl_routine_cancel", base).getAsJsonObject("result");
+                assertEquals("first", ack.get("routineExecutionId").getAsString());
+                assertTrue(ack.get("requested").getAsBoolean());
+                assertEquals(0, unrelatedCancels.get());
+                releaseRead.countDown();
+                assertTrue(read.get(3, TimeUnit.SECONDS).has("result"));
+                assertEquals("not_started", queued.get(3, TimeUnit.SECONDS).getAsJsonObject("result").get("executionOutcome").getAsString());
+                assertEquals(0, dispatches.get());
+
+                String second = base.replace("first", "second");
+                var running = submitRoutineTest(server, "pl_routine_execute", second);
+                assertTrue(active.await(3, TimeUnit.SECONDS));
+                assertFalse(request(server, "pl_routine_cancel", second.replace("second", "unrelated")).getAsJsonObject("result").get("requested").getAsBoolean());
+                assertTrue(request(server, "pl_routine_cancel", second).getAsJsonObject("result").get("requested").getAsBoolean());
+                assertEquals("cancelled", running.get(3, TimeUnit.SECONDS).getAsJsonObject("result").get("executionOutcome").getAsString());
+                assertEquals(1, dispatches.get());
+                assertEquals(0, unrelatedCancels.get());
+            } finally {
+                releaseRead.countDown();
+                stopped.countDown();
+            }
+        }
+    }
+
+    private static void awaitRoutineTest(CountDownLatch latch) {
+        try {
+            if (!latch.await(3, TimeUnit.SECONDS)) throw new IllegalStateException("routine test deadline");
+        } catch (InterruptedException error) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private static java.sql.Statement routineTestStatement(Runnable onCancel) {
+        return (java.sql.Statement) java.lang.reflect.Proxy.newProxyInstance(PlDebugRpcTest.class.getClassLoader(),
+            new Class<?>[] {java.sql.Statement.class}, (proxy, method, args) -> switch (method.getName()) {
+                case "hashCode" -> System.identityHashCode(proxy);
+                case "equals" -> proxy == args[0];
+                case "cancel" -> { onCancel.run(); yield null; }
+                default -> null;
+            });
+    }
+
+    private static java.util.concurrent.CompletableFuture<JsonObject> submitRoutineTest(MultiSessionJsonRpcServer server, String method, String params) {
+        var response = new java.util.concurrent.CompletableFuture<JsonObject>();
+        var request = new JsonObject();
+        request.addProperty("jsonrpc", "2.0");
+        request.addProperty("id", 1);
+        request.addProperty("method", method);
+        request.add("params", JsonParser.parseString(params));
+        server.executeRequest(request, response::complete);
+        return response;
+    }
+
     @Test void compilationReceiptsUseOriginalAgentSessionAndRemainQueryableDuringExecution() throws Exception {
         var entered = new CountDownLatch(1);
         var stopped = new CountDownLatch(1);

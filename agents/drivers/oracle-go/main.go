@@ -736,6 +736,7 @@ type runtimeServer struct {
 	plNativeEntries  map[string]*plDebugNativeEntry
 	plMetadataBusy   bool
 	plCompileEntries map[string]*plDebugNativeCompileEntry
+	routineCalls     ordinaryRoutineCalls
 }
 
 func main() {
@@ -775,9 +776,25 @@ func runOracleAgent(input io.Reader, output, diagnostics io.Writer, runtime *run
 			}
 			return
 		}
+		finishRoutine := func() {}
+		if requestEnvelope.Method == "pl_routine_execute" && !runtime.plDebugRuntime {
+			var registrationErr error
+			finishRoutine, registrationErr = runtime.routineCalls.accept(requestEnvelope.Params)
+			if registrationErr != nil {
+				encoderMu.Lock()
+				err := encoder.Encode(errorResponse(requestEnvelope.ID, registrationErr, requestEnvelope.Method, stringParam(requestEnvelope.Params, "agentSessionId")))
+				encoderMu.Unlock()
+				if err != nil {
+					fmt.Fprintf(diagnostics, "failed to write response: %v\n", err)
+					return
+				}
+				continue
+			}
+		}
 		requests.Add(1)
 		go func() {
 			defer requests.Done()
+			defer finishRoutine()
 			resp, shouldShutdown := runtime.handleLine(line)
 			encoderMu.Lock()
 			err := encoder.Encode(resp)
@@ -861,6 +878,9 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		value, err := r.dispatchNativeDebug(method, params)
 		return value, false, err
 	}
+	if r.plDebugRuntime && (method == "pl_routine_inspect" || method == "pl_routine_execute" || method == "pl_routine_cancel") {
+		return nil, false, errors.New("ordinary routine inspection requires a workload session")
+	}
 	switch method {
 	case "handshake":
 		if r.plDebugRuntime {
@@ -874,7 +894,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1", plRoutineInspectCapability, plRoutineExecuteCapability},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -908,6 +928,14 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 			return nil, false, err
 		}
 		return map[string]bool{"ok": true}, false, nil
+	case "pl_routine_execute":
+		return r.runOrdinaryRoutine(params)
+	case "pl_routine_cancel":
+		key, err := parseOrdinaryRoutineKey(params)
+		if err != nil {
+			return nil, false, err
+		}
+		return map[string]any{"routineExecutionId": key.operation, "requested": r.routineCalls.cancel(key)}, false, nil
 	case "cancel_session":
 		if r.plDebugRuntime {
 			return nil, false, errors.New("use the original PL/SQL operation cancellation")
@@ -1154,7 +1182,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1", plRoutineInspectCapability, plRoutineExecuteCapability},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -1251,6 +1279,9 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return result, false, err
 	case "pl_debug_resolve_target":
 		preview, err := s.previewNativeTarget(params)
+		return preview, false, err
+	case "pl_routine_inspect":
+		preview, err := s.plRoutineInspect(params)
 		return preview, false, err
 	case "execute_query":
 		var opts queryOptions

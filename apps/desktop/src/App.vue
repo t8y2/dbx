@@ -753,6 +753,7 @@ const pendingSaveAndCloseTabId = ref<string | null>(null);
 const pendingPrevActiveTabId = ref<string | null>(null);
 const pendingSaveShouldCloseTab = ref(true);
 const pendingAppCloseAction = ref<AppCloseAction | null>(null);
+let pendingRoutineClosePlan: ReturnType<typeof queryStore.captureRoutineWorkspaceClose> | undefined;
 const pendingCloseActionChoice = ref(false);
 const showAiRunsClosePrompt = ref(false);
 // 后台任务运行中退出的确认框（#13281）：仅 quit 需要确认，hide（最小化到托盘）不中断任务。
@@ -2671,6 +2672,7 @@ function cancelPendingAppClose() {
 
 function resetPendingAppClose() {
   pendingAppCloseAction.value = null;
+  pendingRoutineClosePlan = undefined;
   pendingCloseActionChoice.value = false;
   showAiRunsClosePrompt.value = false;
   aiRunsQuitConfirmed = false;
@@ -2700,23 +2702,51 @@ async function finishPendingAppClose(action: AppCloseAction) {
     showCloseActionPrompt.value = true;
     return;
   }
-  pendingAppCloseAction.value = null;
+  const settlesRoutines = isDesktop && action !== "hide";
+  const routinePlan = settlesRoutines ? (pendingRoutineClosePlan ??= queryStore.captureRoutineWorkspaceClose()) : undefined;
+  const isCurrentRoutineClose = () => pendingAppCloseAction.value === action && pendingRoutineClosePlan === routinePlan;
+  pendingAppCloseAction.value = settlesRoutines ? action : null;
   pendingSaveShouldCloseTab.value = true;
   if (action === "quit") isQuitPrepared.value = true;
   const disposeRuntimeBeforeClose = () => (action === "quit" ? disposeAllSqlServerActivityTraces().catch(() => undefined) : Promise.resolve());
   if (isDesktop || queryStore.requiresAppCloseDraftPersist) {
     await finishAppCloseWithRequiredPersist({
       persist: () => queryStore.flushPendingPersist(),
-      beforeClose: disposeRuntimeBeforeClose,
+      beforeClose: async () => {
+        if (routinePlan) {
+          if (!(await queryStore.settleRoutineWorkspaceClose(isCurrentRoutineClose, routinePlan))) {
+            if (isCurrentRoutineClose()) cancelPendingAppClose();
+            return false;
+          }
+        }
+        if (settlesRoutines && !isCurrentRoutineClose()) return false;
+        await disposeRuntimeBeforeClose();
+        if (!settlesRoutines) return true;
+        if (!isCurrentRoutineClose()) return false;
+        if (queryStore.hasRoutineWorkspaces()) {
+          cancelPendingAppClose();
+          toast(t("routineExecution.transactionBusy"), 5000);
+          return false;
+        }
+        return true;
+      },
       close: async () => {
+        if (settlesRoutines && !isCurrentRoutineClose()) return;
         try {
           await performCloseAction(action);
         } catch (error) {
           toast(String(error), 8000);
+        } finally {
+          if (settlesRoutines && isCurrentRoutineClose()) {
+            pendingAppCloseAction.value = null;
+            pendingRoutineClosePlan = undefined;
+          }
         }
       },
       onPersistError: (error) => {
-        if (action === "quit") cancelAppQuit();
+        if (settlesRoutines) {
+          if (isCurrentRoutineClose()) cancelPendingAppClose();
+        } else if (action === "quit") cancelAppQuit();
         toast(
           t("settings.appCloseDraftPersistFailed", {
             message: error instanceof Error ? error.message : String(error),
@@ -2779,6 +2809,7 @@ function requestAppClose(action: AppCloseAction, options: AppCloseRequestOptions
     if (action === "quit") cancelAppQuit();
     return;
   }
+  pendingRoutineClosePlan = isDesktop && action !== "hide" ? queryStore.captureRoutineWorkspaceClose() : undefined;
   pendingCloseActionChoice.value = !!options.requireCloseActionChoice;
   if (action !== "hide" && queryStore.hasUnsavedWindowTabs) {
     pendingAppCloseAction.value = action;

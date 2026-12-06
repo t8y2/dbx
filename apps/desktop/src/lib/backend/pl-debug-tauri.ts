@@ -161,6 +161,25 @@ export interface PlDebugCursorPreview {
   complete: boolean;
 }
 
+export interface PlDebugRowsReference {
+  generation: string;
+  resultId: string;
+  kind: "rows";
+  columns: Array<{ name: string; typeName: string }>;
+  length: number;
+  lengthUnit: "rows";
+  complete: boolean;
+  truncated: boolean;
+  state: "available" | "partial";
+  error?: string;
+  errorPath?: string;
+  sqlState?: string;
+  vendorCode?: number;
+  cursorReleaseState?: "unknown";
+  locatorReleaseState?: "unknown";
+  connectionSafety?: "unverified";
+}
+
 export interface PlDebugOutParam {
   name: string;
   /** `OUT` | `IN OUT` */
@@ -169,8 +188,8 @@ export interface PlDebugOutParam {
   value: string | null;
   resultRef?: PlDebugResultReference;
   cursorPreview?: PlDebugCursorPreview;
-  error?: string;
   state?: string;
+  error?: string;
 }
 
 /** Function return value, captured when the debugged function runs to completion. */
@@ -178,7 +197,9 @@ export interface PlDebugReturnValue {
   type?: string | null;
   value?: string | null;
   resultRef?: PlDebugResultReference;
+  cursorPreview?: PlDebugCursorPreview;
   state?: string;
+  error?: string;
 }
 
 export interface PlDebugStatus {

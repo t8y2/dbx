@@ -54,6 +54,13 @@ function forward<K extends keyof Backend>(name: K, logErrorDetails = true): Back
 // ---------------------------------------------------------------------------
 
 // PL/SQL debugger
+export const plRoutineSupports = forward("plRoutineSupports", false);
+export const plRoutineInspect = forward("plRoutineInspect", false);
+export const plRoutineExecute = forward("plRoutineExecute", false);
+export const plRoutineStatus = forward("plRoutineStatus", false);
+export const plRoutineCancel = forward("plRoutineCancel", false);
+export const plRoutineGetResultPage = forward("plRoutineGetResultPage", false);
+export const plRoutineReleaseResults = forward("plRoutineReleaseResults", false);
 export const plDebugBootstrap = forward("plDebugBootstrap", false);
 export const plDebugInspect = forward("plDebugInspect", false);
 export const plDebugCompile = forward("plDebugCompile", false);

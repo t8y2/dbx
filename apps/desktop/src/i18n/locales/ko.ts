@@ -8076,6 +8076,8 @@ export default withEnglishFallback({
     sourceDataEditor: "데이터 편집기",
   },
   sqlParameters: {
+    requestPending: "이미 매개변수 요청이 대기 중입니다. 다른 쿼리를 실행하기 전에 기존 요청을 실행하거나 취소하세요.",
+    targetChanged: "매개변수를 기다리는 동안 연결 또는 데이터베이스가 변경되어 요청을 취소했습니다. 쿼리를 다시 실행하세요.",
     title: "SQL 매개변수",
     description: "SQL 템플릿 자리표시자의 값을 입력하세요. DBX가 SQL을 실행하기 전에 대체합니다.",
     name: "매개변수",
@@ -10228,7 +10230,7 @@ export default withEnglishFallback({
     syncSnippetAutoUpload: "스냅샷 자동 업로드",
     syncSnippetAutoUploadInterval: "간격",
     syncSnippetAutoUploadDescription: "DBX가 실행 중일 때 동작하며 다운로드는 수동으로 유지됩니다. 변경되지 않은 스냅샷은 건너뛰고 원격 스니펫 변경이 감지되면 자동 업로드를 일시 중지합니다. 암호화된 자격 증명은 포함하지 않습니다. 스니펫마다 한 기기에서만 활성화하세요.",
-    syncSnippetAutoUploadNeedsSetup: "자동 업로드를 활성화하기 전에 토큰과 암호화 비밀번호를 저장하고 한 번 수동으로 업로드하거나 다운로드하세요.",
+    syncSnippetAutoUploadNeedsSetup: "자동 업로드를 사용할 수 없습니다. 다음 요구 사항을 충족하세요: {requirements}.",
     syncSnippetSecretsPassphrase: "동기화된 자격 증명 비밀번호",
     syncSnippetSecretsPassphraseDescription: "암호화된 자격 증명을 포함하거나 복원할 때만 필요합니다. 데이터베이스 자격 증명과 같은 민감한 데이터를 보호합니다. 스냅샷 암호와 별개이며 같은 암호를 사용할 수 있지만 DBX가 자동으로 재사용하지 않습니다. 자동 업로드에는 자격 증명이 포함되지 않습니다.",
     syncSnippetAutoUploadChecking: "자동 업로드 조건 확인 중...",

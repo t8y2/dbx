@@ -7138,6 +7138,8 @@ export default withEnglishFallback({
     confirm: "執行",
   },
   sqlParameters: {
+    requestPending: "已有參數要求正在等候。請先執行或取消，再執行其他查詢。",
+    targetChanged: "等候參數時連線或資料庫已變更，要求已取消。請重新執行查詢。",
     preserveQuotedBracedParameters: "保留單引號字串中的範本預留位置",
     title: "SQL 參數",
     description: "為 SQL 模板佔位符填寫參數值，DBX 會在執行前替換為 SQL 字面量。",
@@ -10315,7 +10317,7 @@ export default withEnglishFallback({
     syncSnippetAutoUpload: "自動上傳快照",
     syncSnippetAutoUploadInterval: "間隔",
     syncSnippetAutoUploadDescription: "DBX 開啟時執行，下載仍需手動確認。快照未變更時會略過；偵測到遠端程式碼片段變更時會暫停自動上傳，且自動上傳不會包含加密敏感資訊。每個程式碼片段只在一台裝置啟用。",
-    syncSnippetAutoUploadNeedsSetup: "請先儲存存取權杖和加密密碼，再手動上傳或下載一次，然後啟用自動上傳。",
+    syncSnippetAutoUploadNeedsSetup: "目前無法自動上傳。請先完成：{requirements}。",
     syncSnippetSecretsPassphrase: "同步敏感資訊密碼",
     syncSnippetSecretsPassphraseDescription: "僅在包含或還原加密認證資訊時需要，用於保護資料庫認證等敏感資料。此密碼與快照密碼分開；可以填寫相同密碼，但 DBX 不會自動重複使用。自動上傳不會包含認證資訊。",
     syncSnippetAutoUploadChecking: "正在檢查自動上傳條件……",

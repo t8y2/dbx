@@ -6555,6 +6555,8 @@ export default withEnglishFallback({
     sourceDataEditor: "Veri düzenleyici",
   },
   sqlParameters: {
+    requestPending: "Bekleyen bir parametre isteği var. Başka bir sorgu çalıştırmadan önce isteği yürütün veya iptal edin.",
+    targetChanged: "Parametreler beklenirken bağlantı veya veritabanı değiştiği için istek iptal edildi. Sorguyu yeniden çalıştırın.",
     title: "SQL Parametreleri",
     description: "SQL şablonu yer tutucuları için değerleri doldurun. DBX, SQL'i çalıştırmadan önce bunları değiştirir.",
     name: "Parametre",
@@ -8456,7 +8458,7 @@ export default withEnglishFallback({
     syncSnippetAutoUpload: "Anlık görüntüleri otomatik yükle",
     syncSnippetAutoUploadInterval: "Aralık",
     syncSnippetAutoUploadDescription: "DBX açıkken çalışır; indirmeler elle yapılır. Değişmemiş anlık görüntüler atlanır ve uzak kod parçası değişirse otomatik yükleme duraklatılır. Şifrelenmiş kimlik bilgileri eklenmez. Her kod parçası için yalnızca bir cihazda etkinleştirin.",
-    syncSnippetAutoUploadNeedsSetup: "Otomatik yüklemeyi etkinleştirmeden önce tokeni ve şifreleme parolasını kaydedip bir kez elle yükleyin veya indirin.",
+    syncSnippetAutoUploadNeedsSetup: "Otomatik yükleme kullanılamıyor. Şunları tamamlayın: {requirements}.",
     syncSnippetSecretsPassphrase: "Eşitlenen kimlik bilgileri parolası",
     syncSnippetSecretsPassphraseDescription:
       "Yalnızca şifrelenmiş kimlik bilgileri eklenirken veya geri yüklenirken gerekir. Veritabanı kimlik bilgileri gibi hassas verileri korur. Anlık görüntü parolasından ayrıdır; aynı parolayı kullanabilirsiniz ancak DBX bunu otomatik olarak yeniden kullanmaz. Otomatik yüklemelere kimlik bilgileri dahil edilmez.",

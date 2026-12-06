@@ -8399,6 +8399,8 @@ export default withEnglishFallback({
     confirm: "実行",
   },
   sqlParameters: {
+    requestPending: "パラメーターの入力待ちです。別のクエリを実行する前に、実行またはキャンセルしてください。",
+    targetChanged: "パラメーターの入力中に接続先またはデータベースが変更されたため、要求をキャンセルしました。クエリをもう一度実行してください。",
     title: "SQLパラメーター",
     description: "SQLテンプレートのプレースホルダーに値を入力します。DBXは実行前にSQLリテラルへ置換します。",
     name: "パラメーター",

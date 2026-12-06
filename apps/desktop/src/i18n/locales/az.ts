@@ -6657,6 +6657,8 @@ export default withEnglishFallback({
     sourceDataEditor: "Məlumat redaktoru",
   },
   sqlParameters: {
+    requestPending: "Parametr sorğusu artıq gözləyir. Başqa sorğu başlatmazdan əvvəl onu icra edin və ya ləğv edin.",
+    targetChanged: "Parametrlər gözlənilərkən bağlantı və ya verilənlər bazası dəyişdiyi üçün sorğu ləğv edildi. Sorğunu yenidən başladın.",
     title: "SQL parametrləri",
     description: "SQL şablonunun yer tutucuları üçün dəyərləri doldurun. DBX SQL-i icra etməzdən əvvəl onları əvəz edir.",
     name: "Parametr",
@@ -8537,7 +8539,7 @@ export default withEnglishFallback({
     syncSnippetAutoUpload: "Anlıq nüsxələri avtomatik yüklə",
     syncSnippetAutoUploadInterval: "Interval",
     syncSnippetAutoUploadDescription: "DBX açıq olduğu müddətdə işləyir; endirmələr əl ilə qalır. Dəyişməyən nüsxələr ötürülür. Uzaq kod parçası dəyişərsə avtomatik yükləmə dayanır və şifrələnmiş giriş məlumatları daxil edilmir. Hər kod parçası üçün bunu yalnız bir cihazda aktiv edin.",
-    syncSnippetAutoUploadNeedsSetup: "Avtomatik yükləməni aktiv etməzdən əvvəl tokeni və şifrələmə parolunu saxlayın, sonra bir dəfə əl ilə yükləyin və ya endirin.",
+    syncSnippetAutoUploadNeedsSetup: "Avtomatik yükləmə əlçatan deyil. Bu tələbləri yerinə yetirin: {requirements}.",
     syncSnippetSecretsPassphrase: "Sinxronlaşdırılan giriş məlumatları üçün parol",
     syncSnippetSecretsPassphraseDescription:
       "Yalnız şifrələnmiş giriş məlumatlarını əlavə edərkən və ya bərpa edərkən lazımdır. Verilənlər bazası hesab məlumatları kimi həssas məlumatları qoruyur. Snapshot parolundan ayrıdır; eyni paroldan istifadə edə bilərsiniz, lakin DBX onu avtomatik təkrar istifadə etmir. Avtomatik yükləmələrə giriş məlumatları daxil edilmir.",

@@ -9275,6 +9275,8 @@ export default withEnglishFallback({
     sourceDataEditor: "数据编辑器",
   },
   sqlParameters: {
+    requestPending: "已有参数请求正在等待。请先执行或取消，再运行其他查询。",
+    targetChanged: "等待参数时连接或数据库已变化，请求已取消。请重新运行查询。",
     preserveQuotedBracedParameters: "保留单引号字符串中的模板占位符",
     title: "SQL 参数",
     description: "为 SQL 模板占位符填写参数值，DBX 会在执行前替换为 SQL 字面量。",

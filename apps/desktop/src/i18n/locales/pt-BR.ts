@@ -8340,6 +8340,8 @@ export default withEnglishFallback({
     confirm: "Executar",
   },
   sqlParameters: {
+    requestPending: "Já existe uma solicitação de parâmetros pendente. Execute-a ou cancele-a antes de iniciar outra consulta.",
+    targetChanged: "A conexão ou o banco de dados mudou enquanto os parâmetros estavam pendentes. A solicitação foi cancelada. Execute a consulta novamente.",
     title: "Parâmetros SQL",
     description: "Preencha valores para marcadores de template SQL. O DBX substitui antes de executar o SQL.",
     name: "Parâmetro",
@@ -11595,7 +11597,7 @@ export default withEnglishFallback({
     syncSnippetAutoUpload: "Enviar snapshots automaticamente",
     syncSnippetAutoUploadInterval: "Intervalo",
     syncSnippetAutoUploadDescription: "Funciona enquanto o DBX estiver aberto; os downloads continuam manuais. Snapshots inalterados são ignorados e o envio automático é pausado se o snippet remoto mudar. Credenciais criptografadas nunca são incluídas. Ative em apenas um dispositivo por snippet.",
-    syncSnippetAutoUploadNeedsSetup: "Salve o token e a senha de criptografia e faça um envio ou download manual antes de ativar o envio automático.",
+    syncSnippetAutoUploadNeedsSetup: "O envio automático não está disponível. Complete estas etapas: {requirements}.",
     syncSnippetSecretsPassphrase: "Senha das credenciais sincronizadas",
     syncSnippetSecretsPassphraseDescription:
       "Necessária apenas ao incluir ou restaurar credenciais criptografadas. Ela protege dados sensíveis, como credenciais de banco de dados. É diferente da senha do snapshot; você pode usar a mesma senha, mas o DBX não a reutiliza automaticamente. Envios automáticos nunca incluem credenciais.",

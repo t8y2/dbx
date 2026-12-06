@@ -7329,6 +7329,8 @@ export default withEnglishFallback({
     sourceDataEditor: "Editor data",
   },
   sqlParameters: {
+    requestPending: "Ada permintaan parameter yang tertunda. Jalankan atau batalkan sebelum menjalankan kueri lain.",
+    targetChanged: "Koneksi atau basis data berubah saat menunggu parameter sehingga permintaan dibatalkan. Jalankan kembali kueri.",
     title: "Parameter SQL",
     description: "Isi nilai untuk placeholder template SQL. DBX akan menggantinya sebelum menjalankan SQL.",
     name: "Parameter",
@@ -9356,7 +9358,7 @@ export default withEnglishFallback({
     syncSnippetAutoUpload: "Unggah snapshot secara otomatis",
     syncSnippetAutoUploadInterval: "Interval",
     syncSnippetAutoUploadDescription: "Berjalan selama DBX terbuka; unduhan tetap manual. Snapshot yang tidak berubah dilewati dan unggahan otomatis dijeda jika snippet jarak jauh berubah. Kredensial terenkripsi tidak pernah disertakan. Aktifkan hanya di satu perangkat untuk setiap snippet.",
-    syncSnippetAutoUploadNeedsSetup: "Simpan token dan kata sandi enkripsi, lalu unggah atau unduh sekali secara manual sebelum mengaktifkan unggahan otomatis.",
+    syncSnippetAutoUploadNeedsSetup: "Unggahan otomatis belum tersedia. Selesaikan persyaratan berikut: {requirements}.",
     syncSnippetSecretsPassphrase: "Kata sandi kredensial tersinkron",
     syncSnippetSecretsPassphraseDescription:
       "Hanya diperlukan saat menyertakan atau memulihkan kredensial terenkripsi. Kata sandi ini melindungi data sensitif seperti kredensial basis data. Kata sandi ini terpisah dari kata sandi snapshot; Anda boleh memakai kata sandi yang sama, tetapi DBX tidak menggunakannya kembali secara otomatis. Unggahan otomatis tidak menyertakan kredensial.",

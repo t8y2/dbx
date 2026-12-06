@@ -8046,6 +8046,8 @@ export default withEnglishFallback({
     confirm: "Esegui",
   },
   sqlParameters: {
+    requestPending: "È già presente una richiesta di parametri in attesa. Eseguila o annullala prima di avviare un’altra query.",
+    targetChanged: "La connessione o il database è cambiato durante l’attesa dei parametri. La richiesta è stata annullata. Esegui di nuovo la query.",
     title: "Parametri SQL",
     description: "Compila i valori per i segnaposto del template SQL. DBX li sostituisce prima di eseguire l'SQL.",
     name: "Parametro",
@@ -11196,7 +11198,7 @@ export default withEnglishFallback({
     syncSnippetAutoUploadInterval: "Intervallo",
     syncSnippetAutoUploadDescription:
       "Funziona mentre DBX è aperto; i download restano manuali. Gli snapshot invariati vengono saltati e il caricamento automatico si sospende se lo snippet remoto cambia. Le credenziali crittografate non vengono incluse. Attivare su un solo dispositivo per snippet.",
-    syncSnippetAutoUploadNeedsSetup: "Salva il token e la password di crittografia, quindi carica o scarica una volta manualmente prima di attivare il caricamento automatico.",
+    syncSnippetAutoUploadNeedsSetup: "Il caricamento automatico non è disponibile. Completa questi passaggi: {requirements}.",
     syncSnippetSecretsPassphrase: "Password delle credenziali sincronizzate",
     syncSnippetSecretsPassphraseDescription:
       "Necessaria solo quando includi o ripristini credenziali crittografate. Protegge dati sensibili come le credenziali del database. È distinta dalla password dello snapshot; puoi usare la stessa password, ma DBX non la riutilizza automaticamente. I caricamenti automatici non includono credenziali.",

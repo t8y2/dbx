@@ -8249,6 +8249,8 @@ export default withEnglishFallback({
     confirm: "Ejecutar",
   },
   sqlParameters: {
+    requestPending: "Ya hay una solicitud de parámetros pendiente. Ejecútala o cancélala antes de iniciar otra consulta.",
+    targetChanged: "La conexión o la base de datos cambió mientras se esperaban los parámetros. Se canceló la solicitud. Vuelve a ejecutar la consulta.",
     title: "Parámetros SQL",
     description: "Completa valores para marcadores de plantilla SQL. DBX los reemplaza antes de ejecutar el SQL.",
     name: "Parámetro",
@@ -11480,7 +11482,7 @@ export default withEnglishFallback({
     syncSnippetAutoUpload: "Subir instantáneas automáticamente",
     syncSnippetAutoUploadInterval: "Intervalo",
     syncSnippetAutoUploadDescription: "Se ejecuta mientras DBX esté abierto; las descargas siguen siendo manuales. Omite las instantáneas sin cambios y se pausa si cambia el fragmento remoto. Nunca incluye credenciales cifradas. Actívelo en un solo dispositivo por fragmento.",
-    syncSnippetAutoUploadNeedsSetup: "Guarde el token y la contraseña de cifrado, y suba o descargue una vez manualmente antes de activar la carga automática.",
+    syncSnippetAutoUploadNeedsSetup: "La carga automática no está disponible. Complete estos pasos: {requirements}.",
     syncSnippetSecretsPassphrase: "Contraseña de credenciales sincronizadas",
     syncSnippetSecretsPassphraseDescription:
       "Solo se necesita al incluir o restaurar credenciales cifradas. Protege datos sensibles, como las credenciales de bases de datos. Es distinta de la contraseña de la instantánea; puede usar la misma, pero DBX no la reutiliza automáticamente. Las cargas automáticas no incluyen credenciales.",

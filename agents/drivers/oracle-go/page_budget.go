@@ -3,8 +3,6 @@ package main
 import (
 	"encoding/json"
 	"math"
-	"unicode/utf16"
-	"unicode/utf8"
 )
 
 func addPageBytes(total, additional int64) int64 {
@@ -17,11 +15,10 @@ func addPageBytes(total, additional int64) int64 {
 func pageTextBytes(text string) int64 {
 	var units int64
 	for _, value := range text {
-		width := utf16.RuneLen(value)
-		if value == utf8.RuneError || width < 1 {
-			width = 1
+		units++
+		if value > 0xFFFF {
+			units++
 		}
-		units += int64(width)
 	}
 	if units > math.MaxInt64/6 {
 		return math.MaxInt64

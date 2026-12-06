@@ -3,8 +3,8 @@ use super::*;
 enum Output {
     Text(BufWriter<File>, String),
     Json(JsonStreamWriter),
-    Sql(SqlInsertWriter),
-    Xlsx(Option<StreamingXlsxWriter<BufWriter<File>>>),
+    Sql(Box<SqlInsertWriter>),
+    Xlsx(Option<Box<StreamingXlsxWriter<BufWriter<File>>>>),
 }
 
 pub(super) struct QueryResultExportWriter<'a> {
@@ -30,7 +30,7 @@ impl<'a> QueryResultExportWriter<'a> {
                 Output::Text(file, String::new())
             }
             "json" => Output::Json(JsonStreamWriter::create_for_export(request, externally_staged)?),
-            "sql" => Output::Sql(SqlInsertWriter::create_for_export(request, externally_staged)?),
+            "sql" => Output::Sql(Box::new(SqlInsertWriter::create_for_export(request, externally_staged)?)),
             "xlsx" => Output::Xlsx(None),
             _ => return Err(format!("Unsupported streaming query-result export format: {format}")),
         };
@@ -65,12 +65,12 @@ impl<'a> QueryResultExportWriter<'a> {
             Output::Xlsx(writer) => {
                 let file =
                     File::create(&self.request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
-                *writer = Some(start_query_result_xlsx_workbook(
+                *writer = Some(Box::new(start_query_result_xlsx_workbook(
                     BufWriter::new(file),
                     self.request,
                     columns,
                     &self.column_types,
-                )?);
+                )?));
             }
             Output::Json(_) => {}
         }
@@ -117,10 +117,10 @@ impl<'a> QueryResultExportWriter<'a> {
         match self.output {
             Output::Text(mut file, _) => file.flush().map_err(|e| format!("Failed to flush text export file: {e}")),
             Output::Json(writer) => writer.finish(),
-            Output::Sql(writer) => writer.finish(),
+            Output::Sql(writer) => (*writer).finish(),
             Output::Xlsx(Some(writer)) => {
-                let mut file =
-                    finish_streaming_xlsx_workbook(writer).map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
+                let mut file = finish_streaming_xlsx_workbook(*writer)
+                    .map_err(|e| format!("Failed to finalize XLSX file: {e}"))?;
                 file.flush().map_err(|e| format!("Failed to flush XLSX file: {e}"))
             }
             Output::Xlsx(None) => Err("XLSX export writer missing".to_string()),

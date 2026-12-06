@@ -2317,7 +2317,7 @@ async fn try_export_sqlserver_query_result_stream(
                     writer.set_columns(stream_columns, column_types, &[])?;
                 }
                 crate::db::sqlserver::SqlServerStreamItem::Row(row) => {
-                    writer.write_row(&row, None, None)?;
+                    writer.write_row(row, None, None)?;
                     rows_exported += 1;
                     let now = Instant::now();
                     if should_emit_stream_progress(

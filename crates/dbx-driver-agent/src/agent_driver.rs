@@ -6976,7 +6976,8 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::NativeJobLegacyObV1.as_str(), "native_job_legacy_ob_v1");
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
         assert_eq!(AgentCapability::DatapumpV1.as_str(), "datapump_v1");
-        assert_eq!(AgentCapability::ALL.len(), 35);
+        assert_eq!(AgentCapability::QueryPageBytesV1.as_str(), "query_page_bytes_v1");
+        assert_eq!(AgentCapability::ALL.len(), 36);
     }
 
     #[test]

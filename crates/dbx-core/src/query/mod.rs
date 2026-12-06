@@ -8191,17 +8191,7 @@ pub async fn execute_in_manual_transaction_with_options(
                     }
                 } else {
                     execute_manual_txn_agent_statement(
-                        client,
-                        db_type,
-                        statement,
-                        database,
-                        schema,
-                        row_limit,
-                        options.table_data_preview,
-                        options.page_size,
-                        options.result_session_id.as_deref(),
-                        options.report_compilation_errors,
-                        options.agent_export_page_bytes,
+                        client, db_type, statement, database, schema, row_limit, &options,
                     )
                     .await
                 }
@@ -8716,21 +8706,28 @@ async fn execute_manual_txn_agent_statement(
     database: &str,
     schema: Option<&str>,
     row_limit: usize,
-    table_data_preview: bool,
-    page_size: Option<usize>,
-    result_session_id: Option<&str>,
-    report_compilation_errors: bool,
-    agent_export_page_bytes: Option<usize>,
+    transaction_options: &ManualTransactionExecutionOptions,
 ) -> Result<db::QueryResult, String> {
     let sql = sql_for_execution_context_with_identifier_quote(db_type, statement, schema, client.identifier_quote());
     let execution_schema = schema_for_execution_context(db_type, schema);
     let options = QueryExecutionOptions {
-        report_compilation_errors,
-        agent_export_page_bytes,
-        fetch_size: agent_export_page_bytes.and_then(|_| {
-            page_size.map(|size| if db_type == Some(DatabaseType::OceanbaseOracle) { size.min(64) } else { size })
+        report_compilation_errors: transaction_options.report_compilation_errors,
+        agent_export_page_bytes: transaction_options.agent_export_page_bytes,
+        fetch_size: transaction_options.agent_export_page_bytes.and_then(|_| {
+            transaction_options.page_size.map(|size| {
+                if db_type == Some(DatabaseType::OceanbaseOracle) {
+                    size.min(64)
+                } else {
+                    size
+                }
+            })
         }),
-        ..manual_txn_agent_query_options(row_limit, table_data_preview, page_size, result_session_id)
+        ..manual_txn_agent_query_options(
+            row_limit,
+            transaction_options.table_data_preview,
+            transaction_options.page_size,
+            transaction_options.result_session_id.as_deref(),
+        )
     };
     let request = manual_txn_agent_query_request(
         &sql,

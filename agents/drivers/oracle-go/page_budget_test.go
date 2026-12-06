@@ -65,6 +65,12 @@ func checkPageBudgetCursor(t *testing.T, budget int) {
 	}
 }
 
+func TestPageTextBytesCountsInvalidUTF8AndSurrogatePairs(t *testing.T) {
+	if got := pageTextBytes("\xff😀"); got != 18 {
+		t.Fatalf("got %d bytes for a replacement character and a surrogate pair, want 18", got)
+	}
+}
+
 func TestPageBudgetSharedVectors(t *testing.T) {
 	data, err := os.ReadFile("../../query-page-budget-vectors.json")
 	if err != nil {

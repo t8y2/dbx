@@ -38,33 +38,28 @@ final class JdbcSchemaSwitcher {
             return;
         }
 
+        String sql = setSchemaSql.apply(schema);
+        if (sql != null && sql.isBlank()) {
+            return;
+        }
+
         ResetState resetState = resetState(conn);
-        SchemaSqlResult schemaSqlResult = applySchemaSql(conn, () -> setSchemaSql.apply(schema));
-        Exception schemaSqlError = schemaSqlResult.error;
-        if (schemaSqlError == null) {
-            resetState.mode = ResetMode.SQL;
-            rememberResetSql(resetState, resetSchemaSql);
+        if (sql == null) {
+            if (!resetState.schema.supported) {
+                throw new SQLException("Cannot read the original JDBC schema before switching");
+            }
+            resetState.nativeSchema = true;
+            resetState.changed = true;
+            try {
+                conn.setSchema(schema);
+            } catch (AbstractMethodError | UnsupportedOperationException error) {
+                throw new SQLException("The JDBC driver does not support setting the schema", error);
+            }
             return;
         }
-
-        try {
-            conn.setSchema(schema);
-            resetState.mode = ResetMode.SCHEMA;
-            return;
-        } catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) {
-            // Some JDBC drivers only expose schema switching through SQL.
-        }
-        try {
-            conn.setCatalog(schema);
-            resetState.mode = ResetMode.CATALOG;
-            return;
-        } catch (SQLException | UnsupportedOperationException | AbstractMethodError ignored) {
-            // Last fallback failed as well; surface the SQL-switch error below.
-        }
-
-        if (schemaSqlResult.attempted) {
-            throw schemaSqlError;
-        }
+        executeSchemaSql(conn, sql);
+        resetState.changed = true;
+        rememberResetSql(resetState, resetSchemaSql);
     }
 
     static boolean resetBeforeReturn(Connection conn) {
@@ -138,28 +133,12 @@ final class JdbcSchemaSwitcher {
         }
     }
 
-    private static SchemaSqlResult applySchemaSql(Connection conn, Supplier<String> schemaSqlSupplier) {
-        String schemaSql;
-        try {
-            schemaSql = schemaSqlSupplier.get();
-        } catch (RuntimeException e) {
-            return new SchemaSqlResult(true, e);
-        }
-        if (schemaSql == null || schemaSql.trim().isEmpty()) {
-            return new SchemaSqlResult(false, new SQLException("No schema switch SQL provided"));
-        }
+    private static void executeSchemaSql(Connection conn, String schemaSql) throws SQLException {
         try (Statement stmt = conn.createStatement()) {
             stmt.execute(schemaSql);
-            return new SchemaSqlResult(true, null);
-        } catch (SQLException | AbstractMethodError e) {
-            return new SchemaSqlResult(true, e instanceof SQLException ? (SQLException) e : new SQLException(e));
+        } catch (AbstractMethodError error) {
+            throw new SQLException(error);
         }
-    }
-
-    private enum ResetMode {
-        SQL,
-        SCHEMA,
-        CATALOG
     }
 
     private static final class JdbcValue<T> {
@@ -175,7 +154,8 @@ final class JdbcSchemaSwitcher {
     private static final class ResetState {
         private final JdbcValue<String> schema;
         private final JdbcValue<String> catalog;
-        private ResetMode mode;
+        private boolean changed;
+        private boolean nativeSchema;
         private String resetSql;
 
         private ResetState(JdbcValue<String> schema, JdbcValue<String> catalog) {
@@ -184,23 +164,20 @@ final class JdbcSchemaSwitcher {
         }
 
         private boolean restore(Connection conn) throws Exception {
-            if (mode == ResetMode.SQL && resetSql != null) {
-                SchemaSqlResult result = applySchemaSql(conn, () -> resetSql);
-                return result.attempted && result.error == null;
+            if (!changed) {
+                return true;
             }
-            if (mode == ResetMode.SCHEMA) {
+            if (nativeSchema) {
                 return restoreSchema(conn);
             }
-            if (mode == ResetMode.CATALOG) {
-                return restoreCatalog(conn);
+            if (resetSql != null) {
+                executeSchemaSql(conn, resetSql);
+                return true;
             }
-            if (mode == ResetMode.SQL) {
-                if (schema.supported && schema.value != null && restoreSchema(conn)) {
-                    return true;
-                }
-                return catalog.supported && catalog.value != null && restoreCatalog(conn);
+            if (schema.supported && schema.value != null) {
+                return restoreSchema(conn);
             }
-            return true;
+            return catalog.supported && catalog.value != null && restoreCatalog(conn);
         }
 
         private boolean restoreSchema(Connection conn) {
@@ -228,13 +205,4 @@ final class JdbcSchemaSwitcher {
         }
     }
 
-    private static final class SchemaSqlResult {
-        private final boolean attempted;
-        private final Exception error;
-
-        private SchemaSqlResult(boolean attempted, Exception error) {
-            this.attempted = attempted;
-            this.error = error;
-        }
-    }
 }

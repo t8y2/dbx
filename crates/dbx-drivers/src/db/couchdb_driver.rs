@@ -291,6 +291,7 @@ async fn find_documents_impl(
         return Ok(DocumentQueryResult {
             documents: docs,
             raw_documents: Some(raw_documents),
+            mongo_write_source: None,
             extended_documents: None,
             total,
             total_is_exact: true,
@@ -346,6 +347,7 @@ async fn find_documents_impl(
     Ok(DocumentQueryResult {
         documents: docs,
         raw_documents: Some(raw_documents),
+        mongo_write_source: None,
         extended_documents: None,
         total,
         // count_documents 忽略 selector，返回全库 doc_count；带过滤时不是精确总数。

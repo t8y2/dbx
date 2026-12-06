@@ -1599,7 +1599,7 @@ fn pg_error_to_string(err: impl Into<PgError>) -> String {
 /// Used for infrastructure/setup statements (search_path, BEGIN/ROLLBACK, …)
 /// whose SQL is not the statement the user is editing: a marker from those would
 /// be resolved against the user's SQL and point at the wrong place.
-fn pg_error_to_string_plain(err: impl Into<PgError>) -> String {
+pub fn pg_error_to_string_plain(err: impl Into<PgError>) -> String {
     let err = err.into();
     err.as_db_error().map(pg_db_error_to_string).unwrap_or_else(|| error_with_sources_to_string(&err))
 }
@@ -10050,10 +10050,19 @@ pub async fn execute_query_with_max_rows(
     max_rows: Option<usize>,
 ) -> Result<QueryResult, String> {
     let start = Instant::now();
-    let row_limit = query_result_row_limit(max_rows);
+    let client = checkout_postgres_user_query_client(pool, None, super::connection_timeout()).await?;
+    execute_query_with_max_rows_on_client(pool, &client, sql, max_rows, start).await
+}
 
-    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
-    let client = &EncodingClient::new(&client);
+async fn execute_query_with_max_rows_on_client(
+    pool: &Pool,
+    client: &deadpool_postgres::Client,
+    sql: &str,
+    max_rows: Option<usize>,
+    start: Instant,
+) -> Result<QueryResult, String> {
+    let row_limit = query_result_row_limit(max_rows);
+    let client = &EncodingClient::new(client);
     // Drop stale notices from infrastructure statements so only messages raised
     // by this statement are attached to its result.
     let _ = drain_postgres_notices(client).await;
@@ -10117,17 +10126,21 @@ pub async fn execute_query_with_max_rows_progress(
     progress_clock: Arc<StreamProgressClock>,
     timeout: Option<Duration>,
 ) -> Result<QueryResult, String> {
+    let start = Instant::now();
+    let client = checkout_postgres_user_query_client(pool, None, super::connection_timeout()).await?;
     if !postgres_statement_returns_rows(sql) {
-        // DDL/DML expose no incremental progress, so keep the original wall-clock
-        // budget: a hung write must still be bounded by the configured timeout.
-        return crate::execution::wait_for_query_opt(None, timeout, execute_query_with_max_rows(pool, sql, max_rows))
-            .await;
+        // The write timeout starts only after checkout. A checkout failure
+        // carries its own receipt proving that no statement was sent.
+        return crate::execution::wait_for_query_opt(
+            None,
+            timeout,
+            execute_query_with_max_rows_on_client(pool, &client, sql, max_rows, start),
+        )
+        .await;
     }
 
-    let start = Instant::now();
     let row_limit = query_result_row_limit(max_rows);
     let timeout_error = format!("Query timed out after {} seconds", timeout.map_or(0, |timeout| timeout.as_secs()));
-    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
     let clock_for_select = progress_clock.clone();
     await_stream_with_progress_timeout(
@@ -10142,6 +10155,18 @@ pub async fn execute_query_with_max_rows_progress(
     .await
 }
 
+pub const QUERY_CHECKOUT_NOT_STARTED: &str = "Query checkout failed before the statement was executed: ";
+
+async fn checkout_postgres_user_query_client(
+    pool: &Pool,
+    cancel_token: Option<&CancellationToken>,
+    checkout_timeout: Duration,
+) -> Result<deadpool_postgres::Object, String> {
+    checkout_postgres_client(pool, cancel_token, checkout_timeout)
+        .await
+        .map_err(|error| format!("{QUERY_CHECKOUT_NOT_STARTED}{error}"))
+}
+
 pub async fn execute_query_with_max_rows_and_cancel(
     pool: &Pool,
     sql: &str,
@@ -10151,7 +10176,7 @@ pub async fn execute_query_with_max_rows_and_cancel(
     cancel_context: Option<PostgresCancelContext>,
     prefer_text_protocol: bool,
 ) -> Result<QueryResult, String> {
-    let client = checkout_postgres_client(pool, cancel_token.as_ref(), budget.checkout_timeout).await?;
+    let client = checkout_postgres_user_query_client(pool, cancel_token.as_ref(), budget.checkout_timeout).await?;
     let client = &EncodingClient::new(&client);
     execute_postgres_user_query(
         client,
@@ -10212,7 +10237,7 @@ pub async fn execute_query_in_read_only_transaction_with_rollback(
     budget: DbOperationBudget,
     cancel_context: Option<PostgresCancelContext>,
 ) -> Result<QueryResult, String> {
-    let client = checkout_postgres_client(pool, cancel_token.as_ref(), budget.checkout_timeout).await?;
+    let client = checkout_postgres_user_query_client(pool, cancel_token.as_ref(), budget.checkout_timeout).await?;
     let client = &EncodingClient::new(&client);
     let setup = postgres_read_only_transaction_setup();
 
@@ -10431,7 +10456,7 @@ pub async fn execute_query_with_schema_and_max_rows_and_cancel(
 ) -> Result<QueryResult, String> {
     let start = Instant::now();
     let checkout_start = Instant::now();
-    let client = checkout_postgres_client(pool, cancel_token.as_ref(), budget.checkout_timeout).await?;
+    let client = checkout_postgres_user_query_client(pool, cancel_token.as_ref(), budget.checkout_timeout).await?;
     let client = &EncodingClient::new(&client);
     log::info!(
         "[postgres][execute_with_schema:pool:done] elapsed_ms={} total_ms={} schema={}",
@@ -12123,22 +12148,6 @@ pub async fn execute_batch(pool: &Pool, statements: &[String]) -> Result<(), Str
     client.batch_execute(&combined).await.map_err(pg_error_to_string)?;
     clear_postgres_caches_after_ddl(pool, Some(client), &combined);
     Ok(())
-}
-
-pub async fn terminate_current_user_database_backends(pool: &Pool, database: &str) -> Result<u64, String> {
-    let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
-    let client = &EncodingClient::new(&client);
-    client
-        .execute(
-            "SELECT pg_terminate_backend(pid) \
-             FROM pg_stat_activity \
-             WHERE datname = $1 \
-               AND pid <> pg_backend_pid() \
-               AND usename = current_user",
-            &[&database],
-        )
-        .await
-        .map_err(pg_error_to_string)
 }
 
 fn clear_postgres_caches_after_ddl(pool: &Pool, client: Option<&deadpool_postgres::Client>, sql: &str) {

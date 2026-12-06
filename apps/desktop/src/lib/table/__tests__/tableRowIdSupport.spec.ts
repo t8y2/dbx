@@ -5,8 +5,8 @@ import type { QueryResult } from "@/types/database";
 const locatorSql = `SELECT tableoid::text || ':' || ctid::text || ':' || xmin::text AS "__DBX_ROWID", * FROM "public"."events" LIMIT 200;`;
 const plainSql = `SELECT * FROM "public"."events" LIMIT 200;`;
 
-function resultOf(executionError: boolean): QueryResult {
-  return { columns: ["id"], rows: executionError ? [["db error"]] : [[1]], affected_rows: 0, execution_time_ms: 1, execution_error: executionError } as unknown as QueryResult;
+function resultOf(executionError: boolean, message = "System column tableoid is not supported"): QueryResult {
+  return { columns: ["id"], rows: executionError ? [[message]] : [[1]], affected_rows: 0, execution_time_ms: 1, execution_error: executionError } as unknown as QueryResult;
 }
 
 describe("tableRowIdSupport", () => {
@@ -14,8 +14,10 @@ describe("tableRowIdSupport", () => {
     resetRowIdLocatorStateForTests();
   });
 
-  it("retries once for a failed load whose SQL carried the locator", () => {
+  it("only retries when the engine explicitly rejects the locator", () => {
     expect(shouldRetryWithoutRowIdLocator(locatorSql, resultOf(true))).toBe(true);
+    expect(shouldRetryWithoutRowIdLocator(locatorSql, resultOf(true, "connection reset by peer"))).toBe(false);
+    expect(shouldRetryWithoutRowIdLocator(locatorSql, resultOf(true, "permission denied for table events"))).toBe(false);
   });
 
   it("does not retry successful loads, plain SQL, or missing results", () => {

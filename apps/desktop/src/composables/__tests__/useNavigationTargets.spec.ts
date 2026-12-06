@@ -369,10 +369,13 @@ describe("useNavigationTargets openTableTarget", () => {
       const tab = mocks.tabs.find((item) => item.id === id);
       if (!tab || typeof sql !== "string") return;
       if (sql.includes("__DBX_ROWID")) {
-        tab.result = { columns: ["db error"], rows: [['ERROR: column "tableoid" does not exist']], affected_rows: 0, execution_time_ms: 1, execution_error: true } as QueryTab["result"];
+        tab.result = { columns: ["db error"], rows: [["ERROR: Variable tableoid can't be found in query translation"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as QueryTab["result"];
       } else {
         tab.result = { columns: ["payload"], rows: [[1]], affected_rows: 0, execution_time_ms: 1 } as QueryTab["result"];
       }
+      tab.isExecuting = false;
+      tab.executionId = undefined;
+      return true;
     });
 
     await useNavigationTargets(dialogs).openTableTarget({ connectionId: "connection-1", database: "app", tableName: "users", tableType: "TABLE" });

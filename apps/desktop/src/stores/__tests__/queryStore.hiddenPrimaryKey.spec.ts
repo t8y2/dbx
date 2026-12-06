@@ -97,6 +97,8 @@ vi.mock("@/stores/connectionStore", () => ({
     recordConnectionLostError: vi.fn(),
     // 与真实 store 一致：setTableMeta 写入 tableMeta 时记录连接元数据代次
     metadataGenerationFor: () => 0,
+    connectionStateRevision: () => 0,
+    isCurrentConnectionStateRevision: (_id: string, revision: number) => revision === 0,
   }),
 }));
 
@@ -3171,7 +3173,7 @@ describe("queryStore hidden primary key editing", () => {
     const { analyzeEditableQueryEditability: analyzeSqlEditability } = await import("@/lib/sql/sqlAnalysis");
     analyzeEditableQueryEditability.mockImplementation(async (sql: string) => analyzeSqlEditability(sql));
     // First attempt: the engine rejects the rewritten SQL (Hologres-style #12647).
-    executeMulti.mockResolvedValueOnce([{ columns: ["db error"], rows: [["ERROR: column tableoid does not exist"]], affected_rows: 0, execution_time_ms: 1, execution_error: true, error: { message: 'column "tableoid" does not exist' } as never }]);
+    executeMulti.mockResolvedValueOnce([{ columns: ["db error"], rows: [["ERROR: Variable tableoid can't be found in query translation"]], affected_rows: 0, execution_time_ms: 1, execution_error: true }]);
     executeMulti.mockResolvedValueOnce([{ columns: ["a", "b"], rows: [[1, "same"]], affected_rows: 0, execution_time_ms: 1 }]);
 
     const { useQueryStore } = await import("@/stores/queryStore");

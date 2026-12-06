@@ -334,7 +334,7 @@ describe("useSidebarDataOpenRuntime", () => {
     mocks.executeTabSql.mockImplementationOnce(async (tabId: string, sql: string) => {
       const tab = mocks.tabs.find((candidate) => candidate.id === tabId)!;
       tab.lastExecutedSql = sql;
-      tab.result = { columns: ["Error"], rows: [["column tableoid does not exist"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
+      tab.result = { columns: ["Error"], rows: [["System column tableoid is not supported"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
       tab.resultViewGeneration = "failed-locator";
       tab.isExecuting = false;
       tab.executionId = undefined;
@@ -471,7 +471,7 @@ describe("useSidebarDataOpenRuntime", () => {
           new Promise<boolean>((resolve) => {
             releaseLocatorFailure = () => {
               const tab = mocks.tabs.find((candidate) => candidate.id === tabId)!;
-              tab.result = { columns: ["Error"], rows: [["column tableoid does not exist"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
+              tab.result = { columns: ["Error"], rows: [["System column tableoid is not supported"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
               tab.resultViewGeneration = "failed-locator";
               tab.isExecuting = false;
               tab.executionId = undefined;
@@ -509,7 +509,7 @@ describe("useSidebarDataOpenRuntime", () => {
     mocks.executeTabSql
       .mockImplementationOnce(async (tabId: string) => {
         const tab = mocks.tabs.find((candidate) => candidate.id === tabId)!;
-        tab.result = { columns: ["Error"], rows: [["column tableoid does not exist"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
+        tab.result = { columns: ["Error"], rows: [["System column tableoid is not supported"]], affected_rows: 0, execution_time_ms: 1, execution_error: true } as any;
         tab.resultViewGeneration = "failed-locator";
         tab.isExecuting = false;
         tab.executionId = undefined;

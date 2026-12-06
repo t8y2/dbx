@@ -1338,6 +1338,7 @@ export interface EditorSettings {
   redisValuePreviewLimitKiB: number;
   exportRowLimitEnabled: boolean;
   exportRowLimit: number;
+  exportRowLimitPreferenceVersion: number;
   queryExportKeysetOptimizationEnabled: boolean;
   updateDownloadSource: UpdateDownloadSource;
   updateChannel: UpdateChannel;
@@ -1499,6 +1500,8 @@ export const COMPACT_TAB_TITLE_DEFAULT_VERSION = 1;
 // Saving the setting afterwards stamps the marker, so an explicit 500 sticks.
 export const COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION = 1;
 const LEGACY_DEFAULT_COMPLETION_AUTO_ACTIVATION_DELAY_MS = 500;
+
+export const EXPORT_ROW_LIMIT_PREFERENCE_VERSION = 1;
 
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   fontFamily: DEFAULT_MONO_FONT_FAMILY,
@@ -1772,6 +1775,7 @@ export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
   redisValuePreviewLimitKiB: REDIS_VALUE_PREVIEW_LIMIT_KIB_DEFAULT,
   exportRowLimitEnabled: false,
   exportRowLimit: 100000,
+  exportRowLimitPreferenceVersion: EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
   queryExportKeysetOptimizationEnabled: true,
   updateDownloadSource: "official",
   updateChannel: "stable",
@@ -2674,8 +2678,9 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
       typeof settings.redisDatabaseDisplayLimit === "number" && settings.redisDatabaseDisplayLimit >= REDIS_DATABASE_DISPLAY_LIMIT_MIN && settings.redisDatabaseDisplayLimit <= REDIS_DATABASE_DISPLAY_LIMIT_MAX
         ? Math.round(settings.redisDatabaseDisplayLimit)
         : DEFAULT_EDITOR_SETTINGS.redisDatabaseDisplayLimit,
-    exportRowLimitEnabled: typeof settings.exportRowLimitEnabled === "boolean" ? settings.exportRowLimitEnabled : DEFAULT_EDITOR_SETTINGS.exportRowLimitEnabled,
+    exportRowLimitEnabled: settings.exportRowLimitEnabled === true && settings.exportRowLimitPreferenceVersion === EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
     exportRowLimit: typeof settings.exportRowLimit === "number" && settings.exportRowLimit >= 100 && settings.exportRowLimit <= 2147483647 ? Math.round(settings.exportRowLimit) : DEFAULT_EDITOR_SETTINGS.exportRowLimit,
+    exportRowLimitPreferenceVersion: EXPORT_ROW_LIMIT_PREFERENCE_VERSION,
     queryExportKeysetOptimizationEnabled: typeof settings.queryExportKeysetOptimizationEnabled === "boolean" ? settings.queryExportKeysetOptimizationEnabled : DEFAULT_EDITOR_SETTINGS.queryExportKeysetOptimizationEnabled,
     updateDownloadSource: normalizeUpdateDownloadSource(settings.updateDownloadSource),
     updateChannel: normalizeUpdateChannel(settings.updateChannel),
@@ -2951,6 +2956,7 @@ export const useSettingsStore = defineStore("settings", () => {
           const needsWelcomePageDefaultMigration = typeof savedSettings.welcomePageModeDefaultVersion !== "number" || savedSettings.welcomePageModeDefaultVersion < WELCOME_PAGE_DEFAULT_VERSION;
           const needsCompactTabTitleDefaultMigration = typeof savedSettings.compactTabTitleDefaultVersion !== "number" || savedSettings.compactTabTitleDefaultVersion < COMPACT_TAB_TITLE_DEFAULT_VERSION;
           const needsCompletionDelayDefaultMigration = typeof savedSettings.completionAutoActivationDelayDefaultVersion !== "number" || savedSettings.completionAutoActivationDelayDefaultVersion < COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION;
+          const needsExportRowLimitMigration = savedSettings.exportRowLimitEnabled === true && normalized.exportRowLimitEnabled === false;
           const needsTabNavigationShortcutMigration = needsTabNavigationHistoryShortcutMigration(savedSettings.shortcuts);
           const savedNullText = (savedSettings.dataGridExtractorOptions as Partial<DataGridExtractorOptions> | undefined)?.dsv?.nullText;
           // v3 also resets a historically persisted includeDatabaseName=false (from v2), so
@@ -2972,6 +2978,7 @@ export const useSettingsStore = defineStore("settings", () => {
             needsWelcomePageDefaultMigration ||
             needsCompactTabTitleDefaultMigration ||
             needsCompletionDelayDefaultMigration ||
+            needsExportRowLimitMigration ||
             needsTabNavigationShortcutMigration ||
             needsSidebarBrowseObjectsMigration ||
             needsDataGridExtractorOptionsMigration ||

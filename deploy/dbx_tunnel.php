@@ -332,6 +332,12 @@ function wait_for_worker_start(string $dir, int $timeoutMs): bool
 
 function wait_for_worker_connection(string $dir, int $connectTimeout): void
 {
+    $executionLimit = (int) ini_get('max_execution_time');
+    $workerWaitBudget = $connectTimeout + 15;
+    if ($executionLimit > 0 && $executionLimit < $workerWaitBudget && function_exists('set_time_limit')) {
+        @set_time_limit($workerWaitBudget);
+    }
+
     $deadline = microtime(true) + $connectTimeout + 1;
     do {
         if (is_file($dir . DIRECTORY_SEPARATOR . 'worker.connected')) {

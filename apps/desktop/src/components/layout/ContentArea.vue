@@ -323,6 +323,7 @@ const emit = defineEmits<ContentAreaSurfaceEmits & { toggleResultFullscreen: [bu
 const { t } = useI18n();
 const resultFullscreenLabel = computed(() => t(props.resultFullscreen ? "editor.exitFullscreenResultsPane" : "editor.fullscreenResultsPane"));
 const queryStore = useQueryStore();
+const activeTabTransferPending = computed(() => !!props.activeTab && queryStore.isTabWindowTransferPending(props.activeTab.id));
 const connectionStore = useConnectionStore();
 const productionSafetyStore = useProductionSafetyStore();
 function updateStructureDraft(draft: TableStructureEditorDraft | undefined, originTabId?: string) {
@@ -2577,7 +2578,7 @@ defineExpose({
                   :bookmark-document="activeTab.editorBookmarksDocument"
                   :reveal-request="activeTab.editorRevealRequest"
                   :force-word-wrap="activeTab.forceWordWrap"
-                  :read-only="!!activeTab.ddlViewer || (managedTypeSource && (!activeTab.typeSourceEditing || unfinishedTypeChange || verifiedTypeDeletion))"
+                  :read-only="activeTabTransferPending || !!activeTab.ddlViewer || (managedTypeSource && (!activeTab.typeSourceEditing || unfinishedTypeChange || verifiedTypeDeletion))"
                   :hide-execution-controls="!!activeTab.ddlViewer || managedTypeSource"
                   enable-explain-shortcut
                   :can-explain="!activeTab.isExecuting && !activeTab.isExplaining && hasExecutableSql"
@@ -3339,7 +3340,7 @@ defineExpose({
                 :page-sql="activeTab.resultPageSql"
                 :loading="activeResultIsLoading"
                 :busy-started-at="activeTab.isExecuting ? activeTab.queryExecutionStartedAt : undefined"
-                :editable="!hasNeo4jNodes && (!!activeTab.queryAnalysis || !!mongoQueryResultSaveHandler)"
+                :editable="!activeTabTransferPending && !hasNeo4jNodes && (!!activeTab.queryAnalysis || !!mongoQueryResultSaveHandler)"
                 :source-columns="hasNeo4jNodes ? undefined : activeTab.querySourceColumns"
                 :joined-write-targets="hasNeo4jNodes ? undefined : activeTab.queryWriteTargets"
                 :query-multi-source="(activeTab.queryWriteTargets?.length ?? 0) > 1"
@@ -3923,7 +3924,7 @@ defineExpose({
           :page-sql="activeTab.resultPageSql || activeTab.sql"
           :loading="activeTab.isExecuting"
           :busy-started-at="activeTab.isExecuting ? activeTab.queryExecutionStartedAt : undefined"
-          :editable="!activeTab.tableMetaPending && (isTableDataEditable(activeEffectiveDatabaseType, activeDataTabTableMeta?.primaryKeys ?? [], activeDataTabTableMeta?.tableType) || !!influxDbV1DeleteSaveHandler)"
+          :editable="!activeTabTransferPending && !activeTab.tableMetaPending && (isTableDataEditable(activeEffectiveDatabaseType, activeDataTabTableMeta?.primaryKeys ?? [], activeDataTabTableMeta?.tableType) || !!influxDbV1DeleteSaveHandler)"
           :custom-save-handler="influxDbV1DeleteSaveHandler"
           :tab-id="activeTab.id"
           context="table-data"

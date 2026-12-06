@@ -236,6 +236,7 @@ import { countActiveUpdateBlockingTasks } from "@/lib/app/appUpdateTaskGuard";
 import { initSavedSqlEditorPositions, refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { consumeDetachedTabTransfer, currentTabWindowLabel, tabWindowTransferEntries } from "@/lib/tabs/tabWindowTransfer";
 import { beginTabWindowOwnershipTransfer, claimTabWindowOwnership, finishTabWindowOwnershipTransfer, resolveTabWindowOwnershipTransfer } from "@/lib/tabs/tabWindowOwnership";
+import { detachedTabHandoffVersion, type DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
 import { TAB_WINDOW_TRANSFER, useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
 import { restoreWorkspaceWindows } from "@/lib/app/workspaceWindows";
 import { useWindowSettingsSync } from "@/composables/useWindowSettingsSync";
@@ -792,6 +793,7 @@ const detachedDropTargetTabId = ref<string | null>(null);
 const showDetachedClosePrompt = ref(false);
 
 interface PendingDetachedTabTransfer {
+  handoff?: DetachedTabHandoff;
   release: () => void;
   id: string;
   registration?: Promise<boolean>;
@@ -822,11 +824,14 @@ async function completeDetachedTabTransfer(tabId: string, transfer: PendingDetac
       claimed = await resolveTabWindowOwnershipTransfer(transfer.id);
     }
     if (claimed) {
-      queryStore.removeTabAfterDetachedReady(tabId);
+      if (!transfer.handoff) throw new Error("The claimed draft snapshot is unavailable");
+      queryStore.detachTabPreservingNewerDraft(tabId, { tab: transfer.handoff.tab });
+      if (isDetachedWindowContext && queryStore.activeTabId) await queryStore.flushDetachedTabPersistence(queryStore.activeTabId, { activeOutputView: activeOutputView.value });
+      if (!isDetachedWindowContext) await queryStore.flushPendingPersist();
     } else if (transfer.removeCancelledHandoff) {
       try {
         const handoff = await api.loadDetachedTabHandoff(tabId);
-        if (handoff?.ownershipTransferId === transfer.id) await api.deleteDetachedTabHandoff(tabId);
+        if (handoff?.ownershipTransferId === transfer.id) await api.deleteDetachedTabHandoff(tabId, detachedTabHandoffVersion(handoff));
       } catch (error) {
         console.warn("[DBX][detached-tab:cancel-cleanup-error]", error);
       }
@@ -835,7 +840,6 @@ async function completeDetachedTabTransfer(tabId: string, transfer: PendingDetac
     pendingDetachedTabTransfers.delete(tabId);
     transfer.release();
     if (claimed) {
-      if (!isDetachedWindowContext) await queryStore.flushPendingPersist();
       await finishTabWindowOwnershipTransfer(transfer.id);
       if (isDetachedWindowContext) await finishDetachedWindowClose();
     } else if (isDetachedWindowContext) {
@@ -986,6 +990,7 @@ async function sendDetachedTabReturn(event: "dbx:detached-tab-return-requested" 
     await api.saveDetachedTabHandoff(detachedContextTabId, handoff);
     if (pendingDetachedTabTransfers.get(detachedContextTabId) !== transfer) return;
     transfer.revision = handoff.revision;
+    transfer.handoff = handoff;
     detachedCloseInProgress = true;
     waitForDetachedTabTransfer(detachedContextTabId, transfer);
     await emitDetachedEvent(event, { tabId: detachedContextTabId, revision: handoff.revision, transferId: transfer.id, ...detail });
@@ -1067,15 +1072,8 @@ async function handleDetachedTabLost(payload: unknown) {
       return;
     }
   }
-  if (queryStore.tabs.some((tab) => tab.id === tabId)) return;
-  const handoff = await api.loadDetachedTabHandoff(tabId).catch(() => null);
-  if (!handoff || handoff.tabId !== tabId) return;
   try {
-    await queryStore.adoptDetachedTab(handoff, { recovering: true });
-    // Persist the adopted tab before dropping the durable handoff so an
-    // interrupted shutdown cannot lose it from both stores.
-    await queryStore.flushPendingPersist();
-    await api.deleteDetachedTabHandoff(tabId);
+    await queryStore.recoverLostDetachedTab(tabId);
   } catch (error) {
     console.warn("[DBX][detached-tab:lost-restore:error]", error);
   }
@@ -1093,12 +1091,12 @@ async function handleDetachedReturnRequested(payload: unknown) {
       [handoff.tabId],
       async () => {
         await queryStore.adoptDetachedTab(handoff);
-        return true;
+        return !queryStore.tabs.find((tab) => tab.id === handoff.tabId)?.sqlTruncated;
       },
       undefined,
       async () => {
         if (!(await claimTabWindowOwnership(transferId, [handoff.tabId]))) return false;
-        await api.deleteDetachedTabHandoff(handoff.tabId).catch((error) => console.warn("[DBX][detached-tab:return-cleanup-error]", error));
+        await api.deleteDetachedTabHandoff(handoff.tabId, detachedTabHandoffVersion(handoff)).catch((error) => console.warn("[DBX][detached-tab:return-cleanup-error]", error));
         return true;
       },
     );
@@ -1119,15 +1117,7 @@ async function initDetachedWindow() {
     return;
   }
   const transferId = handoff.sourceWindowLabel === detachedWindowLabel(detachedContextTabId) ? undefined : handoff.ownershipTransferId;
-  const accepted = await queryStore.receiveTabWindowTransfer(
-    [handoff.tabId],
-    async () => {
-      await queryStore.adoptDetachedTab(handoff, { recovering: !transferId });
-      return true;
-    },
-    queryStore.hydrateSavedSqlTabs,
-    async () => !transferId || claimTabWindowOwnership(transferId, [handoff.tabId]),
-  );
+  const accepted = await queryStore.receiveDetachedTabHandoff(handoff, transferId ? () => claimTabWindowOwnership(transferId, [handoff.tabId]) : undefined);
   if (!accepted) {
     await finishDetachedWindowClose();
     return;
@@ -1228,6 +1218,7 @@ async function detachTab(tab: QueryTab, position?: { x: number; y: number }) {
     await api.saveDetachedTabHandoff(tab.id, handoff);
     if (pendingDetachedTabTransfers.get(tab.id) !== transfer) return;
     transfer.revision = handoff.revision;
+    transfer.handoff = handoff;
     waitForDetachedTabTransfer(tab.id, transfer, () => {
       toast(t("tabs.openInNewWindowFailed"), 7000);
     });
@@ -1260,12 +1251,6 @@ watch(
 function supportsZenMode(mode: QueryTab["mode"] | undefined) {
   return mode === "data" || mode === "nacos";
 }
-
-watch(activeOutputView, (view) => {
-  if (isDetachedWindowContext && detachedContextTabId) {
-    void queryStore.flushDetachedTabPersistence(detachedContextTabId, { activeOutputView: view }).catch(() => {});
-  }
-});
 
 function toggleZenMode() {
   if (!supportsZenMode(activeTab.value?.mode)) return;
@@ -5707,6 +5692,7 @@ async function initApp() {
         () => queryStore.importTransferredTabs(entries, detachedTransfer.activeTabId),
         undefined,
         () => claimTabWindowOwnership(detachedTransfer.transferId, tabIds),
+        entries,
       );
     }
     if (isDesktop) {

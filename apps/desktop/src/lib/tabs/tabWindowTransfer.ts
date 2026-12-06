@@ -1,5 +1,5 @@
 import type { SavedOpenTab } from "@/lib/app/openTabsPersistence";
-import { serializeOpenTabs } from "@/lib/app/openTabsPersistence";
+import { canTransferTabDraft, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 import { safeLocalStorageGet, safeLocalStorageRemove, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { uuid } from "@/lib/common/utils";
@@ -136,17 +136,17 @@ export function createTabWindowTransfer(tab: QueryTab, sourceWindowLabel: string
   return {
     transferId: uuid(),
     sourceWindowLabel,
-    tab: serializeOpenTabs([tab])[0]!,
+    tab: JSON.parse(JSON.stringify(serializeOpenTabs([tab])[0]!, jsonSafeReplacer)) as SavedOpenTab,
     liveTab: JSON.parse(JSON.stringify(tab, jsonSafeReplacer)) as QueryTab,
   };
 }
 
 export function createTabWindowGroupTransfer(tabs: readonly QueryTab[], sourceWindowLabel: string, activeTabId?: string | null): TabWindowTransferPayload | null {
   const uniqueTabs = [...new Map(tabs.map((tab) => [tab.id, tab])).values()];
-  if (!uniqueTabs.length) return null;
+  if (!uniqueTabs.length || uniqueTabs.some((tab) => !canTransferTabDraft(tab))) return null;
   const payload = createTabWindowTransfer(uniqueTabs[0], sourceWindowLabel);
   payload.additionalTabs = uniqueTabs.slice(1).map((tab) => ({
-    tab: serializeOpenTabs([tab])[0]!,
+    tab: JSON.parse(JSON.stringify(serializeOpenTabs([tab])[0]!, jsonSafeReplacer)) as SavedOpenTab,
     liveTab: JSON.parse(JSON.stringify(tab, jsonSafeReplacer)) as QueryTab,
   }));
   payload.activeTabId = uniqueTabs.some((tab) => tab.id === activeTabId) ? activeTabId! : payload.tab.id;

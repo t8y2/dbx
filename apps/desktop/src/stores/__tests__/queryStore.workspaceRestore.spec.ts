@@ -11,6 +11,10 @@ const mocks = vi.hoisted(() => ({
   deleteDetached: vi.fn(),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
+vi.mock("@tauri-apps/api/window", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tauri-apps/api/window")>()),
+  getAllWindows: async () => [{ label: "main" }],
+}));
 vi.mock("@/lib/tabs/tabWindowOwnership", () => ({ restoreTabWindowOwnership: mocks.restoreOwnership }));
 vi.mock("@/lib/app/workspaceWindows", () => ({
   loadWorkspaceWindow: mocks.load,
@@ -95,8 +99,9 @@ describe("queryStore workspace session restoration", () => {
     expect(store.groups.flatMap((group) => group.tabIds)).toEqual(["first"]);
   });
 
-  it("does not recover a legacy copy of a tab that moved while idle and is now owned by another window", async () => {
+  it.each(["main", "child"])("does not recover a legacy copy of a tab owned by another window from the %s workspace", async (workspace) => {
     vi.spyOn(console, "warn").mockImplementationOnce(() => {});
+    if (workspace === "main") vi.stubGlobal("window", { location: { search: "" }, dispatchEvent: vi.fn(), setTimeout: () => 0, clearTimeout: vi.fn() });
     mocks.restoreOwnership.mockResolvedValue({ blocked: ["second"], guarded: [], inFlight: [], owned: [] });
     mocks.listDetached.mockResolvedValue([
       {
@@ -110,7 +115,8 @@ describe("queryStore workspace session restoration", () => {
     const store = useQueryStore();
     await store.initOpenTabs();
     expect(store.tabs.map((tab) => tab.id)).toEqual(["first"]);
-    expect(mocks.restoreOwnership).toHaveBeenLastCalledWith(["second"], "detached-tab-second");
+    if (workspace === "main") expect(mocks.restoreOwnership).toHaveBeenLastCalledWith(["second"], "detached-tab-second");
+    else expect(mocks.restoreOwnership).toHaveBeenCalledExactlyOnceWith(["first", "second"]);
     expect(mocks.deleteDetached).not.toHaveBeenCalled();
   });
 

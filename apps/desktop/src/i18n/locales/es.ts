@@ -2745,6 +2745,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "DBX solo pudo restaurar una vista previa de {count} borradores SQL porque el texto completo correspondiente no estaba disponible.\n{detail}",
     sql: "SQL",
     emptyGroup: "No hay pestañas abiertas",
     table: "Tabla",

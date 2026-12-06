@@ -2806,6 +2806,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "DBX กู้คืนได้เฉพาะตัวอย่างของฉบับร่าง SQL {count} รายการ เนื่องจากไม่พบข้อความฉบับเต็มที่ตรงกัน\n{detail}",
     sql: "SQL",
     emptyGroup: "ไม่มีแท็บที่เปิดอยู่",
     table: "ตาราง",

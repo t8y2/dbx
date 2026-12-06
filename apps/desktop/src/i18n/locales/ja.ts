@@ -2917,8 +2917,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
-    sqlTruncatedOnRestore: "{count} 個のタブで SQL がセッション復元の上限を超えたため、先頭部分のみ保持されました。全文は以下に保存されました:\n{detail}",
-    sqlTruncatedNoPath: "（復元ファイルを利用できないため、切り捨てられた部分は保存されませんでした）",
+    sqlTruncatedOnRestore: "一致する全文を取得できなかったため、{count} 件の SQL 下書きはプレビューのみ復元されました。\n{detail}",
     sql: "SQL",
     emptyGroup: "開いているタブはありません",
     table: "テーブル",

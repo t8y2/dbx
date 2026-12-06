@@ -38,3 +38,9 @@ export interface DetachedTabHandoff {
   resultCacheKey?: string;
   updatedAt: number;
 }
+
+export type DetachedTabHandoffVersion = Pick<DetachedTabHandoff, "revision" | "updatedAt" | "sourceWindowLabel" | "ownershipTransferId">;
+
+export function detachedTabHandoffVersion({ revision, updatedAt, sourceWindowLabel, ownershipTransferId }: DetachedTabHandoff): DetachedTabHandoffVersion {
+  return { revision, updatedAt, sourceWindowLabel, ...(ownershipTransferId ? { ownershipTransferId } : {}) };
+}

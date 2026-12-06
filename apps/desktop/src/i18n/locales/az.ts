@@ -1818,6 +1818,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "Uyğun tam mətn tapılmadığı üçün {count} SQL qaralamasının yalnız önizləməsi bərpa edildi.\n{detail}",
     sql: "SQL",
     emptyGroup: "Açıq vərəq yoxdur",
     table: "Cədvəl",

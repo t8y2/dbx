@@ -6387,7 +6387,7 @@ export const useConnectionStore = defineStore("connection", () => {
     return {
       queryStore: query,
       prepare: () => isCurrent() && query.settleConnectionTransactions(connectionId, isCurrent, database),
-      canRelease: () => isCurrent() && !query.hasUnsettledConnectionTransactions(connectionId, database),
+      canRelease: () => isCurrent() && !query.hasUnsettledConnectionTransactions(connectionId, database, { includeUnbound: true }),
     };
   }
 

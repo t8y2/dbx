@@ -2837,6 +2837,7 @@ pub fn run() {
             tab_window_transfer::report_tab_window_transaction_state,
             commands::app_settings::list_detached_tab_handoffs,
             commands::app_settings::delete_detached_tab_handoff,
+            commands::app_settings::clear_detached_handoff_transaction,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,
             commands::app_settings::load_sql_document_bookmarks,

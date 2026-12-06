@@ -2879,6 +2879,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "找不到匹配的 SQL 全文，以下 {count} 份草稿只恢复了预览。\n{detail}",
     sql: "SQL",
     emptyGroup: "暂无打开的页签",
     table: "表",

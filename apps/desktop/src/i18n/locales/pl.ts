@@ -2109,6 +2109,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "Program DBX przywrócił tylko podgląd wersji roboczych SQL ({count}), ponieważ ich pełna treść nie była dostępna.\n{detail}",
     sql: "SQL",
     emptyGroup: "Brak otwartych kart",
     table: "Tabela",

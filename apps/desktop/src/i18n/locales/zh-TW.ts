@@ -2636,6 +2636,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "找不到相符的 SQL 全文，以下 {count} 份草稿只還原了預覽。\n{detail}",
     sql: "SQL",
     emptyGroup: "暫無開啟的頁籤",
     table: "資料表",

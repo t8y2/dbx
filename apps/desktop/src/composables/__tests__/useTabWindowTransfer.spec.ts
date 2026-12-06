@@ -68,7 +68,7 @@ vi.mock("@/stores/queryStore", () => ({
     get tabs() {
       return mocks.tabs;
     },
-    detachTabForTransfer: mocks.detach,
+    detachTabPreservingNewerDraft: mocks.detach,
     reserveTabWindowTransfer: (sourceTabs: readonly QueryTab[]) => (sourceTabs.some(mocks.transactionHandoffBlocked) ? undefined : mocks.releaseSource),
     importTransferredTabs: mocks.importTabs,
     waitForTabWindowTransactionReports: mocks.waitForTransactionReports,
@@ -291,6 +291,17 @@ describe("group window transfer acknowledgement", () => {
     expect(mocks.waitForClaim).not.toHaveBeenCalled();
     expect(mocks.resolveOwnership).toHaveBeenCalledOnce();
     expect(mocks.detach).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes the originally sent editor version to source completion after a later edit", async () => {
+    const before = mocks.tabs[0];
+    mocks.waitForClaim.mockImplementationOnce(async () => {
+      mocks.tabs[0] = { ...before, sql: "select 'edited while waiting'" };
+    });
+
+    await transfer.moveTabToWindow(before, "dbx-tab-target");
+
+    expect(mocks.detach).toHaveBeenCalledWith(before.id, { tab: expect.objectContaining({ sql: before.sql }), liveTab: expect.objectContaining({ sql: before.sql }) });
   });
 
   it("keeps the source reserved if it cannot confirm the native ownership decision", async () => {

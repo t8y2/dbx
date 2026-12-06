@@ -2655,6 +2655,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "DBX ha potuto ripristinare solo un’anteprima di {count} bozze SQL perché il testo integrale corrispondente non era disponibile.\n{detail}",
     sql: "SQL",
     emptyGroup: "Nessuna scheda aperta",
     table: "Tabella",

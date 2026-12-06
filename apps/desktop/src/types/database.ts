@@ -2787,6 +2787,7 @@ export interface QueryTab {
     scrollTop: number;
     scrollLeft: number;
   };
+  editorViewportUpdatedAt?: number;
   /** One-based bookmarked lines, saved with the open SQL tab. */
   editorBookmarks?: number[];
   /** Last actual document/bookmark edit; passive workspace saves preserve it. */
@@ -2797,6 +2798,7 @@ export interface QueryTab {
     anchor: number;
     head: number;
   };
+  editorSelectionUpdatedAt?: number;
   editorFolds?: SavedSqlEditorFoldSnapshot;
   /** Ephemeral request to move the cursor/scrolling to a specific line/column (e.g. global content search jump). */
   editorRevealRequest?: {
@@ -3157,6 +3159,9 @@ export interface QueryTab {
   sqlTruncatedChars?: number;
   /** Path of the recovery file that holds the full SQL, when it was spilled. */
   sqlRecoveryPath?: string;
+  sqlRecoveryFingerprint?: string;
+  /** Original selection to keep in the snapshot when only the preview could be opened. */
+  sqlRecoverySelection?: QueryTab["editorSelection"];
   /** Whether to use auto-commit mode (default true). When false, multiple statements are
    *  wrapped in a single transaction. */
   autoCommit?: boolean;

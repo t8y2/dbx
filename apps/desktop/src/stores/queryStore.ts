@@ -61,11 +61,11 @@ import {
   type QueryDisplayStructure,
 } from "@/lib/sql/sqlAnalysis";
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
-import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
+import { currentTabWindowLabel, isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { reportTabWindowTransactionState, restoreTabWindowOwnership, type TabWindowTransactionState } from "@/lib/tabs/tabWindowOwnership";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
-import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
-import { writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
+import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, canTransferTabDraft, isSavedOpenTab, matchesTransferredDraft, planOpenTabSqlSpill, restoreOpenTabsPayload, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab, type SavedOwnershipBlockedDraft } from "@/lib/app/openTabsPersistence";
+import { detachedSqlDraftReferences, preserveUnresolvedSqlReplicas, pruneOpenTabSqlRecovery, restoreOpenTabSql, restoreWorkspaceSql, workspaceSqlDrafts, writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
   evaluateMongoWriteSafety,
@@ -186,7 +186,7 @@ import {
   type SavedSqlEditorFold,
 } from "@/lib/app/savedSqlEditorPosition";
 import { detachedWindowLabel, isDetachedWindow, resolveWindowContext } from "@/lib/app/windowContext";
-import { normalizeDetachedTabRuntime, type DetachedTabHandoff, type DetachedTabRuntimeState } from "@/lib/app/detachedTabHandoff";
+import { detachedTabHandoffVersion, normalizeDetachedTabRuntime, type DetachedTabHandoff, type DetachedTabRuntimeState } from "@/lib/app/detachedTabHandoff";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { resolveSavedSqlExecutionTarget, savedSqlExecutionTargetFromFile, savedSqlExecutionTargetFromTab, type SavedSqlExecutionTarget, type SavedSqlOpenTargetMode } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { safeLocalStorageGet, safeLocalStorageRemove } from "@/lib/backend/safeStorage";
@@ -281,6 +281,12 @@ export interface ClosedTabHistoryEntry {
   groupId?: string;
   indexInGroup?: number;
   keepQueryDraft?: boolean;
+}
+
+interface OwnershipBlockedDraft {
+  tab: QueryTab;
+  closed?: ClosedTabHistoryEntry;
+  requiresNativeGrant: boolean;
 }
 
 function snapshotClosedTab(tab: QueryTab): QueryTab {
@@ -1109,7 +1115,6 @@ function expandStarProjectionColumnsForSource(analysis: EditableQueryInfo, sourc
 }
 
 let saveTabsQueue = Promise.resolve();
-const closedDraftRecoveryPaths = new WeakMap<ClosedTabHistoryEntry, string>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistGeneration = 0;
 /** Monotonic id for content-search jump requests; lets repeated clicks on the same result re-trigger the editor reveal. */
@@ -1117,19 +1122,29 @@ let contentRevealSeq = 0;
 /** Monotonic id for data-grid column reveal requests; lets repeated clicks on the same column re-trigger grid scroll and highlight. */
 let gridRevealColumnSeq = 0;
 
-async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace: EditorWorkspacePersistState, closedDrafts: ClosedTabHistoryEntry[]): Promise<void> {
+async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace: EditorWorkspacePersistState, closedDrafts: ClosedTabHistoryEntry[], blockedDrafts: readonly OwnershipBlockedDraft[], afterSave?: (payloads: readonly OpenTabsStatePayload[]) => Promise<void>): Promise<void> {
   if (isDetachedWindow()) return;
   const draftById = new Map(closedDrafts.map((draft) => [draft.tab.id, draft]));
   for (const tab of tabs) draftById.delete(tab.id);
-  const { savedTabs, spills } = planOpenTabSqlSpill([...tabs, ...Array.from(draftById.values(), (draft) => draft.tab)]);
+  const openIds = new Set(tabs.map((tab) => tab.id));
+  const blockedById = new Map(blockedDrafts.filter(({ tab }) => !openIds.has(tab.id) && !draftById.has(tab.id)).map((draft) => [draft.tab.id, draft]));
+  const allTabs = [...tabs, ...Array.from(draftById.values(), (draft) => draft.tab), ...Array.from(blockedById.values(), (draft) => draft.tab)];
+  const { savedTabs, spills } = planOpenTabSqlSpill(allTabs);
+  const unresolvedIds = new Set(allTabs.filter((tab) => tab.sqlTruncated).map((tab) => tab.id));
   const closedQueryDrafts = savedTabs.flatMap((tab) => {
     const draft = draftById.get(tab.id);
     return draft ? [{ tab, groupId: draft.groupId, indexInGroup: draft.indexInGroup }] : [];
   });
+  const ownershipBlockedDrafts = savedTabs.flatMap((tab): SavedOwnershipBlockedDraft[] => {
+    const blocked = blockedById.get(tab.id);
+    if (!blocked) return [];
+    return [{ tab, ...(blocked.closed ? { closed: { groupId: blocked.closed.groupId, indexInGroup: blocked.closed.indexInGroup } } : {}) }];
+  });
   const payload: OpenTabsStatePayload = {
-    tabs: savedTabs.filter((tab) => !draftById.has(tab.id)),
+    tabs: savedTabs.filter((tab) => !draftById.has(tab.id) && !blockedById.has(tab.id)),
     activeTabId,
     ...(closedQueryDrafts.length ? { closedQueryDrafts } : {}),
+    ...(ownershipBlockedDrafts.length ? { ownershipBlockedDrafts } : {}),
     ...(tabs.length > 0
       ? {
           groups: workspace.groups.map((group) => ({ ...group, tabIds: [...group.tabIds] })),
@@ -1144,19 +1159,33 @@ async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace:
     .then(async () => {
       // Keep recovery files and their workspace snapshot in the same save order.
       // A later reopen must not be overwritten by an earlier close still spilling SQL.
-      await Promise.all(
-        spills.map(async (spill) => {
-          const draft = draftById.get(spill.tabId);
-          const cachedPath = draft && closedDraftRecoveryPaths.get(draft);
-          const path = cachedPath ?? (await writeOpenTabSqlRecovery(spill.tabId, spill.sql));
-          if (!path) return;
-          if (draft) closedDraftRecoveryPaths.set(draft, path);
-          const saved = savedTabs.find((candidate) => candidate.id === spill.tabId);
-          if (saved) saved.sqlRecoveryPath = path;
-        }),
-      );
-      if (isTauriRuntime()) await saveWorkspaceWindow(payload);
-      if (!isTauriRuntime() || !isDetachedTabWindow()) await api.saveOpenTabsState(payload);
+      for (const { tabId, sql } of spills) {
+        const saved = savedTabs.find((candidate) => candidate.id === tabId)!;
+        const reference = await writeOpenTabSqlRecovery(tabId, sql);
+        if (reference) Object.assign(saved, reference);
+        else {
+          saved.sql = sql;
+          delete saved.sqlTruncated;
+          delete saved.sqlTruncatedChars;
+        }
+      }
+      const written: OpenTabsStatePayload[] = [];
+      if (isTauriRuntime()) {
+        await saveWorkspaceWindow(payload);
+        written.push(payload);
+      }
+      if (!isTauriRuntime() || !isDetachedTabWindow()) {
+        const fallback = isTauriRuntime() && unresolvedIds.size ? await preserveUnresolvedSqlReplicas(payload, await api.loadOpenTabsState(), unresolvedIds) : payload;
+        await api.saveOpenTabsState(fallback);
+        written.push(fallback);
+      }
+      await afterSave?.(written);
+      if (isTauriRuntime()) {
+        await pruneOpenTabSqlRecovery(savedTabs, async () => {
+          const [records, compatibility] = await Promise.all([api.listDetachedTabHandoffs(), api.loadOpenTabsState()]);
+          return [...detachedSqlDraftReferences(records), ...workspaceSqlDrafts(compatibility)];
+        });
+      }
     });
   return saveTabsQueue;
 }
@@ -1196,19 +1225,20 @@ function restoreSavedTabsFromPayload(
   };
 }
 
-function restoreLegacySavedTabs(options: { validConnectionIds?: Iterable<string> } = {}): { tabs: QueryTab[]; activeTabId: string | null; workspace?: undefined } {
+async function restoreLegacySavedTabs(options: { validConnectionIds?: Iterable<string> } = {}): Promise<{ tabs: QueryTab[]; activeTabId: string | null }> {
   const restoreMode = safeLocalStorageGet(UPDATE_RESTORE_KEY) === "1" ? "all" : useSettingsStore().editorSettings.openTabsRestoreMode;
   if (restoreMode === "none") {
-    return { tabs: [], activeTabId: null, workspace: undefined };
+    return { tabs: [], activeTabId: null };
   }
   const legacy = loadLegacySavedTabs();
-  return {
-    ...restoreOpenTabsState(legacy.rawTabs, legacy.rawActiveTabId, {
-      filter: restoreMode === "pinned" ? "pinned" : "all",
-      validConnectionIds: options.validConnectionIds,
-    }),
-    workspace: undefined,
-  };
+  let tabs: unknown;
+  try {
+    tabs = legacy.rawTabs ? JSON.parse(legacy.rawTabs) : [];
+  } catch {
+    return { tabs: [], activeTabId: null };
+  }
+  const payload = await restoreWorkspaceSql({ tabs: Array.isArray(tabs) ? tabs : [], activeTabId: legacy.rawActiveTabId });
+  return restoreOpenTabsPayload(payload, { filter: restoreMode === "pinned" ? "pinned" : "all", validConnectionIds: options.validConnectionIds });
 }
 
 function getI18nT() {
@@ -1405,10 +1435,28 @@ export const useQueryStore = defineStore("query", () => {
 
   const persistedClosedQueryDrafts = computed(() => (settingsStore.editorSettings.openTabsRestoreMode === "none" ? [] : closedTabsHistory.value.filter((entry) => entry.keepQueryDraft)));
 
-  function restoreClosedQueryDrafts(saved: OpenTabsStatePayload, validConnectionIds?: Iterable<string>) {
-    if (!Array.isArray(saved.closedQueryDrafts) || settingsStore.editorSettings.openTabsRestoreMode === "none" || isDetachedTabWindow()) return;
-    const seenIds = new Set(tabs.value.map((tab) => tab.id));
-    closedTabsHistory.value = saved.closedQueryDrafts.slice(-MAX_CLOSED_TABS_HISTORY).flatMap((value) => {
+  const ownershipBlockedDrafts = new Map<string, OwnershipBlockedDraft>();
+
+  function readOwnershipBlockedDrafts(saved: OpenTabsStatePayload, validConnectionIds?: Iterable<string>): OwnershipBlockedDraft[] {
+    if (!isMainRecoveryWorkspace() || !Array.isArray(saved.ownershipBlockedDrafts)) return [];
+    return saved.ownershipBlockedDrafts.flatMap((draft) => {
+      if (!draft || typeof draft !== "object") return [];
+      const [tab] = restoreOpenTabsPayload({ tabs: [draft.tab] }, { queryOnly: !!draft.closed, validConnectionIds }).tabs;
+      if (!tab) return [];
+      const closed = draft.closed && {
+        tab,
+        groupId: typeof draft.closed.groupId === "string" ? draft.closed.groupId : undefined,
+        indexInGroup: Number.isInteger(draft.closed.indexInGroup) ? draft.closed.indexInGroup : undefined,
+        keepQueryDraft: true,
+      };
+      return [{ tab, closed, requiresNativeGrant: false }];
+    });
+  }
+
+  function readClosedQueryDrafts(saved: OpenTabsStatePayload, open: readonly QueryTab[], validConnectionIds?: Iterable<string>): ClosedTabHistoryEntry[] {
+    if (!Array.isArray(saved.closedQueryDrafts) || settingsStore.editorSettings.openTabsRestoreMode === "none" || isDetachedTabWindow()) return [];
+    const seenIds = new Set(open.map((tab) => tab.id));
+    return saved.closedQueryDrafts.slice(-MAX_CLOSED_TABS_HISTORY).flatMap((value) => {
       if (!value || typeof value !== "object") return [];
       const draft = value as { tab?: unknown; groupId?: unknown; indexInGroup?: unknown };
       const [tab] = restoreOpenTabsPayload({ tabs: [draft.tab] }, { queryOnly: true, validConnectionIds }).tabs;
@@ -3018,22 +3066,61 @@ export const useQueryStore = defineStore("query", () => {
     clearResultPayload(tab, { evicted: true });
   }
 
-  async function applyRestoredOpenTabs(restored: { tabs: QueryTab[]; activeTabId: string | null; workspace?: unknown }) {
-    const { blocked, guarded, inFlight, owned } = await restoreTabWindowOwnership(restored.tabs.map((tab) => tab.id));
-    restored.tabs = restored.tabs.filter((tab) => !blocked.includes(tab.id));
-    await Promise.all(restored.tabs.filter((tab) => guarded.includes(tab.id)).map((tab) => guardRestoredTransactionIfOpen(tab, inFlight.includes(tab.id))));
-    const connectionStore = useConnectionStore();
-    for (const tab of restored.tabs) {
-      const connection = connectionStore.getConfig(tab.connectionId);
-      if (tab.mode === "query" && tab.autoCommit === undefined) {
-        tab.autoCommit = defaultAutoCommitForDbTypeWithSetting(connection?.db_type);
-      } else if (tab.mode === "data" && connection) {
-        tab.schema = connectionObjectTreeNodeSchema(connection, tab.database, tab.schema);
-        repairRestoredDataTabTableIdentity(tab, effectiveDatabaseTypeForConnection(connection));
+  function prepareRestoredOpenTab(tab: QueryTab) {
+    const connection = useConnectionStore().getConfig(tab.connectionId);
+    if (tab.mode === "query" && tab.autoCommit === undefined) {
+      tab.autoCommit = defaultAutoCommitForDbTypeWithSetting(connection?.db_type);
+    } else if (tab.mode === "data" && connection) {
+      tab.schema = connectionObjectTreeNodeSchema(connection, tab.database, tab.schema);
+      repairRestoredDataTabTableIdentity(tab, effectiveDatabaseTypeForConnection(connection));
+    }
+    initializeResultAutoSave(tab);
+  }
+
+  async function applyRestoredOpenTabs(restored: { tabs: QueryTab[]; activeTabId: string | null; workspace?: unknown }, closed: ClosedTabHistoryEntry[] = [], previouslyBlocked: OwnershipBlockedDraft[] = []) {
+    const allIds = new Set([...restored.tabs.map((tab) => tab.id), ...closed.map(({ tab }) => tab.id), ...previouslyBlocked.map(({ tab }) => tab.id)]);
+    const { blocked, guarded, inFlight, owned } = await restoreTabWindowOwnership([...allIds]);
+    const detachedIds = new Set(previouslyBlocked.map(({ tab }) => tab.id));
+    // An older workspace snapshot can have a newer document version than an orphan
+    // handoff. Preserve its draft while native ownership keeps it out of the UI.
+    if (isMainRecoveryWorkspace()) {
+      if (guarded.length || blocked.some((id) => !detachedIds.has(id))) {
+        const handoffs = await api.listDetachedTabHandoffs().catch(() => null);
+        const handoffIds = new Set(handoffs?.filter(isDetachedRecoveryRecord).map((handoff) => handoff.tabId));
+        const mayHaveHandoff = (id: string) => handoffs === null || handoffIds.has(id);
+        const shouldKeep = (tab: QueryTab) => blocked.includes(tab.id) && !detachedIds.has(tab.id) && mayHaveHandoff(tab.id);
+        for (const tab of restored.tabs) if (shouldKeep(tab)) ownershipBlockedDrafts.set(tab.id, { tab, requiresNativeGrant: true });
+        for (const entry of closed) if (shouldKeep(entry.tab)) ownershipBlockedDrafts.set(entry.tab.id, { tab: entry.tab, closed: entry, requiresNativeGrant: true });
+        for (const id of guarded) {
+          if (mayHaveHandoff(id)) unboundNativeTransactions.set(id, { inFlight: inFlight.includes(id) });
+        }
+      }
+      for (const candidate of previouslyBlocked) {
+        if (ownershipBlockedDrafts.has(candidate.tab.id)) continue;
+        if (owned.includes(candidate.tab.id)) {
+          if (!restored.tabs.some((tab) => tab.id === candidate.tab.id) && !closed.some(({ tab }) => tab.id === candidate.tab.id)) {
+            if (candidate.closed) closed.push(candidate.closed);
+            else restored.tabs.push(candidate.tab);
+          }
+        } else {
+          ownershipBlockedDrafts.set(candidate.tab.id, { ...candidate, requiresNativeGrant: blocked.includes(candidate.tab.id) });
+        }
       }
     }
-    restored.tabs.forEach(initializeResultAutoSave);
+    const availableHere = (tab: QueryTab) => !blocked.includes(tab.id) && !ownershipBlockedDrafts.has(tab.id);
+    restored.tabs = restored.tabs.filter(availableHere);
+    const availableClosed = closed.filter(({ tab }) => availableHere(tab));
+    const available = [...restored.tabs, ...availableClosed.map(({ tab }) => tab)];
+    await Promise.all(
+      available
+        .filter((tab) => guarded.includes(tab.id) && !unboundNativeTransactions.has(tab.id))
+        .map(async (tab) => {
+          if (await guardRestoredTransactionIfOpen(tab, inFlight.includes(tab.id))) restoredTransactionIndicators.add(tab);
+        }),
+    );
+    restored.tabs.forEach(prepareRestoredOpenTab);
     tabs.value = restored.tabs;
+    closedTabsHistory.value = availableClosed;
     for (const tab of tabs.value) {
       if (owned.includes(tab.id)) windowTransferTabs.add(tab);
     }
@@ -3081,6 +3168,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function importTransferredTab(savedTab: SavedOpenTab, liveTab?: QueryTab): string | null {
     if (tabs.value.some((tab) => tab.id === savedTab.id)) return null;
+    if (savedTab.sqlTruncated || (liveTab && !matchesTransferredDraft(liveTab, savedTab))) return null;
     const restored = restoreOpenTabsPayload({ tabs: [savedTab], activeTabId: savedTab.id });
     const tab = restored.tabs[0];
     if (!tab) return null;
@@ -3109,10 +3197,11 @@ export const useQueryStore = defineStore("query", () => {
     return tab.id;
   }
 
-  function detachTabForTransfer(id: string): SavedOpenTab | null {
+  function detachTabForTransfer(id: string, expected?: { tab: SavedOpenTab; liveTab?: QueryTab }): SavedOpenTab | null {
     const index = tabs.value.findIndex((tab) => tab.id === id);
     if (index < 0) return null;
     const tab = tabs.value[index];
+    if (expected && !matchesTransferredDraft(tab, expected.tab, expected.liveTab)) return null;
     const savedTab = serializeOpenTabs([tab])[0] ?? null;
     tabs.value.splice(index, 1);
     removeTabsFromGroups(new Set([id]));
@@ -3123,10 +3212,29 @@ export const useQueryStore = defineStore("query", () => {
     return savedTab;
   }
 
+  function detachTabPreservingNewerDraft(id: string, expected: { tab: SavedOpenTab; liveTab?: QueryTab }): SavedOpenTab | null {
+    const source = tabs.value.find((tab) => tab.id === id);
+    if (source?.mode === "query" && !matchesTransferredDraft(source, expected.tab, expected.liveTab)) {
+      // The other window owns the original id. Give any newer editor draft its own tab/client id.
+      const draftId = createTab(source.connectionId, source.database, source.title, "query", source.schema, source.sql, source.catalog, { forceNew: true });
+      const draft = tabs.value.find((tab) => tab.id === draftId)!;
+      draft.originalSql = "";
+      draft.editorSelection = source.editorSelection ? { ...source.editorSelection } : undefined;
+      draft.editorViewport = source.editorViewport ? { ...source.editorViewport } : undefined;
+      draft.editorBookmarks = source.editorBookmarks ? [...source.editorBookmarks] : undefined;
+    }
+    return detachTabForTransfer(id);
+  }
+
   function importTransferredTabs(entries: readonly { tab: SavedOpenTab; liveTab?: QueryTab }[], activeId?: string): boolean {
-    // Validate the entire group before registering any of its tabs.
-    if (!entries.length || entries.some(({ tab }) => !tabs.value.some((current) => current.id === tab.id) && !restoreOpenTabsPayload({ tabs: [tab], activeTabId: tab.id }).tabs.length)) return false;
-    if (entries.some(({ liveTab }) => liveTab && tabTransactionHandoffBlocked(liveTab))) return false;
+    const expectedIds = new Set(entries.map(({ tab }) => tab.id));
+    if (!entries.length || expectedIds.size !== entries.length) return false;
+    // A duplicate delivery may be retried, but matching ids alone do not prove the target has this draft.
+    for (const { tab, liveTab } of entries) {
+      if (tab.sqlTruncated || (liveTab && (tabTransactionHandoffBlocked(liveTab) || !matchesTransferredDraft(liveTab, tab)))) return false;
+      const current = tabs.value.find((candidate) => candidate.id === tab.id);
+      if (current ? !matchesTransferredDraft(current, tab, liveTab) : !restoreOpenTabsPayload({ tabs: [tab], activeTabId: tab.id }).tabs.length) return false;
+    }
     for (const entry of entries) {
       importTransferredTab(entry.tab, entry.liveTab);
     }
@@ -3134,11 +3242,19 @@ export const useQueryStore = defineStore("query", () => {
     return entries.every((entry) => tabs.value.some((tab) => tab.id === entry.tab.id));
   }
 
-  const receivingWindowTabIds = new Set<string>();
+  const receivingWindowTabIds = reactive(new Set<string>());
 
-  async function receiveTabWindowTransfer(tabIds: readonly string[], importTabs: () => boolean | Promise<boolean>, persist: () => Promise<void> = flushPendingPersist, claimOwnership: () => Promise<boolean>): Promise<boolean> {
-    if (workspaceCloseInProgress || !tabIds.length || tabIds.some((id) => receivingWindowTabIds.has(id) || tabs.value.some((tab) => tab.id === id))) return false;
+  async function receiveTabWindowTransfer(tabIds: readonly string[], importTabs: () => boolean | Promise<boolean>, persist: () => Promise<void> = flushPendingPersist, claimOwnership: () => Promise<boolean>, versions?: readonly { tab: SavedOpenTab; liveTab?: QueryTab }[]): Promise<boolean> {
+    if (workspaceCloseInProgress || !tabIds.length || tabIds.some((id) => receivingWindowTabIds.has(id) || hasRecoveryTransactionForTab(id))) return false;
     const incomingIds = new Set(tabIds);
+    if (incomingIds.size !== tabIds.length) return false;
+    const expected = new Map(versions?.map((entry) => [entry.tab.id, entry]));
+    const existing = tabs.value.filter((tab) => incomingIds.has(tab.id));
+    if (existing.length && versions?.some(({ liveTab }) => liveTab?.txnSessionId || liveTab?.autoCommitOpenTransaction)) return false;
+    for (const tab of existing) {
+      const version = expected.get(tab.id);
+      if (!version || tab.txnSessionId || tab.autoCommitOpenTransaction || tabTransactionHandoffBlocked(tab) || !matchesTransferredDraft(tab, version.tab, version.liveTab)) return false;
+    }
     const previousActiveTabId = activeTabId.value;
     for (const id of incomingIds) receivingWindowTabIds.add(id);
     let stagedTabs: QueryTab[] = [];
@@ -3149,13 +3265,31 @@ export const useQueryStore = defineStore("query", () => {
         if (!(await importTabs())) return false;
       } finally {
         stagedTabs = tabs.value.filter((tab) => incomingIds.has(tab.id));
+        for (const tab of serializeOpenTabs(stagedTabs)) {
+          if (!expected.has(tab.id)) expected.set(tab.id, { tab });
+        }
       }
       if (stagedTabs.length !== incomingIds.size) return false;
+      for (const [id, version] of expected) {
+        const candidate = ownershipBlockedDrafts.get(id);
+        if (candidate && !matchesTransferredDraft(candidate.tab, version.tab, version.liveTab)) return false;
+      }
       await persist();
-      if (!stagedTabs.every((tab) => tabs.value.includes(tab))) return false;
+      if (
+        !stagedTabs.every((tab) => {
+          const version = expected.get(tab.id);
+          return tabs.value.includes(tab) && !!version && (version.tab.sqlTruncated || matchesTransferredDraft(tab, version.tab, version.liveTab));
+        })
+      )
+        return false;
       try {
         committed = await claimOwnership();
-        if (committed) stagedTabs.forEach((tab) => windowTransferTabs.add(tab));
+        if (committed) {
+          for (const tab of stagedTabs) {
+            ownershipBlockedDrafts.delete(tab.id);
+            windowTransferTabs.add(tab);
+          }
+        }
         return committed;
       } catch (error) {
         // The native claim may have taken effect even if its reply was lost.
@@ -3168,7 +3302,9 @@ export const useQueryStore = defineStore("query", () => {
           const restoreActiveTab = stagedTabs.some((tab) => tab.id === activeTabId.value && tabs.value.includes(tab));
           let removed = false;
           for (const tab of stagedTabs) {
-            if (tabs.value.includes(tab)) removed = removeTabAfterDetachedReady(tab.id) || removed;
+            if (!tabs.value.includes(tab) || existing.includes(tab)) continue;
+            const version = expected.get(tab.id);
+            removed = (version && !version.tab.sqlTruncated ? !!detachTabPreservingNewerDraft(tab.id, version) : removeTabAfterDetachedReady(tab.id)) || removed;
           }
           if (restoreActiveTab && previousActiveTabId && tabs.value.some((tab) => tab.id === previousActiveTabId)) activateTab(previousActiveTabId);
           if (removed) await flushPendingPersist().catch((error) => console.warn("[DBX][workspace:receive-restore-error]", error));
@@ -3178,23 +3314,85 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  async function recoverDetachedTabsToMain(options: { validConnectionIds?: Iterable<string> } = {}) {
-    if (!isTauriRuntime() || useSettingsStore().editorSettings.openTabsRestoreMode === "none") return;
+  function isMainRecoveryWorkspace() {
+    return isTauriRuntime() && resolveWindowContext().kind === "main" && !isDetachedTabWindow();
+  }
+
+  function isDetachedRecoveryRecord(handoff: DetachedTabHandoff): boolean {
+    return handoff?.schemaVersion === 1 && isSavedOpenTab(handoff.tab) && handoff.tabId === handoff.tab.id;
+  }
+
+  async function recoverDetachedTabsToMain(options: { validConnectionIds?: Iterable<string> } = {}, lostTabIds?: ReadonlySet<string>) {
+    if (!isMainRecoveryWorkspace() || (!lostTabIds && settingsStore.editorSettings.openTabsRestoreMode === "none")) return;
     const validConnectionIds = options.validConnectionIds ? new Set(options.validConnectionIds) : undefined;
-    const handoffs = await api.listDetachedTabHandoffs().catch(() => []);
+    const handoffs = (await api.listDetachedTabHandoffs().catch(() => [])).filter((handoff) => isDetachedRecoveryRecord(handoff) && (!lostTabIds || lostTabIds.has(handoff.tabId)));
+    if (!handoffs.length) return;
+    let liveLabels: Set<string>;
+    let otherWorkspaceTabs: Set<string>;
+    try {
+      const { getAllWindows } = await import("@tauri-apps/api/window");
+      const [liveWindows, snapshots] = await Promise.all([getAllWindows(), listWorkspaceWindows()]);
+      liveLabels = new Set(liveWindows.map((window) => window.label));
+      otherWorkspaceTabs = new Set(snapshots.filter((window) => window.windowLabel !== "main").flatMap((window) => workspaceSqlDrafts(window.payload).map((tab) => tab.id)));
+    } catch {
+      return;
+    }
     for (const handoff of handoffs) {
-      if (!handoff || handoff.schemaVersion !== 1 || !handoff.tabId || !handoff.tab || typeof handoff.tab.id !== "string" || handoff.tab.id !== handoff.tabId) continue;
+      if (receivingWindowTabIds.has(handoff.tabId) || liveLabels.has(detachedWindowLabel(handoff.tabId)) || (handoff.sourceWindowLabel !== "main" && liveLabels.has(handoff.sourceWindowLabel)) || otherWorkspaceTabs.has(handoff.tabId)) continue;
       // 与恢复持久化页签同理：带 detachedConnectionName 的非 SQL 页签是按删除策略特意保留的，
       // 等新建同名连接后重绑，不能因为连接暂时不存在就丢弃。
       if (validConnectionIds && handoff.tab.mode !== "query" && !handoff.tab.detachedConnectionName && !validConnectionIds.has(handoff.tab.connectionId)) continue;
       try {
-        await adoptDetachedTab(handoff, { recovering: true });
-        await api.deleteDetachedTabHandoff(handoff.tabId);
+        const { saved, tab } = await restoreDetachedTabHandoff(handoff, { recovering: true, orphan: true });
+        await saveWorkspaceTabs(async (written) => {
+          if (tab.txnStatus === "unknown" || hasRecoveryTransactionForTab(handoff.tabId)) return;
+          for (const payload of written) {
+            const persisted = workspaceSqlDrafts(payload).find((draft) => draft.id === handoff.tabId);
+            const restored = persisted && restoreOpenTabsPayload({ tabs: [await restoreOpenTabSql(persisted)] }).tabs[0];
+            if (!restored || !matchesTransferredDraft(restored, saved)) return;
+          }
+          if (written.length === 2) await api.deleteDetachedTabHandoff(handoff.tabId, detachedTabHandoffVersion(handoff), true);
+        });
       } catch (error) {
         console.warn("[DBX][detached-tab:restore:error]", error);
       }
     }
   }
+
+  async function receiveDetachedTabHandoff(handoff: DetachedTabHandoff, claimOwnership?: () => Promise<boolean>): Promise<boolean> {
+    const context = resolveWindowContext();
+    if (context.kind !== "detached-tab" || context.tabId !== handoff.tabId) return false;
+    const accepted = await receiveTabWindowTransfer(
+      [handoff.tabId],
+      async () => {
+        await adoptDetachedTab(handoff, { recovering: !claimOwnership });
+        return !claimOwnership || !tabs.value.find((tab) => tab.id === handoff.tabId)?.sqlTruncated;
+      },
+      hydrateSavedSqlTabs,
+      claimOwnership ?? (async () => true),
+    );
+    if (accepted) isOpenTabsLoaded.value = true;
+    return accepted;
+  }
+
+  const pendingLostDetachedTabs = new Set<string>();
+  let lostDetachedRecoveryQueue = Promise.resolve();
+
+  async function recoverPendingLostDetachedTabs(): Promise<void> {
+    if (!isOpenTabsLoaded.value || pendingLostDetachedTabs.size === 0) return;
+    const tabIds = new Set(pendingLostDetachedTabs);
+    pendingLostDetachedTabs.clear();
+    lostDetachedRecoveryQueue = lostDetachedRecoveryQueue.catch(() => undefined).then(() => recoverDetachedTabsToMain({}, tabIds));
+    await lostDetachedRecoveryQueue;
+  }
+
+  async function recoverLostDetachedTab(tabId: string): Promise<void> {
+    if (!isMainRecoveryWorkspace()) return;
+    pendingLostDetachedTabs.add(tabId);
+    await recoverPendingLostDetachedTabs();
+  }
+
+  watch(isOpenTabsLoaded, () => void recoverPendingLostDetachedTabs().catch((error) => console.warn("[DBX][detached-tab:queued-restore:error]", error)));
 
   function scheduleResultCacheMaintenance() {
     const maintain = () => {
@@ -3213,24 +3411,21 @@ export const useQueryStore = defineStore("query", () => {
     else setTimeout(maintain, 0);
   }
 
-  // A tab whose saved SQL exceeded MAX_PERSISTED_TAB_SQL_CHARS only carries a
-  // preview after restore. Tell the user once per launch where the full body is
-  // so the truncation is never silent.
+  // Warn when no matching full draft could be restored.
   function notifyTruncatedRestoredTabs(restoredTabs: QueryTab[]) {
     const truncated = restoredTabs.filter((tab) => tab.sqlTruncated);
     if (truncated.length === 0) return;
-    const paths = [...new Set(truncated.map((tab) => tab.sqlRecoveryPath).filter((path): path is string => !!path))];
-    const detail = paths.length > 0 ? paths.join("\n") : t("tabs.sqlTruncatedNoPath");
+    const detail = truncated.map((tab) => tab.title).join("\n");
     try {
       useToast().toast(t("tabs.sqlTruncatedOnRestore", { count: truncated.length, detail }), 15000);
     } catch (error) {
-      console.warn("[DBX][open-tabs:restore:truncated]", truncated.length, paths, error);
+      console.warn("[DBX][open-tabs:restore:truncated]", truncated.length, error);
     }
   }
 
-  async function saveWorkspaceTabs(): Promise<void> {
+  async function saveWorkspaceTabs(afterSave?: (payloads: readonly OpenTabsStatePayload[]) => Promise<void>): Promise<void> {
     tabs.value.forEach(queueSqlDocumentBookmarks);
-    await persistWorkspaceAndBookmarks(() => saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value));
+    await persistWorkspaceAndBookmarks(() => saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value, [...ownershipBlockedDrafts.values()], afterSave));
   }
 
   async function persistWorkspaceAndBookmarks(saveWorkspace: () => Promise<void>): Promise<void> {
@@ -3254,11 +3449,19 @@ export const useQueryStore = defineStore("query", () => {
     const saved = ownSaved ?? (isDetachedTabWindow() ? null : await api.loadOpenTabsState().catch(() => null));
     if (saved?.tabs && Array.isArray(saved.tabs)) {
       const restoreWorkspace = !!ownSaved && isDetachedTabWindow();
-      const restored = restoreSavedTabsFromPayload(saved, { ...options, restoreWorkspace });
+      let recovered = saved;
+      if (isTauriRuntime() && workspaceSqlDrafts(saved).some((tab) => tab.sqlTruncated)) {
+        const [sibling, handoffs] = await Promise.all([ownSaved && !isDetachedTabWindow() ? api.loadOpenTabsState().catch(() => null) : null, api.listDetachedTabHandoffs().catch(() => [])]);
+        recovered = await restoreWorkspaceSql(
+          saved,
+          sibling,
+          handoffs.flatMap((handoff) => (handoff?.schemaVersion === 1 && handoff.tabId === handoff.tab?.id ? [handoff.tab] : [])),
+        );
+      }
+      const restored = restoreSavedTabsFromPayload(recovered, { ...options, restoreWorkspace });
       await reconcileDocumentBookmarks(restored.tabs);
-      await applyRestoredOpenTabs(restored);
-      restoreClosedQueryDrafts(saved, options.validConnectionIds);
-      notifyTruncatedRestoredTabs(restored.tabs);
+      await applyRestoredOpenTabs(restored, readClosedQueryDrafts(recovered, restored.tabs, options.validConnectionIds), readOwnershipBlockedDrafts(recovered, options.validConnectionIds));
+      notifyTruncatedRestoredTabs([...restored.tabs, ...closedTabsHistory.value.map((draft) => draft.tab)]);
       if (!restoreWorkspace && safeLocalStorageGet(UPDATE_RESTORE_KEY) !== "1" && useSettingsStore().editorSettings.openTabsRestoreMode === "none") {
         // Restore is explicitly disabled, so stale saved payloads should not
         // reappear if the user later changes the setting.
@@ -3275,7 +3478,7 @@ export const useQueryStore = defineStore("query", () => {
 
     const legacy = loadLegacySavedTabs();
     if (legacy.rawTabs || legacy.rawActiveTabId) {
-      const restored = restoreLegacySavedTabs(options);
+      const restored = await restoreLegacySavedTabs(options);
       await reconcileDocumentBookmarks(restored.tabs);
       await applyRestoredOpenTabs(restored);
       notifyTruncatedRestoredTabs(restored.tabs);
@@ -3313,7 +3516,9 @@ export const useQueryStore = defineStore("query", () => {
       schema: t.schema,
       sql: t.sql,
       editorViewport: t.editorViewport,
+      editorViewportUpdatedAt: t.editorViewportUpdatedAt,
       editorSelection: t.editorSelection,
+      editorSelectionUpdatedAt: t.editorSelectionUpdatedAt,
       editorBookmarks: t.editorBookmarks,
       editorBookmarksUpdatedAt: t.editorBookmarksUpdatedAt,
       editorFolds: t.savedSqlId ? t.editorFolds : undefined,
@@ -3479,9 +3684,11 @@ export const useQueryStore = defineStore("query", () => {
       if (reservation && tabsTransferringToAnotherWindow.get(tab) !== reservation) throw new Error(t("backendErrors.transaction.busy"));
       if (tabTransactionHandoffBlocked(tab, reservation)) throw new Error(tab.txnNotice ?? t("backendErrors.transaction.busy"));
       if (tab.isExecuting || tab.isCancelling || tab.isExplaining) throw new Error("Wait for the current operation to finish before detaching this tab");
+      if (!canTransferTabDraft(tab)) throw new Error("Resolve the tab's pending edits before moving it to another window");
     };
     ensureTransferReady();
 
+    if (reservation && isDetachedWindow()) await detachedDraftWrites.catch(() => undefined);
     await flushDefaultQuery(tab);
 
     const resultCacheKey = tabResultCacheKey(tab.id);
@@ -3492,38 +3699,55 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultCacheKey = resultCacheKey;
       tab.resultCacheState = "disk";
     }
+    const sourceWindowLabel = isTauriRuntime() ? await currentTabWindowLabel() : resolveWindowContext().windowLabel;
     ensureTransferReady();
+    return buildDetachedTabHandoff(tab, sourceWindowLabel, runtime, snapshot ? resultCacheKey : undefined);
+  }
+
+  function buildDetachedTabHandoff(tab: QueryTab, sourceWindowLabel: string, runtime: DetachedTabRuntimeState, resultCacheKey?: string): DetachedTabHandoff {
     const savedTab = serializeOpenTabs([tab])[0];
     if (!savedTab) throw new Error("Unable to serialize tab");
 
-    detachedHandoffRevision += 1;
+    const revision = ++detachedHandoffRevision;
     return {
       schemaVersion: 1,
-      tabId,
-      sourceWindowLabel: resolveWindowContext().windowLabel,
-      revision: detachedHandoffRevision,
+      tabId: tab.id,
+      sourceWindowLabel,
+      revision,
       tab: savedTab,
       runtime: {
-        editorViewport: tab.editorViewport,
-        editorSelection: tab.editorSelection,
         ...runtime,
+        activeOutputView: runtime.activeOutputView ?? savedTab.uiState?.activeOutputView,
+        editorViewport: savedTab.editorViewport,
+        editorSelection: savedTab.editorSelection,
         txnSessionId: tab.txnSessionId,
         txnAutoRolledBack: tab.txnAutoRolledBack,
         txnPossiblyDirty: tab.txnPossiblyDirty,
         autoCommitOpenTransaction: tab.autoCommitOpenTransaction,
       },
-      ...(snapshot ? { resultCacheKey } : {}),
+      ...(resultCacheKey ? { resultCacheKey } : {}),
       updatedAt: Date.now(),
     };
   }
 
+  let detachedDraftWrites = Promise.resolve();
+
   async function flushDetachedTabPersistence(tabId?: string, runtime: DetachedTabRuntimeState = {}): Promise<void> {
-    if (!isDetachedWindow() || !tabId) return;
-    tabs.value.forEach(queueSqlDocumentBookmarks);
-    await persistWorkspaceAndBookmarks(async () => {
-      const handoff = await prepareDetachedTab(tabId, runtime);
-      await api.saveDetachedTabHandoff(tabId, handoff);
-    });
+    const context = resolveWindowContext();
+    if (context.kind !== "detached-tab" || !isOpenTabsLoaded.value || !tabId) return;
+    const tab = tabs.value.find((candidate) => candidate.id === tabId);
+    if (!tab) return;
+    queueSqlDocumentBookmarks(tab);
+    // A local draft save must not be blocked by an unsettled database transaction.
+    const write = detachedDraftWrites
+      .catch(() => undefined)
+      .then(async () => {
+        if (storePersistGeneration !== persistGeneration || workspaceCloseInProgress || !tabs.value.includes(tab) || isTabWindowTransferPending(tabId)) return;
+        const handoff = buildDetachedTabHandoff(tab, context.windowLabel, runtime, tab.resultCacheKey);
+        await api.saveDetachedTabHandoff(tabId, handoff);
+      });
+    detachedDraftWrites = write;
+    await persistWorkspaceAndBookmarks(() => write);
   }
 
   /**
@@ -3554,11 +3778,146 @@ export const useQueryStore = defineStore("query", () => {
     return true;
   }
 
+  function findDetachedRecoveryTab(id: string, includeClosed: boolean): QueryTab | undefined {
+    const active = tabs.value.find((tab) => tab.id === id);
+    if (active || !includeClosed) return active;
+    return [...closedTabsHistory.value].reverse().find((entry) => entry.tab.id === id)?.tab ?? ownershipBlockedDrafts.get(id)?.tab;
+  }
+
+  function matchesDetachedDocument(tab: QueryTab, saved: SavedOpenTab): boolean {
+    if (tab.id !== saved.id || (tab.mode ?? "query") !== (saved.mode ?? "query")) return false;
+    // A tab can change execution targets without replacing the document. Legacy
+    // records without a creation timestamp need the existing connection as evidence.
+    return saved.createdAt !== undefined && tab.createdAt !== undefined ? tab.createdAt === saved.createdAt : tab.connectionId === saved.connectionId;
+  }
+
+  function reconcileDetachedEditorPosition(current: QueryTab, orphan: QueryTab, handoffUpdatedAt: number) {
+    const handoffTime = Number.isSafeInteger(handoffUpdatedAt) && handoffUpdatedAt >= 0 ? handoffUpdatedAt : undefined;
+    const selectionTime = orphan.editorSelectionUpdatedAt ?? handoffTime;
+    if (orphan.editorSelection && (!current.editorSelection || (selectionTime !== undefined && selectionTime > (current.editorSelectionUpdatedAt ?? -1)))) {
+      current.editorSelection = orphan.editorSelection;
+      current.editorSelectionUpdatedAt = selectionTime;
+    }
+    const viewportTime = orphan.editorViewportUpdatedAt ?? handoffTime;
+    if (orphan.editorViewport && (!current.editorViewport || (viewportTime !== undefined && viewportTime > (current.editorViewportUpdatedAt ?? -1)))) {
+      current.editorViewport = orphan.editorViewport;
+      current.editorViewportUpdatedAt = viewportTime;
+    }
+  }
+
+  interface OrphanTransactionGuard {
+    tabId: string;
+    connectionId: string;
+    database: string;
+    catalog?: string;
+    schema?: string;
+    sessionId: string;
+    inFlight: boolean;
+    legacyHandoff?: DetachedTabHandoff;
+  }
+
+  // Closed draft history may be pruned or the editor may have another target.
+  // The physical transaction remains unresolved until there is separate proof.
+  const orphanTransactionGuards = reactive(new Map<string, OrphanTransactionGuard>());
+  // The native arbiter identifies the owner by tab ID. Until recovery identifies
+  // a physical target, the editor cannot use that ID and release must wait.
+  const unboundNativeTransactions = reactive(new Map<string, { inFlight: boolean; possibleConnections?: string[] }>());
+  const restoredTransactionIndicators = new WeakSet<QueryTab>();
+
+  function hasRecoveryTransactionForTab(tabId: string): boolean {
+    return unboundNativeTransactions.has(tabId) || (orphanTransactionGuards.size > 0 && [...orphanTransactionGuards.values()].some((guard) => guard.tabId === tabId));
+  }
+
+  function hasUnboundTransactionForConnection(connectionId: string): boolean {
+    return [...unboundNativeTransactions.values()].some((guard) => !guard.possibleConnections || guard.possibleConnections.includes(connectionId));
+  }
+
+  function orphanTransactionMatchesConnection(guard: OrphanTransactionGuard, connectionId: string, database?: string): boolean {
+    return guard.connectionId === connectionId && (database === undefined || guard.database === database);
+  }
+
+  function matchesOrphanTransactionTarget(tab: QueryTab, target: Pick<OrphanTransactionGuard, "connectionId" | "database" | "catalog" | "schema">): boolean {
+    return tab.connectionId === target.connectionId && tab.database === target.database && (tab.catalog ?? "") === (target.catalog ?? "") && (tab.schema ?? "") === (target.schema ?? "");
+  }
+
+  function applyOrphanTransactionGuard(tab: QueryTab, confirmedEnded = false) {
+    const guarded = [...orphanTransactionGuards.values()].some((guard) => guard.tabId === tab.id && matchesOrphanTransactionTarget(tab, guard) && (!tab.txnSessionId || tab.txnSessionId === guard.sessionId));
+    const draft = toRaw(tab);
+    if (guarded && tab.txnStatus !== "unknown") {
+      restoredTransactionIndicators.add(draft);
+      tab.txnStatus = "unknown";
+      tab.txnNotice = t("toolbar.sqlserverTxnStatus.unknown");
+    } else if (!guarded && confirmedEnded && restoredTransactionIndicators.delete(draft) && tab.txnStatus === "unknown") {
+      tab.txnStatus = undefined;
+      tab.txnNotice = undefined;
+    }
+  }
+
+  async function refreshOrphanTransactionGuards(matches: (guard: OrphanTransactionGuard) => boolean = () => true): Promise<void> {
+    const candidates = [...orphanTransactionGuards].filter(([, guard]) => !guard.inFlight && matches(guard));
+    if (!candidates.length) return;
+    const connections = [...new Set(candidates.map(([, guard]) => guard.connectionId))];
+    const liveness = new Map(await Promise.all(connections.map(async (connectionId) => [connectionId, await api.connectionIsOpen(connectionId).catch(() => true)] as const)));
+    for (const [key, guard] of candidates) {
+      if (liveness.get(guard.connectionId) !== false || orphanTransactionGuards.get(key) !== guard) continue;
+      if (guard.legacyHandoff && !(await api.clearDetachedHandoffTransaction(toRaw(guard.legacyHandoff)).catch(() => false))) continue;
+      if (orphanTransactionGuards.get(key) !== guard) continue;
+      orphanTransactionGuards.delete(key);
+      const tab = findDetachedRecoveryTab(guard.tabId, true);
+      if (tab && matchesOrphanTransactionTarget(tab, guard)) applyOrphanTransactionGuard(tab, true);
+    }
+  }
+
+  async function refreshUnboundNativeTransactions(): Promise<void> {
+    const pending = [...unboundNativeTransactions];
+    if (!pending.length) return;
+    const ownership = await restoreTabWindowOwnership(pending.map(([id]) => id)).catch(() => null);
+    for (const [id, previous] of pending) {
+      if (unboundNativeTransactions.get(id) !== previous) continue;
+      const owned = ownership?.owned.includes(id);
+      if (owned && !ownership?.guarded.includes(id)) {
+        unboundNativeTransactions.delete(id);
+        continue;
+      }
+      const inFlight = owned ? !!ownership?.inFlight.includes(id) : previous.inFlight;
+      if (inFlight || !previous.possibleConnections?.length) continue;
+      const stillOpen = await Promise.all(previous.possibleConnections.map((connectionId) => api.connectionIsOpen(connectionId).catch(() => true)));
+      if (!stillOpen.some(Boolean) && unboundNativeTransactions.get(id) === previous) unboundNativeTransactions.delete(id);
+    }
+  }
+
+  function restoreOwnershipBlockedDraft(id: string): QueryTab | undefined {
+    const candidate = ownershipBlockedDrafts.get(id);
+    if (!candidate) return undefined;
+    if (candidate.closed) {
+      closedTabsHistory.value.push(candidate.closed);
+      if (closedTabsHistory.value.length > MAX_CLOSED_TABS_HISTORY) closedTabsHistory.value.shift();
+      ownershipBlockedDrafts.delete(id);
+      return closedTabsHistory.value[closedTabsHistory.value.length - 1].tab;
+    }
+    prepareRestoredOpenTab(candidate.tab);
+    tabs.value.push(candidate.tab);
+    ensureTabInWorkspace(id);
+    activeTabId.value = id;
+    ownershipBlockedDrafts.delete(id);
+    return tabs.value.find((tab) => tab.id === id);
+  }
+
   async function adoptDetachedTab(handoff: DetachedTabHandoff, options: { recovering?: boolean } = {}): Promise<string> {
+    return (await restoreDetachedTabHandoff(handoff, options)).tab.id;
+  }
+
+  async function restoreDetachedTabHandoff(handoff: DetachedTabHandoff, options: { recovering?: boolean; orphan?: boolean }): Promise<{ tab: QueryTab; saved: SavedOpenTab }> {
     if (!handoff || handoff.schemaVersion !== 1 || !handoff.tab || typeof handoff.tab.id !== "string" || handoff.tab.id !== handoff.tabId) throw new Error("Unsupported detached tab state");
-    const restored = restoreOpenTabsPayload({ tabs: [handoff.tab], activeTabId: handoff.tabId });
+    const { editorViewport, editorSelection, ...runtime } = normalizeDetachedTabRuntime(handoff.runtime ?? {});
+    const saved = await restoreOpenTabSql(handoff.tab);
+    const canReconcile = (tab: QueryTab) => (options.orphan ? matchesDetachedDocument(tab, saved) : matchesTransferredDraft(tab, saved));
+    const existingBeforeRestore = findDetachedRecoveryTab(handoff.tabId, !!options.orphan);
+    if (existingBeforeRestore && !canReconcile(existingBeforeRestore)) throw new Error("A different tab or session already uses this SQL draft id");
+    const restored = restoreOpenTabsPayload({ tabs: [{ ...saved, editorViewport: editorViewport ?? saved.editorViewport, editorSelection: editorSelection ?? saved.editorSelection }], activeTabId: handoff.tabId });
     const restoredTab = restored.tabs[0];
     if (!restoredTab) throw new Error("Unable to restore detached tab");
+    if (restoredTab.sqlTruncated) notifyTruncatedRestoredTabs([restoredTab]);
     await reconcileDocumentBookmarks([restoredTab]);
     // serializeOpenTabs() blanks `sql` for a clean saved-SQL-library tab to avoid
     // duplicating on-disk state across app restarts, relying on hydrateSavedSqlTabs()
@@ -3567,33 +3926,57 @@ export const useQueryStore = defineStore("query", () => {
     // A freshly created detached window never runs the main-window bootstrap that
     // populates savedSqlStore's local file index, so useSavedSqlStore().ensureFileContent()
     // can't find the file locally either — go straight to the backend instead.
-    if (restoredTab.savedSqlId && restoredTab.mode === "query" && !restoredTab.sql && restoredTab.originalSql === undefined) {
-      const file = await api.loadSavedSqlFile(restoredTab.savedSqlId).catch(() => undefined);
-      if (file) {
-        const folds = restoreSavedSqlEditorFoldSnapshot(restoredTab.editorFolds, file.sql);
-        restoredTab.title = restoredTab.customTitle ? restoredTab.title : file.name;
-        setTabSql(restoredTab, file.sql);
-        restoredTab.originalSql = file.sql;
-        restoredTab.editorFolds = folds;
-      }
+    const savedSqlIdToLoad = restoredTab.mode === "query" && !restoredTab.sql && restoredTab.originalSql === undefined ? restoredTab.savedSqlId : undefined;
+    const savedSqlFile = savedSqlIdToLoad ? await api.loadSavedSqlFile(savedSqlIdToLoad).catch(() => undefined) : undefined;
+    if (savedSqlFile) {
+      const folds = restoreSavedSqlEditorFoldSnapshot(restoredTab.editorFolds, savedSqlFile.sql);
+      restoredTab.title = restoredTab.customTitle ? restoredTab.title : savedSqlFile.name;
+      setTabSql(restoredTab, savedSqlFile.sql);
+      restoredTab.originalSql = savedSqlFile.sql;
+      restoredTab.editorFolds = folds;
     }
-    const runtime = normalizeDetachedTabRuntime(handoff.runtime);
-    let hasTransferredTransaction = false;
+    let ownsNativeTab = false;
+    let transactionConfirmedEnded = false;
+    const sessionId = runtime.txnSessionId ?? tabClientSessionId(restoredTab);
+    const legacyHandoff = options.orphan && (runtime.txnSessionId || runtime.autoCommitOpenTransaction) ? handoff : undefined;
+    let originalInFlight = false;
     if (options.recovering) {
       const { blocked, guarded, inFlight, owned } = await restoreTabWindowOwnership([handoff.tabId], detachedWindowLabel(handoff.tabId));
-      if (blocked.length > 0) throw new Error(t("backendErrors.transaction.busy"));
-      hasTransferredTransaction = owned.length > 0;
+      ownsNativeTab = owned.includes(handoff.tabId);
+      const requiresNativeGrant = ownershipBlockedDrafts.get(handoff.tabId)?.requiresNativeGrant === true;
+      if (blocked.length > 0 || (requiresNativeGrant && !ownsNativeTab)) throw new Error(t("backendErrors.transaction.busy"));
+      // The grant identifies the tab. A different workspace target leaves the native transaction unbound.
+      const nativeEvidenceBelongsToHandoff = !existingBeforeRestore || matchesOrphanTransactionTarget(existingBeforeRestore, saved);
+      const nativeGuarded = guarded.includes(handoff.tabId);
+      const nativeInFlight = inFlight.includes(handoff.tabId);
+      if (options.orphan && ownsNativeTab) {
+        if (!nativeGuarded || nativeEvidenceBelongsToHandoff) {
+          unboundNativeTransactions.delete(handoff.tabId);
+        } else {
+          const currentConnection = existingBeforeRestore?.connectionId ?? saved.connectionId;
+          unboundNativeTransactions.set(handoff.tabId, { inFlight: nativeInFlight, possibleConnections: [...new Set([saved.connectionId, currentConnection])] });
+        }
+      }
+      originalInFlight = nativeEvidenceBelongsToHandoff && nativeInFlight;
       // Losing a renderer can leave the original backend and transaction alive.
       // A disk snapshot cannot prove whether that renderer's last action settled it.
-      const mayHaveLiveTransaction = guarded.length > 0 || runtime.txnSessionId || runtime.autoCommitOpenTransaction;
-      const confirmedEnded = hasTransferredTransaction && guarded.length === 0;
-      if (confirmedEnded || (mayHaveLiveTransaction && !(await guardRestoredTransactionIfOpen(restoredTab, inFlight.includes(handoff.tabId))))) {
+      const mayHaveLiveTransaction = (nativeEvidenceBelongsToHandoff && nativeGuarded) || runtime.txnSessionId || runtime.autoCommitOpenTransaction;
+      const confirmedEnded = nativeEvidenceBelongsToHandoff && ownsNativeTab && !nativeGuarded;
+      transactionConfirmedEnded = confirmedEnded || (!!mayHaveLiveTransaction && !(await guardRestoredTransactionIfOpen(restoredTab, originalInFlight)));
+      if (transactionConfirmedEnded && legacyHandoff && !(await api.clearDetachedHandoffTransaction(legacyHandoff).catch(() => false))) {
+        transactionConfirmedEnded = false;
+        restoredTab.txnStatus = "unknown";
+        restoredTab.txnNotice = t("toolbar.sqlserverTxnStatus.unknown");
+      }
+      // The orphan guard retains the legacy session identity until it can be cleared durably.
+      if (transactionConfirmedEnded || (options.orphan && restoredTab.txnStatus === "unknown")) {
         delete runtime.txnSessionId;
         delete runtime.txnAutoRolledBack;
         delete runtime.txnPossiblyDirty;
         delete runtime.autoCommitOpenTransaction;
       }
     }
+    const { sql: restoredSql, editorFolds: restoredEditorFolds } = restoredTab;
     Object.assign(restoredTab, runtime);
     if (handoff.resultCacheKey) {
       restoredTab.resultCacheKey = handoff.resultCacheKey;
@@ -3601,21 +3984,57 @@ export const useQueryStore = defineStore("query", () => {
       if (!restoredResult) restoredTab.resultCacheState = "missing";
     }
     initializeResultAutoSave(restoredTab);
-    const existingIndex = tabs.value.findIndex((tab) => tab.id === handoff.tabId);
-    if (existingIndex >= 0) {
-      tabs.value.splice(existingIndex, 1, restoredTab);
+    const recoveryTab = findDetachedRecoveryTab(handoff.tabId, !!options.orphan);
+    if (recoveryTab && !canReconcile(recoveryTab)) throw new Error("A different tab or session already uses this SQL draft id");
+    if (options.orphan && receivingWindowTabIds.has(handoff.tabId)) throw new Error(t("backendErrors.transaction.busy"));
+    if (options.orphan) {
+      const guard: OrphanTransactionGuard = {
+        tabId: handoff.tabId,
+        connectionId: saved.connectionId,
+        database: saved.database,
+        catalog: saved.catalog,
+        schema: saved.schema,
+        sessionId,
+        inFlight: originalInFlight,
+        legacyHandoff,
+      };
+      const key = JSON.stringify([guard.tabId, guard.connectionId, guard.database, guard.catalog ?? "", guard.schema ?? "", guard.sessionId]);
+      if (restoredTab.txnStatus === "unknown") orphanTransactionGuards.set(key, guard);
+      else if (transactionConfirmedEnded) orphanTransactionGuards.delete(key);
+    }
+    const existing = (options.orphan ? restoreOwnershipBlockedDraft(handoff.tabId) : undefined) ?? recoveryTab;
+    if (existing) {
+      if (options.orphan) {
+        applyOrphanTransactionGuard(existing, transactionConfirmedEnded && matchesOrphanTransactionTarget(existing, saved));
+        if (matchesTransferredDraft(existing, saved)) reconcileDetachedEditorPosition(existing, restoredTab, handoff.updatedAt);
+        if (ownsNativeTab && tabs.value.includes(existing)) windowTransferTabs.add(existing);
+        return { tab: existing, saved };
+      }
+      if (savedSqlFile && existing.sql === (existing.originalSql ?? "") && existing.originalSql !== savedSqlFile.sql) {
+        setTabSql(existing, savedSqlFile.sql);
+        existing.originalSql = savedSqlFile.sql;
+      }
+      if (existing.savedSqlId && (!savedSqlIdToLoad || savedSqlFile) && existing.sql === restoredSql) {
+        existing.editorFolds = restoredEditorFolds;
+      }
+      if (restoredTab.txnStatus === "unknown") {
+        existing.txnStatus = restoredTab.txnStatus;
+        existing.txnNotice = restoredTab.txnNotice;
+      }
     } else {
+      if (options.orphan && restoredTab.txnStatus === "unknown") restoredTransactionIndicators.add(restoredTab);
       tabs.value.push(restoredTab);
     }
-    if (hasTransferredTransaction) windowTransferTabs.add(tabs.value.find((tab) => tab.id === handoff.tabId)!);
+    if (ownsNativeTab) windowTransferTabs.add(tabs.value.find((tab) => tab.id === handoff.tabId)!);
     ensureTabInWorkspace(handoff.tabId);
     activeTabId.value = handoff.tabId;
-    return handoff.tabId;
+    return { tab: tabs.value.find((tab) => tab.id === handoff.tabId)!, saved };
   }
 
-  function removeTabAfterDetachedReady(tabId: string): boolean {
+  function removeTabAfterDetachedReady(tabId: string, expected?: SavedOpenTab): boolean {
     const index = tabs.value.findIndex((tab) => tab.id === tabId);
     if (index < 0) return false;
+    if (expected && !matchesTransferredDraft(tabs.value[index], expected)) return false;
     // Group-aware removal: the split workspace renders from group membership,
     // so the tab must leave its pane too. The emptied pane is pruned exactly
     // like a bulk close, and a dangling pane (group entry without a tab) is
@@ -5382,6 +5801,7 @@ export const useQueryStore = defineStore("query", () => {
       return !!tab.structureDraft && tab.structureDraft.dirty !== false;
     }
     if (tab.mode !== "query") return false;
+    if (tab.sqlTruncated) return true;
     if (!tab.externalSqlPath && !tab.sql.trim() && !(tab.savedSqlId && tab.originalSql !== undefined)) return false;
     const original = tab.originalSql;
     if (original === undefined) return !!tab.savedSqlId;
@@ -5718,7 +6138,7 @@ export const useQueryStore = defineStore("query", () => {
       return;
     }
     const closingTabs = tabs.value.filter((tab) => uniqueIds.includes(tab.id));
-    if (closingTabs.some(manualTransactionRequiresSettlement)) {
+    if (closingTabs.some((tab) => manualTransactionRequiresSettlement(tab))) {
       void settleManualTransactions(closingTabs).then((allowed) => {
         if (allowed) beginBatchClose(uniqueIds, finalActiveTabId, onComplete);
       });
@@ -6333,6 +6753,7 @@ export const useQueryStore = defineStore("query", () => {
     if (!entry) return null;
 
     const restoredTab = snapshotClosedTab(entry.tab);
+    if (restoredTransactionIndicators.has(toRaw(entry.tab))) restoredTransactionIndicators.add(restoredTab);
     if (restoredTab.mode === "pl-debug") return openPlDebugTab(restoredTab);
     if (restoredTab.isDefaultQuery) {
       const existing = tabs.value.find((tab) => tab.savedSqlId === restoredTab.savedSqlId);
@@ -6803,6 +7224,13 @@ export const useQueryStore = defineStore("query", () => {
       tab.editorBookmarksDocument = sql;
     }
     if (tab.sql !== sql) tab.editorFolds = undefined;
+    if (tab.sqlTruncated && tab.sql !== sql) {
+      tab.sqlTruncated = undefined;
+      tab.sqlTruncatedChars = undefined;
+      tab.sqlRecoveryPath = undefined;
+      tab.sqlRecoveryFingerprint = undefined;
+      tab.sqlRecoverySelection = undefined;
+    }
     tab.sql = sql;
     if (changed) markSqlDocumentBookmarksChanged(tab);
     else queueSqlDocumentBookmarks(tab);
@@ -6868,7 +7296,7 @@ export const useQueryStore = defineStore("query", () => {
 
   const pendingSqlServerTransactionEnds = new Map<string, Promise<void>>();
   const pendingManualSettlements = new WeakSet<QueryTab>();
-  const tabsTransferringToAnotherWindow = new WeakMap<QueryTab, () => void>();
+  const tabsTransferringToAnotherWindow = reactive(new WeakMap<QueryTab, () => void>());
   const windowTransferTabs = new WeakSet<QueryTab>();
   const windowTransactionReceiptWrites = new WeakMap<QueryTab, Promise<void>>();
   const explicitSettlement = Symbol("settle original client transaction");
@@ -6907,15 +7335,20 @@ export const useQueryStore = defineStore("query", () => {
     await Promise.all(tabs.value.filter((tab) => tabIds.includes(tab.id)).map((tab) => windowTransactionReceiptWrites.get(tab)));
   }
 
-  function transactionInteractionBlocked(tab: QueryTab, ownReservation?: () => void): boolean {
+  function transactionInteractionBlocked(tab: QueryTab, ownReservation?: () => void, checkOrphanGuard = true): boolean {
     const reservation = tabsTransferringToAnotherWindow.get(tab);
     const mysqlOperation = pendingMysqlTransactionOperations.get(tab);
     const detachedMysqlOperation = !!mysqlOperation && (mysqlOperation.timedOut || mysqlOperation.executionId !== tab.executionId);
-    return (!!reservation && reservation !== ownReservation) || isReceivingWindowTab(tab) || pendingManualSettlements.has(tab) || detachedMysqlOperation || tab.txnStatus === "ending" || tab.txnStatus === "unknown";
+    return (!!reservation && reservation !== ownReservation) || isReceivingWindowTab(tab) || pendingManualSettlements.has(tab) || detachedMysqlOperation || tab.txnStatus === "ending" || tab.txnStatus === "unknown" || (checkOrphanGuard && hasRecoveryTransactionForTab(tab.id));
   }
 
   function isReceivingWindowTab(tab: QueryTab): boolean {
     return receivingWindowTabIds.has(tab.id) && tabs.value.includes(tab);
+  }
+
+  function isTabWindowTransferPending(id: string): boolean {
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    return !!tab && (isReceivingWindowTab(tab) || tabsTransferringToAnotherWindow.has(tab));
   }
 
   function tabTransactionHandoffBlocked(tab: QueryTab, reservation?: () => void): boolean {
@@ -6925,10 +7358,12 @@ export const useQueryStore = defineStore("query", () => {
 
   function reserveTabWindowTransfer(affectedTabs: readonly QueryTab[]): (() => void) | undefined {
     const sourceTabs = [...affectedTabs];
-    if (workspaceCloseInProgress || !sourceTabs.length || sourceTabs.some((tab) => !tabs.value.includes(tab) || tab.isExecuting || tab.isCancelling || tab.isExplaining || tabTransactionHandoffBlocked(tab))) return;
+    if (workspaceCloseInProgress || !sourceTabs.length || sourceTabs.some((tab) => !tabs.value.includes(tab) || !canTransferTabDraft(tab) || tab.isExecuting || tab.isCancelling || tab.isExplaining || tabTransactionHandoffBlocked(tab))) return;
     const release = () => {
       for (const tab of sourceTabs) {
-        if (tabsTransferringToAnotherWindow.get(tab) === release) tabsTransferringToAnotherWindow.delete(tab);
+        if (tabsTransferringToAnotherWindow.get(tab) !== release) continue;
+        tabsTransferringToAnotherWindow.delete(tab);
+        if (isDetachedWindow() && tabs.value.includes(tab)) void flushDetachedTabPersistence(tab.id).catch(() => undefined);
       }
     };
     for (const tab of sourceTabs) {
@@ -6938,9 +7373,9 @@ export const useQueryStore = defineStore("query", () => {
     return release;
   }
 
-  function manualTransactionRequiresSettlement(tab: QueryTab): boolean {
+  function manualTransactionRequiresSettlement(tab: QueryTab, checkOrphanGuard = true): boolean {
     if (explicitTransactionMayBeStarting(tab)) return true;
-    if (transactionInteractionBlocked(tab) || tab.txnStatus === "ending") return true;
+    if (transactionInteractionBlocked(tab, undefined, checkOrphanGuard) || tab.txnStatus === "ending") return true;
     if (!tab.txnSessionId) return tab.autoCommitOpenTransaction === true;
     if (pendingManualTransactionCommits.get(tab)?.sessionId === tab.txnSessionId) return true;
     const databaseType = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
@@ -7018,7 +7453,7 @@ export const useQueryStore = defineStore("query", () => {
       if (!manualTransactionRequiresSettlement(tab)) continue;
       if (!isScopeCurrent() || !tabs.value.includes(tab)) return false;
       const sessionId = tab.txnSessionId;
-      if (tab.txnStatus === "unknown") {
+      if (tab.txnStatus === "unknown" || hasRecoveryTransactionForTab(tab.id)) {
         useToast().toast(t("toolbar.sqlserverTxnStatus.unknown"), 5000);
         return false;
       }
@@ -7063,13 +7498,23 @@ export const useQueryStore = defineStore("query", () => {
     return isScopeCurrent() && affectedTabs.every((tab) => !manualTransactionRequiresSettlement(tab));
   }
 
-  function settleConnectionTransactions(connectionId: string, isScopeCurrent: () => boolean, database?: string) {
+  function settleConnectionTransactions(connectionId: string, isScopeCurrent: () => boolean, database?: string): boolean | Promise<boolean> {
+    const matchesOrphan = (guard: OrphanTransactionGuard) => orphanTransactionMatchesConnection(guard, connectionId, database);
+    const hasRecoveryGuard = () => hasUnboundTransactionForConnection(connectionId) || [...orphanTransactionGuards.values()].some(matchesOrphan);
+    if (hasRecoveryGuard()) {
+      return Promise.all([refreshOrphanTransactionGuards(matchesOrphan), refreshUnboundNativeTransactions()]).then(() => {
+        if (!isScopeCurrent()) return false;
+        if (!hasRecoveryGuard()) return settleConnectionTransactions(connectionId, isScopeCurrent, database);
+        useToast().toast(t("toolbar.sqlserverTxnStatus.unknown"), 5000);
+        return false;
+      });
+    }
     const affectedTabs = tabs.value.filter((tab) => tab.connectionId === connectionId && (database === undefined || tab.database === database));
     if (affectedTabs.some(manualTransactionStarting)) {
       useToast().toast(t("backendErrors.transaction.busy"), 5000);
       return false;
     }
-    if (!affectedTabs.some((tab) => tab.txnSessionId || manualTransactionRequiresSettlement(tab))) return true;
+    if (!affectedTabs.some((tab) => tab.txnSessionId || manualTransactionRequiresSettlement(tab, false))) return true;
     return (async () => {
       if (!(await settleManualTransactions(affectedTabs, isScopeCurrent))) return false;
       // The backend protects every remaining transaction, including another window's
@@ -7105,8 +7550,14 @@ export const useQueryStore = defineStore("query", () => {
     return useConnectionStore().getConfig(tab.connectionId)?.db_type === "mysql";
   }
 
-  function hasUnsettledConnectionTransactions(connectionId: string, database?: string) {
-    return tabs.value.some((tab) => tab.connectionId === connectionId && (database === undefined || tab.database === database) && (manualTransactionStarting(tab) || manualTransactionRequiresSettlement(tab)));
+  function hasUnsettledConnectionTransactions(connectionId: string, database?: string, { includeUnbound = false } = {}) {
+    const matchesConnection = (tab: QueryTab) => tab.connectionId === connectionId && (database === undefined || tab.database === database);
+    return (
+      [...orphanTransactionGuards.values()].some((guard) => orphanTransactionMatchesConnection(guard, connectionId, database)) ||
+      (includeUnbound && hasUnboundTransactionForConnection(connectionId)) ||
+      tabs.value.some((tab) => matchesConnection(tab) && (manualTransactionStarting(tab) || manualTransactionRequiresSettlement(tab, false))) ||
+      closedTabsHistory.value.some(({ tab }) => matchesConnection(tab) && tab.txnStatus === "unknown")
+    );
   }
 
   function isSqlServerTransactionTab(tab: QueryTab): boolean {
@@ -7114,6 +7565,9 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   async function settleWorkspaceTransactions(isScopeCurrent: () => boolean = () => true): Promise<boolean> {
+    if (orphanTransactionGuards.size || unboundNativeTransactions.size) {
+      await Promise.all([refreshOrphanTransactionGuards(), refreshUnboundNativeTransactions()]);
+    }
     if (tabs.value.some(manualTransactionStarting)) {
       useToast().toast(t("backendErrors.transaction.busy"), 5000);
       return false;
@@ -7122,7 +7576,7 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function hasPendingWorkspaceTransaction(): boolean {
-    return tabs.value.some((tab) => manualTransactionStarting(tab) || manualTransactionRequiresSettlement(tab));
+    return orphanTransactionGuards.size > 0 || unboundNativeTransactions.size > 0 || tabs.value.some((tab) => manualTransactionStarting(tab) || manualTransactionRequiresSettlement(tab)) || closedTabsHistory.value.some(({ tab }) => tab.txnStatus === "unknown");
   }
 
   function canReleaseWorkspaceSessions(): boolean {
@@ -7132,6 +7586,9 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   async function finishWorkspaceClose(close: () => Promise<void>, { releaseSessions = false } = {}): Promise<boolean> {
+    if (orphanTransactionGuards.size || unboundNativeTransactions.size) {
+      await Promise.all([refreshOrphanTransactionGuards(), refreshUnboundNativeTransactions()]);
+    }
     if (workspaceCloseInProgress || hasPendingWorkspaceTransaction()) {
       useToast().toast(t("backendErrors.transaction.busy"), 5000);
       return false;
@@ -7139,6 +7596,7 @@ export const useQueryStore = defineStore("query", () => {
     if (releaseSessions && !canReleaseWorkspaceSessions()) return false;
     workspaceCloseInProgress = true;
     try {
+      if (isDetachedWindow()) await detachedDraftWrites.catch(() => undefined);
       if (releaseSessions) {
         const ownedTabs = tabs.value.filter((tab) => tab.mode !== "pl-debug");
         const releases = await Promise.allSettled(
@@ -7572,6 +8030,7 @@ export const useQueryStore = defineStore("query", () => {
     const previous = tab.editorViewport;
     if (previous?.scrollTop === viewport.scrollTop && previous.scrollLeft === viewport.scrollLeft) return;
     tab.editorViewport = viewport;
+    tab.editorViewportUpdatedAt = Date.now();
     if (previous || viewport.scrollTop !== 0 || viewport.scrollLeft !== 0) queueSavedSqlEditorPositionPersist(tab);
   }
 
@@ -7611,6 +8070,7 @@ export const useQueryStore = defineStore("query", () => {
     const previous = tab.editorSelection;
     if (previous?.anchor === selection.anchor && previous.head === selection.head) return;
     tab.editorSelection = selection;
+    tab.editorSelectionUpdatedAt = Date.now();
     if (previous || selection.anchor !== 0 || selection.head !== 0) queueSavedSqlEditorPositionPersist(tab);
   }
 
@@ -7776,8 +8236,8 @@ export const useQueryStore = defineStore("query", () => {
     const isBusy = (tab: QueryTab) => tab.isExecuting || tab.isCancelling || tab.isExplaining || manualTransactionStarting(tab) || transactionInteractionBlocked(tab);
     if (!isCurrent()) throw new Error(t("multiDbExecute.notExecuted"));
     if (linked.some(isBusy)) throw new Error(t("backendErrors.transaction.busy"));
-    if (affected.some(manualTransactionRequiresSettlement) && !(await settleManualTransactions(affected, isCurrent))) throw new Error(t("multiDbExecute.notExecuted"));
-    if (!isCurrent() || affected.some(manualTransactionRequiresSettlement)) throw new Error(t("multiDbExecute.notExecuted"));
+    if (affected.some((tab) => manualTransactionRequiresSettlement(tab)) && !(await settleManualTransactions(affected, isCurrent))) throw new Error(t("multiDbExecute.notExecuted"));
+    if (!isCurrent() || affected.some((tab) => manualTransactionRequiresSettlement(tab))) throw new Error(t("multiDbExecute.notExecuted"));
     if (linked.some(isBusy)) throw new Error(t("backendErrors.transaction.busy"));
 
     // Keep these tabs on the settled target until the saved file has been written.
@@ -13404,7 +13864,10 @@ export const useQueryStore = defineStore("query", () => {
     initOpenTabs,
     prepareDetachedTab,
     reserveTabWindowTransfer,
+    isTabWindowTransferPending,
     receiveTabWindowTransfer,
+    receiveDetachedTabHandoff,
+    recoverLostDetachedTab,
     waitForTabWindowTransactionReports,
     adoptDetachedTab,
     removeTabAfterDetachedReady,
@@ -13450,6 +13913,7 @@ export const useQueryStore = defineStore("query", () => {
     importTransferredTab,
     importTransferredTabs,
     detachTabForTransfer,
+    detachTabPreservingNewerDraft,
     persistTypeManagementDraft,
     saveAndClosePendingTab,
     suspendCloseConfirm,

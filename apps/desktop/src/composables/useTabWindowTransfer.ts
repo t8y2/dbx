@@ -8,6 +8,7 @@ import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import { uuid } from "@/lib/common/utils";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { requestAppClose } from "@/lib/backend/api";
+import { canTransferTabDraft } from "@/lib/app/openTabsPersistence";
 import type { QueryTab } from "@/types/database";
 import { invoke } from "@tauri-apps/api/core";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
@@ -71,7 +72,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     return tabDisplayTitle(tab, t);
   }
 
-  const sourceTransfers = new Map<string, { tabs: readonly QueryTab[]; release: () => void; registration?: Promise<boolean>; completion?: Promise<void> }>();
+  const sourceTransfers = new Map<string, { tabs: readonly QueryTab[]; entries: ReturnType<typeof tabWindowTransferEntries>; release: () => void; registration?: Promise<boolean>; completion?: Promise<void> }>();
 
   function startSourceTransfer(tabs: readonly QueryTab[], snapshot: () => TabWindowTransferPayload | null, notify = true): TabWindowTransferPayload | undefined {
     if (!tabs.length) return;
@@ -83,7 +84,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     let payload: TabWindowTransferPayload | null = null;
     try {
       payload = snapshot();
-      if (payload) sourceTransfers.set(payload.transferId, { tabs: [...tabs], release });
+      if (payload) sourceTransfers.set(payload.transferId, { tabs: [...tabs], entries: tabWindowTransferEntries(payload), release });
       return payload ?? undefined;
     } finally {
       if (!payload) release();
@@ -107,16 +108,16 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
         claimed = await resolveTabWindowOwnershipTransfer(transferId);
       }
       if (claimed) {
-        for (const tab of transfer.tabs) {
-          if (queryStore.tabs.includes(tab)) queryStore.detachTabForTransfer(tab.id);
+        for (const entry of transfer.entries) {
+          if (queryStore.tabs.some((tab) => tab.id === entry.tab.id)) queryStore.detachTabPreservingNewerDraft(entry.tab.id, entry);
         }
+        await queryStore.flushPendingPersist();
+        await finishTabWindowOwnershipTransfer(transferId);
       }
       sourceTransfers.delete(transferId);
       transfer.release();
       clearTabWindowTransfer(transferId);
       if (claimed) {
-        await queryStore.flushPendingPersist();
-        await finishTabWindowOwnershipTransfer(transferId);
         await closeEmptyWorkspaceWindow();
       }
     })().catch((error) => {
@@ -586,7 +587,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     if (!crossWindowTabDragPreviewEnabled.value) return;
     if (!isPointerOutsideTabBar(event)) return;
     const tab = queryStore.tabs.find((item) => item.id === tabId);
-    if (!tab) return;
+    if (!tab || !canTransferTabDraft(tab)) return;
 
     if (!nativeTabDrag.value) {
       const payload = startSourceTransfer([tab], () => createTabWindowTransfer(tab, currentWindowLabel.value), false);
@@ -665,18 +666,20 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     if (payload.dropCursorPhysical && !dropTarget) return false;
     const entries = tabWindowTransferEntries(payload);
     const tabIds = entries.map(({ tab }) => tab.id);
+    const existingIds = new Set(queryStore.tabs.map((tab) => tab.id));
     const accepted = await queryStore.receiveTabWindowTransfer(
       tabIds,
       () => {
         if (!queryStore.importTransferredTabs(entries, payload.activeTabId)) return false;
         if (dropTarget) {
-          entries.forEach((entry, index) => queryStore.moveTabToGroup(entry.tab.id, dropTarget.groupId, dropTarget.index === undefined ? undefined : dropTarget.index + index));
+          entries.filter(({ tab }) => !existingIds.has(tab.id)).forEach((entry, index) => queryStore.moveTabToGroup(entry.tab.id, dropTarget.groupId, dropTarget.index === undefined ? undefined : dropTarget.index + index));
           queryStore.activateTab(payload.activeTabId ?? payload.tab.id);
         }
         return true;
       },
       undefined,
       async () => !tabWindowTransferListenerUnmounted && claimTabWindowOwnership(payload.transferId, tabIds),
+      entries,
     );
     if (!accepted) return false;
     // The actual destination tab is now rendered, so any optimistic drag chip

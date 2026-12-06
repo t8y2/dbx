@@ -2578,6 +2578,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "일치하는 전체 내용을 찾을 수 없어 SQL 초안 {count}개의 미리보기만 복원했습니다.\n{detail}",
     sql: "SQL",
     emptyGroup: "열려 있는 탭 없음",
     table: "테이블",

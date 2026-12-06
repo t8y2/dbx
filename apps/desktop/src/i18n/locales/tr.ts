@@ -1816,6 +1816,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "Eşleşen tam metin bulunamadığından DBX {count} SQL taslağının yalnızca ön izlemesini geri yükleyebildi.\n{detail}",
     sql: "SQL",
     emptyGroup: "Açık Sekme Yok",
     table: "Tablo",

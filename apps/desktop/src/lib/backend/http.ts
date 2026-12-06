@@ -146,7 +146,7 @@ import type {
   SshAgentIdentity,
   TunnelProfile,
 } from "@/types/database";
-import type { DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
+import type { DetachedTabHandoff, DetachedTabHandoffVersion } from "@/lib/app/detachedTabHandoff";
 import { normalizeRustMongoCommand, type MongoCommand } from "@/lib/mongo/mongoShellCommand";
 import type { MongoBulkWriteResult } from "@/lib/mongo/mongoShellCommand";
 import { BackendErrorException, type BackendError } from "@/lib/backend/errorUtils";
@@ -2922,7 +2922,13 @@ export async function listDetachedTabHandoffs(): Promise<DetachedTabHandoff[]> {
   return [];
 }
 
-export async function deleteDetachedTabHandoff(_tabId: string): Promise<void> {}
+export async function deleteDetachedTabHandoff(_tabId: string, _expected?: DetachedTabHandoffVersion, _orphan = false): Promise<boolean> {
+  return false;
+}
+
+export async function clearDetachedHandoffTransaction(_expected: DetachedTabHandoff): Promise<boolean> {
+  return false;
+}
 
 export async function approveDetachedWindowClose(): Promise<void> {}
 

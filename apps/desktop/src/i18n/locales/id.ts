@@ -2079,6 +2079,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "DBX hanya dapat memulihkan pratinjau untuk {count} draf SQL karena teks lengkap yang cocok tidak tersedia.\n{detail}",
     sql: "SQL",
     emptyGroup: "Tidak ada tab terbuka",
     table: "Tabel",

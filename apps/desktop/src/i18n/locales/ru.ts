@@ -2655,6 +2655,7 @@ export default withEnglishFallback({
     },
   },
   tabs: {
+    sqlTruncatedOnRestore: "DBX восстановил только предварительный просмотр черновиков SQL ({count}), поскольку соответствующий полный текст недоступен.\n{detail}",
     sql: "SQL",
     emptyGroup: "Нет открытых вкладок",
     table: "Таблица",

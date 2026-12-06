@@ -103,7 +103,7 @@ export const migrationStatus = (retry = false): Promise<MigrationPreflight> => i
 export const migrationStart = (): Promise<MigrationReport> => invoke("migration_start");
 export const migrationRetry = (): Promise<MigrationReport> => invoke("migration_retry");
 export const migrationCleanupBackups = (): Promise<void> => invoke("migration_cleanup_backups");
-import type { DetachedTabHandoff } from "@/lib/app/detachedTabHandoff";
+import type { DetachedTabHandoff, DetachedTabHandoffVersion } from "@/lib/app/detachedTabHandoff";
 import { BackendErrorException, type BackendError } from "@/lib/backend/errorUtils";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { normalizeRustMongoCommand, type MongoCommand } from "@/lib/mongo/mongoShellCommand";
@@ -1238,8 +1238,12 @@ export async function listDetachedTabHandoffs(): Promise<DetachedTabHandoff[]> {
   return invoke("list_detached_tab_handoffs");
 }
 
-export async function deleteDetachedTabHandoff(tabId: string): Promise<void> {
-  return invoke("delete_detached_tab_handoff", { tabId });
+export async function deleteDetachedTabHandoff(tabId: string, expected?: DetachedTabHandoffVersion, orphan = false): Promise<boolean> {
+  return invoke("delete_detached_tab_handoff", { tabId, expected, orphan });
+}
+
+export async function clearDetachedHandoffTransaction(expected: DetachedTabHandoff): Promise<boolean> {
+  return invoke("clear_detached_handoff_transaction", { expected });
 }
 
 export async function approveDetachedWindowClose(): Promise<void> {

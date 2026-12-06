@@ -439,12 +439,11 @@ describe("openTabsPersistence detached connection tabs", () => {
 describe("openTabsPersistence oversized SQL", () => {
   const oversizedSql = `-- head\n${"SELECT 1;\n".repeat(MAX_PERSISTED_TAB_SQL_CHARS / 10)}`;
 
-  it("truncates an oversized editor body and records the original length", () => {
-    const [saved] = serializeOpenTabs([queryTab({ sql: oversizedSql })]).map((tab) => tab as Record<string, unknown>);
+  it("keeps oversized editor text when serialized without a recovery file plan", () => {
+    const [saved] = serializeOpenTabs([queryTab({ sql: oversizedSql })]);
 
-    expect((saved.sql as string).length).toBe(MAX_PERSISTED_TAB_SQL_CHARS);
-    expect(saved.sqlTruncated).toBe(true);
-    expect(saved.sqlTruncatedChars).toBe(oversizedSql.length);
+    expect(saved.sql).toBe(oversizedSql);
+    expect(saved.sqlTruncated).toBeUndefined();
   });
 
   it("reports the full body as a spill and leaves small tabs alone", () => {
@@ -456,6 +455,8 @@ describe("openTabsPersistence oversized SQL", () => {
     expect(spills[0].sql).toBe(oversizedSql);
     expect(savedTabs.map((tab) => tab.id)).toEqual(["big", "small"]);
     expect(savedTabs[0].sqlTruncated).toBe(true);
+    expect(savedTabs[0].sqlTruncatedChars).toBe(oversizedSql.length);
+    expect(savedTabs[0].sql).toHaveLength(MAX_PERSISTED_TAB_SQL_CHARS);
     expect(savedTabs[1].sql).toBe("SELECT 1");
     expect(savedTabs[1].sqlTruncated).toBeUndefined();
   });

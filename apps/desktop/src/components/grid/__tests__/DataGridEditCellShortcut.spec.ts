@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createApp, defineComponent, h, markRaw, nextTick, ref, type App, type PropType } from "vue";
+import { KeepAlive, createApp, defineComponent, h, markRaw, nextTick, ref, type App, type PropType } from "vue";
 import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
@@ -81,6 +81,7 @@ function mountGrid(
     shortcut?: string;
     editable?: boolean;
     renderMode?: "canvas" | "dom";
+    keepAlive?: boolean;
   } = {},
 ) {
   const pinia = createPinia();
@@ -117,6 +118,18 @@ function mountGrid(
     selectSingleCell: (row: number, col: number) => void;
   }>();
   document.body.append(host);
+  const visible = ref(true);
+  const renderGrid = () =>
+    h(DataGrid, {
+      ref: grid,
+      result,
+      databaseType: options.databaseType ?? "mysql",
+      context: options.context ?? "table-data",
+      editable: options.editable ?? true,
+      connectionId: options.connectionId ?? "connection-1",
+      database: options.database ?? "app",
+      tableMeta: options.tableMeta === null ? undefined : (options.tableMeta ?? defaultTableMeta),
+    });
   const Root = defineComponent({
     setup() {
       return () =>
@@ -124,17 +137,7 @@ function mountGrid(
           TooltipProvider,
           { delayDuration: 0 },
           {
-            default: () =>
-              h(DataGrid, {
-                ref: grid,
-                result,
-                databaseType: options.databaseType ?? "mysql",
-                context: options.context ?? "table-data",
-                editable: options.editable ?? true,
-                connectionId: options.connectionId ?? "connection-1",
-                database: options.database ?? "app",
-                tableMeta: options.tableMeta === null ? undefined : (options.tableMeta ?? defaultTableMeta),
-              }),
+            default: () => (options.keepAlive ? h(KeepAlive, null, { default: () => (visible.value ? renderGrid() : null) }) : renderGrid()),
           },
         );
     },
@@ -145,7 +148,7 @@ function mountGrid(
   app.component("RecycleScroller", RecycleScroller);
   app.mount(host);
   mountedApps.push({ app, host });
-  return { host, grid };
+  return { host, grid, visible };
 }
 
 async function settle() {
@@ -535,6 +538,22 @@ describe("DataGrid editCell shortcut", () => {
     await settle();
     expect(event.defaultPrevented).toBe(false);
     expect(first.host.querySelector(".cell-edit-input")).toBeNull();
+  });
+
+  it("releases keyboard ownership when the selected grid is hidden", async () => {
+    const { host, visible } = mountGrid({ renderMode: "dom", keepAlive: true });
+    const input = document.createElement("input");
+    host.append(input);
+    input.focus();
+    await settle();
+    await selectDataCell(host, 0, 1);
+    visible.value = false;
+    await settle();
+    expect(host.querySelector("[data-grid-root]")).toBeNull();
+
+    const nativeInput = new InputEvent("beforeinput", { data: "文", inputType: "insertText", bubbles: true, cancelable: true });
+    input.dispatchEvent(nativeInput);
+    expect(nativeInput.defaultPrevented).toBe(false);
   });
 
   it("does not suppress IME composition or beforeinput in an outside editor", async () => {

@@ -9839,6 +9839,7 @@ watch(
 
 function pauseCanvasGridWork() {
   dataGridIsActive = false;
+  releaseGridKeyboardOwnership();
   stopLoadingElapsedTimer();
   gridFocusActivationToken += 1;
   gridRef.value?.setAttribute("data-grid-active", "false");

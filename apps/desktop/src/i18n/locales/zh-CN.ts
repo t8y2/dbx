@@ -4043,6 +4043,7 @@ export default withEnglishFallback({
     detailSearchNoMatch: "无匹配项",
     rawValue: "原始值",
     largeValuePreviewHint: "仅预览前 {count} 个字符，复制仍会使用完整值。",
+    viewFullTextValue: "查看完整值",
     tableDataPreviewNotice: "当前表数据较大，为保证打开速度只加载了部分长文本。",
     tableDataPreviewLoadPage: "加载当前页完整文本",
     tableDataPreviewLoading: "正在加载当前页完整文本…",

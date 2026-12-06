@@ -3491,6 +3491,7 @@ export default withEnglishFallback({
     detailSearchNoMatch: "無相符項目",
     rawValue: "原始值",
     largeValuePreviewHint: "僅預覽前 {count} 個字元，複製仍會使用完整值。",
+    viewFullTextValue: "查看完整值",
     largeValueRowUnavailable: "無法在資料庫中定位該列，操作已取消，未使用預覽值。",
     largeValueColumnUnavailable: "無法定位大欄位對應的來源欄。",
     largeValueLoadFailed: "讀取大欄位完整值失敗。",

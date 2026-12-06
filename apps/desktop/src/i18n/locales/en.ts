@@ -4118,6 +4118,7 @@ export default {
     detailSearchNoMatch: "No matches",
     rawValue: "Raw Value",
     largeValuePreviewHint: "Previewing first {count} characters. Copy still uses the full value.",
+    viewFullTextValue: "View full text",
     tableDataPreviewNotice: "This table is large, so only part of the long text was loaded to open it faster.",
     tableDataPreviewLoadPage: "Load full text for this page",
     tableDataPreviewLoading: "Loading full text for this page…",

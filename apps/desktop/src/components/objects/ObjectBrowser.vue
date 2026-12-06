@@ -1947,8 +1947,8 @@ const tableOverviewRows = computed(() => {
     { label: t("grid.tableInfoTotalSize"), value: formatObjectBrowserBytes(stats?.total_bytes) },
     { label: t("grid.tableInfoDataLength"), value: formatObjectBrowserBytes(stats?.data_length) },
     { label: t("grid.tableInfoEngine"), value: stats?.engine ?? "" },
-    { label: t("grid.tableInfoCreatedAt"), value: stats?.created_at ?? "" },
-    { label: t("grid.tableInfoUpdatedAt"), value: stats?.updated_at ?? "" },
+    { label: t("grid.tableInfoCreatedAt"), value: formatObjectBrowserTimestamp(stats?.created_at?.trim() ? stats.created_at : index ? null : source?.created_at) },
+    { label: t("grid.tableInfoUpdatedAt"), value: formatObjectBrowserTimestamp(stats?.updated_at?.trim() ? stats.updated_at : index ? null : source?.updated_at) },
     { label: t("grid.tableInfoCollation"), value: stats?.collation ?? "" },
     { label: t("grid.tableInfoRowFormat"), value: stats?.row_format ?? "" },
     { label: t("grid.tableInfoAvgRowLength"), value: formatObjectBrowserBytes(stats?.avg_row_length) },
@@ -6372,8 +6372,8 @@ function mergeObjectStatistics(stats: ObjectStatistics[], fallbackSchema: string
       ...row,
       estimatedRows: normalizeStatisticNumber(stat.estimated_rows),
       totalBytes: normalizeStatisticNumber(stat.total_bytes),
-      created_at: stat.created_at ?? row.created_at ?? null,
-      updated_at: stat.updated_at ?? row.updated_at ?? null,
+      created_at: stat.created_at?.trim() ? stat.created_at : (row.created_at ?? null),
+      updated_at: stat.updated_at?.trim() ? stat.updated_at : (row.updated_at ?? null),
       ...(effectiveDatabaseType.value === "mysql" ? { characterSet: mysqlTableCharsetFromCollation(stat.collation) || null, collation: stat.collation?.trim() || null, engine: stat.engine?.trim() || null, autoIncrement: stat.auto_increment?.trim() || null } : {}),
     };
   });

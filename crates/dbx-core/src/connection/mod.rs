@@ -997,14 +997,26 @@ struct PoolActivity {
     last_used_at_ms: std::sync::atomic::AtomicU64,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct ConnectionAttemptState {
     server_attempt: u64,
     client_attempt: Option<u64>,
     desktop_attempt_watermark: Option<u64>,
     desktop_user_closed: bool,
-    web_reservation: Option<uuid::Uuid>,
-    web_attempt: Option<uuid::Uuid>,
+    web_reservation: Option<WebConnectionAttempt>,
+    web_attempt: Option<WebConnectionAttempt>,
+}
+
+#[derive(Clone)]
+struct WebConnectionAttempt {
+    receipt: uuid::Uuid,
+    owner: String,
+}
+
+impl WebConnectionAttempt {
+    fn matches(&self, receipt: uuid::Uuid, owner: &str) -> bool {
+        self.receipt == receipt && self.owner == owner
+    }
 }
 
 pub(crate) fn metadata_concurrency_limit(db_type: DatabaseType, max_connections: usize) -> usize {
@@ -3143,11 +3155,12 @@ impl AppState {
         current.server_attempt
     }
 
-    pub async fn reserve_web_connection_attempt(&self, connection_id: &str) -> uuid::Uuid {
+    pub async fn reserve_web_connection_attempt(&self, connection_id: &str, owner: &str) -> uuid::Uuid {
         let mut attempts = self.connection_attempts.write().await;
         let receipt = uuid::Uuid::new_v4();
         // A reservation makes older requests stale without changing the live pool.
-        attempts.entry(connection_id.to_owned()).or_default().web_reservation = Some(receipt);
+        attempts.entry(connection_id.to_owned()).or_default().web_reservation =
+            Some(WebConnectionAttempt { receipt, owner: owner.to_owned() });
         receipt
     }
 
@@ -3155,43 +3168,80 @@ impl AppState {
         &self,
         connection_id: &str,
         receipt: uuid::Uuid,
+        owner: &str,
     ) -> Result<(), String> {
         let attempts = self.connection_attempts.read().await;
-        if attempts.get(connection_id).is_some_and(|state| state.web_reservation == Some(receipt)) {
+        if attempts
+            .get(connection_id)
+            .and_then(|state| state.web_reservation.as_ref())
+            .is_some_and(|reservation| reservation.matches(receipt, owner))
+        {
             Ok(())
         } else {
             Err("Connection attempt was superseded by a newer attempt".into())
         }
     }
 
-    pub async fn begin_web_connection_attempt(&self, connection_id: &str, receipt: uuid::Uuid) -> Result<u64, String> {
+    pub async fn begin_web_connection_attempt(
+        &self,
+        connection_id: &str,
+        receipt: uuid::Uuid,
+        owner: &str,
+    ) -> Result<u64, String> {
         let mut attempts = self.connection_attempts.write().await;
-        let Some(current) = attempts.get_mut(connection_id).filter(|state| state.web_reservation == Some(receipt))
-        else {
-            return Err("Connection attempt was superseded by a newer attempt".into());
-        };
-        current.web_attempt = Some(receipt);
+        let superseded = || "Connection attempt was superseded by a newer attempt".to_owned();
+        let current = attempts.get_mut(connection_id).ok_or_else(superseded)?;
+        let reservation = current
+            .web_reservation
+            .as_ref()
+            .filter(|reservation| reservation.matches(receipt, owner))
+            .ok_or_else(superseded)?;
+        current.web_attempt = Some(reservation.clone());
         current.client_attempt = None;
         current.server_attempt = current.server_attempt.wrapping_add(1);
         Ok(current.server_attempt)
     }
 
-    pub async fn supersede_web_connection_attempt(&self, connection_id: &str, receipt: uuid::Uuid) -> bool {
+    pub async fn web_connection_attempt_receipt(&self, connection_id: &str, owner: &str) -> Option<uuid::Uuid> {
+        let attempts = self.connection_attempts.read().await;
+        attempts
+            .get(connection_id)?
+            .web_attempt
+            .as_ref()
+            .filter(|attempt| attempt.owner == owner)
+            .map(|attempt| attempt.receipt)
+    }
+
+    pub async fn supersede_web_connection_attempt(
+        &self,
+        connection_id: &str,
+        receipt: uuid::Uuid,
+        owner: &str,
+    ) -> bool {
         let mut attempts = self.connection_attempts.write().await;
         let Some(current) = attempts.get_mut(connection_id) else {
             return false;
         };
-        if current.web_reservation == Some(receipt) {
+        if current.web_reservation.as_ref().is_some_and(|reservation| reservation.matches(receipt, owner)) {
             current.web_reservation = None;
         }
         // A cancel can invalidate a ticket before the connect request arrives.
         // Only an attempt that reached the server can own a pool to close.
-        if current.web_attempt != Some(receipt) {
+        if !current.web_attempt.as_ref().is_some_and(|attempt| attempt.matches(receipt, owner)) {
             return false;
         }
-        current.web_attempt = None;
         current.server_attempt = current.server_attempt.wrapping_add(1);
         true
+    }
+
+    pub async fn finish_web_connection_close(&self, connection_id: &str, receipt: uuid::Uuid, owner: &str) {
+        let mut attempts = self.connection_attempts.write().await;
+        if let Some(current) = attempts
+            .get_mut(connection_id)
+            .filter(|state| state.web_attempt.as_ref().is_some_and(|attempt| attempt.matches(receipt, owner)))
+        {
+            current.web_attempt = None;
+        }
     }
 
     pub async fn begin_desktop_connection_attempt(

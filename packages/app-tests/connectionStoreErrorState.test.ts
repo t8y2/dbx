@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 import { test, vi } from "vitest";
+import { closeWebConnectionAttempt, reserveWebConnectionAttempt, webConnectionAttemptStatus } from "../../apps/desktop/src/lib/backend/http.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import type { ConnectionConfig } from "../../apps/desktop/src/types/database.ts";
 
@@ -37,6 +38,24 @@ function conn(id: string): ConnectionConfig {
 function jsonResponse(value: unknown): Response {
   return new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
 }
+
+test("an older Web server cannot acknowledge a receipt-scoped close", async () => {
+  const requests: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => {
+    requests.push(String(input));
+    return new Response(null, { status: 404 });
+  };
+
+  try {
+    assert.equal(await reserveWebConnectionAttempt("redis"), undefined);
+    assert.equal(await webConnectionAttemptStatus("redis"), undefined);
+    assert.equal(await closeWebConnectionAttempt("redis", "original-receipt", true), false);
+    assert.deepEqual(requests, ["/api/connection/reserve-web-attempt", "/api/connection/web-attempt-status", "/api/connection/close-web-attempt"]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("successful disconnect clears the connection error", async () => {
   const restoreStorage = installMemoryStorage();

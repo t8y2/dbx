@@ -1950,12 +1950,7 @@ export async function connectionFinalProxyPort(config: ConnectionConfig): Promis
   return invokeBackend("connection_final_proxy_port", { config });
 }
 
-export interface WebConnectionClose {
-  attempt: string;
-  forgetSessionCredential: boolean;
-}
-
-export async function disconnectDb(connectionId: string, clientAttempt?: number, userClose?: { forgetSessionCredential: boolean; requestAttempt: number }, _webClose?: WebConnectionClose): Promise<void> {
+export async function disconnectDb(connectionId: string, clientAttempt?: number, userClose?: { forgetSessionCredential: boolean; requestAttempt: number }): Promise<void> {
   return invokeBackend("disconnect_db", { connectionId, clientAttempt, ...(userClose ? { userClose } : {}) });
 }
 

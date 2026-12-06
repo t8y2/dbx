@@ -179,7 +179,8 @@ pub struct ConnectRequest {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct WebConnectionClose {
+pub struct WebConnectionCloseRequest {
+    connection_id: String,
     attempt: uuid::Uuid,
     #[serde(default)]
     forget_session_credential: bool,
@@ -190,7 +191,6 @@ pub struct WebConnectionClose {
 pub struct DisconnectRequest {
     pub connection_id: String,
     pub client_attempt: Option<u64>,
-    pub web_close: Option<WebConnectionClose>,
 }
 
 #[derive(Deserialize)]
@@ -617,10 +617,12 @@ pub async fn connect_db(
 
 pub async fn reserve_web_connection_attempt(
     State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
     Json(body): Json<SessionCredentialStatusRequest>,
 ) -> Json<uuid::Uuid> {
+    let owner = connection_credential_owner(&state, &headers);
     let _mutation = state.app.lock_connection_mutation(&body.connection_id).await;
-    Json(state.app.reserve_web_connection_attempt(&body.connection_id).await)
+    Json(state.app.reserve_web_connection_attempt(&body.connection_id, &owner).await)
 }
 
 pub async fn connect_db_with_info(
@@ -665,7 +667,9 @@ pub async fn connect_db_with_info(
     let owner = connection_credential_owner(&state, &headers);
     let mutation = app.lock_connection_mutation(&connection_id).await;
     if let Some(receipt) = body.web_attempt {
-        app.ensure_web_connection_attempt_reserved(&connection_id, receipt).await.map_err(AppError::conflict)?;
+        app.ensure_web_connection_attempt_reserved(&connection_id, receipt, &owner)
+            .await
+            .map_err(AppError::conflict)?;
     }
     permit
         .after_debug_cleanup_with_error(async {
@@ -676,7 +680,7 @@ pub async fn connect_db_with_info(
                     .map_err(AppError::bad_request)?;
             }
             let attempt = if let Some(receipt) = body.web_attempt {
-                app.begin_web_connection_attempt(&connection_id, receipt).await.map_err(AppError::conflict)?
+                app.begin_web_connection_attempt(&connection_id, receipt, &owner).await.map_err(AppError::conflict)?
             } else {
                 app.begin_connection_attempt_with_client_attempt(&connection_id, body.client_attempt).await
             };
@@ -948,9 +952,7 @@ pub async fn disconnect_db(
     .await?;
 
     let _mutation = app.lock_connection_mutation(&body.connection_id).await;
-    let should_disconnect = if let Some(close) = &body.web_close {
-        app.supersede_web_connection_attempt(&body.connection_id, close.attempt).await
-    } else if let Some(client_attempt) = body.client_attempt {
+    let should_disconnect = if let Some(client_attempt) = body.client_attempt {
         app.supersede_connection_attempt_if_client_attempt(&body.connection_id, client_attempt).await
     } else {
         app.supersede_connection_attempt(&body.connection_id).await;
@@ -959,14 +961,46 @@ pub async fn disconnect_db(
     if !should_disconnect {
         return Ok(Json(()));
     }
+    permit.after_debug_cleanup_with_error(disconnect_connection_runtime(app, &body.connection_id)).await?;
+    Ok(Json(()))
+}
+
+async fn disconnect_connection_runtime(app: &AppState, connection_id: &str) -> Result<(), AppError> {
+    app.running_queries.cancel_connection(connection_id);
+    app.remove_connection_pools_checked(connection_id).await.map_err(AppError::from)?;
+    app.nacos_registry.drop_connection(connection_id).await;
+    #[cfg(feature = "mq-admin")]
+    app.mq_registry.drop_connection(connection_id).await;
+    app.reset_connection_transport_checked(connection_id).await.map_err(AppError::from)?;
+    release_runtime_config_on_disconnect(app, connection_id).await;
+    Ok(())
+}
+
+pub async fn close_web_connection_attempt(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<WebConnectionCloseRequest>,
+) -> Result<Json<bool>, AppError> {
+    let app = &state.app;
+    let permit = super::pl_debug::claim_mutation(
+        &state,
+        &headers,
+        dbx_core::query::pl_debug::PlDebugMutationScope::Connections(vec![body.connection_id.clone()]),
+    )
+    .await?;
     let owner = connection_credential_owner(&state, &headers);
-    let forget_credential = body.web_close.as_ref().is_some_and(|close| close.forget_session_credential);
+    let _mutation = app.lock_connection_mutation(&body.connection_id).await;
+    if !app.supersede_web_connection_attempt(&body.connection_id, body.attempt, &owner).await {
+        return Ok(Json(false));
+    }
     permit
         .after_debug_cleanup_with_error(async {
-            let primary = forget_credential
+            let primary = body
+                .forget_session_credential
                 .then(|| app.session_credentials.current_write_token(&owner, &body.connection_id))
                 .flatten();
-            let sentinel = forget_credential
+            let sentinel = body
+                .forget_session_credential
                 .then(|| {
                     app.session_credentials.current_purpose_write_token(
                         &owner,
@@ -975,21 +1009,16 @@ pub async fn disconnect_db(
                     )
                 })
                 .flatten();
-            app.running_queries.cancel_connection(&body.connection_id);
-            app.remove_connection_pools_checked(&body.connection_id).await.map_err(AppError::from)?;
-            app.nacos_registry.drop_connection(&body.connection_id).await;
-            #[cfg(feature = "mq-admin")]
-            app.mq_registry.drop_connection(&body.connection_id).await;
-            app.reset_connection_transport_checked(&body.connection_id).await.map_err(AppError::from)?;
-            release_runtime_config_on_disconnect(app, &body.connection_id).await;
+            disconnect_connection_runtime(app, &body.connection_id).await?;
             if let Some(primary) = primary {
                 app.session_credentials.remove_if_current(&primary);
             }
             if let Some(sentinel) = sentinel {
                 app.session_credentials.remove_purpose_if_current(&sentinel);
             }
+            app.finish_web_connection_close(&body.connection_id, body.attempt, &owner).await;
 
-            Ok(Json(()))
+            Ok(Json(true))
         })
         .await
 }
@@ -1009,6 +1038,26 @@ pub async fn connection_is_open(
     Json(body): Json<DisconnectRequest>,
 ) -> Result<Json<bool>, AppError> {
     Ok(Json(state.app.is_connection_open(&body.connection_id).await))
+}
+
+#[derive(Serialize)]
+pub struct WebConnectionAttemptStatus {
+    open: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    attempt: Option<uuid::Uuid>,
+}
+
+pub async fn web_connection_attempt_status(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<SessionCredentialStatusRequest>,
+) -> Json<WebConnectionAttemptStatus> {
+    let app = &state.app;
+    let owner = connection_credential_owner(&state, &headers);
+    let _mutation = app.lock_connection_mutation(&body.connection_id).await;
+    let open = app.is_connection_open(&body.connection_id).await;
+    let attempt = if open { app.web_connection_attempt_receipt(&body.connection_id, &owner).await } else { None };
+    Json(WebConnectionAttemptStatus { open, attempt })
 }
 
 /// Serialise one liveness message for the SSE stream, or `None` when serialisation fails.
@@ -2423,7 +2472,7 @@ done
         let _ = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None, web_close: None }),
+            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None }),
         )
         .await
         .unwrap();
@@ -3820,7 +3869,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None, web_close: None }),
+            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -3851,7 +3900,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(1), web_close: None }),
+            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(1) }),
         )
         .await;
         assert!(result.is_ok());
@@ -3862,7 +3911,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(2), web_close: None }),
+            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(2) }),
         )
         .await;
         assert!(result.is_ok());
@@ -3882,18 +3931,22 @@ done
         let reserve = || {
             super::reserve_web_connection_attempt(
                 State(state.clone()),
+                headers.clone(),
                 Json(super::SessionCredentialStatusRequest { connection_id: id.into() }),
             )
         };
-        let close = |attempt, forget_session_credential| {
-            disconnect_db(
+        let close = |headers, attempt, forget_session_credential| {
+            super::close_web_connection_attempt(
                 State(state.clone()),
-                headers.clone(),
-                Json(DisconnectRequest {
-                    connection_id: id.into(),
-                    client_attempt: Some(1),
-                    web_close: Some(super::WebConnectionClose { attempt, forget_session_credential }),
-                }),
+                headers,
+                Json(super::WebConnectionCloseRequest { connection_id: id.into(), attempt, forget_session_credential }),
+            )
+        };
+        let status = |headers| {
+            super::web_connection_attempt_status(
+                State(state.clone()),
+                headers,
+                Json(super::SessionCredentialStatusRequest { connection_id: id.into() }),
             )
         };
         let write = |data: &str, sentinel: &str| {
@@ -3910,10 +3963,10 @@ done
             )
         };
         let Json(old) = reserve().await;
-        state.app.begin_web_connection_attempt(id, old).await.unwrap();
+        state.app.begin_web_connection_attempt(id, old, &owner).await.unwrap();
         let old_writes = write("old-data", "old-sentinel");
         let Json(current) = reserve().await;
-        state.app.begin_web_connection_attempt(id, current).await.unwrap();
+        state.app.begin_web_connection_attempt(id, current, &owner).await.unwrap();
         write("new-data", "new-sentinel");
         let conn_path = dir.join("replacement.db");
         std::fs::File::create(&conn_path).unwrap();
@@ -3925,31 +3978,51 @@ done
             })
             .await;
 
-        close(old, true).await.unwrap();
+        let Json(closed) = close(headers.clone(), old, true).await.unwrap();
+        assert!(!closed);
         disconnect_db(
             State(state.clone()),
             headers.clone(),
-            Json(DisconnectRequest { connection_id: id.into(), client_attempt: Some(1), web_close: None }),
+            Json(DisconnectRequest { connection_id: id.into(), client_attempt: Some(1) }),
         )
         .await
         .unwrap();
-        let stale_config = serde_json::from_value(serde_json::json!({
-            "id": id, "name": "Redis", "db_type": "redis", "host": "127.0.0.1", "port": 1,
-            "redis_auth_mode": "none"
-        }))
-        .unwrap();
+        let stale_config = ConnectionConfig {
+            name: "Redis".into(),
+            db_type: DatabaseType::Redis,
+            port: 1,
+            redis_auth_mode: Some(dbx_core::models::connection::RedisAuthMode::None),
+            ..sqlite_config(id, "127.0.0.1")
+        };
         let stale_connect = connect_db(
             State(state.clone()),
             headers.clone(),
-            Json(ConnectRequest { config: stale_config, client_attempt: Some(1), web_attempt: Some(old) }),
+            Json(ConnectRequest { config: stale_config.clone(), client_attempt: Some(1), web_attempt: Some(old) }),
         )
         .await
         .unwrap_err();
         assert_eq!(stale_connect.status, axum::http::StatusCode::CONFLICT);
+        let rotated = cookie_headers("other-login");
+        let Json(other_status) = status(rotated.clone()).await;
+        assert!(other_status.attempt.is_none());
+        let Json(closed) = close(rotated.clone(), current, true).await.unwrap();
+        assert!(!closed);
+        let rotated_connect = connect_db(
+            State(state.clone()),
+            rotated,
+            Json(ConnectRequest { config: stale_config, client_attempt: Some(1), web_attempt: Some(current) }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(rotated_connect.status, axum::http::StatusCode::CONFLICT);
+        let Json(owner_status) = status(headers.clone()).await;
+        assert!(owner_status.open);
+        assert_eq!(owner_status.attempt, Some(current));
         super::rollback_session_credential_writes(&state.app, &old_writes);
         let Json(cancelled_before_ingress) = reserve().await;
-        close(cancelled_before_ingress, false).await.unwrap();
-        assert!(state.app.begin_web_connection_attempt(id, cancelled_before_ingress).await.is_err());
+        let Json(closed) = close(headers.clone(), cancelled_before_ingress, false).await.unwrap();
+        assert!(!closed);
+        assert!(state.app.begin_web_connection_attempt(id, cancelled_before_ingress, &owner).await.is_err());
         assert!(state.app.pool_handle(id).await.is_some());
         let credentials = &state.app.session_credentials;
         assert_eq!(credentials.get(&owner, id).as_deref(), Some("new-data"));
@@ -3958,7 +4031,8 @@ done
             Some("new-sentinel")
         );
 
-        close(current, true).await.unwrap();
+        let Json(closed) = close(headers, current, true).await.unwrap();
+        assert!(closed);
         assert!(state.app.pool_handle(id).await.is_none());
         assert!(credentials.get(&owner, id).is_none());
         assert!(credentials.get_for_purpose(&owner, id, super::REDIS_SENTINEL_PASSWORD_KEY).is_none());
@@ -3985,7 +4059,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None, web_close: None }),
+            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -4013,7 +4087,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None, web_close: None }),
+            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -4040,7 +4114,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: draft_id.to_string(), client_attempt: None, web_close: None }),
+            Json(DisconnectRequest { connection_id: draft_id.to_string(), client_attempt: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -4083,7 +4157,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: one_time.id.clone(), client_attempt: None, web_close: None }),
+            Json(DisconnectRequest { connection_id: one_time.id.clone(), client_attempt: None }),
         )
         .await;
         assert!(result.is_ok());

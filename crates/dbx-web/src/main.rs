@@ -715,6 +715,8 @@ async fn serve() -> Result<(), String> {
         .route("/connection/write-unlock/state", post(routes::connection::connection_write_unlock_state))
         .route("/connection/final-proxy-port", post(routes::connection::connection_final_proxy_port))
         .route("/connection/reserve-web-attempt", post(routes::connection::reserve_web_connection_attempt))
+        .route("/connection/web-attempt-status", post(routes::connection::web_connection_attempt_status))
+        .route("/connection/close-web-attempt", post(routes::connection::close_web_connection_attempt))
         .route("/connection/disconnect", post(routes::connection::disconnect_db))
         .route("/connection/check-health", post(routes::connection::check_connection_health))
         .route("/connection/is-open", post(routes::connection::connection_is_open))

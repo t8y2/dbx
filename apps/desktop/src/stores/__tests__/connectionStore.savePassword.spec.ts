@@ -44,6 +44,7 @@ function installApiMocks(extra: Record<string, unknown> = {}) {
   vi.doMock("@/lib/backend/api", () => ({
     checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
     connectDb: vi.fn().mockResolvedValue("pg-1"),
+    deleteTableVGroupsForConnection: vi.fn().mockResolvedValue(undefined),
     reserveWebConnectionAttempt: vi.fn().mockResolvedValue(undefined),
     disconnectDb: vi.fn().mockResolvedValue(undefined),
     deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
@@ -189,13 +190,14 @@ describe("connectionStore save_password opt-out", () => {
       await pauseOldClose();
       credentials = undefined;
     });
-    const disconnectDb = vi.fn(async (_id: string, clientAttempt: number, _desktopClose?: unknown, webClose?: { attempt: string; forgetSessionCredential: boolean }) => {
-      if (webClose?.attempt === "tab-a") await pauseOldClose();
-      if (currentPool !== (webClose?.attempt ?? clientAttempt)) return;
+    const closeWebConnectionAttempt = vi.fn(async (_id: string, attempt: string, forgetCredential: boolean) => {
+      if (attempt === "tab-a") await pauseOldClose();
+      if (currentPool !== attempt) return false;
       currentPool = undefined;
-      if (webClose?.forgetSessionCredential) credentials = undefined;
+      if (forgetCredential) credentials = undefined;
+      return true;
     });
-    installApiMocks({ reserveWebConnectionAttempt, connectDb, disconnectDb, forgetSessionCredential, sessionCredentialStatus: vi.fn(async () => credentials !== undefined) });
+    installApiMocks({ reserveWebConnectionAttempt, connectDb, closeWebConnectionAttempt, forgetSessionCredential, sessionCredentialStatus: vi.fn(async () => credentials !== undefined) });
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const firstTab = useConnectionStore(createPinia());
     const secondTab = useConnectionStore(createPinia());
@@ -210,7 +212,7 @@ describe("connectionStore save_password opt-out", () => {
     firstTab.connections = [config];
     secondTab.connections = [{ ...config }];
     await firstTab.connect({ ...config, password: "old-data", redis_sentinel_password: "old-sentinel" });
-    const oldClose = firstTab.disconnect(config.id, { skipTabHandling: true });
+    const oldClose = expect(firstTab.disconnect(config.id, { skipTabHandling: true })).rejects.toThrow(/could not confirm/i);
     await oldCloseStarted.promise;
     await secondTab.connect({ ...config, password: "new-data", redis_sentinel_password: "new-sentinel" });
     releaseOldClose.resolve();
@@ -219,6 +221,7 @@ describe("connectionStore save_password opt-out", () => {
     expect(connectDb.mock.calls.map(([, clientAttempt]) => clientAttempt)).toEqual([1, 1]);
     expect(credentials).toEqual({ data: "new-data", sentinel: "new-sentinel" });
     expect(currentPool).toBe("tab-b");
+    expect(firstTab.connectedIds.has(config.id)).toBe(true);
     expect(forgetSessionCredential).not.toHaveBeenCalled();
     await secondTab.disconnect(config.id, { skipTabHandling: true });
     expect(credentials).toBeUndefined();
@@ -235,12 +238,14 @@ describe("connectionStore save_password opt-out", () => {
       currentPool = webAttempt;
       return webAttempt === "tab-a" ? oldConnect.promise : Promise.resolve("redis");
     });
-    const disconnectDb = vi.fn(async (_id: string, _clientAttempt: number, _desktopClose?: unknown, webClose?: { attempt: string; forgetSessionCredential: boolean }) => {
+    const closeWebConnectionAttempt = vi.fn(async (_id: string, attempt: string) => {
       cancelStarted.resolve();
       await releaseCancel.promise;
-      if (currentPool === webClose?.attempt) currentPool = undefined;
+      if (currentPool !== attempt) return false;
+      currentPool = undefined;
+      return true;
     });
-    installApiMocks({ connectDb, disconnectDb, reserveWebConnectionAttempt });
+    installApiMocks({ connectDb, closeWebConnectionAttempt, reserveWebConnectionAttempt });
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const firstTab = useConnectionStore(createPinia());
     const secondTab = useConnectionStore(createPinia());
@@ -258,11 +263,72 @@ describe("connectionStore save_password opt-out", () => {
     await cancelledConnect;
     await expect(cancel).resolves.toBe(true);
 
-    expect(disconnectDb.mock.calls.map(([, , , close]) => close)).toEqual([
-      { attempt: "tab-a", forgetSessionCredential: false },
-      { attempt: "tab-a", forgetSessionCredential: false },
+    expect(closeWebConnectionAttempt.mock.calls).toEqual([
+      [config.id, "tab-a", false],
+      [config.id, "tab-a", false],
     ]);
     expect(currentPool).toBe("tab-b");
+  });
+
+  it("does not close a newer Web Redis pool when the first tab receives a successful reply after timing out", async () => {
+    vi.useFakeTimers();
+    const oldConnect = deferred<string>();
+    let currentPool: string | undefined;
+    const connectDb = vi.fn((_config: ConnectionConfig, _clientAttempt: number, _automatic?: boolean, receipt?: string) => {
+      currentPool = receipt;
+      return receipt === "tab-a" ? oldConnect.promise : Promise.resolve("redis");
+    });
+    const disconnectDb = vi.fn(async () => {
+      currentPool = undefined;
+    });
+    const closeWebConnectionAttempt = vi.fn(async (_id: string, attempt: string) => {
+      if (currentPool !== attempt) return false;
+      currentPool = undefined;
+      return true;
+    });
+    installApiMocks({
+      connectDb,
+      disconnectDb,
+      closeWebConnectionAttempt,
+      reserveWebConnectionAttempt: vi.fn().mockResolvedValueOnce("tab-a").mockResolvedValueOnce("tab-b"),
+    });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const firstTab = useConnectionStore(createPinia());
+    const secondTab = useConnectionStore(createPinia());
+    const config = postgresConnection({ id: "redis", db_type: "redis", redis_auth_mode: "none", connect_timeout_secs: 1 });
+    firstTab.connections = [config];
+    secondTab.connections = [{ ...config }];
+    const firstConnect = expect(firstTab.connect(config)).rejects.toThrow(/attempt timed out/i);
+    await vi.waitFor(() => expect(connectDb).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(3000);
+    await firstConnect;
+    await secondTab.connect(config);
+    oldConnect.resolve(config.id);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(firstTab.connectedIds.has(config.id)).toBe(false);
+    expect(currentPool).toBe("tab-b");
+    expect(disconnectDb).not.toHaveBeenCalled();
+    expect(closeWebConnectionAttempt).toHaveBeenCalledExactlyOnceWith(config.id, "tab-a", false);
+  });
+
+  it("does not mistake a late reservation receipt for an opened connection", async () => {
+    vi.useFakeTimers();
+    const reserve = deferred<string>();
+    const reserveWebConnectionAttempt = vi.fn(() => reserve.promise);
+    installApiMocks({ reserveWebConnectionAttempt });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = postgresConnection({ id: "redis", db_type: "redis", redis_auth_mode: "none", connect_timeout_secs: 1 });
+    store.connections = [config];
+    const connecting = expect(store.connect(config)).rejects.toThrow(/attempt timed out/i);
+    await vi.waitFor(() => expect(reserveWebConnectionAttempt).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(3000);
+    await connecting;
+    reserve.resolve("unused-receipt");
+    await vi.advanceTimersByTimeAsync(0);
+    const api = await import("@/lib/backend/api");
+    expect(api.connectDb).not.toHaveBeenCalled();
+    expect(api.disconnectDb).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("distinguishes stale Oracle metadata from an intentional routing edit (desktop=%s)", async (desktop) => {
@@ -448,18 +514,77 @@ describe("connectionStore save_password opt-out", () => {
     expect(calls).toEqual(["forget", "disconnect"]);
   });
 
-  it("does not close or forget a Web Redis connection without a receipt", async () => {
+  it("does not report a successful Web Redis close or clear local state without a receipt", async () => {
     installApiMocks({ sessionCredentialStatus: vi.fn().mockResolvedValue(true) });
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     store.connections = [postgresConnection({ id: "redis", db_type: "redis", save_password: false })];
     store.connectedIds.add("redis");
-    await store.disconnect("redis", { skipTabHandling: true });
-    await store.disconnectAndForgetConnectionPassword("redis");
+    await expect(store.disconnect("redis", { skipTabHandling: true })).rejects.toThrow(/could not confirm/i);
+    await expect(store.disconnectAndForgetConnectionPassword("redis")).rejects.toThrow(/could not confirm/i);
     const api = await import("@/lib/backend/api");
-    expect(store.connectedIds.has("redis")).toBe(false);
+    expect(store.connectedIds.has("redis")).toBe(true);
     expect(api.disconnectDb).not.toHaveBeenCalled();
     expect(api.forgetSessionCredential).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("removes a one-time Web Redis entry locally only after confirmed close (%s)", async (confirmed) => {
+    const disconnectDb = vi.fn().mockResolvedValue(undefined);
+    const closeWebConnectionAttempt = vi.fn().mockResolvedValue(confirmed);
+    const deleteTableVGroupsForConnection = vi.fn().mockResolvedValue(undefined);
+    const saveConnections = vi.fn().mockResolvedValue(undefined);
+    installApiMocks({ disconnectDb, closeWebConnectionAttempt, deleteTableVGroupsForConnection, saveConnections, connectDb: vi.fn().mockResolvedValue("redis"), reserveWebConnectionAttempt: vi.fn().mockResolvedValue("stale-attempt") });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = postgresConnection({ id: "redis", db_type: "redis", redis_auth_mode: "none", one_time: true });
+    store.connections = [config];
+    await store.connect(config);
+
+    const close = store.disconnect(config.id, { skipTabHandling: true });
+    if (confirmed) {
+      await expect(close).resolves.toBeUndefined();
+      expect(store.getConfig(config.id)).toBeUndefined();
+    } else {
+      await expect(close).rejects.toThrow(/could not confirm/i);
+      expect(store.getConfig(config.id)).toMatchObject({ one_time: true });
+    }
+    expect(store.connectedIds.has(config.id)).toBe(!confirmed);
+    expect(disconnectDb).not.toHaveBeenCalled();
+    expect(deleteTableVGroupsForConnection).not.toHaveBeenCalled();
+    expect(saveConnections).not.toHaveBeenCalled();
+  });
+
+  it("does not adopt a Web Redis pool from a different login session", async () => {
+    const webConnectionAttemptStatus = vi.fn().mockResolvedValue({ open: true });
+    installApiMocks({ webConnectionAttemptStatus });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [postgresConnection({ id: "redis", db_type: "redis" })];
+
+    await store.syncSharedConnectionState("redis");
+
+    expect(webConnectionAttemptStatus).toHaveBeenCalledExactlyOnceWith("redis");
+    expect(store.connectedIds.has("redis")).toBe(false);
+  });
+
+  it.each([false, true])("closes only the same Web Redis pool that was shown as live (%s)", async (confirmed) => {
+    const status = vi.fn().mockResolvedValue({ open: true, attempt: "displayed-receipt" });
+    const closeWebConnectionAttempt = vi.fn().mockResolvedValue(confirmed);
+    installApiMocks({ closeWebConnectionAttempt, webConnectionAttemptStatus: status });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = postgresConnection({ id: "redis", db_type: "redis", save_password: false });
+    store.connections = [config];
+    await store.syncSharedConnectionState(config.id);
+    expect(store.connectedIds.has(config.id)).toBe(true);
+
+    const close = store.disconnect(config.id, { skipTabHandling: true });
+    if (confirmed) await expect(close).resolves.toBeUndefined();
+    else await expect(close).rejects.toThrow(/could not confirm/i);
+
+    expect(status).toHaveBeenCalledExactlyOnceWith(config.id);
+    expect(closeWebConnectionAttempt).toHaveBeenCalledExactlyOnceWith(config.id, "displayed-receipt", true);
+    expect(store.connectedIds.has(config.id)).toBe(!confirmed);
   });
 
   it.each([true, undefined])("preserves ordinary-close behavior for save_password=%s", async (save_password) => {

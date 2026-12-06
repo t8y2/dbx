@@ -516,12 +516,13 @@ describe("connectionStore timeout recovery", () => {
     expect(settingsStore.editorSettings.queryTimeoutInheritConnectionIds).toEqual([]);
   });
 
-  it("exports effective timeout snapshots for older DBX versions", async () => {
+  it("exports effective timeouts and keeps proxy credentials only in encrypted files", async () => {
     const encryptConfig = vi.fn().mockResolvedValue({ encrypted: true });
     const click = vi.fn();
+    const proxyParams = "?https_proxy=http://fixture-user:fixture-secret@proxy.test:8080;no_proxy=localhost";
     const NativeUrl = globalThis.URL;
     class TestUrl extends NativeUrl {
-      static createObjectURL = vi.fn(() => "blob:test");
+      static createObjectURL = vi.fn((_blob: Blob) => "blob:test");
       static revokeObjectURL = vi.fn();
     }
     vi.stubGlobal("document", { createElement: vi.fn(() => ({ click, href: "", download: "" })) });
@@ -531,7 +532,7 @@ describe("connectionStore timeout recovery", () => {
     vi.doMock("@/lib/backend/api", () => ({
       deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
       loadEditorSettings: vi.fn().mockResolvedValue(null),
-      loadConnections: vi.fn().mockResolvedValue([postgresConnection({ id: "inherited", connect_timeout_secs: 99, connect_timeout_inherit: true, query_timeout_secs: 99, query_timeout_inherit: true })]),
+      loadConnections: vi.fn().mockResolvedValue([postgresConnection({ id: "inherited", connect_timeout_secs: 99, connect_timeout_inherit: true, query_timeout_secs: 99, query_timeout_inherit: true, url_params: proxyParams })]),
       loadPinnedTreeNodeIds: vi.fn().mockResolvedValue([]),
       loadSidebarLayout: vi.fn().mockResolvedValue(null),
       loadTableVGroups: vi.fn().mockResolvedValue({}),
@@ -547,6 +548,10 @@ describe("connectionStore timeout recovery", () => {
     const { useConnectionStore } = await import("@/stores/connectionStore");
     const store = useConnectionStore();
     await store.initFromDisk();
+    await store.exportConnectionsToFile({ mode: "plaintext" });
+    const plaintext = await TestUrl.createObjectURL.mock.calls[0][0].text();
+    expect(JSON.parse(plaintext).connections[0].url_params).toBe("?https_proxy=http://proxy.test:8080;no_proxy=localhost");
+    expect(plaintext).not.toContain("fixture-secret");
     await store.exportConnectionsToFile({ mode: "encrypted", passphrase: "test-passphrase" });
 
     const exported = JSON.parse(encryptConfig.mock.calls[0]?.[0] as string);
@@ -555,8 +560,9 @@ describe("connectionStore timeout recovery", () => {
       connect_timeout_inherit: true,
       query_timeout_secs: 12,
       query_timeout_inherit: true,
+      url_params: proxyParams,
     });
-    expect(click).toHaveBeenCalledOnce();
+    expect(click).toHaveBeenCalledTimes(2);
   });
 
   it("applies global write, idle-disconnect, and keepalive values only to inheriting connections", async () => {

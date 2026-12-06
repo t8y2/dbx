@@ -1995,7 +1995,11 @@ fn redis_url_params_enable_insecure(params: Option<&str>) -> bool {
 }
 
 fn sqlserver_url_param_parts(params: Option<&str>) -> Vec<(Option<char>, &str)> {
-    let source = params.unwrap_or("").trim().trim_start_matches('?');
+    split_sqlserver_url_params(params.unwrap_or("").trim().trim_start_matches('?')).0
+}
+
+/// Splits SQL Server URL parameters after the optional query prefix and reports an unclosed brace.
+pub fn split_sqlserver_url_params(source: &str) -> (Vec<(Option<char>, &str)>, bool) {
     let mut parts = Vec::new();
     let mut separator = None;
     let mut start = 0;
@@ -2020,7 +2024,7 @@ fn sqlserver_url_param_parts(params: Option<&str>) -> Vec<(Option<char>, &str)> 
     }
 
     parts.push((separator, &source[start..]));
-    parts
+    (parts, in_braces)
 }
 
 /// Returns the value of a SQL Server URL parameter. Keys match case-insensitively and the last

@@ -9887,9 +9887,6 @@ export default withEnglishFallback({
     templateApplied: "Применён шаблон «{name}»: сопоставлено {matched} из {total} столбцов",
     templateInUse: "Шаблон: {name}",
     templateDelete: "Удалить шаблон",
-    updateExistingRequiresExistingTable: "Обновление конфликтов требует наличия целевой таблицы.",
-    updateExistingRequiresPrimaryKey: "Обновление конфликтов требует метаданных первичного ключа для целевой таблицы.",
-    updateExistingUnsupportedDialect: "Обновление конфликтов не поддерживается в этой базе данных.",
   },
   dataGenerate: {
     title: "Генерация данных",

@@ -1,6 +1,3 @@
-import { parameterDefaultValue } from "./plDebugParameterDefaults";
-import { encodeConstructorDefaults } from "./plDebugConstructorParameters";
-import type { PlDebugConstructorParameterDefinition } from "./plDebugProtocol";
 import type { PlDebugParam } from "@/lib/backend/pl-debug-tauri";
 import type { PlDebugArgument, PlDebugParameterDefinition, PlDebugTargetSignature } from "@/lib/debug/plDebugProtocol";
 import { canonicalPlDebugScalarType, compositeArgumentShape, compositeNode, emptyCompositeValue, type CompositeRoot, type CompositeShape } from "@/lib/debug/plDebugComposite";
@@ -62,37 +59,22 @@ export function parameterDraft(param: PlDebugParameterDefinition, signature: PlD
     if (canonicalPlDebugScalarType(param.type) === "TIMESTAMP WITH LOCAL TIME ZONE") draft.typedValue = { kind: "timestamp_ltz", value: { instant: "" } };
     if (param.defaulted === "Y") {
       draft.inputState = "default";
-      draft.value = parameterDefaultValue(param.defaultExpression);
+      draft.value = param.defaultExpression ?? null;
     }
   }
   return draft;
 }
 
-/** Bind displayed literals; leave unevaluated expressions to the database. */
-export function encodeRoutineParameters(params: PlDebugParam[], typed: boolean, definitions?: PlDebugParameterDefinition[], signature?: PlDebugTargetSignature, constructorDefinitions?: PlDebugConstructorParameterDefinition[]): PlDebugParam[] {
-  return params.map((original, index) => {
-    let param = original;
-    const definition = definitions?.[index];
-    if (param.inputState === "default" && definition?.defaulted === "Y" && definition.defaultExpression !== undefined) {
-      const text = definition.defaultExpression.trim();
-      const value = parameterDefaultValue(text);
-      const type = canonicalPlDebugScalarType(param.type);
-      const nullLiteral = /^NULL$/i.test(text) && !["OBJECT", "PL/SQL RECORD", "TABLE", "VARRAY", "PL/SQL TABLE"].includes(type) && !["record", "collection", "object"].includes(param.typedValue?.kind ?? "");
-      const numericLiteral = ["NUMBER", "BINARY_INTEGER", "INT"].includes(type) && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?$/i.test(text);
-      const textLiteral = ["VARCHAR", "VARCHAR2", "CHAR", "NCHAR", "NVARCHAR2", "CLOB", "NCLOB"].includes(type) && /^(?:N?'|N?Q')/i.test(text) && value !== text;
-      const booleanLiteral = param.type === "PL/SQL BOOLEAN" && /^(TRUE|FALSE)$/i.test(text);
-      if (nullLiteral || numericLiteral || textLiteral || booleanLiteral) {
-        const boundValue = textLiteral && value === "" ? null : value;
-        param = { ...param, inputState: boundValue === null ? "null" : "value", value: boundValue };
-      }
-    }
+/** Drivers omit default-state arguments from the call and let the database evaluate them. */
+export function encodeRoutineParameters(params: PlDebugParam[], typed: boolean): PlDebugParam[] {
+  return params.map((param) => {
     if (param.mode === "OUT" || param.inputState !== "value") {
       const value = { ...param, value: null };
       delete value.typedValue;
       return value;
     }
     if (typed) {
-      if (param.typedValue?.kind === "record" || param.typedValue?.kind === "collection" || param.typedValue?.kind === "object") return { ...param, value: null, typedValue: signature ? encodeConstructorDefaults(param.typedValue, signature, constructorDefinitions) : param.typedValue };
+      if (param.typedValue?.kind === "record" || param.typedValue?.kind === "collection" || param.typedValue?.kind === "object") return { ...param, value: null };
       if (param.type === "PL/SQL BOOLEAN") return { ...param, value: null, typedValue: { kind: "boolean" as const, value: param.value === "true" } };
       if (param.type === "DATE") return { ...param, value: null, typedValue: { kind: "date" as const, value: param.value ?? "" } };
       if (param.type === "TIMESTAMP") return { ...param, value: null, typedValue: { kind: "timestamp" as const, value: param.value ?? "" } };

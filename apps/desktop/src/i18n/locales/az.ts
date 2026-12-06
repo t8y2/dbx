@@ -331,6 +331,7 @@ export default withEnglishFallback({
     saveSql: "SQL kitabxanasında yadda saxla",
     saveRoutineToDatabase: "Verilənlər bazasında saxla",
     saveSqlFile: "İlkin faylda yadda saxla",
+    saveRoutineToFile: "Fayla saxla",
     openSql: "SQL faylını aç",
     exPasteSqlInCondition: "ExPaste: IN şərti kimi yerləşdir",
     theme: "Tema",

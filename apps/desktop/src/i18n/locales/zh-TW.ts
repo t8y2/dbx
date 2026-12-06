@@ -960,6 +960,7 @@ export default withEnglishFallback({
     saveSql: "儲存到 SQL 庫",
     saveRoutineToDatabase: "儲存至資料庫",
     saveSqlFile: "儲存到原始檔案",
+    saveRoutineToFile: "儲存至檔案",
     openSql: "開啟 SQL 檔案",
     exPasteSqlInCondition: "ExPaste：貼上為 IN 條件",
     theme: "主題",

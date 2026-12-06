@@ -90,13 +90,12 @@ function editDefinedValue(param: PlDebugParam) {
                 />
                 <select
                   v-else-if="param.type === 'PL/SQL BOOLEAN'"
-                  :value="param.inputState === 'null' ? '' : param.inputState === 'default' && candidate.parameters[index]?.defaultExpression === undefined ? '__unavailable__' : (param.value ?? '')"
+                  :value="param.inputState === 'null' ? '' : param.inputState === 'default' ? '__default__' : (param.value ?? '')"
                   :aria-label="param.name"
                   class="h-8 w-full rounded border bg-background px-1"
                   @change="setText(param, ($event.target as HTMLSelectElement).value)"
                 >
-                  <option v-if="param.inputState === 'default' && candidate.parameters[index]?.defaultExpression === undefined" value="__unavailable__" disabled>{{ t("plDebug.start.metadataUnavailable") }}</option>
-                  <option v-else-if="param.inputState === 'default' && param.value != null && !['true', 'false'].includes(param.value)" :value="param.value">{{ param.value }}</option>
+                  <option v-if="param.inputState === 'default'" value="__default__" disabled>{{ candidate.parameters[index]?.defaultExpression ?? t("plDebug.start.metadataUnavailable") }}</option>
                   <option value="">NULL</option>
                   <option value="false">FALSE</option>
                   <option value="true">TRUE</option>

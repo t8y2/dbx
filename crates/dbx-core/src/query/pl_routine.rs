@@ -275,7 +275,9 @@ pub async fn supports(state: &AppState, connection_id: &str, database: &str) -> 
 async fn inspect_on_client(client: Arc<PooledAgentClient>, target: Value) -> Result<Value, String> {
     let mut client = client.lock().await;
     let can_execute = client.supports_ordinary_routines();
-    let preview: Value = client.inspect_pl_routine(target).await?;
+    let mut preview: Value = client.inspect_pl_routine(target).await?;
+    drop(client);
+    super::parameter_defaults::enrich(&mut preview);
     Ok(json!({"connectionRevision":"", "capabilities":{"routineExecute":can_execute}, "targetPreview":preview}))
 }
 

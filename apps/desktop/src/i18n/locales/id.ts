@@ -484,6 +484,7 @@ export default withEnglishFallback({
     saveSql: "Simpan ke SQL Library",
     saveRoutineToDatabase: "Simpan ke database",
     saveSqlFile: "Simpan ke File Asli",
+    saveRoutineToFile: "Simpan ke File",
     openSql: "Buka file SQL",
     exPasteSqlInCondition: "ExPaste: tempel sebagai kondisi IN",
     theme: "Tema",

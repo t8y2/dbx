@@ -23,6 +23,8 @@ function inspection(): PlDebugInspectResult {
   const parameters = [
     { name: "N", position: 1, sequence: 1, dataLevel: 0, mode: "IN" as const, type: "NUMBER", typeOwner: null, typeName: null, typeSubname: null, defaulted: "Y" },
     { name: "TEXT", position: 2, sequence: 2, dataLevel: 0, mode: "IN OUT" as const, type: "CLOB", typeOwner: null, typeName: null, typeSubname: null, defaulted: "N" },
+    { name: "MESSAGE", position: 3, sequence: 3, dataLevel: 0, mode: "IN" as const, type: "VARCHAR2", typeOwner: null, typeName: null, typeSubname: null, defaulted: "Y" },
+    { name: "EMPTY", position: 4, sequence: 4, dataLevel: 0, mode: "IN" as const, type: "NUMBER", typeOwner: null, typeName: null, typeSubname: null, defaulted: "Y" },
   ];
   return {
     connectionRevision: "",
@@ -33,7 +35,7 @@ function inspection(): PlDebugInspectResult {
       candidates: [
         {
           signature: { schema: "App", objectName: "Call", packageName: null, objectType: "PROCEDURE", objectId: "1", subprogramId: 1, status: "VALID", signatureVersion: 2, arguments: parameters },
-          parameters: parameters.map((argument) => (argument.defaulted === "Y" ? { ...argument, defaultExpression: "5" } : argument)),
+          parameters: parameters.map((argument, index) => ({ ...argument, defaultExpression: ["5", undefined, "'ABC'", "NULL"][index] })),
           returnValue: null,
           parameterTransport: "implemented",
         },
@@ -72,6 +74,27 @@ afterEach(() => {
 });
 
 describe("ordinary routine page", () => {
+  it.each([
+    { edit: false, expectedNumber: ["default", null], expectedEmpty: ["default", null] },
+    { edit: true, expectedNumber: ["value", "42"], expectedEmpty: ["null", null] },
+  ])("displays declared SQL defaults and binds only explicit edits ($edit)", async ({ edit, expectedNumber, expectedEmpty }) => {
+    const host = await mount();
+    const input = (name: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${name}"]`)!;
+    expect([input("N").value, input("MESSAGE").value, input("EMPTY").value]).toEqual(["5", "'ABC'", "NULL"]);
+    if (edit) {
+      input("N").value = "42";
+      input("N").dispatchEvent(new Event("input", { bubbles: true }));
+      input("EMPTY").value = "";
+      input("EMPTY").dispatchEvent(new Event("input", { bubbles: true }));
+      await nextTick();
+    }
+    button(host, i18n.global.t("contextMenu.executeProcedure")).click();
+    await vi.waitFor(() => expect(api.plRoutineExecute).toHaveBeenCalledTimes(1));
+    const { params, targetSignature } = api.plRoutineExecute.mock.calls[0]![0].target;
+    expect(params.map(({ inputState, value }: { inputState: string; value: string | null }) => [inputState, value])).toEqual([expectedNumber, ["null", null], ["default", null], expectedEmpty]);
+    expect(targetSignature).toEqual(inspection().targetPreview!.candidates[0]!.signature);
+  });
+
   it("keeps rollback and refresh available after a routine transaction loses its finish receipt", async () => {
     query.tabs = [{ id: "tab", mode: "pl-routine", autoCommit: false, txnSessionId: "original-txn", txnStatus: "unknown", txnNotice: "Rollback receipt was lost" }];
     const host = await mount();

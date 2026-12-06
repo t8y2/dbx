@@ -66,7 +66,7 @@ export function parameterCallPreview(
     .filter((value): value is string => !!value)
     .map(quote)
     .join(".");
-  const inputs = encodeRoutineParameters(params, candidate?.signature.signatureVersion === 2, candidate?.parameters);
+  const inputs = encodeRoutineParameters(params, candidate?.signature.signatureVersion === 2);
   const args = (candidate?.parameters ?? unboundParams ?? []).flatMap((param, index) => (param.mode === "IN" && inputs[index]?.inputState === "default" ? [] : [`    ${param.name ? `${quote(param.name)} => ` : ""}:p${index + 1}`])).join(",\n");
   return `BEGIN\n  ${objectType === "FUNCTION" ? ":return_value := " : ""}${name}(${args ? `\n${args}\n  ` : ""});\nEND;`;
 }

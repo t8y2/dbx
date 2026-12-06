@@ -8,6 +8,7 @@ pub mod mysql_data_charset_policy;
 mod mysql_data_charset_tests;
 pub mod object_cache;
 pub mod oracle_datapump;
+mod parameter_defaults;
 pub mod pl_debug;
 pub mod pl_routine;
 pub mod plugin_data;

@@ -1056,6 +1056,7 @@ export default withEnglishFallback({
     saveSql: "บันทึกไปยังไลบรารี SQL",
     saveRoutineToDatabase: "บันทึกลงฐานข้อมูล",
     saveSqlFile: "บันทึกไปยังไฟล์ต้นฉบับ",
+    saveRoutineToFile: "บันทึกเป็นไฟล์",
     openSql: "เปิดไฟล์ SQL",
     exPasteSqlInCondition: "ExPaste: วางเป็นเงื่อนไข IN",
     theme: "ธีม",

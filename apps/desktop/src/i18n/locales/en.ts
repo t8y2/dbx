@@ -11720,7 +11720,7 @@ export default {
     tableCompletionSchemaQualificationAlwaysDescription: "Include the schema whenever it is available in metadata.",
     autoAliasTables: "Automatically add table aliases",
     qualifyColumnCompletions: "Add table prefixes to column completions",
-    qualifyColumnCompletionsDescription: "When disabled, unambiguous columns in multi-table queries insert only the column name. Ambiguous names and explicitly typed prefixes remain qualified.",
+    qualifyColumnCompletionsDescription: "When disabled, unambiguous columns in multi-table queries and aliased single-table queries insert only the column name. Ambiguous names and explicitly typed prefixes remain qualified.",
     autoAliasTablesDescription: "When selecting a table completion in FROM or JOIN, insert a generated alias such as order_items AS oi.",
     preferredTableAlias: "Preferred table alias",
     preferredTableAliasDescription: "Used when automatic aliases are enabled. Leave blank to derive aliases from table names. Duplicate aliases get a number.",

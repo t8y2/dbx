@@ -10363,7 +10363,7 @@ export default withEnglishFallback({
     tableCompletionSchemaQualificationAlwaysDescription: "메타데이터에 스키마가 있으면 항상 삽입합니다.",
     autoAliasTables: "자동으로 테이블 별칭 추가",
     qualifyColumnCompletions: "열 자동 완성에 테이블 접두사 추가",
-    qualifyColumnCompletionsDescription: "끄면 여러 테이블 쿼리에서 모호하지 않은 열은 열 이름만 삽입합니다. 중복 이름과 직접 입력한 접두사는 유지됩니다.",
+    qualifyColumnCompletionsDescription: "끄면 여러 테이블 쿼리와 별칭이 있는 단일 테이블 쿼리에서 모호하지 않은 열은 열 이름만 삽입합니다. 중복 이름과 직접 입력한 접두사는 유지됩니다.",
     autoAliasTablesDescription: "FROM이나 JOIN에서 테이블 완성을 선택할 때 order_items AS oi 같은 생성된 별칭을 삽입합니다.",
     preferredTableAlias: "선호 테이블 별칭",
     preferredTableAliasDescription: "자동 별칭이 켜져 있을 때 사용합니다. 비워 두면 테이블 이름에서 생성하고, 중복 별칭에는 숫자를 붙입니다.",

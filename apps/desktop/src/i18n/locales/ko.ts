@@ -11651,6 +11651,8 @@ export default withEnglishFallback({
     rowLimitSortEarliestFirst: "오래된 항목 먼저",
     rowLimitSortLatestFirst: "최신 항목 먼저",
     rowLimitSortDescription: "해당 필드로 각 테이블을 정렬한 뒤 상위 N개 행을 가져옵니다. 비워 두면 내보내기의 기존 읽기 순서를 따릅니다. 특정 테이블에 해당 필드가 없을 때도 동일하게 기존 순서로 대체되며, 두 번 내보내면 서로 다른 행이 선택될 수 있습니다.",
+    standardSqlInsert: "테이블 데이터에 표준 SQL INSERT 을 사용",
+    standardSqlInsertDescription: "ANSI 표준에 따라 식별자를 큰따옴표로 감싸고 이식 가능한 스칼라 리터럴을 사용합니다. DDL과 기타 객체는 원본 데이터베이스의 SQL 방언을 유지합니다.",
   },
   databaseBackup: {
     savedTimeZoneHint: "다음 실행 시간은 일정에 저장된 시간대로 계산됩니다.",

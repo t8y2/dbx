@@ -11550,6 +11550,8 @@ export default withEnglishFallback({
     rowLimitSortLatestFirst: "Prima i più recenti",
     rowLimitSortDescription:
       "Ordina ogni tabella in base a questo campo e poi prendi le prime N righe. Se lasciato vuoto, si mantiene l'ordine di lettura esistente dell'esportazione; lo stesso fallback si applica anche quando una tabella non ha questo campo, pertanto due esportazioni potrebbero includere righe diverse.",
+    standardSqlInsert: "Utilizzare Standard SQL INSERT per i dati della tabella",
+    standardSqlInsertDescription: "Usa identificatori racchiusi tra virgolette doppie secondo lo standard ANSI e valori letterali scalari portabili. Il DDL e gli altri oggetti mantengono il dialetto del database di origine.",
   },
   nacos: {
     ...nacosAccessControlMessages,

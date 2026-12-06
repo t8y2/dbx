@@ -79,6 +79,31 @@ impl MySqlStatisticsColumns {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum MySqlMultiStatementBatchSupport {
+    Unknown = 0,
+    Supported = 1,
+    Unsupported = 2,
+}
+
+impl MySqlMultiStatementBatchSupport {
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Supported,
+            2 => Self::Unsupported,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MySqlMultiStatementProbe {
+    Supported,
+    Unsupported,
+    Inconclusive,
+}
+
 /// Discovered or engine-known metadata query compatibility flags for a pool.
 ///
 /// Storing these beside the pool avoids repeating doomed `Unknown column` or
@@ -90,9 +115,27 @@ struct MySqlMetadataCapabilities {
     omit_completion_escape: AtomicBool,
     routine_use_dtd_identifier: AtomicBool,
     statistics_columns: AtomicU8,
+    multi_statement_batch_support: AtomicU8,
 }
 
 impl MySqlMetadataCapabilities {
+    fn multi_statement_batch_support(&self) -> MySqlMultiStatementBatchSupport {
+        MySqlMultiStatementBatchSupport::from_u8(self.multi_statement_batch_support.load(Ordering::Relaxed))
+    }
+
+    fn record_multi_statement_batch_support(&self, supported: bool) {
+        if supported {
+            let _ = self.multi_statement_batch_support.compare_exchange(
+                MySqlMultiStatementBatchSupport::Unknown as u8,
+                MySqlMultiStatementBatchSupport::Supported as u8,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        } else {
+            self.multi_statement_batch_support
+                .store(MySqlMultiStatementBatchSupport::Unsupported as u8, Ordering::Relaxed);
+        }
+    }
     fn completion_compatibility(&self) -> MysqlCompletionCompatibility {
         MysqlCompletionCompatibility {
             omit_escape: self.omit_completion_escape.load(Ordering::Relaxed),
@@ -201,6 +244,21 @@ impl MySqlPool {
 
     pub fn set_stateless_http_tunnel(&mut self) {
         self.stateless_http_tunnel = true;
+        self.metadata_capabilities.record_multi_statement_batch_support(false);
+    }
+
+    /// Cached support for multi-statement `COM_QUERY` DML pipelining on this pool.
+    pub fn multi_statement_batch_support(&self) -> MySqlMultiStatementBatchSupport {
+        if self.stateless_http_tunnel {
+            return MySqlMultiStatementBatchSupport::Unsupported;
+        }
+        self.metadata_capabilities.multi_statement_batch_support()
+    }
+
+    /// Records whether multi-statement `COM_QUERY` DML pipelining is supported.
+    /// Once marked unsupported, the downgrade sticks for the lifetime of the pool.
+    pub fn record_multi_statement_batch_support(&self, supported: bool) {
+        self.metadata_capabilities.record_multi_statement_batch_support(supported);
     }
 
     pub fn data_charset(&self) -> Option<MySqlDataCharset> {
@@ -8083,6 +8141,75 @@ pub async fn execute_query_results_on_conn_with_limits_with_data_charset(
 pub struct MySqlNonResultBatchOutcome {
     pub results: Vec<QueryResult>,
     pub error: Option<String>,
+    pub fewer_results_than_expected: bool,
+}
+
+/// Formats the error reported when a multi-statement `COM_QUERY` batch receives
+/// fewer OK packets than expected. Kept free of transport-error keywords so
+/// pool error classification keeps the session alive with its downgraded cache.
+pub fn mysql_batch_fewer_results_error(expected_results: usize, received_results: usize) -> String {
+    format!(
+        "MySQL batch returned fewer results than expected (expected {expected_results}, received {received_results}). Multi-statement batching has been disabled for this session; verify whether the remaining statements were already executed before retrying."
+    )
+}
+
+/// Probes whether the server/proxy faithfully executes a multi-statement
+/// `COM_QUERY` and emits one OK packet with `SERVER_MORE_RESULTS_EXISTS` per
+/// statement. Uses `DO 0` so the probe has no schema, database, privilege,
+/// read-only, or transaction side effects.
+pub async fn probe_non_result_batch_support_on_conn(conn: &mut mysql_async::Conn) -> MySqlMultiStatementProbe {
+    const PROBE_SQL: &str = "DO 0\n;\nDO 0";
+    let mut result = match conn.query_iter(PROBE_SQL).await {
+        Ok(result) => result,
+        Err(error) => {
+            return if matches!(error, mysql_async::Error::Server(_)) {
+                MySqlMultiStatementProbe::Unsupported
+            } else {
+                MySqlMultiStatementProbe::Inconclusive
+            };
+        }
+    };
+
+    let mut received = 0usize;
+    let mut outcome = MySqlMultiStatementProbe::Supported;
+    for _ in 0..2 {
+        let Some(columns) = result.columns() else {
+            outcome = match result.collect::<mysql_async::Row>().await {
+                Err(mysql_async::Error::Server(_)) | Ok(_) => MySqlMultiStatementProbe::Unsupported,
+                Err(_) => MySqlMultiStatementProbe::Inconclusive,
+            };
+            break;
+        };
+        if !columns.is_empty() {
+            outcome = MySqlMultiStatementProbe::Unsupported;
+            break;
+        }
+        received += 1;
+        if let Err(error) = result.collect::<mysql_async::Row>().await {
+            outcome = if matches!(error, mysql_async::Error::Server(_)) {
+                MySqlMultiStatementProbe::Unsupported
+            } else {
+                MySqlMultiStatementProbe::Inconclusive
+            };
+            break;
+        }
+    }
+
+    if outcome == MySqlMultiStatementProbe::Supported && (received != 2 || result.columns().is_some()) {
+        outcome = MySqlMultiStatementProbe::Unsupported;
+    }
+
+    if let Err(drop_error) = result.drop_result().await {
+        if outcome == MySqlMultiStatementProbe::Supported {
+            outcome = if matches!(drop_error, mysql_async::Error::Server(_)) {
+                MySqlMultiStatementProbe::Unsupported
+            } else {
+                MySqlMultiStatementProbe::Inconclusive
+            };
+        }
+    }
+
+    outcome
 }
 
 /// Executes a chunk of statements that are known not to return rows using one
@@ -8097,7 +8224,7 @@ pub async fn execute_non_result_batch_on_conn(
     on_result: &mut (dyn FnMut(usize, &QueryResult) + Send),
 ) -> Result<MySqlNonResultBatchOutcome, String> {
     if expected_results == 0 {
-        return Ok(MySqlNonResultBatchOutcome { results: Vec::new(), error: None });
+        return Ok(MySqlNonResultBatchOutcome { results: Vec::new(), error: None, fewer_results_than_expected: false });
     }
 
     let start = Instant::now();
@@ -8107,21 +8234,27 @@ pub async fn execute_non_result_batch_on_conn(
         Ok(result) => result,
         Err(error) => {
             restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
-            return Ok(MySqlNonResultBatchOutcome { results: Vec::new(), error: Some(error.to_string()) });
+            return Ok(MySqlNonResultBatchOutcome {
+                results: Vec::new(),
+                error: Some(error.to_string()),
+                fewer_results_than_expected: false,
+            });
         }
     };
     let mut results = Vec::with_capacity(expected_results);
     let mut warning_counts = Vec::with_capacity(expected_results);
     let mut error = None;
+    let mut fewer_results_than_expected = false;
     let mut previous_elapsed_ms = 0;
 
     for statement_index in 0..expected_results {
         let Some(columns) = result.columns() else {
             error = Some(match result.collect::<mysql_async::Row>().await {
                 Err(next_error) => next_error.to_string(),
-                Ok(_) => format!(
-                    "MySQL batch returned fewer results than expected (expected {expected_results}, received {statement_index})."
-                ),
+                Ok(_) => {
+                    fewer_results_than_expected = true;
+                    mysql_batch_fewer_results_error(expected_results, statement_index)
+                }
             });
             break;
         };
@@ -8192,7 +8325,7 @@ pub async fn execute_non_result_batch_on_conn(
     }
     restore_explicit_timestamp_defaults_for_query(conn, previous_explicit_timestamp_defaults).await;
 
-    Ok(MySqlNonResultBatchOutcome { results, error })
+    Ok(MySqlNonResultBatchOutcome { results, error, fewer_results_than_expected })
 }
 
 fn prefers_text_protocol_query(sql: &str, dialect: MySqlQueryDialect) -> bool {
@@ -14105,5 +14238,227 @@ mod tests {
                 ],
             ]
         );
+    }
+
+    #[test]
+    fn mysql_pool_caches_multi_statement_batch_support_and_keeps_downgrade_sticky() {
+        let pool = MySqlPool::new(mysql_async::OptsBuilder::default(), 2);
+        let cloned = pool.clone();
+
+        assert_eq!(pool.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unknown);
+        pool.record_multi_statement_batch_support(true);
+        assert_eq!(cloned.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Supported);
+
+        cloned.record_multi_statement_batch_support(false);
+        assert_eq!(pool.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unsupported);
+
+        // Once downgraded, a stale Supported observation must not re-enable batching.
+        pool.record_multi_statement_batch_support(true);
+        assert_eq!(pool.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unsupported);
+
+        let mut tunnel_pool = MySqlPool::new(mysql_async::OptsBuilder::default(), 1);
+        tunnel_pool.set_stateless_http_tunnel();
+        assert_eq!(tunnel_pool.multi_statement_batch_support(), MySqlMultiStatementBatchSupport::Unsupported);
+    }
+
+    #[derive(Clone, Copy)]
+    enum MockMultiStatementBehavior {
+        TwoOkPackets,
+        SingleOkWithoutMoreResults,
+        SyntaxErrorOnMultiStatement,
+        DropConnectionOnQuery,
+    }
+
+    async fn mysql_multi_statement_test_server(
+        listener: tokio::net::TcpListener,
+        behavior: MockMultiStatementBehavior,
+    ) -> Vec<String> {
+        use mysql_async::consts::CapabilityFlags as Caps;
+        use mysql_common::proto::MySerialize;
+
+        let mut recorded_queries = Vec::new();
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let greeting = mysql_common::packets::HandshakePacket::new(
+            10,
+            &b"8.0.36"[..],
+            1,
+            *b"12345678",
+            Some(&b"abcdefghijkl\0"[..]),
+            Caps::CLIENT_PROTOCOL_41
+                | Caps::CLIENT_SECURE_CONNECTION
+                | Caps::CLIENT_PLUGIN_AUTH
+                | Caps::CLIENT_MULTI_STATEMENTS
+                | Caps::CLIENT_MULTI_RESULTS
+                | Caps::CLIENT_DEPRECATE_EOF,
+            33,
+            StatusFlags::SERVER_STATUS_AUTOCOMMIT,
+            Some(&b"mysql_native_password"[..]),
+        );
+        let mut payload = Vec::new();
+        greeting.serialize(&mut payload);
+        mysql_tls_test_write(&mut socket, 0, &payload).await;
+        let _auth = mysql_tls_test_packet(&mut socket).await;
+        mysql_tls_test_write(&mut socket, 2, &[0, 0, 0, 2, 0, 0, 0]).await;
+
+        loop {
+            let command = mysql_tls_test_packet(&mut socket).await;
+            match command.as_slice().first().copied() {
+                None | Some(0x01) => break, // COM_QUIT
+                Some(0x0e) => {
+                    // COM_PING
+                    mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                }
+                Some(0x03) => {
+                    let sql = String::from_utf8_lossy(&command[1..]).to_string();
+                    recorded_queries.push(sql.clone());
+                    let is_multi = sql.contains(';');
+                    if is_multi {
+                        match behavior {
+                            MockMultiStatementBehavior::TwoOkPackets => {
+                                // OK packet 1 with SERVER_STATUS_AUTOCOMMIT (0x02) | SERVER_MORE_RESULTS_EXISTS (0x08) = 0x0a
+                                mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 0x0a, 0, 0, 0]).await;
+                                // OK packet 2 without SERVER_MORE_RESULTS_EXISTS
+                                mysql_tls_test_write(&mut socket, 2, &[0, 0, 0, 0x02, 0, 0, 0]).await;
+                            }
+                            MockMultiStatementBehavior::SingleOkWithoutMoreResults => {
+                                // Simulates a proxy/gateway that omits SERVER_MORE_RESULTS_EXISTS and returns only 1 OK.
+                                mysql_tls_test_write(&mut socket, 1, &[0, 1, 0, 0x02, 0, 0, 0]).await;
+                            }
+                            MockMultiStatementBehavior::SyntaxErrorOnMultiStatement => {
+                                let err = mysql_test_err_packet(
+                                    1064,
+                                    "42000",
+                                    "You have an error in your SQL syntax; check the manual near '; DO 0'",
+                                );
+                                mysql_tls_test_write(&mut socket, 1, &err).await;
+                            }
+                            MockMultiStatementBehavior::DropConnectionOnQuery => {
+                                drop(socket);
+                                break;
+                            }
+                        }
+                    } else {
+                        mysql_tls_test_write(&mut socket, 1, &[0, 1, 0, 0x02, 0, 0, 0]).await;
+                    }
+                }
+                _ => {
+                    mysql_tls_test_write(&mut socket, 1, &[0, 0, 0, 2, 0, 0, 0]).await;
+                }
+            }
+        }
+        recorded_queries
+    }
+
+    #[tokio::test]
+    async fn probe_non_result_batch_support_returns_supported_when_server_sets_more_results_flag() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server =
+            tokio::spawn(mysql_multi_statement_test_server(listener, MockMultiStatementBehavior::TwoOkPackets));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+
+        assert_eq!(probe_non_result_batch_support_on_conn(&mut conn).await, MySqlMultiStatementProbe::Supported);
+        drop(conn);
+        pool.disconnect().await.unwrap();
+
+        let queries = server.await.unwrap();
+        assert_eq!(queries.last().map(String::as_str), Some("DO 0\n;\nDO 0"));
+        assert_eq!(queries.iter().filter(|sql| sql.as_str() == "DO 0\n;\nDO 0").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn probe_non_result_batch_support_returns_unsupported_when_proxy_returns_single_ok() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_multi_statement_test_server(
+            listener,
+            MockMultiStatementBehavior::SingleOkWithoutMoreResults,
+        ));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+
+        assert_eq!(probe_non_result_batch_support_on_conn(&mut conn).await, MySqlMultiStatementProbe::Unsupported);
+        // Connection remains clean for sequential single-statement execution.
+        conn.query_drop("INSERT INTO sys_permission (id) VALUES ('1')").await.unwrap();
+        drop(conn);
+        pool.disconnect().await.unwrap();
+
+        let queries = server.await.unwrap();
+        let tail: Vec<&str> = queries.iter().rev().take(2).rev().map(String::as_str).collect();
+        assert_eq!(tail, vec!["DO 0\n;\nDO 0", "INSERT INTO sys_permission (id) VALUES ('1')"]);
+    }
+
+    #[tokio::test]
+    async fn probe_non_result_batch_support_returns_unsupported_on_server_syntax_error() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_multi_statement_test_server(
+            listener,
+            MockMultiStatementBehavior::SyntaxErrorOnMultiStatement,
+        ));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+
+        assert_eq!(probe_non_result_batch_support_on_conn(&mut conn).await, MySqlMultiStatementProbe::Unsupported);
+        conn.query_drop("INSERT INTO sys_permission (id) VALUES ('1')").await.unwrap();
+        drop(conn);
+        pool.disconnect().await.unwrap();
+
+        let queries = server.await.unwrap();
+        let tail: Vec<&str> = queries.iter().rev().take(2).rev().map(String::as_str).collect();
+        assert_eq!(tail, vec!["DO 0\n;\nDO 0", "INSERT INTO sys_permission (id) VALUES ('1')"]);
+    }
+
+    #[tokio::test]
+    async fn probe_non_result_batch_support_returns_inconclusive_on_disconnect() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_multi_statement_test_server(
+            listener,
+            MockMultiStatementBehavior::DropConnectionOnQuery,
+        ));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+
+        assert_eq!(probe_non_result_batch_support_on_conn(&mut conn).await, MySqlMultiStatementProbe::Inconclusive);
+        drop(conn);
+        let _ = pool.disconnect().await;
+        let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn execute_non_result_batch_marks_fewer_results_when_proxy_omits_more_results_flag() {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(mysql_multi_statement_test_server(
+            listener,
+            MockMultiStatementBehavior::SingleOkWithoutMoreResults,
+        ));
+        let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
+        let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
+        let mut conn = pool.get_conn().await.unwrap();
+
+        let sql = (1..=5)
+            .map(|i| format!("INSERT INTO sys_permission (id) VALUES ('{i}')"))
+            .collect::<Vec<_>>()
+            .join("\n;\n");
+        let mut reported = Vec::new();
+        let outcome =
+            execute_non_result_batch_on_conn(&mut conn, &sql, 5, &mut |idx, _| reported.push(idx)).await.unwrap();
+
+        assert_eq!(reported, vec![0]);
+        assert_eq!(outcome.results.len(), 1);
+        assert!(outcome.fewer_results_than_expected);
+        let error = outcome.error.expect("expected fewer-results error");
+        assert!(error.contains("expected 5, received 1"), "{error}");
+
+        drop(conn);
+        pool.disconnect().await.unwrap();
+        let _ = server.await.unwrap();
     }
 }

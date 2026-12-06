@@ -30,6 +30,7 @@ import {
   localTableSearchParentTypes,
 } from "@/lib/sidebar/sidebarSearchTree";
 import { createSidebarLabelMatcher } from "@/lib/sidebar/sidebarSearch";
+import { collectScopedSidebarSearchQueries, createSidebarSearchHighlightResolver } from "@/lib/sidebar/sidebarSearchHighlight";
 import { filterConnectionIndexes, hideSimpleSidebarIndexes, insertConnectionIndexSearchControls } from "@/lib/sidebar/sidebarIndexSearch";
 import { hideSidebarCommonColumns } from "@/lib/sidebar/sidebarCommonColumns";
 import { resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
@@ -972,6 +973,25 @@ const filteredNodes = computed(() => {
   return nodes;
 });
 
+const sidebarSearchHighlightResolver = computed(() => {
+  const scoped = collectScopedSidebarSearchQueries({
+    nodes: filteredNodes.value,
+    tableQueries: store.sidebarTableSearchQueries,
+    indexQueries: connectionIndexSearchQueries.value,
+    indexSearchConnectionIds: indexSearchConnectionIds.value,
+    includeIndexSearch: !isTreeSearchFiltering.value,
+  });
+  return createSidebarSearchHighlightResolver({
+    globalQuery: deferredSearchQuery.value,
+    regexMode: regexMode.value,
+    matchMode: searchMatchMode.value,
+    qualifiedGlobalSearch: qualifiedGlobalSearch.value,
+    searchableNodeTypes: searchableNodeTypes.value,
+    scopedTableQueries: scoped.scopedTableQueries,
+    scopedIndexQueries: scoped.scopedIndexQueries,
+  });
+});
+
 const projectedConnectionIds = computed<ReadonlySet<string> | null>(() => {
   if (!isRootListPartial.value && !deferredSearchQuery.value) return null;
   const connectionIds = new Set<string>();
@@ -1826,6 +1846,7 @@ provide(sidebarTreeContextKey, {
   // collapse while a projection is about to start, and the deferred query
   // keeps the currently rendered projection alive while clearing settles.
   isSearchProjectionActive: () => isTreeSearchFiltering.value || !!deferredSearchQuery.value,
+  getSearchHighlight: (node) => sidebarSearchHighlightResolver.value?.(node) ?? null,
   retainSearchDetailTable: (node) => {
     if (deferredSearchQuery.value) store.retainSidebarSearchDetailTable(node);
   },

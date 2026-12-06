@@ -7691,7 +7691,7 @@ export default withEnglishFallback({
     failureListTruncated: "Wyświetlono pierwszych {count} wierszy z błędami.",
     generator: "Wartość generowana automatycznie",
     removeGeneratedColumn: "Usuń kolumnę generowaną",
-    title: "Aktualizacja zabezpieczeń danych",
+    title: "Import danych tabeli",
     titleDatabase: "Importuj dane",
     minimize: "Minimalizuj import",
     restoreImport: "Przywróć import",

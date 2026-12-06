@@ -2038,6 +2038,7 @@ export type ResultSqlField = "sql" | "lastExecutedSql" | "resultInputSql" | "res
 
 export interface QueryResultReplayPlan {
   databaseType: DatabaseType;
+  targetProof?: string;
   hiddenPrimaryKeys: { sourceName: string; alias: string }[];
   useLargeValuePreview: boolean;
   useAgentResultSession: boolean;

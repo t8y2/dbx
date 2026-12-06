@@ -3494,6 +3494,36 @@ func (c *xuguTableDDLConn) QueryContext(_ context.Context, query string, _ []dri
 	}
 	constraintColumns := []string{"CONS_NAME", "CONS_TYPE", "DEFINE", "SCHEMA_NAME", "TABLE_NAME", "MATCH_TYPE", "UPDATE_ACTION", "DELETE_ACTION", "DEFERRABLE", "INITDEFERRED", "ENABLE", "VALID", "IS_SYS"}
 	switch {
+	case strings.Contains(upper, "D.ENABLE_ENCRY"):
+		if c.scenario == "unknown encryption catalog denied" {
+			return nil, errors.New("permission denied")
+		}
+		rows := &xuguStaticRows{columns: []string{"SCHEMA_NAME", "TABLE_NAME", "IS_ENCRY", "ENCRY_ID", "ENCRY_ID", "ENCRY_ID", "ENABLE_ENCRY"}}
+		if c.scenario == "unknown encryption" {
+			return rows, nil
+		}
+		row := []driver.Value{"APP", "CHILD", nil, int64(0), int64(0), int64(0), false}
+		switch c.scenario {
+		case "unknown encryption owner key unavailable":
+			row[4] = nil
+		case "unknown encryption table key set":
+			row[3] = int64(2)
+		case "unknown encryption owner key set":
+			row[4] = int64(2)
+		case "unknown encryption database key set":
+			row[5] = int64(2)
+		case "unknown encryption database enabled":
+			row[6] = true
+		case "unknown encryption different object":
+			row[1] = "Child"
+		case "unknown encryption changed table flag":
+			row[2] = true
+		}
+		rows.values = [][]driver.Value{row}
+		if c.scenario == "unknown encryption ambiguous catalog" {
+			rows.values = append(rows.values, row)
+		}
+		return rows, nil
 	case strings.Contains(upper, "SELECT S.SCHEMA_NAME, T.TABLE_NAME") && strings.Contains(upper, "FROM ALL_TABLES"):
 		if c.scenario == "mixed case foreign key listing" {
 			rows := &xuguStaticRows{columns: []string{"SCHEMA_NAME", "TABLE_NAME"}}
@@ -3614,12 +3644,13 @@ func (c *xuguTableDDLConn) QueryContext(_ context.Context, query string, _ []dri
 				fields = 7
 			case "encrypted table":
 				encrypted = true
-			case "unknown encryption":
-				encrypted = nil
 			case "row security policy":
 				policy, label, labelOption = int64(1048578), int64(2), int64(0)
 			case "hidden security marker":
 				labelOption = int64(1)
+			}
+			if strings.HasPrefix(c.scenario, "unknown encryption") {
+				encrypted = nil
 			}
 			properties = append(properties, tableKind, fields, encrypted, policy, label, labelOption)
 			columns = append(columns, "TABLE_TYPE", "FIELD_NUM", "IS_ENCRY", "XLS_PID", "XLS_COL_NO", "XLS_COL_OPT")
@@ -3849,6 +3880,15 @@ func TestTableObjectSourceRejectsCatalogDefinitionsItCannotPreserve(t *testing.T
 		{"index-organized table", "cannot copy table kind 1"},
 		{"encrypted table", "cannot copy encrypted Xugu table"},
 		{"unknown encryption", "cannot confirm encryption state"},
+		{"unknown encryption owner key unavailable", "cannot confirm encryption state"},
+		{"unknown encryption table key set", "cannot confirm encryption state"},
+		{"unknown encryption owner key set", "cannot confirm encryption state"},
+		{"unknown encryption database key set", "cannot confirm encryption state"},
+		{"unknown encryption database enabled", "cannot confirm encryption state"},
+		{"unknown encryption different object", "cannot confirm encryption state"},
+		{"unknown encryption changed table flag", "cannot confirm encryption state"},
+		{"unknown encryption ambiguous catalog", "cannot confirm encryption state"},
+		{"unknown encryption catalog denied", "permission denied"},
 		{"row security policy", "row security or a security label column"},
 		{"hidden security marker", "row security or a security label column"},
 		{"offline partition", "cannot copy offline partition"},
@@ -3885,6 +3925,26 @@ func TestTableObjectSourceRejectsCatalogDefinitionsItCannotPreserve(t *testing.T
 				t.Fatalf("ordinary DDL browsing must remain best-effort, got %s, %v", ddl, err)
 			}
 		})
+	}
+}
+
+func TestTableObjectSourceProvesUnencryptedTableWhenCatalogFlagIsNull(t *testing.T) {
+	db, err := sql.Open("xugu-test-table-ddl", "unknown encryption confirmed unencrypted")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	s := newServer()
+	s.db = db
+	result, err := s.getObjectSource("APP", "CHILD", "TABLE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ddl := result["source"].(string)
+	for _, fragment := range []string{`CREATE TABLE "APP"."CHILD"`, `FOREIGN KEY`, `CREATE INDEX "IDX_CHILD_PARENT"`} {
+		if !strings.Contains(ddl, fragment) {
+			t.Fatalf("missing %q from table DDL: %s", fragment, ddl)
+		}
 	}
 }
 

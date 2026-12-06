@@ -189,6 +189,15 @@ WHERE s.DB_ID = CURRENT_DB_ID
 const xuguTableMetadataSQL = xuguTableMetadataSelectSQL + xuguTableMetadataScopeSQL
 const xuguStrictTableMetadataSQL = xuguTableMetadataSelectSQL +
 	", t.TABLE_TYPE, t.FIELD_NUM, t.IS_ENCRY, t.XLS_PID, t.XLS_COL_NO, t.XLS_COL_OPT" + xuguTableMetadataScopeSQL
+const xuguTableEncryptionSQL = `
+SELECT s.SCHEMA_NAME, t.TABLE_NAME, t.IS_ENCRY, t.ENCRY_ID, u.ENCRY_ID, d.ENCRY_ID, d.ENABLE_ENCRY
+FROM ALL_TABLES t
+JOIN ALL_SCHEMAS s ON s.DB_ID = t.DB_ID AND s.SCHEMA_ID = t.SCHEMA_ID
+JOIN ALL_USERS u ON u.DB_ID = t.DB_ID AND u.USER_ID = t.USER_ID
+JOIN ALL_DATABASES d ON d.DB_ID = t.DB_ID
+WHERE s.DB_ID = CURRENT_DB_ID
+  AND s.SCHEMA_NAME = ?
+  AND t.TABLE_NAME = ?`
 const xuguTableIdentitySelectSQL = `
 SELECT c.COL_NAME, q.MIN_VAL, q.STEP_VAL, q.IS_SYS
 FROM ALL_COLUMNS c
@@ -4614,6 +4623,12 @@ func (s *server) readTableDDLCatalog(schema, table string, strict bool) (xuguTab
 		}
 		metadata = xuguTableMetadata{}
 	}
+	if strict && !metadata.Encrypted.Valid {
+		if err := s.confirmTableUnencrypted(schema, table); err != nil {
+			return xuguTableDDLCatalog{}, fmt.Errorf("cannot confirm encryption state for Xugu table %s.%s: %w", schema, table, err)
+		}
+		metadata.Encrypted = sql.NullBool{Valid: true}
+	}
 	identities, err := s.tableIdentities(schema, table, strict)
 	if err != nil {
 		if strict || !isXuguMetadataAccessError(err) {
@@ -4701,6 +4716,42 @@ func (s *server) tableMetadata(schema, table string, strict bool) (xuguTableMeta
 	item.SubpartitionKey = xuguString(subpartitionKey)
 	item.Comment = comment.String
 	return item, rows.Err()
+}
+
+func (s *server) confirmTableUnencrypted(schema, table string) error {
+	rows, err := s.queryRows(xuguTableCatalogQuery(xuguTableEncryptionSQL, schema, table), nil)
+	if err != nil {
+		return err
+	}
+	defer s.closeRows(rows)
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return errors.New("table, owner or database encryption metadata is unavailable")
+	}
+	var catalogSchema, catalogTable string
+	var tableEncrypted, databaseEncryptionEnabled sql.NullBool
+	var tableKey, ownerKey, databaseKey sql.NullInt64
+	if err := rows.Scan(&catalogSchema, &catalogTable, &tableEncrypted, &tableKey, &ownerKey, &databaseKey, &databaseEncryptionEnabled); err != nil {
+		return err
+	}
+	if catalogSchema != schema || catalogTable != table || rows.Next() {
+		return errors.New("encryption metadata does not identify one exact table")
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	// A NULL table flag needs independent evidence at all three levels of Xugu TDE inheritance.
+	if tableEncrypted.Valid || !databaseEncryptionEnabled.Valid || databaseEncryptionEnabled.Bool {
+		return errors.New("encryption flags do not establish that the table is unencrypted")
+	}
+	for _, key := range []sql.NullInt64{tableKey, ownerKey, databaseKey} {
+		if !key.Valid || key.Int64 != 0 {
+			return errors.New("an encryption key is present or cannot be ruled out")
+		}
+	}
+	return nil
 }
 
 func (s *server) tableIdentities(schema, table string, strict bool) (map[string]xuguIdentityInfo, error) {

@@ -2589,7 +2589,7 @@ defineExpose({
                   @bookmarks-change="(lines, tabId) => queryStore.updateEditorBookmarks(tabId ?? activeTab.id, lines, 'editor')"
                   @editor-state-flushed="emit('editorStateFlushed', activeTab.id)"
                   @editor-reveal-consumed="clearEditorRevealRequest(activeTab)"
-                  @format-error="emit('formatError', activeTab.id)"
+                  @format-error="(_message, detail) => emit('formatError', activeTab.id, detail)"
                   @execute="sourceSectionActive && emit('execute', activeTab.id, $event)"
                   @execute-in-new-result-tab="sourceSectionActive && emit('executeInNewResultTab', activeTab.id, $event)"
                   @explain="sourceSectionActive && emit('explain', activeTab.id)"

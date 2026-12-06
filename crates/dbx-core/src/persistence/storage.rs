@@ -8693,6 +8693,21 @@ impl Storage {
         .await
     }
 
+    /// Check that a connection is shared by Web sessions without loading its secrets.
+    pub async fn has_shared_saved_connection(&self, connection_id: &str) -> Result<bool, String> {
+        let id = connection_id.to_owned();
+        self.with_conn(move |conn| {
+            conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM connections WHERE id = ?1 AND
+                    CASE WHEN json_valid(config_json) THEN COALESCE(json_extract(config_json, '$.one_time'), 0) = 0 ELSE 0 END)",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())
+        })
+        .await
+    }
+
     pub async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
         let rows: Vec<(String, String)> = self
             .with_conn(|conn| {

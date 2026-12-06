@@ -243,11 +243,12 @@ struct StalePoolCleanupBarriers {
 pub struct ConnectionPoolRegistry {
     pools: HashMap<String, PoolKind>,
     publications: HashMap<String, PoolPublication>,
+    full_drain_generation: u64,
 }
 
 impl ConnectionPoolRegistry {
     fn new() -> Self {
-        Self { pools: HashMap::new(), publications: HashMap::new() }
+        Self { pools: HashMap::new(), publications: HashMap::new(), full_drain_generation: 0 }
     }
 
     pub fn insert(&mut self, pool_key: String, pool: PoolKind) -> Option<PoolKind> {
@@ -8474,6 +8475,9 @@ impl AppState {
 
     async fn drain_connection_pools(&self, connection_id: &str) -> Vec<(String, PoolKind)> {
         let pool_prefix = format!("{connection_id}:");
+        let has_shared_config = self.configs.read().await.get(connection_id).is_some_and(|config| !config.one_time);
+        let eligible_for_web =
+            has_shared_config && self.storage.has_shared_saved_connection(connection_id).await.unwrap_or(false);
         let keys_to_remove: Vec<String> = self
             .connections
             .read()
@@ -8502,7 +8506,15 @@ impl AppState {
                 removed.push((key, pool));
             }
         }
-        drop(conns);
+        if !removed.is_empty() {
+            // Order notifications by registry mutation, which can differ from the order cleanup began.
+            conns.full_drain_generation = conns.full_drain_generation.wrapping_add(1);
+            let _ = self.connection_liveness.send(ConnectionLivenessMessage::Invalidated {
+                connection_id: connection_id.to_owned(),
+                generation: conns.full_drain_generation.to_string(),
+                eligible_for_web,
+            });
+        }
         removed
     }
 
@@ -15140,6 +15152,38 @@ for line in sys.stdin:
             "one outage publishes exactly one message"
         );
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn full_pool_drains_publish_ordered_liveness_invalidations() {
+        let (state, dir) = test_app_state().await;
+        let mut config = keepalive_test_config("conn", 0);
+        config.password.clear();
+        state.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        state.configs.write().await.insert(config.id.clone(), config);
+        let sibling = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+        state.connections.write().await.insert("conn-2".to_string(), PoolKind::Sqlite(sibling));
+        let mut events = state.subscribe_connection_liveness();
+
+        for generation in 1..=2 {
+            let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+            state.connections.write().await.insert("conn:app:session:tab".to_string(), PoolKind::Sqlite(pool));
+            state.remove_connection_pools_checked("conn").await.unwrap();
+            assert!(!state.has_connection_pools("conn").await);
+            assert!(state.has_connection_pools("conn-2").await);
+            assert_eq!(
+                events.try_recv().unwrap(),
+                ConnectionLivenessMessage::Invalidated {
+                    connection_id: "conn".to_string(),
+                    generation: generation.to_string(),
+                    eligible_for_web: true,
+                }
+            );
+        }
+
+        state.remove_connection_pools_checked("conn").await.unwrap();
+        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -20,14 +20,20 @@ import type { ConnectionConfig, QueryResult } from "@/types/database";
  * column-store table rejecting the locator must not strip it from the heap
  * tables on the same connection (#15865). A mark without a table key stays
  * connection-wide for flows that cannot attribute the failure to one table.
- * The connection revision and config fingerprint bind each mark to the target
- * that executed the SQL, including config changes loaded from another window.
+ * The connection revision, liveness stream, and config fingerprint bind marks
+ * to the current connection, including a drain from another window.
  */
-type RowIdLocatorIdentity = { revision: number; fingerprint: string };
+type RowIdLocatorIdentity = { revision: number; backendRevision: number | undefined; fingerprint: string };
 export type RowIdLocatorScope = Readonly<RowIdLocatorIdentity & { connectionId: string; isCurrent: () => boolean }>;
 const rowIdLocatorUnsupportedEntries = new Map<string, RowIdLocatorIdentity & { tableKeys: Set<string | undefined> }>();
 
-export function captureRowIdLocatorScope(store: { getConfig: (id: string) => ConnectionConfig | undefined; connectionStateRevision: (id: string) => number }, connectionId: string | undefined): RowIdLocatorScope | undefined {
+interface RowIdLocatorConnectionState {
+  getConfig: (id: string) => ConnectionConfig | undefined;
+  connectionStateRevision: (id: string) => number;
+  rowIdLocatorRevision?: (id: string) => number | null;
+}
+
+export function captureRowIdLocatorScope(store: RowIdLocatorConnectionState, connectionId: string | undefined): RowIdLocatorScope | undefined {
   if (!connectionId) return undefined;
   const config = store.getConfig(connectionId);
   if (!config) {
@@ -35,15 +41,18 @@ export function captureRowIdLocatorScope(store: { getConfig: (id: string) => Con
     return undefined;
   }
   const revision = store.connectionStateRevision(connectionId);
+  const backendRevision = store.rowIdLocatorRevision?.(connectionId);
+  if (backendRevision === null) return undefined;
   const fingerprint = connectionConfigFingerprint(config);
   const previous = rowIdLocatorUnsupportedEntries.get(connectionId);
-  if (previous && (previous.revision !== revision || previous.fingerprint !== fingerprint)) rowIdLocatorUnsupportedEntries.delete(connectionId);
+  if (previous && (previous.revision !== revision || previous.backendRevision !== backendRevision || previous.fingerprint !== fingerprint)) rowIdLocatorUnsupportedEntries.delete(connectionId);
   return {
     connectionId,
     revision,
+    backendRevision,
     fingerprint,
     isCurrent: () => {
-      if (store.connectionStateRevision(connectionId) !== revision) return false;
+      if (store.connectionStateRevision(connectionId) !== revision || store.rowIdLocatorRevision?.(connectionId) !== backendRevision) return false;
       const current = store.getConfig(connectionId);
       return !!current && connectionConfigFingerprint(current) === fingerprint;
     },
@@ -57,7 +66,7 @@ export function rowIdLocatorTableKey(connectionId: string, database: string | un
 
 function locatorEntry(scope: RowIdLocatorScope) {
   const entry = rowIdLocatorUnsupportedEntries.get(scope.connectionId);
-  return entry?.revision === scope.revision && entry.fingerprint === scope.fingerprint ? entry : undefined;
+  return entry?.revision === scope.revision && entry.backendRevision === scope.backendRevision && entry.fingerprint === scope.fingerprint ? entry : undefined;
 }
 
 export function rowIdLocatorUnsupported(scope: RowIdLocatorScope | undefined, tableKey?: string): boolean {
@@ -70,7 +79,7 @@ export function markRowIdLocatorUnsupported(scope: RowIdLocatorScope | undefined
   if (!scope?.isCurrent()) return;
   const entry = locatorEntry(scope);
   if (entry) entry.tableKeys.add(tableKey);
-  else rowIdLocatorUnsupportedEntries.set(scope.connectionId, { revision: scope.revision, fingerprint: scope.fingerprint, tableKeys: new Set([tableKey]) });
+  else rowIdLocatorUnsupportedEntries.set(scope.connectionId, { revision: scope.revision, backendRevision: scope.backendRevision, fingerprint: scope.fingerprint, tableKeys: new Set([tableKey]) });
 }
 
 export function markRowIdLocatorSupported(scope: RowIdLocatorScope | undefined, tableKey?: string): void {

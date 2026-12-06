@@ -980,11 +980,17 @@ export async function clearPluginObservationInterest(_ownerId: string): Promise<
  * multiplexes two streams, whereas here `kind` is the message's own discriminator.
  */
 export async function subscribeConnectionLiveness(onEvent: (event: ConnectionLivenessMessage) => void): Promise<() => void> {
+  onEvent({ kind: "transport_lost" });
   const source = new EventSource(apiUrl("/api/connection/liveness-events"));
+  source.onopen = () => onEvent({ kind: "transport_ready" });
+  source.onerror = () => onEvent({ kind: "transport_lost" });
   source.onmessage = (message) => {
     onEvent(JSON.parse(message.data) as ConnectionLivenessMessage);
   };
-  return () => source.close();
+  return () => {
+    source.close();
+    onEvent({ kind: "transport_lost" });
+  };
 }
 
 /**

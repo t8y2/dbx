@@ -2409,6 +2409,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " +{count} tane daha",
     columnVisibility: "Sütunlar",
     autoFitColumnWidths: "İçeriğe sığdır",
+    applyWidthToMatchingColumns: "Eşleşen sütunlara uygula",
     autoFitColumnWidthsHint: "Görünen tüm sütunları hücre içeriğine göre ayarlar. Ardından sütun kenarını yine sürükleyebilirsiniz.",
     clearRememberedColumnWidths: "Hatırlanan sütun genişliklerini temizle",
     clearRememberedColumnWidthsHint: "Manuel ayarlamaları temizler ve otomatik sütun genişliği hesaplamasını geri yükler.",

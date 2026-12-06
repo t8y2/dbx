@@ -3316,6 +3316,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " +{count} mais",
     columnVisibility: "Colunas",
     autoFitColumnWidths: "Ajustar ao conteúdo",
+    applyWidthToMatchingColumns: "Aplicar às colunas correspondentes",
     autoFitColumnWidthsHint: "Ajusta cada coluna visível ao conteúdo das células. Você ainda pode arrastar a borda da coluna.",
     clearRememberedColumnWidths: "Limpar larguras de coluna memorizadas",
     clearRememberedColumnWidthsHint: "Limpa os ajustes manuais e restaura o cálculo automático de largura de coluna.",

@@ -3711,6 +3711,7 @@ export default withEnglishFallback({
     localFilterMoreValues: "，还有 {count} 个",
     columnVisibility: "字段筛选",
     autoFitColumnWidths: "自动适配列宽",
+    applyWidthToMatchingColumns: "应用到匹配的列",
     autoFitColumnWidthsHint: "按单元格内容调整所有可见列的宽度；之后仍可拖拽列边界手动微调。",
     clearRememberedColumnWidths: "清除记忆列宽",
     clearRememberedColumnWidthsHint: "清除手动调整并恢复列宽自动计算。",

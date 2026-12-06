@@ -3322,6 +3322,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " 외 {count}개",
     columnVisibility: "컬럼",
     autoFitColumnWidths: "내용에 맞게 맞춤",
+    applyWidthToMatchingColumns: "일치하는 열에 너비 적용",
     autoFitColumnWidthsHint: "표시된 모든 열을 셀 내용에 맞게 조정합니다. 이후에도 열 경계를 드래그할 수 있습니다.",
     clearRememberedColumnWidths: "기억된 열 너비 지우기",
     clearRememberedColumnWidthsHint: "수동 조정을 지우고 열 너비 자동 계산으로 복원합니다.",

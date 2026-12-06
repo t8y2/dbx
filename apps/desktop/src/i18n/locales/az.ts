@@ -2415,6 +2415,7 @@ export default withEnglishFallback({
     localFilterMoreValues: " +{count} əlavə",
     columnVisibility: "Sütunlar",
     autoFitColumnWidths: "Məzmuna uyğunlaşdır",
+    applyWidthToMatchingColumns: "Uyğun sütunlara tətbiq et",
     autoFitColumnWidthsHint: "Bütün görünən sütunları xana məzmununa uyğun ölçüləndirir. Sonra da sütun kənarını sürükləyə bilərsiniz.",
     clearRememberedColumnWidths: "Yadda saxlanmış sütun enini təmizlə",
     clearRememberedColumnWidthsHint: "Manual düzəlişləri təmizləyir və avtomatik sütun eni hesablamasını bərpa edir.",

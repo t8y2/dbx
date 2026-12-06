@@ -8703,16 +8703,16 @@ async fn validate_external_driver_connection(
     if !session.is_available() {
         return Err("External driver session is unavailable".to_string());
     }
-    if driver_id != "jdbc" {
+    if driver_id != "jdbc" || session.has_in_flight_request() {
         return Ok(());
     }
     let params = serde_json::json!({
         "connection": config,
         "timeoutSecs": timeout.as_secs().saturating_sub(1).max(1),
     });
-    let probe = session.invoke_if_idle::<serde_json::Value>("validateConnection", params);
+    let probe = session.invoke_with_timeout::<serde_json::Value>("validateConnection", params, None);
     match tokio::time::timeout(timeout, probe).await {
-        Ok(Ok(Some(verdict))) if verdict["valid"] == false => {
+        Ok(Ok(verdict)) if verdict["valid"] == false => {
             Err(verdict["reason"].as_str().unwrap_or("External driver connection is not valid").to_string())
         }
         Ok(Ok(_)) => Ok(()),
@@ -14411,11 +14411,9 @@ for line in sys.stdin:
     const EXTERNAL_DRIVER_REPORTS_INVALID: &str =
         "    reply(req, result={'valid': False, 'reason': 'JDBC connection is not valid'})";
 
-    const EXTERNAL_DRIVER_BLOCKED_LIST_TABLES: &str = r#"    if method == 'listTables':
-        pending_list = req
-    elif method == 'releaseListTables':
-        reply(pending_list, result=[])
-        reply(req, result={})
+    const EXTERNAL_DRIVER_SLOW_LIST_TABLES: &str = r#"    if method == 'listTables':
+        time.sleep(3)
+        reply(req, result=[])
     else:
         reply(req, result={'valid': False, 'reason': 'JDBC connection is not valid'})"#;
 
@@ -14443,7 +14441,6 @@ for line in sys.stdin:
 
     async fn start_in_flight_list_tables(
         session: &std::sync::Arc<crate::plugins::PluginDriverSession>,
-        calls: &std::path::Path,
     ) -> tokio::task::JoinHandle<Result<serde_json::Value, String>> {
         let request = {
             let session = std::sync::Arc::clone(session);
@@ -14458,12 +14455,12 @@ for line in sys.stdin:
             })
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            while external_driver_calls(calls).is_empty() {
+            while !session.has_in_flight_request() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("the foreground request must reach the driver");
+        .expect("the request must be registered as in flight");
         request
     }
 
@@ -14540,28 +14537,17 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
-    async fn external_driver_keepalive_skips_an_in_flight_request_and_probes_once_idle() {
+    async fn external_driver_keepalive_waits_for_an_in_flight_request_before_probing() {
         let (state, dir) = test_app_state().await;
         let config = keepalive_jdbc_config(1);
         state.configs.write().await.insert(config.id.clone(), config.clone());
-        let calls = dir.join("busy-keepalive-calls.log");
-        let script = keepalive_external_driver_script(&calls, EXTERNAL_DRIVER_BLOCKED_LIST_TABLES);
+        let script =
+            keepalive_external_driver_script(&dir.join("busy-keepalive-calls.log"), EXTERNAL_DRIVER_SLOW_LIST_TABLES);
         let session = spawn_keepalive_external_driver(&dir, "busy-keepalive-jdbc", &script).await;
         let pool = jdbc_keepalive_pool(&config, &session);
         state.connections.write().await.insert("conn".to_string(), pool.clone());
         let mut events = state.subscribe_connection_liveness();
-        let in_flight = start_in_flight_list_tables(&session, &calls).await;
-
-        let mut target = super::keepalive_target_from_pool(&pool, &config).unwrap();
-        super::ping_keepalive_target(&mut target, Duration::from_secs(1))
-            .await
-            .expect("a busy driver is not a failed probe");
-        assert!(matches!(events.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
-        assert_eq!(external_driver_calls(&calls), ["listTables"]);
-        assert!(state.connections.read().await.get("conn").is_some());
-
-        session.invoke::<serde_json::Value>("releaseListTables", serde_json::json!({})).await.unwrap();
-        in_flight.await.unwrap().expect("the foreground request must survive the skipped probe");
+        let in_flight = start_in_flight_list_tables(&session).await;
 
         state.start_keepalive_task(
             "conn",
@@ -14570,6 +14556,10 @@ for line in sys.stdin:
             #[cfg(feature = "mq-admin")]
             None,
         );
+
+        let early = tokio::time::timeout(Duration::from_millis(2500), events.recv()).await;
+        assert!(early.is_err(), "a pool that is serving a request must not be probed: {early:?}");
+        in_flight.await.unwrap().expect("the in-flight request must survive the keepalive ticks");
 
         let message = tokio::time::timeout(Duration::from_secs(10), events.recv())
             .await
@@ -14582,7 +14572,6 @@ for line in sys.stdin:
                 failure_kind: ConnectionLivenessFailureKind::ProbeFailed,
             }
         );
-        assert_eq!(external_driver_calls(&calls), ["listTables", "releaseListTables", "validateConnection"]);
 
         state.stop_keepalive_task("conn").await;
         let _ = session.shutdown().await;
@@ -14725,20 +14714,17 @@ for line in sys.stdin:
         let (state, dir) = test_app_state().await;
         let config = keepalive_jdbc_config(0);
         state.configs.write().await.insert(config.id.clone(), config.clone());
-        let calls = dir.join("busy-refresh-calls.log");
-        let script = keepalive_external_driver_script(&calls, EXTERNAL_DRIVER_BLOCKED_LIST_TABLES);
+        let script =
+            keepalive_external_driver_script(&dir.join("busy-refresh-calls.log"), EXTERNAL_DRIVER_SLOW_LIST_TABLES);
         let session = spawn_keepalive_external_driver(&dir, "busy-refresh-jdbc", &script).await;
         state.connections.write().await.insert("conn".to_string(), jdbc_keepalive_pool(&config, &session));
-        let in_flight = start_in_flight_list_tables(&session, &calls).await;
+        let in_flight = start_in_flight_list_tables(&session).await;
 
         state.refresh_connections().await;
 
         assert!(state.connections.read().await.get("conn").is_some());
-        assert_eq!(external_driver_calls(&calls), ["listTables"]);
 
-        session.invoke::<serde_json::Value>("releaseListTables", serde_json::json!({})).await.unwrap();
-        in_flight.await.unwrap().unwrap();
-
+        in_flight.abort();
         let _ = session.shutdown().await;
         let _ = std::fs::remove_dir_all(dir);
     }

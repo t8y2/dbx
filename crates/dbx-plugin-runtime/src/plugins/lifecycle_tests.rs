@@ -37,17 +37,9 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     } elseif ($r.method -eq 'close') {
         $result = @{ok=($env:DBX_JDBC_ROOT_CLOSE -ne 'unconfirmed')}
     } elseif ($r.method -eq 'wait') {
-        $waitingId = $r.id
         [IO.Directory]::CreateDirectory($env:DBX_PLUGIN_DATA_DIR) | Out-Null
         [IO.File]::WriteAllText((Join-Path $env:DBX_PLUGIN_DATA_DIR 'waiting'), 'ready')
         continue
-    } elseif ($r.method -eq 'release') {
-        [Console]::WriteLine((@{jsonrpc='2.0'; id=$waitingId; result=$env:DBX_PLUGIN_VERSION} | ConvertTo-Json -Compress))
-        $result = @{ok=$true}
-    } elseif ($r.method -eq 'probe') {
-        $owner = if ($r.params.jdbcSessionId) { $r.params.jdbcSessionId } else { 'raw' }
-        [IO.File]::AppendAllText((Join-Path $env:DBX_PLUGIN_DATA_DIR 'probes'), $owner + "`n")
-        $result = $env:DBX_PLUGIN_VERSION
     } else { $result = $env:DBX_PLUGIN_VERSION }
     [Console]::WriteLine((@{jsonrpc='2.0'; id=$r.id; result=$result} | ConvertTo-Json -Depth 8 -Compress))
 }
@@ -75,16 +67,7 @@ while IFS= read -r request; do
     *'"method":"close"'*)
       if [ "$DBX_JDBC_ROOT_CLOSE" = unconfirmed ]; then ok=false; else ok=true; fi
       printf '{"jsonrpc":"2.0","id":%s,"result":{"ok":%s}}\n' "$id" "$ok" ;;
-    *'"method":"wait"'*)
-      waiting_id=$id
-      mkdir -p "$DBX_PLUGIN_DATA_DIR"; touch "$DBX_PLUGIN_DATA_DIR/waiting" ;;
-    *'"method":"release"'*)
-      printf '{"jsonrpc":"2.0","id":%s,"result":"%s"}\n' "$waiting_id" "$DBX_PLUGIN_VERSION"
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"ok":true}}\n' "$id" ;;
-    *'"method":"probe"'*)
-      owner=$(printf '%s' "$request" | sed -nE 's/.*"jdbcSessionId":"([^"]+)".*/\1/p')
-      printf '%s\n' "${owner:-raw}" >> "$DBX_PLUGIN_DATA_DIR/probes"
-      printf '{"jsonrpc":"2.0","id":%s,"result":"%s"}\n' "$id" "$DBX_PLUGIN_VERSION" ;;
+    *'"method":"wait"'*) mkdir -p "$DBX_PLUGIN_DATA_DIR"; touch "$DBX_PLUGIN_DATA_DIR/waiting" ;;
     *) printf '{"jsonrpc":"2.0","id":%s,"result":"%s"}\n' "$id" "$DBX_PLUGIN_VERSION" ;;
   esac
 done
@@ -131,14 +114,14 @@ async fn version(host: &PluginHost) -> String {
     host.invoke(ID, "version", json!({}), None, Some(Duration::from_secs(5))).await.unwrap()
 }
 
-pub(super) async fn wait_until(mut ready: impl FnMut() -> bool) {
+async fn wait_until(mut ready: impl FnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(8), async {
         while !ready() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("plugin fixture did not reach the expected state");
+    .expect("plugin processes and image handles should be released");
 }
 
 #[tokio::test]

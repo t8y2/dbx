@@ -10169,8 +10169,19 @@ export const useQueryStore = defineStore("query", () => {
     const requestedCursorId = options?.pagination?.sessionId;
     const displayedResult = tab.result;
     const cursorTransactionId = requestedCursorId && requestedCursorId === displayedResult?.session_id ? displayedResult.manual_transaction_session_id : undefined;
+    const cursorRunId = tab.activeResultRunId;
+    const cursorResultIndex = tab.activeResultIndex;
     // An append can keep displaying the old page after its native transaction ends.
-    const ownsManualResultCursor = () => !cursorTransactionId || (tab.autoCommit === false && tab.txnSessionId === cursorTransactionId);
+    const ownsManualResultCursor = () =>
+      !cursorTransactionId ||
+      (findExecutionTab(id) === tab &&
+        tab.activeResultRunId === cursorRunId &&
+        tab.activeResultIndex === cursorResultIndex &&
+        tab.result === displayedResult &&
+        displayedResult?.session_id === requestedCursorId &&
+        displayedResult?.manual_transaction_session_id === cursorTransactionId &&
+        tab.autoCommit === false &&
+        tab.txnSessionId === cursorTransactionId);
     if (!ownsManualResultCursor()) return false;
     if (workspaceCloseInProgress) return false;
     if (pendingMysqlTransactionOperations.has(tab)) return false;
@@ -10242,7 +10253,7 @@ export const useQueryStore = defineStore("query", () => {
     // A refresh of the displayed result is not a new execution: it must update
     // the active result run in place even when auto-keep is enabled, otherwise
     // every refresh/auto-refresh tick would add a result tab (issue #13043).
-    const refreshActiveResultRun = tab.mode === "query" && options?.refreshActiveResultRun === true && !!tab.activeResultRunId;
+    const refreshActiveResultRun = tab.mode === "query" && (options?.refreshActiveResultRun === true || !!cursorTransactionId) && !!tab.activeResultRunId;
     const captureAutoSavedResultRun = tab.mode === "query" && tab.resultAutoSave === true && !refreshActiveResultRun && (!!tab.activeResultRunId || (!!tab.result && !isQueryExecutionErrorResult(tab.result)));
     let captureResultRun = openInNewResultTab || captureAutoSavedResultRun;
     let resultRunToRestore: string | undefined;
@@ -10305,7 +10316,7 @@ export const useQueryStore = defineStore("query", () => {
     // An error/cancelled result has no dataset to preserve; clearing it lets
     // QueryLoadingState display the live elapsed execution timer (issue #12749).
     const preserveQueryResultDuringExecution = tab.mode === "query" && !!tab.result && !isQueryExecutionErrorResult(tab.result) && !captureResultRun;
-    const preserveResultDuringExecution = batchResume !== undefined || (options?.preserveResultDuringExecution === true && (!tab.result || !isQueryExecutionErrorResult(tab.result))) || captureAutoSavedResultRun || refreshActiveResultRun || preserveQueryResultDuringExecution;
+    const preserveResultDuringExecution = !!cursorTransactionId || batchResume !== undefined || (options?.preserveResultDuringExecution === true && (!tab.result || !isQueryExecutionErrorResult(tab.result))) || captureAutoSavedResultRun || refreshActiveResultRun || preserveQueryResultDuringExecution;
     const updateActiveResultRun = !!tab.activeResultRunId && preserveResultDuringExecution;
     tab.isExecuting = true;
     tab.executingResultRunId = !captureResultRun && updateActiveResultRun ? tab.activeResultRunId : null;
@@ -11768,7 +11779,7 @@ export const useQueryStore = defineStore("query", () => {
           ];
         }
       }
-      if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) {
+      if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch || !ownsManualResultCursor()) {
         void releaseResultLargeValues(...responseResults);
         return false;
       }
@@ -11890,7 +11901,7 @@ export const useQueryStore = defineStore("query", () => {
         }
       }
       const current = findExecutionTab(id);
-      if (current?.executionId === executionId && manualTransactionTargetEpoch(current) === executionTargetEpoch) {
+      if (current?.executionId === executionId && manualTransactionTargetEpoch(current) === executionTargetEpoch && ownsManualResultCursor()) {
         const hadAutoCommitOpenTransaction = mysqlOperation ? mysqlTransactionWasOpen : current.autoCommitOpenTransaction === true;
         const ownsMysqlClient = ownsDispatchedMysqlClient?.() === true;
         if (!mysqlOperation && current.autoCommit !== false && (originalMysqlClient ? ownsMysqlClient : ordinaryTabClient)) recordAutoCommitTransactionReport(current, results, ownsMysqlClient);
@@ -12162,6 +12173,7 @@ export const useQueryStore = defineStore("query", () => {
       // Sync connection state if the error indicates a lost connection
       useConnectionStore().recordConnectionLostError(executionConnectionId ?? tab.connectionId, e);
       if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) return false;
+      const ownsCursorFailure = ownsManualResultCursor();
       if (options?.[explicitSettlement] && mysqlOperation?.receipt === undefined) {
         const rejected = !executionDispatched || (!mysqlOperation && settlementDidNotStart(e));
         tab.txnStatus = rejected ? undefined : "unknown";
@@ -12219,6 +12231,7 @@ export const useQueryStore = defineStore("query", () => {
           tab.txnPossiblyDirty = true;
         }
       }
+      if (!ownsCursorFailure) return false;
       const current = findExecutionTab(id);
       if (current?.executionId === executionId) {
         failBatchSqlExecution(current, executionId, e, current.isCancelling === true);
@@ -12310,7 +12323,7 @@ export const useQueryStore = defineStore("query", () => {
         const liveBatch = liveBatchSqlExecutions.get(current);
         if (liveBatch?.executionId === executionId) current.batchSqlExecution = liveBatch;
         finishBatchSqlExecution(current, executionId, current.isCancelling === true);
-        if (current.activeResultRunId && current.result && !refreshFailedPreservingRun) {
+        if (current.activeResultRunId && current.result && !refreshFailedPreservingRun && (producedResult || ownsManualResultCursor())) {
           // Same ownership rule as the completion syncs above: never write into a
           // run this execution did not target.
           if (current.executingResultRunId === null || current.activeResultRunId === current.executingResultRunId) {

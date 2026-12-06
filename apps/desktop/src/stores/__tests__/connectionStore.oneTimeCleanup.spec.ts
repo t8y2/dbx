@@ -260,6 +260,54 @@ describe("connectionStore one_time runtime cleanup", () => {
     expect(store.connectedIds.has("kept")).toBe(true);
   });
 
+  it.each(["disk replacement", "disk removal", "local removal", "local replacement"])("expires a row locator scope after %s even if the same config returns", async (change) => {
+    installApiMocks();
+    const { loadConnections } = await import("@/lib/backend/api");
+    const { captureRowIdLocatorScope, markRowIdLocatorUnsupported, rowIdLocatorUnsupported } = await import("@/lib/table/tableRowIdSupport");
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const original = previewConnection({ id: "pg-main", db_type: "postgres", host: "host-a", port: 5432, one_time: false, connect_timeout_inherit: false, query_timeout_inherit: false });
+    const replacement = { ...original, host: "host-b" };
+    const other = { ...original, id: "pg-other" };
+    vi.mocked(loadConnections).mockResolvedValue([original, other]);
+    await store.initFromDisk();
+
+    store.addEphemeralConnection({ ...original, id: "pg-temporary", one_time: true });
+    const oldScope = captureRowIdLocatorScope(store, original.id)!;
+    const otherScope = captureRowIdLocatorScope(store, other.id)!;
+    const temporaryScope = captureRowIdLocatorScope(store, "pg-temporary")!;
+    markRowIdLocatorUnsupported(oldScope, "example");
+    markRowIdLocatorUnsupported(otherScope, "example");
+    markRowIdLocatorUnsupported(temporaryScope, "example");
+
+    vi.mocked(loadConnections).mockResolvedValue([{ ...original, note: "a local note" }, other]);
+    await store.reloadFromDisk();
+    expect(rowIdLocatorUnsupported(oldScope, "example")).toBe(true);
+
+    if (change === "local removal") {
+      await store.removeConnection(original.id);
+    } else if (change === "local replacement") {
+      await store.addConnection(replacement);
+    } else {
+      vi.mocked(loadConnections).mockResolvedValue(change === "disk removal" ? [other] : [replacement, other]);
+      await store.reloadFromDisk();
+    }
+    expect(oldScope.isCurrent()).toBe(false);
+
+    vi.mocked(loadConnections).mockResolvedValue([original, other]);
+    await store.reloadFromDisk();
+
+    expect(store.getConfig(original.id)?.host).toBe(original.host);
+    const currentScope = captureRowIdLocatorScope(store, original.id)!;
+    expect(currentScope.fingerprint).toBe(oldScope.fingerprint);
+    expect(oldScope.isCurrent()).toBe(false);
+    markRowIdLocatorUnsupported(oldScope, "another example");
+    expect(rowIdLocatorUnsupported(currentScope, "example")).toBe(false);
+    expect(rowIdLocatorUnsupported(currentScope, "another example")).toBe(false);
+    expect(rowIdLocatorUnsupported(otherScope, "example")).toBe(true);
+    expect(rowIdLocatorUnsupported(temporaryScope, "example")).toBe(true);
+  });
+
   it("reads a fresh snapshot when an external change arrives during an in-flight reload", async () => {
     installApiMocks();
     const { loadConnections } = await import("@/lib/backend/api");

@@ -5136,6 +5136,18 @@ export const useConnectionStore = defineStore("connection", () => {
     return true;
   }
 
+  function replaceConnectionConfigs(nextConnections: ConnectionConfig[]) {
+    const nextById = new Map(nextConnections.map((config) => [config.id, config]));
+    for (const current of connections.value) {
+      const next = nextById.get(current.id);
+      if (next !== current && (!next || connectionConfigFingerprint(current) !== connectionConfigFingerprint(next))) {
+        // A configuration may return under the same ID after a change or removal.
+        bumpConnectionStateRevision(current.id);
+      }
+    }
+    connections.value = nextConnections;
+  }
+
   async function addConnection(config: ConnectionConfig, targetGroupId?: string | null) {
     const normalized = normalizeConnection(config);
     sidebarTableSearchIndexDeletedConnections.delete(normalized.id);
@@ -5166,7 +5178,7 @@ export const useConnectionStore = defineStore("connection", () => {
       sidebarLayout.value = appendConnectionToLayout(sidebarLayout.value, normalized.id, groupId);
     }
     await persistConnections(nextConnections);
-    connections.value = nextConnections;
+    replaceConnectionConfigs(nextConnections);
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();
     persistSidebarLayoutDebounced();
@@ -5382,7 +5394,7 @@ export const useConnectionStore = defineStore("connection", () => {
     for (const id of removedIds) void api.deleteTableVGroupsForConnection(id).catch(() => {});
   }
   function applyConnectionRemoval(removedIds: ReadonlySet<string>, nextConnections: ConnectionConfig[], nextLayout: SidebarLayout) {
-    connections.value = nextConnections;
+    replaceConnectionConfigs(nextConnections);
     syncTimeoutInheritanceBackup();
     let nextPinnedOrder = pinnedTreeNodeOrder.value;
     for (const id of removedIds) {
@@ -12988,7 +13000,7 @@ export const useConnectionStore = defineStore("connection", () => {
         // persistence. Keep them in the live list when an unrelated disk reload
         // (for example, the scheduled-backup poll) completes while they are open.
         const runtimeOneTimeConnections = connections.value.filter((connection) => connection.one_time === true && !loadedIds.has(connection.id));
-        connections.value = [...loadedConnections, ...runtimeOneTimeConnections];
+        replaceConnectionConfigs([...loadedConnections, ...runtimeOneTimeConnections]);
         if (
           loadedConnections.some(
             (connection, index) =>

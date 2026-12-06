@@ -6,6 +6,7 @@ import { normalizePluginGraphicsEngineIds } from "@/lib/plugins/pluginGraphicsEn
 import { normalizePluginShortcutSettings, type PluginShortcutSettings } from "@/lib/plugins/pluginShortcuts";
 import { defineStore } from "pinia";
 import { computed, ref } from "vue";
+import { normalizeMcpApprovalAiSettings, type McpApprovalAiSettings } from "@/lib/mcp/mcpApprovalSummary";
 import { aiConfigToItem, generateId, getConfigKey } from "@/lib/ai/aiConfigList";
 import { AI_CONVERSATION_FONT_FAMILY_DEFAULT, AI_CONVERSATION_FONT_SIZE_DEFAULT, normalizeAiConversationFontFamily, normalizeAiConversationFontSize } from "@/lib/ai/aiTypography";
 import { DEFAULT_SQL_EDITOR_LINE_HEIGHT, normalizeSqlEditorLineHeight } from "@/lib/editor/sqlEditorLineHeight";
@@ -1022,6 +1023,7 @@ export interface EditorSettings {
   uiFontFamily: string;
   aiFontFamily: string;
   aiFontSize: number;
+  mcpApprovalAi: McpApprovalAiSettings;
   uiScale: number;
   /** macOS-style font smoothing (antialiased + grayscale); off keeps the platform default. */
   fontSmoothing: boolean;
@@ -1501,6 +1503,7 @@ export const COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION = 1;
 const LEGACY_DEFAULT_COMPLETION_AUTO_ACTIVATION_DELAY_MS = 500;
 
 export const DEFAULT_EDITOR_SETTINGS: EditorSettings = {
+  mcpApprovalAi: normalizeMcpApprovalAiSettings(),
   fontFamily: DEFAULT_MONO_FONT_FAMILY,
   fontSize: 13,
   sqlLineHeight: DEFAULT_SQL_EDITOR_LINE_HEIGHT,
@@ -2348,6 +2351,7 @@ export function normalizeEditorSettings(settings: Partial<EditorSettings>, exist
     uiFontFamily: normalizeProportionalFontFamily(settings.uiFontFamily, DEFAULT_EDITOR_SETTINGS.uiFontFamily),
     aiFontFamily: normalizeAiConversationFontFamily(settings.aiFontFamily),
     aiFontSize: normalizeAiConversationFontSize(settings.aiFontSize),
+    mcpApprovalAi: normalizeMcpApprovalAiSettings(settings.mcpApprovalAi),
     uiScale: normalizeUiScale(settings.uiScale),
     fontSmoothing: settings.fontSmoothing === true,
     theme: settings.theme && EDITOR_THEME_VALUES.has(settings.theme) ? settings.theme : DEFAULT_EDITOR_SETTINGS.theme,
@@ -3381,6 +3385,7 @@ export const useSettingsStore = defineStore("settings", () => {
   });
 
   function applyEditorSettingsPatch(partial: Partial<EditorSettings>) {
+    if (partial.mcpApprovalAi !== undefined) editorSettings.value.mcpApprovalAi = normalizeMcpApprovalAiSettings(partial.mcpApprovalAi);
     if (partial.fontFamily !== undefined) editorSettings.value.fontFamily = normalizeFontFamily(partial.fontFamily, DEFAULT_EDITOR_SETTINGS.fontFamily);
     if (partial.fontSize !== undefined) editorSettings.value.fontSize = partial.fontSize;
     if (partial.sqlLineHeight !== undefined) editorSettings.value.sqlLineHeight = normalizeSqlEditorLineHeight(partial.sqlLineHeight);

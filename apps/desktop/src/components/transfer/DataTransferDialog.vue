@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
+import { nextTick, computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import { uuid } from "@/lib/common/utils";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
 import { useI18n } from "vue-i18n";
@@ -100,7 +100,7 @@ const emit = defineEmits<{
 }>();
 
 const activeTrackingTaskId = ref<string | null | undefined>(props.taskId);
-const isReexecuting = ref(false);
+let skippingTrackedTaskReset = false;
 watch(
   () => props.taskId,
   (val) => {
@@ -955,11 +955,8 @@ watch(
   [open, () => props.taskId],
   async ([val, taskId]) => {
     if (!val || taskId) return;
-    if (isReexecuting.value) {
-      isReexecuting.value = false;
-      return;
-    }
     void taskStore.initFromStorage();
+    if (props.reexecuteTask || skippingTrackedTaskReset) return;
     if (currentConfig().oraclePackageDrafts?.length) {
       const sameContext = [
         [props.prefillConnectionId, sourceConnectionId.value],
@@ -1380,18 +1377,18 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   sourceConnectionId.value = config.sourceConnectionId;
   if (isCatalogCapable(config.sourceConnectionId)) {
     await loadCatalogs(config.sourceConnectionId, "source", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
     if (config.sourceCatalog && sourceCatalog.value !== config.sourceCatalog) {
       skipSourceCatalogWatch.value = true;
       sourceCatalog.value = config.sourceCatalog;
     }
     if (sourceCatalog.value) {
       await loadDatabasesForCatalog(config.sourceConnectionId, sourceCatalog.value, "source", isTaskLoadStale);
-      if (isTaskLoadStale()) return;
+      if (isTaskLoadStale()) return false;
     }
   } else {
     await loadDatabases(config.sourceConnectionId, "source", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
   }
   const sourceConfig = store.getConfig(config.sourceConnectionId);
   const sourceDatabaseOption = encodedDatabase(config.sourceConnectionId, config.sourceDatabase);
@@ -1404,7 +1401,7 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
     sourceSchema.value = config.sourceDatabase;
   } else if (isSchemaAware(sourceConfig?.db_type)) {
     await loadSchemas(config.sourceConnectionId, config.sourceDatabase, "source", config.sourceSchema ?? "", isTaskLoadStale);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
   } else {
     sourceSchema.value = config.sourceDatabase;
   }
@@ -1412,10 +1409,11 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   try {
     // The source object list and target namespace use independent metadata requests.
     await Promise.all([loadObjects(isTaskLoadStale), loadSavedTaskTarget(config, isTaskLoadStale)]);
-    if (isTaskLoadStale()) return;
+    if (isTaskLoadStale()) return false;
     savedPackageDrafts.value = config.oraclePackageDrafts?.length ? { context: packageDraftContext(config), drafts: JSON.parse(JSON.stringify(config.oraclePackageDrafts)) } : null;
     savedConfigSnapshot.value = configSnapshot(currentConfig());
     if (!taskId) activeTaskId.value = "";
+    return true;
   } finally {
     if (restoringTaskScopes.value === taskLoadToken) restoringTaskScopes.value = null;
   }
@@ -1463,23 +1461,18 @@ async function loadTaskIntoForm(task: TransferTask) {
 
 async function handleReexecuteTask(task: ExportTask) {
   if (!task.dataTransferRequest || isSubmitting.value) return;
-  isReexecuting.value = true;
   activeTrackingTaskId.value = null;
-  emit("update:taskId", null);
+  if (props.taskId) {
+    // Clearing progress mode must not apply the normal open prefill.
+    skippingTrackedTaskReset = true;
+    emit("update:taskId", null);
+    void nextTick(() => {
+      skippingTrackedTaskReset = false;
+    });
+  }
   const config = transferConfigFromRequest(task.dataTransferRequest);
-  await loadConfigIntoForm(config);
-  await requestStartTransfer();
+  if ((await loadConfigIntoForm(config)) && open.value) await requestStartTransfer();
 }
-
-watch(
-  () => props.reexecuteTask,
-  async (task) => {
-    if (!task) return;
-    emit("update:reexecuteTask", null);
-    if (!trackedTransferTask.value && isSubmitting.value) return;
-    await handleReexecuteTask(task);
-  },
-);
 
 /** Runs the action immediately, or asks for confirmation when the form has unsaved changes. */
 function requestDiscardableAction(action: () => void) {
@@ -1884,6 +1877,15 @@ async function saveConfigTask() {
     toast(t("transfer.tasks.saveFailed", { message }), 5000);
   }
 }
+watch(
+  () => props.reexecuteTask,
+  (task) => {
+    if (!task) return;
+    emit("update:reexecuteTask", null);
+    if (open.value) return handleReexecuteTask(task);
+  },
+  { immediate: true },
+);
 </script>
 
 <template>

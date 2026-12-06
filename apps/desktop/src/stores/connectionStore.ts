@@ -5499,6 +5499,11 @@ export const useConnectionStore = defineStore("connection", () => {
     if (config.save_password === false && !usesExplicitRedisAuthentication(config)) config.password = "";
     const idx = connections.value.findIndex((c) => c.id === config.id);
     if (idx < 0) return;
+    const previousFingerprint = connectionConfigFingerprint(connections.value[idx]);
+    function assertCurrent() {
+      const current = getConfig(config.id);
+      if (!current || connectionConfigFingerprint(current) !== previousFingerprint) throw new Error(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+    }
     const previousConfig = normalizeConnection(connections.value[idx]);
     const keepsSavedJdbcTarget = previousConfig.db_type === "jdbc" && config.db_type === "jdbc" && previousConfig.driver_profile === config.driver_profile && previousConfig.connection_string === config.connection_string && isSavedCredential(config.connection_string);
     // Edit forms do not own server-derived hints. Retain the previous hint only
@@ -5513,8 +5518,7 @@ export const useConnectionStore = defineStore("connection", () => {
       if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
     }
     const previousDatabase = previousConfig.database ?? "";
-    const nextConnections = [...connections.value];
-    nextConnections[idx] = config;
+    assertCurrent();
     await persistTimeoutInheritance(config.id, {
       connect: config.connect_timeout_inherit === true,
       query: config.query_timeout_inherit === true,
@@ -5522,6 +5526,7 @@ export const useConnectionStore = defineStore("connection", () => {
       idleDisconnect: config.idle_disconnect_inherit === true,
       keepalive: config.keepalive_interval_inherit === true,
     });
+    assertCurrent();
     const oracleModeChanged = options?.oracleModeChanged ?? (previousConfig.oracle_connection_type ?? "service_name") !== (config.oracle_connection_type ?? "service_name");
     const redisCredentialsConfirmed = options?.rememberRedisSession && config.save_password === true && usesExplicitRedisAuthentication(config);
     const saveOptions = {
@@ -5529,10 +5534,11 @@ export const useConnectionStore = defineStore("connection", () => {
       ...(redisCredentialsConfirmed ? { redisSessionPasswordIds: [config.id] } : {}),
     };
     await persistConnections([config], [], saveOptions);
+    assertCurrent();
     const runtimeConfigChanged = connectionConfigFingerprint(previousConfig) !== connectionConfigFingerprint(config);
     const shouldReconnectPlugin = runtimeConfigChanged && previousConfig.db_type === "plugin" && config.db_type === "plugin" && connectedIds.value.has(config.id);
     clearTransientRedisPasswords(config);
-    connections.value = nextConnections;
+    connections.value = connections.value.map((connection) => (connection.id === config.id ? config : connection));
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();
     if (!runtimeConfigChanged) return;

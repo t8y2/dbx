@@ -381,6 +381,26 @@ describe("connectionStore save_password opt-out", () => {
     expect(firstWindow.getConfig("oracle")?.oracle_connection_type).toBe("sid");
   });
 
+  it("keeps an unrelated connection updated while this connection is saving", async () => {
+    const pending = deferred<void>();
+    const saveConnections = vi.fn(() => pending.promise);
+    installApiMocks({ saveConnections });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const current = postgresConnection();
+    const other = postgresConnection({ id: "pg-2" });
+    store.connections = [current, other];
+
+    const saving = store.updateConnection({ ...current, note: "New note" });
+    await vi.waitFor(() => expect(saveConnections).toHaveBeenCalledOnce());
+    store.connections = [current, { ...other, host: "new.example.test" }];
+    pending.resolve();
+    await saving;
+
+    expect(store.getConfig(current.id)?.note).toBe("New note");
+    expect(store.getConfig(other.id)?.host).toBe("new.example.test");
+  });
+
   it.each(["connect", "ensureConnected"] as const)("installs late OceanBase mode after %s finishes without saving the prompted password", async (entry) => {
     const metadata = deferred<{ productName: string; compatibilityMode: string }>();
     const saveInfo = vi.fn().mockResolvedValue(undefined);

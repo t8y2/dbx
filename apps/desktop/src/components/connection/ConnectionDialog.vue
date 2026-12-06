@@ -427,6 +427,32 @@ const savedDatabaseInfo = ref<DatabaseConnectionInfo | null>(null);
 const savedDatabaseInfoFingerprint = ref("");
 const savedDraftDatabaseInfoFingerprint = ref("");
 const savedDatabaseInfoTargetFingerprint = ref("");
+const inheritedTimeoutFields = [
+  ["connect_timeout_inherit", "connect_timeout_secs"],
+  ["query_timeout_inherit", "query_timeout_secs"],
+  ["write_timeout_inherit", "write_timeout_secs"],
+  ["idle_disconnect_inherit", "idle_disconnect_secs"],
+  ["keepalive_interval_inherit", "keepalive_interval_secs"],
+] as const;
+type InheritedTimeoutValues = Partial<Pick<ConnectionConfig, (typeof inheritedTimeoutFields)[number][1]>>;
+let editingTarget: { id: string; fingerprint: string; inheritedTimeouts: InheritedTimeoutValues; oracleMode?: { value: ConnectionConfig["oracle_connection_type"] } } | undefined;
+
+function rememberEditingTarget(config?: ConnectionConfig) {
+  if (!config) {
+    editingTarget = undefined;
+    return;
+  }
+  const inheritedTimeouts: InheritedTimeoutValues = {};
+  for (const [inherit, seconds] of inheritedTimeoutFields) {
+    if (config[inherit] === true) inheritedTimeouts[seconds] = config[seconds];
+  }
+  editingTarget = {
+    id: config.id,
+    fingerprint: connectionConfigFingerprint(config),
+    inheritedTimeouts,
+    oracleMode: usesStructuredOracleConnectVariant(config) ? { value: config.oracle_connection_type } : undefined,
+  };
+}
 const showAgentInstallDialog = ref(false);
 const agentInstallRunning = ref(false);
 const agentInstallOperationId = ref<string | null>(null);
@@ -3395,6 +3421,7 @@ watch(
     resetConnectionNoteVisibilityDraft(connectionNoteVisibilityDraft, settingsStore.editorSettings.sidebarShowConnectionNotes);
     editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
     if (syncAction === "hydrate" && config) {
+      rememberEditingTarget(savedConfig ?? undefined);
       appliedConnectionUpdate = connectionUpdate;
       if (connectionUpdate) applyingConnectionUpdate = true;
       clearSavedDatabaseInfo();
@@ -3581,6 +3608,7 @@ watch(
       appliedConnectionUpdate = null;
       clearSavedDatabaseInfo();
       editingId.value = null;
+      rememberEditingTarget();
       selectedConnectionGroupId.value = initialConnectionGroupId();
       form.value = defaultForm();
       redisKeyTemplatesText.value = "";
@@ -7351,6 +7379,27 @@ function startSavedConnection(config: ConnectionConfig) {
 }
 
 function validateConnectionUpdateTarget() {
+  if (editingId.value && editingTarget) {
+    const { id, fingerprint, inheritedTimeouts, oracleMode } = editingTarget;
+    const current = store.getConfig(editingId.value);
+    if (!current || current.id !== id) throw new Error(t("navigationPreferences.connectionUnavailable"));
+    if (connectionConfigFingerprint(current) !== fingerprint) {
+      const effective = { ...current };
+      normalizeCurrentConnectionTimeouts(effective);
+      const comparable = { ...current };
+      // The saved row may refresh inherited seconds or learn a successful
+      // connection mode while the dialog is editing the same endpoint.
+      for (const [inherit, seconds] of inheritedTimeoutFields) {
+        if (Object.prototype.hasOwnProperty.call(inheritedTimeouts, seconds) && current[inherit] === true && current[seconds] === effective[seconds]) {
+          comparable[seconds] = inheritedTimeouts[seconds];
+        }
+      }
+      if (oracleMode && usesStructuredOracleConnectVariant(current)) {
+        comparable.oracle_connection_type = oracleMode.value;
+      }
+      if (connectionConfigFingerprint(comparable) !== fingerprint) throw new Error(t("navigationPreferences.connectionUnavailable"));
+    }
+  }
   const update = props.updatePrefill ?? appliedConnectionUpdate;
   if (!update) return;
   const target = store.getConfig(update.connectionId);
@@ -7382,6 +7431,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       await ensureRequiredGaussdbMJdbcRuntime(updated);
       validateConnectionUpdateTarget();
       await persistGlobalRedisValuePreviewLimit();
+      validateConnectionUpdateTarget();
       normalizeCurrentConnectionTimeouts(updated);
       if (updated.db_type === "oracle" && initialOracleConnectionType !== undefined) {
         await store.updateConnection(updated, { oracleModeChanged: (updated.oracle_connection_type || "service_name") !== initialOracleConnectionType });
@@ -7390,7 +7440,9 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       } else {
         await store.updateConnection(updated);
       }
-      savedConfig = updated.db_type === "oracle" ? (store.getConfig(updated.id) ?? updated) : updated;
+      const persisted = store.getConfig(updated.id) ?? updated;
+      savedConfig = updated.db_type === "oracle" ? persisted : updated;
+      rememberEditingTarget(persisted);
       connectionSaved = true;
       if (changedSqlSaveDirectory !== undefined) {
         saveSqlFileDefaultSaveDirectory(updated.id, changedSqlSaveDirectory);
@@ -7405,6 +7457,7 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       normalizeCurrentConnectionTimeouts(config);
       await store.addConnection(config, selectedConnectionGroupId.value);
       savedConfig = config;
+      rememberEditingTarget(store.getConfig(config.id) ?? config);
       connectionSaved = true;
       await persistConnectionNoteVisibilityDraft();
       draftTestConnectionId.value = uuid();

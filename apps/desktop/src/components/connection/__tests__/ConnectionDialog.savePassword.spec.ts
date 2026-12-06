@@ -360,12 +360,24 @@ it("refreshes the inherited timeout after tunnel initialization finishes", async
 const verifiedRedis = { productName: "Redis", productVersion: "7.4.1" };
 
 it("retains the verified server version when saving after an inherited timeout change", async () => {
-  await mountDialog(redisConnection({ query_timeout_inherit: true, query_timeout_secs: 0, database_info: verifiedRedis }), "advanced");
+  const config = redisConnection({ query_timeout_inherit: true, query_timeout_secs: 0, database_info: verifiedRedis });
+  await mountDialog(config, "advanced");
   settings.editorSettings.globalQueryTimeoutSecs = 60;
+  store.getConfig.mockReturnValue({ ...config, query_timeout_secs: 60 });
   await settle();
   buttonNamed("Save").click();
   await settle();
   expect(store.updateConnection.mock.calls[0]?.[0]).toMatchObject({ query_timeout_secs: 60, database_info: verifiedRedis });
+});
+
+it("does not save an open draft over a replaced connection target", async () => {
+  const config = redisConnection({ query_timeout_inherit: true, query_timeout_secs: 0 });
+  await mountDialog(config);
+  store.getConfig.mockReturnValue({ ...config, host: "127.0.0.2" });
+  buttonNamed("Save").click();
+  await settle();
+
+  expect(store.updateConnection).not.toHaveBeenCalled();
 });
 
 it("writes back a successful server test after an inherited timeout change", async () => {

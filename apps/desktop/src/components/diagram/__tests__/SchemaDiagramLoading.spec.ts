@@ -246,22 +246,31 @@ describe("diagram loading integration", () => {
     expect(state.layerStore.layers[0]).toEqual(savedLayer);
   });
 
-  it("shows the existing export error and saves no SVG or PNG when a card covers an edge endpoint", async () => {
+  it("saves both SVG and PNG when a third card covers an edge endpoint", async () => {
     const covering = { name: "id", data_type: "int", is_nullable: false, is_primary_key: true, column_default: null, extra: null };
     for (const _ of ["A", "B", "C"]) {
       mocks.getColumns.mockImplementationOnce(async (_id?: string, _db?: string, _schema?: string, name?: string) => (name === "C" ? Array.from({ length: 30 }, (_, i) => ({ ...covering, name: `field_${i}` })) : [covering]));
     }
-    savePersistedPositions({ A: { x: 0, y: 80 }, B: { x: 800, y: 80 }, C: { x: 0, y: 0 } }, "c", "db", "public");
+    const livePositions = { A: { x: 0, y: 80 }, B: { x: 800, y: 80 }, C: { x: 0, y: 0 } };
+    savePersistedPositions(livePositions, "c", "db", "public");
     const { state } = await mountDialog();
+    const source = state.tables.find((table: DiagramTable) => table.name === "A");
 
     await state.exportDiagram("svg");
     await state.exportDiagram("png");
 
-    expect(mocks.toast).toHaveBeenNthCalledWith(1, "diagram.exportFailed", 5000);
-    expect(mocks.toast).toHaveBeenNthCalledWith(2, "diagram.exportFailed", 5000);
-    expect(mocks.saveDiagramTextExport).not.toHaveBeenCalled();
-    expect(mocks.svgToPngBlob).not.toHaveBeenCalled();
-    expect(mocks.saveDiagramBinaryExport).not.toHaveBeenCalled();
+    expect(mocks.toast).toHaveBeenNthCalledWith(1, "diagram.exportedFormat");
+    expect(mocks.toast).toHaveBeenNthCalledWith(2, "diagram.exportedFormat");
+    expect(mocks.saveDiagramTextExport).toHaveBeenCalledTimes(1);
+    const svg = mocks.saveDiagramTextExport.mock.calls[0][1];
+    expect(svg).toContain(`translate(0 ${livePositions.A.y + diagramTableCardHeight(source) + GAP_Y})`);
+    expect(svg).toContain(">field_29</text>");
+    expect(svg).toContain("<title>A.id -&gt; B.id</title>");
+    expect(svg).toContain("<title>B.id -&gt; C.id</title>");
+    expect(mocks.svgToPngBlob).toHaveBeenCalledExactlyOnceWith(svg, 2);
+    expect(mocks.saveDiagramBinaryExport).toHaveBeenCalledTimes(1);
+    expect(state.positions).toEqual(livePositions);
+    expect(state.nodes.find((node: { id: string }) => node.id === "C").position).toEqual(livePositions.C);
   });
 
   it("appends successful tables and keeps only failed selections for retry", async () => {

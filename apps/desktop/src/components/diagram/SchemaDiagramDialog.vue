@@ -36,7 +36,7 @@ import DiagramInspector from "./DiagramInspector.vue";
 import DiagramSyncDialog from "./DiagramSyncDialog.vue";
 import CreateDraftTableDialog from "./CreateDraftTableDialog.vue";
 import { buildEngineeringDiagram, buildEngineeringDiagramConnections, sliceEngineeringDiagramForViewport, type EngineeringDiagramViewport } from "@/lib/diagram/engineeringDiagram";
-import { buildEngineeringDiagramSvg, buildTableDiagramSvg, buildTableRelationshipPolylines, computeTableDiagramCanvas, fitExpandedTableDiagramPositions } from "@/lib/export/diagramSvgExport";
+import { buildEngineeringDiagramSvg, buildTableDiagramRelationshipGeometry, buildTableDiagramSvg, computeTableDiagramCanvas, fitExpandedTableDiagramPositions } from "@/lib/export/diagramSvgExport";
 import { pointsToSvgPath } from "@/lib/diagram/edge-obstacle-router";
 import { buildDiagramDbml, buildDiagramJson, buildDiagramMermaid, diagramExportFileName, svgToPngBlob, type DiagramExportFormat } from "@/lib/export/diagramFormats";
 import { saveDiagramBinaryExport, saveDiagramTextExport } from "@/lib/export/saveDiagramExport";
@@ -2218,12 +2218,12 @@ function currentDiagramSvg(): string {
   const exportRelationships = canvasVisibleRelationships.value;
   const canvasPositions = tableDiagramExportPositions();
   const canvasHeights = tableHeightsMap();
-  const exportPositions = fitExpandedTableDiagramPositions(exportTables, canvasPositions, canvasHeights);
+  const fittedPositions = fitExpandedTableDiagramPositions(exportTables, canvasPositions, canvasHeights);
   const exportHeights = { ...canvasHeights };
   const changedGeometry = new Set<string>();
   for (const table of exportTables) {
     const height = diagramTableCardHeight(table);
-    if (height !== canvasHeights[table.diagramKey] || exportPositions[table.diagramKey] !== canvasPositions[table.diagramKey]) changedGeometry.add(table.diagramKey);
+    if (height !== canvasHeights[table.diagramKey] || fittedPositions[table.diagramKey] !== canvasPositions[table.diagramKey]) changedGeometry.add(table.diagramKey);
     exportHeights[table.name] = height;
     exportHeights[table.diagramKey] = height;
   }
@@ -2233,15 +2233,14 @@ function currentDiagramSvg(): string {
     const stored = edgeWaypoints.value[id];
     if (stored) waypoints[id] = stored;
   }
-  const layers = exportSvgLayers(exportPositions, exportHeights);
-  const geometryInput = {
+  const { positions: exportPositions, relationshipPolylines } = buildTableDiagramRelationshipGeometry({
     relationships: exportRelationships,
-    positions: exportPositions,
+    positions: fittedPositions,
     tables: exportTables,
     waypoints,
     cardWidth: CARD_WIDTH,
-  };
-  const relationshipPolylines = buildTableRelationshipPolylines(geometryInput);
+  });
+  const layers = exportSvgLayers(exportPositions, exportHeights);
   const relationshipPaths = Object.fromEntries(Object.entries(relationshipPolylines).map(([id, points]) => [id, pointsToSvgPath(points)]));
   const canvas = computeTableDiagramCanvas(exportTables, exportPositions, {
     cardWidth: CARD_WIDTH,

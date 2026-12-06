@@ -175,10 +175,13 @@ function routeSelfRelationship(card: ObstacleRect, sourceY: number, targetY: num
   return null;
 }
 
-/**
- * Build relationship polylines from live waypoints or table positions.
- */
-export function buildTableRelationshipPolylines(input: RelationshipGeometryInput): Record<string, Point[]> {
+type RelationshipRouting = { relationshipPolylines: Record<string, Point[]> } | { error: Error; blocker: ObstacleRect | undefined; obstacles: ObstacleRect[] };
+
+function cardsOverlapHorizontally(a: ObstacleRect, b: ObstacleRect): boolean {
+  return a.x <= b.x + b.width && b.x <= a.x + a.width;
+}
+
+function routeTableRelationships(input: RelationshipGeometryInput, waypointPositions = input.positions): RelationshipRouting {
   const cardWidth = input.cardWidth ?? CARD_WIDTH;
   const metrics: DiagramCardMetrics = {
     cardHeaderHeight: input.cardHeaderHeight,
@@ -207,17 +210,21 @@ export function buildTableRelationshipPolylines(input: RelationshipGeometryInput
     const targetCard = cardsByName.get(rel.targetTable);
     const endpointIds: [string, string] = [sourceCard?.id ?? rel.sourceTable, targetCard?.id ?? rel.targetTable];
     const interveningCards = obstacles.filter(({ id }) => !endpointIds.includes(id));
-    const routeError = () => new Error(`Could not route relationship ${rel.sourceTable}.${rel.sourceColumn} → ${rel.targetTable}.${rel.targetColumn}.`);
+    const routeFailure = () => ({
+      error: new Error(`Could not route relationship ${rel.sourceTable}.${rel.sourceColumn} → ${rel.targetTable}.${rel.targetColumn}.`),
+      blocker: interveningCards.find((card) => [sourceCard, targetCard].some((endpoint) => endpoint && cardsOverlapHorizontally(card, endpoint) && card.y <= endpoint.y + endpoint.height && endpoint.y <= card.y + card.height)),
+      obstacles,
+    });
     const selfTable = sourceCard && rel.sourceTable === rel.targetTable ? input.tables.find((table) => tableExportKey(table) === sourceCard.id) : undefined;
     if (sourceCard && selfTable) {
       const sourceY = sourcePos.y + exportedColumnCenter(selfTable, rel.sourceColumn, metrics);
       const targetY = targetPos.y + exportedColumnCenter(selfTable, rel.targetColumn, metrics);
       const loop = routeSelfRelationship(sourceCard, sourceY, targetY, interveningCards);
-      if (!loop) throw routeError();
+      if (!loop) return routeFailure();
       polylines[rel.id] = loop;
       continue;
     }
-    const stored = input.waypoints?.[rel.id];
+    const stored = sourcePos === waypointPositions[rel.sourceTable] && targetPos === waypointPositions[rel.targetTable] ? input.waypoints?.[rel.id] : undefined;
     if (stored && stored.length >= 2 && !pathHitsObstacles(stored, interveningCards)) {
       polylines[rel.id] = stored.map((p) => ({ ...p }));
       continue;
@@ -252,10 +259,37 @@ export function buildTableRelationshipPolylines(input: RelationshipGeometryInput
       });
       if (route) break;
     }
-    if (!route) throw routeError();
+    if (!route) return routeFailure();
     polylines[rel.id] = route;
   }
-  return polylines;
+  return { relationshipPolylines: polylines };
+}
+
+/** Build relationship polylines from live waypoints or table positions. */
+export function buildTableRelationshipPolylines(input: RelationshipGeometryInput): Record<string, Point[]> {
+  const result = routeTableRelationships(input);
+  if ("error" in result) throw result.error;
+  return result.relationshipPolylines;
+}
+
+/** Move a blocking card only in the export, keeping the drawing and its routes in sync. */
+export function buildTableDiagramRelationshipGeometry(input: RelationshipGeometryInput) {
+  let positions = input.positions;
+  while (true) {
+    const result = routeTableRelationships({ ...input, positions }, input.positions);
+    if ("relationshipPolylines" in result) return { positions, relationshipPolylines: result.relationshipPolylines };
+    const { blocker, obstacles } = result;
+    if (!blocker) throw result.error;
+
+    // The first free slot below the blocker leaves it disjoint from every other card.
+    const alignedCards = obstacles.filter((card) => card.id !== blocker.id && cardsOverlapHorizontally(card, blocker)).sort((first, second) => first.y - second.y);
+    let y = blocker.y;
+    for (const card of alignedCards) {
+      if (y + blocker.height + GAP_Y <= card.y) break;
+      y = Math.max(y, card.y + card.height + GAP_Y);
+    }
+    positions = { ...positions, [blocker.id]: { x: blocker.x, y } };
+  }
 }
 
 /**

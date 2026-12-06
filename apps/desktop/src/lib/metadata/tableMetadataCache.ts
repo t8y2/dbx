@@ -39,6 +39,7 @@ export interface TableMetadataRequest {
   force?: boolean;
   exactIdentity?: boolean;
   traceLogger?: MetadataLoadTraceLogger;
+  onColumnsReady?: (columns: ColumnInfo[]) => void;
 }
 
 export interface TableMetadataLoadResult {
@@ -426,7 +427,10 @@ export async function loadTableMetadata(request: TableMetadataRequest): Promise<
     // follows — otherwise a follower could dedupe against a stale column load
     // that invalidation was too early to clear. Concurrent display-only column
     // requests dedupe against this same coordinator entry.
-    const columnsPromise = loadTableColumns(request);
+    const columnsPromise = loadTableColumns(request).then((result) => {
+      request.onColumnsReady?.(result.columns);
+      return result;
+    });
     metadata = await tableMetadataCoordinator.run(
       scope,
       async () => {

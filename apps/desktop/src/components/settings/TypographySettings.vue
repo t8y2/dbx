@@ -19,6 +19,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 const id = useId();
+const sizeDrafts = ref<Partial<Record<TypographyCategory, string>>>({});
 const systemFonts = ref<string[]>([]);
 const systemFontsLoading = ref(false);
 let systemFontsLoaded = false;
@@ -58,6 +59,7 @@ async function onFontOpen(role: TypographyCategory, open: boolean) {
 function changeSize(role: TypographyCategory, event: Event) {
   const input = event.target as HTMLInputElement;
   const size = normalizeTypographySize(role, input.valueAsNumber);
+  delete sizeDrafts.value[role];
   input.value = String(size);
   emit("change", { [TYPOGRAPHY_CATEGORIES[role].sizeKey]: size });
 }
@@ -108,7 +110,18 @@ function resetRole(role: TypographyCategory) {
         <div class="min-w-0 flex-[1_0_5rem] space-y-1">
           <Label :for="`${id}-${row.role}-size`">{{ t("settings.fontSize") }}</Label>
           <div class="flex min-w-0 items-center gap-1.5">
-            <Input :id="`${id}-${row.role}-size`" type="number" :value="row.selectedSize" :min="row.min" :max="row.max" :step="row.role === 'code' ? 'any' : 1" class="h-8 min-w-0" @change="changeSize(row.role, $event)" />
+            <Input
+              :id="`${id}-${row.role}-size`"
+              type="number"
+              :model-value="sizeDrafts[row.role] ?? row.selectedSize"
+              :min="row.min"
+              :max="row.max"
+              :step="row.role === 'code' ? 'any' : 1"
+              class="h-8 min-w-0"
+              @input="sizeDrafts[row.role] = ($event.target as HTMLInputElement).value"
+              @change="changeSize(row.role, $event)"
+              @blur="delete sizeDrafts[row.role]"
+            />
             <span class="text-xs text-muted-foreground">px</span>
           </div>
         </div>

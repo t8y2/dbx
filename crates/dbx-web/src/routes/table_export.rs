@@ -109,6 +109,7 @@ mod tests {
     async fn web_table_txt_and_query_csv_are_ready_only_and_scoped_to_the_browser() {
         let dir = tempfile::tempdir().unwrap();
         let database = dir.path().join("data.db");
+        std::fs::File::create(&database).unwrap();
         let sqlite = dbx_core::db::sqlite::connect_path(database.to_str().unwrap()).await.unwrap();
         dbx_core::db::sqlite::execute_query(&sqlite, "CREATE TABLE staff (name TEXT)").await.unwrap();
         dbx_core::db::sqlite::execute_query(&sqlite, "INSERT INTO staff VALUES ('Ada'), ('Grace')").await.unwrap();

@@ -156,6 +156,38 @@ describe("SidebarTreeRuntimeHost expansion", () => {
     expect(node.children).toBeUndefined();
   });
 
+  it("routes a scoped DBLink row and its directory's create action through the same tree dialog", async () => {
+    connectionStore.getConfig.mockReturnValue({ db_type: "oracle", name: "connection" });
+    settingsStore.editorSettings.sidebarActivation = "double";
+    const databaseLinkScope = { kind: "schema", schema: "Owner" } as const;
+    const directory: TreeNode = { id: "links", type: "oracle-db-links", label: "Links", connectionId: "c", database: "service", databaseLinkScope };
+    const link: TreeNode = { ...directory, id: "link", type: "oracle-db-link", label: "SAME", schema: "Owner" };
+    directory.children = [link];
+    connectionStore.treeNodes = [directory];
+    const openOracleDatabaseLinks = vi.fn();
+    const host = ref<InstanceType<typeof SidebarTreeRuntimeHost> | null>(null);
+    const app = createApp(
+      defineComponent({
+        setup() {
+          provide(sidebarTreeContextKey, { getVisibleNodes: () => [directory, link], getVisibleNodeIndex: () => 0, openOracleDatabaseLinks });
+          return () => h(SidebarTreeRuntimeHost, { ref: host, node: directory, depth: 0 });
+        },
+      }),
+    );
+    mountedApps.push(app);
+    const container = document.createElement("div");
+    document.body.append(container);
+    app.use(i18n);
+    app.mount(container);
+    host.value!.handleRowDoubleClick(link, new MouseEvent("dblclick"));
+    await vi.waitFor(() => expect(openOracleDatabaseLinks).toHaveBeenCalledExactlyOnceWith(link));
+    const create = host.value!.buildContextMenu(directory).find((item) => item.label === i18n.global.t("databaseLinks.create"));
+    expect(create?.action).toBeDefined();
+    await create!.action!();
+    expect(openOracleDatabaseLinks.mock.calls).toEqual([[link], [directory, "create"]]);
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
   it.each(["oracle", "oceanbase-oracle", "dameng"] as const)("lazy-loads unknown TYPE members for %s on row activation", async (dbType) => {
     const typeNode: TreeNode = { id: `${dbType}:demo:APP:TYPE_OBJ`, label: "TYPE_OBJ", type: "type", connectionId: dbType, database: "demo", schema: "APP", objectName: "TYPE_OBJ", hasMembers: undefined };
     connectionStore.getConfig.mockReturnValue({ db_type: dbType });

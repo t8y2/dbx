@@ -1025,7 +1025,7 @@ async function openDirectNavigationNode(node: TreeNode, requestId: number) {
   } else if (node.type === "dameng-job-admin") {
     queryStore.openDamengJobAdmin(node.connectionId);
   } else if (node.type === "database-job-admin") {
-    queryStore.openDatabaseJobAdmin(node.connectionId);
+    await openDatabaseJobAdmin(node);
   } else if (node.type === "postgres-aggregate-functions") {
     await openPostgresAggregateFunctions(node, requestId);
   }
@@ -1169,7 +1169,7 @@ async function toggle(requestId = beginNavigationRequest()) {
     return;
   }
 
-  if (node.type === "saved-sql-root" || node.type === "saved-sql-folder") {
+  if (node.type === "saved-sql-root" || node.type === "saved-sql-folder" || node.type === "oracle-shared-objects" || node.type === "native-job-scheduler") {
     node.isExpanded = !node.isExpanded;
     if (!node.isExpanded) collapseSubtreeDescendants(node);
     emitNodeToggled(node, wasExpanded);
@@ -1362,7 +1362,7 @@ async function toggle(requestId = beginNavigationRequest()) {
       await connectionStore.loadDorisCatalogDatabases(node, treeLoadSearchOptions);
     } else if (node.type === "schema" && node.connectionId && hasTreeNodeDatabaseContext(node) && schemaNodeHasLoadableName(effectiveDatabaseTypeForConnection(connectionStore.getConfig(node.connectionId)), node.schema)) {
       await connectionStore.loadTables(node.connectionId, node.database, node.schema, treeLoadSearchOptions);
-    } else if (node.type === "oracle-db-links") {
+    } else if (node.type === "oracle-db-links" || node.type === "native-job-group") {
       await connectionStore.loadTreeNodeChildren(node, treeLoadSearchOptions);
     } else if (node.type === "linked-server-root" && node.connectionId) {
       await connectionStore.loadSqlServerLinkedServers(node.connectionId, treeLoadSearchOptions);
@@ -1375,6 +1375,10 @@ async function toggle(requestId = beginNavigationRequest()) {
     } else if ((node.type === "table" || node.type === "view" || node.type === "materialized_view") && node.connectionId && hasTreeNodeDatabaseContext(node)) {
       sidebarTreeContext?.retainSearchDetailTable?.(node);
       await connectionStore.loadTableGroups(node.connectionId, node.database, node.label, node.schema, node.id, node.catalog);
+    } else if (node.type === "oracle-db-link") {
+      sidebarTreeContext?.openOracleDatabaseLinks?.(node);
+    } else if (node.type === "native-job") {
+      await openDatabaseJobAdmin(node);
     } else if (node.type === "group-columns" && node.connectionId && hasTreeNodeDatabaseContext(node) && node.tableName) {
       await connectionStore.loadColumns(node.connectionId, node.database, node.tableName, node.schema, node.id, node.catalog);
     } else if (node.type === "group-indexes" && node.connectionId && hasTreeNodeDatabaseContext(node) && node.tableName) {
@@ -1806,6 +1810,7 @@ function refreshNode(targetNode?: TreeNode): boolean {
 
 function canRefreshTreeNodeShortcut(): boolean {
   const type = activeNode.value.type;
+  if (type === "oracle-db-link" || type === "oracle-db-links" || type === "native-job" || type === "native-job-group") return true;
   if (type === "connection" || type === "database" || type === "schema" || type === "table" || type === "view" || type === "materialized_view" || type === "sequence" || type === "trigger" || type === "event" || type === "package" || type === "procedure" || type === "function") {
     return true;
   }
@@ -2463,13 +2468,16 @@ async function openDamengJobAdmin() {
   }
 }
 
-async function openDatabaseJobAdmin() {
-  const node = activeNode.value;
+async function openDatabaseJobAdmin(node: TreeNode = activeNode.value, create = false) {
   if (!node.connectionId) return;
   try {
     await connectionStore.ensureConnected(node.connectionId);
     connectionStore.activeConnectionId = node.connectionId;
-    queryStore.openDatabaseJobAdmin(node.connectionId);
+    const tabId = node.nativeJobPage ? queryStore.openDatabaseJobAdmin(node.connectionId, node.nativeJobSelection, { ...node.nativeJobPage, database: node.database || "" }) : queryStore.openDatabaseJobAdmin(node.connectionId);
+    if (create && tabId) {
+      const tab = queryStore.tabs.find((tab) => tab.id === tabId);
+      if (tab) tab.nativeJobCreateRequest = (tab.nativeJobCreateRequest || 0) + 1;
+    }
   } catch (error) {
     toast(t("connection.connectFailed", { message: appendConnectionErrorHints(connectionStore.getConfig(node.connectionId), translateBackendError(t, error), t) }), 5000);
   }
@@ -3051,6 +3059,14 @@ async function refresh() {
     return;
   }
   try {
+    if (node.type === "oracle-db-link" && node.connectionId) {
+      await connectionStore.refreshOracleDatabaseLinks(node.connectionId, node.database || "", node.databaseLinkScope);
+      return;
+    }
+    if (node.type === "native-job" && node.connectionId && node.nativeJobPage) {
+      await connectionStore.refreshNativeJobTree(node.connectionId, node.database || "", node.nativeJobPage);
+      return;
+    }
     await connectionStore.refreshTreeNode(node);
   } catch (e: any) {
     toastConnectFailed(node.connectionId, e);
@@ -3411,7 +3427,8 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
   const initialSection = dependencyNode ? "dependencies" : undefined;
   // JOB has native catalog identity, not GET_DDL source. Keep Xugu's existing source path.
   if (node.type === "job" && node.connectionId && nativeJobAdminSupported(connectionStore.getConfig(node.connectionId))) {
-    queryStore.openDatabaseJobAdmin(node.connectionId, node.schema && currentDatabaseType() !== "dameng" ? { kind: "scheduler", owner: node.schema, name: node.objectName || node.label } : undefined);
+    if (currentDatabaseType() === "dameng") queryStore.openDamengJobAdmin(node.connectionId);
+    else if (node.schema) queryStore.openDatabaseJobAdmin(node.connectionId, { kind: "scheduler", owner: node.schema, name: node.objectName || node.label }, { database: node.database || "", schema: node.schema, kind: "scheduler" });
     return;
   }
   if (!node.connectionId || !node.database) return;
@@ -8482,11 +8499,6 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
 
-  if (node.type === "oracle-db-links") {
-    items.push({ label: t("databaseLinks.manage"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(activeNode.value), icon: TableProperties });
-    return true;
-  }
-
   if (node.type === "saved-sql-file") {
     items.push({ label: t("savedSql.open"), action: openSavedSqlFile, icon: FileCode });
     if (supportsConnectionQueryActions(currentDatabaseType())) {
@@ -8589,7 +8601,24 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
   if (node.type === "database-job-admin") {
-    items.push({ label: t("nativeJobs.title"), action: openDatabaseJobAdmin, icon: CalendarClock });
+    items.push({ label: t("nativeJobs.title"), action: () => openDatabaseJobAdmin(), icon: CalendarClock });
+    return true;
+  }
+  if (node.type === "oracle-db-links" || node.type === "oracle-db-link") {
+    if (node.type === "oracle-db-links" && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(node.connectionId || ""))) items.push({ label: t("databaseLinks.create"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(node, "create"), icon: Plus });
+    items.push({ label: t("tree.openList"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(node), icon: TableProperties });
+    items.push({ label: t("contextMenu.refreshObjects"), action: refresh, icon: RefreshCw });
+    return true;
+  }
+  if (node.type === "native-job-scheduler" && node.connectionId && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(node.connectionId))) {
+    const targets = (node.children ?? []).flatMap((child) => (child.nativeJobPage ? [{ ...child.nativeJobPage, database: child.database || "" }] : []));
+    if (targets.length) items.push({ label: t("damengJobAdmin.newJob"), action: () => queryStore.openDatabaseJobCreation(node.connectionId!, targets), icon: Plus });
+    return true;
+  }
+  if (node.type === "native-job-group" || node.type === "native-job") {
+    if (node.type === "native-job-group" && !connectionIsEffectivelyReadOnly(connectionStore.getConfig(node.connectionId || ""))) items.push({ label: t("damengJobAdmin.newJob"), action: () => openDatabaseJobAdmin(activeNode.value, true), icon: Plus });
+    items.push({ label: t("tree.openList"), action: () => openDatabaseJobAdmin(), icon: CalendarClock });
+    items.push({ label: t("contextMenu.refreshObjects"), action: refresh, icon: RefreshCw });
     return true;
   }
 

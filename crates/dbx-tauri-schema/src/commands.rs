@@ -39,16 +39,18 @@ pub async fn native_job_references(
 pub async fn native_job_read(
     state: State<'_, Arc<AppState>>,
     target: NativeJobRef,
+    page_scope: Option<dbx_core::native_jobs::NativeJobPageScope>,
 ) -> Result<NativeJobDetails, String> {
-    jobs::native_job_read_core(&state, &target).await
+    jobs::native_job_read_in_page_core(&state, &target, page_scope.as_ref()).await
 }
 
 #[tauri::command]
 pub async fn native_job_prepare(
     state: State<'_, Arc<AppState>>,
     mutation: NativeJobRequest,
+    page_scope: Option<dbx_core::native_jobs::NativeJobPageScope>,
 ) -> Result<NativeJobPreparedPlan, String> {
-    jobs::native_job_prepare_core(&state, mutation).await
+    jobs::native_job_prepare_in_page_core(&state, mutation, page_scope.as_ref()).await
 }
 
 #[tauri::command]

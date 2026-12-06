@@ -2188,11 +2188,11 @@ export function nativeJobList(request: NativeJobListRequest): Promise<NativeJobL
 export function nativeJobReferences(request: NativeJobReferenceListRequest): Promise<NativeJobReferenceCatalog> {
   return invokeBackend("native_job_references", { request });
 }
-export function nativeJobRead(target: NativeJobRef): Promise<NativeJobDetails> {
-  return invokeBackend("native_job_read", { target });
+export function nativeJobRead(target: NativeJobRef, pageScope?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }): Promise<NativeJobDetails> {
+  return invokeBackend("native_job_read", pageScope ? { target, pageScope } : { target });
 }
-export function nativeJobPrepare(mutation: NativeJobRequest): Promise<NativeJobPreparedPlan> {
-  return invokeBackend("native_job_prepare", { mutation });
+export function nativeJobPrepare(mutation: NativeJobRequest, pageScope?: { schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }): Promise<NativeJobPreparedPlan> {
+  return invokeBackend("native_job_prepare", pageScope ? { mutation, pageScope } : { mutation });
 }
 export function nativeJobApply(planId: string): Promise<NativeJobOperationStatus> {
   return invokeBackend("native_job_apply", { planId });

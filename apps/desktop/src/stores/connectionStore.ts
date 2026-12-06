@@ -7,7 +7,7 @@ import { ref, computed, watch, markRaw, reactive } from "vue";
 import { DEFAULT_QUERY_TIMEOUT_SECS, normalizeIdleDisconnectSecs, normalizeKeepaliveIntervalSecs, normalizeManualTransactionTimeoutSecs, normalizeWriteTimeoutSecs } from "@/lib/connection/timeoutLimits";
 import { gaussdbConnectionMode } from "@/lib/database/jdbcDialect";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions, oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
-import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
+import { nativeJobAdminEngine, nativeJobAdminSelectionKey, nativeJobSelectionMatchesPage, nativeJobSummaryMatchesPage, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
 import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand } from "@/lib/database/databaseFeatureSupport";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
@@ -131,7 +131,10 @@ import type { SqlCompletionColumn, SqlCompletionForeignKey, SqlCompletionObject,
 import { usesOracleCurrentSchemaCompletion, isOracleCompletionDatabase } from "@/lib/sql/oracleCompletionSession";
 import { mergeSqlObjectNavigationType, sqlObjectNavigationTypeFromTableType } from "@/lib/sql/sqlNavigation";
 import * as api from "@/lib/backend/api";
-import { oracleDatabaseLinksFromResult, oracleDatabaseLinksSql, supportsOracleDatabaseLinks } from "@/lib/database/oracleDatabaseLinks";
+import { formatError, normalizeBackendError } from "@/lib/backend/errorUtils";
+import { nativeJobRefKey, type NativeJobRef } from "@/lib/database/nativeJobs";
+import { nativeJobObjectNode, oracleDatabaseLinkGroup, oracleSchemaJobGroups, oracleSharedObjects } from "@/lib/sidebar/oracleScopedNavigation";
+import { oracleDatabaseLinksFromResult, oracleDatabaseLinksSql, supportsOracleDatabaseLinks, type OracleDatabaseLinkScope } from "@/lib/database/oracleDatabaseLinks";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { shouldStartSidebarLayoutAutoSync } from "@/lib/sidebar/sidebarLayoutAutoSync";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
@@ -486,6 +489,7 @@ export type TreeClipboard =
     };
 
 interface LoadTreeOptions {
+  background?: boolean;
   force?: boolean;
   connectedOnly?: boolean;
   expectedSidebarSearchQuery?: string;
@@ -1871,15 +1875,24 @@ export const useConnectionStore = defineStore("connection", () => {
     recordConnectionError(connectionId, error);
   }
 
-  async function runConnectionTreeMetadataLoad<T>(connectionId: string, node: TreeNode | null | undefined, work: (load: TreeNodeLoadHandle) => Promise<T>): Promise<T | undefined> {
+  async function runConnectionTreeMetadataLoad<T>(connectionId: string, node: TreeNode | null | undefined, work: (load: TreeNodeLoadHandle) => Promise<T>, handleError?: (error: unknown, load: TreeNodeLoadHandle) => void, connectedOnly = false): Promise<T | undefined> {
     if (!node) return;
 
     let load = beginTreeNodeLoad(node);
+    let workStarted = false;
     try {
-      await ensureConnected(connectionId);
+      if (connectedOnly) {
+        if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) return;
+      } else await ensureConnected(connectionId);
       load = reclaimTreeNodeLoad(load, node);
+      workStarted = true;
       return await work(load);
     } catch (error) {
+      if (handleError && !load.isCurrent()) return;
+      if (handleError && workStarted && load.isCurrent() && !shouldMarkDisconnected(error) && !isCancelledConnectionAttempt(error) && !isSupersededConnectionAttempt(error)) {
+        handleError(error, load);
+        return;
+      }
       recordMetadataLoadError(connectionId, error, load);
       throw error;
     } finally {
@@ -2164,6 +2177,7 @@ export const useConnectionStore = defineStore("connection", () => {
     // 用户/角色 menus once per refresh cycle.
     return (
       node.type === "oracle-db-links" ||
+      node.type === "oracle-shared-objects" ||
       node.type === "user-admin" ||
       node.type === "xugu-user-admin" ||
       node.type === "dameng-users" ||
@@ -2314,6 +2328,21 @@ export const useConnectionStore = defineStore("connection", () => {
     }
     // Compare markers against the resolved child list (after connection preserve), not the raw loader payload.
     children = preserveExistingConnectionMetadataChildren(parent, children, options?.trustEmptyConnectionChildren === true);
+    if (parent.type === "schema") {
+      const navigation = schemaOracleNavigationNodes(parent);
+      for (const group of navigation) {
+        if (!children.some((child) => child.id === group.id)) {
+          children = [...children, parent.children?.find((child) => child.id === group.id) ?? group];
+        }
+      }
+    }
+    if (parent.type === "database" && parent.connectionId) {
+      const config = getConfig(parent.connectionId);
+      if (effectiveDatabaseTypeForConnection(config) === "oceanbase-oracle") {
+        const shared = oracleSharedObjects(parent, "oceanbase-oracle");
+        if (!children.some((child) => child.id === shared.id)) children = [parent.children?.find((child) => child.id === shared.id) ?? shared, ...children];
+      }
+    }
     children = decorateDatabaseSavedSqlTreeNodes(children, savedSqlFilesByDatabase, parent.children);
     if (supportsDatabaseSavedSqlTree(parent.type)) {
       children = withDatabaseSavedSqlRoot(parent, children, savedSqlFilesByDatabase);
@@ -2579,60 +2608,267 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
-  function buildOracleDatabaseLinksNode(connectionId: string, existingConnectionNode?: TreeNode): TreeNode | undefined {
-    const config = getConfig(connectionId);
-    if (!supportsOracleDatabaseLinks(effectiveDatabaseTypeForConnection(config))) return undefined;
-    if (config?.show_database_links === false) return undefined;
-    const existing = existingConnectionNode?.children?.find((child) => child.type === "oracle-db-links");
-    return { ...existing, id: `${connectionId}:__oracle_db_links`, label: "tree.databaseLinks", type: "oracle-db-links", connectionId, database: config?.database || "", isExpanded: existing?.isExpanded ?? false, children: existing?.children ?? [] };
-  }
-
-  async function listOracleDatabaseLinks(connectionId: string, database: string) {
+  async function readOracleDatabaseLinks(
+    connectionId: string,
+    database: string,
+    scope?: OracleDatabaseLinkScope,
+    connectedOnly = false,
+  ): Promise<{ links: ReturnType<typeof oracleDatabaseLinksFromResult>; truncated: boolean } | { error: unknown; status: NonNullable<TreeNode["oracleNavigationStatus"]> }> {
     const databaseType = effectiveDatabaseTypeForConnection(getConfig(connectionId));
-    if (!supportsOracleDatabaseLinks(databaseType)) return [];
-    await ensureConnected(connectionId);
-    return oracleDatabaseLinksFromResult(await api.executeQuery(connectionId, database, oracleDatabaseLinksSql(databaseType), undefined, undefined, { maxRows: 10000, timeoutSecs: 15 }));
+    if (!supportsOracleDatabaseLinks(databaseType)) return { links: [], truncated: false };
+    if (connectedOnly) {
+      if (!connectedIds.value.has(connectionId) || isConnectionClosedByUser(connectionId)) throw new Error("Connection is closed");
+    } else await ensureConnected(connectionId);
+    let sessionUser: string | undefined;
+    if (databaseType === "oracle" && scope?.kind === "schema") {
+      const identity = await api.executeQuery(connectionId, database, "SELECT SYS_CONTEXT('USERENV', 'SESSION_USER') AS DBX_SESSION_USER FROM SYS.DUAL", undefined, undefined, { maxRows: 1, timeoutSecs: 15 });
+      const value = identity.rows[0]?.[0];
+      if (typeof value !== "string" || !value) throw new Error("database_link_session_identity_unavailable");
+      sessionUser = value;
+    }
+    const sql = oracleDatabaseLinksSql(databaseType, scope, sessionUser);
+    let result;
+    try {
+      result = await api.executeQuery(connectionId, database, sql, undefined, undefined, { maxRows: 10000, timeoutSecs: 15 });
+    } catch (error) {
+      const vendorCode = normalizeBackendError(error)?.diagnostics?.vendorCode;
+      const code = vendorCode == null ? Number(/\bORA-(\d{5})\b/.exec(formatError(error))?.[1]) : Number(vendorCode);
+      const denied = code === 1031 || (code === 942 && databaseType === "oracle" && sql.includes("FROM SYS.DBA_DB_LINKS L"));
+      return { error, status: { kind: denied ? ("denied" as const) : ("error" as const), reason: formatError(error) } };
+    }
+    const links = oracleDatabaseLinksFromResult(result);
+    if (databaseType === "oceanbase-oracle") {
+      try {
+        const privileges = await api.executeQuery(connectionId, database, "SELECT PRIVILEGE FROM USER_SYS_PRIVS WHERE PRIVILEGE = 'DROP DATABASE LINK'", undefined, undefined, { maxRows: 1, timeoutSecs: 15 });
+        if (privileges.rows.some((row) => row[0] === "DROP DATABASE LINK")) {
+          for (const link of links) {
+            link.canDrop = true;
+            link.permissionUnknown = false;
+          }
+        }
+      } catch {
+        // Missing or unreadable direct grants cannot rule out an enabled role.
+        // Keep the unknown state; the database remains the execution authority.
+      }
+    }
+    return { links, truncated: result.truncated === true || result.has_more === true };
   }
 
-  async function refreshOracleDatabaseLinks(connectionId: string) {
-    const root = findNode(treeNodes.value, `${connectionId}:__oracle_db_links`);
-    if (root) await loadOracleDatabaseLinks(root, { force: true });
+  async function listOracleDatabaseLinks(connectionId: string, database: string, scope?: OracleDatabaseLinkScope) {
+    const result = await readOracleDatabaseLinks(connectionId, database, scope);
+    if ("error" in result) throw result.error;
+    return result.links;
+  }
+
+  function matchingNavigationGroups(matches: (node: TreeNode) => boolean): TreeNode[] {
+    const roots: TreeNode[] = [];
+    const visited = new Set<TreeNode>();
+    const visit = (nodes: TreeNode[]) => {
+      for (const node of nodes) {
+        if (visited.has(node)) continue;
+        visited.add(node);
+        if (matches(node)) roots.push(node);
+        if (node.children) visit(node.children);
+        if (node.hiddenChildren) visit(node.hiddenChildren);
+      }
+    };
+    visit(treeNodes.value);
+    return roots;
+  }
+
+  async function refreshOracleDatabaseLinks(connectionId: string, database?: string, scope?: OracleDatabaseLinkScope) {
+    const roots = matchingNavigationGroups((node) => {
+      if (node.connectionId !== connectionId || node.type !== "oracle-db-links" || (database !== undefined && node.database !== database)) return false;
+      const target = node.databaseLinkScope;
+      if (!scope) return true;
+      return scope.kind === target?.kind && (scope.kind !== "schema" || (target.kind === "schema" && scope.schema === target.schema));
+    });
+    await Promise.all(roots.map((root) => loadOracleDatabaseLinks(root, { force: true })));
+  }
+
+  async function refreshNativeJobTree(connectionId: string, database: string, page: NonNullable<TreeNode["nativeJobPage"]>) {
+    const groups = matchingNavigationGroups((node) => node.connectionId === connectionId && node.database === database && node.type === "native-job-group" && node.nativeJobPage?.schema === page.schema && node.nativeJobPage.kind === page.kind);
+    await Promise.all(groups.filter((node) => !page.schedulerCategory || node.nativeJobPage?.schedulerCategory === page.schedulerCategory).map((node) => loadNativeJobGroup(node, { force: true, background: true })));
   }
 
   async function loadOracleDatabaseLinks(node: TreeNode, options?: LoadTreeOptions) {
     if (!node.connectionId) return;
+    await runConnectionTreeMetadataLoad(
+      node.connectionId,
+      node,
+      async (load) => {
+        if (useCachedChildren(node, options, load)) return;
+        const loadingTarget = treeNodeLoadTarget(load);
+        if (loadingTarget) {
+          loadingTarget.oracleNavigationStatus = undefined;
+          loadingTarget.objectCount = undefined;
+        }
+        const result = await readOracleDatabaseLinks(node.connectionId!, node.database || "", node.databaseLinkScope, true);
+        if ("error" in result) {
+          if (shouldMarkDisconnected(result.error) || isCancelledConnectionAttempt(result.error) || isSupersededConnectionAttempt(result.error)) throw result.error;
+          setOracleNavigationFailure(load, result.status, options?.background);
+          return;
+        }
+        const { links, truncated } = result;
+        const target = treeNodeLoadTarget(load);
+        if (!target) return;
+        setChildren(
+          target,
+          links.map((link) => ({
+            id: `${node.id}:${encodeURIComponent(link.owner)}:${encodeURIComponent(link.name)}`,
+            label: link.name,
+            type: "oracle-db-link" as const,
+            connectionId: node.connectionId,
+            database: node.database,
+            schema: link.owner,
+            databaseLinkScope: node.databaseLinkScope,
+            objectName: link.name,
+            comment: `${link.owner} · ${link.username} · ${link.host}`,
+            isExpanded: false,
+          })),
+        );
+        target.objectCount = truncated ? undefined : links.length;
+        target.oracleNavigationStatus = truncated ? { kind: "truncated", reason: i18n.global.t("tree.navigationStatus.truncated") } : undefined;
+        if (!options?.background) target.isExpanded = true;
+      },
+      (error, load) => {
+        setOracleNavigationFailure(load, { kind: "error", reason: formatError(error) }, options?.background);
+      },
+      options?.connectedOnly,
+    );
+  }
+
+  function setOracleNavigationFailure(load: TreeNodeLoadHandle, status: NonNullable<TreeNode["oracleNavigationStatus"]>, background = false, preserveChildren = false) {
+    const target = treeNodeLoadTarget(load);
+    if (!target) return;
+    if (!preserveChildren) setChildren(target, []);
+    loadedTreeNodeChildrenIds.value.delete(target.id);
+    confirmedEmptyTreeNodeIds.value.delete(target.id);
+    target.objectCount = undefined;
+    target.oracleNavigationStatus = status;
+    if (!background) target.isExpanded = true;
+  }
+
+  async function loadNativeJobGroup(node: TreeNode, options?: LoadTreeOptions) {
+    if (!node.connectionId || !node.nativeJobPage) return;
+    const { connectionId, nativeJobPage: page } = node;
+    const database = node.database ?? "";
+    if (options?.force && !node.isExpanded && options.background) {
+      forgetTreeNodeLoadState(node.id);
+      node.children = [];
+      node.hiddenChildren = undefined;
+      node.objectCount = undefined;
+      node.oracleNavigationStatus = undefined;
+      return;
+    }
+    await runConnectionTreeMetadataLoad(
+      node.connectionId,
+      node,
+      async (load) => {
+        if (useCachedChildren(node, options, load)) return;
+        const loadingTarget = treeNodeLoadTarget(load);
+        if (loadingTarget) {
+          loadingTarget.oracleNavigationStatus = undefined;
+          loadingTarget.objectCount = undefined;
+          loadingTarget.children = [];
+          loadingTarget.hiddenChildren = undefined;
+          loadedTreeNodeChildrenIds.value.delete(loadingTarget.id);
+          confirmedEmptyTreeNodeIds.value.delete(loadingTarget.id);
+          if (!options?.background) loadingTarget.isExpanded = true;
+        }
+        const current = () => !!treeNodeLoadTarget(load);
+        const context = await withMetadataLoadTimeout(connectionId, api.nativeJobOpenContext(connectionId, database), "objects");
+        if (context.scope.connectionId !== connectionId || context.scope.database !== database) throw new Error("native_job_context_changed");
+        const pageSize = 500;
+        const children = new Map<string, TreeNode>();
+        let offset = 0;
+        while (current()) {
+          const result = await withMetadataLoadTimeout(connectionId, api.nativeJobList({ scope: context.scope, ...page, filter: "", offset, limit: pageSize }), "objects");
+          if (!current()) return;
+          if (result.jobs.status !== "available" && result.jobs.status !== "truncated" && result.jobs.status !== "empty") {
+            setOracleNavigationFailure(load, { kind: result.jobs.status, reason: result.jobs.reason }, options?.background, true);
+            return;
+          }
+          const rows = result.jobs.status === "empty" ? [] : result.jobs.value;
+          if (rows.some((job) => !nativeJobSummaryMatchesPage(job, context.scope, page))) throw new Error("native_job_page_scope_mismatch");
+          const before = children.size;
+          for (const job of rows.slice(0, pageSize)) {
+            const child = nativeJobObjectNode(node, job.ref, job.name, job.comments);
+            children.set(child.id, child);
+          }
+          const hasMore = result.jobs.status === "truncated" || rows.length > pageSize;
+          const target = treeNodeLoadTarget(load);
+          if (!target) return;
+          setChildren(target, [...children.values()]);
+          target.objectCount = hasMore ? undefined : children.size;
+          target.oracleNavigationStatus = hasMore ? { kind: "unknown", reason: "" } : undefined;
+          if (hasMore) loadedTreeNodeChildrenIds.value.delete(target.id);
+          if (!hasMore) break;
+          if (children.size === before) throw new Error("native_job_metadata_incomplete");
+          offset += Math.min(rows.length, pageSize);
+        }
+      },
+      (error, load) => {
+        setOracleNavigationFailure(load, { kind: "error", reason: formatError(error) }, options?.background, true);
+      },
+      options?.connectedOnly,
+    );
+  }
+
+  async function ensureNativeJobTreeSelection(node: TreeNode, selection: NativeJobAdminSelection) {
+    const page = node.nativeJobPage;
+    if (!node.connectionId || !page || !nativeJobSelectionMatchesPage(selection, page)) return;
+    if (node.children?.some((child) => child.nativeJobSelection && nativeJobAdminSelectionKey(child.nativeJobSelection) === nativeJobAdminSelectionKey(selection))) return;
     await runConnectionTreeMetadataLoad(node.connectionId, node, async (load) => {
-      if (useCachedChildren(node, options, load)) return;
-      const links = await listOracleDatabaseLinks(node.connectionId!, node.database || "");
-      const target = treeNodeLoadTarget(load);
-      if (!target) return;
-      setChildren(
-        target,
-        links.map((link) => ({
-          id: `${node.id}:${encodeURIComponent(link.owner)}:${encodeURIComponent(link.name)}`,
-          label: link.name,
-          type: "oracle-db-link" as const,
-          connectionId: node.connectionId,
-          database: node.database,
-          schema: link.owner,
-          comment: `${link.owner} · ${link.username} · ${link.host}`,
-          isExpanded: false,
-        })),
-      );
-      target.objectCount = links.length;
-      target.isExpanded = true;
+      const context = await api.nativeJobOpenContext(node.connectionId!, node.database || "");
+      const target = { ...selection, scope: context.scope } as NativeJobRef;
+      const details = await api.nativeJobRead(target, page);
+      if (nativeJobRefKey(details.snapshot.ref) !== nativeJobRefKey(target) || details.snapshot.definition.status !== "available" || details.nativeIdentity.status !== "available" || details.consistency.status !== "available") throw new Error("native_job_identity_mismatch");
+      const label = selection.kind === "scheduler" ? selection.name : selection.jobId;
+      const current = treeNodeLoadTarget(load);
+      if (!current) return;
+      const directoryWasLoaded = isTreeNodeChildrenLoaded(current.id);
+      const children = current.children || [];
+      const leaf = nativeJobObjectNode(current, selection, label);
+      setChildren(current, [...children.filter((child) => child.type !== "load-more" && child.id !== leaf.id), leaf, ...children.filter((child) => child.type === "load-more")]);
+      if (!directoryWasLoaded) {
+        loadedTreeNodeChildrenIds.value.delete(current.id);
+        confirmedEmptyTreeNodeIds.value.delete(current.id);
+      }
+      // This exact read may be outside the first page; it does not establish a total.
+      current.objectCount = undefined;
+      current.isExpanded = true;
     });
+  }
+
+  function schemaOracleNavigationNodes(node: TreeNode): TreeNode[] {
+    const engine = effectiveDatabaseTypeForConnection(getConfig(node.connectionId || ""));
+    if (!node.schema || !supportsOracleDatabaseLinks(engine)) return [];
+    const groups = oracleSchemaJobGroups(node);
+    if (engine === "oracle") {
+      groups.unshift(oracleDatabaseLinkGroup(node, { kind: "schema", schema: node.schema }));
+    }
+    return groups;
   }
 
   function withConnectionUtilityNodes(connectionId: string, children: TreeNode[], existingConnectionNode?: TreeNode): TreeNode[] {
     const nonUtilityChildren = connectionMetadataChildren(children);
-    const userAdminNode = buildUserAdminNode(connectionId, existingConnectionNode);
-    const xuguUserAdminNode = buildXuguUserAdminNode(connectionId, existingConnectionNode);
-    const damengUserNode = buildDamengUserNode(connectionId, existingConnectionNode);
-    const damengRoleNode = buildDamengRoleNode(connectionId, existingConnectionNode);
-    const damengJobAdminNode = buildDamengJobAdminNode(connectionId, existingConnectionNode);
     const xuguTablespacesNode = buildXuguTablespacesNode(connectionId, existingConnectionNode);
-    return [...nonUtilityChildren, buildOracleDatabaseLinksNode(connectionId, existingConnectionNode), buildDatabaseJobAdminNode(connectionId), userAdminNode, xuguUserAdminNode, damengUserNode, damengRoleNode, damengJobAdminNode, xuguTablespacesNode].filter(Boolean) as TreeNode[];
+    const config = getConfig(connectionId);
+    const jobNode = config?.show_native_jobs === false ? undefined : (buildDamengJobAdminNode(connectionId, existingConnectionNode) ?? buildDatabaseJobAdminNode(connectionId));
+    const engine = effectiveDatabaseTypeForConnection(config);
+    const shared = engine === "oracle" ? oracleSharedObjects({ id: connectionId, connectionId, database: config?.database || "" }, engine) : undefined;
+    const existingShared = shared && existingConnectionNode?.children?.find((node) => node.id === shared.id);
+    return [
+      ...nonUtilityChildren,
+      existingShared ?? shared,
+      jobNode,
+      buildUserAdminNode(connectionId, existingConnectionNode),
+      buildXuguUserAdminNode(connectionId, existingConnectionNode),
+      buildDamengUserNode(connectionId, existingConnectionNode),
+      buildDamengRoleNode(connectionId, existingConnectionNode),
+      xuguTablespacesNode,
+    ].filter(Boolean) as TreeNode[];
   }
 
   function withSavedSqlRoot(connectionId: string, children: TreeNode[], existingConnectionNode?: TreeNode): TreeNode[] {
@@ -9691,6 +9927,13 @@ export const useConnectionStore = defineStore("connection", () => {
       } else {
         await loadDatabases(node.connectionId, options);
       }
+    } else if (node.type === "native-job-group") {
+      await loadNativeJobGroup(node, options);
+    } else if (node.type === "native-job-scheduler") {
+      if (options?.force) await Promise.all((node.children ?? []).map((child) => loadNativeJobGroup(child, options)));
+      node.isExpanded = true;
+    } else if (node.type === "oracle-shared-objects") {
+      node.isExpanded = true;
     } else if (node.type === "oracle-db-links") {
       await loadOracleDatabaseLinks(node, options);
     } else if (node.type === "mongo-db" && node.connectionId && node.database) {
@@ -13233,6 +13476,8 @@ export const useConnectionStore = defineStore("connection", () => {
     loadTableGroups,
     listOracleDatabaseLinks,
     refreshOracleDatabaseLinks,
+    refreshNativeJobTree,
+    ensureNativeJobTreeSelection,
     loadTreeNodeChildren,
     loadColumns,
     loadIndexes,

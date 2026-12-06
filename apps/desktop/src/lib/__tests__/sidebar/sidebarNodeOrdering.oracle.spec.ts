@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { orderSidebarConnectionUtilitiesForDisplay, sortSidebarTreeChildrenForParent } from "@/lib/sidebar/sidebarNodeOrdering";
+import { oracleSharedObjects } from "@/lib/sidebar/oracleScopedNavigation";
 import type { TreeNode } from "@/types/database";
 
 describe("Oracle sidebar ordering", () => {
@@ -33,11 +34,11 @@ describe("Oracle sidebar ordering", () => {
       { id: "users", type: "user-admin", label: "users" },
       { id: "jobs", type: "database-job-admin", label: "jobs" },
       { id: "z", type: "schema", label: "ZEBRA" },
-      { id: "links", type: "oracle-db-links", label: "links" },
+      oracleSharedObjects({ id: "c1", connectionId: "c1" }, "oracle"),
       { id: "a", type: "schema", label: "ALPHA" },
     ];
     const result = sortSidebarTreeChildrenForParent({ type: "connection" }, children, "oracle");
-    expect(result.map((node) => node.id)).toEqual(["a", "z", "links", "jobs", "users"]);
+    expect(result.map((node) => node.id)).toEqual(["a", "z", children[3].id, "jobs", "users"]);
     expect(sortSidebarTreeChildrenForParent({ type: "connection" }, result, "oracle")).toEqual(result);
   });
   it("sorts schema nodes alphabetically and places database links at the bottom", () => {

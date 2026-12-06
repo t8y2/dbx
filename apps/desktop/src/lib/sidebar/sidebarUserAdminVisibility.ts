@@ -25,7 +25,8 @@ export function sidebarUserAdminVisibility(nodes: TreeNode[], getConfig?: (conne
     let changed = false;
     const visible: TreeNode[] = [];
     for (const node of source) {
-      const field = node.type === "user-admin" || node.type === "xugu-user-admin" ? "show_user_admin" : node.type === "oracle-db-links" ? "show_database_links" : node.type === "database-job-admin" || node.type === "dameng-job-admin" ? "show_native_jobs" : undefined;
+      const isJobDirectory = node.type === "database-job-admin" || node.type === "dameng-job-admin" || node.type === "native-job-scheduler" || node.type === "native-job-group";
+      const field = node.type === "user-admin" || node.type === "xugu-user-admin" ? "show_user_admin" : node.type === "oracle-db-links" ? "show_database_links" : isJobDirectory ? "show_native_jobs" : undefined;
       const config = field && node.connectionId ? getConfig?.(node.connectionId) : undefined;
       const visibleEntry = !field || config?.[field] !== false;
       if (!visibleEntry) {
@@ -36,7 +37,8 @@ export function sidebarUserAdminVisibility(nodes: TreeNode[], getConfig?: (conne
       const children = node.children ? filterNodes(node.children) : undefined;
       const hiddenChildren = node.hiddenChildren ? filterNodes(node.hiddenChildren) : undefined;
       if (children !== node.children || hiddenChildren !== node.hiddenChildren) {
-        visible.push({ ...node, children, hiddenChildren });
+        if (node.type === "oracle-shared-objects" && !children?.length && !hiddenChildren?.length) hiddenNodeIds.add(node.id);
+        else visible.push({ ...node, children, hiddenChildren });
         changed = true;
       } else {
         visible.push(node);

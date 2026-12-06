@@ -4329,7 +4329,18 @@ defineExpose({
       <DamengJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />
     </template>
     <template v-else-if="activeTab.mode === 'database-jobs' && activeConnection">
-      <DatabaseJobAdmin :key="activeTab.id" :connection="activeConnection" :initial-selection="activeTab.nativeJobAdmin" />
+      <DatabaseJobAdmin
+        :key="activeTab.id"
+        :connection="activeConnection"
+        :creation-targets="activeTab.nativeJobCreationTargets"
+        :initial-selection="activeTab.nativeJobAdmin"
+        :page-scope="activeTab.nativeJobPage"
+        :database="activeTab.database"
+        :workspace="queryStore.nativeJobWorkspaceForTab(activeTab.id)"
+        :create-request="activeTab.nativeJobCreateRequest"
+        @update:selection="activeTab.nativeJobAdmin = $event"
+        @create-request-consumed="activeTab.nativeJobCreateRequest = undefined"
+      />
     </template>
 
     <template v-else-if="activeTab.mode === 'dameng-users' && activeConnection">

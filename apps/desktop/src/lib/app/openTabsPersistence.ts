@@ -56,8 +56,12 @@ export interface SavedOpenTab {
   sqlTruncatedChars?: number;
   /** Absolute path of the recovery file holding the full SQL, when it was spilled. */
   sqlRecoveryPath?: string;
+  /** SHA-256 of the complete UTF-8 SQL body, when recorded by a versioned spill. */
+  sqlRecoveryFingerprint?: string;
   editorViewport?: QueryTab["editorViewport"];
+  editorViewportUpdatedAt?: number;
   editorSelection?: QueryTab["editorSelection"];
+  editorSelectionUpdatedAt?: number;
   editorBookmarks?: number[];
   editorBookmarksUpdatedAt?: number;
   editorFolds?: QueryTab["editorFolds"];
@@ -129,10 +133,20 @@ export interface OpenTabsStatePayload {
   tabs: unknown[];
   activeTabId: string | null;
   closedQueryDrafts?: unknown[];
+  /** Main-window draft copies awaiting reconciliation with a detached handoff. */
+  ownershipBlockedDrafts?: SavedOwnershipBlockedDraft[];
   groups?: PersistedEditorGroup[];
   focusedGroupId?: string;
   orientation?: "vertical" | "horizontal";
   sizes?: number[];
+}
+
+export interface SavedOwnershipBlockedDraft {
+  tab: SavedOpenTab;
+  closed?: {
+    groupId?: string;
+    indexInGroup?: number;
+  };
 }
 
 export type OpenTabsRestoreFilter = "all" | "pinned" | "recovery";
@@ -201,29 +215,24 @@ function restoredTabUiState(tab: SavedOpenTab): QueryTab["uiState"] {
 }
 
 function truncateForPersistence(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  return value.length > MAX_PERSISTED_TAB_SQL_CHARS ? value.slice(0, MAX_PERSISTED_TAB_SQL_CHARS) : value;
+  if (value === undefined || value.length <= MAX_PERSISTED_TAB_SQL_CHARS) return value;
+  const limit = MAX_PERSISTED_TAB_SQL_CHARS;
+  const previous = value.charCodeAt(limit - 1);
+  const next = value.charCodeAt(limit);
+  const splitsSurrogatePair = previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+  return value.slice(0, splitsSurrogatePair ? limit - 1 : limit);
 }
 
-function persistedTabSql(tab: QueryTab): Pick<SavedOpenTab, "sql" | "sqlTruncated" | "sqlTruncatedChars" | "sqlRecoveryPath"> {
+function persistedTabSql(tab: QueryTab, previewLargeSql: boolean): Pick<SavedOpenTab, "sql" | "sqlTruncated" | "sqlTruncatedChars" | "sqlRecoveryPath" | "sqlRecoveryFingerprint"> {
   if (!shouldPersistTabSql(tab)) return { sql: "" };
-  const recovery = tab.sqlRecoveryPath ? { sqlRecoveryPath: tab.sqlRecoveryPath } : {};
-  if (tab.sql.length > MAX_PERSISTED_TAB_SQL_CHARS) {
-    return { sql: tab.sql.slice(0, MAX_PERSISTED_TAB_SQL_CHARS), sqlTruncated: true, sqlTruncatedChars: tab.sql.length, ...recovery };
-  }
-  // A tab restored from a truncated payload keeps its marker (and recovery path)
-  // so later saves keep pointing at the full content instead of silently
-  // forgetting that the editor only holds a preview.
-  return {
-    sql: tab.sql,
-    ...(tab.sqlTruncated ? { sqlTruncated: true, sqlTruncatedChars: tab.sqlTruncatedChars ?? tab.sql.length } : {}),
-    ...recovery,
-  };
+  if (tab.sqlTruncated) return { sql: tab.sql, sqlTruncated: true, sqlTruncatedChars: tab.sqlTruncatedChars, sqlRecoveryPath: tab.sqlRecoveryPath, sqlRecoveryFingerprint: tab.sqlRecoveryFingerprint };
+  if (previewLargeSql && tab.sql.length > MAX_PERSISTED_TAB_SQL_CHARS) return { sql: truncateForPersistence(tab.sql)!, sqlTruncated: true, sqlTruncatedChars: tab.sql.length };
+  return { sql: tab.sql };
 }
 
-export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
+export function serializeOpenTabs(tabs: QueryTab[], { previewLargeSql = false }: { previewLargeSql?: boolean } = {}): SavedOpenTab[] {
   return tabs.filter(shouldPersistOpenTab).map((tab) => {
-    const persistedSql = persistedTabSql(tab);
+    const persistedSql = persistedTabSql(tab, previewLargeSql);
     return {
       id: tab.id,
       ...(typeof tab.createdAt === "number" ? { createdAt: tab.createdAt } : {}),
@@ -235,11 +244,11 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
       ...(tab.detachedConnectionName ? { detachedConnectionName: tab.detachedConnectionName } : {}),
       ...(tab.catalog !== undefined ? { catalog: tab.catalog } : {}),
       schema: tab.schema,
-      sql: persistedSql.sql,
-      ...(persistedSql.sqlTruncated ? { sqlTruncated: true, sqlTruncatedChars: persistedSql.sqlTruncatedChars } : {}),
-      ...(persistedSql.sqlRecoveryPath ? { sqlRecoveryPath: persistedSql.sqlRecoveryPath } : {}),
+      ...persistedSql,
       ...(tab.editorViewport ? { editorViewport: tab.editorViewport } : {}),
-      ...(tab.editorSelection ? { editorSelection: tab.editorSelection } : {}),
+      ...(tab.editorViewportUpdatedAt !== undefined ? { editorViewportUpdatedAt: tab.editorViewportUpdatedAt } : {}),
+      ...(tab.editorSelection ? { editorSelection: tab.sqlRecoverySelection ?? tab.editorSelection } : {}),
+      ...(tab.editorSelectionUpdatedAt !== undefined ? { editorSelectionUpdatedAt: tab.editorSelectionUpdatedAt } : {}),
       ...(tab.editorBookmarks?.length ? { editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks) } : {}),
       ...(tab.editorBookmarksUpdatedAt !== undefined ? { editorBookmarksUpdatedAt: tab.editorBookmarksUpdatedAt } : {}),
       ...(tab.savedSqlId && tab.editorFolds ? { editorFolds: tab.editorFolds } : {}),
@@ -320,10 +329,37 @@ export function serializeOpenTabs(tabs: QueryTab[]): SavedOpenTab[] {
   });
 }
 
-function isSavedOpenTab(value: unknown): value is SavedOpenTab {
+export function isSavedOpenTab(value: unknown): value is SavedOpenTab {
   if (!value || typeof value !== "object") return false;
   const tab = value as Record<string, unknown>;
   return typeof tab.id === "string" && typeof tab.title === "string" && typeof tab.connectionId === "string" && typeof tab.database === "string" && (typeof tab.sql === "string" || typeof tab.savedSqlId === "string");
+}
+
+export function canTransferTabDraft(tab: QueryTab): boolean {
+  return !tab.sourceLoad && !tab.sqlTruncated && (tab.pendingDataChangeCount ?? 0) <= 0 && !tab.hasPendingDataEditorDraft;
+}
+
+export function matchesTransferredDraft(current: QueryTab, expected: SavedOpenTab, live?: QueryTab): boolean {
+  if (!canTransferTabDraft(current) || expected.sqlTruncated || (live && current.sql !== live.sql)) return false;
+  const [saved] = serializeOpenTabs([current]);
+  return (
+    !!saved &&
+    saved.id === expected.id &&
+    (expected.createdAt === undefined || saved.createdAt === expected.createdAt) &&
+    (saved.mode ?? "query") === (expected.mode ?? "query") &&
+    saved.connectionId === expected.connectionId &&
+    saved.database === expected.database &&
+    (saved.catalog ?? "") === (expected.catalog ?? "") &&
+    (saved.schema ?? "") === (expected.schema ?? "") &&
+    saved.savedSqlId === expected.savedSqlId &&
+    saved.externalSqlPath === expected.externalSqlPath &&
+    saved.externalSqlFileVersion?.contentHash === expected.externalSqlFileVersion?.contentHash &&
+    saved.sql === expected.sql &&
+    (saved.originalSql ?? "") === (expected.originalSql ?? "") &&
+    JSON.stringify(saved.structureDraft) === JSON.stringify(expected.structureDraft) &&
+    JSON.stringify(saved.objectSource) === JSON.stringify(expected.objectSource) &&
+    JSON.stringify(saved.typeManagementDraft) === JSON.stringify(expected.typeManagementDraft)
+  );
 }
 
 function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, options: OpenTabsRestoreOptions = {}): RestoredOpenTabs {
@@ -382,7 +418,10 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
         typeSourceEditing: false,
         executingResultRunId: undefined,
         editorViewport: restoredEditorViewport(tab),
+        editorViewportUpdatedAt: Number.isSafeInteger(tab.editorViewportUpdatedAt) && tab.editorViewportUpdatedAt! >= 0 ? tab.editorViewportUpdatedAt : undefined,
         editorSelection: restoredEditorSelection(tab, sql.length),
+        editorSelectionUpdatedAt: Number.isSafeInteger(tab.editorSelectionUpdatedAt) && tab.editorSelectionUpdatedAt! >= 0 ? tab.editorSelectionUpdatedAt : undefined,
+        sqlRecoverySelection: tab.sqlTruncated && Number.isSafeInteger(tab.sqlTruncatedChars) && tab.sqlTruncatedChars! > sql.length ? restoredEditorSelection(tab, tab.sqlTruncatedChars!) : undefined,
         editorBookmarks: normalizePersistedBookmarks(tab.editorBookmarks),
         editorBookmarksUpdatedAt: Number.isSafeInteger(tab.editorBookmarksUpdatedAt) && tab.editorBookmarksUpdatedAt! >= 0 ? tab.editorBookmarksUpdatedAt : undefined,
         editorFolds,
@@ -437,14 +476,14 @@ export interface PlannedOpenTabs {
 /**
  * Serialize tabs for persistence and report which editor SQL bodies were too
  * large to inline. The caller is responsible for writing each spill to a
- * recovery file and stamping `sqlRecoveryPath` on the matching saved tab; when
- * the spill cannot be written the tab still restores with a truncated preview.
+ * recovery file before saving the preview. Keep the full text inline if the
+ * spill cannot be written.
  */
 export function planOpenTabSqlSpill(tabs: QueryTab[]): PlannedOpenTabs {
   const spills: OpenTabSqlSpill[] = [];
   for (const tab of tabs) {
     if (!shouldPersistOpenTab(tab) || !shouldPersistTabSql(tab)) continue;
-    if (tab.sql.length > MAX_PERSISTED_TAB_SQL_CHARS) spills.push({ tabId: tab.id, sql: tab.sql });
+    if (!tab.sqlTruncated && tab.sql.length > MAX_PERSISTED_TAB_SQL_CHARS) spills.push({ tabId: tab.id, sql: tab.sql });
   }
-  return { savedTabs: serializeOpenTabs(tabs), spills };
+  return { savedTabs: serializeOpenTabs(tabs, { previewLargeSql: true }), spills };
 }

@@ -131,11 +131,14 @@ pub struct ConnectRequest {
     pub client_attempt: Option<u64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisconnectRequest {
     pub connection_id: String,
     pub client_attempt: Option<u64>,
+    pub protect_transactions: Option<bool>,
+    pub forget_session_password: Option<bool>,
+    pub check_transactions_only: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -152,6 +155,7 @@ pub struct PrewarmConnectionRequest {
 pub struct CloseDatabaseConnectionRequest {
     pub connection_id: String,
     pub database: String,
+    pub check_transactions_only: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -775,6 +779,15 @@ pub async fn disconnect_db(
     Json(body): Json<DisconnectRequest>,
 ) -> Result<Json<()>, AppError> {
     let app = &state.app;
+    let check_transactions_only = body.check_transactions_only == Some(true);
+    let _transaction_guard = if body.protect_transactions == Some(true) || check_transactions_only {
+        Some(app.protect_connection_disconnect(&body.connection_id).await.map_err(AppError::conflict)?)
+    } else {
+        None
+    };
+    if check_transactions_only {
+        return Ok(Json(()));
+    }
     let permit = super::pl_debug::claim_mutation(
         &state,
         &headers,
@@ -789,10 +802,17 @@ pub async fn disconnect_db(
         true
     };
     if !should_disconnect {
+        if body.protect_transactions == Some(true) {
+            return Err(AppError::conflict(dbx_core::connection::SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE));
+        }
         return Ok(Json(()));
     }
     permit
         .after_debug_cleanup_with_error(async {
+            if body.forget_session_password == Some(true) {
+                let owner = connection_credential_owner(&state, &headers);
+                app.session_credentials.remove(&owner, &body.connection_id);
+            }
             app.running_queries.cancel_connection(&body.connection_id);
             app.remove_connection_pools_checked(&body.connection_id).await.map_err(AppError::from)?;
             app.nacos_registry.drop_connection(&body.connection_id).await;
@@ -1006,7 +1026,12 @@ pub async fn close_database_connection(
 ) -> Result<Json<bool>, AppError> {
     let database = body.database.trim();
     let database = if database.is_empty() { None } else { Some(database) };
-    state.app.close_database_pool(&body.connection_id, database).await.map(Json).map_err(AppError::from)
+    state
+        .app
+        .close_database_pool_guarded(&body.connection_id, database, body.check_transactions_only == Some(true))
+        .await
+        .map(Json)
+        .map_err(AppError::conflict)
 }
 
 pub async fn save_connections(
@@ -1948,7 +1973,11 @@ done
         let _ = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None }),
+            Json(DisconnectRequest {
+                connection_id: config.id.clone(),
+                client_attempt: None,
+                ..DisconnectRequest::default()
+            }),
         )
         .await
         .unwrap();
@@ -3101,6 +3130,90 @@ done
     }
 
     #[tokio::test]
+    async fn protected_disconnect_preserves_another_clients_transaction_pool_and_password() {
+        use dbx_core::connection::{TransactionSession, TxnConnection};
+        use dbx_core::query_cancel::RunningTaskMetadata;
+
+        let (state, dir) = test_web_state().await;
+        let connection_id = "shared";
+        let database_pool_key = "shared:app:session:manual-txn-owner";
+        let headers = HeaderMap::new();
+        let owner = super::connection_credential_owner(&state, &headers);
+        let pool = dbx_core::db::sqlite::connect_path(":memory:").await.unwrap();
+        state
+            .app
+            .update_connection_pools(|pools| {
+                pools.insert(database_pool_key.into(), PoolKind::Sqlite(pool));
+            })
+            .await;
+        let _ = state.app.session_credentials.set(&owner, connection_id, "mock-session-password");
+        let attempt = state.app.begin_connection_attempt_with_client_attempt(connection_id, Some(7)).await;
+        let running = state.app.running_queries.register_task(
+            "window-b".into(),
+            RunningTaskMetadata { connection_id: Some(connection_id.into()), ..RunningTaskMetadata::default() },
+        );
+        state.app.transaction_sessions.write().await.insert(
+            "window-b-session".into(),
+            TransactionSession {
+                agent_client_session_id: None,
+                settlement_requested: false,
+                mysql_data_charset: None,
+                sqlserver: None,
+                connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
+                pool_key: database_pool_key.into(),
+                last_activity: std::time::Instant::now(),
+                idle_timeout: std::time::Duration::from_secs(60),
+                busy: false,
+                snapshot_rotation_safe: false,
+                connection_id: connection_id.into(),
+                database: "app".into(),
+                schema: None,
+            },
+        );
+        let request = |check_transactions_only| {
+            Json(DisconnectRequest {
+                connection_id: connection_id.into(),
+                client_attempt: Some(7),
+                protect_transactions: Some(true),
+                forget_session_password: Some(true),
+                check_transactions_only: Some(check_transactions_only),
+            })
+        };
+        for check_transactions_only in [true, false] {
+            let refused = disconnect_db(State(state.clone()), headers.clone(), request(check_transactions_only))
+                .await
+                .unwrap_err();
+            assert_eq!(refused.status, axum::http::StatusCode::CONFLICT);
+        }
+        assert!(state.app.ensure_current_connection_attempt(connection_id, Some(attempt)).await.is_ok());
+        assert!(state.app.pool_handle(database_pool_key).await.is_some());
+        assert!(state.app.transaction_sessions.read().await.contains_key("window-b-session"));
+        assert!(!running.token().is_cancelled());
+        assert!(state.app.session_credentials.has(&owner, connection_id));
+
+        state.app.transaction_sessions.write().await.remove("window-b-session");
+        disconnect_db(State(state.clone()), headers.clone(), request(true)).await.unwrap();
+        assert!(state.app.ensure_current_connection_attempt(connection_id, Some(attempt)).await.is_ok());
+        assert!(state.app.pool_handle(database_pool_key).await.is_some());
+        assert!(!running.token().is_cancelled());
+        assert!(state.app.session_credentials.has(&owner, connection_id));
+
+        let mut stale = request(false);
+        stale.0.client_attempt = Some(6);
+        let refused = disconnect_db(State(state.clone()), headers.clone(), stale).await.unwrap_err();
+        assert_eq!(refused.status, axum::http::StatusCode::CONFLICT);
+        assert_eq!(refused.message, dbx_core::connection::SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE);
+        assert!(state.app.pool_handle(database_pool_key).await.is_some());
+        assert!(state.app.session_credentials.has(&owner, connection_id));
+
+        disconnect_db(State(state.clone()), headers, request(false)).await.unwrap();
+        assert!(state.app.pool_handle(database_pool_key).await.is_none());
+        assert!(running.token().is_cancelled());
+        assert!(!state.app.session_credentials.has(&owner, connection_id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn disconnect_db_keeps_connections_with_similar_prefixes() {
         let (state, dir) = test_web_state().await;
         let conn_path = dir.join("conn.db");
@@ -3121,7 +3234,11 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None }),
+            Json(DisconnectRequest {
+                connection_id: "conn".to_string(),
+                client_attempt: None,
+                ..DisconnectRequest::default()
+            }),
         )
         .await;
         assert!(result.is_ok());
@@ -3152,7 +3269,11 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(1) }),
+            Json(DisconnectRequest {
+                connection_id: "conn".to_string(),
+                client_attempt: Some(1),
+                ..DisconnectRequest::default()
+            }),
         )
         .await;
         assert!(result.is_ok());
@@ -3163,7 +3284,11 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(2) }),
+            Json(DisconnectRequest {
+                connection_id: "conn".to_string(),
+                client_attempt: Some(2),
+                ..DisconnectRequest::default()
+            }),
         )
         .await;
         assert!(result.is_ok());
@@ -3195,7 +3320,11 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None }),
+            Json(DisconnectRequest {
+                connection_id: "conn".to_string(),
+                client_attempt: None,
+                ..DisconnectRequest::default()
+            }),
         )
         .await;
         assert!(result.is_ok());
@@ -3223,7 +3352,11 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None }),
+            Json(DisconnectRequest {
+                connection_id: config.id.clone(),
+                client_attempt: None,
+                ..DisconnectRequest::default()
+            }),
         )
         .await;
         assert!(result.is_ok());
@@ -3250,7 +3383,11 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: draft_id.to_string(), client_attempt: None }),
+            Json(DisconnectRequest {
+                connection_id: draft_id.to_string(),
+                client_attempt: None,
+                ..DisconnectRequest::default()
+            }),
         )
         .await;
         assert!(result.is_ok());
@@ -3293,7 +3430,11 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: one_time.id.clone(), client_attempt: None }),
+            Json(DisconnectRequest {
+                connection_id: one_time.id.clone(),
+                client_attempt: None,
+                ..DisconnectRequest::default()
+            }),
         )
         .await;
         assert!(result.is_ok());

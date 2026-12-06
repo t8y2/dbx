@@ -5,8 +5,13 @@ pub mod parameters;
 pub mod runtime_config;
 pub mod session_credentials;
 pub mod task_supervisor;
+mod transaction_admission;
 mod zookeeper_transport;
+use transaction_admission::DatabasePoolRelease;
+pub use transaction_admission::TransactionAdmissionGuard;
 pub use zookeeper_transport::ZooKeeperTransportCancellation;
+
+pub const SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE: &str = "Connection attempt was superseded by a newer attempt";
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -430,6 +435,10 @@ pub enum TxnConnection {
 }
 
 pub struct TransactionSession {
+    /// Identity used by the cancellation registry for a dedicated Agent transaction.
+    pub agent_client_session_id: Option<String>,
+    /// A pending or unconfirmed settlement owns the transaction until its outcome is known.
+    pub settlement_requested: bool,
     /// Immutable interpretation from the pool that owns the pinned connection.
     pub mysql_data_charset: Option<db::mysql::MySqlDataCharset>,
     pub sqlserver: Option<crate::query::sqlserver_manual_transaction::SessionMetadata>,
@@ -598,6 +607,7 @@ pub struct AppState {
     /// COMMIT or other SQL on behalf of a session whose state was lost.
     mysql_client_sessions: RwLock<HashMap<String, MysqlClientSession>>,
     pub transaction_sessions: Arc<RwLock<HashMap<String, TransactionSession>>>,
+    transaction_admission: transaction_admission::TransactionAdmission,
     pub sqlserver_transaction_ends: Arc<std::sync::Mutex<crate::query::sqlserver_manual_transaction::EndedSessions>>,
     /// `save_password=false` 连接本次运行期的临时密码（内存，进程退出即丢，
     /// 绝不落盘）。键为 `(owner_scope, connection_id)`：桌面端 owner 为空串，
@@ -2314,6 +2324,7 @@ impl AppState {
             mysql_preserved_transactions: Arc::new(RwLock::new(HashSet::new())),
             mysql_client_sessions: RwLock::new(HashMap::new()),
             transaction_sessions: Arc::new(RwLock::new(HashMap::new())),
+            transaction_admission: transaction_admission::TransactionAdmission::default(),
             sqlserver_transaction_ends: Arc::new(std::sync::Mutex::new(Default::default())),
             session_credentials: SessionCredentialStore::new(),
             write_unlock_windows: crate::write_unlock::WriteUnlockWindows::default(),
@@ -2828,7 +2839,7 @@ impl AppState {
                 drop(connections);
                 drop(transport_guard);
                 routing.close_pool_with_timeout(pool_key, pool).await;
-                return Err("Connection attempt was superseded by a newer attempt".into());
+                return Err(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE.into());
             }
             let same_transport = transport.is_none_or(|stamp| {
                 connections
@@ -3034,7 +3045,7 @@ impl AppState {
         if self.connection_attempt_is_current(connection_id, attempt).await {
             Ok(())
         } else {
-            Err("Connection attempt was superseded by a newer attempt".to_string())
+            Err(SUPERSEDED_CONNECTION_ATTEMPT_MESSAGE.into())
         }
     }
 
@@ -4433,7 +4444,10 @@ impl AppState {
                             db::agent_driver::PooledAgentClient::new(client).with_compatibility_mode(mode),
                         ))
                     } else {
-                        PoolKind::agent(client)
+                        PoolKind::Agent(Arc::new(
+                            db::agent_driver::PooledAgentClient::new(client)
+                                .with_driver_profile(db_config.driver_profile.clone()),
+                        ))
                     }
                 } else {
                     // ZooKeeper JVM properties are connection-scoped; shared agent daemons must not inherit them.
@@ -4502,7 +4516,10 @@ impl AppState {
                             return Err(oracle_error_with_driver_hint(&db_config, &err));
                         }
                     }
-                    PoolKind::agent(client)
+                    PoolKind::Agent(Arc::new(
+                        db::agent_driver::PooledAgentClient::new(client)
+                            .with_driver_profile(db_config.driver_profile.clone()),
+                    ))
                 }
             }
             DatabaseType::PrestoSql => {
@@ -7045,6 +7062,29 @@ impl AppState {
     }
 
     pub async fn close_database_pool(&self, connection_id: &str, database: Option<&str>) -> Result<bool, String> {
+        self.close_database_pool_impl(connection_id, database, DatabasePoolRelease::Unprotected).await
+    }
+
+    pub async fn close_database_pool_guarded(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+        check_transactions_only: bool,
+    ) -> Result<bool, String> {
+        let release = if check_transactions_only {
+            DatabasePoolRelease::CheckTransactionsOnly
+        } else {
+            DatabasePoolRelease::Protected
+        };
+        self.close_database_pool_impl(connection_id, database, release).await
+    }
+
+    async fn close_database_pool_impl(
+        &self,
+        connection_id: &str,
+        database: Option<&str>,
+        release: DatabasePoolRelease,
+    ) -> Result<bool, String> {
         let config = {
             let configs = self.configs.read().await;
             configs.get(connection_id).cloned()
@@ -7067,18 +7107,20 @@ impl AppState {
                 base_pool_keys.push(connection_pool_key);
             }
         }
-        let session_prefixes: Vec<String> = base_pool_keys.iter().map(|key| format!("{key}:session:")).collect();
-        let metadata_role_keys: Vec<String> = base_pool_keys.iter().map(|key| format!("{key}:role:metadata")).collect();
+        let _transaction_guard = if release != DatabasePoolRelease::Unprotected {
+            Some(self.claim_transaction_release(connection_id, Some(base_pool_keys.clone())).await?)
+        } else {
+            None
+        };
+        if release == DatabasePoolRelease::CheckTransactionsOnly {
+            return Ok(false);
+        }
         let keys_to_remove: Vec<String> = self
             .connections
             .read()
             .await
             .keys()
-            .filter(|key| {
-                base_pool_keys.iter().any(|base_key| *key == base_key)
-                    || metadata_role_keys.iter().any(|metadata_key| *key == metadata_key)
-                    || session_prefixes.iter().any(|prefix| key.starts_with(prefix))
-            })
+            .filter(|key| transaction_admission::database_release_matches_pool_key(&base_pool_keys, key))
             .cloned()
             .collect();
         self.stop_keepalive_tasks(&keys_to_remove).await;
@@ -8004,6 +8046,15 @@ impl AppState {
         }
     }
 
+    /// Check the shared transaction registry before an interactive disconnect cancels queries,
+    /// retires credentials or removes pools. Hold the permit until that teardown finishes.
+    pub async fn protect_connection_disconnect(
+        &self,
+        connection_id: &str,
+    ) -> Result<TransactionAdmissionGuard<'_>, String> {
+        self.claim_transaction_release(connection_id, None).await
+    }
+
     pub async fn remove_connection_pools_checked(&self, connection_id: &str) -> Result<(), String> {
         let debug_fence = crate::query::pl_debug::drain_connection(self, connection_id, "connection_removed").await?;
         self.invalidate_connection_lifecycle(connection_id);
@@ -8204,6 +8255,10 @@ impl AppState {
                 continue;
             }
             let mut conn = session.connection.lock().await;
+            if session.settlement_requested {
+                // Closing the session must not issue a second, possibly opposite settlement.
+                continue;
+            }
             let outcome = crate::query::rollback_manual_txn_connection(&mut conn).await;
             if let Err(error) = outcome {
                 log::warn!("[connection:manual-txn:rollback-on-disconnect] session={} error={}", session_id, error);
@@ -9784,8 +9839,9 @@ mod tests {
         sqlserver_legacy_agent_config, sqlserver_legacy_driver_error, sqlserver_uses_legacy_driver,
         ssh_local_port_config_error, task_client_session_id, transport_layers_through_last_ssh,
         upsert_connection_url_param, uses_bare_mysql_pool, uses_tcp_probe, validate_connection_url_params,
-        validate_h2_database_path, AppState, MysqlMode, PoolKind, TxnConnection, CLOUDFLARE_D1_LOCAL_PORT_ERROR,
-        GAUSSDB_M_JDBC_DRIVER_CLASS, GAUSSDB_M_JDBC_DRIVER_PROFILE, PRESTOSQL_JDBC_DRIVER_CLASS,
+        validate_h2_database_path, AppState, MysqlMode, PoolKind, TransactionSession, TxnConnection,
+        CLOUDFLARE_D1_LOCAL_PORT_ERROR, GAUSSDB_M_JDBC_DRIVER_CLASS, GAUSSDB_M_JDBC_DRIVER_PROFILE,
+        PRESTOSQL_JDBC_DRIVER_CLASS,
     };
     use crate::agent_connection::{
         agent_connect_params, mongo_legacy_error_with_auth_hint, mongo_uses_legacy_driver,
@@ -16752,6 +16808,73 @@ for line in sys.stdin:
         assert!(!state.close_client_session_pool("sqlite-memory", Some("main"), "query-tab").await.unwrap());
         assert!(state.connections.read().await.contains_key(&base_pool_key));
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn guarded_database_close_protects_transaction_activity_in_its_own_database() {
+        let (state, dir) = test_app_state().await;
+        let mut config = mysql_config(None);
+        config.id = "conn".into();
+        config.database = Some("analytics".into());
+        state.configs.write().await.insert(config.id.clone(), config);
+        let pool = crate::db::sqlite::connect_path(":memory:").await.unwrap();
+        state
+            .update_connection_pools(|pools| {
+                pools.insert("conn:session:tab".into(), PoolKind::Sqlite(pool.clone()));
+                pools.insert("conn:analytics:session:starting".into(), PoolKind::Sqlite(pool.clone()));
+                pools.insert("conn:billing".into(), PoolKind::Sqlite(pool));
+            })
+            .await;
+
+        let starting = state.claim_transaction_start("conn", Some("analytics")).await.unwrap();
+        assert!(state.close_database_pool_guarded("conn", Some("analytics"), true).await.is_err());
+        assert!(state.close_database_pool_guarded("conn", Some("analytics"), false).await.is_err());
+        assert!(state.pool_handle("conn:analytics:session:starting").await.is_some());
+        assert!(!state.close_database_pool_guarded("conn", Some("billing"), true).await.unwrap());
+        assert!(state.pool_handle("conn:billing").await.is_some());
+        assert!(state.close_database_pool_guarded("conn", Some("billing"), false).await.unwrap());
+        let unrelated = state.protect_connection_disconnect("conn-other").await.unwrap();
+        drop(unrelated);
+        drop(starting);
+
+        state.mark_preserved_explicit_transaction("conn:session:tab").await;
+        assert!(state.close_database_pool_guarded("conn", Some("analytics"), false).await.is_err());
+        assert!(state.pool_handle("conn:session:tab").await.is_some());
+        state.clear_preserved_explicit_transaction("conn:session:tab").await;
+
+        state.transaction_sessions.write().await.insert(
+            "window-b-session".into(),
+            TransactionSession {
+                agent_client_session_id: None,
+                settlement_requested: false,
+                mysql_data_charset: None,
+                sqlserver: None,
+                connection: Arc::new(tokio::sync::Mutex::new(TxnConnection::Mysql(None))),
+                pool_key: "conn:analytics".into(),
+                last_activity: std::time::Instant::now(),
+                idle_timeout: std::time::Duration::from_secs(60),
+                busy: false,
+                snapshot_rotation_safe: false,
+                connection_id: "conn".into(),
+                database: "analytics".into(),
+                schema: None,
+            },
+        );
+        let settling = state.claim_transaction_settlement("window-b-session").await.unwrap().unwrap();
+        // Settlement owns the session while it is outside the registry during commit or rollback.
+        state.transaction_sessions.write().await.remove("window-b-session");
+        assert!(state.close_database_pool_guarded("conn", Some("analytics"), false).await.is_err());
+        assert!(state.protect_connection_disconnect("conn").await.is_err());
+        drop(settling);
+
+        let closing = state.claim_transaction_release("conn", Some(vec!["conn:analytics".into()])).await.unwrap();
+        assert!(state.claim_transaction_start("conn", Some("analytics")).await.is_err());
+        assert!(state.claim_transaction_start("conn", Some("billing")).await.is_ok());
+        assert!(state.protect_connection_disconnect("conn").await.is_err());
+        drop(closing);
+        assert!(state.close_database_pool_guarded("conn", Some("analytics"), false).await.unwrap());
+        assert!(state.pool_handle("conn:analytics:session:starting").await.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 

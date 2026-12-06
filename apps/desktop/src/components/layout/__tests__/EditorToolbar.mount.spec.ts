@@ -258,7 +258,7 @@ describe("EditorToolbar mount contract", () => {
     host.remove();
   });
 
-  it("emits toolbarExecuteAll when clicking the execute all button", async () => {
+  it("preserves editor focus before a pointer runs a script and disables the button during settlement", async () => {
     const connectionStore = useConnectionStore();
     connectionStore.connections = [
       {
@@ -271,18 +271,20 @@ describe("EditorToolbar mount contract", () => {
 
     const host = createHost();
     const onToolbarExecuteAll = vi.fn();
+    const activeTab = reactive({
+      id: "tab-1",
+      title: "SQL",
+      connectionId: "conn-1",
+      database: "db",
+      sql: "SELECT 1;\nSELECT 2;",
+      mode: "query",
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+      txnStatus: undefined as "ending" | "unknown" | undefined,
+    });
     const app = createApp(EditorToolbar, {
-      activeTab: {
-        id: "tab-1",
-        title: "SQL",
-        connectionId: "conn-1",
-        database: "db",
-        sql: "SELECT 1;\nSELECT 2;",
-        mode: "query",
-        isExecuting: false,
-        isCancelling: false,
-        isExplaining: false,
-      },
+      activeTab,
       activeConnection: connectionStore.getConfig("conn-1"),
       hasExecutableSql: true,
       executableSqlMayContainDml: false,
@@ -304,11 +306,24 @@ describe("EditorToolbar mount contract", () => {
 
     const executeAllButton = host.querySelector<HTMLButtonElement>('button[aria-label="toolbar.executeAllSql"]');
     expect(executeAllButton).not.toBeNull();
+    const pointerDown = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+    executeAllButton!.dispatchEvent(pointerDown);
+    expect(pointerDown.defaultPrevented).toBe(true);
     executeAllButton!.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
     await nextTick();
 
     expect(onToolbarExecuteAll).toHaveBeenCalledTimes(1);
     expect(onToolbarExecuteAll.mock.calls[0]?.[0]).toBe("pointer");
+
+    activeTab.txnStatus = "ending";
+    await nextTick();
+    expect(executeAllButton!.disabled).toBe(true);
+    activeTab.txnStatus = "unknown";
+    await nextTick();
+    expect(executeAllButton!.disabled).toBe(true);
+    activeTab.txnStatus = undefined;
+    await nextTick();
+    expect(executeAllButton!.disabled).toBe(false);
 
     app.unmount();
     host.remove();

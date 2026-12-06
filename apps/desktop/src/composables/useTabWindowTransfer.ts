@@ -1,5 +1,6 @@
 import { computed, onMounted, onUnmounted, ref, watch, type InjectionKey } from "vue";
 import { useI18n } from "vue-i18n";
+import { useToast } from "@/composables/useToast";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import { tabDisplayTitle } from "@/lib/tabs/tabPresentation";
@@ -7,6 +8,7 @@ import { blockTabDragTextSelection } from "@/lib/tabs/tabDragSelection";
 import { uuid } from "@/lib/common/utils";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { requestAppClose } from "@/lib/backend/api";
+import { canTransferTabDraft } from "@/lib/app/openTabsPersistence";
 import type { QueryTab } from "@/types/database";
 import { invoke } from "@tauri-apps/api/core";
 import { PhysicalPosition } from "@tauri-apps/api/dpi";
@@ -16,6 +18,7 @@ import {
   createDetachedTabWindow,
   createTabWindowTransfer,
   createTabWindowGroupTransfer,
+  detachedWorkspaceWindowLabel,
   tabWindowTransferEntries,
   currentTabWindowLabel,
   focusTabWindow,
@@ -29,7 +32,6 @@ import {
   listenForTabWindowTransferAccepted,
   emitTabWindowDragPreview,
   hideTabDragPreviewWebview,
-  markTabWindowTransferAccepted,
   storeDetachedTabTransfer,
   clearTabWindowTransfer,
   listenForTabWindowDragPreview,
@@ -43,7 +45,6 @@ import {
   requestTabWindowConsolidation,
   tabWindowAtCursor,
   tabWindowAtPhysicalPosition,
-  waitForTabWindowTransferAccepted,
   type TabWindowPlacement,
   type TabWindowDragPreviewPayload,
   type TabWindowInfoRequest,
@@ -54,6 +55,7 @@ import {
   type NativeTabDragPreviewRelease,
   type TabWindowTransferPayload,
 } from "@/lib/tabs/tabWindowTransfer";
+import { beginTabWindowOwnershipTransfer, claimTabWindowOwnership, finishTabWindowOwnershipTransfer, resolveTabWindowOwnershipTransfer, waitForTabWindowOwnershipClaim } from "@/lib/tabs/tabWindowOwnership";
 
 // Keep mounted providers reachable when Vite reloads a consumer or this module.
 export const TAB_WINDOW_TRANSFER: InjectionKey<ReturnType<typeof useTabWindowTransfer>> = Symbol.for("dbx:tab-window-transfer");
@@ -61,12 +63,69 @@ export const TAB_WINDOW_TRANSFER: InjectionKey<ReturnType<typeof useTabWindowTra
 /** One coordinator per workspace; all split tab bars share its native drag session. */
 export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => boolean } = {}) {
   const { t } = useI18n();
+  const { toast } = useToast();
   const queryStore = useQueryStore();
   const settingsStore = useSettingsStore();
   let cleanupSourceDrag: (() => void) | undefined;
   const crossWindowTabDragPreviewEnabled = computed(() => settingsStore.editorSettings.crossWindowTabDragPreviewEnabled);
   function tabTitleText(tab: QueryTab) {
     return tabDisplayTitle(tab, t);
+  }
+
+  const sourceTransfers = new Map<string, { tabs: readonly QueryTab[]; entries: ReturnType<typeof tabWindowTransferEntries>; release: () => void; registration?: Promise<boolean>; completion?: Promise<void> }>();
+
+  function startSourceTransfer(tabs: readonly QueryTab[], snapshot: () => TabWindowTransferPayload | null, notify = true): TabWindowTransferPayload | undefined {
+    if (!tabs.length) return;
+    const release = queryStore.reserveTabWindowTransfer(tabs);
+    if (!release) {
+      if (notify) toast(tabs.find((tab) => tab.txnNotice)?.txnNotice ?? t("backendErrors.transaction.busy"), 5000);
+      return;
+    }
+    let payload: TabWindowTransferPayload | null = null;
+    try {
+      payload = snapshot();
+      if (payload) sourceTransfers.set(payload.transferId, { tabs: [...tabs], entries: tabWindowTransferEntries(payload), release });
+      return payload ?? undefined;
+    } finally {
+      if (!payload) release();
+    }
+  }
+
+  async function registerSourceTransfer(transferId: string, target?: string): Promise<boolean> {
+    const transfer = sourceTransfers.get(transferId);
+    if (!transfer || transfer.completion) return false;
+    return (transfer.registration ??= queryStore.waitForTabWindowTransactionReports(transfer.tabs.map((tab) => tab.id)).then(() => beginTabWindowOwnershipTransfer(transferId, transfer.tabs, target)));
+  }
+
+  async function completeSourceTransfer(transferId: string): Promise<void> {
+    const transfer = sourceTransfers.get(transferId);
+    if (!transfer) return;
+    transfer.completion ??= (async () => {
+      let claimed = false;
+      if (transfer.registration) {
+        // Register may have run even when its response never arrived.
+        await transfer.registration.catch(() => false);
+        claimed = await resolveTabWindowOwnershipTransfer(transferId);
+      }
+      if (claimed) {
+        for (const entry of transfer.entries) {
+          if (queryStore.tabs.some((tab) => tab.id === entry.tab.id)) queryStore.detachTabPreservingNewerDraft(entry.tab.id, entry);
+        }
+        await queryStore.flushPendingPersist();
+        await finishTabWindowOwnershipTransfer(transferId);
+      }
+      sourceTransfers.delete(transferId);
+      transfer.release();
+      clearTabWindowTransfer(transferId);
+      if (claimed) {
+        await closeEmptyWorkspaceWindow();
+      }
+    })().catch((error) => {
+      // The source stays frozen when the native ownership decision is unavailable.
+      transfer.completion = undefined;
+      console.warn("[DBX][workspace:source-finish-error]", error);
+    });
+    return transfer.completion;
   }
 
   // Tauri resolves the permanent label asynchronously. A per-WebView fallback
@@ -114,8 +173,6 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
   let tabPreviewBroadcastInFlight = false;
   let tabPreviewDisplayMode: "in-app" | "external" | null = null;
   let tabPreviewBroadcastSequence = 0;
-  const finishingTransferIds = new Set<string>();
-  const completedTransferIds = new Set<string>();
   let closingEmptyWindow = false;
 
   async function closeEmptyWorkspaceWindow() {
@@ -164,6 +221,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     nativeTabDrag.value = null;
     nativeTabDragPreviewTransferId = null;
     if (activeTransferId) void invoke("stop_tab_drag_preview", { transferId: activeTransferId }).catch(() => undefined);
+    for (const transferId of sourceTransfers.keys()) void completeSourceTransfer(transferId);
     removeTabWindowTransferListener?.();
     removeTabWindowTransferListener = null;
     removeTabWindowInfoRequestListener?.();
@@ -513,28 +571,36 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     // its release event is also responsible for clearing the source drag state.
     cleanupSourceDrag?.();
     cleanupSourceDrag = undefined;
-    const monitor = await monitorFromPoint(release.cursorX, release.cursorY).catch(() => null);
-    const placement = new PhysicalPosition(release.left, release.top).toLogical(monitor?.scaleFactor ?? 1);
-    // A visible target window wins in overlap cases. Only when the pointer is
-    // not over B/C do we interpret a drop back on A's strip as a local reorder.
-    const targetWindowLabel = await tabWindowAtCursor();
-    if (!targetWindowLabel && (await reorderNativeDropInSourceTabBar(drag.payload, release))) {
-      clearTabWindowTransfer(drag.payload.transferId);
-      return;
+    try {
+      const monitor = await monitorFromPoint(release.cursorX, release.cursorY).catch(() => null);
+      const placement = new PhysicalPosition(release.left, release.top).toLogical(monitor?.scaleFactor ?? 1);
+      // A visible target window takes precedence over a source tab-strip reorder.
+      const targetWindowLabel = await tabWindowAtCursor();
+      if (!targetWindowLabel && (await reorderNativeDropInSourceTabBar(drag.payload, release))) return;
+      await finishTabWindowTransfer(drag.payload, placement, targetWindowLabel, { x: release.cursorX, y: release.cursorY });
+    } finally {
+      await completeSourceTransfer(drag.payload.transferId);
     }
-    await finishTabWindowTransfer(drag.payload, placement, targetWindowLabel, { x: release.cursorX, y: release.cursorY });
   }
 
   function handleTabPointerMove(tabId: string, event: MouseEvent) {
     if (!crossWindowTabDragPreviewEnabled.value) return;
     if (!isPointerOutsideTabBar(event)) return;
     const tab = queryStore.tabs.find((item) => item.id === tabId);
-    if (!tab) return;
+    if (!tab || !canTransferTabDraft(tab)) return;
 
     if (!nativeTabDrag.value) {
-      const payload = createTabWindowTransfer(tab, currentWindowLabel.value);
+      const payload = startSourceTransfer([tab], () => createTabWindowTransfer(tab, currentWindowLabel.value), false);
+      if (!payload) return;
       nativeTabDrag.value = { payload };
-      storeDetachedTabTransfer(payload);
+      void registerSourceTransfer(payload.transferId)
+        .then((registered) => {
+          if (registered && sourceTransfers.has(payload.transferId)) return storeDetachedTabTransfer(payload);
+        })
+        .catch((error) => console.warn("[DBX][workspace:transfer-registration-error]", error))
+        .finally(() => {
+          if (!sourceTransfers.has(payload.transferId)) clearTabWindowTransfer(payload.transferId);
+        });
     }
 
     startTabDragPreviewBroadcast(nativeTabDrag.value.payload, tabTitleText(tab));
@@ -549,12 +615,15 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     }
     nativeTabDrag.value = null;
     stopTabDragPreviewBroadcast(drag?.payload);
-    if (!drag || drag.payload.tab.id !== tabId) return false;
-    if (!isPointerOutsideTabBar(event)) {
-      clearTabWindowTransfer(drag.payload.transferId);
+    if (!drag) return false;
+    if (drag.payload.tab.id !== tabId || !isPointerOutsideTabBar(event)) {
+      void completeSourceTransfer(drag.payload.transferId);
       return false;
     }
-    void detachedTabWindowPlacement(event).then((placement) => finishTabWindowTransfer(drag.payload, placement));
+    void detachedTabWindowPlacement(event)
+      .then((placement) => finishTabWindowTransfer(drag.payload, placement))
+      .catch((error) => console.warn("[DBX][workspace:transfer-error]", error))
+      .finally(() => completeSourceTransfer(drag.payload.transferId));
     return true;
   }
 
@@ -596,16 +665,26 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     const dropTarget = await targetTabDropFromTransfer(payload);
     if (payload.dropCursorPhysical && !dropTarget) return false;
     const entries = tabWindowTransferEntries(payload);
-    if (!queryStore.importTransferredTabs(entries, payload.activeTabId)) return false;
-    if (dropTarget) {
-      entries.forEach((entry, index) => queryStore.moveTabToGroup(entry.tab.id, dropTarget.groupId, dropTarget.index === undefined ? undefined : dropTarget.index + index));
-      queryStore.activateTab(payload.activeTabId ?? payload.tab.id);
-    }
-    await queryStore.flushPendingPersist();
+    const tabIds = entries.map(({ tab }) => tab.id);
+    const existingIds = new Set(queryStore.tabs.map((tab) => tab.id));
+    const accepted = await queryStore.receiveTabWindowTransfer(
+      tabIds,
+      () => {
+        if (!queryStore.importTransferredTabs(entries, payload.activeTabId)) return false;
+        if (dropTarget) {
+          entries.filter(({ tab }) => !existingIds.has(tab.id)).forEach((entry, index) => queryStore.moveTabToGroup(entry.tab.id, dropTarget.groupId, dropTarget.index === undefined ? undefined : dropTarget.index + index));
+          queryStore.activateTab(payload.activeTabId ?? payload.tab.id);
+        }
+        return true;
+      },
+      undefined,
+      async () => !tabWindowTransferListenerUnmounted && claimTabWindowOwnership(payload.transferId, tabIds),
+      entries,
+    );
+    if (!accepted) return false;
     // The actual destination tab is now rendered, so any optimistic drag chip
     // in this WebView must disappear even if its final hide event was delayed.
     clearRemoteTabWindowPreview(payload.transferId);
-    await markTabWindowTransferAccepted(payload.transferId);
     clearTabWindowTransfer(payload.transferId);
     return true;
   }
@@ -649,7 +728,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     stopTabDragPreviewBroadcast(drag.payload);
     cleanupSourceDrag?.();
     cleanupSourceDrag = undefined;
-    void finishSourceTransfer(drag.payload).catch((error) => console.warn("[DBX][tab-window-transfer:source-finish-error]", error));
+    void completeSourceTransfer(drag.payload.transferId);
   }
 
   async function handleRemoteTabWindowPointerUp() {
@@ -672,40 +751,20 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     // Resolve the destination from the OS cursor after pointer capture releases.
     // This keeps the move path independent from WebView2 HTML5 drag delivery.
     const targetWindowLabel = knownTargetWindowLabel === undefined ? await tabWindowAtCursor() : knownTargetWindowLabel;
+    if (!(await registerSourceTransfer(payload.transferId, targetWindowLabel ?? detachedWorkspaceWindowLabel(payload.transferId)))) return;
     if (targetWindowLabel) {
       const cursor = dropCursorPhysical ?? (await cursorPosition().catch(() => null));
       const deliveredPayload = cursor ? { ...payload, dropCursorPhysical: { x: cursor.x, y: cursor.y } } : payload;
       const delivered = await sendTabWindowTransfer(targetWindowLabel, deliveredPayload);
-      if (delivered && (await waitForTabWindowTransferAccepted(payload.transferId))) {
-        await finishSourceTransfer(payload);
-        return;
-      }
+      if (delivered) await waitForTabWindowOwnershipClaim(payload.transferId, 350);
       // The pointer was inside a DBX window. Preserve the source tab rather than
       // creating an unexpected third window if its receiver is not ready.
-      clearTabWindowTransfer(payload.transferId);
       return;
     }
-    if (!isTauriRuntime()) {
-      clearTabWindowTransfer(payload.transferId);
-      return;
-    }
+    if (!isTauriRuntime()) return;
 
     const created = await createDetachedTabWindow(payload, placement);
-    if (created && (await waitForTabWindowTransferAccepted(payload.transferId, 10_000))) await finishSourceTransfer(payload);
-  }
-
-  async function finishSourceTransfer(payload: TabWindowTransferPayload) {
-    if (completedTransferIds.has(payload.transferId) || finishingTransferIds.has(payload.transferId)) return;
-    finishingTransferIds.add(payload.transferId);
-    try {
-      for (const entry of tabWindowTransferEntries(payload)) queryStore.detachTabForTransfer(entry.tab.id);
-      await queryStore.flushPendingPersist();
-      clearTabWindowTransfer(payload.transferId);
-      completedTransferIds.add(payload.transferId);
-      await closeEmptyWorkspaceWindow();
-    } finally {
-      finishingTransferIds.delete(payload.transferId);
-    }
+    if (created) await waitForTabWindowOwnershipClaim(payload.transferId, 10_000);
   }
 
   async function openTabInNewWindow(tab: QueryTab) {
@@ -713,13 +772,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
   }
 
   async function openTabsInNewWindow(tabs: readonly QueryTab[]) {
-    if (!isTauriRuntime()) return;
-    const payload = createTabWindowGroupTransfer(tabs, currentWindowLabel.value, queryStore.activeTabId);
-    if (!payload) return;
-    const created = await createDetachedTabWindow(payload);
-    if (created && (await waitForTabWindowTransferAccepted(payload.transferId, 10_000))) {
-      await finishSourceTransfer(payload);
-    }
+    await transferSourceTabs(tabs, createDetachedTabWindow, 10_000);
   }
 
   function tabWindowTargetLabel(window: TabWindowTarget): string {
@@ -767,14 +820,20 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
   }
 
   async function moveTabsToWindow(tabs: readonly QueryTab[], targetWindowLabel: string) {
+    await transferSourceTabs(tabs, (payload) => sendTabWindowTransfer(targetWindowLabel, payload), 2_000, targetWindowLabel);
+  }
+
+  async function transferSourceTabs(tabs: readonly QueryTab[], deliver: (payload: TabWindowTransferPayload) => Promise<boolean>, acknowledgementTimeoutMs: number, targetWindowLabel?: string) {
     if (!isTauriRuntime()) return;
-    const payload = createTabWindowGroupTransfer(tabs, currentWindowLabel.value, queryStore.activeTabId);
+    const payload = startSourceTransfer(tabs, () => createTabWindowGroupTransfer(tabs, currentWindowLabel.value, queryStore.activeTabId));
     if (!payload) return;
-    const delivered = await sendTabWindowTransfer(targetWindowLabel, payload);
-    if (delivered && (await waitForTabWindowTransferAccepted(payload.transferId, 2000))) {
-      await finishSourceTransfer(payload);
+    try {
+      if ((await registerSourceTransfer(payload.transferId, targetWindowLabel ?? detachedWorkspaceWindowLabel(payload.transferId))) && (await deliver(payload))) {
+        await waitForTabWindowOwnershipClaim(payload.transferId, acknowledgementTimeoutMs);
+      }
+    } finally {
+      await completeSourceTransfer(payload.transferId);
     }
-    clearTabWindowTransfer(payload.transferId);
   }
 
   async function focusWorkspaceWindow(targetWindowLabel: string) {
@@ -808,7 +867,7 @@ export function useTabWindowTransfer(options: { canCloseEmptyWindow?: () => bool
     nativeTabDragPreviewTransferId = null;
     if (drag) {
       void invoke("stop_tab_drag_preview", { transferId: drag.payload.transferId }).catch(() => undefined);
-      clearTabWindowTransfer(drag.payload.transferId);
+      void completeSourceTransfer(drag.payload.transferId);
     }
     stopTabDragPreviewBroadcast(drag?.payload);
     cleanupSourceDrag = undefined;

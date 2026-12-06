@@ -323,6 +323,7 @@ const emit = defineEmits<ContentAreaSurfaceEmits & { toggleResultFullscreen: [bu
 const { t } = useI18n();
 const resultFullscreenLabel = computed(() => t(props.resultFullscreen ? "editor.exitFullscreenResultsPane" : "editor.fullscreenResultsPane"));
 const queryStore = useQueryStore();
+const activeTabTransferPending = computed(() => !!props.activeTab && queryStore.isTabWindowTransferPending(props.activeTab.id));
 const connectionStore = useConnectionStore();
 const productionSafetyStore = useProductionSafetyStore();
 function updateStructureDraft(draft: TableStructureEditorDraft | undefined, originTabId?: string) {
@@ -453,8 +454,9 @@ const pluginFilesystemTabRef = ref<{ refresh: () => Promise<unknown> }>();
 const activeTableMeta = computed(() => props.activeTab.tableMeta);
 const activeDataTabTableMeta = computed(() => tableMetaForDataTab(props.activeTab));
 const activeResultExecutionTarget = computed(() => queryStore.activeResultExecutionTarget(props.activeTab.id));
+const activeResultLocation = computed(() => activeResultExecutionTarget.value ?? props.activeTab);
 const activeResultConnection = computed(() => (activeResultExecutionTarget.value ? connectionStore.getConfig(activeResultExecutionTarget.value.connectionId) : props.activeConnection));
-const activeResultConnectionId = computed(() => activeResultExecutionTarget.value?.connectionId ?? props.activeTab.connectionId);
+const activeResultConnectionId = computed(() => activeResultLocation.value.connectionId);
 // Row/column locate only makes sense for SQL editor tabs: data/preview tabs have
 // no user statement to map the backend position onto. Engines without a typed
 // position (Oracle) report it in the error text, so the label falls back to the
@@ -464,8 +466,8 @@ const activeResultErrorPosition = computed(() => {
   if (props.activeTab.mode !== "query") return undefined;
   return sqlErrorDisplayPosition(activeResultErrorOffsetOptions());
 });
-const activeResultDatabase = computed(() => activeResultExecutionTarget.value?.database ?? props.activeTab.database);
-const activeResultSchema = computed(() => activeResultExecutionTarget.value?.schema ?? props.activeTab.schema);
+const activeResultDatabase = computed(() => activeResultLocation.value.database);
+const activeResultSchema = computed(() => activeResultLocation.value.schema);
 const graphViewKey = computed(() => JSON.stringify([props.activeTab.id, props.activeTab.resultViewGeneration, props.activeTab.activeResultRunId, props.activeTab.activeResultIndex, activeResultConnectionId.value, activeResultDatabase.value]));
 const activeEffectiveDatabaseType = computed(() => effectiveDatabaseTypeForConnection(activeResultConnection.value));
 const debugRoutine = computed(() => {
@@ -923,7 +925,7 @@ async function loadQueryResultSourceDdl(): Promise<string | undefined> {
     connectionId: activeResultConnectionId.value,
     database: activeResultDatabase.value,
     schema: activeResultSchema.value,
-    catalog: props.activeTab.catalog,
+    catalog: activeResultLocation.value.catalog,
     clientSessionId: props.activeTab.resultClientSessionId ?? props.activeTab.id,
     txnSessionId: props.activeTab.autoCommit === false ? props.activeTab.txnSessionId : undefined,
   });
@@ -2234,7 +2236,7 @@ function requestQueryEditorExecute() {
 }
 
 function requestQueryEditorExecuteAll() {
-  return queryEditorRef.value?.requestExecuteAll();
+  return queryEditorRef.value?.requestExecuteScript();
 }
 
 function captureQueryEditorExecutionSnapshot() {
@@ -2576,7 +2578,7 @@ defineExpose({
                   :bookmark-document="activeTab.editorBookmarksDocument"
                   :reveal-request="activeTab.editorRevealRequest"
                   :force-word-wrap="activeTab.forceWordWrap"
-                  :read-only="!!activeTab.ddlViewer || (managedTypeSource && (!activeTab.typeSourceEditing || unfinishedTypeChange || verifiedTypeDeletion))"
+                  :read-only="activeTabTransferPending || !!activeTab.ddlViewer || (managedTypeSource && (!activeTab.typeSourceEditing || unfinishedTypeChange || verifiedTypeDeletion))"
                   :hide-execution-controls="!!activeTab.ddlViewer || managedTypeSource"
                   enable-explain-shortcut
                   :can-explain="!activeTab.isExecuting && !activeTab.isExplaining && hasExecutableSql"
@@ -3338,7 +3340,7 @@ defineExpose({
                 :page-sql="activeTab.resultPageSql"
                 :loading="activeResultIsLoading"
                 :busy-started-at="activeTab.isExecuting ? activeTab.queryExecutionStartedAt : undefined"
-                :editable="!hasNeo4jNodes && (!!activeTab.queryAnalysis || !!mongoQueryResultSaveHandler)"
+                :editable="!activeTabTransferPending && !hasNeo4jNodes && (!!activeTab.queryAnalysis || !!mongoQueryResultSaveHandler)"
                 :source-columns="hasNeo4jNodes ? undefined : activeTab.querySourceColumns"
                 :joined-write-targets="hasNeo4jNodes ? undefined : activeTab.queryWriteTargets"
                 :query-multi-source="(activeTab.queryWriteTargets?.length ?? 0) > 1"
@@ -3351,7 +3353,7 @@ defineExpose({
                 :mongo-update-target="mongoQueryResultSaveHandler && activeTab.result.mongo_copy_documents?.length === activeTab.result.rows.length ? activeTab.mongoEditTarget : undefined"
                 :query-editability-reason="activeTab.queryEditabilityReason"
                 :manual-transaction-session-id="activeTab.txnSessionId"
-                :ensure-manual-transaction-session="activeTab.autoCommit === false ? () => queryStore.ensureManualTransactionSession(activeTab.id, activeResultDatabase, activeResultSchema) : undefined"
+                :ensure-manual-transaction-session="activeTab.autoCommit === false ? () => queryStore.ensureActiveResultManualTransactionSession(activeTab.id) : undefined"
                 :on-manual-transaction-mutation="() => queryStore.markManualTransactionDirty(activeTab.id)"
                 :allow-insert-rows="activeTab.queryAnalysis?.allowInsert ?? activeTab.queryAnalysis?.allowInsertDelete !== false"
                 :allow-delete-rows="activeTab.queryAnalysis?.allowDelete ?? activeTab.queryAnalysis?.allowInsertDelete !== false"
@@ -3922,7 +3924,7 @@ defineExpose({
           :page-sql="activeTab.resultPageSql || activeTab.sql"
           :loading="activeTab.isExecuting"
           :busy-started-at="activeTab.isExecuting ? activeTab.queryExecutionStartedAt : undefined"
-          :editable="!activeTab.tableMetaPending && (isTableDataEditable(activeEffectiveDatabaseType, activeDataTabTableMeta?.primaryKeys ?? [], activeDataTabTableMeta?.tableType) || !!influxDbV1DeleteSaveHandler)"
+          :editable="!activeTabTransferPending && !activeTab.tableMetaPending && (isTableDataEditable(activeEffectiveDatabaseType, activeDataTabTableMeta?.primaryKeys ?? [], activeDataTabTableMeta?.tableType) || !!influxDbV1DeleteSaveHandler)"
           :custom-save-handler="influxDbV1DeleteSaveHandler"
           :tab-id="activeTab.id"
           context="table-data"

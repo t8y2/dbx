@@ -10,7 +10,7 @@ import { defineStore } from "pinia";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 import { isRedisMonitorCommand, startRedisMonitor } from "@/lib/redis/redisMonitor";
 import { uuid } from "@/lib/common/utils";
-import { computed, markRaw, nextTick, onScopeDispose, reactive, ref, toRaw, watch } from "vue";
+import { computed, markRaw, nextTick, onScopeDispose, reactive, ref, shallowRef, toRaw, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useToast } from "@/composables/useToast";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
@@ -61,10 +61,11 @@ import {
   type QueryDisplayStructure,
 } from "@/lib/sql/sqlAnalysis";
 import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type HiddenPrimaryKeyProjection } from "@/lib/sql/editableQueryHiddenKeys";
-import { isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
+import { currentTabWindowLabel, isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
+import { reportTabWindowTransactionState, restoreTabWindowOwnership, type TabWindowTransactionState } from "@/lib/tabs/tabWindowOwnership";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
-import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, planOpenTabSqlSpill, restoreOpenTabsPayload, restoreOpenTabsState, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
-import { writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
+import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, canTransferTabDraft, isSavedOpenTab, matchesTransferredDraft, planOpenTabSqlSpill, restoreOpenTabsPayload, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab, type SavedOwnershipBlockedDraft } from "@/lib/app/openTabsPersistence";
+import { detachedSqlDraftReferences, preserveUnresolvedSqlReplicas, pruneOpenTabSqlRecovery, restoreOpenTabSql, restoreWorkspaceSql, workspaceSqlDrafts, writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
   evaluateMongoWriteSafety,
@@ -131,6 +132,7 @@ import {
   sqlServerQualifiesSqlWithTabSchema,
 } from "@/lib/database/jdbcDialect";
 import { frontendDeadlineForConnection, frontendQueryTimeoutDelayMs, queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
+import { useTransactionChoiceStore } from "@/stores/transactionChoiceStore";
 import { queryResultNameFromPreamble, queryResultSourceLabel, queryResultSourceNameParts } from "@/lib/sql/queryResultSource";
 import { sqlServerCountUsesLocalTempTable } from "@/lib/query/queryResultCountSession";
 import { stripPaginationRowNumber, trimQueryPageProbe } from "@/lib/query/queryPaginationResult";
@@ -171,7 +173,7 @@ import { useExportTracker } from "@/composables/useExportTracker";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
 import { recordQueryCancellationLatency, resourceLifecycleDiagnostics } from "@/lib/diagnostics/resourceLifecycleDiagnostics";
 import { appendDebugLog } from "@/lib/backend/debugLog";
-import { BackendErrorException, formatError, isManualTransactionSessionExpired, isUnsupportedManualTransactionMethod, normalizeBackendError, type BackendError } from "@/lib/backend/errorUtils";
+import { BackendErrorException, formatError, isManualTransactionSessionExpired, isMysqlSessionState, isUnsupportedManualTransactionMethod, LEGACY_BACKEND_ERROR_CODE, normalizeBackendError, type BackendError, type MysqlSessionState } from "@/lib/backend/errorUtils";
 import {
   createSavedSqlEditorFoldSnapshot,
   createSavedSqlEditorPosition,
@@ -183,8 +185,8 @@ import {
   saveSavedSqlEditorPosition,
   type SavedSqlEditorFold,
 } from "@/lib/app/savedSqlEditorPosition";
-import { isDetachedWindow, resolveWindowContext } from "@/lib/app/windowContext";
-import { normalizeDetachedTabRuntime, type DetachedTabHandoff, type DetachedTabRuntimeState } from "@/lib/app/detachedTabHandoff";
+import { detachedWindowLabel, isDetachedWindow, resolveWindowContext } from "@/lib/app/windowContext";
+import { detachedTabHandoffVersion, normalizeDetachedTabRuntime, type DetachedTabHandoff, type DetachedTabRuntimeState } from "@/lib/app/detachedTabHandoff";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { resolveSavedSqlExecutionTarget, savedSqlExecutionTargetFromFile, savedSqlExecutionTargetFromTab, type SavedSqlExecutionTarget, type SavedSqlOpenTargetMode } from "@/lib/savedSql/savedSqlExecutionTarget";
 import { safeLocalStorageGet, safeLocalStorageRemove } from "@/lib/backend/safeStorage";
@@ -252,6 +254,11 @@ export interface EditorWorkspacePersistState {
 }
 
 export type QueryMetadataPatch = Pick<QueryTab, "queryAnalysis" | "querySourceColumns" | "queryWriteTargets" | "queryEditabilityReason" | "tableMeta" | "resultColumnComments" | "resultColumnTypeLabels" | "queryDisplaySourceColumns">;
+
+export interface WorkspaceDraftDiscard {
+  tabIds: string[];
+  apply: () => () => void;
+}
 type QueryDisplayMetadataReady = Pick<QueryMetadataPatch, "resultColumnComments" | "resultColumnTypeLabels" | "queryDisplaySourceColumns">;
 
 interface BatchSqlResumeOptions {
@@ -274,6 +281,12 @@ export interface ClosedTabHistoryEntry {
   groupId?: string;
   indexInGroup?: number;
   keepQueryDraft?: boolean;
+}
+
+interface OwnershipBlockedDraft {
+  tab: QueryTab;
+  closed?: ClosedTabHistoryEntry;
+  requiresNativeGrant: boolean;
 }
 
 function snapshotClosedTab(tab: QueryTab): QueryTab {
@@ -411,6 +424,12 @@ interface TableDataRefreshTarget {
 
 function tabClientSessionId(tab: Pick<QueryTab, "id">, suffix?: (typeof BACKGROUND_CLIENT_SESSION_SUFFIXES)[number]): string {
   return suffix ? `${tab.id}:${suffix}` : tab.id;
+}
+
+function normalizeWorkloadClientSessionId(clientSessionId?: string): string | undefined {
+  // Match Rust str::trim, which uses Unicode White_Space, rather than JS trim.
+  const sessionId = clientSessionId?.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  return sessionId?.replaceAll(":", "_") || undefined;
 }
 
 // The export session is a separate connection, so it only sees committed data.
@@ -1096,7 +1115,6 @@ function expandStarProjectionColumnsForSource(analysis: EditableQueryInfo, sourc
 }
 
 let saveTabsQueue = Promise.resolve();
-const closedDraftRecoveryPaths = new WeakMap<ClosedTabHistoryEntry, string>();
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
 let persistGeneration = 0;
 /** Monotonic id for content-search jump requests; lets repeated clicks on the same result re-trigger the editor reveal. */
@@ -1104,19 +1122,29 @@ let contentRevealSeq = 0;
 /** Monotonic id for data-grid column reveal requests; lets repeated clicks on the same column re-trigger grid scroll and highlight. */
 let gridRevealColumnSeq = 0;
 
-async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace: EditorWorkspacePersistState, closedDrafts: ClosedTabHistoryEntry[]): Promise<void> {
+async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace: EditorWorkspacePersistState, closedDrafts: ClosedTabHistoryEntry[], blockedDrafts: readonly OwnershipBlockedDraft[], afterSave?: (payloads: readonly OpenTabsStatePayload[]) => Promise<void>): Promise<void> {
   if (isDetachedWindow()) return;
   const draftById = new Map(closedDrafts.map((draft) => [draft.tab.id, draft]));
   for (const tab of tabs) draftById.delete(tab.id);
-  const { savedTabs, spills } = planOpenTabSqlSpill([...tabs, ...Array.from(draftById.values(), (draft) => draft.tab)]);
+  const openIds = new Set(tabs.map((tab) => tab.id));
+  const blockedById = new Map(blockedDrafts.filter(({ tab }) => !openIds.has(tab.id) && !draftById.has(tab.id)).map((draft) => [draft.tab.id, draft]));
+  const allTabs = [...tabs, ...Array.from(draftById.values(), (draft) => draft.tab), ...Array.from(blockedById.values(), (draft) => draft.tab)];
+  const { savedTabs, spills } = planOpenTabSqlSpill(allTabs);
+  const unresolvedIds = new Set(allTabs.filter((tab) => tab.sqlTruncated).map((tab) => tab.id));
   const closedQueryDrafts = savedTabs.flatMap((tab) => {
     const draft = draftById.get(tab.id);
     return draft ? [{ tab, groupId: draft.groupId, indexInGroup: draft.indexInGroup }] : [];
   });
+  const ownershipBlockedDrafts = savedTabs.flatMap((tab): SavedOwnershipBlockedDraft[] => {
+    const blocked = blockedById.get(tab.id);
+    if (!blocked) return [];
+    return [{ tab, ...(blocked.closed ? { closed: { groupId: blocked.closed.groupId, indexInGroup: blocked.closed.indexInGroup } } : {}) }];
+  });
   const payload: OpenTabsStatePayload = {
-    tabs: savedTabs.filter((tab) => !draftById.has(tab.id)),
+    tabs: savedTabs.filter((tab) => !draftById.has(tab.id) && !blockedById.has(tab.id)),
     activeTabId,
     ...(closedQueryDrafts.length ? { closedQueryDrafts } : {}),
+    ...(ownershipBlockedDrafts.length ? { ownershipBlockedDrafts } : {}),
     ...(tabs.length > 0
       ? {
           groups: workspace.groups.map((group) => ({ ...group, tabIds: [...group.tabIds] })),
@@ -1131,19 +1159,33 @@ async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace:
     .then(async () => {
       // Keep recovery files and their workspace snapshot in the same save order.
       // A later reopen must not be overwritten by an earlier close still spilling SQL.
-      await Promise.all(
-        spills.map(async (spill) => {
-          const draft = draftById.get(spill.tabId);
-          const cachedPath = draft && closedDraftRecoveryPaths.get(draft);
-          const path = cachedPath ?? (await writeOpenTabSqlRecovery(spill.tabId, spill.sql));
-          if (!path) return;
-          if (draft) closedDraftRecoveryPaths.set(draft, path);
-          const saved = savedTabs.find((candidate) => candidate.id === spill.tabId);
-          if (saved) saved.sqlRecoveryPath = path;
-        }),
-      );
-      if (isTauriRuntime()) await saveWorkspaceWindow(payload);
-      if (!isTauriRuntime() || !isDetachedTabWindow()) await api.saveOpenTabsState(payload);
+      for (const { tabId, sql } of spills) {
+        const saved = savedTabs.find((candidate) => candidate.id === tabId)!;
+        const reference = await writeOpenTabSqlRecovery(tabId, sql);
+        if (reference) Object.assign(saved, reference);
+        else {
+          saved.sql = sql;
+          delete saved.sqlTruncated;
+          delete saved.sqlTruncatedChars;
+        }
+      }
+      const written: OpenTabsStatePayload[] = [];
+      if (isTauriRuntime()) {
+        await saveWorkspaceWindow(payload);
+        written.push(payload);
+      }
+      if (!isTauriRuntime() || !isDetachedTabWindow()) {
+        const fallback = isTauriRuntime() && unresolvedIds.size ? await preserveUnresolvedSqlReplicas(payload, await api.loadOpenTabsState(), unresolvedIds) : payload;
+        await api.saveOpenTabsState(fallback);
+        written.push(fallback);
+      }
+      await afterSave?.(written);
+      if (isTauriRuntime()) {
+        await pruneOpenTabSqlRecovery(savedTabs, async () => {
+          const [records, compatibility] = await Promise.all([api.listDetachedTabHandoffs(), api.loadOpenTabsState()]);
+          return [...detachedSqlDraftReferences(records), ...workspaceSqlDrafts(compatibility)];
+        });
+      }
     });
   return saveTabsQueue;
 }
@@ -1183,19 +1225,20 @@ function restoreSavedTabsFromPayload(
   };
 }
 
-function restoreLegacySavedTabs(options: { validConnectionIds?: Iterable<string> } = {}): { tabs: QueryTab[]; activeTabId: string | null; workspace?: undefined } {
+async function restoreLegacySavedTabs(options: { validConnectionIds?: Iterable<string> } = {}): Promise<{ tabs: QueryTab[]; activeTabId: string | null }> {
   const restoreMode = safeLocalStorageGet(UPDATE_RESTORE_KEY) === "1" ? "all" : useSettingsStore().editorSettings.openTabsRestoreMode;
   if (restoreMode === "none") {
-    return { tabs: [], activeTabId: null, workspace: undefined };
+    return { tabs: [], activeTabId: null };
   }
   const legacy = loadLegacySavedTabs();
-  return {
-    ...restoreOpenTabsState(legacy.rawTabs, legacy.rawActiveTabId, {
-      filter: restoreMode === "pinned" ? "pinned" : "all",
-      validConnectionIds: options.validConnectionIds,
-    }),
-    workspace: undefined,
-  };
+  let tabs: unknown;
+  try {
+    tabs = legacy.rawTabs ? JSON.parse(legacy.rawTabs) : [];
+  } catch {
+    return { tabs: [], activeTabId: null };
+  }
+  const payload = await restoreWorkspaceSql({ tabs: Array.isArray(tabs) ? tabs : [], activeTabId: legacy.rawActiveTabId });
+  return restoreOpenTabsPayload(payload, { filter: restoreMode === "pinned" ? "pinned" : "all", validConnectionIds: options.validConnectionIds });
 }
 
 function getI18nT() {
@@ -1217,7 +1260,7 @@ function getI18nT() {
  *  re-armed only after the connection stops reporting it, so dismissing it
  *  does not bring it back on the next keystroke batch. */
 export function applyAutoCommitTransactionReport(tab: QueryTab, results: QueryResult[]) {
-  const openTransaction = results.find((result) => result.auto_commit_open_transaction !== undefined)?.auto_commit_open_transaction;
+  const openTransaction = mysqlOpenTransactionReceipt(results);
   if (openTransaction !== undefined) tab.autoCommitOpenTransaction = openTransaction;
   const explicitRolledBack = results.some((result) => result.auto_commit_explicit_transaction_rolled_back === true);
   const sessionRolledBack = results.some((result) => result.auto_commit_session_autocommit_rolled_back === true);
@@ -1237,6 +1280,25 @@ export function applyAutoCommitTransactionReport(tab: QueryTab, results: QueryRe
   // (or the execution never used the tab connection), so re-arm the notice for
   // the next time it happens.
   tab.autoCommitSessionTxnRolledBackNotified = false;
+}
+
+function mysqlOpenTransactionReceipt(results: QueryResult[]): boolean | undefined {
+  return results.find((result) => typeof result.auto_commit_open_transaction === "boolean")?.auto_commit_open_transaction;
+}
+
+function mysqlSessionStateFromResults(results: QueryResult[]): MysqlSessionState | undefined {
+  const state = results.find((result) => isMysqlSessionState(result.mysql_session_state))?.mysql_session_state;
+  if (state !== undefined) return state;
+  const open = mysqlOpenTransactionReceipt(results);
+  return open === undefined ? undefined : open ? "open" : "idle";
+}
+
+function isMysqlClientSessionLostError(error: unknown): boolean {
+  const backend = normalizeBackendError(error);
+  if (isMysqlSessionState(backend?.mysqlSessionState)) return backend.mysqlSessionState === "lost";
+  // Compatibility for older native session guards. Statement errors and result
+  // rows are not session receipts.
+  return backend?.code === LEGACY_BACKEND_ERROR_CODE && backend.source === "legacyBackend" && backend.operationOutcome === "unknown" && backend.origin?.subsystem === "backend" && backend.origin.adapter === "legacy" && backend.detail?.startsWith("MYSQL_CLIENT_SESSION_LOST:") === true;
 }
 
 export const useQueryStore = defineStore("query", () => {
@@ -1373,10 +1435,28 @@ export const useQueryStore = defineStore("query", () => {
 
   const persistedClosedQueryDrafts = computed(() => (settingsStore.editorSettings.openTabsRestoreMode === "none" ? [] : closedTabsHistory.value.filter((entry) => entry.keepQueryDraft)));
 
-  function restoreClosedQueryDrafts(saved: OpenTabsStatePayload, validConnectionIds?: Iterable<string>) {
-    if (!Array.isArray(saved.closedQueryDrafts) || settingsStore.editorSettings.openTabsRestoreMode === "none" || isDetachedTabWindow()) return;
-    const seenIds = new Set(tabs.value.map((tab) => tab.id));
-    closedTabsHistory.value = saved.closedQueryDrafts.slice(-MAX_CLOSED_TABS_HISTORY).flatMap((value) => {
+  const ownershipBlockedDrafts = new Map<string, OwnershipBlockedDraft>();
+
+  function readOwnershipBlockedDrafts(saved: OpenTabsStatePayload, validConnectionIds?: Iterable<string>): OwnershipBlockedDraft[] {
+    if (!isMainRecoveryWorkspace() || !Array.isArray(saved.ownershipBlockedDrafts)) return [];
+    return saved.ownershipBlockedDrafts.flatMap((draft) => {
+      if (!draft || typeof draft !== "object") return [];
+      const [tab] = restoreOpenTabsPayload({ tabs: [draft.tab] }, { queryOnly: !!draft.closed, validConnectionIds }).tabs;
+      if (!tab) return [];
+      const closed = draft.closed && {
+        tab,
+        groupId: typeof draft.closed.groupId === "string" ? draft.closed.groupId : undefined,
+        indexInGroup: Number.isInteger(draft.closed.indexInGroup) ? draft.closed.indexInGroup : undefined,
+        keepQueryDraft: true,
+      };
+      return [{ tab, closed, requiresNativeGrant: false }];
+    });
+  }
+
+  function readClosedQueryDrafts(saved: OpenTabsStatePayload, open: readonly QueryTab[], validConnectionIds?: Iterable<string>): ClosedTabHistoryEntry[] {
+    if (!Array.isArray(saved.closedQueryDrafts) || settingsStore.editorSettings.openTabsRestoreMode === "none" || isDetachedTabWindow()) return [];
+    const seenIds = new Set(open.map((tab) => tab.id));
+    return saved.closedQueryDrafts.slice(-MAX_CLOSED_TABS_HISTORY).flatMap((value) => {
       if (!value || typeof value !== "object") return [];
       const draft = value as { tab?: unknown; groupId?: unknown; indexInGroup?: unknown };
       const [tab] = restoreOpenTabsPayload({ tabs: [draft.tab] }, { queryOnly: true, validConnectionIds }).tabs;
@@ -1958,20 +2038,27 @@ export const useQueryStore = defineStore("query", () => {
    * 只有用户显式选择的 Schema 才能参与该改写；默认/恢复/保存的 Schema 继续用于
    * 浏览与补全，但不再改变 SQL 语义。其它数据库原样返回。
    */
-  function queryExecutionSchemaForTab(tab: QueryTab): string | undefined {
+  function queryExecutionSchemaForTab(tab: QueryTab, connection?: ConnectionConfig): string | undefined {
     if (!tab.schema) return undefined;
-    const connection = useConnectionStore().getConfig(tab.connectionId);
-    return sqlServerQualifiesSqlWithTabSchema(connection) && tab.schemaQualifiesSql !== true ? undefined : tab.schema;
+    return sqlServerQualifiesSqlWithTabSchema(connection ?? useConnectionStore().getConfig(tab.connectionId)) && tab.schemaQualifiesSql !== true ? undefined : tab.schema;
   }
 
   function queryResultExecutionLocation(tab: QueryTab) {
-    const target = activeResultExecutionTarget(tab.id);
-    return {
-      connectionId: target?.connectionId ?? tab.connectionId,
-      database: target?.database ?? tab.database,
-      schema: target?.schema ?? queryExecutionSchemaForTab(tab),
-      catalog: target?.catalog ?? tab.catalog,
-    };
+    const frozenTarget = activeResultExecutionTarget(tab.id);
+    return frozenTarget
+      ? { ...frozenTarget }
+      : {
+          connectionId: tab.connectionId,
+          database: tab.database,
+          schema: queryExecutionSchemaForTab(tab),
+          catalog: tab.catalog,
+        };
+  }
+
+  function matchesManualTransactionTarget(tab: QueryTab, target: MultiDbExecutionTarget, connection: ConnectionConfig | undefined): boolean {
+    if (target.connectionId !== tab.connectionId || target.database !== tab.database || target.catalog !== tab.catalog) return false;
+    const originalSchema = connectionQueryExecutionSchema(connection, tab.database, queryExecutionSchemaForTab(tab, connection), false);
+    return connectionQueryExecutionSchema(connection, target.database, target.schema, false) === originalSchema;
   }
 
   function createMultiDbExecutionWorker(sourceTabId: string, target: MultiDbExecutionTarget, scopeId: string): string | undefined {
@@ -2066,7 +2153,7 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  async function closeResultSession(tab: QueryTab | undefined, preserveSessionId?: string, throwOnError = false) {
+  async function closeResultSession(tab: QueryTab | undefined, preserveSessionId?: string, throwOnError = false, reportCompletion = false) {
     const sessionId = tab?.resultSessionId ?? tab?.result?.session_id;
     if (!tab || !sessionId || sessionId === preserveSessionId) return;
     const resultClientSessionId = tab.resultClientSessionId;
@@ -2096,7 +2183,7 @@ export const useQueryStore = defineStore("query", () => {
         invalidateResultEstimateForPayload(result);
       }
       if (!txnSessionId && resultClientSessionId && resultClientSessionId !== tab.id) {
-        await closeClientSessionId(location.connectionId, location.database, resultClientSessionId, location.catalog, { tabId: tab.id }, throwOnError);
+        await closeClientSessionId(location.connectionId, location.database, resultClientSessionId, location.catalog, { tabId: tab.id }, throwOnError, reportCompletion);
       }
     }
   }
@@ -2112,12 +2199,13 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  async function closeClientConnectionSession(tab: QueryTab | undefined, throwOnError = false) {
+  async function closeClientConnectionSession(tab: QueryTab | undefined, throwOnError = false, reportCompletion = false) {
     if (!tab?.connectionId) return;
+    invalidateMysqlClientSession(tab);
     const catalog = tab.mode === "data" ? tab.tableMeta?.catalog : tab.catalog;
     const clientSessionIds = [...new Set([tabClientSessionId(tab), ...BACKGROUND_CLIENT_SESSION_SUFFIXES.map((suffix) => tabClientSessionId(tab, suffix)), tab.explainClientSessionId].filter((sessionId): sessionId is string => !!sessionId))];
     for (const clientSessionId of clientSessionIds) {
-      await closeClientSessionId(tab.connectionId, tab.database, clientSessionId, catalog, { tabId: tab.id }, throwOnError);
+      await closeClientSessionId(tab.connectionId, tab.database, clientSessionId, catalog, { tabId: tab.id }, throwOnError, reportCompletion);
     }
   }
 
@@ -2978,19 +3066,64 @@ export const useQueryStore = defineStore("query", () => {
     clearResultPayload(tab, { evicted: true });
   }
 
-  function applyRestoredOpenTabs(restored: { tabs: QueryTab[]; activeTabId: string | null; workspace?: unknown }) {
-    const connectionStore = useConnectionStore();
-    for (const tab of restored.tabs) {
-      const connection = connectionStore.getConfig(tab.connectionId);
-      if (tab.mode === "query" && tab.autoCommit === undefined) {
-        tab.autoCommit = defaultAutoCommitForDbTypeWithSetting(connection?.db_type);
-      } else if (tab.mode === "data" && connection) {
-        tab.schema = connectionObjectTreeNodeSchema(connection, tab.database, tab.schema);
-        repairRestoredDataTabTableIdentity(tab, effectiveDatabaseTypeForConnection(connection));
+  function prepareRestoredOpenTab(tab: QueryTab) {
+    const connection = useConnectionStore().getConfig(tab.connectionId);
+    if (tab.mode === "query" && tab.autoCommit === undefined) {
+      tab.autoCommit = defaultAutoCommitForDbTypeWithSetting(connection?.db_type);
+    } else if (tab.mode === "data" && connection) {
+      tab.schema = connectionObjectTreeNodeSchema(connection, tab.database, tab.schema);
+      repairRestoredDataTabTableIdentity(tab, effectiveDatabaseTypeForConnection(connection));
+    }
+    initializeResultAutoSave(tab);
+  }
+
+  async function applyRestoredOpenTabs(restored: { tabs: QueryTab[]; activeTabId: string | null; workspace?: unknown }, closed: ClosedTabHistoryEntry[] = [], previouslyBlocked: OwnershipBlockedDraft[] = []) {
+    const allIds = new Set([...restored.tabs.map((tab) => tab.id), ...closed.map(({ tab }) => tab.id), ...previouslyBlocked.map(({ tab }) => tab.id)]);
+    const { blocked, guarded, inFlight, owned } = await restoreTabWindowOwnership([...allIds]);
+    const detachedIds = new Set(previouslyBlocked.map(({ tab }) => tab.id));
+    // An older workspace snapshot can have a newer document version than an orphan
+    // handoff. Preserve its draft while native ownership keeps it out of the UI.
+    if (isMainRecoveryWorkspace()) {
+      if (guarded.length || blocked.some((id) => !detachedIds.has(id))) {
+        const handoffs = await api.listDetachedTabHandoffs().catch(() => null);
+        const handoffIds = new Set(handoffs?.filter(isDetachedRecoveryRecord).map((handoff) => handoff.tabId));
+        const mayHaveHandoff = (id: string) => handoffs === null || handoffIds.has(id);
+        const shouldKeep = (tab: QueryTab) => blocked.includes(tab.id) && !detachedIds.has(tab.id) && mayHaveHandoff(tab.id);
+        for (const tab of restored.tabs) if (shouldKeep(tab)) ownershipBlockedDrafts.set(tab.id, { tab, requiresNativeGrant: true });
+        for (const entry of closed) if (shouldKeep(entry.tab)) ownershipBlockedDrafts.set(entry.tab.id, { tab: entry.tab, closed: entry, requiresNativeGrant: true });
+        for (const id of guarded) {
+          if (mayHaveHandoff(id)) unboundNativeTransactions.set(id, { inFlight: inFlight.includes(id) });
+        }
+      }
+      for (const candidate of previouslyBlocked) {
+        if (ownershipBlockedDrafts.has(candidate.tab.id)) continue;
+        if (owned.includes(candidate.tab.id)) {
+          if (!restored.tabs.some((tab) => tab.id === candidate.tab.id) && !closed.some(({ tab }) => tab.id === candidate.tab.id)) {
+            if (candidate.closed) closed.push(candidate.closed);
+            else restored.tabs.push(candidate.tab);
+          }
+        } else {
+          ownershipBlockedDrafts.set(candidate.tab.id, { ...candidate, requiresNativeGrant: blocked.includes(candidate.tab.id) });
+        }
       }
     }
-    restored.tabs.forEach(initializeResultAutoSave);
+    const availableHere = (tab: QueryTab) => !blocked.includes(tab.id) && !ownershipBlockedDrafts.has(tab.id);
+    restored.tabs = restored.tabs.filter(availableHere);
+    const availableClosed = closed.filter(({ tab }) => availableHere(tab));
+    const available = [...restored.tabs, ...availableClosed.map(({ tab }) => tab)];
+    await Promise.all(
+      available
+        .filter((tab) => guarded.includes(tab.id) && !unboundNativeTransactions.has(tab.id))
+        .map(async (tab) => {
+          if (await guardRestoredTransactionIfOpen(tab, inFlight.includes(tab.id))) restoredTransactionIndicators.add(tab);
+        }),
+    );
+    restored.tabs.forEach(prepareRestoredOpenTab);
     tabs.value = restored.tabs;
+    closedTabsHistory.value = availableClosed;
+    for (const tab of tabs.value) {
+      if (owned.includes(tab.id)) windowTransferTabs.add(tab);
+    }
     for (const tab of restored.tabs) {
       if (tab.mode === "data") {
         void deleteTabResultSnapshot(tabResultCacheKey(tab.id));
@@ -3035,6 +3168,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function importTransferredTab(savedTab: SavedOpenTab, liveTab?: QueryTab): string | null {
     if (tabs.value.some((tab) => tab.id === savedTab.id)) return null;
+    if (savedTab.sqlTruncated || (liveTab && !matchesTransferredDraft(liveTab, savedTab))) return null;
     const restored = restoreOpenTabsPayload({ tabs: [savedTab], activeTabId: savedTab.id });
     const tab = restored.tabs[0];
     if (!tab) return null;
@@ -3063,10 +3197,11 @@ export const useQueryStore = defineStore("query", () => {
     return tab.id;
   }
 
-  function detachTabForTransfer(id: string): SavedOpenTab | null {
+  function detachTabForTransfer(id: string, expected?: { tab: SavedOpenTab; liveTab?: QueryTab }): SavedOpenTab | null {
     const index = tabs.value.findIndex((tab) => tab.id === id);
     if (index < 0) return null;
     const tab = tabs.value[index];
+    if (expected && !matchesTransferredDraft(tab, expected.tab, expected.liveTab)) return null;
     const savedTab = serializeOpenTabs([tab])[0] ?? null;
     tabs.value.splice(index, 1);
     removeTabsFromGroups(new Set([id]));
@@ -3077,9 +3212,29 @@ export const useQueryStore = defineStore("query", () => {
     return savedTab;
   }
 
+  function detachTabPreservingNewerDraft(id: string, expected: { tab: SavedOpenTab; liveTab?: QueryTab }): SavedOpenTab | null {
+    const source = tabs.value.find((tab) => tab.id === id);
+    if (source?.mode === "query" && !matchesTransferredDraft(source, expected.tab, expected.liveTab)) {
+      // The other window owns the original id. Give any newer editor draft its own tab/client id.
+      const draftId = createTab(source.connectionId, source.database, source.title, "query", source.schema, source.sql, source.catalog, { forceNew: true });
+      const draft = tabs.value.find((tab) => tab.id === draftId)!;
+      draft.originalSql = "";
+      draft.editorSelection = source.editorSelection ? { ...source.editorSelection } : undefined;
+      draft.editorViewport = source.editorViewport ? { ...source.editorViewport } : undefined;
+      draft.editorBookmarks = source.editorBookmarks ? [...source.editorBookmarks] : undefined;
+    }
+    return detachTabForTransfer(id);
+  }
+
   function importTransferredTabs(entries: readonly { tab: SavedOpenTab; liveTab?: QueryTab }[], activeId?: string): boolean {
-    // Validate the entire group before registering any of its tabs.
-    if (!entries.length || entries.some(({ tab }) => !tabs.value.some((current) => current.id === tab.id) && !restoreOpenTabsPayload({ tabs: [tab], activeTabId: tab.id }).tabs.length)) return false;
+    const expectedIds = new Set(entries.map(({ tab }) => tab.id));
+    if (!entries.length || expectedIds.size !== entries.length) return false;
+    // A duplicate delivery may be retried, but matching ids alone do not prove the target has this draft.
+    for (const { tab, liveTab } of entries) {
+      if (tab.sqlTruncated || (liveTab && (tabTransactionHandoffBlocked(liveTab) || !matchesTransferredDraft(liveTab, tab)))) return false;
+      const current = tabs.value.find((candidate) => candidate.id === tab.id);
+      if (current ? !matchesTransferredDraft(current, tab, liveTab) : !restoreOpenTabsPayload({ tabs: [tab], activeTabId: tab.id }).tabs.length) return false;
+    }
     for (const entry of entries) {
       importTransferredTab(entry.tab, entry.liveTab);
     }
@@ -3087,23 +3242,157 @@ export const useQueryStore = defineStore("query", () => {
     return entries.every((entry) => tabs.value.some((tab) => tab.id === entry.tab.id));
   }
 
-  async function recoverDetachedTabsToMain(options: { validConnectionIds?: Iterable<string> } = {}) {
-    if (!isTauriRuntime() || useSettingsStore().editorSettings.openTabsRestoreMode === "none") return;
+  const receivingWindowTabIds = reactive(new Set<string>());
+
+  async function receiveTabWindowTransfer(tabIds: readonly string[], importTabs: () => boolean | Promise<boolean>, persist: () => Promise<void> = flushPendingPersist, claimOwnership: () => Promise<boolean>, versions?: readonly { tab: SavedOpenTab; liveTab?: QueryTab }[]): Promise<boolean> {
+    if (workspaceCloseInProgress || !tabIds.length || tabIds.some((id) => receivingWindowTabIds.has(id) || hasRecoveryTransactionForTab(id))) return false;
+    const incomingIds = new Set(tabIds);
+    if (incomingIds.size !== tabIds.length) return false;
+    const expected = new Map(versions?.map((entry) => [entry.tab.id, entry]));
+    const existing = tabs.value.filter((tab) => incomingIds.has(tab.id));
+    if (existing.length && versions?.some(({ liveTab }) => liveTab?.txnSessionId || liveTab?.autoCommitOpenTransaction)) return false;
+    for (const tab of existing) {
+      const version = expected.get(tab.id);
+      if (!version || tab.txnSessionId || tab.autoCommitOpenTransaction || tabTransactionHandoffBlocked(tab) || !matchesTransferredDraft(tab, version.tab, version.liveTab)) return false;
+    }
+    const previousActiveTabId = activeTabId.value;
+    for (const id of incomingIds) receivingWindowTabIds.add(id);
+    let stagedTabs: QueryTab[] = [];
+    let ownershipUnknown = false;
+    let committed = false;
+    try {
+      try {
+        if (!(await importTabs())) return false;
+      } finally {
+        stagedTabs = tabs.value.filter((tab) => incomingIds.has(tab.id));
+        for (const tab of serializeOpenTabs(stagedTabs)) {
+          if (!expected.has(tab.id)) expected.set(tab.id, { tab });
+        }
+      }
+      if (stagedTabs.length !== incomingIds.size) return false;
+      for (const [id, version] of expected) {
+        const candidate = ownershipBlockedDrafts.get(id);
+        if (candidate && !matchesTransferredDraft(candidate.tab, version.tab, version.liveTab)) return false;
+      }
+      await persist();
+      if (
+        !stagedTabs.every((tab) => {
+          const version = expected.get(tab.id);
+          return tabs.value.includes(tab) && !!version && (version.tab.sqlTruncated || matchesTransferredDraft(tab, version.tab, version.liveTab));
+        })
+      )
+        return false;
+      try {
+        committed = await claimOwnership();
+        if (committed) {
+          for (const tab of stagedTabs) {
+            ownershipBlockedDrafts.delete(tab.id);
+            windowTransferTabs.add(tab);
+          }
+        }
+        return committed;
+      } catch (error) {
+        // The native claim may have taken effect even if its reply was lost.
+        ownershipUnknown = true;
+        throw error;
+      }
+    } finally {
+      if (!ownershipUnknown) {
+        if (!committed) {
+          const restoreActiveTab = stagedTabs.some((tab) => tab.id === activeTabId.value && tabs.value.includes(tab));
+          let removed = false;
+          for (const tab of stagedTabs) {
+            if (!tabs.value.includes(tab) || existing.includes(tab)) continue;
+            const version = expected.get(tab.id);
+            removed = (version && !version.tab.sqlTruncated ? !!detachTabPreservingNewerDraft(tab.id, version) : removeTabAfterDetachedReady(tab.id)) || removed;
+          }
+          if (restoreActiveTab && previousActiveTabId && tabs.value.some((tab) => tab.id === previousActiveTabId)) activateTab(previousActiveTabId);
+          if (removed) await flushPendingPersist().catch((error) => console.warn("[DBX][workspace:receive-restore-error]", error));
+        }
+        for (const id of incomingIds) receivingWindowTabIds.delete(id);
+      }
+    }
+  }
+
+  function isMainRecoveryWorkspace() {
+    return isTauriRuntime() && resolveWindowContext().kind === "main" && !isDetachedTabWindow();
+  }
+
+  function isDetachedRecoveryRecord(handoff: DetachedTabHandoff): boolean {
+    return handoff?.schemaVersion === 1 && isSavedOpenTab(handoff.tab) && handoff.tabId === handoff.tab.id;
+  }
+
+  async function recoverDetachedTabsToMain(options: { validConnectionIds?: Iterable<string> } = {}, lostTabIds?: ReadonlySet<string>) {
+    if (!isMainRecoveryWorkspace() || (!lostTabIds && settingsStore.editorSettings.openTabsRestoreMode === "none")) return;
     const validConnectionIds = options.validConnectionIds ? new Set(options.validConnectionIds) : undefined;
-    const handoffs = await api.listDetachedTabHandoffs().catch(() => []);
+    const handoffs = (await api.listDetachedTabHandoffs().catch(() => [])).filter((handoff) => isDetachedRecoveryRecord(handoff) && (!lostTabIds || lostTabIds.has(handoff.tabId)));
+    if (!handoffs.length) return;
+    let liveLabels: Set<string>;
+    let otherWorkspaceTabs: Set<string>;
+    try {
+      const { getAllWindows } = await import("@tauri-apps/api/window");
+      const [liveWindows, snapshots] = await Promise.all([getAllWindows(), listWorkspaceWindows()]);
+      liveLabels = new Set(liveWindows.map((window) => window.label));
+      otherWorkspaceTabs = new Set(snapshots.filter((window) => window.windowLabel !== "main").flatMap((window) => workspaceSqlDrafts(window.payload).map((tab) => tab.id)));
+    } catch {
+      return;
+    }
     for (const handoff of handoffs) {
-      if (!handoff || handoff.schemaVersion !== 1 || !handoff.tabId || !handoff.tab || typeof handoff.tab.id !== "string" || handoff.tab.id !== handoff.tabId) continue;
+      if (receivingWindowTabIds.has(handoff.tabId) || liveLabels.has(detachedWindowLabel(handoff.tabId)) || (handoff.sourceWindowLabel !== "main" && liveLabels.has(handoff.sourceWindowLabel)) || otherWorkspaceTabs.has(handoff.tabId)) continue;
       // 与恢复持久化页签同理：带 detachedConnectionName 的非 SQL 页签是按删除策略特意保留的，
       // 等新建同名连接后重绑，不能因为连接暂时不存在就丢弃。
       if (validConnectionIds && handoff.tab.mode !== "query" && !handoff.tab.detachedConnectionName && !validConnectionIds.has(handoff.tab.connectionId)) continue;
       try {
-        await adoptDetachedTab(handoff);
-        await api.deleteDetachedTabHandoff(handoff.tabId);
+        const { saved, tab } = await restoreDetachedTabHandoff(handoff, { recovering: true, orphan: true });
+        await saveWorkspaceTabs(async (written) => {
+          if (tab.txnStatus === "unknown" || hasRecoveryTransactionForTab(handoff.tabId)) return;
+          for (const payload of written) {
+            const persisted = workspaceSqlDrafts(payload).find((draft) => draft.id === handoff.tabId);
+            const restored = persisted && restoreOpenTabsPayload({ tabs: [await restoreOpenTabSql(persisted)] }).tabs[0];
+            if (!restored || !matchesTransferredDraft(restored, saved)) return;
+          }
+          if (written.length === 2) await api.deleteDetachedTabHandoff(handoff.tabId, detachedTabHandoffVersion(handoff), true);
+        });
       } catch (error) {
         console.warn("[DBX][detached-tab:restore:error]", error);
       }
     }
   }
+
+  async function receiveDetachedTabHandoff(handoff: DetachedTabHandoff, claimOwnership?: () => Promise<boolean>): Promise<boolean> {
+    const context = resolveWindowContext();
+    if (context.kind !== "detached-tab" || context.tabId !== handoff.tabId) return false;
+    const accepted = await receiveTabWindowTransfer(
+      [handoff.tabId],
+      async () => {
+        await adoptDetachedTab(handoff, { recovering: !claimOwnership });
+        return !claimOwnership || !tabs.value.find((tab) => tab.id === handoff.tabId)?.sqlTruncated;
+      },
+      hydrateSavedSqlTabs,
+      claimOwnership ?? (async () => true),
+    );
+    if (accepted) isOpenTabsLoaded.value = true;
+    return accepted;
+  }
+
+  const pendingLostDetachedTabs = new Set<string>();
+  let lostDetachedRecoveryQueue = Promise.resolve();
+
+  async function recoverPendingLostDetachedTabs(): Promise<void> {
+    if (!isOpenTabsLoaded.value || pendingLostDetachedTabs.size === 0) return;
+    const tabIds = new Set(pendingLostDetachedTabs);
+    pendingLostDetachedTabs.clear();
+    lostDetachedRecoveryQueue = lostDetachedRecoveryQueue.catch(() => undefined).then(() => recoverDetachedTabsToMain({}, tabIds));
+    await lostDetachedRecoveryQueue;
+  }
+
+  async function recoverLostDetachedTab(tabId: string): Promise<void> {
+    if (!isMainRecoveryWorkspace()) return;
+    pendingLostDetachedTabs.add(tabId);
+    await recoverPendingLostDetachedTabs();
+  }
+
+  watch(isOpenTabsLoaded, () => void recoverPendingLostDetachedTabs().catch((error) => console.warn("[DBX][detached-tab:queued-restore:error]", error)));
 
   function scheduleResultCacheMaintenance() {
     const maintain = () => {
@@ -3122,24 +3411,21 @@ export const useQueryStore = defineStore("query", () => {
     else setTimeout(maintain, 0);
   }
 
-  // A tab whose saved SQL exceeded MAX_PERSISTED_TAB_SQL_CHARS only carries a
-  // preview after restore. Tell the user once per launch where the full body is
-  // so the truncation is never silent.
+  // Warn when no matching full draft could be restored.
   function notifyTruncatedRestoredTabs(restoredTabs: QueryTab[]) {
     const truncated = restoredTabs.filter((tab) => tab.sqlTruncated);
     if (truncated.length === 0) return;
-    const paths = [...new Set(truncated.map((tab) => tab.sqlRecoveryPath).filter((path): path is string => !!path))];
-    const detail = paths.length > 0 ? paths.join("\n") : t("tabs.sqlTruncatedNoPath");
+    const detail = truncated.map((tab) => tab.title).join("\n");
     try {
       useToast().toast(t("tabs.sqlTruncatedOnRestore", { count: truncated.length, detail }), 15000);
     } catch (error) {
-      console.warn("[DBX][open-tabs:restore:truncated]", truncated.length, paths, error);
+      console.warn("[DBX][open-tabs:restore:truncated]", truncated.length, error);
     }
   }
 
-  async function saveWorkspaceTabs(): Promise<void> {
+  async function saveWorkspaceTabs(afterSave?: (payloads: readonly OpenTabsStatePayload[]) => Promise<void>): Promise<void> {
     tabs.value.forEach(queueSqlDocumentBookmarks);
-    await persistWorkspaceAndBookmarks(() => saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value));
+    await persistWorkspaceAndBookmarks(() => saveTabs(tabs.value, activeTabId.value, { groups: groups.value, focusedGroupId: focusedGroupId.value, orientation: orientation.value, sizes: sizes.value }, persistedClosedQueryDrafts.value, [...ownershipBlockedDrafts.values()], afterSave));
   }
 
   async function persistWorkspaceAndBookmarks(saveWorkspace: () => Promise<void>): Promise<void> {
@@ -3163,11 +3449,19 @@ export const useQueryStore = defineStore("query", () => {
     const saved = ownSaved ?? (isDetachedTabWindow() ? null : await api.loadOpenTabsState().catch(() => null));
     if (saved?.tabs && Array.isArray(saved.tabs)) {
       const restoreWorkspace = !!ownSaved && isDetachedTabWindow();
-      const restored = restoreSavedTabsFromPayload(saved, { ...options, restoreWorkspace });
+      let recovered = saved;
+      if (isTauriRuntime() && workspaceSqlDrafts(saved).some((tab) => tab.sqlTruncated)) {
+        const [sibling, handoffs] = await Promise.all([ownSaved && !isDetachedTabWindow() ? api.loadOpenTabsState().catch(() => null) : null, api.listDetachedTabHandoffs().catch(() => [])]);
+        recovered = await restoreWorkspaceSql(
+          saved,
+          sibling,
+          handoffs.flatMap((handoff) => (handoff?.schemaVersion === 1 && handoff.tabId === handoff.tab?.id ? [handoff.tab] : [])),
+        );
+      }
+      const restored = restoreSavedTabsFromPayload(recovered, { ...options, restoreWorkspace });
       await reconcileDocumentBookmarks(restored.tabs);
-      applyRestoredOpenTabs(restored);
-      restoreClosedQueryDrafts(saved, options.validConnectionIds);
-      notifyTruncatedRestoredTabs(restored.tabs);
+      await applyRestoredOpenTabs(restored, readClosedQueryDrafts(recovered, restored.tabs, options.validConnectionIds), readOwnershipBlockedDrafts(recovered, options.validConnectionIds));
+      notifyTruncatedRestoredTabs([...restored.tabs, ...closedTabsHistory.value.map((draft) => draft.tab)]);
       if (!restoreWorkspace && safeLocalStorageGet(UPDATE_RESTORE_KEY) !== "1" && useSettingsStore().editorSettings.openTabsRestoreMode === "none") {
         // Restore is explicitly disabled, so stale saved payloads should not
         // reappear if the user later changes the setting.
@@ -3184,9 +3478,9 @@ export const useQueryStore = defineStore("query", () => {
 
     const legacy = loadLegacySavedTabs();
     if (legacy.rawTabs || legacy.rawActiveTabId) {
-      const restored = restoreLegacySavedTabs(options);
+      const restored = await restoreLegacySavedTabs(options);
       await reconcileDocumentBookmarks(restored.tabs);
-      applyRestoredOpenTabs(restored);
+      await applyRestoredOpenTabs(restored);
       notifyTruncatedRestoredTabs(restored.tabs);
       if (safeLocalStorageGet(UPDATE_RESTORE_KEY) !== "1" && useSettingsStore().editorSettings.openTabsRestoreMode === "none") {
         // Restore is explicitly disabled, so keeping the legacy startup payload
@@ -3222,7 +3516,9 @@ export const useQueryStore = defineStore("query", () => {
       schema: t.schema,
       sql: t.sql,
       editorViewport: t.editorViewport,
+      editorViewportUpdatedAt: t.editorViewportUpdatedAt,
       editorSelection: t.editorSelection,
+      editorSelectionUpdatedAt: t.editorSelectionUpdatedAt,
       editorBookmarks: t.editorBookmarks,
       editorBookmarksUpdatedAt: t.editorBookmarksUpdatedAt,
       editorFolds: t.savedSqlId ? t.editorFolds : undefined,
@@ -3378,16 +3674,22 @@ export const useQueryStore = defineStore("query", () => {
       throw new Error("The TYPE recovery revision could not be confirmed in app_state. No further SQL may be sent.");
   }
 
-  async function prepareDetachedTab(tabId: string, runtime: DetachedTabRuntimeState = {}): Promise<DetachedTabHandoff> {
+  async function prepareDetachedTab(tabId: string, runtime: DetachedTabRuntimeState = {}, reservation?: () => void): Promise<DetachedTabHandoff> {
     const tab = tabs.value.find((candidate) => candidate.id === tabId);
     if (!tab) throw new Error("Tab is no longer open");
     if (tab.typeManagementDraft?.state !== undefined && tab.typeManagementDraft.state !== "complete") throw new Error("Keep the unfinished TYPE change in the main workspace for durable recovery.");
     if (tab.mode !== "query" && tab.mode !== "data") throw new Error("Only SQL and data tabs can be detached");
-    if (tab.isExecuting || tab.isCancelling || tab.isExplaining) throw new Error("Wait for the current operation to finish before detaching this tab");
+    const ensureTransferReady = () => {
+      if (!tabs.value.includes(tab)) throw new Error("Tab is no longer open");
+      if (reservation && tabsTransferringToAnotherWindow.get(tab) !== reservation) throw new Error(t("backendErrors.transaction.busy"));
+      if (tabTransactionHandoffBlocked(tab, reservation)) throw new Error(tab.txnNotice ?? t("backendErrors.transaction.busy"));
+      if (tab.isExecuting || tab.isCancelling || tab.isExplaining) throw new Error("Wait for the current operation to finish before detaching this tab");
+      if (!canTransferTabDraft(tab)) throw new Error("Resolve the tab's pending edits before moving it to another window");
+    };
+    ensureTransferReady();
 
+    if (reservation && isDetachedWindow()) await detachedDraftWrites.catch(() => undefined);
     await flushDefaultQuery(tab);
-    const savedTab = serializeOpenTabs([tab])[0];
-    if (!savedTab) throw new Error("Unable to serialize tab");
 
     const resultCacheKey = tabResultCacheKey(tab.id);
     const snapshot = buildTabResultSnapshot(tab) ?? (tab.resultCacheKey ? await readTabResultSnapshot(tab.resultCacheKey) : undefined);
@@ -3397,34 +3699,55 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultCacheKey = resultCacheKey;
       tab.resultCacheState = "disk";
     }
+    const sourceWindowLabel = isTauriRuntime() ? await currentTabWindowLabel() : resolveWindowContext().windowLabel;
+    ensureTransferReady();
+    return buildDetachedTabHandoff(tab, sourceWindowLabel, runtime, snapshot ? resultCacheKey : undefined);
+  }
 
-    detachedHandoffRevision += 1;
+  function buildDetachedTabHandoff(tab: QueryTab, sourceWindowLabel: string, runtime: DetachedTabRuntimeState, resultCacheKey?: string): DetachedTabHandoff {
+    const savedTab = serializeOpenTabs([tab])[0];
+    if (!savedTab) throw new Error("Unable to serialize tab");
+
+    const revision = ++detachedHandoffRevision;
     return {
       schemaVersion: 1,
-      tabId,
-      sourceWindowLabel: resolveWindowContext().windowLabel,
-      revision: detachedHandoffRevision,
+      tabId: tab.id,
+      sourceWindowLabel,
+      revision,
       tab: savedTab,
       runtime: {
-        editorViewport: tab.editorViewport,
-        editorSelection: tab.editorSelection,
+        ...runtime,
+        activeOutputView: runtime.activeOutputView ?? savedTab.uiState?.activeOutputView,
+        editorViewport: savedTab.editorViewport,
+        editorSelection: savedTab.editorSelection,
         txnSessionId: tab.txnSessionId,
         txnAutoRolledBack: tab.txnAutoRolledBack,
         txnPossiblyDirty: tab.txnPossiblyDirty,
-        ...runtime,
+        autoCommitOpenTransaction: tab.autoCommitOpenTransaction,
       },
-      ...(snapshot ? { resultCacheKey } : {}),
+      ...(resultCacheKey ? { resultCacheKey } : {}),
       updatedAt: Date.now(),
     };
   }
 
+  let detachedDraftWrites = Promise.resolve();
+
   async function flushDetachedTabPersistence(tabId?: string, runtime: DetachedTabRuntimeState = {}): Promise<void> {
-    if (!isDetachedWindow() || !tabId) return;
-    tabs.value.forEach(queueSqlDocumentBookmarks);
-    await persistWorkspaceAndBookmarks(async () => {
-      const handoff = await prepareDetachedTab(tabId, runtime);
-      await api.saveDetachedTabHandoff(tabId, handoff);
-    });
+    const context = resolveWindowContext();
+    if (context.kind !== "detached-tab" || !isOpenTabsLoaded.value || !tabId) return;
+    const tab = tabs.value.find((candidate) => candidate.id === tabId);
+    if (!tab) return;
+    queueSqlDocumentBookmarks(tab);
+    // A local draft save must not be blocked by an unsettled database transaction.
+    const write = detachedDraftWrites
+      .catch(() => undefined)
+      .then(async () => {
+        if (storePersistGeneration !== persistGeneration || workspaceCloseInProgress || !tabs.value.includes(tab) || isTabWindowTransferPending(tabId)) return;
+        const handoff = buildDetachedTabHandoff(tab, context.windowLabel, runtime, tab.resultCacheKey);
+        await api.saveDetachedTabHandoff(tabId, handoff);
+      });
+    detachedDraftWrites = write;
+    await persistWorkspaceAndBookmarks(() => write);
   }
 
   /**
@@ -3448,11 +3771,153 @@ export const useQueryStore = defineStore("query", () => {
     focusedGroupId.value = main.id;
   }
 
-  async function adoptDetachedTab(handoff: DetachedTabHandoff): Promise<string> {
+  async function guardRestoredTransactionIfOpen(tab: QueryTab, inFlight: boolean): Promise<boolean> {
+    if (!inFlight && !(await api.connectionIsOpen(tab.connectionId).catch(() => true))) return false;
+    tab.txnStatus = "unknown";
+    tab.txnNotice = t("toolbar.sqlserverTxnStatus.unknown");
+    return true;
+  }
+
+  function findDetachedRecoveryTab(id: string, includeClosed: boolean): QueryTab | undefined {
+    const active = tabs.value.find((tab) => tab.id === id);
+    if (active || !includeClosed) return active;
+    return [...closedTabsHistory.value].reverse().find((entry) => entry.tab.id === id)?.tab ?? ownershipBlockedDrafts.get(id)?.tab;
+  }
+
+  function matchesDetachedDocument(tab: QueryTab, saved: SavedOpenTab): boolean {
+    if (tab.id !== saved.id || (tab.mode ?? "query") !== (saved.mode ?? "query")) return false;
+    // A tab can change execution targets without replacing the document. Legacy
+    // records without a creation timestamp need the existing connection as evidence.
+    return saved.createdAt !== undefined && tab.createdAt !== undefined ? tab.createdAt === saved.createdAt : tab.connectionId === saved.connectionId;
+  }
+
+  function reconcileDetachedEditorPosition(current: QueryTab, orphan: QueryTab, handoffUpdatedAt: number) {
+    const handoffTime = Number.isSafeInteger(handoffUpdatedAt) && handoffUpdatedAt >= 0 ? handoffUpdatedAt : undefined;
+    const selectionTime = orphan.editorSelectionUpdatedAt ?? handoffTime;
+    if (orphan.editorSelection && (!current.editorSelection || (selectionTime !== undefined && selectionTime > (current.editorSelectionUpdatedAt ?? -1)))) {
+      current.editorSelection = orphan.editorSelection;
+      current.editorSelectionUpdatedAt = selectionTime;
+    }
+    const viewportTime = orphan.editorViewportUpdatedAt ?? handoffTime;
+    if (orphan.editorViewport && (!current.editorViewport || (viewportTime !== undefined && viewportTime > (current.editorViewportUpdatedAt ?? -1)))) {
+      current.editorViewport = orphan.editorViewport;
+      current.editorViewportUpdatedAt = viewportTime;
+    }
+  }
+
+  interface OrphanTransactionGuard {
+    tabId: string;
+    connectionId: string;
+    database: string;
+    catalog?: string;
+    schema?: string;
+    sessionId: string;
+    inFlight: boolean;
+    legacyHandoff?: DetachedTabHandoff;
+  }
+
+  // Closed draft history may be pruned or the editor may have another target.
+  // The physical transaction remains unresolved until there is separate proof.
+  const orphanTransactionGuards = reactive(new Map<string, OrphanTransactionGuard>());
+  // The native arbiter identifies the owner by tab ID. Until recovery identifies
+  // a physical target, the editor cannot use that ID and release must wait.
+  const unboundNativeTransactions = reactive(new Map<string, { inFlight: boolean; possibleConnections?: string[] }>());
+  const restoredTransactionIndicators = new WeakSet<QueryTab>();
+
+  function hasRecoveryTransactionForTab(tabId: string): boolean {
+    return unboundNativeTransactions.has(tabId) || (orphanTransactionGuards.size > 0 && [...orphanTransactionGuards.values()].some((guard) => guard.tabId === tabId));
+  }
+
+  function hasUnboundTransactionForConnection(connectionId: string): boolean {
+    return [...unboundNativeTransactions.values()].some((guard) => !guard.possibleConnections || guard.possibleConnections.includes(connectionId));
+  }
+
+  function orphanTransactionMatchesConnection(guard: OrphanTransactionGuard, connectionId: string, database?: string): boolean {
+    return guard.connectionId === connectionId && (database === undefined || guard.database === database);
+  }
+
+  function matchesOrphanTransactionTarget(tab: QueryTab, target: Pick<OrphanTransactionGuard, "connectionId" | "database" | "catalog" | "schema">): boolean {
+    return tab.connectionId === target.connectionId && tab.database === target.database && (tab.catalog ?? "") === (target.catalog ?? "") && (tab.schema ?? "") === (target.schema ?? "");
+  }
+
+  function applyOrphanTransactionGuard(tab: QueryTab, confirmedEnded = false) {
+    const guarded = [...orphanTransactionGuards.values()].some((guard) => guard.tabId === tab.id && matchesOrphanTransactionTarget(tab, guard) && (!tab.txnSessionId || tab.txnSessionId === guard.sessionId));
+    const draft = toRaw(tab);
+    if (guarded && tab.txnStatus !== "unknown") {
+      restoredTransactionIndicators.add(draft);
+      tab.txnStatus = "unknown";
+      tab.txnNotice = t("toolbar.sqlserverTxnStatus.unknown");
+    } else if (!guarded && confirmedEnded && restoredTransactionIndicators.delete(draft) && tab.txnStatus === "unknown") {
+      tab.txnStatus = undefined;
+      tab.txnNotice = undefined;
+    }
+  }
+
+  async function refreshOrphanTransactionGuards(matches: (guard: OrphanTransactionGuard) => boolean = () => true): Promise<void> {
+    const candidates = [...orphanTransactionGuards].filter(([, guard]) => !guard.inFlight && matches(guard));
+    if (!candidates.length) return;
+    const connections = [...new Set(candidates.map(([, guard]) => guard.connectionId))];
+    const liveness = new Map(await Promise.all(connections.map(async (connectionId) => [connectionId, await api.connectionIsOpen(connectionId).catch(() => true)] as const)));
+    for (const [key, guard] of candidates) {
+      if (liveness.get(guard.connectionId) !== false || orphanTransactionGuards.get(key) !== guard) continue;
+      if (guard.legacyHandoff && !(await api.clearDetachedHandoffTransaction(toRaw(guard.legacyHandoff)).catch(() => false))) continue;
+      if (orphanTransactionGuards.get(key) !== guard) continue;
+      orphanTransactionGuards.delete(key);
+      const tab = findDetachedRecoveryTab(guard.tabId, true);
+      if (tab && matchesOrphanTransactionTarget(tab, guard)) applyOrphanTransactionGuard(tab, true);
+    }
+  }
+
+  async function refreshUnboundNativeTransactions(): Promise<void> {
+    const pending = [...unboundNativeTransactions];
+    if (!pending.length) return;
+    const ownership = await restoreTabWindowOwnership(pending.map(([id]) => id)).catch(() => null);
+    for (const [id, previous] of pending) {
+      if (unboundNativeTransactions.get(id) !== previous) continue;
+      const owned = ownership?.owned.includes(id);
+      if (owned && !ownership?.guarded.includes(id)) {
+        unboundNativeTransactions.delete(id);
+        continue;
+      }
+      const inFlight = owned ? !!ownership?.inFlight.includes(id) : previous.inFlight;
+      if (inFlight || !previous.possibleConnections?.length) continue;
+      const stillOpen = await Promise.all(previous.possibleConnections.map((connectionId) => api.connectionIsOpen(connectionId).catch(() => true)));
+      if (!stillOpen.some(Boolean) && unboundNativeTransactions.get(id) === previous) unboundNativeTransactions.delete(id);
+    }
+  }
+
+  function restoreOwnershipBlockedDraft(id: string): QueryTab | undefined {
+    const candidate = ownershipBlockedDrafts.get(id);
+    if (!candidate) return undefined;
+    if (candidate.closed) {
+      closedTabsHistory.value.push(candidate.closed);
+      if (closedTabsHistory.value.length > MAX_CLOSED_TABS_HISTORY) closedTabsHistory.value.shift();
+      ownershipBlockedDrafts.delete(id);
+      return closedTabsHistory.value[closedTabsHistory.value.length - 1].tab;
+    }
+    prepareRestoredOpenTab(candidate.tab);
+    tabs.value.push(candidate.tab);
+    ensureTabInWorkspace(id);
+    activeTabId.value = id;
+    ownershipBlockedDrafts.delete(id);
+    return tabs.value.find((tab) => tab.id === id);
+  }
+
+  async function adoptDetachedTab(handoff: DetachedTabHandoff, options: { recovering?: boolean } = {}): Promise<string> {
+    return (await restoreDetachedTabHandoff(handoff, options)).tab.id;
+  }
+
+  async function restoreDetachedTabHandoff(handoff: DetachedTabHandoff, options: { recovering?: boolean; orphan?: boolean }): Promise<{ tab: QueryTab; saved: SavedOpenTab }> {
     if (!handoff || handoff.schemaVersion !== 1 || !handoff.tab || typeof handoff.tab.id !== "string" || handoff.tab.id !== handoff.tabId) throw new Error("Unsupported detached tab state");
-    const restored = restoreOpenTabsPayload({ tabs: [handoff.tab], activeTabId: handoff.tabId });
+    const { editorViewport, editorSelection, ...runtime } = normalizeDetachedTabRuntime(handoff.runtime ?? {});
+    const saved = await restoreOpenTabSql(handoff.tab);
+    const canReconcile = (tab: QueryTab) => (options.orphan ? matchesDetachedDocument(tab, saved) : matchesTransferredDraft(tab, saved));
+    const existingBeforeRestore = findDetachedRecoveryTab(handoff.tabId, !!options.orphan);
+    if (existingBeforeRestore && !canReconcile(existingBeforeRestore)) throw new Error("A different tab or session already uses this SQL draft id");
+    const restored = restoreOpenTabsPayload({ tabs: [{ ...saved, editorViewport: editorViewport ?? saved.editorViewport, editorSelection: editorSelection ?? saved.editorSelection }], activeTabId: handoff.tabId });
     const restoredTab = restored.tabs[0];
     if (!restoredTab) throw new Error("Unable to restore detached tab");
+    if (restoredTab.sqlTruncated) notifyTruncatedRestoredTabs([restoredTab]);
     await reconcileDocumentBookmarks([restoredTab]);
     // serializeOpenTabs() blanks `sql` for a clean saved-SQL-library tab to avoid
     // duplicating on-disk state across app restarts, relying on hydrateSavedSqlTabs()
@@ -3461,37 +3926,115 @@ export const useQueryStore = defineStore("query", () => {
     // A freshly created detached window never runs the main-window bootstrap that
     // populates savedSqlStore's local file index, so useSavedSqlStore().ensureFileContent()
     // can't find the file locally either — go straight to the backend instead.
-    if (restoredTab.savedSqlId && restoredTab.mode === "query" && !restoredTab.sql && restoredTab.originalSql === undefined) {
-      const file = await api.loadSavedSqlFile(restoredTab.savedSqlId).catch(() => undefined);
-      if (file) {
-        const folds = restoreSavedSqlEditorFoldSnapshot(restoredTab.editorFolds, file.sql);
-        restoredTab.title = restoredTab.customTitle ? restoredTab.title : file.name;
-        setTabSql(restoredTab, file.sql);
-        restoredTab.originalSql = file.sql;
-        restoredTab.editorFolds = folds;
+    const savedSqlIdToLoad = restoredTab.mode === "query" && !restoredTab.sql && restoredTab.originalSql === undefined ? restoredTab.savedSqlId : undefined;
+    const savedSqlFile = savedSqlIdToLoad ? await api.loadSavedSqlFile(savedSqlIdToLoad).catch(() => undefined) : undefined;
+    if (savedSqlFile) {
+      const folds = restoreSavedSqlEditorFoldSnapshot(restoredTab.editorFolds, savedSqlFile.sql);
+      restoredTab.title = restoredTab.customTitle ? restoredTab.title : savedSqlFile.name;
+      setTabSql(restoredTab, savedSqlFile.sql);
+      restoredTab.originalSql = savedSqlFile.sql;
+      restoredTab.editorFolds = folds;
+    }
+    let ownsNativeTab = false;
+    let transactionConfirmedEnded = false;
+    const sessionId = runtime.txnSessionId ?? tabClientSessionId(restoredTab);
+    const legacyHandoff = options.orphan && (runtime.txnSessionId || runtime.autoCommitOpenTransaction) ? handoff : undefined;
+    let originalInFlight = false;
+    if (options.recovering) {
+      const { blocked, guarded, inFlight, owned } = await restoreTabWindowOwnership([handoff.tabId], detachedWindowLabel(handoff.tabId));
+      ownsNativeTab = owned.includes(handoff.tabId);
+      const requiresNativeGrant = ownershipBlockedDrafts.get(handoff.tabId)?.requiresNativeGrant === true;
+      if (blocked.length > 0 || (requiresNativeGrant && !ownsNativeTab)) throw new Error(t("backendErrors.transaction.busy"));
+      // The grant identifies the tab. A different workspace target leaves the native transaction unbound.
+      const nativeEvidenceBelongsToHandoff = !existingBeforeRestore || matchesOrphanTransactionTarget(existingBeforeRestore, saved);
+      const nativeGuarded = guarded.includes(handoff.tabId);
+      const nativeInFlight = inFlight.includes(handoff.tabId);
+      if (options.orphan && ownsNativeTab) {
+        if (!nativeGuarded || nativeEvidenceBelongsToHandoff) {
+          unboundNativeTransactions.delete(handoff.tabId);
+        } else {
+          const currentConnection = existingBeforeRestore?.connectionId ?? saved.connectionId;
+          unboundNativeTransactions.set(handoff.tabId, { inFlight: nativeInFlight, possibleConnections: [...new Set([saved.connectionId, currentConnection])] });
+        }
+      }
+      originalInFlight = nativeEvidenceBelongsToHandoff && nativeInFlight;
+      // Losing a renderer can leave the original backend and transaction alive.
+      // A disk snapshot cannot prove whether that renderer's last action settled it.
+      const mayHaveLiveTransaction = (nativeEvidenceBelongsToHandoff && nativeGuarded) || runtime.txnSessionId || runtime.autoCommitOpenTransaction;
+      const confirmedEnded = nativeEvidenceBelongsToHandoff && ownsNativeTab && !nativeGuarded;
+      transactionConfirmedEnded = confirmedEnded || (!!mayHaveLiveTransaction && !(await guardRestoredTransactionIfOpen(restoredTab, originalInFlight)));
+      if (transactionConfirmedEnded && legacyHandoff && !(await api.clearDetachedHandoffTransaction(legacyHandoff).catch(() => false))) {
+        transactionConfirmedEnded = false;
+        restoredTab.txnStatus = "unknown";
+        restoredTab.txnNotice = t("toolbar.sqlserverTxnStatus.unknown");
+      }
+      // The orphan guard retains the legacy session identity until it can be cleared durably.
+      if (transactionConfirmedEnded || (options.orphan && restoredTab.txnStatus === "unknown")) {
+        delete runtime.txnSessionId;
+        delete runtime.txnAutoRolledBack;
+        delete runtime.txnPossiblyDirty;
+        delete runtime.autoCommitOpenTransaction;
       }
     }
-    Object.assign(restoredTab, normalizeDetachedTabRuntime(handoff.runtime));
+    const { sql: restoredSql, editorFolds: restoredEditorFolds } = restoredTab;
+    Object.assign(restoredTab, runtime);
     if (handoff.resultCacheKey) {
       restoredTab.resultCacheKey = handoff.resultCacheKey;
       const restoredResult = restoreCachedResultPayload(restoredTab, await readTabResultSnapshot(handoff.resultCacheKey));
       if (!restoredResult) restoredTab.resultCacheState = "missing";
     }
     initializeResultAutoSave(restoredTab);
-    const existingIndex = tabs.value.findIndex((tab) => tab.id === handoff.tabId);
-    if (existingIndex >= 0) {
-      tabs.value.splice(existingIndex, 1, restoredTab);
+    const recoveryTab = findDetachedRecoveryTab(handoff.tabId, !!options.orphan);
+    if (recoveryTab && !canReconcile(recoveryTab)) throw new Error("A different tab or session already uses this SQL draft id");
+    if (options.orphan && receivingWindowTabIds.has(handoff.tabId)) throw new Error(t("backendErrors.transaction.busy"));
+    if (options.orphan) {
+      const guard: OrphanTransactionGuard = {
+        tabId: handoff.tabId,
+        connectionId: saved.connectionId,
+        database: saved.database,
+        catalog: saved.catalog,
+        schema: saved.schema,
+        sessionId,
+        inFlight: originalInFlight,
+        legacyHandoff,
+      };
+      const key = JSON.stringify([guard.tabId, guard.connectionId, guard.database, guard.catalog ?? "", guard.schema ?? "", guard.sessionId]);
+      if (restoredTab.txnStatus === "unknown") orphanTransactionGuards.set(key, guard);
+      else if (transactionConfirmedEnded) orphanTransactionGuards.delete(key);
+    }
+    const existing = (options.orphan ? restoreOwnershipBlockedDraft(handoff.tabId) : undefined) ?? recoveryTab;
+    if (existing) {
+      if (options.orphan) {
+        applyOrphanTransactionGuard(existing, transactionConfirmedEnded && matchesOrphanTransactionTarget(existing, saved));
+        if (matchesTransferredDraft(existing, saved)) reconcileDetachedEditorPosition(existing, restoredTab, handoff.updatedAt);
+        if (ownsNativeTab && tabs.value.includes(existing)) windowTransferTabs.add(existing);
+        return { tab: existing, saved };
+      }
+      if (savedSqlFile && existing.sql === (existing.originalSql ?? "") && existing.originalSql !== savedSqlFile.sql) {
+        setTabSql(existing, savedSqlFile.sql);
+        existing.originalSql = savedSqlFile.sql;
+      }
+      if (existing.savedSqlId && (!savedSqlIdToLoad || savedSqlFile) && existing.sql === restoredSql) {
+        existing.editorFolds = restoredEditorFolds;
+      }
+      if (restoredTab.txnStatus === "unknown") {
+        existing.txnStatus = restoredTab.txnStatus;
+        existing.txnNotice = restoredTab.txnNotice;
+      }
     } else {
+      if (options.orphan && restoredTab.txnStatus === "unknown") restoredTransactionIndicators.add(restoredTab);
       tabs.value.push(restoredTab);
     }
+    if (ownsNativeTab) windowTransferTabs.add(tabs.value.find((tab) => tab.id === handoff.tabId)!);
     ensureTabInWorkspace(handoff.tabId);
     activeTabId.value = handoff.tabId;
-    return handoff.tabId;
+    return { tab: tabs.value.find((tab) => tab.id === handoff.tabId)!, saved };
   }
 
-  function removeTabAfterDetachedReady(tabId: string): boolean {
+  function removeTabAfterDetachedReady(tabId: string, expected?: SavedOpenTab): boolean {
     const index = tabs.value.findIndex((tab) => tab.id === tabId);
     if (index < 0) return false;
+    if (expected && !matchesTransferredDraft(tabs.value[index], expected)) return false;
     // Group-aware removal: the split workspace renders from group membership,
     // so the tab must leave its pane too. The emptied pane is pruned exactly
     // like a bulk close, and a dangling pane (group entry without a tab) is
@@ -5258,6 +5801,7 @@ export const useQueryStore = defineStore("query", () => {
       return !!tab.structureDraft && tab.structureDraft.dirty !== false;
     }
     if (tab.mode !== "query") return false;
+    if (tab.sqlTruncated) return true;
     if (!tab.externalSqlPath && !tab.sql.trim() && !(tab.savedSqlId && tab.originalSql !== undefined)) return false;
     const original = tab.originalSql;
     if (original === undefined) return !!tab.savedSqlId;
@@ -5278,6 +5822,7 @@ export const useQueryStore = defineStore("query", () => {
   const shouldConfirmUnsavedSqlClose = computed(() => useSettingsStore().editorSettings.confirmUnsavedSqlClose);
   const keepUnsavedTabsDraftsOnAppClose = computed(() => useSettingsStore().editorSettings.appCloseUnsavedTabsMode === "keep-drafts");
   const isConfirmingWindowClose = ref(false);
+  const stagedWorkspaceDraftIds = shallowRef<ReadonlySet<string>>(new Set());
   const requiresAppCloseDraftPersist = computed(
     () => tabs.value.some((tab) => tab.isDefaultQuery || (tab.typeManagementDraft && tab.typeManagementDraft.state !== "complete")) || (shouldConfirmUnsavedSqlClose.value && keepUnsavedTabsDraftsOnAppClose.value && tabs.value.some((tab) => tab.mode === "query" && isTabDirty(tab))),
   );
@@ -5305,7 +5850,7 @@ export const useQueryStore = defineStore("query", () => {
   const closeConfirmDirtyTabIds = computed(() => {
     if (isConfirmingAppClose.value) {
       const shouldConfirm = isConfirmingWindowClose.value ? shouldConfirmTabOnWindowClose : shouldConfirmTabOnAppClose;
-      return tabs.value.filter((tab) => shouldConfirm(tab)).map((tab) => tab.id);
+      return tabs.value.filter((tab) => !stagedWorkspaceDraftIds.value.has(tab.id) && shouldConfirm(tab)).map((tab) => tab.id);
     }
     if (pendingBatchCloseTabIds.value) {
       return pendingBatchCloseTabIds.value
@@ -5592,6 +6137,13 @@ export const useQueryStore = defineStore("query", () => {
       onComplete?.();
       return;
     }
+    const closingTabs = tabs.value.filter((tab) => uniqueIds.includes(tab.id));
+    if (closingTabs.some((tab) => manualTransactionRequiresSettlement(tab))) {
+      void settleManualTransactions(closingTabs).then((allowed) => {
+        if (allowed) beginBatchClose(uniqueIds, finalActiveTabId, onComplete);
+      });
+      return;
+    }
 
     const existingIds = pendingBatchCloseTabIds.value;
     if (existingIds) {
@@ -5709,6 +6261,13 @@ export const useQueryStore = defineStore("query", () => {
       showDirtyTabCloseConfirm(tab, "tab");
       return;
     }
+    if (manualTransactionRequiresSettlement(tab)) {
+      void settleManualTransactions([tab]).then((allowed) => {
+        if (allowed && tabs.value.includes(tab)) closeTab(id, { force, skipHistory, discardDraft });
+        else if (!allowed && pendingBatchCloseTabIds.value?.includes(id)) cancelClosePendingTab();
+      });
+      return;
+    }
     const idx = tabs.value.findIndex((t) => t.id === id);
     if (idx < 0) return;
     queueSqlDocumentBookmarks(tabs.value[idx]);
@@ -5719,7 +6278,7 @@ export const useQueryStore = defineStore("query", () => {
     beginClosingBrowserState(id);
     clearDataGridStructuredFilterStatesForTab(id);
     clearDataGridSearchStatesForTab(id);
-    if (tabs.value[idx].txnSessionId) void rollbackTransaction(id);
+    if (tabs.value[idx].txnSessionId) void rollbackTransaction(id, true);
     if (tabs.value[idx].isExecuting) void cancelTabExecution(id);
     if (tabs.value[idx].isExplaining) void cancelTabExplain(id);
     if (tab.mode !== "pl-debug") {
@@ -5849,6 +6408,46 @@ export const useQueryStore = defineStore("query", () => {
 
   function suspendCloseConfirm() {
     showCloseConfirm.value = false;
+  }
+
+  function stageWorkspaceDraftDiscard(all: boolean): WorkspaceDraftDiscard | undefined {
+    if (!isConfirmingAppClose.value) return;
+    const windowClose = isConfirmingWindowClose.value;
+    const ids = new Set(all ? closeConfirmDirtyTabIds.value : [pendingCloseTabId.value]);
+    const drafts = tabs.value
+      .filter((tab) => ids.has(tab.id))
+      .map((tab) => ({
+        tab,
+        sql: tab.sql,
+        originalSql: tab.originalSql,
+        structureDraft: tab.structureDraft,
+        bookmarks: tab.editorBookmarks,
+        bookmarkDocument: tab.editorBookmarksDocument,
+      }));
+    cancelClosePendingTab();
+    function apply() {
+      if (drafts.some(({ tab, sql, originalSql, structureDraft }) => !tabs.value.includes(tab) || tab.sql !== sql || tab.originalSql !== originalSql || tab.structureDraft !== structureDraft)) {
+        throw new Error(t("editor.unsavedChangesTitle"));
+      }
+      for (const { tab } of drafts) {
+        discardTabChanges(tab.id);
+        if (windowClose) discardScratchTabForWindowClose(tab.id);
+      }
+      return () => {
+        for (const { tab, sql, originalSql, structureDraft, bookmarks, bookmarkDocument } of drafts) {
+          if (!tabs.value.includes(tab)) continue;
+          if (tab.mode === "query") {
+            tab.editorBookmarks = bookmarks;
+            tab.editorBookmarksDocument = bookmarkDocument;
+            setTabSql(tab, sql, "editor");
+            tab.originalSql = originalSql;
+          } else if (tab.mode === "structure") {
+            tab.structureDraft = structureDraft;
+          }
+        }
+      };
+    }
+    return { tabIds: drafts.map(({ tab }) => tab.id), apply };
   }
 
   function resumeCloseConfirm() {
@@ -5993,17 +6592,19 @@ export const useQueryStore = defineStore("query", () => {
     );
   }
 
-  function requestAppCloseConfirmation() {
+  function requestAppCloseConfirmation(excludeTabs: ReadonlySet<string> = new Set()) {
     isConfirmingWindowClose.value = false;
-    const dirtyTab = tabs.value.find((tab) => shouldConfirmTabOnAppClose(tab));
+    stagedWorkspaceDraftIds.value = excludeTabs;
+    const dirtyTab = tabs.value.find((tab) => !excludeTabs.has(tab.id) && shouldConfirmTabOnAppClose(tab));
     if (!dirtyTab) return false;
     isConfirmingAppClose.value = true;
     showDirtyTabCloseConfirm(dirtyTab, "app");
     return true;
   }
 
-  function requestWindowCloseConfirmation() {
-    const dirtyTab = tabs.value.find((tab) => shouldConfirmTabOnWindowClose(tab));
+  function requestWindowCloseConfirmation(excludeTabs: ReadonlySet<string> = new Set()) {
+    stagedWorkspaceDraftIds.value = excludeTabs;
+    const dirtyTab = tabs.value.find((tab) => !excludeTabs.has(tab.id) && shouldConfirmTabOnWindowClose(tab));
     if (!dirtyTab) return false;
     isConfirmingAppClose.value = true;
     isConfirmingWindowClose.value = true;
@@ -6152,6 +6753,7 @@ export const useQueryStore = defineStore("query", () => {
     if (!entry) return null;
 
     const restoredTab = snapshotClosedTab(entry.tab);
+    if (restoredTransactionIndicators.has(toRaw(entry.tab))) restoredTransactionIndicators.add(restoredTab);
     if (restoredTab.mode === "pl-debug") return openPlDebugTab(restoredTab);
     if (restoredTab.isDefaultQuery) {
       const existing = tabs.value.find((tab) => tab.savedSqlId === restoredTab.savedSqlId);
@@ -6225,7 +6827,7 @@ export const useQueryStore = defineStore("query", () => {
       beginClosingBrowserState(tab.id);
       clearDataGridStructuredFilterStatesForTab(tab.id);
       clearDataGridSearchStatesForTab(tab.id);
-      if (tab.txnSessionId) void rollbackTransaction(tab.id);
+      if (tab.txnSessionId) void rollbackTransaction(tab.id, true);
       if (tab.isExecuting) void cancelTabExecution(tab.id);
       if (tab.isExplaining) void cancelTabExplain(tab.id);
       if (tab.mode !== "pl-debug") {
@@ -6622,6 +7224,13 @@ export const useQueryStore = defineStore("query", () => {
       tab.editorBookmarksDocument = sql;
     }
     if (tab.sql !== sql) tab.editorFolds = undefined;
+    if (tab.sqlTruncated && tab.sql !== sql) {
+      tab.sqlTruncated = undefined;
+      tab.sqlTruncatedChars = undefined;
+      tab.sqlRecoveryPath = undefined;
+      tab.sqlRecoveryFingerprint = undefined;
+      tab.sqlRecoverySelection = undefined;
+    }
     tab.sql = sql;
     if (changed) markSqlDocumentBookmarksChanged(tab);
     else queueSqlDocumentBookmarks(tab);
@@ -6686,15 +7295,342 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   const pendingSqlServerTransactionEnds = new Map<string, Promise<void>>();
+  const pendingManualSettlements = new WeakSet<QueryTab>();
+  const tabsTransferringToAnotherWindow = reactive(new WeakMap<QueryTab, () => void>());
+  const windowTransferTabs = new WeakSet<QueryTab>();
+  const windowTransactionReceiptWrites = new WeakMap<QueryTab, Promise<void>>();
+  const explicitSettlement = Symbol("settle original client transaction");
+  const mysqlClientSessionEpochs = new WeakMap<QueryTab, number>();
+  interface MysqlTransactionOperation {
+    executionId: string;
+    dispatched: boolean;
+    timedOut: boolean;
+    receipt?: MysqlSessionState;
+  }
+  const pendingMysqlTransactionOperations = new WeakMap<QueryTab, MysqlTransactionOperation>();
+  const transactionReceiptWaitSecs = 3;
+  let workspaceCloseInProgress = false;
+
+  function invalidateMysqlClientSession(tab: QueryTab) {
+    mysqlClientSessionEpochs.set(tab, (mysqlClientSessionEpochs.get(tab) ?? 0) + 1);
+  }
+
+  function writeTransferredTransactionState(tab: QueryTab, transaction: TabWindowTransactionState): Promise<TabWindowTransactionState> | undefined {
+    if (!windowTransferTabs.has(tab)) return;
+    const previous = windowTransactionReceiptWrites.get(tab) ?? Promise.resolve();
+    const write = previous.then(() => reportTabWindowTransactionState(tab.id, transaction));
+    const tail = write.then(
+      () => {},
+      () => {},
+    );
+    windowTransactionReceiptWrites.set(tab, tail);
+    return write;
+  }
+
+  function reportTransferredTransactionState(tab: QueryTab, state: TabWindowTransactionState) {
+    void writeTransferredTransactionState(tab, state)?.catch((error) => console.warn("[DBX][workspace:transaction-state-error]", error));
+  }
+
+  async function waitForTabWindowTransactionReports(tabIds: readonly string[]): Promise<void> {
+    await Promise.all(tabs.value.filter((tab) => tabIds.includes(tab.id)).map((tab) => windowTransactionReceiptWrites.get(tab)));
+  }
+
+  function transactionInteractionBlocked(tab: QueryTab, ownReservation?: () => void, checkOrphanGuard = true): boolean {
+    const reservation = tabsTransferringToAnotherWindow.get(tab);
+    const mysqlOperation = pendingMysqlTransactionOperations.get(tab);
+    const detachedMysqlOperation = !!mysqlOperation && (mysqlOperation.timedOut || mysqlOperation.executionId !== tab.executionId);
+    return (!!reservation && reservation !== ownReservation) || isReceivingWindowTab(tab) || pendingManualSettlements.has(tab) || detachedMysqlOperation || tab.txnStatus === "ending" || tab.txnStatus === "unknown" || (checkOrphanGuard && hasRecoveryTransactionForTab(tab.id));
+  }
+
+  function isReceivingWindowTab(tab: QueryTab): boolean {
+    return receivingWindowTabIds.has(tab.id) && tabs.value.includes(tab);
+  }
+
+  function isTabWindowTransferPending(id: string): boolean {
+    const tab = tabs.value.find((candidate) => candidate.id === id);
+    return !!tab && (isReceivingWindowTab(tab) || tabsTransferringToAnotherWindow.has(tab));
+  }
+
+  function tabTransactionHandoffBlocked(tab: QueryTab, reservation?: () => void): boolean {
+    const executingInTransaction = !!(tab.txnSessionId || tab.autoCommitOpenTransaction) && !!(tab.isExecuting || tab.isCancelling || tab.isExplaining);
+    return transactionInteractionBlocked(tab, reservation) || manualTransactionStarting(tab) || explicitTransactionMayBeStarting(tab) || pendingManualTransactionCommits.has(tab) || pendingSqlServerTransactionEnds.has(tab.id) || executingInTransaction;
+  }
+
+  function reserveTabWindowTransfer(affectedTabs: readonly QueryTab[]): (() => void) | undefined {
+    const sourceTabs = [...affectedTabs];
+    if (workspaceCloseInProgress || !sourceTabs.length || sourceTabs.some((tab) => !tabs.value.includes(tab) || !canTransferTabDraft(tab) || tab.isExecuting || tab.isCancelling || tab.isExplaining || tabTransactionHandoffBlocked(tab))) return;
+    const release = () => {
+      for (const tab of sourceTabs) {
+        if (tabsTransferringToAnotherWindow.get(tab) !== release) continue;
+        tabsTransferringToAnotherWindow.delete(tab);
+        if (isDetachedWindow() && tabs.value.includes(tab)) void flushDetachedTabPersistence(tab.id).catch(() => undefined);
+      }
+    };
+    for (const tab of sourceTabs) {
+      tabsTransferringToAnotherWindow.set(tab, release);
+      windowTransferTabs.add(tab);
+    }
+    return release;
+  }
+
+  function manualTransactionRequiresSettlement(tab: QueryTab, checkOrphanGuard = true): boolean {
+    if (explicitTransactionMayBeStarting(tab)) return true;
+    if (transactionInteractionBlocked(tab, undefined, checkOrphanGuard) || tab.txnStatus === "ending") return true;
+    if (!tab.txnSessionId) return tab.autoCommitOpenTransaction === true;
+    if (pendingManualTransactionCommits.get(tab)?.sessionId === tab.txnSessionId) return true;
+    const databaseType = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
+    return tab.isExecuting || !usesProvenReadOnlyStickyTransactionState(databaseType) || tab.txnPossiblyDirty === true;
+  }
+
+  function settlementDidNotStart(error: unknown): boolean {
+    return normalizeBackendError(error)?.operationOutcome === "not_started" && !isManualTransactionSessionExpired(error);
+  }
+
+  async function settleCapturedManualTransaction(tab: QueryTab, sessionId: string, action: "commit" | "rollback", ownsSession: () => boolean, propagateError = false): Promise<boolean> {
+    const previousStatus = tab.txnStatus;
+    tab.txnStatus = "ending";
+    function handleFailure(error: unknown, dispatched: boolean): boolean {
+      if (!ownsSession()) return false;
+      const backend = normalizeBackendError(error);
+      const outcome = backend?.transactionOutcome;
+      if (outcome === "committed" || outcome === "rolled_back") {
+        if (outcome === "committed") flushTransactionIndexRefresh(tab);
+        clearManualTransactionSession(tab, true);
+        const confirmation = t(outcome === "committed" ? "toolbar.txnCommitConfirmed" : "toolbar.txnRollbackConfirmed");
+        tab.txnNotice = `${translateBackendError(i18n.global.t, error)} ${confirmation}`;
+        useToast().toast(tab.txnNotice, 5000);
+        return outcome === (action === "commit" ? "committed" : "rolled_back");
+      }
+      const notStarted = !dispatched || settlementDidNotStart(error);
+      const message = notStarted ? translateBackendError(i18n.global.t, error) : t("toolbar.sqlserverTxnStatus.unknown");
+      if (backend?.diagnostics?.sessionEnded === true) clearManualTransactionSession(tab, true);
+      else tab.txnStatus = notStarted ? previousStatus : "unknown";
+      tab.txnNotice = message;
+      useToast().toast(message, 5000);
+      return false;
+    }
+    const settle = async () => {
+      let dispatched = false;
+      try {
+        const receipt = action === "commit" ? api.commitManualTransaction(sessionId) : api.rollbackManualTransaction(sessionId);
+        dispatched = true;
+        await receipt;
+      } catch (error) {
+        const confirmed = handleFailure(error, dispatched);
+        if (propagateError && !confirmed) throw error;
+        return confirmed;
+      }
+      if (!ownsSession()) return false;
+      if (action === "commit") flushTransactionIndexRefresh(tab);
+      clearManualTransactionSession(tab, true);
+      tab.txnNotice = undefined;
+      return true;
+    };
+    return waitForTransactionReceipt(tab, settle(), ownsSession);
+  }
+
+  async function waitForTransactionReceipt(tab: QueryTab, request: Promise<boolean>, ownsSession: () => boolean): Promise<boolean> {
+    const unknown = t("toolbar.sqlserverTxnStatus.unknown");
+    let timedOut = false;
+    try {
+      // Limit the local wait. The original request owns its eventual receipt.
+      return await withFrontendQueryTimeout(request, transactionReceiptWaitSecs, unknown, () => {
+        timedOut = true;
+      });
+    } catch (error) {
+      if (!timedOut) throw error;
+      if (ownsSession()) {
+        tab.txnStatus = "unknown";
+        tab.txnNotice = unknown;
+        useToast().toast(unknown, 5000);
+      }
+      return false;
+    }
+  }
+
+  async function settleManualTransactions(affectedTabs: readonly QueryTab[], isScopeCurrent: () => boolean = () => true): Promise<boolean> {
+    for (const tab of affectedTabs) {
+      if (!manualTransactionRequiresSettlement(tab)) continue;
+      if (!isScopeCurrent() || !tabs.value.includes(tab)) return false;
+      const sessionId = tab.txnSessionId;
+      if (tab.txnStatus === "unknown" || hasRecoveryTransactionForTab(tab.id)) {
+        useToast().toast(t("toolbar.sqlserverTxnStatus.unknown"), 5000);
+        return false;
+      }
+      const explicit = !sessionId && tab.autoCommit !== false && tab.autoCommitOpenTransaction === true;
+      const isBusy = () =>
+        tab.isExecuting ||
+        tab.isCancelling ||
+        tab.isExplaining ||
+        tab.txnStatus === "ending" ||
+        pendingMysqlTransactionOperations.has(tab) ||
+        pendingManualTransactionStarts.has(tab.id) ||
+        (!!sessionId && pendingManualTransactionCommits.get(tab)?.sessionId === sessionId) ||
+        pendingSqlServerTransactionEnds.has(tab.id);
+      if ((!sessionId && !explicit) || tabsTransferringToAnotherWindow.has(tab) || isReceivingWindowTab(tab) || pendingManualSettlements.has(tab) || isBusy()) {
+        useToast().toast(t("backendErrors.transaction.busy"), 5000);
+        return false;
+      }
+      const epoch = manualTransactionTargetEpoch(tab);
+      const target = JSON.stringify([tab.connectionId, tab.database, tab.schema, tab.catalog]);
+      const ownsSession = () => tabs.value.includes(tab) && tab.txnSessionId === sessionId && manualTransactionTargetEpoch(tab) === epoch && JSON.stringify([tab.connectionId, tab.database, tab.schema, tab.catalog]) === target;
+      pendingManualSettlements.add(tab);
+      try {
+        const choice = await useTransactionChoiceStore().requestChoice({ transactionId: sessionId ?? tabClientSessionId(tab), targetName: tab.title || tab.database });
+        if (choice === "cancel" || !isScopeCurrent() || !ownsSession() || isBusy()) return false;
+        if (sessionId) {
+          if (!(await settleCapturedManualTransaction(tab, sessionId, choice, ownsSession))) return false;
+        } else {
+          if (!tab.autoCommitOpenTransaction || tab.autoCommit === false) return false;
+          const sql = choice === "commit" ? "COMMIT" : "ROLLBACK";
+          const receipt = executeTabSql(tab.id, sql, { [explicitSettlement]: true }).then((completed) => {
+            if (!ownsSession() || completed === false || tab.result?.execution_error || tab.autoCommitOpenTransaction) return false;
+            tab.txnStatus = undefined;
+            tab.txnNotice = undefined;
+            return true;
+          });
+          if (!(await waitForTransactionReceipt(tab, receipt, ownsSession))) return false;
+        }
+      } finally {
+        pendingManualSettlements.delete(tab);
+      }
+    }
+    return isScopeCurrent() && affectedTabs.every((tab) => !manualTransactionRequiresSettlement(tab));
+  }
+
+  function settleConnectionTransactions(connectionId: string, isScopeCurrent: () => boolean, database?: string): boolean | Promise<boolean> {
+    const matchesOrphan = (guard: OrphanTransactionGuard) => orphanTransactionMatchesConnection(guard, connectionId, database);
+    const hasRecoveryGuard = () => hasUnboundTransactionForConnection(connectionId) || [...orphanTransactionGuards.values()].some(matchesOrphan);
+    if (hasRecoveryGuard()) {
+      return Promise.all([refreshOrphanTransactionGuards(matchesOrphan), refreshUnboundNativeTransactions()]).then(() => {
+        if (!isScopeCurrent()) return false;
+        if (!hasRecoveryGuard()) return settleConnectionTransactions(connectionId, isScopeCurrent, database);
+        useToast().toast(t("toolbar.sqlserverTxnStatus.unknown"), 5000);
+        return false;
+      });
+    }
+    const affectedTabs = tabs.value.filter((tab) => tab.connectionId === connectionId && (database === undefined || tab.database === database));
+    if (affectedTabs.some(manualTransactionStarting)) {
+      useToast().toast(t("backendErrors.transaction.busy"), 5000);
+      return false;
+    }
+    if (!affectedTabs.some((tab) => tab.txnSessionId || manualTransactionRequiresSettlement(tab, false))) return true;
+    return (async () => {
+      if (!(await settleManualTransactions(affectedTabs, isScopeCurrent))) return false;
+      // The backend protects every remaining transaction, including another window's
+      // read-only session. Release this window's proven read-only sessions here.
+      for (const tab of affectedTabs) {
+        if (!isScopeCurrent() || !(await releaseReadOnlyTransaction(tab))) return false;
+      }
+      return isScopeCurrent();
+    })();
+  }
+
+  async function releaseReadOnlyTransaction(tab: QueryTab): Promise<boolean> {
+    const sessionId = tab.txnSessionId;
+    if (!sessionId) return true;
+    const epoch = manualTransactionTargetEpoch(tab);
+    const ownsSession = () => tabs.value.includes(tab) && tab.txnSessionId === sessionId && manualTransactionTargetEpoch(tab) === epoch;
+    if (!ownsSession() || manualTransactionRequiresSettlement(tab)) return false;
+    pendingManualSettlements.add(tab);
+    try {
+      return await settleCapturedManualTransaction(tab, sessionId, "rollback", ownsSession);
+    } finally {
+      pendingManualSettlements.delete(tab);
+    }
+  }
+
+  function manualTransactionStarting(tab: QueryTab) {
+    return tab.autoCommit === false && !tab.txnSessionId && (tab.isExecuting || pendingManualTransactionStarts.has(tab.id));
+  }
+
+  function explicitTransactionMayBeStarting(tab: QueryTab): boolean {
+    if (pendingMysqlTransactionOperations.has(tab)) return true;
+    if (!tab.isExecuting || tab.autoCommit === false || tab.autoCommitOpenTransaction || !useSettingsStore().editorSettings.keepExplicitTransactionInAutoCommit) return false;
+    return useConnectionStore().getConfig(tab.connectionId)?.db_type === "mysql";
+  }
+
+  function hasUnsettledConnectionTransactions(connectionId: string, database?: string, { includeUnbound = false } = {}) {
+    const matchesConnection = (tab: QueryTab) => tab.connectionId === connectionId && (database === undefined || tab.database === database);
+    return (
+      [...orphanTransactionGuards.values()].some((guard) => orphanTransactionMatchesConnection(guard, connectionId, database)) ||
+      (includeUnbound && hasUnboundTransactionForConnection(connectionId)) ||
+      tabs.value.some((tab) => matchesConnection(tab) && (manualTransactionStarting(tab) || manualTransactionRequiresSettlement(tab, false))) ||
+      closedTabsHistory.value.some(({ tab }) => matchesConnection(tab) && tab.txnStatus === "unknown")
+    );
+  }
 
   function isSqlServerTransactionTab(tab: QueryTab): boolean {
     return tab.txnSessionId?.startsWith("sqlserver-txn-") === true || useConnectionStore().getConfig(tab.connectionId)?.db_type === "sqlserver";
   }
 
-  function reportSqlServerTransactionError(tab: QueryTab, error: unknown) {
+  async function settleWorkspaceTransactions(isScopeCurrent: () => boolean = () => true): Promise<boolean> {
+    if (orphanTransactionGuards.size || unboundNativeTransactions.size) {
+      await Promise.all([refreshOrphanTransactionGuards(), refreshUnboundNativeTransactions()]);
+    }
+    if (tabs.value.some(manualTransactionStarting)) {
+      useToast().toast(t("backendErrors.transaction.busy"), 5000);
+      return false;
+    }
+    return (await settleManualTransactions([...tabs.value], isScopeCurrent)) && isScopeCurrent() && !hasPendingWorkspaceTransaction();
+  }
+
+  function hasPendingWorkspaceTransaction(): boolean {
+    return orphanTransactionGuards.size > 0 || unboundNativeTransactions.size > 0 || tabs.value.some((tab) => manualTransactionStarting(tab) || manualTransactionRequiresSettlement(tab)) || closedTabsHistory.value.some(({ tab }) => tab.txnStatus === "unknown");
+  }
+
+  function canReleaseWorkspaceSessions(): boolean {
+    if (!tabs.value.some((tab) => (tab.pendingDataChangeCount ?? 0) > 0 || tab.hasPendingDataEditorDraft)) return true;
+    useToast().toast(t("editor.unsavedChangesTitle"), 5000);
+    return false;
+  }
+
+  async function finishWorkspaceClose(close: () => Promise<void>, { releaseSessions = false } = {}): Promise<boolean> {
+    if (orphanTransactionGuards.size || unboundNativeTransactions.size) {
+      await Promise.all([refreshOrphanTransactionGuards(), refreshUnboundNativeTransactions()]);
+    }
+    if (workspaceCloseInProgress || hasPendingWorkspaceTransaction()) {
+      useToast().toast(t("backendErrors.transaction.busy"), 5000);
+      return false;
+    }
+    if (releaseSessions && !canReleaseWorkspaceSessions()) return false;
+    workspaceCloseInProgress = true;
+    try {
+      if (isDetachedWindow()) await detachedDraftWrites.catch(() => undefined);
+      if (releaseSessions) {
+        const ownedTabs = tabs.value.filter((tab) => tab.mode !== "pl-debug");
+        const releases = await Promise.allSettled(
+          ownedTabs.map(async (tab) => {
+            if (tab.isExecuting) await cancelTabExecution(tab.id);
+            if (tab.isExplaining) await cancelTabExplain(tab.id);
+            if (!(await releaseReadOnlyTransaction(tab))) return false;
+            await closeResultSession(tab, undefined, true, true);
+            await closeClientConnectionSession(tab, true, true);
+            return true;
+          }),
+        );
+        for (const release of releases) {
+          if (release.status === "rejected") throw release.reason;
+          if (!release.value) return false;
+        }
+      }
+      await close();
+      return true;
+    } finally {
+      workspaceCloseInProgress = false;
+    }
+  }
+
+  function reportSqlServerTransactionError(tab: QueryTab, error: unknown, settlement?: "commit" | "rollback") {
     const backend = normalizeBackendError(error);
+    if (settlement && (!backend || (backend.operationOutcome === "unknown" && backend.transactionOutcome !== "committed" && backend.transactionOutcome !== "rolled_back"))) {
+      tab.txnStatus = "unknown";
+      const key = settlement === "commit" ? "backendErrors.transaction.commitUnknown" : "backendErrors.transaction.rollbackFailed";
+      tab.txnNotice = backend ? translateBackendError(i18n.global.t, error) : i18n.global.t(key) + " " + formatError(error);
+      return;
+    }
     const recoverable = backend?.code === "DBX-TXN-1003" || backend?.code === "DBX-TXN-1008";
-    if (!recoverable) clearManualTransactionSession(tab);
+    if (!recoverable) clearManualTransactionSession(tab, backend?.diagnostics?.sessionEnded === true || backend?.transactionOutcome === "committed" || backend?.transactionOutcome === "rolled_back");
     tab.txnStatus = recoverable ? (tab.txnSessionId ? "active" : undefined) : backend?.code === "DBX-TXN-1007" ? "unknown" : "lost";
     tab.txnNotice = translateBackendError(i18n.global.t, error);
     if (backend?.transactionOutcome === "rolled_back") tab.txnNotice += " " + i18n.global.t("toolbar.txnRollbackConfirmed");
@@ -6706,20 +7642,24 @@ export const useQueryStore = defineStore("query", () => {
     if (!tab || tab.mode !== "query" || tab.autoCommit !== false || !tab.connectionId) {
       throw new Error("Manual transaction mode is no longer active for this query tab");
     }
-    const sqlserver = isSqlServerTransactionTab(tab);
-    if (sqlserver && pendingSqlServerTransactionEnds.has(id)) {
-      await pendingSqlServerTransactionEnds.get(id);
-      return ensureManualTransactionSession(id, database, schema, catalog);
-    }
-    if (tab.txnSessionId) return tab.txnSessionId;
+    if (workspaceCloseInProgress || transactionInteractionBlocked(tab)) throw new Error(tab.txnNotice ?? t("backendErrors.transaction.busy"));
     const epoch = manualTransactionTargetEpoch(tab);
-    const pending = pendingManualTransactionStarts.get(id);
-    if (pending?.epoch === epoch) return pending.promise;
-
     const connectionId = tab.connectionId;
     const originalDatabase = tab.database;
     const originalCatalog = tab.catalog;
     const originalSchema = tab.schema;
+    const ownsStartTarget = () =>
+      tabs.value.find((item) => item.id === id) === tab && tab.autoCommit === false && manualTransactionTargetEpoch(tab) === epoch && tab.connectionId === connectionId && tab.database === originalDatabase && tab.catalog === originalCatalog && tab.schema === originalSchema;
+    const sqlserver = isSqlServerTransactionTab(tab);
+    if (sqlserver && pendingSqlServerTransactionEnds.has(id)) {
+      await pendingSqlServerTransactionEnds.get(id);
+      if (!ownsStartTarget()) throw new Error("Query tab changed while the manual transaction was starting");
+      return ensureManualTransactionSession(id, database, schema, catalog);
+    }
+    const pending = pendingManualTransactionStarts.get(id);
+    if (pending?.epoch === epoch) return pending.promise;
+    if (tab.txnSessionId) return tab.txnSessionId;
+
     if (sqlserver) {
       tab.txnStatus = "opening";
       if (!tab.txnIndependentConnectionExplained) {
@@ -6727,19 +7667,48 @@ export const useQueryStore = defineStore("query", () => {
         tab.txnIndependentConnectionExplained = true;
       }
     }
-    const start = api
-      .beginManualTransaction(connectionId, database, schema, catalog)
-      .then(async (sessionId) => {
-        if (tabs.value.find((item) => item.id === id) !== tab || tab.autoCommit !== false || manualTransactionTargetEpoch(tab) !== epoch || tab.connectionId !== connectionId || tab.database !== originalDatabase || tab.catalog !== originalCatalog || tab.schema !== originalSchema) {
-          await api.rollbackManualTransaction(sessionId);
-          throw new Error("Query tab changed while the manual transaction was starting");
+    let previousTransaction: TabWindowTransactionState | undefined;
+    let inFlightReceipt: Promise<void> | undefined;
+    let beginMayHaveOpened = false;
+    const start = (async () => {
+      const guard = writeTransferredTransactionState(tab, "inFlight");
+      if (guard) {
+        inFlightReceipt = windowTransactionReceiptWrites.get(tab);
+        previousTransaction = await guard;
+      }
+      if (!ownsStartTarget()) throw new Error("Query tab changed while the manual transaction was starting");
+      beginMayHaveOpened = true;
+      const sessionId = await api.beginManualTransaction(connectionId, database, schema, catalog);
+      if (!ownsStartTarget()) {
+        await api.rollbackManualTransaction(sessionId);
+        beginMayHaveOpened = false;
+        throw new Error("Query tab changed while the manual transaction was starting");
+      }
+      tab.txnSessionId = sessionId;
+      reportTransferredTransactionState(tab, "open");
+      await windowTransactionReceiptWrites.get(tab);
+      if (!ownsStartTarget() || tab.txnSessionId !== sessionId) throw new Error("Query tab changed while the manual transaction was starting");
+      if (sqlserver) tab.txnStatus = "active";
+      else if (tab.txnStatus === "lost") {
+        tab.txnStatus = undefined;
+        tab.txnNotice = undefined;
+      }
+      return sessionId;
+    })()
+      .catch(async (error) => {
+        if (tabs.value.includes(tab) && pendingManualTransactionStarts.get(id)?.promise === start) {
+          const notStarted = !beginMayHaveOpened || settlementDidNotStart(error) || isUnsupportedManualTransactionMethod(error);
+          if (notStarted) {
+            if (previousTransaction !== undefined && windowTransactionReceiptWrites.get(tab) === inFlightReceipt) {
+              reportTransferredTransactionState(tab, previousTransaction);
+              await windowTransactionReceiptWrites.get(tab);
+            }
+            if (sqlserver && ownsStartTarget()) reportSqlServerTransactionError(tab, error);
+          } else if (ownsStartTarget()) {
+            tab.txnStatus = "unknown";
+            tab.txnNotice = t("toolbar.sqlserverTxnStatus.unknown");
+          }
         }
-        tab.txnSessionId = sessionId;
-        if (sqlserver) tab.txnStatus = "active";
-        return sessionId;
-      })
-      .catch((error) => {
-        if (sqlserver && tabs.value.find((item) => item.id === id) === tab && manualTransactionTargetEpoch(tab) === epoch) reportSqlServerTransactionError(tab, error);
         throw error;
       })
       .finally(() => {
@@ -6747,6 +7716,19 @@ export const useQueryStore = defineStore("query", () => {
       });
     pendingManualTransactionStarts.set(id, { epoch, promise: start });
     return start;
+  }
+
+  async function ensureActiveResultManualTransactionSession(id: string): Promise<string> {
+    const tab = tabs.value.find((item) => item.id === id);
+    if (!tab) throw new Error(t("backendErrors.transaction.contextChanged"));
+    const frozenTarget = activeResultExecutionTarget(id);
+    if (!frozenTarget) return ensureManualTransactionSession(id, tab.database, tab.schema);
+
+    const target = queryResultExecutionLocation(tab);
+    const connection = useConnectionStore().getConfig(tab.connectionId);
+    const schema = connectionQueryExecutionSchema(connection, target.database, target.schema, false);
+    if (!matchesManualTransactionTarget(tab, { ...target, schema }, connection)) throw new Error(t("backendErrors.transaction.contextChanged"));
+    return ensureManualTransactionSession(id, target.database, schema, target.catalog);
   }
 
   function setMongoQueryLanguage(id: string, language: MongoQueryLanguage) {
@@ -6758,6 +7740,12 @@ export const useQueryStore = defineStore("query", () => {
   function setAutoCommit(id: string, autoCommit: boolean) {
     const tab = tabs.value.find((t) => t.id === id);
     if (tab) {
+      if (tab.autoCommit !== autoCommit && manualTransactionRequiresSettlement(tab)) {
+        void settleManualTransactions([tab]).then((allowed) => {
+          if (allowed && tabs.value.includes(tab) && tab.autoCommit !== autoCommit) setAutoCommit(id, autoCommit);
+        });
+        return;
+      }
       if (tab.autoCommit !== autoCommit) invalidateManualTransactionTarget(tab);
       const wasManual = tab.autoCommit === false;
       if (autoCommit && wasManual && isSqlServerTransactionTab(tab) && tab.txnSessionId) {
@@ -6769,7 +7757,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.autoCommit = autoCommit;
       if (autoCommit && wasManual) {
         if (tab.txnSessionId) {
-          void rollbackTransaction(id).catch((error) => {
+          void rollbackTransaction(id, true).catch((error) => {
             if (isSqlServerTransactionTab(tab)) reportSqlServerTransactionError(tab, error);
           });
         } else {
@@ -6786,10 +7774,7 @@ export const useQueryStore = defineStore("query", () => {
     if (usesProvenReadOnlyStickyTransactionState(dbType)) tab.txnPossiblyDirty = true;
   }
 
-  /** Reset only the sticky proven-read-only dirty bit. Used when a session
-   *  continues but the old dirty state must be discarded (e.g. idle-expiry
-   *  recovery where the replacement session starts fresh). Full session cleanup
-   *  goes through `clearManualTransactionSession`. */
+  /** Reset only the sticky proven-read-only dirty bit while the session stays active. */
   function clearTxnPossiblyDirty(tab: { txnPossiblyDirty?: boolean }) {
     if (tab.txnPossiblyDirty !== undefined) tab.txnPossiblyDirty = false;
   }
@@ -6812,16 +7797,25 @@ export const useQueryStore = defineStore("query", () => {
    *  transaction. The flag is dropped whenever the tab stops pointing at the
    *  connection that reported it (target switch, tab close), so a stale badge
    *  can never outlive the session it describes. */
-  function clearAutoCommitOpenTransaction(tab: { autoCommitOpenTransaction?: boolean; autoCommitSessionTxnRolledBack?: boolean; autoCommitSessionTxnRolledBackNotified?: boolean }) {
+  function clearAutoCommitOpenTransaction(tab: QueryTab, sessionLost = false) {
+    if (sessionLost) reportTransferredTransactionState(tab, tab.txnSessionId ? "open" : "idle");
     if (tab.autoCommitOpenTransaction !== undefined) tab.autoCommitOpenTransaction = false;
     tab.autoCommitSessionTxnRolledBack = undefined;
     tab.autoCommitSessionTxnRolledBackNotified = undefined;
   }
 
+  function recordAutoCommitTransactionReport(tab: QueryTab, results: QueryResult[], ownsMysqlClient: boolean) {
+    applyAutoCommitTransactionReport(tab, results);
+    if (ownsMysqlClient && mysqlOpenTransactionReceipt(results) !== undefined) {
+      reportTransferredTransactionState(tab, tab.txnSessionId || tab.autoCommitOpenTransaction ? "open" : "idle");
+    }
+  }
+
   /** Centralized manual-session cleanup. Clears every field tied to a manual
    *  transaction session exactly when that session is conclusively ended or
    *  discarded. Callers must not assign these fields individually. */
-  function clearManualTransactionSession(tab: QueryTab) {
+  function clearManualTransactionSession(tab: QueryTab, confirmedEnded = false) {
+    if (confirmedEnded && tab.txnSessionId) reportTransferredTransactionState(tab, tab.autoCommitOpenTransaction ? "open" : "idle");
     tab.txnSessionId = undefined;
     tab.txnStatus = undefined;
     tab.txnAutoRolledBack = false;
@@ -6835,6 +7829,7 @@ export const useQueryStore = defineStore("query", () => {
    *  reports no lost work, so it gets no auto-rollback notice (#9831). */
   function markManualTransactionIdleExpired(tab: QueryTab) {
     const rollbackNoticeRequired = manualTransactionRollbackNoticeRequired(tab, effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)));
+    if (tab.txnSessionId) reportTransferredTransactionState(tab, tab.autoCommitOpenTransaction ? "open" : "idle");
     clearTxnPossiblyDirty(tab);
     tab.txnSessionId = undefined;
     tab.txnAutoRolledBack = rollbackNoticeRequired;
@@ -6855,7 +7850,8 @@ export const useQueryStore = defineStore("query", () => {
 
   function rollbackTabTransaction(tab: QueryTab, options?: { resetAutoCommit?: boolean; resetAutoCommitDbType?: string }) {
     invalidateManualTransactionTarget(tab);
-    if (tab.txnSessionId) void rollbackTransaction(tab.id);
+    invalidateMysqlClientSession(tab);
+    if (tab.txnSessionId) void rollbackTransaction(tab.id, true);
     if (options?.resetAutoCommit) {
       // Callers switching a tab to another connection pass the target db type
       // explicitly: the tab still carries the previous connectionId at reset
@@ -6874,6 +7870,9 @@ export const useQueryStore = defineStore("query", () => {
   async function commitTransaction(id: string) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
+    const pending = pendingManualTransactionCommits.get(tab);
+    if (pending && pending.sessionId === tab.txnSessionId) return pending.promise;
+    if (transactionInteractionBlocked(tab) || tab.isExecuting || tab.isCancelling || tab.isExplaining) return;
     if (!tab.txnSessionId) {
       // Auto-commit tab (`Tx:A`) that keeps explicit user transactions: the
       // transaction lives on the tab's own connection, so COMMIT is an ordinary
@@ -6891,17 +7890,13 @@ export const useQueryStore = defineStore("query", () => {
           await api.commitManualTransaction(sessionId);
           if (tab.txnSessionId === sessionId) {
             flushTransactionIndexRefresh(tab);
-            clearManualTransactionSession(tab);
+            clearManualTransactionSession(tab, true);
             if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
           }
         } catch (error) {
           if (tab.txnSessionId === sessionId) {
             if (manualTransactionTargetEpoch(tab) === epoch) {
-              reportSqlServerTransactionError(tab, error);
-              if (!normalizeBackendError(error)) {
-                tab.txnStatus = "unknown";
-                tab.txnNotice = i18n.global.t("backendErrors.transaction.commitUnknown") + " " + formatError(error);
-              }
+              reportSqlServerTransactionError(tab, error, "commit");
             } else clearManualTransactionSession(tab);
           }
         } finally {
@@ -6912,8 +7907,6 @@ export const useQueryStore = defineStore("query", () => {
       return ending;
     }
     const sessionId = tab.txnSessionId;
-    const pending = pendingManualTransactionCommits.get(tab);
-    if (pending?.sessionId === sessionId) return pending.promise;
     let resolveCommit!: () => void;
     let rejectCommit!: (error: unknown) => void;
     const committing = new Promise<void>((resolve, reject) => {
@@ -6923,21 +7916,48 @@ export const useQueryStore = defineStore("query", () => {
     const entry = { sessionId, promise: committing };
     pendingManualTransactionCommits.set(tab, entry);
     void (async () => {
+      const databaseType = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
+      const oracleSettlement = databaseType === "oracle" || databaseType === "oceanbase-oracle";
+      let dispatched = false;
       try {
-        await api.commitManualTransaction(sessionId);
-        if (tab.txnSessionId === sessionId) flushTransactionIndexRefresh(tab);
+        if (oracleSettlement) {
+          const isTargetCurrent = createExecutionTargetGuard(tab.id);
+          const ownsSession = () => tab.txnSessionId === sessionId && isTargetCurrent();
+          await settleCapturedManualTransaction(tab, sessionId, "commit", ownsSession, true);
+          return;
+        }
+        const request = api.commitManualTransaction(sessionId);
+        dispatched = true;
+        await request;
+        if (tab.txnSessionId === sessionId) {
+          flushTransactionIndexRefresh(tab);
+          clearManualTransactionSession(tab, true);
+        }
+      } catch (error) {
+        if (!oracleSettlement && tab.txnSessionId === sessionId) {
+          const outcome = normalizeBackendError(error)?.transactionOutcome;
+          if (!dispatched || outcome === "rolled_back" || outcome === "committed") {
+            if (outcome === "committed") flushTransactionIndexRefresh(tab);
+            clearManualTransactionSession(tab, outcome === "committed" || outcome === "rolled_back");
+            if (dispatched) tab.txnNotice = t(outcome === "committed" ? "toolbar.txnCommitConfirmed" : "toolbar.txnRollbackConfirmed");
+          } else if (settlementDidNotStart(error)) {
+            tab.txnNotice = translateBackendError(i18n.global.t, error);
+          } else {
+            tab.txnStatus = "unknown";
+            tab.txnNotice = t("toolbar.sqlserverTxnStatus.unknown");
+          }
+        }
+        throw error;
       } finally {
-        // A mode or target switch may have started a replacement transaction.
-        if (tab.txnSessionId === sessionId) clearManualTransactionSession(tab);
         if (pendingManualTransactionCommits.get(tab) === entry) pendingManualTransactionCommits.delete(tab);
       }
     })().then(resolveCommit, rejectCommit);
     return committing;
   }
 
-  async function rollbackTransaction(id: string) {
+  async function rollbackTransaction(id: string, detach = false) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return;
+    if (!tab || transactionInteractionBlocked(tab)) return;
     if (!tab.txnSessionId) {
       if (tab.autoCommitOpenTransaction) await executeCurrentSql("ROLLBACK", { tabId: tab.id });
       return;
@@ -6949,6 +7969,7 @@ export const useQueryStore = defineStore("query", () => {
       const epoch = manualTransactionTargetEpoch(tab);
       tab.txnStatus = "ending";
       const ending = (async () => {
+        let rollbackRequested = false;
         try {
           if (tab.isExecuting && tab.executionId) {
             const cancellation = await api.cancelQueryAndWait(tab.executionId);
@@ -6959,14 +7980,15 @@ export const useQueryStore = defineStore("query", () => {
             }
           }
           if (tab.txnSessionId !== sessionId) return;
+          rollbackRequested = true;
           await api.rollbackManualTransaction(sessionId);
           if (tab.txnSessionId === sessionId) {
-            clearManualTransactionSession(tab);
+            clearManualTransactionSession(tab, true);
             if (manualTransactionTargetEpoch(tab) === epoch) tab.txnNotice = undefined;
           }
         } catch (error) {
           if (tab.txnSessionId === sessionId) {
-            if (manualTransactionTargetEpoch(tab) === epoch) reportSqlServerTransactionError(tab, error);
+            if (manualTransactionTargetEpoch(tab) === epoch) reportSqlServerTransactionError(tab, error, rollbackRequested ? "rollback" : undefined);
             else {
               clearManualTransactionSession(tab);
               tab.txnNotice = translateBackendError(i18n.global.t, error);
@@ -6980,10 +8002,26 @@ export const useQueryStore = defineStore("query", () => {
       return ending;
     }
     const sessionId = tab.txnSessionId;
-    // Remove the old session before the backend responds: a target switch may
-    // start a new transaction while this rollback is still in flight.
-    clearManualTransactionSession(tab);
-    await api.rollbackManualTransaction(sessionId);
+    const commitPending = pendingManualTransactionCommits.get(tab)?.sessionId === sessionId;
+    if (detach) {
+      // Internal cleanup can detach an already replaced target, but a submitted
+      // commit always keeps its original action on that session.
+      clearManualTransactionSession(tab);
+      if (!commitPending) {
+        await api.rollbackManualTransaction(sessionId);
+        reportTransferredTransactionState(tab, tab.txnSessionId || tab.autoCommitOpenTransaction ? "open" : "idle");
+      }
+      return;
+    }
+    if (commitPending || tab.isExecuting || tab.isCancelling || tab.isExplaining) return;
+    const epoch = manualTransactionTargetEpoch(tab);
+    const ownsSession = () => tabs.value.includes(tab) && tab.txnSessionId === sessionId && manualTransactionTargetEpoch(tab) === epoch;
+    pendingManualSettlements.add(tab);
+    try {
+      await settleCapturedManualTransaction(tab, sessionId, "rollback", ownsSession);
+    } finally {
+      pendingManualSettlements.delete(tab);
+    }
   }
 
   function updateEditorViewport(id: string, viewport: { scrollTop: number; scrollLeft: number }) {
@@ -6992,6 +8030,7 @@ export const useQueryStore = defineStore("query", () => {
     const previous = tab.editorViewport;
     if (previous?.scrollTop === viewport.scrollTop && previous.scrollLeft === viewport.scrollLeft) return;
     tab.editorViewport = viewport;
+    tab.editorViewportUpdatedAt = Date.now();
     if (previous || viewport.scrollTop !== 0 || viewport.scrollLeft !== 0) queueSavedSqlEditorPositionPersist(tab);
   }
 
@@ -7031,6 +8070,7 @@ export const useQueryStore = defineStore("query", () => {
     const previous = tab.editorSelection;
     if (previous?.anchor === selection.anchor && previous.head === selection.head) return;
     tab.editorSelection = selection;
+    tab.editorSelectionUpdatedAt = Date.now();
     if (previous || selection.anchor !== 0 || selection.head !== 0) queueSavedSqlEditorPositionPersist(tab);
   }
 
@@ -7174,25 +8214,47 @@ export const useQueryStore = defineStore("query", () => {
   }
 
   function applySavedSqlExecutionTarget(tab: QueryTab, target: SavedSqlExecutionTarget) {
-    const options = { persistSavedSqlTarget: false };
-    updateConnection(tab.id, target.connectionId, target.database, options);
-    if (tab.catalog !== target.catalog || tab.database !== target.database) {
-      if (tab.catalog !== undefined || target.catalog !== undefined) updateCatalog(tab.id, target.catalog, target.database, options);
-      else updateDatabase(tab.id, target.database, options);
-    }
-    updateSchema(tab.id, target.schema, options);
+    if (executionTargetMatches(tab, target)) return true;
+    const preserveMysqlSession = tab.connectionId === target.connectionId && tab.database !== target.database && tab.catalog === undefined && target.catalog === undefined && target.schema === undefined && keepsMysqlClientSession(tab);
+    return changeExecutionTarget(tab, () => writeExecutionTarget(tab, target, { persistSavedSqlTarget: false }, preserveMysqlSession), preserveMysqlSession);
   }
 
-  function syncSavedSqlExecutionTargets(files: readonly SavedSqlFile[]) {
-    const targetsByFileId = new Map(files.map((file) => [file.id, savedSqlExecutionTargetFromFile(file)]));
-    let synchronized = 0;
-    for (const tab of tabs.value) {
-      const target = tab.savedSqlId ? targetsByFileId.get(tab.savedSqlId) : undefined;
-      if (!target) continue;
-      applySavedSqlExecutionTarget(tab, target);
-      synchronized++;
+  function executionTargetMatches(tab: SavedSqlExecutionTarget, target: SavedSqlExecutionTarget) {
+    return tab.connectionId === target.connectionId && tab.database === target.database && tab.catalog === target.catalog && tab.schema === target.schema;
+  }
+
+  async function saveAndSyncSavedSqlExecutionTarget(fileId: string, target: SavedSqlExecutionTarget, isFileCurrent: () => boolean, save: () => Promise<SavedSqlFile | undefined>) {
+    const linkedTabs = () => tabs.value.filter((tab) => tab.savedSqlId === fileId);
+    const linked = linkedTabs();
+    const affected = linked.filter((tab) => !executionTargetMatches(tab, target));
+    const guards = new Map(linked.map((tab) => [tab, createExecutionTargetGuard(tab.id)]));
+    const isCurrent = () => {
+      const current = linkedTabs();
+      return !workspaceCloseInProgress && isFileCurrent() && current.length === linked.length && current.every((tab) => guards.get(tab)?.());
+    };
+    // Ordinary SQL can change the tab's database too, even without a transaction.
+    const isBusy = (tab: QueryTab) => tab.isExecuting || tab.isCancelling || tab.isExplaining || manualTransactionStarting(tab) || transactionInteractionBlocked(tab);
+    if (!isCurrent()) throw new Error(t("multiDbExecute.notExecuted"));
+    if (linked.some(isBusy)) throw new Error(t("backendErrors.transaction.busy"));
+    if (affected.some((tab) => manualTransactionRequiresSettlement(tab)) && !(await settleManualTransactions(affected, isCurrent))) throw new Error(t("multiDbExecute.notExecuted"));
+    if (!isCurrent() || affected.some((tab) => manualTransactionRequiresSettlement(tab))) throw new Error(t("multiDbExecute.notExecuted"));
+    if (linked.some(isBusy)) throw new Error(t("backendErrors.transaction.busy"));
+
+    // Keep these tabs on the settled target until the saved file has been written.
+    for (const tab of linked) pendingManualSettlements.add(tab);
+    let saved: SavedSqlFile | undefined;
+    try {
+      saved = await save();
+    } finally {
+      for (const tab of linked) pendingManualSettlements.delete(tab);
     }
-    return synchronized;
+    if (!saved || saved.id !== fileId || !executionTargetMatches(saved, target)) throw new Error(t("multiDbExecute.notExecuted"));
+    const options = { persistSavedSqlTarget: false };
+    for (const tab of affected) {
+      if (guards.get(tab)?.() && !isBusy(tab) && !manualTransactionRequiresSettlement(tab)) writeExecutionTarget(tab, target, options);
+    }
+    const syncError = linkedTabs().some((tab) => !executionTargetMatches(tab, target)) ? new Error(t("sqlLibrary.changeTargetTabSyncFailed")) : undefined;
+    return { saved, syncError };
   }
 
   async function openDefaultQuery(target: SavedSqlExecutionTarget, bookmarkSnapshot?: Pick<QueryTab, "savedSqlId" | "sql" | "editorBookmarks">) {
@@ -7344,12 +8406,12 @@ export const useQueryStore = defineStore("query", () => {
 
   function createExecutionTargetGuard(id: string): () => boolean {
     const tab = tabs.value.find((candidate) => candidate.id === id);
-    const target = savedSqlExecutionTargetFromTab(tab);
-    if (!tab || !target) return () => false;
+    if (!tab) return () => false;
+    const target = savedSqlExecutionTargetFromFile(tab);
     const revision = savedSqlTargetRequests.get(tab);
     const savedSqlId = tab.savedSqlId;
-    return () =>
-      savedSqlTargetPersistenceActive && tabs.value.includes(tab) && savedSqlTargetRequests.get(tab) === revision && tab.savedSqlId === savedSqlId && tab.connectionId === target.connectionId && tab.database === target.database && tab.catalog === target.catalog && tab.schema === target.schema;
+    const epoch = manualTransactionTargetEpoch(tab);
+    return () => savedSqlTargetPersistenceActive && tabs.value.includes(tab) && savedSqlTargetRequests.get(tab) === revision && manualTransactionTargetEpoch(tab) === epoch && tab.savedSqlId === savedSqlId && executionTargetMatches(tab, target);
   }
 
   function persistSavedSqlExecutionTarget(tab: QueryTab, options: UpdateExecutionTargetOptions) {
@@ -7384,27 +8446,73 @@ export const useQueryStore = defineStore("query", () => {
       });
   }
 
+  function changeExecutionTarget(tab: QueryTab, apply: () => void, preserveExplicitSession = false): boolean | Promise<boolean> {
+    if (workspaceCloseInProgress || manualTransactionStarting(tab)) {
+      useToast().toast(t("backendErrors.transaction.busy"), 5000);
+      return false;
+    }
+    if (transactionInteractionBlocked(tab)) return false;
+    if (!manualTransactionRequiresSettlement(tab) || (preserveExplicitSession && !tab.txnSessionId)) {
+      apply();
+      return true;
+    }
+
+    const isTargetCurrent = createExecutionTargetGuard(tab.id);
+    const isCurrent = () => !workspaceCloseInProgress && isTargetCurrent();
+    return settleManualTransactions([tab], isCurrent).then((settled) => {
+      if (!settled || !isCurrent() || manualTransactionStarting(tab) || manualTransactionRequiresSettlement(tab)) return false;
+      apply();
+      return true;
+    });
+  }
+
+  function keepsMysqlClientSession(tab: QueryTab) {
+    const connection = useConnectionStore().getConfig(tab.connectionId);
+    return tab.mode === "query" && tab.autoCommit !== false && connection?.db_type === "mysql" && effectiveDatabaseTypeForConnection(connection) === "mysql";
+  }
+
+  function writeExecutionTarget(tab: QueryTab, target: SavedSqlExecutionTarget, options: UpdateExecutionTargetOptions, preserveMysqlSession = false) {
+    const connectionChanged = tab.connectionId !== target.connectionId;
+    const namespaceChanged = connectionChanged || tab.database !== target.database || tab.catalog !== target.catalog;
+    const clearsQuerySchema = !namespaceChanged && tab.mode === "query" && tab.schema && !target.schema && supportsClearableQuerySchema(useConnectionStore().getConfig(tab.connectionId)?.db_type);
+    const wasExplaining = tab.isExplaining;
+    if (wasExplaining) void cancelTabExplain(tab.id);
+    if (preserveMysqlSession) invalidateManualTransactionTarget(tab);
+    else rollbackTabTransaction(tab, connectionChanged ? { resetAutoCommit: true, resetAutoCommitDbType: useConnectionStore().getConfig(target.connectionId)?.db_type } : undefined);
+    if (namespaceChanged) {
+      void closeResultSession(tab);
+      if (!preserveMysqlSession) void closeClientConnectionSession(tab);
+    } else if (clearsQuerySchema) {
+      queueTabSessionReset(tab);
+    }
+    tab.connectionId = target.connectionId;
+    tab.database = target.database;
+    tab.catalog = target.catalog;
+    tab.schema = target.schema;
+    // Only an explicit schema selection qualifies unqualified SQL Server names.
+    tab.schemaQualifiesSql = target.schema !== undefined && options.schemaQualifiesSql === true ? true : undefined;
+    if (namespaceChanged) {
+      tab.objectBrowser = undefined;
+      tab.tableMeta = undefined;
+    } else if (tab.mode === "objects") {
+      tab.objectBrowser = { ...tab.objectBrowser, schema: target.schema, filter: undefined, viewport: undefined };
+    }
+    if (namespaceChanged || clearsQuerySchema) {
+      clearResultPayload(tab);
+      tab.lastExecutedSql = undefined;
+      tab.resultBaseSql = undefined;
+      tab.resultSortedSql = undefined;
+    }
+    if (namespaceChanged || clearsQuerySchema || wasExplaining) clearExplain(tab);
+    persistSavedSqlExecutionTarget(tab, options);
+  }
+
   function updateDatabase(id: string, database: string, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || tab.database === database) return;
-    if (tab.isExplaining) void cancelTabExplain(id);
-    const connection = useConnectionStore().getConfig(tab.connectionId);
-    const preserveMysqlSession = tab.mode === "query" && tab.autoCommit !== false && connection?.db_type === "mysql" && effectiveDatabaseTypeForConnection(connection) === "mysql";
-    if (preserveMysqlSession) invalidateManualTransactionTarget(tab);
-    else rollbackTabTransaction(tab);
-    void closeResultSession(tab);
-    if (!preserveMysqlSession) void closeClientConnectionSession(tab);
-    tab.database = database;
-    tab.schema = undefined;
-    tab.schemaQualifiesSql = undefined;
-    tab.objectBrowser = undefined;
-    clearResultPayload(tab);
-    tab.lastExecutedSql = undefined;
-    tab.resultBaseSql = undefined;
-    tab.resultSortedSql = undefined;
-    clearExplain(tab);
-    tab.tableMeta = undefined;
-    persistSavedSqlExecutionTarget(tab, options);
+    if (!tab) return false;
+    if (tab.database === database) return true;
+    const preserveMysqlSession = keepsMysqlClientSession(tab);
+    return changeExecutionTarget(tab, () => writeExecutionTarget(tab, { connectionId: tab.connectionId, database, catalog: tab.catalog }, options, preserveMysqlSession), preserveMysqlSession);
   }
 
   /**
@@ -7423,76 +8531,27 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateCatalog(id: string, catalog: string | undefined, database: string, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((candidate) => candidate.id === id);
-    if (!tab || (tab.catalog === catalog && tab.database === database)) return;
-    if (tab.isExplaining) void cancelTabExplain(id);
-    rollbackTabTransaction(tab);
-    void closeResultSession(tab);
-    void closeClientConnectionSession(tab);
-    tab.catalog = catalog;
-    tab.database = database;
-    tab.schema = undefined;
-    tab.schemaQualifiesSql = undefined;
-    tab.objectBrowser = undefined;
-    clearResultPayload(tab);
-    tab.lastExecutedSql = undefined;
-    tab.resultBaseSql = undefined;
-    tab.resultSortedSql = undefined;
-    clearExplain(tab);
-    tab.tableMeta = undefined;
-    persistSavedSqlExecutionTarget(tab, options);
+    if (!tab) return false;
+    if (tab.catalog === catalog && tab.database === database) return true;
+    return changeExecutionTarget(tab, () => writeExecutionTarget(tab, { connectionId: tab.connectionId, database, catalog }, options));
   }
 
   function updateSchema(id: string, schema: string | undefined, options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab) return;
+    if (!tab || transactionInteractionBlocked(tab)) return false;
     if (tab.schema === schema) {
       // 同一个 Schema 再次被显式选择时，也要把它提升为执行作用域。
       if (schema !== undefined && options.schemaQualifiesSql) tab.schemaQualifiesSql = true;
-      return;
+      return true;
     }
-    if (tab.isExplaining) {
-      void cancelTabExplain(id);
-      clearExplain(tab);
-    }
-    rollbackTabTransaction(tab);
-    const clearsQuerySchema = tab.mode === "query" && tab.schema && !schema && supportsClearableQuerySchema(useConnectionStore().getConfig(tab.connectionId)?.db_type);
-    if (clearsQuerySchema) {
-      queueTabSessionReset(tab);
-      clearResultPayload(tab);
-      tab.lastExecutedSql = undefined;
-      tab.resultBaseSql = undefined;
-      tab.resultSortedSql = undefined;
-      clearExplain(tab);
-    }
-    tab.schema = schema;
-    // 只有显式选择才允许参与 SQL Server 的未限定表名改写；隐式来源（连接默认、
-    // 恢复的页签、保存的 SQL、外部文件）只更新浏览/补全上下文。
-    tab.schemaQualifiesSql = schema !== undefined && options.schemaQualifiesSql === true ? true : undefined;
-    if (tab.mode === "objects") tab.objectBrowser = { ...tab.objectBrowser, schema, filter: undefined, viewport: undefined };
-    persistSavedSqlExecutionTarget(tab, options);
+    return changeExecutionTarget(tab, () => writeExecutionTarget(tab, { ...savedSqlExecutionTargetFromFile(tab), schema }, options));
   }
 
   function updateConnection(id: string, connectionId: string, database = "", options: UpdateExecutionTargetOptions = {}) {
     const tab = tabs.value.find((t) => t.id === id);
-    if (!tab || tab.connectionId === connectionId) return;
-    if (tab.isExplaining) void cancelTabExplain(id);
-    rollbackTabTransaction(tab, { resetAutoCommit: true, resetAutoCommitDbType: useConnectionStore().getConfig(connectionId)?.db_type });
-    void closeResultSession(tab);
-    void closeClientConnectionSession(tab);
-    tab.connectionId = connectionId;
-    tab.catalog = undefined;
-    tab.database = database;
-    tab.catalog = undefined;
-    tab.objectBrowser = undefined;
-    tab.schema = undefined;
-    tab.schemaQualifiesSql = undefined;
-    clearResultPayload(tab);
-    tab.lastExecutedSql = undefined;
-    tab.resultBaseSql = undefined;
-    tab.resultSortedSql = undefined;
-    clearExplain(tab);
-    tab.tableMeta = undefined;
-    persistSavedSqlExecutionTarget(tab, options);
+    if (!tab) return false;
+    if (tab.connectionId === connectionId) return true;
+    return changeExecutionTarget(tab, () => writeExecutionTarget(tab, { connectionId, database }, options));
   }
 
   function clearInvalidDataTabSortState(tab: QueryTab, columns: NonNullable<QueryTab["tableMeta"]>["columns"]): boolean {
@@ -8923,6 +9982,7 @@ export const useQueryStore = defineStore("query", () => {
 
     try {
       if (tab.autoCommit === false && tab.txnSessionId) {
+        if (!matchesManualTransactionTarget(tab, target, connection)) throw new Error(t("backendErrors.transaction.contextChanged"));
         const txnResults = await api.executeInManualTransaction(tab.txnSessionId, tab.resultCountSql, target.database, target.schema, 1);
         countResult = txnResults.find((result) => result.columns.length > 0) ?? txnResults[txnResults.length - 1];
       } else {
@@ -8950,6 +10010,7 @@ export const useQueryStore = defineStore("query", () => {
     id: string,
     sql: string,
     options?: {
+      [explicitSettlement]?: true;
       resultBaseSql?: string;
       resultSortedSql?: string | undefined;
       querySort?: {
@@ -8990,6 +10051,9 @@ export const useQueryStore = defineStore("query", () => {
     assertUpdateAllowsInteraction();
     const tab = findExecutionTab(id);
     if (!tab || !sql.trim()) return;
+    if (workspaceCloseInProgress) return false;
+    if (pendingMysqlTransactionOperations.has(tab)) return false;
+    if (transactionInteractionBlocked(tab) && !options?.[explicitSettlement]) return false;
     if (tab.objectSource?.objectType === "TRIGGER" && oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)))) {
       if (options?.executionTarget || options?.targetContext) throw new Error(t("oracleTrigger.runFullDefinition"));
       await runOracleTriggerSourceAction(id, "replace", sql);
@@ -8997,6 +10061,32 @@ export const useQueryStore = defineStore("query", () => {
     }
     if (tab.typeManagementDraft || isOracleFamilyTypeSource(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)), tab.objectSource?.objectType)) throw new Error(t("objects.typeManagementUseSave"));
     if (pendingResultRunPreparations.has(tab)) return false;
+
+    const batchResume = options?.batchResume;
+    const resumedExecutionTarget = batchResume?.batch.executionTarget;
+    const executionTarget = resumedExecutionTarget ?? options?.executionTarget;
+    const targetContext = options?.targetContext;
+    const usesExternalExecutionTarget = !!executionTarget;
+    // A stored target describes the whole scope. An omitted schema or catalog
+    // must not inherit the current editor tab's selection.
+    const requestedTarget = executionTarget ?? { connectionId: tab.connectionId, database: tab.database, schema: tab.schema, catalog: tab.mode === "data" ? tab.tableMeta?.catalog : tab.catalog };
+    const currentTargetContext = resumedExecutionTarget ? undefined : targetContext;
+    const connectionScoped = currentTargetContext?.scope === "connection";
+    const databaseTargetContext = currentTargetContext?.scope === "catalog" || currentTargetContext?.scope === "database" ? currentTargetContext : undefined;
+    const executionConnectionId = requestedTarget.connectionId;
+    const executionCatalog = currentTargetContext ? (currentTargetContext.scope === "catalog" ? currentTargetContext.catalog : undefined) : requestedTarget.catalog;
+    const executionDatabase = connectionScoped ? "" : (databaseTargetContext?.database ?? requestedTarget.database);
+    const targetSchema = connectionScoped ? undefined : databaseTargetContext ? databaseTargetContext.schema : requestedTarget.schema;
+    // SQL Server rewrites unqualified table names only for an explicitly chosen schema.
+    const schemaFromExplicitTarget = (usesExternalExecutionTarget || databaseTargetContext !== undefined) && targetSchema !== undefined;
+    const schemaQualifiesSql = schemaFromExplicitTarget || tab.schemaQualifiesSql === true;
+    const resolveExecutionSchema = (connection: ConnectionConfig | undefined) => connectionQueryExecutionSchema(connection, executionDatabase, sqlServerQualifiesSqlWithTabSchema(connection) && !schemaQualifiesSql ? undefined : targetSchema, tab.mode === "data");
+    if (tab.autoCommit === false && (usesExternalExecutionTarget || targetContext)) {
+      const connection = useConnectionStore().getConfig(tab.connectionId);
+      // A frozen result can point elsewhere. The tab's manual session must keep its original target.
+      if (targetContext?.scope === "namespace" || !matchesManualTransactionTarget(tab, { connectionId: executionConnectionId, database: executionDatabase, catalog: executionCatalog, schema: resolveExecutionSchema(connection) }, connection)) return false;
+    }
+    const executionTargetEpoch = manualTransactionTargetEpoch(tab);
 
     const openInNewResultTab = tab.mode === "query" && options?.openInNewResultTab === true;
     // Auto-saved results need two independent decisions: keep the currently
@@ -9061,10 +10151,8 @@ export const useQueryStore = defineStore("query", () => {
     const executionEditorFingerprint = tab.mode === "query" ? sqlTextFingerprint(tab.sql) : undefined;
     const traceId = executionId.slice(0, 8);
     const startedAt = performance.now();
-    const executionTargetEpoch = manualTransactionTargetEpoch(tab);
     const cancelRequestCountAtStart = tab.cancelRequestCount ?? 0;
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
-    const batchResume = options?.batchResume;
     const continueOnBatchError = batchResume?.continueOnError ?? settingsStore.editorSettings.continueOnErrorOnBatch;
     // Keep the last query result mounted while a replacement query is running.
     // Clearing it first unmounts DataGrid and its toolbar, so a slow query makes
@@ -9150,8 +10238,10 @@ export const useQueryStore = defineStore("query", () => {
     let clientRequestStartedAt: number | undefined;
     let producedResult = false;
     let refreshFailedPreservingRun = false;
-    const resumedExecutionTarget = batchResume?.batch.executionTarget;
-    const executionConnectionId = resumedExecutionTarget?.connectionId ?? options?.executionTarget?.connectionId ?? tab.connectionId;
+    let mysqlOperation: MysqlTransactionOperation | undefined;
+    let mysqlTransactionWasOpen = false;
+    let ownsDispatchedMysqlClient: (() => boolean) | undefined;
+    let dispatchedManualSessionId: string | undefined;
     // Captured for the catch below: a single-statement failure aborts the whole
     // execute-multi command (the core only returns per-statement error results
     // for batches), so the synthesized error result must be annotated here for
@@ -9167,9 +10257,8 @@ export const useQueryStore = defineStore("query", () => {
         });
       }
       await waitForTabSessionReset(id);
+      if (manualTransactionTargetEpoch(tab) !== executionTargetEpoch) return false;
       const connStore = useConnectionStore();
-      const executionTarget = resumedExecutionTarget ?? options?.executionTarget;
-      const usesExternalExecutionTarget = !!executionTarget;
       let conn = connStore.getConfig(executionConnectionId);
       let mongoGeneratedShell: string | undefined;
       let mongoSqlConsidered = false;
@@ -9204,6 +10293,7 @@ export const useQueryStore = defineStore("query", () => {
         queryExecutionLog("info", "ensure-connected:done", { traceId, elapsed: elapsed() });
       }
       conn = connStore.getConfig(executionConnectionId);
+      if (manualTransactionTargetEpoch(tab) !== executionTargetEpoch) return false;
       if (parsedMongoCommands === undefined && conn?.db_type === "mongodb") {
         applyMongoSql(conn.db_type);
         mongoCommands = splitMongoCommandRanges(sqlToExecute);
@@ -9215,29 +10305,17 @@ export const useQueryStore = defineStore("query", () => {
       if (tab.autoCommit === false && !supportsTransaction(conn?.db_type)) {
         tab.autoCommit = true;
       }
-      const targetContext = options?.targetContext;
       if (targetContext?.scope === "namespace") {
         throw new Error("Namespace execution targets require a registered execution adapter.");
       }
-      const databaseTargetContext = targetContext?.scope === "catalog" || targetContext?.scope === "database" ? targetContext : undefined;
-      const executionCatalog = resumedExecutionTarget ? resumedExecutionTarget.catalog : targetContext ? (targetContext.scope === "catalog" ? targetContext.catalog : undefined) : (executionTarget?.catalog ?? (tab.mode === "data" ? tab.tableMeta?.catalog : tab.catalog));
-      const contextDatabase = databaseTargetContext?.database;
-      const targetDatabase = resumedExecutionTarget ? resumedExecutionTarget.database : targetContext?.scope === "connection" ? "" : (contextDatabase ?? executionTarget?.database ?? tab.database);
       if (effectiveDbType === "opengauss") {
-        await connStore.ensureDatabaseCompatibilityMode(executionConnectionId, targetDatabase || conn?.database);
+        await connStore.ensureDatabaseCompatibilityMode(executionConnectionId, executionDatabase || conn?.database);
       }
-      const targetSchema = resumedExecutionTarget ? resumedExecutionTarget.schema : targetContext?.scope === "connection" ? undefined : (databaseTargetContext?.schema ?? executionTarget?.schema ?? tab.schema);
-      // SQL Server 没有会话级 Schema：schema 参数只用于把未限定表名改写成
-      // `[schema].[table]`。多库/批量恢复目标里的 schema 是上次真正下发过的值，
-      // 页签 schema 则必须由用户显式选择，避免默认/恢复的 schema 改变 SQL 语义。
-      const schemaFromExplicitTarget = resumedExecutionTarget?.schema !== undefined || databaseTargetContext?.schema !== undefined || executionTarget?.schema !== undefined;
-      const schemaQualifiesSql = schemaFromExplicitTarget || tab.schemaQualifiesSql === true;
-      const executionSchema = connectionQueryExecutionSchema(conn, targetDatabase, sqlServerQualifiesSqlWithTabSchema(conn) && !schemaQualifiesSql ? undefined : targetSchema, tab.mode === "data");
-      const executionDatabase = targetDatabase;
+      const executionSchema = resolveExecutionSchema(conn);
       const indexRefreshScope = { connectionId: executionConnectionId, database: executionDatabase, schema: executionSchema, catalog: executionCatalog };
       const sqlStatementParameterOptions = sqlStatementParameterOptionsForCompatibility(
         effectiveDbType,
-        effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(executionConnectionId, targetDatabase || conn?.database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined,
+        effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(executionConnectionId, executionDatabase || conn?.database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined,
       );
       const useAgentCursor = usesAgentCursorForQuery(conn?.db_type, conn?.driver_profile);
       const queryTimeoutSecs = queryTimeoutSecsForConnection(conn, settingsStore.editorSettings.globalQueryTimeoutSecs);
@@ -9253,7 +10331,7 @@ export const useQueryStore = defineStore("query", () => {
                 {
                   connectionId: executionConnectionId,
                   catalog: executionCatalog,
-                  database: targetDatabase,
+                  database: executionDatabase,
                   schema: executionSchema,
                 },
                 sqlStatementParameterOptions,
@@ -9888,12 +10966,12 @@ export const useQueryStore = defineStore("query", () => {
             const result = await commandTiming.run(api.executeQuery, executionConnectionId, executionDatabase, request.sql, undefined, executionId, {
               timeoutSecs: queryTimeoutSecs,
             });
-            allResults.push(commandTiming.finish(markQueryResultRowsRaw(annotateQueryResultSource(result, request.sql, targetDatabase || conn?.database, effectiveDbType, sourceRange))));
+            allResults.push(commandTiming.finish(markQueryResultRowsRaw(annotateQueryResultSource(result, request.sql, executionDatabase || conn?.database, effectiveDbType, sourceRange))));
             if (elasticsearchHttpErrorStatus(result) !== undefined && !continueOnError) break;
           } catch (error) {
             const latest = findExecutionTab(id);
             if (latest?.executionId !== executionId) break;
-            allResults.push(annotateQueryResultSource(toErrorResult(error), request.sql, targetDatabase || conn?.database, effectiveDbType, sourceRange));
+            allResults.push(annotateQueryResultSource(toErrorResult(error), request.sql, executionDatabase || conn?.database, effectiveDbType, sourceRange));
             if (!continueOnError) break;
           }
         }
@@ -10090,13 +11168,15 @@ export const useQueryStore = defineStore("query", () => {
       // partition rebuild legitimately outlives any read budget, and giving up
       // halfway leaves the server rolling back while it holds metadata locks.
       const frontendDeadline = frontendDeadlineForConnection(sqlToExecute, effectiveDbType, conn, settingsStore.editorSettings.globalQueryTimeoutSecs, settingsStore.editorSettings.globalWriteTimeoutSecs, sqlStatementParameterOptions);
-      const frontendTimeoutSecs = frontendDeadline.afterSecs;
-      const transactionReadTimeoutSecs = frontendDeadline.cancelOnTimeout ? frontendTimeoutSecs : 0;
+      // A manual transaction keeps its statement in flight until the database
+      // replies, so neither timer can enable settlement while it still runs.
+      const frontendTimeoutSecs = tab.autoCommit === false ? 0 : frontendDeadline.afterSecs;
+      const transactionReadTimeoutSecs = frontendDeadline.cancelOnTimeout ? frontendDeadline.afterSecs : 0;
       if (tab.mode === "data" && effectiveDbType === "oceanbase-oracle") {
         const meta = tableMetaForDataTab(tab);
         useLargeValuePreview = !!meta && /^(?:BASE )?TABLE$/i.test(meta.tableType ?? "") && columnsAllowDeferredLobMarkers(meta.columns) && meta.columns.some((column) => /^(N?CLOB|BLOB)$/i.test(column.data_type.trim()));
       }
-      const sourceLabelDatabase = targetDatabase || conn?.database;
+      const sourceLabelDatabase = executionDatabase || conn?.database;
       const executionClientSessionId = options?.pagination?.clientSessionId ?? (tab.mode === "query" || tab.mode === "data" ? tabClientSessionId(tab) : undefined);
       const deferLobs = conn?.db_type === "jdbc" && (tab.mode === "query" || tab.mode === "data");
       const legacyExportSource = conn
@@ -10159,15 +11239,28 @@ export const useQueryStore = defineStore("query", () => {
       if (tab.mode === "query" && tab.objectSource && !usesExternalExecutionTarget && effectiveDbType && tabs.value.includes(tab) && executionConnectionId === tab.connectionId && executionDatabase === tab.database) {
         await prepareObjectSourceRoutineRun(tab, effectiveDbType, executionDatabase, sqlToExecute, sqlStatementParameterOptions, traceId);
       }
-      const currentBeforeDispatch = findExecutionTab(id);
-      if (currentBeforeDispatch?.executionId !== executionId || currentBeforeDispatch.isCancelling || manualTransactionTargetEpoch(currentBeforeDispatch) !== executionTargetEpoch) {
+      const ownsDispatch = () => !isReplayCancelled();
+      if (!ownsDispatch()) {
         queryExecutionLog("info", "dispatch:skipped-cancelled", { traceId, elapsed: elapsed() });
         return false;
       }
 
       const dataTabMeta = tab.mode === "data" ? (options?.tablePreviewMetadata ?? tableMetaForDataTab(tab)) : undefined;
       const useTableDataPreview = canUseTableDataLargeValuePreview(effectiveDbType, dataTabMeta?.columns ?? [], dataTabMeta?.primaryKeys ?? []);
-      const executeWithoutManualTransaction = (): Promise<QueryResult[]> => {
+      const mysqlClientSessionEpoch = mysqlClientSessionEpochs.get(tab);
+      // Native MySQL keys the workload pool by connection and logical client,
+      // even when a frozen execution chooses a different database or catalog.
+      const normalizedExecutionClient = normalizeWorkloadClientSessionId(executionClientSessionId);
+      const matchesTabClient = () => !!normalizedExecutionClient && executionConnectionId === tab.connectionId && normalizedExecutionClient === normalizeWorkloadClientSessionId(tabClientSessionId(tab));
+      const originalMysqlClient = conn?.db_type === "mysql" && effectiveDbType === "mysql" && matchesTabClient();
+      const ordinaryTabClient = !usesExternalExecutionTarget && !targetContext && matchesTabClient();
+      const ownsOriginalMysqlClient = () => findExecutionTab(id) === tab && matchesTabClient() && mysqlClientSessionEpochs.get(tab) === mysqlClientSessionEpoch;
+      const preserveExplicitTransaction = settingsStore.editorSettings.keepExplicitTransactionInAutoCommit || tab.autoCommitOpenTransaction || options?.[explicitSettlement];
+      let previousMysqlGuard: TabWindowTransactionState | undefined;
+      // Stop and target changes can retire the display without retiring the
+      // database operation. Only the request on the same session owns its receipt.
+      const ownsMysqlOperation = () => !!mysqlOperation && pendingMysqlTransactionOperations.get(tab) === mysqlOperation && tab.autoCommit !== false && ownsOriginalMysqlClient();
+      const executeWithoutManualTransaction = async (): Promise<QueryResult[]> => {
         queryExecutionLog("info", "execute-multi:start", { traceId, elapsed: elapsed() });
         // Query and data tabs use a tab-scoped pool so repeated executions keep
         // connection-local state and avoid MySQL pool resets on every refresh.
@@ -10206,7 +11299,7 @@ export const useQueryStore = defineStore("query", () => {
           catalog: executionCatalog,
           continueOnError: continueOnBatchError,
           // MySQL-family connections only use this; other drivers ignore it.
-          ...(settingsStore.editorSettings.keepExplicitTransactionInAutoCommit ? { preserveExplicitTransaction: true } : {}),
+          ...(preserveExplicitTransaction ? { preserveExplicitTransaction: true } : {}),
           ...(tab.mode === "query" && shouldReportOracleCompilationErrors(effectiveDbType, sqlToExecute) ? { reportCompilationErrors: true } : {}),
         };
         queryExecutionLog("info", "execute-multi:invoke", {
@@ -10217,6 +11310,8 @@ export const useQueryStore = defineStore("query", () => {
           clientSession: Boolean(executionClientSessionId),
         });
         executionDispatched = true;
+        if (originalMysqlClient) ownsDispatchedMysqlClient = ownsOriginalMysqlClient;
+        if (mysqlOperation) mysqlOperation.dispatched = true;
         if (tab.mode === "query") clientRequestStartedAt = performance.now();
         if (needsOffsetReplay && typeof pageOffset === "number" && typeof pageLimit === "number") {
           return executeCursorOffsetPage({
@@ -10247,15 +11342,18 @@ export const useQueryStore = defineStore("query", () => {
         return request.then((results) => bindLargeValueContext(results));
       };
 
-      let executionPromise: Promise<QueryResult[]>;
+      let executionPromise: Promise<QueryResult[]> | undefined;
       if (tab.autoCommit === false) {
+        const oracle = effectiveDbType === "oracle" || effectiveDbType === "oceanbase-oracle";
         let useLegacyReadFallback = false;
-        if (!tab.txnSessionId) {
+        let manualSessionId = tab.txnSessionId;
+        if (!manualSessionId || pendingManualTransactionStarts.get(id)?.epoch === executionTargetEpoch) {
           queryExecutionLog("info", "begin-manual-txn:start", { traceId, elapsed: elapsed() });
           try {
-            tab.txnSessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog);
-            queryExecutionLog("info", "begin-manual-txn:done", { traceId, txnSessionId: tab.txnSessionId, elapsed: elapsed() });
+            manualSessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog);
+            queryExecutionLog("info", "begin-manual-txn:done", { traceId, txnSessionId: manualSessionId, elapsed: elapsed() });
           } catch (error) {
+            if (!ownsDispatch()) return false;
             const risk = classifySqlRisk(sqlToExecute, { dialect: effectiveDbType }).risk;
             if (effectiveDbType === "sqlserver" || !isUnsupportedManualTransactionMethod(error) || risk !== "read") throw error;
             tab.autoCommit = true;
@@ -10268,9 +11366,8 @@ export const useQueryStore = defineStore("query", () => {
             });
           }
         }
-        if (useLegacyReadFallback) {
-          executionPromise = executeWithoutManualTransaction();
-        } else {
+        if (!useLegacyReadFallback) {
+          if (!ownsDispatch() || tab.txnSessionId !== manualSessionId || tab.autoCommit !== false) return false;
           queryExecutionLog("info", "execute-in-txn:invoke", { traceId, txnSessionId: tab.txnSessionId, elapsed: elapsed() });
           executionDispatched = true;
           if (tab.mode === "query") clientRequestStartedAt = performance.now();
@@ -10281,7 +11378,7 @@ export const useQueryStore = defineStore("query", () => {
           const classificationSql = isInitialStickyClassification ? queryBaseSql : undefined;
           let manualTransactionRecoveryAttempted = false;
           executionPromise = (async () => {
-            const txnSessionId = tab.txnSessionId;
+            const txnSessionId = manualSessionId;
             if (!txnSessionId) throw new Error("Manual transaction session was not initialized");
             const executeInTransaction = (sessionId: string) => {
               const fetchPage = async (pageSize?: number, resultSessionId?: string) => {
@@ -10297,10 +11394,11 @@ export const useQueryStore = defineStore("query", () => {
                   resultSessionId ? undefined : classificationSql,
                 ] as const;
                 const reportCompilationErrors = tab.mode === "query" && shouldReportOracleCompilationErrors(effectiveDbType, sqlToExecute);
+                dispatchedManualSessionId = sessionId;
                 const results = await (effectiveDbType === "sqlserver"
                   ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs)
-                  : deferLobs
-                    ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs, undefined, true, ...(reportCompilationErrors ? [true] : []))
+                  : oracle || deferLobs
+                    ? api.executeInManualTransaction(...args, executionId, 0, undefined, deferLobs || undefined, ...(reportCompilationErrors ? [true] : []))
                     : reportCompilationErrors
                       ? api.executeInManualTransaction(...args, undefined, undefined, undefined, undefined, true)
                       : api.executeInManualTransaction(...args));
@@ -10351,7 +11449,7 @@ export const useQueryStore = defineStore("query", () => {
                 reportSqlServerTransactionError(tab, error);
               }
               if (effectiveDbType === "sqlserver" || options?.pagination?.sessionId || manualTransactionRecoveryAttempted || !isManualTransactionSessionExpired(error)) throw error;
-              if (tab.executionId !== executionId || tab.autoCommit !== false || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) throw error;
+              if (!ownsDispatch() || tab.autoCommit !== false || tab.txnSessionId !== txnSessionId) throw error;
               // Only a session that ran proven read-only statements lost nothing to
               // the idle rollback and can be rebuilt transparently. Otherwise
               // uncommitted work was discarded (or we cannot prove it was not), and
@@ -10361,44 +11459,109 @@ export const useQueryStore = defineStore("query", () => {
               // user decides whether to run the statement again.
               if (manualTransactionRollbackNoticeRequired(tab, effectiveDbType)) throw error;
               manualTransactionRecoveryAttempted = true;
-              // The expired session was discarded by the backend; the replacement
-              // session starts fresh, so the old sticky state resets with it.
-              clearTxnPossiblyDirty(tab);
-              tab.txnSessionId = undefined;
-              tab.txnAutoRolledBack = false;
+              // Publish the expired owner's terminal state before reserving
+              // the replacement, so its rollback guard captures idle.
+              clearManualTransactionSession(tab, true);
               queryExecutionLog("info", "manual-txn:expired-recover", { traceId, elapsed: elapsed() });
               const refreshedSessionId = await ensureManualTransactionSession(id, executionDatabase, executionSchema, executionCatalog);
-              if (tab.executionId !== executionId || tab.autoCommit !== false || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) {
-                if (tab.txnSessionId === refreshedSessionId) clearManualTransactionSession(tab);
-                await api.rollbackManualTransaction(refreshedSessionId);
-                throw new Error("Query tab changed while the manual transaction was restarting");
-              }
-              tab.txnSessionId = refreshedSessionId;
+              if (!ownsDispatch() || tab.autoCommit !== false || tab.txnSessionId !== refreshedSessionId) throw new Error("Query canceled");
               queryExecutionLog("info", "manual-txn:restarted", { traceId, txnSessionId: refreshedSessionId, elapsed: elapsed() });
               return executeInTransaction(refreshedSessionId);
             }
           })();
         }
-      } else {
+      }
+      if (!executionPromise) {
+        if (!ownsDispatch()) return false;
+        if (originalMysqlClient && preserveExplicitTransaction) {
+          mysqlOperation = { executionId, dispatched: false, timedOut: false };
+          pendingMysqlTransactionOperations.set(tab, mysqlOperation);
+          // The renderer can reload between dispatch and the transaction receipt.
+          const guard = writeTransferredTransactionState(tab, "inFlight");
+          if (guard) previousMysqlGuard = await guard;
+          if (!ownsDispatch() || !ownsMysqlOperation()) {
+            // This token never dispatched SQL, even if Stop cleared the display.
+            if (previousMysqlGuard !== undefined && ownsMysqlOperation()) {
+              reportTransferredTransactionState(tab, previousMysqlGuard);
+              await windowTransactionReceiptWrites.get(tab);
+            }
+            return false;
+          }
+        }
         executionPromise = executeWithoutManualTransaction();
       }
       let responseWasAbandoned = false;
-      const observedExecution = executionPromise.then((results) => {
-        if (responseWasAbandoned) void releaseResultLargeValues(...results);
-        return results;
-      });
-      const responseResults = await withFrontendQueryTimeout(observedExecution, frontendTimeoutSecs, frontendDeadline.cancelOnTimeout ? t("editor.queryTimeoutError", { seconds: frontendTimeoutSecs }) : t("editor.writeTimeoutDetached", { seconds: frontendTimeoutSecs }), () => {
-        responseWasAbandoned = true;
-        // A read-timeout cancel becomes KILL QUERY / pg_cancel_backend on the
-        // server. Doing that to a write aborts it mid-flight, so the caller can
-        // no longer tell whether the rows landed: never cancel those.
-        if (!frontendDeadline.cancelOnTimeout) {
-          writeWaitExpired = true;
-          queryExecutionLog("warn", "frontend-timeout:skip-cancel-for-write", { traceId });
+      const settleMysqlOperation = (receipt: MysqlSessionState | undefined, error?: unknown) => {
+        if (!mysqlOperation || !ownsMysqlOperation()) return;
+        mysqlOperation.receipt = receipt;
+        if (receipt === undefined) {
+          tab.txnStatus = "unknown";
+          tab.txnNotice = t("toolbar.sqlserverTxnStatus.unknown");
           return;
         }
-        void api.cancelQuery(executionId).catch((error) => queryExecutionLog("warn", "frontend-timeout:cancel-failed", { traceId, error }));
-      });
+        if (receipt === "not_started") {
+          if (previousMysqlGuard !== undefined) reportTransferredTransactionState(tab, previousMysqlGuard);
+        } else if (receipt === "lost" || receipt === "no_session") {
+          clearAutoCommitOpenTransaction(tab, true);
+        } else {
+          tab.autoCommitOpenTransaction = receipt === "open";
+          reportTransferredTransactionState(tab, receipt);
+        }
+        if (options?.[explicitSettlement]) {
+          tab.txnStatus = undefined;
+          tab.txnNotice = error === undefined ? undefined : translateBackendError(i18n.global.t, error);
+        }
+      };
+      const observedExecution = executionPromise
+        .then(
+          (results) => {
+            if (ownsMysqlOperation()) {
+              mysqlTransactionWasOpen = tab.autoCommitOpenTransaction === true;
+              const receipt = mysqlSessionStateFromResults(results);
+              settleMysqlOperation(receipt);
+              if (receipt === "open" || receipt === "idle") applyAutoCommitTransactionReport(tab, results);
+            }
+            if (responseWasAbandoned) void releaseResultLargeValues(...results);
+            return results;
+          },
+          (error) => {
+            if (ownsMysqlOperation()) {
+              const backend = normalizeBackendError(error);
+              const receipt = backend?.mysqlSessionState;
+              if (isMysqlSessionState(receipt)) settleMysqlOperation(receipt, error);
+              else if (isMysqlClientSessionLostError(error)) settleMysqlOperation("lost", error);
+              // Older backends reported a transaction admission conflict via
+              // this code. Other pre-dispatch errors can include failed pool
+              // checkout, which says nothing about the prior physical session.
+              else if (backend?.code === "DBX-TXN-1008" && backend.operationOutcome === "not_started") settleMysqlOperation("not_started", error);
+              else settleMysqlOperation(undefined, error);
+            }
+            throw error;
+          },
+        )
+        .finally(async () => {
+          if (!mysqlOperation || pendingMysqlTransactionOperations.get(tab) !== mysqlOperation) return;
+          if (mysqlOperation.receipt !== undefined) await windowTransactionReceiptWrites.get(tab);
+          if (mysqlOperation && pendingMysqlTransactionOperations.get(tab) === mysqlOperation) pendingMysqlTransactionOperations.delete(tab);
+        });
+      const responseResults = await withFrontendQueryTimeout(
+        observedExecution,
+        options?.[explicitSettlement] ? 0 : frontendTimeoutSecs,
+        frontendDeadline.cancelOnTimeout ? t("editor.queryTimeoutError", { seconds: frontendTimeoutSecs }) : t("editor.writeTimeoutDetached", { seconds: frontendTimeoutSecs }),
+        () => {
+          responseWasAbandoned = true;
+          if (mysqlOperation) mysqlOperation.timedOut = true;
+          // A read-timeout cancel becomes KILL QUERY / pg_cancel_backend on the
+          // server. Doing that to a write aborts it mid-flight, so the caller can
+          // no longer tell whether the rows landed: never cancel those.
+          if (!frontendDeadline.cancelOnTimeout) {
+            writeWaitExpired = true;
+            queryExecutionLog("warn", "frontend-timeout:skip-cancel-for-write", { traceId });
+            return;
+          }
+          void api.cancelQuery(executionId).catch((error) => queryExecutionLog("warn", "frontend-timeout:cancel-failed", { traceId, error }));
+        },
+      );
       for (const result of responseResults) {
         if (effectiveDbType === "oceanbase-oracle" && !useLargeValuePreview && !result.large_value_cells?.some((cell) => cell.value_ref) && result.column_types?.some((type) => /^(N?CLOB|BLOB)$/i.test(type.trim()))) {
           result.messages = [
@@ -10534,14 +11697,14 @@ export const useQueryStore = defineStore("query", () => {
       }
       const current = findExecutionTab(id);
       if (current?.executionId === executionId && manualTransactionTargetEpoch(current) === executionTargetEpoch) {
-        const hadAutoCommitOpenTransaction = current.autoCommitOpenTransaction === true;
-        if (current.autoCommit !== false) applyAutoCommitTransactionReport(current, results);
+        const hadAutoCommitOpenTransaction = mysqlOperation ? mysqlTransactionWasOpen : current.autoCommitOpenTransaction === true;
+        const ownsMysqlClient = ownsDispatchedMysqlClient?.() === true;
+        if (!mysqlOperation && current.autoCommit !== false && (originalMysqlClient ? ownsMysqlClient : ordinaryTabClient)) recordAutoCommitTransactionReport(current, results, ownsMysqlClient);
         if (current.mode === "query" && !options?.pagination?.sessionId) {
           const executedStatements = results.flatMap((result) => (result.sourceStatement && !isQueryExecutionErrorResult(result) ? [result.executedStatement ?? result.sourceStatement] : []));
           const autoCommitRolledBack = current.autoCommit !== false && results.some((result) => result.auto_commit_explicit_transaction_rolled_back === true || result.auto_commit_session_autocommit_rolled_back === true);
           refreshIndexesAfterQuery(current, executedStatements, indexRefreshScope, conn, effectiveDbType, autoCommitRolledBack, hadAutoCommitOpenTransaction);
         }
-        if (results.some((result) => result.execution_error === true && result.rows.some((row) => row.some((cell) => typeof cell === "string" && cell.includes("MYSQL_CLIENT_SESSION_LOST"))))) clearAutoCommitOpenTransaction(current);
         if (captureResultRun && current.isCancelling && restorePendingResultRun(current, executionId)) return false;
         if (successfulOracleSchemaChanges > 0) {
           current.completionContextVersion = (current.completionContextVersion ?? 0) + successfulOracleSchemaChanges;
@@ -10794,6 +11957,11 @@ export const useQueryStore = defineStore("query", () => {
       // Sync connection state if the error indicates a lost connection
       useConnectionStore().recordConnectionLostError(executionConnectionId ?? tab.connectionId, e);
       if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) return false;
+      if (options?.[explicitSettlement] && mysqlOperation?.receipt === undefined) {
+        const rejected = !executionDispatched || (!mysqlOperation && settlementDidNotStart(e));
+        tab.txnStatus = rejected ? undefined : "unknown";
+        tab.txnNotice = rejected ? translateBackendError(i18n.global.t, e) : t("toolbar.sqlserverTxnStatus.unknown");
+      }
       // The backend throws single-statement errors rather than returning an error result.
       // Retry only an explicit rejection of a locator DBX added to this auto-commit SELECT.
       const pendingLocatorRetry = pendingQueryLocatorRetries.get(executionId);
@@ -10812,26 +11980,32 @@ export const useQueryStore = defineStore("query", () => {
         scheduleQueryLocatorRetry(tab, pendingLocatorRetry.originalSql, options);
         return false;
       }
-      if (String(e?.message ?? e).includes("MYSQL_CLIENT_SESSION_LOST")) clearAutoCommitOpenTransaction(tab);
-      // Handle manual transaction auto-rollback (idle timeout only for the banner;
-      // other statement failures still clear the session without the 5-minute notice).
-      if (tab.autoCommit === false && isSqlServerTransactionTab(tab)) {
+      if (!mysqlOperation && ownsDispatchedMysqlClient?.() && isMysqlClientSessionLostError(e)) clearAutoCommitOpenTransaction(tab, true);
+      // A statement error only settles the session that executed it. A failed
+      // BEGIN already classified its own outcome before reaching this handler.
+      const manualStatementFailed = tab.autoCommit === false && dispatchedManualSessionId !== undefined && tab.txnSessionId === dispatchedManualSessionId;
+      if (manualStatementFailed && isSqlServerTransactionTab(tab)) {
         // A local write wait expiry does not end the manual session. Its
         // in-flight request will update the session state when it settles.
         if (!writeWaitExpired) reportSqlServerTransactionError(tab, e);
-      } else if (tab.autoCommit === false) {
+      } else if (manualStatementFailed) {
         const errMsg: string = e?.message ?? String(e);
-        const idleTimeout = isManualTransactionSessionExpired(e) || errMsg.includes("已自动回滚");
-        if (idleTimeout) {
+        const dbType = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
+        const oracle = dbType === "oracle" || dbType === "oceanbase-oracle";
+        const backend = normalizeBackendError(e);
+        const endedOracleSession = oracle && backend?.diagnostics?.sessionEnded === true;
+        const idleTimeout = isManualTransactionSessionExpired(e) || (!oracle && errMsg.includes("已自动回滚"));
+        if (endedOracleSession) {
+          clearManualTransactionSession(tab, true);
+          tab.txnStatus = "lost";
+          tab.txnNotice = translateBackendError(i18n.global.t, e);
+          if (backend.transactionOutcome === "rolled_back") tab.txnNotice += " " + t("toolbar.txnRollbackConfirmed");
+        } else if (idleTimeout) {
           markManualTransactionIdleExpired(tab);
-        } else if (/rolled.?back/i.test(errMsg) || /transaction session not found/i.test(errMsg) || /agent runtime terminated/i.test(errMsg)) {
+        } else if (!oracle && (/rolled.?back/i.test(errMsg) || /transaction session not found/i.test(errMsg) || /agent runtime terminated/i.test(errMsg))) {
           // Statement failure that disposed the manual session: the `rolled back`
           // message fragment is a frontend cleanup compatibility contract.
-          clearTxnPossiblyDirty(tab);
-          tab.txnSessionId = undefined;
-          tab.txnAutoRolledBack = false;
-          transactionIndexRefreshTargets.delete(tab);
-          postgresIndexRefreshTransactions.delete(tab);
+          clearManualTransactionSession(tab, true);
         } else if (tab.txnSessionId && executionDispatched && !options?.pagination?.sessionId && usesProvenReadOnlyStickyTransactionState(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)))) {
           // Frontend timeout/cancel or mid-script failure: the statement may still
           // have executed server-side while the manual session survives, so keep
@@ -10911,6 +12085,7 @@ export const useQueryStore = defineStore("query", () => {
         }
       }
     } finally {
+      if (mysqlOperation && !mysqlOperation.dispatched && pendingMysqlTransactionOperations.get(tab) === mysqlOperation) pendingMysqlTransactionOperations.delete(tab);
       unsubscribeQueryMessages?.();
       if (tableDataNativeSelectionBlockOwner) finishDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
       const current = findExecutionTab(id);
@@ -11403,8 +12578,15 @@ export const useQueryStore = defineStore("query", () => {
       return true;
     }
     const cancellationStartedAt = performance.now();
+    const dbType = effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId));
+    const oracleManualTransaction = tab.autoCommit === false && (dbType === "oracle" || dbType === "oceanbase-oracle");
     try {
       const canceled = await withCancelQueryTimeout(api.cancelQuery(executionId));
+      if (oracleManualTransaction) {
+        // The original request reports the connection and savepoint outcome.
+        if (!canceled && tab.executionId === executionId) tab.isCancelling = false;
+        return canceled;
+      }
       if (canceled) {
         clearAcknowledgedCancelIfStillRunning(id, executionId);
       }
@@ -11425,6 +12607,10 @@ export const useQueryStore = defineStore("query", () => {
     } catch (e: any) {
       // Sync connection state if the error indicates a lost connection
       if (tab) useConnectionStore().recordConnectionLostError(tab.connectionId, e);
+      if (oracleManualTransaction) {
+        if (tab.executionId === executionId) tab.isCancelling = false;
+        return false;
+      }
       const current = findExecutionTab(id);
       if (current && current.executionId === executionId) {
         failBatchSqlExecution(current, executionId, e, false);
@@ -12448,6 +13634,7 @@ export const useQueryStore = defineStore("query", () => {
     const exportClientSessionPrefix = tabClientSessionId(tab, "export");
     const sourceClientSessionId = tab.resultClientSessionId ?? tabClientSessionId(tab);
     const txnSessionId = exportTxnSessionId(tab);
+    const mismatchedTransactionTarget = txnSessionId !== undefined && !matchesManualTransactionTarget(tab, location, originalConfig);
     const transactionEpoch = manualTransactionTargetEpoch(tab);
     const hasUniqueInsertTarget = tab.tableMeta !== undefined && tab.queryAnalysis?.multiSource !== true && (tab.queryAnalysis?.sources?.length ?? 1) === 1 && (tab.queryWriteTargets?.length ?? 1) <= 1;
 
@@ -12469,6 +13656,7 @@ export const useQueryStore = defineStore("query", () => {
     }
 
     return async (options: BuildQueryResultExportRequestOptions) => {
+      if (mismatchedTransactionTarget) throw new Error(t("exportProgress.transactionUnavailable"));
       if (queued) assertSourceAvailable();
       await connStore.ensureConnected(location.connectionId);
       if (queued) assertSourceAvailable();
@@ -12675,6 +13863,12 @@ export const useQueryStore = defineStore("query", () => {
     recentTabIds,
     initOpenTabs,
     prepareDetachedTab,
+    reserveTabWindowTransfer,
+    isTabWindowTransferPending,
+    receiveTabWindowTransfer,
+    receiveDetachedTabHandoff,
+    recoverLostDetachedTab,
+    waitForTabWindowTransactionReports,
     adoptDetachedTab,
     removeTabAfterDetachedReady,
     flushDetachedTabPersistence,
@@ -12719,9 +13913,11 @@ export const useQueryStore = defineStore("query", () => {
     importTransferredTab,
     importTransferredTabs,
     detachTabForTransfer,
+    detachTabPreservingNewerDraft,
     persistTypeManagementDraft,
     saveAndClosePendingTab,
     suspendCloseConfirm,
+    stageWorkspaceDraftDiscard,
     resumeCloseConfirm,
     completePendingCloseAfterSaveAll,
     isTabDirty,
@@ -12768,6 +13964,12 @@ export const useQueryStore = defineStore("query", () => {
     openDatabaseKeys,
     rollbackConnectionTransactions,
     rollbackDatabaseTransactions,
+    settleConnectionTransactions,
+    settleWorkspaceTransactions,
+    canReleaseWorkspaceSessions,
+    finishWorkspaceClose,
+    hasPendingWorkspaceTransaction,
+    hasUnsettledConnectionTransactions,
     updateSql,
     updateEditorBookmarks,
     updateEditorFolds,
@@ -12791,6 +13993,7 @@ export const useQueryStore = defineStore("query", () => {
     commitTransaction,
     rollbackTransaction,
     ensureManualTransactionSession,
+    ensureActiveResultManualTransactionSession,
     renameTab,
     setTabTitleSuffix,
     openDatabaseBrowser,
@@ -12834,7 +14037,7 @@ export const useQueryStore = defineStore("query", () => {
     openDefaultQuery,
     flushDefaultQueries,
     hydrateSavedSqlTabs,
-    syncSavedSqlExecutionTargets,
+    saveAndSyncSavedSqlExecutionTarget,
     togglePinnedTab,
     reorderTab,
     createExecutionTargetGuard,

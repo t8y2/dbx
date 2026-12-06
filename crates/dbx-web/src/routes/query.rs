@@ -10,6 +10,10 @@ use tokio::sync::oneshot;
 
 use crate::error::AppError;
 use crate::state::WebState;
+use dbx_core::query::{
+    connection_batch_timeout, connection_multi_timeout, connection_statement_timeout, wait_for_statement_execution,
+    QueryExecutionError,
+};
 use dbx_core::query_cancel::RunningTaskMetadata;
 
 #[derive(Deserialize)]
@@ -624,11 +628,13 @@ pub async fn execute_conditional_update(
         RunningTaskMetadata::query(req.connection_id.clone(), database.clone(), req.client_session_id.clone()),
     );
     let cancel_token = registered.token();
-    let response_timeout = dbx_core::query::query_timeout_duration(req.timeout_secs);
+    let response_timeout =
+        connection_statement_timeout(&state.app, &req.connection_id, &req.sql, req.timeout_secs).await.client_wait();
     let app = state.app.clone();
     let (result_tx, result_rx) = oneshot::channel();
 
-    tokio::spawn(async move {
+    let owner = dbx_core::session_credentials::current_credential_owner();
+    tokio::spawn(dbx_core::session_credentials::with_credential_owner(owner, async move {
         let result = dbx_core::query::execute_sql_statement_with_options_typed(
             &app,
             &req.connection_id,
@@ -664,20 +670,16 @@ pub async fn execute_conditional_update(
             dbx_core::query_cancel::finish_conditional_update(registered, &app.storage, recovery.as_ref(), result)
                 .await;
         let _ = result_tx.send(result.map_err(AppError::from));
-    });
+    }));
 
     let result = match response_timeout {
         Some(timeout) => match tokio::time::timeout(timeout, result_rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => return Err(AppError::internal("Conditional update execution task stopped unexpectedly")),
             Err(_) => {
-                return Err(AppError::from(
-                    dbx_core::query::QueryExecutionError::Timeout(format!(
-                        "Query timed out after {} seconds",
-                        timeout.as_secs().max(1)
-                    ))
-                    .into_backend_error(),
-                ));
+                return Err(AppError::from(dbx_core::backend_error::BackendError::from_timeout_detail(
+                    &dbx_core::query::detached_write_timeout_message(timeout),
+                )));
             }
         },
         None => match result_rx.await {
@@ -715,9 +717,11 @@ pub async fn execute_multi(
 
     tracing::debug!(connection_id = %req.connection_id, "execute_multi");
 
+    let keep_transaction_receipt = req.preserve_explicit_transaction && allow_database_switch;
     let deadline =
-        dbx_core::query::connection_statement_timeout(&state.app, &req.connection_id, &req.sql, req.timeout_secs).await;
-    let run = async move {
+        connection_multi_timeout(&state.app, &req.connection_id, &req.sql, req.timeout_secs, keep_transaction_receipt)
+            .await;
+    let (result, core_ms) = wait_for_statement_execution(deadline, async move {
         let core_started_at = std::time::Instant::now();
         let result = dbx_core::query::execute_multi_core_with_options_for_client_typed(
             &state.app,
@@ -755,21 +759,11 @@ pub async fn execute_multi(
 
         registered.finish_with_late_cancel(&result, keep_timeout_reachable);
 
-        let result = result.map_err(|error| AppError::from(error.into_backend_error()))?;
-        execute_multi_response(result, core_ms)
-    };
-    match deadline {
-        dbx_core::query::StatementTimeout::Detach(wait) => {
-            // Dropping the join handle only stops waiting. The task owns the
-            // registration until the query and any transaction finish.
-            match tokio::time::timeout(wait, tokio::spawn(Box::pin(run))).await {
-                Ok(Ok(result)) => result,
-                Ok(Err(_)) => Err(AppError::from("Statement task stopped unexpectedly")),
-                Err(_) => Err(AppError::from(dbx_core::query::detached_write_timeout_message(wait))),
-            }
-        }
-        _ => Box::pin(run).await,
-    }
+        result.map(|results| (results, core_ms))
+    })
+    .await
+    .map_err(|error| AppError::from(error.into_backend_error()))?;
+    execute_multi_response(result, core_ms)
 }
 
 fn execute_multi_response(
@@ -801,39 +795,50 @@ pub async fn execute_batch(
     for statement in &req.statements {
         super::mcp_policy::ensure_sql(&state, &headers, &req.connection_id, &database, statement, false).await?;
     }
-    if let Some(bound) = req.bound_statements.as_ref() {
-        for statement in bound {
+    if let Some(bound) = req.bound_statements {
+        for statement in &bound {
             super::mcp_policy::ensure_sql(&state, &headers, &req.connection_id, &database, &statement.sql, false)
                 .await?;
         }
         return dbx_core::query::execute_blob_bound_statements(
-            &state.app,
-            &req.connection_id,
-            &database,
-            &req.statements,
+            state.app.clone(),
+            req.connection_id,
+            database,
+            req.statements,
             bound,
-            req.schema.as_deref(),
+            req.schema,
             req.use_transaction == Some(true),
             req.timeout_secs,
         )
         .await
         .map(Json)
-        .map_err(AppError::from);
+        .map_err(batch_execution_error);
     }
+    let deadline = connection_batch_timeout(&state.app, &req.connection_id, &req.statements, req.timeout_secs).await;
     tracing::debug!(connection_id = %req.connection_id, "execute_batch");
-    let result = dbx_core::query::execute_statements_with_transaction_option(
-        &state.app,
-        &req.connection_id,
-        &database,
-        &req.statements,
-        req.schema.as_deref(),
-        req.use_transaction == Some(true),
-        req.timeout_secs,
-    )
+    wait_for_statement_execution(deadline, async move {
+        dbx_core::query::execute_statements_with_transaction_option(
+            &state.app,
+            &req.connection_id,
+            &database,
+            &req.statements,
+            req.schema.as_deref(),
+            req.use_transaction == Some(true),
+            req.timeout_secs,
+        )
+        .await
+        .map_err(QueryExecutionError::from)
+    })
     .await
-    .map_err(AppError::from)?;
+    .map(Json)
+    .map_err(batch_execution_error)
+}
 
-    Ok(Json(result))
+fn batch_execution_error(error: QueryExecutionError) -> AppError {
+    match error {
+        QueryExecutionError::Timeout(_) => AppError::from(error.into_backend_error()),
+        _ => AppError::from(error.into_legacy_string()),
+    }
 }
 
 pub async fn cancel_query(
@@ -1035,52 +1040,61 @@ pub async fn execute_script(
     let statements = db_type
         .map(|db_type| dbx_core::sql::split_sql_statements_for_database(&req.sql, db_type))
         .unwrap_or_else(|| dbx_core::sql::split_sql_statements(&req.sql));
-    let result = dbx_core::query::execute_statements(
-        &state.app,
-        &req.connection_id,
-        &req.database,
-        &statements,
-        req.schema.as_deref(),
-        None,
-    )
+    let deadline = connection_batch_timeout(&state.app, &req.connection_id, &statements, req.timeout_secs).await;
+    wait_for_statement_execution(deadline, async move {
+        dbx_core::query::execute_statements(
+            &state.app,
+            &req.connection_id,
+            &req.database,
+            &statements,
+            req.schema.as_deref(),
+            req.timeout_secs,
+        )
+        .await
+        .map_err(QueryExecutionError::from)
+    })
     .await
-    .map_err(AppError::from)?;
-
-    Ok(Json(result))
+    .map(Json)
+    .map_err(batch_execution_error)
 }
 
 pub async fn execute_in_transaction(
     State(state): State<Arc<WebState>>,
     Json(req): Json<ExecuteBatchRequest>,
 ) -> Result<Json<dbx_core::db::QueryResult>, AppError> {
-    if let Some(bound) = req.bound_statements.as_ref() {
+    if let Some(bound) = req.bound_statements {
         return dbx_core::query::execute_blob_bound_statements(
-            &state.app,
-            &req.connection_id,
-            &req.database,
-            &req.statements,
+            state.app.clone(),
+            req.connection_id,
+            req.database,
+            req.statements,
             bound,
-            req.schema.as_deref(),
+            req.schema,
             true,
             req.timeout_secs,
         )
         .await
         .map(Json)
-        .map_err(AppError::from);
+        .map_err(batch_execution_error);
     }
+    let deadline = connection_batch_timeout(&state.app, &req.connection_id, &req.statements, req.timeout_secs).await;
     tracing::debug!(connection_id = %req.connection_id, "execute_in_transaction");
-    let result = dbx_core::query::execute_statements_in_transaction(
-        &state.app,
-        &req.connection_id,
-        &req.database,
-        &req.statements,
-        req.schema.as_deref(),
-        req.catalog.as_deref(),
-    )
+    wait_for_statement_execution(deadline, async move {
+        dbx_core::query::execute_statements_in_transaction(
+            &state.app,
+            &req.connection_id,
+            &req.database,
+            &req.statements,
+            req.schema.as_deref(),
+            req.catalog.as_deref(),
+            req.timeout_secs,
+        )
+        .await
+        .map_err(QueryExecutionError::from)
+    })
     .await
-    .map_err(AppError::from)?;
-
-    Ok(Json(result))
+    .map(Json)
+    .map_err(batch_execution_error)
 }
 
 pub async fn execute_script_with_2pc(
@@ -2008,6 +2022,7 @@ mod tests {
             manual_transaction_proven_read_only: false,
             manual_transaction_no_statement: false,
             auto_commit_open_transaction: None,
+            mysql_session_state: None,
             auto_commit_explicit_transaction_rolled_back: false,
             auto_commit_session_autocommit_rolled_back: false,
         };

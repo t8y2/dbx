@@ -139,11 +139,14 @@ describe("connectionStore keepalive liveness", () => {
       useQueryStore: () => ({
         closeConnectionTabs: vi.fn(),
         releaseConnectionTabs: vi.fn(),
+        settleConnectionTransactions: () => true,
+        hasUnsettledConnectionTransactions: () => false,
         flushPendingPersist: vi.fn().mockResolvedValue(undefined),
       }),
     }));
 
     const store = await loadStore();
+    store.connections = [{ id: "c1", name: "Postgres", db_type: "postgres", host: "localhost", port: 5432, database: "app", username: "postgres", password: "" }];
     store.connectedIds.add("c1");
 
     const pending = store.handleConnectionLivenessMessage({

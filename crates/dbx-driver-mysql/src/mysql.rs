@@ -2932,10 +2932,8 @@ pub async fn apply_catalog_database_context(
 }
 
 /// Selects a database without resetting the connection or committing a transaction.
-pub async fn select_session_database(conn: &mut mysql_async::Conn, database: &str) -> Result<(), String> {
-    conn.query_drop(format!("USE {}", quote_identifier(database)))
-        .await
-        .map_err(|error| format!("Failed to select query database: {error}"))
+pub async fn select_session_database(conn: &mut mysql_async::Conn, database: &str) -> Result<(), mysql_async::Error> {
+    conn.query_drop(format!("USE {}", quote_identifier(database))).await
 }
 
 fn should_enable_explicit_timestamp_defaults(sql: &str) -> bool {

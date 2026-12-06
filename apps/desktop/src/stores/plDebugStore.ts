@@ -19,11 +19,12 @@ import type {
   PlDebugVariable,
 } from "@/lib/debug/plDebugProtocol";
 import { executeWithProductionContextGuard } from "@/lib/database/productionExecutionGuard";
-import { productionContextForDatabase } from "@/lib/database/productionSafety";
+import { productionContextForDatabase, productionDatabases } from "@/lib/database/productionSafety";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { uuid } from "@/lib/common/utils";
 import type { PlDebugLaunchTarget } from "@/components/debug/plDebugLaunch";
+import type { ConnectionConfig } from "@/types/database";
 import {
   plDebugDeleteBreakpoints,
   plDebugSetBreakpointEnabled,
@@ -53,6 +54,12 @@ export interface PlDebugSessionTarget {
   packageName: string | null;
   /** Source of an anonymous block, which has no database-side definition to load. */
   source: string | null;
+}
+
+function debugProductionScope(connection: ConnectionConfig | undefined, database: string, schema?: string | null) {
+  const owners = schema ? [schema] : [connection?.default_schema, connection?.username].filter((owner): owner is string => Boolean(owner));
+  const guardDatabase = [database, ...owners].find((scope) => productionContextForDatabase(connection, scope).active) ?? owners[0] ?? database;
+  return { database: guardDatabase, fingerprint: JSON.stringify([guardDatabase, owners, connection?.id, connection?.read_only, connection?.is_production, productionDatabases(connection)]) };
 }
 
 /** One entry of the session history that the debug console panel renders. */
@@ -524,9 +531,11 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     if (action !== "restart" && current.stopRevision != null) frozen.stopRevision = current.stopRevision;
     const receiptGeneration = current.generation + (action === "restart" ? 1 : 0);
     const mayWrite = ["resume", "step_over", "step_in", "step_out", "run_to_end", "restart", "set_value", "execute"].includes(action);
+    const currentConnection = () => useConnectionStore().connections.find((candidate) => candidate.id === reference.connectionId);
+    const schema = typeof current.target.schema === "string" ? current.target.schema : null;
     let operationId: string | null = null;
     let admissionRejected = false;
-    const dispatch = async () => {
+    const dispatch = async (productionConfirmed: boolean) => {
       const pendingNow = Object.values(pendingOperations.value).filter((operation) => sameDebugReference(operation.reference, reference) && (action === "restart" || pendingInGeneration(operation, current.generation)));
       if ((!interrupt && pendingNow.length > 0) || (interrupt && pendingNow.some((operation) => operation.action === "abort")) || pendingClose.value) {
         throw new Error("The original debug operation is unresolved; query its receipt before submitting another operation");
@@ -556,7 +565,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
       frameSourceView.value = null;
       let accepted: PlDebugReceipt;
       try {
-        accepted = await backend.plDebugOperate({ ...reference, operationId, generation: current.generation, expectedRevision: current.revision, action, params: frozen, productionConfirmed: mayWrite });
+        accepted = await backend.plDebugOperate({ ...reference, operationId, generation: current.generation, expectedRevision: current.revision, action, params: frozen, productionConfirmed });
       } catch (caught) {
         const pending = pendingOperations.value[operationId];
         if (isAdmissionRejection(caught) && pending?.generation === current.generation && pending.action === action && sameDebugReference(pending.reference, reference)) {
@@ -590,9 +599,19 @@ export const usePlDebugStore = defineStore("plDebug", () => {
       return receipt;
     };
     try {
-      if (!mayWrite) return await dispatch();
-      const connection = useConnectionStore().connections.find((candidate) => candidate.id === reference.connectionId);
-      const result = await executeWithProductionContextGuard({ connection, database: current.database, reviewText: `PL/SQL DEBUG ${action}`, source: "PL/SQL debugger", execute: dispatch });
+      if (!mayWrite) return await dispatch(false);
+      const connection = currentConnection();
+      const scope = debugProductionScope(connection, current.database, schema);
+      const result = await executeWithProductionContextGuard({
+        connection,
+        database: scope.database,
+        reviewText: `PL/SQL DEBUG ${action}${schema ? ` (${schema})` : ""}`,
+        source: "PL/SQL debugger",
+        execute: (productionConfirmed) => {
+          if (debugProductionScope(currentConnection(), current.database, schema).fingerprint !== scope.fingerprint) throw new Error("The production settings changed; confirm the current debug operation");
+          return dispatch(productionConfirmed === true);
+        },
+      });
       if (!result) throw new Error("Debug operation was cancelled before dispatch");
       return result;
     } catch (caught) {
@@ -1010,18 +1029,24 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     restoring = null;
     cancelSessionDiscovery();
     const frozen = JSON.parse(JSON.stringify(request)) as PlDebugStartRequest;
+    if (frozen.targetSignature?.schema) {
+      if (frozen.schema && frozen.schema !== frozen.targetSignature.schema) throw new Error("The debug target owner changed; inspect the target again");
+      frozen.schema = frozen.targetSignature.schema;
+    }
     busy.value = true;
     error.value = null;
     try {
       const current = await getBootstrap();
-      const connection = useConnectionStore().connections.find((candidate) => candidate.id === targetConnectionId);
+      const currentConnection = () => useConnectionStore().connections.find((candidate) => candidate.id === targetConnectionId);
+      const connection = currentConnection();
+      const scope = debugProductionScope(connection, targetDatabase, frozen.schema);
       const result = await executeWithProductionContextGuard({
         connection,
-        database: targetDatabase,
+        database: scope.database,
         reviewText: `PL/SQL DEBUG ${describeTarget(frozen)}`,
         source: "PL/SQL debugger",
-        execute: async () => {
-          if (confirmation.isCurrent?.() === false) throw new Error("The debug target or parameters changed; confirm the new preview");
+        execute: async (productionConfirmed) => {
+          if (confirmation.isCurrent?.() === false || debugProductionScope(currentConnection(), targetDatabase, frozen.schema).fingerprint !== scope.fingerprint) throw new Error("The debug target or parameters changed; confirm the new preview");
           const operationId = uuid();
           const intent: PlDebugStartIntent = {
             serverEpoch: current.serverEpoch,
@@ -1031,7 +1056,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
             clientSessionId: clientSessionId.value,
             target: frozen as unknown as Record<string, unknown>,
             riskAccepted: confirmation.riskAccepted,
-            productionConfirmed: true,
+            productionConfirmed: productionConfirmed === true,
             expectedConnectionRevision: confirmation.expectedConnectionRevision,
           };
           stopHeartbeat();

@@ -48,6 +48,10 @@ const selected = computed(() => (selectedIndex.value === "" ? undefined : candid
 const editableParams = computed(() => (selectedIndex.value === "" ? [] : (drafts.value[Number(selectedIndex.value)] ?? [])));
 const anonymous = computed(() => props.objectType === "ANONYMOUS");
 const anonymousSource = computed(() => resolvePlDebugAnonymousBlockText("", props.source ?? ""));
+const resolvedSourceTarget = computed(() => {
+  const target = store.workspaceTarget;
+  return target ? { ...target, schema: selected.value?.signature.schema ?? target.schema } : null;
+});
 const starting = ref(false);
 const errorMessage = ref<string | null>(null);
 const signatureKey = (candidate: (typeof candidates.value)[number]) => store.workspaceSignatureKey(candidate.signature);
@@ -131,7 +135,7 @@ const title = computed(() => {
 });
 
 const startRequest = computed<PlDebugStartRequest>(() => ({
-  schema: props.schema ?? null,
+  schema: selected.value?.signature.schema ?? props.schema ?? null,
   objectType: props.objectType,
   objectName: props.objectName ?? null,
   packageName: props.packageName ?? null,
@@ -167,7 +171,7 @@ const startRequest = computed<PlDebugStartRequest>(() => ({
 }));
 const previewError = computed(() => {
   if (props.loadError) return props.loadError;
-  if (store.workspaceTarget && plDebugSourceDraftState(store.workspaceTarget).dirty) return t("objects.sourceIdentityChanged");
+  if (resolvedSourceTarget.value && plDebugSourceDraftState(resolvedSourceTarget.value).dirty) return t("objects.sourceIdentityChanged");
   if (!props.preview || props.loading) return null;
   if (props.preview.capabilities.supported !== true) return String(props.preview.capabilities.reason || t("plDebug.launch.unsupported"));
   if (anonymous.value) return anonymousSource.value.ok ? null : t(anonymousSource.value.reason === "empty" ? "plDebug.launch.anonymousEmpty" : "plDebug.launch.anonymousInvalid");
@@ -211,7 +215,8 @@ async function startDebug() {
     const workspaceIntentRevision = store.workspaceIntentRevision;
     const owner = store.clientSessionId;
     const connectionRevision = connections.connectionStateRevision(connectionId);
-    const draft = workspace && plDebugSourceDraftState(workspace);
+    const sourceTarget = resolvedSourceTarget.value;
+    const draft = sourceTarget && plDebugSourceDraftState(sourceTarget);
     const isCurrent = () =>
       !disposed &&
       store.workspaceTarget === workspace &&
@@ -223,7 +228,7 @@ async function startDebug() {
       props.connectionRevision === connectionRevision &&
       connections.connectionStateRevision(connectionId) === connectionRevision &&
       JSON.stringify(startRequest.value) === fingerprint &&
-      (!workspace || (!plDebugSourceDraftState(workspace).dirty && plDebugSourceDraftState(workspace).revision === draft?.revision));
+      (!sourceTarget || (!plDebugSourceDraftState(sourceTarget).dirty && plDebugSourceDraftState(sourceTarget).revision === draft?.revision));
     if (!isCurrent()) return;
     const result = await store.start(connectionId, database, request, { riskAccepted: true, expectedConnectionRevision: revision, isCurrent });
     if (!disposed && store.workspaceTarget === workspace) emit("started", result.debugId ?? "");

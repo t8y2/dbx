@@ -3,9 +3,10 @@ import { createPinia, disposePinia, setActivePinia } from "pinia";
 import type { PlDebugReceipt, PlDebugSnapshot, PlDebugStartIntent } from "@/lib/debug/plDebugProtocol";
 
 const guard = vi.hoisted(() => ({ run: vi.fn() }));
+const settings = vi.hoisted(() => ({ productionDatabases: [] as string[] }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn(), isDebugLoggingEnabled: () => false }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "conn", name: "Fixture" }] }) }));
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "conn", name: "Fixture", production_databases: settings.productionDatabases }] }) }));
 vi.mock("@/lib/database/productionExecutionGuard", () => ({ executeWithProductionContextGuard: (options: unknown) => guard.run(options) }));
 
 import { usePlDebugStore } from "../plDebugStore";
@@ -53,6 +54,7 @@ beforeEach(() => {
   operationState = "succeeded";
   exceptionStateOverride = undefined;
   rejectSubmission = null;
+  settings.productionDatabases = [];
   guard.run.mockImplementation((options: { execute: () => Promise<unknown> }) => options.execute());
   fetchMock = vi.fn(async (url: string, options: RequestInit) => {
     const path = url.split("/").pop()!;
@@ -982,13 +984,27 @@ describe("public debugger start and original-identity recovery", () => {
     await store[method]();
     const operations = calls.filter((call) => call.path === "operate");
     expect(operations).toHaveLength(1);
-    expect(operations[0].body).toMatchObject({ sessionId: "original-session", serverEpoch: "epoch", connectionId: "conn", clientSessionId: store.clientSessionId, action, generation: 1, expectedRevision: 2, productionConfirmed: true, params: { stopRevision: 1 } });
+    expect(operations[0].body).toMatchObject({ sessionId: "original-session", serverEpoch: "epoch", connectionId: "conn", clientSessionId: store.clientSessionId, action, generation: 1, expectedRevision: 2, productionConfirmed: false, params: { stopRevision: 1 } });
     expect(operations[0].body.operationId).not.toBe(start!.operationId);
     expect(store.currentLine).toBe(8);
     expect(store.stopSeq).toBe(stop + 1);
     expect(store.lastReceipt?.state).toBe("succeeded");
     expect(store.busy).toBe(false);
     expect(store.pendingOperations).toEqual({});
+  });
+
+  it("requires confirmation of the original PROD owner before running another step from the DEV tab", async () => {
+    const store = usePlDebugStore();
+    settings.productionDatabases = ["PROD"];
+    await store.start("conn", "DEV", { ...request, schema: "PROD" }, confirmation);
+    guard.run.mockClear();
+    guard.run.mockResolvedValueOnce(undefined);
+    await expect(store.stepOver()).rejects.toThrow("cancelled before dispatch");
+    expect(guard.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ database: "PROD", reviewText: "PL/SQL DEBUG step_over (PROD)" }));
+    expect(calls.some((call) => call.path === "operate")).toBe(false);
+    guard.run.mockImplementationOnce((options: { execute: (approved: boolean) => Promise<unknown> }) => options.execute(true));
+    await store.stepOver();
+    expect(calls.filter((call) => call.path === "operate")).toMatchObject([{ body: { action: "step_over", productionConfirmed: true } }]);
   });
 
   it("recovers a lost control after refresh by original receipt without repeating the operation", async () => {

@@ -370,6 +370,45 @@ async fn admission_duplicate_accepted_during_write_guard_wait_wins_over_the_late
     fixture.close(&access, &reference).await;
 }
 
+#[tokio::test]
+async fn production_owner_requires_confirmation_for_start_and_control_from_another_database() {
+    let fixture = Fixture::new("normal").await;
+    fixture.state.configs.write().await.get_mut("conn").unwrap().production_databases = vec!["PROD".into()];
+    let access = PlDebugAccess::desktop();
+    let mut unconfirmed = fixture.start_request("unconfirmed-production-start");
+    unconfirmed.database = "DEV".into();
+    unconfirmed.target["schema"] = json!("PROD");
+    unconfirmed.client_session_id = "unconfirmed-editor".into();
+    let started = pl_debug_start_core(&fixture.state, &access, unconfirmed).unwrap();
+    let mut reference = fixture.reference(&started);
+    reference.client_session_id = "unconfirmed-editor".into();
+    let denied = fixture.receipt(&access, &reference, "unconfirmed-production-start").await;
+    assert!(matches!(denied.state, OperationState::Failed));
+    assert!(!denied.dispatched);
+    assert_eq!(denied.error.unwrap()["code"], "write_protected");
+    assert_eq!(fixture.count("pl_debug_start"), 0);
+
+    let mut confirmed = fixture.start_request("confirmed-production-start");
+    confirmed.database = "DEV".into();
+    confirmed.target["schema"] = json!("PROD");
+    confirmed.production_confirmed = true;
+    let started = pl_debug_start_core(&fixture.state, &access, confirmed).unwrap();
+    let reference = fixture.reference(&started);
+    let started = fixture.receipt(&access, &reference, "confirmed-production-start").await;
+    assert!(matches!(started.state, OperationState::Succeeded));
+    let mut step = fixture.operation(&access, &reference, "production-step", PlDebugAction::StepOver).await;
+    assert!(matches!(
+        pl_debug_operate_submission_core(&fixture.state, &access, step.clone()).await,
+        Err(PlDebugSubmissionError::RejectedBeforeRegistration(message)) if message.contains("Production execution")
+    ));
+    assert_eq!(fixture.count("pl_debug_step_over"), 0);
+    step.production_confirmed = true;
+    pl_debug_operate_submission_core(&fixture.state, &access, step).await.unwrap();
+    assert!(matches!(fixture.receipt(&access, &reference, "production-step").await.state, OperationState::Succeeded));
+    assert_eq!(fixture.count("pl_debug_step_over"), 1);
+    fixture.close(&access, &reference).await;
+}
+
 #[test]
 fn admission_boundary_string_preserves_the_catalog_but_legacy_api_messages_stay_plain() {
     let error = PlDebugSubmissionError::RejectedBeforeRegistration("stale revision".into());

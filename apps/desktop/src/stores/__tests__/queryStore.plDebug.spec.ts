@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, disposePinia, setActivePinia } from "pinia";
 import type { PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
@@ -153,6 +154,52 @@ describe("one PL/SQL workspace in the existing query store", () => {
     releaseClose!();
     await vi.waitFor(() => expect(store.tabs).toHaveLength(0));
     expect(vi.mocked(api.closeClientConnectionSession).mock.calls.every((call) => call[2] !== id)).toBe(true);
+  });
+
+  it.each(["single", "batch", "forced database close"])("declining a modified anonymous workspace preserves the running session in %s", async (closeMode) => {
+    const store = useQueryStore();
+    const debug = bindOriginal();
+    debug.workspaceTarget = { connectionId: "conn", database: "APP", objectType: "ANONYMOUS", objectName: "", source: "BEGIN changed; END;" };
+    expect(debug.workspaceSourceDirty).toBe(true);
+    const id = store.openPlDebugTab(options);
+    const other = store.createTab("conn", "APP", "Query", "query");
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    const complete = vi.fn();
+    if (closeMode === "single") store.closeTab(id);
+    else if (closeMode === "batch") store.closeTabsByIds([id, other], null, complete);
+    else store.closeConnectionTabs("conn", { force: true });
+    await Promise.resolve();
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(requests).toEqual([]);
+    expect(complete).not.toHaveBeenCalled();
+    expect(store.tabs.map((tab) => tab.id)).toEqual([id, other]);
+    expect(debug.publicSnapshot?.state).toBe("paused");
+    expect(debug.workspaceTarget?.source).toBe("BEGIN changed; END;");
+  });
+
+  it("binds an accepted batch discard to one draft while waiting for release", async () => {
+    const store = useQueryStore();
+    const target = { schema: "APP", objectType: "ANONYMOUS", objectName: "", packageName: null, source: "BEGIN approved; END;" };
+    snapshot = { ...snapshot, target };
+    const debug = bindOriginal();
+    debug.target = target;
+    debug.workspaceTarget = { ...target, packageName: undefined, connectionId: "conn", database: "APP" };
+    const id = store.openPlDebugTab(options);
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    const complete = vi.fn();
+    holdClose = true;
+    store.closeTabsByIds([id], null, complete);
+    await vi.waitFor(() => expect(releaseClose).toBeTypeOf("function"));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(complete).not.toHaveBeenCalled();
+    releaseClose!();
+    await vi.waitFor(() => expect(debug.closeBusy).toBe(false));
+    expect(debug.error).toBeNull();
+    await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(store.tabs).toHaveLength(0);
   });
 
   it("protects forced connection-tab cleanup with the same release gate", async () => {

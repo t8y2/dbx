@@ -33,6 +33,7 @@ export interface PlDebugLaunchTarget {
   valid?: boolean | null;
   source?: string;
   sourceTabId?: string;
+  editorSource?: string;
 }
 
 export const plDebugRecoveryConnectionId = ref<string | null>(null);
@@ -69,8 +70,11 @@ export function plDebugSourceDraftState(target: PlDebugLaunchTarget): { dirty: b
       (target.packageName ? ["PACKAGE", "PACKAGE BODY", "PACKAGE_BODY"].includes(source.objectType) : source.objectType === target.objectType)
     );
   });
-  const originalChanged = target.sourceTabId !== undefined && (!original || !matches.includes(original));
-  return { dirty: originalChanged || matches.some((tab) => query.isTabDirty(tab)), revision: JSON.stringify(matches.map((tab) => [tab.id, tab.sql, tab.objectSource])) };
+  // A saved SQL file can still differ from the executable database object. Only
+  // a tab bound to the matching database source can establish its saved version.
+  const originalChanged = (target.sourceTabId !== undefined || target.editorSource !== undefined) && (!original || !matches.includes(original) || (target.editorSource !== undefined && original.sql.replaceAll("\r\n", "\n") !== target.editorSource));
+  const dirty = matches.some((tab) => tab.originalSql === undefined || tab.sql !== tab.originalSql || query.isTabDirty(tab));
+  return { dirty: originalChanged || dirty, revision: JSON.stringify([original?.id, original?.sql, matches.map((tab) => [tab.id, tab.sql, tab.originalSql, tab.objectSource])]) };
 }
 
 /** Opens a workspace for inspection without dispatching the routine. */
@@ -126,5 +130,12 @@ export async function launchPlDebugFromEditor(target: Omit<PlDebugAnonymousLaunc
     useToast().toast(i18n.global.t(resolved.reason === "empty" ? "plDebug.launch.anonymousEmpty" : resolved.reason === "context" ? "plDebug.launch.editorContextChanged" : "plDebug.launch.editorDeclaration"), 5000);
     return false;
   }
-  return launchPlDebug({ connectionId: target.connectionId, database: target.database, databaseType: target.databaseType, ...resolved.target, sourceTabId: resolved.target.objectType === "ANONYMOUS" ? undefined : tab?.objectSource ? tab.id : undefined });
+  const named = resolved.target.objectType !== "ANONYMOUS";
+  return launchPlDebug({
+    connectionId: target.connectionId,
+    database: target.database,
+    databaseType: target.databaseType,
+    ...resolved.target,
+    ...(named ? { sourceTabId: tab?.id, editorSource: target.documentText.replaceAll("\r\n", "\n") } : {}),
+  });
 }

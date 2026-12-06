@@ -1780,6 +1780,7 @@ export const useQueryStore = defineStore("query", () => {
   const pendingCloseTabId = ref<string | null>(null);
   const pendingBatchCloseTabIds = ref<string[] | null>(null);
   let batchRoutineClosePlan: readonly RoutineCloseIntent[] = [];
+  let batchDebugCloseConsent: PlDebugCloseConsent | undefined;
   const pendingBatchCloseFinalActiveTabId = ref<string | null | undefined>(undefined);
   let pendingBatchCloseComplete: (() => void) | null = null;
   const isConfirmingAppClose = ref(false);
@@ -5527,6 +5528,7 @@ export const useQueryStore = defineStore("query", () => {
     const onComplete = pendingBatchCloseComplete;
     pendingBatchCloseTabIds.value = null;
     batchRoutineClosePlan = [];
+    batchDebugCloseConsent = undefined;
     pendingBatchCloseFinalActiveTabId.value = undefined;
     pendingBatchCloseComplete = null;
     if (finalActiveTabId !== undefined) {
@@ -5560,6 +5562,16 @@ export const useQueryStore = defineStore("query", () => {
     if (remainingIds.length === 0) {
       finishPendingBatchClose()?.();
       return;
+    }
+
+    const debugTab = remainingIds.map((id) => tabs.value.find((tab) => tab.id === id)).find((tab) => tab?.mode === "pl-debug");
+    if (debugTab) {
+      const consent = confirmPlDebugClose(debugTab, batchDebugCloseConsent);
+      if (!consent) {
+        cancelClosePendingTab();
+        return;
+      }
+      batchDebugCloseConsent = consent;
     }
 
     if (
@@ -5599,12 +5611,12 @@ export const useQueryStore = defineStore("query", () => {
       }
       return;
     }
-    const debugTab = remainingIds.map((id) => tabs.value.find((tab) => tab.id === id)).find((tab) => tab?.mode === "pl-debug");
     if (debugTab && waitForPlDebugRelease(debugTab, continuePendingBatchClose)) return;
 
+    const debugConsent = batchDebugCloseConsent;
     const onComplete = finishPendingBatchClose();
-    for (const id of remainingIds) closeTab(id, { force: true });
-    onComplete?.();
+    for (const id of remainingIds) closeTab(id, { force: true, debugConsent: id === debugTab?.id ? debugConsent : undefined });
+    if (!debugTab || !tabs.value.includes(debugTab)) onComplete?.();
   }
 
   function hasRoutineWorkspace(tab: QueryTab) {
@@ -5664,6 +5676,25 @@ export const useQueryStore = defineStore("query", () => {
       }
     });
     return true;
+  }
+
+  type PlDebugCloseConsent = { tab: QueryTab; stillCurrent: () => boolean };
+
+  function confirmPlDebugClose(tab: QueryTab, previous?: PlDebugCloseConsent): PlDebugCloseConsent | null {
+    if (previous) return previous.tab === tab && previous.stillCurrent() ? previous : null;
+    const debug = usePlDebugStore();
+    const workspace = debug.workspaceTarget;
+    const source = workspace?.source;
+    const dirty = debug.workspaceSourceDirty;
+    const owner = debug.clientSessionId;
+    const revision = debug.workspaceIntentRevision;
+    const stillCurrent = () => {
+      if (!tabs.value.includes(tab) || debug.clientSessionId !== owner || debug.workspaceIntentRevision !== revision) return false;
+      if (!dirty) return !debug.workspaceSourceDirty;
+      return debug.workspaceTarget === workspace && workspace?.source === source;
+    };
+    if (dirty && !window.confirm(t("oracleTrigger.discardSourceConfirm"))) return null;
+    return stillCurrent() ? { tab, stillCurrent } : null;
   }
 
   let debugTabRelease: Promise<void> | null = null;
@@ -5730,6 +5761,7 @@ export const useQueryStore = defineStore("query", () => {
           : onComplete;
       }
     } else {
+      batchDebugCloseConsent = undefined;
       pendingBatchCloseTabIds.value = uniqueIds;
       pendingBatchCloseFinalActiveTabId.value = finalActiveTabId;
       pendingBatchCloseComplete = onComplete ?? null;
@@ -5808,7 +5840,7 @@ export const useQueryStore = defineStore("query", () => {
     }
   }
 
-  function closeTab(id: string, { force = false, skipHistory = false, discardDraft = false }: { force?: boolean; skipHistory?: boolean; discardDraft?: boolean } = {}) {
+  function closeTab(id: string, { force = false, skipHistory = false, discardDraft = false, debugConsent }: { force?: boolean; skipHistory?: boolean; discardDraft?: boolean; debugConsent?: PlDebugCloseConsent } = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
     if (tab.typeManagementDraft?.state === "running") {
@@ -5816,10 +5848,15 @@ export const useQueryStore = defineStore("query", () => {
       return;
     }
     if (waitForRoutineRelease(tab, () => closeTab(id, { force, skipHistory, discardDraft }))) return;
-    if (waitForPlDebugRelease(tab, () => closeTab(id, { force, skipHistory, discardDraft }))) return;
+    if (tab.mode === "pl-debug") {
+      const consent = confirmPlDebugClose(tab, debugConsent);
+      if (!consent) return;
+      debugConsent = consent;
+      if (waitForPlDebugRelease(tab, () => closeTab(id, { force, skipHistory, discardDraft, debugConsent: consent }))) return;
+    }
     if (needsDefaultQuerySave(tab) || (tab.isDefaultQuery && defaultQuerySaves.has(id))) {
       void flushDefaultQuery(tab)
-        .then(() => closeTab(id, { force, skipHistory, discardDraft }))
+        .then(() => closeTab(id, { force, skipHistory, discardDraft, debugConsent }))
         .catch(reportDefaultQuerySaveError);
       return;
     }
@@ -5830,7 +5867,6 @@ export const useQueryStore = defineStore("query", () => {
     const idx = tabs.value.findIndex((t) => t.id === id);
     if (idx < 0) return;
     if (tab.mode === "pl-debug" && usePlDebugStore().workspaceTarget) {
-      if (usePlDebugStore().workspaceSourceDirty && !window.confirm(t("oracleTrigger.discardSourceConfirm"))) return;
       usePlDebugStore().reset();
     }
     queueSqlDocumentBookmarks(tabs.value[idx]);
@@ -5949,6 +5985,7 @@ export const useQueryStore = defineStore("query", () => {
     showCloseConfirm.value = false;
     pendingBatchCloseTabIds.value = null;
     batchRoutineClosePlan = [];
+    batchDebugCloseConsent = undefined;
     pendingBatchCloseFinalActiveTabId.value = undefined;
     pendingBatchCloseComplete = null;
     isConfirmingAppClose.value = false;
@@ -6323,28 +6360,29 @@ export const useQueryStore = defineStore("query", () => {
     return restoredTab.id;
   }
 
-  function closeTabsWhere(predicate: (tab: QueryTab) => boolean) {
+  function closeTabsWhere(predicate: (tab: QueryTab) => boolean, previousDebugConsent?: PlDebugCloseConsent) {
     const closingIds = new Set(tabs.value.filter((tab) => predicate(tab)).map((tab) => tab.id));
     if (closingIds.size === 0) return;
 
     const closingTabs = tabs.value.filter((tab) => closingIds.has(tab.id));
+    const debugTab = closingTabs.find((tab) => tab.mode === "pl-debug");
+    const debugConsent = debugTab ? confirmPlDebugClose(debugTab, previousDebugConsent) : undefined;
+    if (debugTab && !debugConsent) return;
     const closingRoutines = captureRoutineWorkspaceClose(closingTabs);
     if (closingRoutines.length) {
       void settleRoutineClosePlan(closingRoutines, () => true, true).then((settled) => {
-        if (settled) closeTabsWhere((tab) => closingTabs.includes(tab) && !hasRoutineWorkspace(tab));
+        if (settled) closeTabsWhere((tab) => closingTabs.includes(tab) && !hasRoutineWorkspace(tab), debugConsent ?? undefined);
       });
       return;
     }
-    const debugTab = closingTabs.find((tab) => tab.mode === "pl-debug");
-    if (debugTab && waitForPlDebugRelease(debugTab, () => closeTabsWhere((tab) => closingIds.has(tab.id)))) return;
+    if (debugTab && waitForPlDebugRelease(debugTab, () => closeTabsWhere((tab) => closingIds.has(tab.id), debugConsent ?? undefined))) return;
     if (closingTabs.some((tab) => needsDefaultQuerySave(tab) || (tab.isDefaultQuery && defaultQuerySaves.has(tab.id)))) {
       void flushDefaultQueries([...closingIds])
-        .then(() => closeTabsWhere((tab) => closingIds.has(tab.id)))
+        .then(() => closeTabsWhere((tab) => closingIds.has(tab.id), debugConsent ?? undefined))
         .catch(reportDefaultQuerySaveError);
       return;
     }
     if (debugTab && usePlDebugStore().workspaceTarget) {
-      if (usePlDebugStore().workspaceSourceDirty && !window.confirm(t("oracleTrigger.discardSourceConfirm"))) return;
       usePlDebugStore().reset();
     }
     closingTabs.forEach((tab) => {

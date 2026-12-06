@@ -1,20 +1,21 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, nextTick, type App } from "vue";
+import { createApp, nextTick, reactive, type App } from "vue";
 import { createPinia, disposePinia, setActivePinia } from "pinia";
 import type { PlDebugInspectResult, PlDebugReceipt, PlDebugSnapshot, PlDebugTargetSignature } from "@/lib/debug/plDebugProtocol";
 
-const tab = vi.hoisted(() => ({ open: vi.fn(), source: vi.fn(), drafts: [] as Array<{ id: string; connectionId: string; database: string; sql: string; originalSql: string; objectSource: { name: string; schema: string; objectType: string } }> }));
+const tab = vi.hoisted(() => ({ open: vi.fn(), source: vi.fn(), drafts: [] as Array<{ id: string; connectionId: string; database: string; sql: string; originalSql: string; externalSqlPath?: string; objectSource?: { name: string; schema: string; objectType: string } }> }));
 const guard = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tabs: tab.drafts, isTabDirty: (source: (typeof tab.drafts)[number]) => source.sql !== source.originalSql, openPlDebugTab: tab.open, openObjectSourceTabPending: tab.source }) }));
-vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "conn", name: "Fixture" }], connectionStateRevision: () => 5 }) }));
+const settings = vi.hoisted(() => ({ productionDatabases: [] as string[] }));
+vi.mock("@/stores/queryStore", () => ({ useQueryStore: () => ({ tabs: tab.drafts, isTabDirty: (source: (typeof tab.drafts)[number]) => Boolean(source.sql.trim() && source.sql !== source.originalSql), openPlDebugTab: tab.open, openObjectSourceTabPending: tab.source }) }));
+vi.mock("@/stores/connectionStore", () => ({ useConnectionStore: () => ({ connections: [{ id: "conn", name: "Fixture", production_databases: settings.productionDatabases }], connectionStateRevision: () => 5 }) }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn(), isDebugLoggingEnabled: () => false }));
 vi.mock("@/lib/database/productionExecutionGuard", () => ({ executeWithProductionContextGuard: (options: unknown) => guard.run(options) }));
 
 import i18n from "@/i18n";
 import PlDebugPreparation from "../PlDebugPreparation.vue";
-import { launchPlDebug, launchPlDebugAnonymous } from "../plDebugLaunch";
+import { launchPlDebug, launchPlDebugAnonymous, launchPlDebugFromEditor } from "../plDebugLaunch";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 
 let app: App;
@@ -52,12 +53,14 @@ beforeEach(() => {
   receipts.clear();
   tab.open.mockClear();
   tab.source.mockClear();
-  tab.drafts.length = 0;
+  tab.drafts = reactive([]);
+  settings.productionDatabases = [];
   compileResult = null;
   loseCompilation = false;
   compilationReadbackFailure = false;
   currentDiagnostic = "current dictionary diagnostic";
   compileGate = null;
+  guard.run.mockClear();
   guard.run.mockImplementation((options: { execute: () => Promise<unknown> }) => options.execute());
   inspection = { connectionRevision: "epoch:5", capabilities: { supported: true }, targetPreview: { schema: target.schema, state: "available", candidates: [candidate()] } };
   fetchMock = vi.fn(async (url: string, options: RequestInit) => {
@@ -900,6 +903,35 @@ describe("public debugger preparation workspace", () => {
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
   });
 
+  it.each([
+    { label: "scratch SQL", externalSqlPath: undefined },
+    { label: "external SQL file", externalSqlPath: "D:/drafts/p_demo.sql" },
+  ])("never starts a database procedure in place of an unverified $label editor declaration", async ({ externalSqlPath }) => {
+    const documentText = "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;";
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName: null } }] };
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: documentText, originalSql: "", externalSqlPath });
+    expect(await launchPlDebugFromEditor({ ...target, schema: "APP", documentText, tabId: "source", selection: { from: 0, to: 0, head: 0 } })).toBe(true);
+    await vi.waitFor(() => expect(document.querySelector('input[aria-label="N"]')).not.toBeNull());
+    expect(usePlDebugStore().workspaceTarget).toMatchObject({ sourceTabId: "source", editorSource: documentText, objectName: "P_DEMO" });
+    expect(button("Start debugging").disabled).toBe(true);
+    button("Start debugging").click();
+    expect(guard.run).not.toHaveBeenCalled();
+    expect(calls.some((call) => call.path === "start")).toBe(false);
+  });
+
+  it("stops the original workspace launch when the bound editor source is cleared", async () => {
+    const documentText = "CREATE OR REPLACE PROCEDURE APP.P_DEMO AS BEGIN NULL; END;";
+    inspection.targetPreview = { schema: "APP", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "APP", objectName: "P_DEMO", packageName: null } }] };
+    tab.drafts.push({ id: "source", connectionId: "conn", database: "APP", sql: documentText, originalSql: documentText, objectSource: { name: "P_DEMO", schema: "APP", objectType: "PROCEDURE" } });
+    expect(await launchPlDebugFromEditor({ ...target, schema: "APP", documentText, tabId: "source", selection: { from: 0, to: 0, head: 0 } })).toBe(true);
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    tab.drafts[0]!.sql = " \n";
+    await nextTick();
+    expect(button("Start debugging").disabled).toBe(true);
+    button("Start debugging").click();
+    expect(calls.some((call) => call.path === "start")).toBe(false);
+  });
+
   it("retains a matching signature draft across refreshed metadata without dispatching", async () => {
     await openNamed();
     input("N", "123.0000000000000000001");
@@ -962,6 +994,38 @@ describe("public debugger preparation workspace", () => {
     await release();
     await vi.waitFor(() => expect(calls.filter((call) => call.path === "start")).toHaveLength(0));
     expect(tab.open).toHaveBeenCalled();
+  });
+
+  it("confirms the inspected production owner even when the debugger tab belongs to DEV", async () => {
+    settings.productionDatabases = ["PROD"];
+    inspection.targetPreview = { schema: "PROD", state: "available", candidates: [{ ...candidate(), signature: { ...candidate().signature, schema: "PROD" } }] };
+    guard.run.mockImplementation((options: { database: string; reviewText: string; execute: (confirmed: boolean) => Promise<unknown> }) => {
+      expect(options.database).toBe("PROD");
+      expect(options.reviewText).toContain("PROD");
+      return options.execute(true);
+    });
+    await launchPlDebug({ ...target, database: "DEV", schema: undefined });
+    await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.find((call) => call.path === "start")?.body).toMatchObject({ database: "DEV", productionConfirmed: true, target: { schema: "PROD" } });
+  });
+
+  it("rejects production approval if the connection settings change while the review is pending", async () => {
+    await openNamed();
+    let release!: () => Promise<unknown>;
+    guard.run.mockImplementation(
+      (options: { execute: (confirmed: boolean) => Promise<unknown> }) =>
+        new Promise((resolve, reject) => {
+          release = () => options.execute(true).then(resolve, reject);
+        }),
+    );
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    settings.productionDatabases = ["APP"];
+    await release();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("confirm the new preview"));
+    expect(calls.some((call) => call.path === "start")).toBe(false);
   });
 
   it("keeps unsupported parameter metadata visible without claiming engine incompatibility", async () => {

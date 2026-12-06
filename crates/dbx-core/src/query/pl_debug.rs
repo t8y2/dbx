@@ -957,13 +957,27 @@ pub fn pl_debug_start_submission_core(
     let receipt = entry.lock().operations[&id].receipt.clone();
     Ok(receipt)
 }
-async fn check_write_protection(state: &AppState, entry: &Entry, production_confirmed: bool) -> Result<(), String> {
+async fn check_write_protection(
+    state: &AppState,
+    entry: &Entry,
+    target: &Value,
+    production_confirmed: bool,
+) -> Result<(), String> {
     if let Some(name) = super::connection_readonly_name(state, &entry.start.connection_id).await {
         return Err(format!("Connection '{name}' is read-only; unlock writes before running or changing the debuggee"));
     }
     let configs = state.configs.read().await;
     let config = configs.get(&entry.start.connection_id).ok_or("The original connection no longer exists")?;
-    if crate::production_safety::is_production_database(config, &entry.start.database) && !production_confirmed {
+    let marked = |database: &str| crate::production_safety::is_production_database(config, database);
+    let explicit_owner = target["schema"].as_str().filter(|owner| !owner.is_empty());
+    let signature_owner = target["targetSignature"]["schema"].as_str().filter(|owner| !owner.is_empty());
+    let protected_owner = match explicit_owner {
+        Some(owner) => marked(owner),
+        None => config.default_schema.as_deref().is_some_and(marked) || marked(&config.username),
+    };
+    if (marked(&entry.start.database) || protected_owner || signature_owner.is_some_and(marked))
+        && !production_confirmed
+    {
         return Err("Production execution requires confirmation bound to this debug request".into());
     }
     Ok(())
@@ -1161,7 +1175,7 @@ async fn run_start(state: &AppState, entry: &Arc<Entry>, id: &str, generation: u
         data.operations.get_mut(id).unwrap().receipt.state = OperationState::Running;
         (data.lifecycle.clone(), data.scope, data.agent_id.clone(), data.target.clone(), data.production_confirmed)
     };
-    check_write_protection(state, entry, confirmed)
+    check_write_protection(state, entry, &target, confirmed)
         .await
         .map_err(|error| local_failure("write_protected", error, false))?;
     let prepared = state
@@ -1220,7 +1234,7 @@ async fn run_start(state: &AppState, entry: &Arc<Entry>, id: &str, generation: u
         .validate_transport(state)
         .map_err(|error| local_failure("connection_changed", error, false))?;
     channel.open_session(params, agent_connect_timeout(&prepared.config)).await.map_err(call_failure)?;
-    check_write_protection(state, entry, confirmed)
+    check_write_protection(state, entry, &target, confirmed)
         .await
         .map_err(|error| local_failure("write_protected", error, false))?;
     PlDebugPreparation { entry: entry.clone(), generation }
@@ -1464,9 +1478,12 @@ pub async fn pl_debug_operate_submission_core(
     {
         Err("Debug target must be an object".into())
     } else if request.action.may_write() {
+        let target =
+            if request.action == PlDebugAction::Restart { request.params.get("target").cloned() } else { None }
+                .unwrap_or_else(|| entry.lock().target.clone());
         with_credential_owner(
             entry.credential_owner.clone(),
-            check_write_protection(state, &entry, request.production_confirmed),
+            check_write_protection(state, &entry, &target, request.production_confirmed),
         )
         .await
     } else {
@@ -1652,7 +1669,8 @@ async fn run_control(entry: &Entry, request: &PlDebugOperation, generation: u64)
             .app
             .upgrade()
             .ok_or_else(|| local_failure("application_closed", "Application state is no longer available", false))?;
-        check_write_protection(&state, entry, request.production_confirmed)
+        let target = entry.lock().target.clone();
+        check_write_protection(&state, entry, &target, request.production_confirmed)
             .await
             .map_err(|error| local_failure("write_protected", error, false))?;
     }

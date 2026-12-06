@@ -1388,3 +1388,444 @@ describe("EditorGroupTabBar special page navigation", () => {
     host.remove();
   });
 });
+
+describe("EditorGroupTabBar group header drag reordering", () => {
+  let pinia: ReturnType<typeof createPinia>;
+
+  beforeEach(() => {
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+    pinia = createPinia();
+    setActivePinia(pinia);
+  });
+
+  function pointerDown(element: HTMLElement, x: number, y: number, options: Partial<PointerEventInit> = {}) {
+    element.dispatchEvent(
+      new PointerEvent("pointerdown", {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        buttons: 1,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        pointerType: "mouse",
+        ...options,
+      }),
+    );
+  }
+
+  function pointerMove(x: number, y: number, options: Partial<PointerEventInit> = {}) {
+    window.dispatchEvent(
+      new PointerEvent("pointermove", {
+        bubbles: true,
+        cancelable: true,
+        buttons: 1,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        pointerType: "mouse",
+        ...options,
+      }),
+    );
+  }
+
+  function pointerUp(x: number, y: number, options: Partial<PointerEventInit> = {}) {
+    window.dispatchEvent(
+      new PointerEvent("pointerup", {
+        bubbles: true,
+        cancelable: true,
+        buttons: 0,
+        clientX: x,
+        clientY: y,
+        pointerId: 1,
+        pointerType: "mouse",
+        ...options,
+      }),
+    );
+  }
+
+  function mockRect(element: HTMLElement, rect: { left: number; top: number; width: number; height: number }) {
+    element.getBoundingClientRect = () =>
+      ({
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+        right: rect.left + rect.width,
+        bottom: rect.top + rect.height,
+        x: rect.left,
+        y: rect.top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+  }
+
+  it("reorders two-row group headers via pointer events, prevents native dragstart, and suppresses the trailing click", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    const persistSpy = vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const alphaId = store.createTab("alpha-1", "app", "Alpha 1", "query");
+    store.createTab("beta-1", "app", "Beta 1", "query");
+    store.createTab("gamma-1", "app", "Gamma 1", "query");
+    const activateTab = vi.fn();
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), alphaId, pinia, {
+      "onActivate-tab": activateTab,
+    });
+
+    try {
+      await settle();
+      const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"));
+      expect(headers.map((header) => header.title)).toEqual(["alpha-1", "beta-1", "gamma-1"]);
+      // Pointer-driven drag replaces HTML5 draggable so WebView2's native file-drop target cannot block it.
+      expect(headers.every((header) => header.getAttribute("draggable") === null)).toBe(true);
+      expect(headers.every((header) => header.dataset.tabGroupDraggable === "true")).toBe(true);
+
+      const nativeDragStart = new Event("dragstart", { bubbles: true, cancelable: true });
+      headers[0]!.dispatchEvent(nativeDragStart);
+      expect(nativeDragStart.defaultPrevented).toBe(true);
+
+      mockRect(headers[0]!, { left: 0, top: 0, width: 80, height: 28 });
+      mockRect(headers[1]!, { left: 84, top: 0, width: 80, height: 28 });
+      mockRect(headers[2]!, { left: 168, top: 0, width: 80, height: 28 });
+
+      const elementFromPoint = vi.spyOn(document, "elementFromPoint").mockReturnValue(headers[2]!);
+
+      // Drag alpha-1 onto the right half of gamma-1 -> [beta-1, gamma-1, alpha-1].
+      pointerDown(headers[0]!, 40, 14);
+      pointerMove(230, 14);
+      await settle();
+      expect(headers[0]!.style.opacity).toBe("0.4");
+      expect(headers[2]!.style.boxShadow).toBe("inset -2px 0 var(--ring)");
+      expect(document.body.style.cursor).toBe("grabbing");
+
+      pointerUp(230, 14);
+      // A click fired synchronously on pointerup must be swallowed instead of switching groups.
+      headers[2]!.click();
+      await settle();
+
+      expect(activateTab).not.toHaveBeenCalled();
+      expect(document.body.style.cursor).toBe("");
+      expect(persistSpy).toHaveBeenCalledWith({ tabGroupOrders: { connection: ["beta-1", "gamma-1", "alpha-1"] } });
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["beta-1", "gamma-1", "alpha-1"]);
+
+      // Dropping into the empty tail of the rail moves beta-1 after alpha-1.
+      const rail = host.querySelector<HTMLElement>(".tab-group-rail-scroll")!;
+      const reordered = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"));
+      mockRect(reordered[0]!, { left: 0, top: 0, width: 80, height: 28 });
+      mockRect(reordered[1]!, { left: 84, top: 0, width: 80, height: 28 });
+      mockRect(reordered[2]!, { left: 168, top: 0, width: 80, height: 28 });
+      elementFromPoint.mockReturnValue(rail);
+
+      pointerDown(reordered[0]!, 40, 14);
+      pointerMove(320, 14);
+      await settle();
+      expect(reordered[2]!.style.boxShadow).toBe("inset -2px 0 var(--ring)");
+      pointerUp(320, 14);
+      await settle();
+
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["gamma-1", "alpha-1", "beta-1"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("reorders two-row groups accurately on first drag when pinned and regular tabs coexist", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const pgTabId = store.createTab("pg-1", "app", "PG 1", "query");
+    store.togglePinnedTab(pgTabId);
+    const mysqlTabId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlTabId, pinia);
+
+    try {
+      await settle();
+      const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"));
+      expect(headers.map((header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+      mockRect(headers[0]!, { left: 0, top: 0, width: 80, height: 28 });
+      mockRect(headers[1]!, { left: 84, top: 0, width: 80, height: 28 });
+
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(headers[0]!);
+
+      pointerDown(headers[1]!, 120, 14);
+      pointerMove(10, 14);
+      await settle();
+      pointerUp(10, 14);
+      await settle();
+
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["pg-1", "mysql-1"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("reorders single-row groups when dropping over another group's member tab and keeps collapsed state intact", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const mysqlTabId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    const pgTab1 = store.createTab("pg-1", "app", "PG 1", "query");
+    const pgTab2 = store.createTab("pg-1", "app", "PG 2", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlTabId, pinia);
+
+    try {
+      await settle();
+      const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header"));
+      expect(headers.map((header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+      const pgEntry1 = host.querySelector<HTMLElement>(`[data-tab-id="${pgTab1}"]`)!.closest<HTMLElement>(".tab-group-entry")!;
+      const pgEntry2 = host.querySelector<HTMLElement>(`[data-tab-id="${pgTab2}"]`)!.closest<HTMLElement>(".tab-group-entry")!;
+      const pgPill2 = host.querySelector<HTMLElement>(`[data-tab-id="${pgTab2}"]`)!;
+
+      mockRect(headers[0]!, { left: 0, top: 0, width: 70, height: 28 });
+      mockRect(headers[1]!, { left: 160, top: 0, width: 70, height: 28 });
+      mockRect(pgEntry1, { left: 230, top: 0, width: 90, height: 28 });
+      mockRect(pgEntry2, { left: 320, top: 0, width: 90, height: 28 });
+
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(pgPill2);
+
+      pointerDown(headers[0]!, 35, 14);
+      pointerMove(390, 14);
+      await settle();
+      expect(pgPill2.style.boxShadow).toBe("inset -2px 0 var(--ring)");
+
+      pointerUp(390, 14);
+      headers[0]!.click();
+      await settle();
+
+      const reordered = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header"));
+      expect(reordered.map((header) => header.title)).toEqual(["pg-1", "mysql-1"]);
+      // The suppressed click after drag must not collapse mysql-1.
+      expect(reordered[1]!.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("reorders vertical sidebar connection groups and unbound empty-key groups while respecting sort mode and pane isolation", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "sidebar";
+    settings.editorSettings.tabPlacement = "left";
+    settings.editorSettings.tabSortMode = "manual";
+    vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const mysqlId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    store.createTab("pg-1", "app", "PG 1", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlId, pinia);
+
+    try {
+      await settle();
+      const connHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="connection"]'));
+      const dbHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="database"]'));
+      expect(connHeaders.map((header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+      expect(dbHeaders.every((header) => header.dataset.tabGroupDraggable === undefined)).toBe(true);
+
+      mockRect(connHeaders[0]!, { left: 0, top: 0, width: 200, height: 28 });
+      mockRect(connHeaders[1]!, { left: 0, top: 90, width: 200, height: 28 });
+
+      // Cross-pane drop target must be ignored.
+      const foreignBar = document.createElement("div");
+      foreignBar.dataset.groupId = "other-pane";
+      const foreignHeader = document.createElement("button");
+      foreignHeader.dataset.tabGroupReorderKey = "pg-1";
+      foreignHeader.dataset.tabGroupReorderSection = "regular";
+      mockRect(foreignHeader, { left: 0, top: 90, width: 200, height: 28 });
+      foreignBar.appendChild(foreignHeader);
+      document.body.appendChild(foreignBar);
+
+      const elementFromPoint = vi.spyOn(document, "elementFromPoint").mockReturnValue(foreignHeader);
+
+      pointerDown(connHeaders[0]!, 50, 14);
+      pointerMove(50, 110);
+      await settle();
+      pointerUp(50, 110);
+      await settle();
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="connection"]'), (header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+
+      // Same-pane vertical reorder works when moving pg-1 above mysql-1.
+      elementFromPoint.mockReturnValue(connHeaders[0]!);
+      pointerDown(connHeaders[1]!, 50, 104);
+      pointerMove(50, 6);
+      await settle();
+      expect(connHeaders[0]!.style.boxShadow).toBe("inset 0 2px var(--ring)");
+      pointerUp(50, 6);
+      await settle();
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>('[data-tree-level="connection"]'), (header) => header.title)).toEqual(["pg-1", "mysql-1"]);
+
+      // Non-manual sort mode disables group header dragging.
+      settings.editorSettings.tabSortMode = "title-asc";
+      await settle();
+      expect(host.querySelectorAll('[data-tab-group-draggable="true"]')).toHaveLength(0);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("supports reordering empty-key unbound SQL groups alongside plugin groups and cleans up on pointercancel", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const pluginId = store.openPluginWorkbench("io.dbx.ssh", "io.dbx.ssh.workbench", { title: "SSH" });
+    store.createTab("", "", "Unbound SQL", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), pluginId, pinia);
+
+    try {
+      await settle();
+      const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"));
+      expect(headers.map((header) => header.title)).toEqual(["Ungrouped", "Plugins"]);
+      expect(headers[0]!.dataset.tabGroupReorderKey).toBe("");
+      expect(headers[1]!.dataset.tabGroupReorderKey).toBe("connectionless:plugin");
+      mockRect(headers[0]!, { left: 0, top: 0, width: 90, height: 28 });
+      mockRect(headers[1]!, { left: 94, top: 0, width: 90, height: 28 });
+
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(headers[1]!);
+
+      // pointercancel cleans up without reordering and must not swallow the next click.
+      pointerDown(headers[0]!, 45, 14);
+      pointerMove(160, 14);
+      await settle();
+      expect(document.body.style.cursor).toBe("grabbing");
+      window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 1 }));
+      await settle();
+      expect(document.body.style.cursor).toBe("");
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["Ungrouped", "Plugins"]);
+
+      // Completing the drag moves empty-key Ungrouped after Plugins.
+      pointerDown(headers[0]!, 45, 14);
+      pointerMove(170, 14);
+      await settle();
+      pointerUp(170, 14);
+      await settle();
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-rail-scroll .tab-group-header"), (header) => header.title)).toEqual(["Plugins", "Ungrouped"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("preserves unrelated regular-section group order when reordering inside the pinned section", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "single";
+    settings.editorSettings.tabPlacement = "top";
+    settings.editorSettings.tabSortMode = "manual";
+    const persistSpy = vi.spyOn(settings, "updateEditorSettingsAndPersist").mockImplementation(async (partial) => {
+      settings.updateEditorSettings(partial);
+    });
+
+    const alphaRegular = store.createTab("alpha-1", "app", "Alpha", "query");
+    store.createTab("pg-1", "app", "PG regular", "query");
+    const mysqlPinned = store.createTab("mysql-1", "app", "MySQL pinned", "query");
+    const pgPinned = store.createTab("pg-1", "app", "PG pinned", "query");
+    store.togglePinnedTab(mysqlPinned);
+    store.togglePinnedTab(pgPinned);
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), alphaRegular, pinia);
+
+    try {
+      await settle();
+      const fixedHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>('.tab-group-header[data-tab-group-reorder-section="fixed"]'));
+      const regularHeaders = Array.from(host.querySelectorAll<HTMLButtonElement>('.tab-group-header[data-tab-group-reorder-section="regular"]'));
+      expect(fixedHeaders.map((header) => header.title)).toEqual(["mysql-1", "pg-1"]);
+      expect(regularHeaders.map((header) => header.title)).toEqual(["alpha-1", "pg-1"]);
+
+      mockRect(fixedHeaders[0]!, { left: 0, top: 0, width: 80, height: 28 });
+      mockRect(fixedHeaders[1]!, { left: 160, top: 0, width: 80, height: 28 });
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(fixedHeaders[0]!);
+
+      // Reorder pg-1 before mysql-1 in the pinned section; alpha-1 must remain before pg-1 in the regular section.
+      pointerDown(fixedHeaders[1]!, 200, 14);
+      pointerMove(10, 14);
+      await settle();
+      pointerUp(10, 14);
+      await settle();
+
+      expect(persistSpy).toHaveBeenCalledWith({ tabGroupOrders: { connection: ["alpha-1", "pg-1", "mysql-1"] } });
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>('.tab-group-header[data-tab-group-reorder-section="fixed"]'), (header) => header.title)).toEqual(["pg-1", "mysql-1"]);
+      expect(Array.from(host.querySelectorAll<HTMLButtonElement>('.tab-group-header[data-tab-group-reorder-section="regular"]'), (header) => header.title)).toEqual(["alpha-1", "pg-1"]);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+
+  it("clears click suppression on blur and pointercancel so subsequent header clicks are never swallowed", async () => {
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "sidebar";
+    settings.editorSettings.tabPlacement = "left";
+    settings.editorSettings.tabSortMode = "manual";
+
+    const mysqlId = store.createTab("mysql-1", "app", "MySQL 1", "query");
+    store.createTab("pg-1", "app", "PG 1", "query");
+    const { app, host } = mountBar(store.groups[0]!.id, store.tabs.slice(), mysqlId, pinia);
+
+    try {
+      await settle();
+      const connHeader = host.querySelector<HTMLButtonElement>('[data-tree-level="connection"]')!;
+      const dbHeader = host.querySelector<HTMLButtonElement>('[data-tree-level="database"]')!;
+      expect(dbHeader.getAttribute("aria-expanded")).toBe("true");
+      vi.spyOn(document, "elementFromPoint").mockReturnValue(connHeader);
+
+      // Start an active drag, then cancel via window blur.
+      pointerDown(connHeader, 40, 10);
+      pointerMove(40, 40);
+      await settle();
+      window.dispatchEvent(new Event("blur"));
+      await settle();
+
+      // Clicking a non-draggable database header (no pointerdown handler) must still toggle it immediately.
+      dbHeader.click();
+      await settle();
+      expect(dbHeader.getAttribute("aria-expanded")).toBe("false");
+
+      // Same guarantee for pointercancel followed by keyboard-style click without pointerdown.
+      pointerDown(connHeader, 40, 10);
+      pointerMove(40, 40);
+      await settle();
+      window.dispatchEvent(new PointerEvent("pointercancel", { bubbles: true, pointerId: 1 }));
+      await settle();
+
+      dbHeader.click();
+      await settle();
+      expect(dbHeader.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      app.unmount();
+      host.remove();
+    }
+  });
+});

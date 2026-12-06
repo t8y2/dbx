@@ -253,11 +253,12 @@ describe("SendMessagePanel post-send browsing", () => {
     const countInput = panel.querySelector<HTMLInputElement>('[data-testid="peek-count"]');
     if (!countInput) throw new Error("Peek count input not found");
 
-    await setInputValue(countInput, "999");
+    expect(countInput.max).toBe("10000");
+    await setInputValue(countInput, "10001");
     await loadMessages(panel);
 
-    expect(countInput.value).toBe("100");
-    expect(backend.mqPeekMessages).toHaveBeenCalledWith("mq-1", expectedTopic("kafka"), "__dbx_kafka_viewer__", 100, { startPosition: "latest" });
+    expect(countInput.value).toBe("10000");
+    expect(backend.mqPeekMessages).toHaveBeenCalledWith("mq-1", expectedTopic("kafka"), "__dbx_kafka_viewer__", 10_000, { startPosition: "latest" });
 
     await setInputValue(countInput, "");
     await loadMessages(panel);

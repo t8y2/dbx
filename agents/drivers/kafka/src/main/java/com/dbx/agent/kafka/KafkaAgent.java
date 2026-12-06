@@ -48,8 +48,8 @@ public final class KafkaAgent {
     private static final Duration PROBE_CLOSE_TIMEOUT = Duration.ofMillis(100);
     private static final int MAX_GROUP_QUERY_ADMINS = 12;
     private static final int GROUPS_PER_QUERY_ADMIN = 16;
-    private static final int MAX_PEEK_MESSAGE_COUNT = 100;
-    private static final int MAX_PEEK_SCAN_RECORDS = 1_000;
+    private static final int MAX_PEEK_MESSAGE_COUNT = 10_000;
+    private static final int BASE_PEEK_SCAN_RECORDS = 1_000;
     // 最新优先回扫时每批向窗口左侧推进的记录数，凑满配额或扫到窗口起点即停。
     private static final int REVERSE_PEEK_BATCH_RECORDS = 500;
     private static final int DEFAULT_SESSION_TIMEOUT_MS = 30_000;
@@ -2676,13 +2676,13 @@ public final class KafkaAgent {
 
     static int peekScanLimit(int count, int readablePartitionCount, PeekStartPosition startPosition) {
         if (startPosition == PeekStartPosition.LATEST
-            && readablePartitionCount > MAX_PEEK_SCAN_RECORDS) {
+            && readablePartitionCount > BASE_PEEK_SCAN_RECORDS) {
             throw new IllegalArgumentException(
-                "Kafka topic has more than " + MAX_PEEK_SCAN_RECORDS
+                "Kafka topic has more than " + BASE_PEEK_SCAN_RECORDS
                     + " readable partitions; select a partition to browse latest messages"
             );
         }
-        return MAX_PEEK_SCAN_RECORDS;
+        return Math.max(count, BASE_PEEK_SCAN_RECORDS);
     }
 
     /**
@@ -2692,13 +2692,8 @@ public final class KafkaAgent {
      */
     static int latestPeekMessagesPerPartition(int count, int readablePartitionCount) {
         int safePartitionCount = Math.max(1, readablePartitionCount);
-        if (safePartitionCount > MAX_PEEK_SCAN_RECORDS) {
-            throw new IllegalArgumentException(
-                "Kafka topic has more than " + MAX_PEEK_SCAN_RECORDS
-                    + " readable partitions; select a partition to browse latest messages"
-            );
-        }
-        return Math.min(count, MAX_PEEK_SCAN_RECORDS / safePartitionCount);
+        int scanBudget = peekScanLimit(count, safePartitionCount, PeekStartPosition.LATEST);
+        return Math.min(count, scanBudget / safePartitionCount);
     }
 
     static boolean latestPeekBudgetLimited(int count, int readablePartitionCount) {

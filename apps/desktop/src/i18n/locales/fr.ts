@@ -10730,6 +10730,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Désactivez pour conserver les champs de la table dans leur ordre d’origine en base de données",
     selectFirstCompletionOnOpen: "Sélectionner automatiquement la première complétion",
     selectFirstCompletionOnOpenDescription: "Si activé, le premier candidat est sélectionné à l’ouverture de la liste, et Entrée ou Tab l’accepte. Si désactivé, Entrée insère une nouvelle ligne et Tab accepte le premier candidat.",
+    compactSqlCompletionSources: "Masquer les informations répétées dans la liste de complétion",
+    compactSqlCompletionSourcesDescription: "Affiche une seule fois la table ou le schéma commun. Désactivez cette option pour retrouver l’affichage précédent. Le SQL inséré reste identique.",
     completionTriggerMode: "Mode de déclenchement de la complétion SQL",
     excludedCompletionItems: "Éléments de complétion exclus",
     excludedCompletionItemsPlaceholder: "WIDTH_BUCKET\nGET_LOCK",

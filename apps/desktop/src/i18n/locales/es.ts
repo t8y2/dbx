@@ -10407,6 +10407,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Desactívalo para mantener los campos de las tablas en su orden original de la base de datos",
     selectFirstCompletionOnOpen: "Seleccionar automáticamente la primera sugerencia",
     selectFirstCompletionOnOpenDescription: "Al activarlo, se selecciona la primera sugerencia al abrir la lista y se acepta con Enter o Tab. Al desactivarlo, Enter inserta una nueva línea y Tab acepta la primera sugerencia.",
+    compactSqlCompletionSources: "Ocultar información repetida en la lista de autocompletado",
+    compactSqlCompletionSourcesDescription: "Muestra una sola vez la tabla o el esquema compartido. Desactiva la opción para restaurar la vista anterior. El SQL insertado no cambia.",
     completionTriggerMode: "Modo de activación del autocompletado SQL",
     completionMatchMode: "Modo de coincidencia del autocompletado SQL",
     completionMatchModeDescription: "Elija la regla de coincidencia utilizada para filtrar los candidatos del autocompletado SQL.",

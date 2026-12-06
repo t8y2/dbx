@@ -8554,6 +8554,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Tablo alanlarını özgün veritabanı sırasında tutmak için kapatın",
     selectFirstCompletionOnOpen: "İlk tamamlamayı otomatik seç",
     selectFirstCompletionOnOpenDescription: "Etkinleştirildiğinde liste açıldığında ilk aday seçilir ve Enter ya da Tab bunu kabul eder. Kapatıldığında Enter yeni satır ekler, Tab ilk adayı kabul eder.",
+    compactSqlCompletionSources: "Tamamlama listesindeki yinelenen bilgileri gizle",
+    compactSqlCompletionSourcesDescription: "Ortak tablo veya şema bir kez gösterilir. Önceki görünüme dönmek için kapatın. Eklenen SQL değişmez.",
     completionTriggerMode: "SQL tamamlama tetikleme modu",
     excludedCompletionItems: "Hariç tutulan tamamlama ögeleri",
     excludedCompletionItemsPlaceholder: "WIDTH_BUCKET\nGET_LOCK",

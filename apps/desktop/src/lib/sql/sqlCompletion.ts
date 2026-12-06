@@ -1718,6 +1718,7 @@ export interface SqlCompletionTable {
   target?: { schema?: string; name: string; type?: SqlObjectNavigationType };
   tableType?: string;
   detail?: string;
+  oraclePopupDetail?: string;
   applyName?: string;
   boost?: number;
   comment?: string | null;
@@ -1763,6 +1764,8 @@ export interface SqlCompletionItem {
   filterText?: string;
   type: "keyword" | "table" | "column" | "snippet" | "function" | "schema" | "variable" | "sequence" | "text";
   detail?: string;
+  singleSourceColumnExpansion?: boolean;
+  popupSource?: { key: string; name: string; detail?: string; schema?: string; databaseScope?: string };
   info?: string | ((completion: Completion) => CompletionInfo | Promise<CompletionInfo>);
   apply?: string;
   replaceClosingQuote?: SqlCompletionClosingQuote;
@@ -6047,13 +6050,27 @@ function buildTableItems(
       const comment = tableCompletionComment(table);
       const commentDetail = comment ? `→ ${comment}` : undefined;
       const tableDetail = table.detail ?? commentDetail;
-      const detail = tableDetail && schemaDetail ? `${schemaDetail}  ${tableDetail}` : (tableDetail ?? schemaDetail ?? (table.type === "table" ? undefined : table.type));
+      const tableKind = table.type === "table" ? undefined : table.type;
+      const sourceParts = [table.catalog, table.database, table.schema];
+      const sourceName = sourceParts.filter(Boolean).join(".");
+      const detail = tableDetail && schemaDetail ? `${schemaDetail}  ${tableDetail}` : (tableDetail ?? schemaDetail ?? tableKind);
       const nameMatches = matchesPrefix(table.name, prefix, matchMode);
       return {
         label: tableName,
         filterText: nameMatches ? undefined : comment || prefix,
         type: "table" as const,
         detail,
+        ...(sourceName
+          ? {
+              popupSource: {
+                key: JSON.stringify(sourceParts),
+                name: sourceName,
+                schema: table.schema,
+                databaseScope: JSON.stringify([table.catalog, table.database]),
+                detail: table.oraclePopupDetail ?? tableDetail ?? tableKind,
+              },
+            }
+          : {}),
         apply: formatTableAliasApply(applyName, alias),
         boost: computeTableBoost(table, prefix, matchMode) + 1000 + (table.boost ?? 0),
         comment,
@@ -6568,6 +6585,7 @@ function buildSelectAllColumnItems(context: SqlCompletionContext, columnsByTable
       label,
       type: "snippet" as const,
       detail: `${countText}: ${expansion.length > 60 ? expansion.slice(0, 57) + "..." : expansion}`,
+      singleSourceColumnExpansion: targetRefs.length === 1 && ref.kind !== "cte",
       apply: expansion,
       boost: 2400 + selectAllColumnItemPrefixBoost(label, ref, columns, context.prefix, matchMode) - items.length,
     });
@@ -6599,6 +6617,7 @@ function buildInsertAllColumnItems(context: SqlCompletionContext, columnsByTable
       detail: `${countText}: ${preview.length > 60 ? preview.slice(0, 57) + "..." : preview}`,
       apply: expansion,
       boost: 2450 + selectAllColumnItemPrefixBoost(label, { name: context.insertTable, schema: context.insertSchema }, columns, context.prefix, matchMode),
+      singleSourceColumnExpansion: true,
     },
   ];
 }
@@ -7030,7 +7049,11 @@ function buildColumnItems(
 
   // Handle INSERT column list: filter to only the target table
   let relevantCols = allColumns;
+  let sourceDatabase: string | undefined;
+  let hasColumnSource = false;
   if (context.insertTable) {
+    hasColumnSource = true;
+    sourceDatabase = context.insertDatabase;
     relevantCols = columnsForInsertTarget(context, columnsByTable, context.prefix, matchMode);
   } else if (context.qualifier) {
     const q = context.qualifier;
@@ -7038,9 +7061,20 @@ function buildColumnItems(
     const qualifiedTarget = qualifiedTableTargetFromContext(context);
     const relatedTables = context.referencedTables.filter((table) => referencedTableMatchesColumnQualifier(table, q, qLower, qualifiedTarget));
     relevantCols = relatedTables.flatMap((table) => completionColumnsForReferencedTable(table, allColumns));
-    if (relatedTables.length === 0 && qualifiedTarget) relevantCols = allColumns.filter((column) => columnMatchesQualifiedTable(column, qualifiedTarget));
+    if (relatedTables.length === 1 && relatedTables[0]?.kind !== "cte") {
+      hasColumnSource = true;
+      sourceDatabase = relatedTables[0]?.database;
+    } else if (relatedTables.length === 0 && qualifiedTarget) {
+      relevantCols = allColumns.filter((column) => columnMatchesQualifiedTable(column, qualifiedTarget));
+      hasColumnSource = true;
+      sourceDatabase = qualifiedTarget.database;
+    }
   } else if (context.referencedTables.length > 0) {
     relevantCols = context.referencedTables.flatMap((table) => completionColumnsForReferencedTable(table, allColumns));
+    if (context.referencedTables.length === 1 && context.referencedTables[0]?.kind !== "cte") {
+      hasColumnSource = true;
+      sourceDatabase = context.referencedTables[0]?.database;
+    }
   }
 
   // The same source can be indexed under both a qualified and a bare cache key.
@@ -7103,11 +7137,17 @@ function buildColumnItems(
   return rankedColumns.flatMap(({ column, boost }): SqlCompletionItem[] => {
     const nameMatches = matchesIdentifierSearch(column.name, context.prefix, matchMode) || matchesIdentifierSearch(column.displayLabel, context.prefix, matchMode);
     const filterText = column.displayLabel !== column.name ? column.name : nameMatches ? undefined : column.comment?.trim() || context.prefix;
+    const tableInfo = column.schema ? `${column.schema}.${column.table}` : column.table;
+    const columnDetail = buildColumnDetail(column);
+    const qualifier = context.qualifier;
+    const qualifiedTable = [sourceDatabase, tableInfo].filter(Boolean).join(".");
+    const popupSource = hasColumnSource && tableInfo && column.key ? { key: column.key, name: qualifier && qualifier !== qualifiedTable ? `${qualifier} → ${qualifiedTable}` : qualifiedTable, detail: columnDetail || undefined } : undefined;
     const item: SqlCompletionItem = {
       label: column.displayLabel,
       filterText,
       type: "column" as const,
-      detail: buildColumnDetail(column),
+      detail: [tableInfo, columnDetail].filter(Boolean).join("  "),
+      ...(popupSource ? { popupSource } : {}),
       info: buildColumnInfo(column),
       apply: buildColumnApply(column, context, dialect),
       boost,
@@ -7214,19 +7254,11 @@ function isKeyColumn(name: string): boolean {
 }
 
 function buildColumnDetail(column: SqlCompletionColumn): string {
-  const tableInfo = column.schema ? `${column.schema}.${column.table}` : column.table;
-  let detail = column.dataType ? `${tableInfo}  [${column.dataType}]` : tableInfo;
-  if (column.isNullable === false) {
-    detail += "  NOT NULL";
-  }
   // Surface the column comment inline in the completion row (e.g. Chinese
   // field notes) so it shows without opening the side info panel. This was
   // dropped when qualified completion queries were optimized; keep it here.
   const comment = column.comment?.trim();
-  if (comment) {
-    detail += `  -- ${comment}`;
-  }
-  return detail;
+  return [column.dataType ? `[${column.dataType}]` : undefined, column.isNullable === false ? "NOT NULL" : undefined, comment ? `-- ${comment}` : undefined].filter(Boolean).join("  ");
 }
 
 function buildColumnInfo(column: SqlCompletionColumn): string | undefined {

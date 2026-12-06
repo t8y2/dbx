@@ -11683,6 +11683,8 @@ export default {
     sortCompletionColumnsAlphabeticallyDescription: "Turn off to keep table fields in their original database order",
     selectFirstCompletionOnOpen: "Automatically select the first completion",
     selectFirstCompletionOnOpenDescription: "When enabled, the first candidate is selected when the list opens, and Enter or Tab accepts it. When disabled, Enter inserts a new line and Tab accepts the first candidate.",
+    compactSqlCompletionSources: "Hide repeated details in the completion list",
+    compactSqlCompletionSourcesDescription: "Show a shared table or schema once. Turn off to restore the previous display. The SQL inserted by completion stays the same.",
     completionAutoActivationDelay: "Completion auto-activation delay (ms)",
     completionAutoActivationDelayDescription: "How long to wait after typing before the completion list opens, 50 ms by default. Increase it to keep fast typing uninterrupted; 0 opens the list immediately.",
     completionTriggerMode: "SQL completion trigger mode",

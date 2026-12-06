@@ -9853,6 +9853,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Wyłącz, aby zachować pola tabeli w ich pierwotnej kolejności z bazy danych",
     selectFirstCompletionOnOpen: "Automatycznie zaznaczaj pierwsze dopasowanie",
     selectFirstCompletionOnOpenDescription: "Gdy włączone, pierwszy element jest zaznaczony po otwarciu listy, a klawisz Enter lub Tab go akceptuje. Gdy wyłączone, Enter wstawia nową linię, a Tab akceptuje pierwsze dopasowanie.",
+    compactSqlCompletionSources: "Ukryj powtórzenia na liście podpowiedzi",
+    compactSqlCompletionSourcesDescription: "Wspólna tabela lub schemat pojawia się tylko raz. Wyłącz opcję, aby wrócić do poprzedniego widoku. Wstawiany SQL pozostaje bez zmian.",
     completionTriggerMode: "Tryb wyzwalania uzupełniania SQL",
     completionTriggerModeDescription: "Wybierz sposób wyświetlania podpowiedzi uzupełniania kodu SQL.",
     completionTriggerModeManual: "Tylko ręcznie",

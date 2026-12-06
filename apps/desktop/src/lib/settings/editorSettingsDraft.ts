@@ -48,6 +48,7 @@ export const EDITOR_SETTINGS_DRAFT_KEYS = [
   "snippetTriggerKey",
   "sortCompletionColumnsAlphabetically",
   "selectFirstCompletionOnOpen",
+  "compactSqlCompletionSources",
   "completionAutoActivationDelayMs",
   "wordWrap",
   "showWhitespace",

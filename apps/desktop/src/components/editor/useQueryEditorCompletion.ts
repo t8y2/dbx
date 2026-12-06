@@ -466,11 +466,20 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     const quotedBypassPrefix = prefix && queryText ? quotedCompletionFilterPrefix(queryText, prefix) : undefined;
     const bypassFilter = matcherBypass || !!quotedBypassPrefix;
     const resultItems = matcherBypass && prefix ? completionItemsForBypassedFilter(prefix, items) : items;
+    const compact = settingsStore.editorSettings.compactSqlCompletionSources !== false;
+    const candidates = compact ? resultItems.filter((item) => !isBatchColumnSelectionAction(item)) : [];
+    const columnCandidates = candidates.filter((item) => !("singleSourceColumnExpansion" in item && item.singleSourceColumnExpansion));
+    const sourceCandidates = columnCandidates.every((item) => item.type === "column") ? columnCandidates : candidates;
+    const first = sourceCandidates[0];
+    const source = first && "popupSource" in first ? first.popupSource : undefined;
+    // A shared section keeps the existing ranking, including the expansion and batch actions.
+    const section = first && source && sourceCandidates.every((item) => item.type === first.type && "popupSource" in item && item.popupSource?.key === source.key && item.popupSource.name === source.name) ? source.schema || source.name : undefined;
+    const databaseScopes = new Set(candidates.flatMap((item) => ("popupSource" in item && item.popupSource?.databaseScope ? [item.popupSource.databaseScope] : [])));
     return {
       from,
       // Keep CodeMirror's live filtering enabled so an already-open menu follows the typed prefix.
       options: resultItems.map((item) => {
-        const option = completionOptionForItem(item);
+        const option = completionOptionForItem(item, section, compact, databaseScopes.size > 1);
         const insertion = "apply" in item && typeof item.apply === "string" ? item.apply : undefined;
         optionIdentities.set(option, JSON.stringify([item.type, item.label, insertion, "dedupeKey" in item ? item.dedupeKey : undefined, "sessionKey" in item ? item.sessionKey : undefined]));
         return option;
@@ -622,7 +631,11 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
     return item.type === "snippet" || item.type === "function";
   }
 
-  function completionOptionForItem(item: QueryCompletionItem | BatchColumnSelectionActionItem) {
+  function completionOptionForItem(item: QueryCompletionItem | BatchColumnSelectionActionItem, section?: string, compact = false, showDatabaseScope = false) {
+    const popup = compact && "popupSource" in item ? item.popupSource : undefined;
+    const dbxSourcePrefix = popup && !section && item.type === "table" ? `${showDatabaseScope ? popup.name : popup.schema || popup.name}.` : undefined;
+    const detail = popup && (section || dbxSourcePrefix) ? popup.detail || undefined : item.detail;
+    const presentation = { detail, ...(section ? { section } : {}), ...(dbxSourcePrefix ? { dbxSourcePrefix } : {}) };
     const filterText = "filterText" in item && typeof item.filterText === "string" ? item.filterText : undefined;
     const labelPresentation = completionLabelPresentation(item.label, filterText);
     const sortText = "sortText" in item && typeof item.sortText === "string" ? item.sortText : labelPresentation.sortText;
@@ -632,7 +645,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         ...(sortText ? { sortText } : {}),
         dbxBatchColumnSelectionAction: { sessionKey: item.sessionKey, ...(item.batchColumnSelectionToggleAll ? { toggleAll: true as const } : {}) },
         type: item.type,
-        detail: item.detail,
+        ...presentation,
         boost: item.boost,
         apply(view: EditorViewType, _completionItem: unknown, from: number, to: number) {
           if (item.batchColumnSelectionToggleAll) {
@@ -654,7 +667,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
         ...labelPresentation,
         ...(sortText ? { sortText } : {}),
         type: item.type,
-        detail: item.detail,
+        ...presentation,
         info: item.info,
         boost: item.boost,
       });
@@ -696,7 +709,7 @@ export function useQueryEditorCompletion(options: QueryEditorCompletionOptions) 
       ...(sortText ? { sortText } : {}),
       ...(batchColumnSelection ? { dbxBatchColumnSelection: batchColumnSelection } : {}),
       type: item.type,
-      detail: item.detail,
+      ...presentation,
       info: item.info,
       boost: item.boost,
       apply(view: EditorViewType, _completionItem: unknown, from: number, to: number) {

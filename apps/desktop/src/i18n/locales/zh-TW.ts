@@ -9238,6 +9238,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "SQL 補全",
     selectFirstCompletionOnOpen: "自動選取第一個補全候選",
     selectFirstCompletionOnOpenDescription: "開啟後，候選清單彈出時會選取第一項，可用 Enter 或 Tab 接受；關閉後，Enter 換行，Tab 接受第一項。",
+    compactSqlCompletionSources: "精簡補全清單中的重複資訊",
+    compactSqlCompletionSourcesDescription: "同一張資料表或同一個 Schema 只顯示一次。關閉後恢復原顯示。不影響插入的 SQL。",
     completionTriggerMode: "SQL 補全觸發方式",
     completionMatchMode: "SQL 補全比對方式",
     completionMatchModeDescription: "選擇 SQL 補全候選的比對過濾規則。",

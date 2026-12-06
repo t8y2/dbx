@@ -11775,6 +11775,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Отключите, чтобы сохранять исходный порядок полей таблицы в базе данных",
     selectFirstCompletionOnOpen: "Автоматически выбирать первое автодополнение",
     selectFirstCompletionOnOpenDescription: "Если включено, при открытии списка выбирается первый кандидат, и Enter или Tab его принимает. Если отключено, Enter вставляет новую строку, а Tab принимает первого кандидата.",
+    compactSqlCompletionSources: "Скрывать повторы в списке автодополнения",
+    compactSqlCompletionSourcesDescription: "Общая таблица или схема отображается один раз. Отключите параметр, чтобы вернуть прежний вид. Вставляемый SQL не меняется.",
     completionTriggerMode: "Режим вызова автодополнения SQL",
     completionMatchMode: "Режим сопоставления автодополнения SQL",
     completionMatchModeDescription: "Выберите правило сопоставления для фильтрации вариантов автодополнения SQL.",

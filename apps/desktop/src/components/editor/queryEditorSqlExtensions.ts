@@ -534,6 +534,17 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       addToOptions: [
         { position: 5, render: renderBatchColumnSelectionActionMarker },
         { position: 10, render: renderBatchColumnSelectionCheckbox },
+        {
+          position: 40,
+          render(completion) {
+            const prefix = (completion as QueryCompletionOption).dbxSourcePrefix;
+            if (!prefix) return null;
+            const label = document.createElement("span");
+            label.className = "dbx-completion-source-prefix";
+            label.textContent = prefix;
+            return label;
+          },
+        },
       ],
       override: [async (context: CompletionContext) => provideSqlCompletions(context)],
     });

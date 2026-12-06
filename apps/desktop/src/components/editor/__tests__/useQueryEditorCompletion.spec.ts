@@ -44,7 +44,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
     getConfig: vi.fn(() => undefined),
     lookupLocalCompletionTables: vi.fn((): SqlCompletionTable[] => []),
     lookupCompleteCompletionTables: vi.fn((): SqlCompletionTable[] | undefined => undefined),
-    lookupLocalCompletionColumns: vi.fn((): SqlCompletionColumn[] => []),
+    lookupLocalCompletionColumns: vi.fn<Options["connectionStore"]["lookupLocalCompletionColumns"]>(() => []),
     lookupLocalCompletionColumnsByPrefix: vi.fn(() => []),
     lookupLocalCompletionObjects: vi.fn((): SqlCompletionObject[] => []),
     lookupLocalCompletionDatabases: vi.fn((): string[] => []),
@@ -52,7 +52,7 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
     lookupLocalCompletionForeignKeys: vi.fn(() => []),
     listCompletionTables: vi.fn(async (): Promise<SqlCompletionTable[]> => []),
     listCompletionObjects: vi.fn(async (): Promise<SqlCompletionObject[]> => []),
-    listCompletionColumns: vi.fn(async (): Promise<SqlCompletionColumn[]> => []),
+    listCompletionColumns: vi.fn<Options["connectionStore"]["listCompletionColumns"]>(async () => []),
     listCompletionSchemas: vi.fn(async (): Promise<string[]> => []),
     listCompletionDatabases: vi.fn(async (): Promise<string[]> => []),
     refreshCompletionTables: vi.fn(async () => []),
@@ -69,7 +69,16 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
   };
   const connectionStore = store as unknown as Options["connectionStore"];
   const settings = reactive({
-    editorSettings: { completionTriggerMode: "positional", completionAutoActivationDelayMs: 0, snippets: [], sqlFormatter: { keywordCase: "upper", functionCase: "upper" }, autoAliasTables: false, tableCompletionSchemaQualification: "collision", generateSqlQuoteIdentifiers: false },
+    editorSettings: {
+      completionTriggerMode: "positional",
+      completionAutoActivationDelayMs: 0,
+      compactSqlCompletionSources: true,
+      snippets: [],
+      sqlFormatter: { keywordCase: "upper", functionCase: "upper" },
+      autoAliasTables: false,
+      tableCompletionSchemaQualification: "collision",
+      generateSqlQuoteIdentifiers: false,
+    },
   });
   const metadata = useQueryEditorCompletionMetadata({ props, view, connectionStore, sqlBehaviorDialect: () => props.dialect, remoteLatencyBudgetMs: 40, maxCompletionTables: 100, onDemandMinPrefix: 2, semanticCompletionEnabled });
   configureMetadata?.(metadata);
@@ -107,6 +116,105 @@ function createHarness(overrides: Partial<QueryEditorProps> = {}, configureMetad
   const provide = (explicit = true) => completion.provideSqlCompletions(new CompletionContext(currentView.state, currentView.state.selection.main.head, explicit));
   return { props, currentView, view, store, settings, runtime, metadata, completion, provide, startCompletion };
 }
+
+it("groups one table's columns with its wildcard expansion", async () => {
+  vi.useRealTimers();
+  const sql = "SELECT t. FROM app.orders t";
+  const { provide, store, currentView } = createHarness({ databaseType: "postgres", dialect: "postgres", schema: "app", modelValue: sql });
+  const columns = [
+    { name: "id", table: "orders", schema: "app", dataType: "integer" },
+    { name: "note", table: "orders", schema: "app", dataType: "text", comment: "Order note" },
+  ];
+  store.lookupLocalCompletionColumns.mockReturnValue(columns);
+  store.listCompletionColumns.mockResolvedValue(columns);
+  currentView.dispatch({ selection: { anchor: "SELECT t.".length } });
+
+  const result = await provide();
+  expect(result?.options).toEqual(
+    expect.arrayContaining([expect.objectContaining({ label: "note", section: "t → app.orders", detail: "[text]  -- Order note", info: expect.stringContaining("app.orders.note") }), expect.objectContaining({ label: "t.*", section: "t → app.orders", detail: expect.stringContaining("id, t.note") })]),
+  );
+});
+
+it.each([true, false])("applies the same full INSERT snippet with compact sources %s", async (compact) => {
+  vi.useRealTimers();
+  const sql = "INSERT INTO app.orders (";
+  const { provide, store, currentView, settings } = createHarness({ databaseType: "postgres", dialect: "postgres", schema: "app", modelValue: sql });
+  settings.editorSettings.compactSqlCompletionSources = compact;
+  const columns = [
+    { name: "id", table: "orders", schema: "app", dataType: "integer" },
+    { name: "note", table: "orders", schema: "app", dataType: "text" },
+  ];
+  store.lookupLocalCompletionColumns.mockReturnValue(columns);
+  store.listCompletionColumns.mockResolvedValue(columns);
+
+  const result = (await provide())!;
+  expect(result.options).toContainEqual(expect.objectContaining({ label: "id", detail: compact ? "[integer]" : "app.orders  [integer]" }));
+  const expansion = result.options.find(({ label }) => label === "orders.*")!;
+  expect(expansion.section).toBe(compact ? "app.orders" : undefined);
+  expect(expansion.detail).toContain("id, note) VALUES (value, value)");
+  if (typeof expansion.apply === "function") expansion.apply(currentView, expansion, result.from, sql.length);
+  expect(currentView.state.doc.toString()).toBe("INSERT INTO app.orders (id, note) VALUES (value, value)");
+});
+
+it.each([
+  { databases: ["sales", "archive"], schemas: ["dbo", "dbo"], prefixes: ["sales.dbo.", "archive.dbo."] },
+  { databases: ["sales", "sales"], schemas: ["dbo", "audit"], prefixes: ["dbo.", "audit."] },
+])("keeps mixed table sources distinct with prefixes $prefixes", async ({ databases, schemas, prefixes }) => {
+  vi.useRealTimers();
+  const { provide, store, settings } = createHarness({ databaseType: "sqlserver", dialect: "sqlserver", modelValue: "SELECT * FROM ORD" });
+  const tables: SqlCompletionTable[] = [
+    { database: databases[0], schema: schemas[0], name: "ORDERS", type: "table" },
+    { database: databases[1], schema: schemas[1], name: "ORDERS_HISTORY", type: "table" },
+  ];
+  store.lookupLocalCompletionTables.mockReturnValue(tables);
+  store.listCompletionTables.mockResolvedValue(tables);
+  const compact = (await provide())!.options;
+  expect(compact).toEqual(expect.arrayContaining([expect.objectContaining({ label: "ORDERS", dbxSourcePrefix: prefixes[0] }), expect.objectContaining({ label: "ORDERS_HISTORY", dbxSourcePrefix: prefixes[1] })]));
+  expect(compact.every((option) => option.section === undefined)).toBe(true);
+
+  settings.editorSettings.compactSqlCompletionSources = false;
+  const full = (await provide())!.options;
+  expect(full.map(({ label }) => label)).toEqual(compact.map(({ label }) => label));
+  expect(full.every((option) => !("dbxSourcePrefix" in option) && option.section === undefined)).toBe(true);
+});
+
+it("keeps per-column source details in a joined query", async () => {
+  vi.useRealTimers();
+  const sql = "SELECT no FROM app.orders o JOIN sales.shipments s ON o.id = s.order_id";
+  const { provide, store, currentView } = createHarness({ databaseType: "postgres", dialect: "postgres", schema: "app", modelValue: sql });
+  const columns = [
+    { name: "note", table: "orders", schema: "app", dataType: "text" },
+    { name: "notice", table: "shipments", schema: "sales", dataType: "text" },
+  ];
+  store.lookupLocalCompletionColumns.mockImplementation((_connectionId, _database, table) => columns.filter((column) => column.table === table));
+  store.listCompletionColumns.mockImplementation(async (_connectionId, _database, table) => columns.filter((column) => column.table === table));
+  currentView.dispatch({ selection: { anchor: "SELECT no".length } });
+
+  const result = await provide();
+  expect(result?.options).toEqual(expect.arrayContaining([expect.objectContaining({ displayLabel: "o.note", detail: "app.orders  [text]" }), expect.objectContaining({ displayLabel: "s.notice", detail: "sales.shipments  [text]" })]));
+  expect(result?.options.every((option) => !option.section)).toBe(true);
+});
+
+it.each([true, false])("inserts the same qualified Oracle table with compact sources %s", async (compact) => {
+  vi.useRealTimers();
+  const sql = "SELECT * FROM APP.ORD";
+  const { provide, store, currentView, settings } = createHarness({ databaseType: "oracle", dialect: "oracle", schema: "APP", modelValue: sql });
+  settings.editorSettings.compactSqlCompletionSources = compact;
+  const tables: SqlCompletionTable[] = [
+    { name: "ORDERS", schema: "APP", type: "table", detail: "APP · table", oraclePopupDetail: "" },
+    { name: "ORDERS_VIEW", schema: "APP", type: "view", detail: "APP · view  Order history", oraclePopupDetail: "view  Order history" },
+  ];
+  store.lookupLocalCompletionTables.mockReturnValue(tables);
+  store.listCompletionTables.mockResolvedValue(tables);
+
+  const result = (await provide())!;
+  expect(result.options).toHaveLength(2);
+  expect(result.options[1]).toMatchObject({ label: "ORDERS_VIEW", detail: compact ? "view  Order history" : "APP · view  Order history" });
+  expect(result.options.map((option) => option.section)).toEqual(compact ? ["APP", "APP"] : [undefined, undefined]);
+  const option = result.options[0]!;
+  if (typeof option.apply === "function") option.apply(currentView, option, result.from, sql.length);
+  expect(currentView.state.doc.toString()).toBe("SELECT * FROM APP.ORDERS");
+});
 
 it("settles a superseded table completion while opening the popup for the new prefix", async () => {
   const sql = "SELECT * FROM repo";

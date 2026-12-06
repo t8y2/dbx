@@ -11637,6 +11637,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "关闭后，表字段将保持数据库中的原始顺序",
     selectFirstCompletionOnOpen: "自动选中首个补全候选",
     selectFirstCompletionOnOpenDescription: "开启后，候选列表弹出时会选中第一项，可用 Enter 或 Tab 接受；关闭后，Enter 换行，Tab 接受第一项。",
+    compactSqlCompletionSources: "精简补全列表中的重复信息",
+    compactSqlCompletionSourcesDescription: "同一张表或同一个 Schema 只显示一次。关闭后恢复原显示。不影响插入的 SQL。",
     completionAutoActivationDelay: "补全自动激活延迟（毫秒）",
     completionAutoActivationDelayDescription: "输入后延迟多久弹出补全候选，默认 50 毫秒；调大可避免连续输入时补全频繁弹出干扰编辑，0 表示立即弹出。",
     completionTriggerMode: "SQL 补全触发方式",

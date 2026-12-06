@@ -10510,6 +10510,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "Preenchimento de SQL",
     selectFirstCompletionOnOpen: "Selecionar automaticamente a primeira sugestão",
     selectFirstCompletionOnOpenDescription: "Quando ativado, a primeira sugestão é selecionada ao abrir a lista e aceita com Enter ou Tab. Quando desativado, Enter insere uma nova linha e Tab aceita a primeira sugestão.",
+    compactSqlCompletionSources: "Ocultar informações repetidas na lista de preenchimento",
+    compactSqlCompletionSourcesDescription: "Exibe uma única vez a tabela ou o esquema em comum. Desative para restaurar a exibição anterior. O SQL inserido permanece igual.",
     completionTriggerMode: "Modo de acionamento do autocompletar SQL",
     completionMatchMode: "Modo de correspondência do autocompletar SQL",
     completionMatchModeDescription: "Escolha a regra de correspondência usada para filtrar os candidatos de autocompletar SQL.",

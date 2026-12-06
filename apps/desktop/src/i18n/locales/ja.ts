@@ -11622,6 +11622,8 @@ export default withEnglishFallback({
     insertSpaceAfterCompletionDescription: "キーワード、テーブル名、列名の補完を確定したとき、次の文字に応じて自動でスペースを挿入します。",
     selectFirstCompletionOnOpen: "最初の補完候補を自動選択",
     selectFirstCompletionOnOpenDescription: "有効にすると、候補一覧を開いた時に先頭項目を選択し、Enter または Tab で確定します。無効にすると、Enter は改行し、Tab で先頭候補を確定します。",
+    compactSqlCompletionSources: "補完候補の重複情報を省略",
+    compactSqlCompletionSourcesDescription: "同じテーブルやスキーマは一度だけ表示します。オフにすると元の表示に戻ります。挿入される SQL は変わりません。",
     completionTriggerMode: "SQL補完トリガーモード",
     completionMatchMode: "SQL補完の一致方式",
     completionMatchModeDescription: "SQL補完候補をフィルタリングする一致ルールを選択します。",

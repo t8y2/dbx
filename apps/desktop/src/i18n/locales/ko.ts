@@ -10318,6 +10318,8 @@ export default withEnglishFallback({
     insertSpaceAfterCompletionDescription: "다음 문자가 허용할 때 키워드, 테이블 또는 컬럼 완성을 수락한 후 공백을 추가합니다",
     selectFirstCompletionOnOpen: "첫 번째 자동 완성 후보 자동 선택",
     selectFirstCompletionOnOpenDescription: "활성화하면 후보 목록이 열릴 때 첫 항목을 선택하고 Enter 또는 Tab으로 적용합니다. 비활성화하면 Enter는 줄을 바꾸고 Tab은 첫 후보를 적용합니다.",
+    compactSqlCompletionSources: "자동 완성 목록의 중복 정보 숨기기",
+    compactSqlCompletionSourcesDescription: "공통 테이블이나 스키마를 한 번만 표시합니다. 끄면 이전 표시 방식으로 돌아갑니다. 삽입되는 SQL은 그대로입니다.",
     completionTriggerMode: "SQL 자동 완성 트리거 모드",
     completionMatchMode: "SQL 자동 완성 일치 모드",
     completionMatchModeDescription: "SQL 자동 완성 후보를 필터링할 일치 규칙을 선택합니다.",

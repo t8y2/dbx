@@ -284,7 +284,8 @@ describe("QueryEditor completion Tab keymap", () => {
   });
 
   it("keeps CodeMirror prefix filtering enabled for SQL completion results", () => {
-    const javascript = ts.transpileModule(extractFunction("buildCompletionResult"), {
+    const source = [extractFunction("isBatchColumnSelectionAction"), extractFunction("buildCompletionResult")].join("\n");
+    const javascript = ts.transpileModule(source, {
       compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
     }).outputText;
     const buildCompletionResult = new Function("completionOptionForItem", "filterExcludedCompletions", "excludedCompletionLabelSet", "settingsStore", `const optionIdentities = new WeakMap();\n${javascript}\nreturn buildCompletionResult;`)(

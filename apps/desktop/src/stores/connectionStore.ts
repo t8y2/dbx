@@ -11593,10 +11593,12 @@ export const useConnectionStore = defineStore("connection", () => {
           };
         }
         if (!withOracleMetadata) return table;
-        const metadataDetail = candidate.schema ? `${candidate.schema} · ${(candidate.data_type || candidate.kind).toLowerCase()}` : candidate.kind;
+        const kind = (candidate.data_type || candidate.kind).toLowerCase();
+        const metadataDetail = candidate.schema ? `${candidate.schema} · ${kind}` : candidate.kind;
         return {
           ...table,
           detail: table.detail ? `${metadataDetail}  ${table.detail}` : metadataDetail,
+          oraclePopupDetail: [kind === "table" ? undefined : kind, table.detail].filter(Boolean).join("  "),
           applyName: completionCandidateApplyName(candidate.name, candidate.schema, preferredSchema),
           boost: completionCandidateSchemaBoost(candidate.schema, preferredSchema),
         };

@@ -10137,6 +10137,8 @@ export default withEnglishFallback({
     sqlCompletionSection: "Completamento SQL",
     selectFirstCompletionOnOpen: "Seleziona automaticamente il primo suggerimento",
     selectFirstCompletionOnOpenDescription: "Se attivo, il primo suggerimento viene selezionato all'apertura dell'elenco e accettato con Invio o Tab. Se disattivo, Invio inserisce una nuova riga e Tab accetta il primo suggerimento.",
+    compactSqlCompletionSources: "Nascondi le informazioni ripetute nell’elenco di completamento",
+    compactSqlCompletionSourcesDescription: "Mostra una sola volta la tabella o lo schema condiviso. Disattiva l’opzione per ripristinare la vista precedente. Il codice SQL inserito rimane invariato.",
     completionTriggerMode: "Modalità di attivazione del completamento SQL",
     completionMatchMode: "Modalità di corrispondenza completamento SQL",
     completionMatchModeDescription: "Scegli la regola di corrispondenza utilizzata per filtrare i candidati di completamento SQL.",

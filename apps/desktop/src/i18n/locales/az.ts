@@ -8634,6 +8634,8 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabeticallyDescription: "Cədvəl sahələrini verilənlər bazasındakı ilkin ardıcıllıqda saxlamaq üçün söndürün",
     selectFirstCompletionOnOpen: "İlk tamamlamanı avtomatik seç",
     selectFirstCompletionOnOpenDescription: "Aktiv olduqda siyahı açılarkən ilk namizəd seçilir və Enter və ya Tab onu qəbul edir. Deaktiv olduqda Enter yeni sətir daxil edir, Tab isə ilk namizədi qəbul edir.",
+    compactSqlCompletionSources: "Tamamlama siyahısında təkrarlanan məlumatları gizlət",
+    compactSqlCompletionSourcesDescription: "Ortaq cədvəl və ya sxem bir dəfə göstərilir. Əvvəlki görünüşü bərpa etmək üçün seçimi söndürün. Daxil edilən SQL dəyişmir.",
     completionTriggerMode: "SQL tamamlamasının işə düşmə rejimi",
     excludedCompletionItems: "İstisna edilən tamamlama elementləri",
     excludedCompletionItemsPlaceholder: "WIDTH_BUCKET\nGET_LOCK",

@@ -677,6 +677,83 @@ describe("SQL completion replacement ranges", () => {
 });
 
 describe("QueryEditor completion provider ownership", () => {
+  it.each([
+    ["WHERE", "SELECT * FROM users WHERE"],
+    ["AND", "SELECT * FROM users WHERE id = 1 AND"],
+    ["ON", "SELECT * FROM users JOIN teams ON"],
+  ])("does not open SQL completion for a space after %s", async (_clause, sql) => {
+    const schema = "CREATE TABLE users (id INT, label TEXT);\nCREATE TABLE teams (team_id INT);\n";
+    const { completion, currentView, provide, startCompletion } = createHarness({ modelValue: schema + sql, database: undefined }, undefined, true);
+
+    const insert = (text: string) => {
+      const from = currentView.state.selection.main.head;
+      currentView.dispatch({ changes: { from, insert: text }, selection: { anchor: from + text.length } });
+      completion.scheduleDeferredCompletionTrigger(currentView, text);
+    };
+
+    insert(" ");
+    const implicit = provide(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await implicit).toBeNull();
+    expect(startCompletion).not.toHaveBeenCalled();
+
+    expect(completion.triggerSqlCompletion(currentView)).toBe(true);
+    const manual = provide();
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await manual)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+
+    completion.activeOrigin = null;
+    startCompletion.mockClear();
+    insert("lab");
+    await vi.advanceTimersByTimeAsync(100);
+    expect(startCompletion).toHaveBeenCalledWith(currentView);
+    const typed = provide(false);
+    await vi.advanceTimersByTimeAsync(100);
+    expect((await typed)?.options.map((option) => option.label)).toEqual(expect.arrayContaining([expect.stringMatching(/^label\b/)]));
+  });
+
+  it("skips an Oracle whitespace edit and reuses the session owner after manual and typed completion", async () => {
+    let resolveOwner!: (value: { rows: string[][] }) => void;
+    completionApi.executeQuery.mockReturnValue(
+      new Promise((resolve) => {
+        resolveOwner = resolve;
+      }),
+    );
+    const { completion, currentView, provide, startCompletion, store } = createHarness({ databaseType: "oracle", dialect: "oracle", schema: "APP", clientSessionId: "session", modelValue: "SELECT * FROM" });
+    store.listCompletionTables.mockResolvedValue([{ name: "EMPLOYEES", schema: "SALES", type: "table" }]);
+
+    const typeText = (text: string) => {
+      const from = currentView.state.selection.main.head;
+      currentView.dispatch({ changes: { from, insert: text }, selection: { anchor: from + text.length } });
+      completion.scheduleDeferredCompletionTrigger(currentView, text);
+    };
+
+    typeText(" ");
+    expect(await provide(false)).toBeNull();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(startCompletion).not.toHaveBeenCalled();
+    expect(completionApi.executeQuery).not.toHaveBeenCalled();
+
+    expect(completion.triggerSqlCompletion(currentView)).toBe(true);
+    const manual = provide();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(completion.metadataLoading.value).toBe(true);
+    resolveOwner({ rows: [["SALES"]] });
+    await vi.advanceTimersByTimeAsync(50);
+    expect((await manual)?.options.map((option) => option.label)).toContain("EMPLOYEES");
+    expect(completion.metadataLoading.value).toBe(false);
+
+    completion.activeOrigin = null;
+    startCompletion.mockClear();
+    typeText("emp");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(startCompletion).toHaveBeenCalledExactlyOnceWith(currentView);
+    const typed = provide(false);
+    await vi.advanceTimersByTimeAsync(50);
+    expect((await typed)?.options.map((option) => option.label)).toContain("EMPLOYEES");
+    expect(completionApi.executeQuery).toHaveBeenCalledOnce();
+  });
+
   it.each(["cursor", "document", "view", "composition", "mode"])("rejects asynchronous analysis after a %s change", async (change) => {
     let resolve!: (result: SqlCompletionAnalysisResult) => void;
     const pending = new Promise<SqlCompletionAnalysisResult>((done) => {

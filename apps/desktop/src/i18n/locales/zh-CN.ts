@@ -1386,6 +1386,7 @@ export default withEnglishFallback({
     expand: "展开侧边栏",
     filterByType: "按类型筛选",
     showActiveConnectionsOnly: "仅显示活跃连接",
+    pinnedObjects: "置顶项目",
     activeConnectionsStatus: "活跃连接：{count}",
     disconnectAllActiveConnections: "关闭所有活跃连接",
     sortConnections: "连接排序",
@@ -2836,6 +2837,8 @@ export default withEnglishFallback({
       empty: "请输入行号",
     },
     search: {
+      switchToSql: "在 SQL 中查找",
+      switchToResults: "在结果中查找",
       find: "查找",
       replace: "替换",
       replaceAll: "全部替换",

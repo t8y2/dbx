@@ -122,9 +122,12 @@ watch(
     if (request !== refreshRequest) return;
     await store.refreshStack().catch(() => undefined);
     if (request !== refreshRequest) return;
-    await store.refreshBreakpoints().catch(() => undefined);
+    const confirmedBreakpoints = await store.refreshBreakpoints().then(
+      () => true,
+      () => false,
+    );
     if (request !== refreshRequest) return;
-    await store.restoreSameSourceBreakpoints().catch(() => undefined);
+    if (confirmedBreakpoints) await store.restoreSameSourceBreakpoints().catch(() => undefined);
     if (request !== refreshRequest) return;
     if (activeTab.value === "variables") {
       await store.refreshLog().catch(() => undefined);

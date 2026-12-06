@@ -266,6 +266,21 @@ it("recovers an automatic restore using its original receipt after a lost reply"
   expect(store.nativeBreakpointLines).toEqual([2]);
 });
 
+it("does not restore on an uncertain inventory or when the next confirmed read already has the breakpoint", async () => {
+  await store.toggleSourceBreakpoint(2);
+  await reopenSource();
+  inventory = [{ owned: true, registrationId: "existing-agent-registration", sourceRefId: "reopened:target", sourceRevision: 2, breakpointNumber: 88, localActive: true, line: 2 }];
+  failInventory = true;
+  await expect(store.refreshBreakpoints()).rejects.toThrow("inventory response lost");
+  await store.restoreSameSourceBreakpoints();
+  expect(writes().filter((call) => call.body.sessionId === "reopened")).toHaveLength(0);
+  failInventory = false;
+  await store.refreshBreakpoints();
+  await store.restoreSameSourceBreakpoints();
+  expect(store.nativeBreakpointLines).toEqual([2]);
+  expect(writes().filter((call) => call.body.sessionId === "reopened")).toHaveLength(0);
+});
+
 it("creates, disables, enables and deletes through the shared public API with original source/registration identities", async () => {
   await store.toggleSourceBreakpoint(2);
   expect(writes()[0]!.body).toMatchObject({ action: "set_breakpoints", params: { sourceRefId: source.id, sourceRevision: 1, stopRevision: 7, nativeFrameId: 2, line: 2 } });

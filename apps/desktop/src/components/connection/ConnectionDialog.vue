@@ -4160,6 +4160,7 @@ const tlsCapableDatabaseTypes = new Set<DatabaseType>([
   "nebula",
   "zookeeper",
   "tdengine",
+  "db2",
 ]);
 const supportsTlsToggle = computed(() => tlsCapableDatabaseTypes.has(form.value.db_type) || supportsMysqlTlsTab(form.value.db_type, selectedType.value));
 const supportsCaCertificatePath = computed(() => form.value.db_type === "clickhouse" || form.value.db_type === "victoriametrics" || form.value.db_type === "tdengine");
@@ -5746,6 +5747,13 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     if ((config.client_cert_path && !config.client_key_path) || (!config.client_cert_path && config.client_key_path)) {
       throw new Error(t("connection.redisClientCertPairRequired"));
     }
+  } else if (config.db_type === "db2") {
+    config.etcd_endpoints = undefined;
+    config.client_cert_path = config.client_cert_path?.trim() || "";
+    config.client_key_path = config.client_key_path?.trim() || "";
+    if ((config.client_cert_path && !config.client_key_path) || (!config.client_cert_path && config.client_key_path)) {
+      throw new Error(t("connection.db2ClientCertPairRequired"));
+    }
   } else if (form.value.db_type !== "consul" && config.db_type !== "elasticsearch" && config.db_type !== "easysearch" && config.db_type !== "solr") {
     config.etcd_endpoints = undefined;
     config.client_cert_path = undefined;
@@ -5771,7 +5779,8 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.db_type !== "zookeeper" &&
     config.db_type !== "elasticsearch" &&
     config.db_type !== "easysearch" &&
-    config.db_type !== "solr"
+    config.db_type !== "solr" &&
+    config.db_type !== "db2"
   ) {
     config.ca_cert_path = undefined;
   } else {
@@ -7587,6 +7596,29 @@ async function browseEtcdTlsFile(target: "ca" | "cert" | "key") {
     const { open } = await import("@tauri-apps/plugin-dialog");
     const selected = await open({
       title: target === "ca" ? t("connection.etcdCaCertBrowse") : target === "cert" ? t("connection.etcdClientCertBrowse") : t("connection.etcdClientKeyBrowse"),
+      multiple: false,
+      filters: [
+        { name: "PEM", extensions: ["pem", "crt", "cer", "key"] },
+        { name: "All Files", extensions: ["*"] },
+      ],
+    });
+    if (selected && typeof selected === "string") {
+      if (target === "ca") {
+        form.value.ca_cert_path = selected;
+      } else if (target === "cert") {
+        form.value.client_cert_path = selected;
+      } else {
+        form.value.client_key_path = selected;
+      }
+    }
+  }
+}
+
+async function browseDb2TlsFile(target: "ca" | "cert" | "key") {
+  if (isTauriRuntime()) {
+    const { open } = await import("@tauri-apps/plugin-dialog");
+    const selected = await open({
+      title: target === "ca" ? t("connection.db2CaCertBrowse") : target === "cert" ? t("connection.db2ClientCertBrowse") : t("connection.db2ClientKeyBrowse"),
       multiple: false,
       filters: [
         { name: "PEM", extensions: ["pem", "crt", "cer", "key"] },
@@ -10733,6 +10765,58 @@ function openExternalUrl(url: string) {
                   <div class="grid grid-cols-4 items-start gap-4">
                     <span />
                     <p class="col-span-3 text-xs leading-5 text-muted-foreground">{{ t("connection.redisTlsCertificateHint") }}</p>
+                  </div>
+                </template>
+
+                <template v-if="form.db_type === 'db2'">
+                  <div class="grid grid-cols-4 items-center gap-4">
+                    <Label :class="connectionLabelSmallClass">{{ t("connection.db2CaCert") }}</Label>
+                    <div class="col-span-3 flex items-center gap-1">
+                      <Input v-model="form.ca_cert_path" class="flex-1" :placeholder="t('connection.db2CaCertPlaceholder')" :disabled="!form.ssl" />
+                      <Tooltip v-if="isDesktop">
+                        <TooltipTrigger as-child>
+                          <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" :disabled="!form.ssl" @click="browseDb2TlsFile('ca')">
+                            <FolderOpen class="h-4 w-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>{{ t("connection.db2CaCertBrowse") }}</TooltipContent>
+                      </Tooltip>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-4 items-center gap-4">
+                    <Label :class="connectionLabelSmallClass">{{ t("connection.db2ClientCert") }}</Label>
+                    <div class="col-span-3 flex items-center gap-1">
+                      <Input v-model="form.client_cert_path" class="flex-1" :placeholder="t('connection.db2ClientCertPlaceholder')" :disabled="!form.ssl" />
+                      <Tooltip v-if="isDesktop">
+                        <TooltipTrigger as-child>
+                          <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" :disabled="!form.ssl" @click="browseDb2TlsFile('cert')">
+                            <FolderOpen class="h-4 w-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>{{ t("connection.db2ClientCertBrowse") }}</TooltipContent>
+                      </Tooltip>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-4 items-center gap-4">
+                    <Label :class="connectionLabelSmallClass">{{ t("connection.db2ClientKey") }}</Label>
+                    <div class="col-span-3 flex items-center gap-1">
+                      <Input v-model="form.client_key_path" class="flex-1" :placeholder="t('connection.db2ClientKeyPlaceholder')" :disabled="!form.ssl" />
+                      <Tooltip v-if="isDesktop">
+                        <TooltipTrigger as-child>
+                          <Button variant="outline" size="icon" class="h-9 w-9 shrink-0" :disabled="!form.ssl" @click="browseDb2TlsFile('key')">
+                            <FolderOpen class="h-4 w-4" />
+                          </Button>
+                        </TooltipTrigger>
+                        <TooltipContent>{{ t("connection.db2ClientKeyBrowse") }}</TooltipContent>
+                      </Tooltip>
+                    </div>
+                  </div>
+                  <div class="grid grid-cols-4 items-start gap-4">
+                    <span />
+                    <div class="col-span-3 space-y-1">
+                      <p class="text-[11px] leading-4 text-muted-foreground">{{ t("connection.db2TlsCertificateHint") }}</p>
+                      <p class="text-[11px] leading-4 text-muted-foreground">{{ t("connection.db2TlsAdvancedHint") }}</p>
+                    </div>
                   </div>
                 </template>
 

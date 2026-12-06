@@ -2456,9 +2456,10 @@ function closeSearch() {
   dataGridSearch.close();
 }
 
+const isErrorResult = computed(() => isQueryExecutionErrorResult(props.result) && props.result.rows.length > 0);
 const sqlSearchPeer = useQuerySearchScope(
   "results",
-  () => (props.context === "results" ? props.tabId : undefined),
+  () => (isResultsContext.value && !isErrorResult.value ? props.tabId : undefined),
   (text) => {
     if (!focusSearch()) return false;
     searchText.value = text;
@@ -7092,7 +7093,6 @@ const emptyTitle = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRow
 const tdengineStableAwaitsCondition = computed(() => resolvedDatabaseType.value === "tdengine" && isTdengineStableTableType(props.tableMeta?.tableType) && !currentWhereInput()?.trim());
 const emptyDescription = computed(() => (hasActiveFilter.value ? t("grid.noFilteredRowsDescription") : tdengineStableAwaitsCondition.value ? t("grid.tdengineStableNeedsCondition") : t("grid.noRowsDescription")));
 watch([hasVisibleRows, () => props.result.columns.length], scheduleScrollerMetricsRefresh, { flush: "post", immediate: true });
-const isErrorResult = computed(() => isQueryExecutionErrorResult(props.result) && props.result.rows.length > 0);
 const errorMessage = computed(() => (isErrorResult.value ? String(props.result.rows[0]?.[0] ?? "") : ""));
 function onUserCellSelection() {
   gridPassiveFocusTarget = typeof document !== "undefined" ? document.activeElement : null;

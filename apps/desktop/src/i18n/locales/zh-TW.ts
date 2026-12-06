@@ -2556,6 +2556,8 @@ export default withEnglishFallback({
       collapseReplace: "收起取代",
       expandReplace: "展開取代",
       prevMatch: "上一個 (Shift+Enter)",
+      switchToSql: "在 SQL 中搜尋",
+      switchToResults: "在結果中搜尋",
       nextMatch: "下一個 (Enter)",
       selectAllLimit: "選取所有符合項目（最多 {limit} 項）",
       selectionTruncated: "共找到 {total} 項符合結果，僅選取前 {limit} 項。",

@@ -2079,6 +2079,8 @@ export default withEnglishFallback({
       collapseReplace: "Zwiń pole zamiany",
       expandReplace: "Rozwiń pole zamiany",
       prevMatch: "Poprzednie (Shift+Enter)",
+      switchToSql: "Szukaj w SQL",
+      switchToResults: "Szukaj w wynikach",
       nextMatch: "Następne (Enter)",
       selectAllLimit: "Zaznacz wszystkie dopasowania (maksymalnie {limit})",
       selectionTruncated: "Znaleziono {total} dopasowań; zaznaczono pierwsze {limit}.",

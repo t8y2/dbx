@@ -1788,6 +1788,8 @@ export default withEnglishFallback({
       collapseReplace: "Əvəzetməni yığ",
       expandReplace: "Əvəzetməni genişləndir",
       prevMatch: "Əvvəlki (Shift+Enter)",
+      switchToSql: "SQL-də axtar",
+      switchToResults: "Nəticələrdə axtar",
       nextMatch: "Növbəti (Enter)",
       selectAllLimit: "Bütün uyğunluqları seç ({limit} həddinə qədər)",
       selectionTruncated: "{total} uyğunluq tapıldı; ilk {limit} uyğunluq seçildi.",

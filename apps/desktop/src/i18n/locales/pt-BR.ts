@@ -2663,6 +2663,8 @@ export default withEnglishFallback({
       collapseReplace: "Recolher substituição",
       expandReplace: "Expandir substituição",
       prevMatch: "Anterior (Shift+Enter)",
+      switchToSql: "Buscar no SQL",
+      switchToResults: "Buscar nos resultados",
       nextMatch: "Próximo (Enter)",
       selectAllLimit: "Selecionar todas as correspondências (até {limit})",
       selectionTruncated: "Foram encontradas {total} correspondências; as primeiras {limit} foram selecionadas.",

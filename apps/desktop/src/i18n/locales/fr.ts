@@ -2548,6 +2548,8 @@ export default withEnglishFallback({
       collapseReplace: "Masquer le remplacement",
       expandReplace: "Afficher le remplacement",
       prevMatch: "Précédent (Maj+Entrée)",
+      switchToSql: "Rechercher dans le SQL",
+      switchToResults: "Rechercher dans les résultats",
       nextMatch: "Suivant (Entrée)",
       selectAllLimit: "Sélectionner toutes les correspondances (jusqu'à {limit})",
       selectionTruncated: "{total} correspondances trouvées ; les {limit} premières sont sélectionnées.",

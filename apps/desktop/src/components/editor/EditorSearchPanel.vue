@@ -317,7 +317,7 @@ function openSearch(text?: string): boolean {
 }
 
 function switchSearchToResults() {
-  if (props.switchToResults?.(searchText.value)) closeSearch();
+  if (props.switchToResults?.(searchText.value)) closeSearch(false);
 }
 
 function openReplace(): boolean {
@@ -326,7 +326,7 @@ function openReplace(): boolean {
   return true;
 }
 
-function closeSearch() {
+function closeSearch(restoreFocus = true) {
   const wasVisible = searchVisible.value;
   // Escape also reaches this command while editing. A hidden panel must not
   // dispatch a selection reset, which would dismiss completion before its
@@ -342,7 +342,7 @@ function closeSearch() {
   const v = props.view;
   if (v) {
     clearSearchQuery();
-    v.focus();
+    if (restoreFocus) v.focus();
   }
   if (wasVisible) emit("close");
   return wasVisible;
@@ -607,7 +607,7 @@ defineExpose({
         <button v-if="switchToResults" type="button" class="h-7 shrink-0 rounded-md border border-border px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground" @click="switchSearchToResults">
           {{ t("editor.search.switchToResults") }}
         </button>
-        <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.close')" @click="closeSearch">
+        <button class="flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground" :title="t('editor.search.close')" @click="closeSearch()">
           <X class="h-4 w-4" />
         </button>
       </div>

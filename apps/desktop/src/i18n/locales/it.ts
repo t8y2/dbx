@@ -2575,6 +2575,8 @@ export default withEnglishFallback({
       collapseReplace: "Comprimi sostituzione",
       expandReplace: "Espandi sostituzione",
       prevMatch: "Precedente (Shift+Enter)",
+      switchToSql: "Cerca in SQL",
+      switchToResults: "Cerca nei risultati",
       nextMatch: "Successivo (Enter)",
       selectAllLimit: "Seleziona tutte le corrispondenze (fino a {limit})",
       selectionTruncated: "Trovate {total} corrispondenze; sono selezionate le prime {limit}.",

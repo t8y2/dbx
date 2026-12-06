@@ -2527,6 +2527,8 @@ export default withEnglishFallback({
       collapseReplace: "바꾸기 접기",
       expandReplace: "바꾸기 펼치기",
       prevMatch: "이전 (Shift+Enter)",
+      switchToSql: "SQL에서 찾기",
+      switchToResults: "결과에서 찾기",
       nextMatch: "다음 (Enter)",
       close: "닫기 (Esc)",
       noResults: "결과 없음",

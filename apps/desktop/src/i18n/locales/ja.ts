@@ -2835,6 +2835,8 @@ export default withEnglishFallback({
       collapseReplace: "置換を折りたたむ",
       expandReplace: "置換を展開",
       prevMatch: "前へ (Shift+Enter)",
+      switchToSql: "SQL 内を検索",
+      switchToResults: "結果内を検索",
       nextMatch: "次へ (Enter)",
       selectAllLimit: "すべての一致を選択（最大 {limit} 件）",
       selectionTruncated: "{total} 件の一致が見つかりました。先頭 {limit} 件を選択しました。",

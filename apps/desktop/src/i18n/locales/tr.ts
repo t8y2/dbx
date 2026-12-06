@@ -1786,6 +1786,8 @@ export default withEnglishFallback({
       collapseReplace: "Değiştirmeyi daralt",
       expandReplace: "Değiştirmeyi genişlet",
       prevMatch: "Önceki (Shift+Enter)",
+      switchToSql: "SQL'de ara",
+      switchToResults: "Sonuçlarda ara",
       nextMatch: "Sonraki (Enter)",
       selectAllLimit: "Tüm eşleşmeleri seç (en fazla {limit})",
       selectionTruncated: "{total} eşleşme bulundu; ilk {limit} tanesi seçildi.",

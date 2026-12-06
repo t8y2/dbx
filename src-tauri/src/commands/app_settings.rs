@@ -584,6 +584,7 @@ pub async fn save_workspace_window_snapshot(
     size: Option<serde_json::Value>,
     maximized: Option<bool>,
 ) -> Result<(), String> {
+    let _guard = detached_tabs_lock().lock().await;
     if app.get_webview_window(window.label()).is_none() {
         return Err("Workspace snapshot does not belong to a live caller window".to_string());
     }
@@ -597,7 +598,6 @@ pub async fn save_workspace_window_snapshot(
         "size": size,
         "maximized": maximized,
     });
-    let _guard = detached_tabs_lock().lock().await;
     let mut tabs = load_detached_tabs_map(state.inner()).await?;
     tabs.insert(key, snapshot);
     state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await

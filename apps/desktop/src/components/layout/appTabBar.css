@@ -75,6 +75,7 @@
   height: 100% !important;
   min-height: 0;
   align-items: stretch;
+  padding-inline-end: 0;
 }
 
 .horizontal-fixed-tabs-scroll:not(.wrap-mode) {
@@ -248,14 +249,6 @@
  * feedback loop (#16019). Wrap mode renders neither the arrow nor the overlay
  * button, so it never carries this class: the gutter would only steal width
  * from the row. */
-.horizontal-fixed-tabs .has-tab-overflow-control .app-tab-strip {
-  padding-inline-end: 0;
-}
-
-.horizontal-fixed-tabs > .has-tab-overflow-control {
-  padding-inline-end: 0;
-}
-
 .horizontal-fixed-tabs-scroll .tab-section-frame--with-overflow-control {
   padding-inline-end: 35px;
 }
@@ -274,6 +267,11 @@
 
 .horizontal-fixed-tabs-scroll .tab-section-frame--horizontal:not(:first-child) .app-tab-scrollbar {
   inset-inline-end: 0;
+}
+
+/* Align the new-query overlay with the center of the 2.25rem first row. */
+.horizontal-fixed-tabs:not(.tab-wrap-mode) [data-new-query-tab] {
+  top: 1.125rem;
 }
 
 .horizontal-fixed-tabs .tab-overflow-control {

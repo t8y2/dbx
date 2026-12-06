@@ -2,6 +2,7 @@
 import { usesLightweightMysqlBrowser } from "@/lib/database/mysqlBrowserLoading";
 import { OBJECT_BROWSER_COMPACT_WIDTHS, normalizeObjectBrowserCompactWidth, type ObjectBrowserCompactWidth } from "@/lib/table/objectBrowserCompactWidth";
 import { computed, nextTick, onActivated, onBeforeUnmount, ref, watch } from "vue";
+import { RecycleScroller } from "vue-virtual-scroller";
 import { ArrowDown, ArrowUp, Check, ChevronDown, Copy, Database, FilePlus2, GripVertical, Grid3X3, LayoutGrid, List, Loader2, RefreshCw, Search, Settings2, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
@@ -191,6 +192,76 @@ const visibleRows = computed(() => {
   const filtered = rows.value.filter((row) => !query || row.name.toLocaleLowerCase().includes(query) || row.comment?.toLocaleLowerCase().includes(query));
   return [...filtered].sort((left, right) => compareRows(left, right, sortKey.value, sortDirection.value));
 });
+
+// ---- Virtualized rendering ----
+// A ProxySQL front end can list tens of thousands of databases; mounting every
+// row (each with its context menu) froze and then crashed the renderer. As in
+// ObjectBrowser, list rows go through RecycleScroller and cards are chunked into
+// fixed-height grid rows, so only the visible ones mount.
+const DATABASE_GRID_MIN_CARD_WIDTH = 160; // former `minmax(160px, 1fr)` floor
+const DATABASE_GRID_GAP = 12;
+const DATABASE_COMPACT_GAP = 4;
+// p-3 (24) + icon h-11 (44) + name (20) + size/date line (15) + gap-1 × 2 (8), i.e. the former min-h-28.
+const DATABASE_GRID_CARD_BASE_H = 112;
+const DATABASE_GRID_CARD_COMMENT_H = 19; // text-[10px] line (15) + gap-1 (4)
+const DATABASE_GRID_CARD_SAFETY = 6; // sub-pixel font differences
+const gridGap = computed(() => (isCompactView.value ? DATABASE_COMPACT_GAP : DATABASE_GRID_GAP));
+const gridRowHeight = computed(() => (isCompactView.value ? 28 + DATABASE_COMPACT_GAP : DATABASE_GRID_CARD_BASE_H + (hasComment.value ? DATABASE_GRID_CARD_COMMENT_H : 0) + DATABASE_GRID_GAP + DATABASE_GRID_CARD_SAFETY));
+const gridContainerRef = ref<HTMLElement | null>(null);
+const gridColumns = ref(1);
+let gridResizeObserver: ResizeObserver | null = null;
+
+function recomputeGridColumns(width: number) {
+  const minWidth = isCompactView.value ? compactCardWidth.value : DATABASE_GRID_MIN_CARD_WIDTH;
+  gridColumns.value = Math.max(1, Math.floor((width + gridGap.value) / (minWidth + gridGap.value)));
+}
+
+function gridContentWidth(el: HTMLElement): number {
+  const style = getComputedStyle(el);
+  return el.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+}
+
+// The grid container mounts only in card views, so (re)attach the observer whenever it appears.
+watch(
+  gridContainerRef,
+  (el) => {
+    gridResizeObserver?.disconnect();
+    gridResizeObserver = null;
+    if (!el) return;
+    recomputeGridColumns(gridContentWidth(el));
+    gridResizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) recomputeGridColumns(entry.contentRect.width);
+    });
+    gridResizeObserver.observe(el);
+  },
+  { flush: "post" },
+);
+watch([viewMode, compactCardWidth], () =>
+  nextTick(() => {
+    if (gridContainerRef.value) recomputeGridColumns(gridContentWidth(gridContainerRef.value));
+  }),
+);
+
+const gridRows = computed(() => {
+  const columns = gridColumns.value;
+  const chunks: Array<{ key: string; cards: DatabaseRow[] }> = [];
+  for (let index = 0; index < visibleRows.value.length; index += columns) chunks.push({ key: `row-${index}`, cards: visibleRows.value.slice(index, index + columns) });
+  return chunks;
+});
+
+// RecycleScroller is a component: the scroll position lives on its root element,
+// which keeps the existing scroll persistence working on plain element refs.
+function recycleScrollerElement(instance: unknown): HTMLElement | null {
+  return instance && typeof instance === "object" && "$el" in instance && instance.$el instanceof HTMLElement ? instance.$el : null;
+}
+
+function setListScroller(instance: unknown) {
+  listScrollerRef.value = recycleScrollerElement(instance);
+}
+
+function setGridScroller(instance: unknown) {
+  gridScrollerRef.value = recycleScrollerElement(instance);
+}
 
 function openDatabase(database: string) {
   const target = objectBrowserTargetForNamespaceRow(props.connection, database);
@@ -770,6 +841,7 @@ onActivated(() => {
 onBeforeUnmount(() => {
   refreshGeneration++;
   stopColumnResize?.();
+  gridResizeObserver?.disconnect();
   if (restoreScrollFrame) window.cancelAnimationFrame(restoreScrollFrame);
 });
 
@@ -926,119 +998,130 @@ defineExpose({ focusSearch, refresh });
             </PopoverContent>
           </Popover>
         </div>
-        <div ref="listScrollerRef" class="min-h-0 flex-1 overflow-auto" @scroll.passive="onListVerticalScroll">
-          <div
-            v-for="row in visibleRows"
-            :key="row.name"
-            tabindex="0"
-            class="grid h-[34px] cursor-pointer items-center gap-3 border-b px-3 outline-none hover:bg-accent/50 focus-visible:bg-accent/50"
-            :style="{ gridTemplateColumns, minWidth: `${gridMinWidth}px` }"
-            @dblclick="openDatabase(row.name)"
-            @keydown.enter.prevent="openDatabase(row.name)"
-          >
-            <CustomContextMenu :items="() => databaseContextMenuItems(row)" v-slot="{ onContextMenu }">
-              <div class="contents" @contextmenu="onContextMenu">
-                <div
-                  v-for="key in visibleColumns"
-                  :key="key"
-                  class="min-w-0 truncate text-xs text-muted-foreground"
-                  :class="{ 'flex items-center gap-2 text-[13px] font-medium text-foreground': key === 'name', 'tabular-nums': key === 'sizeBytes' || key === 'createdAt' || key === 'updatedAt' }"
-                  :title="displayValue(row, key)"
-                >
-                  <Popover
-                    v-if="(key === 'defaultCharset' || key === 'defaultCollation') && canChangeDatabaseCharset(row)"
-                    :open="mysqlCharsetMenuTarget?.database === row.name && mysqlCharsetMenuTarget?.kind === (key === 'defaultCharset' ? 'charset' : 'collation')"
-                    @update:open="setMysqlCharsetMenuOpen(row, key === 'defaultCharset' ? 'charset' : 'collation', $event)"
-                  >
-                    <PopoverTrigger as-child>
-                      <button type="button" class="flex h-6 w-full min-w-0 items-center gap-1 truncate rounded px-1 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground" :title="columnLabel(key)" data-database-charset-trigger @click.stop @dblclick.stop>
-                        <span class="truncate">{{ displayValue(row, key) || "—" }}</span>
-                        <ChevronDown class="h-3 w-3 shrink-0 opacity-60" />
-                      </button>
-                    </PopoverTrigger>
-                    <PopoverContent align="start" class="w-64 p-1" @click.stop @dblclick.stop>
-                      <div class="px-2 py-1.5 text-xs font-medium text-foreground">{{ columnLabel(key) }}</div>
-                      <div v-if="mysqlCharsetMetadataLoading" class="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
-                        <Loader2 class="h-3.5 w-3.5 animate-spin" />
-                        {{ t("common.loading") }}
-                      </div>
-                      <div v-else-if="mysqlCharsetMetadataError" class="space-y-2 px-2 py-2 text-xs text-destructive">
-                        <p class="whitespace-normal leading-4">{{ mysqlCharsetMetadataError }}</p>
-                        <Button variant="outline" size="sm" class="h-7 w-full text-xs" @click="loadMysqlCharsetMetadata(true)">{{ t("objects.engineLoadRetry") }}</Button>
-                      </div>
-                      <div v-else class="max-h-64 overflow-auto">
-                        <template v-if="key === 'defaultCharset'">
-                          <button v-for="charset in mysqlCharsetOptions" :key="charset" type="button" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent" :data-database-charset-option="charset" @click="selectMysqlDatabaseCharset(row, charset)">
-                            <Check v-if="(row.defaultCharset || '').toLowerCase() === charset.toLowerCase()" class="h-3.5 w-3.5 shrink-0 text-primary" />
-                            <span v-else class="h-3.5 w-3.5 shrink-0" />
-                            <span class="truncate">{{ charset }}</span>
-                          </button>
-                        </template>
-                        <template v-else>
-                          <button
-                            v-for="collation in mysqlCollationOptionsForCharset(row.defaultCharset || '')"
-                            :key="collation"
-                            type="button"
-                            class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent"
-                            :data-database-collation-option="collation"
-                            @click="selectMysqlDatabaseCollation(row, collation)"
-                          >
-                            <Check v-if="(row.defaultCollation || '').toLowerCase() === collation.toLowerCase()" class="h-3.5 w-3.5 shrink-0 text-primary" />
-                            <span v-else class="h-3.5 w-3.5 shrink-0" />
-                            <span class="truncate">{{ collation }}</span>
-                          </button>
-                        </template>
-                      </div>
-                    </PopoverContent>
-                  </Popover>
-                  <template v-else>
-                    <Database v-if="key === 'name'" class="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                    {{ displayValue(row, key) || "-" }}
-                  </template>
-                </div>
-              </div>
-            </CustomContextMenu>
-          </div>
-        </div>
-      </div>
-      <div
-        v-else
-        ref="gridScrollerRef"
-        class="grid min-h-0 flex-1 content-start overflow-auto"
-        :class="isCompactView ? 'gap-1 p-1' : 'grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-3 p-3'"
-        :style="isCompactView ? { gridTemplateColumns: `repeat(auto-fill, minmax(min(${compactCardWidth}px, 100%), 1fr))` } : undefined"
-        @scroll.passive="onGridScroll"
-      >
-        <div
-          v-for="row in visibleRows"
-          :key="row.name"
-          tabindex="0"
-          :class="
-            isCompactView
-              ? 'flex h-7 min-w-0 cursor-pointer items-center gap-1 rounded border bg-card px-1.5 text-[11px] outline-none transition-all hover:border-primary/40 hover:bg-accent/40 focus-visible:border-primary'
-              : 'flex min-h-28 cursor-pointer flex-col items-center gap-1 rounded-lg border bg-card p-3 text-center outline-none transition-all hover:border-primary/40 hover:shadow-sm focus-visible:border-primary'
-          "
-          @dblclick="openDatabase(row.name)"
-          @keydown.enter.prevent="openDatabase(row.name)"
+        <RecycleScroller
+          :ref="setListScroller"
+          class="database-browser-scroller min-h-0 flex-1"
+          data-database-browser-scroller="list"
+          :style="{ '--dbx-database-grid-min-width': `${gridMinWidth}px` }"
+          :items="visibleRows"
+          :item-size="34"
+          :buffer="600"
+          :skip-hover="true"
+          key-field="name"
+          @scroll.passive="onListVerticalScroll"
         >
-          <CustomContextMenu :items="() => databaseContextMenuItems(row)" v-slot="{ onContextMenu }">
-            <div class="contents" @contextmenu="onContextMenu">
-              <template v-if="isCompactView">
-                <Database class="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                <span class="min-w-0 truncate font-medium text-foreground" :title="row.name">{{ row.name }}</span>
-              </template>
-              <template v-else>
-                <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 shadow-sm"><Database class="h-6 w-6 text-emerald-600 dark:text-emerald-400" /></div>
-                <span class="w-full truncate text-sm font-medium text-foreground" :title="row.name">{{ row.name }}</span>
-                <div class="flex min-h-[15px] items-center gap-1 text-[10px] leading-[15px] text-muted-foreground">
-                  <span v-if="row.sizeBytes != null">{{ formatObjectBrowserBytes(row.sizeBytes) }}</span
-                  ><span v-if="row.createdAt && row.sizeBytes != null">·</span><span v-if="row.createdAt">{{ formatObjectBrowserTimestamp(row.createdAt) }}</span>
+          <template #default="{ item: row }">
+            <div
+              tabindex="0"
+              class="grid h-[34px] cursor-pointer items-center gap-3 border-b px-3 outline-none hover:bg-accent/50 focus-visible:bg-accent/50"
+              :style="{ gridTemplateColumns, minWidth: `${gridMinWidth}px` }"
+              @dblclick="openDatabase(row.name)"
+              @keydown.enter.prevent="openDatabase(row.name)"
+            >
+              <CustomContextMenu :items="() => databaseContextMenuItems(row)" v-slot="{ onContextMenu }">
+                <div class="contents" @contextmenu="onContextMenu">
+                  <div
+                    v-for="key in visibleColumns"
+                    :key="key"
+                    class="min-w-0 truncate text-xs text-muted-foreground"
+                    :class="{ 'flex items-center gap-2 text-[13px] font-medium text-foreground': key === 'name', 'tabular-nums': key === 'sizeBytes' || key === 'createdAt' || key === 'updatedAt' }"
+                    :title="displayValue(row, key)"
+                  >
+                    <Popover
+                      v-if="(key === 'defaultCharset' || key === 'defaultCollation') && canChangeDatabaseCharset(row)"
+                      :open="mysqlCharsetMenuTarget?.database === row.name && mysqlCharsetMenuTarget?.kind === (key === 'defaultCharset' ? 'charset' : 'collation')"
+                      @update:open="setMysqlCharsetMenuOpen(row, key === 'defaultCharset' ? 'charset' : 'collation', $event)"
+                    >
+                      <PopoverTrigger as-child>
+                        <button type="button" class="flex h-6 w-full min-w-0 items-center gap-1 truncate rounded px-1 text-left text-xs text-muted-foreground hover:bg-accent hover:text-foreground" :title="columnLabel(key)" data-database-charset-trigger @click.stop @dblclick.stop>
+                          <span class="truncate">{{ displayValue(row, key) || "—" }}</span>
+                          <ChevronDown class="h-3 w-3 shrink-0 opacity-60" />
+                        </button>
+                      </PopoverTrigger>
+                      <PopoverContent align="start" class="w-64 p-1" @click.stop @dblclick.stop>
+                        <div class="px-2 py-1.5 text-xs font-medium text-foreground">{{ columnLabel(key) }}</div>
+                        <div v-if="mysqlCharsetMetadataLoading" class="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground">
+                          <Loader2 class="h-3.5 w-3.5 animate-spin" />
+                          {{ t("common.loading") }}
+                        </div>
+                        <div v-else-if="mysqlCharsetMetadataError" class="space-y-2 px-2 py-2 text-xs text-destructive">
+                          <p class="whitespace-normal leading-4">{{ mysqlCharsetMetadataError }}</p>
+                          <Button variant="outline" size="sm" class="h-7 w-full text-xs" @click="loadMysqlCharsetMetadata(true)">{{ t("objects.engineLoadRetry") }}</Button>
+                        </div>
+                        <div v-else class="max-h-64 overflow-auto">
+                          <template v-if="key === 'defaultCharset'">
+                            <button v-for="charset in mysqlCharsetOptions" :key="charset" type="button" class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent" :data-database-charset-option="charset" @click="selectMysqlDatabaseCharset(row, charset)">
+                              <Check v-if="(row.defaultCharset || '').toLowerCase() === charset.toLowerCase()" class="h-3.5 w-3.5 shrink-0 text-primary" />
+                              <span v-else class="h-3.5 w-3.5 shrink-0" />
+                              <span class="truncate">{{ charset }}</span>
+                            </button>
+                          </template>
+                          <template v-else>
+                            <button
+                              v-for="collation in mysqlCollationOptionsForCharset(row.defaultCharset || '')"
+                              :key="collation"
+                              type="button"
+                              class="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-xs hover:bg-accent"
+                              :data-database-collation-option="collation"
+                              @click="selectMysqlDatabaseCollation(row, collation)"
+                            >
+                              <Check v-if="(row.defaultCollation || '').toLowerCase() === collation.toLowerCase()" class="h-3.5 w-3.5 shrink-0 text-primary" />
+                              <span v-else class="h-3.5 w-3.5 shrink-0" />
+                              <span class="truncate">{{ collation }}</span>
+                            </button>
+                          </template>
+                        </div>
+                      </PopoverContent>
+                    </Popover>
+                    <template v-else>
+                      <Database v-if="key === 'name'" class="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                      {{ displayValue(row, key) || "-" }}
+                    </template>
+                  </div>
                 </div>
-                <div v-if="hasComment" class="w-full truncate text-[10px] leading-[15px] text-muted-foreground/60" :title="row.comment || ''">{{ row.comment || "\u00A0" }}</div>
-              </template>
+              </CustomContextMenu>
             </div>
-          </CustomContextMenu>
-        </div>
+          </template>
+        </RecycleScroller>
+      </div>
+      <div v-else ref="gridContainerRef" class="min-h-0 flex-1" :class="isCompactView ? 'p-1' : 'p-3'">
+        <RecycleScroller :ref="setGridScroller" class="h-full" data-database-browser-scroller="grid" :items="gridRows" :item-size="gridRowHeight" :buffer="600" :skip-hover="true" key-field="key" @scroll.passive="onGridScroll">
+          <template #default="{ item: gridRow }">
+            <div class="grid items-stretch" :style="{ gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`, columnGap: `${gridGap}px`, height: `${gridRowHeight - gridGap}px` }">
+              <div
+                v-for="row in gridRow.cards"
+                :key="row.name"
+                data-database-card
+                tabindex="0"
+                :class="
+                  isCompactView
+                    ? 'flex h-7 min-w-0 cursor-pointer items-center gap-1 rounded border bg-card px-1.5 text-[11px] outline-none transition-all hover:border-primary/40 hover:bg-accent/40 focus-visible:border-primary'
+                    : 'flex h-full min-h-0 cursor-pointer flex-col items-center gap-1 rounded-lg border bg-card p-3 text-center outline-none transition-all hover:border-primary/40 hover:shadow-sm focus-visible:border-primary'
+                "
+                @dblclick="openDatabase(row.name)"
+                @keydown.enter.prevent="openDatabase(row.name)"
+              >
+                <CustomContextMenu :items="() => databaseContextMenuItems(row)" v-slot="{ onContextMenu }">
+                  <div class="contents" @contextmenu="onContextMenu">
+                    <template v-if="isCompactView">
+                      <Database class="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                      <span class="min-w-0 truncate font-medium text-foreground" :title="row.name">{{ row.name }}</span>
+                    </template>
+                    <template v-else>
+                      <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 shadow-sm"><Database class="h-6 w-6 text-emerald-600 dark:text-emerald-400" /></div>
+                      <span class="w-full truncate text-sm font-medium text-foreground" :title="row.name">{{ row.name }}</span>
+                      <div class="flex min-h-[15px] items-center gap-1 text-[10px] leading-[15px] text-muted-foreground">
+                        <span v-if="row.sizeBytes != null">{{ formatObjectBrowserBytes(row.sizeBytes) }}</span
+                        ><span v-if="row.createdAt && row.sizeBytes != null">·</span><span v-if="row.createdAt">{{ formatObjectBrowserTimestamp(row.createdAt) }}</span>
+                      </div>
+                      <div v-if="hasComment" class="w-full truncate text-[10px] leading-[15px] text-muted-foreground/60" :title="row.comment || ''">{{ row.comment || "\u00A0" }}</div>
+                    </template>
+                  </div>
+                </CustomContextMenu>
+              </div>
+            </div>
+          </template>
+        </RecycleScroller>
       </div>
     </div>
     <DangerConfirmDialog
@@ -1075,3 +1158,15 @@ defineExpose({ focusSearch, refresh });
     />
   </section>
 </template>
+
+<style scoped>
+/* The scroller stays viewport-wide so its vertical scrollbar remains visible;
+   rows wider than the viewport scroll horizontally inside it. */
+.database-browser-scroller {
+  overflow-x: auto;
+}
+
+.database-browser-scroller :deep(.vue-recycle-scroller__item-wrapper) {
+  min-width: var(--dbx-database-grid-min-width, 0px);
+}
+</style>

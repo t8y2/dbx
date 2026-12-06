@@ -2166,8 +2166,12 @@ fn oracle_object_statistics_dba_segments_sql(schema: &str, exact_identity: bool)
 fn oracle_object_statistics_owner_segments_sql(schema: &str, segment_view: &str, exact_identity: bool) -> String {
     let owner = object_statistics_owner_filter(schema, exact_identity);
     format!(
-        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES \
+        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES, \
+                TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT, \
+                TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT \
          FROM ALL_TABLES t \
+         LEFT JOIN ALL_OBJECTS o \
+           ON o.OWNER = {owner} AND o.OBJECT_NAME = t.TABLE_NAME AND o.OBJECT_TYPE = 'TABLE' AND o.SUBOBJECT_NAME IS NULL \
          LEFT JOIN ( \
            SELECT owner, table_name, SUM(bytes) AS BYTES \
            FROM ( \
@@ -2197,8 +2201,12 @@ fn oracle_object_statistics_user_segments_sql(schema: &str, exact_identity: bool
     // USER_SEGMENTS exposes objects owned by the login/current user, while DBX
     // may switch CURRENT_SCHEMA before metadata queries for cross-schema browsing.
     format!(
-        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES \
+        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, NVL(s.BYTES, 0) AS TOTAL_BYTES, \
+                TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT, \
+                TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT \
          FROM ALL_TABLES t \
+         LEFT JOIN USER_OBJECTS o \
+           ON o.OBJECT_NAME = t.TABLE_NAME AND o.OBJECT_TYPE = 'TABLE' AND o.SUBOBJECT_NAME IS NULL \
          LEFT JOIN ( \
            SELECT table_name, SUM(bytes) AS BYTES \
            FROM ( \
@@ -2219,6 +2227,20 @@ fn oracle_object_statistics_user_segments_sql(schema: &str, exact_identity: bool
            GROUP BY table_name \
          ) s ON s.TABLE_NAME = t.TABLE_NAME \
          WHERE t.OWNER = {owner} AND t.OWNER = USER AND t.NESTED = 'NO' \
+         ORDER BY t.TABLE_NAME"
+    )
+}
+
+fn oracle_object_statistics_rows_and_timestamps_sql(schema: &str, exact_identity: bool) -> String {
+    let owner = object_statistics_owner_filter(schema, exact_identity);
+    format!(
+        "SELECT t.TABLE_NAME, t.OWNER, t.NUM_ROWS, CAST(NULL AS NUMBER) AS TOTAL_BYTES, \
+                TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT, \
+                TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT \
+         FROM ALL_TABLES t \
+         LEFT JOIN ALL_OBJECTS o \
+           ON o.OWNER = {owner} AND o.OBJECT_NAME = t.TABLE_NAME AND o.OBJECT_TYPE = 'TABLE' AND o.SUBOBJECT_NAME IS NULL \
+         WHERE t.OWNER = {owner} AND t.NESTED = 'NO' \
          ORDER BY t.TABLE_NAME"
     )
 }
@@ -2266,6 +2288,7 @@ fn oracle_object_statistics_query_plan(schema: &str, exact_identity: bool) -> Ve
         ("all-segments", oracle_object_statistics_sql(schema, exact_identity), true),
         ("dba-segments", oracle_object_statistics_dba_segments_sql(schema, exact_identity), true),
         ("user-segments", oracle_object_statistics_user_segments_sql(schema, exact_identity), false),
+        ("rows-and-timestamps", oracle_object_statistics_rows_and_timestamps_sql(schema, exact_identity), true),
         ("rows-only", oracle_object_statistics_rows_only_sql(schema, exact_identity), true),
     ]
 }
@@ -2351,6 +2374,10 @@ fn query_result_cell_i64(row: &[serde_json::Value], index: usize) -> Option<i64>
         .or_else(|| value.as_str()?.trim().parse::<i64>().ok())
 }
 
+fn oracle_timestamp_cell(row: &[serde_json::Value], index: usize) -> Option<String> {
+    query_result_cell_string(row, index).map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+}
+
 fn oracle_object_statistics_from_query_result(result: db::QueryResult) -> Vec<db::ObjectStatistics> {
     result
         .rows
@@ -2365,6 +2392,8 @@ fn oracle_object_statistics_from_query_result(result: db::QueryResult) -> Vec<db
                 schema: query_result_cell_string(&row, 1),
                 estimated_rows: query_result_cell_i64(&row, 2),
                 total_bytes: query_result_cell_i64(&row, 3),
+                created_at: oracle_timestamp_cell(&row, 4),
+                updated_at: oracle_timestamp_cell(&row, 5),
                 ..Default::default()
             })
         })
@@ -4920,7 +4949,7 @@ done
         let oracle = external_driver_statistics_query_plan(ExternalDriverStatisticsDialect::Oracle, "dbx_test", false);
         assert_eq!(
             oracle.iter().map(|(source, ..)| *source).collect::<Vec<_>>(),
-            vec!["all-segments", "dba-segments", "user-segments", "rows-only"]
+            vec!["all-segments", "dba-segments", "user-segments", "rows-and-timestamps", "rows-only"]
         );
         assert_eq!(oracle[0].1, oracle_object_statistics_sql("dbx_test", false));
         assert!(oracle[0].1.contains("t.OWNER = 'DBX_TEST'"));
@@ -7876,6 +7905,11 @@ done
         let sql = oracle_object_statistics_sql("app's", false);
 
         assert!(sql.contains("ALL_TABLES"));
+        assert!(sql.contains("ALL_OBJECTS"));
+        assert!(sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
+        assert!(sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
+        assert!(sql.contains("o.OWNER = 'APP''S'"));
+        assert!(sql.contains("o.SUBOBJECT_NAME IS NULL"));
         assert!(sql.contains("ALL_SEGMENTS"));
         assert!(sql.contains("ALL_INDEXES"));
         assert!(sql.contains("ALL_LOBS"));
@@ -7885,23 +7919,37 @@ done
 
         let dba_sql = oracle_object_statistics_dba_segments_sql("app's", false);
         assert!(dba_sql.contains("DBA_SEGMENTS"));
+        assert!(dba_sql.contains("ALL_OBJECTS"));
         assert!(!dba_sql.contains("ALL_SEGMENTS"));
 
         let user_sql = oracle_object_statistics_user_segments_sql("app's", false);
         assert!(user_sql.contains("USER_SEGMENTS"));
+        assert!(user_sql.contains("USER_OBJECTS"));
         assert!(user_sql.contains("OWNER = 'APP''S'"));
         assert!(user_sql.contains("t.OWNER = USER"));
         assert!(!user_sql.contains("CURRENT_SCHEMA"));
+
+        let rows_and_timestamps_sql = super::oracle_object_statistics_rows_and_timestamps_sql("app's", false);
+        assert!(rows_and_timestamps_sql.contains("ALL_TABLES"));
+        assert!(rows_and_timestamps_sql.contains("ALL_OBJECTS"));
+        assert!(rows_and_timestamps_sql.contains("o.OWNER = 'APP''S'"));
+        assert!(rows_and_timestamps_sql.contains("TO_CHAR(o.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT"));
+        assert!(rows_and_timestamps_sql.contains("TO_CHAR(o.LAST_DDL_TIME, 'YYYY-MM-DD HH24:MI:SS') AS UPDATED_AT"));
+        assert!(!rows_and_timestamps_sql.contains("ALL_SEGMENTS"));
 
         let rows_only_sql = oracle_object_statistics_rows_only_sql("app's", false);
         assert!(rows_only_sql.contains("ALL_TABLES"));
         assert!(rows_only_sql.contains("CAST(NULL AS NUMBER) AS TOTAL_BYTES"));
         assert!(!rows_only_sql.contains("ALL_SEGMENTS"));
+        assert!(!rows_only_sql.contains("ALL_OBJECTS"));
 
         for dialect in [ExternalDriverStatisticsDialect::Oracle, ExternalDriverStatisticsDialect::OceanbaseOracle] {
-            for (_, sql, _) in external_driver_statistics_query_plan(dialect, "Mixed'Owner", true) {
+            for (source, sql, _) in external_driver_statistics_query_plan(dialect, "Mixed'Owner", true) {
                 assert!(sql.contains("t.OWNER = 'Mixed''Owner'"));
                 assert!(!sql.contains("'MIXED''OWNER'"));
+                if matches!(source, "all-segments" | "dba-segments" | "rows-and-timestamps") {
+                    assert!(sql.contains("o.OWNER = 'Mixed''Owner'"), "{source}: {sql}");
+                }
             }
         }
     }
@@ -8239,6 +8287,62 @@ done
         assert_eq!(stats[0].total_bytes, Some(65536));
         assert_eq!(stats[1].estimated_rows, None);
         assert_eq!(stats[1].total_bytes, Some(8192));
+        assert_eq!(stats[0].created_at, None);
+        assert_eq!(stats[0].updated_at, None);
+    }
+
+    #[test]
+    fn oracle_object_statistics_from_query_result_maps_optional_timestamps() {
+        let result = db::QueryResult {
+            columns: vec![
+                "TABLE_NAME".to_string(),
+                "OWNER".to_string(),
+                "NUM_ROWS".to_string(),
+                "TOTAL_BYTES".to_string(),
+                "CREATED_AT".to_string(),
+                "UPDATED_AT".to_string(),
+            ],
+            column_types: Vec::new(),
+            deferred_large_value_cells: Vec::new(),
+            column_sortables: Vec::new(),
+            spatial_columns: vec![],
+            raw_key_cells: Vec::new(),
+            spatial_values: vec![],
+            rows: vec![
+                vec![
+                    serde_json::json!("ORDERS"),
+                    serde_json::json!("APP"),
+                    serde_json::json!(10),
+                    serde_json::json!(4096),
+                    serde_json::json!(" 2026-01-01 08:00:00 "),
+                    serde_json::json!("2026-01-02 09:30:00"),
+                ],
+                vec![
+                    serde_json::json!("AUDIT_LOG"),
+                    serde_json::json!("APP"),
+                    serde_json::Value::Null,
+                    serde_json::Value::Null,
+                    serde_json::json!("   "),
+                    serde_json::Value::Null,
+                ],
+            ],
+            affected_rows: 0,
+            execution_time_ms: 0,
+            server_execute_time_us: None,
+            query_timings_ms: None,
+            truncated: false,
+            session_id: None,
+            has_more: false,
+            elasticsearch_raw_body: None,
+            messages: Vec::new(),
+        };
+
+        let stats = oracle_object_statistics_from_query_result(result);
+        assert_eq!(stats.len(), 2);
+        assert_eq!(stats[0].created_at.as_deref(), Some("2026-01-01 08:00:00"));
+        assert_eq!(stats[0].updated_at.as_deref(), Some("2026-01-02 09:30:00"));
+        assert_eq!(stats[1].created_at, None);
+        assert_eq!(stats[1].updated_at, None);
     }
 
     #[test]
@@ -11951,16 +12055,31 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     database: &str,
     schema: &str,
     table: &str,
-    object_type: Option<db::ObjectSourceKind>,
     client_session_id: Option<&str>,
+    separately_exported_or_excluded_tables: Option<&[String]>,
 ) -> Result<String, String> {
+    if let Some(tables) = separately_exported_or_excluded_tables {
+        if let Some(ddl) = get_postgres_selected_partition_ddl(
+            state,
+            connection_id,
+            database,
+            schema,
+            table,
+            tables,
+            client_session_id,
+        )
+        .await?
+        {
+            return Ok(rewrite_postgres_standard_serial_defaults(&ddl, schema));
+        }
+    }
     let ddl = get_table_ddl_core_with_options(
         state,
         connection_id,
         database,
         schema,
         table,
-        object_type,
+        None,
         TableDdlOptions::RELATION_EXPORT,
         client_session_id,
     )
@@ -14800,7 +14919,9 @@ pub fn oracle_list_objects_sql(schema: &str) -> String {
 fn oracle_list_objects_sql_for_owner(owner: &str, type_owner: &str) -> String {
     format!(
         "SELECT o.object_name, CASE o.object_type WHEN 'PACKAGE BODY' THEN 'PACKAGE_BODY' WHEN 'TYPE BODY' THEN 'TYPE_BODY' ELSE o.object_type END AS object_type, o.owner, \
-         i.table_owner AS parent_schema, i.table_name AS parent_name, o.status AS object_status \
+         i.table_owner AS parent_schema, i.table_name AS parent_name, o.status AS object_status, \
+         TO_CHAR(o.created, 'YYYY-MM-DD HH24:MI:SS') AS created_at, \
+         TO_CHAR(o.last_ddl_time, 'YYYY-MM-DD HH24:MI:SS') AS updated_at \
          FROM all_objects o LEFT JOIN all_indexes i ON o.object_type = 'INDEX' AND i.owner = o.owner AND i.index_name = o.object_name \
          WHERE ((o.owner = {owner} AND o.object_type IN ('TABLE', 'VIEW', 'PROCEDURE', 'FUNCTION', 'TRIGGER', 'SEQUENCE', 'PACKAGE', 'PACKAGE BODY', 'INDEX')) \
             OR (o.owner = {type_owner} AND o.object_type IN ('TYPE', 'TYPE BODY'))) \
@@ -14888,7 +15009,7 @@ async fn oracle_agent_list_objects(
         oracle_list_objects_sql(schema)
     };
     if index_only {
-        sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status FROM ({sql}) WHERE object_type = 'INDEX'");
+        sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status, created_at, updated_at FROM ({sql}) WHERE object_type = 'INDEX'");
         if let Some(filter) = filter.map(str::trim).filter(|value| !value.is_empty()) {
             let pattern = crate::sql::fuzzy_like_pattern_with_escape(&filter.to_lowercase(), |value| {
                 value.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")
@@ -14905,7 +15026,7 @@ async fn oracle_agent_list_objects(
     while objects.len() < requested {
         let page_size = PAGE_SIZE.min(requested - objects.len());
         let end = start.checked_add(page_size).ok_or("Oracle metadata page overflow")?;
-        let page_sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status FROM (SELECT dbx_objects.*, ROWNUM dbx_row_number FROM ({sql}) dbx_objects WHERE ROWNUM <= {end}) WHERE dbx_row_number > {start}");
+        let page_sql = format!("SELECT object_name, object_type, owner, parent_schema, parent_name, object_status, created_at, updated_at FROM (SELECT dbx_objects.*, ROWNUM dbx_row_number FROM ({sql}) dbx_objects WHERE ROWNUM <= {end}) WHERE dbx_row_number > {start}");
         let params = agent_execute_query_params(
             &page_sql,
             (!database.is_empty()).then_some(database),
@@ -14930,8 +15051,8 @@ async fn oracle_agent_list_objects(
                 custom_type_kind: None,
                 has_members: None,
                 comment: None,
-                created_at: None,
-                updated_at: None,
+                created_at: oracle_timestamp_cell(&row, 6),
+                updated_at: oracle_timestamp_cell(&row, 7),
                 parent_schema: row.get(3).and_then(|value| value.as_str()).map(str::to_owned),
                 parent_name: row.get(4).and_then(|value| value.as_str()).map(str::to_owned),
                 trigger: None,
@@ -16200,6 +16321,8 @@ mod object_source_tests {
         assert!(sql.contains("'INDEX'"));
         assert!(sql.contains("i.table_owner AS parent_schema, i.table_name AS parent_name"));
         assert!(sql.contains("o.status AS object_status"));
+        assert!(sql.contains("TO_CHAR(o.created, 'YYYY-MM-DD HH24:MI:SS') AS created_at"));
+        assert!(sql.contains("TO_CHAR(o.last_ddl_time, 'YYYY-MM-DD HH24:MI:SS') AS updated_at"));
     }
 
     #[test]
@@ -16218,29 +16341,51 @@ mod object_source_tests {
         // Execute the dictionary query against fixture rows so a missing object
         // kind or a widened owner predicate cannot silently empty the transfer list.
         let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.create_scalar_function("TO_CHAR", 2, rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+            ctx.get::<Option<String>>(0)
+        })
+        .unwrap();
         conn.execute_batch(
-            "CREATE TABLE all_objects (owner TEXT, object_name TEXT, object_type TEXT, status TEXT);
+            "CREATE TABLE all_objects (owner TEXT, object_name TEXT, object_type TEXT, status TEXT, created TEXT, last_ddl_time TEXT);
              CREATE TABLE all_indexes (owner TEXT, index_name TEXT, table_owner TEXT, table_name TEXT, generated TEXT);
              INSERT INTO all_objects VALUES
-               ('APP', 'QR_CODE_MAIL_TEMPLATE', 'TABLE', 'VALID'),
-               ('APP', 'SEQ_QR_CODE_MAIL_TEMPLATE', 'SEQUENCE', 'VALID'),
-               ('APP', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID'),
-               ('OTHER', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID');",
+               ('APP', 'QR_CODE_MAIL_TEMPLATE', 'TABLE', 'VALID', '2026-01-01 10:00:00', '2026-01-02 11:00:00'),
+               ('APP', 'SEQ_QR_CODE_MAIL_TEMPLATE', 'SEQUENCE', 'VALID', '2026-01-01 10:00:00', '2026-01-01 10:00:00'),
+               ('APP', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID', '2026-01-03 08:00:00', '2026-01-04 09:00:00'),
+               ('OTHER', 'TRIGGER_QR_CODE_MAIL_TEMPLATE', 'TRIGGER', 'VALID', '2026-01-05 08:00:00', '2026-01-06 09:00:00');",
         )
         .unwrap();
 
-        for owner in ["APP", "OTHER"] {
+        for (owner, expected_created, expected_updated) in [
+            ("APP", "2026-01-03 08:00:00", "2026-01-04 09:00:00"),
+            ("OTHER", "2026-01-05 08:00:00", "2026-01-06 09:00:00"),
+        ] {
             let sql = format!(
-                "SELECT object_name, owner FROM ({}) WHERE object_type = 'TRIGGER'",
+                "SELECT object_name, owner, created_at, updated_at FROM ({}) WHERE object_type = 'TRIGGER'",
                 oracle_list_objects_sql(owner)
             );
             let mut statement = conn.prepare(&sql).unwrap();
             let triggers = statement
-                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                    ))
+                })
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
-            assert_eq!(triggers, vec![("TRIGGER_QR_CODE_MAIL_TEMPLATE".to_string(), owner.to_string())]);
+            assert_eq!(
+                triggers,
+                vec![(
+                    "TRIGGER_QR_CODE_MAIL_TEMPLATE".to_string(),
+                    owner.to_string(),
+                    Some(expected_created.to_string()),
+                    Some(expected_updated.to_string()),
+                )]
+            );
         }
     }
 
@@ -18681,6 +18826,46 @@ pub async fn pg_ddl_with_partitions(
     table: &str,
 ) -> Result<String, String> {
     let tree = db::postgres::fetch_postgres_partition_tree(pool, schema, table).await?;
+    render_fetched_postgres_partition_tree_ddl(pool, schema, table, tree).await
+}
+
+/// A selected parent already supplies the rows of its partitions. Include their
+/// definitions together when the caller is not handling any of them separately.
+pub(crate) async fn get_postgres_selected_partition_ddl(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    separately_handled_tables: &[String],
+    client_session_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    if !connection_config(state, connection_id).await.as_ref().is_some_and(is_native_postgres_config) {
+        return Ok(None);
+    }
+    let pool_key =
+        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+    let Some(PoolKind::Postgres(pool)) = clone_metadata_pool(state, &pool_key).await else { return Ok(None) };
+    let schema = if schema.is_empty() { "public" } else { schema };
+    let tree = db::postgres::fetch_postgres_partition_tree(&pool, schema, table).await?;
+    if tree.len() < 2
+        || tree.iter().any(|node| {
+            node.schema != schema
+                || node.partition_info.is_foreign
+                || (node.table != table && separately_handled_tables.contains(&node.table))
+        })
+    {
+        return Ok(None);
+    }
+    render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await.map(Some)
+}
+
+async fn render_fetched_postgres_partition_tree_ddl(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    tree: Vec<db::postgres::PostgresPartitionTreeNode>,
+) -> Result<String, String> {
     let tree_oids: HashSet<i64> = tree.iter().map(|node| node.oid).collect();
     // The requested relation is the tree root: it's the only node whose parent
     // (if it has one at all — it may itself be a partition of a table outside

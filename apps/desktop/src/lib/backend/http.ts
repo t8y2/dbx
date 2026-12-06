@@ -3703,7 +3703,8 @@ export async function importTableFile(request: TableImportRequest, onProgress: (
 }
 
 export async function cancelTableImport(importId: string): Promise<boolean> {
-  return post("/api/import/cancel", { importId });
+  const result = await post<{ cancelled: boolean }>("/api/import/cancel", { importId });
+  return result.cancelled === true;
 }
 
 export async function releaseTableImportSource(sourceRef: string): Promise<boolean> {
@@ -5745,7 +5746,7 @@ export async function mongoInsertDocument(connectionId: string, database: string
   return documentInsertDocument(connectionId, database, collection, docJson, routing);
 }
 
-export async function documentInsertDocument(connectionId: string, database: string, collection: string, docJson: string, routing?: string, preserveBsonTypes?: boolean): Promise<string> {
+export async function documentInsertDocument(connectionId: string, database: string, collection: string, docJson: string, routing?: string, preserveBsonTypes?: boolean, mongoWriteSource?: string): Promise<string> {
   return post("/api/document-store/insert-document", {
     connectionId,
     database,
@@ -5753,6 +5754,7 @@ export async function documentInsertDocument(connectionId: string, database: str
     docJson,
     routing,
     preserveBsonTypes,
+    mongoWriteSource,
   });
 }
 
@@ -5765,11 +5767,11 @@ export async function mongoInsertDocuments(connectionId: string, database: strin
   });
 }
 
-export async function mongoUpdateDocument(connectionId: string, database: string, collection: string, id: string, docJson: string, routing?: string): Promise<number> {
-  return documentUpdateDocument(connectionId, database, collection, id, docJson, routing);
+export async function mongoUpdateDocument(connectionId: string, database: string, collection: string, id: string, docJson: string, routing?: string, mongoWriteSource?: string): Promise<number> {
+  return documentUpdateDocument(connectionId, database, collection, id, docJson, routing, mongoWriteSource);
 }
 
-export async function documentUpdateDocument(connectionId: string, database: string, collection: string, id: string, docJson: string, routing?: string): Promise<number> {
+export async function documentUpdateDocument(connectionId: string, database: string, collection: string, id: string, docJson: string, routing?: string, mongoWriteSource?: string): Promise<number> {
   return post("/api/document-store/update-document", {
     connectionId,
     database,
@@ -5777,6 +5779,7 @@ export async function documentUpdateDocument(connectionId: string, database: str
     id,
     docJson,
     routing,
+    mongoWriteSource,
   });
 }
 
@@ -5829,11 +5832,11 @@ export async function mongoUpdateDocuments(connectionId: string, database: strin
   });
 }
 
-export async function mongoDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string): Promise<number> {
-  return documentDeleteDocument(connectionId, database, collection, id, routing);
+export async function mongoDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string, mongoWriteSource?: string): Promise<number> {
+  return documentDeleteDocument(connectionId, database, collection, id, routing, undefined, mongoWriteSource);
 }
 
-export async function documentDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string, documentType?: string): Promise<number> {
+export async function documentDeleteDocument(connectionId: string, database: string, collection: string, id: MongoDeleteId, routing?: string, documentType?: string, mongoWriteSource?: string): Promise<number> {
   return post("/api/document-store/delete-document", {
     connectionId,
     database,
@@ -5841,6 +5844,7 @@ export async function documentDeleteDocument(connectionId: string, database: str
     id,
     routing,
     documentType,
+    mongoWriteSource,
   });
 }
 

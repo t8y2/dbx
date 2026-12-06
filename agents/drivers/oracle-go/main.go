@@ -874,7 +874,7 @@ func (r *runtimeServer) dispatch(method string, params map[string]json.RawMessag
 		return map[string]any{
 			"protocolVersion":      multiSessionProtocolVersion,
 			"agentProtocolVersion": multiSessionProtocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "multi_session", "native_job_legacy_v1", "structured_error_v1", "exact_metadata_identity_v1", "datapump_v1", "datapump_scoped_lifecycle_v1"},
 		}, false, nil
 	case "open_session":
 		agentSessionID := stringParam(params, "agentSessionId")
@@ -1154,7 +1154,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 		return map[string]any{
 			"protocolVersion":      protocolVersion,
 			"agentProtocolVersion": protocolVersion,
-			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1"},
+			"capabilities":         []string{"connect", "test_connection", "metadata", "query", "transaction", "ddl", "native_job_legacy_v1", "exact_metadata_identity_v1", "datapump_v1", "datapump_scoped_lifecycle_v1"},
 		}, false, nil
 	case "connect":
 		var cp connectParams
@@ -1346,7 +1346,7 @@ func (s *server) dispatch(method string, params map[string]json.RawMessage) (any
 	case "oracle_datapump_stop":
 		return s.stopDatapump(stringParam(params, "operationId")), false, nil
 	case "oracle_datapump_close":
-		s.closeDatapump()
+		s.releaseDatapump(stringParam(params, "operationId"))
 		return map[string]bool{"ok": true}, false, nil
 	case "commit_manual_transaction":
 		return map[string]bool{"ok": true}, false, s.commitManualTransaction()

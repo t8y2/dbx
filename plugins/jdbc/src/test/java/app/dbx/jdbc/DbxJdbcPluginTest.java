@@ -1392,8 +1392,9 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
-    void executeQueryFallsBackWhenExecutedStatementReturnsNullResultSet() throws Exception {
-        Driver driver = new BrokenResultSetDriver("jdbc:dbx-null-execute-rs:", true, -1);
+    void executeQueryReportsMissingResultSetWithoutReplaying() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Driver driver = new BrokenResultSetDriver("jdbc:dbx-null-execute-rs:", true, -1, calls);
         DriverManager.registerDriver(driver);
         try {
             JsonNode response = request("executeQuery", """
@@ -1406,17 +1407,17 @@ final class DbxJdbcPluginTest {
                 }
                 """);
 
-            assertFalse(response.has("error"), response.toString());
-            assertEquals("VALUE", response.path("result").path("columns").path(0).asText());
-            assertEquals("row-value", response.path("result").path("rows").path(0).path(0).asText());
+            assertTrue(response.path("error").path("message").asText().contains("did not return a result set"), response.toString());
+            assertEquals(List.of("createStatement", "execute"), calls);
         } finally {
             DriverManager.deregisterDriver(driver);
         }
     }
 
     @Test
-    void executeQueryFallsBackForQuerySqlWithoutUpdateCount() throws Exception {
-        Driver driver = new BrokenResultSetDriver("jdbc:dbx-no-result-flag:", false, -1);
+    void executeQueryReportsMissingResultWhenNoUpdateCountWasReturned() throws Exception {
+        List<String> calls = new ArrayList<>();
+        Driver driver = new BrokenResultSetDriver("jdbc:dbx-no-result-flag:", false, -1, calls);
         DriverManager.registerDriver(driver);
         try {
             JsonNode response = request("executeQuery", """
@@ -1429,8 +1430,8 @@ final class DbxJdbcPluginTest {
                 }
                 """);
 
-            assertFalse(response.has("error"), response.toString());
-            assertEquals("row-value", response.path("result").path("rows").path(0).path(0).asText());
+            assertTrue(response.path("error").path("message").asText().contains("did not return a result set"), response.toString());
+            assertEquals(List.of("createStatement", "execute"), calls);
         } finally {
             DriverManager.deregisterDriver(driver);
         }
@@ -1525,8 +1526,8 @@ final class DbxJdbcPluginTest {
                 }
                 """.formatted(connection));
 
-            assertFalse(response.has("error"), response.toString());
-            assertEquals(List.of("setCatalog:app", "createStatement", "execute", "executeQuery"), calls);
+            assertTrue(response.path("error").path("message").asText().contains("did not return a result set"), response.toString());
+            assertEquals(List.of("setCatalog:app", "createStatement", "execute"), calls);
         } finally {
             closeAndDeregister(connection, driver);
         }
@@ -3094,7 +3095,36 @@ final class DbxJdbcPluginTest {
     }
 
     @Test
-    void hiveAdhocRetryOnlyRewritesSelectStatements() throws Exception {
+    void jdbcMissingResultSetDoesNotResendTheStatement() throws Exception {
+        Method execute = DbxJdbcPlugin.class.getDeclaredMethod(
+            "executeStatementForResult", Statement.class, String.class, DbxJdbcPlugin.JdbcDriverQuirks.class
+        );
+        execute.setAccessible(true);
+        for (boolean reportedResultSet : List.of(false, true)) {
+            List<String> calls = new ArrayList<>();
+            Statement statement = (Statement) Proxy.newProxyInstance(
+                DbxJdbcPluginTest.class.getClassLoader(), new Class<?>[] { Statement.class },
+                (proxy, method, args) -> switch (method.getName()) {
+                    case "execute" -> { calls.add("execute"); yield reportedResultSet; }
+                    case "executeQuery" -> { calls.add("executeQuery"); yield null; }
+                    case "getUpdateCount" -> -1;
+                    default -> defaultValue(method.getReturnType());
+                }
+            );
+            var quirks = DbxJdbcPlugin.driverQuirks(MAPPER.readTree("{\"connection_string\":\"jdbc:h2:mem:fixture\"}"));
+            Throwable failure = null;
+            try {
+                execute.invoke(null, statement, "WITH args AS (SELECT 1) SELECT * FROM args", quirks);
+            } catch (InvocationTargetException error) {
+                failure = error.getCause();
+            }
+            assertEquals(List.of("execute"), calls);
+            assertTrue(failure instanceof SQLException, String.valueOf(failure));
+        }
+    }
+
+    @Test
+    void hiveAdhocFailurePreservesTheOriginalErrorAndSql() throws Exception {
         List<String> executedSql = new ArrayList<>();
         Driver driver = new AdhocFailingHiveDriver(executedSql);
         DriverManager.registerDriver(driver);
@@ -3125,7 +3155,9 @@ final class DbxJdbcPluginTest {
                 """.formatted(connection));
 
             assertTrue(selectResponse.has("error"), selectResponse.toString());
-            assertEquals(List.of("SELECT name FROM users", "SELECT /*+ adhoc */ name FROM users"), executedSql);
+            String error = selectResponse.path("error").path("message").asText();
+            assertTrue(error.contains("10750"), selectResponse.toString());
+            assertEquals(List.of("SELECT name FROM users"), executedSql);
         } finally {
             DriverManager.deregisterDriver(driver);
         }

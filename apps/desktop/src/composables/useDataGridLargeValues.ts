@@ -404,9 +404,12 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       // #15865) fail this preview outright; retry once without it, mirroring
       // the grid's main load fallback, and remember the table on success.
       if (shouldRetryWithoutRowIdLocator(sql, results[0])) {
-        const fallbackResults = await executePreview(await buildPreviewSql(false));
-        if (shouldKeepRowIdLocatorDisabled(fallbackResults[0]) && options.connectionId.value) {
-          markRowIdLocatorUnsupported(options.connectionId.value, locatorTableKey);
+        const stillOwnsPreview = () => visibleLargeValuePreviewActive && generation === visibleLargeValuePreviewRequestedGeneration && options.result.value === sourceResult && options.connectionId.value === connectionId;
+        const fallbackSql = await buildPreviewSql(false);
+        if (!stillOwnsPreview()) return;
+        const fallbackResults = await executePreview(fallbackSql);
+        if (stillOwnsPreview() && shouldKeepRowIdLocatorDisabled(fallbackResults[0])) {
+          markRowIdLocatorUnsupported(connectionId, locatorTableKey);
           results = fallbackResults;
         }
       }

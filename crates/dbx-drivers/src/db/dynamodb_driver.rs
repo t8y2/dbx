@@ -823,6 +823,7 @@ pub async fn find_items(
         total: documents.len() as u64 + u64::from(next_cursor.is_some()),
         documents,
         raw_documents: None,
+        mongo_write_source: None,
         extended_documents: None,
         total_is_exact: next_cursor.is_none() && cursor.is_none(),
         next_cursor,

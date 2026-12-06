@@ -38,7 +38,7 @@ import {
   transactionalMysqlTableDdl,
 } from "./queryResultTransfer";
 import { postgresTransferSequenceSyncSql, queryResultTransferInsertSql, withSqlServerIdentityInsert } from "./queryResultTransferStatements";
-import { adaptMysqlDdlCollations, mysqlDdlCollations, temporalColumnTypesFromDdl } from "./queryResultTransferDdl";
+import { mysqlDdlCollations, temporalColumnTypesFromDdl, unsupportedMysqlDdlCollations } from "./queryResultTransferDdl";
 import { analyzeEditableQuery } from "@/lib/sql/sqlAnalysis";
 import { queryResultTransferSqlLiteral, queryResultTransferTargetType } from "./queryResultTransferValues";
 
@@ -425,17 +425,15 @@ async function transfer() {
       const targetTables = await api.listTables(target.config.id, target.database, target.schema);
       checkCancelled();
       if (targetTables.some((item) => item.name.toLowerCase() === target.tableName.toLowerCase())) throw new Error(t("grid.exportDatabaseTargetExists", { table: target.tableName }));
-      let rewrittenDdl = tableDdl ? rewriteCreateTableName(tableDdl, table, target.databaseType, ["mysql", "goldendb"].includes(target.databaseType) ? source.sourceSchema || source.sourceDatabase : undefined) : undefined;
+      const rewrittenDdl = tableDdl ? rewriteCreateTableName(tableDdl, table, target.databaseType, ["mysql", "goldendb"].includes(target.databaseType) ? source.sourceSchema || source.sourceDatabase : undefined) : undefined;
       if (canReuseSourceDdl && !rewrittenDdl) throw new Error(t("grid.exportDatabaseDdlUnavailable"));
       if (rewrittenDdl && ["mysql", "goldendb"].includes(target.databaseType) && mysqlDdlCollations(rewrittenDdl).length) {
         const metadata = await execute("SHOW COLLATION");
         checkCancelled();
         const column = metadata.columns.findIndex((name) => name.toLowerCase() === "collation");
         const supported = column < 0 ? [] : metadata.rows.map((row) => String(row[column] ?? ""));
-        const adapted = adaptMysqlDdlCollations(rewrittenDdl, supported);
-        if (adapted.unsupported.length) throw new Error(t("grid.exportDatabaseUnsupportedCollation", { collations: adapted.unsupported.join(", ") }));
-        rewrittenDdl = adapted.ddl;
-        if (adapted.changes.length) toast(t("grid.exportDatabaseCollationAdapted", { changes: adapted.changes.join(", ") }), 10000);
+        const unsupported = unsupportedMysqlDdlCollations(rewrittenDdl, supported);
+        if (unsupported.length) throw new Error(t("grid.exportDatabaseUnsupportedCollation", { collations: unsupported.join(", ") }));
       }
       if (rewrittenDdl)
         createStatements.push(

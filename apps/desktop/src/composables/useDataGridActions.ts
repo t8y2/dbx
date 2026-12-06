@@ -158,21 +158,25 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   // 去掉定位器重试一次；重试成功才记住该连接，之后由 buildTableSql 直接跳过
   // 定位器。重试失败不改共享能力状态，让真实的服务端错误可见。
   async function executeTableDataSqlWithRowIdFallback(tab: QueryTab, sql: string, executeOptions: Parameters<typeof queryStore.executeTabSql>[2], rebuildSql: () => Promise<string>): Promise<void> {
-    await queryStore.executeTabSql(tab.id, sql, executeOptions);
-    if (!shouldRetryWithoutRowIdLocator(sql, tabResultFor(tab))) return;
+    const connectionId = tab.connectionId;
+    const connectionRevision = connectionStore.connectionStateRevision(connectionId);
+    const stillOwnsTarget = () => queryStore.tabs.find((entry) => entry.id === tab.id) === tab && !tab.isExecuting && tab.connectionId === connectionId && connectionStore.isCurrentConnectionStateRevision(connectionId, connectionRevision);
+    const published = await queryStore.executeTabSql(tab.id, sql, executeOptions);
+    const failedResult = tab.result;
+    if (published === false || !stillOwnsTarget() || !shouldRetryWithoutRowIdLocator(sql, failedResult)) return;
+    const failedGeneration = tab.resultViewGeneration;
     try {
       const fallbackSql = await rebuildSql();
+      if (!stillOwnsTarget() || tab.result !== failedResult || tab.resultViewGeneration !== failedGeneration) return;
       queryStore.updateSql(tab.id, fallbackSql);
-      await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
+      const fallbackPublished = await queryStore.executeTabSql(tab.id, fallbackSql, executeOptions);
       const fallbackMeta = tableMetaForDataTab(tab);
-      if (shouldKeepRowIdLocatorDisabled(tabResultFor(tab))) markRowIdLocatorUnsupported(tab.connectionId, fallbackMeta ? rowIdLocatorTableKey(tab.connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName) : undefined);
+      if (fallbackPublished !== false && stillOwnsTarget() && fallbackMeta && shouldKeepRowIdLocatorDisabled(tab.result)) {
+        markRowIdLocatorUnsupported(connectionId, rowIdLocatorTableKey(connectionId, fallbackMeta.database, fallbackMeta.schema, fallbackMeta.catalog, fallbackMeta.tableName));
+      }
     } catch {
       // Keep the fallback/build error visible without changing shared capability memory.
     }
-  }
-
-  function tabResultFor(tab: QueryTab) {
-    return queryStore.tabs.find((entry) => entry.id === tab.id)?.result;
   }
 
   async function refreshDataTabTableMeta(tab: QueryTab, options: { force?: boolean; columnsOnly?: boolean; trace?: { traceId: string; elapsed: () => string } } = {}): Promise<boolean> {

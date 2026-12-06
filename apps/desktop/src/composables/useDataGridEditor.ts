@@ -87,10 +87,15 @@ type GridScrollerRef =
       scrollToPosition?: (position: number) => void;
     };
 
+type CustomSaveChanges = { dirtyRows: Map<number, Map<number, CellValue>>; newRows: CellValue[][]; newRowMeta: GridNewRowMeta[]; deletedRows: Set<number>; columns: string[]; rows: CellValue[][] };
+
 export interface CustomSaveHandler {
-  save: (changes: { dirtyRows: Map<number, Map<number, CellValue>>; newRows: CellValue[][]; newRowMeta: GridNewRowMeta[]; deletedRows: Set<number>; columns: string[]; rows: CellValue[][] }) => Promise<void>;
+  save: (changes: CustomSaveChanges) => Promise<void>;
   applySavedChanges?: (changes: { dirtyRows: Map<number, Map<number, CellValue>>; columns: string[] }) => void;
-  preview?: (changes: { dirtyRows: Map<number, Map<number, CellValue>>; newRows: CellValue[][]; newRowMeta: GridNewRowMeta[]; deletedRows: Set<number>; columns: string[]; rows: CellValue[][] }) => Promise<string[]>;
+  afterSave?: () => Promise<void>;
+  preview?: (changes: CustomSaveChanges) => Promise<string[]>;
+  /** Capture the write inputs before any asynchronous confirmation. */
+  prepare?: (changes: CustomSaveChanges) => { statements: string[]; save: () => Promise<void>; stillCurrent: () => boolean };
   /** Optional per-existing-row safety gate used before a deletion can be staged. */
   canDeleteRow?: (sourceIndex: number, row: readonly CellValue[]) => boolean;
   /** Selects an unconditional, statement-previewing confirmation before save. */
@@ -2520,6 +2525,21 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       return;
     }
     const customHandler = customSaveHandler?.value;
+    const customChanges = {
+      dirtyRows: snapshot.dirtyRows,
+      newRows: snapshot.newRows,
+      newRowMeta: snapshot.newRowMeta,
+      deletedRows: snapshot.deletedRows,
+      columns: result.value.columns,
+      rows: result.value.rows,
+    };
+    let preparedCustomSave: ReturnType<NonNullable<CustomSaveHandler["prepare"]>> | undefined;
+    try {
+      preparedCustomSave = customHandler?.prepare?.(customChanges);
+    } catch (error) {
+      saveError.value = normalizeDataGridSaveError(databaseType.value, error);
+      return;
+    }
     const connection = connectionStore.getConfig(connectionId.value ?? "");
     if (mysqlDataCharsetEnabled(connection)) return;
     if (connection?.read_only) {
@@ -2560,14 +2580,6 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     const shouldReloadAfterSqlSave = shouldReloadAfterSave || snapshot.dirtyRows.size > 0;
 
     if (customHandler) {
-      const customChanges = {
-        dirtyRows: snapshot.dirtyRows,
-        newRows: snapshot.newRows,
-        newRowMeta: snapshot.newRowMeta,
-        deletedRows: snapshot.deletedRows,
-        columns: result.value.columns,
-        rows: result.value.rows,
-      };
       const confirmSaveRequest = options.confirmSaveRequest?.value;
       if (confirmSaveRequest) {
         if (saveOptions.autoSave) {
@@ -2576,8 +2588,8 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         }
         let statements: string[];
         try {
-          if (!customHandler.preview) throw new Error("This data source cannot safely preview the pending changes.");
-          statements = await customHandler.preview(customChanges);
+          if (!customHandler.preview && !preparedCustomSave) throw new Error("This data source cannot safely preview the pending changes.");
+          statements = preparedCustomSave?.statements ?? (await customHandler.preview!(customChanges));
           if (statements.length === 0) throw new Error("This data source did not produce a safe mutation preview.");
         } catch (e: any) {
           saveError.value = normalizeDataGridSaveError(databaseType.value, e);
@@ -2597,10 +2609,16 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
         }
       }
       try {
-        await customHandler.save(customChanges);
+        if (preparedCustomSave) await preparedCustomSave.save();
+        else await customHandler.save(customChanges);
       } catch (e: any) {
+        if (preparedCustomSave) manualSaveRequired.value = true;
         saveError.value = normalizeDataGridSaveError(databaseType.value, e);
         if (customHandler.reloadOnFailure && shouldReloadAfterSave) reloadCurrentData();
+        await finishInterruptedSaveChanges(snapshot, saveRecord);
+        return;
+      }
+      if (preparedCustomSave && !preparedCustomSave.stillCurrent()) {
         await finishInterruptedSaveChanges(snapshot, saveRecord);
         return;
       }
@@ -2611,7 +2629,10 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       clearSavedPendingChanges(snapshot);
       if (!hasPendingChanges.value) exitTransaction();
       clearPendingChangeHistory();
-      if (shouldReloadAfterSave) {
+      if (customHandler.afterSave) {
+        // Pending edits still refer to the result's current row order.
+        if (!hasPendingChanges.value && queuedAutoSaveChanges.size === 0) await customHandler.afterSave();
+      } else if (shouldReloadAfterSave) {
         reloadCurrentData();
       }
       // Custom saves must release the registry record before the queued

@@ -33,7 +33,9 @@ use sqlparser::ast::{
     visit_relations_mut, Ident, ObjectName, ObjectNamePart, ObjectType, Statement, TableFactor, VisitMut, VisitorMut,
 };
 use sqlparser::dialect::{GenericDialect, MsSqlDialect, PostgreSqlDialect};
+use sqlparser::keywords::Keyword;
 use sqlparser::parser::Parser;
+use sqlparser::tokenizer::{Token, Tokenizer};
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -98,6 +100,7 @@ pub enum QueryExecutionError {
         operation_outcome: AgentOperationOutcome,
     },
     Timeout(String),
+    CheckoutFailed(String),
     Sql(String),
     /// Native PostgreSQL SQL failure whose driver-reported cursor position was
     /// resolved against the executed statement text. Kept distinct from
@@ -118,6 +121,7 @@ impl QueryExecutionError {
             Self::DuckDb { message, .. } => message,
             Self::Canceled { .. } => canceled_error(),
             Self::Timeout(error) => error,
+            Self::CheckoutFailed(error) => format!("{}{error}", db::postgres::QUERY_CHECKOUT_NOT_STARTED),
             Self::Sql(error) => error,
             Self::SqlWithPosition { message, .. } => message,
             Self::Legacy(error) => error,
@@ -138,6 +142,10 @@ impl QueryExecutionError {
                 crate::backend_error::BackendError::from_canceled(stage, operation_outcome)
             }
             Self::Timeout(error) => crate::backend_error::BackendError::from_timeout_detail(&error),
+            Self::CheckoutFailed(error) => crate::backend_error::BackendError::from_query_checkout_detail(
+                &error,
+                error.to_ascii_lowercase().contains("timed out"),
+            ),
             Self::Sql(error) => crate::backend_error::BackendError::from_sql_detail(&error),
             Self::SqlWithPosition { message, position } => {
                 crate::backend_error::BackendError::from_sql_detail_with_position(&message, position)
@@ -154,6 +162,7 @@ impl QueryExecutionError {
             }
             canceled @ Self::Canceled { .. } => canceled,
             Self::Timeout(error) => Self::Timeout(query_error_with_omitted_sql_context(&error, sql)),
+            Self::CheckoutFailed(error) => Self::CheckoutFailed(query_error_with_omitted_sql_context(&error, sql)),
             Self::Sql(error) => Self::Sql(append_typed_sql_error_context(&error, sql)),
             Self::SqlWithPosition { message, position } => {
                 Self::SqlWithPosition { message: append_typed_sql_error_context(&message, sql), position }
@@ -168,6 +177,7 @@ impl QueryExecutionError {
             Self::DuckDb { code, message } => Self::DuckDb { code, message: format!("{message}; {context}") },
             canceled @ Self::Canceled { .. } => canceled,
             Self::Timeout(error) => Self::Timeout(format!("{error}; {context}")),
+            Self::CheckoutFailed(error) => Self::CheckoutFailed(format!("{error}; {context}")),
             Self::Sql(error) => Self::Sql(format!("{error}; {context}")),
             Self::SqlWithPosition { message, position } => {
                 Self::SqlWithPosition { message: format!("{message}; {context}"), position }
@@ -182,6 +192,7 @@ impl QueryExecutionError {
             Self::DuckDb { .. }
             | Self::Canceled { .. }
             | Self::Timeout(_)
+            | Self::CheckoutFailed(_)
             | Self::Sql(_)
             | Self::SqlWithPosition { .. }
             | Self::Legacy(_) => None,
@@ -196,6 +207,7 @@ impl std::fmt::Display for QueryExecutionError {
             Self::DuckDb { message, .. } => formatter.write_str(message),
             Self::Canceled { .. } => formatter.write_str(QUERY_CANCELED),
             Self::Timeout(error) => formatter.write_str(error),
+            Self::CheckoutFailed(error) => write!(formatter, "{}{error}", db::postgres::QUERY_CHECKOUT_NOT_STARTED),
             Self::Sql(error) => formatter.write_str(error),
             Self::SqlWithPosition { message, .. } => formatter.write_str(message),
             Self::Legacy(error) => formatter.write_str(error),
@@ -1766,6 +1778,10 @@ pub fn agent_close_query_session_params(session_id: &str) -> serde_json::Value {
 }
 
 pub fn is_connection_error(err: &str) -> bool {
+    // The verification connection is independent of the tab's connection.
+    if err.starts_with("MYSQL_SESSION_DATABASE_UNVERIFIED:") {
+        return false;
+    }
     let lower = err.to_lowercase();
     if is_dbx_query_timeout_error(&lower)
         || is_mysql_browser_metadata_timeout_error(&lower)
@@ -1964,67 +1980,8 @@ async fn discard_agent_pool_after_decision(
     }
 }
 
-fn query_pool_error_action(db_type: Option<DatabaseType>, sql: &str, err: &str) -> PoolErrorAction {
-    match pool_error_action(db_type, err) {
-        // A connection error does not prove that the database did not receive
-        // a write. Only replay statements already accepted by the read-only
-        // protection classifier; writes discard the stale pool without retry.
-        PoolErrorAction::ReconnectAndRetry if is_write_sql(sql) => PoolErrorAction::Discard,
-        action => action,
-    }
-}
-
-fn native_postgres_compatibility_type(db_type: Option<DatabaseType>) -> bool {
-    matches!(
-        db_type,
-        Some(
-            DatabaseType::Postgres
-                | DatabaseType::Gaussdb
-                | DatabaseType::OpenGauss
-                | DatabaseType::Kwdb
-                | DatabaseType::Questdb
-        )
-    )
-}
-
-fn postgres_create_table_relation(sql: &str) -> Option<(Option<String>, String)> {
-    let statements = Parser::parse_sql(&PostgreSqlDialect {}, sql).ok()?;
-    let [Statement::CreateTable(table)] = statements.as_slice() else {
-        return None;
-    };
-    if table.temporary {
-        return None;
-    }
-    // PostgreSQL stores unquoted identifiers lower-cased, so the existence
-    // probe must compare the folded spelling; quoted names keep their case.
-    let mut parts = table.name.0.iter().filter_map(|part| {
-        part.as_ident().map(|ident| match ident.quote_style {
-            Some(_) => ident.value.clone(),
-            None => ident.value.to_lowercase(),
-        })
-    });
-    let table_name = parts.next_back()?;
-    Some((parts.next_back(), table_name))
-}
-
-fn should_verify_postgres_create_table_after_connection_error(
+pub(crate) fn query_execution_error_action(
     db_type: Option<DatabaseType>,
-    sql: &str,
-    error: &str,
-) -> bool {
-    native_postgres_compatibility_type(db_type)
-        && is_connection_error(error)
-        && postgres_create_table_relation(sql).is_some()
-}
-
-fn is_postgres_duplicate_relation_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    lower.contains("already exists") && (lower.contains("relation") || lower.contains("table"))
-}
-
-fn query_execution_error_action(
-    db_type: Option<DatabaseType>,
-    sql: &str,
     error: &QueryExecutionError,
 ) -> PoolErrorAction {
     if let Some(agent_error) = error.as_agent_error() {
@@ -2034,14 +1991,24 @@ fn query_execution_error_action(
             PoolErrorAction::Keep
         };
     }
-    match error {
-        QueryExecutionError::Canceled { .. } => PoolErrorAction::Keep,
-        QueryExecutionError::DuckDb { message, .. } => query_pool_error_action(db_type, sql, message),
-        QueryExecutionError::Timeout(message)
+    let message = match error {
+        QueryExecutionError::Canceled { .. } => return PoolErrorAction::Keep,
+        QueryExecutionError::DuckDb { message, .. }
+        | QueryExecutionError::Timeout(message)
+        | QueryExecutionError::CheckoutFailed(message)
         | QueryExecutionError::Sql(message)
         | QueryExecutionError::SqlWithPosition { message, .. }
-        | QueryExecutionError::Legacy(message) => query_pool_error_action(db_type, sql, message),
+        | QueryExecutionError::Legacy(message) => message,
         QueryExecutionError::Agent(_) => unreachable!("Agent errors return above"),
+    };
+    dispatched_native_pool_error_action(db_type, message)
+}
+
+fn dispatched_native_pool_error_action(db_type: Option<DatabaseType>, message: &str) -> PoolErrorAction {
+    // SQL syntax cannot establish whether a statement can safely be replayed.
+    match pool_error_action(db_type, message) {
+        PoolErrorAction::ReconnectAndRetry => PoolErrorAction::Discard,
+        action => action,
     }
 }
 
@@ -2115,7 +2082,7 @@ pub async fn operation_budget_for_pool_key(
     budget
 }
 
-async fn configured_operation_budget_for_pool_key(state: &AppState, pool_key: &str) -> DbOperationBudget {
+pub(crate) async fn configured_operation_budget_for_pool_key(state: &AppState, pool_key: &str) -> DbOperationBudget {
     let configs = state.configs.read().await;
     crate::connection::config_for_pool_key(pool_key, &configs)
         .map(DbOperationBudget::from_connection_config)
@@ -2150,6 +2117,48 @@ async fn set_oceanbase_mysql_session_timeout(conn: &mut mysql_async::Conn, sql: 
     Ok(())
 }
 
+#[derive(Default)]
+struct MysqlClientSessionSqlEffects {
+    may_change_database: bool,
+    preserves_diagnostics: bool,
+    may_create_dependency: bool,
+    proven_sessionless: bool,
+}
+
+impl MysqlClientSessionSqlEffects {
+    fn for_statements<'a>(statements: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut effects = Self { proven_sessionless: true, ..Self::default() };
+        for sql in statements {
+            effects.proven_sessionless &= mysql_is_literal_probe(sql);
+            if sql.contains(';') {
+                for statement in crate::sql::split_sql_statements_for_database(sql, DatabaseType::Mysql) {
+                    effects.record_statement(&statement);
+                }
+            } else {
+                effects.record_statement(sql);
+            }
+        }
+        effects
+    }
+
+    fn record_statement(&mut self, sql: &str) {
+        self.may_change_database |= crate::sql::mysql_statement_may_change_default_database(sql);
+        self.preserves_diagnostics |=
+            starts_with_executable_sql_keyword_for_database(sql, &["EXECUTE"], DatabaseType::Mysql);
+        self.may_create_dependency |= crate::sql::mysql_statement_may_create_session_dependency(sql);
+    }
+}
+
+fn mysql_is_literal_probe(sql: &str) -> bool {
+    let sql = sql.trim().strip_suffix(';').unwrap_or(sql.trim());
+    let mut words = sql.split_ascii_whitespace();
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some(keyword), Some(value), None)
+            if keyword.eq_ignore_ascii_case("SELECT") && value.bytes().all(|byte| byte.is_ascii_digit())
+    )
+}
+
 // Keep do_execute_typed's future shallow, as with MySQL transaction settlement.
 fn apply_mysql_client_session_context<'a>(
     state: &'a AppState,
@@ -2157,8 +2166,15 @@ fn apply_mysql_client_session_context<'a>(
     pool: &'a db::mysql::MySqlPool,
     conn: &'a mut mysql_async::Conn,
     database: &'a str,
+    effects: MysqlClientSessionSqlEffects,
+    inspection_timeout: Duration,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
     Box::pin(async move {
+        if state.mysql_client_session_is_detached(pool_key, pool, conn.id(), effects.proven_sessionless).await? {
+            // The literal probe runs on the available connection without
+            // adopting it or making session-dependent SQL eligible again.
+            return Ok(());
+        }
         if pool.is_stateless_http_tunnel() {
             // COM_INIT_DB updates the bridge's per-client request database;
             // there is no physical MySQL session to pin or restore here.
@@ -2179,10 +2195,42 @@ fn apply_mysql_client_session_context<'a>(
                     && !pool_key.ends_with(":role:metadata")
             })
         };
-        if is_logical_session && state.mysql_client_session_database_change(pool_key, pool, conn.id(), database).await?
-        {
-            db::mysql::select_session_database(conn, database).await?;
-            state.record_mysql_client_session_database(pool_key, pool, database).await;
+        if is_logical_session {
+            let (needs_selection, previous_schema) =
+                state.mysql_client_session_database_change(pool_key, pool, conn.id(), database).await?;
+            let selection = if needs_selection {
+                let still_matches = match previous_schema.as_ref() {
+                    Some(expected) => {
+                        db::mysql::session_schema_still_matches(conn.opts(), conn.id(), expected, inspection_timeout)
+                            .await?
+                    }
+                    None => false,
+                };
+                let schema = if still_matches {
+                    previous_schema
+                } else {
+                    db::mysql::select_session_database(conn, database).await?;
+                    db::mysql::snapshot_session_schema(conn).await?
+                };
+                Some((database, schema))
+            } else {
+                None
+            };
+            // Invalidate before dispatch, even if the statement loses its reply.
+            if effects.may_change_database || needs_selection {
+                state
+                    .record_mysql_client_session_database(
+                        pool_key,
+                        pool,
+                        selection,
+                        effects.may_change_database,
+                        effects.preserves_diagnostics,
+                    )
+                    .await;
+            }
+            if effects.may_create_dependency {
+                state.mark_mysql_client_session_dependent(pool_key, pool, conn.id()).await?;
+            }
         }
         Ok(())
     })
@@ -2311,14 +2359,20 @@ async fn do_execute_typed(
             .await
             {
                 Ok(conn) => conn,
-                Err(err) if err == QUERY_CANCELED => {
-                    state.remove_pool_by_key(pool_key).await;
-                    return Err(err.into());
-                }
-                Err(err) => return Err(err.into()),
+                Err(err) if err == QUERY_CANCELED => return Err(pre_dispatch_canceled_query_execution_error()),
+                Err(err) => return Err(QueryExecutionError::CheckoutFailed(err)),
             };
             let connection_id = conn.id();
-            apply_mysql_client_session_context(state, pool_key, &p, &mut conn, database.unwrap_or_default()).await?;
+            apply_mysql_client_session_context(
+                state,
+                pool_key,
+                &p,
+                &mut conn,
+                database.unwrap_or_default(),
+                MysqlClientSessionSqlEffects::for_statements([sql]),
+                operation_budget.checkout_timeout,
+            )
+            .await?;
             if let Some(ref execution_id) = options.execution_id {
                 let kill_opts = conn.opts().clone();
                 // The interrupt runs after the user asked to cancel; give the
@@ -2880,6 +2934,14 @@ async fn do_execute_typed(
 fn classify_query_error(db_type: Option<DatabaseType>, error: QueryExecutionError) -> QueryExecutionError {
     match error {
         QueryExecutionError::Legacy(message) if message == QUERY_CANCELED => canceled_query_execution_error(),
+        QueryExecutionError::Legacy(message) if message.starts_with(db::postgres::QUERY_CHECKOUT_NOT_STARTED) => {
+            let detail = &message[db::postgres::QUERY_CHECKOUT_NOT_STARTED.len()..];
+            if detail == QUERY_CANCELED {
+                pre_dispatch_canceled_query_execution_error()
+            } else {
+                QueryExecutionError::CheckoutFailed(detail.to_string())
+            }
+        }
         QueryExecutionError::Legacy(message) if is_dbx_query_timeout_error(&message.to_ascii_lowercase()) => {
             QueryExecutionError::Timeout(message)
         }
@@ -3492,87 +3554,6 @@ pub(crate) async fn execute_sql_statement_with_options_typed_with_outcome(
     })
 }
 
-async fn recover_postgres_create_table_after_connection_error(
-    state: &AppState,
-    connection_id: &str,
-    database: &str,
-    schema: Option<&str>,
-    sql: &str,
-    cancel_token: Option<CancellationToken>,
-    options: &QueryExecutionOptions,
-    db_type: Option<DatabaseType>,
-    initial_error: &QueryExecutionError,
-) -> Option<Result<db::QueryResult, QueryExecutionError>> {
-    if is_canceled(&cancel_token)
-        || !should_verify_postgres_create_table_after_connection_error(db_type, sql, &initial_error.to_string())
-    {
-        return None;
-    }
-
-    let pool_database = query_pool_database(database, options.catalog.as_deref());
-    let new_key = state
-        .reconnect_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref())
-        .await
-        .ok()?;
-    let mysql_dialect = connection_mysql_query_dialect(state, connection_id).await;
-
-    // A compatible PostgreSQL server may close the session after committing a
-    // CREATE TABLE. Retry once on a fresh session: this covers a disconnect
-    // before execution, while a duplicate relation below confirms that the
-    // original request already took effect.
-    let retry_error = match do_execute_typed(
-        state,
-        &new_key,
-        mysql_dialect,
-        Some(database),
-        sql,
-        schema,
-        cancel_token.clone(),
-        options.clone(),
-        &mut None,
-    )
-    .await
-    {
-        Ok(result) => return Some(Ok(result)),
-        Err(error) => error,
-    };
-    if !is_postgres_duplicate_relation_error(&retry_error.to_string()) {
-        return None;
-    }
-
-    let (qualified_schema, table_name) = postgres_create_table_relation(sql)?;
-    let schema_predicate = qualified_schema
-        .or_else(|| schema.map(str::to_owned))
-        .map(|schema_name| format!("n.nspname = {}", db::postgres::pg_quote_literal(&schema_name)))
-        .unwrap_or_else(|| "n.nspname = current_schema()".to_string());
-    let verify_sql = format!(
-        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE {} AND c.relname = {}) AS dbx_create_table_applied",
-        schema_predicate,
-        db::postgres::pg_quote_literal(&table_name),
-    );
-    let verify_options = QueryExecutionOptions {
-        max_rows: Some(1),
-        client_session_id: options.client_session_id.clone(),
-        ..Default::default()
-    };
-    let verified = do_execute_typed(
-        state,
-        &new_key,
-        mysql_dialect,
-        Some(database),
-        &verify_sql,
-        None,
-        cancel_token,
-        verify_options,
-        &mut None,
-    )
-    .await
-    .ok()
-    .and_then(|result| result.rows.first().and_then(|row| row.first()).and_then(|value| value.as_bool()))
-    .unwrap_or(false);
-    verified.then(|| Ok(empty_query_result(0)))
-}
-
 async fn execute_sql_statement_with_options_typed_inner(
     state: &AppState,
     connection_id: &str,
@@ -3614,7 +3595,7 @@ async fn execute_sql_statement_with_options_typed_inner(
     let pool_key = state
         .get_or_create_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref())
         .await
-        .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
+        .map_err(|e| QueryExecutionError::CheckoutFailed(e).with_omitted_sql_context(sql))?;
 
     if is_canceled(&cancel_token) {
         return Err(pre_dispatch_canceled_query_execution_error());
@@ -3660,56 +3641,22 @@ async fn execute_sql_statement_with_options_typed_inner(
         }
     }
 
-    let action = result.as_ref().err().map(|error| query_execution_error_action(db_type, sql, error));
-    if let Some(initial_error) = result.as_ref().err() {
-        if let Some(recovered) = recover_postgres_create_table_after_connection_error(
-            state,
-            connection_id,
-            database,
-            schema,
-            sql,
-            cancel_token.clone(),
-            &options,
-            db_type,
-            initial_error,
-        )
-        .await
+    let action = result.as_ref().err().map(|error| query_execution_error_action(db_type, error));
+    if action == Some(PoolErrorAction::Discard)
+        && !db_type.is_some_and(|db_type| database_capabilities::is_agent_type(&db_type))
+    {
+        // Agent execution owns structured quarantine and runtime replacement.
+        state.remove_pool_by_key(&pool_key).await;
+    }
+    with_sql_context(result.map_err(|error| {
+        if !matches!(error, QueryExecutionError::CheckoutFailed(_))
+            && (matches!(error, QueryExecutionError::Timeout(_)) || is_connection_error(&error.to_string()))
         {
-            return with_sql_context(recovered);
+            error.with_context("The database did not confirm the result. The statement outcome is unknown.")
+        } else {
+            error
         }
-    }
-    match action {
-        Some(PoolErrorAction::ReconnectAndRetry) if !is_canceled(&cancel_token) => {
-            let pool_database = query_pool_database(database, options.catalog.as_deref());
-            let new_key = state
-                .reconnect_pool_for_session(connection_id, pool_database, options.client_session_id.as_deref())
-                .await
-                .map_err(|e| query_error_with_omitted_sql_context(&e, sql))?;
-            with_sql_context(
-                do_execute_typed(
-                    state,
-                    &new_key,
-                    mysql_dialect,
-                    Some(database),
-                    sql,
-                    schema,
-                    cancel_token,
-                    options,
-                    &mut None,
-                )
-                .await,
-            )
-        }
-        Some(PoolErrorAction::Discard) => {
-            // Agent execution owns structured quarantine/runtime replacement before
-            // returning. Native drivers retain the existing caller-side cleanup.
-            if !db_type.is_some_and(|db_type| database_capabilities::is_agent_type(&db_type)) {
-                state.remove_pool_by_key(&pool_key).await;
-            }
-            with_sql_context(result)
-        }
-        _ => with_sql_context(result),
-    }
+    }))
 }
 
 pub async fn execute_sql_statement_with_options(
@@ -3734,7 +3681,10 @@ async fn execute_postgres_drop_database(
     cancel_token: Option<CancellationToken>,
     options: QueryExecutionOptions,
 ) -> Result<db::QueryResult, String> {
-    state.close_database_pool(connection_id, Some(target_database)).await?;
+    if is_canceled(&cancel_token) {
+        return Err(canceled_error());
+    }
+    check_read_only_for_connection(state, connection_id, sql).await?;
 
     let admin_database = postgres_drop_database_admin_database(target_database);
     let pool_key = state
@@ -3751,7 +3701,6 @@ async fn execute_postgres_drop_database(
         return Err(canceled_error());
     }
 
-    check_read_only_for_connection(state, &pool_key, sql).await?;
     let pool = {
         let pool_handle = state.pool_handle(&pool_key).await;
         match pool_handle.as_ref() {
@@ -3765,7 +3714,7 @@ async fn execute_postgres_drop_database(
     // the right bound for that.
     let max_rows = options.max_rows;
     wait_for_query_opt(cancel_token, None, async {
-        db::postgres::terminate_current_user_database_backends(&pool, target_database).await?;
+        state.close_database_pool(connection_id, Some(target_database)).await?;
         db::postgres::execute_query_with_max_rows(&pool, sql, max_rows).await
     })
     .await
@@ -3795,7 +3744,21 @@ fn parse_drop_database_target(sql: &str) -> Option<String> {
         return None;
     }
     let dialect = PostgreSqlDialect {};
-    let statements = Parser::parse_sql(&dialect, sql).ok()?;
+    let mut tokens = Tokenizer::new(&dialect, sql).tokenize().ok()?;
+    tokens.retain(|token| !matches!(token, Token::Whitespace(_)));
+    while tokens.last() == Some(&Token::SemiColon) {
+        tokens.pop();
+    }
+    // sqlparser handles DROP DATABASE without options. Accept the FORCE suffix
+    // for routing and execute the caller's original SQL.
+    if matches!(tokens.as_slice(), [.., Token::LParen, Token::Word(force), Token::RParen] if force.keyword == Keyword::FORCE)
+    {
+        tokens.truncate(tokens.len() - 3);
+        if matches!(tokens.last(), Some(Token::Word(with)) if with.keyword == Keyword::WITH) {
+            tokens.pop();
+        }
+    }
+    let statements = Parser::new(&dialect).with_tokens(tokens).parse_statements().ok()?;
     let [Statement::Drop { object_type, names, .. }] = statements.as_slice() else {
         return None;
     };
@@ -3807,7 +3770,10 @@ fn parse_drop_database_target(sql: &str) -> Option<String> {
     if parts.len() != 1 {
         return None;
     }
-    parts[0].as_ident().map(|ident| ident.value.clone())
+    parts[0].as_ident().map(|ident| match ident.quote_style {
+        Some(_) => ident.value.clone(),
+        None => ident.value.to_ascii_lowercase(),
+    })
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -4808,7 +4774,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
             Ok(()) => {
                 let mysql_dialect = connection_mysql_query_dialect(state, connection_id).await;
                 let mysql_catalog_dialect = connection_mysql_catalog_dialect(state, connection_id).await;
-                let first = execute_multi_mysql(
+                execute_multi_mysql(
                     state,
                     &pool_key,
                     db_type,
@@ -4818,61 +4784,12 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                     mysql_catalog_dialect,
                     database,
                     &statements,
-                    cancel_token.clone(),
-                    options.clone(),
+                    cancel_token,
+                    options,
                     progress.as_ref(),
                 )
-                .await;
-                match first {
-                    Ok(results)
-                        if should_retry_mysql_batch_after_connection_error(
-                            db_type,
-                            &statements,
-                            &results,
-                            is_canceled(&cancel_token),
-                        ) =>
-                    {
-                        // The batch path used to surface a stale-connection error
-                        // directly while the single-statement path reconnected and
-                        // replayed ordinary reads. A proxy or server idle timeout
-                        // drops the socket between the checkout PING and the query,
-                        // which is indistinguishable here (#15668). Replay this
-                        // read-only batch once on a fresh pool. Progress is not
-                        // re-reported: the first attempt already published its
-                        // terminal.
-                        let pool_database = query_pool_database(database, options.catalog.as_deref());
-                        let reconnected = state
-                            .reconnect_pool_for_session(
-                                connection_id,
-                                pool_database,
-                                options.client_session_id.as_deref(),
-                            )
-                            .await;
-                        match reconnected {
-                            Ok(new_key) => match state.pool_handle(&new_key).await {
-                                Some(PoolKind::Mysql(new_pool, new_mode)) => execute_multi_mysql(
-                                    state,
-                                    &new_key,
-                                    db_type,
-                                    &new_pool,
-                                    new_mode,
-                                    mysql_dialect,
-                                    mysql_catalog_dialect,
-                                    database,
-                                    &statements,
-                                    cancel_token,
-                                    options,
-                                    None,
-                                )
-                                .await
-                                .map_err(Into::into),
-                                _ => Ok(results),
-                            },
-                            Err(_) => Ok(results),
-                        }
-                    }
-                    other => other.map_err(Into::into),
-                }
+                .await
+                .map_err(Into::into)
             }
         }
     } else {
@@ -4943,7 +4860,7 @@ async fn execute_multi_core_with_options_for_client_and_progress_typed_inner(
                     }
                 }
                 Err(error) => {
-                    let action = query_execution_error_action(db_type, stmt, &error);
+                    let action = query_execution_error_action(db_type, &error);
                     let result = error_query_result(error.clone().into_legacy_string());
                     let backend_error = error.into_backend_error();
                     report_execute_multi_progress(
@@ -5230,7 +5147,7 @@ fn mysql_batch_pool_error_action(db_type: Option<DatabaseType>, error: &str) -> 
         // connection. Do not return that connection to the pool.
         PoolErrorAction::Discard
     } else {
-        pool_error_action(db_type, error)
+        dispatched_native_pool_error_action(db_type, error)
     }
 }
 
@@ -5240,32 +5157,6 @@ fn mysql_batch_backend_error(action: PoolErrorAction, error: &str) -> crate::bac
     } else {
         crate::backend_error::BackendError::from_legacy_backend(error)
     }
-}
-
-/// Whether a failed MySQL batch may be replayed once on a fresh connection.
-///
-/// A connection error does not prove the server missed a write, so only a
-/// batch that produced no successful result and consists entirely of ordinary
-/// reads is retried. This mirrors `query_pool_error_action` for the
-/// single-statement path; the batch path used to surface the stale-connection
-/// error directly after an idle proxy/server dropped the socket (#15668).
-fn should_retry_mysql_batch_after_connection_error(
-    db_type: Option<DatabaseType>,
-    statements: &[String],
-    results: &[ExecuteMultiResult],
-    canceled: bool,
-) -> bool {
-    if canceled || results.is_empty() || results.iter().any(|result| !result.execution_error) {
-        return false;
-    }
-    let Some(error) = results
-        .iter()
-        .find_map(|result| result.result.rows.first().and_then(|row| row.first()).and_then(|value| value.as_str()))
-    else {
-        return false;
-    };
-    mysql_batch_pool_error_action(db_type, error) == PoolErrorAction::ReconnectAndRetry
-        && statements.iter().all(|statement| !is_write_sql(statement))
 }
 
 fn mysql_non_result_batch_end(
@@ -5652,8 +5543,13 @@ async fn execute_multi_mysql(
     let bare = mode == crate::connection::MysqlMode::Bare;
     let max_rows = options.max_rows;
     let max_result_bytes = options.max_result_bytes.filter(|value| *value > 0);
-    let pipeline_non_result_statements =
-        mysql_non_result_pipeline_enabled(statements.len(), options.continue_on_error, mode);
+    // Reading @@max_allowed_packet is a SQL statement and overwrites the tab's
+    // previous ROW_COUNT() and warnings before any user SQL runs.
+    let pipeline_non_result_statements = !pool.is_client_session_pool()
+        && mysql_non_result_pipeline_enabled(statements.len(), options.continue_on_error, mode)
+        && statements
+            .windows(2)
+            .any(|pair| pair.iter().all(|sql| db::mysql::is_batchable_non_result_query(sql, dialect)));
     let checkout_started_at = std::time::Instant::now();
     let mut conn = match db::mysql::get_conn_with_health_check_with_cancel(
         pool,
@@ -5664,17 +5560,40 @@ async fn execute_multi_mysql(
     .await
     {
         Ok(conn) => conn,
+        Err(err) if err == QUERY_CANCELED => {
+            return Ok(vec![ExecuteMultiResult::execution_error_with_backend(
+                error_query_result(canceled_error()),
+                None,
+                pre_dispatch_canceled_query_execution_error().into_backend_error(),
+            )]);
+        }
         Err(err) => {
             if matches!(pool_error_action(db_type, &err), PoolErrorAction::Discard | PoolErrorAction::ReconnectAndRetry)
-                || err == QUERY_CANCELED
             {
                 state.remove_pool_by_key(pool_key).await;
             }
-            return Ok(vec![ExecuteMultiResult::execution_error(error_query_result(err))]);
+            let error = QueryExecutionError::CheckoutFailed(err);
+            return Ok(vec![ExecuteMultiResult::execution_error_with_backend(
+                error_query_result(error.to_string()),
+                None,
+                error.into_backend_error(),
+            )]);
         }
     };
     let checkout_ms = checkout_started_at.elapsed().as_millis();
-    apply_mysql_client_session_context(state, pool_key, pool, &mut conn, database).await?;
+    let first_dynamic_statement = statements.iter().position(|statement| {
+        starts_with_executable_sql_keyword_for_database(statement, &["EXECUTE"], DatabaseType::Mysql)
+    });
+    apply_mysql_client_session_context(
+        state,
+        pool_key,
+        pool,
+        &mut conn,
+        database,
+        MysqlClientSessionSqlEffects::for_statements(statements.iter().map(String::as_str)),
+        operation_budget.checkout_timeout,
+    )
+    .await?;
     let (oceanbase_read_timeout_sql, oceanbase_unlimited_timeout_sql) = {
         let configs = state.configs.read().await;
         let config = crate::connection::config_for_pool_key(pool_key, &configs);
@@ -5729,6 +5648,16 @@ async fn execute_multi_mysql(
     .await;
     let statements_ms = statements_started_at.elapsed().as_millis();
     drop(executor);
+    if error_action == Some(PoolErrorAction::Keep)
+        && !options.continue_on_error
+        && results.last().is_some_and(|result| result.execution_error)
+        && first_dynamic_statement.is_some_and(|index| {
+            results.last().and_then(|result| result.statement_index).is_some_and(|failed| index > failed)
+        })
+    {
+        // The first dynamic statement was never dispatched.
+        state.record_mysql_client_session_database(pool_key, pool, None, true, false).await;
+    }
 
     // Tab-scoped single-connection pools disable COM_RESET_CONNECTION on return
     // (to preserve session state like temporary tables), so an open transaction
@@ -6923,7 +6852,7 @@ async fn exec_tx_pg_statements(
         .map_err(|_| {
             format!("Failed to begin transaction: timed out after {} seconds", budget.recycle_timeout.as_secs())
         })?
-        .map_err(|e| format!("Failed to begin transaction: {}", e))?;
+        .map_err(|e| format!("Failed to begin transaction: {}", db::postgres::pg_error_to_string_plain(e)))?;
     let mut total_affected: u64 = 0;
     for (i, sql) in statements.iter().enumerate() {
         let pg_cancel_token = tx.client().cancel_token();
@@ -6936,7 +6865,7 @@ async fn exec_tx_pg_statements(
             async {
                 tx.execute(sql, &[]).await.map_err(|error| {
                     is_server_error = error.as_db_error().is_some();
-                    error.to_string()
+                    db::postgres::pg_error_to_string_plain(error)
                 })
             },
         )
@@ -6947,7 +6876,7 @@ async fn exec_tx_pg_statements(
     tokio::time::timeout(budget.cleanup_timeout, tx.commit())
         .await
         .map_err(|_| format!("COMMIT timed out after {} seconds", budget.cleanup_timeout.as_secs()))?
-        .map_err(|e| format!("COMMIT failed: {}", e))?;
+        .map_err(|e| format!("COMMIT failed: {}", db::postgres::pg_error_to_string_plain(e)))?;
     Ok(total_affected)
 }
 
@@ -8989,6 +8918,9 @@ pub async fn rollback_manual_transaction(state: &AppState, txn_session_id: &str)
 }
 
 #[cfg(test)]
+pub(crate) use tests::fake_sqlite_ssh_worker;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::query_cancel::RunningTaskMetadata;
@@ -9166,9 +9098,29 @@ mod tests {
             .await;
         // First execution after replacement must apply database context, not
         // consume the query with a false persistent-session-loss error.
-        apply_mysql_client_session_context(&state, key, &pool, &mut conn, &database).await.unwrap();
+        apply_mysql_client_session_context(
+            &state,
+            key,
+            &pool,
+            &mut conn,
+            &database,
+            MysqlClientSessionSqlEffects::default(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
         assert_eq!(conn.query_first::<String, _>("SELECT DATABASE()").await.unwrap(), Some(database.clone()));
-        apply_mysql_client_session_context(&state, key, &pool, &mut conn, "information_schema").await.unwrap();
+        apply_mysql_client_session_context(
+            &state,
+            key,
+            &pool,
+            &mut conn,
+            "information_schema",
+            MysqlClientSessionSqlEffects::default(),
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
         assert_eq!(
             conn.query_first::<String, _>("SELECT DATABASE()").await.unwrap(),
             Some("information_schema".into())
@@ -9745,7 +9697,10 @@ mod tests {
     }
 
     /// Answers SQLite worker JSONL requests from a real SQLite connection.
-    async fn fake_sqlite_ssh_worker(stream: tokio::io::DuplexStream, conn: Arc<Mutex<rusqlite::Connection>>) {
+    pub(crate) async fn fake_sqlite_ssh_worker(
+        stream: tokio::io::DuplexStream,
+        conn: Arc<Mutex<rusqlite::Connection>>,
+    ) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let (reader, mut writer) = tokio::io::split(stream);
         let mut lines = tokio::io::BufReader::new(reader).lines();
@@ -11648,19 +11603,14 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn query_pool_error_policy_retries_reads_but_not_writes() {
+    fn user_query_connection_errors_discard_the_pool_without_replay() {
+        let error = QueryExecutionError::Legacy("connection reset by peer".to_string());
         assert_eq!(
-            query_pool_error_action(Some(DatabaseType::Postgres), "SELECT * FROM users", "connection reset by peer"),
+            pool_error_action(Some(DatabaseType::Postgres), &error.to_string()),
             PoolErrorAction::ReconnectAndRetry
         );
-        assert_eq!(
-            query_pool_error_action(
-                Some(DatabaseType::Postgres),
-                "UPDATE users SET active = true",
-                "connection reset by peer"
-            ),
-            PoolErrorAction::Discard
-        );
+        assert_eq!(query_execution_error_action(Some(DatabaseType::Postgres), &error), PoolErrorAction::Discard);
+        assert_eq!(query_execution_error_action(Some(DatabaseType::Mysql), &error), PoolErrorAction::Discard);
     }
 
     #[tokio::test]
@@ -12308,7 +12258,40 @@ for line in sys.stdin:
         assert_eq!(results.iter().map(|result| result.statement_index).collect::<Vec<_>>(), vec![Some(0), Some(1)]);
         assert!(results[1].execution_error);
         assert_eq!(results[1].error.as_ref().map(|error| error.code()), Some("DBX-LEGACY-0001"));
-        assert_eq!(error_action, Some(PoolErrorAction::ReconnectAndRetry));
+        assert_eq!(error_action, Some(PoolErrorAction::Discard));
+    }
+
+    #[tokio::test]
+    async fn mysql_batch_keeps_the_first_error_when_dispatch_loses_the_reply() {
+        let sql = "SELECT GET_LOCK('dbx-regression', 0)";
+        let message = "Server error: `ERROR 1105 (HY000): execute in stream query error: write: broken pipe`";
+        let statements = [sql.to_string(), "SELECT 1".to_string()];
+        let mut executor = FakeMysqlBatchExecutor {
+            outcomes: std::collections::VecDeque::from([
+                Err(message.to_string()),
+                mysql_batch_result(empty_query_result(0)),
+            ]),
+            executed: Vec::new(),
+        };
+
+        let (results, action) = execute_mysql_batch_statements(
+            &mut executor,
+            &statements,
+            Some(DatabaseType::Mysql),
+            db::mysql::MySqlQueryDialect::default(),
+            None,
+            true,
+            None,
+            None,
+        )
+        .await;
+
+        assert_eq!(executor.executed, [sql]);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].statement_index, Some(0));
+        assert!(results[0].execution_error);
+        assert_eq!(results[0].result.rows[0][0].as_str(), Some(message));
+        assert_eq!(action, Some(PoolErrorAction::Discard));
     }
 
     #[test]
@@ -12640,6 +12623,87 @@ for line in sys.stdin:
         });
 
         assert_eq!(error.into_backend_error().code(), "DBX-JDBC-1002");
+    }
+
+    #[tokio::test]
+    async fn postgres_query_checkout_is_reported_as_not_started() {
+        let manager = deadpool_postgres::Manager::new(tokio_postgres::Config::new(), tokio_postgres::NoTls);
+        let pool = deadpool_postgres::Pool::builder(manager).max_size(1).build().unwrap();
+        pool.close();
+        let raw_checkout_error = execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            None,
+            "CREATE DATABASE dbx_example",
+            None,
+            false,
+            QueryExecutionMode::Standard,
+            None,
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        let checkout = classify_query_error(Some(DatabaseType::Postgres), raw_checkout_error.into());
+        assert!(matches!(checkout, QueryExecutionError::CheckoutFailed(_)));
+        assert!(checkout.to_string().contains("before the statement was executed"));
+        assert_eq!(serde_json::to_value(checkout.into_backend_error()).unwrap()["operationOutcome"], "not_started");
+
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let raw_cancel_error = execute_postgres_pool_statement(
+            &pool,
+            Some(DatabaseType::Postgres),
+            None,
+            "CREATE DATABASE dbx_example",
+            None,
+            false,
+            QueryExecutionMode::Standard,
+            Some(cancelled),
+            DbOperationBudget::with_defaults(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        let cancelled = classify_query_error(Some(DatabaseType::Postgres), raw_cancel_error.into());
+        assert!(matches!(
+            cancelled,
+            QueryExecutionError::Canceled { operation_outcome: AgentOperationOutcome::NotStarted, .. }
+        ));
+
+        let import_error = db::postgres::execute_query_with_max_rows_progress(
+            &pool,
+            "INSERT INTO sample VALUES (1)",
+            None,
+            Arc::new(StreamProgressClock::new()),
+            Some(Duration::from_millis(1)),
+        )
+        .await
+        .unwrap_err();
+        assert!(import_error.starts_with(db::postgres::QUERY_CHECKOUT_NOT_STARTED));
+
+        let lost_reply = classify_query_error(Some(DatabaseType::Postgres), "connection closed after dispatch".into());
+        assert_eq!(serde_json::to_value(lost_reply.into_backend_error()).unwrap()["operationOutcome"], "unknown");
+    }
+
+    #[test]
+    fn mysql_tab_context_distinguishes_temporary_objects_from_sessionless_reads() {
+        for sql in [
+            "CREATE TEMPORARY TABLE items (id INT)",
+            "CREATE /* comment */ TEMPORARY TABLE items (id INT)",
+            "CREATE /*!32302 TEMPORARY */ TABLE items (id INT)",
+            "/*!32302 CREATE */ TEMPORARY TABLE items (id INT)",
+            "CREATE OR REPLACE TEMPORARY TABLE items (id INT)",
+            "SELECT 1; CREATE TEMPORARY TABLE items (id INT)",
+        ] {
+            let effects = MysqlClientSessionSqlEffects::for_statements([sql]);
+            assert!(effects.may_create_dependency, "{sql}");
+            assert!(!effects.preserves_diagnostics, "{sql}");
+        }
+        assert!(MysqlClientSessionSqlEffects::for_statements(["select 1;", "SELECT 2"]).proven_sessionless);
+        for sql in ["SELECT * FROM items", "SELECT 1 INTO @variable", "SELECT ROW_COUNT()", "SELECT 1 /*! INTO @v */"] {
+            assert!(!MysqlClientSessionSqlEffects::for_statements([sql]).proven_sessionless, "{sql}");
+        }
     }
 
     #[test]
@@ -13631,63 +13695,6 @@ done
     }
 
     #[test]
-    fn postgres_create_table_recovery_only_targets_persistent_tables() {
-        assert_eq!(
-            postgres_create_table_relation("CREATE TABLE \"app\".\"events\" (id bigint)"),
-            Some((Some("app".to_string()), "events".to_string()))
-        );
-        assert_eq!(
-            postgres_create_table_relation("-- ddl\nCREATE TABLE events (id bigint)"),
-            Some((None, "events".to_string()))
-        );
-        assert_eq!(postgres_create_table_relation("CREATE TEMP TABLE events (id bigint)"), None);
-        assert_eq!(postgres_create_table_relation("ALTER TABLE events ADD COLUMN note text"), None);
-    }
-
-    #[test]
-    fn postgres_create_table_recovery_folds_unquoted_identifiers() {
-        assert_eq!(
-            postgres_create_table_relation("CREATE TABLE MyTable (id bigint)"),
-            Some((None, "mytable".to_string()))
-        );
-        assert_eq!(
-            postgres_create_table_relation("CREATE TABLE Core.Orders (id bigint)"),
-            Some((Some("core".to_string()), "orders".to_string()))
-        );
-        assert_eq!(
-            postgres_create_table_relation("CREATE TABLE \"Core\".\"Orders\" (id bigint)"),
-            Some((Some("Core".to_string()), "Orders".to_string()))
-        );
-    }
-
-    #[test]
-    fn postgres_create_table_recovery_requires_native_connection_loss() {
-        let sql = "CREATE TABLE events (id bigint)";
-        assert!(should_verify_postgres_create_table_after_connection_error(
-            Some(DatabaseType::Postgres),
-            sql,
-            "connection closed; PostgreSQL schema.reset cleanup failed: connection closed"
-        ));
-        assert!(should_verify_postgres_create_table_after_connection_error(
-            Some(DatabaseType::Gaussdb),
-            sql,
-            "connection reset by peer"
-        ));
-        assert!(!should_verify_postgres_create_table_after_connection_error(
-            Some(DatabaseType::Postgres),
-            sql,
-            "ERROR: permission denied"
-        ));
-        assert!(!should_verify_postgres_create_table_after_connection_error(
-            Some(DatabaseType::Vastbase),
-            sql,
-            "connection closed"
-        ));
-        assert!(is_postgres_duplicate_relation_error("ERROR: relation \"events\" already exists"));
-        assert!(!is_postgres_duplicate_relation_error("ERROR: permission denied for schema public"));
-    }
-
-    #[test]
     fn query_error_context_omits_raw_sql_and_is_not_duplicated() {
         let sql = "select 'secret-123' as token";
         let error = query_error_with_omitted_sql_context("driver rejected statement", sql);
@@ -13903,54 +13910,6 @@ done
 
         let dameng_err = "Agent RPC error (-1): dm.jdbc.driver.DMException: 网络通信异常";
         assert_eq!(pool_error_action(Some(DatabaseType::Dameng), dameng_err), PoolErrorAction::Discard);
-    }
-
-    #[test]
-    fn mysql_batch_retries_only_read_only_connection_failures_without_results() {
-        let connection_error = ExecuteMultiResult::execution_error(error_query_result(
-            "Server error: `ERROR 1105 (HY000): execute in stream query error: write: broken pipe`".to_string(),
-        ));
-        let read = vec!["SELECT * FROM t".to_string()];
-        assert!(should_retry_mysql_batch_after_connection_error(
-            Some(DatabaseType::Mysql),
-            &read,
-            std::slice::from_ref(&connection_error),
-            false,
-        ));
-
-        // A write is never replayed from a connection error: the server may
-        // have applied it before the socket died.
-        let write = vec!["UPDATE t SET v = 1".to_string()];
-        assert!(!should_retry_mysql_batch_after_connection_error(
-            Some(DatabaseType::Mysql),
-            &write,
-            std::slice::from_ref(&connection_error),
-            false,
-        ));
-
-        // A batch that already returned a result must not replay: the caller
-        // would see that statement twice.
-        let results = vec![ExecuteMultiResult::success_with_index(empty_query_result(0), 0), connection_error.clone()];
-        assert!(!should_retry_mysql_batch_after_connection_error(Some(DatabaseType::Mysql), &read, &results, false,));
-
-        // A regular SQL error is not a stale connection and must surface as-is.
-        let sql_error = ExecuteMultiResult::execution_error(error_query_result(
-            "You have an error in your SQL syntax; check the manual".to_string(),
-        ));
-        assert!(!should_retry_mysql_batch_after_connection_error(
-            Some(DatabaseType::Mysql),
-            &read,
-            std::slice::from_ref(&sql_error),
-            false,
-        ));
-
-        // Cancellation wins over every retry condition.
-        assert!(!should_retry_mysql_batch_after_connection_error(
-            Some(DatabaseType::Mysql),
-            &read,
-            std::slice::from_ref(&connection_error),
-            true,
-        ));
     }
 
     #[test]
@@ -14358,12 +14317,19 @@ done
             parse_drop_database_target("/*x*/ DROP DATABASE \"app\"\"db\" -- trailing\n;"),
             Some("app\"db".to_string())
         );
+        assert_eq!(
+            parse_drop_database_target("DROP DATABASE IF EXISTS \"app db\" WITH /* hint */ (FORCE);"),
+            Some("app db".to_string())
+        );
+        assert_eq!(parse_drop_database_target("DROP DATABASE VaultWarden (force)"), Some("vaultwarden".to_string()));
     }
 
     #[test]
     fn ignores_non_single_drop_database_statements() {
         assert_eq!(parse_drop_database_target("DROP TABLE vaultwarden;"), None);
         assert_eq!(parse_drop_database_target("DROP DATABASE vaultwarden; SELECT 1;"), None);
+        assert_eq!(parse_drop_database_target("DROP DATABASE vaultwarden (FORCE); SELECT 1"), None);
+        assert_eq!(parse_drop_database_target("DROP DATABASE vaultwarden WITH (\"FORCE\")"), None);
         assert_eq!(parse_drop_database_target("DROP DATABASE 123bad;"), None);
         assert_eq!(parse_drop_database_target("INSERT INTO events (id) VALUES (1);"), None);
         assert_eq!(parse_drop_database_target("INSERT INTO notes (body) VALUES ('drop database later');"), None);

@@ -38,6 +38,8 @@ vi.mock("@/stores/connectionStore", () => ({
     getConfig: mocks.getConnectionConfig,
     recordConnectionLostError: vi.fn(),
     metadataGenerationFor: () => mocks.metadataGeneration,
+    connectionStateRevision: () => mocks.metadataGeneration,
+    isCurrentConnectionStateRevision: (_id: string, revision: number) => revision === mocks.metadataGeneration,
   }),
 }));
 
@@ -1261,7 +1263,7 @@ describe("queryStore table data refresh", () => {
         releaseFallbackSql = resolve;
       }),
     );
-    mocks.executeMulti.mockRejectedValueOnce(new Error("column tableoid does not exist"));
+    mocks.executeMulti.mockRejectedValueOnce(new Error("System column tableoid is not supported"));
 
     const refresh = store.refreshDataTab(tabId);
     await vi.waitFor(() => expect(mocks.buildTableSelectSql).toHaveBeenCalledTimes(2));

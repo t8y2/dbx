@@ -59,6 +59,7 @@ export function toVueFlowNodes(tables: DiagramTable[], positions?: Record<string
         position: relative,
         parentNode: visibleParent?.id,
         expandParent: false,
+        draggable: !layer || (layer.layoutMode ?? "auto") !== "free",
         zIndex: TABLE_Z_INDEX,
         data: { table, isMultiSchema },
       };
@@ -158,7 +159,7 @@ export function toVueFlowLayerNodes(layers: DiagramLayer[]): Node<{ layer: Diagr
       width: layer.width || 240,
       height: layer.height || 52,
       zIndex: LAYER_Z_INDEX,
-      draggable: true,
+      draggable: (layer.layoutMode ?? "auto") !== "free",
       selectable: true,
       dragHandle: ".layer-drag-handle",
       data: { layer },

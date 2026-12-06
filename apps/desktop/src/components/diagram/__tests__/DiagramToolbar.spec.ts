@@ -15,7 +15,7 @@ vi.mock("@lucide/vue", async () => {
       return () => h("span", attrs);
     },
   });
-  return Object.fromEntries(["Copy", "Download", "Link2", "Loader2", "Maximize2", "Minimize2", "Network", "Plus", "RefreshCw", "Search", "Table2", "Upload", "X", "ZoomIn", "ZoomOut", "LayoutGrid"].map((name) => [name, Icon]));
+  return Object.fromEntries(["ChevronDown", "Copy", "Database", "Download", "Layers", "Link2", "Loader2", "Maximize2", "Minimize2", "Network", "Plus", "RefreshCw", "Search", "Table2", "Upload", "X", "ZoomIn", "ZoomOut", "LayoutGrid"].map((name) => [name, Icon]));
 });
 
 vi.mock("@/components/ui/input", async () => {
@@ -55,9 +55,16 @@ vi.mock("@/components/ui/button", async () => ({ Button: await passthrough("butt
 vi.mock("@/components/ui/dropdown-menu", async () => ({
   DropdownMenu: await passthrough("div"),
   DropdownMenuContent: await passthrough("div"),
+  DropdownMenuLabel: await passthrough("div"),
   DropdownMenuItem: await passthrough("button"),
+  DropdownMenuRadioGroup: await passthrough("div"),
+  DropdownMenuRadioItem: await passthrough("button"),
   DropdownMenuTrigger: await passthrough("div"),
 }));
+vi.mock("../DiagramDatabaseSelector.vue", async () => {
+  const { defineComponent, h } = await import("vue");
+  return { default: defineComponent({ setup: () => () => h("div") }) };
+});
 vi.mock("@/components/ui/select", async () => ({
   Select: await passthrough("div"),
   SelectContent: await passthrough("div"),
@@ -82,7 +89,6 @@ afterEach(() => {
 function mountToolbar() {
   const search = ref("");
   const updates: string[] = [];
-  const refreshes: number[] = [];
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp(
@@ -117,14 +123,13 @@ function mountToolbar() {
               updates.push(value);
               search.value = value;
             },
-            onRefresh: () => refreshes.push(Date.now()),
           });
       },
     }),
   );
   app.mount(host);
   mountedApps.push({ app, host });
-  return { host, search, updates, refreshes };
+  return { host, search, updates };
 }
 
 describe("DiagramToolbar", () => {
@@ -145,15 +150,10 @@ describe("DiagramToolbar", () => {
     expect(input.value).toBe("user");
   });
 
-  it("renders exactly one existing Refresh control and emits one refresh action", async () => {
-    const { host, refreshes } = mountToolbar();
+  it("keeps refresh actions outside the toolbar", async () => {
+    const { host } = mountToolbar();
     await nextTick();
 
-    const refreshButtons = host.querySelectorAll<HTMLButtonElement>('button[title="diagram.refresh"]');
-    expect(refreshButtons).toHaveLength(1);
-    refreshButtons[0].click();
-    await nextTick();
-
-    expect(refreshes).toHaveLength(1);
+    expect(host.querySelector('button[title="diagram.refresh"]')).toBeNull();
   });
 });

@@ -95,6 +95,50 @@ export interface EngineeringDiagramLine {
   y2: number;
 }
 
+/** Apply saved entity positions while moving each entity's attributes and recomputing its relationship diamonds. */
+export function applyEngineeringDiagramPositions(diagram: EngineeringDiagram, positions: Record<string, DiagramPosition>): EngineeringDiagram {
+  const deltas = new Map<string, DiagramPosition>();
+  const entities = diagram.entities.map((entity) => {
+    const target = positions[entity.name];
+    if (!target) return { ...entity };
+    const delta = { x: target.x - entity.x, y: target.y - entity.y };
+    deltas.set(entity.name, delta);
+    return { ...entity, x: target.x, y: target.y };
+  });
+  const attributes = diagram.attributes.map((attribute) => {
+    const delta = deltas.get(attribute.tableName);
+    return delta ? { ...attribute, x: attribute.x + delta.x, y: attribute.y + delta.y } : { ...attribute };
+  });
+
+  const entityByName = new Map(entities.map((entity) => [entity.name, entity]));
+  const attributeByKey = new Map(attributes.map((attribute) => [`${attribute.tableName}:${attribute.columnName}`, attribute]));
+  const relationships = diagram.relationships.map((relationship) => {
+    const sourceEntity = entityByName.get(relationship.sourceTable);
+    const targetEntity = entityByName.get(relationship.targetTable);
+    if (!sourceEntity || !targetEntity) return { ...relationship };
+    const source = attributeByKey.get(`${relationship.sourceTable}:${relationship.sourceColumn}`) ?? sourceEntity;
+    const target = attributeByKey.get(`${relationship.targetTable}:${relationship.targetColumn}`) ?? targetEntity;
+    const sourceCenter = { x: source.x + source.width / 2, y: source.y + source.height / 2 };
+    const targetCenter = { x: target.x + target.width / 2, y: target.y + target.height / 2 };
+    return {
+      ...relationship,
+      x: (sourceCenter.x + targetCenter.x) / 2 - relationship.width / 2,
+      y: (sourceCenter.y + targetCenter.y) / 2 - relationship.height / 2,
+    };
+  });
+
+  const allNodes = [...entities, ...attributes, ...relationships];
+  return {
+    entities,
+    attributes,
+    relationships,
+    canvas: {
+      width: Math.max(diagram.canvas.width, ...allNodes.map((node) => node.x + node.width + CANVAS_PADDING)),
+      height: Math.max(diagram.canvas.height, ...allNodes.map((node) => node.y + node.height + CANVAS_PADDING)),
+    },
+  };
+}
+
 export interface EngineeringDiagramConnections {
   attributeLines: EngineeringDiagramLine[];
   relationshipLines: EngineeringDiagramLine[];

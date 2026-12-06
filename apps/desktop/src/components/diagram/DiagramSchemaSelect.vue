@@ -1,11 +1,12 @@
 <script setup lang="ts">
+import { vAppTooltip } from "@/directives/app-tooltip";
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
-import { CheckSquare, Square, ChevronDown, Search, Database, Layers, Loader2, X } from "@lucide/vue";
+import { ChevronDown, Search, Database, Layers, Loader2, X } from "@lucide/vue";
 
 const props = withDefaults(
   defineProps<{
@@ -81,7 +82,7 @@ function clearAll() {
 <template>
   <Popover v-model:open="open">
     <PopoverTrigger as-child>
-      <Button variant="outline" size="sm" role="combobox" :aria-expanded="open" :disabled="disabled || !schemas.length || loading" class="h-8 min-w-36 max-w-56 justify-between gap-1.5 px-2.5 text-xs font-normal" :title="triggerLabel">
+      <Button variant="outline" size="sm" role="combobox" :aria-expanded="open" :disabled="disabled || !schemas.length || loading" class="h-8 w-full min-w-0 justify-between gap-1.5 px-2.5 text-xs font-normal" v-app-tooltip="triggerLabel">
         <div class="flex min-w-0 items-center gap-1.5 overflow-hidden">
           <Loader2 v-if="loading" class="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />
           <Database v-else-if="isAllSelected" class="h-3.5 w-3.5 shrink-0 text-primary" />
@@ -104,11 +105,10 @@ function clearAll() {
     <PopoverContent class="w-64 p-2 text-xs" align="start">
       <!-- Quick actions -->
       <div class="flex items-center justify-between gap-2 border-b pb-2 mb-2">
-        <button type="button" class="flex items-center gap-1.5 text-left font-medium text-xs hover:text-primary transition-colors" @click="toggleAll">
-          <CheckSquare v-if="isAllSelected" class="h-3.5 w-3.5 text-primary" />
-          <Square v-else class="h-3.5 w-3.5 text-muted-foreground" />
+        <label class="flex cursor-pointer items-center gap-1.5 text-left font-medium text-xs hover:text-primary transition-colors">
+          <input type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" :checked="isAllSelected" @change="toggleAll" />
           <span>{{ t("diagram.allSchemas") }}</span>
-        </button>
+        </label>
         <button v-if="selectedSchemas.length > 0" type="button" class="text-[11px] text-muted-foreground hover:text-foreground transition-colors" @click="clearAll">
           {{ t("diagram.deselectAllSchemas") }}
         </button>
@@ -127,12 +127,11 @@ function clearAll() {
       <div class="max-h-52 overflow-y-auto space-y-0.5">
         <div v-for="name in filteredSchemas" :key="name" class="group flex items-center justify-between rounded px-2 py-1.5 hover:bg-accent cursor-pointer transition-colors" @click="toggleSchema(name)">
           <div class="flex min-w-0 items-center gap-2">
-            <CheckSquare v-if="selectedSet.has(name)" class="h-3.5 w-3.5 shrink-0 text-primary" />
-            <Square v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span class="truncate font-mono text-[11px]" :title="name">{{ name }}</span>
+            <input type="checkbox" class="h-3.5 w-3.5 shrink-0 accent-primary" :checked="selectedSet.has(name)" @click.stop @change="toggleSchema(name)" />
+            <span class="truncate font-mono text-[11px]" v-app-tooltip="name">{{ name }}</span>
           </div>
 
-          <button type="button" class="opacity-0 group-hover:opacity-100 text-[10px] text-primary/80 hover:text-primary px-1 py-0.5 rounded hover:bg-primary/10 transition-opacity" :title="t('diagram.onlyThisSchema')" @click="selectOnly(name, $event)">
+          <button type="button" class="opacity-0 group-hover:opacity-100 text-[10px] text-primary/80 hover:text-primary px-1 py-0.5 rounded hover:bg-primary/10 transition-opacity" v-app-tooltip="t('diagram.onlyThisSchema')" @click="selectOnly(name, $event)">
             {{ t("diagram.onlyThisSchema") }}
           </button>
         </div>

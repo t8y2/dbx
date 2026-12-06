@@ -817,7 +817,8 @@ function filterGloballyIndexedTables(nodes: TreeNode[], literalConnectionMatches
   return mergeSidebarRegexIndexScopes(nodes, matchingScopes, store.resolveSidebarSearchDetailTable, { scopesOnly: !!qualified, literalConnectionMatches });
 }
 
-watch([deferredSearchQuery, regexMode, searchMatchMode, () => store.sidebarTableSearchIndexInvalidation.revision, () => [...store.connectedIds].join("\0")], store.clearSidebarSearchDetailTables, { flush: "sync" });
+const activeLocalTableSearchQueries = computed(() => (settingsStore.editorSettings.sidebarTableSearchLocal ? store.sidebarTableSearchQueries : undefined));
+watch([deferredSearchQuery, regexMode, searchMatchMode, activeLocalTableSearchQueries, () => store.sidebarTableSearchIndexInvalidation.revision, () => [...store.connectedIds].join("\0")], store.clearSidebarSearchDetailTables, { flush: "sync" });
 
 watch(
   () => store.sidebarTableCommentUpdate,
@@ -916,7 +917,7 @@ const filteredNodes = computed(() => {
   }
 
   if (!isTreeSearchFiltering.value) nodes = filterConnectionIndexes(nodes, indexSearchConnectionIds.value, connectionIndexSearchQueries.value);
-  nodes = filterLocallySearchedTables(nodes, { enabled: settingsStore.editorSettings.sidebarTableSearchLocal, queries: store.sidebarTableSearchQueries, indexedResults: localTableSearchResults.value });
+  nodes = filterLocallySearchedTables(nodes, { enabled: settingsStore.editorSettings.sidebarTableSearchLocal, queries: store.sidebarTableSearchQueries, indexedResults: localTableSearchResults.value, resolveIndexedTable: store.resolveSidebarSearchDetailTable });
   const qualified = qualifiedGlobalSearch.value;
   const treeSearchOptions = {
     regexMode: regexMode.value,
@@ -1816,7 +1817,7 @@ provide(sidebarTreeContextKey, {
   isSearchProjectionActive: () => isTreeSearchFiltering.value || !!deferredSearchQuery.value,
   getSearchHighlight: (node) => sidebarSearchHighlightResolver.value?.(node) ?? null,
   retainSearchDetailTable: (node) => {
-    if (deferredSearchQuery.value) store.retainSidebarSearchDetailTable(node);
+    if (deferredSearchQuery.value || Object.keys(activeLocalTableSearchQueries.value ?? {}).length > 0) store.retainSidebarSearchDetailTable(node);
   },
   findSearchDetailNode: store.findSidebarSearchDetailNode,
   removeVerifiedTriggerNode: removeVerifiedRemoteTriggerNode,

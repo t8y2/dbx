@@ -244,7 +244,7 @@ impl MessageQueueAdmin for KafkaAdmin {
                     internal: t.get("internal").and_then(|v| v.as_bool()).unwrap_or(false),
                     message_type: None,
                     namespace: None,
-                    message_count: None,
+                    message_count: t.get("messageCount").and_then(|v| v.as_i64()).filter(|count| *count >= 0),
                     messages_ready: None,
                     messages_unacked: None,
                     ..Default::default()

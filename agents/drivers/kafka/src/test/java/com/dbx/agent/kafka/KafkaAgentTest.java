@@ -542,7 +542,8 @@ class KafkaAgentTest {
             ),
             names -> {
                 throw new ExecutionException(new UnsupportedVersionException("The version of API is not supported."));
-            }
+            },
+            descriptions -> Collections.emptyMap()
         );
 
         @SuppressWarnings("unchecked")
@@ -562,7 +563,8 @@ class KafkaAgentTest {
             ),
             names -> {
                 throw new java.util.concurrent.TimeoutException("describeTopics timed out");
-            }
+            },
+            descriptions -> Collections.emptyMap()
         );
 
         @SuppressWarnings("unchecked")
@@ -580,7 +582,8 @@ class KafkaAgentTest {
             Collections.singletonList(new TopicListing("orders", Uuid.randomUuid(), false)),
             names -> {
                 throw failure;
-            }
+            },
+            descriptions -> Collections.emptyMap()
         ));
 
         assertEquals(failure, thrown);
@@ -603,7 +606,8 @@ class KafkaAgentTest {
 
         Object result = KafkaAgent.topicListResult(
             Collections.singletonList(new TopicListing("orders", Uuid.randomUuid(), false)),
-            names -> Collections.singletonMap("orders", description)
+            names -> Collections.singletonMap("orders", description),
+            descriptions -> Collections.singletonMap("orders", 0L)
         );
 
         @SuppressWarnings("unchecked")
@@ -612,6 +616,7 @@ class KafkaAgentTest {
         assertEquals(1, topics.get(0).get("partitions"));
         assertEquals(2, topics.get(0).get("replicationFactor"));
         assertEquals(false, topics.get(0).get("internal"));
+        assertEquals(0L, topics.get(0).get("messageCount"));
     }
 
     @Test

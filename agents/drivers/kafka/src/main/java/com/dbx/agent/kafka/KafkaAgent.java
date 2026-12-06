@@ -747,15 +747,21 @@ public final class KafkaAgent {
     private static Object listTopics(JsonObject params) throws Exception {
         AdminClient admin = requireAdmin();
         int timeout = requestTimeout(params);
+        long deadline = System.currentTimeMillis() + timeout;
         Collection<TopicListing> listings = admin.listTopics(new ListTopicsOptions().timeoutMs(timeout))
             .listings().get(timeout, TimeUnit.MILLISECONDS);
         return topicListResult(
             listings,
-            names -> admin.describeTopics(names).allTopicNames().get(timeout, TimeUnit.MILLISECONDS)
+            names -> admin.describeTopics(names).allTopicNames().get(remainingMillis(deadline), TimeUnit.MILLISECONDS),
+            descriptions -> loadTopicMessageCounts(admin, descriptions, deadline)
         );
     }
 
-    static Object topicListResult(Collection<TopicListing> listings, TopicDescriptionLoader descriptionLoader) throws Exception {
+    static Object topicListResult(
+        Collection<TopicListing> listings,
+        TopicDescriptionLoader descriptionLoader,
+        TopicMessageCountLoader countLoader
+    ) throws Exception {
         if (listings.isEmpty()) {
             return Collections.singletonMap("topics", Collections.emptyList());
         }
@@ -764,6 +770,7 @@ public final class KafkaAgent {
         try {
             Set<String> names = listings.stream().map(TopicListing::name).collect(Collectors.toCollection(LinkedHashSet::new));
             Map<String, TopicDescription> descriptions = descriptionLoader.load(names);
+            Map<String, Long> counts = countLoader.load(descriptions.values());
             for (TopicDescription desc : descriptions.values()) {
                 Map<String, Object> topic = new LinkedHashMap<>();
                 topic.put("name", desc.name());
@@ -771,6 +778,8 @@ public final class KafkaAgent {
                 topic.put("replicationFactor", desc.partitions().isEmpty() ? 0
                     : desc.partitions().get(0).replicas().size());
                 topic.put("internal", desc.isInternal());
+                Long count = counts.get(desc.name());
+                if (count != null) topic.put("messageCount", count);
                 topics.add(topic);
             }
         } catch (Exception error) {
@@ -797,6 +806,69 @@ public final class KafkaAgent {
     @FunctionalInterface
     interface TopicDescriptionLoader {
         Map<String, TopicDescription> load(Set<String> names) throws Exception;
+    }
+
+    @FunctionalInterface
+    interface TopicMessageCountLoader {
+        Map<String, Long> load(Collection<TopicDescription> descriptions) throws InterruptedException;
+    }
+
+    private static Map<String, Long> loadTopicMessageCounts(
+        Admin admin,
+        Collection<TopicDescription> descriptions,
+        long deadline
+    ) throws InterruptedException {
+        Map<TopicPartition, OffsetSpec> earliestSpecs = new LinkedHashMap<>();
+        Map<TopicPartition, OffsetSpec> latestSpecs = new LinkedHashMap<>();
+        for (TopicDescription description : descriptions) {
+            for (TopicPartitionInfo partition : description.partitions()) {
+                TopicPartition key = new TopicPartition(description.name(), partition.partition());
+                earliestSpecs.put(key, OffsetSpec.earliest());
+                latestSpecs.put(key, OffsetSpec.latest());
+            }
+        }
+        if (earliestSpecs.isEmpty() || System.currentTimeMillis() >= deadline) return Collections.emptyMap();
+
+        // Counts are optional. Limit how long they can delay the topic list.
+        long offsetDeadline = Math.min(deadline, System.currentTimeMillis() + 2_000);
+        ListOffsetsResult earliest;
+        ListOffsetsResult latest;
+        try {
+            earliest = admin.listOffsets(earliestSpecs, new ListOffsetsOptions().timeoutMs((int) remainingMillis(offsetDeadline)));
+            latest = admin.listOffsets(latestSpecs, new ListOffsetsOptions().timeoutMs((int) remainingMillis(offsetDeadline)));
+        } catch (RuntimeException error) {
+            logger().debug("Topic message estimates unavailable: {}", normalizeErrorMessage(error));
+            return Collections.emptyMap();
+        }
+
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (TopicDescription description : descriptions) {
+            if (description.partitions().isEmpty()) continue;
+            long count = 0;
+            boolean complete = true;
+            for (TopicPartitionInfo partition : description.partitions()) {
+                TopicPartition key = new TopicPartition(description.name(), partition.partition());
+                Long begin = readTopicOffset(earliest, key, offsetDeadline);
+                Long end = readTopicOffset(latest, key, offsetDeadline);
+                if (begin == null || end == null || begin < 0 || end < begin) {
+                    complete = false;
+                    break;
+                }
+                count += end - begin;
+            }
+            if (complete) counts.put(description.name(), count);
+        }
+        return counts;
+    }
+
+    private static Long readTopicOffset(ListOffsetsResult result, TopicPartition partition, long deadline)
+        throws InterruptedException {
+        try {
+            return result.partitionResult(partition)
+                .get(Math.max(0, deadline - System.currentTimeMillis()), TimeUnit.MILLISECONDS).offset();
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException error) {
+            return null;
+        }
     }
 
     private static Object createTopic(JsonObject params) throws Exception {

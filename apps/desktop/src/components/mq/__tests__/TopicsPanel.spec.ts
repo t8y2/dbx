@@ -341,11 +341,17 @@ describe("TopicsPanel column resizing", () => {
     expect(JSON.parse(localStorage.getItem("dbx-mq-topic-column-widths:rabbitmq")!)).toEqual({ messages: 150 });
   });
 
-  it("offers resize handles for Kafka and restores its saved name width", async () => {
-    backend.mqListTopics.mockResolvedValue([{ name: "long-topic", shortName: "long-topic", persistent: true, partitioned: true }]);
+  it("shows Kafka estimates and restores its saved name width", async () => {
+    backend.mqListTopics.mockResolvedValue([
+      { name: "inventory", shortName: "inventory", persistent: true, partitioned: true, messageCount: 120 },
+      { name: "empty", shortName: "empty", persistent: true, partitioned: true, messageCount: 0 },
+      { name: "unknown", shortName: "unknown", persistent: true, partitioned: true },
+    ]);
     localStorage.setItem("dbx-mq-topic-column-widths:kafka", '{"name":600}');
     const panel = await mountKafkaPanel();
-    expect(panel.querySelectorAll("[data-column-resize-handle]")).toHaveLength(4);
+    const countsByTopic = Object.fromEntries([...panel.querySelectorAll(".topics-row")].map((row) => [rowNames(row)[0], row.querySelector('[data-testid="kafka-message-count"]')?.textContent?.trim()]));
+    expect(countsByTopic).toEqual({ inventory: "\u2248120", empty: "\u22480", unknown: "-" });
+    expect(panel.querySelectorAll("[data-column-resize-handle]")).toHaveLength(5);
     expect(panel.querySelector<HTMLElement>(".topics-table-header")!.style.gridTemplateColumns.startsWith("600px ")).toBe(true);
   });
 });

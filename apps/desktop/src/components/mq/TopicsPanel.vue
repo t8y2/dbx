@@ -721,6 +721,10 @@ onBeforeUnmount(() => {
                   <span v-if="row.topic.partitioned">{{ row.topic.partitions ? t("mqTopics.partitionCount", { count: row.topic.partitions }) : t("mqTopics.partitionsUnknown") }}</span>
                   <span v-else class="text-muted">-</span>
                 </div>
+                <div v-if="isKafkaCluster" class="topics-col" data-testid="kafka-message-count">
+                  <span v-if="row.topic.messageCount != null">&#8776;{{ row.topic.messageCount.toLocaleString() }}</span>
+                  <span v-else class="text-muted">-</span>
+                </div>
                 <div v-if="isRabbitMqCluster" class="topics-col" data-testid="rabbitmq-consumers">{{ row.topic.consumerCount ?? "-" }}</div>
                 <div v-if="isRabbitMqCluster" class="topics-col topics-rates" data-testid="rabbitmq-rates" :title="rabbitMqRatesTitle()">
                   <span>{{ formatMqRateCompact(row.topic.publishRate) }}</span>

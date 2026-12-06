@@ -174,6 +174,15 @@ fn rollback_session_credential_writes(app: &AppState, writes: &SessionCredential
 pub struct ConnectRequest {
     pub config: ConnectionConfig,
     pub client_attempt: Option<u64>,
+    pub web_attempt: Option<uuid::Uuid>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebConnectionClose {
+    attempt: uuid::Uuid,
+    #[serde(default)]
+    forget_session_credential: bool,
 }
 
 #[derive(Deserialize)]
@@ -181,6 +190,7 @@ pub struct ConnectRequest {
 pub struct DisconnectRequest {
     pub connection_id: String,
     pub client_attempt: Option<u64>,
+    pub web_close: Option<WebConnectionClose>,
 }
 
 #[derive(Deserialize)]
@@ -605,6 +615,14 @@ pub async fn connect_db(
     connect_db_with_info(State(state), headers, Json(body)).await.map(|Json(result)| Json(result.id))
 }
 
+pub async fn reserve_web_connection_attempt(
+    State(state): State<Arc<WebState>>,
+    Json(body): Json<SessionCredentialStatusRequest>,
+) -> Json<uuid::Uuid> {
+    let _mutation = state.app.lock_connection_mutation(&body.connection_id).await;
+    Json(state.app.reserve_web_connection_attempt(&body.connection_id).await)
+}
+
 pub async fn connect_db_with_info(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -645,15 +663,23 @@ pub async fn connect_db_with_info(
     )
     .await?;
     let owner = connection_credential_owner(&state, &headers);
+    let mutation = app.lock_connection_mutation(&connection_id).await;
+    if let Some(receipt) = body.web_attempt {
+        app.ensure_web_connection_attempt_reserved(&connection_id, receipt).await.map_err(AppError::conflict)?;
+    }
     permit
         .after_debug_cleanup_with_error(async {
-            let attempt = app.begin_connection_attempt_with_client_attempt(&connection_id, body.client_attempt).await;
             if config.db_type == DatabaseType::Redis {
                 let mut validation_config = config.clone();
                 app.apply_session_credential(&config, &mut validation_config, &connection_id);
                 dbx_core::db::redis_driver::validate_redis_credentials(&validation_config)
                     .map_err(AppError::bad_request)?;
             }
+            let attempt = if let Some(receipt) = body.web_attempt {
+                app.begin_web_connection_attempt(&connection_id, receipt).await.map_err(AppError::conflict)?
+            } else {
+                app.begin_connection_attempt_with_client_attempt(&connection_id, body.client_attempt).await
+            };
 
             // save_password=false 连接：
             // 1) 先把本次输入的密码按 owner（登录会话）记入内存会话凭据仓库，供池创建/
@@ -692,6 +718,9 @@ pub async fn connect_db_with_info(
                 configs.insert(connection_id.clone(), runtime_config);
                 writes
             };
+            // A newer attempt may start while this one dials. Pool publication and
+            // credential rollback already check their own generations.
+            drop(mutation);
 
             if config.db_type == dbx_core::models::connection::DatabaseType::Plugin {
                 let prepared = match app.connection_endpoint_attempt(&connection_id, &config).await {
@@ -918,7 +947,10 @@ pub async fn disconnect_db(
     )
     .await?;
 
-    let should_disconnect = if let Some(client_attempt) = body.client_attempt {
+    let _mutation = app.lock_connection_mutation(&body.connection_id).await;
+    let should_disconnect = if let Some(close) = &body.web_close {
+        app.supersede_web_connection_attempt(&body.connection_id, close.attempt).await
+    } else if let Some(client_attempt) = body.client_attempt {
         app.supersede_connection_attempt_if_client_attempt(&body.connection_id, client_attempt).await
     } else {
         app.supersede_connection_attempt(&body.connection_id).await;
@@ -927,8 +959,22 @@ pub async fn disconnect_db(
     if !should_disconnect {
         return Ok(Json(()));
     }
+    let owner = connection_credential_owner(&state, &headers);
+    let forget_credential = body.web_close.as_ref().is_some_and(|close| close.forget_session_credential);
     permit
         .after_debug_cleanup_with_error(async {
+            let primary = forget_credential
+                .then(|| app.session_credentials.current_write_token(&owner, &body.connection_id))
+                .flatten();
+            let sentinel = forget_credential
+                .then(|| {
+                    app.session_credentials.current_purpose_write_token(
+                        &owner,
+                        &body.connection_id,
+                        REDIS_SENTINEL_PASSWORD_KEY,
+                    )
+                })
+                .flatten();
             app.running_queries.cancel_connection(&body.connection_id);
             app.remove_connection_pools_checked(&body.connection_id).await.map_err(AppError::from)?;
             app.nacos_registry.drop_connection(&body.connection_id).await;
@@ -936,6 +982,12 @@ pub async fn disconnect_db(
             app.mq_registry.drop_connection(&body.connection_id).await;
             app.reset_connection_transport_checked(&body.connection_id).await.map_err(AppError::from)?;
             release_runtime_config_on_disconnect(app, &body.connection_id).await;
+            if let Some(primary) = primary {
+                app.session_credentials.remove_if_current(&primary);
+            }
+            if let Some(sentinel) = sentinel {
+                app.session_credentials.remove_purpose_if_current(&sentinel);
+            }
 
             Ok(Json(()))
         })
@@ -2053,16 +2105,18 @@ mod tests {
 
         let legacy = test_connection(
             State(state.clone()),
-            Json(ConnectRequest { config: config.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: config.clone(), client_attempt: None, web_attempt: None }),
         )
         .await
         .unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(legacy.0, "Connection successful");
 
-        let detailed =
-            test_connection_with_info(State(state.clone()), Json(ConnectRequest { config, client_attempt: None }))
-                .await
-                .unwrap_or_else(|error| panic!("{}", error.message));
+        let detailed = test_connection_with_info(
+            State(state.clone()),
+            Json(ConnectRequest { config, client_attempt: None, web_attempt: None }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(detailed.0.message, "Connection successful");
         assert_eq!(detailed.0.database_info, None);
         assert!(state.app.configs.read().await.keys().all(|key| !key.starts_with("__test_")));
@@ -2134,7 +2188,7 @@ for line in sys.stdin:
             "oracle_connection_type": "service_name"
         }))
         .unwrap();
-        let request = |config| Json(ConnectRequest { config, client_attempt: None });
+        let request = |config| Json(ConnectRequest { config, client_attempt: None, web_attempt: None });
         state.app.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
 
         let protected = state.connection_response(config.clone()).config;
@@ -2283,10 +2337,13 @@ for line in sys.stdin:
         let (state, dir) = test_web_state().await;
         let config = plugin_config("plugin-connect");
 
-        let error =
-            connect_db(State(state.clone()), HeaderMap::new(), Json(ConnectRequest { config, client_attempt: None }))
-                .await
-                .unwrap_err();
+        let error = connect_db(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(ConnectRequest { config, client_attempt: None, web_attempt: None }),
+        )
+        .await
+        .unwrap_err();
 
         assert_eq!(error.message, "Plugin connection is missing plugin_id");
         assert!(state.app.with_connection_pools(|pools| !pools.contains_key("plugin-connect")).await);
@@ -2352,7 +2409,7 @@ done
         config.plugin_connection_provider = Some("sample.connection".to_string());
         config.plugin_connection_type = Some("sample".to_string());
 
-        let request = || ConnectRequest { config: config.clone(), client_attempt: None };
+        let request = || ConnectRequest { config: config.clone(), client_attempt: None, web_attempt: None };
         let _ = connect_db(State(state.clone()), HeaderMap::new(), Json(request())).await.unwrap();
         let old_handle = match state.app.pool_handle(&config.id).await.unwrap() {
             PoolKind::PluginConnection(handle) => handle,
@@ -2366,7 +2423,7 @@ done
         let _ = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None }),
+            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None, web_close: None }),
         )
         .await
         .unwrap();
@@ -2460,7 +2517,7 @@ done
         config.plugin_connection_provider = Some("sample.connection".to_string());
         config.plugin_connection_type = Some("sample".to_string());
 
-        let request = || ConnectRequest { config: config.clone(), client_attempt: None };
+        let request = || ConnectRequest { config: config.clone(), client_attempt: None, web_attempt: None };
         let _ = connect_db(State(state.clone()), HeaderMap::new(), Json(request())).await.unwrap();
         let old_handle = match state.app.pool_handle(&config.id).await.unwrap() {
             PoolKind::PluginConnection(handle) => handle,
@@ -2571,9 +2628,12 @@ done
         let admin_url = spawn_pulsar_clusters_server().await;
         let config = mq_config("pulsar-probe", &admin_url);
 
-        let result = test_connection(State(state.clone()), Json(ConnectRequest { config, client_attempt: None }))
-            .await
-            .unwrap_or_else(|error| panic!("{}", error.message));
+        let result = test_connection(
+            State(state.clone()),
+            Json(ConnectRequest { config, client_attempt: None, web_attempt: None }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(result.0, "Connection successful");
 
         assert!(state.app.configs.read().await.keys().all(|key| !key.starts_with("__test_")));
@@ -2615,7 +2675,7 @@ done
         let connect_error = connect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: invalid.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: invalid.clone(), client_attempt: None, web_attempt: None }),
         )
         .await
         .unwrap_err();
@@ -2636,7 +2696,7 @@ done
         let proxy_error = connection_final_proxy_port(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: invalid, client_attempt: None }),
+            Json(ConnectRequest { config: invalid, client_attempt: None, web_attempt: None }),
         )
         .await
         .unwrap_err();
@@ -3017,7 +3077,7 @@ done
         let result = connect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: updated.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: updated.clone(), client_attempt: None, web_attempt: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -3058,7 +3118,7 @@ done
             connect_db(
                 State(connect_guard),
                 headers_a,
-                Json(ConnectRequest { config: config.clone(), client_attempt: None }),
+                Json(ConnectRequest { config: config.clone(), client_attempt: None, web_attempt: None }),
             )
             .await
         })
@@ -3159,7 +3219,7 @@ done
         let error = connect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: session, client_attempt: None }),
+            Json(ConnectRequest { config: session, client_attempt: None, web_attempt: None }),
         )
         .await
         .unwrap_err();
@@ -3428,7 +3488,7 @@ done
         let result = connection_final_proxy_port(
             State(state.clone()),
             cookie_headers("token-a"),
-            Json(ConnectRequest { config, client_attempt: None }),
+            Json(ConnectRequest { config, client_attempt: None, web_attempt: None }),
         )
         .await;
         assert!(result.is_ok(), "{result:?}");
@@ -3460,7 +3520,7 @@ done
         let result = connect_db(
             State(state.clone()),
             headers_a,
-            Json(ConnectRequest { config: config.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: config.clone(), client_attempt: None, web_attempt: None }),
         )
         .await;
         assert!(result.is_err());
@@ -3760,7 +3820,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None }),
+            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None, web_close: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -3791,7 +3851,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(1) }),
+            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(1), web_close: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -3802,7 +3862,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(2) }),
+            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: Some(2), web_close: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -3811,6 +3871,97 @@ done
         assert!(state.app.ensure_current_connection_attempt("conn", Some(current_attempt)).await.is_err());
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn web_redis_close_and_failed_connect_leave_the_replacement_pool_and_credentials() {
+        let (state, dir) = test_web_state().await;
+        let id = "redis";
+        let headers = cookie_headers("shared-login");
+        let owner = super::connection_credential_owner(&state, &headers);
+        let reserve = || {
+            super::reserve_web_connection_attempt(
+                State(state.clone()),
+                Json(super::SessionCredentialStatusRequest { connection_id: id.into() }),
+            )
+        };
+        let close = |attempt, forget_session_credential| {
+            disconnect_db(
+                State(state.clone()),
+                headers.clone(),
+                Json(DisconnectRequest {
+                    connection_id: id.into(),
+                    client_attempt: Some(1),
+                    web_close: Some(super::WebConnectionClose { attempt, forget_session_credential }),
+                }),
+            )
+        };
+        let write = |data: &str, sentinel: &str| {
+            super::record_session_credentials(
+                &state.app,
+                &owner,
+                id,
+                &super::NoSaveRuntimeSecrets {
+                    primary: Some(data.into()),
+                    redis_sentinel: Some(sentinel.into()),
+                    ..Default::default()
+                },
+                false,
+            )
+        };
+        let Json(old) = reserve().await;
+        state.app.begin_web_connection_attempt(id, old).await.unwrap();
+        let old_writes = write("old-data", "old-sentinel");
+        let Json(current) = reserve().await;
+        state.app.begin_web_connection_attempt(id, current).await.unwrap();
+        write("new-data", "new-sentinel");
+        let conn_path = dir.join("replacement.db");
+        std::fs::File::create(&conn_path).unwrap();
+        let replacement = dbx_core::db::sqlite::connect_path(&conn_path.to_string_lossy()).await.unwrap();
+        state
+            .app
+            .update_connection_pools(|pools| {
+                pools.insert(id.into(), PoolKind::Sqlite(replacement));
+            })
+            .await;
+
+        close(old, true).await.unwrap();
+        disconnect_db(
+            State(state.clone()),
+            headers.clone(),
+            Json(DisconnectRequest { connection_id: id.into(), client_attempt: Some(1), web_close: None }),
+        )
+        .await
+        .unwrap();
+        let stale_config = serde_json::from_value(serde_json::json!({
+            "id": id, "name": "Redis", "db_type": "redis", "host": "127.0.0.1", "port": 1,
+            "redis_auth_mode": "none"
+        }))
+        .unwrap();
+        let stale_connect = connect_db(
+            State(state.clone()),
+            headers.clone(),
+            Json(ConnectRequest { config: stale_config, client_attempt: Some(1), web_attempt: Some(old) }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(stale_connect.status, axum::http::StatusCode::CONFLICT);
+        super::rollback_session_credential_writes(&state.app, &old_writes);
+        let Json(cancelled_before_ingress) = reserve().await;
+        close(cancelled_before_ingress, false).await.unwrap();
+        assert!(state.app.begin_web_connection_attempt(id, cancelled_before_ingress).await.is_err());
+        assert!(state.app.pool_handle(id).await.is_some());
+        let credentials = &state.app.session_credentials;
+        assert_eq!(credentials.get(&owner, id).as_deref(), Some("new-data"));
+        assert_eq!(
+            credentials.get_for_purpose(&owner, id, super::REDIS_SENTINEL_PASSWORD_KEY).as_deref(),
+            Some("new-sentinel")
+        );
+
+        close(current, true).await.unwrap();
+        assert!(state.app.pool_handle(id).await.is_none());
+        assert!(credentials.get(&owner, id).is_none());
+        assert!(credentials.get_for_purpose(&owner, id, super::REDIS_SENTINEL_PASSWORD_KEY).is_none());
     }
 
     #[tokio::test]
@@ -3834,7 +3985,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None }),
+            Json(DisconnectRequest { connection_id: "conn".to_string(), client_attempt: None, web_close: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -3862,7 +4013,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None }),
+            Json(DisconnectRequest { connection_id: config.id.clone(), client_attempt: None, web_close: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -3889,7 +4040,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: draft_id.to_string(), client_attempt: None }),
+            Json(DisconnectRequest { connection_id: draft_id.to_string(), client_attempt: None, web_close: None }),
         )
         .await;
         assert!(result.is_ok());
@@ -3932,7 +4083,7 @@ done
         let result = disconnect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(DisconnectRequest { connection_id: one_time.id.clone(), client_attempt: None }),
+            Json(DisconnectRequest { connection_id: one_time.id.clone(), client_attempt: None, web_close: None }),
         )
         .await;
         assert!(result.is_ok());

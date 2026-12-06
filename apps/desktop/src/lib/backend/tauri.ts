@@ -1903,11 +1903,11 @@ export async function salesforceCurrentUser(connectionId: string): Promise<Sales
   return invokeBackend("salesforce_current_user", { connectionId });
 }
 
-export async function connectDb(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean): Promise<string> {
+export async function connectDb(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean, _webAttempt?: string): Promise<string> {
   return invokeBackend("connect_db", { config, clientAttempt, automatic });
 }
 
-export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean): Promise<ConnectionConnectResult> {
+export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean, _webAttempt?: string): Promise<ConnectionConnectResult> {
   try {
     return normalizeConnectionConnectResult(await invokeBackend("connect_db_with_info", { config, clientAttempt, automatic }), config);
   } catch (error) {
@@ -1950,7 +1950,12 @@ export async function connectionFinalProxyPort(config: ConnectionConfig): Promis
   return invokeBackend("connection_final_proxy_port", { config });
 }
 
-export async function disconnectDb(connectionId: string, clientAttempt?: number, userClose?: { forgetSessionCredential: boolean; requestAttempt: number }): Promise<void> {
+export interface WebConnectionClose {
+  attempt: string;
+  forgetSessionCredential: boolean;
+}
+
+export async function disconnectDb(connectionId: string, clientAttempt?: number, userClose?: { forgetSessionCredential: boolean; requestAttempt: number }, _webClose?: WebConnectionClose): Promise<void> {
   return invokeBackend("disconnect_db", { connectionId, clientAttempt, ...(userClose ? { userClose } : {}) });
 }
 

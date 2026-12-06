@@ -44,6 +44,7 @@ function installApiMocks(extra: Record<string, unknown> = {}) {
   vi.doMock("@/lib/backend/api", () => ({
     checkConnectionHealth: vi.fn().mockResolvedValue(undefined),
     connectDb: vi.fn().mockResolvedValue("pg-1"),
+    reserveWebConnectionAttempt: vi.fn().mockResolvedValue(undefined),
     disconnectDb: vi.fn().mockResolvedValue(undefined),
     deleteSchemaCachePrefix: vi.fn().mockResolvedValue(undefined),
     loadSchemaCache: vi.fn().mockResolvedValue(null),
@@ -84,7 +85,8 @@ describe("connectionStore save_password opt-out", () => {
   it.each([false, true])("applies the one Redis save choice (%s) to both credential groups after success", async (remember) => {
     const connectDb = vi.fn().mockRejectedValueOnce(new Error("Redis data node password is required")).mockRejectedValueOnce(new Error("Redis Sentinel password is required")).mockResolvedValue("redis");
     const saveConnections = vi.fn().mockResolvedValue(undefined);
-    installApiMocks({ connectDb, saveConnections });
+    const reserveWebConnectionAttempt = vi.fn().mockResolvedValue("redis-attempt");
+    installApiMocks({ connectDb, saveConnections, reserveWebConnectionAttempt });
     installPasswordPromptMock();
     requestPassword.mockResolvedValueOnce({ password: "test-data-password", rememberPassword: remember }).mockResolvedValueOnce({ password: "", rememberPassword: !remember });
     const { useConnectionStore } = await import("@/stores/connectionStore");
@@ -104,6 +106,8 @@ describe("connectionStore save_password opt-out", () => {
     expect(requestPassword).toHaveBeenCalledTimes(2);
     expect(requestPassword).toHaveBeenNthCalledWith(1, expect.objectContaining({ remember: "redis-credentials" }));
     expect(requestPassword).toHaveBeenNthCalledWith(2, expect.objectContaining({ remember: "hidden" }));
+    expect(reserveWebConnectionAttempt).toHaveBeenCalledExactlyOnceWith("redis");
+    expect(connectDb.mock.calls.map(([, , , attempt]) => attempt)).toEqual(["redis-attempt", "redis-attempt", "redis-attempt"]);
     expect(connectDb.mock.calls.map(([request]) => [request.redis_password_provided, request.redis_sentinel_password_provided])).toEqual([
       [undefined, undefined],
       [true, undefined],
@@ -164,6 +168,101 @@ describe("connectionStore save_password opt-out", () => {
     await store.renameConnection(config.id, "Renamed Redis");
     expect(saveConnections).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ name: "Renamed Redis", save_password: true, password: "saved-data" })]);
     expect(saveConnections.mock.lastCall?.[0][0].redis_sentinel_password).toBeUndefined();
+  });
+
+  it("keeps both newer Redis credentials when a tab's first close arrives after another tab's first connect", async () => {
+    const releaseOldClose = deferred<void>();
+    const oldCloseStarted = deferred<void>();
+    const pauseOldClose = async () => {
+      oldCloseStarted.resolve();
+      await releaseOldClose.promise;
+    };
+    let currentPool: number | string | undefined;
+    let credentials: { data: string; sentinel: string | undefined } | undefined;
+    const reserveWebConnectionAttempt = vi.fn().mockResolvedValueOnce("tab-a").mockResolvedValueOnce("tab-b");
+    const connectDb = vi.fn(async (config: ConnectionConfig, clientAttempt: number, _automatic?: boolean, webAttempt?: string) => {
+      currentPool = webAttempt ?? clientAttempt;
+      credentials = { data: config.password, sentinel: config.redis_sentinel_password };
+      return config.id;
+    });
+    const forgetSessionCredential = vi.fn(async () => {
+      await pauseOldClose();
+      credentials = undefined;
+    });
+    const disconnectDb = vi.fn(async (_id: string, clientAttempt: number, _desktopClose?: unknown, webClose?: { attempt: string; forgetSessionCredential: boolean }) => {
+      if (webClose?.attempt === "tab-a") await pauseOldClose();
+      if (currentPool !== (webClose?.attempt ?? clientAttempt)) return;
+      currentPool = undefined;
+      if (webClose?.forgetSessionCredential) credentials = undefined;
+    });
+    installApiMocks({ reserveWebConnectionAttempt, connectDb, disconnectDb, forgetSessionCredential, sessionCredentialStatus: vi.fn(async () => credentials !== undefined) });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const firstTab = useConnectionStore(createPinia());
+    const secondTab = useConnectionStore(createPinia());
+    const config = postgresConnection({
+      id: "redis",
+      db_type: "redis",
+      redis_connection_mode: "sentinel",
+      redis_auth_mode: "password",
+      redis_sentinel_auth_mode: "password",
+      save_password: false,
+    });
+    firstTab.connections = [config];
+    secondTab.connections = [{ ...config }];
+    await firstTab.connect({ ...config, password: "old-data", redis_sentinel_password: "old-sentinel" });
+    const oldClose = firstTab.disconnect(config.id, { skipTabHandling: true });
+    await oldCloseStarted.promise;
+    await secondTab.connect({ ...config, password: "new-data", redis_sentinel_password: "new-sentinel" });
+    releaseOldClose.resolve();
+    await oldClose;
+
+    expect(connectDb.mock.calls.map(([, clientAttempt]) => clientAttempt)).toEqual([1, 1]);
+    expect(credentials).toEqual({ data: "new-data", sentinel: "new-sentinel" });
+    expect(currentPool).toBe("tab-b");
+    expect(forgetSessionCredential).not.toHaveBeenCalled();
+    await secondTab.disconnect(config.id, { skipTabHandling: true });
+    expect(credentials).toBeUndefined();
+    expect(currentPool).toBeUndefined();
+  });
+
+  it("uses the cancelled Web Redis attempt for delayed cleanup after a different tab reconnects", async () => {
+    const oldConnect = deferred<string>();
+    const releaseCancel = deferred<void>();
+    const cancelStarted = deferred<void>();
+    const reserveWebConnectionAttempt = vi.fn().mockResolvedValueOnce("tab-a").mockResolvedValueOnce("tab-b");
+    let currentPool: string | undefined;
+    const connectDb = vi.fn((_config: ConnectionConfig, _clientAttempt: number, _automatic?: boolean, webAttempt?: string) => {
+      currentPool = webAttempt;
+      return webAttempt === "tab-a" ? oldConnect.promise : Promise.resolve("redis");
+    });
+    const disconnectDb = vi.fn(async (_id: string, _clientAttempt: number, _desktopClose?: unknown, webClose?: { attempt: string; forgetSessionCredential: boolean }) => {
+      cancelStarted.resolve();
+      await releaseCancel.promise;
+      if (currentPool === webClose?.attempt) currentPool = undefined;
+    });
+    installApiMocks({ connectDb, disconnectDb, reserveWebConnectionAttempt });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const firstTab = useConnectionStore(createPinia());
+    const secondTab = useConnectionStore(createPinia());
+    const config = postgresConnection({ id: "redis", db_type: "redis", save_password: false, redis_auth_mode: "none" });
+    firstTab.connections = [config];
+    secondTab.connections = [{ ...config }];
+    const firstConnect = firstTab.connect(config);
+    const cancelledConnect = expect(firstConnect).rejects.toThrow(/cancel/i);
+    await vi.waitFor(() => expect(connectDb).toHaveBeenCalledTimes(1));
+    const cancel = firstTab.cancelConnecting(config.id);
+    await cancelStarted.promise;
+    await secondTab.connect(config);
+    releaseCancel.resolve();
+    oldConnect.resolve(config.id);
+    await cancelledConnect;
+    await expect(cancel).resolves.toBe(true);
+
+    expect(disconnectDb.mock.calls.map(([, , , close]) => close)).toEqual([
+      { attempt: "tab-a", forgetSessionCredential: false },
+      { attempt: "tab-a", forgetSessionCredential: false },
+    ]);
+    expect(currentPool).toBe("tab-b");
   });
 
   it.each([false, true])("distinguishes stale Oracle metadata from an intentional routing edit (desktop=%s)", async (desktop) => {
@@ -331,7 +430,7 @@ describe("connectionStore save_password opt-out", () => {
     expect(store.getConfig(config.id)?.password).toBe("");
   });
 
-  it.each(["postgres", "mysql", "redis"] as const)("ordinary close retires the %s transient password before disconnect", async (db_type) => {
+  it.each(["postgres", "mysql"] as const)("ordinary close retires the %s transient password before disconnect", async (db_type) => {
     const calls: string[] = [];
     installApiMocks({
       sessionCredentialStatus: vi.fn().mockResolvedValue(true),
@@ -347,6 +446,20 @@ describe("connectionStore save_password opt-out", () => {
     store.connections = [postgresConnection({ db_type, save_password: false })];
     await store.disconnect("pg-1");
     expect(calls).toEqual(["forget", "disconnect"]);
+  });
+
+  it("does not close or forget a Web Redis connection without a receipt", async () => {
+    installApiMocks({ sessionCredentialStatus: vi.fn().mockResolvedValue(true) });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    store.connections = [postgresConnection({ id: "redis", db_type: "redis", save_password: false })];
+    store.connectedIds.add("redis");
+    await store.disconnect("redis", { skipTabHandling: true });
+    await store.disconnectAndForgetConnectionPassword("redis");
+    const api = await import("@/lib/backend/api");
+    expect(store.connectedIds.has("redis")).toBe(false);
+    expect(api.disconnectDb).not.toHaveBeenCalled();
+    expect(api.forgetSessionCredential).not.toHaveBeenCalled();
   });
 
   it.each([true, undefined])("preserves ordinary-close behavior for save_password=%s", async (save_password) => {

@@ -2590,7 +2590,7 @@ pub async fn connect_db_with_info(
     )?;
     permit
         .after_debug_cleanup(async {
-            let mutation = app.lock_desktop_connection_mutation(&config.id).await;
+            let mutation = app.lock_connection_mutation(&config.id).await;
             let attempt =
                 app.begin_desktop_connection_attempt(&config.id, client_attempt, automatic.unwrap_or(false)).await?;
             let token = password.as_deref().and_then(|password| app.session_credentials.set("", &config.id, password));
@@ -2785,7 +2785,7 @@ async fn connect_db_inner(
                                             &prepared.stamp,
                                         )
                                         .await?;
-                                    let _mutation = state.lock_desktop_connection_mutation(&id).await;
+                                    let _mutation = state.lock_connection_mutation(&id).await;
                                     state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
                                     record_session_credential(state.inner(), &config, &id);
                                     let mut stored = config;
@@ -3137,7 +3137,7 @@ async fn connect_db_inner(
                 &prepared.stamp,
             )
             .await?;
-        let _mutation = state.lock_desktop_connection_mutation(&id).await;
+        let _mutation = state.lock_connection_mutation(&id).await;
         state.ensure_current_connection_attempt(&id, Some(attempt)).await?;
         if let Err(error) = store_desktop_connection_config(state.inner(), connected_config, has_saved_redis_base).await
         {
@@ -3255,7 +3255,7 @@ pub async fn disconnect_db(
         Some(&access),
         dbx_core::query::pl_debug::PlDebugMutationScope::Connections(vec![connection_id.clone()]),
     )?;
-    let _mutation = state.lock_desktop_connection_mutation(&connection_id).await;
+    let _mutation = state.lock_connection_mutation(&connection_id).await;
     let should_disconnect = if let Some(close) = &user_close {
         state
             .supersede_connection_attempt_for_desktop_close(&connection_id, client_attempt, close.request_attempt)

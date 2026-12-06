@@ -851,14 +851,14 @@ mod tests {
         let browser = redact(&original);
         let _ = connection::test_connection(
             State(state.clone()),
-            Json(ConnectRequest { config: browser.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: browser.clone(), client_attempt: None, web_attempt: None }),
         )
         .await
         .unwrap();
         let _ = connection::connect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: browser.clone(), client_attempt: None }),
+            Json(ConnectRequest { config: browser.clone(), client_attempt: None, web_attempt: None }),
         )
         .await
         .unwrap();
@@ -869,7 +869,7 @@ mod tests {
         let _ = connection::connect_db(
             State(state.clone()),
             HeaderMap::new(),
-            Json(ConnectRequest { config: draft, client_attempt: None }),
+            Json(ConnectRequest { config: draft, client_attempt: None, web_attempt: None }),
         )
         .await
         .unwrap();

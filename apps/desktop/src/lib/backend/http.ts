@@ -602,17 +602,30 @@ export async function salesforceCurrentUser(connectionId: string): Promise<Sales
   return get(`/api/salesforce/current-user?${qs({ connection_id: connectionId })}`);
 }
 
-export async function connectDb(config: ConnectionConfig, clientAttempt?: number): Promise<string> {
-  return post("/api/connection/connect", { config, clientAttempt });
+export async function reserveWebConnectionAttempt(connectionId: string): Promise<string | undefined> {
+  const response = await fetch(apiUrl("/api/connection/reserve-web-attempt"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ connectionId }),
+  });
+  if (response.status === 404) return undefined;
+  if (!response.ok) throw await backendResponseError(response);
+  const attempt: unknown = await response.json();
+  if (typeof attempt !== "string" || !attempt) throw new Error("Invalid Web connection attempt");
+  return attempt;
 }
 
-export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number): Promise<ConnectionConnectResult> {
+export async function connectDb(config: ConnectionConfig, clientAttempt?: number, _automatic?: boolean, webAttempt?: string): Promise<string> {
+  return post("/api/connection/connect", { config, clientAttempt, webAttempt });
+}
+
+export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number, _automatic?: boolean, webAttempt?: string): Promise<ConnectionConnectResult> {
   const response = await fetch(apiUrl("/api/connection/connect-info"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ config, clientAttempt }),
+    body: JSON.stringify({ config, clientAttempt, webAttempt }),
   });
-  if (response.status === 404) return { id: await connectDb(config, clientAttempt) };
+  if (response.status === 404) return { id: await connectDb(config, clientAttempt, undefined, webAttempt) };
   if (!response.ok) throw await backendResponseError(response);
   return normalizeConnectionConnectResult(await response.json(), config);
 }
@@ -647,8 +660,8 @@ export async function connectionFinalProxyPort(config: ConnectionConfig): Promis
   return post("/api/connection/final-proxy-port", { config });
 }
 
-export async function disconnectDb(connectionId: string, clientAttempt?: number): Promise<void> {
-  return post("/api/connection/disconnect", { connectionId, clientAttempt });
+export async function disconnectDb(connectionId: string, clientAttempt?: number, _desktopClose?: unknown, webClose?: import("./tauri").WebConnectionClose): Promise<void> {
+  return post("/api/connection/disconnect", { connectionId, clientAttempt, webClose });
 }
 
 export async function sessionCredentialStatus(connectionId: string): Promise<boolean> {

@@ -373,6 +373,27 @@ test.each([false, true])("Oracle connection success only updates its current sav
   }
 });
 
+test("Web connect-info fallback preserves the reserved Redis attempt", async () => {
+  const originalFetch = globalThis.fetch;
+  const { connectDbWithInfo } = await import("../../apps/desktop/src/lib/backend/http.ts");
+  const config: ConnectionConfig = { ...conn("redis"), db_type: "redis" };
+  const requests: Array<{ url: string; body: unknown }> = [];
+  globalThis.fetch = (async (input, init) => {
+    const url = String(input);
+    requests.push({ url, body: JSON.parse(String(init?.body)) });
+    return url === "/api/connection/connect-info" ? new Response(null, { status: 404 }) : jsonResponse(config.id);
+  }) as typeof fetch;
+  try {
+    assert.deepEqual(await connectDbWithInfo(config, 1, undefined, "reserved-attempt"), { id: config.id });
+    assert.deepEqual(requests, [
+      { url: "/api/connection/connect-info", body: { config, clientAttempt: 1, webAttempt: "reserved-attempt" } },
+      { url: "/api/connection/connect", body: { config, clientAttempt: 1, webAttempt: "reserved-attempt" } },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("hanging database metadata load times out and clears loading state", async () => {
   vi.useFakeTimers();
   const restoreStorage = installMemoryStorage();

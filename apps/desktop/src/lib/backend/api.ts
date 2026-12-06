@@ -79,6 +79,9 @@ export const salesforceOauthPasswordLogin = forward("salesforceOauthPasswordLogi
 export const salesforceCurrentUser = forward("salesforceCurrentUser");
 export const connectDb = forward("connectDb");
 export const connectDbWithInfo = forward("connectDbWithInfo");
+export async function reserveWebConnectionAttempt(connectionId: string): Promise<string | undefined> {
+  return (await import("@/lib/backend/http")).reserveWebConnectionAttempt(connectionId);
+}
 export const connectionDatabaseInfo = forward("connectionDatabaseInfo");
 export const saveConnectionDatabaseInfo = forward("saveConnectionDatabaseInfo");
 export const unlockConnectionWrites = forward("unlockConnectionWrites");

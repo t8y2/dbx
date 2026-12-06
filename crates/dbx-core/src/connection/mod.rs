@@ -549,7 +549,7 @@ impl ConnectionLifecycleSnapshot {
 struct ConnectionLifecycle {
     generation: u64,
     cancellation: CancellationToken,
-    desktop_mutation: Arc<Mutex<()>>,
+    mutation: Arc<Mutex<()>>,
 }
 
 struct SharedResourceBudget {
@@ -1003,6 +1003,8 @@ struct ConnectionAttemptState {
     client_attempt: Option<u64>,
     desktop_attempt_watermark: Option<u64>,
     desktop_user_closed: bool,
+    web_reservation: Option<uuid::Uuid>,
+    web_attempt: Option<uuid::Uuid>,
 }
 
 pub(crate) fn metadata_concurrency_limit(db_type: DatabaseType, max_connections: usize) -> usize {
@@ -1953,14 +1955,14 @@ impl AppState {
         )
     }
 
-    pub async fn lock_desktop_connection_mutation(&self, connection_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub async fn lock_connection_mutation(&self, connection_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = self
             .connection_lifecycles
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .entry(connection_id.to_string())
             .or_default()
-            .desktop_mutation
+            .mutation
             .clone();
         lock.lock_owned().await
     }
@@ -3135,8 +3137,61 @@ impl AppState {
         let mut attempts = self.connection_attempts.write().await;
         let current = attempts.entry(connection_id.to_string()).or_default();
         current.client_attempt = client_attempt;
+        current.web_reservation = None;
+        current.web_attempt = None;
         current.server_attempt = current.server_attempt.wrapping_add(1);
         current.server_attempt
+    }
+
+    pub async fn reserve_web_connection_attempt(&self, connection_id: &str) -> uuid::Uuid {
+        let mut attempts = self.connection_attempts.write().await;
+        let receipt = uuid::Uuid::new_v4();
+        // A reservation makes older requests stale without changing the live pool.
+        attempts.entry(connection_id.to_owned()).or_default().web_reservation = Some(receipt);
+        receipt
+    }
+
+    pub async fn ensure_web_connection_attempt_reserved(
+        &self,
+        connection_id: &str,
+        receipt: uuid::Uuid,
+    ) -> Result<(), String> {
+        let attempts = self.connection_attempts.read().await;
+        if attempts.get(connection_id).is_some_and(|state| state.web_reservation == Some(receipt)) {
+            Ok(())
+        } else {
+            Err("Connection attempt was superseded by a newer attempt".into())
+        }
+    }
+
+    pub async fn begin_web_connection_attempt(&self, connection_id: &str, receipt: uuid::Uuid) -> Result<u64, String> {
+        let mut attempts = self.connection_attempts.write().await;
+        let Some(current) = attempts.get_mut(connection_id).filter(|state| state.web_reservation == Some(receipt))
+        else {
+            return Err("Connection attempt was superseded by a newer attempt".into());
+        };
+        current.web_attempt = Some(receipt);
+        current.client_attempt = None;
+        current.server_attempt = current.server_attempt.wrapping_add(1);
+        Ok(current.server_attempt)
+    }
+
+    pub async fn supersede_web_connection_attempt(&self, connection_id: &str, receipt: uuid::Uuid) -> bool {
+        let mut attempts = self.connection_attempts.write().await;
+        let Some(current) = attempts.get_mut(connection_id) else {
+            return false;
+        };
+        if current.web_reservation == Some(receipt) {
+            current.web_reservation = None;
+        }
+        // A cancel can invalidate a ticket before the connect request arrives.
+        // Only an attempt that reached the server can own a pool to close.
+        if current.web_attempt != Some(receipt) {
+            return false;
+        }
+        current.web_attempt = None;
+        current.server_attempt = current.server_attempt.wrapping_add(1);
+        true
     }
 
     pub async fn begin_desktop_connection_attempt(

@@ -4,6 +4,9 @@ import { Copy, KeyRound, Hash, Highlighter, Filter } from "@lucide/vue";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { columnIndexColorClass, type ColumnIndexKind } from "@/lib/dataGrid/dataGridColumnIndexIcon";
 
+// Give invisible metadata a line box at the selected font size.
+const emptyMetadataLine = "\u00a0";
+
 const props = defineProps<{
   name: string;
   actualColumnIndex: number;
@@ -141,8 +144,10 @@ const emit = defineEmits<{
       <span data-column-header-actions class="contents"><slot name="actions" /></span>
     </span>
 
-    <span v-if="showTypeLine" data-grid-header-type-line class="data-grid-header-metadata block truncate font-normal" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType }}</span>
-    <span v-if="showCommentLine" data-grid-header-comment-line class="data-grid-header-metadata block truncate font-normal text-muted-foreground" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{ columnComment }}</span>
+    <span v-if="showTypeLine" data-grid-header-type-line class="data-grid-header-metadata block truncate font-normal" :class="[typeClass, { invisible: !columnType }]" :title="columnType || undefined" :aria-hidden="columnType ? undefined : true">{{ columnType || emptyMetadataLine }}</span>
+    <span v-if="showCommentLine" data-grid-header-comment-line class="data-grid-header-metadata block truncate font-normal text-muted-foreground" :class="{ invisible: !columnComment }" :title="columnComment || undefined" :aria-hidden="columnComment ? undefined : true">{{
+      columnComment || emptyMetadataLine
+    }}</span>
     <div data-column-resize-handle class="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:bg-primary/30" @mousedown.stop="emit('resizeStart', $event)" @click.stop.prevent @dblclick.stop="emit('autoFit')" />
   </div>
 </template>

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { oracleSharedObjects } from "@/lib/sidebar/oracleScopedNavigation";
 import { sidebarUserAdminVisibility } from "@/lib/sidebar/sidebarUserAdminVisibility";
 import type { ConnectionConfig, TreeNode } from "@/types/database";
 
@@ -32,6 +33,24 @@ describe("sidebar utility visibility", () => {
     const nodes: TreeNode[] = ["c1", "c2"].map((connectionId) => ({ id: connectionId, connectionId, type: "database-job-admin", label: "jobs" }));
     const result = sidebarUserAdminVisibility(nodes, (id) => ({ id, show_native_jobs: id === "c1" ? false : undefined }) as ConnectionConfig);
     expect(result.nodes.map((node) => node.id)).toEqual(["c2"]);
+  });
+
+  it.each(["oracle", "oceanbase-oracle"] as const)("hides only database links and shared directories emptied by the opt-out for %s", (engine) => {
+    const base = { id: "c1", connectionId: "c1", database: "service" };
+    const shared = oracleSharedObjects(base, engine);
+    const linkDirectory = shared.children![0];
+    const synonyms: TreeNode = { ...base, id: "synonyms", type: "group-synonyms", label: "synonyms" };
+    const config = { id: "c1", show_database_links: false } as ConnectionConfig;
+
+    const linksOnly = sidebarUserAdminVisibility([shared], () => config, [config]);
+    expect(linksOnly.nodes).toEqual([]);
+    expect(linksOnly.hiddenNodeIds).toEqual(new Set([shared.id, linkDirectory.id]));
+
+    const withSynonyms = { ...shared, children: [linkDirectory, synonyms] };
+    const mixed = sidebarUserAdminVisibility([withSynonyms], () => config, [config]);
+    expect(mixed.nodes[0]?.children).toEqual([synonyms]);
+    expect(mixed.hiddenNodeIds).toEqual(new Set([linkDirectory.id]));
+    expect(withSynonyms.children).toEqual([linkDirectory, synonyms]);
   });
 
   it("returns the tree untouched when no connection opts out, and still filters when one does", () => {

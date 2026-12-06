@@ -54,13 +54,23 @@ export function sortSidebarTreeChildrenByNameKeepingTableVGroups(parent: Pick<Tr
 }
 
 function isBottomConnectionUtilityNode(child: TreeNode): boolean {
-  return child.type === "oracle-db-links" || child.type === "database-job-admin" || child.type === "user-admin" || child.type === "xugu-user-admin" || child.type === "dameng-users" || child.type === "dameng-roles" || child.type === "dameng-job-admin" || child.type === "group-tablespaces";
+  return (
+    child.type === "oracle-db-links" ||
+    child.type === "oracle-shared-objects" ||
+    child.type === "database-job-admin" ||
+    child.type === "user-admin" ||
+    child.type === "xugu-user-admin" ||
+    child.type === "dameng-users" ||
+    child.type === "dameng-roles" ||
+    child.type === "dameng-job-admin" ||
+    child.type === "group-tablespaces"
+  );
 }
 
 function connectionChildSections(children: readonly TreeNode[]) {
   const savedSqlNodes = children.filter((child) => child.type === "saved-sql-root");
   const bottomUtilityNodes = children.filter(isBottomConnectionUtilityNode);
-  const utilityOrder = ["oracle-db-links", "database-job-admin", "user-admin", "xugu-user-admin"];
+  const utilityOrder = ["oracle-db-links", "oracle-shared-objects", "database-job-admin", "user-admin", "xugu-user-admin"];
   const utilityRank = (child: TreeNode) => (utilityOrder.includes(child.type) ? utilityOrder.indexOf(child.type) : utilityOrder.length);
   bottomUtilityNodes.sort((left, right) => utilityRank(left) - utilityRank(right));
   const regularChildren = children.filter((child) => child.type !== "saved-sql-root" && !isBottomConnectionUtilityNode(child));
@@ -75,7 +85,10 @@ export function orderSidebarConnectionUtilitiesForDisplay(nodes: TreeNode[]): Tr
     else if (node.type === "connection") {
       const { savedSqlNodes, regularChildren, bottomUtilityNodes } = connectionChildSections(children);
       // A pinned link must stay reachable even when the first schema is expanded.
-      const pinnedLinks = bottomUtilityNodes.filter((child) => child.type === "oracle-db-links" && child.pinned);
+      const pinnedLinks = bottomUtilityNodes.filter((child) => {
+        if (child.type === "oracle-db-links") return child.pinned;
+        return child.type === "oracle-shared-objects" && child.children?.some((entry) => entry.type === "oracle-db-links" && entry.pinned);
+      });
       const next = [...pinnedLinks, ...savedSqlNodes, ...regularChildren, ...bottomUtilityNodes.filter((child) => !pinnedLinks.includes(child))];
       if (!next.every((child, index) => child === children[index])) children = next;
     }

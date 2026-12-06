@@ -39,6 +39,8 @@ export function normalizeSidebarTableDoubleClickAction(value: unknown, legacyVal
 const dataNodeTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
 const documentBrowserNodeTypes = new Set<TreeNodeType>(["mongo-collection", "mongo-bucket", "dynamodb-table"]);
 const toggleLeafNodeTypes = new Set<TreeNodeType>([
+  "oracle-db-link",
+  "native-job",
   "redis-db",
   "mq-tenant",
   "mqtt-topic",

@@ -5672,6 +5672,9 @@ export default withEnglishFallback({
     searchWildcardHint: "La recherche prend en charge le joker % : app_% n'affiche que les schémas commençant par app_",
   },
   databaseLinks: {
+    foreignPrivateReadOnly: "Le lien privé d’un autre utilisateur est accessible en lecture seule.",
+    privateSchemaUnavailable: "Un lien de base de données privé ne peut pas être créé dans le schéma d’un autre utilisateur. Utilisez le schéma de l’utilisateur connecté.",
+    permissionUnknown: "Le droit de suppression n’a pas été confirmé. La base de données le vérifiera à l’exécution. Actualisez la liste pour vérifier à nouveau.",
     remoteTenant: "Tenant distant",
     remoteProtocol: "Protocole de la base de données distante",
     remoteCluster: "Cluster distant (facultatif)",
@@ -5697,6 +5700,7 @@ export default withEnglishFallback({
     manage: "Gérer les liens de base de données",
   },
   tree: {
+    navigationStatus: { denied: "Accès refusé", error: "Échec du chargement", unknown: "État inconnu", unsupported: "Non pris en charge", truncated: "Résultats partiels" },
     savedSql: "Bibliothèque SQL",
     queries: "Requêtes",
     userAdmin: "Utilisateurs et privilèges",
@@ -5753,6 +5757,16 @@ export default withEnglishFallback({
     sequences: "Séquences",
     schedulerJobs: "Tâches planifiées",
     databaseLinks: "Liens de base de données",
+    publicObjects: "Objets publics",
+    tenantObjects: "Objets du tenant",
+    jobs: "Tâches",
+    jobCategories: {
+      regular: "Tâches planifiées",
+      lightweight: "Tâches légères",
+      inMemory: "Tâches en mémoire",
+      legacy: "Tâches héritées",
+    },
+    openList: "Ouvrir la liste",
     synonyms: "Synonymes",
     packages: "Packages",
     types: "Types",
@@ -14370,6 +14384,11 @@ export default withEnglishFallback({
     resetWorking: "Vérification, sauvegarde et traitement des identifiants en cours. Veuillez laisser DBX ouvert.",
   },
   nativeJobs: {
+    contextChanged: "Le contexte de la tâche a changé ou a expiré. Actualisez la liste, puis réessayez.",
+    scopeMismatch: "La tâche n’appartient pas au schéma ou à la catégorie de cette page. Rouvrez-la depuis sa catégorie.",
+    scopeInvalid: "Le schéma ou la catégorie de cette page est invalide. Rouvrez la tâche depuis l’arborescence.",
+    legacySchemaCreationUnavailable: "Cette méthode ne permet pas de créer une tâche héritée dans le schéma d’un autre utilisateur. Utilisez le schéma de l’utilisateur connecté.",
+    scopeResolutionUnavailable: "Impossible de vérifier le schéma de la tâche. Vérifiez la connexion et les droits d’accès au catalogue, puis réessayez.",
     readOnlyNotice: "Dans cette version, les tâches GaussDB sont en lecture seule : vous pouvez les consulter, mais la création, la modification et la suppression ne sont pas encore disponibles.",
     actions: {
       "0": "Terminer sans signaler",

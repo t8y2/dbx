@@ -197,7 +197,7 @@ const sidebarPostgresSequenceTarget = ref<TreeNode | null>(null);
 const sidebarPostgresSequenceOpen = ref(false);
 const sidebarProcedureTarget = ref<TreeNode | null>(null);
 const sidebarProcedureOpen = ref(false);
-const sidebarOracleDatabaseLinksTarget = shallowRef<{ connectionId: string; database: string; name?: string; owner?: string } | null>(null);
+const sidebarOracleDatabaseLinksTarget = shallowRef<{ connectionId: string; database: string; scope?: TreeNode["databaseLinkScope"]; createScopes?: NonNullable<TreeNode["databaseLinkScope"]>[]; intent: "list" | "create"; name?: string; owner?: string } | null>(null);
 const sidebarVisibleDatabasesTarget = ref<TreeNode | null>(null);
 const sidebarVisibleDatabasesOpen = ref(false);
 const sidebarVisibleSchemasTarget = ref<TreeNode | null>(null);
@@ -2184,7 +2184,7 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
 
   // Ensure databases are loaded under the connection
   const connNode = findSidebarConnectionNode(store.treeNodes, connId);
-  if (connNode && (force || !connNode.children || connNode.children.length === 0)) {
+  if (connNode && (force || !connNode.children || connNode.children.length === 0 || (target.type === "native-job" && !store.canUseLoadedTreeNodeToggle(connNode)))) {
     try {
       if (config.db_type === "redis") {
         await store.loadRedisDatabases(connId, { showAll: true });
@@ -2214,6 +2214,23 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
   }
 
   if (config.db_type === "mq" || config.db_type === "nacos" || config.db_type === "consul") return;
+  if (target.type === "native-job") {
+    const rootSchemas = connectionUsesConnectionRootSchemaMode(config);
+    if (!rootSchemas) {
+      const database = findDatabaseNode(store.treeNodes, connId, target.database);
+      if (!database) return;
+      if (force || !store.canUseLoadedTreeNodeToggle(database)) await store.loadSchemas(connId, target.database, loadOptions);
+    }
+    const schema = findSchemaNode(store.treeNodes, connId, rootSchemas ? target.schema : target.database, target.schema);
+    if (!schema) return;
+    if (force || !store.canUseLoadedTreeNodeToggle(schema)) await store.loadTables(connId, schema.database || target.database, target.schema, loadOptions);
+    const path = findNodePathForTarget({ ...target, selection: undefined }, store.treeNodes);
+    const group = path?.[path.length - 1];
+    if (!group) return;
+    if (target.selection) await store.ensureNativeJobTreeSelection(group, target.selection);
+    else await store.loadTreeNodeChildren(group, loadOptions);
+    return;
+  }
   if (!("database" in target) || !target.database) return;
 
   if (target.type === "redis-db") {
@@ -2614,10 +2631,24 @@ function openSidebarSettings(initialTab: string) {
   emit("open-settings", initialTab);
 }
 
-function openSidebarOracleDatabaseLinks(node: TreeNode) {
+function openSidebarOracleDatabaseLinks(node: TreeNode, intent: "list" | "create" = "list", createScopes?: NonNullable<TreeNode["databaseLinkScope"]>[]) {
   if (!node.connectionId) return;
   beginSidebarAction();
-  sidebarOracleDatabaseLinksTarget.value = { connectionId: node.connectionId, database: node.database || "", name: node.type === "oracle-db-link" ? node.label : undefined, owner: node.schema };
+  const isLink = node.type === "oracle-db-link";
+  sidebarOracleDatabaseLinksTarget.value = {
+    connectionId: node.connectionId,
+    database: node.database || "",
+    scope: node.databaseLinkScope,
+    createScopes,
+    intent,
+    name: isLink ? node.objectName || node.label : undefined,
+    owner: isLink ? node.schema : undefined,
+  };
+}
+
+function refreshSidebarOracleDatabaseLinks(scope: TreeNode["databaseLinkScope"]) {
+  const target = sidebarOracleDatabaseLinksTarget.value;
+  if (target) return store.refreshOracleDatabaseLinks(target.connectionId, target.database, scope);
 }
 
 function openSidebarProcedure(node: TreeNode) {
@@ -2834,7 +2865,7 @@ async function selectActiveTabSidebarNode(options: { scroll: boolean }): Promise
   let match = findSidebarNodeForActiveTab(tab, flatNodes.value);
   if (!match) {
     const target = activeTabSidebarTarget(tab);
-    const nodePath = target ? findNodePathForTarget(target, store.treeNodes) : null;
+    const nodePath = target ? (findNodePathForTarget(target, store.treeNodes) ?? (target.type === "native-job" ? findNodePathForTarget({ ...target, selection: undefined }, store.treeNodes) : null)) : null;
     if (nodePath && nodePath.length > 0) {
       expandSidebarNodePath(nodePath);
       await nextTick();
@@ -3638,6 +3669,9 @@ defineExpose({
       :open="true"
       :connection-id="sidebarOracleDatabaseLinksTarget.connectionId"
       :database="sidebarOracleDatabaseLinksTarget.database"
+      :scope="sidebarOracleDatabaseLinksTarget.scope"
+      :create-scopes="sidebarOracleDatabaseLinksTarget.createScopes"
+      :intent="sidebarOracleDatabaseLinksTarget.intent"
       :name="sidebarOracleDatabaseLinksTarget.name"
       :owner="sidebarOracleDatabaseLinksTarget.owner"
       @update:open="
@@ -3645,7 +3679,7 @@ defineExpose({
           if (!open) sidebarOracleDatabaseLinksTarget = null;
         }
       "
-      @changed="store.refreshOracleDatabaseLinks(sidebarOracleDatabaseLinksTarget.connectionId)"
+      @changed="refreshSidebarOracleDatabaseLinks"
     />
 
     <SidebarVisibleDatabasesDialog v-if="sidebarVisibleDatabasesTarget?.connectionId" v-model:open="sidebarVisibleDatabasesOpen" :connection-id="sidebarVisibleDatabasesTarget.connectionId" :connection-name="sidebarVisibleDatabasesTarget.label" />

@@ -1,11 +1,18 @@
 import { SIDEBAR_TREE_ROW_HEIGHT, type FlatTreeNode } from "@/composables/useFlatTree";
 import { tableMetaForDataTab } from "@/lib/table/tableDataTabMeta";
 import type { QueryTab, TreeNode } from "@/types/database";
+import { nativeJobAdminSelectionKey, nativeJobSelectionMatchesPage, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
 
 export type ActiveTabSidebarTarget =
+  | { type: "connection"; connectionId: string }
   | {
-      type: "connection";
+      type: "native-job";
       connectionId: string;
+      database: string;
+      schema: string;
+      kind: "scheduler" | "legacy";
+      schedulerCategory?: "regular" | "lightweight" | "in-memory";
+      selection?: NativeJobAdminSelection;
     }
   | {
       type: "management";
@@ -125,6 +132,11 @@ export function findSidebarConnectionNode(nodes: readonly TreeNode[], connection
 export function activeTabSidebarTarget(tab: QueryTab | undefined | null): ActiveTabSidebarTarget | null {
   if (!tab) return null;
 
+  if (tab.mode === "database-jobs" && tab.nativeJobPage) {
+    if (!tab.connectionId) return null;
+    const page = tab.nativeJobPage;
+    return { type: "native-job", connectionId: tab.connectionId, database: tab.database, schema: page.schema, kind: page.kind, schedulerCategory: page.schedulerCategory, selection: nativeJobSelectionMatchesPage(tab.nativeJobAdmin, page) ? tab.nativeJobAdmin : undefined };
+  }
   const managementNodeTypes = {
     users: "user-admin",
     "xugu-users": "xugu-user-admin",
@@ -310,6 +322,13 @@ function schemaMatches(node: TreeNode, schema: string | undefined): boolean {
 }
 
 export function matchesTarget(node: TreeNode, target: ActiveTabSidebarTarget): boolean {
+  if (target.type === "native-job") {
+    if (target.kind === "scheduler" && !target.schedulerCategory && node.type === "native-job-scheduler") {
+      return node.connectionId === target.connectionId && node.database === target.database && node.schema === target.schema;
+    }
+    if (node.connectionId !== target.connectionId || node.database !== target.database || node.nativeJobPage?.schema !== target.schema || node.nativeJobPage.kind !== target.kind || node.nativeJobPage.schedulerCategory !== target.schedulerCategory) return false;
+    return target.selection ? node.type === "native-job" && !!node.nativeJobSelection && nativeJobAdminSelectionKey(node.nativeJobSelection) === nativeJobAdminSelectionKey(target.selection) : node.type === "native-job-group";
+  }
   if (target.type === "connection") {
     return node.type === "connection" && node.connectionId === target.connectionId;
   }
@@ -407,7 +426,7 @@ export function matchesTarget(node: TreeNode, target: ActiveTabSidebarTarget): b
 export function findSidebarNodeForActiveTab(tab: QueryTab | undefined | null, flatNodes: readonly FlatTreeNode[]): FlatTreeNode | null {
   const target = activeTabSidebarTarget(tab);
   if (!target) return null;
-  return findSidebarNodeForTarget(target, flatNodes);
+  return findSidebarNodeForTarget(target, flatNodes) ?? (target.type === "native-job" ? findSidebarNodeForTarget({ ...target, selection: undefined }, flatNodes) : null);
 }
 
 export function findSidebarNodeForTarget(target: ActiveTabSidebarTarget, flatNodes: readonly FlatTreeNode[]): FlatTreeNode | null {
@@ -513,8 +532,8 @@ export function expandSidebarLocatePath(path: readonly TreeNode[], canToggleLoad
   for (let index = 0; index < path.length; index++) {
     const node = path[index]!;
     const next = path[index + 1];
-    const runtimeSqlAncestor = (node.type === "saved-sql-root" || node.type === "saved-sql-folder") && !!next && !!node.children?.some((child) => child.id === next.id);
+    const staticAncestor = ["saved-sql-root", "saved-sql-folder", "native-job-scheduler", "oracle-shared-objects"].includes(node.type) && !!next && !!node.children?.some((child) => child.id === next.id);
     // Keep unloaded table/collection leaves collapsed: their columns were not fetched.
-    if (!node.isExpanded && (runtimeSqlAncestor || canToggleLoaded(node))) node.isExpanded = true;
+    if (!node.isExpanded && (staticAncestor || canToggleLoaded(node))) node.isExpanded = true;
   }
 }

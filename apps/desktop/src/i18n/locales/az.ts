@@ -4423,7 +4423,13 @@ export default withEnglishFallback({
     emptySelection: "Ən azı bir sxem seçin və ya süzgəci təmizləmək üçün Hamısını göstər seçimindən istifadə edin.",
     loadFailed: "Sxemləri yükləmək mümkün olmadı: {message}",
   },
+  databaseLinks: {
+    foreignPrivateReadOnly: "Başqa istifadəçinin şəxsi verilənlər bazası bağlantısına yalnız baxmaq mümkündür.",
+    privateSchemaUnavailable: "Başqa istifadəçinin sxemində şəxsi verilənlər bazası bağlantısı yaratmaq mümkün deyil. Daxil olduğunuz istifadəçinin sxemindən istifadə edin.",
+    permissionUnknown: "Silmə icazəsi təsdiqlənməyib. Verilənlər bazası icazəni əməliyyat zamanı yoxlayacaq. Yenidən yoxlamaq üçün siyahını yeniləyin.",
+  },
   tree: {
+    navigationStatus: { denied: "İcazə yoxdur", error: "Yükləmə alınmadı", unknown: "Təsdiqlənməyib", unsupported: "Dəstəklənmir", truncated: "Qismən nəticələr" },
     savedSql: "SQL kitabxanası",
     queries: "Sorğular",
     userAdmin: "İstifadəçilər və imtiyazlar",
@@ -4431,6 +4437,16 @@ export default withEnglishFallback({
     damengRoles: "Rollar",
     damengJobAdmin: "Agent tapşırıqları",
     xuguTablespaces: "Saxlama sahələri",
+    publicObjects: "Ümumi obyektlər",
+    tenantObjects: "İcarəçi obyektləri",
+    jobs: "İşlər",
+    jobCategories: {
+      regular: "Planlaşdırılmış işlər",
+      lightweight: "Yüngül işlər",
+      inMemory: "Yaddaşdaxili işlər",
+      legacy: "Ənənəvi işlər",
+    },
+    openList: "Siyahını aç",
     xuguDatafiles: "Fayllar",
     xuguStorage: {
       name: "Ad",
@@ -4791,6 +4807,13 @@ export default withEnglishFallback({
     scopeSequences: "ardıcıllıqlar",
     scopeFunctions: "funksiyalar",
     stepSkipped: "Tələb olunan əvvəlki addım uğursuz olduğu üçün ötürüldü.",
+  },
+  nativeJobs: {
+    contextChanged: "Tapşırığın konteksti dəyişib və ya artıq etibarlı deyil. Siyahını yeniləyib təkrar cəhd edin.",
+    scopeMismatch: "Tapşırıq bu səhifənin sxeminə və ya kateqoriyasına aid deyil. Onu öz kateqoriyasından yenidən açın.",
+    scopeInvalid: "Tapşırıq səhifəsinin sxemi və ya kateqoriyası etibarsızdır. Səhifəni obyekt ağacından yenidən açın.",
+    legacySchemaCreationUnavailable: "Bu üsulla başqa istifadəçinin sxemində köhnə tipli tapşırıq yaratmaq mümkün deyil. Daxil olduğunuz istifadəçinin sxemindən istifadə edin.",
+    scopeResolutionUnavailable: "Tapşırığın sxemini təsdiqləmək mümkün olmadı. Bağlantını və kataloq icazələrini yoxlayıb təkrar cəhd edin.",
   },
   damengJobAdmin: {
     title: "Dameng agent tapşırıqları",

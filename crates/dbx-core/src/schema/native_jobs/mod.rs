@@ -2,10 +2,10 @@ use crate::connection::PoolKind;
 use crate::db::agent_driver::{AgentCallError, AgentErrorCategory, AgentSessionDisposition};
 use crate::query::{agent_execute_query_params, QueryExecutionOptions};
 use dbx_sql::native_jobs::{
-    native_job_catalog_queries, NativeJobCatalogCoverage, NativeJobCatalogDialect, NativeJobCatalogPart,
+    native_job_catalog_queries_in_category, NativeJobCatalogCoverage, NativeJobCatalogDialect, NativeJobCatalogPart,
     NativeJobCatalogQuery,
 };
-use dbx_types::native_jobs::{NativeJobMetadata, NativeJobRef};
+use dbx_types::native_jobs::{NativeJobMetadata, NativeJobRef, NativeJobSchedulerCategory};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
@@ -19,14 +19,15 @@ mod service;
 pub use details::read_native_job_details_with;
 pub use operations::{
     native_job_apply_core, native_job_apply_with, native_job_cancel, native_job_prepare_core,
-    native_job_prepare_request_with, native_job_prepare_with, native_job_prepare_with_references, native_job_status,
-    native_job_status_observed_core, NativeJobDispatchOutcome, NativeJobExecutionRead, NativeJobMutationSession,
-    NativeJobStepReceipt,
+    native_job_prepare_in_page_core, native_job_prepare_request_with, native_job_prepare_with,
+    native_job_prepare_with_references, native_job_status, native_job_status_observed_core, NativeJobDispatchOutcome,
+    NativeJobExecutionRead, NativeJobMutationSession, NativeJobStepReceipt,
 };
 pub use references::{native_job_references_core, native_job_references_with};
 pub use service::{
     native_job_list_core, native_job_list_with, native_job_open_context_core, native_job_open_context_with,
-    native_job_read_core, native_job_read_with, runtime_identity, NativeJobRegistry, NativeJobRuntimeIdentity,
+    native_job_read_core, native_job_read_in_page_core, native_job_read_in_page_with, native_job_read_with,
+    runtime_identity, NativeJobRegistry, NativeJobRuntimeIdentity,
 };
 
 pub type NativeJobCatalogRow = BTreeMap<String, Value>;
@@ -241,19 +242,46 @@ pub(super) async fn execute_catalog_query_in_session(
     }
 }
 
+fn native_job_current_user_catalog_matches_scope(
+    dialect: NativeJobCatalogDialect,
+    schema: Option<&str>,
+    session_user: &str,
+) -> bool {
+    !matches!(dialect, NativeJobCatalogDialect::Oracle | NativeJobCatalogDialect::OceanbaseOracle)
+        || schema.is_none_or(|schema| schema == session_user)
+}
+
 /// The callback is the database boundary. All source choice, result validation and identity checks
 /// are shared by production reads and tests.
 pub async fn read_native_job_catalog_part_with<Q, F>(
     dialect: NativeJobCatalogDialect,
     target: &NativeJobRef,
     part: NativeJobCatalogPart,
+    query: Q,
+) -> Result<NativeJobCatalogSection, &'static str>
+where
+    Q: FnMut(NativeJobCatalogQuery) -> F,
+    F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
+{
+    read_native_job_catalog_part_in_scope_with(dialect, target, part, true, None, query).await
+}
+
+async fn read_native_job_catalog_part_in_scope_with<Q, F>(
+    dialect: NativeJobCatalogDialect,
+    target: &NativeJobRef,
+    part: NativeJobCatalogPart,
+    include_current_user: bool,
+    category: Option<NativeJobSchedulerCategory>,
     mut query: Q,
 ) -> Result<NativeJobCatalogSection, &'static str>
 where
     Q: FnMut(NativeJobCatalogQuery) -> F,
     F: Future<Output = Result<Value, NativeJobCatalogFailure>>,
 {
-    let queries = native_job_catalog_queries(dialect, target, part)?;
+    let mut queries = native_job_catalog_queries_in_category(dialect, target, part, category)?;
+    if !include_current_user {
+        queries.retain(|candidate| candidate.coverage != NativeJobCatalogCoverage::CurrentUser);
+    }
     read_catalog_candidates_with(
         queries,
         |raw, limit| decode_catalog_rows(dialect, target, part, raw, limit),

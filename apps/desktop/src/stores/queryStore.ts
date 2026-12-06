@@ -16,8 +16,8 @@ import { useToast } from "@/composables/useToast";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { sanitizeTabPageUiState } from "@/lib/tabs/tabUiState";
 import { mapPersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
+import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, nativeJobSelectionMatchesPage, nativeJobPageLabelKey, type NativeJobAdminSelection, type NativeJobWorkspaceState } from "@/lib/database/nativeJobAdmin";
 import { flushSqlDocumentBookmarks, markSqlDocumentBookmarksChanged, queueSqlDocumentBookmarks, restoreSqlDocumentBookmarks } from "@/lib/editor/sqlDocumentBookmarks";
-import { nativeJobAdminEngine, nativeJobAdminSelection, nativeJobAdminSupported, type NativeJobAdminSelection } from "@/lib/database/nativeJobAdmin";
 import type { DeletedConnectionTabKeepMode } from "@/lib/tabs/deletedConnectionTabs";
 import type {
   BatchSqlExecution,
@@ -4656,10 +4656,24 @@ export const useQueryStore = defineStore("query", () => {
     return registerOpenTab(tab);
   }
 
-  function openDatabaseJobAdmin(connectionId: string, selection?: NativeJobAdminSelection) {
+  function nativeJobWorkspaceForTab(tabId: string): NativeJobWorkspaceState | undefined {
+    const tab = tabs.value.find((tab) => tab.id === tabId);
+    if (tab?.mode !== "database-jobs") return;
+    return (tab.nativeJobWorkspace ??= markRaw({} as NativeJobWorkspaceState));
+  }
+
+  function openDatabaseJobAdmin(connectionId: string, selection?: NativeJobAdminSelection, page?: { database: string; schema: string; kind: "scheduler" | "legacy"; schedulerCategory?: "regular" | "lightweight" | "in-memory" }) {
     const config = useConnectionStore().getConfig(connectionId);
     if (!nativeJobAdminSupported(config)) return;
-    const existing = tabs.value.find((tab) => (tab.mode === "database-jobs" || tab.mode === "dameng-jobs") && tab.connectionId === connectionId);
+    const engine = nativeJobAdminEngine(config);
+    if (page && engine !== "oracle" && engine !== "oceanbase-oracle") return;
+    if (!nativeJobSelectionMatchesPage(selection, page)) return;
+    const existing = tabs.value.find(
+      (tab) =>
+        (tab.mode === "database-jobs" || tab.mode === "dameng-jobs") &&
+        tab.connectionId === connectionId &&
+        (page ? tab.database === page.database && tab.nativeJobPage?.schema === page.schema && tab.nativeJobPage.kind === page.kind && tab.nativeJobPage.schedulerCategory === page.schedulerCategory : !tab.nativeJobPage),
+    );
     if (existing) {
       if (selection) existing.nativeJobAdmin = nativeJobAdminSelection(selection);
       switchTab(existing.id);
@@ -4670,7 +4684,36 @@ export const useQueryStore = defineStore("query", () => {
       if (selection) tabs.value.find((tab) => tab.id === id)!.nativeJobAdmin = nativeJobAdminSelection(selection);
       return id;
     }
-    return registerOpenTab({ id: uuid(), title: t("nativeJobs.title"), connectionId, database: "", sql: "", isExecuting: false, isCancelling: false, isExplaining: false, mode: "database-jobs", ...(selection ? { nativeJobAdmin: nativeJobAdminSelection(selection) } : {}) });
+    return registerOpenTab({
+      id: uuid(),
+      title: page ? `${page.schema} · ${t(nativeJobPageLabelKey(page))}` : t("nativeJobs.title"),
+      connectionId,
+      database: page?.database ?? "",
+      sql: "",
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+      mode: "database-jobs",
+      ...(page ? { nativeJobPage: { schema: page.schema, kind: page.kind, ...(page.schedulerCategory ? { schedulerCategory: page.schedulerCategory } : {}) } } : {}),
+      ...(selection ? { nativeJobAdmin: nativeJobAdminSelection(selection) } : {}),
+    });
+  }
+
+  function openDatabaseJobCreation(connectionId: string, targets: NonNullable<QueryTab["nativeJobCreationTargets"]>) {
+    const config = useConnectionStore().getConfig(connectionId);
+    if (!nativeJobAdminSupported(config) || nativeJobAdminEngine(config) === "dameng" || !targets.length) return;
+    return registerOpenTab({
+      id: uuid(),
+      title: t("damengJobAdmin.newJob"),
+      connectionId,
+      database: "",
+      sql: "",
+      isExecuting: false,
+      isCancelling: false,
+      isExplaining: false,
+      mode: "database-jobs",
+      nativeJobCreationTargets: targets.map((target) => ({ ...target })),
+    });
   }
 
   function openDamengUsers(connectionId: string) {
@@ -12824,6 +12867,8 @@ export const useQueryStore = defineStore("query", () => {
     removeResultRun,
     closeQueryResult,
     clearQueryResults,
+    openDatabaseJobCreation,
+    nativeJobWorkspaceForTab,
     setActiveResultIndex,
     resolveResultMetadataForBatch,
     captureResultLegacyValuesForExport,

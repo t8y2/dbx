@@ -25,7 +25,9 @@ export function sidebarUserAdminVisibility(nodes: TreeNode[], getConfig?: (conne
     let changed = false;
     const visible: TreeNode[] = [];
     for (const node of source) {
-      const field = node.type === "user-admin" || node.type === "xugu-user-admin" ? "show_user_admin" : node.type === "oracle-db-links" ? "show_database_links" : node.type === "database-job-admin" || node.type === "dameng-job-admin" ? "show_native_jobs" : undefined;
+      const isLinkDirectory = node.type === "oracle-db-links" || node.type === "oracle-shared-objects";
+      const isJobDirectory = node.type === "database-job-admin" || node.type === "dameng-job-admin" || node.type === "native-job-scheduler" || node.type === "native-job-group";
+      const field = node.type === "user-admin" || node.type === "xugu-user-admin" ? "show_user_admin" : isLinkDirectory ? "show_database_links" : isJobDirectory ? "show_native_jobs" : undefined;
       const config = field && node.connectionId ? getConfig?.(node.connectionId) : undefined;
       const visibleEntry = !field || config?.[field] !== false;
       if (!visibleEntry) {

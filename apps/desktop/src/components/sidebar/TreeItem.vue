@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { oracleScopedDirectoryText } from "@/lib/sidebar/oracleScopedNavigation";
 import { ref, computed, inject, nextTick, shallowRef, watch, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
 import {
@@ -414,11 +415,16 @@ function getIconInfo(node: TreeNode): { icon: any; colorClass: string } | null {
     case "synonym":
       return { icon: Link2, colorClass: "text-sky-500" };
     case "job":
+    case "native-job":
+    case "native-job-group":
+    case "native-job-scheduler":
       return { icon: Clock, colorClass: "text-orange-400" };
     case "package":
       return { icon: Package, colorClass: "text-cyan-500" };
     case "package-body":
       return { icon: FileCode, colorClass: "text-cyan-400" };
+    case "oracle-shared-objects":
+      return { icon: FolderOpen, colorClass: "text-muted-foreground" };
     case "type":
       return { icon: Braces, colorClass: "text-violet-500" };
     case "type-body":
@@ -529,6 +535,8 @@ function sidebarColumnIndexKind(node: TreeNode): TreeNode["columnIndexKind"] {
   return node.columnIndexKind ?? ((node.meta as ColumnInfo | undefined)?.is_primary_key ? "primary" : undefined);
 }
 
+const scopedDirectoryBadge = computed(() => oracleScopedDirectoryText(props.node, t));
+
 const detailTooltip = computed(() => {
   const node = activeNode.value;
   if (node.type === "connection" && node.connectionId) {
@@ -590,6 +598,10 @@ const detailTooltip = computed(() => {
         { label: t("tree.elasticsearchAlias"), value: aliases },
       ],
     };
+  }
+  if (node.type === "native-job-group") {
+    const rows = [...(node.comment ? [{ label: t("objects.type"), value: node.comment }] : []), ...(node.database ? [{ label: t("connection.database"), value: node.database }] : [])];
+    return rows.length ? { rows } : null;
   }
   const column = node.type === "column" ? (node.meta as ColumnInfo | undefined) : undefined;
   const indexKind = sidebarColumnIndexKind(node);
@@ -1599,11 +1611,6 @@ function onDoubleClick(event: MouseEvent) {
 }
 
 function onTreeItemContextMenu(event: MouseEvent) {
-  if (props.node.type === "oracle-db-link") {
-    event.preventDefault();
-    sidebarTreeContext?.openOracleDatabaseLinks?.(props.node);
-    return;
-  }
   if (!connectionStore.selectedTreeNodeIds.includes(props.node.id)) selectSingleTreeNode(props.node);
   else connectionStore.selectedTreeNodeId = props.node.id;
   rowRef.value?.focus({ preventScroll: true });
@@ -1781,6 +1788,7 @@ function onKeydown(event: KeyboardEvent) {
             <button v-if="node.type === 'oracle-db-links'" class="ml-auto rounded p-0.5 text-muted-foreground hover:bg-muted" :aria-label="t('databaseLinks.manage')" :title="t('databaseLinks.manage')" @click.stop="sidebarTreeContext?.openOracleDatabaseLinks?.(node)" @dblclick.stop>
               <TableProperties class="h-3.5 w-3.5" />
             </button>
+            <span v-if="scopedDirectoryBadge" class="shrink-0 text-[10px] text-muted-foreground" :title="node.oracleNavigationStatus?.reason">{{ scopedDirectoryBadge }}</span>
             <span v-if="treeNodeSecondaryValue(node)" class="flex min-w-0 items-center gap-1 text-xs text-muted-foreground" :class="usesFullWidthLabel ? 'shrink-0' : 'max-w-[55%] shrink'" :title="node.type === 'elasticsearch-index' ? undefined : treeNodeSecondaryValue(node)">
               <Link2 v-if="node.type === 'elasticsearch-index'" class="h-3 w-3 shrink-0 text-sky-400" />
               <span class="min-w-0 truncate">{{ treeNodeSecondaryValue(node) }}</span>

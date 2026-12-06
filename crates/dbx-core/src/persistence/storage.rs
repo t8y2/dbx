@@ -2650,8 +2650,16 @@ impl Storage {
                 let mut statement = conn.prepare(query).map_err(|e| e.to_string())?;
                 for row in statement.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())? {
                     let json = row.map_err(|e| e.to_string())?;
-                    let config: AiConfig = serde_json::from_str(&json)
-                        .map_err(|e| format!("invalid {table} config after migration: {e}"))?;
+                    // Rows skipped by the migrator (unreadable legacy config)
+                    // keep their stored config_json; only readable rows are
+                    // verified here.
+                    let config: AiConfig = match serde_json::from_str(&json) {
+                        Ok(config) => config,
+                        Err(error) => {
+                            warn!("Skipping unreadable {table} config after migration: {error}");
+                            continue;
+                        }
+                    };
                     let (_sanitized, secrets) = split_ai_config_secrets(&config)?;
                     if secrets.as_object().is_some_and(|value| !value.is_empty()) {
                         return Err(format!("plaintext {table} configuration remains after migration"));
@@ -2661,7 +2669,15 @@ impl Storage {
             let mut statement = conn.prepare("SELECT config_json FROM tunnel_profiles").map_err(|e| e.to_string())?;
             for row in statement.query_map([], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())? {
                 let json = row.map_err(|e| e.to_string())?;
-                let profile: TransportLayerConfig = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+                // Rows skipped by the migrator keep their stored config_json;
+                // only readable profiles are verified here.
+                let profile: TransportLayerConfig = match serde_json::from_str(&json) {
+                    Ok(profile) => profile,
+                    Err(error) => {
+                        warn!("Skipping unreadable tunnel profile after migration: {error}");
+                        continue;
+                    }
+                };
                 let mut scrubbed = profile.clone();
                 scrubbed.scrub_secrets();
                 if scrubbed != profile {
@@ -3088,7 +3104,16 @@ fn migrate_legacy_config_secrets_sync(conn: &mut Connection, codec: &SecretCodec
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|error| error.to_string())?;
 
     for (id, json) in legacy_ai {
-        let config: AiConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        // load_ai_configs skips unreadable rows at runtime; migration must not
+        // fail on them either. Any secrets inside stay as stored until the
+        // config is repaired or removed.
+        let config: AiConfig = match serde_json::from_str(&json) {
+            Ok(config) => config,
+            Err(error) => {
+                warn!("Skipping unreadable AI config '{id}' during secret migration: {error}");
+                continue;
+            }
+        };
         let (sanitized, secrets) = split_ai_config_secrets(&config)?;
         let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
         tx.execute("UPDATE ai_configs SET config_json = ?1 WHERE id = ?2", params![sanitized_json, id])
@@ -3096,15 +3121,29 @@ fn migrate_legacy_config_secrets_sync(conn: &mut Connection, codec: &SecretCodec
         migrate_config_blob_in_tx(&tx, codec, &format!("{AI_SECRET_NAMESPACE_PREFIX}{id}"), &secrets)?;
     }
     if let Some(json) = legacy_ai_single {
-        let config: AiConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
-        let (sanitized, secrets) = split_ai_config_secrets(&config)?;
-        let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
-        tx.execute("UPDATE ai_config SET config_json = ?1 WHERE id = 1", [sanitized_json])
-            .map_err(|error| error.to_string())?;
-        migrate_config_blob_in_tx(&tx, codec, &format!("{AI_SECRET_NAMESPACE_PREFIX}legacy"), &secrets)?;
+        // Same tolerance as the ai_configs loop above; the single-row table is
+        // only ever written by the app, but a row from an older version may
+        // still name an unknown provider.
+        match serde_json::from_str::<AiConfig>(&json) {
+            Ok(config) => {
+                let (sanitized, secrets) = split_ai_config_secrets(&config)?;
+                let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
+                tx.execute("UPDATE ai_config SET config_json = ?1 WHERE id = 1", [sanitized_json])
+                    .map_err(|error| error.to_string())?;
+                migrate_config_blob_in_tx(&tx, codec, &format!("{AI_SECRET_NAMESPACE_PREFIX}legacy"), &secrets)?;
+            }
+            Err(error) => warn!("Skipping unreadable legacy AI config during secret migration: {error}"),
+        }
     }
     for (provider, json) in legacy_ai_providers {
-        let config: AiConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        // Same tolerance as the ai_configs loop above.
+        let config: AiConfig = match serde_json::from_str(&json) {
+            Ok(config) => config,
+            Err(error) => {
+                warn!("Skipping unreadable AI provider config '{provider}' during secret migration: {error}");
+                continue;
+            }
+        };
         let (sanitized, secrets) = split_ai_config_secrets(&config)?;
         let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
         tx.execute(
@@ -3115,7 +3154,15 @@ fn migrate_legacy_config_secrets_sync(conn: &mut Connection, codec: &SecretCodec
         migrate_config_blob_in_tx(&tx, codec, &format!("{AI_SECRET_NAMESPACE_PREFIX}provider.{provider}"), &secrets)?;
     }
     for (id, json) in legacy_tunnels {
-        let profile: TransportLayerConfig = serde_json::from_str(&json).map_err(|error| error.to_string())?;
+        // Same tolerance as the AI loops above: an unreadable profile keeps
+        // its stored config_json untouched.
+        let profile: TransportLayerConfig = match serde_json::from_str(&json) {
+            Ok(profile) => profile,
+            Err(error) => {
+                warn!("Skipping unreadable tunnel profile '{id}' during secret migration: {error}");
+                continue;
+            }
+        };
         let mut sanitized = profile.clone();
         sanitized.scrub_secrets();
         let sanitized_json = serde_json::to_string(&sanitized).map_err(|error| error.to_string())?;
@@ -5362,7 +5409,17 @@ fn count_ai_secret_rows(conn: &Connection) -> Result<i64, String> {
         for row in rows {
             let (id, json) = row.map_err(|e| e.to_string())?;
             let id = format!("{id:?}");
-            let config: AiConfig = serde_json::from_str(&json).map_err(|e| format!("invalid {table} row {id}: {e}"))?;
+            // Legacy rows saved by older app versions may name a provider the
+            // current enum no longer knows (removed or renamed variants). The
+            // runtime loaders skip such rows, so the read-only startup probe
+            // must not brick the app on them either.
+            let config: AiConfig = match serde_json::from_str(&json) {
+                Ok(config) => config,
+                Err(error) => {
+                    warn!("Skipping unreadable {table} row {id} during migration preflight: {error}");
+                    continue;
+                }
+            };
             let (_, secrets) = split_ai_config_secrets(&config)?;
             if secrets.as_object().is_some_and(|value| !value.is_empty()) {
                 count += 1;
@@ -5380,8 +5437,15 @@ fn count_tunnel_secret_rows(conn: &Connection) -> Result<i64, String> {
     let mut count = 0;
     for row in rows {
         let (id, json) = row.map_err(|e| e.to_string())?;
-        let profile: TransportLayerConfig =
-            serde_json::from_str(&json).map_err(|e| format!("invalid tunnel profile {id}: {e}"))?;
+        // Same tolerance as the AI counters: a row saved by an older version
+        // that no longer deserializes must not fail the startup probe.
+        let profile: TransportLayerConfig = match serde_json::from_str(&json) {
+            Ok(profile) => profile,
+            Err(error) => {
+                warn!("Skipping unreadable tunnel profile '{id}' during migration preflight: {error}");
+                continue;
+            }
+        };
         let mut scrubbed = profile.clone();
         scrubbed.scrub_secrets();
         if scrubbed != profile {
@@ -11408,6 +11472,80 @@ mod tests {
         assert!(!readable_json.contains("secret-password"), "readable row must be scrubbed: {readable_json}");
         let stored = storage.get_secret("conn-readable", "password").await.unwrap().unwrap_or_default();
         assert_eq!(stored, "secret-password");
+    }
+
+    #[tokio::test]
+    async fn migration_tolerates_unreadable_ai_and_tunnel_rows() {
+        let dir = temp_data_dir("migration-ai-legacy-rows");
+        std::fs::create_dir_all(&dir).unwrap();
+        let storage = crate::persistence::test_storage::open_unmigrated(&dir.join("dbx.db")).await.unwrap();
+        storage
+            .with_conn(|conn| {
+                // A readable row carrying an API key must keep counting…
+                let readable = serde_json::json!({
+                    "provider": "openai",
+                    "apiKey": "secret-api-key",
+                    "model": "gpt-4o-mini"
+                });
+                conn.execute(
+                    "INSERT INTO ai_configs (id, name, model, models, config_json, is_default) VALUES ('ai-readable', 'Readable', '', '[]', ?1, 0)",
+                    [readable.to_string()],
+                )
+                .unwrap();
+                // …while a row naming a provider the current enum no longer
+                // knows must not brick the scan, the migration, or its
+                // verification — mirroring the connection-row tolerance above.
+                let legacy = serde_json::json!({
+                    "provider": "removed-legacy-provider",
+                    "apiKey": "legacy-key",
+                    "model": ""
+                });
+                conn.execute(
+                    "INSERT INTO ai_configs (id, name, model, models, config_json, is_default) VALUES ('ai-legacy', 'Legacy', '', '[]', ?1, 0)",
+                    [legacy.to_string()],
+                )
+                .unwrap();
+                conn.execute(
+                    "INSERT INTO tunnel_profiles (id, config_json) VALUES ('tunnel-broken', '{')",
+                    [],
+                )
+                .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        let preflight = storage.inspect_data_migration().await.unwrap();
+        assert_eq!(preflight.ai_secret_count, 1);
+        assert!(preflight.needs_migration);
+
+        storage.start_data_migration().await.unwrap();
+
+        // The unreadable rows are preserved untouched; the readable row had
+        // its API key moved into the encrypted secret store.
+        let (legacy_json, readable_json, tunnel_json) = storage
+            .with_conn(|conn| {
+                let legacy: String = conn
+                    .query_row("SELECT config_json FROM ai_configs WHERE id = 'ai-legacy'", [], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                let readable: String = conn
+                    .query_row("SELECT config_json FROM ai_configs WHERE id = 'ai-readable'", [], |row| row.get(0))
+                    .map_err(|e| e.to_string())?;
+                let tunnel: String = conn
+                    .query_row("SELECT config_json FROM tunnel_profiles WHERE id = 'tunnel-broken'", [], |row| {
+                        row.get(0)
+                    })
+                    .map_err(|e| e.to_string())?;
+                Ok((legacy, readable, tunnel))
+            })
+            .await
+            .unwrap();
+        assert!(
+            legacy_json.contains("removed-legacy-provider"),
+            "legacy row must be preserved verbatim: {legacy_json}"
+        );
+        assert_eq!(tunnel_json, "{");
+        assert!(!readable_json.contains("secret-api-key"), "readable row must be scrubbed: {readable_json}");
     }
 
     fn temp_db_path(name: &str) -> std::path::PathBuf {

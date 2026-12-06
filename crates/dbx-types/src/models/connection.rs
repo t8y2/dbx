@@ -5059,7 +5059,10 @@ mod tests {
 
         config.host = "db.example.test:15400,[2001:db8::1]:15401".to_string();
         assert_eq!(config.redacted_connection_url(), "opengauss://db.example.test:15400,[2001:db8::1]:15401/postgres");
-        assert_eq!(config.connection_url(), "opengauss://tester:secret@db.example.test:15400,[2001:db8::1]:15401/postgres");
+        assert_eq!(
+            config.connection_url(),
+            "opengauss://tester:secret@db.example.test:15400,[2001:db8::1]:15401/postgres"
+        );
     }
 
     #[test]

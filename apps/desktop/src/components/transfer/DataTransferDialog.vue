@@ -6,7 +6,7 @@ import { useI18n } from "vue-i18n";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { buildTransferObjectSelectionField, countTransferObjects } from "./transferSelections";
-import { createTaskLoadTracker } from "./taskLoadTracker";
+import { createTaskLoadTracker, type TaskLoadToken } from "./taskLoadTracker";
 import { describeTransferStructureOperation, summarizeTransferStructureOperations } from "./structurePlanSummary";
 import {
   confirmTransferWithProductionSafety,
@@ -281,6 +281,7 @@ const renameDialogOpen = ref(false);
 const renameEditingTable = ref("");
 const renameDraft = ref("");
 const isSubmitting = ref(false);
+const isPreparingReview = ref(false);
 const pendingTransferId = ref<string | null>(null);
 const showStartConfirm = ref(false);
 const confirmationRequest = shallowRef<api.TransferRequest | null>(null);
@@ -305,7 +306,14 @@ const ownershipTargetOwner = ref("");
 let resolveOwnershipConfirmation: ((policy: api.TransferOwnershipPolicy | null) => void) | undefined;
 const transferSubmission = createTransferSubmission({
   ensureWritable: (request) => ensureReadOnlyWriteAccess({ connection: store.getConfig(request.targetConnectionId), source: t("readOnlyUnlock.sourceTransfer"), treatAsMutation: true }),
-  preview: api.previewTransferOwnership,
+  async preview(request) {
+    isPreparingReview.value = true;
+    try {
+      return await api.previewTransferOwnership(request);
+    } finally {
+      if (pendingTransferId.value === request.transferId) isPreparingReview.value = false;
+    }
+  },
   confirmOwnership: requestOwnershipConfirmation,
   confirm: requestTransferConfirmation,
   execute: (request) => runTransfer(request, request.content !== "dataOnly"),
@@ -319,6 +327,7 @@ const savedConfigSnapshot = ref("");
 const showUnsavedConfirm = ref(false);
 let pendingDiscardAction: (() => void) | null = null;
 const taskLoadTracker = createTaskLoadTracker();
+const restoringTaskScopes = shallowRef<TaskLoadToken | null>(null);
 
 function connectionType(id: string): DatabaseType | undefined {
   return store.connections.find((c) => c.id === id)?.db_type;
@@ -480,6 +489,7 @@ const operationTimeoutHint = computed(() => {
 });
 
 const canStart = computed(() => {
+  if (restoringTaskScopes.value) return false;
   if (mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId.value)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId.value))) return false;
   const effectiveSourceSchema = sourceSchema.value || sourceDatabaseName.value;
   const effectiveTargetSchema = targetSchema.value || targetDatabaseName.value;
@@ -962,7 +972,10 @@ watch(
 );
 
 function resetState(cancelTaskLoad = true) {
-  if (cancelTaskLoad) taskLoadTracker.cancel();
+  if (cancelTaskLoad) {
+    taskLoadTracker.cancel();
+    restoringTaskScopes.value = null;
+  }
   cancelPendingTransfer();
   packageDeployment.value = null;
   savedPackageDrafts.value = null;
@@ -1152,12 +1165,20 @@ async function requestStartTransfer() {
   }
 }
 
+function needsPostgresSnapshotWarning(request: api.TransferRequest): boolean {
+  if (request.content === "structureOnly" || request.tables.length < 2) return false;
+  const source = transferDatabaseTypeForConnection(store.getConfig(request.sourceConnectionId));
+  const target = transferDatabaseTypeForConnection(store.getConfig(request.targetConnectionId));
+  return transferObjectFamily(source) === "postgres" && transferObjectFamily(target) === "postgres";
+}
+
 function runTransfer(request: api.TransferRequest, shouldRefreshTargetTree: boolean) {
   isSubmitting.value = true;
   rememberTransferPackageDrafts();
   const deployment = packageDeployment.value;
   startDataTransferTask(request, `${request.sourceDatabase} → ${request.targetDatabase}`, {
     oracleRoutineDeployment: deployment ?? undefined,
+    sourceSnapshotWarning: needsPostgresSnapshotWarning(request),
     onRemove: deployment
       ? () => {
           void disposeOracleRoutineDeployment(deployment);
@@ -1261,7 +1282,7 @@ function configSnapshot(config: TransferTaskConfig) {
 const formHasContent = computed(() => !!sourceConnectionId.value || !!targetConnectionId.value);
 const isConfigDirty = computed(() => !!activeTaskId.value && configSnapshot(currentConfig()) !== savedConfigSnapshot.value);
 const needsDiscardConfirm = computed(() => isConfigDirty.value || (!activeTaskId.value && formHasContent.value));
-const canSaveConfig = computed(() => !!sourceConnectionId.value && isTransferDatabaseSelected(sourceDatabase.value) && !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && operationTimeoutValid.value);
+const canSaveConfig = computed(() => !restoringTaskScopes.value && !!sourceConnectionId.value && isTransferDatabaseSelected(sourceDatabase.value) && !!targetConnectionId.value && isTransferDatabaseSelected(targetDatabase.value) && operationTimeoutValid.value);
 
 // Invalidate before asynchronous callbacks can publish a preview for an old form,
 // including a task switch whose new values happen to equal the previous task.
@@ -1375,11 +1396,20 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   } else {
     sourceSchema.value = config.sourceDatabase;
   }
-  // The schema watcher may trigger a concurrent loadObjects; both converge on
-  // the same groups and the pending selection is consumed by the first one.
-  await loadObjects(isTaskLoadStale);
-  if (isTaskLoadStale()) return;
+  restoringTaskScopes.value = taskLoadToken;
+  try {
+    // The source object list and target namespace use independent metadata requests.
+    await Promise.all([loadObjects(isTaskLoadStale), loadSavedTaskTarget(config, isTaskLoadStale)]);
+    if (isTaskLoadStale()) return;
+    savedPackageDrafts.value = config.oraclePackageDrafts?.length ? { context: packageDraftContext(config), drafts: JSON.parse(JSON.stringify(config.oraclePackageDrafts)) } : null;
+    savedConfigSnapshot.value = configSnapshot(currentConfig());
+    if (!taskId) activeTaskId.value = "";
+  } finally {
+    if (restoringTaskScopes.value === taskLoadToken) restoringTaskScopes.value = null;
+  }
+}
 
+async function loadSavedTaskTarget(config: TransferTaskConfig, isTaskLoadStale: () => boolean) {
   skipTargetWatch.value = true;
   targetConnectionId.value = config.targetConnectionId;
   if (isCatalogCapable(config.targetConnectionId)) {
@@ -1412,11 +1442,6 @@ async function loadConfigIntoForm(config: TransferTaskConfig, taskId = "") {
   } else {
     targetSchema.value = config.targetDatabase;
   }
-
-  if (isTaskLoadStale()) return;
-  savedPackageDrafts.value = config.oraclePackageDrafts?.length ? { context: packageDraftContext(config), drafts: JSON.parse(JSON.stringify(config.oraclePackageDrafts)) } : null;
-  savedConfigSnapshot.value = configSnapshot(currentConfig());
-  if (!taskId) activeTaskId.value = "";
 }
 
 /** Applies a saved task to the form, loading catalogs/databases/schemas/objects with explicit awaits. */
@@ -1502,6 +1527,7 @@ const confirmationSummary = computed(() => {
   return t("transfer.startConfirmMessage", { source, target, count });
 });
 
+const confirmationSourceSnapshotWarning = computed(() => confirmationRequest.value && needsPostgresSnapshotWarning(confirmationRequest.value));
 const confirmationStrategy = computed(() => (confirmationRequest.value ? transferStrategyLabel(confirmationRequest.value) : ""));
 const confirmationTitle = computed(() => {
   if (!confirmationRequest.value) return "";
@@ -1790,6 +1816,7 @@ function cancelPendingTransfer() {
   if (packageDeployment.value) void disposeOracleRoutineDeployment(packageDeployment.value);
   const scopeId = pendingTransferId.value;
   pendingTransferId.value = null;
+  isPreparingReview.value = false;
   if (scopeId) productionSafetyStore.cancelScope(scopeId);
   resolveStartDecision(false);
   resolveOwnershipDecision(null);
@@ -2141,8 +2168,15 @@ async function saveConfigTask() {
         </div>
       </div>
 
+      <div v-if="isPreparingReview" class="shrink-0 space-y-1.5">
+        <p role="status" class="text-xs text-muted-foreground">{{ t("transfer.preparingReview") }}</p>
+        <div role="progressbar" :aria-label="t('transfer.preparingReview')" class="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+          <div class="transfer-review-bar h-full w-2/5 rounded-full bg-primary" />
+        </div>
+      </div>
+
       <DialogFooter class="shrink-0">
-        <p v-if="canStart" class="mr-auto self-center text-xs text-muted-foreground">{{ t("transfer.reviewBeforeStart") }}</p>
+        <p v-if="canStart && !isPreparingReview" class="mr-auto self-center text-xs text-muted-foreground">{{ t("transfer.reviewBeforeStart") }}</p>
         <p v-if="mysqlDataCharsetEnabled(store.getConfig(sourceConnectionId)) || mysqlDataCharsetEnabled(store.getConfig(targetConnectionId))" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
         <Button variant="outline" size="sm" @click="open = false">
           {{ t("transfer.cancel") }}
@@ -2187,6 +2221,9 @@ async function saveConfigTask() {
         </DialogDescription>
       </DialogHeader>
       <p class="text-xs text-muted-foreground">{{ t("transfer.targetTableHandling") }}: {{ confirmationStrategy }}</p>
+      <p v-if="confirmationSourceSnapshotWarning" role="note" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+        {{ t("transfer.postgresSourceSnapshotWarning") }}
+      </p>
       <DialogFooter class="gap-2">
         <Button variant="outline" size="sm" @click="resolveStartDecision(false)">
           {{ t("transfer.cancel") }}
@@ -2210,8 +2247,11 @@ async function saveConfigTask() {
     :close-on-confirm="false"
     @confirm="resolveStartDecision(true)"
   >
-    <template v-if="confirmationPreview?.oraclePackages" #options>
-      <div class="mb-3 space-y-2">
+    <template #options>
+      <p v-if="confirmationSourceSnapshotWarning" role="note" class="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+        {{ t("transfer.postgresSourceSnapshotWarning") }}
+      </p>
+      <div v-if="confirmationPreview?.oraclePackages" class="mb-3 space-y-2">
         <p v-if="confirmationPreview.oraclePackages.skipped.length" class="max-h-24 overflow-auto text-sm text-muted-foreground">
           {{ t("transfer.structurePlanSkipped") }}: {{ confirmationPreview.oraclePackages.skipped.map((identity) => `${identity.kind.replaceAll("_", " ")} ${identity.owner}.${identity.name}`).join("; ") }}
         </p>
@@ -2354,5 +2394,22 @@ async function saveConfigTask() {
 html.dbx-legacy-webview [data-slot="dialog-content"].dbx-transfer-dialog[class~="max-w-sm"] {
   /* Override the legacy default cap without pinning width, so native resize remains effective. */
   max-width: calc(100vw - 2rem) !important;
+}
+</style>
+
+<style scoped>
+@media (prefers-reduced-motion: no-preference) {
+  .transfer-review-bar {
+    animation: transfer-review-slide 1.15s ease-in-out infinite;
+  }
+}
+
+@keyframes transfer-review-slide {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(250%);
+  }
 }
 </style>

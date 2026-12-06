@@ -20,7 +20,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::backend::{
-    format_query_result, new_connection_config_with_external_config, parse_database_type, ConnectionSummary, DbxBackend,
+    format_query_result, new_connection_config_with_external_config, parse_database_type, ConnectionSummary,
+    DbxBackend, DBX_NOT_RUNNING_MESSAGE,
 };
 use crate::mongo::{self, MongoCommand, MongoSafetyError};
 use crate::runtime::McpTransport;
@@ -5022,7 +5023,7 @@ impl DbxMcpServer {
             .await
         {
             Ok(()) => text(format!("Opened {} in DBX", request.table)),
-            Err(error) => backend_tool_error("DBX_NOT_RUNNING", error),
+            Err(error) => bridge_tool_error(error),
         }
     }
 
@@ -5110,7 +5111,7 @@ impl DbxMcpServer {
             .await
         {
             Ok(()) => text("Query sent to DBX"),
-            Err(error) => backend_tool_error("DBX_NOT_RUNNING", error),
+            Err(error) => bridge_tool_error(error),
         }
     }
 
@@ -6857,6 +6858,19 @@ fn backend_tool_error(default_code: &str, error: impl Into<String>) -> CallToolR
         }
     }
     tool_error(default_code, error)
+}
+
+/// Only an unreachable desktop app is `DBX_NOT_RUNNING`. Any other bridge
+/// error is the app's own reply: a statement that failed in the database
+/// (`QUERY_ERROR: ...`), a policy refusal or another rejected request.
+fn bridge_tool_error(error: String) -> CallToolResult {
+    if error == DBX_NOT_RUNNING_MESSAGE {
+        return tool_error("DBX_NOT_RUNNING", error);
+    }
+    match error.strip_prefix("QUERY_ERROR:") {
+        Some(message) => tool_error("QUERY_ERROR", message.trim()),
+        None => backend_tool_error("DBX_TOOL_ERROR", error),
+    }
 }
 
 /// Keep older MCP clients compatible with the original single-query tool when
@@ -8690,6 +8704,8 @@ mod tests {
         /// Returned by `execute_query_agent_tool` so tests can exercise the
         /// structured `dbx_execute_query` path (#15149).
         query_result: Option<dbx_core::db::QueryResult>,
+        /// Desktop reply returned by `bridge_request`; `None` = app not running.
+        bridge_error: Option<String>,
         #[cfg(feature = "mq-admin")]
         peek_result: Option<dbx_core::mq::PeekMessagesResult>,
     }
@@ -8733,6 +8749,7 @@ mod tests {
                 tables: Vec::new(),
                 columns: Vec::new(),
                 query_result: None,
+                bridge_error: None,
                 #[cfg(feature = "mq-admin")]
                 peek_result: None,
             }
@@ -8977,6 +8994,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_bridge_errors_are_not_reported_as_dbx_not_running() {
+        let table_missing =
+            "Agent RPC error (-1): java.sql.SQLException: The specified table (OWNER_A.TBL_X) is not in the database.";
+        let cases = [
+            (None, "Error [DBX_NOT_RUNNING]: DBX is not running. Please start DBX first.".to_string()),
+            (Some(format!("QUERY_ERROR: {table_missing}")), format!("Error [QUERY_ERROR]: {table_missing}")),
+            (
+                Some("SQL_BLOCKED: MCP does not allow USE or persistent database switching.".to_string()),
+                "Error [SQL_BLOCKED]: MCP does not allow USE or persistent database switching.".to_string(),
+            ),
+            (
+                Some("Connection with id 'mysql' not found".to_string()),
+                "Error [DBX_TOOL_ERROR]: Connection with id 'mysql' not found".to_string(),
+            ),
+        ];
+        for (bridge_error, expected) in cases {
+            let backend = Arc::new(FakeBackend {
+                connections: vec![connection("mysql", "MySQL", "mysql", "app")],
+                bridge_error,
+                ..Default::default()
+            });
+            let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+            let shown = server
+                .execute_and_show(Parameters(ExecuteAndShowRequest {
+                    selector: selector("mysql"),
+                    sql: "SELECT * FROM OWNER_A.TBL_X".into(),
+                    database: None,
+                }))
+                .await;
+            assert_eq!(result_text(&shown), expected);
+            let opened = server
+                .open_table(Parameters(OpenTableRequest {
+                    selector: selector("mysql"),
+                    table: "TBL_X".into(),
+                    database: None,
+                    schema: None,
+                }))
+                .await;
+            assert_eq!(result_text(&opened), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn high_risk_sql_tools_require_and_consume_desktop_approval() {
         let query_sql = "CREATE TABLE approved_query (id INT)";
         let batch_sql = "CREATE TABLE approved_batch (id INT); INSERT INTO approved_batch VALUES (1)";
@@ -9042,6 +9102,10 @@ mod tests {
 
     #[async_trait]
     impl DbxBackend for FakeBackend {
+        async fn bridge_request(&self, _path: &str, _body: serde_json::Value) -> Result<(), String> {
+            Err(self.bridge_error.clone().unwrap_or_else(|| DBX_NOT_RUNNING_MESSAGE.to_string()))
+        }
+
         async fn approve_high_risk_sql(
             &self,
             _connection_id: &str,

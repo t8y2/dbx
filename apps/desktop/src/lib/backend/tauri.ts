@@ -1,3 +1,4 @@
+import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -1550,8 +1551,8 @@ export async function writeExternalSqlFile(path: string, content: string, option
   });
 }
 
-export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
-  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8" });
+export async function saveExternalSqlFile(defaultFileName: string, content: string, filterExtension?: string, encoding?: string, defaultDirectory?: string): Promise<{ path: string; version: ExternalSqlFileVersion } | null> {
+  return invoke("save_external_sql_file", { defaultFileName, content, filterExtension, encoding: encoding ?? "utf8", defaultDirectory });
 }
 
 export interface SqlFileEntry {
@@ -2135,8 +2136,8 @@ export async function listObjects(
   });
 }
 
-export async function listObjectStatistics(connectionId: string, database: string, schema: string): Promise<ObjectStatistics[]> {
-  return invoke("list_object_statistics", { connectionId, database, schema });
+export async function listObjectStatistics(connectionId: string, database: string, schema: string, exactIdentity?: boolean): Promise<ObjectStatistics[]> {
+  return invoke("list_object_statistics", { connectionId, database, schema, ...(exactIdentity ? { exactIdentity: true } : {}) });
 }
 
 export async function listCompletionObjects(connectionId: string, database: string, schema: string): Promise<ObjectInfo[]> {
@@ -4137,6 +4138,7 @@ export interface RedisScanResult {
   cursor: number;
   keys: RedisKeyInfo[];
   total_keys: number;
+  cancelled?: boolean;
 }
 
 export type RedisCommandSafety = "allowed" | "write" | "confirm" | "blocked";
@@ -4195,15 +4197,13 @@ export async function redisKeyMetadataBatch(connectionId: string, db: number, ke
   });
 }
 
-export async function redisScanValues(connectionId: string, db: number, cursor: number, pattern: string, query: string, count: number, includeKeyMatches = false): Promise<RedisScanResult> {
-  return invoke("redis_scan_values", {
-    connectionId,
-    db,
-    cursor,
-    pattern,
-    query,
-    includeKeyMatches,
-    count,
+export async function redisScanValues(connectionId: string, db: number, cursor: number, pattern: string, query: string, count: number, includeKeyMatches = false, controls?: RedisValueScanControls): Promise<RedisScanResult> {
+  const request = { connectionId, db, cursor, pattern, query, includeKeyMatches, count };
+  if (!controls) return invoke("redis_scan_values", request);
+  return runRedisValueScan(controls, {
+    start: () => invoke("redis_start_value_scan", { request }),
+    next: (scanId) => invoke("redis_next_value_scan", { scanId }),
+    cancel: (scanId) => invoke("redis_cancel_value_scan", { scanId }),
   });
 }
 
@@ -6589,6 +6589,7 @@ export interface TableImportPreview {
   sizeBytes: number;
   columns: string[];
   rows: unknown[][];
+  additionalInferenceRows?: unknown[][];
   totalRows: number;
   totalRowsExact?: boolean;
   sourceFingerprint: string;
@@ -6734,7 +6735,7 @@ export type MongoImportTypeMode = "string" | "auto" | "extendedJson";
 export type MongoImportInferredType = "boolean" | "integer" | "decimal" | "date" | "objectId" | "object" | "array" | "mixed" | "string";
 export type MongoImportStatus = "running" | "done" | "error" | "cancelled";
 export type MongoImportPhase = "preparing" | "parsing" | "writing" | "done";
-export type MongoExportFormat = "csv" | "ndjson" | "bson";
+export type MongoExportFormat = "csv" | "ndjson" | "bson" | "js";
 export type MongoExportStatus = "running" | "done" | "error" | "cancelled";
 
 export interface MongoImportIssue {
@@ -6953,7 +6954,7 @@ export interface DatabaseExportRequest {
   preserveOriginalLanguage?: boolean;
   failOnError?: boolean;
   preventOverwrite?: boolean;
-  outputCompression?: "none" | "gzip" | "nb3";
+  outputCompression?: "none" | "gzip" | "nb3" | "zipByTable";
   insertDialect?: SqlInsertDialect;
   insertMode?: "batch" | "single";
   snapshotSessionId?: string;
@@ -7022,6 +7023,7 @@ export interface TableExportRequest {
   columnComments?: Array<string | null> | null;
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
+  bigintAsText?: boolean;
   primaryKeys?: string[];
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
   primaryKeyMode?: "include" | "exclude-generated" | "exclude-all";
@@ -7110,6 +7112,7 @@ export interface QueryResultExportRequest {
   columnComments?: Array<string | null> | null;
   /** xlsx 专用：注释作为第二行表头（第 1 行列名、第 2 行注释、数据从第 3 行开始）。 */
   headerCommentRows?: boolean;
+  bigintAsText?: boolean;
   autoFilter?: boolean;
   identifierQuote?: string;
   /** SQL INSERT 导出使用的数据提取器主键模式。 */
@@ -7403,6 +7406,7 @@ export async function exportQueryResultXlsx(
   autoFilter?: boolean,
   dateTimeFormat?: string,
   headerCommentRows?: boolean,
+  bigintAsText?: boolean,
 ): Promise<void> {
   return invoke("export_query_result_xlsx", {
     request: {
@@ -7416,6 +7420,7 @@ export async function exportQueryResultXlsx(
       autoFilter,
       dateTimeFormat,
       headerCommentRows,
+      ...(bigintAsText && { bigintAsText }),
     },
   });
 }
@@ -7434,6 +7439,7 @@ export async function exportQueryResultsXlsx(
   }[],
   autoFilter?: boolean,
   dateTimeFormat?: string,
+  bigintAsText?: boolean,
 ): Promise<void> {
   return invoke("export_query_results_xlsx", {
     request: {
@@ -7441,6 +7447,7 @@ export async function exportQueryResultsXlsx(
       worksheets,
       autoFilter,
       dateTimeFormat,
+      ...(bigintAsText && { bigintAsText }),
     },
   });
 }

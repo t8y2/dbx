@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { RefreshCw } from "@lucide/vue";
 import type { GeneratorParams } from "@/lib/dataGrid/dataGenerate";
 import CommonOptions from "./CommonOptions.vue";
@@ -49,9 +50,12 @@ function refresh() {
   <div class="space-y-3">
     <div class="rounded-md border bg-muted/10 p-3">
       <div class="text-xs text-muted-foreground mb-2">{{ t("dataGenerate.extensionType") }}</div>
-      <select v-model="params.extensionCategory" class="w-full rounded border bg-background px-2 py-1 text-xs">
-        <option v-for="(label, key) in categoryLabels" :key="key" :value="key">{{ label }}</option>
-      </select>
+      <Select v-model="params.extensionCategory">
+        <SelectTrigger size="sm" class="w-full text-xs" :aria-label="t('dataGenerate.extensionType')"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem v-for="(label, key) in categoryLabels" :key="key" :value="key">{{ label }}</SelectItem>
+        </SelectContent>
+      </Select>
       <div class="mt-2 text-xs text-muted-foreground">{{ t("dataGenerate.extensionList") }}</div>
       <div class="mt-1 flex flex-wrap gap-1">
         <span v-for="ext in extensionCategoryMap[params.extensionCategory || 'image'] || []" :key="ext" class="px-1.5 py-0.5 rounded bg-background border text-xs font-mono">{{ ext }}</span>

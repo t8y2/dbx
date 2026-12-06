@@ -113,6 +113,7 @@ function mountBar(
           contextMenu: {
             splitTab: "Split",
             batchCloseTabs: "Close multiple tabs",
+            customizeTabMenu: "Customize Tab Menu…",
             copyTabName: "Copy tab name",
             splitRight: "Split right",
             splitDown: "Split down",
@@ -191,6 +192,39 @@ describe("EditorGroupTabBar behavior", () => {
     vi.restoreAllMocks();
     pinia = createPinia();
     setActivePinia(pinia);
+  });
+
+  it.each([{ deltaY: 80 }, { deltaY: 80, shiftKey: true }, { deltaX: 80 }])("scrolls only the overflowing fixed row with %o", async (wheel) => {
+    const store = useQueryStore();
+    useSettingsStore().editorSettings.tabGroupRows = "single";
+    const pinned = store.createTab("pg-1", "app", "Pinned");
+    const regular = store.createTab("pg-1", "app", "Regular");
+    store.togglePinnedTab(pinned);
+    const { app, host } = mountBar(store.groups[0].id, [pinned, regular], regular, pinia);
+    try {
+      await settle();
+      const fixedRow = tabPill(host, pinned).closest<HTMLElement>(".tab-section--horizontal")!;
+      const regularRow = tabPill(host, regular).closest<HTMLElement>(".tab-section--horizontal")!;
+      expect(fixedRow).not.toBe(regularRow);
+      for (const row of [fixedRow, regularRow]) {
+        Object.defineProperties(row, { clientWidth: { value: 120 }, scrollWidth: { value: 360, configurable: true } });
+        row.scrollLeft = 0;
+      }
+      const event = new WheelEvent("wheel", { ...wheel, bubbles: true, cancelable: true });
+      tabPill(host, pinned).dispatchEvent(event);
+      expect(fixedRow.scrollLeft).toBe(80);
+      expect(regularRow.scrollLeft).toBe(0);
+      expect(event.defaultPrevented).toBe(true);
+      regularRow.dispatchEvent(new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true }));
+      expect(regularRow.scrollLeft).toBe(0);
+      fixedRow.scrollLeft = 0;
+      Object.defineProperty(fixedRow, "scrollWidth", { value: 120, configurable: true });
+      fixedRow.dispatchEvent(new WheelEvent("wheel", { deltaY: 80, bubbles: true, cancelable: true }));
+      expect(fixedRow.scrollLeft).toBe(0);
+    } finally {
+      app.unmount();
+      host.remove();
+    }
   });
 
   it.each(["pointerup", "pointercancel", "blur", "unmount"])("blocks content selection from pointerdown until %s", async (ending) => {
@@ -643,7 +677,7 @@ describe("EditorGroupTabBar behavior", () => {
     const { app, host } = mountBar(store.groups[0].id, [id], id, pinia);
     await settle();
     const items = (tabPill(host, id).closest(".ctx-menu-stub") as any).__ctxMenuItems.filter((item: any) => item.visible !== false);
-    expect(items.map((item: any) => item.label)).toEqual(["Rename", "Duplicate", "Copy tab name", "Split", "", "Pin", "Save all tabs", "Reopen closed tab", "Close", "Close multiple tabs", "", "Full title", "Locate"]);
+    expect(items.map((item: any) => item.label)).toEqual(["Rename", "Duplicate", "Copy tab name", "Split", "", "Pin", "Save all tabs", "Reopen closed tab", "Close", "Close multiple tabs", "", "Full title", "Locate", "", "Customize Tab Menu…"]);
     expect(items.find((item: any) => item.label === "Split").children.map((item: any) => item.label)).toEqual(["Split right", "Split down"]);
     expect(
       items
@@ -973,7 +1007,7 @@ describe("EditorGroupTabBar behavior", () => {
     };
 
     const regularLocateItem = rawMenuFor(queryTabId).find((item) => item.label === "Locate current file");
-    expect(regularLocateItem?.visible).toBe(false);
+    expect(regularLocateItem).toBeUndefined();
 
     const savedSqlLocateItem = rawMenuFor(savedSqlTabId).find((item) => item.label === "Locate current file");
     expect(savedSqlLocateItem?.visible).toBe(true);

@@ -14,6 +14,7 @@ import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/data
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
 import { inspectExactOracleTriggerSource } from "@/lib/table/objectSourceLoad";
+import StructureColumnFilterPopover from "./StructureColumnFilterPopover.vue";
 import StructureIndexColumnPicker from "./StructureIndexColumnPicker.vue";
 import TableColumnPasteDialog from "./TableColumnPasteDialog.vue";
 import { createPastedColumnDrafts, parseTableColumnDefinitions } from "@/lib/table/tableColumnDefinitionPaste";
@@ -78,6 +79,7 @@ import {
   X,
 } from "@lucide/vue";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { RovingFocusGroup, RovingFocusItem } from "reka-ui";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SearchableSelect } from "@/components/ui/searchable-select";
@@ -114,6 +116,7 @@ import { connectionIsDorisFamilyCatalogCapable, isSchemaAware } from "@/lib/data
 import { useVerticalOverlayScrollbar } from "@/composables/useVerticalOverlayScrollbar";
 import { type SqlHighlighter, createShikiSqlHighlighter } from "@/lib/sql/sqlHighlighter";
 import { joinSqlStatementsForScript } from "@/lib/sql/sqlBatchScript";
+import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
 import { applyDdlDatabaseQualifier, formatDdlForDisplay, formatGeneratedDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { copyToClipboard, eventTargetUsesNativeClipboard, isPlainClipboardShortcut } from "@/lib/common/clipboard";
@@ -128,6 +131,8 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { invalidateObjectDdl, invalidateObjectDdlCache, loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { invalidateObjectMetadataCache, loadObjectMetadataFacet, type ObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
+import { formatObjectBrowserBytes, formatObjectBrowserCount } from "@/lib/table/objectBrowserRows";
+import { supportsSidebarTableStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { invalidateTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import {
   type BuildTableStructureChangeSqlOptions,
@@ -163,10 +168,10 @@ import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
-import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, ObjectSourceKind, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
+import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, ObjectSourceKind, ObjectStatistics, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
 import {
   displayColumnNameWithInvisibleCharacters,
   applyManticoreDdlColumnExtras,
@@ -234,6 +239,7 @@ import * as api from "@/lib/backend/api";
 import { EditorView } from "@codemirror/view";
 
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
+const TriggerStatementEditor = defineAsyncComponent(() => import("./TriggerStatementEditor.vue"));
 const { t } = useI18n();
 const { isDark, themePalette, activeCustomUiColors } = useTheme();
 const store = useConnectionStore();
@@ -358,6 +364,7 @@ let ddlEditorScrollCleanup: (() => void) | null = null;
 const loadedMetadataFacets = new Set<ObjectMetadataFacet>();
 let structureEditorReady = false;
 const ddlFetched = ref(false);
+const ddlNeedsRefresh = ref(false);
 let pendingDdlNavigation = false;
 /** User-edited DDL script; `null` means untouched (the loaded DDL is shown verbatim). */
 const ddlDraft = ref<string | null>(null);
@@ -481,7 +488,7 @@ async function initDdlEditor(content: string) {
   // arrived, and rebuilding is the only way to swap the extension.
   if (existingView?.dom.parentElement === container && existingView.state.readOnly === !ddlEditingEnabled.value) {
     updateDdlEditorContent(content);
-    existingView.focus();
+    if (!props.originTabId || queryStore.activeTabId === props.originTabId) existingView.focus();
     return;
   }
   if (existingView) destroyDdlEditor();
@@ -550,7 +557,7 @@ async function initDdlEditor(content: string) {
   }
   ddlEditorView.value = editorView;
   observeDdlEditorScroll(editorView);
-  editorView.focus();
+  if (!props.originTabId || queryStore.activeTabId === props.originTabId) editorView.focus();
   restoreStructureScrollPosition("ddl");
 }
 
@@ -603,11 +610,17 @@ function getStructureColumns(request: StructureDdlRequest) {
 }
 
 async function fetchDdl(force = false, options?: { preserveDraft?: boolean }) {
-  if (!props.connectionId || !props.database || !props.tableName || (!force && ddlFetched.value) || !tableMetadataCapabilities.value.ddl) return;
+  const refreshAfterIndexChange = ddlNeedsRefresh.value;
+  const forceLoad = force || refreshAfterIndexChange;
+  if (!props.connectionId || !props.database || !props.tableName || (!forceLoad && ddlFetched.value) || !tableMetadataCapabilities.value.ddl) return;
   const initialDdlDraft = ddlDraft.value;
-  const canReplaceDraft = () => !options?.preserveDraft || (!saving.value && !hasPendingStructureChanges() && !ddlDirty.value && !triggerStructureRecovery.value && ddlDraft.value === initialDdlDraft);
+  const preserveDraft = options?.preserveDraft || refreshAfterIndexChange;
+  const canReplaceDraft = () => {
+    if (!preserveDraft) return true;
+    return !saving.value && !ddlDirty.value && !triggerStructureRecovery.value && ddlDraft.value === initialDdlDraft && (refreshAfterIndexChange || !hasPendingStructureChanges());
+  };
   if (!canReplaceDraft()) return;
-  if (force) destroyDdlEditor();
+  if (force && !refreshAfterIndexChange) destroyDdlEditor();
   const request = ddlRequest();
   const separateIndexes = (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle") && ddlIndexesSeparated.value;
   const requestId = ++ddlLoadRequestId;
@@ -623,12 +636,16 @@ async function fetchDdl(force = false, options?: { preserveDraft?: boolean }) {
   ddlLoading.value = true;
   ddlLoadError.value = "";
   try {
-    const { ddl } = await loadObjectDdl({ ...request, separateIndexes }, { force });
+    const { ddl } = await loadObjectDdl({ ...request, separateIndexes }, { force: forceLoad });
     const formatted = await formatStructureDdl(ddl);
     if (!current() || !canReplaceDraft()) return;
-    if (options?.preserveDraft) ddlDraft.value = null;
+    if (preserveDraft) ddlDraft.value = null;
     rawDdlContent.value = formatted;
     ddlFetched.value = true;
+    if (refreshAfterIndexChange) {
+      ddlNeedsRefresh.value = false;
+      syncDraftToParent();
+    }
   } catch (e: any) {
     if (!current() || !canReplaceDraft()) return;
     ddlLoadError.value = String(e?.message || e);
@@ -883,8 +900,12 @@ const partitionDialogRemainder = ref("0");
 const partitionDialogConcurrently = ref(false);
 const partitionDialogError = ref("");
 
+// GaussDB/openGauss expose their partition tree, but their ALTER TABLE ...
+// ADD/DETACH and CREATE TABLE bound syntax differs from the PostgreSQL DDL this
+// editor generates, so partition changes stay disabled until that DDL exists.
+const partitionDdlSupported = computed(() => databaseType.value !== "gaussdb" && databaseType.value !== "opengauss");
 const canManagePartitions = computed(() => {
-  if (!tableMetadataCapabilities.value.partitions) return false;
+  if (!tableMetadataCapabilities.value.partitions || !partitionDdlSupported.value) return false;
   if (isCreateMode.value) return createPartitioningEnabled.value;
   return !!partitioning.value && (partitioning.value.isPartitioned || partitioning.value.isPartition);
 });
@@ -1144,6 +1165,7 @@ const triggersLoaded = ref(false);
 // selected trigger's editors render in the detail pane below (#8822).
 const selectedTriggerId = ref<string | null>(null);
 const selectedTrigger = computed(() => triggers.value.find((trigger) => trigger.id === selectedTriggerId.value) ?? null);
+const triggerEditorExpanded = ref(false);
 const triggerSourceOpen = ref(false);
 const triggerSourceDialog = ref<InstanceType<typeof ObjectSourceDialog>>();
 const triggerSourceTarget = shallowRef<{ draftId: string; loadedDraft: string; dirtyAtOpen: boolean; didWrite: boolean; tableKey: string; target: OracleTriggerTarget }>();
@@ -1600,6 +1622,7 @@ const structureMonoControlClass = `${structureControlClass} font-mono`;
 const structureToolbarButtonClass = "h-[var(--structure-control-height)] gap-1 px-[var(--structure-control-px)] text-[length:var(--structure-font-size)]";
 const structureIconButtonClass = "h-[var(--structure-control-height)] w-[var(--structure-control-height)]";
 const structureIconClass = "h-[var(--structure-icon-size)] w-[var(--structure-icon-size)]";
+const structureTypeOptionClass = "flex min-h-7 w-full items-center justify-between gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent/40 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-none aria-pressed:bg-accent/50";
 const structureCheckboxClass = "h-[var(--structure-checkbox-size)] w-[var(--structure-checkbox-size)]";
 const structureHeaderCellClass = "relative min-w-0 overflow-hidden border-b border-r px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-left";
 const structureCellClass = "min-w-0 overflow-hidden border-b border-r px-[var(--structure-cell-px)] py-[var(--structure-cell-py)]";
@@ -1737,6 +1760,12 @@ const indexColWidths = ref(loadStructureIndexColumnWidths(structureDensity.value
 const resizing = ref<{ col: number; startX: number; startW: number } | null>(null);
 const columnSearchInputRef = ref<InstanceType<typeof Input>>();
 const columnSearchText = ref("");
+const columnNameFilter = ref("");
+const columnNameFilterOpen = ref(false);
+const editingColumnNameId = ref<string>();
+const columnTypeFilter = ref("all");
+const columnTypeFilterOpen = ref(false);
+const columnTypeSearch = ref("");
 const selectedColumnId = ref<string | null>(null);
 // Multi-selection set (ctrl/shift-click) plus the shift-range anchor. The
 // legacy `selectedColumnId` stays as the "active" column: it decides where
@@ -2168,8 +2197,65 @@ function toggleCommonColumnFilterColumn(column: EditableStructureColumn) {
   });
 }
 
-const visibleColumnEntries = computed(() => columns.value.flatMap((column, index) => (isCommonColumnHidden(column) ? [] : [{ column, index }])));
+function columnTypeFilterLabel(column: EditableStructureColumn): string {
+  const dbType = databaseType.value;
+  // ClickHouse wrappers carry the actual type: Nullable(Date) and Nullable(String)
+  // represent different options even though their outer type is the same.
+  const type = dbType === "clickhouse" ? column.dataType : dataTypeBaseInputValue(dbType, column.dataType);
+  return gaussdbMDataTypeDisplayName(type).trim();
+}
+
+function matchesColumnTypeFilter(column: EditableStructureColumn): boolean {
+  return columnTypeFilter.value === "all" || columnTypeFilter.value === `type:${columnTypeFilterLabel(column)}`;
+}
+
+const availableColumnEntries = computed(() => columns.value.flatMap((column, index) => (isCommonColumnHidden(column) ? [] : [{ column, index }])));
+const columnTypeFilterOptions = computed(() => {
+  const types = availableColumnEntries.value.map(({ column }) => columnTypeFilterLabel(column)).filter(Boolean);
+  return [...new Set(types)].sort((left, right) => left.localeCompare(right));
+});
+const matchingColumnTypes = computed(() => {
+  const keyword = columnTypeSearch.value.trim().toLowerCase();
+  return columnTypeFilterOptions.value.filter((type) => type.toLowerCase().includes(keyword));
+});
+const normalizedColumnNameFilter = computed(() => columnNameFilter.value.trim().toLowerCase());
+const columnTypeFilterActive = computed(() => columnTypeFilter.value !== "all");
+const columnFiltersActive = computed(() => !!normalizedColumnNameFilter.value || columnTypeFilterActive.value);
+
+function matchesColumnNameFilter(column: EditableStructureColumn): boolean {
+  return !normalizedColumnNameFilter.value || column.name.toLowerCase().includes(normalizedColumnNameFilter.value);
+}
+
+// Keep a renaming row mounted until blur commits the new name.
+const visibleColumnEntries = computed(() => availableColumnEntries.value.filter(({ column }) => matchesColumnTypeFilter(column) && (column.id === editingColumnNameId.value || matchesColumnNameFilter(column))));
+const visibleColumns = computed(() => visibleColumnEntries.value.map(({ column }) => column));
+
 const hiddenCommonColumnCount = computed(() => columns.value.filter(isCommonColumnHidden).length);
+
+function setColumnTypeFilter(value: string) {
+  columnTypeFilter.value = value;
+  columnTypeFilterOpen.value = false;
+}
+
+function clearColumnFilters() {
+  columnNameFilter.value = "";
+  setColumnTypeFilter("all");
+}
+
+function applySoleColumnTypeMatch() {
+  if (columnTypeSearch.value.trim() && matchingColumnTypes.value.length === 1) setColumnTypeFilter(`type:${matchingColumnTypes.value[0]}`);
+}
+
+watch(columnTypeFilterOpen, (open) => {
+  if (!open) columnTypeSearch.value = "";
+});
+
+watch([normalizedColumnNameFilter, columnTypeFilter], () => {
+  highlightedColumnId.value = null;
+  stopColumnDragTracking();
+  const scroller = structureScrollerElement(columnsScrollerRef.value);
+  if (scroller) scroller.scrollTop = 0;
+});
 
 const activeColumnByName = computed(() => {
   const map = new Map<string, EditableStructureColumn>();
@@ -2310,7 +2396,7 @@ function structureColumnClipboardValue(column: EditableStructureColumn, key: str
 function structureColumnClipboardText(): string {
   const labels = copyableStructureColumnLabels.value.filter((label) => selectedStructureColumnKeys.value.has(label.key));
   if (labels.length === 0) return "";
-  const rows = columns.value.filter((column) => !column.markedForDrop).map((column) => labels.map((label) => structureColumnClipboardValue(column, label.key)));
+  const rows = (columnFiltersActive.value ? visibleColumns.value : columns.value).filter((column) => !column.markedForDrop).map((column) => labels.map((label) => structureColumnClipboardValue(column, label.key)));
   return formatTsv(
     labels.map((label) => label.label),
     rows,
@@ -2428,7 +2514,7 @@ const refreshVersion = computed(() => (props.connectionId && props.tableName ? q
 const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
-const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value || isPartitionedParent.value || isTablePartition.value));
+const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value ? partitionDdlSupported.value : isPartitionedParent.value || isTablePartition.value));
 
 /**
  * Whether the edited table already stores a lowercase or mixed-case identifier.
@@ -2456,6 +2542,19 @@ const canAddColumn = computed(() => canAddTableStructureColumn(databaseType.valu
 const canPasteColumns = computed(() => databaseType.value === "mysql" && canAddColumn.value && !loading.value && !saving.value);
 const newTableName = ref("");
 const tableComment = ref("");
+const tableStatistics = shallowRef<ObjectStatistics>();
+const tableStatisticsRefreshVersion = ref(0);
+let requestedIndexRefreshToken: string | undefined;
+let appliedIndexRefreshToken: string | undefined;
+const tableStatisticsLoading = ref(false);
+const tableEstimatedRows = computed(() => {
+  const value = tableStatistics.value?.estimated_rows;
+  return value != null && value >= 0 ? formatObjectBrowserCount(value) : "";
+});
+const tableTotalSize = computed(() => {
+  const value = tableStatistics.value?.total_bytes;
+  return value != null && value >= 0 ? formatObjectBrowserBytes(value) : "";
+});
 const originalTableComment = ref("");
 const mysqlAutoIncrementValue = ref<string>();
 const originalMysqlAutoIncrementValue = ref<string>();
@@ -3120,6 +3219,7 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     dirty: !!triggerStructureRecovery.value || hasPendingStructureChanges() || ddlDirty.value,
     activeTab: activeTab.value as TableStructureEditorDraft["activeTab"],
     ddlDraft: ddlDraft.value,
+    ddlNeedsRefresh: ddlNeedsRefresh.value || undefined,
     // Only carried alongside an actual edit: without a draft the baseline is
     // refetched, and copying every table's DDL into every draft is pure weight.
     ddlContent: ddlDraft.value === null ? undefined : ddlContent.value,
@@ -3164,6 +3264,7 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     createPartitioningCount: createPartitioningCount.value,
     createPartitioningInitialPartitions: cloneDraftValue(createPartitioningInitialPartitions.value),
     loadedMetadataFacets: [...loadedMetadataFacets],
+    indexesRefreshToken: pendingIndexRefreshToken(),
     indexMetadataReadError: indexMetadataReadError.value || undefined,
     scrollPositions: cloneDraftValue(structureScrollPositions),
     appliedInitialTabRequestId: lastAppliedInitialTabRequestId,
@@ -3188,6 +3289,7 @@ function syncStructureScrollDraftToParent() {
   emitDraftToParent({
     ...draft,
     activeTab: activeTab.value as TableStructureEditorDraft["activeTab"],
+    indexesRefreshToken: pendingIndexRefreshToken(),
     scrollPositions: cloneDraftValue(structureScrollPositions),
     appliedInitialTabRequestId: lastAppliedInitialTabRequestId,
   });
@@ -3220,12 +3322,13 @@ function restoreDraft(draft: TableStructureEditorDraft) {
   activeTab.value = draft.activeTab || "columns";
   // Restore the DDL baseline alongside the edit, otherwise the restored script
   // would read as dirty (or clean) against the wrong reference text.
+  ddlNeedsRefresh.value = draft.ddlNeedsRefresh === true;
   if (draft.ddlContent) {
     rawDdlContent.value = draft.rawDdlContent ?? draft.ddlContent;
     ddlStorageIncluded.value = draft.includeDdlStorage ?? !(draft.excludeDdlStorage ?? false);
     ddlCompacted.value = draft.compactDdlSql ?? false;
     ddlIndexesSeparated.value = draft.separateDdlIndexes ?? false;
-    ddlFetched.value = true;
+    ddlFetched.value = !ddlNeedsRefresh.value;
   }
   ddlDraft.value = draft.ddlDraft ?? null;
   newTableName.value = draft.newTableName || "";
@@ -3390,6 +3493,8 @@ async function initializeRestoredDraftMetadata(identity: string, revalidateResto
   void loadMysqlAutoIncrementCounter(true);
   if (oracleIndexRefreshError.value) {
     await retryOracleIndexRefresh();
+  } else if (pendingIndexRefreshToken() && !oracleIndexRefreshGuard.value) {
+    await refreshIndexesFromQuery();
   } else if ((props.exactIdentity || oracleIndexRefreshGuard.value) && !isCreateMode.value) {
     await loadStructure(true, { columns: false, indexes: true, constraints: false, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true, forceMetadata: true });
   }
@@ -4122,7 +4227,10 @@ function resetState() {
   rawDdlContent.value = "";
   ddlDraft.value = null;
   ddlFetched.value = false;
+  ddlNeedsRefresh.value = false;
   pendingDdlNavigation = false;
+  requestedIndexRefreshToken = undefined;
+  appliedIndexRefreshToken = undefined;
   loadedMetadataFacets.clear();
   newTableName.value = "";
   postgresForeignTable.value = emptyPostgresForeignTableDraft();
@@ -4172,6 +4280,8 @@ function resetState() {
 
 async function reloadStructureFromDatabase() {
   if (isCreateMode.value) return;
+  tableStatisticsRefreshVersion.value++;
+  requestedIndexRefreshToken = undefined;
   void loadCharsetMetadata(true);
   if (oracleIndexRefreshError.value) return retryOracleIndexRefresh();
   if (needsColumnDraftMetadataHydration() || draftHydrationError.value) {
@@ -4417,7 +4527,7 @@ async function loadStructure(
   silent = false,
   scope: TableStructureRefreshScope = visibleTableStructureRefreshScope(activeTab.value),
   showErrors = true,
-  options: { blockSecondaryMetadata?: boolean; preserveDraft?: boolean; characterLengthUnitsAfterSave?: ReadonlyMap<string, string>; forceDdl?: boolean; forceMetadata?: boolean } = {},
+  options: { blockSecondaryMetadata?: boolean; preserveDraft?: boolean; characterLengthUnitsAfterSave?: ReadonlyMap<string, string>; forceDdl?: boolean; forceMetadata?: boolean; preserveIndexEdits?: boolean } = {},
 ) {
   const connectionId = props.connectionId;
   const database = props.database;
@@ -4427,6 +4537,7 @@ async function loadStructure(
   if (!connectionId || !database || !tableName) return;
   const oracleIndexContext = !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle");
   const needsOracleIndexBaseline = oracleIndexContext && scope.indexes;
+  const indexRefreshToken = scope.indexes ? pendingIndexRefreshToken() : undefined;
   const effectiveScope = withRequiredPostgresPrimaryKeyMetadata(needsOracleIndexBaseline || (props.exactIdentity && scope.indexes) ? { ...scope, columns: true, indexes: true } : scope);
   if (effectiveScope.columns) columnsMetadataReadError.value = "";
   if (oracleIndexContext && (scope.columns || scope.indexes)) invalidateOracleIndexReady();
@@ -4454,7 +4565,7 @@ async function loadStructure(
     if (requestId !== structureLoadRequestId || loadTargetIdentity !== oracleIndexTargetIdentity(oracleConstraintTarget())) return;
 
     const metadataRequest = ddlRequest();
-    const forceMetadata = options.forceMetadata === true || needsOracleIndexBaseline;
+    const forceMetadata = options.forceMetadata === true || needsOracleIndexBaseline || !!indexRefreshToken;
     const partitionStatusPromise =
       tableMetadataCapabilities.value.partitions && !isCreateMode.value
         ? api
@@ -4604,13 +4715,33 @@ async function loadStructure(
       if (nextIndexes) {
         // An empty lazy load changes no draft data and should not trigger another save.
         const indexRefreshGuard = oracleIndexRefreshGuard.value;
-        if (options.preserveDraft && (props.exactIdentity || indexRefreshGuard?.target === loadTargetIdentity)) {
+        if (options.preserveIndexEdits) {
+          // Keep the pre-edit baseline of each pending index while incorporating new metadata.
+          const edits = indexes.value.filter(indexChanged);
+          const refreshed = createIndexDrafts(nextIndexes).map((draft) => {
+            const position = edits.findIndex((edit) => edit.original && edit.original.name === draft.original?.name && edit.original.owner === draft.original?.owner);
+            return position < 0 ? draft : edits.splice(position, 1)[0]!;
+          });
+          indexes.value = [...refreshed, ...edits];
+          tableStatisticsRefreshVersion.value++;
+        } else if (options.preserveDraft && (props.exactIdentity || indexRefreshGuard?.target === loadTargetIdentity)) {
           indexes.value = mergeOracleIndexDraftsAfterRefresh(indexes.value, nextIndexes, indexRefreshGuard?.target === loadTargetIdentity ? indexRefreshGuard.completedCreates : []);
         } else if (nextIndexes.length || indexes.value.length) {
           indexes.value = createIndexDrafts(nextIndexes);
         }
         loadedMetadataFacets.add("indexes");
         indexMetadataReadError.value = "";
+        if (indexRefreshToken && forceMetadata) {
+          if (tableMetadataCapabilities.value.ddl) {
+            // Discard the old fetch, but keep the displayed DDL baseline while a draft is being edited.
+            ddlLoadRequestId++;
+            ddlFetched.value = false;
+            ddlNeedsRefresh.value = true;
+            ddlLoading.value = false;
+          }
+          appliedIndexRefreshToken = indexRefreshToken;
+          syncDraftToParent();
+        }
       }
       if (nextForeignKeys) {
         foreignKeys.value = createForeignKeyDrafts(nextForeignKeys, databaseType.value);
@@ -4836,7 +4967,10 @@ async function scrollColumnRowIntoView(columnId: string, block: ScrollLogicalPos
 }
 
 async function focusColumnNameInput(columnId: string) {
-  if (!columns.value.some((column) => column.id === columnId)) return;
+  const column = columns.value.find((item) => item.id === columnId);
+  if (!column) return;
+  if (!matchesColumnNameFilter(column)) columnNameFilter.value = "";
+  if (!matchesColumnTypeFilter(column)) setColumnTypeFilter("all");
   const row = await scrollColumnRowIntoView(columnId);
   const input = row?.querySelector<HTMLInputElement>("[data-column-name-input]");
   input?.focus();
@@ -4874,13 +5008,14 @@ function toggleColumnSelection(column: EditableStructureColumn) {
   const next = new Set(selectedColumnIds.value);
   if (next.has(column.id)) next.delete(column.id);
   else next.add(column.id);
-  setColumnSelection(next, resolveColumnSelectionActiveId(columns.value, next, column.id), column.id);
+  setColumnSelection(next, resolveColumnSelectionActiveId(visibleColumns.value, next, column.id), column.id);
 }
 
 /** Shift-click: select the visible range between the anchor and this row; the anchor stays put. */
 function selectColumnRangeFromAnchor(column: EditableStructureColumn) {
-  const anchorId = columnSelectionAnchorId.value && columns.value.some((item) => item.id === columnSelectionAnchorId.value && !item.markedForDrop) ? columnSelectionAnchorId.value : column.id;
-  setColumnSelection(structureColumnSelectionRange(columns.value, anchorId, column.id), column.id, anchorId);
+  const available = visibleColumns.value;
+  const anchorId = columnSelectionAnchorId.value && available.some((item) => item.id === columnSelectionAnchorId.value && !item.markedForDrop) ? columnSelectionAnchorId.value : column.id;
+  setColumnSelection(structureColumnSelectionRange(available, anchorId, column.id), column.id, anchorId);
 }
 
 // A mouse-driven click first triggers focusin (focus moves into the row's
@@ -5310,7 +5445,7 @@ let columnDragPreviousBodyCursor = "";
 let columnDragTracking = false;
 
 function canDragColumn(index: number): boolean {
-  if (loading.value || saving.value) return false;
+  if (loading.value || saving.value || columnFiltersActive.value) return false;
   if (!Number.isInteger(index) || index < 0 || index >= columns.value.length) return false;
   const column = columns.value[index];
   if (!column || column.markedForDrop) return false;
@@ -5891,7 +6026,7 @@ function toggleDropColumn(column: EditableStructureColumn) {
 function selectedColumnsInOrder(): EditableStructureColumn[] {
   const ids = selectedColumnIds.value;
   if (!ids.size) return [];
-  return columns.value.filter((column) => ids.has(column.id) && !column.markedForDrop);
+  return visibleColumns.value.filter((column) => ids.has(column.id) && !column.markedForDrop);
 }
 
 /**
@@ -6156,6 +6291,7 @@ function isColumnNameDisabled(column: EditableStructureColumn): boolean {
 function commitColumnNameInput(column: EditableStructureColumn) {
   const normalized = draftColumnNameForSql(column.name, column.original?.name);
   if (normalized !== column.name) column.name = normalized;
+  if (editingColumnNameId.value === column.id) editingColumnNameId.value = undefined;
 }
 
 function isColumnTypeDisabled(column: EditableStructureColumn): boolean {
@@ -6264,7 +6400,10 @@ function generatedIndexNameForDraft(index: EditableStructureIndex): string {
   const existingNames = existingIndexNamesForDraft(index);
   if (usesNativeMysqlIndexNames.value) return generateUniqueShortIndexName(firstColumn, existingNames, { ...index, maxLength: 64 });
   // Index names can be schema-wide outside MySQL. Retain the original table-qualified rule.
-  const name = generateUniqueIndexName(structureIndexTableName(), firstColumn ? [firstColumn] : [], existingNames);
+  // Oracle compatibility levels before 12.2 accept at most 30 identifier bytes.
+  // The generator emits ASCII, so its character budget is also its byte budget.
+  const maxLength = databaseType.value === "oracle" ? 30 : undefined;
+  const name = generateUniqueIndexName(structureIndexTableName(), firstColumn ? [firstColumn] : [], existingNames, maxLength);
   return connection.value?.driver_profile?.toLowerCase() === "gaussdb-m" ? name.toLowerCase() : name;
 }
 
@@ -6739,6 +6878,29 @@ async function copyColumnNamesText(text: string) {
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
   }
+}
+
+const newIndexesInPreview = computed(() => indexes.value.filter((index) => !index.original && index.columns.some((column) => column.trim()) && canEditIndexDraft(index)));
+const standaloneIndexPreview = computed(() => {
+  const index = newIndexesInPreview.value[0];
+  if (!index || newIndexesInPreview.value.length !== 1 || !canApply.value || isCreateMode.value || ddlDirty.value || index.concurrently || oracleIndexRefreshGuard.value) return undefined;
+  const [statement] = pendingStatements.value;
+  if (pendingStatements.value.length !== 1 || !statement || !createIndexTable(statement, databaseType.value)) return undefined;
+  if (columns.value.some(columnChanged) || indexes.value.some((draft) => draft.id !== index.id && indexChanged(draft))) return undefined;
+  return index;
+});
+
+function moveIndexSqlToQueryEditor() {
+  const index = standaloneIndexPreview.value;
+  if (!index) return;
+  const sql = previewSqlText.value;
+  const tabId = queryStore.createTab(props.connectionId, props.database, undefined, "query", metadataSchema.value || undefined, undefined, props.catalog, { forceNew: true, activate: false, schemaQualifiesSql: true });
+  // Populate a blank tab so the moved SQL participates in unsaved-draft handling.
+  queryStore.updateSql(tabId, sql);
+  removeNewIndex(index);
+  scheduleSqlPreviewRefresh();
+  syncDraftToParent();
+  queryStore.switchTab(tabId);
 }
 
 async function copyPreviewSql() {
@@ -8170,6 +8332,7 @@ onActivated(() => {
   if (activeTab.value === "ddl") scheduleDdlEditorInit();
 });
 onDeactivated(() => {
+  editingColumnNameId.value = undefined;
   triggerStructureActive.value = false;
   cancelTriggerStructureConfirmation();
   stopStructureToolbarObserver();
@@ -8298,6 +8461,7 @@ function applyInitialStructureTarget() {
     if (target.kind === "column") {
       activeTab.value = resolveStructureMetadataTab("columns");
       columnSearchText.value = targetName;
+      if (columnFiltersActive.value && !visibleColumns.value.some(columnMatchesSearch)) clearColumnFilters();
       highlightedColumnId.value = null;
     } else {
       activeTab.value = resolveStructureMetadataTab("indexes");
@@ -8358,10 +8522,69 @@ watch([() => props.connectionId, () => props.database, databaseType], () => {
 });
 
 watch(draftTargetIdentity, () => {
+  editingColumnNameId.value = undefined;
+  columnNameFilterOpen.value = false;
+  clearColumnFilters();
   invalidateDraftHydration();
   restoredDraftTarget = "";
   draftHydrationError.value = "";
 });
+
+const tableStatisticsScope = computed(() => {
+  if (isCreateMode.value || props.tableType === "view" || props.catalog || !props.connectionId || !props.database || !props.tableName || !store.connectedIds?.has(props.connectionId)) return undefined;
+  const config = connection.value;
+  const type = databaseType.value;
+  // The backend recognizes Dameng and Kingbase JDBC statistics by URL prefix.
+  const jdbcSupportsStatistics = config?.db_type === "jdbc" && (type === "oracle" || type === "oceanbase-oracle" || /^jdbc:(?:dm\d*:|kingbase)/i.test(config.connection_string?.trim() ?? ""));
+  if (!supportsSidebarTableStorage(config) && config?.db_type !== "oceanbase-oracle" && !jdbcSupportsStatistics) return undefined;
+  const isOracleFamily = type === "oracle" || type === "oceanbase-oracle";
+  return {
+    connectionId: props.connectionId,
+    database: props.database,
+    schema: objectListSchemaForConnection(config, metadataSchema.value),
+    exactIdentity: isOracleFamily,
+    allowFoldedOracleFallback: isOracleFamily && props.exactIdentity !== true,
+    tableName: props.tableName,
+    revision: store.connectionStateRevision(props.connectionId),
+    fingerprint: config ? connectionConfigFingerprint(config) : "",
+  };
+});
+
+watch(
+  [tableStatisticsScope, refreshVersion, tableStatisticsRefreshVersion],
+  async ([scope], _previous, onCleanup) => {
+    tableStatistics.value = undefined;
+    tableStatisticsLoading.value = !!scope;
+    if (!scope) return;
+    let current = true;
+    onCleanup(() => {
+      current = false;
+    });
+    try {
+      const statistics = await api.listObjectStatistics(scope.connectionId, scope.database, scope.schema, scope.exactIdentity);
+      if (!current || tableStatisticsScope.value !== scope) return;
+      // Keep quoted names distinct and omit results when the scope is ambiguous.
+      const matches = statistics.filter((entry) => entry.name === scope.tableName && (!scope.schema || !entry.schema || entry.schema === scope.schema));
+      if (matches.length === 1) {
+        tableStatistics.value = matches[0];
+      } else if (matches.length === 0 && scope.allowFoldedOracleFallback) {
+        const foldedSchema = scope.schema ? scope.schema.trim().toUpperCase() : "";
+        const foldedTable = scope.tableName.toUpperCase();
+        const fallbackStatistics = foldedSchema !== scope.schema ? await api.listObjectStatistics(scope.connectionId, scope.database, scope.schema, false) : statistics;
+        if (!current || tableStatisticsScope.value !== scope) return;
+        const schemaMatches = fallbackStatistics.filter((entry) => !foldedSchema || !entry.schema || entry.schema === foldedSchema);
+        const exactNameMatches = schemaMatches.filter((entry) => entry.name === scope.tableName);
+        const foldedNameMatches = exactNameMatches.length ? exactNameMatches : foldedTable !== scope.tableName ? schemaMatches.filter((entry) => entry.name === foldedTable) : [];
+        if (foldedNameMatches.length === 1) tableStatistics.value = foldedNameMatches[0];
+      }
+    } catch {
+      // Statistics are optional. The table comment and structure remain available.
+    } finally {
+      if (current && tableStatisticsScope.value === scope) tableStatisticsLoading.value = false;
+    }
+  },
+  { immediate: true },
+);
 
 watch([() => props.connectionId, () => props.database, () => props.schema, () => props.catalog, () => props.tableName, databaseType, activeTab], () => {
   pasteColumnsDialogOpen.value = false;
@@ -8429,6 +8652,11 @@ watch(
 
 watch(activeTab, () => {
   stopStructureHorizontalScrollbarDrag();
+  if (activeTab.value !== "columns") {
+    editingColumnNameId.value = undefined;
+    columnNameFilterOpen.value = false;
+    columnTypeFilterOpen.value = false;
+  }
   if (activeTab.value !== "ddl") destroyDdlEditor();
   clearColumnSelection();
   highlightedColumnId.value = null;
@@ -8455,7 +8683,7 @@ watch(localStructureDensity, () => {
 watch([columns, localStructureDensity], updateExtendedPropertiesContentWidth, { deep: true, flush: "post" });
 
 watch(
-  columns,
+  visibleColumns,
   (items) => {
     const existingIds = new Set(items.map((column) => column.id));
     if (selectedColumnId.value && !existingIds.has(selectedColumnId.value)) {
@@ -8498,6 +8726,35 @@ watch(refreshVersion, (version, previous) => {
   void loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { preserveDraft: props.exactIdentity === true });
 });
 
+function pendingIndexRefreshToken() {
+  const tab = props.originTabId ? queryStore.tabs?.find((candidate) => candidate.id === props.originTabId) : undefined;
+  const token = (tab ? tab.structureDraft : props.draft)?.indexesRefreshToken;
+  return token === appliedIndexRefreshToken ? undefined : token;
+}
+
+async function refreshIndexesFromQuery() {
+  const token = pendingIndexRefreshToken();
+  if (!token || token === requestedIndexRefreshToken || !structureEditorReady || isCreateMode.value || !tableMetadataCapabilities.value.indexes || saving.value || loading.value || secondaryMetadataLoading.value || oracleIndexRefreshGuard.value) return;
+  requestedIndexRefreshToken = token;
+  const expectedRequestId = structureLoadRequestId + 1;
+  const result = await loadStructure(true, { columns: false, indexes: true, foreignKeys: false, constraints: false, triggers: false, partitions: false, tableComment: false }, true, {
+    blockSecondaryMetadata: true,
+    forceMetadata: true,
+    preserveDraft: true,
+    preserveIndexEdits: true,
+  });
+  // Retry once when a concurrent load superseded this refresh before indexes
+  // resolved, while leaving read errors blocked until an explicit reload.
+  if (requestedIndexRefreshToken === token && appliedIndexRefreshToken !== token && !result?.error && !indexMetadataReadError.value && structureLoadRequestId !== expectedRequestId) {
+    requestedIndexRefreshToken = undefined;
+    if (!loading.value && !secondaryMetadataLoading.value && !saving.value && !oracleIndexRefreshGuard.value) {
+      void refreshIndexesFromQuery();
+    }
+  }
+}
+
+watch([pendingIndexRefreshToken, saving, loading, secondaryMetadataLoading, oracleIndexRefreshGuard], () => void refreshIndexesFromQuery());
+
 async function loadActiveTableStructureMetadataIfNeeded() {
   if (!structureEditorReady || isCreateMode.value) return;
   if (activeTab.value === "ddl") {
@@ -8523,6 +8780,10 @@ async function loadActiveTableStructureMetadataIfNeeded() {
 }
 
 watch([activeTab, loading, secondaryMetadataLoading], () => void loadActiveTableStructureMetadataIfNeeded(), { flush: "sync" });
+
+watch([ddlDirty, saving], ([dirty, isSaving]) => {
+  if (structureEditorReady && activeTab.value === "ddl" && ddlNeedsRefresh.value && !dirty && !isSaving && !ddlLoading.value) void fetchDdl();
+});
 
 watch([activeTab, loading, ddlLoading, ddlContent], ([tab, structureIsLoading, ddlIsLoading]) => {
   if (tab === "ddl" && !structureIsLoading && !ddlIsLoading) scheduleDdlEditorInit();
@@ -8646,7 +8907,7 @@ watch(
 
     <PostgresForeignTableOptionsEditor v-if="isCreatingForeignTable" v-model="postgresForeignTable" :connection-id="props.connectionId" :database="props.database" :catalog="props.catalog" :disabled="saving" />
 
-    <div class="flex shrink-0 items-center gap-2">
+    <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
       <label class="shrink-0 font-medium text-muted-foreground">{{ t("structureEditor.comment") }}</label>
       <Input v-model="tableComment" :placeholder="t('structureEditor.tableCommentPlaceholder')" :class="[structureControlClass, 'max-w-[320px]']" :disabled="isTableCommentDisabled" data-table-comment-input />
       <Tooltip v-if="isTableCommentDisabled">
@@ -8655,6 +8916,15 @@ watch(
         </TooltipTrigger>
         <TooltipContent>{{ t("structureEditor.tableCommentUnsupported") }}</TooltipContent>
       </Tooltip>
+      <div v-if="tableStatisticsLoading || tableEstimatedRows || tableTotalSize" class="flex flex-wrap items-center gap-x-3 gap-y-1 text-[length:var(--structure-font-size)] text-muted-foreground" data-structure-table-statistics role="status">
+        <span v-if="tableStatisticsLoading" class="inline-flex items-center gap-1"><Loader2 :class="[structureIconClass, 'animate-spin']" aria-hidden="true" />{{ t("structureEditor.loadingTableStatistics") }}</span>
+        <span v-if="tableEstimatedRows"
+          >{{ t("grid.tableInfoEstimatedRows") }} <span class="font-medium tabular-nums text-foreground">{{ tableEstimatedRows }}</span></span
+        >
+        <span v-if="tableTotalSize"
+          >{{ t("grid.tableInfoTotalSize") }} <span class="font-medium tabular-nums text-foreground">{{ tableTotalSize }}</span></span
+        >
+      </div>
     </div>
 
     <div v-if="canEditPrimaryKeyName" class="flex shrink-0 items-center gap-2">
@@ -9098,6 +9368,49 @@ watch(
                                 <span class="min-w-0 flex-1 pl-0.5 text-center">{{ columnLabel.label }}</span>
                               </div>
                             </template>
+                            <div v-else-if="columnLabel.key === 'name'" class="flex items-center gap-1">
+                              <span class="min-w-0 truncate">{{ columnLabel.label }}</span>
+                              <StructureColumnFilterPopover
+                                v-model:open="columnNameFilterOpen"
+                                v-model:search="columnNameFilter"
+                                :label="t('structureEditor.filterColumnName')"
+                                :placeholder="t('grid.searchColumns')"
+                                :active="!!normalizedColumnNameFilter"
+                                :trigger-class="structureActionButtonClass"
+                                data-structure-name-filter
+                                @enter="columnNameFilterOpen = false"
+                              />
+                            </div>
+                            <div v-else-if="columnLabel.key === 'type'" class="flex items-center gap-1">
+                              <span class="min-w-0 truncate">{{ columnLabel.label }}</span>
+                              <StructureColumnFilterPopover
+                                v-if="columnTypeFilterOptions.length || columnTypeFilterActive"
+                                v-model:open="columnTypeFilterOpen"
+                                v-model:search="columnTypeSearch"
+                                :label="t('structureEditor.filterColumnType')"
+                                :placeholder="t('grid.search')"
+                                :active="columnTypeFilterActive"
+                                :trigger-class="structureActionButtonClass"
+                                data-structure-type-filter
+                                @enter="applySoleColumnTypeMatch"
+                              >
+                                <RovingFocusGroup orientation="vertical" loop role="group" :aria-label="t('structureEditor.filterColumnType')" class="min-h-0 max-h-56 overflow-y-auto overscroll-contain">
+                                  <RovingFocusItem as-child :active="!columnTypeFilterActive">
+                                    <button type="button" :class="structureTypeOptionClass" :aria-pressed="!columnTypeFilterActive" @click="setColumnTypeFilter('all')">
+                                      <span class="min-w-0 truncate">{{ t("structureEditor.allColumnTypes") }}</span>
+                                      <Check v-if="!columnTypeFilterActive" class="size-3.5 shrink-0" aria-hidden="true" />
+                                    </button>
+                                  </RovingFocusItem>
+                                  <RovingFocusItem v-for="label in matchingColumnTypes" :key="label" as-child :active="columnTypeFilter === `type:${label}`">
+                                    <button type="button" :class="structureTypeOptionClass" :title="label" :aria-pressed="columnTypeFilter === `type:${label}`" @click="setColumnTypeFilter(`type:${label}`)">
+                                      <span class="min-w-0 truncate">{{ label }}</span>
+                                      <Check v-if="columnTypeFilter === `type:${label}`" class="size-3.5 shrink-0" aria-hidden="true" />
+                                    </button>
+                                  </RovingFocusItem>
+                                  <p v-if="!matchingColumnTypes.length" class="px-2 py-1.5 text-xs text-muted-foreground" role="status">{{ t("common.noResults") }}</p>
+                                </RovingFocusGroup>
+                              </StructureColumnFilterPopover>
+                            </div>
                             <template v-else>{{ columnLabel.label }}</template>
                             <div
                               v-if="columnLabel.key !== 'actions' && i < colLabels.length - 1"
@@ -9110,6 +9423,12 @@ watch(
                         </tr>
                       </thead>
                     </table>
+                  </template>
+                  <template #empty>
+                    <div v-if="columnFiltersActive" class="flex items-center gap-2 p-3 text-[length:var(--structure-font-size)] text-muted-foreground" role="status">
+                      {{ t("common.noResults") }}
+                      <Button variant="ghost" size="sm" :class="structureToolbarButtonClass" @click="clearColumnFilters">{{ t(normalizedColumnNameFilter ? "grid.clearFilter" : "structureEditor.clearColumnTypeFilter") }}</Button>
+                    </div>
                   </template>
                   <template #default="{ item: { column, index, size }, active }">
                     <table class="structure-column-virtual-row-table border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ height: (size || structureColumnRowHeight) + 'px' }">
@@ -9200,7 +9519,7 @@ watch(
                           </td>
                           <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[displayColumnNameWithInvisibleCharacters(column.name), columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
                             <div class="flex min-w-0 items-center gap-1">
-                              <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @blur="commitColumnNameInput(column)" />
+                              <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @focus="editingColumnNameId = column.id" @blur="commitColumnNameInput(column)" />
                               <span
                                 v-if="displayColumnNameWithInvisibleCharacters(column.name) !== column.name"
                                 class="inline-flex shrink-0 cursor-help text-warning"
@@ -10112,7 +10431,7 @@ watch(
             </div>
             <div v-else class="flex h-full min-h-0 flex-col gap-1.5">
               <!-- Trigger list (master): compact rows with inline timing/event editors -->
-              <div class="min-h-24 shrink-0 overflow-auto rounded-md border" :class="selectedTrigger ? 'max-h-[45%]' : 'max-h-full'">
+              <div v-show="!triggerEditorExpanded || !selectedTrigger" class="min-h-24 shrink-0 overflow-auto rounded-md border" :class="selectedTrigger ? 'max-h-[35%]' : 'max-h-full'">
                 <div
                   v-for="trigger in triggers"
                   :key="trigger.id"
@@ -10192,12 +10511,7 @@ watch(
                   <Button v-if="exactOracleTriggerMetadata(selectedTrigger.original)" variant="outline" size="sm" class="ml-auto shrink-0 font-sans" :disabled="saving || triggersLoading" @click="openTriggerFullSource(selectedTrigger)">{{ t("oracleTrigger.editFullSource") }}</Button>
                   <Button v-if="triggerSourceRefreshRequired.has(selectedTrigger.id)" variant="outline" size="sm" class="shrink-0 font-sans" :disabled="saving || triggersLoading" @click="reloadTriggerDraftAfterSource(selectedTrigger)">{{ t("oracleTrigger.refreshDraft") }}</Button>
                 </div>
-                <textarea
-                  v-model="selectedTrigger.statement"
-                  class="mt-1.5 min-h-0 w-full flex-1 resize-none overflow-auto rounded-[6px] border bg-background px-[var(--structure-control-px)] py-[var(--structure-cell-py)] font-mono text-[length:var(--structure-font-size)] leading-5 outline-none focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
-                  :placeholder="t('structureEditor.triggerStatement')"
-                  :disabled="!canEditTriggerDraft(selectedTrigger)"
-                />
+                <TriggerStatementEditor :key="selectedTrigger.id" v-model="selectedTrigger.statement" v-model:expanded="triggerEditorExpanded" :database-type="databaseType" :syntax-dialect="codeMirrorSqlDialectForConnection(connection)" :read-only="!canEditTriggerDraft(selectedTrigger)" />
               </div>
             </div>
           </TabsContent>
@@ -10469,7 +10783,7 @@ watch(
       <StarRocksPhysicalOptionsEditor v-if="isCreateMode && databaseType === 'starrocks'" v-model="starrocksPhysicalOptions" :columns="columns" :server-version="connection?.database_info?.productVersion" :disabled="saving" />
 
       <div :class="['flex min-w-0 shrink-0 flex-col overflow-hidden rounded-md border', sqlPreviewCollapsed ? '' : 'h-[28%] min-h-40 max-h-64']">
-        <div class="flex shrink-0 items-center justify-between border-b px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)] font-medium">
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)] font-medium">
           <div class="flex items-center gap-1.5">
             <span>{{ t("structureEditor.sqlPreview") }}</span>
             <Badge v-if="!saving && pendingStatements.length && warnings.length === 0" variant="outline" :class="['h-4 px-1 text-[10px]', sqlPreviewPending || sqlPreviewLoading ? 'invisible' : '']" :aria-hidden="sqlPreviewPending || sqlPreviewLoading">
@@ -10477,7 +10791,7 @@ watch(
               {{ t("structureEditor.ready") }}
             </Badge>
           </div>
-          <div class="flex items-center gap-1.5">
+          <div class="ml-auto flex flex-wrap items-center gap-1.5">
             <Button
               variant="ghost"
               :class="structureIconButtonClass"
@@ -10487,6 +10801,10 @@ watch(
             >
               <ChevronUp v-if="sqlPreviewCollapsed" :class="structureIconClass" />
               <ChevronDown v-else :class="structureIconClass" />
+            </Button>
+            <Button v-if="standaloneIndexPreview" variant="ghost" :class="structureToolbarButtonClass" :title="t('structureEditor.moveIndexSqlToQueryEditor')" @click="moveIndexSqlToQueryEditor">
+              <Pencil :class="[structureIconClass, 'mr-1']" />
+              {{ t("structureEditor.moveIndexSqlToQueryEditor") }}
             </Button>
             <Button variant="ghost" :class="structureToolbarButtonClass" :disabled="sqlPreviewPending || sqlPreviewLoading || !previewSqlText.trim()" @click="copyPreviewSql">
               <Copy :class="[structureIconClass, 'mr-1']" />
@@ -10511,6 +10829,18 @@ watch(
             <div v-for="warning in warnings" :key="warning" class="flex gap-1.5 rounded-md border border-yellow-300/40 bg-yellow-500/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-yellow-700 dark:text-yellow-300">
               <AlertTriangle :class="[structureIconClass, 'mt-0.5 shrink-0']" />
               <span>{{ structureWarningText(warning) }}</span>
+            </div>
+          </div>
+          <div v-if="newIndexesInPreview.length && !ddlDirty" class="mb-2 space-y-1.5">
+            <div v-for="index in newIndexesInPreview" :key="index.id" class="flex flex-wrap items-center gap-x-2 gap-y-1" data-new-index-preview-fields>
+              <label class="flex min-w-0 items-center gap-2 text-[length:var(--structure-font-size)]">
+                <span class="shrink-0 text-muted-foreground">{{ t("structureEditor.indexName") }}</span>
+                <Input :model-value="index.name" :class="[structureMonoControlClass, 'w-60 min-w-0']" :disabled="saving" data-preview-index-name @update:model-value="onIndexNameInput(index, $event)" />
+              </label>
+              <Button type="button" variant="ghost" :class="structureIconButtonClass" :disabled="saving" :title="t('structureEditor.regenerateIndexName')" :aria-label="t('structureEditor.regenerateIndexName')" @click="regenerateIndexName(index)">
+                <RefreshCw :class="structureIconClass" />
+              </Button>
+              <span class="min-w-0 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground" :title="toColumnNames(index.columns)">{{ toColumnNames(index.columns) }}</span>
             </div>
           </div>
           <pre v-if="pendingStatements.length" class="select-text whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2.5 font-mono text-[calc(var(--structure-font-size)+1px)] leading-5" v-html="highlightedSql" />

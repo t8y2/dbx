@@ -10163,7 +10163,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "Ação do clique duplo em nós de tabela",
     sidebarTableDoubleClickActionDescription: "Um clique ativa uma aba aberta da mesma tabela. Escolha o que o clique duplo faz nas tabelas da barra lateral. Aplica-se apenas às tabelas da barra lateral.",
     sidebarTableDoubleClickDefault: "Comportamento padrão (seguir o modo de abertura da barra lateral e a reutilização de abas de dados)",
-    sidebarTableDoubleClickNewTab: "Focar com um clique, abrir nova aba de dados com clique duplo",
+    sidebarTableDoubleClickNewTab: "Focar com um clique, abrir aba de dados com clique duplo (seguir reutilização)",
     sidebarTableDoubleClickStructure: "Focar com um clique, editar a estrutura da tabela com clique duplo",
     sidebarBrowseObjectsOnDatabaseActivationDescription: 'Quando ativado, ativar um nó de banco de dados ou esquema com o modo selecionado de clique simples ou duplo também abre a aba "Explorar Objetos".',
     sidebarAutoExpandOnDatabaseActivation: "Expandir automaticamente a barra lateral ao ativar um banco de dados",

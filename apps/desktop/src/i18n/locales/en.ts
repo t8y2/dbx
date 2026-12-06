@@ -11265,7 +11265,7 @@ export default {
     sidebarTableDoubleClickAction: "Table node double-click action",
     sidebarTableDoubleClickActionDescription: "Single click locates an open tab for the same table. Choose what double-clicking a sidebar table does. Applies only to sidebar tables.",
     sidebarTableDoubleClickDefault: "Use default behavior (follow sidebar open mode and data tab reuse)",
-    sidebarTableDoubleClickNewTab: "Locate on click, open a new data tab on double-click",
+    sidebarTableDoubleClickNewTab: "Locate on click, open data tab on double-click (follow reuse policy)",
     sidebarTableDoubleClickStructure: "Locate on click, edit table structure on double-click",
     sidebarBrowseObjectsOnDatabaseActivationDescription: 'When enabled, activating a database or schema node using the selected single- or double-click mode also opens the "Browse Objects" tab.',
     sidebarAutoExpandOnDatabaseActivation: "Automatically expand the sidebar when activating a database",

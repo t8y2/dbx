@@ -8898,7 +8898,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "資料表節點雙擊動作",
     sidebarTableDoubleClickActionDescription: "單擊定位到已開啟的同表資料分頁，雙擊依此處選擇的動作執行。僅影響側邊欄中的資料表。",
     sidebarTableDoubleClickDefault: "預設行為（跟隨側邊欄開啟方式與資料分頁重用設定）",
-    sidebarTableDoubleClickNewTab: "單擊定位，雙擊另開資料分頁",
+    sidebarTableDoubleClickNewTab: "單擊定位，雙擊開啟資料分頁（遵循重用策略）",
     sidebarTableDoubleClickStructure: "單擊定位，雙擊編輯資料表結構",
     openTabsRestoreMode: "啟動時還原分頁",
     openTabsRestoreModeDescription: "選擇 DBX 啟動時如何還原上次開啟的分頁。",

@@ -9073,7 +9073,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "Aksi klik ganda pada node tabel",
     sidebarTableDoubleClickActionDescription: "Klik akan membuka tab yang sudah terbuka untuk tabel yang sama. Pilih apa yang dilakukan klik ganda pada tabel di bilah sisi. Hanya berlaku untuk tabel di bilah sisi.",
     sidebarTableDoubleClickDefault: "Perilaku default (mengikuti mode buka bilah sisi dan penggunaan ulang tab data)",
-    sidebarTableDoubleClickNewTab: "Klik untuk membuka tab, klik ganda untuk membuka tab data baru",
+    sidebarTableDoubleClickNewTab: "Fokus saat diklik, buka tab data saat klik ganda (ikuti kebijakan penggunaan ulang)",
     sidebarTableDoubleClickStructure: "Klik untuk membuka tab, klik ganda untuk mengedit struktur tabel",
     openTabsRestoreMode: "Pulihkan tab saat peluncuran",
     openTabsRestoreModeDescription: "Pilih bagaimana DBX memulihkan tab yang terbuka terakhir kali.",

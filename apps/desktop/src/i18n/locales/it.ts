@@ -9790,7 +9790,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "Azione del doppio clic sui nodi tabella",
     sidebarTableDoubleClickActionDescription: "Un clic attiva una scheda aperta della stessa tabella. Scegli cosa fa il doppio clic sulle tabelle della barra laterale. Si applica solo alle tabelle della barra laterale.",
     sidebarTableDoubleClickDefault: "Comportamento predefinito (segui la modalità di apertura della barra laterale e il riutilizzo delle schede dati)",
-    sidebarTableDoubleClickNewTab: "Attiva con un clic, apri una nuova scheda dati con doppio clic",
+    sidebarTableDoubleClickNewTab: "Attiva con un clic, apri la scheda dati con doppio clic (segui riutilizzo)",
     sidebarTableDoubleClickStructure: "Attiva con un clic, modifica la struttura della tabella con doppio clic",
     sidebarBrowseObjectsOnDatabaseActivationDescription: "Se abilitato, l'attivazione di un nodo database o schema con la modalità a clic singolo o doppio selezionata apre anche la scheda «Esplora oggetti».",
     sidebarAutoExpandOnDatabaseActivation: "Espandi automaticamente la barra laterale quando si attiva un database",

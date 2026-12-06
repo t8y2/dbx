@@ -10044,7 +10044,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "Acción del doble clic en nodos de tabla",
     sidebarTableDoubleClickActionDescription: "Un clic activa una pestaña abierta de la misma tabla. Elige qué hace el doble clic en las tablas de la barra lateral. Solo se aplica a las tablas de la barra lateral.",
     sidebarTableDoubleClickDefault: "Comportamiento predeterminado (seguir el modo de apertura lateral y la reutilización de pestañas de datos)",
-    sidebarTableDoubleClickNewTab: "Enfocar con un clic, abrir una pestaña de datos nueva con doble clic",
+    sidebarTableDoubleClickNewTab: "Enfocar con un clic, abrir pestaña de datos con doble clic (según reutilización)",
     sidebarTableDoubleClickStructure: "Enfocar con un clic, editar la estructura de la tabla con doble clic",
     sidebarBrowseObjectsOnDatabaseActivationDescription: 'Si está activado, al activar un nodo de base de datos o esquema con el modo seleccionado de uno o dos clics también se abre la pestaña "Explorar objetos".',
     sidebarAutoExpandOnDatabaseActivation: "Expandir automáticamente la barra lateral al activar una base de datos",

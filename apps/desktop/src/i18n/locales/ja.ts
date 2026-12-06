@@ -10174,7 +10174,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "表ノードのダブルクリック動作",
     sidebarTableDoubleClickActionDescription: "クリックで同じ表の開いているタブに切り替えます。ダブルクリック時の動作をここで選択します。サイドバーの表のみに適用されます。",
     sidebarTableDoubleClickDefault: "デフォルト（サイドバーの開き方とデータタブの再利用設定に従う）",
-    sidebarTableDoubleClickNewTab: "クリックでタブに切り替え、ダブルクリックで新しいデータタブを開く",
+    sidebarTableDoubleClickNewTab: "クリックでタブに切り替え、ダブルクリックでデータタブを開く（再利用設定に従う）",
     sidebarTableDoubleClickStructure: "クリックでタブに切り替え、ダブルクリックで表構造を編集",
     openTabsRestoreMode: "起動時にタブを復元",
     openTabsRestoreModeDescription: "DBX 起動時に前回開いていたタブをどのように復元するかを選択します。",

@@ -11779,7 +11779,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "การทำงานเมื่อดับเบิลคลิกโหนดตาราง",
     sidebarTableDoubleClickActionDescription: "คลิกเพื่อไปยังแท็บที่เปิดอยู่ของตารางเดียวกัน เลือกว่าดับเบิลคลิกตารางในแถบด้านข้างจะทำอะไร ใช้กับตารางในแถบด้านข้างเท่านั้น",
     sidebarTableDoubleClickDefault: "ค่าเริ่มต้น (ตามโหมดเปิดแถบด้านข้างและการใช้แท็บข้อมูลซ้ำ)",
-    sidebarTableDoubleClickNewTab: "คลิกเพื่อไปยังแท็บ ดับเบิลคลิกเพื่อเปิดแท็บข้อมูลใหม่",
+    sidebarTableDoubleClickNewTab: "คลิกเพื่อไปยังแท็บ ดับเบิลคลิกเพื่อเปิดแท็บข้อมูล (ตามนโยบายการใช้ซ้ำ)",
     sidebarTableDoubleClickStructure: "คลิกเพื่อไปยังแท็บ ดับเบิลคลิกเพื่อแก้ไขโครงสร้างตาราง",
     sidebarBrowseObjectsOnDatabaseActivationDescription: "เมื่อเปิดใช้ การเปิดโหนดฐานข้อมูลหรือ Schema ด้วยโหมดคลิกเดียวหรือดับเบิลคลิกที่เลือก จะเปิดแท็บ Browse Objects ด้วย",
     sidebarAutoExpandOnDatabaseActivation: "ขยายแถบด้านข้างอัตโนมัติเมื่อเปิดใช้งานฐานข้อมูล",

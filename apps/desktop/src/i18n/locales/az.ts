@@ -8310,7 +8310,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "Cədvəl düyününün ikiqat klik əməliyyatı",
     sidebarTableDoubleClickActionDescription: "Klik eyni cədvəlin açıq vərəqinə keçir. Yan paneldəki cədvəllərə ikiqat klik edildikdə nə baş verəcəyini seçin. Yalnız yan paneldəki cədvəllərə tətbiq olunur.",
     sidebarTableDoubleClickDefault: "Standart davranış (yan panelin açılma rejimi və məlumat vərəqinin təkrar istifadə ayarlarına uyğun)",
-    sidebarTableDoubleClickNewTab: "Kliklə keçid, ikiqat kliklə yeni məlumat vərəqi aç",
+    sidebarTableDoubleClickNewTab: "Kliklə keçid, ikiqat kliklə məlumat vərəqi aç (təkrar istifadə qaydasına uyğun)",
     sidebarTableDoubleClickStructure: "Kliklə keçid, ikiqat kliklə cədvəl strukturunu redaktə et",
     openTabsRestoreMode: "Başladıqda vərəqləri bərpa et",
     openTabsRestoreModeDescription: "DBX-in sonuncu dəfə açıq olan vərəqləri necə bərpa edəcəyini seçin.",

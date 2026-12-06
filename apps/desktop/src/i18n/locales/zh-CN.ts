@@ -11225,7 +11225,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "表节点双击动作",
     sidebarTableDoubleClickActionDescription: "单击定位到已打开的同表数据标签页，双击按此处选择的动作执行。仅影响侧边栏中的表。",
     sidebarTableDoubleClickDefault: "默认行为（跟随侧边栏打开方式与数据标签页复用设置）",
-    sidebarTableDoubleClickNewTab: "单击定位，双击新开数据标签页",
+    sidebarTableDoubleClickNewTab: "单击定位，双击打开数据标签页（遵循复用策略）",
     sidebarTableDoubleClickStructure: "单击定位，双击编辑表结构",
     openTabsRestoreMode: "启动时恢复标签页",
     openTabsRestoreModeDescription: "选择 DBX 启动时如何恢复上次打开的标签页。",

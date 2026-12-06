@@ -9929,7 +9929,7 @@ export default withEnglishFallback({
     sidebarTableDoubleClickAction: "테이블 노드 두 번 클릭 동작",
     sidebarTableDoubleClickActionDescription: "클릭하면 같은 테이블의 열린 탭으로 전환합니다. 두 번 클릭 시 동작을 여기서 선택합니다. 사이드바의 테이블에만 적용됩니다.",
     sidebarTableDoubleClickDefault: "기본 동작(사이드바 열기 방식 및 데이터 탭 재사용 설정 따름)",
-    sidebarTableDoubleClickNewTab: "클릭으로 탭 전환, 두 번 클릭으로 새 데이터 탭 열기",
+    sidebarTableDoubleClickNewTab: "클릭으로 탭 전환, 두 번 클릭으로 데이터 탭 열기(재사용 정책 따름)",
     sidebarTableDoubleClickStructure: "클릭으로 탭 전환, 두 번 클릭으로 테이블 구조 편집",
     openTabsRestoreMode: "실행 시 탭 복원",
     openTabsRestoreModeDescription: "DBX가 지난번에 열려 있던 탭을 복원하는 방법을 선택하세요.",

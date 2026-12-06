@@ -137,7 +137,7 @@ WHERE s.DB_ID = CURRENT_DB_ID
   AND t.TABLE_NAME = ?
 ORDER BY i.INDEX_NAME`
 const xuguListIndexesSQL = xuguIndexSelectSQL + xuguIndexScopeSQL
-const xuguStrictListIndexesSQL = xuguIndexSelectSQL + ", i.VOCABLE, i.LEXER, i.WORD_LEN, i.FIELD_NUM, i.VALID" + xuguIndexScopeSQL
+const xuguStrictListIndexesSQL = xuguIndexSelectSQL + `, i.VOCABLE, i."LEXER", i.WORD_LEN, i.FIELD_NUM, i.VALID` + xuguIndexScopeSQL
 
 // Index scope and partition metadata are queried separately from the stable
 // index listing query.  This keeps ordinary index discovery compatible with

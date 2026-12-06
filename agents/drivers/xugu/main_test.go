@@ -3671,6 +3671,9 @@ func (c *xuguTableDDLConn) QueryContext(_ context.Context, query string, _ []dri
 				[]driver.Value{"UK_BACKING", `"ID"`, true, false, int64(0), nil})
 		}
 		if strings.Contains(upper, "I.VOCABLE") {
+			if !strings.Contains(upper, `I."LEXER"`) {
+				return nil, errors.New("Xugu 12.0 requires quoting the LEXER catalog column")
+			}
 			columns = append(columns, "VOCABLE", "LEXER", "WORD_LEN", "FIELD_NUM", "VALID")
 			for i := range indexes {
 				indexes[i] = append(indexes[i], vocable, lexer, int64(0), int64(1), int64(1))

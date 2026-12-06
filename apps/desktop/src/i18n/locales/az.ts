@@ -542,6 +542,7 @@ export default withEnglishFallback({
     expand: "Yan paneli genişləndir",
     filterByType: "Növə görə süzgəcdən keçir",
     showActiveConnectionsOnly: "Yalnız aktiv əlaqələri göstər",
+    pinnedObjects: "Bərkidilmiş obyektlər",
     activeConnectionsStatus: "Aktiv əlaqələr: {count}",
     disconnectAllActiveConnections: "Bütün aktiv əlaqələri kəs",
     sortConnections: "Əlaqələri sırala",

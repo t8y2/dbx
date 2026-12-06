@@ -1318,6 +1318,7 @@ export default withEnglishFallback({
     expand: "ขยายแถบด้านข้าง",
     filterByType: "กรองตามชนิด",
     showActiveConnectionsOnly: "แสดงเฉพาะการเชื่อมต่อที่ใช้งานอยู่",
+    pinnedObjects: "วัตถุที่ปักหมุด",
     activeConnectionsStatus: "การเชื่อมต่อที่ใช้งานอยู่: {count}",
     disconnectAllActiveConnections: "ตัดการเชื่อมต่อที่ใช้งานอยู่ทั้งหมด",
     sortConnections: "เรียงการเชื่อมต่อ",

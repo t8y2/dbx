@@ -1417,6 +1417,7 @@ export default withEnglishFallback({
     expand: "サイドバーを展開",
     filterByType: "タイプでフィルター",
     showActiveConnectionsOnly: "アクティブな接続のみを表示",
+    pinnedObjects: "ピン留めしたオブジェクト",
     activeConnectionsStatus: "アクティブな接続: {count}",
     disconnectAllActiveConnections: "すべてのアクティブな接続を切断",
     sortConnections: "接続を並べ替え",

@@ -1244,6 +1244,7 @@ export default withEnglishFallback({
     expand: "Expandir barra lateral",
     filterByType: "Filtrar por tipo",
     showActiveConnectionsOnly: "Mostrar solo conexiones activas",
+    pinnedObjects: "Objetos fijados",
     activeConnectionsStatus: "Conexiones activas: {count}",
     disconnectAllActiveConnections: "Desconectar todas las conexiones activas",
     sortConnections: "Ordenar conexiones",

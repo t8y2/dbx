@@ -740,6 +740,7 @@ export default withEnglishFallback({
     expand: "Perluas bilah sisi",
     filterByType: "Filter berdasarkan tipe",
     showActiveConnectionsOnly: "Tampilkan hanya koneksi aktif",
+    pinnedObjects: "Objek yang disematkan",
     activeConnectionsStatus: "Koneksi aktif: {count}",
     disconnectAllActiveConnections: "Putuskan semua koneksi aktif",
     sortConnections: "Urutkan koneksi",

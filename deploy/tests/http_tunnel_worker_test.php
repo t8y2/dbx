@@ -37,6 +37,10 @@ try {
     $address = stream_socket_get_name($server, false);
     $port = (int) substr((string) strrchr($address, ':'), 1);
 
+    if (PHP_OS_FAMILY !== 'Windows') {
+        assert_http_open_waits_for_target($baseDir, $server, $port);
+    }
+
     $script = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'dbx_tunnel.php';
     $command = escapeshellarg(PHP_BINARY)
         . ' ' . escapeshellarg($script)
@@ -107,6 +111,87 @@ try {
     }
     if (is_dir($baseDir)) {
         remove_dir($baseDir);
+    }
+}
+
+function assert_http_open_waits_for_target(string $baseDir, $target, int $targetPort): void
+{
+    $portProbe = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+    if ($portProbe === false) {
+        throw new RuntimeException('Failed to reserve local HTTP test port: ' . $errstr);
+    }
+    $address = stream_socket_get_name($portProbe, false);
+    fclose($portProbe);
+
+    $stateDir = $baseDir . DIRECTORY_SEPARATOR . 'http';
+    $httpLog = $baseDir . DIRECTORY_SEPARATOR . 'php-http.log';
+    $token = bin2hex(random_bytes(16));
+    $http = proc_open(
+        [PHP_BINARY, '-S', $address, '-t', dirname(__DIR__)],
+        [1 => ['file', $httpLog, 'a'], 2 => ['file', $httpLog, 'a']],
+        $pipes,
+        null,
+        [
+            'DBX_TUNNEL_TOKEN' => $token,
+            'DBX_TUNNEL_DIR' => $stateDir,
+        ]
+    );
+    if (!is_resource($http)) {
+        throw new RuntimeException('Failed to start PHP HTTP tunnel test server');
+    }
+
+    try {
+        $deadline = microtime(true) + 3;
+        do {
+            $socket = @stream_socket_client('tcp://' . $address, $errno, $errstr, 0.1);
+            if ($socket !== false) {
+                fclose($socket);
+                break;
+            }
+            if (microtime(true) >= $deadline) {
+                throw new RuntimeException('PHP HTTP tunnel test server did not start: ' . $errstr);
+            }
+            usleep(10000);
+        } while (true);
+
+        // Reserve a separate TCP port without listening.
+        $closedTarget = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr, STREAM_SERVER_BIND);
+        if ($closedTarget === false) {
+            throw new RuntimeException('Failed to reserve closed target port: ' . $errstr);
+        }
+        try {
+            $closedAddress = stream_socket_get_name($closedTarget, false);
+            $closedPort = (int) substr((string) strrchr($closedAddress, ':'), 1);
+            $context = stream_context_create(['http' => [
+                'method' => 'POST',
+                'header' => "X-DBX-Tunnel-Token: $token\r\n",
+                'ignore_errors' => true,
+                'timeout' => 4,
+            ]]);
+            $script = 'http://' . $address . '/dbx_tunnel.php?';
+            $open = 'dbx_action=open&dbx_target_host=127.0.0.1&dbx_connect_timeout=1&dbx_target_port=';
+            $body = file_get_contents($script . $open . $closedPort . '&dbx_session=closed123', false, $context);
+            assert_same(true, str_contains($http_response_header[0] ?? '', ' 502 '), 'open reports a refused target');
+            assert_same(true, str_contains((string) $body, 'Failed to connect target database'), 'open retains the target error');
+
+            $body = file_get_contents($script . $open . $targetPort . '&dbx_session=ready123', false, $context);
+            assert_same(true, str_contains($http_response_header[0] ?? '', ' 200 '), 'open succeeds for a reachable target');
+            assert_same('{"ok":true}', $body, 'open preserves the success response');
+            $peer = stream_socket_accept($target, 1);
+            assert_same(true, is_resource($peer), 'worker connects to the target');
+            fclose($peer);
+            file_get_contents($script . 'dbx_action=close&dbx_session=ready123', false, $context);
+            wait_for_path($stateDir . '/ready123/closed', 2);
+        } finally {
+            fclose($closedTarget);
+        }
+    } finally {
+        proc_terminate($http);
+        proc_close($http);
+        foreach (glob($stateDir . '/*', GLOB_ONLYDIR) ?: [] as $dir) {
+            remove_dir($dir);
+        }
+        @rmdir($stateDir);
     }
 }
 

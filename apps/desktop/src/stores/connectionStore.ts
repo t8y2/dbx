@@ -1,5 +1,5 @@
 import { defineStore } from "pinia";
-import { cancelSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
+import { cancelSchemaDiffTasksForConnection, hasSchemaDiffTasksForConnection } from "@/lib/schema/schemaDiffCancellation";
 import type { SqlFilePreview } from "@/lib/backend/api";
 import { uuid } from "@/lib/common/utils";
 import { containsHan, orderedSubsequenceSpan, pinyinFirstLetters } from "@/lib/common/pinyin";
@@ -9,7 +9,7 @@ import { gaussdbConnectionMode } from "@/lib/database/jdbcDialect";
 import { exactOracleTriggerMetadata, exactOracleTriggerNodeMetadata, oracleTriggerIdentityKey, oracleTriggerReadOptions, oracleTriggerObjectReadOptions } from "@/lib/database/oracleTriggerIdentity";
 import { nativeJobAdminEngine } from "@/lib/database/nativeJobAdmin";
 import { supportsSchemaIndexManagement } from "@/lib/database/databaseObjectCapabilities";
-import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand } from "@/lib/database/databaseFeatureSupport";
+import { pagesTablePartitionsWithRootPage, loadsChildTablesOnDemand, supportsTransaction } from "@/lib/database/databaseFeatureSupport";
 import { notifyComponentUpdatesChanged } from "@/lib/updates/componentUpdateEvents";
 import type {
   ColumnInfo,
@@ -1346,8 +1346,8 @@ export const useConnectionStore = defineStore("connection", () => {
     if (pending) await pending;
   }
 
-  function trackDisconnectRequest(connectionId: string, request: Promise<void>, scoped: boolean): Promise<void> {
-    const bounded = withDisconnectRequestTimeout(connectionId, request);
+  function trackDisconnectRequest(connectionId: string, request: Promise<void>, scoped: boolean, requireReceipt = false): Promise<void> {
+    const bounded = withDisconnectRequestTimeout(connectionId, request, requireReceipt);
     const tracked = bounded
       .catch((error) => {
         console.warn("[DBX][connection:disconnect-error]", { connectionId, error });
@@ -1363,13 +1363,17 @@ export const useConnectionStore = defineStore("connection", () => {
     return bounded;
   }
 
-  function startDisconnectRequest(connectionId: string, metadataDrain?: Promise<void>, expectedConfigFingerprint?: string, beforeDisconnect?: () => Promise<void>): Promise<void> {
+  function startDisconnectRequest(connectionId: string, metadataDrain?: Promise<void>, expectedConfigFingerprint?: string, beforeDisconnect?: () => Promise<void>, protectedRelease?: { canRelease: () => boolean; forgetSessionPassword: boolean }): Promise<void> {
     const pendingCredentialClose = credentialCloseInFlight.get(connectionId);
-    if (pendingCredentialClose) return pendingCredentialClose;
+    if (pendingCredentialClose) return protectedRelease ? withDisconnectRequestTimeout(connectionId, pendingCredentialClose, true) : pendingCredentialClose;
     const clientAttempt = activeLocalConnectionAttempts.get(connectionId) ?? successfulLocalConnectionAttempts.get(connectionId);
     const disconnectIfCurrent = () => {
       const config = getConfig(connectionId);
       if (expectedConfigFingerprint && (!config || connectionConfigFingerprint(config) !== expectedConfigFingerprint)) return;
+      if (protectedRelease) {
+        if (!protectedRelease.canRelease()) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+        return api.disconnectDb(connectionId, clientAttempt, { protectTransactions: true, forgetSessionPassword: protectedRelease.forgetSessionPassword });
+      }
       return api.disconnectDb(connectionId, clientAttempt);
     };
     if (beforeDisconnect) {
@@ -1406,7 +1410,22 @@ export const useConnectionStore = defineStore("connection", () => {
     } catch (error) {
       request = Promise.reject(error);
     }
-    return trackDisconnectRequest(connectionId, request, clientAttempt != null);
+    if (protectedRelease && clientAttempt != null) {
+      request = request.catch((error: unknown) => {
+        if (isSupersededConnectionAttempt(error) && successfulLocalConnectionAttempts.get(connectionId) === clientAttempt) {
+          forgetSuccessfulLocalConnectionAttempt(connectionId);
+        }
+        throw error;
+      });
+    }
+    if (protectedRelease?.forgetSessionPassword) {
+      const tracked = request.finally(() => {
+        if (credentialCloseInFlight.get(connectionId) === tracked) credentialCloseInFlight.delete(connectionId);
+      });
+      credentialCloseInFlight.set(connectionId, tracked);
+      request = tracked;
+    }
+    return trackDisconnectRequest(connectionId, request, clientAttempt != null, !!protectedRelease);
   }
 
   /**
@@ -1727,7 +1746,7 @@ export const useConnectionStore = defineStore("connection", () => {
     }
   }
 
-  async function withDisconnectRequestTimeout(connectionId: string, promise: Promise<void>): Promise<void> {
+  async function withDisconnectRequestTimeout(connectionId: string, promise: Promise<unknown>, requireReceipt = false): Promise<void> {
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     void promise.catch((error) => {
@@ -1736,11 +1755,12 @@ export const useConnectionStore = defineStore("connection", () => {
     try {
       await Promise.race([
         promise,
-        new Promise<void>((resolve) => {
+        new Promise<void>((resolve, reject) => {
           timer = setTimeout(() => {
             timedOut = true;
             console.warn("[DBX][connection:disconnect-timeout]", { connectionId, timeoutMs: DISCONNECT_REQUEST_TIMEOUT_MS });
-            resolve();
+            if (requireReceipt) reject(new Error(i18n.global.t("connection.disconnectUnconfirmed")));
+            else resolve();
           }, DISCONNECT_REQUEST_TIMEOUT_MS);
         }),
       ]);
@@ -6354,30 +6374,76 @@ export const useConnectionStore = defineStore("connection", () => {
    * 「关闭连接」。系统侧释放（插件页签关闭后回收连接、改密码后的退役、删除连接）必须
    * 传 false，否则后续用户重新打开那个页签时会因为标记而连不上（见 `userClosedConnectionIds`）。
    */
+  async function transactionReleaseGuard(connectionId: string, database?: string) {
+    const revision = connectionStateRevision(connectionId);
+    const config = getConfig(connectionId);
+    const fingerprint = config && connectionConfigFingerprint(config);
+    const isCurrent = () => {
+      const current = getConfig(connectionId);
+      return isCurrentConnectionStateRevision(connectionId, revision) && (current && connectionConfigFingerprint(current)) === fingerprint;
+    };
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const query = useQueryStore();
+    return {
+      queryStore: query,
+      prepare: () => isCurrent() && query.settleConnectionTransactions(connectionId, isCurrent, database),
+      canRelease: () => isCurrent() && !query.hasUnsettledConnectionTransactions(connectionId, database),
+    };
+  }
+
   async function disconnect(connectionId: string, options: { skipTabHandling?: boolean; markClosedByUser?: boolean; expectedConfigFingerprint?: string } = {}) {
     const isExpectedConfigCurrent = () => {
       const config = getConfig(connectionId);
       return !options.expectedConfigFingerprint || (!!config && connectionConfigFingerprint(config) === options.expectedConfigFingerprint);
     };
     if (!isExpectedConfigCurrent()) return;
-    const metadataDrain = cancelSchemaDiffTasksForConnection(connectionId, new Error(i18n.global.t("schemaDiff.connectionDisconnected")));
-    const stateRevision = bumpConnectionStateRevision(connectionId);
-    // 先写标记再清理：清理过程中存活下来的页签（未保存草稿、keep-tabs 模式）一旦被
-    // 重新挂载，也不该在这一刻把连接连回来。
-    if (options.markClosedByUser !== false) markConnectionClosedByUser(connectionId);
+    const config = getConfig(connectionId);
+    const shouldProtectTransactions = config?.db_type === "mysql" || supportsTransaction(effectiveDatabaseTypeForConnection(config));
+    const guard = options.markClosedByUser !== false && !options.skipTabHandling && shouldProtectTransactions ? await transactionReleaseGuard(connectionId) : undefined;
+    const initialSettlement = guard?.prepare() ?? true;
+    if (initialSettlement === false || (initialSettlement !== true && !(await initialSettlement))) return false;
+    if (guard && !guard.canRelease()) return false;
     const shouldRemoveOneTimeConnection = getConfig(connectionId)?.one_time === true;
     const shouldRetireCredential = options.markClosedByUser !== false && getConfig(connectionId)?.save_password === false;
-    if (!shouldRetireCredential && hasSqlServerActivityTraceForConnection(connectionId)) {
+    const protectedRelease = guard ? { canRelease: guard.canRelease, forgetSessionPassword: shouldRetireCredential } : undefined;
+    const hasTrace = hasSqlServerActivityTraceForConnection(connectionId);
+    // These cleanups need the live pools. Check before starting them and let the actual close
+    // check again under the backend guard, since another window may start a transaction meanwhile.
+    if (protectedRelease && (hasTrace || hasSchemaDiffTasksForConnection(connectionId))) {
+      await withDisconnectRequestTimeout(connectionId, api.disconnectDb(connectionId, undefined, { checkTransactionsOnly: true }), true);
+      if (!isExpectedConfigCurrent() || !protectedRelease.canRelease()) return false;
+    }
+    if ((protectedRelease || !shouldRetireCredential) && hasTrace) {
       await disposeSqlServerActivityTracesForConnection(connectionId);
       if (!isExpectedConfigCurrent()) return;
+      const afterTrace = guard?.prepare() ?? true;
+      if (afterTrace === false || (afterTrace !== true && !(await afterTrace)) || (guard && !guard.canRelease())) return false;
     }
+    const metadataDrain = cancelSchemaDiffTasksForConnection(connectionId, new Error(i18n.global.t("schemaDiff.connectionDisconnected")));
+    const protectedDisconnect = protectedRelease ? startDisconnectRequest(connectionId, metadataDrain, options.expectedConfigFingerprint, undefined, protectedRelease) : undefined;
+    if (protectedDisconnect) {
+      try {
+        await protectedDisconnect;
+      } catch (error) {
+        if (isCancelledConnectionAttempt(error)) return false;
+        throw error;
+      }
+      if (!protectedRelease?.canRelease()) {
+        await disconnectInFlight.get(connectionId);
+        if (isExpectedConfigCurrent()) await syncSharedConnectionState(connectionId, true);
+        return false;
+      }
+    }
+    const stateRevision = bumpConnectionStateRevision(connectionId);
+    // Mark the connection before tab cleanup, which can remount a surviving tab.
+    if (options.markClosedByUser !== false) markConnectionClosedByUser(connectionId);
     const beforeDisconnect = shouldRetireCredential
       ? async () => {
           await retireSessionCredentialIfPresent(connectionId);
           if (hasSqlServerActivityTraceForConnection(connectionId)) await disposeSqlServerActivityTracesForConnection(connectionId);
         }
       : undefined;
-    const disconnectRequest = startDisconnectRequest(connectionId, metadataDrain, options.expectedConfigFingerprint, beforeDisconnect);
+    const disconnectRequest = protectedDisconnect ?? startDisconnectRequest(connectionId, metadataDrain, options.expectedConfigFingerprint, beforeDisconnect);
     cancelLocalConnectionAttempt(connectionId);
 
     connectedIds.value.delete(connectionId);
@@ -6409,9 +6475,12 @@ export const useConnectionStore = defineStore("connection", () => {
     invalidateObjectBrowserRowsCache({ connectionId });
     await invalidateSidebarTableSearchIndexesForConnection(connectionId, { preservePersisted: true });
     if (!isExpectedConfigCurrent()) return;
-    const { useQueryStore } = await import("@/stores/queryStore");
-    if (!isExpectedConfigCurrent()) return;
-    const queryStore = useQueryStore();
+    let queryStore = guard?.queryStore;
+    if (!queryStore) {
+      const { useQueryStore } = await import("@/stores/queryStore");
+      if (!isExpectedConfigCurrent()) return;
+      queryStore = useQueryStore();
+    }
     // 断开连接是明确的元数据新鲜度边界：数据标签页保留展示/编辑状态，但
     // 其 tableMeta 不得再被视为 warm cache（issue #6623——reconnect 后重开
     // 同表必须重新拉取结构）。completion/object-browser 缓存上面已清；
@@ -6452,7 +6521,7 @@ export const useConnectionStore = defineStore("connection", () => {
    * 普通关闭已清除凭据时可安全重复；真实 API 错误仍向调用方传播。
    */
   async function disconnectAndForgetConnectionPassword(connectionId: string) {
-    await disconnect(connectionId);
+    if ((await disconnect(connectionId)) === false) return false;
     if (getConfig(connectionId)?.save_password !== false) await retireSessionCredentialIfPresent(connectionId);
   }
 
@@ -6493,16 +6562,25 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   async function closeDatabaseConnection(connectionId: string, database: string) {
-    if (hasSqlServerActivityTraceForConnection(connectionId, database)) await disposeSqlServerActivityTracesForConnection(connectionId, database);
+    const guard = await transactionReleaseGuard(connectionId, database);
+    const initialSettlement = guard.prepare();
+    if (initialSettlement === false || (initialSettlement !== true && !(await initialSettlement)) || !guard.canRelease()) return false;
+    if (hasSqlServerActivityTraceForConnection(connectionId, database)) {
+      await withDisconnectRequestTimeout(connectionId, api.closeDatabaseConnection(connectionId, database, { checkTransactionsOnly: true }), true);
+      if (!guard.canRelease()) return false;
+      await disposeSqlServerActivityTracesForConnection(connectionId, database);
+      const afterTrace = guard.prepare();
+      if (afterTrace === false || (afterTrace !== true && !(await afterTrace)) || !guard.canRelease()) return false;
+    }
+    await withDisconnectRequestTimeout(connectionId, api.closeDatabaseConnection(connectionId, database), true);
+    if (!guard.canRelease()) return false;
     cancelObjectDdlLoadsForDatabase(connectionId, database);
     cancelObjectMetadataLoadsForDatabase(connectionId, database);
-    await api.closeDatabaseConnection(connectionId, database);
     const quoteKey = identifierQuoteKey(connectionId, database);
     identifierQuotes.value.delete(quoteKey);
     identifierQuoteLoads.delete(quoteKey);
     clearMetadataRuntimeCacheForDatabase(connectionId, database);
-    const { useQueryStore } = await import("@/stores/queryStore");
-    const queryStore = useQueryStore();
+    const queryStore = guard.queryStore;
     switch (settingsStore.editorSettings.disconnectTabHandlingMode) {
       case "close-tabs":
         queryStore.closeDatabaseTabs(connectionId, database);

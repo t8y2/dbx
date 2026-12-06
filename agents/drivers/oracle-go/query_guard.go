@@ -154,12 +154,6 @@ type oracleQueryTransaction struct {
 
 func (t *oracleQueryTransaction) Commit() error {
 	if t.conn.failed != nil {
-		// sql.Tx considers Commit final even when it returns an error. Roll back
-		// instead of committing a transaction whose query outcome is uncertain.
-		err := t.Tx.Rollback()
-		if err != nil {
-			return fmt.Errorf("%w (rollback failed: %v)", t.conn.unusableError(), err)
-		}
 		return t.conn.unusableError()
 	}
 	return t.Tx.Commit()

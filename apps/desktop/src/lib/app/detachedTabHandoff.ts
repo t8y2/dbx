@@ -9,6 +9,7 @@ export interface DetachedTabRuntimeState {
   txnSessionId?: string;
   txnAutoRolledBack?: boolean;
   txnPossiblyDirty?: boolean;
+  autoCommitOpenTransaction?: boolean;
   /** Legacy key from before the #9018 rename. Handoffs persist to disk
    *  (DETACHED_TABS_STATE_KEY), so payloads written by older builds may still
    *  carry it; run restored runtimes through normalizeDetachedTabRuntime. */
@@ -31,6 +32,7 @@ export interface DetachedTabHandoff {
   tabId: string;
   sourceWindowLabel: string;
   revision: number;
+  ownershipTransferId?: string;
   tab: SavedOpenTab;
   runtime: DetachedTabRuntimeState;
   resultCacheKey?: string;

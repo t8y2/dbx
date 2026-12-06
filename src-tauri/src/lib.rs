@@ -18,6 +18,7 @@ mod startup_recovery;
 #[cfg(all(not(target_os = "windows"), not(test)))]
 #[path = "startup_recovery_noop.rs"]
 mod startup_recovery;
+mod tab_window_transfer;
 #[cfg(any(target_os = "windows", test))]
 mod webview2_legacy_css;
 #[cfg(target_os = "windows")]
@@ -2334,6 +2335,7 @@ pub fn run() {
         .manage(CloseBehaviorState::new())
         .manage(WindowOwnershipState::new())
         .manage(workspace_session::WorkspaceSessionState::default())
+        .manage(tab_window_transfer::TabWindowTransferState::default())
         .manage(commands::tab_drag_preview::TabDragPreviewState::default())
         .manage(commands::plugin_file::PluginFileState::new())
         .manage(commands::plugin_media::PluginMediaState::new())
@@ -2658,6 +2660,7 @@ pub fn run() {
                 return;
             }
             if let tauri::WindowEvent::Destroyed = event {
+                window.state::<tab_window_transfer::TabWindowTransferState>().window_destroyed(window.label());
                 window
                     .app_handle()
                     .state::<workspace_session::WorkspaceSessionState>()
@@ -2829,6 +2832,9 @@ pub fn run() {
             commands::app_settings::save_open_tabs_state,
             commands::app_settings::save_detached_tab_handoff,
             commands::app_settings::load_detached_tab_handoff,
+            tab_window_transfer::advance_tab_window_transfer,
+            tab_window_transfer::restore_tab_window_ownership,
+            tab_window_transfer::report_tab_window_transaction_state,
             commands::app_settings::list_detached_tab_handoffs,
             commands::app_settings::delete_detached_tab_handoff,
             commands::app_settings::approve_detached_window_close,

@@ -5,8 +5,13 @@ const mocks = vi.hoisted(() => ({
   load: vi.fn(),
   save: vi.fn(async () => {}),
   legacySave: vi.fn(async () => {}),
+  restoreOwnership: vi.fn(),
+  connectionIsOpen: vi.fn(),
+  listDetached: vi.fn(),
+  deleteDetached: vi.fn(),
 }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
+vi.mock("@/lib/tabs/tabWindowOwnership", () => ({ restoreTabWindowOwnership: mocks.restoreOwnership }));
 vi.mock("@/lib/app/workspaceWindows", () => ({
   loadWorkspaceWindow: mocks.load,
   saveWorkspaceWindow: mocks.save,
@@ -15,13 +20,19 @@ vi.mock("@/lib/app/workspaceWindows", () => ({
 vi.mock("@/lib/backend/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/backend/api")>()),
   saveOpenTabsState: mocks.legacySave,
-  listDetachedTabHandoffs: async () => [],
+  listDetachedTabHandoffs: mocks.listDetached,
+  deleteDetachedTabHandoff: mocks.deleteDetached,
+  connectionIsOpen: mocks.connectionIsOpen,
 }));
 
 beforeEach(() => {
   vi.resetModules();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+  mocks.restoreOwnership.mockResolvedValue({ blocked: [], guarded: [], inFlight: [], owned: [] });
+  mocks.connectionIsOpen.mockResolvedValue(true);
+  mocks.listDetached.mockResolvedValue([]);
+  mocks.deleteDetached.mockResolvedValue(undefined);
   vi.stubGlobal("localStorage", { getItem: () => null, setItem: vi.fn(), removeItem: vi.fn() });
   vi.stubGlobal("window", {
     location: { search: "?dbxWorkspaceWindow=dbx-tab-restored" },
@@ -71,5 +82,66 @@ describe("queryStore workspace session restoration", () => {
     await store.initOpenTabs();
     expect(store.tabs).toHaveLength(0);
     expect(mocks.legacySave).toHaveBeenCalledWith(expect.objectContaining({ tabs: [] }));
+  });
+
+  it("drops a staged transaction owned by another window when restoring the current workspace", async () => {
+    mocks.restoreOwnership.mockResolvedValue({ blocked: ["second"], guarded: [], inFlight: [], owned: [] });
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    await store.initOpenTabs();
+    expect(mocks.restoreOwnership).toHaveBeenCalledExactlyOnceWith(["first", "second"]);
+    expect(store.tabs.map((tab) => tab.id)).toEqual(["first"]);
+    expect(store.activeTabId).toBe("first");
+    expect(store.groups.flatMap((group) => group.tabIds)).toEqual(["first"]);
+  });
+
+  it("does not recover a legacy copy of a tab that moved while idle and is now owned by another window", async () => {
+    vi.spyOn(console, "warn").mockImplementationOnce(() => {});
+    mocks.restoreOwnership.mockResolvedValue({ blocked: ["second"], guarded: [], inFlight: [], owned: [] });
+    mocks.listDetached.mockResolvedValue([
+      {
+        schemaVersion: 1,
+        tabId: "second",
+        tab: { id: "second", title: "Legacy copy", mode: "query", sql: "SELECT 2;", connectionId: "conn", database: "db" },
+        runtime: {},
+      },
+    ]);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    await store.initOpenTabs();
+    expect(store.tabs.map((tab) => tab.id)).toEqual(["first"]);
+    expect(mocks.restoreOwnership).toHaveBeenLastCalledWith(["second"], "detached-tab-second");
+    expect(mocks.deleteDetached).not.toHaveBeenCalled();
+  });
+
+  it("blocks SQL in a restored move whose owning window no longer has the transaction receipt", async () => {
+    mocks.restoreOwnership.mockResolvedValue({ blocked: [], guarded: ["second"], inFlight: [], owned: ["second"] });
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    await store.initOpenTabs();
+    expect(store.tabs.find((tab) => tab.id === "second")?.txnStatus).toBe("unknown");
+    expect(await store.executeTabSql("second", "DELETE FROM users")).toBe(false);
+    expect(mocks.connectionIsOpen).toHaveBeenCalledExactlyOnceWith("conn");
+  });
+
+  it("blocks a restored tab with dispatch pending even before the backend has an open pool", async () => {
+    mocks.restoreOwnership.mockResolvedValue({ blocked: [], guarded: ["second"], inFlight: ["second"], owned: ["second"] });
+    mocks.connectionIsOpen.mockResolvedValue(false);
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    await store.initOpenTabs();
+    expect(store.tabs.find((tab) => tab.id === "second")?.txnStatus).toBe("unknown");
+    expect(await store.executeTabSql("second", "DELETE FROM users")).toBe(false);
+    expect(mocks.connectionIsOpen).not.toHaveBeenCalled();
+  });
+
+  it("restores the owning workspace without a transaction warning after confirmed settlement", async () => {
+    mocks.restoreOwnership.mockResolvedValue({ blocked: ["first"], guarded: [], inFlight: [], owned: ["second"] });
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const store = useQueryStore();
+    await store.initOpenTabs();
+    expect(store.tabs.map((tab) => tab.id)).toEqual(["second"]);
+    expect(store.tabs[0]?.txnStatus).toBeUndefined();
+    expect(mocks.connectionIsOpen).not.toHaveBeenCalled();
   });
 });

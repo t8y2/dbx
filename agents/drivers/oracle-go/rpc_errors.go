@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 
 	"github.com/sijms/go-ora/v2/network"
 )
@@ -64,8 +65,24 @@ func oracleConnectionCode(code int) bool {
 	case 28, 1012, 3113, 3114, 3135:
 		return true
 	default:
-		return code >= 12500 && code <= 12699
+		return false
 	}
+}
+
+var (
+	errAgentSessionNotFound     = errors.New("agent session not found")
+	errManualTransactionNotOpen = errors.New("no manual transaction open")
+)
+
+func oracleSessionConnectionLost(err error) bool {
+	var netError net.Error
+	code := oracleVendorCode(err)
+	return errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) ||
+		errors.Is(err, net.ErrClosed) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, errAgentSessionNotFound) || errors.Is(err, errManualTransactionNotOpen) ||
+		errors.As(err, &netError) && !netError.Timeout() ||
+		code != nil && oracleConnectionCode(*code) &&
+			!strings.Contains(err.Error(), "ORA-02063:")
 }
 
 func errorResponse(id json.RawMessage, err error, method, sessionID string) response {
@@ -92,15 +109,27 @@ func errorResponse(id json.RawMessage, err error, method, sessionID string) resp
 	if stage == "request" || stage == "connect" || stage == "validate" {
 		data.OperationOutcome = "not_started"
 	}
+	if method == "commit_manual_transaction" && errors.Is(err, errManualWriteRollbackUnconfirmed) {
+		// This refusal occurs before calling Commit. Keep the session available for rollback.
+		data.Stage = "request"
+		data.OperationOutcome = "not_started"
+	}
 	var netError net.Error
+	var canceledManualStatement manualStatementCanceled
 	switch {
+	case oracleSessionConnectionLost(err):
+		data.Category = "connection"
+		if stage != "connect" {
+			data.SessionDisposition = "quarantine"
+		}
+		data.Retryable = stage == "connect" || stage == "validate"
+	case errors.As(err, &canceledManualStatement):
+		data.Category = "canceled"
 	case errors.Is(err, context.Canceled) || data.VendorCode != nil && *data.VendorCode == 1013:
 		data.Category, data.SessionDisposition = "canceled", "quarantine"
 	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &netError) && netError.Timeout():
 		data.Category, data.SessionDisposition = "timeout", "quarantine"
-	case errors.Is(err, driver.ErrBadConn) || errors.Is(err, sql.ErrConnDone) || errors.Is(err, net.ErrClosed) ||
-		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.As(err, &netError) ||
-		data.VendorCode != nil && (oracleConnectionCode(*data.VendorCode) || stage == "connect" || stage == "validate"):
+	case data.VendorCode != nil && (stage == "connect" || stage == "validate"):
 		data.Category = "connection"
 		if stage != "connect" {
 			data.SessionDisposition = "quarantine"

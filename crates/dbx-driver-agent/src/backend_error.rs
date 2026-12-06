@@ -92,6 +92,8 @@ pub enum BackendMessageParam {
 #[serde(rename_all = "camelCase")]
 pub struct BackendErrorDiagnostics {
     #[serde(skip_serializing_if = "Option::is_none")]
+    session_ended: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stage: Option<String>,
@@ -117,6 +119,18 @@ pub enum TransactionOutcome {
     Committed,
     RolledBack,
     Unknown,
+}
+
+/// What the native MySQL executor can prove about a tab-scoped session after
+/// this request. The SQL statement's outcome is reported independently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MysqlSessionState {
+    Open,
+    Idle,
+    NoSession,
+    NotStarted,
+    Lost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,9 +174,21 @@ pub struct BackendError {
     error_position: Option<crate::sql_error_position::SqlErrorPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     transaction_outcome: Option<TransactionOutcome>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mysql_session_state: Option<MysqlSessionState>,
 }
 
 impl BackendError {
+    pub fn with_mysql_session_state(mut self, state: MysqlSessionState) -> Self {
+        self.mysql_session_state = Some(state);
+        self
+    }
+
+    pub fn with_operation_outcome(mut self, outcome: BackendOperationOutcome) -> Self {
+        self.operation_outcome = outcome;
+        self
+    }
+
     pub fn from_pl_debug_admission_rejection(message: &str) -> Self {
         Self::new(
             catalog_entry(CatalogCode::PlDebugAdmissionRejected),
@@ -211,6 +237,11 @@ impl BackendError {
         );
         error.transaction_outcome = Some(outcome);
         error
+    }
+
+    pub fn with_transaction_session_ended(mut self) -> Self {
+        self.diagnostics.get_or_insert_with(BackendErrorDiagnostics::default).session_ended = Some(true);
+        self
     }
 
     /// Convert a typed Agent error into the stable v1 JDBC catalog envelope.
@@ -482,6 +513,7 @@ impl BackendError {
             help_url: entry.help_url.map(str::to_string),
             error_position: None,
             transaction_outcome: None,
+            mysql_session_state: None,
         }
     }
 }

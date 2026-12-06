@@ -83,11 +83,11 @@ describe("connectionStore paged database lists", () => {
     const { store, connection } = await setupStore(25);
     await store.loadDatabases(connection.id, { connectedOnly: true });
 
-    await store.revealSidebarDatabaseSearchMatches("tenant_02", { matchMode: "contains" });
+    await store.revealSidebarPagedSearchMatches("tenant_02", { matchMode: "contains" });
     expect(databaseNames(store.treeNodes[0])).toEqual([...Array.from({ length: PAGE_SIZE }, (_, index) => databaseName(index)), "tenant_020", "tenant_021", "tenant_022", "tenant_023", "tenant_024"]);
 
     store.treeNodes[0].children!.find((child) => child.database === "tenant_023")!.isExpanded = true;
-    await store.revealSidebarDatabaseSearchMatches("", { matchMode: "contains" });
+    await store.revealSidebarPagedSearchMatches("", { matchMode: "contains" });
 
     expect(databaseNames(store.treeNodes[0]).slice(PAGE_SIZE)).toEqual(["tenant_023"]);
     expect(loadMoreOf(store.treeNodes[0])).toBeDefined();
@@ -99,7 +99,7 @@ describe("connectionStore paged database lists", () => {
     const page: TreeNode[] = Array.from({ length: PAGE_SIZE }, (_, index) => ({ id: `${connection.id}:${databaseName(index)}`, label: databaseName(index), type: "database", connectionId: connection.id, database: databaseName(index), children: [] }));
     store.treeNodes[0].children = [...page, { id: `${connection.id}:__load_more:${PAGE_SIZE}`, label: "tree.loadMore", type: "load-more", connectionId: connection.id, loadMore: { parentId: connection.id, offset: PAGE_SIZE, pageSize: PAGE_SIZE } }];
 
-    await store.revealSidebarDatabaseSearchMatches("tenant_024", { matchMode: "contains" });
+    await store.revealSidebarPagedSearchMatches("tenant_024", { matchMode: "contains" });
 
     expect(listDatabases).toHaveBeenCalledTimes(1);
     expect(databaseNames(store.treeNodes[0]).at(-1)).toBe("tenant_024");
@@ -118,10 +118,10 @@ describe("connectionStore paged database lists", () => {
   it("keeps a pinned database mounted after the search clears and after a refresh", async () => {
     const { store, connection } = await setupStore(25);
     await store.loadDatabases(connection.id, { connectedOnly: true });
-    await store.revealSidebarDatabaseSearchMatches("tenant_022", { matchMode: "contains" });
+    await store.revealSidebarPagedSearchMatches("tenant_022", { matchMode: "contains" });
     store.toggleTreeNodePin(store.treeNodes[0].children!.find((child) => child.database === "tenant_022")!);
 
-    await store.revealSidebarDatabaseSearchMatches("", { matchMode: "contains" });
+    await store.revealSidebarPagedSearchMatches("", { matchMode: "contains" });
     expect(databaseNames(store.treeNodes[0])).toContain("tenant_022");
 
     await store.loadDatabases(connection.id, { force: true, connectedOnly: true });

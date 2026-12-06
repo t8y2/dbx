@@ -644,7 +644,7 @@ const databaseSearchQuery = computed(() => {
   if (searchableNodeTypes.value && !searchableNodeTypes.value.has("database")) return "";
   return qualified ? (qualified.database ?? qualified.schema) : deferredSearchQuery.value;
 });
-watch([databaseSearchQuery, regexMode, searchMatchMode], ([query, regex, matchMode]) => void store.revealSidebarDatabaseSearchMatches(query, { regexMode: regex, matchMode }));
+watch([databaseSearchQuery, regexMode, searchMatchMode], ([query, regex, matchMode]) => void store.revealSidebarPagedSearchMatches(query, { regexMode: regex, matchMode }));
 
 // The query only gates whether an index build happens (filtering is client-side
 // and the cache key is query-independent), so pass the bare object name and let
@@ -2221,7 +2221,13 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
     return;
   }
   if (target.type === "mongo-collection" || target.type === "mongo-gridfs") {
+    // Huge database, collection and index lists mount one page; bring the target into view.
+    if (config.db_type === "mongodb") await store.revealPagedDatabase(connId, target.database);
     if (force || !findNodePathForTarget(target, store.treeNodes)) await store.loadMongoCollections(connId, target.database);
+    if (target.type === "mongo-collection" && !findNodePathForTarget(target, store.treeNodes)) {
+      if (config.db_type === "mongodb") await store.revealPagedMongoCollection(connId, target.database, target.collectionName);
+      else await store.revealPagedDocumentIndex(connId, target.collectionName);
+    }
     return;
   }
   if (target.type === "vector-collection") {
@@ -2250,6 +2256,7 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
   if ((target.type === "table" || target.type === "query-context") && connectionUsesConnectionRootSchemaMode(config)) {
     const schemaName = targetSchema || target.database;
     if (!schemaName) return;
+    if (!findSchemaNode(store.treeNodes, connId, schemaName, schemaName)) await store.revealPagedSchema(connId, schemaName, schemaName);
     const schemaNode = findSchemaNode(store.treeNodes, connId, schemaName, schemaName);
     if (!schemaNode) return;
     if (target.type === "query-context") return;
@@ -2274,6 +2281,11 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
   const databaseChildrenLoaded = opts?.requireDatabaseChildren ? store.canUseLoadedTreeNodeToggle(dbNode) : !!dbNode.children && dbNode.children.length > 0;
   const usesSchemaTree = (usesTreeSchemaMode(effectiveDbType) && !connectionUsesDatabaseObjectTreeMode(config)) || connectionShouldDiscoverJdbcSchemas(config);
   const shouldLoadSchemaTables = target.type === "table" && !!targetSchema && usesSchemaTree;
+  // A huge schema list mounts one page; bring the target schema into view.
+  const revealTargetSchema = async () => {
+    if (targetSchema && !findSchemaNode(store.treeNodes, connId, target.database, targetSchema)) await store.revealPagedSchema(connId, target.database, targetSchema);
+  };
+  if (usesSchemaTree && databaseChildrenLoaded) await revealTargetSchema();
   if (!force && databaseChildrenLoaded && !shouldLoadSchemaTables) return;
 
   // Load database contents
@@ -2291,6 +2303,7 @@ async function ensureTreeLoadedForTarget(target: ActiveTabSidebarTarget, opts?: 
     } else if (usesSchemaTree) {
       if (force || !databaseChildrenLoaded) {
         await store.loadSchemas(connId, target.database, loadOptions);
+        await revealTargetSchema();
       }
       // If we have a schema, also load tables under that schema
       if (targetSchema) {

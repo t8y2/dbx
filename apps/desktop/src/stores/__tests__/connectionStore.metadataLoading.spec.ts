@@ -786,6 +786,10 @@ describe("connectionStore metadata loading", () => {
     store.connectedIds.add(connection.id);
     store.treeNodes = [{ id: connection.id, label: connection.name, type: "connection", connectionId: connection.id, children: [database] }];
     await store.loadTreeNodeChildren(database);
+    // The schema list pages by the same sidebar page size; page it in fully first.
+    for (let more = database.children?.find((child) => child.type === "load-more"); more; more = database.children?.find((child) => child.type === "load-more")) {
+      await store.loadMoreObjectGroupChildren(more);
+    }
     expect(listSchemaInfos).toHaveBeenCalledOnce();
     const schemaNodes = database.children!.filter((node) => node.type === "schema");
     expect(new Set(schemaNodes.map((node) => node.schema))).toEqual(new Set(schemas));

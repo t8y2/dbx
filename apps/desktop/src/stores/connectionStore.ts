@@ -148,7 +148,7 @@ import {
   gaussdbIdentifierQuoteOverride,
 } from "@/lib/database/jdbcDialect";
 import { buildDatabaseTreeNodes, buildDuckDbConnectionTreeNodes, compareSidebarNames, sortSidebarDatabases, sortSidebarNames, shouldIncludeDefaultDatabaseNode } from "@/lib/database/databaseTree";
-import { createPagedDatabaseList, projectPagedDatabaseNodes, revealPagedDatabases, showMorePagedDatabases, type PagedDatabaseList } from "@/lib/database/databaseTreePaging";
+import { createPagedTreeList, newPagedTreeNodeIds, projectPagedTreeList, revealPagedTreeList, showMorePagedTreeList, type PagedTreeList } from "@/lib/sidebar/pagedTreeList";
 import { createSidebarLabelMatcher, type SidebarSearchMatcherOptions } from "@/lib/sidebar/sidebarSearch";
 import { spannerDisplayDatabase, spannerSchemaDisplayName } from "@/lib/connection/spannerResourcePath";
 import { buildSqlServerDatabaseTreeNodes } from "@/lib/database/sqlServerTree";
@@ -778,12 +778,14 @@ export const useConnectionStore = defineStore("connection", () => {
   } | null>(null);
   const sidebarLayout = ref<SidebarLayout>(emptyLayout());
   const tableVGroupLayouts = ref<Record<string, TableVGroupLayout>>({});
-  /** Database lists too large for the tree, by connection; only their projected page lives in treeNodes. */
-  const pagedDatabaseLists = new Map<string, PagedDatabaseList>();
-  /** The sidebar search as a database-label predicate, so hidden matches can be mounted. */
-  let pagedDatabaseSearch: ((label: string) => boolean) | null = null;
-  /** Databases brought into view past the page by name: located, created, or new since the previous list. */
-  const requestedPagedDatabases = new Map<string, Set<string>>();
+  /** Child lists too large for the tree, by parent node id; only their projected page lives in treeNodes. */
+  const pagedTreeLists = new Map<string, PagedTreeList>();
+  /** The sidebar search as a label predicate, so hidden matches can be mounted. */
+  let pagedTreeSearch: ((label: string) => boolean) | null = null;
+  /** Children brought into view past the page, by parent node id: located, created, or new since the previous list. */
+  const requestedPagedTreeNodeIds = new Map<string, Set<string>>();
+  /** Requests for children of a list that is not loaded yet (a created database, a page restored from cache), consumed by the next load. */
+  const pendingPagedTreeRequests = new Map<string, Array<(node: TreeNode) => boolean>>();
   const lastDataGripFallbackUsernamesCount = ref(0);
   /** Recovered SQLark passwords / skipped connection count from the last SQLark import. */
   const lastSqlarkImportStats = ref({ passwords: 0, skipped: 0 });
@@ -2289,12 +2291,12 @@ export const useConnectionStore = defineStore("connection", () => {
   }
 
   /**
-   * `reprojectingDatabases`: the child set changed only because a paged database
-   * list showed or hid databases; none was created, dropped or replaced, so load
+   * `reprojectingPagedList`: the child set changed only because a paged list
+   * showed or hid children; none was created, dropped or replaced, so load
    * markers and metadata caches stay valid (forgetting them would also invalidate
-   * metadata once per database).
+   * metadata once per child).
    */
-  function setChildren(parent: TreeNode, children: TreeNode[], options?: { trustEmptyConnectionChildren?: boolean; reprojectingDatabases?: boolean }) {
+  function setChildren(parent: TreeNode, children: TreeNode[], options?: { trustEmptyConnectionChildren?: boolean; reprojectingPagedList?: boolean }) {
     // Merge real database siblings before reapplying folders, preserving loaded subtrees.
     if (isDatabaseVGroupContainer(parent)) {
       if (parent.children) parent.children = stripTableVGroupsFromChildren(parent.children);
@@ -2327,7 +2329,7 @@ export const useConnectionStore = defineStore("connection", () => {
     // the freshly synthesized copy so such a regression can never surface as
     // repeated menus or stale member data.
     children = dedupeTreeNodeChildrenById(children);
-    if (!options?.reprojectingDatabases && shouldClearDescendantLoadedMarkers(parent, children)) {
+    if (!options?.reprojectingPagedList && shouldClearDescendantLoadedMarkers(parent, children)) {
       clearDescendantLoadedChildrenMarkers(parent.id);
     }
     if (parent.children && parent.children.length > 0) {
@@ -2344,7 +2346,7 @@ export const useConnectionStore = defineStore("connection", () => {
         for (const [oldId, old] of oldMap) {
           // Removed children keep no loaded markers; also bump generations so in-flight
           // loads cannot apply if the same id is recreated later.
-          if (!nextIds.has(oldId) && old.type !== "load-more" && !options?.reprojectingDatabases) {
+          if (!nextIds.has(oldId) && old.type !== "load-more" && !options?.reprojectingPagedList) {
             forgetTreeNodeLoadState(oldId, { deletePersisted: false });
             discardedIds.push(oldId);
           }
@@ -2376,7 +2378,7 @@ export const useConnectionStore = defineStore("connection", () => {
           // prior confirmed-empty markers belong to the discarded instance and must not skip
           // the next expand reload. Do not do this for tables/groups — load-more and list
           // refresh must preserve nested loaded markers (columns, etc.).
-          if (old && !options?.reprojectingDatabases && (old.type === "database" || old.type === "schema" || old.type === "linked-server-schema")) {
+          if (old && !options?.reprojectingPagedList && (old.type === "database" || old.type === "schema" || old.type === "linked-server-schema")) {
             forgetTreeNodeLoadState(child.id, { deletePersisted: false });
             discardedIds.push(child.id);
           }
@@ -3151,102 +3153,197 @@ export const useConnectionStore = defineStore("connection", () => {
     };
   }
 
+  /** Node types whose name a sidebar folder ("databases" scope) can hold. */
+  function isDatabaseFolderMemberType(node: TreeNode): boolean {
+    return node.type === "database" || node.type === "mongo-db" || node.type === "schema";
+  }
+
   /**
-   * Databases that stay mounted past the page: pinned ones, the pinned default
-   * database, sidebar folder members, opened or loaded databases, and databases
-   * requested by name (locate in sidebar, creation, appearing on refresh).
+   * Children that stay mounted past the page: pinned ones, the pinned default
+   * database or schema, sidebar folder members, opened or loaded children, and
+   * children requested by name (locate in sidebar, creation, appearing on refresh).
    */
-  function keepPagedDatabase(connectionId: string, connectionNode: TreeNode | null | undefined): (node: TreeNode) => boolean {
-    const vgroupKey = tableVGroupScopeKey({ connectionId, objectType: "databases" });
-    const kept = new Set(missingTableVGroupMemberNames(vgroupKey ? tableVGroupLayouts.value[vgroupKey] : undefined, new Set()));
-    for (const child of stripTableVGroupsFromChildren(connectionNode?.children ?? [])) {
-      if (child.type === "database" && child.database && (child.isExpanded || isTreeNodeChildrenLoaded(child.id))) kept.add(child.database);
+  function keepPagedTreeNode(parent: TreeNode | null | undefined, parentId: string): (node: TreeNode) => boolean {
+    const kept = new Set(requestedPagedTreeNodeIds.get(parentId) ?? []);
+    for (const child of stripTableVGroupsFromChildren(parent?.children ?? [])) {
+      if (child.type !== "load-more" && (child.isExpanded || isTreeNodeChildrenLoaded(child.id))) kept.add(child.id);
     }
-    for (const name of requestedPagedDatabases.get(connectionId) ?? []) kept.add(name);
-    return (node) => kept.has(node.database ?? "") || isTreeNodePinned(node) || isFixedPriorityTreeNode(node);
+    let folderNames: Set<string> | undefined;
+    if (parent?.type === "connection" && parent.connectionId) {
+      const vgroupKey = tableVGroupScopeKey({ connectionId: parent.connectionId, objectType: "databases" });
+      folderNames = new Set(missingTableVGroupMemberNames(vgroupKey ? tableVGroupLayouts.value[vgroupKey] : undefined, new Set()));
+    }
+    return (node) => kept.has(node.id) || (!!folderNames?.size && isDatabaseFolderMemberType(node) && folderNames.has(node.database ?? "")) || isTreeNodePinned(node) || isFixedPriorityTreeNode(node);
   }
 
-  function revealPinnedAndSearchedDatabases(connectionId: string, list: PagedDatabaseList, connectionNode: TreeNode | null | undefined): PagedDatabaseList {
-    return revealPagedDatabases(list, keepPagedDatabase(connectionId, connectionNode), pagedDatabaseSearch, sidebarObjectGroupPageSize());
+  function revealKeptAndSearchedTreeNodes(parentId: string, list: PagedTreeList, parent: TreeNode | null | undefined): PagedTreeList {
+    return revealPagedTreeList(list, keepPagedTreeNode(parent, parentId), pagedTreeSearch, sidebarObjectGroupPageSize());
   }
 
-  function requestPagedDatabase(connectionId: string, database: string) {
-    const requested = requestedPagedDatabases.get(connectionId);
-    if (requested) requested.add(database);
-    else requestedPagedDatabases.set(connectionId, new Set([database]));
+  function requestPagedTreeNodeId(parentId: string, id: string) {
+    const requested = requestedPagedTreeNodeIds.get(parentId);
+    if (requested) requested.add(id);
+    else requestedPagedTreeNodeIds.set(parentId, new Set([id]));
   }
 
-  /** A connection showing a database page restored from the persisted tree cache, whose full list is not loaded yet. */
-  function showsRestoredDatabasePage(connectionId: string): boolean {
-    return !pagedDatabaseLists.has(connectionId) && getConfig(connectionId)?.db_type !== "redis" && !!findConnectionNode(connectionId)?.children?.some((child) => child.type === "load-more");
+  /** Keeps the first child of `parentId` matching `matches` in view, now or once the list loads. */
+  function requestPagedTreeChild(parentId: string, matches: (node: TreeNode) => boolean) {
+    const target = pagedTreeLists.get(parentId)?.nodes.find(matches);
+    if (target) {
+      requestPagedTreeNodeId(parentId, target.id);
+      return;
+    }
+    const pending = pendingPagedTreeRequests.get(parentId);
+    if (pending) pending.push(matches);
+    else pendingPagedTreeRequests.set(parentId, [matches]);
+  }
+
+  function isPagedTreeLoadMore(parent: TreeNode, child: TreeNode): boolean {
+    if (child.type !== "load-more") return false;
+    if (child.loadMore?.pagedList) return true;
+    // Database pages cached before the marker existed sit directly under the connection.
+    return parent.type === "connection" && !!parent.connectionId && getConfig(parent.connectionId)?.db_type !== "redis";
+  }
+
+  /** A node showing a page restored from the persisted tree cache, whose full list is not loaded yet. */
+  function showsRestoredPagedTreePage(parent: TreeNode): boolean {
+    return !pagedTreeLists.has(parent.id) && !!parent.children?.some((child) => isPagedTreeLoadMore(parent, child));
+  }
+
+  function pagedTreeListChildren(parent: TreeNode, list: PagedTreeList): TreeNode[] {
+    const { nodes, hasMore } = projectPagedTreeList(list);
+    if (!hasMore) return nodes;
+    const loadMore = buildLoadMoreNode(parent, list.shown, sidebarObjectGroupPageSize());
+    return [...nodes, { ...loadMore, loadMore: { ...loadMore.loadMore!, pagedList: true } }];
   }
 
   /**
-   * Mounts a database the sidebar must show even when it sorts past the loaded
-   * page (locate in sidebar, opening a tab on it). No-op for unpaged lists.
+   * Pages a loader's full child list: returns the children to mount (the list
+   * itself when it fits in one page) and keeps the rest for "load more", search
+   * and navigation. A refresh keeps how far the user paged and keeps children
+   * that appeared since the previous list in view.
    */
-  async function revealPagedDatabase(connectionId: string, database: string) {
-    requestPagedDatabase(connectionId, database);
-    const list = pagedDatabaseLists.get(connectionId);
-    if (list) {
-      const next = revealPinnedAndSearchedDatabases(connectionId, list, findConnectionNode(connectionId));
-      if (next !== list) applyPagedDatabaseList(connectionId, next);
-    } else if (connectedIds.value.has(connectionId) && showsRestoredDatabasePage(connectionId)) {
-      await loadDatabases(connectionId, { force: true, connectedOnly: true });
+  function pageTreeChildren(parent: TreeNode, nodes: TreeNode[]): TreeNode[] {
+    const pageSize = sidebarObjectGroupPageSize();
+    const previous = pagedTreeLists.get(parent.id);
+    if (previous) for (const id of newPagedTreeNodeIds(previous, nodes, pageSize)) requestPagedTreeNodeId(parent.id, id);
+    const pending = pendingPagedTreeRequests.get(parent.id);
+    if (pending) {
+      pendingPagedTreeRequests.delete(parent.id);
+      for (const matches of pending) {
+        const target = nodes.find(matches);
+        if (target) requestPagedTreeNodeId(parent.id, target.id);
+      }
     }
-  }
-
-  /** Databases created since the previous list (DDL, external tools) sort anywhere: keep them in view, at most one page. */
-  function requestNewPagedDatabases(connectionId: string, previous: PagedDatabaseList, nodes: readonly TreeNode[]) {
-    const known = new Set(previous.nodes.map((node) => node.database));
-    let added = 0;
-    for (const node of nodes) {
-      if (!node.database || known.has(node.database)) continue;
-      requestPagedDatabase(connectionId, node.database);
-      if (++added >= sidebarObjectGroupPageSize()) return;
+    const previousShown = previous?.shown ?? parent.children?.find((child) => isPagedTreeLoadMore(parent, child))?.loadMore?.offset;
+    const created = createPagedTreeList(nodes, pageSize, previousShown);
+    if (!created) {
+      pagedTreeLists.delete(parent.id);
+      return nodes;
     }
-  }
-
-  function pagedDatabaseTreeChildren(parent: TreeNode, list: PagedDatabaseList): TreeNode[] {
-    const { nodes, hasMore } = projectPagedDatabaseNodes(list);
-    return hasMore ? [...nodes, buildLoadMoreNode(parent, list.shown, sidebarObjectGroupPageSize())] : nodes;
+    const list = revealKeptAndSearchedTreeNodes(parent.id, created, parent);
+    pagedTreeLists.set(parent.id, list);
+    return pagedTreeListChildren(parent, list);
   }
 
   /**
-   * Re-projects a paged database list into the live connection node, keeping its
-   * other children. Never persisted: the tree cache keeps the page loadDatabases
+   * Re-projects a paged list into the live parent node, keeping its other
+   * children in place. Never persisted: the tree cache keeps the page the loader
    * wrote, so paging deep in one session cannot slow down the next start.
    */
-  function applyPagedDatabaseList(connectionId: string, list: PagedDatabaseList) {
-    pagedDatabaseLists.set(connectionId, list);
-    const node = findConnectionNode(connectionId);
-    if (!node) return;
-    const otherChildren = connectionMetadataChildren(stripTableVGroupsFromChildren(node.children ?? [])).filter((child) => child.type !== "database" && child.type !== "load-more");
-    setChildren(node, withSavedSqlRoot(connectionId, [...pagedDatabaseTreeChildren(node, list), ...otherChildren], node), { reprojectingDatabases: true });
+  function applyPagedTreeList(parentId: string, list: PagedTreeList) {
+    pagedTreeLists.set(parentId, list);
+    const parent = findNode(treeNodes.value, parentId);
+    if (!parent) return;
+    const listIds = new Set(list.nodes.map((node) => node.id));
+    const isPaged = (child: TreeNode) => listIds.has(child.id) || isPagedTreeLoadMore(parent, child);
+    const current = stripTableVGroupsFromChildren(parent.children ?? []);
+    const firstPaged = current.findIndex(isPaged);
+    const insertAt = firstPaged < 0 ? current.length : firstPaged;
+    const others = current.filter((child) => !isPaged(child));
+    const before = current.slice(0, insertAt).filter((child) => !isPaged(child));
+    const children = [...before, ...pagedTreeListChildren(parent, list), ...others.slice(before.length)];
+    setChildren(parent, parent.type === "connection" && parent.connectionId ? withSavedSqlRoot(parent.connectionId, connectionMetadataChildren(children), parent) : children, { reprojectingPagedList: true });
   }
 
-  async function showMoreConnectionDatabases(connectionId: string) {
+  async function showMorePagedTreeChildren(parent: TreeNode) {
     // A page rendered from the persisted tree cache has no full list yet.
-    if (!pagedDatabaseLists.has(connectionId)) await loadDatabases(connectionId, { force: true });
-    const list = pagedDatabaseLists.get(connectionId);
+    if (!pagedTreeLists.has(parent.id)) await loadTreeNodeChildren(parent, { force: true });
+    const list = pagedTreeLists.get(parent.id);
     if (!list) return;
-    applyPagedDatabaseList(connectionId, revealPinnedAndSearchedDatabases(connectionId, showMorePagedDatabases(list, sidebarObjectGroupPageSize()), findConnectionNode(connectionId)));
+    applyPagedTreeList(parent.id, revealKeptAndSearchedTreeNodes(parent.id, showMorePagedTreeList(list, sidebarObjectGroupPageSize()), findNode(treeNodes.value, parent.id)));
   }
 
-  /** Mounts hidden databases matching the sidebar search; an empty query unmounts earlier hits. */
-  async function revealSidebarDatabaseSearchMatches(query: string, options: SidebarSearchMatcherOptions) {
+  /**
+   * Mounts a child the sidebar must show even when it sorts past the loaded page
+   * (locate in sidebar, opening a tab on it). No-op for unpaged lists.
+   */
+  async function revealPagedTreeChild(parentId: string, matches: (node: TreeNode) => boolean) {
+    const parent = findNode(treeNodes.value, parentId);
+    if (!parent) return;
+    const list = pagedTreeLists.get(parentId);
+    if (list) {
+      requestPagedTreeChild(parentId, matches);
+      const next = revealKeptAndSearchedTreeNodes(parentId, list, parent);
+      if (next !== list) applyPagedTreeList(parentId, next);
+    } else if (parent.connectionId && connectedIds.value.has(parent.connectionId) && showsRestoredPagedTreePage(parent)) {
+      // Loading the full list consumes the request while projecting.
+      requestPagedTreeChild(parentId, matches);
+      await loadTreeNodeChildren(parent, { force: true });
+    }
+  }
+
+  function revealPagedDatabase(connectionId: string, database: string) {
+    return revealPagedTreeChild(connectionId, (node) => isDatabaseFolderMemberType(node) && node.database === database);
+  }
+
+  /** Schemas page under their database node, or directly under the connection for schema-scoped engines (Oracle). */
+  async function revealPagedSchema(connectionId: string, database: string, schema: string) {
+    const matches = (node: TreeNode) => node.type === "schema" && node.schema === schema;
+    const databaseNodeId = `${connectionId}:${database}`;
+    if (findNode(treeNodes.value, databaseNodeId)) await revealPagedTreeChild(databaseNodeId, matches);
+    await revealPagedTreeChild(connectionId, matches);
+  }
+
+  function revealPagedMongoCollection(connectionId: string, database: string, collection: string) {
+    return revealPagedTreeChild(`${connectionId}:${database}`, (node) => node.type === "mongo-collection" && node.label === collection);
+  }
+
+  function revealPagedDocumentIndex(connectionId: string, index: string) {
+    return revealPagedTreeChild(connectionId, (node) => node.type === "elasticsearch-index" && node.label === index);
+  }
+
+  function restoredPagedTreePages(nodes: TreeNode[], found: TreeNode[] = []): TreeNode[] {
+    for (const node of nodes) {
+      if (node.connectionId && connectedIds.value.has(node.connectionId) && showsRestoredPagedTreePage(node)) found.push(node);
+      if (node.children?.length) restoredPagedTreePages(node.children, found);
+    }
+    return found;
+  }
+
+  /** Mounts hidden children matching the sidebar search; an empty query unmounts earlier hits. */
+  async function revealSidebarPagedSearchMatches(query: string, options: SidebarSearchMatcherOptions) {
     const trimmed = query.trim();
     const matcher = trimmed ? createSidebarLabelMatcher(trimmed, options) : null;
-    pagedDatabaseSearch = matcher ? (label) => matcher(label) !== null : null;
-    if (pagedDatabaseSearch) {
+    pagedTreeSearch = matcher ? (label) => matcher(label) !== null : null;
+    if (pagedTreeSearch) {
       // A page restored from the persisted tree cache has no full list to search
       // yet; loading it applies the search while projecting.
-      const restoredPages = [...connectedIds.value].filter(showsRestoredDatabasePage);
-      await Promise.all(restoredPages.map((connectionId) => loadDatabases(connectionId, { force: true, connectedOnly: true }).catch(() => undefined)));
+      await Promise.all(restoredPagedTreePages(treeNodes.value).map((node) => loadTreeNodeChildren(node, { force: true }).catch(() => undefined)));
     }
-    for (const [connectionId, list] of pagedDatabaseLists) {
-      const next = revealPinnedAndSearchedDatabases(connectionId, list, findConnectionNode(connectionId));
-      if (next !== list) applyPagedDatabaseList(connectionId, next);
+    for (const [parentId, list] of pagedTreeLists) {
+      const next = revealKeptAndSearchedTreeNodes(parentId, list, findNode(treeNodes.value, parentId));
+      if (next !== list) applyPagedTreeList(parentId, next);
+    }
+  }
+
+  /** Drops every paged list and request below a connection; parent ids are the connection id or start with it. */
+  function forgetPagedTreeLists(connectionId: string) {
+    for (const map of [pagedTreeLists, requestedPagedTreeNodeIds, pendingPagedTreeRequests] as Map<string, unknown>[]) {
+      // Deleting the visited entry while iterating a Map is safe.
+      for (const parentId of map.keys()) {
+        if (parentId === connectionId || parentId.startsWith(`${connectionId}:`)) map.delete(parentId);
+      }
     }
   }
 
@@ -5673,7 +5770,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function ensureVisibleDatabase(connectionId: string, databaseName: string) {
     // Callers reload the databases next; a paged list then keeps the new one in view.
-    requestPagedDatabase(connectionId, databaseName);
+    requestPagedTreeChild(connectionId, (node) => isDatabaseFolderMemberType(node) && node.database === databaseName);
     const config = getConfig(connectionId);
     if (!config) return;
     const visibleDatabases = appendVisibleDatabaseSelection(config.visible_databases, databaseName);
@@ -6270,8 +6367,7 @@ export const useConnectionStore = defineStore("connection", () => {
     clearEtcdAccessCapabilities(connectionId);
     clearSidebarStorageCaches(connectionId);
     clearPrimaryVisibleObjectNames(connectionId);
-    pagedDatabaseLists.delete(connectionId);
-    requestedPagedDatabases.delete(connectionId);
+    forgetPagedTreeLists(connectionId);
     clearConnectionIdentifierQuote(connectionId);
     forgetSuccessfulLocalConnectionAttempt(connectionId);
     clearConnectionHealthCheck(connectionId);
@@ -6907,7 +7003,7 @@ export const useConnectionStore = defineStore("connection", () => {
             const targetNode = treeNodeLoadTarget(load);
             if (!targetNode) return;
             recordPrimaryVisibleObjectNames(connectionId, schemas);
-            setChildren(targetNode, withSavedSqlRoot(connectionId, schemaNodes, targetNode), { trustEmptyConnectionChildren: schemas.length > 0 && visibleSchemas.length === 0 });
+            setChildren(targetNode, withSavedSqlRoot(connectionId, pageTreeChildren(node, schemaNodes), targetNode), { trustEmptyConnectionChildren: schemas.length > 0 && visibleSchemas.length === 0 });
             await savePersistedConnectionTreeChildren(cacheKey, targetNode.children || schemaNodes);
           } else {
             // Doris / StarRocks multi-catalog: when external catalogs exist,
@@ -6977,14 +7073,9 @@ export const useConnectionStore = defineStore("connection", () => {
                 displayLabel: effectiveDbType === "spanner" ? spannerDisplayDatabase : undefined,
               });
               // Mount one page of a huge list (ProxySQL can front tens of thousands
-              // of schemas); the rest waits in pagedDatabaseLists for "load more"
-              // and sidebar search. A refresh keeps how far the user paged.
-              const previousList = pagedDatabaseLists.get(connectionId);
-              if (previousList) requestNewPagedDatabases(connectionId, previousList, allDatabaseNodes);
-              const previousShown = previousList?.shown ?? node.children?.find((child) => child.type === "load-more")?.loadMore?.offset;
-              const pagedList = createPagedDatabaseList(allDatabaseNodes, sidebarObjectGroupPageSize(), previousShown);
-              const revealedList = pagedList && revealPinnedAndSearchedDatabases(connectionId, pagedList, node);
-              const databaseNodes = revealedList ? pagedDatabaseTreeChildren(node, revealedList) : allDatabaseNodes;
+              // of schemas); the rest waits in pagedTreeLists for "load more" and
+              // sidebar search.
+              const databaseNodes = pageTreeChildren(node, allDatabaseNodes);
               if (config?.db_type === "sqlserver") {
                 const linkedServers = await withMetadataLoadTimeout(connectionId, api.listSqlServerLinkedServers(connectionId), "linked servers").catch(() => []);
                 const linkedDatabase = sqlServerLinkedRuntimeDatabase(config);
@@ -7016,8 +7107,6 @@ export const useConnectionStore = defineStore("connection", () => {
                 connectionId,
                 databases.map((database) => database.name),
               );
-              if (revealedList) pagedDatabaseLists.set(connectionId, revealedList);
-              else pagedDatabaseLists.delete(connectionId);
               setChildren(targetNode, children, { trustEmptyConnectionChildren: databases.length > 0 && visibleNames.length === 0 });
               await savePersistedConnectionTreeChildren(cacheKey, targetNode.children || children);
               await expandCatalogLessJdbcDefaultDatabase(treeNodeLoadTarget(load), config);
@@ -7379,15 +7468,18 @@ export const useConnectionStore = defineStore("connection", () => {
         targetNode,
         withSavedSqlRoot(
           connectionId,
-          sortSidebarNames(visibleDbs).map((db) => ({
-            id: `${connectionId}:${db}`,
-            label: db,
-            type: "mongo-db" as const,
-            connectionId,
-            database: db,
-            isExpanded: false,
-            children: [],
-          })),
+          pageTreeChildren(
+            node,
+            sortSidebarNames(visibleDbs).map((db) => ({
+              id: `${connectionId}:${db}`,
+              label: db,
+              type: "mongo-db" as const,
+              connectionId,
+              database: db,
+              isExpanded: false,
+              children: [],
+            })),
+          ),
           targetNode,
         ),
         { trustEmptyConnectionChildren: dbs.length > 0 && visibleDbs.length === 0 },
@@ -7489,7 +7581,7 @@ export const useConnectionStore = defineStore("connection", () => {
         withSavedSqlRoot(
           connectionId,
           [
-            ...indexNodes,
+            ...pageTreeChildren(node, indexNodes),
             ...(isMeilisearch
               ? [
                   {
@@ -7620,7 +7712,7 @@ export const useConnectionStore = defineStore("connection", () => {
           database,
           isExpanded: false,
         },
-        ...collectionChildren,
+        ...pageTreeChildren(node, collectionChildren),
       ];
       const targetNode = treeNodeLoadTarget(load);
       if (!targetNode) return;
@@ -7690,7 +7782,7 @@ export const useConnectionStore = defineStore("connection", () => {
           if (config?.db_type === "xugu" && schemas.some((schema) => isXuguSchedulerJobScope(schema.name))) {
             visibleSchemaNames.add(XUGU_SCHEDULER_JOB_SCOPE);
           }
-          const children: TreeNode[] = schemas
+          const schemaNodes: TreeNode[] = schemas
             .filter((schema) => visibleSchemaNames.has(schema.name))
             .map((schema) => {
               const s = schema.name;
@@ -7713,6 +7805,8 @@ export const useConnectionStore = defineStore("connection", () => {
             await loadTables(connectionId, database, undefined, options);
             return;
           }
+          // Schema-per-tenant databases can hold thousands of schemas; mount one page.
+          const children = [...pageTreeChildren(node, schemaNodes)];
           if (isPostgresLikeForExtensions(getConfig(connectionId)?.db_type)) {
             children.push(buildExtensionManagementNode(connectionId, database));
             children.push(buildEventTriggersNode(connectionId, database));
@@ -8472,11 +8566,11 @@ export const useConnectionStore = defineStore("connection", () => {
       }
       return;
     }
-    if (parent?.type === "connection" && parent.connectionId) {
-      // Only a paged database list puts a load-more row directly under a connection.
+    if (parent && isPagedTreeLoadMore(parent, node)) {
+      // Databases, schemas, indices and collections page through a client-side list.
       node.isLoading = true;
       try {
-        await showMoreConnectionDatabases(parent.connectionId);
+        await showMorePagedTreeChildren(parent);
       } finally {
         node.isLoading = false;
       }
@@ -13108,8 +13202,11 @@ export const useConnectionStore = defineStore("connection", () => {
     loadXuguTablespaces,
     loadXuguTypeMembers,
     loadMoreObjectGroupChildren,
-    revealSidebarDatabaseSearchMatches,
+    revealSidebarPagedSearchMatches,
     revealPagedDatabase,
+    revealPagedSchema,
+    revealPagedMongoCollection,
+    revealPagedDocumentIndex,
     loadAllObjectGroupChildren,
     loadTableGroups,
     listOracleDatabaseLinks,

@@ -12,22 +12,29 @@ class TranslationShapeError extends Error {}
 
 const LOCALES_DIR = "apps/desktop/src/i18n/locales";
 const SOURCE_LOCALE = "zh-CN";
-const TARGET_LOCALES = ["en", "es", "fr", "it", "ja", "ko", "pt-BR", "ru", "th", "zh-TW"];
 // `git show <ref>:<path>` needs forward slashes even on Windows, where
 // `path.join()` yields backslashes. Allow an override (CI keeps the default).
 const refPath = (path) => path.replaceAll("\\", "/");
+// Every UI locale except the zh-CN source. Keep in sync with `supportedLocales`
+// in apps/desktop/src/i18n/index.ts; i18n-autofill.test.mjs enforces it so a new
+// locale cannot silently miss autofilled keys.
 const TARGET_LABELS = {
+  az: "Azerbaijani",
   en: "English",
   es: "Spanish",
+  fr: "French",
+  id: "Indonesian",
   it: "Italian",
   ja: "Japanese",
   ko: "Korean",
+  pl: "Polish",
   "pt-BR": "Brazilian Portuguese",
-  fr: "French",
   ru: "Russian",
   th: "Thai",
+  tr: "Turkish",
   "zh-TW": "Traditional Chinese used in Taiwan",
 };
+const TARGET_LOCALES = Object.keys(TARGET_LABELS);
 
 const args = new Set(process.argv.slice(2));
 const dryRun = args.has("--dry-run") || !args.has("--write");
@@ -669,7 +676,7 @@ class Parser {
   }
 }
 
-export { placeholders, requestTranslations, translateKeys, translateMissing, TranslationShapeError };
+export { placeholders, requestTranslations, SOURCE_LOCALE, TARGET_LOCALES, translateKeys, translateMissing, TranslationShapeError };
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   main().catch((error) => {

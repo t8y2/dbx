@@ -556,6 +556,8 @@ pub struct TableImportPreview {
     pub size_bytes: u64,
     pub columns: Vec<String>,
     pub rows: Vec<Vec<serde_json::Value>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub additional_inference_rows: Vec<Vec<serde_json::Value>>,
     pub total_rows: usize,
     pub total_rows_exact: bool,
     pub source_fingerprint: String,
@@ -7312,19 +7314,44 @@ fn validated_prepared_import_source(
     })
 }
 
+fn prepared_create_table_sample(
+    prepared: Option<&ParsedImportFile>,
+    total_rows_exact: bool,
+) -> Option<&ParsedImportFile> {
+    let prepared = prepared?;
+    let required_rows = if total_rows_exact {
+        prepared.total_rows.min(CREATE_TABLE_INFERENCE_ROWS)
+    } else {
+        CREATE_TABLE_INFERENCE_ROWS
+    };
+    (!prepared.columns.is_empty() && !prepared.rows.is_empty() && prepared.rows.len() >= required_rows)
+        .then_some(prepared)
+}
+
 async fn preview_table_import_file_with_context(
     request: TableImportPreviewRequest,
     duckdb_context: Option<&DuckDbImportContext>,
 ) -> Result<TableImportPreview, String> {
     let format = effective_source_format(&request.file_path, request.source_format)?;
-    let (parsed, total_rows_exact, sheets) = parse_import_preview_file_with_context(
+    let visible_limit = request.preview_limit.unwrap_or(DEFAULT_PREVIEW_LIMIT);
+    let sample_limit = if format == TableImportSourceFormat::Sql {
+        visible_limit.max(CREATE_TABLE_INFERENCE_ROWS)
+    } else {
+        visible_limit
+    };
+    let (mut parsed, total_rows_exact, sheets) = parse_import_preview_file_with_context(
         &request.file_path,
         format,
         &request.parse_options,
-        request.preview_limit.unwrap_or(DEFAULT_PREVIEW_LIMIT),
+        sample_limit,
         duckdb_context,
     )
     .await?;
+    let additional_inference_rows = if format == TableImportSourceFormat::Sql && parsed.rows.len() > visible_limit {
+        parsed.rows.split_off(visible_limit)
+    } else {
+        Vec::new()
+    };
     let metadata = tokio::fs::metadata(&request.file_path).await.map_err(|e| e.to_string())?;
     let source_fingerprint = import_source_fingerprint(&request.file_path, format, &request.parse_options)?;
     let file_name = Path::new(&request.file_path)
@@ -7340,6 +7367,7 @@ async fn preview_table_import_file_with_context(
         size_bytes: metadata.len(),
         columns: parsed.columns,
         rows: parsed.rows,
+        additional_inference_rows,
         total_rows: parsed.total_rows,
         total_rows_exact,
         source_fingerprint,
@@ -8037,6 +8065,10 @@ where
     let mut import_parse_options = request.parse_options.clone();
     if let Some((encoding, _)) = validated_text_encoding {
         import_parse_options.encoding = Some(encoding);
+    } else if source_format == TableImportSourceFormat::Sql {
+        if let Some(encoding) = prepared_source.as_ref().and_then(|prepared| prepared.effective_encoding) {
+            import_parse_options.encoding = Some(encoding);
+        }
     }
 
     let mut create_table_sample: Option<ParsedImportFile> = None;
@@ -8052,20 +8084,9 @@ where
                 "Cannot truncate a table that is being created by the import",
             ));
         }
-        let required_sample_rows = if prepared_source_total_exact {
-            prepared_source
-                .as_ref()
-                .map(|prepared| prepared.total_rows.min(CREATE_TABLE_INFERENCE_ROWS))
-                .unwrap_or(CREATE_TABLE_INFERENCE_ROWS)
-        } else {
-            CREATE_TABLE_INFERENCE_ROWS
-        };
-        let parsed = if let Some(prepared) =
-            prepared_source.as_ref().filter(|prepared| prepared.rows.len() >= required_sample_rows).cloned()
-        {
-            prepared
-        } else {
-            match parse_import_preview_file_with_context(
+        let parsed = match prepared_create_table_sample(prepared_source.as_ref(), prepared_source_total_exact) {
+            Some(prepared) => prepared.clone(),
+            None => match parse_import_preview_file_with_context(
                 &request.file_path,
                 source_format,
                 &import_parse_options,
@@ -8078,7 +8099,7 @@ where
                 Err(error) => {
                     return Err(emit_import_error(&mut progress_callback, request, 0, 0, started_at, error));
                 }
-            }
+            },
         };
         let total_rows = parsed.total_rows;
         let plan = match build_import_create_table_plan_with_identifier_quote(
@@ -9711,6 +9732,73 @@ mod tests {
         std::fs::write(&path, b"id,name\n1,Ada\n2,Grace\n").unwrap();
         assert!(validated_prepared_import_source(&request, TableImportSourceFormat::Csv).is_none());
         let _ = std::fs::remove_file(path);
+    }
+
+    #[tokio::test]
+    async fn csv_preview_with_zero_limit_keeps_first_row_visible() {
+        let path = std::env::temp_dir().join(format!("dbx-import-zero-limit-{}.csv", uuid::Uuid::new_v4()));
+        std::fs::write(&path, b"name\nAda\nGrace\n").unwrap();
+        let preview = preview_table_import_file_with_request(TableImportPreviewRequest {
+            file_path: path.to_string_lossy().into_owned(),
+            source_format: Some(TableImportSourceFormat::Csv),
+            preview_limit: Some(0),
+            connection_id: None,
+            database: None,
+            source_ref: None,
+            parse_options: TableImportParseOptions::default(),
+        })
+        .await;
+        let _ = std::fs::remove_file(path);
+        let preview = preview.unwrap();
+        assert_eq!(preview.rows, vec![vec![serde_json::json!("Ada")]]);
+        assert!(preview.additional_inference_rows.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sql_preview_retains_type_inference_rows_beyond_the_display_limit() {
+        let path = std::env::temp_dir().join(format!("dbx-import-inference-{}.sql", uuid::Uuid::new_v4()));
+        let values = (1..=100)
+            .map(|id| if id == 51 { format!("({id}, 'late text')") } else { format!("({id}, {id})") })
+            .collect::<Vec<_>>()
+            .join(",");
+        std::fs::write(&path, format!("INSERT INTO sample (id, amount) VALUES {values};")).unwrap();
+        let preview = preview_table_import_file_with_request(TableImportPreviewRequest {
+            file_path: path.to_string_lossy().into_owned(),
+            source_format: Some(TableImportSourceFormat::Sql),
+            preview_limit: Some(50),
+            connection_id: None,
+            database: None,
+            source_ref: None,
+            parse_options: TableImportParseOptions::default(),
+        })
+        .await;
+        let _ = std::fs::remove_file(path);
+        let preview = preview.unwrap();
+        assert_eq!(preview.rows.len(), 50);
+        assert_eq!(preview.additional_inference_rows.len(), 50);
+        assert_eq!(preview.additional_inference_rows[0][1], serde_json::json!("late text"));
+        let mut prepared = ParsedImportFile {
+            columns: preview.columns,
+            rows: preview.rows,
+            total_rows: preview.total_rows,
+            effective_encoding: preview.effective_encoding,
+        };
+        assert!(prepared_create_table_sample(Some(&prepared), true).is_none());
+        assert!(prepared_create_table_sample(Some(&prepared), false).is_none());
+        prepared.rows.extend(preview.additional_inference_rows);
+        let sample = prepared_create_table_sample(Some(&prepared), true).unwrap();
+        let mapping = TableImportColumnMapping {
+            source_column: "amount".to_string(),
+            target_column: "amount".to_string(),
+            target_data_type: None,
+            generator: None,
+        };
+        let plan = build_import_create_table_plan(sample, &[mapping], "target", "", &DatabaseType::Mysql).unwrap();
+        assert_eq!(plan.columns[0].data_type, "TEXT");
+        prepared.rows.truncate(3);
+        prepared.total_rows = 3;
+        assert!(prepared_create_table_sample(Some(&prepared), true).is_some());
+        assert!(prepared_create_table_sample(Some(&prepared), false).is_none());
     }
 
     fn write_xlsx_test_entry<W: Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, path: &str, content: &str) {

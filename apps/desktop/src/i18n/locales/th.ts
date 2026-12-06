@@ -228,6 +228,8 @@ export default withEnglishFallback({
       recover: "คืนค่าเซสชันเดิม",
     },
     breakpoints: {
+      sourceChanged: "ซอร์สโค้ดเปลี่ยนไป",
+      confirmOriginalLine: "ซอร์สโค้ดเปลี่ยนไป ต้องการคืนค่าจุดพักที่บรรทัดเดิม {line} หรือไม่",
       object: "ออบเจ็กต์",
       line: "บรรทัด",
       actions: "การดำเนินการ",

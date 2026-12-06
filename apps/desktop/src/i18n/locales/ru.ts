@@ -192,6 +192,8 @@ export default withEnglishFallback({
       recover: "Восстановить исходный сеанс",
     },
     breakpoints: {
+      sourceChanged: "Исходный код изменился",
+      confirmOriginalLine: "Исходный код изменился. Восстановить точку останова на исходной строке {line}?",
       object: "Объект",
       line: "Строка",
       actions: "Действия",

@@ -124,6 +124,8 @@ watch(
     if (request !== refreshRequest) return;
     await store.refreshBreakpoints().catch(() => undefined);
     if (request !== refreshRequest) return;
+    await store.restoreSameSourceBreakpoints().catch(() => undefined);
+    if (request !== refreshRequest) return;
     if (activeTab.value === "variables") {
       await store.refreshLog().catch(() => undefined);
     }

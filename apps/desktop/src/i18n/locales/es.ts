@@ -252,6 +252,8 @@ export default withEnglishFallback({
       recover: "Restaurar sesión original",
     },
     breakpoints: {
+      sourceChanged: "El código fuente ha cambiado",
+      confirmOriginalLine: "El código fuente ha cambiado. ¿Restaurar el punto de interrupción en la línea original {line}?",
       object: "Objeto",
       line: "Línea",
       actions: "Acciones",

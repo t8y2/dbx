@@ -174,6 +174,7 @@ export async function launchPlDebugFromEditor(target: Omit<PlDebugAnonymousLaunc
     database: target.database,
     databaseType: target.databaseType,
     ...resolved.target,
-    ...(named ? { sourceTabId: tab?.id, editorSource: target.documentText.replaceAll("\r\n", "\n"), editorPackageSourceKind: resolved.packageSourceKind } : {}),
+    sourceTabId: tab?.id,
+    ...(named ? { editorSource: target.documentText.replaceAll("\r\n", "\n"), editorPackageSourceKind: resolved.packageSourceKind } : {}),
   });
 }

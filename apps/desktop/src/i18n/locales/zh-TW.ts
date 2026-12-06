@@ -234,6 +234,8 @@ export default withEnglishFallback({
       recover: "還原原始工作階段",
     },
     breakpoints: {
+      sourceChanged: "原始碼已變更",
+      confirmOriginalLine: "原始碼已變更。要將這個中斷點重新設在原本的第 {line} 行嗎？",
       object: "物件",
       line: "行",
       actions: "動作",

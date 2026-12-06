@@ -426,6 +426,8 @@ export default withEnglishFallback({
       recover: "元のセッションを復元",
     },
     breakpoints: {
+      sourceChanged: "ソースが変更されました",
+      confirmOriginalLine: "ソースが変更されました。元の {line} 行目にブレークポイントを復元しますか？",
       object: "オブジェクト",
       line: "行",
       actions: "操作",

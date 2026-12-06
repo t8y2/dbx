@@ -14763,6 +14763,8 @@ export default withEnglishFallback({
   },
   plDebug: {
     breakpoints: {
+      sourceChanged: "Le code source a changé",
+      confirmOriginalLine: "Le code source a changé. Restaurer le point d’arrêt à sa ligne d’origine {line} ?",
       actionFailed: "Échec de la mise à jour du point d'arrêt : {error}",
       actions: "Actions",
       condition: "Condition",

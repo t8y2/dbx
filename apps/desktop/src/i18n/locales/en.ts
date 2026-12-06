@@ -290,6 +290,8 @@ export default {
       recover: "Restore original session",
     },
     breakpoints: {
+      sourceChanged: "Source changed",
+      confirmOriginalLine: "The source has changed. Restore this breakpoint at its original line {line}?",
       object: "Object",
       line: "Line",
       actions: "Actions",

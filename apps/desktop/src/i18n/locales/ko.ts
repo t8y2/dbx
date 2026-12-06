@@ -250,6 +250,8 @@ export default withEnglishFallback({
       recover: "원래 세션 복구",
     },
     breakpoints: {
+      sourceChanged: "소스가 변경되었습니다",
+      confirmOriginalLine: "소스가 변경되었습니다. 원래 줄 {line}에 중단점을 복원할까요?",
       object: "객체",
       line: "줄",
       actions: "작업",

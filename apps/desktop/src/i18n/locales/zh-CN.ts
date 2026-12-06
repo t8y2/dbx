@@ -236,6 +236,8 @@ export default withEnglishFallback({
       recover: "恢复原会话",
     },
     breakpoints: {
+      sourceChanged: "源码已变化",
+      confirmOriginalLine: "源码已变化。要把这个断点重新设在原来的第 {line} 行吗？",
       object: "对象名",
       line: "行号",
       actions: "操作",

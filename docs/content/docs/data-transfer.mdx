@@ -74,6 +74,8 @@ This entry point lists target drivers with implemented transactional writes. It 
   </Step>
 </Steps>
 
+When transferring data for multiple tables between PostgreSQL connections, the source reads do not share a transaction snapshot across the entire task. If writes continue during transfer, the target tables or pages may reflect different commit times even when the task succeeds. The confirmation and result dialogs show this limitation. To copy data from one point in time, pause writes or use PostgreSQL native backup tools with a consistent snapshot.
+
 ## Transfer Options
 
 | Option | Details |

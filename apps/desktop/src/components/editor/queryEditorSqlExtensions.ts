@@ -28,7 +28,7 @@ import type { StatementExecutionMarker } from "@/lib/tabs/tabPresentation";
 import { resolveSqlDialectId } from "@/lib/sql/semantic/dialect";
 import type { DatabaseType } from "@/types/database";
 import type { ComputedRef } from "vue";
-import type { EditorView as EditorViewType } from "@codemirror/view";
+import type { EditorView as EditorViewType, Tooltip, ViewUpdate } from "@codemirror/view";
 import type { Composer } from "vue-i18n";
 import { DEFAULT_EDITOR_SETTINGS, type useSettingsStore } from "@/stores/settingsStore";
 import type { QueryEditorProps } from "./queryEditorTypes";
@@ -412,9 +412,66 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
     return [procedureCall, procedureSignatures, procedureLookup, tooltip];
   };
 
+  const setCompletionLoading = StateEffect.define<Tooltip | null>();
+  const completionLoading = StateField.define<Tooltip | null>({
+    create: () => null,
+    update(previous, transaction) {
+      for (const effect of transaction.effects) {
+        if (effect.is(setCompletionLoading)) return effect.value;
+      }
+      return transaction.docChanged || transaction.selection ? null : previous;
+    },
+    provide: (field) => showTooltip.from(field),
+  });
+  const completionLoadingPlugin = ViewPlugin.fromClass(
+    class {
+      private timer: ReturnType<typeof setTimeout> | undefined;
+
+      private loading(view: EditorViewType) {
+        return view.hasFocus && options.modules.completionStatus(view.state) === "pending" && options.modules.currentCompletions(view.state).length === 0;
+      }
+
+      update(update: ViewUpdate) {
+        const loading = this.loading(update.view);
+        if (update.docChanged || update.selectionSet || !loading) this.destroy();
+        if (this.timer !== undefined || loading === !!update.state.field(completionLoading)) return;
+
+        const { view } = update;
+        this.timer = setTimeout(
+          () => {
+            this.timer = undefined;
+            const tooltip: Tooltip | null = this.loading(view)
+              ? {
+                  pos: view.state.selection.main.head,
+                  above: true,
+                  create: () => {
+                    const dom = view.dom.ownerDocument.createElement("div");
+                    dom.className = "cm-completion-loading";
+                    dom.setAttribute("role", "status");
+                    dom.textContent = t("common.loading");
+                    return { dom };
+                  },
+                }
+              : null;
+            view.dispatch({ effects: setCompletionLoading.of(tooltip) });
+          },
+          this.loading(view) ? 150 : 0,
+        );
+      }
+
+      destroy() {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+      }
+    },
+  );
+  const completionLoadingTheme = EditorView.baseTheme({
+    ".cm-completion-loading": { padding: "3px 8px", pointerEvents: "none" },
+  });
+
   codeMirrorRuntime.buildSqlCompletionExtension = () => {
     if (!supportsQueryEditorSqlLanguage(props.databaseType)) return [];
-    return autocompletion({
+    const completionExtension = autocompletion({
       activateOnTyping: true,
       // DBeaver-style auto-activation delay: typing bursts do not pop the list
       // until the pause elapses (#15340). CodeMirror treats this as the gap
@@ -432,6 +489,7 @@ export function configureQueryEditorSqlExtensions(options: QueryEditorSqlExtensi
       ],
       override: [async (context: CompletionContext) => provideSqlCompletions(context)],
     });
+    return props.databaseType === "saphana" ? [completionExtension, completionLoading, completionLoadingPlugin, completionLoadingTheme] : completionExtension;
   };
 
   const shellLineCommentHighlightPlugin = createShellLineCommentHighlight({ ViewPlugin, Decoration, highlightingFor, syntaxTree });

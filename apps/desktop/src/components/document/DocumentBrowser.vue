@@ -3175,6 +3175,9 @@ defineExpose({ focusSearch });
       :editable="documentStoreEditable"
       :custom-save-handler="customSaveHandler"
       :loading="loading"
+      show-cancel
+      :cancelling="documentLoadCancelling"
+      :cancel-disabled="!documentLoadExecutionId || documentLoadCancelling"
       :sql="documentStoreLabels.queryPreview"
       :page-offset="page * pageSize"
       :page-limit="pageSize"
@@ -3186,6 +3189,7 @@ defineExpose({ focusSearch });
       :count-total-rows="countExactDocumentTotal"
       :full-export-result="documentStoreProvider.kind === 'mongodb' || documentStoreProvider.kind === 'dynamodb' || documentStoreProvider.kind === 'elasticsearch' ? exportAllDocumentStoreDocuments : undefined"
       :capture-full-export-result="documentStoreProvider.kind === 'mongodb' || documentStoreProvider.kind === 'dynamodb' || documentStoreProvider.kind === 'elasticsearch' ? captureDocumentStoreExport : undefined"
+      @cancel="cancelDocumentLoad"
       @sort="onSort"
       @reload="refreshDocuments"
       @paginate="(offset: number, limit: number) => paginate(offset, limit)"

@@ -15,6 +15,7 @@ import DdlStorageToggle from "@/components/objects/DdlStorageToggle.vue";
 import { scrollbarGutterWidth } from "@/lib/dataGrid/dataGridScrollGutter";
 import { useTableInfoHeaderLayout } from "@/composables/useTableInfoHeaderLayout";
 import { useTableStructurePeek } from "@/composables/useTableStructurePeek";
+import { useSidebarTreeExportRuntime } from "@/composables/useSidebarTreeExportRuntime";
 import TableStructurePeekDialog from "@/components/editor/TableStructurePeekDialog.vue";
 
 import { computed, createApp, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, shallowRef, watch, type Component } from "vue";
@@ -446,6 +447,7 @@ const sourceRow = ref<ObjectBrowserRow | null>(null);
 const sourceEditing = ref(false);
 const sourceCanEdit = ref(true);
 const showCompileErrorDialog = ref(false);
+const compilingDamengViews = ref(false);
 const compileErrorTitle = ref("");
 const compileErrorMessage = ref("");
 // --- Right-side panel state ---
@@ -1428,8 +1430,31 @@ const selectedTableRows = computed(() => {
   return selectableRows.value.filter((row) => ids.has(row.id));
 });
 const selectedTableCount = computed(() => selectedTableRows.value.length);
+const canCompileSelectedDamengViews = computed(() => effectiveDatabaseType.value === "dameng" && selectedTableCount.value > 1 && selectedTableRows.value.every((row) => row.type === "VIEW"));
+const hiddenSelectedObjectCount = computed(() => {
+  if (selectedTableCount.value === 0) return 0;
+  const selected = selectedTableIds.value;
+  const visibleSelectedCount = visibleSelectableRows.value.reduce((count, row) => count + Number(selected.has(row.id)), 0);
+  return selectedTableCount.value - visibleSelectedCount;
+});
 const hasSelectedSchemaIndexes = computed(() => selectedTableRows.value.some((row) => row.type === "INDEX"));
 const hasSelectedTablesOnly = computed(() => selectedTableRows.value.length > 0 && selectedTableRows.value.every((row) => row.type === "TABLE"));
+// The table export request carries a database and schema, with no catalog field.
+const canExportSelectedTablesXlsx = computed(() => hasSelectedTablesOnly.value && selectedTableCount.value > 1 && !props.catalog);
+const { exportDataXlsx: exportSelectedTablesXlsx } = useSidebarTreeExportRuntime({
+  connectionStore,
+  settingsStore,
+  selectedTables: () =>
+    canExportSelectedTablesXlsx.value
+      ? selectedTableRows.value.map((row) => ({
+          id: row.id,
+          label: row.name,
+          connectionId: props.connection.id,
+          database: props.database,
+          schema: row.schema || selectedSchema.value,
+        }))
+      : [],
+});
 const batchDropConfirmTitle = computed(() => (hasSelectedTablesOnly.value ? t("objects.confirmBatchDropTitle") : t("contextMenu.confirmBatchDropTitle")));
 const batchDropConfirmMessage = computed(() => (hasSelectedTablesOnly.value ? t("objects.confirmBatchDropMessage", { count: selectedTableCount.value }) : t("contextMenu.confirmBatchDropMessage", { count: selectedTableCount.value })));
 const canBatchDropCascade = computed(() => supportsDropTableCascade(effectiveDatabaseType.value) && selectedTableRows.value.some((row) => row.type === "TABLE"));
@@ -1922,8 +1947,8 @@ const tableOverviewRows = computed(() => {
     { label: t("grid.tableInfoTotalSize"), value: formatObjectBrowserBytes(stats?.total_bytes) },
     { label: t("grid.tableInfoDataLength"), value: formatObjectBrowserBytes(stats?.data_length) },
     { label: t("grid.tableInfoEngine"), value: stats?.engine ?? "" },
-    { label: t("grid.tableInfoCreatedAt"), value: stats?.created_at ?? "" },
-    { label: t("grid.tableInfoUpdatedAt"), value: stats?.updated_at ?? "" },
+    { label: t("grid.tableInfoCreatedAt"), value: formatObjectBrowserTimestamp(stats?.created_at?.trim() ? stats.created_at : index ? null : source?.created_at) },
+    { label: t("grid.tableInfoUpdatedAt"), value: formatObjectBrowserTimestamp(stats?.updated_at?.trim() ? stats.updated_at : index ? null : source?.updated_at) },
     { label: t("grid.tableInfoCollation"), value: stats?.collation ?? "" },
     { label: t("grid.tableInfoRowFormat"), value: stats?.row_format ?? "" },
     { label: t("grid.tableInfoAvgRowLength"), value: formatObjectBrowserBytes(stats?.avg_row_length) },
@@ -5439,6 +5464,59 @@ async function compileDamengView(row: ObjectBrowserRow) {
   }
 }
 
+async function compileSelectedDamengViews() {
+  if (compilingDamengViews.value || !canCompileSelectedDamengViews.value) return;
+  const { connection, database } = props;
+  const fingerprint = connectionConfigFingerprint(connection);
+  const targets = selectedTableRows.value.flatMap((row) => {
+    const schema = row.schema || selectedSchema.value;
+    const sql = buildDamengCompileViewSql({ schema, name: row.name });
+    return sql ? [{ schema, name: row.name, sql }] : [];
+  });
+  if (!targets.length) return;
+
+  compilingDamengViews.value = true;
+  browserTriggerFeedback.value = undefined;
+  try {
+    const results = await executeObjectBrowserSqlWithProductionGuard(
+      targets.map(({ sql }) => sql).join("\n"),
+      async () => {
+        let succeeded = 0;
+        const failures: string[] = [];
+        for (const { schema, name, sql } of targets) {
+          const current = connectionStore.getConfig(connection.id);
+          if (!current || connectionConfigFingerprint(current) !== fingerprint) break;
+          try {
+            await api.executeQuery(connection.id, database, sql, schema);
+            succeeded++;
+          } catch (error) {
+            failures.push([schema, name].filter(Boolean).join(".") + " — " + translateBackendError(t, error));
+          }
+        }
+        return { succeeded, failures };
+      },
+      { connection, database },
+    );
+    if (!results) return;
+    const { succeeded, failures } = results;
+    const skipped = targets.length - succeeded - failures.length;
+    if (failures.length || skipped) {
+      compileErrorTitle.value = t("objects.batchCompileViewsResult", { succeeded, failed: failures.length, skipped });
+      compileErrorMessage.value = [...failures, ...(skipped ? [t("objects.batchCompileViewsConnectionChanged")] : [])].join("\n");
+      showCompileErrorDialog.value = true;
+    } else {
+      toast(t("objects.batchCompileViewsSuccess", { count: succeeded }));
+    }
+    const attemptedSchemas = new Set(targets.slice(0, targets.length - skipped).map(({ schema }) => schema));
+    if (!objectBrowserUnmounted && props.connection.id === connection.id && props.database === database) await reload();
+    await Promise.all([...attemptedSchemas].map((schema) => connectionStore.refreshObjectListTreeNode(connection.id, database, schema)));
+  } catch (error) {
+    toast(t("contextMenu.tableOperationFailed", { message: translateBackendError(t, error) }), 5000);
+  } finally {
+    compilingDamengViews.value = false;
+  }
+}
+
 async function refreshTruncatePreviewSql(row: ObjectBrowserRow) {
   truncatePreviewSql.value = "";
   truncatePreviewSql.value = await buildTruncateTableSql(tableAdminSqlOptions(row, { cascade: canTruncateTargetCascade.value && truncateTableCascade.value })).catch(() => "");
@@ -6294,8 +6372,8 @@ function mergeObjectStatistics(stats: ObjectStatistics[], fallbackSchema: string
       ...row,
       estimatedRows: normalizeStatisticNumber(stat.estimated_rows),
       totalBytes: normalizeStatisticNumber(stat.total_bytes),
-      created_at: stat.created_at ?? row.created_at ?? null,
-      updated_at: stat.updated_at ?? row.updated_at ?? null,
+      created_at: stat.created_at?.trim() ? stat.created_at : (row.created_at ?? null),
+      updated_at: stat.updated_at?.trim() ? stat.updated_at : (row.updated_at ?? null),
       ...(effectiveDatabaseType.value === "mysql" ? { characterSet: mysqlTableCharsetFromCollation(stat.collation) || null, collation: stat.collation?.trim() || null, engine: stat.engine?.trim() || null, autoIncrement: stat.auto_increment?.trim() || null } : {}),
     };
   });
@@ -6869,7 +6947,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     { sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openSource(item), icon: Code2 },
     ...oracleObjectCompileMenuItem(item),
     ...(effectiveDatabaseType.value === "dameng" && item.type === "VIEW" && buildDamengCompileViewSql({ schema: item.schema || selectedSchema.value, name: item.name })
-      ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileDamengView(item), icon: Wrench }]
+      ? [{ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: () => compileDamengView(item), icon: Wrench, disabled: compilingDamengViews.value }]
       : []),
     {
       sidebarActionId: "contextMenu.viewDdl",
@@ -7373,12 +7451,31 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
       </div>
     </div>
     <div v-if="selectedTableCount > 0 && supportsBatchTableActions" class="flex h-9 shrink-0 items-center gap-2 overflow-x-auto border-b bg-muted/30 px-3 text-xs">
-      <div class="min-w-0 flex-1 truncate text-muted-foreground">
+      <div class="mr-auto flex shrink-0 items-center gap-1.5 whitespace-nowrap text-muted-foreground">
         {{ t(hasSelectedTablesOnly ? "objects.selectedTables" : "objects.selectedObjects", { count: selectedTableCount }) }}
+        <span v-if="hiddenSelectedObjectCount > 0" class="text-warning">· {{ t("objects.hiddenSelectedObjects", { count: hiddenSelectedObjectCount }) }}</span>
       </div>
-      <Button v-if="supportsBatchTableActions && !hasSelectedSchemaIndexes" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openBatchDatabaseExport">
+      <DropdownMenu v-if="canExportSelectedTablesXlsx">
+        <DropdownMenuTrigger as-child>
+          <Button variant="ghost" size="sm" class="h-7 px-2 text-xs">
+            <Upload class="mr-1.5 h-3.5 w-3.5" />
+            {{ t("objects.exportSelected") }}
+            <ChevronDown class="ml-1 h-3 w-3" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start">
+          <DropdownMenuItem @select="openBatchDatabaseExport">SQL</DropdownMenuItem>
+          <DropdownMenuItem @select="exportSelectedTablesXlsx">Excel (.xlsx)</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <Button v-else-if="!hasSelectedSchemaIndexes" variant="ghost" size="sm" class="h-7 px-2 text-xs" @click="openBatchDatabaseExport">
         <Upload class="mr-1.5 h-3.5 w-3.5" />
         {{ t("objects.exportSelected") }}
+      </Button>
+      <Button v-if="canCompileSelectedDamengViews" variant="ghost" size="sm" class="h-7 shrink-0 px-2 text-xs" :disabled="compilingDamengViews" @click="compileSelectedDamengViews">
+        <Loader2 v-if="compilingDamengViews" class="mr-1.5 h-3.5 w-3.5 animate-spin" />
+        <Wrench v-else class="mr-1.5 h-3.5 w-3.5" />
+        {{ t("objects.compileSelectedViews") }}
       </Button>
       <Button v-if="supportsBatchTableActions && supportsTruncateTable && hasSelectedTablesOnly" variant="ghost" size="sm" class="h-7 px-2 text-xs text-destructive" @click="requestBatchTruncateTables">
         <Scissors class="mr-1.5 h-3.5 w-3.5" />

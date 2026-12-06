@@ -1482,7 +1482,7 @@ fn context_window_for_model(model: &str) -> u32 {
     if m.contains("gpt-4.1") {
         return 1_000_000;
     }
-    if m.contains("minimax-m3") {
+    if m.contains("minimax-m4") || m.contains("minimax-m3") {
         return 1_000_000;
     }
     if m.contains("minimax-m2") {
@@ -2511,6 +2511,7 @@ mod tests {
 
     #[test]
     fn minimax_context_windows_follow_official_model_families() {
+        assert_eq!(context_window_for_model("MiniMax-M4"), 1_000_000);
         assert_eq!(context_window_for_model("MiniMax-M3"), 1_000_000);
         assert_eq!(context_window_for_model("vendor/MiniMax-M3.1"), 1_000_000);
         assert_eq!(context_window_for_model("MiniMax-M2.7"), 204_800);

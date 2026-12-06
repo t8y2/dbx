@@ -38,7 +38,7 @@ const SNAPSHOT: KafkaConsumerGroupSnapshot = {
       totalLag: 10,
       lagAvailable: true,
       partitions: [
-        { topic: "orders", partition: 0, currentOffset: 5, endOffset: 12, lag: 7 },
+        { topic: "orders", partition: 0, leaderHost: "192.0.2.10", currentOffset: 5, endOffset: 12, lag: 7 },
         { topic: "orders", partition: 1, currentOffset: 6, endOffset: 9, lag: 3 },
         { topic: "orders-archive", partition: 0, currentOffset: 4, endOffset: 4, lag: 0 },
       ],
@@ -118,6 +118,18 @@ describe("KafkaConsumerGroupsPanel", () => {
     archiveLink?.click();
     expect(navigateSubscriptions).toHaveBeenNthCalledWith(1, "orders");
     expect(navigateSubscriptions).toHaveBeenNthCalledWith(2, "orders-archive");
+  });
+
+  it("shows the partition leader host without hiding lag from older drivers", async () => {
+    const panel = await mountPanel();
+    const detail = panel.querySelector('[data-testid="kafka-consumer-group-detail"]')!;
+    const headers = [...detail.querySelectorAll("th")];
+    const index = headers.findIndex((cell) => cell.textContent === "mqKafkaConsumerGroups.leaderHost");
+    expect(index).toBeGreaterThan(-1);
+    const rows = [...detail.querySelectorAll<HTMLTableRowElement>("tbody tr")];
+    expect(rows[0].cells[index].textContent).toBe("192.0.2.10");
+    expect(rows[1].cells[index].textContent).toBe("-");
+    expect(rows[1].cells[rows[1].cells.length - 1].textContent?.trim()).toBe("3");
   });
 
   it("searches by topic and keeps unavailable lag visibly distinct from zero", async () => {

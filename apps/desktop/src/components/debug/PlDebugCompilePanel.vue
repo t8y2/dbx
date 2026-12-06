@@ -7,7 +7,7 @@ import { useQueryStore } from "@/stores/queryStore";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { oracleInvalidObjectSourceKind } from "@/lib/database/oracleInvalidObjects";
 import type { PlDebugInspectResult } from "@/lib/debug/plDebugProtocol";
-import { plDebugSourceDraftState, type PlDebugLaunchTarget } from "./plDebugLaunch";
+import { bindPlDebugSourceDraft, plDebugSourceDraftState, type PlDebugLaunchTarget } from "./plDebugLaunch";
 
 const props = defineProps<{ target: PlDebugLaunchTarget; open: boolean; preparing?: boolean }>();
 const emit = defineEmits<{ compiled: []; edit: [] }>();
@@ -24,7 +24,11 @@ const preview = computed(() => inspected.value?.compilePreview);
 const observation = computed(() => inspected.value?.compileObservation);
 const original = computed(() => (store.compilationRef?.connectionId === props.target.connectionId ? store.compilationReceipt : null));
 const pending = computed(() => store.compilationRef?.connectionId === props.target.connectionId && store.compilationUnresolved);
-const dirtySource = computed(() => plDebugSourceDraftState(props.target).dirty);
+const sourceTarget = computed(() => ({ ...props.target, schema: props.target.schema ?? preview.value?.schema }));
+const matchesPreview = computed(
+  () => !preview.value || (preview.value.schema === sourceTarget.value.schema && preview.value.objectName === (sourceTarget.value.packageName ?? sourceTarget.value.objectName) && preview.value.objectType === (sourceTarget.value.packageName ? "PACKAGE BODY" : sourceTarget.value.objectType)),
+);
+const dirtySource = computed(() => !matchesPreview.value || plDebugSourceDraftState(sourceTarget.value).dirty);
 const readback = computed(() => original.value?.result?.readback as Record<string, unknown> | undefined);
 const diagnostics = computed(() => (Array.isArray(readback.value?.diagnostics) ? readback.value.diagnostics : []) as Array<Record<string, unknown>>);
 const operationErrors = computed(() =>
@@ -115,7 +119,7 @@ async function loadPreview() {
 
 async function compile() {
   const current = inspected.value;
-  const target = { ...props.target };
+  const target = sourceTarget.value;
   const objectType = target.objectType;
   if (objectType !== "PROCEDURE" && objectType !== "FUNCTION") return;
   if (!confirmed.value || !current?.compilePreview?.canCompile || loading.value || store.workspaceProtected || dirtySource.value) return;
@@ -125,7 +129,7 @@ async function compile() {
   const workspaceIntentRevision = store.workspaceIntentRevision;
   const revision = connections.connectionStateRevision(target.connectionId);
   if (revision !== inspectedConnectionRevision.value) return;
-  const draft = plDebugSourceDraftState(target);
+  const source = bindPlDebugSourceDraft(target, () => t("objects.sourceIdentityChanged"));
   message.value = null;
   try {
     await store.compileDebug(
@@ -137,16 +141,8 @@ async function compile() {
         expectedConnectionRevision: current.connectionRevision,
         confirmed: true,
       },
-      () =>
-        props.open &&
-        confirmed.value &&
-        inspected.value === current &&
-        fingerprint() === signature &&
-        store.clientSessionId === owner &&
-        store.workspaceIntentRevision === workspaceIntentRevision &&
-        connections.connectionStateRevision(target.connectionId) === revision &&
-        !plDebugSourceDraftState(target).dirty &&
-        plDebugSourceDraftState(target).revision === draft.revision,
+      () => props.open && confirmed.value && inspected.value === current && fingerprint() === signature && store.clientSessionId === owner && store.workspaceIntentRevision === workspaceIntentRevision && connections.connectionStateRevision(target.connectionId) === revision && source.isCurrent(),
+      source.verifySource,
     );
     if (props.open && token === serial && fingerprint() === signature) {
       confirmed.value = false;

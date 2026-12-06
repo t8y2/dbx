@@ -1007,6 +1007,39 @@ describe("public debugger start and original-identity recovery", () => {
     expect(calls.filter((call) => call.path === "operate")).toMatchObject([{ body: { action: "step_over", productionConfirmed: true } }]);
   });
 
+  it("restores a legacy target owner from the signature before step and restart", async () => {
+    settings.productionDatabases = ["PROD"];
+    await usePlDebugStore().start("conn", "DEV", { objectType: "PROCEDURE", objectName: "P" }, confirmation);
+    snapshot = { ...snapshot!, target: { objectType: "PROCEDURE", objectName: "P", targetSignature: { schema: "PROD" } } };
+    const store = newStore();
+    await store.recover();
+    expect(store.target?.schema).toBe("PROD");
+    for (const [method, action] of [
+      ["stepOver", "step_over"],
+      ["restart", "restart"],
+    ] as const) {
+      if (action === "restart") await store.close();
+      guard.run.mockClear();
+      guard.run.mockResolvedValueOnce(undefined);
+      await expect(store[method]()).rejects.toThrow("cancelled before dispatch");
+      expect(guard.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ database: "PROD", reviewText: "PL/SQL DEBUG " + action + " (PROD)" }));
+      expect(calls.some((call) => call.path === "operate" && call.body.action === action)).toBe(false);
+      guard.run.mockImplementationOnce((options: { execute: (approved: boolean) => Promise<unknown> }) => options.execute(true));
+      await store[method]();
+      expect(calls.filter((call) => call.path === "operate" && call.body.action === action)).toMatchObject([{ body: { productionConfirmed: true } }]);
+    }
+  });
+
+  it("keeps a mismatched recovered owner eligible for safe close only", async () => {
+    await usePlDebugStore().start("conn", "DEV", { objectType: "PROCEDURE", objectName: "P" }, confirmation);
+    snapshot = { ...snapshot!, target: { schema: "DEV", objectType: "PROCEDURE", objectName: "P", targetSignature: { schema: "PROD" } } };
+    const store = newStore();
+    await store.recover();
+    await expect(store.stepOver()).rejects.toThrow("owner conflicts");
+    await store.close();
+    expect(calls.filter((call) => call.path === "operate")).toMatchObject([{ body: { action: "close" } }]);
+  });
+
   it("recovers a lost control after refresh by original receipt without repeating the operation", async () => {
     const store = usePlDebugStore();
     await store.start("conn", "APP", request, confirmation);

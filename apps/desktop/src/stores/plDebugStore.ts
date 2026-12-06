@@ -62,6 +62,13 @@ function debugProductionScope(connection: ConnectionConfig | undefined, database
   return { database: guardDatabase, fingerprint: JSON.stringify([guardDatabase, owners, connection?.id, connection?.read_only, connection?.is_production, productionDatabases(connection)]) };
 }
 
+function recordedTargetSchema(target: Record<string, unknown>) {
+  const schema = typeof target.schema === "string" && target.schema ? target.schema : null;
+  const signature = target.targetSignature;
+  const signatureSchema = signature && typeof signature === "object" && "schema" in signature && typeof signature.schema === "string" && signature.schema ? signature.schema : null;
+  return { schema: schema ?? signatureSchema, conflict: Boolean(schema && signatureSchema && schema !== signatureSchema) };
+}
+
 /** One entry of the session history that the debug console panel renders. */
 export interface PlDebugHistoryEntry {
   level: "INFO" | "WARN" | "ERROR";
@@ -379,7 +386,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     connectionId.value = next.connectionId;
     database.value = next.database;
     target.value = {
-      schema: typeof next.target.schema === "string" ? next.target.schema : null,
+      schema: recordedTargetSchema(next.target).schema,
       objectType: String(next.target.objectType ?? "ANONYMOUS"),
       objectName: typeof next.target.objectName === "string" ? next.target.objectName : null,
       packageName: typeof next.target.packageName === "string" ? next.target.packageName : null,
@@ -513,7 +520,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     return receipt;
   }
 
-  async function runPublicOperation(action: PlDebugAction, params: Record<string, unknown> = {}, confirmationCurrent?: () => boolean): Promise<PlDebugReceipt> {
+  async function runPublicOperation(action: PlDebugAction, params: Record<string, unknown> = {}, confirmationCurrent?: () => boolean, verifySource?: () => Promise<void>): Promise<PlDebugReceipt> {
     const current = publicSnapshot.value;
     const reference = sessionRef.value ? { ...sessionRef.value } : null;
     if (!current || !reference || recoveryRequired.value) throw new Error("Restore the original debug state before operating");
@@ -532,7 +539,8 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     const receiptGeneration = current.generation + (action === "restart" ? 1 : 0);
     const mayWrite = ["resume", "step_over", "step_in", "step_out", "run_to_end", "restart", "set_value", "execute"].includes(action);
     const currentConnection = () => useConnectionStore().connections.find((candidate) => candidate.id === reference.connectionId);
-    const schema = typeof current.target.schema === "string" ? current.target.schema : null;
+    const { schema, conflict } = recordedTargetSchema(current.target);
+    if (mayWrite && conflict) throw new Error("The original debug target owner conflicts with its signature; restore the original target before operating");
     let operationId: string | null = null;
     let admissionRejected = false;
     const dispatch = async (productionConfirmed: boolean) => {
@@ -607,7 +615,8 @@ export const usePlDebugStore = defineStore("plDebug", () => {
         database: scope.database,
         reviewText: `PL/SQL DEBUG ${action}${schema ? ` (${schema})` : ""}`,
         source: "PL/SQL debugger",
-        execute: (productionConfirmed) => {
+        execute: async (productionConfirmed) => {
+          if (verifySource && confirmationCurrent?.() !== false) await verifySource();
           if (debugProductionScope(currentConnection(), current.database, schema).fingerprint !== scope.fingerprint) throw new Error("The production settings changed; confirm the current debug operation");
           return dispatch(productionConfirmed === true);
         },
@@ -635,9 +644,9 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     }
   }
 
-  async function publicControl(action: PlDebugAction): Promise<PlDebugStatus> {
+  async function publicControl(action: PlDebugAction, confirmationCurrent?: () => boolean, verifySource?: () => Promise<void>): Promise<PlDebugStatus> {
     if (action === "abort" || action === "restart") await refreshPublicStatus(true);
-    const receipt = await runPublicOperation(action);
+    const receipt = await runPublicOperation(action, {}, confirmationCurrent, verifySource);
     if (receipt.state !== "succeeded") {
       throw new Error(String(receipt.error?.message || `The original ${action} operation is ${receipt.state}; query its receipt without repeating it`));
     }
@@ -977,27 +986,36 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     return publishCompilation(reference, await backend.plDebugCompileStatus({ ...reference }));
   }
 
-  async function compileDebug(request: Omit<PlDebugCompileIntent, "serverEpoch" | "operationId" | "clientSessionId" | "productionConfirmed">, isCurrent: () => boolean) {
+  async function compileDebug(request: Omit<PlDebugCompileIntent, "serverEpoch" | "operationId" | "clientSessionId" | "productionConfirmed">, isCurrent: () => boolean, verifySource?: () => Promise<void>) {
     if (compilationBusy.value || compilationUnresolved.value) throw new Error("Read the original compilation result before compiling again");
     if (!request.confirmed) throw new Error("Confirm the exact debug compilation preview before executing it");
     const frozen = JSON.parse(JSON.stringify(request)) as typeof request;
     compilationBusy.value = true;
     try {
       const current = await getBootstrap();
-      const connection = useConnectionStore().connections.find((candidate) => candidate.id === frozen.connectionId);
+      const currentConnection = () => useConnectionStore().connections.find((candidate) => candidate.id === frozen.connectionId);
+      const connection = currentConnection();
+      const scope = debugProductionScope(connection, frozen.database, frozen.preview.schema);
       return await executeWithProductionContextGuard({
         connection,
-        database: productionContextForDatabase(connection, frozen.database).active ? frozen.database : frozen.preview.schema,
+        database: scope.database,
         reviewText: frozen.preview.sql,
         source: "PL/SQL debugger",
-        execute: async () => {
-          if (!isCurrent()) throw new Error("The compilation preview changed; confirm the new preview");
+        execute: async (productionConfirmed) => {
+          const verifyConfirmation = () => {
+            if (!isCurrent() || debugProductionScope(currentConnection(), frozen.database, frozen.preview.schema).fingerprint !== scope.fingerprint) throw new Error("The compilation preview changed; confirm the new preview");
+          };
+          verifyConfirmation();
+          if (verifySource) {
+            await verifySource();
+            verifyConfirmation();
+          }
           const reference: PlDebugCompileRef = { serverEpoch: current.serverEpoch, operationId: uuid(), connectionId: frozen.connectionId, clientSessionId: clientSessionId.value };
           compilationRef.value = reference;
           compilationReceipt.value = null;
           persistRecovery();
           try {
-            return publishCompilation(reference, await backend.plDebugCompile({ ...frozen, ...reference, productionConfirmed: true }));
+            return publishCompilation(reference, await backend.plDebugCompile({ ...frozen, ...reference, productionConfirmed: productionConfirmed === true }));
           } catch (caught) {
             if (isAdmissionRejection(caught)) {
               compilationRef.value = null;
@@ -1621,7 +1639,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
   const stepIn = () => continueWith(() => publicControl("step_in"), "step in");
   const stepOut = () => continueWith(() => publicControl("step_out"), "step out");
   const abort = () => continueWith(() => publicControl("abort"), "abort");
-  const restart = () => continueWith(() => publicControl("restart"), "restart");
+  const restart = (confirmationCurrent?: () => boolean, verifySource?: () => Promise<void>) => continueWith(() => publicControl("restart", confirmationCurrent, verifySource), "restart");
 
   async function refreshVariables(frame = currentFrame.value) {
     if (!debugId.value) return;

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { usePlDebugStore } from "@/stores/plDebugStore";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { matchesSavedPlDebugEditorSource, plDebugSourceDraftState } from "./plDebugLaunch";
+import { bindPlDebugSourceDraft, plDebugSourceDraftState } from "./plDebugLaunch";
 import type { PlDebugParam, PlDebugStartRequest } from "@/lib/backend/pl-debug-tauri";
 import type { PlDebugArgument, PlDebugInspectResult } from "@/lib/debug/plDebugProtocol";
 import { resolvePlDebugAnonymousBlockText } from "@/lib/debug/plDebugAnonymousBlock";
@@ -217,31 +217,21 @@ async function startDebug() {
     const owner = store.clientSessionId;
     const connectionRevision = connections.connectionStateRevision(connectionId);
     const sourceTarget = resolvedSourceTarget.value;
-    const draft = sourceTarget && plDebugSourceDraftState(sourceTarget);
-    const isCurrent = () => {
-      const currentDraft = sourceTarget && plDebugSourceDraftState(sourceTarget);
-      return (
-        !disposed &&
-        store.workspaceTarget === workspace &&
-        store.workspaceIntentRevision === workspaceIntentRevision &&
-        store.clientSessionId === owner &&
-        props.connectionId === connectionId &&
-        props.database === database &&
-        props.preview?.connectionRevision === revision &&
-        props.connectionRevision === connectionRevision &&
-        connections.connectionStateRevision(connectionId) === connectionRevision &&
-        JSON.stringify(startRequest.value) === fingerprint &&
-        (!currentDraft || (!currentDraft.dirty && currentDraft.verifySavedSource === draft?.verifySavedSource && currentDraft.revision === draft?.revision))
-      );
-    };
+    const source = sourceTarget && bindPlDebugSourceDraft(sourceTarget, () => t("objects.sourceIdentityChanged"));
+    const isCurrent = () =>
+      !disposed &&
+      store.workspaceTarget === workspace &&
+      store.workspaceIntentRevision === workspaceIntentRevision &&
+      store.clientSessionId === owner &&
+      props.connectionId === connectionId &&
+      props.database === database &&
+      props.preview?.connectionRevision === revision &&
+      props.connectionRevision === connectionRevision &&
+      connections.connectionStateRevision(connectionId) === connectionRevision &&
+      JSON.stringify(startRequest.value) === fingerprint &&
+      (!source || source.isCurrent());
     if (!isCurrent()) return;
-    const verifySource =
-      sourceTarget && draft?.verifySavedSource
-        ? async () => {
-            if (!(await matchesSavedPlDebugEditorSource(sourceTarget))) throw new Error(t("objects.sourceIdentityChanged"));
-          }
-        : undefined;
-    const result = await store.start(connectionId, database, request, { riskAccepted: true, expectedConnectionRevision: revision, isCurrent, verifySource });
+    const result = await store.start(connectionId, database, request, { riskAccepted: true, expectedConnectionRevision: revision, isCurrent, verifySource: source?.verifySource });
     if (!disposed && store.workspaceTarget === workspace) emit("started", result.debugId ?? "");
   } catch (caught) {
     errorMessage.value = String(caught);

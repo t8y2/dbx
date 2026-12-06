@@ -1120,6 +1120,7 @@ describe("public debugger preparation workspace", () => {
     await vi.waitFor(() => expect(calls.filter((call) => call.path === "inspect" && call.body.target?.metadataPreparation !== "debug_compile")).toHaveLength(2));
     expect(document.querySelector<HTMLInputElement>('input[aria-label="N"]')!.value).toBe("987.654");
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(1);
+    expect(calls.find((call) => call.path === "compile")?.body.productionConfirmed).toBe(false);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(0);
     expect(tab.open).toHaveBeenCalled();
     button("Edit source").click();
@@ -1163,6 +1164,33 @@ describe("public debugger preparation workspace", () => {
     expect(calls.filter((call) => call.path === "compile")).toHaveLength(0);
     expect(usePlDebugStore().compilationRef).toBeNull();
     expect(document.body.textContent).not.toContain("compilation preview changed");
+  });
+
+  it("checks an implicit compile target against the resolved schema's original source again after approval", async () => {
+    settings.productionDatabases = [target.schema];
+    const installed = "CREATE OR REPLACE PACKAGE BODY example AS END;";
+    tab.drafts.push({ id: "package-body", connectionId: "conn", database: "DEV", sql: installed, originalSql: installed, objectSource: { schema: target.schema, name: target.packageName, objectType: "PACKAGE BODY" } });
+    await launchPlDebug({ ...target, database: "DEV", schema: undefined });
+    await vi.waitFor(() => expect(button("Preview debug compilation").disabled).toBe(false));
+    button("Preview debug compilation").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("I confirm this object"));
+    const confirmation = [...document.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((element) => element.closest("label")?.textContent?.includes("I confirm this object"))!;
+    confirmation.click();
+    let release!: () => Promise<unknown>;
+    guard.run.mockImplementationOnce((options: { database: string; execute: (approved: boolean) => Promise<unknown> }) => {
+      expect(options.database).toBe(target.schema);
+      return new Promise((resolve, reject) => {
+        release = () => options.execute(true).then(resolve, reject);
+      });
+    });
+    await nextTick();
+    button("Compile debug information").click();
+    await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+    tab.drafts[0]!.sql = " \n";
+    await release();
+    await vi.waitFor(() => expect(document.body.textContent).toContain("compilation preview changed"));
+    expect(calls.some((call) => call.path === "compile")).toBe(false);
+    expect(button("Compile debug information").disabled).toBe(true);
   });
 
   it("rereads current dictionary diagnostics separately from a retained DDL readback failure", async () => {

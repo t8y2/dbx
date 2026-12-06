@@ -81,7 +81,7 @@ export function plDebugSourceDraftState(target: PlDebugLaunchTarget): { dirty: b
 }
 
 /** A saved SQL document can only launch the matching executable database unit. */
-export async function matchesSavedPlDebugEditorSource(target: PlDebugLaunchTarget): Promise<boolean> {
+async function matchesSavedPlDebugEditorSource(target: PlDebugLaunchTarget): Promise<boolean> {
   const { databaseType, schema, editorSource } = target;
   const objectType: ObjectSourceKind | undefined = target.packageName ? target.editorPackageSourceKind : target.objectType === "PROCEDURE" || target.objectType === "FUNCTION" ? target.objectType : undefined;
   if (!databaseType || !schema || !objectType || !editorSource?.trim()) return false;
@@ -98,6 +98,21 @@ export async function matchesSavedPlDebugEditorSource(target: PlDebugLaunchTarge
   if (expected === normalize(result.source)) return true;
   const editableSource = await buildEditableObjectSource({ databaseType, objectType, schema, name, source: result.source });
   return normalize(editableSource) === expected;
+}
+
+export function bindPlDebugSourceDraft(target: PlDebugLaunchTarget, changedMessage: () => string) {
+  const initial = plDebugSourceDraftState(target);
+  return {
+    isCurrent: () => {
+      const current = plDebugSourceDraftState(target);
+      return !current.dirty && current.verifySavedSource === initial.verifySavedSource && current.revision === initial.revision;
+    },
+    verifySource: initial.verifySavedSource
+      ? async () => {
+          if (!(await matchesSavedPlDebugEditorSource(target))) throw new Error(changedMessage());
+        }
+      : undefined,
+  };
 }
 
 /** Opens a workspace for inspection without dispatching the routine. */

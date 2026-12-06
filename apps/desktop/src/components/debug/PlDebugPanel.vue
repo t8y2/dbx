@@ -16,12 +16,16 @@ import PlDebugPreparation from "@/components/debug/PlDebugPreparation.vue";
 import StackTracePanel from "@/components/debug/StackTracePanel.vue";
 import VariablesPanel from "@/components/debug/VariablesPanel.vue";
 import { usePlDebugStore } from "@/stores/plDebugStore";
+import { useConnectionStore } from "@/stores/connectionStore";
+import { bindPlDebugSourceDraft } from "@/components/debug/plDebugLaunch";
+import { resolvePlDebugAnonymousBlockText } from "@/lib/debug/plDebugAnonymousBlock";
 import { beginPanelResize, endPanelResize } from "@/lib/app/panelResizeState";
 
 const { t } = useI18n();
 const store = usePlDebugStore();
 const activeTab = ref<"preparation" | "variables" | "stack" | "breakpoints" | "sql" | "trace" | "log" | "output" | "outcome">(store.workspaceTarget ? "preparation" : "variables");
 const sourcePaneSize = ref(58);
+let disposed = false;
 watch(
   () => store.workspaceTarget,
   (workspace) => {
@@ -30,8 +34,39 @@ watch(
 );
 
 async function restartDebugSession() {
+  const workspace = store.workspaceTarget;
+  const original = store.publicSnapshot;
+  if (!workspace || !original) return;
+  const target = JSON.stringify(original.target);
+  const owner = store.clientSessionId;
+  const workspaceRevision = store.workspaceIntentRevision;
+  const connection = useConnectionStore();
+  const connectionRevision = connection.connectionStateRevision(workspace.connectionId);
+  const source = bindPlDebugSourceDraft({ ...workspace, schema: workspace.schema ?? store.target?.schema ?? undefined }, () => t("objects.sourceIdentityChanged"));
+  const isCurrent = () => {
+    if (
+      disposed ||
+      store.workspaceTarget !== workspace ||
+      store.workspaceIntentRevision !== workspaceRevision ||
+      store.clientSessionId !== owner ||
+      connection.connectionStateRevision(workspace.connectionId) !== connectionRevision ||
+      store.publicSnapshot?.serverEpoch !== original.serverEpoch ||
+      store.publicSnapshot?.sessionId !== original.sessionId ||
+      store.publicSnapshot?.generation !== original.generation ||
+      JSON.stringify(store.publicSnapshot?.target) !== target ||
+      !source.isCurrent()
+    )
+      return false;
+    if (workspace.objectType !== "ANONYMOUS") return true;
+    const current = resolvePlDebugAnonymousBlockText("", workspace.source ?? "");
+    return current.ok && current.source === original.target.source;
+  };
+  if (!isCurrent()) {
+    store.error = t("objects.sourceIdentityChanged");
+    return;
+  }
   try {
-    await store.restart();
+    await store.restart(isCurrent, source.verifySource);
   } catch {
     // The original operation and failure remain available in the store.
   }
@@ -68,6 +103,7 @@ function onSourcePaneResized(payload: { panes: { size: number }[] }) {
 // happened to step (reported from use, 2026-10-13).
 let refreshRequest = 0;
 onBeforeUnmount(() => {
+  disposed = true;
   refreshRequest += 1;
 });
 watch(

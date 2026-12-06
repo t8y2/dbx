@@ -14,6 +14,7 @@ import { usePluginCommandPalette } from "@/lib/plugins/pluginCommandPalette";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useToast } from "@/composables/useToast";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { isMacOS } from "@/lib/backend/platform";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
 import { parseQuickSearchQuery, quickSearchCategory as itemCategory, type QuickSearchCategory as SearchCategory } from "@/lib/quickOpen/quickSearch";
 import { getGlobalSearchRoots, saveGlobalSearchRoots, getGlobalSearchExtensions, saveGlobalSearchExtensions } from "@/lib/globalSearch/globalSearchSettings";
@@ -33,6 +34,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const supportsControlNavigation = isMacOS();
 // Plugin commandPalette commands (HOST_PLUGIN_UI_SPEC §5): injected as extra quick-open entries;
 // list refresh is driven by dbx:plugins-changed / focus / locale change, with a fallback refresh when the dialog opens.
 const pluginPalette = usePluginCommandPalette();
@@ -265,11 +267,12 @@ function handleKeyDown(e: KeyboardEvent): void {
     selectCategory(categoryDefinitions[Number(e.key) - 1]!.id);
     return;
   }
-  if (e.key === "ArrowDown") {
+  const controlKey = supportsControlNavigation && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey ? e.key.toLowerCase() : "";
+  if (e.key === "ArrowDown" || controlKey === "n") {
     e.preventDefault();
     if (contentMode.value) selectNext();
     else navigateVisible(1);
-  } else if (e.key === "ArrowUp") {
+  } else if (e.key === "ArrowUp" || controlKey === "p") {
     e.preventDefault();
     if (contentMode.value) selectPrevious();
     else navigateVisible(-1);
@@ -747,8 +750,10 @@ watch(selectedIndex, async () => {
         <div class="shrink-0 flex flex-wrap justify-between gap-2 px-4 py-2 border-t text-xs text-muted-foreground">
           <div>{{ contentMode ? contentMatchCount : displayItems.length }} {{ t("quickOpen.results") }}</div>
           <div v-if="previewEditing" role="status">{{ t("quickOpen.finishEditing") }}</div>
-          <div v-else class="flex gap-4">
-            <span><kbd class="px-2 py-1 rounded bg-muted">↑↓</kbd> {{ t("quickOpen.navigate") }}</span>
+          <div v-else class="flex flex-wrap gap-x-4 gap-y-2">
+            <span
+              ><kbd class="px-2 py-1 rounded bg-muted">{{ supportsControlNavigation ? "↑↓ / ⌃P / ⌃N" : "↑↓" }}</kbd> {{ t("quickOpen.navigate") }}</span
+            >
             <span><kbd class="px-2 py-1 rounded bg-muted">⏎</kbd> {{ t("quickOpen.select") }}</span>
             <span><kbd class="px-2 py-1 rounded bg-muted">ESC</kbd> {{ t("quickOpen.close") }}</span>
             <span class="hidden sm:inline"

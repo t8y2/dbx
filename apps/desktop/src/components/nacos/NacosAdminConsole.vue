@@ -5,9 +5,39 @@ import { Compartment, EditorState, Prec, StateEffect, StateField } from "@codemi
 import { ensureSyntaxTree } from "@codemirror/language";
 import { lintKeymap, setDiagnostics } from "@codemirror/lint";
 import { Decoration, EditorView, keymap } from "@codemirror/view";
-import { Archive, ArrowLeftRight, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Columns3, Download, ExternalLink, FileClock, FileInput, FileText, Loader2, Maximize2, Minimize2, Network, Plus, RefreshCw, ReplaceAll, Save, Search, Send, Server, Trash2, X } from "@lucide/vue";
+import {
+  Archive,
+  ArrowLeftRight,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Clipboard,
+  Columns3,
+  Download,
+  ExternalLink,
+  FileClock,
+  FileInput,
+  FileText,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Network,
+  Pin,
+  PinOff,
+  Plus,
+  RefreshCw,
+  ReplaceAll,
+  Save,
+  Search,
+  Send,
+  Server,
+  Trash2,
+  X,
+} from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import CustomContextMenu, { type ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
 import ProductionContextBadge from "@/components/common/ProductionContextBadge.vue";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -72,6 +102,7 @@ import { nacosConfigYamlLintDiagnostics, nacosConfigYamlLintExtension } from "@/
 import { translateNacosYamlDiagnostic } from "@/lib/nacos/nacosYamlDiagnostics";
 import type { NacosConfigEditorViewport } from "@/types/database";
 import type {
+  NacosAdminConfig,
   NacosBatchPreview,
   NacosBatchReport,
   NacosConfigHistoryItem,
@@ -152,7 +183,11 @@ const infoLoading = ref(false);
 
 const configLoading = ref(false);
 const configError = ref("");
-const configGroup = ref(restoredUiState.configGroup ?? "");
+const defaultConfigGroup = computed(() => {
+  const config = connectionStore.getConfig(props.connectionId)?.external_config as NacosAdminConfig | undefined;
+  return typeof config?.defaultConfigGroup === "string" ? config.defaultConfigGroup.trim() : "";
+});
+const configGroup = ref(restoredUiState.configGroup ?? defaultConfigGroup.value);
 const configDataId = ref(restoredUiState.configDataId ?? "");
 const configAppName = ref(restoredUiState.configAppName ?? "");
 const configPageNo = ref(restoredUiState.configPageNo ?? 1);
@@ -162,8 +197,10 @@ const savedNacosConfigPageSize = Number(safeLocalStorageGet(NACOS_CONFIG_PAGE_SI
 const configPageSize = ref<number>(restoredUiState.configPageSize ?? NACOS_CONFIG_PAGE_SIZE_OPTIONS.find((size) => size === savedNacosConfigPageSize) ?? 20);
 const configs = ref<NacosConfigItem[]>([]);
 const configTotal = ref(0);
+const configListFiltered = ref(false);
 const selectedConfig = ref<NacosConfigItem | null>(null);
 const selectedConfigOriginalKey = ref<NacosConfigKey | null>(null);
+let configOpenedFromPin = false;
 const configContent = ref("");
 const originalConfigContent = ref("");
 const configType = ref("text");
@@ -390,12 +427,80 @@ function isSelectedConfigListItem(item: NacosConfigItem) {
 }
 
 const namespace = computed(() => props.namespace ?? connectionInfo.value?.namespace ?? "");
+
+const configPinsStorageKey = computed(() => `dbx-nacos-config-pins:${JSON.stringify([props.connectionId, namespace.value])}`);
+const pinnedConfigKeys = shallowRef(new Set<string>());
+watch(
+  configPinsStorageKey,
+  (key) => {
+    pinnedConfigKeys.value = readPinnedConfigKeys(key);
+  },
+  { immediate: true },
+);
+
+const orderedConfigs = computed(() => {
+  if (pinnedConfigKeys.value.size === 0) return configs.value;
+  const pinned: NacosConfigItem[] = [];
+  const unpinned: NacosConfigItem[] = [];
+  for (const item of configs.value) {
+    (isPinnedConfig(item) ? pinned : unpinned).push(item);
+  }
+  return [...pinned, ...unpinned];
+});
+
+// Shortcuts are local. Only actual server rows participate in pagination and batch actions.
+const offPagePinnedConfigs = computed(() => {
+  if (configListFiltered.value) return [];
+  const pageKeys = new Set(configs.value.map(configIdentityKey));
+  return [...pinnedConfigKeys.value].flatMap((key) => {
+    if (pageKeys.has(key)) return [];
+    const [scope, group, dataId, remainder] = key.split("\u0000");
+    return scope === namespace.value && group && dataId && remainder === undefined ? [{ key, item: { namespace: scope, group, dataId } }] : [];
+  });
+});
+
+function readPinnedConfigKeys(storageKey: string): Set<string> {
+  try {
+    const stored: unknown = JSON.parse(safeLocalStorageGet(storageKey) ?? "[]");
+    if (Array.isArray(stored)) return new Set(stored.filter((value): value is string => typeof value === "string"));
+  } catch {
+    // An invalid preference must not prevent the configuration list from opening.
+  }
+  return new Set();
+}
+
+function isPinnedConfig(item: NacosConfigItem): boolean {
+  return pinnedConfigKeys.value.has(configIdentityKey(item));
+}
+
+function setConfigPinned(configKey: string, pinned: boolean, storageKey = configPinsStorageKey.value) {
+  if (storageKey !== configPinsStorageKey.value) return;
+  const updated = readPinnedConfigKeys(storageKey);
+  if (pinned) updated.add(configKey);
+  else updated.delete(configKey);
+  safeLocalStorageSet(storageKey, JSON.stringify([...updated]));
+  pinnedConfigKeys.value = updated;
+}
+
+function configPinMenuItems(item: NacosConfigItem): ContextMenuItem[] {
+  const pinned = isPinnedConfig(item);
+  const configKey = configIdentityKey(item);
+  const storageKey = configPinsStorageKey.value;
+  return [
+    {
+      label: t(pinned ? "contextMenu.unpin" : "contextMenu.pin"),
+      icon: pinned ? PinOff : Pin,
+      action: () => setConfigPinned(configKey, !pinned, storageKey),
+    },
+  ];
+}
+
 const instanceMetadataTableRows = computed(() => nacosMetadataTableRows(instanceMetadataTableTarget.value?.metadata));
 const nacosConsoleUrl = computed(() => {
   const config = connectionStore.getConfig(props.connectionId)?.external_config;
   if (!config || typeof config !== "object" || Array.isArray(config)) return undefined;
   try {
-    return resolveNacosConsoleUrl(config as import("@/types/nacos").NacosAdminConfig);
+    return resolveNacosConsoleUrl(config as NacosAdminConfig);
   } catch {
     return undefined;
   }
@@ -790,11 +895,8 @@ function initializeConfigEditorViewport() {
 async function restoreSelectedConfig() {
   const viewport = savedConfigEditorViewport();
   if (!viewport?.dataId) return;
-  await selectConfig({
-    namespace: viewport.namespace,
-    dataId: viewport.dataId,
-    group: viewport.group,
-  });
+  const item = { namespace: viewport.namespace, dataId: viewport.dataId, group: viewport.group };
+  await selectConfig(item, { fromPin: isPinnedConfig(item) && !configs.value.some((candidate) => isSameConfigKey(candidate, item)) });
 }
 
 function captureConfigEditorViewport() {
@@ -1100,7 +1202,7 @@ async function loadConfigs(page = configPageNo.value): Promise<boolean> {
     const result = await api.nacosListConfigs(connectionId, {
       namespace: requestNamespace || undefined,
       group: requestGroup || undefined,
-      groupContains: true,
+      groupContains: !defaultConfigGroup.value || requestGroup !== defaultConfigGroup.value,
       dataId: requestDataId || undefined,
       appName: requestAppName || undefined,
       pageNo: page,
@@ -1111,6 +1213,7 @@ async function loadConfigs(page = configPageNo.value): Promise<boolean> {
     if (page > lastPage) return loadConfigs(lastPage);
     configs.value = applyKnownConfigFormats(result.items.map(normalizeConfigItemFormat));
     configTotal.value = result.totalCount;
+    configListFiltered.value = Boolean(requestDataId || requestAppName || (requestGroup && requestGroup !== defaultConfigGroup.value));
     return true;
   } catch (error) {
     if (!isCurrentRequest()) return false;
@@ -1158,61 +1261,65 @@ function closePendingConfigMutationConfirmations() {
   }
 }
 
-async function selectConfig(item: NacosConfigItem) {
+function startConfigEditorSession(item: NacosConfigItem, key: NacosConfigKey, fromPin: boolean) {
   closePendingConfigMutationConfirmations();
   clearConfigValidation();
-  const detailRequestId = configDetailRequestGuard.begin();
   configEditorSessionId += 1;
-  const listItemHadFormat = !!configFormatValue(item);
+  configOpenedFromPin = fromPin;
   destroyConfigEditor();
   configSaveNotice.value = "";
-  selectedConfigOriginalKey.value = {
-    namespace: item.namespace || namespace.value || undefined,
-    dataId: item.dataId,
-    group: item.group,
-  };
+  selectedConfigOriginalKey.value = key;
   selectedConfig.value = { ...item };
   initializeConfigEditorViewport();
-  configContent.value = item.content || "";
-  configType.value = configFormatValue(item) || "text";
-  rememberOriginalConfigState(item, configContent.value, configType.value);
+}
+
+async function selectConfig(item: NacosConfigItem, { fromPin = false } = {}) {
+  const detailRequestId = configDetailRequestGuard.begin();
+  const key = { namespace: item.namespace || namespace.value || undefined, dataId: item.dataId, group: item.group };
+  if (!fromPin) {
+    startConfigEditorSession(item, key, false);
+    configContent.value = item.content || "";
+    configType.value = configFormatValue(item) || "text";
+    rememberOriginalConfigState(item, configContent.value, configType.value);
+  }
   try {
-    const detail = await api.nacosGetConfig(props.connectionId, {
-      namespace: item.namespace || namespace.value || undefined,
-      dataId: item.dataId,
-      group: item.group,
-    });
+    const detail = await api.nacosGetConfig(props.connectionId, key);
     if (!configDetailRequestGuard.isCurrent(detailRequestId)) return;
     const normalizedDetail = normalizeConfigItemFormat(detail);
-    selectedConfig.value = normalizedDetail;
-    selectedConfigOriginalKey.value = {
-      namespace: normalizedDetail.namespace || item.namespace || namespace.value || undefined,
-      dataId: normalizedDetail.dataId || item.dataId,
-      group: normalizedDetail.group || item.group,
+    const resolvedKey = {
+      namespace: normalizedDetail.namespace || key.namespace,
+      dataId: normalizedDetail.dataId || key.dataId,
+      group: normalizedDetail.group || key.group,
     };
+    // A shortcut only has an identity. Wait for the detail before opening an editable config.
+    if (fromPin) startConfigEditorSession(normalizedDetail, resolvedKey, true);
+    selectedConfig.value = normalizedDetail;
+    selectedConfigOriginalKey.value = resolvedKey;
     rememberConfigFormat({
       ...normalizedDetail,
       namespace: selectedConfigOriginalKey.value.namespace,
       dataId: selectedConfigOriginalKey.value.dataId,
       group: selectedConfigOriginalKey.value.group,
     });
-    upsertConfigInList({
-      ...normalizedDetail,
-      namespace: selectedConfigOriginalKey.value.namespace || "",
-      dataId: selectedConfigOriginalKey.value.dataId,
-      group: selectedConfigOriginalKey.value.group,
-    });
+    if (!fromPin) {
+      upsertConfigInList({
+        ...normalizedDetail,
+        namespace: resolvedKey.namespace || "",
+        dataId: resolvedKey.dataId,
+        group: resolvedKey.group,
+      });
+    }
     configContent.value = normalizedDetail.content || "";
     configType.value = configFormatValue(normalizedDetail) || configFormatValue(item) || "text";
     rememberOriginalConfigState(normalizedDetail, configContent.value, configType.value);
     await refreshConfigEditor();
-    if (!listItemHadFormat && configFormatValue(normalizedDetail)) {
+    if (!fromPin && !configFormatValue(item) && configFormatValue(normalizedDetail)) {
       await loadConfigs(configPageNo.value);
     }
   } catch (error) {
     if (!configDetailRequestGuard.isCurrent(detailRequestId)) return;
-    await handleRNacosConsoleError(error, () => selectConfig(item), "config");
-    await refreshConfigEditor();
+    await handleRNacosConsoleError(error, () => selectConfig(item, { fromPin }), "config");
+    if (!fromPin) await refreshConfigEditor();
   }
 }
 
@@ -1517,7 +1624,7 @@ async function openSearchDialog() {
 
 async function refreshAfterContentReplace() {
   await loadConfigsWithRetry(configPageNo.value);
-  if (selectedConfig.value) await selectConfig(selectedConfig.value);
+  if (selectedConfig.value) await selectConfig(selectedConfig.value, { fromPin: configOpenedFromPin });
 }
 
 async function openBatchDialog(mode: NacosBatchDialogMode) {
@@ -1899,6 +2006,7 @@ async function saveConfig() {
     return;
   }
   const pageAtRequest = configPageNo.value;
+  const openedFromPin = configOpenedFromPin && !snapshot.wasCreating;
   if (!(await confirmNacosMutation(t("nacos.publish"), snapshot.connectionId, snapshot.targetKey.namespace || namespace.value))) return;
   savingConfig.value = true;
   configError.value = "";
@@ -1919,7 +2027,7 @@ async function saveConfig() {
     if (remainsInSnapshotScope) {
       await loadConfigsWithRetry(snapshot.wasCreating ? 1 : pageAtRequest);
       rememberConfigFormat(snapshot.config);
-      upsertConfigInList(snapshot.config);
+      if (!openedFromPin) upsertConfigInList(snapshot.config);
     }
     const currentEditorState = {
       latestRequestId: latestConfigSaveRequestId,
@@ -2725,7 +2833,8 @@ watch(
 
 watch(
   () => [props.connectionId, props.namespace] as const,
-  async () => {
+  async ([connectionId], [previousConnectionId]) => {
+    if (connectionId !== previousConnectionId) configGroup.value = defaultConfigGroup.value;
     closePendingConfigMutationConfirmations();
     configListRequestGuard.invalidate();
     configDetailRequestGuard.invalidate();
@@ -2970,6 +3079,19 @@ useUpdateBlocker(() =>
             </Button>
           </div>
           <div v-if="configError" class="border-b px-3 py-2 text-xs text-destructive">{{ configError }}</div>
+          <section v-if="offPagePinnedConfigs.length" :aria-label="t('contextMenu.pin')" class="max-h-36 shrink-0 overflow-y-auto border-b bg-muted/25 px-2 py-1.5">
+            <div class="px-2 py-0.5 text-xs font-medium text-muted-foreground">{{ t("contextMenu.pin") }}</div>
+            <div v-for="{ key, item } in offPagePinnedConfigs" :key="key" class="flex min-w-0 items-center gap-1 rounded" :class="{ 'bg-accent': isSelectedConfigListItem(item) }">
+              <button type="button" class="flex min-w-0 flex-1 items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent/60" :title="`${item.dataId} · ${item.group}`" @click="selectConfig(item, { fromPin: true })">
+                <Pin class="h-3.5 w-3.5 shrink-0 text-primary" />
+                <span class="min-w-0 truncate font-medium">{{ item.dataId }}</span>
+                <span class="min-w-0 truncate text-xs text-muted-foreground">{{ item.group }}</span>
+              </button>
+              <Button size="icon" variant="ghost" class="h-7 w-7 shrink-0" :title="t('contextMenu.unpin')" :aria-label="t('contextMenu.unpin')" @click="setConfigPinned(key, false)">
+                <PinOff class="h-3.5 w-3.5" />
+              </Button>
+            </div>
+          </section>
           <div ref="configListViewport" class="nacos-config-list-viewport min-h-0 flex-1 overflow-auto">
             <div class="w-max min-w-full" :style="{ minWidth: configListMinWidth }">
               <div class="sticky top-0 z-20 grid border-b bg-muted px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-muted-foreground shadow-sm" :style="{ gridTemplateColumns: configListGridTemplate }">
@@ -3007,27 +3129,31 @@ useUpdateBlocker(() =>
                   </DropdownMenuContent>
                 </DropdownMenu>
               </div>
-              <div
-                v-for="item in configs"
-                :key="`${item.namespace}:${item.group}:${item.dataId}`"
-                class="grid w-full cursor-pointer items-center border-b px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
-                :class="{ 'border-l-2 border-l-primary': isSelectedConfigListItem(item) }"
-                :style="{ gridTemplateColumns: configListGridTemplate }"
-                @click="selectConfig(item)"
-              >
-                <template v-for="column in configListColumns" :key="column">
-                  <span v-if="column === 'dataId'" class="flex min-w-0 items-center gap-2 pr-3" :title="item.dataId">
-                    <input type="checkbox" :checked="selectedConfigKeys.includes(configIdentityKey(item))" :aria-label="t('nacos.selectConfigForBatch', { dataId: item.dataId })" @click.stop @change.stop="toggleConfigSelection(item, ($event.target as HTMLInputElement).checked)" />
-                    <button type="button" class="flex min-w-0 items-center gap-2 text-left" @click.stop="selectConfig(item)">
-                      <FileText class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                      <span class="truncate font-medium text-foreground">{{ item.dataId }}</span>
-                    </button>
-                  </span>
-                  <span v-else-if="column === 'group'" class="truncate px-3 text-xs text-muted-foreground" :title="item.group || 'DEFAULT_GROUP'">{{ item.group || "DEFAULT_GROUP" }}</span>
-                  <span v-else-if="column === 'application'" class="truncate px-3 text-xs text-muted-foreground" :title="item.appName || '-'">{{ item.appName || "-" }}</span>
-                  <span v-else class="truncate pl-3 text-xs text-muted-foreground" :title="configFormatLabel(item)">{{ configFormatLabel(item) }}</span>
-                </template>
-              </div>
+              <CustomContextMenu :key="configPinsStorageKey" :items="[]" v-slot="{ onContextMenu }">
+                <div
+                  v-for="item in orderedConfigs"
+                  :key="configIdentityKey(item)"
+                  class="grid w-full cursor-pointer items-center border-b px-3 py-2.5 text-left text-sm transition-colors hover:bg-accent/50"
+                  :class="{ 'border-l-2 border-l-primary': isSelectedConfigListItem(item) }"
+                  :style="{ gridTemplateColumns: configListGridTemplate }"
+                  @click="selectConfig(item)"
+                  @contextmenu="onContextMenu($event, configPinMenuItems(item))"
+                >
+                  <template v-for="column in configListColumns" :key="column">
+                    <span v-if="column === 'dataId'" class="flex min-w-0 items-center gap-2 pr-3" :title="item.dataId">
+                      <input type="checkbox" :checked="selectedConfigKeys.includes(configIdentityKey(item))" :aria-label="t('nacos.selectConfigForBatch', { dataId: item.dataId })" @click.stop @change.stop="toggleConfigSelection(item, ($event.target as HTMLInputElement).checked)" />
+                      <button type="button" class="flex min-w-0 items-center gap-2 text-left" @click.stop="selectConfig(item)">
+                        <Pin v-if="isPinnedConfig(item)" class="h-3.5 w-3.5 shrink-0 text-primary" :aria-label="t('contextMenu.pin')" />
+                        <FileText v-else class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span class="truncate font-medium text-foreground">{{ item.dataId }}</span>
+                      </button>
+                    </span>
+                    <span v-else-if="column === 'group'" class="truncate px-3 text-xs text-muted-foreground" :title="item.group || 'DEFAULT_GROUP'">{{ item.group || "DEFAULT_GROUP" }}</span>
+                    <span v-else-if="column === 'application'" class="truncate px-3 text-xs text-muted-foreground" :title="item.appName || '-'">{{ item.appName || "-" }}</span>
+                    <span v-else class="truncate pl-3 text-xs text-muted-foreground" :title="configFormatLabel(item)">{{ configFormatLabel(item) }}</span>
+                  </template>
+                </div>
+              </CustomContextMenu>
             </div>
             <div v-if="!configLoading && configs.length === 0" class="flex h-full items-center justify-center text-sm text-muted-foreground">{{ t("nacos.noConfigs") }}</div>
           </div>

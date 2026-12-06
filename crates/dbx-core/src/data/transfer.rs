@@ -62,6 +62,39 @@ pub const MAX_TRANSFER_OPERATION_TIMEOUT_SECS: u64 = 3600;
 
 tokio::task_local! {
     static TRANSFER_OPERATION_TIMEOUT_SECS: Option<u64>;
+    static MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS: Option<String>;
+}
+
+pub async fn with_transfer_target_foreign_key_checks_disabled<T>(
+    target_pool_key: Option<String>,
+    future: impl std::future::Future<Output = T>,
+) -> T {
+    MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.scope(target_pool_key, future).await
+}
+
+pub async fn validate_transfer_target_foreign_key_checks(
+    state: &AppState,
+    request: &TransferRequest,
+    skip_checks: bool,
+) -> Result<(), String> {
+    if !skip_checks {
+        return Ok(());
+    }
+    let configs = state.configs.read().await;
+    if request.content == TransferContent::StructureOnly
+        || request.tables.is_empty()
+        || request.drop_target_before_create
+        || !configs.get(&request.target_connection_id).is_some_and(|config| {
+            config.db_type == DatabaseType::Mysql
+                && config
+                    .driver_profile
+                    .as_deref()
+                    .is_none_or(|profile| profile.trim().is_empty() || profile.trim().eq_ignore_ascii_case("mysql"))
+        })
+    {
+        return Err("Skipping foreign key checks requires a native MySQL target and a transfer with data without rebuilding tables".into());
+    }
+    Ok(())
 }
 
 pub fn validate_transfer_operation_timeout(timeout_secs: Option<u64>) -> Result<(), String> {
@@ -9697,7 +9730,13 @@ async fn execute_on_pool_once(
             // resets for every row the server delivers, so a large table is no
             // longer cancelled just for taking longer than the timeout overall.
             let progress_clock = Arc::new(StreamProgressClock::new());
-            db::mysql::execute_query_with_max_rows_progress(
+            let skip_foreign_key_checks = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS
+                .try_with(|target_key| target_key.as_deref() == Some(pool_key))
+                .unwrap_or(false);
+            if skip_foreign_key_checks && p.is_stateless_http_tunnel() {
+                return Err("Skipping foreign key checks requires a persistent MySQL session".into());
+            }
+            db::mysql::execute_query_with_max_rows_progress_and_foreign_key_policy(
                 &p,
                 sql,
                 bare,
@@ -9705,6 +9744,7 @@ async fn execute_on_pool_once(
                 Default::default(),
                 progress_clock,
                 query_timeout,
+                skip_foreign_key_checks,
             )
             .await
         }
@@ -15225,8 +15265,9 @@ where
     let (progress_tx, mut progress_rx) = tokio::sync::mpsc::channel(TRANSFER_PROGRESS_CHANNEL_CAPACITY);
     let (source_count_tx, mut source_count_rx) = tokio::sync::mpsc::channel(1);
     let operation_timeout_secs = current_transfer_operation_timeout_secs();
+    let checks_disabled_pool = MYSQL_TRANSFER_TARGET_WITHOUT_FOREIGN_KEY_CHECKS.try_with(Clone::clone).ok().flatten();
 
-    let mut task = tokio::spawn(async move {
+    let transfer_table = async move {
         let mut task_pending_fk_alters = Vec::new();
         let result = with_transfer_operation_timeout(
             operation_timeout_secs,
@@ -15253,7 +15294,8 @@ where
         )
         .await;
         (result, task_pending_fk_alters)
-    });
+    };
+    let mut task = tokio::spawn(with_transfer_target_foreign_key_checks_disabled(checks_disabled_pool, transfer_table));
     let _abort_on_drop = AbortTransferTaskOnDrop(task.abort_handle());
 
     loop {

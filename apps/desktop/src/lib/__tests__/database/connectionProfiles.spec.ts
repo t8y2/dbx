@@ -10,6 +10,7 @@ describe("generated connection profiles", () => {
 
   it("preserves compatible products and specialized protocol defaults", () => {
     expect(CONNECTION_PROFILES.mariadb).toMatchObject({ type: "mysql", port: 3306, user: "root" });
+    expect(CONNECTION_PROFILES.valkey).toMatchObject({ type: "redis", port: 6379 });
     expect(CONNECTION_PROFILES.rabbitmq).toMatchObject({ type: "mq", port: 5672, host: "127.0.0.1" });
     expect(CONNECTION_PROFILES.nacos).toMatchObject({ type: "nacos", port: 8848, user: "nacos" });
     expect(CONNECTION_PROFILES.argo).toMatchObject({ type: "argo", urlParams: "auth=noSasl" });

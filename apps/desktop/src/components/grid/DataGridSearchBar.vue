@@ -23,6 +23,7 @@ const props = withDefaults(
     replaceMatchCount?: number;
     canReplaceCurrent?: boolean;
     columns?: string[];
+    switchToSql?: () => void;
   }>(),
   { replaceAvailable: undefined },
 );
@@ -307,6 +308,9 @@ defineExpose({
           @click="emit('navigate', 1)"
         >
           <ChevronDown class="w-3.5 h-3.5" />
+        </button>
+        <button v-if="props.switchToSql" type="button" class="shrink-0 rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground" @click="props.switchToSql()">
+          {{ t("editor.search.switchToSql") }}
         </button>
         <button type="button" class="text-muted-foreground hover:text-foreground shrink-0" :title="t('editor.search.close')" :aria-label="t('editor.search.close')" @click="emit('close')">
           <X class="w-3.5 h-3.5" />

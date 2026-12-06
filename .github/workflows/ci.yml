@@ -1393,6 +1393,8 @@ jobs:
               - '.github/workflows/update-nix-pnpm-hash.yml'
             github_scripts:
               - '.github/scripts/**'
+              # i18n-autofill.test.mjs checks its target locales against supportedLocales.
+              - 'apps/desktop/src/i18n/index.ts'
               - 'docs/scripts/contributor-snapshot.mjs'
               - 'docs/scripts/update-contributors.mjs'
               - 'docs/public/install-mcp*'

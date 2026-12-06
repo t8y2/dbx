@@ -1,11 +1,13 @@
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 import "./styles/globals.css";
+import "./styles/settings-form.css";
 import { installDebugLogCapture } from "@/lib/backend/debugLog";
 import { retryStartupAfterPreloadFailure } from "@/lib/startup/startupPreloadRecovery";
 import { markStartupPhase } from "@/lib/startup/startupTiming";
 import { applyLegacyWebViewClass, isBlockingCompatFailure } from "@/lib/ui/legacyWebView";
 import { hydrateAppAppearance } from "@/lib/app/appAppearance";
+import { initializeAppMotion } from "@/lib/app/appMotion";
 import { isFloatingPluginWindow } from "@/lib/app/windowContext";
 import { getPlatform } from "@/lib/backend/platform";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
@@ -96,6 +98,7 @@ async function bootstrap() {
   // durable appearance record before importing i18n and the theme composable;
   // those modules synchronously read the compatibility keys during evaluation.
   await hydrateAppAppearance();
+  initializeAppMotion();
   if (new URLSearchParams(window.location.search).get("tabDragPreview") === "1") {
     const [{ default: i18n, loadSavedLocale }, { default: Preview }] = await Promise.all([import("./i18n"), import("./components/layout/TabDragPreviewWindow.vue")]);
     await loadSavedLocale();

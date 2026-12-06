@@ -1,36 +1,7 @@
 <script setup lang="ts">
 import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch, TransitionGroup } from "vue";
-import {
-  ArrowUp,
-  BadgeCheck,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  CircleAlert,
-  Download,
-  ExternalLink,
-  FileUp,
-  FolderTree,
-  Globe,
-  Info,
-  LayoutGrid,
-  Link2,
-  List,
-  Loader2,
-  PackageCheck,
-  Pencil,
-  Pin,
-  PinOff,
-  Plus,
-  RefreshCw,
-  RotateCcw,
-  Search,
-  Settings2,
-  ShieldCheck,
-  Store,
-  Trash2,
-  X,
-} from "@lucide/vue";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
+import { ArrowUp, BadgeCheck, Check, ChevronDown, ChevronRight, CircleAlert, Download, ExternalLink, FileUp, FolderTree, Globe, LayoutGrid, Link2, List, Loader2, PackageCheck, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCcw, Search, Settings2, ShieldCheck, Store, Trash2, X } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { isSensitivePluginPermission } from "@/lib/plugins/pluginPermissions";
 import { Button } from "@/components/ui/button";
@@ -1568,7 +1539,7 @@ onBeforeUnmount(() => {
             <div class="mt-3 text-sm font-medium">{{ t("pluginPlatform.noMarketplacePlugins") }}</div>
             <div class="mt-1 text-xs text-muted-foreground">{{ t("pluginPlatform.noMarketplacePluginsDescription") }}</div>
           </div>
-          <TransitionGroup v-else-if="marketplaceViewMode === 'grid'" name="marketplace-cards" tag="div" class="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
+          <TransitionGroup :css="uiMotionEnabled" v-else-if="marketplaceViewMode === 'grid'" name="marketplace-cards" tag="div" class="grid w-full grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
             <article
               v-for="listing in sortedMarketplaceListings"
               :key="listing.key"
@@ -1693,7 +1664,7 @@ onBeforeUnmount(() => {
               </div>
             </article>
           </TransitionGroup>
-          <TransitionGroup v-else name="marketplace-cards" tag="div" class="flex w-full flex-col gap-2">
+          <TransitionGroup v-else :css="uiMotionEnabled" name="marketplace-cards" tag="div" class="flex w-full flex-col gap-2">
             <article
               v-for="listing in sortedMarketplaceListings"
               :key="listing.key"

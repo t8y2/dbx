@@ -14,6 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import type { QueryResult } from "@/types/database";
 import { useTheme } from "@/composables/useTheme";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { axisColumnLabel, chartableColumnIndexes, buildQueryChartOption, queryChartGroups, MAX_GROUPED_CHART_SERIES, toChartTimestamp, type ChartType, type TimestampUnit, type XAxisType, type YAxisType } from "@/lib/dataGrid/chartData";
 
 use([CanvasRenderer, LineChart, BarChart, PieChart, GridComponent, TooltipComponent, LegendComponent]);
@@ -220,7 +221,7 @@ function toggleYColumn(index: number) {
   }
 }
 
-const chartOption = computed(() => {
+const baseChartOption = computed(() => {
   if (groups.value === null) return null;
   const config = {
     chartType: chartType.value,
@@ -251,6 +252,11 @@ const chartOption = computed(() => {
     },
     { ...config, xColumnIndex: 0, yColumnIndexes: [1] },
   );
+});
+
+const chartOption = computed(() => {
+  const option = baseChartOption.value;
+  return option && { ...option, animation: uiMotionEnabled.value };
 });
 
 const hasData = computed(() => props.result.rows.length > 0 && numericColumnIndexes.value.length > 0);

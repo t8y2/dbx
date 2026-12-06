@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { TOOLBAR_ITEM_GROUPS, isToolbarMenuItem, toolbarGroupOrder, orderToolbarItems } from "@/lib/settings/toolbarCustomization";
 import { computed, defineAsyncComponent, ref, shallowRef, onMounted, onBeforeUnmount, h, nextTick, watch } from "vue";
+import { uiMotionEnabled } from "@/lib/app/appMotion";
 import { useI18n } from "vue-i18n";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -226,13 +227,13 @@ watch(
   },
 );
 
-watch(sqlLibrarySaveFeedbackActive, async (active) => {
+watch([sqlLibrarySaveFeedbackActive, uiMotionEnabled], async ([active, motion], [wasActive]) => {
   await nextTick();
   const path = sqlLibraryIconPathRef.value;
   const animation = active ? sqlLibraryMorphToCheckRef.value : sqlLibraryMorphToBookmarkRef.value;
   const destination = active ? SQL_LIBRARY_CHECK_PATH : SQL_LIBRARY_BOOKMARK_PATH;
   if (!path) return;
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches || !animation?.beginElement) {
+  if (!motion || active === wasActive || !animation?.beginElement) {
     path.setAttribute("d", destination);
     return;
   }
@@ -1102,8 +1103,8 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
               >
                 <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H19a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H6.5a1 1 0 0 1 0-5H20" />
                 <path :ref="setSqlLibraryIconPathRef" :d="SQL_LIBRARY_BOOKMARK_PATH">
-                  <animate :ref="setSqlLibraryMorphToCheckRef" attributeName="d" :values="`${SQL_LIBRARY_BOOKMARK_PATH};${SQL_LIBRARY_CHECK_PATH}`" dur="180ms" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.22 1 0.36 1" />
-                  <animate :ref="setSqlLibraryMorphToBookmarkRef" attributeName="d" :values="`${SQL_LIBRARY_CHECK_PATH};${SQL_LIBRARY_BOOKMARK_PATH}`" dur="180ms" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.22 1 0.36 1" />
+                  <animate v-if="uiMotionEnabled" :ref="setSqlLibraryMorphToCheckRef" attributeName="d" :values="`${SQL_LIBRARY_BOOKMARK_PATH};${SQL_LIBRARY_CHECK_PATH}`" dur="180ms" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.22 1 0.36 1" />
+                  <animate v-if="uiMotionEnabled" :ref="setSqlLibraryMorphToBookmarkRef" attributeName="d" :values="`${SQL_LIBRARY_CHECK_PATH};${SQL_LIBRARY_BOOKMARK_PATH}`" dur="180ms" begin="indefinite" fill="freeze" calcMode="spline" keyTimes="0;1" keySplines="0.22 1 0.36 1" />
                 </path>
               </svg>
               <span v-if="showSqlLibrary" class="toolbar-panel-status" aria-hidden="true" />

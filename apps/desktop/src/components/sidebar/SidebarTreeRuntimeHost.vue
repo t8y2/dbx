@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { sidebarNavigationSettings } from "@/lib/sidebar/sidebarNavigationPreferences";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
@@ -2175,6 +2176,7 @@ async function openSavedSqlFile() {
   if (node.type !== "saved-sql-file" || !node.savedSqlId) return;
   const file = await savedSqlStore.ensureFileContent(node.savedSqlId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   void savedSqlStore.recordFileUsage(file.id);
@@ -7907,6 +7909,7 @@ function savedSqlHistoryScopeForNode(node: TreeNode): SavedSqlHistoryScope | nul
 async function openSavedSqlHistoryFile(fileId: string) {
   const file = await savedSqlStore.ensureFileContent(fileId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   void savedSqlStore.recordFileUsage(file.id);

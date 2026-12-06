@@ -4,16 +4,19 @@ import { createPinia, setActivePinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { ContextMenuItem } from "@/components/ui/CustomContextMenu.vue";
-import type { TreeNode } from "@/types/database";
+import type { SavedSqlFile, TreeNode } from "@/types/database";
 
 vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
-  return { ...actual, listPlugins: vi.fn().mockResolvedValue([]) };
+  return { ...actual, listPlugins: vi.fn().mockResolvedValue([]), loadSavedSqlEditorPositions: vi.fn() };
 });
 
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
+import { useSavedSqlStore } from "@/stores/savedSqlStore";
+import { __resetSavedSqlEditorPositionsForTests, createSavedSqlEditorFoldSnapshot, createSavedSqlEditorPosition } from "@/lib/app/savedSqlEditorPosition";
+import { loadSavedSqlEditorPositions } from "@/lib/backend/api";
 import { buildSidebarMenuLayout } from "@/lib/sidebar/sidebarMenuLayout";
 
 const mysqlConnection = {
@@ -189,6 +192,36 @@ describe("SidebarTreeRuntimeHost saved SQL context menu (#9127)", () => {
 
     await newQueryItem?.action?.();
     expect(createTabSpy).toHaveBeenCalledWith("conn-mysql", "app", undefined, "query", "public", undefined, undefined, { schemaQualifiesSql: true });
+  });
+
+  it.each(["file", "history"])("reloads the saved caret and folds before opening a saved SQL %s item", async (entry) => {
+    const host = await mountHost();
+    const savedSqlStore = useSavedSqlStore();
+    const queryStore = useQueryStore();
+    const timestamp = "2026-12-06T00:00:00Z";
+    const file: SavedSqlFile = { id: "query", connectionId: mysqlConnection.id, name: "select_orders.sql", database: "app", schema: "public", sql: "SELECT\n  id\nFROM orders", createdAt: timestamp, updatedAt: timestamp };
+    savedSqlStore.files = [file];
+    vi.spyOn(savedSqlStore, "recordFileUsage").mockResolvedValue(undefined);
+    __resetSavedSqlEditorPositionsForTests();
+    const selection = { anchor: 1, head: 3 };
+    const folds = createSavedSqlEditorFoldSnapshot(file.sql, [{ from: 6, to: 19 }]);
+    vi.mocked(loadSavedSqlEditorPositions).mockResolvedValueOnce([createSavedSqlEditorPosition({ savedSqlId: file.id, sql: file.sql, selection, folds })]);
+
+    const scope = { connectionId: file.connectionId, database: file.database, schema: file.schema };
+    const fileMenu = () => host.buildContextMenu({ id: file.id, type: "saved-sql-file", label: file.name, savedSqlId: file.id, ...scope });
+    const tableMenu = () => host.buildContextMenu({ id: "orders", type: "table", label: "orders", ...scope });
+    const item =
+      entry === "file"
+        ? fileMenu().find((item) => item.label === tr("savedSql.open"))
+        : tableMenu()
+            .find((item) => item.sidebarActionId === "contextMenu.sqlHistory")
+            ?.children?.find((item) => item.label === file.name);
+    expect(item?.action).toBeDefined();
+    await item?.action?.();
+
+    const tab = queryStore.tabs.find((tab) => tab.id === queryStore.activeTabId);
+    expect(tab).toMatchObject({ savedSqlId: file.id, sql: file.sql, editorSelection: selection, editorFolds: folds });
+    expect(savedSqlStore.recordFileUsage).toHaveBeenCalledWith(file.id);
   });
 
   it("omits new query option on saved-sql-root when database type does not support queries", async () => {

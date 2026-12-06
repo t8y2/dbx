@@ -68,6 +68,7 @@ export interface PlDebugTargetSignature {
     }>;
   };
   targetVersion?: {
+    reference?: { owner: string; name: string };
     objects: Array<Record<string, string | null>>;
     source: Array<Record<string, string | null>>;
   };

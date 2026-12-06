@@ -25,7 +25,7 @@ const pending = computed(() => store.compilationRef?.connectionId === props.targ
 const readback = computed(() => original.value?.result?.readback as Record<string, unknown> | undefined);
 const diagnostics = computed(() => (Array.isArray(readback.value?.diagnostics) ? readback.value.diagnostics : []) as Array<Record<string, unknown>>);
 const operationErrors = computed(() =>
-  [original.value?.error, original.value?.cleanupError, ...["error", "ddlError", "resourceError", "cleanupError", "statementCloseError"].map((key) => original.value?.result?.[key])].filter((value): value is string => typeof value === "string" && value.length > 0),
+  [original.value?.error, original.value?.cleanupError, ...["error", "ddlError", "resourceError", "cleanupError", "statementCloseError", "sourceVersionError"].map((key) => original.value?.result?.[key])].filter((value): value is string => typeof value === "string" && value.length > 0),
 );
 const fingerprint = () => JSON.stringify(props.target);
 let serial = 0;

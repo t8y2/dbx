@@ -10,7 +10,7 @@ import { bindPlDebugSourceDraft, plDebugSourceDraftState } from "./plDebugLaunch
 import type { PlDebugParam, PlDebugStartRequest } from "@/lib/backend/pl-debug-tauri";
 import type { PlDebugArgument, PlDebugCompilePreview, PlDebugInspectRequest, PlDebugInspectResult } from "@/lib/debug/plDebugProtocol";
 import { resolvePlDebugAnonymousBlockText } from "@/lib/debug/plDebugAnonymousBlock";
-import { confirmedDebugCompilation, hasDebugCompilationObservation } from "@/lib/debug/plDebugCompilationProof";
+import { confirmedDebugCompilation, hasDebugCompilationObservation, matchesFrozenDebugCompilationSource } from "@/lib/debug/plDebugCompilationProof";
 import { encodeRoutineParameters } from "@/lib/debug/plDebugParameters";
 import { canonicalPlDebugScalarType, compositeArgumentShape, compositeInputComplete, compositeNode, emptyCompositeValue, type CompositeRoot, type CompositeValue } from "@/lib/debug/plDebugComposite";
 import PlDebugCompositeEditor from "./PlDebugCompositeEditor.vue";
@@ -209,7 +209,13 @@ async function prepareNamedStart(request: PlDebugStartRequest, context: { connec
   if (!preview.canCompile || preview.state !== "available") throw new Error(t("plDebug.compile.sourceUnavailable"));
   const key = store.workspaceSignatureKey(targetSignature);
   if (!preview.signatures?.some((signature) => store.workspaceSignatureKey(signature) === key)) throw changed();
-  if (unobservable && !hasDebugCompilationObservation(preview)) throw unavailable();
+  if (!hasDebugCompilationObservation(preview)) throw unavailable();
+  if (targetSignature.signatureVersion === 2) {
+    const current = await store.inspectTarget(connectionId, database, { ...target, metadataPreparation: "type_only" });
+    checkCurrent(current);
+    const matching = current.targetPreview?.candidates.find((candidate) => store.workspaceSignatureKey(candidate.signature) === key);
+    if (!matching || matching.parameterTransport !== "implemented" || JSON.stringify(matching.signature) !== JSON.stringify(targetSignature) || !matchesFrozenDebugCompilationSource(targetSignature, preview)) throw changed();
+  }
 
   let receipt = store.compilationReceipt;
   if (unobservable && receipt?.connectionId === connectionId && receipt.clientSessionId === store.clientSessionId && matchesUnit(receipt.target) && receipt.ddlState === "executed") {

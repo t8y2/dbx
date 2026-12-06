@@ -32,6 +32,9 @@ let preparationState: "ready" | "requires_compile" | "unknown";
 let compileStatus: "VALID" | "INVALID";
 let compileReleaseState: "released" | "unconfirmed";
 let replaceDefinitionAfterCompile: boolean;
+let laterCompilation: boolean;
+let oldCompilationAgent: boolean;
+let compileDefinition: string;
 let snapshot: PlDebugSnapshot;
 let rejectStart: boolean;
 let unconfirmedStart: boolean;
@@ -47,6 +50,46 @@ function candidate(id = 7): NonNullable<PlDebugInspectResult["targetPreview"]>["
     { name: "R", position: 3, sequence: 3, dataLevel: 0, mode: "OUT", type: "VARCHAR2", typeOwner: null, typeName: null, typeSubname: null, defaulted: "N" },
   ];
   return { signature: { schema: target.schema, objectName: target.objectName, packageName: target.packageName, objectType: "PROCEDURE", objectId: "9007199254740993123", subprogramId: id, status: "VALID", arguments: args }, parameters: args, returnValue: null, parameterTransport: "implemented" };
+}
+
+function compileSources(unit: { schema: string; objectType: string; objectName: string }) {
+  const identity = { owner: unit.schema, name: unit.objectName, state: "candidate", status: "VALID" };
+  const units = [
+    {
+      ...identity,
+      objectType: unit.objectType,
+      objectId: "compile-object-id",
+      lastDdl: laterCompilation ? "third-version" : compileResult ? "compiled-version" : "before",
+      lines: [{ line: 1, text: compileResult && replaceDefinitionAfterCompile ? "changed" : compileDefinition }],
+    },
+  ];
+  if (unit.objectType === "PACKAGE BODY") {
+    units.push({ ...identity, objectType: "PACKAGE", objectId: candidate().signature.objectId, lastDdl: "before", lines: [{ line: 1, text: "declaration" }] });
+  }
+  return units;
+}
+
+function frozenCandidate(bodySource: string) {
+  const entry = candidate();
+  entry.signature = {
+    ...entry.signature,
+    signatureVersion: 2,
+    metadataPreparation: "type_only",
+    argumentDetails: [],
+    typeGraph: { nodes: [], versions: [] },
+    targetVersion: {
+      reference: { owner: target.schema, name: target.packageName },
+      objects: [
+        { OBJECT_TYPE: "PACKAGE", OBJECT_ID: entry.signature.objectId, STATUS: "VALID", LAST_DDL_TIME: "before" },
+        { OBJECT_TYPE: "PACKAGE BODY", OBJECT_ID: "compile-object-id", STATUS: "VALID", LAST_DDL_TIME: "before" },
+      ],
+      source: [
+        { TYPE: "PACKAGE", LINE: "1", TEXT: "declaration" },
+        { TYPE: "PACKAGE BODY", LINE: "1", TEXT: bodySource },
+      ],
+    },
+  };
+  return entry;
 }
 
 beforeEach(() => {
@@ -70,6 +113,9 @@ beforeEach(() => {
   compileStatus = "INVALID";
   compileReleaseState = "released";
   replaceDefinitionAfterCompile = false;
+  laterCompilation = false;
+  oldCompilationAgent = false;
+  compileDefinition = "original";
   guard.run.mockClear();
   savedSource.read.mockReset();
   savedSource.editable.mockReset();
@@ -92,18 +138,7 @@ beforeEach(() => {
             ...unit,
             sql: 'ALTER PACKAGE "Mixed""Owner"." A Pkg " COMPILE DEBUG BODY REUSE SETTINGS',
             reusesSettings: true,
-            sources: [
-              {
-                owner: unit.schema,
-                name: unit.objectName,
-                objectType: unit.objectType,
-                objectId: "compile-object-id",
-                state: "candidate",
-                status: "VALID",
-                lastDdl: compileResult ? "later" : "before",
-                lines: [{ number: 1, text: compileResult && replaceDefinitionAfterCompile ? "changed" : "original" }],
-              },
-            ],
+            sources: compileSources(unit),
             signatures: inspection.targetPreview?.candidates.map((entry) => entry.signature),
             canCompile: true,
             state: "available",
@@ -129,7 +164,10 @@ beforeEach(() => {
         cleanupError: null,
         result: compilationReadbackFailure
           ? { readbackError: "initial readback lost" }
-          : { readback: { objectId: "compile-object-id", status: compileStatus, settings: { state: "ready" }, diagnosticsComplete: true, diagnostics: compileStatus === "VALID" ? [] : [{ line: "5", position: "3", text: "PLS-00201: missing name", attribute: "ERROR" }] } },
+          : {
+              readback: { objectId: "compile-object-id", status: compileStatus, settings: { state: "ready" }, diagnosticsComplete: true, diagnostics: compileStatus === "VALID" ? [] : [{ line: "5", position: "3", text: "PLS-00201: missing name", attribute: "ERROR" }] },
+              ...(oldCompilationAgent ? {} : { postCompileSources: body.preview.sources.map((source: { objectType: string; lastDdl: string }) => ({ ...source, lastDdl: source.objectType === body.preview.objectType ? "compiled-version" : source.lastDdl })) }),
+            },
       };
       if (loseCompilation) throw new Error("compile response lost");
       result = { ...compileResult, dispatched: false, ddlState: "not_started", finished: false, releaseState: "unconfirmed", result: null };
@@ -1212,6 +1250,34 @@ describe("public debugger preparation workspace", () => {
     expect(calls[started]?.body.target.params[0]).toMatchObject({ inputState: "value", value: "123.45" });
   });
 
+  it.each(["compile preview", "typed reinspection"] as const)("rejects a different frozen source from the %s before confirmation or compilation", async (changedRead) => {
+    preparationState = "requires_compile";
+    compileStatus = "VALID";
+    await openNamed();
+    inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [frozenCandidate("original")] } };
+    button("Load parameter types").click();
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Load parameter types"));
+    if (changedRead === "compile preview") compileDefinition = "replacement";
+    else inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [frozenCandidate("replacement")] } };
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain(i18n.global.t("objects.sourceIdentityChanged")));
+    expect(calls.filter((call) => call.path === "inspect" && call.body.target?.metadataPreparation === "type_only")).toHaveLength(2);
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start")).toHaveLength(0);
+    expect(guard.run).not.toHaveBeenCalled();
+  });
+
+  it("compiles and starts the same verified frozen package source", async () => {
+    preparationState = "requires_compile";
+    compileStatus = "VALID";
+    await openNamed();
+    inspection = { ...inspection, targetPreview: { ...inspection.targetPreview!, candidates: [frozenCandidate("original")] } };
+    button("Load parameter types").click();
+    await vi.waitFor(() => expect(document.body.textContent).not.toContain("Load parameter types"));
+    button("Start debugging").click();
+    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(["compile", "start"]);
+  });
+
   it.each(["unconfirmed release", "changed Oracle source", "changed OceanBase source"] as const)("does not start after %s", async (failure) => {
     const oceanbase = failure === "changed OceanBase source";
     preparationState = oceanbase ? "unknown" : "requires_compile";
@@ -1239,20 +1305,26 @@ describe("public debugger preparation workspace", () => {
     expect(usePlDebugStore().compilationUnresolved).toBe(false);
   });
 
-  it("reuses an OceanBase compilation after recovery only on a new explicit Start", async () => {
+  it.each(["same version", "later ordinary compilation", "old Agent without proof"] as const)("recovers an OceanBase compilation with %s", async (version) => {
     preparationState = "unknown";
     compileStatus = "VALID";
     loseCompilation = true;
+    oldCompilationAgent = version === "old Agent without proof";
     await launchPlDebug({ ...target, databaseType: "oceanbase-oracle" });
     await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
     button("Start debugging").click();
     await vi.waitFor(() => expect(document.body.textContent).toContain("compile response lost"));
     await usePlDebugStore().recoverCompilation();
     expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(["compile"]);
+    laterCompilation = version === "later ordinary compilation";
     await vi.waitFor(() => expect(button("Start debugging").disabled).toBe(false));
     button("Start debugging").click();
-    await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
-    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(["compile", "start"]);
+    if (version === "same version") {
+      await vi.waitFor(() => expect(usePlDebugStore().status?.debugId).toBe("original"));
+    } else {
+      await vi.waitFor(() => expect(document.body.textContent).toContain("Cannot confirm debug information"));
+    }
+    expect(calls.filter((call) => call.path === "compile" || call.path === "start").map((call) => call.path)).toEqual(version === "same version" ? ["compile", "start"] : ["compile"]);
   });
 
   it("does not continue to Start when the original source becomes dirty after compile submission", async () => {

@@ -188,7 +188,7 @@ function syncTableLabel(table: DiagramTable): string {
         <div v-for="(w, i) in warnings" :key="i">{{ w }}</div>
       </div>
 
-      <pre class="flex-1 min-h-[160px] max-h-[40vh] overflow-auto rounded border bg-muted/30 p-3 text-[11px] font-mono whitespace-pre-wrap">{{ building ? t("diagram.buildingSql") : sqlText || t("diagram.noSqlYet") }}</pre>
+      <pre class="flex-1 min-h-[160px] max-h-[40vh] overflow-auto rounded border bg-muted/30 p-3 text-px-11 font-mono whitespace-pre-wrap">{{ building ? t("diagram.buildingSql") : sqlText || t("diagram.noSqlYet") }}</pre>
 
       <p v-if="execError" class="text-xs text-destructive">{{ execError }}</p>
 

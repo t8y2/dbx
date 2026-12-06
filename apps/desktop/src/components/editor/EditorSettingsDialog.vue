@@ -141,8 +141,6 @@ import {
   TAB_WRAP_ROW_LIMITS,
   SIDEBAR_INDENT_MIN,
   SIDEBAR_INDENT_MAX,
-  SIDEBAR_FONT_SIZE_MIN,
-  SIDEBAR_FONT_SIZE_MAX,
   SIDEBAR_DENSITIES,
   isSidebarDensity,
   type SidebarDensity,
@@ -417,16 +415,6 @@ import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { usePromptTemplateStore } from "@/stores/promptTemplateStore";
 import { useTunnelProfileStore } from "@/stores/tunnelProfileStore";
 import { currentLocale, previewLocale, restoreLocalePreview, setLocale, type Locale } from "@/i18n";
-import {
-  AI_CONVERSATION_FONT_FAMILY_DEFAULT,
-  AI_CONVERSATION_FONT_SIZE_DEFAULT,
-  AI_CONVERSATION_FONT_SIZE_MAX,
-  AI_CONVERSATION_FONT_SIZE_MIN,
-  aiConversationFontFamilyForName,
-  normalizeAiConversationFontFamily,
-  normalizeAiConversationFontFamilyInput,
-  normalizeAiConversationFontSize,
-} from "@/lib/ai/aiTypography";
 import { SETTINGS_SEARCH_DEFINITIONS, TOOLBAR_VISIBILITY_ITEMS, createShortcutSettingsSearchDefinitions, resolveSettingsCategory, resolveSettingsSearchEntries, searchSettings, visibleToolbarVisibilityItems, type SettingsCategory, type SettingsSearchEntry } from "@/lib/settings/settingsSearch";
 import { findSettingsSearchHighlightTarget } from "@/lib/settings/settingsSearchHighlight";
 import { LOCALE_OPTIONS } from "@/lib/app/localeOptions";
@@ -465,8 +453,8 @@ import {
   writeS3LastUploadAt,
 } from "@/lib/s3/s3AutoUploadConfig";
 import { apiUrl, webPath } from "@/lib/common/webPath";
-import { DEFAULT_DATA_GRID_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, normalizeCustomFontFamilyInput, readableFontFamily, SYSTEM_UI_FONT_FAMILY } from "@/lib/app/appFonts";
-import { buildFontFamilyOptions, displayFontFamily, isPresetFontFamily, loadSystemFontNames } from "@/lib/app/fontFamilyOptions";
+import TypographySettingsPanel from "@/components/settings/TypographySettings.vue";
+import { typographyDefaults, type TypographySettings } from "@/lib/app/appFonts";
 import { buildAppSupportInfoRows, formatAppSupportInfoForClipboard, type AppSupportInfoLabels } from "@/lib/app/supportInfo";
 import { useUiFontFamilyPreview } from "@/composables/useUiFontFamilyPreview";
 import { useMeasuredWidth } from "@/composables/useMeasuredWidth";
@@ -545,14 +533,6 @@ function restoreUiFontFamilyPreview() {
 function clearUiFontOptionPreview() {
   uiFontOptionPreview.cancel();
   clearUiFontFamilyPreview();
-}
-
-function onUiFontFamilyOpenChange(open: boolean) {
-  if (open) {
-    void loadSystemFontOptions();
-  } else {
-    restoreUiFontFamilyPreview();
-  }
 }
 
 function previewLocaleOption(locale: Locale) {
@@ -792,8 +772,8 @@ const editFontFamily = ref(settingsStore.editorSettings.fontFamily);
 const editFontSize = ref(settingsStore.editorSettings.fontSize);
 const editSqlLineHeight = ref(settingsStore.editorSettings.sqlLineHeight);
 const editAiFontFamily = ref(settingsStore.editorSettings.aiFontFamily);
-const editAiFontSize = ref<number | string>(settingsStore.editorSettings.aiFontSize);
-const aiTypographySaving = ref(false);
+const editAiFontSize = ref(settingsStore.editorSettings.aiFontSize);
+const editTableFontSize = ref(settingsStore.editorSettings.tableFontSize);
 const editTableFontFamily = ref(settingsStore.editorSettings.tableFontFamily);
 const editUiFontFamily = ref(settingsStore.editorSettings.uiFontFamily);
 const editUiScale = ref(settingsStore.editorSettings.uiScale);
@@ -1178,15 +1158,7 @@ function toggleToolbarMenuPin(key: ToolbarMenuItemKey) {
 }
 // Desktop-only toolbar buttons (always-on-top) can never render in the Web build, so their switches stay out of the Web settings dialog.
 const toolbarVisibilityItems = computed(() => visibleToolbarVisibilityItems(TOOLBAR_VISIBILITY_ITEMS, isWeb));
-const systemFonts = ref<string[]>([]);
-const systemFontsLoading = ref(false);
-const systemFontsLoaded = ref(false);
 const uiScaleOptions = [0.75, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25, 1.5, 1.75];
-const fontSearchTriggerClass =
-  "h-8 w-full max-w-none justify-between gap-1.5 rounded-md border border-input bg-transparent py-2 pl-2.5 pr-2 text-sm font-normal shadow-none hover:bg-muted/40 focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-transparent dark:bg-input/30 dark:hover:bg-input/50";
-const appearanceFontSearchTriggerClass = fontSearchTriggerClass;
-const fontSearchTriggerIconClass = "size-4 text-muted-foreground";
-const appearanceFontSearchTriggerIconClass = "size-4 text-muted-foreground";
 const disconnectTabHandlingModeDescriptionKey = computed(() => {
   switch (editDisconnectTabHandlingMode.value) {
     case "close-tabs":
@@ -1392,6 +1364,9 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
   return {
     fontFamily: editFontFamily.value,
     fontSize: editFontSize.value,
+    aiFontFamily: editAiFontFamily.value,
+    aiFontSize: editAiFontSize.value,
+    tableFontSize: editTableFontSize.value,
     sqlLineHeight: editSqlLineHeight.value,
     tableFontFamily: editTableFontFamily.value,
     uiFontFamily: editUiFontFamily.value,
@@ -2195,54 +2170,6 @@ async function commitSqlShortcuts() {
   }
 }
 
-const uiFontPreviewValues = new Set([DEFAULT_UI_FONT_FAMILY, SYSTEM_UI_FONT_FAMILY]);
-
-const systemFontOptions = computed(() => {
-  return buildFontFamilyOptions(systemFonts.value, [editFontFamily.value]);
-});
-
-const tableFontOptions = computed(() => buildFontFamilyOptions(systemFonts.value, [editTableFontFamily.value], [DEFAULT_DATA_GRID_FONT_FAMILY]));
-
-const aiFontOptions = computed(() => {
-  const options = new Set([DEFAULT_UI_FONT_FAMILY, SYSTEM_UI_FONT_FAMILY, ...systemFonts.value.map(aiConversationFontFamilyForName)]);
-  if (editAiFontFamily.value) options.add(editAiFontFamily.value);
-  return [...options];
-});
-
-const uiFontOptions = computed(() => {
-  const options = new Set([SYSTEM_UI_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY, ...systemFontOptions.value]);
-  if (editUiFontFamily.value) options.add(editUiFontFamily.value);
-  return [...options];
-});
-
-function displayUiFontFamily(value: string): string {
-  if (value === SYSTEM_UI_FONT_FAMILY) return t("settings.uiFontSystemDefault");
-  if (value === DEFAULT_UI_FONT_FAMILY) return t("settings.uiFontAppDefault");
-  return displayFontFamily(value);
-}
-
-function displayAiFontFamily(value: string): string {
-  if (!value) return t("ai.conversationFontFollowInterface");
-  return displayUiFontFamily(value);
-}
-
-function fontOptionStyle(value: string, selectedValue = editFontFamily.value) {
-  return isPresetFontFamily(value) || uiFontPreviewValues.has(value) || value === selectedValue ? { fontFamily: value } : undefined;
-}
-
-async function loadSystemFontOptions() {
-  if (systemFontsLoaded.value || systemFontsLoading.value) return;
-  systemFontsLoading.value = true;
-  try {
-    systemFonts.value = await loadSystemFontNames();
-    systemFontsLoaded.value = true;
-  } catch {
-    systemFonts.value = [];
-  } finally {
-    systemFontsLoading.value = false;
-  }
-}
-
 // An import always leaves the loaded draft pending an explicit Apply, even
 // when every imported value happens to equal the saved settings — without this
 // the footer Apply / Apply & Close buttons stay disabled right after "载入设置"
@@ -2258,6 +2185,7 @@ function syncEditorSettingsDraftFromStore() {
   editSqlLineHeight.value = settingsStore.editorSettings.sqlLineHeight;
   editAiFontFamily.value = settingsStore.editorSettings.aiFontFamily;
   editAiFontSize.value = settingsStore.editorSettings.aiFontSize;
+  editTableFontSize.value = settingsStore.editorSettings.tableFontSize;
   editTableFontFamily.value = settingsStore.editorSettings.tableFontFamily;
   editUiFontFamily.value = settingsStore.editorSettings.uiFontFamily;
   editUiScale.value = settingsStore.editorSettings.uiScale;
@@ -2476,6 +2404,9 @@ function syncEditorSettingsDraftFromStore() {
 const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   fontFamily: editFontFamily,
   fontSize: editFontSize,
+  aiFontFamily: editAiFontFamily,
+  aiFontSize: editAiFontSize,
+  tableFontSize: editTableFontSize,
   sqlLineHeight: editSqlLineHeight,
   tableFontFamily: editTableFontFamily,
   uiFontFamily: editUiFontFamily,
@@ -3158,8 +3089,6 @@ function resetDefaultsForTab(tab: SettingsCategory) {
   // leak across tab switches (shortcuts/formatter tabs share the table).
   editingShortcutId.value = null;
   if (tab === "editor") {
-    editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
-    editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
     editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
     editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;
     editDefaultTransactionMode.value = DEFAULT_EDITOR_SETTINGS.defaultTransactionMode;
@@ -3221,8 +3150,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
   } else if (tab === "appearance") {
     editToolbarItems.value = { ...DEFAULT_EDITOR_SETTINGS.toolbarItems };
     editToolbarItemOrder.value = [...DEFAULT_EDITOR_SETTINGS.toolbarItemOrder];
-    editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
-    editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
+    changeTypography(typographyDefaults());
     editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
     editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
     editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
@@ -3289,7 +3217,6 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
     editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
     editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
-    editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
     editSidebarDensity.value = DEFAULT_EDITOR_SETTINGS.sidebarDensity;
     editSidebarHiddenTablePrefixes.value = DEFAULT_EDITOR_SETTINGS.sidebarHiddenTablePrefixes.join("\n");
     editSidebarCopyTableNameSeparator.value = DEFAULT_EDITOR_SETTINGS.sidebarCopyTableNameSeparator;
@@ -3389,11 +3316,8 @@ function resetAllDefaults() {
   // Same contract as resetDefaultsForTab: a full reset also exits any
   // in-progress shortcut capture (#9066).
   editingShortcutId.value = null;
-  editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
-  editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
+  changeTypography(typographyDefaults());
   editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
-  editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
-  editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
   editFontSmoothing.value = DEFAULT_EDITOR_SETTINGS.fontSmoothing;
   editTheme.value = DEFAULT_EDITOR_SETTINGS.theme;
@@ -3552,7 +3476,6 @@ function resetAllDefaults() {
   editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
   editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
   editSidebarIndent.value = DEFAULT_EDITOR_SETTINGS.sidebarIndent;
-  editSidebarFontSize.value = DEFAULT_EDITOR_SETTINGS.sidebarFontSize;
   editSidebarDensity.value = DEFAULT_EDITOR_SETTINGS.sidebarDensity;
   editSidebarConnectionIconStyle.value = DEFAULT_EDITOR_SETTINGS.sidebarConnectionIconStyle;
   editSidebarHiddenTablePrefixes.value = DEFAULT_EDITOR_SETTINGS.sidebarHiddenTablePrefixes.join("\n");
@@ -3752,57 +3675,29 @@ function onSqlSemanticDiagnosticsEnabledChange(value: boolean) {
   editSqlSemanticDiagnosticsMode.value = value ? "enabled" : "disabled";
 }
 
-function onFontFamilyChange(v: any) {
-  if (typeof v === "string") editFontFamily.value = v;
-}
+const typographyDraft = computed<TypographySettings>(() => ({
+  fontFamily: editFontFamily.value,
+  fontSize: editFontSize.value,
+  uiFontFamily: editUiFontFamily.value,
+  sidebarFontSize: editSidebarFontSize.value,
+  aiFontFamily: editAiFontFamily.value,
+  aiFontSize: editAiFontSize.value,
+  tableFontFamily: editTableFontFamily.value,
+  tableFontSize: editTableFontSize.value,
+}));
 
-function onTableFontFamilyChange(v: any) {
-  if (typeof v === "string") editTableFontFamily.value = v;
-}
-
-function onUiFontFamilyChange(v: any) {
-  if (typeof v === "string") {
-    editUiFontFamily.value = v;
-    uiFontOptionPreview.runNow(v);
+function changeTypography(patch: Partial<TypographySettings>) {
+  if (patch.fontFamily !== undefined) editFontFamily.value = patch.fontFamily;
+  if (patch.fontSize !== undefined) editFontSize.value = patch.fontSize;
+  if (patch.uiFontFamily !== undefined) {
+    editUiFontFamily.value = patch.uiFontFamily;
+    uiFontOptionPreview.runNow(patch.uiFontFamily);
   }
-}
-
-async function persistAiTypography(partial: Partial<Pick<EditorSettings, "aiFontFamily" | "aiFontSize">>) {
-  aiTypographySaving.value = true;
-  try {
-    await settingsStore.updateEditorSettingsAndPersist(partial);
-  } catch (error) {
-    applySettingsErrorToast(error);
-  } finally {
-    editAiFontFamily.value = settingsStore.editorSettings.aiFontFamily;
-    editAiFontSize.value = settingsStore.editorSettings.aiFontSize;
-    aiTypographySaving.value = false;
-  }
-}
-
-function onAiFontFamilyChange(value: unknown) {
-  const fontFamily = normalizeAiConversationFontFamily(value);
-  editAiFontFamily.value = fontFamily;
-  if (fontFamily !== settingsStore.editorSettings.aiFontFamily) void persistAiTypography({ aiFontFamily: fontFamily });
-}
-
-function commitAiFontSize() {
-  const fontSize = normalizeAiConversationFontSize(editAiFontSize.value);
-  editAiFontSize.value = fontSize;
-  if (fontSize !== settingsStore.editorSettings.aiFontSize) void persistAiTypography({ aiFontSize: fontSize });
-}
-
-function blurAiFontSizeInput(event: KeyboardEvent) {
-  (event.target as HTMLInputElement | null)?.blur();
-}
-
-function resetAiTypography() {
-  editAiFontFamily.value = AI_CONVERSATION_FONT_FAMILY_DEFAULT;
-  editAiFontSize.value = AI_CONVERSATION_FONT_SIZE_DEFAULT;
-  void persistAiTypography({
-    aiFontFamily: AI_CONVERSATION_FONT_FAMILY_DEFAULT,
-    aiFontSize: AI_CONVERSATION_FONT_SIZE_DEFAULT,
-  });
+  if (patch.sidebarFontSize !== undefined) editSidebarFontSize.value = patch.sidebarFontSize;
+  if (patch.aiFontFamily !== undefined) editAiFontFamily.value = patch.aiFontFamily;
+  if (patch.aiFontSize !== undefined) editAiFontSize.value = patch.aiFontSize;
+  if (patch.tableFontFamily !== undefined) editTableFontFamily.value = patch.tableFontFamily;
+  if (patch.tableFontSize !== undefined) editTableFontSize.value = patch.tableFontSize;
 }
 
 const themeSelectValue = computed(() => {
@@ -8873,45 +8768,6 @@ onUnmounted(() => {
           <div v-else ref="settingsContentScrollRef" class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-1 pr-6 -mr-4">
             <section v-if="activeSettingsTab === 'editor'" data-settings-search-id="editor" :class="['flex flex-col gap-5 py-2', settingsSearchTargetClass('editor')]">
               <div class="grid gap-4 md:grid-cols-[1fr_auto]">
-                <!-- Font Family -->
-                <div class="space-y-2 min-w-0">
-                  <Label>{{ t("settings.fontFamily") }}</Label>
-                  <SearchableSelect
-                    :model-value="editFontFamily"
-                    :options="systemFontOptions"
-                    :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
-                    :empty-text="t('settings.noFontsFound')"
-                    :loading-text="t('settings.loadingFonts')"
-                    allow-custom
-                    :display-name="displayFontFamily"
-                    :normalize-custom="normalizeCustomFontFamilyInput"
-                    :trigger-class="fontSearchTriggerClass"
-                    :trigger-icon-class="fontSearchTriggerIconClass"
-                    content-class="w-[var(--reka-popover-trigger-width)] min-w-[260px]"
-                    @update:model-value="onFontFamilyChange"
-                    @update:open="(open: boolean) => open && loadSystemFontOptions()"
-                  >
-                    <template #trigger-label="{ label, loading }">
-                      <span class="truncate" :style="{ fontFamily: editFontFamily }">
-                        {{ loading ? t("settings.loadingFonts") : label }}
-                      </span>
-                    </template>
-                    <template #option-label="{ option, label }">
-                      <span class="truncate" :style="fontOptionStyle(option)">{{ label }}</span>
-                    </template>
-                    <template #custom-option-label="{ value }">
-                      <span class="truncate" :style="{ fontFamily: value }">
-                        {{
-                          t("settings.useCustomFont", {
-                            font: readableFontFamily(value),
-                          })
-                        }}
-                      </span>
-                    </template>
-                  </SearchableSelect>
-                </div>
-
                 <!-- Theme + Custom Theme Button -->
                 <div data-settings-search-id="editor-theme" class="flex gap-2 items-end">
                   <div class="space-y-2">
@@ -8934,20 +8790,6 @@ onUnmounted(() => {
                     <Settings class="mr-2 h-4 w-4" />
                     {{ t("settings.customThemeConfigure") }}
                   </Button>
-                </div>
-              </div>
-
-              <!-- Font Size -->
-              <div class="space-y-2">
-                <div class="flex items-center justify-between">
-                  <Label>{{ t("settings.fontSize") }}</Label>
-                  <span class="text-xs text-muted-foreground tabular-nums">{{ editFontSize }}px</span>
-                </div>
-                <input type="range" min="10" max="24" step="1" :value="editFontSize" @input="editFontSize = Number(($event.target as HTMLInputElement).value)" class="w-full accent-primary" />
-                <div class="flex items-center gap-2 text-xs text-muted-foreground">
-                  <span>10px</span>
-                  <span class="flex-1 border-b border-dashed border-muted-foreground/30" />
-                  <span>24px</span>
                 </div>
               </div>
 
@@ -9890,97 +9732,7 @@ onUnmounted(() => {
                 <Switch id="font-smoothing" v-model="editFontSmoothing" />
               </div>
 
-              <div class="grid gap-3 md:grid-cols-2">
-                <div class="settings-appearance-field min-w-0">
-                  <div class="flex min-w-0 items-center gap-1">
-                    <Label class="min-w-0 whitespace-normal leading-tight">{{ t("settings.uiFontFamily") }}</Label>
-                    <HelpTooltip :label="t('settings.uiFontFamily')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
-                      <p>{{ t("settings.uiFontFamilyDescription") }}</p>
-                    </HelpTooltip>
-                  </div>
-                  <SearchableSelect
-                    :model-value="editUiFontFamily"
-                    :options="uiFontOptions"
-                    :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
-                    :empty-text="t('settings.noFontsFound')"
-                    :loading-text="t('settings.loadingFonts')"
-                    allow-custom
-                    :display-name="displayUiFontFamily"
-                    :normalize-custom="normalizeCustomFontFamilyInput"
-                    :trigger-class="appearanceFontSearchTriggerClass"
-                    :trigger-icon-class="appearanceFontSearchTriggerIconClass"
-                    content-class="w-[var(--reka-popover-trigger-width)] min-w-[260px]"
-                    :content-style="{ fontFamily: editUiFontFamily || DEFAULT_UI_FONT_FAMILY }"
-                    @update:model-value="onUiFontFamilyChange"
-                    @update:open="onUiFontFamilyOpenChange"
-                    @option-hover="scheduleUiFontOptionPreview"
-                    @option-highlight="previewUiFontOption"
-                    @option-leave="restoreUiFontFamilyPreview"
-                  >
-                    <template #trigger-label="{ label, loading }">
-                      <span class="truncate" :style="{ fontFamily: editUiFontFamily }">
-                        {{ loading ? t("settings.loadingFonts") : label }}
-                      </span>
-                    </template>
-                    <template #option-label="{ option, label }">
-                      <span class="truncate" :style="fontOptionStyle(option, editUiFontFamily)">{{ label }}</span>
-                    </template>
-                    <template #custom-option-label="{ value }">
-                      <span class="truncate" :style="{ fontFamily: value }">
-                        {{
-                          t("settings.useCustomFont", {
-                            font: readableFontFamily(value),
-                          })
-                        }}
-                      </span>
-                    </template>
-                  </SearchableSelect>
-                </div>
-
-                <div class="settings-appearance-field min-w-0">
-                  <div class="flex min-w-0 items-center gap-1">
-                    <Label class="min-w-0 whitespace-normal leading-tight">{{ t("settings.dataGridFontFamily") }}</Label>
-                    <HelpTooltip :label="t('settings.dataGridFontFamily')" trigger-class="[&_svg]:h-3 [&_svg]:w-3" content-class="max-w-64">
-                      <p>{{ t("settings.dataGridFontFamilyDescription") }}</p>
-                    </HelpTooltip>
-                  </div>
-                  <SearchableSelect
-                    :model-value="editTableFontFamily"
-                    :options="tableFontOptions"
-                    :placeholder="t('settings.selectFont')"
-                    :search-placeholder="t('settings.searchFont')"
-                    :empty-text="t('settings.noFontsFound')"
-                    :loading-text="t('settings.loadingFonts')"
-                    allow-custom
-                    :display-name="displayFontFamily"
-                    :normalize-custom="normalizeCustomFontFamilyInput"
-                    :trigger-class="appearanceFontSearchTriggerClass"
-                    :trigger-icon-class="appearanceFontSearchTriggerIconClass"
-                    content-class="w-[var(--reka-popover-trigger-width)] min-w-[260px]"
-                    @update:model-value="onTableFontFamilyChange"
-                    @update:open="(open: boolean) => open && loadSystemFontOptions()"
-                  >
-                    <template #trigger-label="{ label, loading }">
-                      <span class="truncate" :style="{ fontFamily: editTableFontFamily }">
-                        {{ loading ? t("settings.loadingFonts") : label }}
-                      </span>
-                    </template>
-                    <template #option-label="{ option, label }">
-                      <span class="truncate" :style="fontOptionStyle(option, editTableFontFamily)">{{ label }}</span>
-                    </template>
-                    <template #custom-option-label="{ value }">
-                      <span class="truncate" :style="{ fontFamily: value }">
-                        {{
-                          t("settings.useCustomFont", {
-                            font: readableFontFamily(value),
-                          })
-                        }}
-                      </span>
-                    </template>
-                  </SearchableSelect>
-                </div>
-              </div>
+              <TypographySettingsPanel :draft="typographyDraft" :highlight-class="settingsSearchTargetClass" @change="changeTypography" @preview="scheduleUiFontOptionPreview" @highlight="previewUiFontOption" @restore-preview="restoreUiFontFamilyPreview" />
 
               <div class="settings-appearance-theme-grid">
                 <div class="settings-appearance-group min-w-0">
@@ -10964,29 +10716,6 @@ onUnmounted(() => {
                     (value: string | number) => {
                       const n = typeof value === 'string' ? parseInt(value) : value;
                       if (!isNaN(n)) editSidebarIndent = n;
-                    }
-                  "
-                />
-              </div>
-              <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-                <div class="space-y-1">
-                  <Label for="sidebar-font-size">{{ t("settings.sidebarFontSize") }}</Label>
-                  <p class="text-xs text-muted-foreground">
-                    {{ t("settings.sidebarFontSizeDescription") }}
-                  </p>
-                </div>
-                <Input
-                  id="sidebar-font-size"
-                  type="number"
-                  class="w-24 text-right"
-                  :min="SIDEBAR_FONT_SIZE_MIN"
-                  :max="SIDEBAR_FONT_SIZE_MAX"
-                  :step="1"
-                  :model-value="editSidebarFontSize"
-                  @update:model-value="
-                    (value: string | number) => {
-                      const n = typeof value === 'string' ? parseInt(value) : value;
-                      if (!isNaN(n)) editSidebarFontSize = n;
                     }
                   "
                 />
@@ -13217,80 +12946,6 @@ LIMIT 100;</pre>
                       <Button type="button" size="sm" variant="ghost" class="text-destructive" @click="aiDeleteConfig(config.id)">
                         {{ t("common.delete") }}
                       </Button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div v-if="aiConfigListMode === 'list'" data-settings-search-id="ai-typography" class="space-y-3">
-                <Separator />
-                <div class="settings-item space-y-3 rounded-md border bg-muted/20 px-3 py-2">
-                  <div class="flex items-start justify-between gap-3">
-                    <div class="space-y-1">
-                      <h3 class="text-sm font-medium">{{ t("ai.conversationTypography") }}</h3>
-                      <p class="text-xs text-muted-foreground">{{ t("ai.conversationTypographyDescription") }}</p>
-                    </div>
-                    <Button type="button" size="sm" variant="ghost" class="h-7 shrink-0 gap-1 px-2 text-xs" :disabled="aiTypographySaving || (editAiFontFamily === AI_CONVERSATION_FONT_FAMILY_DEFAULT && Number(editAiFontSize) === AI_CONVERSATION_FONT_SIZE_DEFAULT)" @click="resetAiTypography">
-                      <RotateCcw class="h-3.5 w-3.5" />
-                      {{ t("settings.reset") }}
-                    </Button>
-                  </div>
-                  <div class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_9rem]">
-                    <div class="min-w-0 space-y-1.5">
-                      <Label>{{ t("ai.conversationFontFamily") }}</Label>
-                      <SearchableSelect
-                        :model-value="editAiFontFamily"
-                        :options="aiFontOptions"
-                        :placeholder="t('ai.conversationFontFollowInterface')"
-                        :search-placeholder="t('settings.searchFont')"
-                        :empty-text="t('settings.noFontsFound')"
-                        :loading-text="t('settings.loadingFonts')"
-                        :disabled="aiTypographySaving"
-                        allow-custom
-                        clearable
-                        :display-name="displayAiFontFamily"
-                        :normalize-custom="normalizeAiConversationFontFamilyInput"
-                        :trigger-class="appearanceFontSearchTriggerClass"
-                        :trigger-icon-class="appearanceFontSearchTriggerIconClass"
-                        content-class="w-[var(--reka-popover-trigger-width)] min-w-[260px]"
-                        @update:model-value="onAiFontFamilyChange"
-                        @update:open="(open: boolean) => open && loadSystemFontOptions()"
-                      >
-                        <template #trigger-label="{ label, loading }">
-                          <span class="truncate" :style="editAiFontFamily ? { fontFamily: editAiFontFamily } : undefined">
-                            {{ loading ? t("settings.loadingFonts") : label }}
-                          </span>
-                        </template>
-                        <template #option-label="{ option, label }">
-                          <span class="truncate" :style="fontOptionStyle(option, editAiFontFamily)">{{ label }}</span>
-                        </template>
-                        <template #custom-option-label="{ value }">
-                          <span class="truncate" :style="{ fontFamily: value }">
-                            {{ t("settings.useCustomFont", { font: readableFontFamily(value) }) }}
-                          </span>
-                        </template>
-                      </SearchableSelect>
-                    </div>
-                    <div class="space-y-1.5">
-                      <Label for="ai-conversation-font-size">{{ t("ai.conversationFontSize") }}</Label>
-                      <div class="flex items-center gap-2">
-                        <Input
-                          id="ai-conversation-font-size"
-                          v-model.number="editAiFontSize"
-                          type="number"
-                          :min="AI_CONVERSATION_FONT_SIZE_MIN"
-                          :max="AI_CONVERSATION_FONT_SIZE_MAX"
-                          step="1"
-                          class="h-8 text-xs"
-                          :disabled="aiTypographySaving"
-                          @change="commitAiFontSize"
-                          @keydown.enter="blurAiFontSizeInput"
-                        />
-                        <span class="text-xs text-muted-foreground">px</span>
-                      </div>
-                      <p class="text-[11px] text-muted-foreground">
-                        {{ t("ai.conversationFontSizeRange", { min: AI_CONVERSATION_FONT_SIZE_MIN, max: AI_CONVERSATION_FONT_SIZE_MAX }) }}
-                      </p>
                     </div>
                   </div>
                 </div>

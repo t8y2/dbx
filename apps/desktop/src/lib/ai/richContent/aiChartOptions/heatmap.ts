@@ -22,7 +22,7 @@
  */
 
 import type { EChartsOption } from "echarts";
-import { axisLabelColor, chartTitleOption } from "@/lib/ai/richContent/aiChartOptions/theme";
+import { axisLabelStyle, chartTextStyle, chartTitleOption } from "@/lib/ai/richContent/aiChartOptions/theme";
 import type { AiChartTheme, HeatmapAiChartSpec } from "@/lib/ai/richContent/aiChartShared";
 
 /** Low → high ramp; dark mode starts from the card background so low cells recede. */
@@ -52,7 +52,8 @@ export function buildHeatmapOption(spec: HeatmapAiChartSpec, theme: AiChartTheme
 
   return {
     aria: { enabled: true },
-    tooltip: { trigger: "item" },
+    textStyle: chartTextStyle(theme),
+    tooltip: { trigger: "item", textStyle: chartTextStyle(theme, 14) },
     title: chartTitleOption(spec.title, theme),
     // The band below the plot holds the x-axis labels AND the visualMap bar with
     // its min/max labels (measured: axis row at height-70, visualMap labels at
@@ -62,21 +63,21 @@ export function buildHeatmapOption(spec: HeatmapAiChartSpec, theme: AiChartTheme
     xAxis: {
       type: "category",
       name: spec.xAxis.label ?? undefined,
-      nameTextStyle: { color: axisLabelColor(theme) },
+      nameTextStyle: axisLabelStyle(theme),
       data: spec.xAxis.values,
       // Required by the cartesian heatmap layout.
       boundaryGap: true,
       splitArea: { show: false },
-      axisLabel: { color: axisLabelColor(theme) },
+      axisLabel: axisLabelStyle(theme),
     },
     yAxis: {
       type: "category",
       name: spec.yAxis.label ?? undefined,
-      nameTextStyle: { color: axisLabelColor(theme) },
+      nameTextStyle: axisLabelStyle(theme),
       data: spec.yAxis.values,
       boundaryGap: true,
       splitArea: { show: false },
-      axisLabel: { color: axisLabelColor(theme) },
+      axisLabel: axisLabelStyle(theme),
     },
     visualMap: {
       min: lower,
@@ -88,7 +89,7 @@ export function buildHeatmapOption(spec: HeatmapAiChartSpec, theme: AiChartTheme
       // rather than on top of them (see the grid comment above).
       bottom: 0,
       itemHeight: 90,
-      textStyle: { color: axisLabelColor(theme) },
+      textStyle: axisLabelStyle(theme),
       inRange: { color: colorRamp(theme) },
     },
     series: [

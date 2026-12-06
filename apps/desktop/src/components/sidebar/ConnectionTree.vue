@@ -168,7 +168,7 @@ const pinnedSidebarItems = computed(() =>
 const isDisconnectingAllActiveConnections = ref(false);
 const searchInputRef = ref<HTMLInputElement>();
 const rootRef = ref<HTMLElement>();
-const sidebarTreeRowHeight = computed(() => getSidebarTreeRowHeight(settingsStore.editorSettings.sidebarDensity));
+const sidebarTreeRowHeight = computed(() => Math.max(getSidebarTreeRowHeight(settingsStore.editorSettings.sidebarDensity), Math.ceil(settingsStore.editorSettings.sidebarFontSize * 1.5) + 3));
 const sidebarRootStyle = computed<Record<string, string>>(() => ({
   fontSize: `${settingsStore.editorSettings.sidebarFontSize}px`,
   "--sidebar-tree-row-height": `${sidebarTreeRowHeight.value}px`,
@@ -1065,7 +1065,7 @@ function measureSidebarCommentLabelWidths() {
   const context = document.createElement("canvas").getContext("2d");
   if (!context) return;
   const style = window.getComputedStyle(rootRef.value);
-  context.font = `${style.fontWeight} 10px ${style.fontFamily}`;
+  context.font = `${style.fontWeight} ${(settingsStore.editorSettings.sidebarFontSize * 10) / 14}px ${style.fontFamily}`;
   const badgePaddingAndGapWidth = 16;
   const nullableBadgeWidth = context.measureText(t("structureEditor.nullable")).width + badgePaddingAndGapWidth;
   const notNullBadgeWidth = context.measureText(t("structureEditor.notNull")).width + badgePaddingAndGapWidth;

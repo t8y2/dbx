@@ -164,12 +164,12 @@ export function createHoverSearch(options: HoverSearchOptions): HoverSearchContr
   input.setAttribute("aria-label", placeholder);
   input.spellcheck = false;
   input.autocomplete = "off";
-  input.className = "min-w-0 flex-1 rounded border border-border/60 bg-background px-2 py-1 text-[11px] leading-none text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
+  input.className = "min-w-0 flex-1 rounded border border-border/60 bg-background px-2 py-1 text-px-11 leading-none text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring";
   element.appendChild(input);
 
   const matchCount = document.createElement("span");
   matchCount.dataset.sqlHoverSearchCount = "true";
-  matchCount.className = "shrink-0 text-[11px] tabular-nums text-muted-foreground";
+  matchCount.className = "shrink-0 text-px-11 tabular-nums text-muted-foreground";
   matchCount.setAttribute("role", "status");
   matchCount.setAttribute("aria-live", "polite");
   matchCount.setAttribute("aria-atomic", "true");
@@ -178,7 +178,7 @@ export function createHoverSearch(options: HoverSearchOptions): HoverSearchContr
 
   const status = document.createElement("div");
   status.dataset.sqlHoverSearchEmpty = "true";
-  status.className = "mt-1.5 text-[11px] text-muted-foreground";
+  status.className = "mt-1.5 text-px-11 text-muted-foreground";
   status.textContent = noResultLabel;
   status.hidden = true;
 

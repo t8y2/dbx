@@ -404,7 +404,7 @@
   align-items: center;
   justify-content: center;
   color: currentColor;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   font-weight: 700;
   line-height: 12px;
   opacity: 0.9;

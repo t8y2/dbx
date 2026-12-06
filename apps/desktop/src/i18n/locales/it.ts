@@ -9203,6 +9203,15 @@ export default withEnglishFallback({
     exportDiffSuccess: "Differenze esportate: {path}",
   },
   settings: {
+    typographyFontFamily: "Famiglia di caratteri",
+    typographyResetAll: "Ripristina tutti i caratteri predefiniti",
+    typographyCategories: { operation: "Testo dell’interfaccia", reading: "Testo di lettura", code: "Codice", data: "Dati" },
+    typographySamples: {
+      operation: "Nuova query · Albero degli oggetti · Impostazioni",
+      reading: "Seleziona un oggetto per visualizzarne la struttura e i dati.",
+      code: "SELECT * FROM users;",
+      data: "Ordine 1042 · 12.345,67 · Shanghai",
+    },
     snippetsImport: "Importa",
     snippetsImportSuccess: "Importati {count} snippet. Fai clic su Applica per salvarli.",
     snippetsImportSuccessRenamed: "Importati {count} snippet. Rinominati {renamed} prefissi duplicati. Fai clic su Applica per salvare.",

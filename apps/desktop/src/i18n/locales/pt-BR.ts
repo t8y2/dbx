@@ -9575,6 +9575,15 @@ export default withEnglishFallback({
     exportDiffSuccess: "Diferenças exportadas: {path}",
   },
   settings: {
+    typographyFontFamily: "Família tipográfica",
+    typographyResetAll: "Restaurar todas as fontes padrão",
+    typographyCategories: { operation: "Texto da interface", reading: "Texto de leitura", code: "Código", data: "Dados" },
+    typographySamples: {
+      operation: "Nova consulta · Árvore de objetos · Configurações",
+      reading: "Selecione um objeto para ver sua estrutura e seus dados.",
+      code: "SELECT * FROM users;",
+      data: "Pedido 1042 · 12.345,67 · Xangai",
+    },
     snippetsImport: "Importar",
     snippetsImportSuccess: "Foram importados {count} snippets. Clique em Aplicar para salvar.",
     snippetsImportSuccessRenamed: "Foram importados {count} snippets e renomeados {renamed} prefixos duplicados. Clique em Aplicar para salvar.",

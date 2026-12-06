@@ -12,7 +12,7 @@
 
 .mq-panel-toolbar h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: calc(16px * var(--dbx-text-scale, 1));
   font-weight: 600;
 }
 
@@ -39,7 +39,7 @@
   border-radius: var(--dbx-radius-fixed-6);
   background: var(--color-background);
   color: var(--color-text);
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
 }
 
 .mq-search-input:focus {
@@ -51,7 +51,7 @@
 .mq-result-count {
   flex: 0 0 auto;
   color: var(--color-text-tertiary);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 /* ---- Buttons (canonical + legacy aliases) ---- */
@@ -74,7 +74,7 @@
   background: var(--color-background);
   color: var(--color-text);
   cursor: pointer;
-  font-size: 13px;
+  font-size: calc(13px * var(--dbx-text-scale, 1));
   font-weight: 500;
   line-height: 1.2;
   white-space: nowrap;
@@ -121,7 +121,7 @@
 .mq-btn-sm,
 .btn-sm {
   padding: 4px 10px;
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
 }
 
 .mq-btn-primary:disabled,
@@ -151,7 +151,7 @@ button.btn-icon {
   background: var(--color-background);
   color: var(--color-text-secondary);
   cursor: pointer;
-  font-size: 16px;
+  font-size: calc(16px * var(--dbx-text-scale, 1));
   flex-shrink: 0;
   transition:
     background 0.15s ease,
@@ -175,7 +175,7 @@ button.btn-icon:disabled {
   border: none;
   background: none;
   padding: 0;
-  font-size: 22px;
+  font-size: calc(22px * var(--dbx-text-scale, 1));
   line-height: 1;
   cursor: pointer;
   color: var(--color-text-secondary);
@@ -198,7 +198,7 @@ button.btn-icon:disabled {
   border-bottom: 2px solid transparent;
   background: none;
   color: var(--color-text-secondary);
-  font-size: 14px;
+  font-size: calc(14px * var(--dbx-text-scale, 1));
   font-weight: 500;
   cursor: pointer;
 }
@@ -238,7 +238,7 @@ button.btn-icon:disabled {
   border-radius: 999px;
   background: var(--color-background);
   color: var(--color-text-secondary);
-  font-size: 12px;
+  font-size: calc(12px * var(--dbx-text-scale, 1));
   cursor: pointer;
 }
 

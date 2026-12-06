@@ -11175,6 +11175,15 @@ export default withEnglishFallback({
     exportDiffSuccess: "ส่งออกความแตกต่างแล้ว: {path}",
   },
   settings: {
+    typographyFontFamily: "ตระกูลแบบอักษร",
+    typographyResetAll: "คืนค่าแบบอักษรเริ่มต้นทั้งหมด",
+    typographyCategories: { operation: "ข้อความส่วนติดต่อ", reading: "ข้อความสำหรับอ่าน", code: "โค้ด", data: "ข้อมูล" },
+    typographySamples: {
+      operation: "คิวรีใหม่ · ต้นไม้ออบเจ็กต์ · การตั้งค่า",
+      reading: "เลือกออบเจ็กต์เพื่อดูโครงสร้างและข้อมูล",
+      code: "SELECT * FROM users;",
+      data: "คำสั่งซื้อ 1042 · 12,345.67 · เซี่ยงไฮ้",
+    },
     snippetsImport: "นำเข้า",
     snippetsImportSuccess: "นำเข้าโค้ดสั้น {count} รายการแล้ว กดนำไปใช้เพื่อบันทึก",
     snippetsImportSuccessRenamed: "นำเข้าโค้ดสั้น {count} รายการและเปลี่ยนคำนำหน้าที่ซ้ำกัน {renamed} รายการแล้ว กดนำไปใช้เพื่อบันทึก",

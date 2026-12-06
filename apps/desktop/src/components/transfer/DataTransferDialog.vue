@@ -2064,8 +2064,8 @@ watch(
               <ObjectSelectionTree v-model="treeSelection" :groups="treeGroups" :disabled-groups="treeDisabledGroups" :disabled-hints="treeDisabledHints" :qualifiers="objectQualifiers" v-model:search="objectSearch" :loading="loadingObjects" class="min-h-0 flex-1">
                 <template #item-actions="{ kind, item, selected, disabled }">
                   <div v-if="kind === 'TABLE' && selected" class="flex shrink-0 items-center gap-1 pr-1">
-                    <span v-if="targetTableNames[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-[11px] text-primary" :title="targetTableNames[item]">→ {{ targetTableNames[item] }}</span>
-                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-[11px]" :disabled="disabled" @click="openTableRename(item)">
+                    <span v-if="targetTableNames[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-px-11 text-primary" :title="targetTableNames[item]">→ {{ targetTableNames[item] }}</span>
+                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-px-11" :disabled="disabled" @click="openTableRename(item)">
                       {{ targetTableNames[item] ? t("transfer.tableRenameEdit") : t("transfer.tableRenameSet") }}
                     </Button>
                     <Button v-if="targetTableNames[item]" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :disabled="disabled" :title="t('transfer.tableRenameClear')" :aria-label="t('transfer.tableRenameClear')" @click="clearTableRename(item)">
@@ -2073,10 +2073,10 @@ watch(
                     </Button>
                   </div>
                   <div v-if="kind === 'TABLE' && selected && tableFilterSupported && transferContent !== 'structureOnly'" class="flex shrink-0 items-center gap-1 pr-1">
-                    <span v-if="tableFilters[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-[11px] text-primary" :title="tableFilters[item]">
+                    <span v-if="tableFilters[item]" class="max-w-40 truncate rounded bg-primary/10 px-1 text-px-11 text-primary" :title="tableFilters[item]">
                       {{ tableFilters[item] }}
                     </span>
-                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-[11px]" :disabled="disabled" @click="openTableFilter(item)">
+                    <Button variant="ghost" size="sm" class="h-6 shrink-0 px-1.5 text-px-11" :disabled="disabled" @click="openTableFilter(item)">
                       {{ tableFilters[item] ? t("transfer.tableFilterEdit") : t("transfer.tableFilterSet") }}
                     </Button>
                     <Button v-if="tableFilters[item]" variant="ghost" size="icon" class="h-6 w-6 shrink-0" :disabled="disabled" :title="t('transfer.tableFilterClear')" :aria-label="t('transfer.tableFilterClear')" @click="clearTableFilter(item)">

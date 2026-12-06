@@ -29,7 +29,7 @@ const usedBy = computed(() => columnsUsingEnum(props.snapshot, props.enumType.na
     <header class="flex flex-col gap-2">
       <div class="flex flex-wrap items-center gap-2">
         <h2 class="font-mono text-lg font-semibold text-foreground">{{ qualifiedName }}</h2>
-        <span v-if="enumType.synthesized" class="rounded bg-muted/50 px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">synthesized</span>
+        <span v-if="enumType.synthesized" class="rounded bg-muted/50 px-1.5 py-0.5 text-px-10 uppercase text-muted-foreground">synthesized</span>
       </div>
 
       <NoteEditor :model-value="enumType.note ?? ''" readonly :translate="translate" />
@@ -38,7 +38,7 @@ const usedBy = computed(() => columnsUsingEnum(props.snapshot, props.enumType.na
     <section>
       <h3 class="mb-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{{ translate("docs.enumValues") }}</h3>
       <ul class="flex flex-wrap gap-1">
-        <li v-for="value in enumType.values" :key="value" class="rounded bg-muted/50 px-1.5 py-0.5 font-mono text-[11px] text-foreground">{{ value }}</li>
+        <li v-for="value in enumType.values" :key="value" class="rounded bg-muted/50 px-1.5 py-0.5 font-mono text-px-11 text-foreground">{{ value }}</li>
       </ul>
     </section>
 

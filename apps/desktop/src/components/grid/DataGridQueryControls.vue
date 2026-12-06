@@ -243,14 +243,14 @@ onUnmounted(onResizeEnd);
           <PopoverTrigger as-child>
             <button
               type="button"
-              class="relative flex h-5 w-5 -translate-x-1 shrink-0 items-center justify-center rounded border text-[11px] font-medium transition-colors"
+              class="relative flex h-5 w-5 -translate-x-1 shrink-0 items-center justify-center rounded border text-px-11 font-medium transition-colors"
               :class="filterButtonActive ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15' : 'border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground'"
               :disabled="!canUseWhereSearch"
               :aria-label="t('grid.filter')"
               @click="handleFilterButtonClick"
             >
               <Filter class="h-3 w-3" />
-              <span v-if="filterButtonCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] leading-none text-primary-foreground">{{ filterButtonCount }}</span>
+              <span v-if="filterButtonCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-px-9 leading-none text-primary-foreground">{{ filterButtonCount }}</span>
             </button>
           </PopoverTrigger>
           <PopoverContent data-filter-rules-scroll align="start" :collision-padding="8" class="max-h-[var(--reka-popover-content-available-height)] w-fit max-w-[calc(100vw-16px)] gap-2 overflow-y-auto overscroll-contain p-2.5">
@@ -301,7 +301,7 @@ onUnmounted(onResizeEnd);
       <button
         v-else
         type="button"
-        class="relative flex h-5 w-5 -translate-x-1 shrink-0 items-center justify-center rounded border text-[11px] font-medium transition-colors"
+        class="relative flex h-5 w-5 -translate-x-1 shrink-0 items-center justify-center rounded border text-px-11 font-medium transition-colors"
         :class="filterButtonActive ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15' : 'border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground'"
         :disabled="!canUseWhereSearch"
         :aria-label="t('grid.filter')"
@@ -309,7 +309,7 @@ onUnmounted(onResizeEnd);
         @click="handleFilterButtonClick"
       >
         <Filter class="h-3 w-3" />
-        <span v-if="filterButtonCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] leading-none text-primary-foreground">{{ filterButtonCount }}</span>
+        <span v-if="filterButtonCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-px-9 leading-none text-primary-foreground">{{ filterButtonCount }}</span>
       </button>
       <DataGridConditionEditor
         ref="whereEditorRef"
@@ -345,13 +345,13 @@ onUnmounted(onResizeEnd);
           <PopoverTrigger as-child>
             <button
               type="button"
-              class="relative flex h-5 w-5 -translate-x-1 shrink-0 items-center justify-center rounded border text-[11px] font-medium transition-colors"
+              class="relative flex h-5 w-5 -translate-x-1 shrink-0 items-center justify-center rounded border text-px-11 font-medium transition-colors"
               :class="sortButtonActive ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15' : 'border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground'"
               :disabled="!canUseWhereSearch"
               :aria-label="t('grid.sortBuilderTitle')"
             >
               <ArrowUpDown class="h-3 w-3" />
-              <span v-if="sortButtonCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] leading-none text-primary-foreground">{{ sortButtonCount }}</span>
+              <span v-if="sortButtonCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-px-9 leading-none text-primary-foreground">{{ sortButtonCount }}</span>
             </button>
           </PopoverTrigger>
           <PopoverContent data-sort-rules-scroll align="start" :collision-padding="8" class="max-h-[var(--reka-popover-content-available-height)] w-fit max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain p-2.5">
@@ -376,7 +376,7 @@ onUnmounted(onResizeEnd);
       <button
         v-else
         type="button"
-        class="relative flex h-5 w-5 -translate-x-1 shrink-0 items-center justify-center rounded border text-[11px] font-medium transition-colors"
+        class="relative flex h-5 w-5 -translate-x-1 shrink-0 items-center justify-center rounded border text-px-11 font-medium transition-colors"
         :class="sortButtonActive ? 'border-primary/40 bg-primary/10 text-primary hover:bg-primary/15' : 'border-border/70 text-muted-foreground hover:bg-accent hover:text-foreground'"
         :disabled="!canUseWhereSearch"
         :aria-label="t('grid.sortBuilderTitle')"
@@ -384,7 +384,7 @@ onUnmounted(onResizeEnd);
         @click="handleSortButtonClick"
       >
         <ArrowUpDown class="h-3 w-3" />
-        <span v-if="sortButtonCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-[9px] leading-none text-primary-foreground">{{ sortButtonCount }}</span>
+        <span v-if="sortButtonCount" class="absolute -right-1 -top-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-primary px-1 text-px-9 leading-none text-primary-foreground">{{ sortButtonCount }}</span>
       </button>
       <DataGridConditionEditor
         :model-value="orderByInput"

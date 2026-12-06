@@ -2,8 +2,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp, h, nextTick, ref, type App } from "vue";
+import { createPinia, setActivePinia } from "pinia";
 import QueryChart from "../QueryChart.vue";
 import type { QueryResult } from "@/types/database";
+import { useSettingsStore } from "@/stores/settingsStore";
 
 vi.mock("vue-i18n", () => ({
   useI18n: () => ({ t: (key: string) => key }),
@@ -46,6 +48,7 @@ describe("QueryChart", () => {
   let container: HTMLDivElement | null = null;
 
   beforeEach(() => {
+    setActivePinia(createPinia());
     localStorage.clear();
     container = document.createElement("div");
     document.body.appendChild(container);
@@ -88,6 +91,18 @@ describe("QueryChart", () => {
     option!.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await flush();
   }
+
+  it("updates both axes when the shared data font changes", async () => {
+    app = createApp(QueryChart, { result: createQueryResult() });
+    app.mount(container!);
+    useSettingsStore().updateEditorSettings({ tableFontFamily: "Tahoma", tableFontSize: 18 });
+    await nextTick();
+    const chart = container!.querySelector("[data-chart-option]")!;
+    expect(JSON.parse(chart.getAttribute("data-chart-option")!)).toMatchObject({
+      xAxis: { axisLabel: { fontFamily: "Tahoma", fontSize: 17 } },
+      yAxis: { axisLabel: { fontFamily: "Tahoma", fontSize: 17 } },
+    });
+  });
 
   it("toggles showLabels from the settings dialog and updates chart option", async () => {
     app = createApp(QueryChart, { result: createQueryResult() });

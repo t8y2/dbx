@@ -8276,6 +8276,12 @@ export default withEnglishFallback({
     tableRenameSave: "Salva",
   },
   tableImport: {
+    conflictError: "Interrompi con un errore",
+    conflictPolicy: "In caso di conflitto della chiave primaria",
+    createTableHint: "Rileva le colonne dal file",
+    titleRow: "Riga di intestazione (0 = nessuna)",
+    updateExistingRequiresExistingTable: "Per aggiornare le righe in caso di conflitto, la tabella di destinazione deve già esistere.",
+    updateExistingRequiresMappedValue: "Per aggiornare le righe in caso di conflitto, associa almeno una colonna che non faccia parte della chiave primaria.",
     title: "Importa Dati Tabella",
     titleDatabase: "Importa Dati",
     minimize: "Riduci a icona l'importazione",

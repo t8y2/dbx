@@ -7646,6 +7646,13 @@ export default withEnglishFallback({
   },
 
   tableImport: {
+    continueOnErrorHint: "Baris yang gagal akan dilaporkan dan dilewati, sehingga impor tetap berjalan. Mengulangi batch yang gagal per baris akan memperlambat impor jika terjadi kesalahan.",
+    failureListTruncated: "Menampilkan {count} baris pertama yang gagal.",
+    failureRow: "Baris data {row}",
+    failureTable: "Tabel {table}",
+    mapByName: "Petakan berdasarkan nama",
+    mapByPosition: "Petakan berdasarkan posisi",
+    skipAll: "Lewati semua",
     title: "Impor Data Tabel",
     titleDatabase: "Impor Data",
     minimize: "Perkecil impor",

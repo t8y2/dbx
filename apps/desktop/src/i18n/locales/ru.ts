@@ -9760,6 +9760,12 @@ export default withEnglishFallback({
     tableRenameSave: "Сохранить",
   },
   tableImport: {
+    conflictError: "Остановить с ошибкой",
+    conflictPolicy: "При конфликте первичного ключа",
+    skipDuplicateRows: "Пропускать повторяющиеся строки",
+    updateExistingRequiresMappedPrimaryKey: "Чтобы обновлять строки при конфликте, сопоставьте все столбцы первичного ключа. Не сопоставлены: {columns}",
+    updateExistingRequiresMappedValue: "Чтобы обновлять строки при конфликте, сопоставьте хотя бы один столбец, не входящий в первичный ключ.",
+    updateExistingRows: "Обновлять существующую строку",
     title: "Импорт данных таблицы",
     titleDatabase: "Импорт данных",
     minimize: "Свернуть окно импорта",

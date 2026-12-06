@@ -7367,6 +7367,13 @@ export default withEnglishFallback({
     tableRenameSave: "儲存",
   },
   tableImport: {
+    createTableHint: "從檔案推斷欄位",
+    lastDataRow: "最後一列資料（0 表示讀到結尾）",
+    noTasksSelected: "請至少選取一個要匯入的項目。",
+    selectedTasks: "已選取 {selected}／{total} 個匯入項目",
+    selectTask: "匯入 {name}",
+    targetMode: "匯入目標",
+    titleRow: "標題列（0 表示無標題）",
     title: "匯入資料表資料",
     titleDatabase: "匯入資料",
     minimize: "最小化匯入視窗",

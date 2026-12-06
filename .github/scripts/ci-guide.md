@@ -40,6 +40,15 @@ This limits main CI workflow runs, not the runner count inside one selected PR.
 Other PR workflows and all release workflows remain unchanged. Existing runs
 retain their original workflow configuration until a new event uses this policy.
 
+## Translation autofill
+
+The unprivileged `I18n Autofill Request` workflow starts for relevant PR changes.
+After it succeeds, `I18n Autofill` checks the current PR and reads locale data
+from its Git blobs using the translator on the default branch. It pushes only
+generated locale changes while the source branch still has the verified SHA.
+For fork runs without PR metadata, the source branch must identify one open PR.
+The request follows GitHub's ordinary fork approvals and requires a mergeable PR.
+
 ## Selection
 
 `scripts/ci-change-base.mjs` uses the first parent of the checked-out PR test merge

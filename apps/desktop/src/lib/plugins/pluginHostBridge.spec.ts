@@ -16,6 +16,40 @@ const workbench: PluginWorkbenchContribution = { type: "workbench", id: "sample.
 const resultView: PluginResultViewContribution = { type: "result-view", id: "sample.graph", label: "Graph" };
 
 describe("PluginHostBridge", () => {
+  it("host.folderWriteBinary accepts the documented 8 MiB base64 boundary and rejects more", async () => {
+    const messages: Array<{ id?: string; error?: string; result?: unknown }> = [];
+    const target = { postMessage: (message: unknown) => messages.push(message as { id?: string; error?: string; result?: unknown }) } as unknown as Window;
+    const folderWriteBinary = vi.fn(async () => undefined);
+    const bridge = new PluginHostBridge(plugin(["host.workbench"]), workbench, {}, () => target, {
+      invoke: vi.fn(),
+      notify: vi.fn(),
+      sendBinary: vi.fn(),
+      readAsset: vi.fn(),
+      folderWriteBinary,
+    });
+
+    const limit = 8 * 1024 * 1024;
+    const request = (id: string, dataBase64: string) => {
+      messages.length = 0;
+      bridge.handleWindowMessage({
+        source: target,
+        data: { source: "dbx-plugin", version: 1, type: "request", id, method: "host.folderWriteBinary", params: { folderHandleId: "handle-1", relativePath: "out/big.bin", dataBase64 } },
+      } as MessageEvent);
+    };
+
+    // Exactly at the documented ceiling: the request reaches the backend.
+    request("20", "A".repeat(limit));
+    await vi.waitFor(() => expect(folderWriteBinary).toHaveBeenCalledTimes(1));
+    expect(messages[0]?.error).toBeUndefined();
+
+    // One character over the ceiling is rejected by the bridge validator.
+    request("21", "A".repeat(limit + 4));
+    await vi.waitFor(() => expect(messages.some((message) => message.id === "21")).toBe(true));
+    const rejected = messages.find((message) => message.id === "21");
+    expect(rejected?.error).toContain("base64");
+    expect(folderWriteBinary).toHaveBeenCalledTimes(1);
+  });
+
   it("host.listConnections returns a read-only secret-free list scoped to the calling plugin", async () => {
     const messages: unknown[] = [];
     const target = { postMessage: (message: unknown) => messages.push(message) } as unknown as Window;

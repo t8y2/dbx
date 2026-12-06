@@ -12055,16 +12055,31 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     database: &str,
     schema: &str,
     table: &str,
-    object_type: Option<db::ObjectSourceKind>,
     client_session_id: Option<&str>,
+    separately_exported_or_excluded_tables: Option<&[String]>,
 ) -> Result<String, String> {
+    if let Some(tables) = separately_exported_or_excluded_tables {
+        if let Some(ddl) = get_postgres_selected_partition_ddl(
+            state,
+            connection_id,
+            database,
+            schema,
+            table,
+            tables,
+            client_session_id,
+        )
+        .await?
+        {
+            return Ok(rewrite_postgres_standard_serial_defaults(&ddl, schema));
+        }
+    }
     let ddl = get_table_ddl_core_with_options(
         state,
         connection_id,
         database,
         schema,
         table,
-        object_type,
+        None,
         TableDdlOptions::RELATION_EXPORT,
         client_session_id,
     )
@@ -18811,6 +18826,46 @@ pub async fn pg_ddl_with_partitions(
     table: &str,
 ) -> Result<String, String> {
     let tree = db::postgres::fetch_postgres_partition_tree(pool, schema, table).await?;
+    render_fetched_postgres_partition_tree_ddl(pool, schema, table, tree).await
+}
+
+/// A selected parent already supplies the rows of its partitions. Include their
+/// definitions together when the caller is not handling any of them separately.
+pub(crate) async fn get_postgres_selected_partition_ddl(
+    state: &AppState,
+    connection_id: &str,
+    database: &str,
+    schema: &str,
+    table: &str,
+    separately_handled_tables: &[String],
+    client_session_id: Option<&str>,
+) -> Result<Option<String>, String> {
+    if !connection_config(state, connection_id).await.as_ref().is_some_and(is_native_postgres_config) {
+        return Ok(None);
+    }
+    let pool_key =
+        state.get_or_create_metadata_pool_for_session(connection_id, Some(database), client_session_id).await?;
+    let Some(PoolKind::Postgres(pool)) = clone_metadata_pool(state, &pool_key).await else { return Ok(None) };
+    let schema = if schema.is_empty() { "public" } else { schema };
+    let tree = db::postgres::fetch_postgres_partition_tree(&pool, schema, table).await?;
+    if tree.len() < 2
+        || tree.iter().any(|node| {
+            node.schema != schema
+                || node.partition_info.is_foreign
+                || (node.table != table && separately_handled_tables.contains(&node.table))
+        })
+    {
+        return Ok(None);
+    }
+    render_fetched_postgres_partition_tree_ddl(&pool, schema, table, tree).await.map(Some)
+}
+
+async fn render_fetched_postgres_partition_tree_ddl(
+    pool: &deadpool_postgres::Pool,
+    schema: &str,
+    table: &str,
+    tree: Vec<db::postgres::PostgresPartitionTreeNode>,
+) -> Result<String, String> {
     let tree_oids: HashSet<i64> = tree.iter().map(|node| node.oid).collect();
     // The requested relation is the tree root: it's the only node whose parent
     // (if it has one at all — it may itself be a partition of a table outside

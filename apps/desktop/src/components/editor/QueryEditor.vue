@@ -17,7 +17,7 @@ let vimClipboardConfigured = false;
 </script>
 
 <script setup lang="ts">
-import { useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
+import { keywordRecasedOnSpace, useQueryEditorCompletionKeys } from "./useQueryEditorCompletionKeys";
 import { useQueryEditorPointer } from "./useQueryEditorPointer";
 import { useQueryEditorTableDrop } from "./useQueryEditorTableDrop";
 import { createQueryEditorHoverContent } from "./queryEditorHoverContent";
@@ -49,6 +49,7 @@ import { useQueryEditorTextActions } from "./useQueryEditorTextActions";
 import { useQueryEditorIntentions } from "./useQueryEditorIntentions";
 import QueryEditorIntentionPopup from "./QueryEditorIntentionPopup.vue";
 import EditorSearchPanel from "./EditorSearchPanel.vue";
+import { useQuerySearchScope } from "@/composables/useQuerySearchScope";
 import EditorGotoLinePanel from "./EditorGotoLinePanel.vue";
 import SqlExecutionTargetPicker from "./SqlExecutionTargetPicker.vue";
 import DelimitedListDialog from "./DelimitedListDialog.vue";
@@ -138,7 +139,7 @@ import { selectionMatchOccurrences } from "@/lib/editor/codemirrorSelectionMatch
 import { createInsertValueHintsExtension, requestInsertValueHintsRefresh, supportsInsertValueHints } from "@/lib/editor/codemirrorInsertValueHints";
 import { createConsistentFoldGutter } from "@/lib/editor/codemirrorFoldGutter";
 import { createSqlBlockFoldService, sqlBeginEndMatching } from "@/lib/editor/codemirrorSqlBlockFolding";
-import { focusEditorView } from "@/lib/editor/queryEditorFocus";
+import { focusEditorView, shouldFocusQueryEditorOnMount } from "@/lib/editor/queryEditorFocus";
 import { createSqlUnknownObjectHighlights, refreshSqlUnknownObjectHighlights } from "@/lib/editor/codemirrorSqlUnknownObjectHighlights";
 import { QUERY_EDITOR_DEFERRED_COMPLETION_MAX_EDIT_CHARS, shouldParseQueryEditorSyntax, shouldUseQueryEditorLargeDocumentMode, shouldUseQueryEditorLargeDocumentModeForSize } from "@/lib/editor/queryEditorLargeDocument";
 import { startsQueryEditorRectangularSelection } from "@/lib/editor/queryEditorPointerSelection";
@@ -322,6 +323,11 @@ const { pickerVisible, pickerCandidates, pickerActiveIndex, pickerAnchor, captur
   });
 
 const searchPanelRef = ref<InstanceType<typeof EditorSearchPanel>>();
+const resultSearchPeer = useQuerySearchScope(
+  "sql",
+  () => props.tabId,
+  (text) => searchPanelRef.value?.openSearch(text) ?? false,
+);
 const gotoLinePanelRef = ref<InstanceType<typeof EditorGotoLinePanel>>();
 const { intentionPopup, closeIntentionPopup, executeIntentionAction, handleSqlIntentionActions } = useQueryEditorIntentions({ props, view, sqlBehaviorDialect, focusEditor });
 
@@ -2595,7 +2601,9 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
                   insertedText += inserted.toString();
                   removedText += update.startState.doc.sliceString(fromA, toA);
                 });
-                scheduleDeferredCompletionTrigger(update.view, insertedText, removedText);
+                // Recasing a keyword replaces the whole word, but the user only typed a space.
+                const recasedOnSpace = update.transactions.every((tr) => !tr.docChanged || tr.annotation(keywordRecasedOnSpace));
+                scheduleDeferredCompletionTrigger(update.view, recasedOnSpace ? " " : insertedText, removedText);
               }
             }
             if (update.transactions.some((tr) => tr.isUserEvent("input.paste"))) {
@@ -2759,7 +2767,7 @@ const codeMirrorLifecycle = useQueryEditorCodeMirror({
           // Query tabs opt in; shared editor instances must preserve the surrounding UI focus.
           nextTick(() => {
             requestAnimationFrame(() => {
-              focusEditorView(view.value);
+              if (shouldFocusQueryEditorOnMount()) focusEditorView(view.value);
             });
           });
         }
@@ -3472,7 +3480,7 @@ defineExpose({
     @gesturechange="onEditorGestureChange"
     @gestureend="onEditorGestureEnd"
   >
-    <EditorSearchPanel ref="searchPanelRef" :view="view" docked @open="gotoLinePanelRef?.closeGotoLine()" />
+    <EditorSearchPanel ref="searchPanelRef" :view="view" :switch-to-results="resultSearchPeer" docked @open="gotoLinePanelRef?.closeGotoLine()" />
     <div class="relative min-h-0 w-full flex-1 overflow-hidden">
       <QueryEditorContextMenu :get-state="getContextMenuState" :actions="contextMenuActions" @close="contextMenuOpen = false" v-slot="{ onContextMenu }">
         <div

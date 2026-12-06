@@ -1752,6 +1752,7 @@ export interface PartitionInfo {
   value: string;
   partition_type: string;
   partition_key: string;
+  estimated_rows?: number | null;
   online?: boolean | null;
   auto_partition_type?: string | null;
   auto_partition_span?: number | null;

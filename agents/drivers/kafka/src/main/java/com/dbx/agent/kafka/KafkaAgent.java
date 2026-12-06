@@ -1401,6 +1401,7 @@ public final class KafkaAgent {
 
         Map<TopicPartition, Long> endOffsets = new HashMap<>();
         Map<TopicPartition, String> endOffsetErrors = new HashMap<>();
+        Map<String, KafkaFuture<TopicDescription>> topicDescriptions = startSnapshotTopicDescriptions(admin, allPartitions, deadline);
         if (!allPartitions.isEmpty()) {
             Map<TopicPartition, OffsetSpec> endOffsetSpecs = new LinkedHashMap<>();
             for (TopicPartition topicPartition : allPartitions) {
@@ -1429,6 +1430,7 @@ public final class KafkaAgent {
             }
         }
 
+        Map<TopicPartition, String> leaderHosts = snapshotLeaderHosts(topicDescriptions, allPartitions, deadline);
         List<Map<String, Object>> groups = new ArrayList<>();
         for (ConsumerGroupListing listing : sortedListings) {
             String groupId = listing.groupId();
@@ -1456,11 +1458,55 @@ public final class KafkaAgent {
                 committedOffsets.getOrDefault(groupId, Collections.emptyMap()),
                 committedOffsetsAvailable.getOrDefault(groupId, false),
                 endOffsets,
+                leaderHosts,
                 errors.getOrDefault(groupId, new LinkedHashSet<>())
             ));
         }
 
         return Collections.singletonMap("groups", groups);
+    }
+
+    private static Map<String, KafkaFuture<TopicDescription>> startSnapshotTopicDescriptions(
+        Admin admin, Set<TopicPartition> partitions, long deadline
+    ) {
+        if (partitions.isEmpty() || deadline <= System.currentTimeMillis()) {
+            return Map.of();
+        }
+        Set<String> topics = partitions.stream().map(TopicPartition::topic).collect(Collectors.toSet());
+        try {
+            return admin.describeTopics(topics, new DescribeTopicsOptions().timeoutMs((int) remainingMillis(deadline)))
+                .topicNameValues();
+        } catch (RuntimeException error) {
+            logger().debug("Partition leaders unavailable: {}", normalizeErrorMessage(error));
+            return Map.of();
+        }
+    }
+
+    static Map<TopicPartition, String> snapshotLeaderHosts(
+        Map<String, KafkaFuture<TopicDescription>> descriptions, Set<TopicPartition> partitions, long deadline
+    ) {
+        Map<TopicPartition, String> hosts = new HashMap<>();
+        for (var entry : descriptions.entrySet()) {
+            KafkaFuture<TopicDescription> future = entry.getValue();
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0 && !future.isDone()) continue;
+            try {
+                for (TopicPartitionInfo info : future.get(Math.max(0L, remaining), TimeUnit.MILLISECONDS).partitions()) {
+                    TopicPartition partition = new TopicPartition(entry.getKey(), info.partition());
+                    Node leader = info.leader();
+                    if (partitions.contains(partition) && leader != null && !leader.isEmpty()) {
+                        hosts.put(partition, leader.host());
+                    }
+                }
+            } catch (InterruptedException error) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Exception error) {
+                // A denied or unavailable topic must not discard lag or another topic's leader.
+                logger().debug("Partition leaders unavailable for {}: {}", entry.getKey(), normalizeErrorMessage(error));
+            }
+        }
+        return hosts;
     }
 
     private static LinkedHashSet<String> snapshotErrors(
@@ -1479,6 +1525,7 @@ public final class KafkaAgent {
         Map<TopicPartition, OffsetAndMetadata> committedOffsets,
         boolean committedOffsetsAvailable,
         Map<TopicPartition, Long> endOffsets,
+        Map<TopicPartition, String> leaderHosts,
         Collection<String> errors
     ) {
         Set<TopicPartition> topicPartitions = new LinkedHashSet<>(assignedPartitions);
@@ -1509,6 +1556,7 @@ public final class KafkaAgent {
             Map<String, Object> partition = new LinkedHashMap<>();
             partition.put("topic", topicPartition.topic());
             partition.put("partition", topicPartition.partition());
+            partition.put("leaderHost", leaderHosts.get(topicPartition));
             partition.put("currentOffset", currentOffset);
             partition.put("endOffset", endOffset);
             partition.put("lag", lag);

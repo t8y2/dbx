@@ -48,6 +48,7 @@ vi.mock("@/components/icons/DatabaseIcon.vue", () => ({
 }));
 
 import EditorGroupTabBar from "../EditorGroupTabBar.vue";
+import { setUiAnimationsEnabled, uiAnimationsEnabled } from "@/lib/app/appMotion";
 import { TAB_DRAG_SELECTION_CLASS } from "@/lib/tabs/tabDragSelection";
 import { TAB_WINDOW_TRANSFER, type useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
 import { createNoopEditorToolbarActions, EDITOR_TOOLBAR_ACTIONS, type EditorToolbarActions } from "../editorToolbarActions";
@@ -1027,7 +1028,10 @@ describe("active tab reveal scrolling (issue #12010)", () => {
   // re-centered tabs that were already fully visible, which shoved those
   // trailing special tabs out of the viewport as soon as the user switched back
   // to the tab before Settings.
-  it("reveals an activated tab without recentering it", async () => {
+  it.each([
+    [false, "instant"],
+    [true, "smooth"],
+  ] as const)("reveals an activated tab and layout changes without recentering it (animations %s)", async (animationsEnabled, expectedBehavior) => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useQueryStore();
@@ -1038,7 +1042,13 @@ describe("active tab reveal scrolling (issue #12010)", () => {
     const activeTabId = ref(tabIds[0]!);
     const host = createHost();
 
+    const previousAnimations = uiAnimationsEnabled.value;
+    setUiAnimationsEnabled(animationsEnabled);
     const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    const animation = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
     try {
       const Root = defineComponent({
         setup() {
@@ -1066,12 +1076,89 @@ describe("active tab reveal scrolling (issue #12010)", () => {
       activeTabId.value = tabIds[tabIds.length - 2]!;
       await settle();
 
-      expect(scrollIntoView).toHaveBeenCalledWith(expect.objectContaining({ inline: "nearest" }));
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: expectedBehavior, block: "nearest", inline: "nearest" });
+
+      scrollIntoView.mockClear();
+      settings.editorSettings.tabMaxWidth = 240;
+      await settle();
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: expectedBehavior, block: "nearest", inline: "nearest" });
 
       app.unmount();
     } finally {
+      animation.mockRestore();
       scrollIntoView.mockRestore();
+      setUiAnimationsEnabled(previousAnimations);
       host.remove();
+    }
+  });
+
+  // Opening a plugin tab swaps the workspace to its content-suppressed branch,
+  // which mounts a new tab bar whose tab is already active. No activeTabId
+  // change follows, so the bar must reveal the active tab on mount (#14416).
+  it("reveals the active plugin tab on mount and when the same workbench is reopened", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "none";
+    const tabIds = Array.from({ length: 8 }, (_, index) => store.createTab("pg-1", "app", `Query ${index}`, "query"));
+    const activeTabId = store.openPluginWorkbench("com.example.toolbox", "toolbox");
+    tabIds.push(activeTabId);
+
+    const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    const requestAnimationFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+    let mounted: Mounted | undefined;
+    try {
+      mounted = mountBar(store.groups[0]!.id, tabIds, activeTabId, pinia);
+      await settle();
+
+      const revealed = scrollIntoView.mock.contexts.map((element) => (element as HTMLElement).getAttribute("data-active-tab"));
+      expect(revealed).toContain("true");
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "auto", block: "nearest", inline: "nearest" });
+
+      scrollIntoView.mockClear();
+      expect(store.openPluginWorkbench("com.example.toolbox", "toolbox")).toBe(activeTabId);
+      await settle();
+
+      expect(scrollIntoView.mock.contexts).toContain(tabPill(mounted.host, activeTabId));
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "auto", block: "nearest", inline: "nearest" });
+    } finally {
+      mounted?.app.unmount();
+      mounted?.host.remove();
+      requestAnimationFrame.mockRestore();
+      scrollIntoView.mockRestore();
+    }
+  });
+
+  it("reveals an already-active special page in the two-row rail on mount", async () => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useQueryStore();
+    const settings = useSettingsStore();
+    settings.editorSettings.tabGroupMode = "connection";
+    settings.editorSettings.tabGroupRows = "two-row";
+    const tabId = store.createTab("pg-1", "app", "Query", "query");
+    const specialPageTabs = { settingsOpen: false, settingsActive: false, driverStoreOpen: false, driverStoreActive: false, pluginCenterOpen: true, pluginCenterActive: true, driverUpdateCount: 0 };
+    const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
+    const animation = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback: FrameRequestCallback) => {
+      callback(0);
+      return 0;
+    });
+    let mounted: Mounted | undefined;
+    try {
+      mounted = mountBar(store.groups[0]!.id, [tabId], null, pinia, undefined, specialPageTabs);
+      await settle();
+      const activePage = mounted.host.querySelector('[data-active-tab="true"][aria-label="Plugin Center"]');
+      expect(activePage).not.toBeNull();
+      expect(scrollIntoView.mock.contexts).toContain(activePage);
+    } finally {
+      mounted?.app.unmount();
+      mounted?.host.remove();
+      animation.mockRestore();
+      scrollIntoView.mockRestore();
     }
   });
 });

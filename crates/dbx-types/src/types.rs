@@ -1105,6 +1105,8 @@ pub struct PartitionInfo {
     pub partition_type: String,
     pub partition_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_rows: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_partition_type: Option<String>,

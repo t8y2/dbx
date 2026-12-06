@@ -10193,6 +10193,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "列出資料庫",
     mcpToolListTables: "列出資料表",
     mcpToolDescribeTable: "資料表結構",
+    mcpToolListIndexes: "列出索引",
+    mcpToolGetTableDdl: "建表 DDL",
     mcpToolListRoutines: "預存程序列表",
     mcpToolGetRoutineSource: "預存程序原始碼",
     mcpToolGetSchemaContext: "Schema 上下文",

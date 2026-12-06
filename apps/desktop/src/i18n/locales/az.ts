@@ -9578,6 +9578,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "Verilənlər bazalarını siyahıla",
     mcpToolListTables: "Cədvəlləri siyahıla",
     mcpToolDescribeTable: "Cədvəli təsvir et",
+    mcpToolListIndexes: "İndeksləri siyahıla",
+    mcpToolGetTableDdl: "Cədvəlin DDL-i",
     mcpToolListRoutines: "Alt proqramları siyahıla",
     mcpToolGetRoutineSource: "Alt proqramın mənbə kodu",
     mcpToolGetSchemaContext: "Sxem konteksti",

@@ -13109,6 +13109,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "แสดงรายการฐานข้อมูล",
     mcpToolListTables: "แสดงรายการตาราง",
     mcpToolDescribeTable: "อธิบายตาราง",
+    mcpToolListIndexes: "แสดงรายการดัชนี",
+    mcpToolGetTableDdl: "DDL ของตาราง",
     mcpToolListRoutines: "แสดงรายการ Routine",
     mcpToolGetRoutineSource: "ต้นฉบับ Routine",
     mcpToolGetSchemaContext: "บริบท Schema",

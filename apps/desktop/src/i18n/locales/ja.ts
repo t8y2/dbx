@@ -11430,6 +11430,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "データベースを一覧",
     mcpToolListTables: "テーブルを一覧",
     mcpToolDescribeTable: "テーブル構造",
+    mcpToolListIndexes: "インデックス一覧",
+    mcpToolGetTableDdl: "テーブル DDL",
     mcpToolListRoutines: "ルーチン一覧",
     mcpToolGetRoutineSource: "ルーチンソース",
     mcpToolGetSchemaContext: "Schema コンテキスト",

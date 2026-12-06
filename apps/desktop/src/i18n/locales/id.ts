@@ -10407,6 +10407,8 @@ export default withEnglishFallback({
     mcpToolListDatabases: "Daftar database",
     mcpToolListTables: "Daftar tabel",
     mcpToolDescribeTable: "Deskripsikan tabel",
+    mcpToolListIndexes: "Daftar indeks",
+    mcpToolGetTableDdl: "DDL tabel",
     mcpToolListRoutines: "Daftar rutin",
     mcpToolGetRoutineSource: "Sumber rutin",
     mcpToolGetSchemaContext: "Konteks skema",

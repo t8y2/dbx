@@ -2845,6 +2845,47 @@ impl DbxMcpServer {
     }
 
     #[tool(
+        name = "dbx_list_indexes",
+        description = "Get ordered index keys, uniqueness, and available index metadata for a table. Use dbx_get_table_ddl for the complete definition, including MySQL prefix lengths.",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn list_indexes(&self, Parameters(request): Parameters<DescribeTableRequest>) -> CallToolResult {
+        let (resolved, database, schema, table) =
+            match self.resolve_table_metadata_request("dbx_list_indexes", request).await {
+                Ok(target) => target,
+                Err(error) => return error,
+            };
+        match self.backend.list_indexes(&resolved.connection, &database, &schema, &table).await {
+            Ok(indexes) => {
+                let result = json!({ "table": table, "indexes": indexes });
+                let text = result.to_string();
+                structured_text(result, text)
+            }
+            Err(error) => tool_error("INDEX_LIST_ERROR", error),
+        }
+    }
+
+    #[tool(
+        name = "dbx_get_table_ddl",
+        description = "Get the database-specific CREATE TABLE definition for a table",
+        annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
+    )]
+    async fn get_table_ddl(&self, Parameters(request): Parameters<DescribeTableRequest>) -> CallToolResult {
+        let (resolved, database, schema, table) =
+            match self.resolve_table_metadata_request("dbx_get_table_ddl", request).await {
+                Ok(target) => target,
+                Err(error) => return error,
+            };
+        match self.backend.get_table_ddl(&resolved.connection, &database, &schema, &table).await {
+            Ok(ddl) if !ddl.trim().is_empty() => {
+                structured_text(json!({ "table": table, "ddl": ddl, "dialect": resolved.connection.db_type }), ddl)
+            }
+            Ok(_) => tool_error("TABLE_DDL_ERROR", "No DDL is available for the requested table."),
+            Err(error) => tool_error("TABLE_DDL_ERROR", error),
+        }
+    }
+
+    #[tool(
         name = "dbx_get_routine_source",
         description = "Get the full source text of a stored procedure or function",
         annotations(read_only_hint = true, destructive_hint = false, idempotent_hint = true, open_world_hint = false)
@@ -5503,6 +5544,86 @@ impl DbxMcpServer {
                 format!("Tool \"{tool_name}\" is above the effective global DBX MCP access level."),
             ))
         }
+    }
+
+    #[allow(clippy::result_large_err)]
+    async fn resolve_table_metadata_request(
+        &self,
+        tool: &str,
+        request: DescribeTableRequest,
+    ) -> Result<(ResolvedConnection, String, String, String), CallToolResult> {
+        self.ensure_tool_allowed(tool).await?;
+        if request.table.trim().is_empty() {
+            return Err(tool_error("INVALID_TABLE_NAME", "A non-empty table name is required."));
+        }
+        let resolved = self.resolve_connection(&request.selector).await?;
+        let connection = &resolved.connection;
+        let descriptor = dbx_core::mcp_catalog::descriptor(tool)
+            .ok_or_else(|| tool_error("TOOL_NOT_FOUND", "The table metadata tool is not registered."))?;
+        if !descriptor.coverage.database_types().contains(&connection.db_type) {
+            return Err(tool_error(
+                "WRONG_CONNECTION_TYPE",
+                "This connection does not support this table metadata tool.",
+            ));
+        }
+        let mut schema = self.resolve_schema(request.schema)?;
+        let database = match connection.db_type {
+            DatabaseType::Sqlite => {
+                let requested = request
+                    .database
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|name| !name.is_empty())
+                    .or_else(|| (!schema.is_empty()).then_some(schema.as_str()))
+                    .or(self.scope.database.as_deref())
+                    .unwrap_or("main");
+                // Only SQLite's reserved names and live attachment aliases
+                // identify a database here. Never infer main from a file name.
+                let actual = if requested.eq_ignore_ascii_case("main") || requested.eq_ignore_ascii_case("temp") {
+                    requested.to_ascii_lowercase()
+                } else {
+                    self.backend
+                        .list_databases(connection)
+                        .await
+                        .map_err(|error| tool_error("DATABASE_LIST_ERROR", error))?
+                        .into_iter()
+                        .find(|name| name.eq_ignore_ascii_case(requested))
+                        .ok_or_else(|| {
+                            tool_error("DATABASE_OUT_OF_SCOPE", "The requested SQLite database is not available.")
+                        })?
+                };
+                let database = self.resolve_database(Some(actual), &resolved)?;
+                if !schema.is_empty() && !schema.eq_ignore_ascii_case(&database) {
+                    return Err(tool_error("DATABASE_OUT_OF_SCOPE", "SQLite schema must match the resolved database."));
+                }
+                schema.clone_from(&database);
+                database
+            }
+            DatabaseType::Mysql => {
+                let database = self.resolve_database(
+                    request.database.or_else(|| (!schema.is_empty()).then(|| schema.clone())),
+                    &resolved,
+                )?;
+                if !schema.is_empty() && schema != database {
+                    return Err(tool_error("DATABASE_OUT_OF_SCOPE", "MySQL schema must match the resolved database."));
+                }
+                database
+            }
+            _ => self.resolve_database(request.database, &resolved)?,
+        };
+        let access = self
+            .backend
+            .load_mcp_access_policy()
+            .await
+            .map_err(|error| backend_tool_error("MCP_POLICY_UNAVAILABLE", error))?;
+        let scope = access.resolve(&resolved.group_ids, &connection.id, Some(("database", &database)));
+        let level = access
+            .toolset_ceiling(&connection.id, descriptor.toolset)
+            .map_or(scope.level, |ceiling| scope.level.min(ceiling));
+        if !scope.visible || level < dbx_core::mcp_access::McpAccessLevel::Read {
+            return Err(tool_error("SCOPE_OUT_OF_POLICY", "This table metadata tool is not allowed for the database."));
+        }
+        Ok((resolved, database, schema, request.table))
     }
 
     /// Resolves the plugin exposure mode at call time. Environment variables
@@ -11617,9 +11738,9 @@ mod tests {
         // 22 product-provider tools (14 Nacos + 8 Consul), plus the three
         // runtime-selectable plugin meta tools retained by auto mode.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(tools.len(), 52);
+        assert_eq!(tools.len(), 54);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(tools.len(), 50);
+        assert_eq!(tools.len(), 52);
         assert!(names.contains(&"dbx_nacos_get_config") && names.contains(&"dbx_consul_kv_get"));
         #[cfg(feature = "mq-admin")]
         assert!(names.contains(&"dbx_peek_messages"));
@@ -12234,9 +12355,9 @@ mod tests {
         let names = server.tool_router.list_all().into_iter().map(|tool| tool.name).collect::<Vec<_>>();
         // Product tools stay available: they are bound to in-scope connections.
         #[cfg(feature = "mq-admin")]
-        assert_eq!(names.len(), 44);
+        assert_eq!(names.len(), 46);
         #[cfg(not(feature = "mq-admin"))]
-        assert_eq!(names.len(), 42);
+        assert_eq!(names.len(), 44);
         assert!(!names.iter().any(|name| name == "dbx_add_connection"));
         assert!(!names.iter().any(|name| name == "dbx_duplicate_connection"));
         assert!(!names.iter().any(|name| name == "dbx_remove_connection"));

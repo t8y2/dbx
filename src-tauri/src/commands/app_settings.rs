@@ -51,6 +51,30 @@ fn open_tabs_state_key(debug_build: bool) -> &'static str {
     }
 }
 
+/// Workspace-window snapshots are namespaced by the backend. `cfg!(debug_assertions)`
+/// stays the single source of truth for the dev namespace (shared with
+/// `open_tabs_state_key` and the single-instance guard), so a debug build never
+/// reads or overwrites the installed app's snapshots. The frontend must not
+/// derive this marker from `import.meta.env.DEV`: `tauri build --debug` bundles a
+/// production frontend with debug assertions, and the two signals disagree.
+fn workspace_window_snapshot_key(window_label: &str) -> String {
+    format!("workspace-window:{}{window_label}", if cfg!(debug_assertions) { "development:" } else { "" })
+}
+
+/// Workspace records carry their own discriminator so they are never mistaken for
+/// legacy single-tab handoffs stored in the same map.
+fn is_current_workspace_window_snapshot(value: &serde_json::Value) -> bool {
+    if value.get("kind").and_then(|kind| kind.as_str()) != Some("workspace-window") {
+        return false;
+    }
+    let Some(label) = value.get("windowLabel").and_then(|label| label.as_str()) else {
+        return false;
+    };
+    let key = workspace_window_snapshot_key(label);
+    value.get("key").and_then(|value_key| value_key.as_str()) == Some(key.as_str())
+        && value.get("payload").and_then(|payload| payload.get("tabs")).is_some_and(|tabs| tabs.is_array())
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DriverStoreMigrationResult {
     pub driver_store_dir: Option<String>,
@@ -283,11 +307,7 @@ pub async fn complete_window_close(app: AppHandle, window: Window) -> Result<(),
     if let Some(state) = app.try_state::<Arc<AppState>>() {
         let _guard = detached_tabs_lock().lock().await;
         let mut tabs = load_detached_tabs_map(state.inner()).await?;
-        tabs.remove(&format!(
-            "workspace-window:{}{}",
-            if cfg!(debug_assertions) { "development:" } else { "" },
-            window.label()
-        ));
+        tabs.remove(&workspace_window_snapshot_key(window.label()));
         state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await?;
         if window.label() == "main" {
             state
@@ -517,12 +537,10 @@ pub async fn save_detached_tab_handoff(
     handoff: serde_json::Value,
 ) -> Result<(), String> {
     let _guard = detached_tabs_lock().lock().await;
-    if tab_id.starts_with("workspace-window:") {
-        let expected =
-            format!("workspace-window:{}{}", if cfg!(debug_assertions) { "development:" } else { "" }, window.label());
-        if tab_id != expected || app.get_webview_window(window.label()).is_none() {
-            return Err("Workspace snapshot does not belong to a live caller window".to_string());
-        }
+    if tab_id.starts_with("workspace-window:")
+        && (tab_id != workspace_window_snapshot_key(window.label()) || app.get_webview_window(window.label()).is_none())
+    {
+        return Err("Workspace snapshot does not belong to a live caller window".to_string());
     }
     let mut tabs = load_detached_tabs_map(state.inner()).await?;
     tabs.insert(tab_id, handoff);
@@ -550,6 +568,64 @@ pub async fn delete_detached_tab_handoff(state: State<'_, Arc<AppState>>, tab_id
     let mut tabs = load_detached_tabs_map(state.inner()).await?;
     tabs.remove(&tab_id);
     state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await
+}
+
+/// Persist this window's workspace snapshot under the backend-owned namespace.
+/// The frontend sends only the payload and geometry; the key is derived from the
+/// caller window and the build namespace, so it can never drift from the cleanup
+/// path in `complete_window_close`.
+#[tauri::command]
+pub async fn save_workspace_window_snapshot(
+    app: AppHandle,
+    window: Window,
+    state: State<'_, Arc<AppState>>,
+    payload: serde_json::Value,
+    position: Option<serde_json::Value>,
+    size: Option<serde_json::Value>,
+    maximized: Option<bool>,
+) -> Result<(), String> {
+    if app.get_webview_window(window.label()).is_none() {
+        return Err("Workspace snapshot does not belong to a live caller window".to_string());
+    }
+    let key = workspace_window_snapshot_key(window.label());
+    let snapshot = serde_json::json!({
+        "kind": "workspace-window",
+        "key": key,
+        "windowLabel": window.label(),
+        "payload": payload,
+        "position": position,
+        "size": size,
+        "maximized": maximized,
+    });
+    let _guard = detached_tabs_lock().lock().await;
+    let mut tabs = load_detached_tabs_map(state.inner()).await?;
+    tabs.insert(key, snapshot);
+    state.storage.save_open_tabs_state_with_key(DETACHED_TABS_STATE_KEY, &serde_json::Value::Object(tabs)).await
+}
+
+#[tauri::command]
+pub async fn load_workspace_window_snapshot(
+    state: State<'_, Arc<AppState>>,
+    window: Window,
+) -> Result<Option<serde_json::Value>, String> {
+    let key = workspace_window_snapshot_key(window.label());
+    let _guard = detached_tabs_lock().lock().await;
+    let record = load_detached_tabs_map(state.inner()).await?.remove(&key);
+    Ok(record
+        .filter(|value| value.get("kind").and_then(|kind| kind.as_str()) == Some("workspace-window"))
+        .and_then(|value| value.get("payload").cloned()))
+}
+
+#[tauri::command]
+pub async fn list_workspace_window_snapshots(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<serde_json::Value>, String> {
+    let _guard = detached_tabs_lock().lock().await;
+    Ok(load_detached_tabs_map(state.inner())
+        .await?
+        .into_values()
+        .filter(is_current_workspace_window_snapshot)
+        .collect())
 }
 
 #[tauri::command]
@@ -961,7 +1037,8 @@ fn load_native_debug_logs_from_dir(log_dir: PathBuf) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        driver_store_migration_result, open_tabs_state_key, resolve_driver_store_dirs_from_settings, DesktopSettings,
+        driver_store_migration_result, is_current_workspace_window_snapshot, open_tabs_state_key,
+        resolve_driver_store_dirs_from_settings, workspace_window_snapshot_key, DesktopSettings,
         DEVELOPMENT_OPEN_TABS_STATE_KEY,
     };
     use std::path::PathBuf;
@@ -1034,6 +1111,37 @@ mod tests {
     fn isolates_open_tabs_for_development_builds() {
         assert_eq!(open_tabs_state_key(true), DEVELOPMENT_OPEN_TABS_STATE_KEY);
         assert_eq!(open_tabs_state_key(false), "open_tabs");
+    }
+
+    #[test]
+    fn workspace_snapshot_key_uses_debug_namespace() {
+        let prefix = if cfg!(debug_assertions) { "workspace-window:development:" } else { "workspace-window:" };
+        assert_eq!(workspace_window_snapshot_key("main"), format!("{prefix}main"));
+        assert_eq!(workspace_window_snapshot_key("dbx-tab-1"), format!("{prefix}dbx-tab-1"));
+    }
+
+    #[test]
+    fn workspace_snapshot_filter_rejects_legacy_and_foreign_namespace_records() {
+        let key = workspace_window_snapshot_key("dbx-tab-1");
+        let current = serde_json::json!({
+            "kind": "workspace-window",
+            "key": key,
+            "windowLabel": "dbx-tab-1",
+            "payload": { "tabs": [] },
+        });
+        assert!(is_current_workspace_window_snapshot(&current));
+
+        let foreign_prefix = if cfg!(debug_assertions) { "workspace-window:" } else { "workspace-window:development:" };
+        let foreign = serde_json::json!({
+            "kind": "workspace-window",
+            "key": format!("{foreign_prefix}dbx-tab-1"),
+            "windowLabel": "dbx-tab-1",
+            "payload": { "tabs": [] },
+        });
+        assert!(!is_current_workspace_window_snapshot(&foreign));
+
+        let legacy = serde_json::json!({ "tabId": "dbx-tab-window-transfer:1" });
+        assert!(!is_current_workspace_window_snapshot(&legacy));
     }
 
     fn path(value: &str) -> String {

@@ -82,7 +82,8 @@ func oracleSessionConnectionLost(err error) bool {
 		errors.Is(err, errAgentSessionNotFound) || errors.Is(err, errManualTransactionNotOpen) ||
 		errors.As(err, &netError) && !netError.Timeout() ||
 		code != nil && oracleConnectionCode(*code) &&
-			!strings.Contains(err.Error(), "ORA-02063:")
+			!strings.Contains(err.Error(), "ORA-02063:") &&
+			!strings.Contains(err.Error(), "ORA-02068:")
 }
 
 func errorResponse(id json.RawMessage, err error, method, sessionID string) response {

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -28,6 +29,7 @@ type manualReceiptConnection struct {
 	commitError, rollbackError error
 	statements                 []string
 	runStatement               func(context.Context, string) error
+	queryRows                  func(string) driver.Rows
 	closed                     int
 }
 
@@ -56,8 +58,25 @@ func (c *manualReceiptConnection) ExecContext(ctx context.Context, query string,
 	return driver.RowsAffected(1), nil
 }
 
-func (c *manualReceiptConnection) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+func (c *manualReceiptConnection) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	if c.queryRows != nil {
+		if rows := c.queryRows(query); rows != nil {
+			return rows, nil
+		}
+	}
 	return &oracleManualTxRows{columns: []string{"N"}, values: [][]driver.Value{{int64(1)}, {int64(2)}, {int64(3)}}}, nil
+}
+
+type manualReceiptFetchErrorRows struct {
+	oracleManualTxRows
+	fetchError error
+}
+
+func (r *manualReceiptFetchErrorRows) Next(dest []driver.Value) error {
+	if r.next == 1 {
+		return r.fetchError
+	}
+	return r.oracleManualTxRows.Next(dest)
 }
 
 type manualReceiptTx struct{ conn *manualReceiptConnection }
@@ -181,6 +200,64 @@ func TestManualStatementRPCDistinguishesRealConnectionLossFromSQLErrors(t *testi
 			}
 			if s.hasManualTransaction() == tc.lost || (s.db == nil) != tc.lost || connection.rollbacks != 0 {
 				t.Fatalf("unexpected cleanup of the manual session: %+v", connection)
+			}
+		})
+	}
+}
+
+func TestManualQueryPageFetchKeepsLocalTransactionOnRemoteLinkError(t *testing.T) {
+	for _, tc := range []struct {
+		name, message, category, disposition string
+		lost                                 bool
+	}{
+		{"remote database link", "ORA-02068: following severe error from REMOTE\nORA-03114: not connected to ORACLE", "sql", "keep", false},
+		{"local disconnect", "ORA-03114: not connected to ORACLE", "connection", "quarantine", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newServer()
+			connection := &manualReceiptConnection{queryRows: func(query string) driver.Rows {
+				if query != "SELECT n FROM t" {
+					return nil
+				}
+				return &manualReceiptFetchErrorRows{
+					oracleManualTxRows: oracleManualTxRows{columns: []string{"N"}, values: [][]driver.Value{{int64(1)}}},
+					fetchError:         &network.OracleError{ErrCode: 3114, ErrMsg: tc.message},
+				}
+			}}
+			s.db = sql.OpenDB(manualReceiptConnector{connection})
+			t.Cleanup(func() { _ = s.disconnect() })
+			if err := s.beginManualTransaction(""); err != nil {
+				t.Fatal(err)
+			}
+			originalDB, originalConn, originalTx := s.db, s.manualConn, s.manualTx
+			first, shutdown := s.handleLine(`{"jsonrpc":"2.0","id":1,"method":"execute_query_page","params":{"sql":"SELECT n FROM t","pageSize":1}}`)
+			page, ok := first.Result.(queryPageResult)
+			if shutdown || first.Error != nil || !ok || !page.HasMore || page.SessionID == nil || len(page.Rows) != 1 {
+				t.Fatalf("the first page must open a cursor: result=%+v error=%+v", first.Result, first.Error)
+			}
+			fetch, shutdown := s.handleLine(fmt.Sprintf(`{"jsonrpc":"2.0","id":2,"method":"fetch_query_page","params":{"sessionId":%q,"pageSize":1}}`, *page.SessionID))
+			if shutdown || fetch.Error == nil || fetch.Error.Data == nil {
+				t.Fatalf("expected the second page to fail: %+v", fetch)
+			}
+			data := fetch.Error.Data
+			if data.Category != tc.category || data.SessionDisposition != tc.disposition || data.Stage != "fetch" {
+				t.Errorf("unexpected fetch classification: %+v", data)
+			}
+			if _, ok := s.sessions[*page.SessionID]; ok {
+				t.Error("the failed cursor is still registered")
+			}
+			if tc.lost {
+				if s.hasManualTransaction() || s.db != nil || connection.closed != 1 || connection.rollbacks != 0 {
+					t.Fatalf("the lost local session was not discarded: transaction=%v driver=%+v", s.hasManualTransaction(), connection)
+				}
+				return
+			}
+			if s.db != originalDB || s.manualConn != originalConn || s.manualTx != originalTx || connection.closed != 0 || connection.rollbacks != 0 {
+				t.Fatalf("the remote error changed the local transaction: transaction=%v driver=%+v", s.hasManualTransaction(), connection)
+			}
+			rollback, shutdown := s.handleLine(`{"jsonrpc":"2.0","id":3,"method":"rollback_manual_transaction","params":{}}`)
+			if shutdown || rollback.Error != nil || s.hasManualTransaction() || connection.rollbacks != 1 || connection.commits != 0 {
+				t.Fatalf("the original transaction did not roll back exactly once: error=%+v driver=%+v", rollback.Error, connection)
 			}
 		})
 	}

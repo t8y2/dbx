@@ -398,4 +398,86 @@ describe("Nacos config editor extensions & shortcuts", () => {
     expect(uncommented).toBe(["<root>", "  <first />", "  <second />", "</root>"].join("\n"));
     expect(validateNacosConfigContent(uncommented, "xml")).toEqual([]);
   });
+
+  it("preserves pre-existing XML comments when toggling the same mixed selection repeatedly", async () => {
+    const doc = ["<root>", "  <!-- <disabled /> -->", "  <active />", "</root>"].join("\n");
+    const commentedDoc = ["<root>", "  <!-- <disabled /> -->", "  <!-- <active /> -->", "</root>"].join("\n");
+    const { view, pressKey } = await createNacosEditorHarness({
+      doc,
+      format: "xml",
+      platform: "Win32",
+    });
+
+    const line2 = view.state.doc.line(2);
+    const line3 = view.state.doc.line(3);
+    view.dispatch({ selection: EditorSelection.single(line2.from, line3.to) });
+
+    // 1st press comments only <active />.
+    const first = pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(first.defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe(commentedDoc);
+    expect(validateNacosConfigContent(view.state.doc.toString(), "xml")).toEqual([]);
+
+    // Non-content transactions (such as validation diagnostics or redundant same-selection focus sync)
+    // must not drop the pending mixed-toggle tracking.
+    view.dispatch(cmLint.setDiagnostics(view.state, []));
+    view.dispatch({ selection: view.state.selection });
+
+    // 2nd press with the same selection restores <active /> while keeping <!-- <disabled /> --> commented.
+    const second = pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(second.defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe(doc);
+    expect(validateNacosConfigContent(view.state.doc.toString(), "xml")).toEqual([]);
+
+    // 3rd and 4th presses on the same selection continue to toggle cleanly without enabling <disabled />.
+    pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(view.state.doc.toString()).toBe(commentedDoc);
+    pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(view.state.doc.toString()).toBe(doc);
+
+    // Changing selection to the pre-existing comment allows uncommenting it explicitly.
+    pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(view.state.doc.toString()).toBe(commentedDoc);
+    const disabledLine = view.state.doc.line(2);
+    view.dispatch({ selection: EditorSelection.single(disabledLine.from, disabledLine.to) });
+    pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(view.state.doc.toString()).toBe(["<root>", "  <disabled />", "  <!-- <active /> -->", "</root>"].join("\n"));
+  });
+
+  it("preserves pre-existing HTML and multi-segment XML comments across consecutive toggles on the same selection", async () => {
+    const htmlDoc = ["<div>", '  <!-- <span class="disabled">off</span> -->', "  <span>active</span>", "</div>"].join("\n");
+    const htmlHarness = await createNacosEditorHarness({
+      doc: htmlDoc,
+      format: "html",
+      platform: "Win32",
+    });
+    const htmlLine2 = htmlHarness.view.state.doc.line(2);
+    const htmlLine3 = htmlHarness.view.state.doc.line(3);
+    htmlHarness.view.dispatch({ selection: EditorSelection.single(htmlLine2.from, htmlLine3.to) });
+
+    htmlHarness.pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(htmlHarness.view.state.doc.toString()).toBe(["<div>", '  <!-- <span class="disabled">off</span> -->', "  <!-- <span>active</span> -->", "</div>"].join("\n"));
+    expect(validateNacosConfigContent(htmlHarness.view.state.doc.toString(), "html")).toEqual([]);
+
+    htmlHarness.pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(htmlHarness.view.state.doc.toString()).toBe(htmlDoc);
+    expect(validateNacosConfigContent(htmlHarness.view.state.doc.toString(), "html")).toEqual([]);
+
+    const complexXml = ["<root>", "  <first /> <!-- note -->", "  <!--", "    multi-line explanation", "  -->", "  <second />", "</root>"].join("\n");
+    const xmlHarness = await createNacosEditorHarness({
+      doc: complexXml,
+      format: "xml",
+      platform: "Win32",
+    });
+    const firstLine = xmlHarness.view.state.doc.line(2);
+    const secondLine = xmlHarness.view.state.doc.line(6);
+    xmlHarness.view.dispatch({ selection: EditorSelection.single(firstLine.from, secondLine.to) });
+
+    xmlHarness.pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(xmlHarness.view.state.doc.toString()).toBe(["<root>", "  <!-- <first /> --> <!-- note -->", "  <!--", "    multi-line explanation", "  -->", "  <!-- <second /> -->", "</root>"].join("\n"));
+
+    xmlHarness.pressKey({ key: "/", code: "Slash", ctrlKey: true });
+    expect(xmlHarness.view.state.doc.toString()).toBe(complexXml);
+    expect(validateNacosConfigContent(xmlHarness.view.state.doc.toString(), "xml")).toEqual([]);
+  });
 });

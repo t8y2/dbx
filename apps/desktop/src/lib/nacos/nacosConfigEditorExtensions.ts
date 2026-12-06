@@ -1,4 +1,4 @@
-import { Prec, type ChangeSpec, type EditorState, type Extension, type Transaction } from "@codemirror/state";
+import { Prec, StateEffect, StateField, type ChangeSpec, type EditorState, type Extension, type Transaction } from "@codemirror/state";
 import { EditorView, keymap, type Command, type KeyBinding } from "@codemirror/view";
 import { eventToModifierOnlyShortcut, matchesShortcut } from "@/lib/editor/keyboardShortcuts";
 import { createQueryEditorLineCommentShortcutBindings } from "@/lib/editor/queryEditorLineComment";
@@ -53,6 +53,7 @@ export function createNacosConfigEditorBasicExtensions(modules: NacosConfigEdito
     view.highlightActiveLine(),
     search.highlightSelectionMatches(),
     view.keymap.of([...autocomplete.closeBracketsKeymap, ...commands.defaultKeymap.filter(({ run }) => run !== commands.toggleComment), ...search.searchKeymap, ...commands.historyKeymap, ...language.foldKeymap, ...autocomplete.completionKeymap, ...lint.lintKeymap]),
+    mixedBlockCommentToggleField,
   ];
 }
 
@@ -116,6 +117,29 @@ interface SelectedLineRange {
   to: number;
   singleLine: boolean;
 }
+
+interface MixedBlockCommentToggleState {
+  open: string;
+  close: string;
+  addedSpans: Array<{ from: number; to: number }>;
+}
+
+const setMixedBlockCommentToggle = StateEffect.define<MixedBlockCommentToggleState | null>();
+
+const mixedBlockCommentToggleField = StateField.define<MixedBlockCommentToggleState | null>({
+  create: () => null,
+  update(value, tr) {
+    for (const effect of tr.effects) {
+      if (effect.is(setMixedBlockCommentToggle)) {
+        return effect.value;
+      }
+    }
+    if (tr.docChanged || (tr.selection && !tr.selection.eq(tr.startState.selection))) {
+      return null;
+    }
+    return value;
+  },
+});
 
 function findBlockCommentSpans(doc: string, open: string, close: string): BlockCommentSpan[] {
   const spans: BlockCommentSpan[] = [];
@@ -182,9 +206,11 @@ function toggleBlockCommentWithoutNesting(target: NacosConfigCommentTarget, bloc
   const lineRanges = collectSelectedLineRanges(state);
   const uncommentedSegments: Array<{ from: number; to: number }> = [];
   const overlappingClosedSpans = new Map<number, BlockCommentSpan>();
+  let hasExistingOverlap = false;
 
   for (const range of lineRanges) {
     const overlapping = spans.filter((span) => (range.from === range.to ? span.from <= range.from && range.from <= span.to : span.to > range.from && span.from < range.to));
+    if (overlapping.length > 0) hasExistingOverlap = true;
     for (const span of overlapping) {
       if (span.closed) overlappingClosedSpans.set(span.from, span);
     }
@@ -214,25 +240,36 @@ function toggleBlockCommentWithoutNesting(target: NacosConfigCommentTarget, bloc
   }
 
   if (uncommentedSegments.length > 0) {
-    const changes: ChangeSpec[] = uncommentedSegments.flatMap(({ from, to }) => [
-      { from, insert: `${block.open} ` },
-      { from: to, insert: ` ${block.close}` },
-    ]);
-    target.dispatch(state.update({ changes }));
+    const openPrefix = `${block.open} `;
+    const closeSuffix = ` ${block.close}`;
+    const changes: ChangeSpec[] = [];
+    const addedSpans: Array<{ from: number; to: number }> = [];
+    let delta = 0;
+    for (const { from, to } of uncommentedSegments) {
+      changes.push({ from, insert: openPrefix }, { from: to, insert: closeSuffix });
+      const spanFrom = from + delta;
+      delta += openPrefix.length + closeSuffix.length;
+      addedSpans.push({ from: spanFrom, to: to + delta });
+    }
+    const effects = hasExistingOverlap ? setMixedBlockCommentToggle.of({ open: block.open, close: block.close, addedSpans }) : setMixedBlockCommentToggle.of(null);
+    target.dispatch(state.update({ changes, effects }));
     return true;
   }
 
   if (overlappingClosedSpans.size > 0) {
-    const changes: ChangeSpec[] = [];
+    const mixedToggle = state.field(mixedBlockCommentToggleField, false);
     const orderedSpans = [...overlappingClosedSpans.values()].sort((a, b) => a.from - b.from);
-    for (const span of orderedSpans) {
+    const spansToUncomment = mixedToggle && mixedToggle.open === block.open && mixedToggle.close === block.close ? orderedSpans.filter((span) => mixedToggle.addedSpans.some((added) => added.from === span.from && added.to === span.to)) : orderedSpans;
+    if (spansToUncomment.length === 0) return false;
+    const changes: ChangeSpec[] = [];
+    for (const span of spansToUncomment) {
       const openEnd = span.from + block.open.length;
       const closeStart = span.to - block.close.length;
       const openRemovedTo = doc[openEnd] === " " && openEnd + 1 <= closeStart ? openEnd + 1 : openEnd;
       const closeRemovedFrom = doc[closeStart - 1] === " " && closeStart - 1 >= openRemovedTo ? closeStart - 1 : closeStart;
       changes.push({ from: span.from, to: openRemovedTo }, { from: closeRemovedFrom, to: span.to });
     }
-    target.dispatch(state.update({ changes }));
+    target.dispatch(state.update({ changes, effects: setMixedBlockCommentToggle.of(null) }));
     return true;
   }
 

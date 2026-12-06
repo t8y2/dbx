@@ -12051,6 +12051,8 @@ export default withEnglishFallback({
     webCaptchaSaveFailed: "Impossible d'enregistrer le paramètre",
     webCaptchaSaved: "Enregistré",
     webCaptchaTitle: "Captcha de connexion",
+    mcpToolListIndexes: "Lister les index",
+    mcpToolGetTableDdl: "DDL de création de table",
   },
   driverStore: {
     jreDirRemoveFailed: "Échec de la suppression de l'ancien répertoire JRE : {path} (erreur d'origine : {error})",

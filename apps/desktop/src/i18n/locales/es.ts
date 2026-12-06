@@ -8324,6 +8324,10 @@ export default withEnglishFallback({
     createTable: "Crear tabla si no existe",
     transferMode: "Modo de transferencia",
     modeAppend: "Agregar (INSERT)",
+    skipTargetForeignKeyChecks: "Desactivar temporalmente las comprobaciones de claves externas en el destino",
+    skipTargetForeignKeyChecksHint: "Solo se aplica a esta transferencia. MySQL no vuelve a comprobar las filas existentes al reactivar las comprobaciones.",
+    skipTargetForeignKeyChecksRisk:
+      "MySQL no vuelve a comprobar las filas existentes al reactivar las comprobaciones de claves foráneas. Sobrescribir una tabla padre u omitir claves referenciadas puede dejar filas huérfanas aunque la transferencia termine correctamente. DBX no valida las claves foráneas después de la transferencia ni avisa de referencias ausentes.",
     modeOverwrite: "Sobrescribir (TRUNCATE + INSERT)",
     modeReplaceExisting: "Reemplazar objetos existentes",
     modeUpsert: "Upsert (INSERT o UPDATE por PK)",
@@ -13304,6 +13308,7 @@ export default withEnglishFallback({
     totalLag: "Retraso total",
     partialData: "Algunas métricas no están disponibles",
     partitionDetail: "Detalles del retraso por partición",
+    leaderHost: "Host del líder",
     noCommittedOffsets: "No hay offsets confirmados ni particiones asignadas",
     topic: "Tema",
     openTopicSubscriptions: "Abrir suscripciones de {topic}",

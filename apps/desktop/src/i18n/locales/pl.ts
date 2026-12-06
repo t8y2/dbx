@@ -11684,6 +11684,7 @@ export default withEnglishFallback({
     totalLag: "Całkowite opóźnienie (Lag)",
     partialData: "Niektóre metryki są niedostępne",
     partitionDetail: "Szczegóły opóźnienia partycji",
+    leaderHost: "Host lidera",
     noCommittedOffsets: "Brak zatwierdzonych offsetów lub przypisanych partycji",
     topic: "Temat",
     openTopicSubscriptions: "Otwórz subskrypcje dla {topic}",

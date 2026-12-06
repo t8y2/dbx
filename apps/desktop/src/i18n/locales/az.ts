@@ -10780,6 +10780,7 @@ export default withEnglishFallback({
     totalLag: "Ümumi gecikmə",
     partialData: "Bəzi göstəricilər əlçatan deyil",
     partitionDetail: "Bölmə gecikməsinin təfərrüatları",
+    leaderHost: "Lider brokerin ünvanı",
     noCommittedOffsets: "Təsdiqlənmiş sürüşmə və ya təyin edilmiş bölmə yoxdur",
     topic: "Mövzu",
     openTopicSubscriptions: "{topic} üçün abunəlikləri aç",

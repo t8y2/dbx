@@ -11091,6 +11091,11 @@ pub async fn list_partitions_core(
         let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
         let db_config = connection_config(state, connection_id).await;
         let pool_handle = state.pool_handle(&pool_key).await;
+        if let Some(PoolKind::Mysql(pool, mode)) = pool_handle.as_ref() {
+            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(is_native_mysql_browser_config) {
+                return db::mysql::list_partitions(pool, mysql_table_metadata_catalog(database, schema), table).await;
+            }
+        }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
             let mut client = client.lock().await;
             return client.list_partitions(database, schema, table, agent_metadata_timeout(db_config.as_ref())).await;

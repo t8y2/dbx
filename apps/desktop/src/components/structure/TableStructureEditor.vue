@@ -945,8 +945,10 @@ function openPartitionRowOperation(mode: TablePartitionOperationKind, row: PgPar
   openPartitionDialog(mode);
   partitionDialogName.value = row.node.name;
   partitionDialogSchema.value = row.node.schema;
-  partitionDialogParentSchema.value = row.parentSchema ?? "";
-  partitionDialogParentTable.value = row.parentName ?? "";
+  if (!isMysqlFamilyPartitionDialect.value) {
+    partitionDialogParentSchema.value = row.parentSchema ?? "";
+    partitionDialogParentTable.value = row.parentName ?? "";
+  }
 }
 
 /** Detaching the partition currently being edited: the parent is not the

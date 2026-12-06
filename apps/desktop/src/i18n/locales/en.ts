@@ -9399,6 +9399,10 @@ export default {
     createTable: "Create table if not exists",
     transferMode: "Transfer mode",
     modeAppend: "Append (INSERT)",
+    skipTargetForeignKeyChecks: "Temporarily disable foreign key checks on the target",
+    skipTargetForeignKeyChecksHint: "Applies to this transfer. MySQL does not recheck existing rows when checks resume.",
+    skipTargetForeignKeyChecksRisk:
+      "MySQL does not recheck existing rows when foreign key checks resume. Overwriting a parent table or omitting referenced keys can leave orphaned rows even if the transfer succeeds. DBX does not validate foreign keys after the transfer or warn about missing references.",
     modeOverwrite: "Overwrite (TRUNCATE + INSERT)",
     modeReplaceExisting: "Replace existing objects",
     modeUpsert: "Upsert (INSERT or UPDATE by PK)",
@@ -13916,6 +13920,7 @@ export default {
     totalLag: "Total lag",
     partialData: "Some metrics are unavailable",
     partitionDetail: "Partition lag details",
+    leaderHost: "Leader host",
     noCommittedOffsets: "No committed offsets or assigned partitions",
     topic: "Topic",
     openTopicSubscriptions: "Open subscriptions for {topic}",

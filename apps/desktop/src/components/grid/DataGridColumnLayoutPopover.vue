@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch, type CSSProperties } from "vue";
-import { Check, GripVertical, ListChecks, Minus, Search, X } from "@lucide/vue";
+import { Check, GripVertical, ListChecks, MessageSquare, Minus, Search, X } from "@lucide/vue";
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
+import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { Switch } from "@/components/ui/switch";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { DataGridColumnLayoutOption } from "@/composables/useDataGridColumnLayout";
@@ -337,7 +338,7 @@ onBeforeUnmount(resetColumnDragState);
         <span v-if="!compact && (grid?.hiddenColumnCount ?? 0) > 0" class="tabular-nums"> {{ grid?.visibleColumnCount }}/{{ grid?.displayableColumnCount }} </span>
       </Button>
     </PopoverTrigger>
-    <PopoverContent align="end" class="w-72 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden rounded-md border bg-popover p-0 text-popover-foreground shadow-xl" @click.stop @keydown.stop>
+    <PopoverContent align="end" class="w-88 max-w-[calc(100vw-2rem)] gap-0 overflow-hidden rounded-md border bg-popover p-0 text-popover-foreground shadow-xl" @click.stop @keydown.stop>
       <div class="border-b bg-muted/40 px-2 py-1.5">
         <div class="flex items-center justify-between gap-2">
           <div class="text-xs font-semibold">{{ t("grid.columnVisibility") }}</div>
@@ -374,7 +375,7 @@ onBeforeUnmount(resetColumnDragState);
               :key="option.key"
               data-column-layout-row
               :data-display-position="option.displayPosition"
-              class="grid w-full grid-cols-[1.5rem_minmax(0,1fr)] items-center px-1 text-xs hover:bg-accent"
+              class="grid w-full grid-cols-[1.5rem_minmax(0,1fr)_auto] items-center px-1 text-xs hover:bg-accent"
               :class="{ 'opacity-25': draggedDisplayPosition === option.displayPosition }"
               :style="columnLayoutRowStyle(option)"
             >
@@ -394,11 +395,13 @@ onBeforeUnmount(resetColumnDragState);
                 <span class="flex h-4 w-4 items-center justify-center rounded border" :class="option.visible ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-transparent'">
                   <Check class="h-3 w-3 stroke-[3]" />
                 </span>
-                <span class="flex min-w-0 items-baseline gap-1.5">
-                  <span class="truncate font-mono text-xs" :title="option.column">{{ option.column }}</span>
-                  <span v-if="option.comment" class="truncate text-px-10 text-muted-foreground" :title="option.comment">{{ option.comment }}</span>
-                </span>
+                <span class="truncate font-mono text-xs" :title="option.column">{{ option.column }}</span>
               </button>
+              <LightTooltip v-if="option.comment" :text="option.comment" side="right" surface="popover">
+                <button type="button" class="flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-background hover:text-foreground" :aria-label="`${t('grid.columnComment')}: ${option.comment}`">
+                  <MessageSquare class="size-3.5" />
+                </button>
+              </LightTooltip>
             </div>
           </div>
           <div
@@ -475,10 +478,7 @@ onBeforeUnmount(resetColumnDragState);
       <span class="flex h-4 w-4 items-center justify-center rounded border" :class="dragPreviewOption.visible ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-background text-transparent'">
         <Check class="h-3 w-3 stroke-[3]" />
       </span>
-      <span class="flex min-w-0 items-baseline gap-1.5">
-        <span class="truncate font-mono text-xs">{{ dragPreviewOption.column }}</span>
-        <span v-if="dragPreviewOption.comment" class="truncate text-px-10 text-muted-foreground">{{ dragPreviewOption.comment }}</span>
-      </span>
+      <span class="truncate font-mono text-xs">{{ dragPreviewOption.column }}</span>
     </div>
   </Teleport>
 </template>

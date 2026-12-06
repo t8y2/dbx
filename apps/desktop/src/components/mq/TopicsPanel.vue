@@ -24,6 +24,7 @@ import { useMqTopicColumnResize } from "@/composables/useMqTopicColumnResize";
 const TOPIC_ROW_HEIGHT = 44;
 const RABBITMQ_DEFAULT_PAGE_SIZE = 100;
 const RABBITMQ_SEARCH_DEBOUNCE_MS = 250;
+const KAFKA_MESSAGE_COUNT_UNITS = ["k", "M", "B", "T", "P", "E"];
 
 type VirtualTopicRow = {
   id: string;
@@ -179,6 +180,21 @@ function topicRowSelected(topic: TopicInfo): boolean {
 
 function rabbitMqReadyMessageCount(topic: TopicInfo): number {
   return topic.messagesReady ?? topic.messageCount ?? 0;
+}
+
+function formatKafkaMessageCount(count: number | undefined): string {
+  if (count == null || !Number.isInteger(count) || count < 0) return "-";
+  if (count < 10_000) return String(count);
+
+  let unitIndex = 0;
+  let divisor = 1_000;
+  // Advance at the rounding boundary so a count never displays as 1000k.
+  while (unitIndex < KAFKA_MESSAGE_COUNT_UNITS.length - 1 && count >= divisor * 999.5) {
+    unitIndex += 1;
+    divisor *= 1_000;
+  }
+  const rounded = count < 10 * divisor ? Math.round(count / (divisor / 10)) / 10 : Math.round(count / divisor);
+  return `${rounded}${KAFKA_MESSAGE_COUNT_UNITS[unitIndex]}`;
 }
 
 /** Queue type label for the type column; unknown types are never guessed. */
@@ -681,6 +697,7 @@ onBeforeUnmount(() => {
                 {{ t(column.label) }}
                 <span v-if="rabbitMqMessageSort" aria-hidden="true">{{ rabbitMqMessageSort === "desc" ? "↓" : "↑" }}</span>
               </button>
+              <span v-else-if="column.key === 'estimatedMessages'">{{ t(column.label) }} (&#8776;)</span>
               <span v-else>{{ t(column.label) }}</span>
               <div class="topics-column-resize-handle" :class="{ resizing: resizingColumn === column.key }" data-column-resize-handle :title="t('nacos.resizeColumn')" @mousedown.stop="onResizeStart(column, $event)" @click.stop @dblclick.stop />
             </div>
@@ -721,9 +738,8 @@ onBeforeUnmount(() => {
                   <span v-if="row.topic.partitioned">{{ row.topic.partitions ? t("mqTopics.partitionCount", { count: row.topic.partitions }) : t("mqTopics.partitionsUnknown") }}</span>
                   <span v-else class="text-muted">-</span>
                 </div>
-                <div v-if="isKafkaCluster" class="topics-col" data-testid="kafka-message-count">
-                  <span v-if="row.topic.messageCount != null">&#8776;{{ row.topic.messageCount.toLocaleString() }}</span>
-                  <span v-else class="text-muted">-</span>
+                <div v-if="isKafkaCluster" class="topics-col" data-testid="kafka-message-count" :title="row.topic.messageCount != null && row.topic.messageCount >= 0 && Number.isSafeInteger(row.topic.messageCount) ? row.topic.messageCount.toLocaleString() : undefined">
+                  {{ formatKafkaMessageCount(row.topic.messageCount) }}
                 </div>
                 <div v-if="isRabbitMqCluster" class="topics-col" data-testid="rabbitmq-consumers">{{ row.topic.consumerCount ?? "-" }}</div>
                 <div v-if="isRabbitMqCluster" class="topics-col topics-rates" data-testid="rabbitmq-rates" :title="rabbitMqRatesTitle()">

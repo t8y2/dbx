@@ -350,8 +350,41 @@ describe("TopicsPanel column resizing", () => {
     localStorage.setItem("dbx-mq-topic-column-widths:kafka", '{"name":600}');
     const panel = await mountKafkaPanel();
     const countsByTopic = Object.fromEntries([...panel.querySelectorAll(".topics-row")].map((row) => [rowNames(row)[0], row.querySelector('[data-testid="kafka-message-count"]')?.textContent?.trim()]));
-    expect(countsByTopic).toEqual({ inventory: "\u2248120", empty: "\u22480", unknown: "-" });
+    expect(countsByTopic).toEqual({ inventory: "120", empty: "0", unknown: "-" });
+    expect(panel.querySelector('[data-column="estimatedMessages"]')?.textContent?.trim()).toBe("mqTopics.messageCount (\u2248)");
     expect(panel.querySelectorAll("[data-column-resize-handle]")).toHaveLength(5);
     expect(panel.querySelector<HTMLElement>(".topics-table-header")!.style.gridTemplateColumns.startsWith("600px ")).toBe(true);
+  });
+
+  it("rounds Kafka estimates at the display thresholds", async () => {
+    const examples = [
+      { count: 4976, label: "4976" },
+      { count: 9999, label: "9999" },
+      { count: 10_000, label: "10k" },
+      { count: 10_499, label: "10k" },
+      { count: 10_500, label: "11k" },
+      { count: 213_000, label: "213k" },
+      { count: 999_499, label: "999k" },
+      { count: 999_500, label: "1M" },
+      { count: 1_000_000, label: "1M" },
+      { count: 1_150_000, label: "1.2M" },
+      { count: 9_949_999, label: "9.9M" },
+      { count: 9_950_000, label: "10M" },
+      { count: 10_499_999, label: "10M" },
+      { count: 10_500_000, label: "11M" },
+      { count: 26_400_000, label: "26M" },
+      { count: 1_000_000_010, label: "1B" },
+      { count: 1_000_000_000_000, label: "1T" },
+      { count: 1_000_000_000_000_000, label: "1P" },
+      { count: 9_223_372_036_854_775_808, label: "9.2E" },
+    ];
+    backend.mqListTopics.mockResolvedValue(examples.map(({ count }) => ({ name: String(count), shortName: String(count), persistent: true, partitioned: true, messageCount: count })));
+    const panel = await mountKafkaPanel();
+    const cells = new Map([...panel.querySelectorAll(".topics-row")].map((row) => [rowNames(row)[0], row.querySelector('[data-testid="kafka-message-count"]')]));
+    for (const { count, label } of examples) {
+      const cell = cells.get(String(count));
+      expect(cell?.textContent?.trim()).toBe(label);
+      expect(cell?.getAttribute("title")).toBe(Number.isSafeInteger(count) ? count.toLocaleString() : null);
+    }
   });
 });

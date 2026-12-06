@@ -6743,6 +6743,7 @@ export default withEnglishFallback({
     routineWritePending: "La requête d'origine n'a pas été confirmée comme terminée (opération {operationId}). Le brouillon est conservé ; enregistrer à nouveau ne fait que vérifier la requête d'origine et ne la renvoie pas.",
     routineWriteUnverified: "L'enregistrement n'a pas été vérifié comme réussi (opération {operationId}). Le brouillon est conservé ; agissez selon le résultat ci-dessous.",
     selectedObjects: "{count} objets sélectionnés",
+    hiddenSelectedObjects: "{count} de la sélection ne figurent pas dans la liste actuelle",
     showPackageMembers: "Afficher les membres du package",
     typeDataBoundedInsert: "INSERT scalaire borné",
     typeDataInsertHint:

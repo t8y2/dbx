@@ -7481,6 +7481,7 @@ export default {
     exportSelected: "Export selected",
     dropSelected: "Drop selected",
     selectedObjects: "{count} objects selected",
+    hiddenSelectedObjects: "{count} selected outside the current list",
     dropPackageBodyHint: "Dropping a package specification also drops its body, if present.",
     truncateSelected: "Truncate selected",
     clearSelection: "Clear selection",

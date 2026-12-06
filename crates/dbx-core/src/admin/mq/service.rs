@@ -548,6 +548,47 @@ pub async fn mq_peek_messages_core(
     adapter.peek_messages(&topic, &sub, count, options.unwrap_or_default()).await
 }
 
+struct KafkaScanRegistryGuard {
+    registry: crate::mq::MqAdminRegistry,
+    conn_id: String,
+    slot_id: String,
+    cancel: tokio_util::sync::CancellationToken,
+    active: bool,
+}
+
+impl KafkaScanRegistryGuard {
+    fn new(
+        registry: crate::mq::MqAdminRegistry,
+        conn_id: String,
+        slot_id: String,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Self {
+        Self { registry, conn_id, slot_id, cancel, active: true }
+    }
+
+    async fn finish(mut self) {
+        self.active = false;
+        self.registry.finish_kafka_scan(&self.conn_id, &self.slot_id).await;
+    }
+}
+
+impl Drop for KafkaScanRegistryGuard {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        self.cancel.cancel();
+        let registry = self.registry.clone();
+        let conn_id = std::mem::take(&mut self.conn_id);
+        let slot_id = std::mem::take(&mut self.slot_id);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                registry.finish_kafka_scan(&conn_id, &slot_id).await;
+            });
+        }
+    }
+}
+
 pub async fn mq_scan_kafka_messages_core(
     state: &AppState,
     conn_id: &str,
@@ -565,6 +606,12 @@ pub async fn mq_scan_kafka_messages_core(
         .map(String::from)
         .unwrap_or_else(|| format!("scan_{}", Uuid::new_v4().simple()));
     let cancel_token = state.mq_registry.begin_kafka_scan(conn_id, slot_id.clone()).await?;
+    let guard = KafkaScanRegistryGuard::new(
+        state.mq_registry.clone(),
+        conn_id.to_string(),
+        slot_id.clone(),
+        cancel_token.clone(),
+    );
     let data_dir = state.storage.data_dir().to_path_buf();
     let result = crate::mq::kafka_scan::scanner::execute_kafka_scan(
         adapter.as_ref(),
@@ -574,7 +621,7 @@ pub async fn mq_scan_kafka_messages_core(
         cancel_token,
     )
     .await;
-    state.mq_registry.finish_kafka_scan(conn_id, &slot_id).await;
+    guard.finish().await;
     result
 }
 

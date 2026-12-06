@@ -61,7 +61,13 @@ impl CompiledKafkaFilter {
         };
 
         let ignore_case = cfg.ignore_case.unwrap_or(true);
-        let keyword_raw = cfg.keyword.as_ref().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let keyword_raw = cfg.keyword.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()).map(|s| {
+            if ignore_case {
+                s.to_lowercase()
+            } else {
+                s.to_string()
+            }
+        });
         let keyword_ast = keyword_raw.as_deref().and_then(compile_keyword);
 
         let expr_ast = match cfg.expr.as_ref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
@@ -132,9 +138,17 @@ impl CompiledKafkaFilter {
         if let Some(raw_kw) = &self.keyword_raw {
             let search_text =
                 build_search_text(key_display.as_deref().unwrap_or(""), full_text_opt, value_bytes, &header_entries);
-            let matched = match &self.keyword_ast {
-                Some(ast) => ast.eval(&search_text, self.ignore_case),
-                None => contains_substr(&search_text, raw_kw, self.ignore_case),
+            let matched = if self.ignore_case {
+                let search_lower = search_text.to_lowercase();
+                match &self.keyword_ast {
+                    Some(ast) => ast.eval_lowered(&search_lower),
+                    None => search_lower.contains(raw_kw.as_str()),
+                }
+            } else {
+                match &self.keyword_ast {
+                    Some(ast) => ast.eval(&search_text, false),
+                    None => search_text.contains(raw_kw.as_str()),
+                }
             };
             if !matched {
                 return None;
@@ -227,14 +241,6 @@ fn build_search_text(key: &str, value_text: Option<&str>, value_bytes: &[u8], he
     out
 }
 
-fn contains_substr(haystack: &str, needle: &str, ignore_case: bool) -> bool {
-    if ignore_case {
-        haystack.to_lowercase().contains(&needle.to_lowercase())
-    } else {
-        haystack.contains(needle)
-    }
-}
-
 // ===========================================================================
 // Layer 2: Keyword boolean expression parser (OR < AND < NOT < parens / term)
 // ===========================================================================
@@ -249,11 +255,23 @@ enum KwNode {
 
 impl KwNode {
     fn eval(&self, text: &str, ignore_case: bool) -> bool {
+        if ignore_case {
+            return self.eval_lowered(&text.to_lowercase());
+        }
         match self {
-            KwNode::Term(w) => contains_substr(text, w, ignore_case),
-            KwNode::Not(child) => !child.eval(text, ignore_case),
-            KwNode::And(l, r) => l.eval(text, ignore_case) && r.eval(text, ignore_case),
-            KwNode::Or(l, r) => l.eval(text, ignore_case) || r.eval(text, ignore_case),
+            KwNode::Term(w) => text.contains(w.as_str()),
+            KwNode::Not(child) => !child.eval(text, false),
+            KwNode::And(l, r) => l.eval(text, false) && r.eval(text, false),
+            KwNode::Or(l, r) => l.eval(text, false) || r.eval(text, false),
+        }
+    }
+
+    fn eval_lowered(&self, lowered_text: &str) -> bool {
+        match self {
+            KwNode::Term(w) => lowered_text.contains(w.as_str()),
+            KwNode::Not(child) => !child.eval_lowered(lowered_text),
+            KwNode::And(l, r) => l.eval_lowered(lowered_text) && r.eval_lowered(lowered_text),
+            KwNode::Or(l, r) => l.eval_lowered(lowered_text) || r.eval_lowered(lowered_text),
         }
     }
 }
@@ -421,10 +439,39 @@ enum PathSeg {
     Index(usize),
 }
 
+#[derive(Debug, Clone, Copy)]
+enum NumVal {
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+}
+
+impl NumVal {
+    fn cmp_num(self, other: Self) -> Option<std::cmp::Ordering> {
+        match (self, other) {
+            (NumVal::Int(a), NumVal::Int(b)) => Some(a.cmp(&b)),
+            (NumVal::UInt(a), NumVal::UInt(b)) => Some(a.cmp(&b)),
+            (NumVal::Int(a), NumVal::UInt(b)) => Some((a as i128).cmp(&(b as i128))),
+            (NumVal::UInt(a), NumVal::Int(b)) => Some((a as i128).cmp(&(b as i128))),
+            (a, b) => a.to_f64().partial_cmp(&b.to_f64()),
+        }
+    }
+
+    fn to_f64(self) -> f64 {
+        match self {
+            NumVal::Int(n) => n as f64,
+            NumVal::UInt(n) => n as f64,
+            NumVal::Float(n) => n,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 enum ExprVal {
     Null,
     Bool(bool),
+    Int(i64),
+    UInt(u64),
     Number(f64),
     String(String),
     Json(Value),
@@ -436,7 +483,17 @@ impl ExprVal {
         match v {
             Value::Null => ExprVal::Null,
             Value::Bool(b) => ExprVal::Bool(*b),
-            Value::Number(n) => n.as_f64().map(ExprVal::Number).unwrap_or_else(|| ExprVal::String(n.to_string())),
+            Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    ExprVal::Int(i)
+                } else if let Some(u) = n.as_u64() {
+                    ExprVal::UInt(u)
+                } else if let Some(f) = n.as_f64() {
+                    ExprVal::Number(f)
+                } else {
+                    ExprVal::String(n.to_string())
+                }
+            }
             Value::String(s) => ExprVal::String(s.clone()),
             other => ExprVal::Json(other.clone()),
         }
@@ -446,12 +503,22 @@ impl ExprVal {
         match self {
             ExprVal::Null => false,
             ExprVal::Bool(b) => *b,
+            ExprVal::Int(n) => *n != 0,
+            ExprVal::UInt(n) => *n != 0,
             ExprVal::Number(n) => *n != 0.0 && !n.is_nan(),
             ExprVal::String(s) => !s.is_empty() && s != "false" && s != "null",
             ExprVal::Json(v) => match v {
                 Value::Null => false,
                 Value::Bool(b) => *b,
-                Value::Number(n) => n.as_f64().is_some_and(|x| x != 0.0),
+                Value::Number(n) => {
+                    if let Some(i) = n.as_i64() {
+                        i != 0
+                    } else if let Some(u) = n.as_u64() {
+                        u != 0
+                    } else {
+                        n.as_f64().is_some_and(|x| x != 0.0)
+                    }
+                }
                 Value::String(s) => !s.is_empty(),
                 Value::Array(a) => !a.is_empty(),
                 Value::Object(m) => !m.is_empty(),
@@ -468,10 +535,20 @@ impl ExprVal {
         }
     }
 
-    fn as_f64(&self) -> Option<f64> {
+    fn as_num(&self) -> Option<NumVal> {
         match self {
-            ExprVal::Number(n) => Some(*n),
-            ExprVal::Json(Value::Number(n)) => n.as_f64(),
+            ExprVal::Int(n) => Some(NumVal::Int(*n)),
+            ExprVal::UInt(n) => Some(NumVal::UInt(*n)),
+            ExprVal::Number(n) => Some(NumVal::Float(*n)),
+            ExprVal::Json(Value::Number(n)) => {
+                if let Some(i) = n.as_i64() {
+                    Some(NumVal::Int(i))
+                } else if let Some(u) = n.as_u64() {
+                    Some(NumVal::UInt(u))
+                } else {
+                    n.as_f64().map(NumVal::Float)
+                }
+            }
             _ => None,
         }
     }
@@ -480,12 +557,11 @@ impl ExprVal {
         match (self, other) {
             (ExprVal::Null, ExprVal::Null) => true,
             (ExprVal::Bool(a), ExprVal::Bool(b)) => a == b,
-            (ExprVal::Number(a), ExprVal::Number(b)) => (a - b).abs() < f64::EPSILON || a == b,
             (ExprVal::String(a), ExprVal::String(b)) => a == b,
             (ExprVal::Json(a), ExprVal::Json(b)) => a == b,
             _ => {
-                if let (Some(a), Some(b)) = (self.as_f64(), other.as_f64()) {
-                    a == b
+                if let (Some(a), Some(b)) = (self.as_num(), other.as_num()) {
+                    a.cmp_num(b) == Some(std::cmp::Ordering::Equal)
                 } else if let (Some(a), Some(b)) = (self.as_str(), other.as_str()) {
                     a == b
                 } else {
@@ -496,8 +572,8 @@ impl ExprVal {
     }
 
     fn cmp_ord(&self, other: &ExprVal) -> Option<std::cmp::Ordering> {
-        if let (Some(a), Some(b)) = (self.as_f64(), other.as_f64()) {
-            return a.partial_cmp(&b);
+        if let (Some(a), Some(b)) = (self.as_num(), other.as_num()) {
+            return a.cmp_num(b);
         }
         if let (Some(a), Some(b)) = (self.as_str(), other.as_str()) {
             return Some(a.cmp(b));
@@ -607,28 +683,28 @@ fn resolve_path(ctx: &ExprContext<'_>, segs: &[PathSeg]) -> ExprVal {
             }
             "partition" => {
                 if segs.len() == 1 {
-                    ExprVal::Number(ctx.record.partition as f64)
+                    ExprVal::Int(ctx.record.partition as i64)
                 } else {
                     ExprVal::Null
                 }
             }
             "offset" => {
                 if segs.len() == 1 {
-                    ExprVal::Number(ctx.record.offset as f64)
+                    ExprVal::Int(ctx.record.offset)
                 } else {
                     ExprVal::Null
                 }
             }
             "timestamp" => {
                 if segs.len() == 1 {
-                    ExprVal::Number(ctx.record.timestamp as f64)
+                    ExprVal::Int(ctx.record.timestamp)
                 } else {
                     ExprVal::Null
                 }
             }
             "size" => {
                 if segs.len() == 1 {
-                    ExprVal::Number(ctx.record.logical_size() as f64)
+                    ExprVal::UInt(ctx.record.logical_size() as u64)
                 } else {
                     ExprVal::Null
                 }
@@ -720,6 +796,8 @@ enum ExprTok {
     In,
     Null,
     Bool(bool),
+    Int(i64),
+    UInt(u64),
     Number(f64),
     String(String),
     Ident(String),
@@ -840,8 +918,19 @@ fn tokenize_expr(input: &str) -> Result<Vec<ExprTok>, String> {
                     i += 1;
                 }
                 let raw: String = chars[start..i].iter().collect();
-                let num = raw.parse::<f64>().map_err(|_| format!("Invalid number literal '{raw}'"))?;
-                toks.push(ExprTok::Number(num));
+                if !has_dot {
+                    if let Ok(v) = raw.parse::<i64>() {
+                        toks.push(ExprTok::Int(v));
+                    } else if let Ok(v) = raw.parse::<u64>() {
+                        toks.push(ExprTok::UInt(v));
+                    } else {
+                        let num = raw.parse::<f64>().map_err(|_| format!("Invalid number literal '{raw}'"))?;
+                        toks.push(ExprTok::Number(num));
+                    }
+                } else {
+                    let num = raw.parse::<f64>().map_err(|_| format!("Invalid number literal '{raw}'"))?;
+                    toks.push(ExprTok::Number(num));
+                }
             }
             c if c.is_alphabetic() || c == '_' || c == '$' => {
                 let start = i;
@@ -992,6 +1081,14 @@ impl ExprParser {
                 self.next();
                 Ok(ExprNode::Literal(ExprVal::Bool(b)))
             }
+            Some(ExprTok::Int(n)) => {
+                self.next();
+                Ok(ExprNode::Literal(ExprVal::Int(n)))
+            }
+            Some(ExprTok::UInt(n)) => {
+                self.next();
+                Ok(ExprNode::Literal(ExprVal::UInt(n)))
+            }
             Some(ExprTok::Number(n)) => {
                 self.next();
                 Ok(ExprNode::Literal(ExprVal::Number(n)))
@@ -1031,6 +1128,12 @@ impl ExprParser {
                 Some(ExprTok::LBracket) => {
                     self.next();
                     match self.next() {
+                        Some(ExprTok::Int(n)) if n >= 0 => {
+                            segs.push(PathSeg::Index(n as usize));
+                        }
+                        Some(ExprTok::UInt(n)) => {
+                            segs.push(PathSeg::Index(n as usize));
+                        }
                         Some(ExprTok::Number(n)) if n >= 0.0 && n.fract() == 0.0 => {
                             segs.push(PathSeg::Index(n as usize));
                         }

@@ -167,7 +167,13 @@ describe("KafkaMessagesPanel", () => {
     expect(overview?.textContent).toContain("mqMonitoring.tableLogEndOffset");
     expect(overview?.textContent).toContain("10");
     expect(panel.querySelector('[data-testid="kafka-message-scanner"]')).not.toBeNull();
-    expect(panel.querySelector(".send-message-panel")).toBeNull();
+    const contentPanes = Array.from(panel.querySelectorAll<HTMLElement>(".kafka-messages-content"));
+    const searchPane = contentPanes.find((el) => el.contains(panel.querySelector('[data-testid="kafka-message-scanner"]')));
+    const sendPane = contentPanes.find((el) => el.contains(panel.querySelector(".send-message-panel")));
+    const cachePane = contentPanes.find((el) => el.contains(panel.querySelector('[data-testid="kafka-cache-settings"]')));
+    expect(searchPane?.style.display).not.toBe("none");
+    expect(sendPane?.style.display).toBe("none");
+    expect(cachePane?.style.display).toBe("none");
 
     const scanButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-run"]');
     if (!scanButton) throw new Error("Scan messages button not found");
@@ -178,18 +184,25 @@ describe("KafkaMessagesPanel", () => {
 
     sendTab?.click();
     await flushUi();
-    expect(panel.querySelector<HTMLElement>(".send-message-panel")).not.toBeNull();
+    expect(sendPane?.style.display).not.toBe("none");
+    expect(searchPane?.style.display).toBe("none");
+    expect(cachePane?.style.display).toBe("none");
     expect(panel.querySelector<HTMLInputElement>(".send-message-panel .topic-input")?.value).toBe("events");
-    expect(panel.querySelector('[data-testid="kafka-message-scanner"]')).toBeNull();
-    expect(panel.querySelector('[data-testid="kafka-partition-overview"]')).toBeNull();
     expect(panel.querySelector(".send-message-panel .browse-btn")).toBeNull();
 
     cacheTab?.click();
     await flushUi();
     const cacheSettings = panel.querySelector<HTMLElement>('[data-testid="kafka-cache-settings"]');
-    expect(cacheSettings).not.toBeNull();
+    expect(cachePane?.style.display).not.toBe("none");
+    expect(searchPane?.style.display).toBe("none");
     const numberInputs = Array.from(cacheSettings?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? []);
     expect(numberInputs.map((input) => input.value)).toEqual(["200000", "50"]);
+
+    // Switching back to search keeps topic list and scanner state without re-fetching topics.
+    searchTab?.click();
+    await flushUi();
+    expect(searchPane?.style.display).not.toBe("none");
+    expect(backend.mqListTopics).toHaveBeenCalledTimes(1);
   });
 
   it("opens the topic picker from the empty message pane before any topic is selected", async () => {
@@ -289,6 +302,11 @@ describe("KafkaMessagesPanel", () => {
     const refreshButton = panel.querySelector<HTMLButtonElement>(".topic-selector .mq-btn-icon");
     refreshButton?.click();
     await expect.poll(() => backend.mqListTopics.mock.calls.length).toBe(2);
+    expect(panel.querySelector(".committed-value")?.textContent).toBe("payments");
+
+    backend.mqListTopics.mockRejectedValueOnce(new Error("refresh failed"));
+    refreshButton?.click();
+    await expect.poll(() => backend.mqListTopics.mock.calls.length).toBe(3);
     expect(panel.querySelector(".committed-value")?.textContent).toBe("payments");
 
     panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-send"]')?.click();

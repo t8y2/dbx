@@ -176,7 +176,7 @@ pub async fn execute_kafka_scan(
 ) -> Result<KafkaScanResult, String> {
     let started = Instant::now();
     validate_scan_request(&req)?;
-    let filter = CompiledKafkaFilter::compile(&req.filter)?;
+    let filter = std::sync::Arc::new(CompiledKafkaFilter::compile(&req.filter)?);
 
     let timeout_ms = req.timeout_ms.unwrap_or(DEFAULT_SCAN_TIMEOUT_MS);
     let max_result_messages = req.max_result_messages.unwrap_or(DEFAULT_MAX_RESULT_MESSAGES) as usize;
@@ -200,7 +200,7 @@ pub async fn execute_kafka_scan(
     // 1. Open single-slot scan session on the Java agent.
     let open_partitions = if req.key_partition { None } else { req.partitions.clone() };
     let opened = adapter
-        .kafka_scan_open(&req.topic, open_partitions.as_deref(), req.since_ms, req.until_ms, timeout_ms, false)
+        .kafka_scan_open(&req.topic, open_partitions.as_deref(), req.since_ms, req.until_ms, timeout_ms, true)
         .await?;
 
     let scan_id = opened.scan_id.clone();
@@ -233,7 +233,7 @@ async fn run_opened_scan(
     cluster_cfg: Option<&crate::mq::config::MqAdminConfig>,
     data_dir: Option<&Path>,
     req: &KafkaScanRequest,
-    filter: &CompiledKafkaFilter,
+    filter: &std::sync::Arc<CompiledKafkaFilter>,
     opened: &KafkaScanOpenResponse,
     effective_last: Option<u32>,
     max_result_messages: usize,
@@ -295,9 +295,9 @@ async fn run_opened_scan(
         });
     }
 
-    // 4. Strict cache admission check (DE-8 fail-open).
+    // 4. Strict cache admission check (DE-8 fail-open), offloaded from Tokio runtime.
     let (mut cache_store, cluster_key, topic_id_for_cache, mut cache_summary) =
-        evaluate_cache_admission(cluster_cfg, data_dir, req, opened, &mut warnings);
+        evaluate_cache_admission_async(cluster_cfg, data_dir, req, opened, &mut warnings).await;
 
     let mut total_scanned: u64 = 0;
     let mut skipped_non_utf8_key: u64 = 0;
@@ -312,44 +312,60 @@ async fn run_opened_scan(
     let mut broker_gaps: HashMap<i32, Vec<(i64, i64)>> = HashMap::new();
     let mut cached_intervals: HashMap<i32, Vec<(i64, i64)>> = HashMap::new();
 
-    if let (Some(store), Some(ck), Some(tid)) =
-        (cache_store.as_mut(), cluster_key.as_deref(), topic_id_for_cache.as_deref())
+    if let (Some(mut store), Some(ck), Some(tid)) =
+        (cache_store.take(), cluster_key.clone(), topic_id_for_cache.clone())
     {
-        for &(part, from, to, log_start, end_offset) in &windows {
-            if to <= from {
-                continue;
-            }
-            // Guard against abnormal HWM regression (e.g. unclean reset).
-            match store.max_segment_end(ck, tid, part) {
-                Ok(Some(max_end)) if max_end > end_offset => {
-                    let _ = store.evict_partition(ck, tid, part);
-                    push_warning(&mut warnings, "cache-degraded");
+        let windows_for_gaps = windows.clone();
+        let (returned_store, gap_res) = tokio::task::spawn_blocking(move || {
+            let mut local_evicted: u64 = 0;
+            let mut local_warnings: Vec<String> = Vec::new();
+            let mut local_broker_gaps: HashMap<i32, Vec<(i64, i64)>> = HashMap::new();
+            let mut local_cached: HashMap<i32, Vec<(i64, i64)>> = HashMap::new();
+            for &(part, from, to, log_start, end_offset) in &windows_for_gaps {
+                if to <= from {
+                    continue;
                 }
-                Ok(_) => {}
-                Err(_) => {
-                    push_warning(&mut warnings, "cache-degraded");
-                }
-            }
-            if let Ok(ev) = store.evict_below(ck, tid, part, log_start) {
-                evicted_entries += ev;
-            }
-            match store.compute_gaps(ck, tid, part, from, to) {
-                Ok(gaps) => {
-                    let covered = subtract_intervals(from, to, &gaps);
-                    if !gaps.is_empty() {
-                        broker_gaps.insert(part, gaps);
+                match store.max_segment_end(&ck, &tid, part) {
+                    Ok(Some(max_end)) if max_end > end_offset => {
+                        let _ = store.evict_partition(&ck, &tid, part);
+                        push_warning(&mut local_warnings, "cache-degraded");
                     }
-                    if !covered.is_empty() {
-                        cached_intervals.insert(part, covered);
+                    Ok(_) => {}
+                    Err(_) => {
+                        push_warning(&mut local_warnings, "cache-degraded");
                     }
                 }
-                Err(_) => {
-                    // Fail-open for this partition.
-                    push_warning(&mut warnings, "cache-degraded");
-                    broker_gaps.insert(part, vec![(from, to)]);
+                if let Ok(ev) = store.evict_below(&ck, &tid, part, log_start) {
+                    local_evicted += ev;
+                }
+                match store.compute_gaps(&ck, &tid, part, from, to) {
+                    Ok(gaps) => {
+                        let covered = subtract_intervals(from, to, &gaps);
+                        if !gaps.is_empty() {
+                            local_broker_gaps.insert(part, gaps);
+                        }
+                        if !covered.is_empty() {
+                            local_cached.insert(part, covered);
+                        }
+                    }
+                    Err(_) => {
+                        push_warning(&mut local_warnings, "cache-degraded");
+                        local_broker_gaps.insert(part, vec![(from, to)]);
+                    }
                 }
             }
+            (store, (local_evicted, local_warnings, local_broker_gaps, local_cached))
+        })
+        .await
+        .map_err(|e| format!("Kafka cache gap task failed: {e}"))?;
+
+        cache_store = Some(returned_store);
+        evicted_entries += gap_res.0;
+        for w in gap_res.1 {
+            push_warning(&mut warnings, &w);
         }
+        broker_gaps = gap_res.2;
+        cached_intervals = gap_res.3;
     } else {
         for &(part, from, to, _, _) in &windows {
             if to > from {
@@ -439,26 +455,36 @@ async fn run_opened_scan(
 
                 let part_recs = by_part.remove(&p).unwrap_or_default();
 
-                // Persist into SQLite cache if admitted and within write budget.
-                if let (Some(store), Some(ck), Some(tid)) =
-                    (cache_store.as_mut(), cluster_key.as_deref(), topic_id_for_cache.as_deref())
+                // Persist into SQLite cache if admitted and within write budget (offloaded from Tokio runtime).
+                if let (Some(mut store), Some(ck), Some(tid)) =
+                    (cache_store.take(), cluster_key.clone(), topic_id_for_cache.clone())
                 {
-                    if next_pos > prev && !write_aborted {
-                        if write_elapsed < write_budget {
-                            let w_start = Instant::now();
-                            match store.append_segment(ck, tid, &req.topic, p, prev, next_pos, &part_recs) {
-                                Ok(out) => {
-                                    evicted_entries += out.evicted_entries;
-                                    if out.trimmed_by_physical_guard {
-                                        push_warning(&mut warnings, "cache-trimmed");
-                                    }
-                                }
-                                Err(_) => {
-                                    push_warning(&mut warnings, "cache-degraded");
+                    if next_pos > prev && !write_aborted && write_elapsed < write_budget {
+                        let w_start = Instant::now();
+                        let topic_name = req.topic.clone();
+                        let recs_for_cache = part_recs.clone();
+                        let (returned_store, write_res) = tokio::task::spawn_blocking(move || {
+                            let res = store.append_segment(&ck, &tid, &topic_name, p, prev, next_pos, &recs_for_cache);
+                            (store, res)
+                        })
+                        .await
+                        .map_err(|e| format!("Kafka cache write task failed: {e}"))?;
+                        cache_store = Some(returned_store);
+                        match write_res {
+                            Ok(out) => {
+                                evicted_entries += out.evicted_entries;
+                                if out.trimmed_by_physical_guard {
+                                    push_warning(&mut warnings, "cache-trimmed");
                                 }
                             }
-                            write_elapsed += w_start.elapsed();
-                        } else {
+                            Err(_) => {
+                                push_warning(&mut warnings, "cache-degraded");
+                            }
+                        }
+                        write_elapsed += w_start.elapsed();
+                    } else {
+                        cache_store = Some(store);
+                        if next_pos > prev && write_elapsed >= write_budget {
                             write_aborted = true;
                         }
                     }
@@ -481,21 +507,14 @@ async fn run_opened_scan(
                 }
             }
 
-            // Guard against stuck empty poll on a broker with stalled LSO: if no partition advanced at all
-            // and no records arrived during a batch wait, check if deadline passed or break out of stalled slice.
+            // Keep polling until partitions exhaust, deadline is reached, or cancelled.
             let any_progress = req_ranges.iter().any(|r| {
                 let p = r.partition;
                 cursors[&p] > prev_cursors[&p] || slice_done.contains(&p)
             });
-            if !any_progress && fetched_messages == 0 && Instant::now() >= deadline {
+            if !any_progress && Instant::now() >= deadline {
                 timed_out = true;
                 break;
-            }
-            if !any_progress {
-                // Transaction-aborted tail or empty partition where consumer could not advance further right now.
-                for r in &req_ranges {
-                    slice_done.insert(r.partition);
-                }
             }
         }
 
@@ -517,54 +536,118 @@ async fn run_opened_scan(
         }
     }
 
-    // 6. Stream cached covered intervals in batches through the exact same filter pipeline.
+    // 6. Stream cached covered intervals in batches through the exact same filter pipeline (offloaded from Tokio runtime).
     if !cancelled && !timed_out {
-        if let (Some(store), Some(ck), Some(tid)) =
-            (cache_store.as_mut(), cluster_key.as_deref(), topic_id_for_cache.as_deref())
+        if let (Some(mut store), Some(ck), Some(tid)) =
+            (cache_store.take(), cluster_key.clone(), topic_id_for_cache.clone())
         {
-            let mut sorted_parts: Vec<i32> = cached_intervals.keys().copied().collect();
-            sorted_parts.sort_unstable();
-            let mut fallback_ranges: Vec<(i32, i64, i64)> = Vec::new();
+            let filter_arc = std::sync::Arc::clone(filter);
+            let cancel_clone = cancel_token.clone();
+            let since_ms = req.since_ms;
+            let until_ms = req.until_ms;
+            let topic_name = req.topic.clone();
+            let intervals = std::mem::take(&mut cached_intervals);
 
-            'cache_loop: for p in sorted_parts {
-                for (cov_start, cov_end) in cached_intervals.remove(&p).unwrap_or_default() {
-                    if cancel_token.is_cancelled() {
-                        cancelled = true;
-                        break 'cache_loop;
-                    }
-                    if Instant::now() >= deadline {
-                        timed_out = true;
-                        break 'cache_loop;
-                    }
+            let (returned_store, read_out) = tokio::task::spawn_blocking(move || {
+                let mut sorted_parts: Vec<i32> = intervals.keys().copied().collect();
+                sorted_parts.sort_unstable();
+                let mut fallback_ranges: Vec<(i32, i64, i64)> = Vec::new();
+                let mut local_hits: u64 = 0;
+                let mut local_scanned: u64 = 0;
+                let mut local_skipped_non_utf8: u64 = 0;
+                let mut local_matched: Vec<KafkaScannedMessage> = Vec::new();
+                let mut local_cancelled = false;
+                let mut local_timed_out = false;
+                let mut local_degraded = false;
 
-                    let stream_res = store.stream_range(ck, tid, p, cov_start, cov_end, |rec| {
-                        if cancel_token.is_cancelled() {
-                            cancelled = true;
-                            return Ok(false);
+                'cache_loop: for p in sorted_parts {
+                    for (cov_start, cov_end) in intervals.get(&p).cloned().unwrap_or_default() {
+                        if cancel_clone.is_cancelled() {
+                            local_cancelled = true;
+                            break 'cache_loop;
                         }
                         if Instant::now() >= deadline {
-                            timed_out = true;
-                            return Ok(false);
+                            local_timed_out = true;
+                            break 'cache_loop;
                         }
-                        hit_messages += 1;
-                        if !matches_time_window(req, rec.timestamp) {
-                            return Ok(true);
-                        }
-                        total_scanned += 1;
-                        if let Some(msg) = filter.apply(&rec, &mut skipped_non_utf8_key) {
-                            matched_messages.push(msg);
-                        }
-                        Ok(true)
-                    });
 
-                    if stream_res.is_err() {
-                        push_warning(&mut warnings, "cache-degraded");
-                        fallback_ranges.push((p, cov_start, cov_end));
-                    }
-                    if cancelled || timed_out {
-                        break 'cache_loop;
+                        let stream_res = store.stream_range(&ck, &tid, p, cov_start, cov_end, |rec| {
+                            if cancel_clone.is_cancelled() {
+                                local_cancelled = true;
+                                return Ok(false);
+                            }
+                            if Instant::now() >= deadline {
+                                local_timed_out = true;
+                                return Ok(false);
+                            }
+                            local_hits += 1;
+                            if let Some(s) = since_ms {
+                                if rec.timestamp < s {
+                                    return Ok(true);
+                                }
+                            }
+                            if let Some(u) = until_ms {
+                                if rec.timestamp > u {
+                                    return Ok(true);
+                                }
+                            }
+                            local_scanned += 1;
+                            if let Some(msg) = filter_arc.apply(&rec, &mut local_skipped_non_utf8) {
+                                local_matched.push(msg);
+                            }
+                            Ok(true)
+                        });
+
+                        if stream_res.is_err() {
+                            local_degraded = true;
+                            fallback_ranges.push((p, cov_start, cov_end));
+                        }
+                        if local_cancelled || local_timed_out {
+                            break 'cache_loop;
+                        }
                     }
                 }
+
+                let _ = store.record_scan_metrics(&ck, &tid, &topic_name, local_hits, fetched_messages);
+                let stats_opt = store.stats().ok();
+                (
+                    store,
+                    (
+                        local_hits,
+                        local_scanned,
+                        local_skipped_non_utf8,
+                        local_matched,
+                        local_cancelled,
+                        local_timed_out,
+                        local_degraded,
+                        fallback_ranges,
+                        stats_opt,
+                    ),
+                )
+            })
+            .await
+            .map_err(|e| format!("Kafka cache read task failed: {e}"))?;
+
+            cache_store = Some(returned_store);
+            let (
+                local_hits,
+                local_scanned,
+                local_skipped_non_utf8,
+                mut local_matched,
+                local_cancelled,
+                local_timed_out,
+                local_degraded,
+                fallback_ranges,
+                stats_opt,
+            ) = read_out;
+            hit_messages += local_hits;
+            total_scanned += local_scanned;
+            skipped_non_utf8_key += local_skipped_non_utf8;
+            matched_messages.append(&mut local_matched);
+            cancelled |= local_cancelled;
+            timed_out |= local_timed_out;
+            if local_degraded {
+                push_warning(&mut warnings, "cache-degraded");
             }
 
             // Fail-open direct fetch if SQLite read errored for any covered interval.
@@ -617,7 +700,6 @@ async fn run_opened_scan(
                 }
             }
 
-            let _ = store.record_scan_metrics(ck, tid, &req.topic, hit_messages, fetched_messages);
             if let Some(summary) = cache_summary.as_mut() {
                 summary.hit_messages = hit_messages;
                 summary.fetched_messages = fetched_messages;
@@ -625,7 +707,7 @@ async fn run_opened_scan(
                 if write_aborted && summary.reason.is_empty() {
                     summary.reason = "write-aborted".to_string();
                 }
-                if let Ok(stats) = store.stats() {
+                if let Some(stats) = stats_opt {
                     summary.total_entries = stats.total_entries;
                     summary.total_bytes = stats.total_bytes;
                     summary.physical_bytes = stats.physical_bytes;
@@ -633,6 +715,7 @@ async fn run_opened_scan(
                     summary.max_bytes = stats.max_bytes;
                 }
             }
+            drop(cache_store);
         }
     }
 
@@ -643,19 +726,22 @@ async fn run_opened_scan(
         by_ts.then_with(|| a.partition.cmp(&b.partition)).then_with(|| a.offset.cmp(&b.offset))
     });
 
-    // 8. Per-partition fair safety cap (default 10,000, configurable up to 100,000).
+    // 8. Per-partition fair safety cap with water-filling redistribution (default 10,000, configurable up to 100,000).
     let mut truncated = false;
     let mut matched_raw = None;
     if matched_messages.len() > max_result_messages {
         matched_raw = Some(matched_messages.len() as u64);
-        let distinct_parts: HashSet<i32> = matched_messages.iter().map(|m| m.partition).collect();
-        let part_count = distinct_parts.len().max(1);
-        let per_part = (max_result_messages / part_count).max(1);
+        let mut part_totals: HashMap<i32, usize> = HashMap::new();
+        for msg in &matched_messages {
+            *part_totals.entry(msg.partition).or_insert(0) += 1;
+        }
+        let quotas = compute_fair_quotas(&part_totals, max_result_messages);
         let mut kept = Vec::with_capacity(max_result_messages);
-        let mut counts: HashMap<i32, usize> = HashMap::with_capacity(part_count);
+        let mut counts: HashMap<i32, usize> = HashMap::with_capacity(part_totals.len());
         for msg in matched_messages {
+            let limit = quotas.get(&msg.partition).copied().unwrap_or(0);
             let entry = counts.entry(msg.partition).or_insert(0);
-            if *entry >= per_part {
+            if *entry >= limit {
                 continue;
             }
             *entry += 1;
@@ -759,6 +845,60 @@ fn matches_time_window(req: &KafkaScanRequest, ts: i64) -> bool {
         }
     }
     true
+}
+
+fn compute_fair_quotas(counts: &HashMap<i32, usize>, max_total: usize) -> HashMap<i32, usize> {
+    let mut sorted: Vec<(i32, usize)> = counts.iter().map(|(&p, &c)| (p, c)).collect();
+    sorted.sort_by_key(|&(p, c)| (c, p));
+    let mut quotas = HashMap::with_capacity(sorted.len());
+    let mut remaining_budget = max_total;
+    let total_parts = sorted.len();
+    for (idx, (p, count)) in sorted.into_iter().enumerate() {
+        let remaining_parts = total_parts - idx;
+        let fair = remaining_budget / remaining_parts;
+        let extra = usize::from(remaining_budget % remaining_parts > 0 && count > fair);
+        let alloc = count.min(fair + extra);
+        quotas.insert(p, alloc);
+        remaining_budget = remaining_budget.saturating_sub(alloc);
+    }
+    quotas
+}
+
+async fn evaluate_cache_admission_async(
+    cluster_cfg: Option<&crate::mq::config::MqAdminConfig>,
+    data_dir: Option<&Path>,
+    req: &KafkaScanRequest,
+    opened: &KafkaScanOpenResponse,
+    warnings: &mut Vec<String>,
+) -> (Option<KafkaCacheStore>, Option<String>, Option<String>, Option<KafkaScanCacheSummary>) {
+    let cluster_cfg_owned = cluster_cfg.cloned();
+    let data_dir_owned = data_dir.map(Path::to_path_buf);
+    let req_owned = req.clone();
+    let opened_owned = opened.clone();
+    match tokio::task::spawn_blocking(move || {
+        let mut local_warnings = Vec::new();
+        let res = evaluate_cache_admission(
+            cluster_cfg_owned.as_ref(),
+            data_dir_owned.as_deref(),
+            &req_owned,
+            &opened_owned,
+            &mut local_warnings,
+        );
+        (res, local_warnings)
+    })
+    .await
+    {
+        Ok((res, local_warnings)) => {
+            for w in local_warnings {
+                push_warning(warnings, &w);
+            }
+            res
+        }
+        Err(_) => {
+            push_warning(warnings, "cache-degraded");
+            (None, None, None, None)
+        }
+    }
 }
 
 fn evaluate_cache_admission(
@@ -1201,6 +1341,15 @@ mod tests {
     #[tokio::test]
     async fn cache_hot_hit_zero_broker_fetches_and_matches_direct_scan() {
         let dir = tempdir().unwrap();
+        crate::mq::kafka_scan::cache::save_cache_config(
+            dir.path(),
+            &crate::mq::KafkaCacheConfig {
+                enabled: true,
+                max_entries: crate::mq::kafka_scan::cache::DEFAULT_CACHE_MAX_ENTRIES,
+                max_bytes: crate::mq::kafka_scan::cache::DEFAULT_CACHE_MAX_BYTES,
+            },
+        )
+        .unwrap();
         let mut recs = HashMap::new();
         recs.insert(
             0,
@@ -1275,6 +1424,15 @@ mod tests {
         let adapter = MockKafkaAdapter::new(Some("tid-2"), Some("compact"), recs.clone());
         let cfg = test_mq_cfg();
         let dir = tempdir().unwrap();
+        crate::mq::kafka_scan::cache::save_cache_config(
+            dir.path(),
+            &crate::mq::KafkaCacheConfig {
+                enabled: true,
+                max_entries: crate::mq::kafka_scan::cache::DEFAULT_CACHE_MAX_ENTRIES,
+                max_bytes: crate::mq::kafka_scan::cache::DEFAULT_CACHE_MAX_BYTES,
+            },
+        )
+        .unwrap();
         let res = execute_kafka_scan(
             &adapter,
             Some(&cfg),
@@ -1322,6 +1480,39 @@ mod tests {
         assert!(cancelled_res.warnings.contains(&"cancelled".to_string()));
         assert_eq!(cancelled_res.matched, 4); // 2 from P0 + 2 from P1 from first batch
         assert_eq!(adapter_cancel.close_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn skewed_partition_quota_redistribution_fills_up_to_cap() {
+        let mut recs = HashMap::new();
+        recs.insert(0, (0..200).map(|i| wire_rec(0, i, "k", "{}")).collect());
+        for p in 1..=9 {
+            recs.insert(p, vec![wire_rec(p, 0, "k", "{}")]);
+        }
+        let adapter = MockKafkaAdapter::new(None, None, recs);
+        let res = execute_kafka_scan(
+            &adapter,
+            None,
+            None,
+            KafkaScanRequest {
+                topic: "skewed".into(),
+                mode: KafkaScanMode::Last,
+                last_per_partition: Some(250),
+                max_result_messages: Some(100),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert!(res.truncated);
+        assert_eq!(res.matched, 100);
+        assert_eq!(res.matched_raw, Some(209));
+        let p0_count = res.messages.iter().filter(|m| m.partition == 0).count();
+        assert_eq!(p0_count, 91);
+        for p in 1..=9 {
+            assert_eq!(res.messages.iter().filter(|m| m.partition == p).count(), 1);
+        }
     }
 
     #[test]

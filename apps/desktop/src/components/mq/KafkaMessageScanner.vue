@@ -142,8 +142,16 @@ watch(keyMatchMode, (next) => {
 });
 
 watch(
-  () => `${props.connectionId}:${props.topic?.topic ?? ""}`,
-  () => {
+  () => [props.connectionId, props.topic?.topic ?? ""] as const,
+  ([nextConn, nextTopic], [prevConn, prevTopic]) => {
+    if (nextConn === prevConn && nextTopic === prevTopic) return;
+    requestSeq++;
+    if (loading.value && activeClientScanId.value) {
+      void mqCancelKafkaScan(prevConn, activeClientScanId.value).catch(() => {});
+    }
+    loading.value = false;
+    cancelling.value = false;
+    activeClientScanId.value = null;
     selectedPartitions.value = [];
     resultPartition.value = "all";
     localSearchQuery.value = "";

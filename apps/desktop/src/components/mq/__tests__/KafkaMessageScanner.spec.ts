@@ -226,4 +226,80 @@ describe("KafkaMessageScanner", () => {
     await flushUi();
     expect(el.querySelector('[data-testid="kafka-scan-warnings"]')?.textContent).toContain("mqMessages.kafkaWarnCancelled");
   });
+
+  it("cancels in-flight scan, resets loading, and ignores stale results when topic changes", async () => {
+    let resolveStaleScan!: (value: unknown) => void;
+    backend.mqScanKafkaMessages.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStaleScan = resolve;
+        }),
+    );
+
+    const { createApp: createVueApp, h, reactive } = await import("vue");
+    const KafkaMessageScanner = (await import("../KafkaMessageScanner.vue")).default;
+    const state = reactive({
+      topic: { tenant: "_kafka", namespace: "_kafka", topic: "orders", persistent: true },
+    });
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const localApp = createVueApp({
+      render: () =>
+        h(KafkaMessageScanner, {
+          connectionId: "mq-1",
+          topic: state.topic,
+          partitionRows: [{ partition: 0, beginOffset: 0, endOffset: 100, messageCount: 100 }],
+        }),
+    });
+    localApp.mount(host);
+    await flushUi();
+
+    host.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-run"]')?.click();
+    await flushUi();
+    expect(host.querySelector('[data-testid="kafka-scan-cancel"]')).not.toBeNull();
+    const [, firstReq] = backend.mqScanKafkaMessages.mock.calls[0];
+
+    // Switch topic mid-scan.
+    state.topic = { tenant: "_kafka", namespace: "_kafka", topic: "payments", persistent: true };
+    await flushUi();
+
+    expect(backend.mqCancelKafkaScan).toHaveBeenCalledWith("mq-1", firstReq.clientScanId);
+    expect(host.querySelector('[data-testid="kafka-scan-cancel"]')).toBeNull();
+
+    // Late response for "orders" must be ignored.
+    resolveStaleScan({
+      scanId: "scan_stale",
+      topic: "orders",
+      totalScanned: 10,
+      matched: 1,
+      truncated: false,
+      cancelled: false,
+      warnings: [],
+      elapsedMs: 50,
+      messages: [
+        {
+          partition: 0,
+          offset: 1,
+          timestamp: 1_700_000_000_000,
+          key: "stale-key",
+          keyIsBinary: false,
+          headers: {},
+          headerEntries: [],
+          payloadBase64: "",
+          payloadText: '{"stale":true}',
+          size: 14,
+          valueTruncated: false,
+        },
+      ],
+      partitionRanges: [],
+      skippedNonUtf8Key: 0,
+      servedFromCache: false,
+    });
+    await flushUi();
+
+    expect(host.textContent).not.toContain("stale-key");
+    localApp.unmount();
+    host.remove();
+  });
 });

@@ -20,7 +20,7 @@ const clearing = ref(false);
 const error = ref("");
 const notice = ref("");
 
-const enabled = ref(true);
+const enabled = ref(false);
 const maxEntries = ref(DEFAULT_MAX_ENTRIES);
 const maxBytesMiB = ref(DEFAULT_MAX_BYTES_MIB);
 

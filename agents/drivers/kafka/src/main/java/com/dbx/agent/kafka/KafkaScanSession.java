@@ -303,7 +303,6 @@ final class KafkaScanSession implements AutoCloseable {
 
         long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(batchTimeoutMs);
         int collectedBytes = 0;
-        int emptyPolls = 0;
 
         while (System.nanoTime() < deadlineNs) {
             if (allExhausted(activeRanges, exhausted)) {
@@ -320,14 +319,12 @@ final class KafkaScanSession implements AutoCloseable {
             ConsumerRecords<byte[], byte[]> polled = consumer.poll(pollWait);
 
             if (polled.isEmpty()) {
-                emptyPolls++;
                 updatePositionsFromConsumer(activeRanges, positions, exhausted);
-                if (allExhausted(activeRanges, exhausted) || emptyPolls >= 2) {
+                if (!recordsOut.isEmpty() || allExhausted(activeRanges, exhausted)) {
                     break;
                 }
                 continue;
             }
-            emptyPolls = 0;
 
             boolean hitBudget = false;
             List<TopicPartition> polledPartitions = new ArrayList<>(polled.partitions());

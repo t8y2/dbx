@@ -111,7 +111,7 @@ pub fn load_cache_config(data_dir: &Path) -> KafkaCacheConfig {
     let path = data_dir.join(CACHE_CONFIG_FILENAME);
     let parsed = fs::read_to_string(&path).ok().and_then(|raw| serde_json::from_str::<KafkaCacheConfig>(&raw).ok());
     normalize_cache_config(parsed.unwrap_or(KafkaCacheConfig {
-        enabled: true,
+        enabled: false,
         max_entries: DEFAULT_CACHE_MAX_ENTRIES,
         max_bytes: DEFAULT_CACHE_MAX_BYTES,
     }))
@@ -124,6 +124,25 @@ pub fn save_cache_config(data_dir: &Path, cfg: &KafkaCacheConfig) -> Result<Kafk
     let json = serde_json::to_string_pretty(&normalized).map_err(|e| format!("Serialize cache config: {e}"))?;
     fs::write(&path, json).map_err(|e| format!("Write cache config: {e}"))?;
     Ok(normalized)
+}
+
+fn set_private_db_permissions(db_path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::Permissions::from_mode(0o600);
+        let _ = fs::set_permissions(db_path, mode.clone());
+        if let Some(base) = db_path.to_str() {
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = PathBuf::from(format!("{base}{suffix}"));
+                if sidecar.exists() {
+                    let _ = fs::set_permissions(&sidecar, mode.clone());
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = db_path;
 }
 
 pub struct KafkaCacheStore {
@@ -145,11 +164,11 @@ impl KafkaCacheStore {
         let cfg = normalize_cache_config(cfg);
 
         let conn = Connection::open(&db_path).map_err(|e| format!("Open Kafka cache DB: {e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&db_path, fs::Permissions::from_mode(0o600));
-        }
+        let had_meta_table: bool = conn
+            .query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cache_meta')", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(false);
 
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;
@@ -159,9 +178,13 @@ impl KafkaCacheStore {
         )
         .map_err(|e| format!("Configure Kafka cache pragmas: {e}"))?;
 
+        set_private_db_permissions(&db_path);
+
         let mut store = Self { conn, db_path, data_dir: data_dir.to_path_buf(), cfg };
         store.init_schema()?;
-        store.reconcile_meta()?;
+        if !had_meta_table || store.needs_reconcile() {
+            store.reconcile_meta()?;
+        }
         let _ = store.maybe_gc_stale_topics();
         let _ = store.enforce();
         Ok(store)
@@ -215,6 +238,17 @@ impl KafkaCacheStore {
                 INSERT OR IGNORE INTO cache_meta (id) VALUES (1);",
             )
             .map_err(|e| format!("Init Kafka cache schema: {e}"))
+    }
+
+    fn needs_reconcile(&self) -> bool {
+        let row: Result<(i64, i64), _> =
+            self.conn.query_row("SELECT total_entries, total_bytes FROM cache_meta WHERE id = 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            });
+        match row {
+            Ok((entries, bytes)) => entries < 0 || bytes < 0,
+            Err(_) => true,
+        }
     }
 
     fn reconcile_meta(&mut self) -> Result<(), String> {
@@ -986,7 +1020,15 @@ mod tests {
     #[test]
     fn segment_merge_gap_computation_and_header_order_roundtrip() {
         let dir = tempdir().unwrap();
-        let mut store = KafkaCacheStore::open(dir.path()).unwrap();
+        let mut store = KafkaCacheStore::open_with_config(
+            dir.path(),
+            KafkaCacheConfig {
+                enabled: true,
+                max_entries: DEFAULT_CACHE_MAX_ENTRIES,
+                max_bytes: DEFAULT_CACHE_MAX_BYTES,
+            },
+        )
+        .unwrap();
 
         let batch1: Vec<_> = (10..15).map(|o| make_rec(0, o, "hello")).collect();
         store.append_segment("ck1", "tid1", "orders", 0, 10, 15, &batch1).unwrap();
@@ -1036,7 +1078,15 @@ mod tests {
     #[test]
     fn clear_wipes_all_rows_and_resets_stats() {
         let dir = tempdir().unwrap();
-        let mut store = KafkaCacheStore::open(dir.path()).unwrap();
+        let mut store = KafkaCacheStore::open_with_config(
+            dir.path(),
+            KafkaCacheConfig {
+                enabled: true,
+                max_entries: DEFAULT_CACHE_MAX_ENTRIES,
+                max_bytes: DEFAULT_CACHE_MAX_BYTES,
+            },
+        )
+        .unwrap();
         let recs: Vec<_> = (0..5).map(|o| make_rec(0, o, "abc")).collect();
         store.append_segment("ck1", "tid1", "orders", 0, 0, 5, &recs).unwrap();
 

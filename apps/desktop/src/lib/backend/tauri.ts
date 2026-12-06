@@ -6936,6 +6936,12 @@ export interface DatabaseExportSelectedObject {
   signature?: string;
 }
 
+export interface PlannedDatabaseExportFile {
+  path: string;
+  role: "definition" | "data";
+  objects: DatabaseExportSelectedObject[];
+}
+
 export interface DatabaseExportRequest {
   exportId: string;
   connectionId: string;
@@ -6945,6 +6951,7 @@ export interface DatabaseExportRequest {
   selectedTables?: string[];
   /** Typed object browser selection; takes precedence over `selectedTables`, and an empty list is rejected. */
   selectedObjects?: DatabaseExportSelectedObject[];
+  exactObjectSelection?: boolean;
   excludedTables?: string[];
   includeStructure: boolean;
   includeData: boolean;
@@ -6962,6 +6969,15 @@ export interface DatabaseExportRequest {
   snapshotSessionId?: string;
   batchSize: number;
   splitMaxMb?: number;
+  objectOutput?: {
+    destination: "directory" | "zip";
+    mergePackageBody?: boolean;
+  };
+  sqlOptions?: {
+    includeGrants?: boolean;
+    includeStorage?: boolean;
+    omitSourceSchema?: boolean;
+  };
   /**
    * Cap each exported table at this many data rows (#14750). `undefined` keeps
    * the unlimited behavior; the backend rejects zero.
@@ -7236,6 +7252,10 @@ export async function createQueryResultTempFile(extension = "xlsx"): Promise<str
 
 export async function beginDatabaseBackupSnapshot(connectionId: string, database: string, exportId?: string): Promise<DatabaseBackupSnapshot> {
   return invoke("begin_database_backup_snapshot", { connectionId, database, exportId: exportId || null });
+}
+
+export function planDatabaseObjectExport(request: DatabaseExportRequest): Promise<PlannedDatabaseExportFile[]> {
+  return invoke("plan_database_object_export", { request });
 }
 
 export async function exportDatabaseSql(request: DatabaseExportRequest, onProgress: (progress: ExportProgress) => void, reportCompletion = false): Promise<void> {

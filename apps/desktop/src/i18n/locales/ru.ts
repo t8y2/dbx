@@ -8963,6 +8963,15 @@ export default withEnglishFallback({
     downloadValueSuccess: "Значение Redis скачано",
     downloadValueJson: "Скачать как JSON",
     downloadValueNotJson: "Это значение не содержит допустимый объект или массив JSON",
+    export: {
+      button: "Скачать этот ключ",
+      title: "Скачать ключ",
+      apply: "Скачать",
+      format: "Формат",
+      formatJson: "JSON (структурированный)",
+      formatCsv: "CSV (плоская таблица)",
+      success: "Сохранено",
+    },
   },
   mongoDump: {
     selectAll: "Выбрать все коллекции",

@@ -6782,6 +6782,15 @@ export default withEnglishFallback({
     keySearchHistoryEmpty: "暫無歷史紀錄",
     downloadValueJson: "下載為 JSON",
     downloadValueNotJson: "該值不包含有效的 JSON 物件或陣列",
+    export: {
+      button: "下載此 key",
+      title: "下載 key",
+      apply: "下載",
+      format: "格式",
+      formatJson: "JSON（結構化）",
+      formatCsv: "CSV（平表）",
+      success: "已儲存",
+    },
   },
   mongo: {
     documents: "{count} 個文件",

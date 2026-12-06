@@ -118,8 +118,8 @@ beforeEach(() => {
     totalEntries: 0,
     totalBytes: 0,
     physicalBytes: 4096,
-    maxEntries: 2_000_000,
-    maxBytes: 524_288_000,
+    maxEntries: 200_000,
+    maxBytes: 52_428_800,
     totalHits: 0,
     totalFetches: 0,
     totalEvicted: 0,
@@ -149,9 +149,16 @@ describe("KafkaMessagesPanel", () => {
     await expect.poll(() => backend.mqGetTopicStats.mock.calls.length).toBeGreaterThan(0);
     await flushUi();
 
+    const searchTab = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-search"]');
+    const sendTab = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-send"]');
+    const cacheTab = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-cache"]');
+    expect(searchTab).not.toBeNull();
+    expect(sendTab).not.toBeNull();
+    expect(cacheTab).not.toBeNull();
+
     const overview = panel.querySelector('[data-testid="kafka-partition-overview"]');
     expect((overview as HTMLElement).style.display).toBe("none");
-    const partitionButton = panel.querySelector<HTMLButtonElement>(".topic-actions button");
+    const partitionButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-toggle-partitions"]');
     partitionButton?.click();
     await flushUi();
     expect(partitionButton?.getAttribute("aria-expanded")).toBe("true");
@@ -160,8 +167,7 @@ describe("KafkaMessagesPanel", () => {
     expect(overview?.textContent).toContain("mqMonitoring.tableLogEndOffset");
     expect(overview?.textContent).toContain("10");
     expect(panel.querySelector('[data-testid="kafka-message-scanner"]')).not.toBeNull();
-    expect(panel.querySelector<HTMLElement>(".send-message-panel")?.style.display).toBe("none");
-    expect(panel.querySelector<HTMLInputElement>(".send-message-panel .topic-input")?.value).toBe("events");
+    expect(panel.querySelector(".send-message-panel")).toBeNull();
 
     const scanButton = panel.querySelector<HTMLButtonElement>('[data-testid="kafka-scan-run"]');
     if (!scanButton) throw new Error("Scan messages button not found");
@@ -169,6 +175,21 @@ describe("KafkaMessagesPanel", () => {
     await flushUi();
 
     expect(backend.mqScanKafkaMessages).toHaveBeenCalledWith("mq-1", expect.objectContaining({ topic: "events", mode: "last", lastPerPartition: 100, maxResultMessages: 10_000 }));
+
+    sendTab?.click();
+    await flushUi();
+    expect(panel.querySelector<HTMLElement>(".send-message-panel")).not.toBeNull();
+    expect(panel.querySelector<HTMLInputElement>(".send-message-panel .topic-input")?.value).toBe("events");
+    expect(panel.querySelector('[data-testid="kafka-message-scanner"]')).toBeNull();
+    expect(panel.querySelector('[data-testid="kafka-partition-overview"]')).toBeNull();
+    expect(panel.querySelector(".send-message-panel .browse-btn")).toBeNull();
+
+    cacheTab?.click();
+    await flushUi();
+    const cacheSettings = panel.querySelector<HTMLElement>('[data-testid="kafka-cache-settings"]');
+    expect(cacheSettings).not.toBeNull();
+    const numberInputs = Array.from(cacheSettings?.querySelectorAll<HTMLInputElement>('input[type="number"]') ?? []);
+    expect(numberInputs.map((input) => input.value)).toEqual(["200000", "50"]);
   });
 
   it("opens the topic picker from the empty message pane before any topic is selected", async () => {
@@ -263,12 +284,16 @@ describe("KafkaMessagesPanel", () => {
     await selectTopic(panel, "payments");
     await expect.poll(() => backend.mqGetTopicStats.mock.calls.some((call) => call[1]?.topic === "payments")).toBe(true);
     await expect.poll(() => onTopicSelected.mock.calls.some((call) => call[0]?.shortName === "payments")).toBe(true);
-    expect(panel.querySelector<HTMLInputElement>(".send-message-panel .topic-input")?.value).toBe("payments");
+    expect(panel.querySelector(".committed-value")?.textContent).toBe("payments");
 
     const refreshButton = panel.querySelector<HTMLButtonElement>(".topic-selector .mq-btn-icon");
     refreshButton?.click();
     await expect.poll(() => backend.mqListTopics.mock.calls.length).toBe(2);
     expect(panel.querySelector(".committed-value")?.textContent).toBe("payments");
+
+    panel.querySelector<HTMLButtonElement>('[data-testid="kafka-tab-send"]')?.click();
+    await flushUi();
+    expect(panel.querySelector<HTMLInputElement>(".send-message-panel .topic-input")?.value).toBe("payments");
   });
 
   it("keeps the topic toolbar outside the scrolling content area (issue #6267)", async () => {

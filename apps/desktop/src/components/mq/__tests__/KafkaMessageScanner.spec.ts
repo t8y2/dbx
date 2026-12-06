@@ -112,8 +112,8 @@ beforeEach(() => {
       totalEntries: 200,
       totalBytes: 6400,
       physicalBytes: 8192,
-      maxEntries: 2_000_000,
-      maxBytes: 524_288_000,
+      maxEntries: 200_000,
+      maxBytes: 52_428_800,
     },
   });
   backend.mqCancelKafkaScan.mockReset().mockResolvedValue(true);

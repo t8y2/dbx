@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { RefreshCw, Trash2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { mqKafkaCacheClear, mqKafkaCacheStats, mqKafkaCacheUpdateConfig } from "@/lib/backend/api";
 import { formatError } from "@/lib/backend/errorUtils";
 import { formatKafkaBytes } from "@/lib/mq/kafkaScanUtils";
 import type { KafkaCacheStats } from "@/types/mq";
 
-const props = defineProps<{ open: boolean }>();
-const emit = defineEmits<{ close: [] }>();
+const DEFAULT_MAX_ENTRIES = 200_000;
+const DEFAULT_MAX_BYTES_MIB = 50;
+
 const { t } = useI18n();
 
 const stats = ref<KafkaCacheStats>();
@@ -21,8 +21,8 @@ const error = ref("");
 const notice = ref("");
 
 const enabled = ref(true);
-const maxEntries = ref(2_000_000);
-const maxBytesMiB = ref(500);
+const maxEntries = ref(DEFAULT_MAX_ENTRIES);
+const maxBytesMiB = ref(DEFAULT_MAX_BYTES_MIB);
 
 const hitRate = computed(() => {
   const s = stats.value;
@@ -53,8 +53,8 @@ async function saveConfig() {
   error.value = "";
   notice.value = "";
   try {
-    const entries = Math.max(1, Math.trunc(Number(maxEntries.value) || 2_000_000));
-    const mib = Math.max(1, Math.trunc(Number(maxBytesMiB.value) || 500));
+    const entries = Math.max(1, Math.trunc(Number(maxEntries.value) || DEFAULT_MAX_ENTRIES));
+    const mib = Math.max(1, Math.trunc(Number(maxBytesMiB.value) || DEFAULT_MAX_BYTES_MIB));
     const res = await mqKafkaCacheUpdateConfig({
       enabled: enabled.value,
       maxEntries: entries,
@@ -86,32 +86,24 @@ async function clearCache() {
   }
 }
 
-watch(
-  () => props.open,
-  (isOpen) => {
-    if (isOpen) {
-      notice.value = "";
-      void loadStats();
-    }
-  },
-  { immediate: true },
-);
+onMounted(() => {
+  void loadStats();
+});
 </script>
 
 <template>
-  <Dialog
-    :open="open"
-    @update:open="
-      (next) => {
-        if (!next) emit('close');
-      }
-    "
-  >
-    <DialogContent class="flex max-h-[85dvh] flex-col gap-3 sm:max-w-xl" data-testid="kafka-cache-dialog">
-      <DialogHeader>
-        <DialogTitle>{{ t("mqMessages.kafkaCacheTitle") }}</DialogTitle>
-        <DialogDescription>{{ t("mqMessages.kafkaCacheDesc") }}</DialogDescription>
-      </DialogHeader>
+  <section class="kafka-cache-settings" data-testid="kafka-cache-settings">
+    <div class="cache-card">
+      <div class="cache-header">
+        <div>
+          <h4>{{ t("mqMessages.kafkaCacheTitle") }}</h4>
+          <p>{{ t("mqMessages.kafkaCacheDesc") }}</p>
+        </div>
+        <Button type="button" variant="outline" size="sm" :disabled="loading" @click="loadStats">
+          <RefreshCw class="mr-1.5 h-3.5 w-3.5" />
+          {{ t("common.refresh") }}
+        </Button>
+      </div>
 
       <p v-if="error" role="alert" class="break-words text-sm text-destructive">{{ error }}</p>
       <p v-if="notice" role="status" class="break-words text-xs text-primary">{{ notice }}</p>
@@ -146,12 +138,12 @@ watch(
 
       <p class="text-[11px] text-muted-foreground">{{ t("mqMessages.kafkaCachePhysicalHint") }}</p>
 
-      <div class="space-y-2 rounded-md border p-3 text-xs">
+      <div class="space-y-3 rounded-md border p-3 text-xs">
         <label class="flex cursor-pointer items-center gap-2">
           <input v-model="enabled" type="checkbox" data-testid="kafka-cache-enabled" />
           <span class="font-medium">{{ t("mqMessages.kafkaCacheEnableLabel") }}</span>
         </label>
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label class="flex flex-col gap-1">
             <span class="text-muted-foreground">{{ t("mqMessages.kafkaCacheMaxEntriesLabel") }}</span>
             <input v-model.number="maxEntries" type="number" min="1" class="h-8 rounded border bg-background px-2 font-mono text-xs" data-testid="kafka-cache-max-entries" />
@@ -164,20 +156,51 @@ watch(
       </div>
 
       <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div class="flex items-center gap-2">
-          <Button type="button" variant="outline" size="sm" :disabled="loading" @click="loadStats">
-            <RefreshCw class="mr-1.5 h-3.5 w-3.5" />
-            {{ t("common.refresh") }}
-          </Button>
-          <Button type="button" variant="destructive" size="sm" :disabled="clearing || loading" data-testid="kafka-cache-clear" @click="clearCache">
-            <Trash2 class="mr-1.5 h-3.5 w-3.5" />
-            {{ clearing ? t("common.loading") : t("mqMessages.kafkaCacheClearButton") }}
-          </Button>
-        </div>
+        <Button type="button" variant="destructive" size="sm" :disabled="clearing || loading" data-testid="kafka-cache-clear" @click="clearCache">
+          <Trash2 class="mr-1.5 h-3.5 w-3.5" />
+          {{ clearing ? t("common.loading") : t("mqMessages.kafkaCacheClearButton") }}
+        </Button>
         <Button type="button" size="sm" :disabled="saving || loading" data-testid="kafka-cache-save" @click="saveConfig">
           {{ saving ? t("common.loading") : t("common.save") }}
         </Button>
       </div>
-    </DialogContent>
-  </Dialog>
+    </div>
+  </section>
 </template>
+
+<style scoped>
+.kafka-cache-settings {
+  display: flex;
+  flex-direction: column;
+  max-width: 720px;
+}
+
+.cache-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--dbx-radius-fixed-6);
+  background: var(--color-background-secondary);
+}
+
+.cache-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cache-header h4 {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.cache-header p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+}
+</style>

@@ -21,8 +21,8 @@ use crate::mq::config::MqAdminConfig;
 use crate::mq::kafka_scan::filter::RawKafkaRecord;
 use crate::mq::types::{KafkaCacheClearResult, KafkaCacheConfig, KafkaCacheStats};
 
-pub const DEFAULT_CACHE_MAX_ENTRIES: u64 = 2_000_000;
-pub const DEFAULT_CACHE_MAX_BYTES: u64 = 500 * 1024 * 1024; // 500 MiB
+pub const DEFAULT_CACHE_MAX_ENTRIES: u64 = 200_000;
+pub const DEFAULT_CACHE_MAX_BYTES: u64 = 50 * 1024 * 1024; // 50 MiB
 const EVICT_BATCH_SIZE: i64 = 5_000;
 const STREAM_BATCH_SIZE: i64 = 5_000;
 const GC_INTERVAL_MS: i64 = 24 * 60 * 60 * 1000;

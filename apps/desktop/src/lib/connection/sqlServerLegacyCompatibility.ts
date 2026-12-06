@@ -6,29 +6,56 @@ export const SQLSERVER_NATIVE_DRIVER_PROFILE = "sqlserver";
 export const SQLSERVER_NATIVE_DRIVER_LABEL = "SQL Server";
 
 const SQLSERVER_ENCRYPTION_DISABLED_VALUES = new Set(["disabled", "disable", "false", "0", "off", "no"]);
+const SQLSERVER_ENCRYPTION_REQUIRED_VALUES = new Set(["required", "require", "true", "1", "on", "yes"]);
 
-export function isSqlServerNativeEncryptionDisabled(params: string | undefined): boolean {
-  const normalized = (params || "").trim().replace(/^\?/, "").replace(/;/g, "&");
-  if (!normalized) return false;
-  const parsed = new URLSearchParams(normalized);
-  for (const [key, value] of parsed.entries()) {
-    const normalizedKey = key.trim().toLowerCase();
-    if (normalizedKey === "sqlserverencryption" || normalizedKey === "encrypt") {
-      if (SQLSERVER_ENCRYPTION_DISABLED_VALUES.has(value.trim().toLowerCase())) return true;
-    }
+export type SqlServerEncryption = "automatic" | "required" | "notRequired";
+
+function decodeSqlServerEncryptionParameter(value: string): string {
+  try {
+    return decodeURIComponent(value).trim().toLowerCase();
+  } catch {
+    return value.trim().toLowerCase();
   }
-  return false;
 }
 
-export function setSqlServerNativeEncryptionDisabled(params: string | undefined, disabled: boolean): string {
-  const normalized = (params || "").trim().replace(/^\?/, "").replace(/;/g, "&");
-  const parsed = new URLSearchParams(normalized);
-  for (const key of Array.from(parsed.keys())) {
-    const normalizedKey = key.trim().toLowerCase();
-    if (normalizedKey === "sqlserverencryption" || normalizedKey === "encrypt") parsed.delete(key);
+function sqlServerEncryptionParamValue(part: string): string | undefined {
+  const separator = part.indexOf("=");
+  const key = decodeSqlServerEncryptionParameter(separator < 0 ? part : part.slice(0, separator));
+  if (key !== "sqlserverencryption" && key !== "encrypt") return undefined;
+  const rawValue = separator < 0 ? "" : part.slice(separator + 1).trim();
+  const value = rawValue.startsWith("{") && rawValue.endsWith("}") ? rawValue.slice(1, -1) : rawValue;
+  return decodeSqlServerEncryptionParameter(value);
+}
+
+export function readSqlServerEncryption(params: string | undefined): SqlServerEncryption | "invalid" {
+  const { parts, unterminatedValue } = parseSqlServerJdbcParams(params);
+  if (unterminatedValue) return "invalid";
+  let selected: SqlServerEncryption | undefined;
+  for (const part of parts) {
+    const value = sqlServerEncryptionParamValue(part.value);
+    if (value === undefined) continue;
+    let mode: SqlServerEncryption;
+    if (SQLSERVER_ENCRYPTION_REQUIRED_VALUES.has(value)) {
+      mode = "required";
+    } else if (SQLSERVER_ENCRYPTION_DISABLED_VALUES.has(value)) {
+      mode = "notRequired";
+    } else {
+      return "invalid";
+    }
+    if (selected && selected !== mode) return "invalid";
+    selected = mode;
   }
-  if (disabled) parsed.set("sqlserverEncryption", "disabled");
-  return parsed.toString();
+  return selected ?? "automatic";
+}
+
+export function setSqlServerEncryption(params: string | undefined, mode: SqlServerEncryption): string {
+  const parts = splitSqlServerJdbcParams(params);
+  const retained = parts.filter((part) => part.value.trim() && sqlServerEncryptionParamValue(part.value) === undefined);
+  const prefix = params?.trim().startsWith("?") ? "?" : "";
+  const result = retained.map((part, index) => `${index === 0 ? "" : part.separator}${part.value}`).join("");
+  if (mode === "automatic") return result ? `${prefix}${result}` : "";
+  const separator = parts.find((part) => part.separator)?.separator ?? "&";
+  return `${prefix}${result}${result ? separator : ""}encrypt=${mode === "required"}`;
 }
 
 interface SqlServerJdbcParamPart {
@@ -92,7 +119,7 @@ function removeSqlServerLegacyCompatibilitySetting(params: string | undefined): 
 }
 
 export function sqlServerUsesLegacyCompatibility(config: Pick<ConnectionConfig, "db_type" | "driver_profile">): boolean {
-  return config.db_type === "sqlserver" && config.driver_profile === SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
+  return config.db_type === "sqlserver" && config.driver_profile?.toLowerCase() === SQLSERVER_LEGACY_COMPATIBILITY_DRIVER_KEY;
 }
 
 export function setSqlServerLegacyCompatibilityConfig(config: Pick<ConnectionConfig, "driver_label" | "driver_profile">, enabled: boolean): void {
@@ -101,7 +128,7 @@ export function setSqlServerLegacyCompatibilityConfig(config: Pick<ConnectionCon
 }
 
 export function migrateSqlServerLegacyCompatibilityConfig(config: Pick<ConnectionConfig, "db_type" | "driver_label" | "driver_profile" | "url_params">): void {
-  if (config.db_type !== "sqlserver" || !isSqlServerLegacyCompatibilitySetting(config.url_params)) return;
+  if (config.db_type !== "sqlserver" || !isSqlServerLegacyCompatibilitySetting(config.url_params) || readSqlServerEncryption(config.url_params) !== "notRequired") return;
   setSqlServerLegacyCompatibilityConfig(config, true);
   config.url_params = removeSqlServerLegacyCompatibilitySetting(config.url_params);
 }

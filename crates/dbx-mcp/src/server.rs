@@ -683,7 +683,9 @@ pub struct ScanKafkaMessagesRequest {
     #[schemars(description = "Optional list of non-negative partition IDs; omit to scan all partitions")]
     pub partitions: Option<Vec<i32>>,
     #[serde(default)]
-    #[schemars(description = "Explicit opt-in: narrow scan to single Murmur2 partition for exact key (default false; may miss records if partition count changed or custom partitioner used)")]
+    #[schemars(
+        description = "Explicit opt-in: narrow scan to single Murmur2 partition for exact key (default false; may miss records if partition count changed or custom partitioner used)"
+    )]
     pub key_partition: Option<bool>,
     #[serde(default)]
     #[schemars(description = "Per-partition backscan count, 1 to 10000 (default 100 for last/earliest; optional window tail cap for time_window)", extend("type" = "integer"))]
@@ -710,13 +712,17 @@ pub struct ScanKafkaMessagesRequest {
     #[schemars(description = "Layer 1 filter: RE2 regex matched against UTF-8 key")]
     pub key_regex: Option<String>,
     #[serde(default)]
-    #[schemars(description = "Layer 2 filter: keyword boolean expression supporting AND/OR/NOT, parentheses, and quotes over key + value + headers")]
+    #[schemars(
+        description = "Layer 2 filter: keyword boolean expression supporting AND/OR/NOT, parentheses, and quotes over key + value + headers"
+    )]
     pub keyword: Option<String>,
     #[serde(default)]
     #[schemars(description = "Case-insensitive keyword matching (default true)")]
     pub ignore_case: Option<bool>,
     #[serde(default)]
-    #[schemars(description = "Layer 3 filter: safe field expression over message context (e.g. `.amount > 100 and .status == \"FAILED\"`, `.headers.traceId != null`)")]
+    #[schemars(
+        description = "Layer 3 filter: safe field expression over message context (e.g. `.amount > 100 and .status == \"FAILED\"`, `.headers.traceId != null`)"
+    )]
     pub expr: Option<String>,
     #[serde(default)]
     #[schemars(description = "Maximum matched messages to retain before per-partition fair truncation, 1 to 100000 (default 100 for MCP output; capped by 256 KiB JSON budget)", extend("type" = "integer"))]
@@ -725,7 +731,9 @@ pub struct ScanKafkaMessagesRequest {
     #[schemars(description = "Scan timeout in milliseconds, 1000 to 300000 (default 30000)", extend("type" = "integer"))]
     pub timeout_ms: Option<u64>,
     #[serde(default)]
-    #[schemars(description = "Bypass local SQLite segment cache for this scan (neither reads nor writes cache; default false)")]
+    #[schemars(
+        description = "Bypass local SQLite segment cache for this scan (neither reads nor writes cache; default false)"
+    )]
     pub no_cache: Option<bool>,
     #[serde(default)]
     #[schemars(
@@ -4459,12 +4467,7 @@ impl DbxMcpServer {
             };
             let config = match MqAdminConfig::from_connection(&resolved.connection) {
                 Ok(config) if config.system_kind == MqSystemKind::Kafka => config,
-                _ => {
-                    return tool_error(
-                        "MQ_UNSUPPORTED",
-                        "dbx_scan_kafka_messages supports Kafka connections only.",
-                    )
-                }
+                _ => return tool_error("MQ_UNSUPPORTED", "dbx_scan_kafka_messages supports Kafka connections only."),
             };
             let _ = config;
             if let Err(error) = self.authorize_message_peek(&resolved, None).await {
@@ -8205,10 +8208,7 @@ fn non_empty_env(name: &str) -> Option<String> {
 }
 
 #[cfg(feature = "mq-admin")]
-fn format_kafka_scan_result(
-    result: dbx_core::mq::KafkaScanResult,
-    payload_char_limit: Option<usize>,
-) -> String {
+fn format_kafka_scan_result(result: dbx_core::mq::KafkaScanResult, payload_char_limit: Option<usize>) -> String {
     let mut output = json!({
         "scanId": result.scan_id,
         "topic": result.topic,
@@ -9621,10 +9621,10 @@ mod tests {
             connection: &ConnectionConfig,
             request: dbx_core::mq::KafkaScanRequest,
         ) -> Result<dbx_core::mq::KafkaScanResult, String> {
-            self.recorded_arguments.lock().unwrap().push((
-                "scan_kafka_messages".into(),
-                json!({"connectionId": connection.id, "request": request}),
-            ));
+            self.recorded_arguments
+                .lock()
+                .unwrap()
+                .push(("scan_kafka_messages".into(), json!({"connectionId": connection.id, "request": request})));
             Ok(dbx_core::mq::KafkaScanResult {
                 scan_id: "scan_fake_1".into(),
                 topic: request.topic,

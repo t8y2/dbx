@@ -419,6 +419,32 @@ describe("queryStore refreshActiveResultRun", () => {
     expect(restored.resultSqlUnavailable).toBe(true);
   });
 
+  it("applies a new cap if it changes during manual BEGIN without changing the replay SQL", async () => {
+    mocks.editorSettings.queryResultMaxRowsEnabled = true;
+    mocks.editorSettings.queryResultMaxRows = 500;
+    mocks.executeMulti.mockResolvedValue([resultOf([[1]])]);
+    const { store, tabId } = await createStore();
+    await store.executeTabSql(tabId, "SELECT 11");
+    const [saved] = serializeOpenTabs(store.tabs);
+    saved.autoCommit = false;
+    store.tabs.splice(0, 1, restoreOpenTabsPayload({ tabs: [saved], activeTabId: tabId }).tabs[0]!);
+    mocks.tabResultSnapshots.clear();
+    mocks.beginManualTransaction.mockClear();
+    mocks.executeInManualTransaction.mockClear();
+    mocks.executeInManualTransaction.mockResolvedValue([resultOf([[11]])]);
+    const pending = deferred<string>();
+    mocks.beginManualTransaction.mockReturnValueOnce(pending.promise);
+
+    const replay = store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    await vi.waitFor(() => expect(mocks.beginManualTransaction).toHaveBeenCalledOnce());
+    mocks.editorSettings.queryResultMaxRows = 10;
+    pending.resolve("replay-manual-session");
+    await replay;
+
+    expect(mocks.executeInManualTransaction).toHaveBeenCalledTimes(1);
+    expect(mocks.executeInManualTransaction.mock.calls[0]?.slice(0, 5)).toEqual(["replay-manual-session", "SELECT 11", "app", undefined, 10]);
+  });
+
   it.each(["connection", "manual BEGIN"])("does not execute or mark another result unavailable if selected while awaiting %s", async (phase) => {
     mocks.executeMulti.mockResolvedValueOnce([resultOf([[11]])]).mockResolvedValueOnce([resultOf([[22]])]);
     const { store, tabId } = await createStore();

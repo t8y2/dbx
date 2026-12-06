@@ -11164,7 +11164,10 @@ export const useQueryStore = defineStore("query", () => {
         return producedResult;
       }
 
-      const queryResultMaxRows = tab.mode === "query" ? (options?.appendResult ? options.appendResult.maxRows : effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows)) : undefined;
+      let queryResultMaxRows = tab.mode === "query" ? (options?.appendResult ? options.appendResult.maxRows : effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows)) : undefined;
+      const applyCurrentReplayRowLimit = () => {
+        if (expectedResultExecution) queryResultMaxRows = effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows);
+      };
 
       if (expectedResultExecution) {
         const plan = expectedResultExecution.plan;
@@ -11439,6 +11442,7 @@ export const useQueryStore = defineStore("query", () => {
       // database operation. Only the request on the same session owns its receipt.
       const ownsMysqlOperation = () => !!mysqlOperation && pendingMysqlTransactionOperations.get(tab) === mysqlOperation && tab.autoCommit !== false && ownsOriginalMysqlClient();
       const executeWithoutManualTransaction = async (): Promise<QueryResult[]> => {
+        applyCurrentReplayRowLimit();
         queryExecutionLog("info", "execute-multi:start", { traceId, elapsed: elapsed() });
         // Query and data tabs use a tab-scoped pool so repeated executions keep
         // connection-local state and avoid MySQL pool resets on every refresh.
@@ -11564,6 +11568,7 @@ export const useQueryStore = defineStore("query", () => {
             const executeInTransaction = (sessionId: string) => {
               const fetchPage = async (pageSize?: number, resultSessionId?: string) => {
                 if (expectedResultExecution && !ownsDispatch()) return [];
+                applyCurrentReplayRowLimit();
                 const args = [
                   sessionId,
                   sqlToExecute,
@@ -13285,7 +13290,8 @@ export const useQueryStore = defineStore("query", () => {
   function replayPageFitsCurrentLimit(plan: NonNullable<QueryTab["resultReplayPlan"]>): boolean {
     const { queryResultMaxRowsEnabled, queryResultMaxRows } = settingsStore.editorSettings;
     const limit = effectiveQueryResultMaxRows(queryResultMaxRowsEnabled, queryResultMaxRows);
-    if (limit === undefined || plan.pageLimit === undefined) return true;
+    if (plan.pageLimit === undefined) return plan.pageProbeLimit === undefined;
+    if (limit === undefined) return true;
     const remaining = limit - (plan.pageOffset ?? 0);
     return plan.pageLimit <= remaining && (plan.requestedPageLimit ?? plan.pageLimit) <= remaining && (plan.pageProbeLimit ?? plan.pageLimit) <= remaining + 1;
   }

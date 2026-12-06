@@ -31,7 +31,7 @@ use crate::types::{
     is_opaque_aggregate_state_type, ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate,
     CompletionAssistantCandidateKind, CompletionAssistantMatchMode, CompletionAssistantObjectKind,
     CompletionAssistantRequest, CompletionAssistantResponse, DatabaseInfo, DatabaseStorageInfo, ForeignKeyInfo,
-    IndexInfo, LargeValueCell, ObjectInfo, ObjectStatistics, OriginalKeyCell, QueryMessage, QueryResult,
+    IndexInfo, LargeValueCell, ObjectInfo, ObjectStatistics, OriginalKeyCell, PartitionInfo, QueryMessage, QueryResult,
     SpatialColumnBuilder, TableInfo, TriggerInfo,
 };
 use dbx_types::metadata_filter::{table_name_filter_matches, TableNameFilter};
@@ -8590,6 +8590,43 @@ pub async fn show_create_table_ddl(pool: &MySqlPool, database: &str, table: &str
         .and_then(|result| result.ok())
         .or_else(|| row.get_opt::<Vec<u8>, usize>(1).and_then(|result| result.ok()).map(bytes_to_string_lossy))
         .ok_or_else(|| "Failed to read DDL".to_string())
+}
+
+pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
+    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    // INFORMATION_SCHEMA returns one row per subpartition. Group by the parent
+    // partition and report an estimate only when every contributing row has one.
+    conn.exec_map(
+        "SELECT PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
+                PARTITION_METHOD, PARTITION_EXPRESSION, \
+                CASE WHEN COUNT(TABLE_ROWS) = COUNT(*) THEN CAST(SUM(TABLE_ROWS) AS UNSIGNED) END \
+         FROM information_schema.PARTITIONS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL \
+         GROUP BY PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
+                  PARTITION_METHOD, PARTITION_EXPRESSION \
+         ORDER BY PARTITION_ORDINAL_POSITION",
+        (database, table),
+        |(name, position, value, partition_type, partition_key, estimated_rows): (
+            String,
+            i32,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<u64>,
+        )| PartitionInfo {
+            name,
+            position,
+            value: value.unwrap_or_default(),
+            partition_type,
+            partition_key: partition_key.unwrap_or_default(),
+            estimated_rows,
+            online: None,
+            auto_partition_type: None,
+            auto_partition_span: None,
+        },
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 pub async fn list_foreign_keys(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<ForeignKeyInfo>, String> {

@@ -126,6 +126,7 @@ beforeEach(() => {
         receipts.set(body.operationId, receipt);
         result = receipt;
       } else if (path === "status") result = snapshot;
+      else if (path === "discard-results") result = null;
       else if (path === "operation") result = body.operationId === "start" ? { serverEpoch: "epoch", sessionId: "session", operationId: "start", generation: 1, revision: 2, state: "succeeded", dispatched: true, result: snapshot, error: null } : receipts.get(body.operationId);
       else if (path === "operate") {
         snapshot = { ...snapshot, revision: snapshot.revision + 1 };

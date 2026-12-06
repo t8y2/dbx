@@ -134,6 +134,54 @@ async fn retained_results_survive_process_exit_restart_and_enforce_original_acce
 }
 
 #[tokio::test]
+async fn retained_cursor_pages_survive_runtime_release_and_discard_is_bound_to_the_workspace() {
+    let fixture = Fixture::new("results_cursor").await;
+    let owner = PlDebugAccess::web("cursor-owner".into()).unwrap();
+    let foreign = PlDebugAccess::web("other-owner".into()).unwrap();
+    let start = pl_debug_start_core(&fixture.state, &owner, fixture.start_request("cursor-start")).unwrap();
+    let reference = fixture.reference(&start);
+    fixture.receipt(&owner, &reference, "cursor-start").await;
+    assert!(pl_debug_discard_results_core(&fixture.state, &owner, &reference, 1).is_err());
+    fixture.close(&owner, &reference).await;
+
+    let pages_after_release = fixture.count("pl_debug_get_result_page");
+    let manifest =
+        pl_debug_read_core(&fixture.state, &owner, result_request(&reference, 1, false, 0, 0)).await.unwrap();
+    assert_eq!(manifest["results"][0]["kind"], "rows");
+    assert_eq!(manifest["results"][0]["length"], 205);
+    assert_eq!(manifest["retentionState"], "complete");
+    let tail = pl_debug_read_core(&fixture.state, &owner, result_request(&reference, 1, true, 200, 100)).await.unwrap();
+    assert_eq!(tail["rows"].as_array().unwrap().len(), 5);
+    assert_eq!(tail["rows"][4][0]["value"], "205");
+    assert_eq!(tail["rows"][4][1]["state"], "null");
+    assert_eq!(tail["eof"], true);
+    assert_eq!(fixture.count("pl_debug_get_result_page"), pages_after_release);
+    assert!(pl_debug_read_core(&fixture.state, &foreign, result_request(&reference, 1, true, 0, 100)).await.is_err());
+    assert!(pl_debug_discard_results_core(&fixture.state, &foreign, &reference, 1).is_err());
+
+    let restart = fixture.operation(&owner, &reference, "cursor-restart", PlDebugAction::Restart).await;
+    pl_debug_operate_core(&fixture.state, &owner, restart).await.unwrap();
+    fixture.receipt(&owner, &reference, "cursor-restart").await;
+    let close = fixture.operation(&owner, &reference, "cursor-close-restart", PlDebugAction::Close).await;
+    pl_debug_operate_core(&fixture.state, &owner, close).await.unwrap();
+    fixture.receipt(&owner, &reference, "cursor-close-restart").await;
+    assert!(pl_debug_discard_results_core(&fixture.state, &owner, &reference, 1).is_err());
+    assert!(pl_debug_read_core(&fixture.state, &owner, result_request(&reference, 2, true, 0, 100)).await.is_ok());
+
+    pl_debug_discard_results_core(&fixture.state, &owner, &reference, 2).unwrap();
+    pl_debug_discard_results_core(&fixture.state, &owner, &reference, 2).unwrap();
+    for generation in [1, 2] {
+        assert!(pl_debug_read_core(&fixture.state, &owner, result_request(&reference, generation, true, 0, 100))
+            .await
+            .is_err());
+    }
+    assert!(pl_debug_operation_core(&fixture.state, &owner, &reference, "cursor-close-restart")
+        .unwrap()
+        .result
+        .is_none());
+}
+
+#[tokio::test]
 async fn retained_results_keep_confirmed_pages_when_manifest_page_or_process_fails() {
     for mode in ["results_page_fail", "results_manifest_fail", "results_early_exit"] {
         let fixture = Fixture::new(mode).await;
@@ -1026,6 +1074,18 @@ def handle(req):
     elif method=='pl_debug_get_log':
         result={**snapshot,'output':'one\n\n中😀*|\\\n','outputComplete':True,'outputTruncated':False,'outputError':None}
     elif method in ('pl_debug_get_results','pl_debug_get_result_page'):
+        if mode=='results_cursor':
+            length=205
+            manifest={'generation':'fixture-generation','resultId':'fixture-result','kind':'rows','columns':[{'name':'N','typeName':'NUMBER'},{'name':'LABEL','typeName':'VARCHAR2'}],'length':length,'lengthUnit':'rows','complete':True,'truncated':False,'state':'available'}
+            if method=='pl_debug_get_results':
+                result={'collectionState':'available','results':[manifest]}
+            else:
+                offset=params['offset']; end=min(length,offset+params['limit'])
+                assert 0<params['limit']<=100
+                rows=[[{'state':'value','value':str(n+1)},{'state':'null'}] for n in range(offset,end)]
+                result={**manifest,'offset':offset,'nextOffset':end,'eof':end==length,'rows':rows}
+            reply(req,result)
+            return
         if mode=='results_early_exit': event('process_exit'); os._exit(0)
         if mode=='results_manifest_fail' or mode=='results_page_fail' and method=='pl_debug_get_result_page' and params['offset']>0:
             error={'contractVersion':1,'category':'protocol','retryable':False,'sessionDisposition':'keep','stage':'execute','operationOutcome':'unknown','agentSessionId':params.get('agentSessionId')}

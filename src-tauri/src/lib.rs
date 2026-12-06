@@ -3005,6 +3005,7 @@ pub fn run() {
             commands::pl_debug::pl_debug_operation,
             commands::pl_debug::pl_debug_operate,
             commands::pl_debug::pl_debug_read,
+            commands::pl_debug::pl_debug_discard_results,
             commands::query::execute_conditional_update,
             commands::query::execute_multi,
             commands::query::cancel_query,

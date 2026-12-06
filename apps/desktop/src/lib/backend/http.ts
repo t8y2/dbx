@@ -87,6 +87,10 @@ export function plDebugOperate(request: PlDebugOperationRequest): Promise<PlDebu
 export function plDebugRead(request: PlDebugReadRequest): Promise<Record<string, unknown> | unknown[]> {
   return post("/api/pl-debug/read", request);
 }
+
+export function plDebugDiscardResults(reference: PlDebugSessionRef, generation: number): Promise<void> {
+  return post("/api/pl-debug/discard-results", { reference, generation });
+}
 import type { PluginUiStorageItemRef, SqlFileFailureLogExportPayload, SqlFileFailureLogInfo, SqlFileFailureLogKey, SqlFileFailureLogTextPayload, SyncCatalogItem, SyncSelection, SyncSnapshotCatalog } from "@/lib/backend/tauri";
 import { FAILURE_LOG_TEXT_TOO_LARGE } from "@/lib/export/failureLogExport";
 import { saveTextFile } from "@/lib/export/saveTextFile";

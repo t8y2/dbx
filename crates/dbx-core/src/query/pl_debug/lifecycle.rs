@@ -621,12 +621,12 @@ fn finish_close_receipt(entry: &Entry, generation: u64) {
         return;
     };
     let confirmed = data.runtime_exited && data.snapshot["releaseState"] == "released";
-    let result = data.snapshot.clone();
+    let result = (!data.retained_results.discarded(generation)).then(|| data.snapshot.clone());
     let revision = data.revision;
     if let Some(operation) = data.operations.get_mut(&id) {
         operation.receipt.state = if confirmed { OperationState::Succeeded } else { OperationState::Unknown };
         operation.receipt.dispatched = true;
-        operation.receipt.result = Some(result);
+        operation.receipt.result = result;
         operation.receipt.revision = revision;
     }
 }

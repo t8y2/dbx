@@ -874,6 +874,9 @@ func (c *plDebugNativeNamedCall) result(capture plDebugNativeCapture, executionE
 			if cursor.preview != nil {
 				item["cursorPreview"] = cursor.preview
 			}
+			if cursor.reference != nil {
+				item["resultRef"] = cursor.reference
+			}
 			if cursor.err != nil {
 				item["error"] = cursor.err.Error()
 			}

@@ -93,6 +93,10 @@ export function plDebugRead(request: PlDebugReadRequest): Promise<Record<string,
   return invoke("pl_debug_read", { request });
 }
 
+export function plDebugDiscardResults(reference: PlDebugSessionRef, generation: number): Promise<void> {
+  return invoke("pl_debug_discard_results", { reference, generation });
+}
+
 export function databaseBackupCommand<T = unknown>(command: DatabaseBackupCommand): Promise<T> {
   return invoke("database_backup_command", { command });
 }

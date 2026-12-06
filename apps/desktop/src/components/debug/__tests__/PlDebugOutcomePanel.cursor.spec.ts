@@ -94,6 +94,31 @@ describe("debug retained cursor outcome", () => {
     expect(state.readResultPage).toHaveBeenCalledWith(state.sessionRef, 4, { generation: "g", resultId: "rows", offset: 0, limit: 100 });
   });
 
+  it("pages through the thousandth retained row after the execution and runtime have ended", async () => {
+    state.publicSnapshot.executionStopped = state.publicSnapshot.runtimeExited = true;
+    const result = { generation: "g", resultId: "paged-cursor", kind: "rows", columns: [{ name: "N", typeName: "NUMBER" }], length: 1000, lengthUnit: "rows", complete: true, truncated: false, state: "available" };
+    state.status = { outParams: [{ name: "C", mode: "OUT", type: "REF CURSOR", value: null, resultRef: result }] };
+    state.readResultPage.mockImplementation(async (_reference, _generation, { offset, limit }) => {
+      const nextOffset = Math.min(offset + limit, result.length);
+      return { ...result, offset, nextOffset, eof: nextOffset === result.length, rows: Array.from({ length: nextOffset - offset }, (_, index) => [{ state: "value", value: String(offset + index + 1) }]) };
+    });
+    const root = document.createElement("div");
+    document.body.append(root);
+    app = createApp(PlDebugOutcomePanel).use(pinia);
+    app.use(createI18n({ legacy: false, locale: "en", messages: { en } })).mount(root);
+    const lastCell = () => [...root.querySelectorAll("section tbody td")].at(-1)?.textContent;
+    await vi.waitFor(() => expect(lastCell()).toBe("100"));
+    for (let expected = 200; expected <= 1000; expected += 100) {
+      const next = [...root.querySelectorAll<HTMLButtonElement>("section button")].find((element) => element.textContent?.trim() === en.plDebug.results.next);
+      expect(next?.disabled).toBe(false);
+      next!.click();
+      await vi.waitFor(() => expect(lastCell()).toBe(String(expected)));
+    }
+    expect(state.readResultPage).toHaveBeenCalledTimes(10);
+    expect(state.readResultPage).toHaveBeenLastCalledWith(state.sessionRef, 4, { generation: "g", resultId: "paged-cursor", offset: 900, limit: 100 });
+    expect([...root.querySelectorAll("section button")].some((element) => element.textContent?.trim() === en.plDebug.results.next)).toBe(false);
+  });
+
   it("keeps an older agent's inline cursor preview and not-open state without requesting a result page", () => {
     state.status = {
       outParams: [{ name: "C", mode: "OUT", type: "REF CURSOR", value: null, cursorPreview: { columns: ["RAW"], rows: [[null], ["NULL"]], complete: true } }],

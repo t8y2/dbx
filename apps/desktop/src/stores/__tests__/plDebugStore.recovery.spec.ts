@@ -108,6 +108,7 @@ beforeEach(() => {
     } else if (path === "list") result = snapshot ? [{ ...snapshot, sessionId: "decoy", clientSessionId: "other-workspace" }, snapshot] : [];
     else if (path === "status" || path === "heartbeat") result = snapshot;
     else if (path === "operation") result = receipts.get(String(body.operationId));
+    else if (path === "discard-results") result = null;
     else if (path === "read") result = readResult ? await readResult(body) : { output: "one\n\n中😀\n", outputComplete: true, outputTruncated: false, outputError: null };
     else if (path === "operate") {
       const ending = body.action === "close" || body.action === "abort";
@@ -425,6 +426,36 @@ describe("public debugger start and original-identity recovery", () => {
     expect(store.sessionRef).toEqual(original);
     expect(calls.filter((call) => call.path === "start")).toHaveLength(1);
     expect(store.pendingOperations).toEqual({});
+  });
+
+  it("keeps results after native close and cleans only the released workspace when reset", async () => {
+    const store = usePlDebugStore();
+    await store.start("conn", "APP", request, confirmation);
+    await store.close();
+    const reference = { ...store.sessionRef! };
+    const generation = store.publicSnapshot!.generation;
+    expect(calls.some((call) => call.path === "discard-results")).toBe(false);
+    await store.readResultPage(reference, generation, { generation: "result-generation", resultId: "cursor", offset: 100, limit: 100 });
+    expect(calls.find((call) => call.path === "read")?.body).toMatchObject({ ...reference, generation, kind: "result_page" });
+
+    const handle = fetchMock.getMockImplementation()!;
+    let finishDiscard!: () => void;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.endsWith("/discard-results"))
+        await new Promise<void>((resolve) => {
+          finishDiscard = resolve;
+        });
+      return handle(url, init);
+    });
+    store.reset();
+    expect(store.sessionRef).toBeNull();
+    await vi.waitFor(() => expect(finishDiscard).toBeTypeOf("function"));
+    await expect(store.readResultPage(reference, generation, { generation: "result-generation", resultId: "cursor", offset: 100, limit: 100 })).rejects.toThrow("owner is no longer current");
+    await store.start("conn", "NEXT", request, confirmation);
+    expect(store.database).toBe("NEXT");
+    finishDiscard();
+    await vi.waitFor(() => expect(calls.filter((call) => call.path === "discard-results")).toMatchObject([{ body: { reference, generation } }]));
+    expect(store.database).toBe("NEXT");
   });
 
   it("does not restart a stopped execution whose resources remain open", async () => {

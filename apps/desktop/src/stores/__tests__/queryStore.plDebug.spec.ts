@@ -68,6 +68,7 @@ beforeEach(() => {
       let result: unknown;
       if (path === "status") result = snapshot;
       else if (path === "operation") result = receipts.get(body.operationId);
+      else if (path === "discard-results") result = null;
       else if (path === "operate") {
         if (holdClose)
           await new Promise<void>((done) => {

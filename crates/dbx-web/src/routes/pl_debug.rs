@@ -39,6 +39,7 @@ pub fn router() -> Router<Arc<WebState>> {
         .route("/pl-debug/operation", post(operation))
         .route("/pl-debug/operate", post(operate))
         .route("/pl-debug/read", post(read))
+        .route("/pl-debug/discard-results", post(discard_results))
 }
 
 #[derive(Deserialize)]
@@ -348,6 +349,24 @@ async fn read(
 ) -> Result<Json<Value>, AppError> {
     let owner = access(&state, &headers).await?;
     Ok(Json(pl_debug::pl_debug_read_core(&state.app, &owner, request).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DiscardResultsRequest {
+    reference: PlDebugSessionRef,
+    generation: u64,
+}
+
+async fn discard_results(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(request): Json<DiscardResultsRequest>,
+) -> Result<Json<()>, AppError> {
+    let sessions = state.sessions.read().await;
+    let owner = validated_access(&sessions, &headers)?;
+    pl_debug::pl_debug_discard_results_core(&state.app, &owner, &request.reference, request.generation)?;
+    Ok(Json(()))
 }
 
 #[cfg(test)]
@@ -1720,6 +1739,7 @@ for line in sys.stdin:
                 ("status", serde_json::json!({"reference":reference,"refresh":true})),
                 ("heartbeat", reference.clone()),
                 ("operation", serde_json::json!({"reference":reference,"operationId":"start-first"})),
+                ("discard-results", serde_json::json!({"reference":reference,"generation":1})),
                 (
                     "read",
                     serde_json::json!({"serverEpoch":reference["serverEpoch"],"sessionId":reference["sessionId"],

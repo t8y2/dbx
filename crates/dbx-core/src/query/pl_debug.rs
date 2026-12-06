@@ -935,6 +935,39 @@ pub fn pl_debug_operation_core(
         .ok_or("PL debug operation is not available in this session")?;
     Ok(receipt)
 }
+
+pub fn pl_debug_discard_results_core(
+    state: &AppState,
+    access: &PlDebugAccess,
+    reference: &PlDebugSessionRef,
+    generation: u64,
+) -> Result<(), String> {
+    let entry = state.pl_debug.find(access, reference)?;
+    let mut data = entry.lock();
+    if data.access_revoked || data.generation != generation {
+        return Err(INACCESSIBLE.into());
+    }
+    if data.retained_results.discarded(generation) {
+        return Ok(());
+    }
+    if !data.runtime_exited
+        || data.snapshot["executionStopped"] != true
+        || data.snapshot["releaseState"] != "released"
+        || data.snapshot["executionOutcome"] == "unknown"
+    {
+        return Err("Confirm the original debug session released its resources before discarding results".into());
+    }
+    data.retained_results.discard_through(generation);
+    discard_result_projection(&mut data.snapshot);
+    for operation in data.operations.values_mut() {
+        operation.receipt.result = None;
+    }
+    data.revision += 1;
+    drop(data);
+    entry.changed.notify_waiters();
+    Ok(())
+}
+
 pub fn pl_debug_start_core(
     state: &Arc<AppState>,
     access: &PlDebugAccess,
@@ -994,6 +1027,18 @@ fn apply_agent_snapshot(data: &mut EntryState, value: &Value) {
     let snapshot = value.get("snapshot").unwrap_or(value);
     if snapshot.is_object() && snapshot.get("state").is_some() {
         data.snapshot = snapshot.clone();
+        if data.retained_results.discarded(data.generation) {
+            discard_result_projection(&mut data.snapshot);
+        }
+    }
+}
+
+fn discard_result_projection(snapshot: &mut Value) {
+    if let Some(snapshot) = snapshot.as_object_mut() {
+        for field in ["outParams", "returnValue", "outParamsState", "resultError", "resultRetentionError"] {
+            snapshot.remove(field);
+        }
+        snapshot.insert("resultRetentionState".into(), json!("unavailable"));
     }
 }
 fn assignment_result_state(value: &Value) -> Option<OperationState> {
@@ -1109,9 +1154,10 @@ fn finish_operation(entry: &Entry, id: &str, generation: u64, result: Result<Val
         data.interrupt_operation = None;
     }
     let revision = data.revision;
+    let results_discarded = data.retained_results.discarded(generation);
     if let Some(operation) = data.operations.get_mut(id) {
         operation.receipt.state = status;
-        operation.receipt.result = result_value;
+        operation.receipt.result = if results_discarded { None } else { result_value };
         operation.receipt.error = error_value;
         operation.receipt.revision = revision;
     }
@@ -1256,7 +1302,9 @@ async fn run_start(state: &AppState, entry: &Arc<Entry>, id: &str, generation: u
         data.start_dispatched = true;
         data.operations.get_mut(id).unwrap().receipt.dispatched = true;
     }
-    target.as_object_mut().unwrap().insert("operationId".into(), json!(agent_id));
+    let target_fields = target.as_object_mut().unwrap();
+    target_fields.insert("operationId".into(), json!(agent_id));
+    target_fields.insert("retainCursorRows".into(), json!(channel.supports_retained_pl_debug_results()));
     channel.call("pl_debug_start", target, PL_DEBUG_CONTINUE_TIMEOUT, None).await.map_err(call_failure)
 }
 pub async fn pl_debug_status_core(
@@ -1418,9 +1466,10 @@ async fn recover_value_operations(entry: &Entry, channel: &PlDebugAgentChannel, 
         }
         data.revision += 1;
         let revision = data.revision;
+        let results_discarded = data.retained_results.discarded(generation);
         let operation = data.operations.get_mut(&id).unwrap();
         operation.receipt.state = status;
-        operation.receipt.result = (!value.is_null()).then(|| value.clone());
+        operation.receipt.result = (!results_discarded && !value.is_null()).then(|| value.clone());
         operation.receipt.error = not_started.then(|| rejection.clone());
         operation.receipt.revision = revision;
         drop(data);

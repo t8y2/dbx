@@ -72,6 +72,7 @@ export const plDebugHeartbeat = forward("plDebugHeartbeat", false);
 export const plDebugOperation = forward("plDebugOperation", false);
 export const plDebugOperate = forward("plDebugOperate", false);
 export const plDebugRead = forward("plDebugRead", false);
+export const plDebugDiscardResults = forward("plDebugDiscardResults", false);
 
 // Connection
 export const testConnection = forward("testConnection");

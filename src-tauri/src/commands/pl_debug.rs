@@ -131,6 +131,15 @@ pub async fn pl_debug_status(
 }
 
 #[tauri::command]
+pub fn pl_debug_discard_results(
+    state: State<'_, Arc<AppState>>,
+    reference: PlDebugSessionRef,
+    generation: u64,
+) -> Result<(), String> {
+    pl_debug::pl_debug_discard_results_core(&state, &PlDebugAccess::desktop(), &reference, generation)
+}
+
+#[tauri::command]
 pub async fn pl_debug_heartbeat(
     state: State<'_, Arc<AppState>>,
     reference: PlDebugSessionRef,

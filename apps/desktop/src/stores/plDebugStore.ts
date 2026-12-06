@@ -2164,6 +2164,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     ) {
       throw new Error("The unresolved debug session must be retained for recovery");
     }
+    const retired = sessionRef.value && publicSnapshot.value ? { reference: { ...sessionRef.value }, generation: publicSnapshot.value.generation } : null;
     stopHeartbeat();
     recoverySerial += 1;
     restoring = null;
@@ -2204,6 +2205,7 @@ export const usePlDebugStore = defineStore("plDebug", () => {
     traceResult.value = null;
     traceRunning.value = false;
     traceStopRequested = false;
+    if (retired) void backend.plDebugDiscardResults(retired.reference, retired.generation).catch((caught) => console.warn("PL/SQL retained result cleanup failed", caught));
     // `history` and `watchNames` deliberately survive a reset: they are the record
     // of the session and the names the user typed, and neither should be lost when
     // the same routine is debugged again.

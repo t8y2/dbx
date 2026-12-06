@@ -2892,6 +2892,8 @@ pub fn run() {
             commands::salesforce_oauth::salesforce_oauth_password_login,
             commands::salesforce_oauth::salesforce_current_user,
             commands::connection::connect_db,
+            commands::connection::connect_db_with_info,
+            commands::connection::reserve_connection_attempt,
             commands::connection::connection_final_proxy_port,
             commands::connection::disconnect_db,
             commands::connection::close_database_connection,

@@ -1,6 +1,6 @@
 use base64::Engine;
 use dbx_driver_support::db::{connection_timeout, json_value_for_js, safe_i64_to_json, CONNECTION_TIMEOUT_SECS};
-use dbx_types::models::connection::{ConnectionConfig, DatabaseConnectionInfo};
+use dbx_types::models::connection::{ConnectionConfig, DatabaseConnectionInfo, RedisAuthMode};
 use redis::{
     aio::ConnectionLike, cluster::ClusterClient, cluster_async::ClusterConnection, Cmd, ConnectionAddr, ConnectionInfo,
     FromRedisValue, IntoConnectionInfo, Pipeline, ProtocolVersion, RedisConnectionInfo, RedisFuture,
@@ -17,6 +17,13 @@ use std::{
 };
 use tokio::sync::{Mutex, MutexGuard};
 use tokio_util::sync::CancellationToken;
+
+mod cluster_auth;
+mod stream_connection;
+use cluster_auth::{ClusterAuth, ExplicitClusterConnection};
+pub use stream_connection::{
+    stream_error_message, RedisMonitor, RedisPubSub, RedisSubscriptionReader, RedisSubscriptionWriter,
+};
 
 const STREAM_ENTRY_PAGE_SIZE: usize = 50;
 const STREAM_PENDING_PAGE_SIZE: usize = 100;
@@ -466,14 +473,22 @@ pub enum RedisConnection {
 
 pub struct RedisDirectConnection {
     interactive: Mutex<redis::aio::MultiplexedConnection>,
-    client: redis::Client,
+    opener: RedisConnectionOpener,
     timeout: Duration,
 }
 
 impl RedisDirectConnection {
-    async fn new(client: redis::Client, timeout: Duration) -> Result<Self, String> {
-        let connection = connect_client_with_timeout(&client, timeout, "Redis").await?;
-        Ok(Self { interactive: Mutex::new(connection), client, timeout })
+    async fn new(opener: RedisConnectionOpener, timeout: Duration) -> Result<Self, RedisOpenError> {
+        let connection = opener.connect_and_ping(timeout, "Redis").await?;
+        Ok(Self::from_open_connection(opener, connection, timeout))
+    }
+
+    fn from_open_connection(
+        opener: RedisConnectionOpener,
+        connection: redis::aio::MultiplexedConnection,
+        timeout: Duration,
+    ) -> Self {
+        Self { interactive: Mutex::new(connection), opener, timeout }
     }
 
     pub async fn lock(&self) -> MutexGuard<'_, redis::aio::MultiplexedConnection> {
@@ -482,8 +497,9 @@ impl RedisDirectConnection {
 
     pub async fn value_scan_connection(&self, db: u32) -> Result<redis::aio::MultiplexedConnection, String> {
         // A cloned MultiplexedConnection would share SELECT and the request queue.
-        // The client retains the authenticated endpoint, including any DBX tunnel.
-        let mut connection = connect_client_with_timeout(&self.client, self.timeout, "Redis").await?;
+        // The opener retains the authenticated endpoint, including any DBX tunnel.
+        let mut connection =
+            self.opener.connect_and_ping(self.timeout, "Redis").await.map_err(RedisOpenError::into_message)?;
         select_db(&mut connection, db).await?;
         Ok(connection)
     }
@@ -504,14 +520,16 @@ pub fn redis_connection_test_stub() -> RedisConnection {
         tls_certificates: None,
         username: String::new(),
         password: String::new(),
+        auth_mode: None,
+        explicit_auth: None,
         scan_sessions: Box::new(Mutex::new(RedisClusterScanSessions::default())),
     })
 }
 
-type RedisClusterDatabaseConnections = HashMap<u32, Arc<Mutex<Option<ClusterConnection>>>>;
+type RedisClusterDatabaseConnections = HashMap<u32, Arc<Mutex<Option<NativeClusterConnection>>>>;
 
 pub struct RedisClusterPool {
-    pub connection: Option<Mutex<ClusterConnection>>,
+    pub connection: Option<Mutex<NativeClusterConnection>>,
     database_connections: Box<Mutex<RedisClusterDatabaseConnections>>,
     database_capability: Box<Mutex<Option<ClusterDatabaseCapability>>>,
     pub seed_nodes: Vec<RedisNodeEndpoint>,
@@ -523,6 +541,8 @@ pub struct RedisClusterPool {
     pub tls_certificates: Option<Box<redis::TlsCertificates>>,
     pub username: String,
     pub password: String,
+    auth_mode: Option<RedisAuthMode>,
+    explicit_auth: Option<Arc<ClusterAuth>>,
     scan_sessions: Box<Mutex<RedisClusterScanSessions>>,
 }
 
@@ -756,9 +776,43 @@ pub struct RedisClusterSlotRange {
 }
 
 pub enum RedisClusterConnectionGuard<'a> {
-    Native(MutexGuard<'a, ClusterConnection>),
-    Database(ClusterConnection),
+    Native(MutexGuard<'a, NativeClusterConnection>),
+    Database(NativeClusterConnection),
     Direct(redis::aio::MultiplexedConnection),
+}
+
+#[derive(Clone)]
+pub enum NativeClusterConnection {
+    Legacy(ClusterConnection),
+    Explicit(ExplicitClusterConnection),
+}
+
+impl ConnectionLike for NativeClusterConnection {
+    fn req_packed_command<'a>(&'a mut self, cmd: &'a Cmd) -> RedisFuture<'a, RedisRawValue> {
+        match self {
+            Self::Legacy(connection) => connection.req_packed_command(cmd),
+            Self::Explicit(connection) => connection.req_packed_command(cmd),
+        }
+    }
+
+    fn req_packed_commands<'a>(
+        &'a mut self,
+        cmd: &'a Pipeline,
+        offset: usize,
+        count: usize,
+    ) -> RedisFuture<'a, Vec<RedisRawValue>> {
+        match self {
+            Self::Legacy(connection) => connection.req_packed_commands(cmd, offset, count),
+            Self::Explicit(connection) => connection.req_packed_commands(cmd, offset, count),
+        }
+    }
+
+    fn get_db(&self) -> i64 {
+        match self {
+            Self::Legacy(connection) => connection.get_db(),
+            Self::Explicit(connection) => connection.get_db(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -815,14 +869,25 @@ pub async fn connect_standalone(
     port: u16,
     timeout: Duration,
 ) -> Result<RedisDirectConnection, String> {
-    let certificates = load_redis_tls_certificates(config)?;
+    connect_standalone_with_error_kind(config, host, port, timeout).await.map_err(RedisOpenError::into_message)
+}
+
+pub async fn connect_standalone_with_error_kind(
+    config: &ConnectionConfig,
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<RedisDirectConnection, RedisOpenError> {
+    let certificates = load_redis_tls_certificates(config).map_err(RedisOpenError::Setup)?;
     let mut last_error = None;
-    for info in standalone_connection_infos(config, host, port)? {
-        let client = build_redis_client(info, certificates.as_ref())?;
-        match RedisDirectConnection::new(client, timeout).await {
+    for info in standalone_connection_infos(config, host, port).map_err(RedisOpenError::Setup)? {
+        let opener = RedisConnectionOpener::new(info, certificates.as_ref(), config.redis_auth_mode.is_some())
+            .map_err(RedisOpenError::Setup)?;
+        match RedisDirectConnection::new(opener, timeout).await {
             Ok(con) => return Ok(con),
-            Err(err) if last_error.is_none() || is_redis_auth_error(&err) => {
-                let should_retry = is_redis_auth_error(&err);
+            Err(err) if config.redis_auth_mode.is_some() => return Err(err),
+            Err(err) if last_error.is_none() || is_redis_auth_error(&err.to_string()) => {
+                let should_retry = is_redis_auth_error(&err.to_string());
                 last_error = Some(err);
                 if !should_retry {
                     break;
@@ -831,7 +896,7 @@ pub async fn connect_standalone(
             Err(err) => return Err(err),
         }
     }
-    Err(last_error.unwrap_or_else(|| "Redis connection failed".to_string()))
+    Err(last_error.unwrap_or_else(|| RedisOpenError::Setup("Redis connection failed".to_string())))
 }
 
 fn standalone_connection_infos(
@@ -839,17 +904,21 @@ fn standalone_connection_infos(
     host: &str,
     port: u16,
 ) -> Result<Vec<ConnectionInfo>, String> {
-    redis_auth_candidates(&config.username, &config.password)
+    validate_redis_credentials(config)?;
+    data_auth_candidates(config)
         .into_iter()
         .map(|auth| {
-            connection_info(
+            connection_info_with_settings(
                 host,
                 port,
                 config.ssl,
                 config.redis_tls_insecure(),
-                &auth.username,
-                &auth.password,
-                redis_database_index(config),
+                configured_redis_settings(
+                    config.redis_auth_mode,
+                    &auth.username,
+                    &auth.password,
+                    redis_database_index(config),
+                ),
             )
         })
         .collect()
@@ -860,25 +929,132 @@ async fn connect_client_with_timeout(
     timeout: std::time::Duration,
     label: &str,
 ) -> Result<redis::aio::MultiplexedConnection, String> {
-    let options = redis_async_connection_config();
-    // Type-erase the transport future here: otherwise downstream core operations
-    // expand the entire redis-rs TCP/TLS future when proving Send, exceeding the
-    // default recursion limit of their integration-test crates. This is not a
-    // spawned task; dropping the caller still cancels connection establishment.
-    let connect: RedisFuture<'_, redis::aio::MultiplexedConnection> =
-        Box::pin(client.get_multiplexed_async_connection_with_config(&options));
-    let mut con = tokio::time::timeout(timeout, connect)
+    RedisConnectionOpener { client: client.clone(), explicit_auth: None }
+        .connect_and_ping(timeout, label)
         .await
-        .map_err(|_| format!("{label} connection timed out ({}s)", timeout.as_secs()))?
-        .map_err(|e| format!("{label} connection failed: {e}"))?;
+        .map_err(RedisOpenError::into_message)
+}
 
-    // Credentials are applied while the connection is being established, so reaching this point
-    // already proves AUTH succeeded. The PING below is only a liveness probe: an account that may
-    // not run PING (for example a managed Redis behind a restrictive ACL) is still a usable
-    // connection, so a denied PING must not fail it (issue #9394).
-    redis_ping(&mut con, label, timeout).await?;
+struct RedisConnectionOpener {
+    client: redis::Client,
+    explicit_auth: Option<(Cmd, i64)>,
+}
 
-    Ok(con)
+#[derive(Debug)]
+pub enum RedisOpenError {
+    Setup(String),
+    Authentication(String),
+}
+
+impl RedisOpenError {
+    pub fn is_authentication_rejection(&self) -> bool {
+        matches!(self, Self::Authentication(_))
+    }
+
+    fn message(&self) -> &str {
+        match self {
+            Self::Setup(message) | Self::Authentication(message) => message,
+        }
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::Setup(message) | Self::Authentication(message) => message,
+        }
+    }
+
+    fn with_label(self, label: &str) -> Self {
+        match self {
+            Self::Setup(message) => Self::Setup(format!("{label}: {message}")),
+            Self::Authentication(message) => Self::Authentication(format!("{label}: {message}")),
+        }
+    }
+
+    fn from_command_error(error: redis::RedisError) -> Self {
+        if matches!(error.code(), Some("NOAUTH" | "WRONGPASS")) {
+            Self::Authentication(error.to_string())
+        } else {
+            Self::Setup(error.to_string())
+        }
+    }
+}
+
+impl std::fmt::Display for RedisOpenError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.message())
+    }
+}
+
+impl RedisConnectionOpener {
+    fn new(
+        info: ConnectionInfo,
+        certificates: Option<&redis::TlsCertificates>,
+        explicit: bool,
+    ) -> Result<Self, String> {
+        let settings = info.redis_settings();
+        let explicit_auth =
+            if explicit { redis_auth_command(settings).map(|auth| (auth, settings.db())) } else { None };
+        // Authenticate after the client opens the socket. Its built-in setup may retry
+        // ACL AUTH as password-only and replaces the server's authentication error.
+        let info = if explicit_auth.is_some() {
+            info.set_redis_settings(redis_connection_info("", "", 0).set_skip_set_lib_name())
+        } else {
+            info
+        };
+        let client = build_redis_client(info, certificates)?;
+        Ok(Self { client, explicit_auth })
+    }
+
+    async fn open(
+        &self,
+        options: &redis::AsyncConnectionConfig,
+    ) -> Result<redis::aio::MultiplexedConnection, RedisOpenError> {
+        // Keep the TCP/TLS future out of downstream Send proofs, while allowing
+        // cancellation to drop the socket during connection setup.
+        let connect: RedisFuture<'_, redis::aio::MultiplexedConnection> =
+            Box::pin(self.client.get_multiplexed_async_connection_with_config(options));
+        let mut con = connect.await.map_err(|error| RedisOpenError::Setup(error.to_string()))?;
+        if let Some((auth, database)) = &self.explicit_auth {
+            match auth.query_async::<RedisRawValue>(&mut con).await {
+                Ok(RedisRawValue::Okay) => {}
+                Ok(_) => {
+                    return Err(RedisOpenError::Authentication("Redis did not confirm AUTH".to_string()));
+                }
+                Err(error) if error.code().is_some() => {
+                    return Err(RedisOpenError::Authentication(stream_error_message(&error)));
+                }
+                Err(error) => return Err(RedisOpenError::Setup(error.to_string())),
+            }
+            if *database != 0 {
+                redis::cmd("SELECT")
+                    .arg(database)
+                    .query_async::<()>(&mut con)
+                    .await
+                    .map_err(|error| RedisOpenError::Setup(format!("Redis database selection failed: {error}")))?;
+            }
+        }
+        Ok(con)
+    }
+
+    async fn connect_and_ping(
+        &self,
+        timeout: Duration,
+        label: &str,
+    ) -> Result<redis::aio::MultiplexedConnection, RedisOpenError> {
+        let options = redis_async_connection_config();
+        let mut con = tokio::time::timeout(timeout, self.open(&options))
+            .await
+            .map_err(|_| RedisOpenError::Setup(format!("{label} connection timed out ({}s)", timeout.as_secs())))?
+            .map_err(|error| error.with_label(&format!("{label} connection failed")))?;
+
+        // Credentials are applied while the connection is being established, so reaching this point
+        // already proves AUTH succeeded. The PING below is only a liveness probe: an account that may
+        // not run PING (for example a managed Redis behind a restrictive ACL) is still a usable
+        // connection, so a denied PING must not fail it (issue #9394).
+        redis_ping_with_error_kind(&mut con, label, timeout).await?;
+
+        Ok(con)
+    }
 }
 
 pub async fn connect_sentinel(config: &ConnectionConfig) -> Result<RedisDirectConnection, String> {
@@ -889,52 +1065,56 @@ async fn connect_sentinel_with_timeout(
     config: &ConnectionConfig,
     lookup_timeout: Duration,
 ) -> Result<RedisDirectConnection, String> {
+    validate_redis_credentials(config)?;
     let service_name = config.redis_sentinel_master.trim();
     if service_name.is_empty() {
         return Err("Redis Sentinel master name is required".to_string());
     }
 
     let nodes = redis_sentinel_nodes(config)?;
-    let client = tokio::time::timeout(lookup_timeout, sentinel_master_client(config, &nodes, service_name))
-        .await
-        .map_err(|_| format!("Redis Sentinel lookup timed out ({}s)", lookup_timeout.as_secs()))?
-        .map_err(|e| format!("Redis Sentinel master lookup failed: {e}"))?;
+    let (opener, mut connection) =
+        tokio::time::timeout(lookup_timeout, sentinel_master_connection(config, &nodes, service_name))
+            .await
+            .map_err(|_| format!("Redis Sentinel lookup timed out ({}s)", lookup_timeout.as_secs()))?
+            .map_err(|e| format!("Redis Sentinel master lookup failed: {e}"))?;
 
-    RedisDirectConnection::new(client, connection_timeout()).await
+    let timeout = connection_timeout();
+    if config.redis_auth_mode.is_some() {
+        redis_ping(&mut connection, "Redis", timeout).await?;
+        Ok(RedisDirectConnection::from_open_connection(opener, connection, timeout))
+    } else {
+        drop(connection);
+        RedisDirectConnection::new(opener, timeout).await.map_err(RedisOpenError::into_message)
+    }
 }
 
 // redis-rs 1.x does not expose timeout configuration for Sentinel's private
 // discovery/ROLE connections. Keep the 0.32 discovery contract here so the
 // existing outer DBX lookup deadline, not new 500-ms/1-second defaults, applies.
 // This is one-shot discovery, not a failover manager.
-async fn sentinel_master_client(
+async fn sentinel_master_connection(
     config: &ConnectionConfig,
     nodes: &[ConnectionInfo],
     service_name: &str,
-) -> Result<redis::Client, String> {
+) -> Result<(RedisConnectionOpener, redis::aio::MultiplexedConnection), String> {
     let certificates = load_redis_tls_certificates(config)?;
-    let masters = sentinel_masters(nodes, certificates.as_ref()).await.map_err(|error| error.to_string())?;
+    let masters = sentinel_masters(nodes, certificates.as_ref(), config.redis_sentinel_auth_mode.is_some()).await?;
     for master in masters {
         let Some(endpoint) = sentinel_eligible_master(&master, service_name) else { continue };
-        let client = build_redis_client(
-            connection_info(
+        let opener = RedisConnectionOpener::new(
+            connection_info_with_settings(
                 &endpoint.host,
                 endpoint.port,
                 config.ssl,
                 config.redis_tls_insecure(),
-                &config.username,
-                &config.password,
-                0,
+                configured_redis_settings(config.redis_auth_mode, &config.username, &config.password, 0),
             )?,
             certificates.as_ref(),
-        )
-        .map_err(|error| error.to_string())?;
-        let mut con = client
-            .get_multiplexed_async_connection_with_config(&redis_async_connection_config())
-            .await
-            .map_err(|error| error.to_string())?;
+            config.redis_auth_mode.is_some(),
+        )?;
+        let mut con = opener.open(&redis_async_connection_config()).await.map_err(RedisOpenError::into_message)?;
         if sentinel_is_master(&mut con).await.map_err(|error| error.to_string())? {
-            return Ok(client);
+            return Ok((opener, con));
         }
     }
     Err(format!("Master '{service_name}' not found among healthy Sentinel masters"))
@@ -943,33 +1123,38 @@ async fn sentinel_master_client(
 async fn sentinel_masters(
     nodes: &[ConnectionInfo],
     certificates: Option<&redis::TlsCertificates>,
+    explicit: bool,
 ) -> Result<Vec<HashMap<String, String>>, String> {
     let mut last_error = None;
     for info in nodes {
         let result = async {
-            let client = build_redis_client(info.clone(), certificates)?;
-            let mut con = client
-                .get_multiplexed_async_connection_with_config(&redis_async_connection_config())
-                .await
-                .map_err(|error| error.to_string())?;
+            let opener =
+                RedisConnectionOpener::new(info.clone(), certificates, explicit).map_err(RedisOpenError::Setup)?;
+            let options = redis_async_connection_config();
+            let mut con = opener.open(&options).await?;
             let result = redis::cmd("SENTINEL").arg("MASTERS").query_async(&mut con).await;
             match result {
+                Err(error) if explicit && matches!(error.code(), Some("NOAUTH" | "WRONGPASS")) => {
+                    Err(RedisOpenError::Authentication(stream_error_message(&error)))
+                }
                 // Match the old Sentinel client's single reconnect on an I/O
                 // query failure, followed by trying the next configured node.
                 Err(error) if error.is_io_error() || error.is_unrecoverable_error() => {
-                    let mut con = client
-                        .get_multiplexed_async_connection_with_config(&redis_async_connection_config())
+                    let mut con = opener.open(&options).await?;
+                    redis::cmd("SENTINEL")
+                        .arg("MASTERS")
+                        .query_async(&mut con)
                         .await
-                        .map_err(|error| error.to_string())?;
-                    redis::cmd("SENTINEL").arg("MASTERS").query_async(&mut con).await.map_err(|error| error.to_string())
+                        .map_err(|error| RedisOpenError::Setup(error.to_string()))
                 }
-                result => result.map_err(|error| error.to_string()),
+                result => result.map_err(|error| RedisOpenError::Setup(error.to_string())),
             }
         }
         .await;
         match result {
             Ok(masters) => return Ok(masters),
-            Err(error) => last_error = Some(error),
+            Err(RedisOpenError::Authentication(error)) => return Err(error),
+            Err(RedisOpenError::Setup(error)) => last_error = Some(error),
         }
     }
     Err(last_error.unwrap_or_else(|| "At least one Sentinel is required".to_string()))
@@ -1019,55 +1204,61 @@ pub async fn discover_sentinel_master(
     config: &ConnectionConfig,
     host: &str,
     port: u16,
-) -> Result<RedisNodeEndpoint, String> {
+) -> Result<RedisNodeEndpoint, RedisOpenError> {
+    validate_redis_credentials(config).map_err(RedisOpenError::Setup)?;
     let service_name = config.redis_sentinel_master.trim();
     if service_name.is_empty() {
-        return Err("Redis Sentinel master name is required".to_string());
+        return Err(RedisOpenError::Setup("Redis Sentinel master name is required".to_string()));
     }
 
-    let certificates = load_redis_tls_certificates(config)?;
-    let client = build_redis_client(
-        connection_info(
+    let certificates = load_redis_tls_certificates(config).map_err(RedisOpenError::Setup)?;
+    let opener = RedisConnectionOpener::new(
+        connection_info_with_settings(
             host,
             port,
             config.redis_sentinel_tls,
             config.redis_tls_insecure(),
-            &config.redis_sentinel_username,
-            &config.redis_sentinel_password,
-            0,
-        )?,
+            sentinel_redis_settings(config),
+        )
+        .map_err(RedisOpenError::Setup)?,
         certificates.as_ref(),
+        config.redis_sentinel_auth_mode.is_some(),
     )
-    .map_err(|e| format!("Redis Sentinel connect failed: {e}"))?;
-    let mut con = connect_client_with_timeout(&client, connection_timeout(), "Redis Sentinel").await?;
+    .map_err(|e| RedisOpenError::Setup(format!("Redis Sentinel connect failed: {e}")))?;
+    let mut con = opener.connect_and_ping(connection_timeout(), "Redis Sentinel").await?;
     let raw = tokio::time::timeout(
         connection_timeout(),
         redis::cmd("SENTINEL").arg("get-master-addr-by-name").arg(service_name).query_async::<RedisRawValue>(&mut con),
     )
     .await
-    .map_err(|_| format!("Redis Sentinel master lookup timed out ({}s)", CONNECTION_TIMEOUT_SECS))?
-    .map_err(|e| format!("Redis Sentinel master lookup failed: {e}"))?;
+    .map_err(|_| {
+        RedisOpenError::Setup(format!("Redis Sentinel master lookup timed out ({}s)", CONNECTION_TIMEOUT_SECS))
+    })?
+    .map_err(|error| RedisOpenError::from_command_error(error).with_label("Redis Sentinel master lookup failed"))?;
 
-    redis_sentinel_master_endpoint(raw)
+    redis_sentinel_master_endpoint(raw).map_err(RedisOpenError::Setup)
 }
 
 pub async fn connect_cluster(config: &ConnectionConfig) -> Result<RedisClusterPool, String> {
+    validate_redis_credentials(config)?;
     let seed_nodes = redis_cluster_seed_nodes(config)?;
     let timeout = Duration::from_secs(config.effective_connect_timeout_secs());
     let certificates = load_redis_tls_certificates(config)?;
     let mut last_error = None;
-    for auth in redis_auth_candidates(&config.username, &config.password) {
+    for auth in data_auth_candidates(config) {
+        let settings = configured_redis_settings(config.redis_auth_mode, &auth.username, &auth.password, 0);
+        let explicit_auth = config.redis_auth_mode.map(|_| ClusterAuth::new(settings.clone(), timeout));
+        let deadline = tokio::time::Instant::now() + timeout;
+        let node_settings = if explicit_auth.is_some() { redis_connection_info("", "", 0) } else { settings.clone() };
         let cluster_nodes: Vec<ConnectionInfo> = seed_nodes
             .iter()
             .map(|endpoint| {
-                connection_info(
+                connection_info_with_settings(
                     &endpoint.host,
                     endpoint.port,
                     config.ssl,
                     config.redis_tls_insecure(),
-                    &auth.username,
-                    &auth.password,
-                    0,
+                    node_settings.clone(),
                 )
             })
             .collect::<Result<_, _>>()?;
@@ -1075,12 +1266,19 @@ pub async fn connect_cluster(config: &ConnectionConfig) -> Result<RedisClusterPo
         if let Some(certificates) = &certificates {
             builder = builder.certs(certificates.clone());
         }
-        let client = builder.build().map_err(|e| format!("Redis cluster connection failed: {e}"))?;
-        let mut con = match tokio::time::timeout(timeout, client.get_async_connection())
-            .await
-            .map_err(|_| format!("Redis cluster connection timed out ({}s)", timeout.as_secs()))?
-            .map_err(|e| format!("Redis cluster connection failed: {e}"))
-        {
+        let opened = if let Some(explicit_auth) = &explicit_auth {
+            ExplicitClusterConnection::open(builder, explicit_auth, deadline, timeout)
+                .await
+                .map(NativeClusterConnection::Explicit)
+        } else {
+            let client = builder.build().map_err(|e| format!("Redis cluster connection failed: {e}"))?;
+            tokio::time::timeout(timeout, client.get_async_connection())
+                .await
+                .map_err(|_| format!("Redis cluster connection timed out ({}s)", timeout.as_secs()))?
+                .map(NativeClusterConnection::Legacy)
+                .map_err(|e| format!("Redis cluster connection failed: {e}"))
+        };
+        let mut con = match opened {
             Ok(con) => con,
             Err(err) if last_error.is_none() || is_redis_auth_error(&err) => {
                 let should_retry = is_redis_auth_error(&err);
@@ -1093,27 +1291,33 @@ pub async fn connect_cluster(config: &ConnectionConfig) -> Result<RedisClusterPo
             Err(err) => return Err(err),
         };
 
-        let cluster_ping = match tokio::time::timeout(timeout, redis::cmd("PING").query_async::<String>(&mut con)).await
-        {
-            Ok(Ok(_)) => Ok(()),
-            // Reachable and authenticated, only the PING privilege is missing (issue #9394).
-            Ok(Err(error)) if is_redis_command_denied_error(&error.to_string()) => Ok(()),
-            Ok(Err(error)) => Err(format!("Redis cluster ping failed: {error}")),
-            Err(_) => Err(format!("Redis cluster ping timed out ({}s)", timeout.as_secs())),
-        };
+        let ping_deadline = if explicit_auth.is_some() { deadline } else { tokio::time::Instant::now() + timeout };
+        let cluster_ping =
+            match tokio::time::timeout_at(ping_deadline, redis::cmd("PING").query_async::<String>(&mut con)).await {
+                Ok(Ok(_)) => Ok(()),
+                // Reachable and authenticated, only the PING privilege is missing (issue #9394).
+                Ok(Err(error)) if is_redis_command_denied_error(&error.to_string()) => Ok(()),
+                Ok(Err(error)) => Err(format!("Redis cluster ping failed: {error}")),
+                Err(_) => Err(format!("Redis cluster ping timed out ({}s)", timeout.as_secs())),
+            };
         match cluster_ping {
             Ok(_) => {
                 let seed_routes = identity_routes(&seed_nodes);
-                let slot_ranges = cluster_slot_ranges_from_routes(
+                let discover_slots = cluster_slot_ranges_from_routes(
                     &seed_routes,
                     config.ssl,
                     config.redis_tls_insecure(),
                     certificates.as_ref(),
-                    &auth.username,
-                    &auth.password,
-                )
-                .await
-                .unwrap_or_default();
+                    &settings,
+                    explicit_auth.as_deref(),
+                );
+                let slot_ranges = if let Some(explicit_auth) = &explicit_auth {
+                    let slots = tokio::time::timeout_at(deadline, discover_slots).await;
+                    explicit_auth.check()?;
+                    slots.ok().and_then(Result::ok).unwrap_or_default()
+                } else {
+                    discover_slots.await.unwrap_or_default()
+                };
                 let node_routes = identity_routes(&unique_master_nodes(&slot_ranges));
                 return Ok(RedisClusterPool {
                     connection: Some(Mutex::new(con)),
@@ -1128,6 +1332,8 @@ pub async fn connect_cluster(config: &ConnectionConfig) -> Result<RedisClusterPo
                     tls_certificates: certificates.clone().map(Box::new),
                     username: auth.username,
                     password: auth.password,
+                    auth_mode: config.redis_auth_mode,
+                    explicit_auth,
                     scan_sessions: Box::new(Mutex::new(RedisClusterScanSessions::default())),
                 });
             }
@@ -1148,16 +1354,21 @@ pub async fn discover_cluster_slot_ranges_from_routes(
     config: &ConnectionConfig,
     seed_routes: &[RedisNodeRoute],
 ) -> Result<(RedisClusterAuth, Vec<RedisClusterSlotRange>), String> {
+    validate_redis_credentials(config)?;
     let mut last_error = None;
     let certificates = load_redis_tls_certificates(config)?;
-    for auth in redis_auth_candidates(&config.username, &config.password) {
+    for auth in data_auth_candidates(config) {
+        let settings = configured_redis_settings(config.redis_auth_mode, &auth.username, &auth.password, 0);
+        let explicit_auth = config
+            .redis_auth_mode
+            .map(|_| ClusterAuth::new(settings.clone(), Duration::from_secs(config.effective_connect_timeout_secs())));
         match cluster_slot_ranges_from_routes(
             seed_routes,
             config.ssl,
             config.redis_tls_insecure(),
             certificates.as_ref(),
-            &auth.username,
-            &auth.password,
+            &settings,
+            explicit_auth.as_deref(),
         )
         .await
         {
@@ -1188,6 +1399,12 @@ pub async fn connect_routed_cluster(
     auth: RedisClusterAuth,
 ) -> Result<RedisClusterPool, String> {
     let seed_nodes = redis_cluster_seed_nodes(config)?;
+    let explicit_auth = config.redis_auth_mode.map(|mode| {
+        ClusterAuth::new(
+            configured_redis_settings(Some(mode), &auth.username, &auth.password, 0),
+            Duration::from_secs(config.effective_connect_timeout_secs()),
+        )
+    });
     let pool = RedisClusterPool {
         connection: None,
         database_connections: Box::new(tokio::sync::Mutex::new(HashMap::new())),
@@ -1201,6 +1418,8 @@ pub async fn connect_routed_cluster(
         tls_certificates: load_redis_tls_certificates(config)?.map(Box::new),
         username: auth.username,
         password: auth.password,
+        auth_mode: config.redis_auth_mode,
+        explicit_auth,
         scan_sessions: Box::new(Mutex::new(RedisClusterScanSessions::default())),
     };
     {
@@ -1283,13 +1502,20 @@ async fn redis_ping<C>(con: &mut C, label: &str, timeout: std::time::Duration) -
 where
     C: ConnectionLike + Send + Sync + Unpin,
 {
+    redis_ping_with_error_kind(con, label, timeout).await.map_err(RedisOpenError::into_message)
+}
+
+async fn redis_ping_with_error_kind<C>(con: &mut C, label: &str, timeout: Duration) -> Result<(), RedisOpenError>
+where
+    C: ConnectionLike + Send + Sync + Unpin,
+{
     match tokio::time::timeout(timeout, redis::cmd("PING").query_async::<String>(con)).await {
         Ok(Ok(_)) => Ok(()),
         // The server is reachable and the credentials were accepted; only the PING privilege is
         // missing, which does not make the connection unusable (issue #9394).
         Ok(Err(error)) if is_redis_command_denied_error(&error.to_string()) => Ok(()),
-        Ok(Err(error)) => Err(format!("{label} ping failed: {error}")),
-        Err(_) => Err(format!("{label} ping timed out ({}s)", timeout.as_secs())),
+        Ok(Err(error)) => Err(RedisOpenError::from_command_error(error).with_label(&format!("{label} ping failed"))),
+        Err(_) => Err(RedisOpenError::Setup(format!("{label} ping timed out ({}s)", timeout.as_secs()))),
     }
 }
 
@@ -1297,14 +1523,12 @@ fn redis_sentinel_nodes(config: &ConnectionConfig) -> Result<Vec<ConnectionInfo>
     redis_sentinel_node_endpoints(config)?
         .iter()
         .map(|endpoint| {
-            connection_info(
+            connection_info_with_settings(
                 &endpoint.host,
                 endpoint.port,
                 config.redis_sentinel_tls,
                 config.redis_tls_insecure(),
-                &config.redis_sentinel_username,
-                &config.redis_sentinel_password,
-                0,
+                sentinel_redis_settings(config),
             )
         })
         .collect()
@@ -1422,6 +1646,7 @@ fn build_redis_client(
     result.map_err(|error| format!("Redis connection failed: {error}"))
 }
 
+#[cfg(test)]
 fn connection_info(
     host: &str,
     port: u16,
@@ -1431,13 +1656,23 @@ fn connection_info(
     password: &str,
     db: i64,
 ) -> Result<ConnectionInfo, String> {
+    connection_info_with_settings(host, port, tls, insecure, redis_connection_info(username, password, db))
+}
+
+fn connection_info_with_settings(
+    host: &str,
+    port: u16,
+    tls: bool,
+    insecure: bool,
+    settings: RedisConnectionInfo,
+) -> Result<ConnectionInfo, String> {
     let addr = if tls {
         ConnectionAddr::TcpTls { host: host.to_string(), port, insecure, tls_params: None }
     } else {
         ConnectionAddr::Tcp(host.to_string(), port)
     };
     addr.into_connection_info()
-        .map(|info| info.set_redis_settings(redis_connection_info(username, password, db)))
+        .map(|info| info.set_redis_settings(settings))
         .map_err(|error| format!("Redis connection configuration failed: {error}"))
 }
 
@@ -1450,6 +1685,81 @@ fn redis_connection_info(username: &str, password: &str, db: i64) -> RedisConnec
         info = info.set_password(password);
     }
     info
+}
+
+fn configured_redis_settings(
+    mode: Option<RedisAuthMode>,
+    username: &str,
+    password: &str,
+    db: i64,
+) -> RedisConnectionInfo {
+    let settings = RedisConnectionInfo::default().set_db(db).set_protocol(ProtocolVersion::RESP2);
+    match mode {
+        None => redis_connection_info(username, password, db),
+        Some(RedisAuthMode::None) => settings,
+        Some(RedisAuthMode::Password) => settings.set_password(password),
+        Some(RedisAuthMode::UsernamePassword) => settings.set_username(username).set_password(password),
+    }
+}
+
+fn redis_auth_command(settings: &RedisConnectionInfo) -> Option<Cmd> {
+    let password = settings.password()?;
+    let mut command = redis::cmd("AUTH");
+    if let Some(username) = settings.username() {
+        command.arg(username);
+    }
+    command.arg(password);
+    Some(command)
+}
+
+fn sentinel_redis_settings(config: &ConnectionConfig) -> RedisConnectionInfo {
+    configured_redis_settings(
+        config.redis_sentinel_auth_mode,
+        &config.redis_sentinel_username,
+        &config.redis_sentinel_password,
+        0,
+    )
+}
+
+fn require_redis_password(
+    mode: Option<RedisAuthMode>,
+    provided: bool,
+    password: &str,
+    group: &str,
+) -> Result<(), String> {
+    if matches!(mode, Some(RedisAuthMode::Password | RedisAuthMode::UsernamePassword))
+        && !provided
+        && password.is_empty()
+    {
+        return Err(format!("Redis {group} password is required"));
+    }
+    Ok(())
+}
+
+pub fn validate_redis_credentials(config: &ConnectionConfig) -> Result<(), String> {
+    require_redis_password(config.redis_auth_mode, config.redis_password_provided, &config.password, "data node")?;
+    if config.uses_redis_sentinel() {
+        require_redis_password(
+            config.redis_sentinel_auth_mode,
+            config.redis_sentinel_password_provided,
+            &config.redis_sentinel_password,
+            "Sentinel",
+        )?;
+    }
+    Ok(())
+}
+
+fn data_auth_candidates(config: &ConnectionConfig) -> Vec<RedisAuthCandidate> {
+    match config.redis_auth_mode {
+        None => redis_auth_candidates(&config.username, &config.password),
+        Some(RedisAuthMode::None) => vec![RedisAuthCandidate { username: String::new(), password: String::new() }],
+        Some(RedisAuthMode::Password) => {
+            vec![RedisAuthCandidate { username: String::new(), password: config.password.clone() }]
+        }
+        Some(RedisAuthMode::UsernamePassword) => {
+            vec![RedisAuthCandidate { username: config.username.clone(), password: config.password.clone() }]
+        }
+    }
 }
 
 fn redis_auth_candidates(username: &str, password: &str) -> Vec<RedisAuthCandidate> {
@@ -1543,20 +1853,25 @@ pub async fn connect_direct_node(
     username: &str,
     password: &str,
 ) -> Result<redis::aio::MultiplexedConnection, String> {
-    connect_direct_node_in_db(endpoint, tls, insecure, certificates, username, password, 0).await
+    connect_direct_node_with_settings(
+        endpoint,
+        tls,
+        insecure,
+        certificates,
+        redis_connection_info(username, password, 0),
+    )
+    .await
 }
 
-async fn connect_direct_node_in_db(
+async fn connect_direct_node_with_settings(
     endpoint: &RedisNodeEndpoint,
     tls: bool,
     insecure: bool,
     certificates: Option<&redis::TlsCertificates>,
-    username: &str,
-    password: &str,
-    db: u32,
+    settings: RedisConnectionInfo,
 ) -> Result<redis::aio::MultiplexedConnection, String> {
     let client = build_redis_client(
-        connection_info(&endpoint.host, endpoint.port, tls, insecure, username, password, i64::from(db))?,
+        connection_info_with_settings(&endpoint.host, endpoint.port, tls, insecure, settings)?,
         certificates,
     )?;
     connect_client(client).await
@@ -1567,10 +1882,16 @@ pub async fn connect_monitor(
     host: &str,
     port: u16,
     timeout: std::time::Duration,
-) -> Result<redis::aio::Monitor, String> {
+) -> Result<RedisMonitor, String> {
     let mut last_error = String::new();
     let certificates = load_redis_tls_certificates(config)?;
-    for info in standalone_connection_infos(config, host, port)? {
+    let infos = standalone_connection_infos(config, host, port)?;
+    for info in infos {
+        if config.redis_auth_mode.is_some() {
+            return tokio::time::timeout(timeout, RedisMonitor::open(info, certificates))
+                .await
+                .map_err(|_| "Redis MONITOR connection timed out".to_string())?;
+        }
         let client = build_redis_client(info, certificates.as_ref())?;
         let connect = async {
             let mut validation =
@@ -1580,7 +1901,7 @@ pub async fn connect_monitor(
             client.get_async_monitor().await
         };
         match tokio::time::timeout(timeout, connect).await {
-            Ok(Ok(monitor)) => return Ok(monitor),
+            Ok(Ok(monitor)) => return Ok(RedisMonitor::legacy(monitor)),
             Ok(Err(error)) => {
                 last_error = error.to_string();
                 if !is_redis_auth_error(&last_error) {
@@ -1598,24 +1919,19 @@ pub async fn connect_pubsub(
     host: &str,
     port: u16,
     timeout: std::time::Duration,
-) -> Result<redis::aio::PubSub, String> {
+) -> Result<RedisPubSub, String> {
     let mut last_error = None;
     let certificates = load_redis_tls_certificates(config)?;
-    for auth in redis_auth_candidates(&config.username, &config.password) {
-        let client = build_redis_client(
-            connection_info(
-                host,
-                port,
-                config.ssl,
-                config.redis_tls_insecure(),
-                &auth.username,
-                &auth.password,
-                redis_database_index(config),
-            )?,
-            certificates.as_ref(),
-        )?;
+    let infos = standalone_connection_infos(config, host, port)?;
+    for info in infos {
+        if config.redis_auth_mode.is_some() {
+            return tokio::time::timeout(timeout, RedisPubSub::open(info, certificates))
+                .await
+                .map_err(|_| format!("Redis PubSub connection timed out ({}s)", timeout.as_secs()))?;
+        }
+        let client = build_redis_client(info, certificates.as_ref())?;
         match tokio::time::timeout(timeout, client.get_async_pubsub()).await {
-            Ok(Ok(pubsub)) => return Ok(pubsub),
+            Ok(Ok(pubsub)) => return Ok(RedisPubSub::legacy(pubsub)),
             Ok(Err(err)) => {
                 let err_str = err.to_string();
                 if last_error.is_none() || is_redis_auth_error(&err_str) {
@@ -2465,14 +2781,15 @@ where
 }
 
 pub async fn cluster_master_nodes(pool: &RedisClusterPool) -> Result<Vec<RedisNodeEndpoint>, String> {
+    let settings = configured_redis_settings(pool.auth_mode, &pool.username, &pool.password, 0);
     if !pool.seed_routes.is_empty() {
         return cluster_slot_ranges_from_routes(
             &pool.seed_routes,
             pool.tls,
             pool.tls_insecure,
             pool.tls_certificates.as_deref(),
-            &pool.username,
-            &pool.password,
+            &settings,
+            pool.explicit_auth.as_deref(),
         )
         .await
         .map(|slot_ranges| unique_master_nodes(&slot_ranges));
@@ -2482,8 +2799,8 @@ pub async fn cluster_master_nodes(pool: &RedisClusterPool) -> Result<Vec<RedisNo
         pool.tls,
         pool.tls_insecure,
         pool.tls_certificates.as_deref(),
-        &pool.username,
-        &pool.password,
+        &settings,
+        pool.explicit_auth.as_deref(),
     )
     .await
     .map(|slot_ranges| unique_master_nodes(&slot_ranges))
@@ -2508,11 +2825,11 @@ async fn cluster_slot_ranges_from_seeds(
     tls: bool,
     insecure: bool,
     certificates: Option<&redis::TlsCertificates>,
-    username: &str,
-    password: &str,
+    settings: &RedisConnectionInfo,
+    explicit_auth: Option<&ClusterAuth>,
 ) -> Result<Vec<RedisClusterSlotRange>, String> {
     let seed_routes = identity_routes(seed_nodes);
-    cluster_slot_ranges_from_routes(&seed_routes, tls, insecure, certificates, username, password).await
+    cluster_slot_ranges_from_routes(&seed_routes, tls, insecure, certificates, settings, explicit_auth).await
 }
 
 async fn cluster_slot_ranges_from_routes(
@@ -2520,14 +2837,19 @@ async fn cluster_slot_ranges_from_routes(
     tls: bool,
     insecure: bool,
     certificates: Option<&redis::TlsCertificates>,
-    username: &str,
-    password: &str,
+    settings: &RedisConnectionInfo,
+    explicit_auth: Option<&ClusterAuth>,
 ) -> Result<Vec<RedisClusterSlotRange>, String> {
     let mut last_error = None;
     for route in seed_routes {
-        let mut con = match connect_direct_node(&route.connect, tls, insecure, certificates, username, password).await {
+        let info =
+            connection_info_with_settings(&route.connect.host, route.connect.port, tls, insecure, settings.clone())?;
+        let mut con = match connect_cluster_endpoint(info, certificates, explicit_auth).await {
             Ok(con) => con,
             Err(err) => {
+                if let Some(explicit_auth) = explicit_auth {
+                    explicit_auth.check()?;
+                }
                 last_error = Some(err);
                 continue;
             }
@@ -2629,7 +2951,10 @@ pub async fn cluster_any_connection(pool: &RedisClusterPool) -> Result<RedisClus
     cluster_any_connection_in_db(pool, 0).await
 }
 
-async fn native_cluster_database_connection(pool: &RedisClusterPool, db: u32) -> Result<ClusterConnection, String> {
+async fn native_cluster_database_connection(
+    pool: &RedisClusterPool,
+    db: u32,
+) -> Result<NativeClusterConnection, String> {
     let entry = pool.database_connections.lock().await.entry(db).or_default().clone();
     let mut connection = entry.lock().await;
     if let Some(connection) = &*connection {
@@ -2639,14 +2964,16 @@ async fn native_cluster_database_connection(pool: &RedisClusterPool, db: u32) ->
         .seed_nodes
         .iter()
         .map(|endpoint| {
-            connection_info(
+            connection_info_with_settings(
                 &endpoint.host,
                 endpoint.port,
                 pool.tls,
                 pool.tls_insecure,
-                &pool.username,
-                &pool.password,
-                i64::from(db),
+                if pool.explicit_auth.is_some() {
+                    redis_connection_info("", "", i64::from(db))
+                } else {
+                    configured_redis_settings(pool.auth_mode, &pool.username, &pool.password, i64::from(db))
+                },
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -2654,11 +2981,24 @@ async fn native_cluster_database_connection(pool: &RedisClusterPool, db: u32) ->
     if let Some(certificates) = &pool.tls_certificates {
         builder = builder.certs((**certificates).clone());
     }
-    let client = builder.build().map_err(|error| error.to_string())?;
-    let initialized = tokio::time::timeout(connection_timeout(), client.get_async_connection())
-        .await
-        .map_err(|_| format!("Redis cluster db{db} connection timed out"))?
-        .map_err(|error| format!("Redis cluster db{db} connection failed: {error}"))?;
+    let timeout = connection_timeout();
+    let initialized = if let Some(explicit_auth) = &pool.explicit_auth {
+        let connection = ExplicitClusterConnection::open(
+            builder.connection_timeout(timeout),
+            explicit_auth,
+            tokio::time::Instant::now() + timeout,
+            timeout,
+        )
+        .await?;
+        NativeClusterConnection::Explicit(connection)
+    } else {
+        let client = builder.build().map_err(|error| error.to_string())?;
+        let connection = tokio::time::timeout(timeout, client.get_async_connection())
+            .await
+            .map_err(|_| format!("Redis cluster db{db} connection timed out"))?
+            .map_err(|error| format!("Redis cluster db{db} connection failed: {error}"))?;
+        NativeClusterConnection::Legacy(connection)
+    };
     *connection = Some(initialized.clone());
     Ok(initialized)
 }
@@ -2718,11 +3058,27 @@ pub async fn connect_cluster_node_in_db(
     advertised_endpoint: &RedisNodeEndpoint,
     db: u32,
 ) -> Result<redis::aio::MultiplexedConnection, String> {
-    let client = build_redis_client(
+    connect_cluster_endpoint(
         cluster_node_connection_info(pool, advertised_endpoint, db)?,
         pool.tls_certificates.as_deref(),
-    )?;
-    connect_client(client).await
+        pool.explicit_auth.as_deref(),
+    )
+    .await
+}
+
+async fn connect_cluster_endpoint(
+    info: ConnectionInfo,
+    certificates: Option<&redis::TlsCertificates>,
+    explicit_auth: Option<&ClusterAuth>,
+) -> Result<redis::aio::MultiplexedConnection, String> {
+    if let Some(explicit_auth) = explicit_auth {
+        let mut connection = explicit_auth.connect_node(info, certificates, &redis_async_connection_config()).await?;
+        redis_ping(&mut connection, "Redis", connection_timeout()).await?;
+        Ok(connection)
+    } else {
+        let client = build_redis_client(info, certificates)?;
+        connect_client(client).await
+    }
 }
 
 fn cluster_node_connection_info(
@@ -2731,14 +3087,12 @@ fn cluster_node_connection_info(
     db: u32,
 ) -> Result<ConnectionInfo, String> {
     let connect_endpoint = mapped_cluster_endpoint(pool, advertised_endpoint);
-    connection_info(
+    connection_info_with_settings(
         &connect_endpoint.host,
         connect_endpoint.port,
         pool.tls,
         pool.tls_insecure,
-        &pool.username,
-        &pool.password,
-        i64::from(db),
+        configured_redis_settings(pool.auth_mode, &pool.username, &pool.password, i64::from(db)),
     )
 }
 
@@ -8295,6 +8649,7 @@ mod tests {
         Setup,
         Slots,
         Ping,
+        SetupAndPing,
     }
 
     // Unlike the sequential Sentinel/standalone mocks, cluster discovery opens
@@ -8342,16 +8697,17 @@ mod tests {
                                 if args[0] == b"PING" {
                                     ping_count += 1;
                                 }
+                                // The first two PINGs are redis-rs initialization and
+                                // validation. The third PING is the DBX probe.
+                                let delay_dbx_ping = || args[0] == b"PING"
+                                        && ping_count > 2
+                                        && slots_seen.load(Ordering::SeqCst) > 0
+                                        && pings_after_slots.fetch_add(1, Ordering::SeqCst) == 0;
                                 let should_delay = match stage {
                                     ClusterDelayStage::Setup => first,
                                     ClusterDelayStage::Slots => is_slots && slots_seen.load(Ordering::SeqCst) == 0,
-                                    // With this one-node topology redis-rs sends PING
-                                    // on connect, then checks the reused socket after
-                                    // CLUSTER SLOTS. The third PING is the DBX probe.
-                                    ClusterDelayStage::Ping => args[0] == b"PING"
-                                        && ping_count > 2
-                                        && slots_seen.load(Ordering::SeqCst) > 0
-                                        && pings_after_slots.fetch_add(1, Ordering::SeqCst) == 0,
+                                    ClusterDelayStage::Ping => delay_dbx_ping(),
+                                    ClusterDelayStage::SetupAndPing => first || delay_dbx_ping(),
                                 };
                                 first = false;
                                 if should_delay {
@@ -8417,6 +8773,24 @@ mod tests {
         let error =
             cluster_connect_with_delay(ClusterDelayStage::Slots, Duration::from_millis(1500), 1).await.unwrap_err();
         assert_eq!(error, "Redis cluster connection timed out (1s)");
+    }
+
+    #[tokio::test]
+    async fn explicit_redis_cluster_reuses_one_deadline_for_auth_and_ping() {
+        let (address, server) = cluster_timeout_mock(ClusterDelayStage::SetupAndPing, Duration::from_millis(600)).await;
+        let mut config = redis_test_connection_config();
+        config.host = address.ip().to_string();
+        config.port = address.port();
+        config.connect_timeout_secs = 1;
+        config.redis_auth_mode = Some(super::RedisAuthMode::Password);
+        config.password = "fixture-password".to_string();
+        let result = tokio::time::timeout(Duration::from_secs(3), super::connect_cluster(&config)).await;
+        server.abort();
+        let _ = server.await;
+        let Err(error) = result.expect("Redis cluster exceeded the test deadline") else {
+            panic!("Redis cluster renewed its deadline after AUTH");
+        };
+        assert_eq!(error, "Redis cluster ping timed out (1s)");
     }
 
     #[tokio::test]
@@ -8577,11 +8951,234 @@ mod tests {
         }
     }
 
+    async fn read_redis_command(reader: &mut (impl tokio::io::AsyncBufRead + Unpin)) -> Option<Vec<Vec<u8>>> {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.unwrap() == 0 {
+            return None;
+        }
+        let count: usize = line.trim_end().strip_prefix('*').unwrap().parse().unwrap();
+        let mut args = Vec::with_capacity(count);
+        for _ in 0..count {
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let len: usize = line.trim_end().strip_prefix('$').unwrap().parse().unwrap();
+            let mut arg = vec![0; len];
+            reader.read_exact(&mut arg).await.unwrap();
+            let mut terminator = [0; 2];
+            reader.read_exact(&mut terminator).await.unwrap();
+            assert_eq!(&terminator, b"\r\n");
+            args.push(arg);
+        }
+        Some(args)
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum ExplicitAuthEntry {
+        Standalone,
+        Sentinel,
+        Cluster,
+        Monitor,
+        PubSub,
+    }
+
+    async fn assert_explicit_auth_wire(
+        entry: ExplicitAuthEntry,
+        mode: super::RedisAuthMode,
+        password: &str,
+        auth_reply: &'static [u8],
+        expected_error: Option<&str>,
+    ) {
+        use super::RedisAuthMode;
+        use tokio::io::{AsyncWriteExt, BufReader};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (reader, mut writer) = stream.into_split();
+            let mut reader = BufReader::new(reader);
+            let mut commands = Vec::new();
+            while let Some(args) = read_redis_command(&mut reader).await {
+                let response: &[u8] = match args[0].as_slice() {
+                    b"AUTH" => auth_reply,
+                    b"CLIENT" | b"SELECT" => b"+OK\r\n",
+                    b"PING" => b"+PONG\r\n",
+                    b"MONITOR" => b"+OK\r\n+monitor event\r\n-ERR fixture monitor stopped\r\n",
+                    b"SUBSCRIBE" if args[1] == b"denied" => b"-NOPERM fixture channel is blocked\r\n",
+                    b"SUBSCRIBE" => b"*3\r\n$9\r\nsubscribe\r\n$4\r\nwire\r\n:1\r\n*3\r\n$7\r\nmessage\r\n$4\r\nwire\r\n$7\r\npayload\r\n",
+                    _ => panic!("unexpected command: {args:?}"),
+                };
+                commands.push(args);
+                writer.write_all(response).await.unwrap();
+            }
+            (listener, commands)
+        });
+
+        let mut config = redis_test_connection_config();
+        config.redis_auth_mode = Some(mode);
+        config.username = "fixture-user".to_string();
+        config.password = password.to_string();
+        config.redis_password_provided = true;
+        config.host = address.ip().to_string();
+        config.port = address.port();
+        config.connect_timeout_secs = 2;
+        config.database = Some("4".to_string());
+        let timeout = Duration::from_secs(2);
+        let result = tokio::time::timeout(timeout + timeout, async {
+            match entry {
+                ExplicitAuthEntry::Standalone => {
+                    super::connect_standalone(&config, "127.0.0.1", address.port(), timeout).await?;
+                }
+                ExplicitAuthEntry::Sentinel => {
+                    config.redis_connection_mode = Some("sentinel".to_string());
+                    config.redis_sentinel_nodes = address.to_string();
+                    config.redis_sentinel_master = "fixture".to_string();
+                    config.redis_sentinel_auth_mode = Some(mode);
+                    config.redis_sentinel_username = config.username.clone();
+                    config.redis_sentinel_password = config.password.clone();
+                    config.redis_sentinel_password_provided = true;
+                    super::connect_sentinel_with_timeout(&config, timeout).await?;
+                }
+                ExplicitAuthEntry::Cluster => {
+                    super::connect_cluster(&config).await?;
+                }
+                ExplicitAuthEntry::Monitor => {
+                    let mut monitor = super::connect_monitor(&config, "127.0.0.1", address.port(), timeout).await?;
+                    assert_eq!(monitor.next_message().await.unwrap(), "monitor event");
+                    assert_eq!(monitor.next_message().await.unwrap_err(), "ERR fixture monitor stopped");
+                }
+                ExplicitAuthEntry::PubSub => {
+                    let pubsub = super::connect_pubsub(&config, "127.0.0.1", address.port(), timeout).await?;
+                    let (mut writer, mut reader) = pubsub.split();
+                    writer.subscribe("denied").await.unwrap();
+                    let error = reader.next_message().await.unwrap().unwrap_err();
+                    assert_eq!(super::stream_error_message(&error), "NOPERM fixture channel is blocked");
+                    writer.subscribe("wire").await.unwrap();
+                    let message = reader.next_message().await.unwrap().unwrap();
+                    assert_eq!(message.get_payload::<String>().unwrap(), "payload");
+                }
+            }
+            Ok::<_, String>(())
+        })
+        .await
+        .expect("Redis entry did not finish");
+        let (listener, commands) =
+            tokio::time::timeout(timeout, server).await.expect("Redis socket stayed open").unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(20), listener.accept()).await.is_err());
+
+        let auth_commands: Vec<_> = commands.iter().filter(|args| args[0] == b"AUTH").collect();
+        let password = password.as_bytes().to_vec();
+        match mode {
+            RedisAuthMode::None => assert!(auth_commands.is_empty(), "{entry:?}: {commands:?}"),
+            RedisAuthMode::Password => assert_eq!(auth_commands, [&vec![b"AUTH".to_vec(), password]]),
+            RedisAuthMode::UsernamePassword => {
+                assert_eq!(auth_commands, [&vec![b"AUTH".to_vec(), b"fixture-user".to_vec(), password]]);
+            }
+        }
+        if let Some(expected) = expected_error {
+            assert!(result.unwrap_err().ends_with(expected), "{entry:?}: expected {expected}");
+            assert_eq!(commands.len(), 1, "{entry:?}: {commands:?}");
+        } else {
+            result.unwrap();
+            let protocol_commands: Vec<_> =
+                commands.iter().filter(|args| args[0] != b"CLIENT").map(|args| args[0].as_slice()).collect();
+            let operation: &[u8] = match entry {
+                ExplicitAuthEntry::Standalone => b"PING",
+                ExplicitAuthEntry::Monitor => b"MONITOR",
+                ExplicitAuthEntry::PubSub => b"SUBSCRIBE",
+                _ => panic!("unexpected entry in success fixture: {entry:?}"),
+            };
+            let mut expected = if mode == RedisAuthMode::None {
+                vec![b"SELECT".as_slice(), operation]
+            } else {
+                vec![b"AUTH".as_slice(), b"SELECT".as_slice(), operation]
+            };
+            if matches!(entry, ExplicitAuthEntry::PubSub) {
+                expected.push(operation);
+            }
+            assert_eq!(protocol_commands, expected, "{entry:?}");
+            let select = commands.iter().find(|args| args[0] == b"SELECT").unwrap();
+            assert_eq!(select[1], b"4");
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_redis_auth_on_standalone_monitor_and_pubsub_uses_the_selected_wire_command() {
+        use super::RedisAuthMode;
+        for entry in [ExplicitAuthEntry::Standalone, ExplicitAuthEntry::Monitor, ExplicitAuthEntry::PubSub] {
+            assert_explicit_auth_wire(entry, RedisAuthMode::None, "unused", b"+OK\r\n", None).await;
+            assert_explicit_auth_wire(entry, RedisAuthMode::Password, " example@pass ", b"+OK\r\n", None).await;
+            assert_explicit_auth_wire(entry, RedisAuthMode::UsernamePassword, "", b"+OK\r\n", None).await;
+            assert_explicit_auth_wire(
+                entry,
+                RedisAuthMode::UsernamePassword,
+                "",
+                b"-WRONGPASS fixture rejected the credentials\r\n",
+                Some("WRONGPASS fixture rejected the credentials"),
+            )
+            .await;
+            assert_explicit_auth_wire(
+                entry,
+                RedisAuthMode::UsernamePassword,
+                "fixture-pass",
+                b"-ERR wrong number of arguments for 'auth' command\r\n",
+                Some("ERR wrong number of arguments for 'auth' command"),
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_redis_sentinel_and_cluster_keep_the_first_auth_refusal() {
+        for entry in [ExplicitAuthEntry::Sentinel, ExplicitAuthEntry::Cluster] {
+            assert_explicit_auth_wire(
+                entry,
+                super::RedisAuthMode::UsernamePassword,
+                "fixture-pass",
+                b"-ERR wrong number of arguments for 'auth' command\r\n",
+                Some("ERR wrong number of arguments for 'auth' command"),
+            )
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_redis_stream_cancellation_closes_a_socket_waiting_for_auth() {
+        use tokio::io::{AsyncReadExt, BufReader};
+        use tokio::net::TcpListener;
+
+        for monitor in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let mut config = redis_test_connection_config();
+            config.redis_auth_mode = Some(super::RedisAuthMode::Password);
+            config.password = "fixture-cancel".to_string();
+            let connect = tokio::spawn(async move {
+                let timeout = Duration::from_secs(30);
+                if monitor {
+                    super::connect_monitor(&config, "127.0.0.1", port, timeout).await.map(|_| ())
+                } else {
+                    super::connect_pubsub(&config, "127.0.0.1", port, timeout).await.map(|_| ())
+                }
+            });
+            let timeout = Duration::from_secs(2);
+            let (socket, _) = tokio::time::timeout(timeout, listener.accept()).await.unwrap().unwrap();
+            let mut socket = BufReader::new(socket);
+            let auth = tokio::time::timeout(timeout, read_redis_command(&mut socket)).await.unwrap().unwrap();
+            assert_eq!(auth, [b"AUTH".to_vec(), b"fixture-cancel".to_vec()]);
+
+            connect.abort();
+            assert!(connect.await.unwrap_err().is_cancelled());
+            assert_eq!(tokio::time::timeout(timeout, socket.read(&mut [0])).await.unwrap().unwrap(), 0);
+        }
+    }
+
     async fn sentinel_mock(
         auth: Option<(&str, &str)>,
         scripts: Vec<Vec<SentinelMockReply>>,
     ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        use tokio::io::{AsyncWriteExt, BufReader};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let auth = auth.map(|(username, password)| {
@@ -8595,21 +9192,10 @@ mod tests {
                 let mut script = VecDeque::from(script);
                 let mut authenticated = auth.is_none();
                 while !script.is_empty() {
-                    let mut line = String::new();
-                    reader.read_line(&mut line).await.unwrap();
-                    let count: usize = line.trim().strip_prefix('*').unwrap().parse().unwrap();
-                    let mut args = Vec::new();
-                    for _ in 0..count {
-                        line.clear();
-                        reader.read_line(&mut line).await.unwrap();
-                        let len: usize = line.trim().strip_prefix('$').unwrap().parse().unwrap();
-                        let mut arg = vec![0; len + 2];
-                        reader.read_exact(&mut arg).await.unwrap();
-                        arg.truncate(len);
-                        args.push(arg);
-                    }
+                    let args = read_redis_command(&mut reader).await.expect("Redis socket closed");
                     match args[0].as_slice() {
                         b"AUTH" => {
+                            assert!(!authenticated, "AUTH sent twice on one socket");
                             assert_eq!(Some(&args), auth.as_ref());
                             authenticated = true;
                             writer.write_all(b"+OK\r\n").await.unwrap();
@@ -8670,6 +9256,40 @@ mod tests {
         config.username = "master-user".to_string();
         config.password = "master-password".to_string();
         super::connect_sentinel_with_timeout(&config, Duration::from_secs(5)).await.unwrap();
+        sentinel_server.await.unwrap();
+        master_server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn explicit_redis_sentinel_auth_sends_empty_password_to_only_the_selected_group() {
+        use super::RedisAuthMode;
+        let role = b"*3\r\n$6\r\nmaster\r\n:0\r\n*0\r\n";
+        let (master, master_server) = sentinel_mock(
+            Some(("data-user", " test-data-password ")),
+            vec![vec![SentinelMockReply::immediate("ROLE", role), SentinelMockReply::immediate("PING", b"+PONG\r\n")]],
+        )
+        .await;
+        let (sentinel, sentinel_server) = sentinel_mock(
+            Some(("sentinel-user", "")),
+            vec![vec![SentinelMockReply::immediate("SENTINEL", &sentinel_masters_response(master.port()))]],
+        )
+        .await;
+        let mut config = redis_test_connection_config();
+        config.redis_connection_mode = Some("sentinel".to_string());
+        config.redis_sentinel_nodes = sentinel.to_string();
+        config.redis_sentinel_master = "dbx1271master".to_string();
+        config.redis_sentinel_auth_mode = Some(RedisAuthMode::UsernamePassword);
+        config.redis_sentinel_username = "sentinel-user".to_string();
+        config.redis_auth_mode = Some(RedisAuthMode::UsernamePassword);
+        config.username = "data-user".to_string();
+        config.password = " test-data-password ".to_string();
+
+        let Err(error) = super::connect_sentinel_with_timeout(&config, Duration::from_secs(3)).await else {
+            panic!("an absent Sentinel password was accepted");
+        };
+        assert_eq!(error, "Redis Sentinel password is required");
+        config.redis_sentinel_password_provided = true;
+        super::connect_sentinel_with_timeout(&config, Duration::from_secs(3)).await.unwrap();
         sentinel_server.await.unwrap();
         master_server.await.unwrap();
     }
@@ -8795,7 +9415,7 @@ mod tests {
             .into_iter()
             .map(|node| connection_info("127.0.0.1", node.port(), false, false, "", "", 0).unwrap())
             .collect::<Vec<_>>();
-        assert!(super::sentinel_masters(&nodes, None).await.unwrap().is_empty());
+        assert!(super::sentinel_masters(&nodes, None, false).await.unwrap().is_empty());
         first_server.await.unwrap();
         second_server.await.unwrap();
     }
@@ -10444,8 +11064,8 @@ mod tests {
             ],
         )
         .await;
-        let client = redis::Client::open(format!("redis://{address}")).unwrap();
-        let direct = super::RedisDirectConnection::new(client, connect_timeout).await.unwrap();
+        let config = redis_test_connection_config();
+        let direct = super::connect_standalone(&config, "127.0.0.1", address.port(), connect_timeout).await.unwrap();
         let mut connection = direct.value_scan_connection(0).await.unwrap();
 
         let result = super::scan_values_page(&mut connection, 0, "*", "needle", false, 1000).await.unwrap();
@@ -11095,6 +11715,8 @@ mod tests {
             tls_certificates: None,
             username: String::new(),
             password: String::new(),
+            auth_mode: None,
+            explicit_auth: None,
             scan_sessions: Box::new(tokio::sync::Mutex::new(super::RedisClusterScanSessions::default())),
         };
 
@@ -13155,6 +13777,30 @@ mod tests {
     }
 
     #[test]
+    fn explicit_redis_password_modes_preserve_blank_and_never_try_legacy_fallback() {
+        use super::RedisAuthMode;
+        let mut config = redis_test_connection_config();
+        config.username = "data-user".to_string();
+        config.redis_auth_mode = Some(RedisAuthMode::Password);
+        assert_eq!(
+            standalone_connection_infos(&config, "127.0.0.1", 6379).unwrap_err(),
+            "Redis data node password is required"
+        );
+        config.redis_password_provided = true;
+        let infos = standalone_connection_infos(&config, "127.0.0.1", 6379).unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].redis_settings().password(), Some(""));
+        assert_eq!(infos[0].redis_settings().username(), None);
+
+        config.redis_auth_mode = Some(RedisAuthMode::None);
+        config.password = "unused".to_string();
+        let infos = standalone_connection_infos(&config, "127.0.0.1", 6379).unwrap();
+        assert_eq!(infos.len(), 1);
+        assert_eq!(infos[0].redis_settings().password(), None);
+        assert_eq!(infos[0].redis_settings().username(), None);
+    }
+
+    #[test]
     fn standalone_connection_infos_cover_no_auth_acl_fallback_tls_and_database() {
         let mut config = redis_test_connection_config();
         let no_auth = standalone_connection_infos(&config, "127.0.0.1", 6379).unwrap();
@@ -13193,7 +13839,6 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires disposable standalone/Sentinel/TLS fixtures via DBX_TEST_REDIS_*_PORT"]
     async fn redis_client_migration_live_connections() {
-        use futures_util::StreamExt;
         // Match the application entrypoints when workspace builds enable both rustls providers.
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let port = |name| std::env::var(name).unwrap().parse::<u16>().unwrap();
@@ -13203,22 +13848,22 @@ mod tests {
         config.port = port("DBX_TEST_REDIS_PORT");
         let con_pool = super::connect_standalone(&config, &config.host, config.port, timeout).await.unwrap();
         let mut con = con_pool.lock().await;
-        let mut pubsub = super::connect_pubsub(&config, &config.host, config.port, timeout).await.unwrap();
+        let pubsub = super::connect_pubsub(&config, &config.host, config.port, timeout).await.unwrap();
+        let (mut writer, mut reader) = pubsub.split();
         let channel = format!("dbx1271:migration:{}", std::process::id());
-        pubsub.subscribe(&channel).await.unwrap();
+        writer.subscribe(&channel).await.unwrap();
         let payload = b"\x00\xffmigration";
         redis::cmd("PUBLISH").arg(&channel).arg(payload).query_async::<usize>(&mut *con).await.unwrap();
-        let message = tokio::time::timeout(timeout, pubsub.on_message().next()).await.unwrap().unwrap();
+        let message = tokio::time::timeout(timeout, reader.next_message()).await.unwrap().unwrap().unwrap();
         assert_eq!(message.get_payload_bytes(), payload);
-        pubsub.unsubscribe(&channel).await.unwrap();
-        drop(pubsub);
+        writer.unsubscribe(&channel).await.unwrap();
+        drop((reader, writer));
 
         let mut monitor = super::connect_monitor(&config, &config.host, config.port, timeout).await.unwrap();
         redis::cmd("PING").arg(&channel).query_async::<String>(&mut *con).await.unwrap();
-        let mut stream = monitor.on_message::<String>();
         tokio::time::timeout(timeout, async {
             loop {
-                let message = stream.next().await.unwrap();
+                let message = monitor.next_message().await.unwrap();
                 if message.contains(&channel) {
                     assert!(message.contains("PING"));
                     break;
@@ -13227,7 +13872,6 @@ mod tests {
         })
         .await
         .unwrap();
-        drop(stream);
         drop(monitor);
 
         config.redis_sentinel_nodes = format!("127.0.0.1:{}", port("DBX_TEST_REDIS_SENTINEL_PORT"));
@@ -13346,6 +13990,10 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),

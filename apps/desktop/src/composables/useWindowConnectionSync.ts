@@ -9,17 +9,19 @@ export function useWindowConnectionSync() {
   let unlisten: (() => void) | undefined;
   let stopWatching: WatchStopHandle | undefined;
   onMounted(async () => {
-    if (!isTauriRuntime()) return;
+    const desktop = isTauriRuntime();
     try {
-      const cleanup = await subscribeConnectionStateChanges(({ connectionId, closedByUser }) => connections.syncSharedConnectionState(connectionId, closedByUser));
-      if (disposed) {
-        cleanup();
-        return;
+      if (desktop) {
+        const cleanup = await subscribeConnectionStateChanges(({ connectionId, closedByUser }) => connections.syncSharedConnectionState(connectionId, closedByUser));
+        if (disposed) {
+          cleanup();
+          return;
+        }
+        unlisten = cleanup;
       }
-      unlisten = cleanup;
       let knownIds = new Set<string>();
       stopWatching = watch(
-        () => connections.connections.map((connection) => connection.id),
+        () => connections.connections.filter((connection) => desktop || connection.db_type === "redis").map((connection) => connection.id),
         (ids) => {
           for (const id of ids) {
             if (!knownIds.has(id)) void connections.syncSharedConnectionState(id);

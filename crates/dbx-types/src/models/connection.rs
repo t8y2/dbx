@@ -95,17 +95,86 @@ pub struct ConnectionTestResult {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_info: Option<DatabaseConnectionInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oracle_connect_variant: Option<OracleConnectVariant>,
 }
 
 impl ConnectionTestResult {
     pub fn success(message: impl Into<String>) -> Self {
-        Self { message: message.into(), database_info: None }
+        Self { message: message.into(), database_info: None, oracle_connect_variant: None }
     }
 
     pub fn with_database_info(mut self, database_info: Option<DatabaseConnectionInfo>) -> Self {
         self.database_info = database_info;
         self
     }
+
+    pub fn with_oracle_connect_variant(mut self, variant: Option<OracleConnectVariant>) -> Self {
+        self.oracle_connect_variant = variant;
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OracleConnectVariant {
+    ServiceName,
+    Sid,
+    DescriptorServiceName,
+    DescriptorSid,
+    LegacyServiceName,
+}
+
+impl OracleConnectVariant {
+    pub fn from_config(config: &ConnectionConfig, database: &str) -> Option<Self> {
+        if config.db_type != DatabaseType::Oracle
+            || config.oracle_connection_type.as_deref().is_some_and(|mode| mode.eq_ignore_ascii_case("tns"))
+            || config.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty())
+            || database.trim().is_empty()
+        {
+            return None;
+        }
+        Some(match config.oracle_connection_type.as_deref() {
+            Some("sid") => Self::Sid,
+            Some("descriptor_service_name") => Self::DescriptorServiceName,
+            Some("descriptor_sid") => Self::DescriptorSid,
+            Some("legacy_service_name") => Self::LegacyServiceName,
+            _ => Self::ServiceName,
+        })
+    }
+
+    pub fn as_config_value(self) -> &'static str {
+        match self {
+            Self::ServiceName => "service_name",
+            Self::Sid => "sid",
+            Self::DescriptorServiceName => "descriptor_service_name",
+            Self::DescriptorSid => "descriptor_sid",
+            Self::LegacyServiceName => "legacy_service_name",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectionConnectResult {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oracle_connect_variant: Option<OracleConnectVariant>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RedisAuthMode {
+    None,
+    Password,
+    UsernamePassword,
+}
+
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ConnectionSaveOptions {
+    pub redis_session_password_ids: Vec<String>,
+    pub oracle_mode_change_ids: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -280,6 +349,14 @@ pub struct ConnectionConfig {
     pub connection_string: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redis_connection_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redis_auth_mode: Option<RedisAuthMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redis_sentinel_auth_mode: Option<RedisAuthMode>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub redis_password_provided: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub redis_sentinel_password_provided: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub redis_sentinel_master: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -860,6 +937,14 @@ struct ConnectionConfigData {
     #[serde(default)]
     pub redis_connection_mode: Option<String>,
     #[serde(default)]
+    pub redis_auth_mode: Option<RedisAuthMode>,
+    #[serde(default)]
+    pub redis_sentinel_auth_mode: Option<RedisAuthMode>,
+    #[serde(default)]
+    pub redis_password_provided: bool,
+    #[serde(default)]
+    pub redis_sentinel_password_provided: bool,
+    #[serde(default)]
     pub redis_sentinel_master: String,
     #[serde(default)]
     pub redis_sentinel_nodes: String,
@@ -968,6 +1053,10 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             oracle_oci_tns_admin: data.oracle_oci_tns_admin,
             connection_string: data.connection_string,
             redis_connection_mode: data.redis_connection_mode,
+            redis_auth_mode: data.redis_auth_mode,
+            redis_sentinel_auth_mode: data.redis_sentinel_auth_mode,
+            redis_password_provided: data.redis_password_provided,
+            redis_sentinel_password_provided: data.redis_sentinel_password_provided,
             redis_sentinel_master: data.redis_sentinel_master,
             redis_sentinel_nodes: data.redis_sentinel_nodes,
             redis_sentinel_username: data.redis_sentinel_username,
@@ -1291,6 +1380,22 @@ impl ConnectionConfig {
 
     pub fn canonicalized(&self) -> Self {
         let mut config = self.clone();
+        if config.db_type == DatabaseType::Redis {
+            if matches!(config.redis_auth_mode, Some(RedisAuthMode::None | RedisAuthMode::Password)) {
+                config.username.clear();
+            }
+            if config.redis_auth_mode == Some(RedisAuthMode::None) {
+                config.password.clear();
+                config.redis_password_provided = false;
+            }
+            if matches!(config.redis_sentinel_auth_mode, Some(RedisAuthMode::None | RedisAuthMode::Password)) {
+                config.redis_sentinel_username.clear();
+            }
+            if config.redis_sentinel_auth_mode == Some(RedisAuthMode::None) {
+                config.redis_sentinel_password.clear();
+                config.redis_sentinel_password_provided = false;
+            }
+        }
         if config.uses_mongodb_oidc() {
             config.password.clear();
             config.driver_profile = Some("mongodb".to_string());
@@ -3393,8 +3498,8 @@ mod tests {
         database_info_from_protocol_value, default_query_timeout_secs, default_redis_key_separator,
         default_ssh_connect_timeout_secs, sqlserver_legacy_compatibility_param,
         without_sqlserver_legacy_compatibility_param, ConnectionConfig, ConnectionResponse, ConnectionTestResult,
-        DatabaseConnectionInfo, DatabaseType, IdentifierCase, ProductionBadgeScope, ProxyTunnelConfig, ProxyType,
-        TransportLayerConfig,
+        DatabaseConnectionInfo, DatabaseType, IdentifierCase, OracleConnectVariant, ProductionBadgeScope,
+        ProxyTunnelConfig, ProxyType, TransportLayerConfig,
     };
 
     #[test]
@@ -3454,6 +3559,11 @@ mod tests {
         assert_eq!(value["databaseInfo"]["productName"], "H2");
         assert_eq!(value["databaseInfo"]["unquotedIdentifierCase"], "upper");
         assert!(value["databaseInfo"].get("driverName").is_none());
+        assert!(value.get("oracleConnectVariant").is_none());
+
+        let oracle = ConnectionTestResult::success("Connection successful")
+            .with_oracle_connect_variant(Some(OracleConnectVariant::DescriptorSid));
+        assert_eq!(serde_json::to_value(oracle).unwrap()["oracleConnectVariant"], "descriptor_sid");
     }
 
     #[test]
@@ -3680,6 +3790,10 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),

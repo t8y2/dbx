@@ -1420,6 +1420,23 @@ pub async fn apply_sync_snapshot_with_selection(
     }
     for config in &mut connections {
         scrub_connection_secrets(config);
+        if config.db_type == DatabaseType::Redis && config.save_password {
+            if let Some(payload) = &sensitive_payload {
+                for secret in payload
+                    .connection_secrets
+                    .iter()
+                    .filter(|secret| secret.connection_id == config.id && secret.secret.is_empty())
+                {
+                    match secret.key.as_str() {
+                        "password" => config.redis_password_provided = config.redis_auth_mode.is_some(),
+                        "redis_sentinel_password" => {
+                            config.redis_sentinel_password_provided = config.redis_sentinel_auth_mode.is_some()
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
     }
 
     let (
@@ -1467,7 +1484,12 @@ pub async fn apply_sync_snapshot_with_selection(
                         ) && connections
                             .iter()
                             .any(|config| config.id == secret.connection_id && !config.save_password);
-                        !(forbidden_rocketmq_auth || password_like_secret_unsaved)
+                        let sentinel_password_unsaved = secret.key == "redis_sentinel_password"
+                            && connections.iter().any(|config| {
+                                config.id == secret.connection_id
+                                    && crate::connection_secrets::redis_sentinel_password_is_transient(config)
+                            });
+                        !(forbidden_rocketmq_auth || password_like_secret_unsaved || sentinel_password_unsaved)
                     })
                     .map(|secret| SyncImportSecret {
                         connection_id: secret.connection_id.clone(),
@@ -2566,6 +2588,8 @@ fn valid_mqtt_filter(topic: &str) -> bool {
 
 fn scrub_connection_secrets(config: &mut ConnectionConfig) {
     normalize_rocketmq_credentials(config);
+    config.redis_password_provided = false;
+    config.redis_sentinel_password_provided = false;
     config.password.clear();
     for layer in &mut config.transport_layers {
         match layer {
@@ -2669,7 +2693,19 @@ fn collect_connection_secrets(
     let config = &normalized;
     // A transient password must not become durable through a sync snapshot.
     if config.save_password {
-        push_secret(secrets, &config.id, "password", &config.password);
+        if config.db_type == DatabaseType::Redis
+            && config.redis_auth_mode.is_some()
+            && config.redis_password_provided
+            && config.password.is_empty()
+        {
+            secrets.push(ConnectionSecretSnapshot {
+                connection_id: config.id.clone(),
+                key: "password".into(),
+                secret: String::new(),
+            });
+        } else {
+            push_secret(secrets, &config.id, "password", &config.password);
+        }
     }
     push_secret(secrets, &config.id, "init_script", config.init_script.as_deref().unwrap_or(""));
     push_secret(secrets, &config.id, "url_params", config.url_params.as_deref().unwrap_or(""));
@@ -2692,7 +2728,21 @@ fn collect_connection_secrets(
             }
         }
     }
-    push_secret(secrets, &config.id, "redis_sentinel_password", &config.redis_sentinel_password);
+    if !crate::connection_secrets::redis_sentinel_password_is_transient(config) {
+        if config.db_type == DatabaseType::Redis
+            && config.redis_sentinel_auth_mode.is_some()
+            && config.redis_sentinel_password_provided
+            && config.redis_sentinel_password.is_empty()
+        {
+            secrets.push(ConnectionSecretSnapshot {
+                connection_id: config.id.clone(),
+                key: "redis_sentinel_password".into(),
+                secret: String::new(),
+            });
+        } else {
+            push_secret(secrets, &config.id, "redis_sentinel_password", &config.redis_sentinel_password);
+        }
+    }
     if let Some(connection_string) = &config.connection_string {
         push_secret(secrets, &config.id, "connection_string", connection_string);
     }
@@ -3853,6 +3903,10 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -3991,6 +4045,10 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -4372,6 +4430,10 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: "sentinel".to_string(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -4545,6 +4607,40 @@ mod tests {
         assert_eq!(restored.connections[0].database.as_deref(), Some("app_db"));
         assert!(parse_snippet_snapshot(&content, Some("wrong-pass")).is_err());
         assert!(parse_snippet_snapshot(&content, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn redis_sync_restores_intentional_empty_password_only_with_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = crate::persistence::test_storage::open(&dir.path().join("source.db")).await.unwrap();
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "redis", "name": "Redis", "db_type": "redis", "host": "redis.example.test",
+            "port": 26379, "username": "", "password": "", "save_password": true,
+            "redis_connection_mode": "sentinel", "redis_auth_mode": "password", "redis_password_provided": true,
+            "redis_sentinel_auth_mode": "password", "redis_sentinel_password": "test-sentinel-password"
+        }))
+        .unwrap();
+        source.save_connections(&[config]).await.unwrap();
+        let snapshot = build_sync_snapshot(&source, "test-version", None, Some("sync-password")).await.unwrap();
+        assert!(!snapshot.connections[0].redis_password_provided);
+        assert!(snapshot.connections[0].redis_sentinel_password.is_empty());
+        for restore_secrets in [false, true] {
+            let target =
+                crate::persistence::test_storage::open(&dir.path().join(format!("restore-{restore_secrets}.db")))
+                    .await
+                    .unwrap();
+            apply_sync_snapshot(
+                &target,
+                &snapshot,
+                ApplySnapshotOptions { secrets_passphrase: Some("sync-password"), restore_secrets },
+            )
+            .await
+            .unwrap();
+            let loaded = target.load_connections().await.unwrap();
+            assert_eq!(loaded[0].redis_password_provided, restore_secrets);
+            assert!(loaded[0].password.is_empty());
+            assert_eq!(loaded[0].redis_sentinel_password, if restore_secrets { "test-sentinel-password" } else { "" });
+        }
     }
 
     #[tokio::test]

@@ -51,6 +51,7 @@ const { store, settings, backend } = vi.hoisted(() => ({
     listJdbcMavenBundles: vi.fn(),
     listJdbcLocalBundles: vi.fn(),
     listSshConfigHosts: vi.fn(),
+    listInstalledAgents: vi.fn(),
     listInstalledAgentsLocal: vi.fn(),
     listenAgentInstallProgress: vi.fn(),
   },
@@ -282,6 +283,39 @@ function buttonNamed(name: string): HTMLButtonElement {
   expect(button, `Expected button ${name}`).toBeTruthy();
   return button!;
 }
+
+it.each([false, true])("keeps the original Oracle edit intent when the saved row updates (explicit mode change=%s)", async (modeChanged) => {
+  backend.listInstalledAgents.mockResolvedValue([{ db_type: "oracle", installed: true }]);
+  backend.listInstalledAgentsLocal.mockResolvedValue([{ db_type: "oracle", installed: true }]);
+  const saved: ConnectionConfig = {
+    id: "oracle-edit",
+    name: "Oracle service",
+    db_type: "oracle",
+    driver_profile: "oracle",
+    host: "oracle.example.test",
+    port: 1521,
+    username: "fixture-user",
+    password: "fixture-password",
+    database: "ORCL",
+    oracle_connection_type: "service_name",
+    save_password: true,
+  };
+  const props = await mountDialog(saved);
+  const name = Array.from(document.querySelectorAll<HTMLInputElement>("input")).find((input) => input.value === saved.name)!;
+  expect(name).toBeDefined();
+  name.value = "Renamed Oracle service";
+  name.dispatchEvent(new Event("input", { bubbles: true }));
+  props.editConfig = { ...saved, oracle_connection_type: "descriptor_sid" };
+  store.getConfig.mockReturnValue(props.editConfig);
+  await settle();
+  if (modeChanged) {
+    buttonNamed("SID").click();
+    await settle();
+  }
+  buttonNamed("Save").click();
+  await settle();
+  expect(store.updateConnection).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: saved.id, name: "Renamed Oracle service", oracle_connection_type: modeChanged ? "sid" : "service_name" }), { oracleModeChanged: modeChanged });
+});
 
 it("saves watermark edits from the advanced tab independently from production protection", async () => {
   await mountDialog(redisConnection({ is_production: true, watermark: { mode: "custom" } }), "advanced");

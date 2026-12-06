@@ -57,9 +57,9 @@ function cancel() {
 
       <div class="py-1">
         <PasswordInput v-model="password" autofocus :placeholder="t('connection.promptPasswordPlaceholder')" :disabled="resolving" @keydown.enter.prevent="submit" />
-        <label class="mt-3 flex cursor-pointer items-center gap-2 text-sm text-foreground">
+        <label v-if="promptStore.pending?.remember !== 'hidden'" class="mt-3 flex cursor-pointer items-center gap-2 text-sm text-foreground">
           <input v-model="rememberPassword" type="checkbox" class="h-4 w-4 rounded border-border accent-primary" :disabled="resolving" />
-          <span>{{ t("connection.promptRememberPassword") }}</span>
+          <span>{{ t(promptStore.pending?.remember === "redis-credentials" ? "connection.promptRememberRedisPasswords" : "connection.promptRememberPassword") }}</span>
         </label>
       </div>
 

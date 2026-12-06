@@ -37,6 +37,7 @@ const BACKSLASH_ESCAPE_CODEMIRROR_DATABASE_TYPES = new Set<DatabaseType>(["hive"
 // instead of inheriting from its base: Doris nests while its MySQL base does not,
 // so a base-level rule cannot express this.
 //
+//   db2        - match the DBX statement splitter's nested-comment rules.
 //   clickhouse - "C-style comments can be nested" (SQL Reference / Syntax).
 //   spark      - SqlBaseLexer.g4: COMMENT_BODY -> NESTED_BRACKETED_COMMENT ->
 //                COMMENT_BODY is recursive ("Nested comment openers are handled
@@ -52,7 +53,7 @@ const BACKSLASH_ESCAPE_CODEMIRROR_DATABASE_TYPES = new Set<DatabaseType>(["hive"
 // non-recursive), Impala ("All text from a /* sequence to the next */ sequence").
 // Anything unverified stays out: wrongly nesting re-introduces the runaway-comment
 // bug, while wrongly not nesting only ends one comment early.
-const NESTED_BLOCK_COMMENT_DATABASE_TYPES = new Set<DatabaseType>(["clickhouse", "spark", "hive", "doris"]);
+const NESTED_BLOCK_COMMENT_DATABASE_TYPES = new Set<DatabaseType>(["clickhouse", "spark", "hive", "doris", "db2"]);
 
 const CODEMIRROR_SQLITE_EXTENSION_KEYWORDS = new Set("abort analyze attach autoincrement conflict database detach exclusive fail glob ignore index indexed instead isnull notnull offset plan pragma query raise regexp reindex rename replace temp vacuum virtual".split(" "));
 const STANDARD_SQL_TYPES = "array binary bit boolean char character clob date decimal double float int integer interval large national nchar nclob numeric object precision real smallint time timestamp varchar varying";

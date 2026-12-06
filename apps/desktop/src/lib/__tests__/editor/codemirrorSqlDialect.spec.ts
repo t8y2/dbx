@@ -185,6 +185,7 @@ describe("codemirrorSqlDialect", () => {
   it.each([
     ["postgres", "postgres"],
     ["sqlserver", "sqlserver"],
+    ["mysql", "db2"],
     // ClickHouse resolves to the StandardSQL base, so it needs its own row:
     // the Oracle/MySQL/SQLite case below cannot stand in for it.
     ["clickhouse", "clickhouse"],
@@ -195,7 +196,7 @@ describe("codemirrorSqlDialect", () => {
     // Doris nests although its MySQL base does not — the per-engine set, not
     // the base dialect, is what decides.
     ["mysql", "doris"],
-  ] as const)("keeps nested block comments for %s, which documents them", (mode, databaseType) => {
+  ] as const)("keeps nested block comments for %s / %s", (mode, databaseType) => {
     const dialect = createDbxCodeMirrorSqlDialect(langSql, mode, databaseType as DatabaseType);
     expect(dialect.spec.nestedComments).toBe(true);
 
@@ -210,15 +211,12 @@ describe("codemirrorSqlDialect", () => {
     expect(nodeNameAt(dialect, stillOpen, "SELECT"), `${databaseType} still open`).not.toBe("Keyword");
   });
 
-  // db2, gbase8c and gbase8s resolve to the StandardSQL base, the same base
-  // ClickHouse uses. ClickHouse documents nested comments and opts in above;
-  // these three have no such documentation, so they keep the safe non-nesting
-  // behaviour. Nesting them wrongly would re-introduce the runaway-comment bug,
-  // whereas not nesting only ends a comment early — the cheaper mistake.
-  it("leaves StandardSQL-based dialects non-nesting unless the engine documents nesting", () => {
+  // GBase 8c and 8s share the StandardSQL base with Db2. Their block-comment
+  // behavior is determined independently from the base and from Db2.
+  it("keeps the non-nesting default for GBase 8c and 8s", () => {
     const source = ["/* outer note /* inner marker */", "SELECT col FROM t"].join("\n");
 
-    for (const databaseType of ["db2", "gbase8c", "gbase8s"] as DatabaseType[]) {
+    for (const databaseType of ["gbase8c", "gbase8s"] as DatabaseType[]) {
       const dialect = createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType);
       expect(dialect.spec.nestedComments, databaseType).toBe(false);
       expect(nodeNameAt(dialect, source, "SELECT"), databaseType).toBe("Keyword");
@@ -230,7 +228,7 @@ describe("codemirrorSqlDialect", () => {
 
   it("decides nesting per engine, not per base dialect", () => {
     // doris and mysql share the MySQL base but disagree; spark/hive share the
-    // StandardSQL base with trino/db2 and disagree. A base-level rule cannot
+    // StandardSQL base with Trino and disagree. A base-level rule cannot
     // express either pair, which is why the engine set exists.
     const nesting = (databaseType: DatabaseType) => createDbxCodeMirrorSqlDialect(langSql, "mysql", databaseType).spec.nestedComments;
 

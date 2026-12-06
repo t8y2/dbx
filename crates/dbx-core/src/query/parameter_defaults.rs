@@ -15,6 +15,16 @@ fn type_matches(parameter: &Parameter, argument: &Value, signature: &Value) -> O
     let owner = text(argument, "typeOwner");
     let name = text(argument, "typeName");
     let subname = text(argument, "typeSubname");
+    let actual = text(argument, "type");
+    if actual == "REF CURSOR" {
+        // Oracle can describe its built-in weak cursor with or without the SYS.STANDARD identity.
+        let unqualified = ["typeOwner", "typeName", "typeSubname"].into_iter().all(|field| argument[field].is_null());
+        let sys_standard = (owner, name, subname) == ("SYS", "STANDARD", "SYS_REFCURSOR");
+        if parameter.quoted_type || (!unqualified && !sys_standard) {
+            return None;
+        }
+        return builtin_type_matches(declared, actual);
+    }
     if !owner.is_empty() || !name.is_empty() {
         let identity =
             [owner, name, subname].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" . ");
@@ -34,7 +44,7 @@ fn type_matches(parameter: &Parameter, argument: &Value, signature: &Value) -> O
     if parameter.quoted_type {
         return None;
     }
-    builtin_type_matches(declared, text(argument, "type"))
+    builtin_type_matches(declared, actual)
 }
 
 fn source_identity(signature: &Value) -> (&str, &str, &str) {
@@ -226,20 +236,64 @@ mod tests {
 
     #[test]
     fn ref_cursor_alias_does_not_hide_another_parameters_default() {
-        for declared in ["SYS_REFCURSOR", "SYS.SYS_REFCURSOR"] {
-            let mut value = preview(
-                Some(&format!("PACKAGE p AS PROCEDURE x(a VARCHAR2 DEFAULT 'empty', r OUT {declared}); END;")),
-                "VARCHAR2",
-            );
-            let cursor = json!({"name":"R","mode":"OUT","type":"REF CURSOR","defaulted":"N"});
-            value["candidates"][0]["parameters"].as_array_mut().unwrap().push(cursor.clone());
-            value["candidates"][0]["signature"]["arguments"].as_array_mut().unwrap().push(cursor);
+        for (owner, name, subname) in [(None, None, None), (Some("SYS"), Some("STANDARD"), Some("SYS_REFCURSOR"))] {
+            for declared in ["SYS_REFCURSOR", "SYS.SYS_REFCURSOR", "SYS.STANDARD.SYS_REFCURSOR"] {
+                let mut value = cursor_preview(declared, owner, name, subname);
+                let signature = value["candidates"][0]["signature"].clone();
+                enrich(&mut value);
+                assert_eq!(value["candidates"][0]["parameters"][0]["defaultExpression"], "'empty'");
+                assert!(value["candidates"][0]["parameters"][0]["defaultExpressionError"].is_null());
+                assert_eq!(value["candidates"][0]["signature"], signature);
+            }
+        }
+    }
+
+    #[test]
+    fn refuses_other_or_incomplete_cursor_identities() {
+        for (owner, name, subname) in [
+            (Some("S"), Some("STANDARD"), Some("SYS_REFCURSOR")),
+            (Some("OTHER"), Some("SYS_REFCURSOR"), None),
+            (Some("SYS"), Some("STANDARD"), None),
+            (None, Some("SYS_REFCURSOR"), None),
+            (None, None, Some("SYS_REFCURSOR")),
+        ] {
+            let mut value = cursor_preview("SYS_REFCURSOR", owner, name, subname);
             let signature = value["candidates"][0]["signature"].clone();
             enrich(&mut value);
-            assert_eq!(value["candidates"][0]["parameters"][0]["defaultExpression"], "'empty'");
-            assert!(value["candidates"][0]["parameters"][0]["defaultExpressionError"].is_null());
+            assert!(value["candidates"][0]["parameters"][0]["defaultExpression"].is_null());
             assert_eq!(value["candidates"][0]["signature"], signature);
         }
+    }
+
+    fn cursor_preview(declared: &str, owner: Option<&str>, name: Option<&str>, subname: Option<&str>) -> Value {
+        let mut value = preview(
+            Some(&format!("PACKAGE p AS PROCEDURE x(a VARCHAR2 DEFAULT 'empty', r OUT {declared}); END;")),
+            "VARCHAR2",
+        );
+        let cursor = json!({
+            "name":"R", "position":2, "sequence":2, "dataLevel":0, "mode":"OUT", "type":"REF CURSOR", "defaulted":"N",
+            "typeOwner":owner, "typeName":name, "typeSubname":subname
+        });
+        value["candidates"][0]["parameters"].as_array_mut().unwrap().push(cursor.clone());
+        value["candidates"][0]["signature"]["arguments"].as_array_mut().unwrap().push(cursor);
+        value
+    }
+
+    #[test]
+    fn package_constant_case_keeps_following_overloads_visible() {
+        let mut value = preview(
+            Some("PACKAGE p AS n CONSTANT NUMBER := CASE WHEN 1=1 THEN 1 ELSE 0 END; PROCEDURE x(a NUMBER DEFAULT 5); END p;"),
+            "NUMBER",
+        );
+        enrich(&mut value);
+        assert_eq!(value["candidates"][0]["parameters"][0]["defaultExpression"], "5");
+
+        let mut ambiguous = preview(
+            Some("PACKAGE p AS n CONSTANT NUMBER := CASE WHEN 1=1 THEN 1 ELSE 0 END; PROCEDURE x(a NUMBER DEFAULT 5); PROCEDURE x(a t.a%TYPE DEFAULT 6); END p;"),
+            "NUMBER",
+        );
+        enrich(&mut ambiguous);
+        assert!(ambiguous["candidates"][0]["parameters"][0]["defaultExpression"].is_null());
     }
 
     #[test]

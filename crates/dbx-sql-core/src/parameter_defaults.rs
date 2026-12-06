@@ -145,6 +145,24 @@ fn parameter(source: &str, tokens: &[TokenWithSpan], end_offset: usize) -> Resul
     Ok(Parameter { name: word(first), mode, data_type, quoted_type, expression })
 }
 
+fn next_package_declaration(tokens: &[TokenWithSpan], mut index: usize, routine_tail: bool) -> Result<usize, String> {
+    let mut depth = 0;
+    while let Some(token) = tokens.get(index) {
+        if depth == 0 && routine_tail && ["AS", "IS", "BEGIN"].into_iter().any(|word| keyword(token, word)) {
+            return Err("Expected a public package declaration, not a body".into());
+        }
+        match token.token {
+            Token::LParen => depth += 1,
+            Token::RParen if depth > 0 => depth -= 1,
+            Token::RParen => return Err("Unbalanced package declaration".into()),
+            Token::SemiColon if depth == 0 => return Ok(index + 1),
+            _ => {}
+        }
+        index += 1;
+    }
+    Err("Unterminated package declaration".into())
+}
+
 /// `package` selects the public specification, never a package body.
 pub fn declarations(source: &str, owner: &str, container: &str, package: bool) -> Result<Vec<Declaration>, String> {
     let mut tokens = Vec::new();
@@ -204,10 +222,14 @@ pub fn declarations(source: &str, owner: &str, container: &str, package: bool) -
     while index < tokens.len() {
         let token = &tokens[index];
         if !keyword(token, "PROCEDURE") && !keyword(token, "FUNCTION") {
-            if package && keyword(token, "END") {
-                break;
+            if package {
+                if keyword(token, "END") {
+                    break;
+                }
+                index = next_package_declaration(&tokens, index, false)?;
+            } else {
+                index += 1;
             }
-            index += 1;
             continue;
         }
         let kind = word(token);
@@ -255,13 +277,7 @@ pub fn declarations(source: &str, owner: &str, container: &str, package: bool) -
         if !package {
             break;
         }
-        while index < tokens.len() && tokens[index].token != Token::SemiColon {
-            if ["AS", "IS", "BEGIN"].into_iter().any(|word| keyword(&tokens[index], word)) {
-                return Err("Expected a public package declaration, not a body".into());
-            }
-            index += 1;
-        }
-        index += 1;
+        index = next_package_declaration(&tokens, index, true)?;
     }
     if result.is_empty() {
         return Err("No routine declarations found in visible source".into());

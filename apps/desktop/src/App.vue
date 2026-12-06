@@ -41,6 +41,7 @@ import { enforceRightSidebarPanelExclusivity, RIGHT_SIDEBAR_PANEL_IDS, transitio
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { usePromptTemplateStore } from "@/stores/promptTemplateStore";
 import { useToast } from "@/composables/useToast";
+import { formatSqlFormatErrorToast, type SqlFormatErrorDetail } from "@/lib/sql/sqlFormatError";
 import ToastHost from "@/components/common/ToastHost.vue";
 import { useTheme } from "@/composables/useTheme";
 import { useEditorFontFamilyStyle } from "@/composables/useEditorFontFamilyStyle";
@@ -357,7 +358,24 @@ connectionStore.setBeforeConnectHandler(async (config) => {
     await connectionStore.updateConnection(config);
   }
 });
-const { toast } = useToast();
+const { toast, dismissToast } = useToast();
+
+function handleSqlFormatError(tabId: string, detail?: SqlFormatErrorDetail) {
+  const message = detail ? formatSqlFormatErrorToast(detail, t) : t("toolbar.formatSqlFailed");
+  const duration = detail ? 5000 : 3000;
+  const action =
+    detail?.line !== undefined
+      ? {
+          label: t("toolbar.formatSqlErrorLocate"),
+          onClick: () => {
+            dismissToast();
+            if (!queryStore.activateTab(tabId)) return;
+            queryStore.revealEditorPosition(tabId, { line: detail.line!, column: detail.column ?? 1 });
+          },
+        }
+      : undefined;
+  toast(message, duration, action);
+}
 const { isDark, themeMode, applyTheme, setThemeMode, writeRootToken } = useTheme();
 const { activeCount: activeBackgroundTaskCount, tasks: backgroundTasks, cancelTask: cancelBackgroundTask } = useExportTracker();
 const tableCopyTasks = useTableCopyTaskStore();
@@ -636,7 +654,17 @@ const rightSidebarPanelStorageKeys: Partial<Record<RightSidebarPanelId, string>>
   sqlLibrary: "dbx-sql-library-open",
 };
 let lastOpenedRightSidebarPanel = RIGHT_SIDEBAR_PANEL_IDS.find((panelId) => rightSidebarPanelRefs[panelId].value);
-const sidebarOpen = ref(safeLocalStorageGet("dbx-sidebar-open") !== "false");
+const narrowWebViewport = isDesktop ? undefined : window.matchMedia?.("(width < 760px)");
+const narrowWebLayout = ref(narrowWebViewport?.matches ?? false);
+const wideSidebarOpen = ref(safeLocalStorageGet("dbx-sidebar-open") !== "false");
+const narrowSidebarOpen = ref(false);
+const sidebarOpen = computed(() => (narrowWebLayout.value ? narrowSidebarOpen.value : wideSidebarOpen.value));
+const showWebSidebarOverlay = computed(() => narrowWebLayout.value && narrowSidebarOpen.value && !isZenMode.value);
+
+function updateNarrowWebLayout(event: MediaQueryListEvent) {
+  narrowWebLayout.value = event.matches;
+  narrowSidebarOpen.value = false;
+}
 const aiPanelReady = ref(false);
 void loadUiTuning();
 const { sidebarWidth, aiPanelWidth, historyWidth, sqlLibraryWidth, sqlFilePanelWidth, tabBarWidth, tabBarCollapsed, startSidebarResize, startAiPanelResize, startHistoryResize, startSqlLibraryResize, startSqlFilePanelResize, startLeftTabBarResize, startRightTabBarResize, setTabBarCollapsed } =
@@ -1607,6 +1635,7 @@ async function openImmediateSync() {
 type MainContentSurface = "query" | "settings" | "driverStore" | "pluginCenter";
 
 function activateMainContentSurface(surface: MainContentSurface) {
+  if (showWebSidebarOverlay.value) setSidebarOpen(false);
   settingsStore.settingsPageActive = surface === "settings";
   driverStoreActive.value = surface === "driverStore";
   pluginCenterActive.value = surface === "pluginCenter";
@@ -2066,7 +2095,7 @@ const appUiFontFamilyStyle = computed<Record<string, string>>(() => {
   };
 });
 
-const appShellMinSizeStyle = computed(() => appShellMinSizeStyleForScale(appliedUiScale.value));
+const appShellMinSizeStyle = computed(() => (isDesktop ? appShellMinSizeStyleForScale(appliedUiScale.value) : undefined));
 
 function isGlobalUiZoomTarget(target: EventTarget | null): target is Element {
   if (!(target instanceof Element)) return false;
@@ -4037,7 +4066,11 @@ function openDbxWebsite() {
 
 function setSidebarOpen(open: boolean) {
   sidebarRevealRef.value?.dismiss();
-  sidebarOpen.value = open;
+  if (narrowWebLayout.value) {
+    narrowSidebarOpen.value = open;
+    return;
+  }
+  wideSidebarOpen.value = open;
   safeLocalStorageSet("dbx-sidebar-open", open ? "true" : "false");
 }
 
@@ -5665,6 +5698,7 @@ let unregisterCopyActiveResultShortcut: (() => void) | undefined;
 onMounted(async () => {
   clearStartupPreloadRetry();
   markStartupPhase("app-mounted");
+  narrowWebViewport?.addEventListener("change", updateNarrowWebLayout);
   window.addEventListener("keydown", handleNativeSelectAll, true);
   console.log("[STARTUP] onMounted begin");
   const mountStart = performance.now();
@@ -5783,6 +5817,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  narrowWebViewport?.removeEventListener("change", updateNarrowWebLayout);
   disposeUpdater();
   updatePreparation?.dispose();
   connectionLivenessUnlisten?.();
@@ -5841,8 +5876,8 @@ onUnmounted(() => {
       <div
         data-app-shell
         :inert="isQuitPrepared"
-        class="h-screen w-screen max-w-full flex flex-col bg-background text-foreground overflow-hidden"
-        :class="{ 'dbx-desktop-window-frame': drawDesktopWindowFrame, 'pointer-events-none': isQuitPrepared }"
+        class="w-screen max-w-full flex flex-col bg-background text-foreground overflow-hidden"
+        :class="[isDesktop ? 'h-screen' : 'h-dvh', { 'dbx-desktop-window-frame': drawDesktopWindowFrame, 'pointer-events-none': isQuitPrepared }]"
         :style="[appUiFontFamilyStyle, appShellMinSizeStyle]"
       >
         <AppToolbar
@@ -5907,12 +5942,24 @@ onUnmounted(() => {
 
         <div class="relative" :class="isDetachedWindowContext ? 'flex-1 flex min-h-0' : isClassicLayout ? 'app-layout-classic flex-1 flex min-h-0' : 'app-panel-gutter flex-1 flex min-h-0 gap-1 p-1'">
           <PluginShortcutBar v-if="!isDetachedWindowContext && !isZenMode && settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position.startsWith('left-')" :position="settingsStore.editorSettings.pluginShortcuts.position" />
-          <SidebarReveal v-if="!isDetachedWindowContext" ref="sidebarRevealRef" :pinned="sidebarOpen" :hover-enabled="settingsStore.editorSettings.sidebarHoverEnabled" :hover-delay="settingsStore.editorSettings.sidebarHoverDelay" :enabled="!isZenMode" :classic-layout="isClassicLayout">
+          <button v-if="showWebSidebarOverlay" type="button" class="absolute inset-0 z-20 bg-black/30" :aria-label="t('sidebar.collapse')" @click="setSidebarOpen(false)" />
+          <SidebarReveal
+            v-if="!isDetachedWindowContext"
+            ref="sidebarRevealRef"
+            :pinned="sidebarOpen"
+            :overlay-pinned="narrowWebLayout"
+            :hover-enabled="!narrowWebLayout && settingsStore.editorSettings.sidebarHoverEnabled"
+            :hover-delay="settingsStore.editorSettings.sidebarHoverDelay"
+            :enabled="!isZenMode"
+            :classic-layout="isClassicLayout"
+          >
             <div class="flex h-full min-h-0 flex-col">
               <AppSidebar
                 ref="appSidebarRef"
                 class="min-h-0 flex-1"
                 :sidebar-width="sidebarWidth"
+                :style="narrowWebLayout ? { maxWidth: 'calc(100vw - 2rem)' } : undefined"
+                :resize-enabled="!narrowWebLayout"
                 :classic-layout="isClassicLayout"
                 @import="dialogs.onImportClick"
                 @export="dialogs.onExportClick"
@@ -5932,6 +5979,7 @@ onUnmounted(() => {
 
           <div
             data-editor-content
+            :inert="showWebSidebarOverlay"
             v-show="isSpecialPageActive || (!isAiPanelMaximized && !isHistoryPanelMaximized) || isZenMode"
             :class="isDetachedWindowContext ? 'flex-1 min-w-0 overflow-hidden bg-background' : isClassicLayout ? 'flex-1 min-w-0 overflow-hidden' : 'flex-1 min-w-0 overflow-hidden dbx-panel bg-background'"
             @mousedown="rememberEditorContentSurface"
@@ -6118,7 +6166,7 @@ onUnmounted(() => {
                     @editor-viewport-change="(tabId: string, viewport: { scrollTop: number; scrollLeft: number }) => queryStore.updateEditorViewport(tabId, viewport)"
                     @editor-selection-state-change="(tabId: string, selection: { anchor: number; head: number }) => queryStore.updateEditorSelection(tabId, selection)"
                     @editor-state-flushed="(tabId: string) => void queryStore.flushEditorState(tabId)"
-                    @format-error="toast(t('toolbar.formatSqlFailed'))"
+                    @format-error="handleSqlFormatError"
                     @save-sql="(tabId: string) => void openSaveSqlDialog(tabId)"
                     @reload="(tabId: string, sql: any, searchText: any, whereInput: any, orderBy: any, limit: any, offset: any, intent: any) => onReloadData(tabId, sql, searchText, whereInput, orderBy, limit, offset, intent)"
                     @paginate="(tabId: string, offset: number, limit: number, whereInput?: string, orderBy?: string, appendResult?: boolean) => onPaginate(tabId, offset, limit, whereInput, orderBy, appendResult)"

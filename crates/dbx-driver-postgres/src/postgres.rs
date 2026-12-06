@@ -1839,21 +1839,6 @@ fn pg_pool_error_to_string(err: PoolError) -> String {
     pg_error_from_sources(&err).unwrap_or_else(|| error_with_sources_to_string(&err))
 }
 
-fn should_retry_postgres_text_query(err: &PgError) -> bool {
-    let message = err
-        .as_db_error()
-        .map(ToString::to_string)
-        .unwrap_or_else(|| error_with_sources_to_string(err))
-        .to_ascii_lowercase();
-    should_retry_postgres_text_query_message(&message)
-}
-
-fn should_retry_postgres_text_query_message(message: &str) -> bool {
-    message.contains("no binary output function")
-        || message.contains("no binary send function")
-        || message.contains("cannot display a value of type")
-}
-
 fn should_retry_postgres_stale_cache(err: &PgError) -> bool {
     if let Some(db_error) = err.as_db_error() {
         return should_retry_postgres_stale_cache_fields(
@@ -1867,9 +1852,12 @@ fn should_retry_postgres_stale_cache(err: &PgError) -> bool {
 }
 
 fn should_retry_postgres_stale_cache_fields(sqlstate: Option<&str>, routine: Option<&str>, message: &str) -> bool {
-    let structured_match = sqlstate == Some("0A000")
-        && routine.is_some_and(|routine| routine.eq_ignore_ascii_case("RevalidateCachedQuery"));
-    structured_match || message.to_ascii_lowercase().contains("cached plan must not change result type")
+    is_postgres_stale_plan_error(sqlstate, routine)
+        || message.to_ascii_lowercase().contains("cached plan must not change result type")
+}
+
+fn is_postgres_stale_plan_error(sqlstate: Option<&str>, routine: Option<&str>) -> bool {
+    sqlstate == Some("0A000") && routine.is_some_and(|routine| routine.eq_ignore_ascii_case("RevalidateCachedQuery"))
 }
 
 fn should_fallback_postgres_missing_prepared_statement(err: &PgError) -> bool {
@@ -2025,12 +2013,6 @@ async fn postgres_query_one_cached(
     }
 }
 
-#[allow(clippy::large_enum_variant)]
-enum PreparedSelectOutcome {
-    Complete(Box<QueryResult>),
-    TextFallback { column_types: Vec<String>, unsupported_type: String },
-}
-
 struct PreparedSelectMetadata {
     columns: Vec<String>,
     column_types: Vec<String>,
@@ -2076,8 +2058,11 @@ enum PostgresSelectStreamOutcome {
 
 fn postgres_select_stream_outcome(stream: RowStream) -> Result<PostgresSelectStreamOutcome, PgError> {
     let metadata = prepared_select_metadata(stream.columns(), stream.encoding)?;
-    if let Some(unsupported_type) = metadata.unsupported_type.clone() {
-        return Ok(PostgresSelectStreamOutcome::TextFallback { column_types: metadata.column_types, unsupported_type });
+    if let Some(unsupported_type) = &metadata.unsupported_type {
+        // The query has already been dispatched; a text query here could execute it twice.
+        return Err(
+            format!("PostgreSQL type {unsupported_type} cannot be decoded from the dispatched binary result").into()
+        );
     }
     Ok(PostgresSelectStreamOutcome::Binary { stream, metadata })
 }
@@ -2104,57 +2089,99 @@ async fn start_postgres_select_stream(
     force_unnamed: bool,
 ) -> Result<PostgresSelectStreamOutcome, PgError> {
     let client = &EncodingClient::new(client);
-    if postgres_client_requires_text_results(client).await {
-        let metadata = prepare_unnamed_select_metadata(client, sql).await?;
-        return Ok(PostgresSelectStreamOutcome::TextFallback {
-            column_types: metadata.column_types,
-            unsupported_type: "binary result format".to_string(),
-        });
+    let text_results = postgres_client_requires_text_results(client).await;
+    if text_results || force_unnamed || postgres_client_uses_unnamed_statements(client) {
+        return start_postgres_unnamed_select_stream(client, sql, text_results).await;
     }
-    if force_unnamed || postgres_client_uses_unnamed_statements(client) {
-        let metadata = prepare_unnamed_select_metadata(client, sql).await?;
+
+    let mut reprepared = false;
+    loop {
+        let (stmt, metadata) = match prepare_select_with_metadata(client, sql).await {
+            Ok(prepared) => prepared,
+            Err(err) => return postgres_select_prepare_error(err),
+        };
         if let Some(unsupported_type) = metadata.unsupported_type {
             return Ok(PostgresSelectStreamOutcome::TextFallback {
                 column_types: metadata.column_types,
                 unsupported_type,
             });
         }
-        return postgres_query_unnamed(client, sql).await.and_then(postgres_select_stream_outcome);
-    }
 
-    let (stmt, metadata) = prepare_select_with_metadata(client, sql).await?;
-    if let Some(unsupported_type) = metadata.unsupported_type {
-        return Ok(PostgresSelectStreamOutcome::TextFallback { column_types: metadata.column_types, unsupported_type });
-    }
-
-    let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = Vec::new();
-    match client.query_raw(&stmt, params).await {
-        Ok(stream) => postgres_select_stream_outcome(stream),
-        Err(err) if should_fallback_postgres_missing_prepared_statement(&err) => {
-            // Bind failed before execution. Downgrade this physical connection
-            // so later queries do not repeat the named-statement round trip.
+        let params = std::iter::empty::<&(dyn tokio_postgres::types::ToSql + Sync)>();
+        let err = match client.query_raw(&stmt, params).await {
+            Ok(stream) => return postgres_select_stream_outcome(stream),
+            Err(err) => err,
+        };
+        // Named query_raw returns the stream at BindComplete. Only structured server
+        // errors before that boundary can establish that this Bind did not execute.
+        let Some(db_error) = err.as_db_error() else {
+            return Err(err);
+        };
+        let sqlstate = db_error.code().code();
+        if sqlstate == "26000" {
             log::warn!(
                 "[postgres][prepared_statement:missing] downgrading connection to unnamed statements: {}",
                 pg_error_to_string(err)
             );
             mark_postgres_client_unnamed_statements(client);
-            postgres_query_unnamed(client, sql).await.and_then(postgres_select_stream_outcome)
+            return start_postgres_unnamed_select_stream(client, sql, false).await;
         }
-        Err(err) => Err(err),
+        if reprepared || !is_postgres_stale_plan_error(Some(sqlstate), db_error.routine()) {
+            return Err(err);
+        }
+        log::warn!("[postgres][select:stale_cache] evicting cached statement: {}", pg_error_to_string(err));
+        client.statement_cache.remove(&client.encode(sql)?, &[]);
+        client.clear_type_cache();
+        reprepared = true;
     }
 }
 
-async fn execute_select_prepared(
+async fn start_postgres_unnamed_select_stream(
+    client: &deadpool_postgres::Client,
+    sql: &str,
+    text_results: bool,
+) -> Result<PostgresSelectStreamOutcome, PgError> {
+    let metadata = match prepare_unnamed_select_metadata(client, sql).await {
+        Ok(metadata) => metadata,
+        Err(err) => return postgres_select_prepare_error(err),
+    };
+    let unsupported_type =
+        if text_results { Some("binary result format".to_string()) } else { metadata.unsupported_type };
+    if let Some(unsupported_type) = unsupported_type {
+        return Ok(PostgresSelectStreamOutcome::TextFallback { column_types: metadata.column_types, unsupported_type });
+    }
+    postgres_query_unnamed(client, sql).await.and_then(postgres_select_stream_outcome)
+}
+
+fn postgres_select_prepare_error(err: PgError) -> Result<PostgresSelectStreamOutcome, PgError> {
+    let message = err
+        .as_db_error()
+        .map(ToString::to_string)
+        .unwrap_or_else(|| error_with_sources_to_string(&err))
+        .to_ascii_lowercase();
+    if message.contains("no binary output function")
+        || message.contains("no binary send function")
+        || message.contains("cannot display a value of type")
+    {
+        return Ok(PostgresSelectStreamOutcome::TextFallback {
+            column_types: Vec::new(),
+            unsupported_type: "binary result format".to_string(),
+        });
+    }
+    Err(err)
+}
+
+async fn execute_select_query_with_progress(
     client: &deadpool_postgres::Client,
     sql: &str,
     start: Instant,
     row_limit: usize,
     progress_clock: Option<&StreamProgressClock>,
     force_unnamed: bool,
-) -> Result<PreparedSelectOutcome, PgError> {
+) -> Result<QueryResult, String> {
     let client = &EncodingClient::new(client);
     let stream_start = Instant::now();
-    let stream_outcome = start_postgres_select_stream(client, sql, force_unnamed).await?;
+    let stream_outcome = start_postgres_select_stream(client, sql, force_unnamed).await.map_err(pg_error_to_string)?;
     if let Some(progress_clock) = progress_clock {
         progress_clock.mark();
     }
@@ -2166,7 +2193,11 @@ async fn execute_select_prepared(
     let (stream, metadata) = match stream_outcome {
         PostgresSelectStreamOutcome::Binary { stream, metadata } => (stream, metadata),
         PostgresSelectStreamOutcome::TextFallback { column_types, unsupported_type } => {
-            return Ok(PreparedSelectOutcome::TextFallback { column_types, unsupported_type });
+            log::info!(
+                "[postgres][select:text_fallback] unsupported_type={} switching_to=simple_query",
+                unsupported_type
+            );
+            return execute_select_text(client, sql, start, row_limit, Some(column_types), progress_clock).await;
         }
     };
     let PreparedSelectMetadata { columns, column_types, column_classes, unsupported_type: _ } = metadata;
@@ -2198,7 +2229,7 @@ async fn execute_select_prepared(
             truncated = true;
             break;
         }
-        let row = row_result?;
+        let row = row_result.map_err(pg_error_to_string)?;
         let mut values = Vec::with_capacity(row.columns().len());
         let mut row_srids = vec![None; row.columns().len()];
         for (i, row_srid) in row_srids.iter_mut().enumerate() {
@@ -2222,7 +2253,7 @@ async fn execute_select_prepared(
     );
 
     let (spatial_columns, spatial_values) = spatial_columns.finish_with_values(spatial_values);
-    Ok(PreparedSelectOutcome::Complete(Box::new(QueryResult {
+    Ok(QueryResult {
         columns,
         column_types,
         deferred_large_value_cells: Vec::new(),
@@ -2240,7 +2271,7 @@ async fn execute_select_prepared(
         has_more: false,
         elasticsearch_raw_body: None,
         messages: Vec::new(),
-    })))
+    })
 }
 
 fn matching_pg_text_column_types(columns: &[String], prepared: Option<Vec<String>>) -> Vec<String> {
@@ -2354,27 +2385,6 @@ async fn execute_select_text(
     })
 }
 
-async fn finish_prepared_select(
-    client: &deadpool_postgres::Client,
-    sql: &str,
-    start: Instant,
-    row_limit: usize,
-    outcome: PreparedSelectOutcome,
-    progress_clock: Option<&StreamProgressClock>,
-) -> Result<QueryResult, String> {
-    let client = &EncodingClient::new(client);
-    match outcome {
-        PreparedSelectOutcome::Complete(result) => Ok(*result),
-        PreparedSelectOutcome::TextFallback { column_types, unsupported_type } => {
-            log::info!(
-                "[postgres][select:text_fallback] unsupported_type={} switching_to=simple_query",
-                unsupported_type
-            );
-            execute_select_text(client, sql, start, row_limit, Some(column_types), progress_clock).await
-        }
-    }
-}
-
 pub async fn execute_select_query(
     client: &deadpool_postgres::Client,
     sql: &str,
@@ -2395,76 +2405,30 @@ pub async fn execute_select_query_unnamed(
     execute_select_query_with_progress(client, sql, start, row_limit, None, true).await
 }
 
-async fn execute_select_query_with_progress(
-    client: &deadpool_postgres::Client,
-    sql: &str,
-    start: Instant,
-    row_limit: usize,
-    progress_clock: Option<&StreamProgressClock>,
-    force_unnamed: bool,
-) -> Result<QueryResult, String> {
-    let client = &EncodingClient::new(client);
-    match execute_select_prepared(client, sql, start, row_limit, progress_clock, force_unnamed).await {
-        Ok(outcome) => finish_prepared_select(client, sql, start, row_limit, outcome, progress_clock).await,
-        Err(err) if should_retry_postgres_stale_cache(&err) => {
-            // The cached prepared statement is stale (e.g. the view or table
-            // schema changed since the statement was prepared). Evict the
-            // stale entry and retry with a fresh server-side prepare.
-            log::warn!("[postgres][select:stale_cache] evicting cached statement: {}", pg_error_to_string(err));
-            client.statement_cache.remove(&client.encode(sql).map_err(pg_error_to_string)?, &[]);
-            match execute_select_prepared(client, sql, start, row_limit, progress_clock, force_unnamed).await {
-                Ok(outcome) => finish_prepared_select(client, sql, start, row_limit, outcome, progress_clock).await,
-                Err(err) if should_retry_postgres_text_query(&err) => {
-                    execute_select_text(client, sql, start, row_limit, None, progress_clock).await
-                }
-                Err(err) => Err(pg_error_to_string(err)),
-            }
-        }
-        Err(err) if should_retry_postgres_text_query(&err) => {
-            execute_select_text(client, sql, start, row_limit, None, progress_clock).await
-        }
-        Err(err) => Err(pg_error_to_string(err)),
-    }
-}
-
 pub enum PostgresQueryStreamItem {
     Columns { columns: Vec<String>, column_types: Vec<String> },
     Row(Vec<serde_json::Value>),
 }
 
-enum PostgresQueryStreamError {
-    Postgres { err: PgError, emitted: bool },
-    TextFallback { column_types: Vec<String>, unsupported_type: String },
-    Export(String),
-}
-
-impl PostgresQueryStreamError {
-    fn into_string(self) -> String {
-        match self {
-            Self::Postgres { err, .. } => pg_error_to_string(err),
-            Self::TextFallback { unsupported_type, .. } => {
-                format!("PostgreSQL type {unsupported_type} requires text protocol")
-            }
-            Self::Export(err) => err,
-        }
-    }
-}
-
-async fn stream_select_query_prepared(
+async fn stream_select_query_inner_with_mode(
     client: &deadpool_postgres::Client,
     sql: &str,
     row_limit: Option<usize>,
     on_item: &mut impl FnMut(PostgresQueryStreamItem) -> Result<(), String>,
     force_unnamed: bool,
-) -> Result<u64, PostgresQueryStreamError> {
+) -> Result<u64, String> {
+    let _ = drain_postgres_notices(client).await;
+    let _notice_subscription = subscribe_postgres_notices(client).await;
     let client = &EncodingClient::new(client);
-    let stream_outcome = start_postgres_select_stream(client, sql, force_unnamed)
-        .await
-        .map_err(|err| PostgresQueryStreamError::Postgres { err, emitted: false })?;
+    let stream_outcome = start_postgres_select_stream(client, sql, force_unnamed).await.map_err(pg_error_to_string)?;
     let (stream, metadata) = match stream_outcome {
         PostgresSelectStreamOutcome::Binary { stream, metadata } => (stream, metadata),
         PostgresSelectStreamOutcome::TextFallback { column_types, unsupported_type } => {
-            return Err(PostgresQueryStreamError::TextFallback { column_types, unsupported_type });
+            log::info!(
+                "[postgres][stream:text_fallback] unsupported_type={} switching_to=simple_query",
+                unsupported_type
+            );
+            return stream_select_query_text(client, sql, row_limit, Some(column_types), on_item).await;
         }
     };
     let PreparedSelectMetadata { columns, column_types, column_classes, unsupported_type: _ } = metadata;
@@ -2475,22 +2439,19 @@ async fn stream_select_query_prepared(
         if row_limit.is_some_and(|limit| rows_streamed as usize >= limit) {
             break;
         }
-        let row = row_result
-            .map_err(|err| PostgresQueryStreamError::Postgres { err, emitted: columns_emitted || rows_streamed > 0 })?;
+        let row = row_result.map_err(pg_error_to_string)?;
         if !columns_emitted {
-            on_item(PostgresQueryStreamItem::Columns { columns: columns.clone(), column_types: column_types.clone() })
-                .map_err(PostgresQueryStreamError::Export)?;
+            on_item(PostgresQueryStreamItem::Columns { columns: columns.clone(), column_types: column_types.clone() })?;
             columns_emitted = true;
         }
         let values = (0..row.columns().len())
             .map(|i| pg_value_to_json_classified(&row, i, column_classes.get(i).copied().unwrap_or(PgColType::Other)))
             .collect();
-        on_item(PostgresQueryStreamItem::Row(values)).map_err(PostgresQueryStreamError::Export)?;
+        on_item(PostgresQueryStreamItem::Row(values))?;
         rows_streamed += 1;
     }
     if !columns_emitted {
-        on_item(PostgresQueryStreamItem::Columns { columns, column_types })
-            .map_err(PostgresQueryStreamError::Export)?;
+        on_item(PostgresQueryStreamItem::Columns { columns, column_types })?;
     }
     Ok(rows_streamed)
 }
@@ -2620,54 +2581,6 @@ pub async fn stream_select_query_inner_unnamed_with_cancel(
     result
 }
 
-async fn stream_select_query_inner_with_mode(
-    client: &deadpool_postgres::Client,
-    sql: &str,
-    row_limit: Option<usize>,
-    on_item: &mut impl FnMut(PostgresQueryStreamItem) -> Result<(), String>,
-    force_unnamed: bool,
-) -> Result<u64, String> {
-    let _ = drain_postgres_notices(client).await;
-    let _notice_subscription = subscribe_postgres_notices(client).await;
-    let client = &EncodingClient::new(client);
-    match stream_select_query_prepared(client, sql, row_limit, on_item, force_unnamed).await {
-        Ok(rows) => Ok(rows),
-        Err(PostgresQueryStreamError::TextFallback { column_types, unsupported_type }) => {
-            log::info!(
-                "[postgres][stream:text_fallback] unsupported_type={} switching_to=simple_query",
-                unsupported_type
-            );
-            stream_select_query_text(client, sql, row_limit, Some(column_types), on_item).await
-        }
-        Err(PostgresQueryStreamError::Postgres { err, emitted: false }) if should_retry_postgres_stale_cache(&err) => {
-            // The cached prepared statement can become stale after schema changes.
-            // Evict and retry once, matching the normal query execution path.
-            log::warn!("[postgres][stream:stale_cache] evicting cached statement: {}", pg_error_to_string(err));
-            client.statement_cache.remove(&client.encode(sql).map_err(pg_error_to_string)?, &[]);
-            match stream_select_query_prepared(client, sql, row_limit, on_item, force_unnamed).await {
-                Ok(rows) => Ok(rows),
-                Err(PostgresQueryStreamError::Postgres { err, emitted: false })
-                    if should_retry_postgres_text_query(&err) =>
-                {
-                    stream_select_query_text(client, sql, row_limit, None, on_item).await
-                }
-                Err(PostgresQueryStreamError::TextFallback { column_types, unsupported_type }) => {
-                    log::info!(
-                        "[postgres][stream:text_fallback] unsupported_type={} switching_to=simple_query",
-                        unsupported_type
-                    );
-                    stream_select_query_text(client, sql, row_limit, Some(column_types), on_item).await
-                }
-                Err(err) => Err(err.into_string()),
-            }
-        }
-        Err(PostgresQueryStreamError::Postgres { err, emitted: false }) if should_retry_postgres_text_query(&err) => {
-            stream_select_query_text(client, sql, row_limit, None, on_item).await
-        }
-        Err(err) => Err(err.into_string()),
-    }
-}
-
 pub async fn stream_query_rows(
     pool: &Pool,
     sql: &str,
@@ -2677,13 +2590,7 @@ pub async fn stream_query_rows(
 ) -> Result<u64, String> {
     let client = checkout_postgres_client(pool, None, super::connection_timeout()).await?;
     let client = &EncodingClient::new(&client);
-    match stream_query_rows_on_client(client, sql, max_rows, cancelled, &mut on_row).await {
-        Ok(rows) => Ok(rows),
-        Err(error) if should_retry_postgres_text_query_message(&error.to_ascii_lowercase()) => {
-            stream_query_rows_text_on_client(client, sql, max_rows, cancelled, None, &mut on_row).await
-        }
-        Err(error) => Err(error),
-    }
+    stream_query_rows_on_client(client, sql, max_rows, cancelled, &mut on_row).await
 }
 
 async fn stream_query_rows_on_client(
@@ -12410,18 +12317,219 @@ mod tests {
     }
 
     fn postgres_error_response(message: &str) -> Vec<u8> {
-        let mut payload = Vec::new();
-        payload.extend_from_slice(b"SERROR\0");
-        payload.extend_from_slice(b"C0A000\0");
-        payload.push(b'M');
-        payload.extend_from_slice(message.as_bytes());
-        payload.extend_from_slice(b"\0\0");
-
-        let mut response = vec![b'E'];
-        response.extend_from_slice(&u32::try_from(payload.len() + 4).unwrap().to_be_bytes());
-        response.extend_from_slice(&payload);
+        let mut response = postgres_select_test_error("0A000", message, None);
         response.extend_from_slice(&[b'Z', 0, 0, 0, 5, b'I']);
         response
+    }
+
+    fn postgres_select_test_message(tag: u8, payload: &[u8]) -> Vec<u8> {
+        let mut response = vec![tag];
+        response.extend_from_slice(&u32::try_from(payload.len() + 4).unwrap().to_be_bytes());
+        response.extend_from_slice(payload);
+        response
+    }
+
+    fn postgres_select_test_error(sqlstate: &str, message: &str, routine: Option<&str>) -> Vec<u8> {
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"SERROR\0");
+        payload.push(b'C');
+        payload.extend_from_slice(sqlstate.as_bytes());
+        payload.extend_from_slice(b"\0M");
+        payload.extend_from_slice(message.as_bytes());
+        payload.push(0);
+        if let Some(routine) = routine {
+            payload.push(b'R');
+            payload.extend_from_slice(routine.as_bytes());
+            payload.push(0);
+        }
+        payload.push(0);
+        postgres_select_test_message(b'E', &payload)
+    }
+
+    #[derive(Clone, Copy)]
+    enum SelectProtocolCase {
+        RowError,
+        KnownTextType,
+        LateTextType,
+        MissingStatement,
+        StaleStatement,
+        CallbackError,
+    }
+
+    async fn serve_select_protocol_fixture(listener: TcpListener, case: SelectProtocolCase) -> (usize, usize) {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let len = socket.read_u32().await.unwrap() as usize;
+        let mut startup = vec![0; len - 4];
+        socket.read_exact(&mut startup).await.unwrap();
+        socket.write_all(b"R\0\0\0\x08\0\0\0\0K\0\0\0\x0c\0\0\0\x01\0\0\0\x02Z\0\0\0\x05I").await.unwrap();
+
+        let mut response = Vec::new();
+        let mut binary_queries = 0;
+        let mut simple_queries = 0;
+        let mut rejected_bind = false;
+        let mut reject_first =
+            matches!(case, SelectProtocolCase::MissingStatement | SelectProtocolCase::StaleStatement);
+        let mut record_type = matches!(case, SelectProtocolCase::KnownTextType);
+        while let Ok(tag) = socket.read_u8().await {
+            let len = socket.read_u32().await.unwrap() as usize;
+            let mut payload = vec![0; len - 4];
+            socket.read_exact(&mut payload).await.unwrap();
+            let mut row_description = b"\0\x01value\0\0\0\0\0\0\0".to_vec();
+            let oid = if record_type { Type::RECORD.oid() } else { Type::INT4.oid() };
+            row_description.extend_from_slice(&oid.to_be_bytes());
+            row_description.extend_from_slice(b"\0\x04\xff\xff\xff\xff\0\0");
+            match tag {
+                b'P' => response.extend(postgres_select_test_message(b'1', &[])),
+                b'D' if !rejected_bind => {
+                    response.extend(postgres_select_test_message(b't', b"\0\0"));
+                    response.extend(postgres_select_test_message(b'T', &row_description));
+                    if matches!(case, SelectProtocolCase::LateTextType) {
+                        record_type = true;
+                    }
+                }
+                b'B' if reject_first => {
+                    match case {
+                        SelectProtocolCase::MissingStatement => {
+                            response.extend(postgres_select_test_error(
+                                "26000",
+                                "fixture named statement missing",
+                                None,
+                            ));
+                        }
+                        SelectProtocolCase::StaleStatement => {
+                            response.extend(postgres_select_test_error(
+                                "0A000",
+                                "fixture stale result type",
+                                Some("RevalidateCachedQuery"),
+                            ));
+                            record_type = true;
+                        }
+                        _ => unreachable!(),
+                    }
+                    reject_first = false;
+                    rejected_bind = true;
+                }
+                b'B' => response.extend(postgres_select_test_message(b'2', &[])),
+                b'E' if !rejected_bind => {
+                    binary_queries += 1;
+                    if matches!(case, SelectProtocolCase::RowError) {
+                        response.extend(postgres_select_test_error(
+                            "0A000",
+                            "no binary send function in fixture row",
+                            None,
+                        ));
+                    } else {
+                        response.extend(postgres_select_test_message(b'D', b"\0\x01\0\0\0\x04\0\0\0\x07"));
+                        response.extend(postgres_select_test_message(b'C', b"SELECT 1\0"));
+                    }
+                }
+                b'Q' => {
+                    simple_queries += 1;
+                    response.extend(postgres_select_test_message(b'T', &row_description));
+                    response.extend(postgres_select_test_message(b'D', b"\0\x01\0\0\0\x03(7)"));
+                    response.extend(postgres_select_test_message(b'C', b"SELECT 1\0"));
+                    response.extend(postgres_select_test_message(b'Z', b"I"));
+                    socket.write_all(&std::mem::take(&mut response)).await.unwrap();
+                }
+                b'C' => response.extend(postgres_select_test_message(b'3', &[])),
+                b'S' => {
+                    response.extend(postgres_select_test_message(b'Z', b"I"));
+                    socket.write_all(&std::mem::take(&mut response)).await.unwrap();
+                    rejected_bind = false;
+                }
+                b'T' => break,
+                b'E' | b'D' => (), // PostgreSQL ignores frontend messages after a rejected Bind until Sync.
+                _ => panic!("unexpected PostgreSQL frontend tag {tag}"),
+            }
+        }
+        (binary_queries, simple_queries)
+    }
+
+    async fn postgres_select_protocol_fixture(
+        case: SelectProtocolCase,
+    ) -> (Pool, tokio::task::JoinHandle<(usize, usize)>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut config = tokio_postgres::Config::new();
+        config
+            .host("127.0.0.1")
+            .port(listener.local_addr().unwrap().port())
+            .user("test")
+            .dbname("test")
+            .ssl_mode(tokio_postgres::config::SslMode::Disable);
+        let pool = Pool::builder(deadpool_postgres::Manager::new(config, NoTls)).max_size(1).build().unwrap();
+        let server = tokio::spawn(serve_select_protocol_fixture(listener, case));
+        let client = pool.get().await.unwrap();
+        // The SELECT tests exercise wire dispatch, not the notice attribution probe.
+        postgres_client_keys()
+            .lock()
+            .unwrap()
+            .insert(Arc::as_ptr(&client.statement_cache) as usize, (Arc::downgrade(&client.statement_cache), None));
+        (pool, server)
+    }
+
+    #[tokio::test]
+    async fn postgres_dispatched_select_and_export_errors_do_not_replay_sql() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for streamed in [false, true] {
+                let (pool, server) = postgres_select_protocol_fixture(SelectProtocolCase::RowError).await;
+                let client = pool.get().await.unwrap();
+                let error = if streamed {
+                    stream_select_query_inner_with_mode(&client, "SELECT 7", None, &mut |_| Ok(()), false)
+                        .await
+                        .unwrap_err()
+                } else {
+                    execute_select_query(&client, "SELECT 7", Instant::now(), 10).await.unwrap_err()
+                };
+                assert!(error.contains("no binary send function in fixture row"), "{error}");
+                drop(client);
+                drop(pool);
+                assert_eq!(server.await.unwrap(), (1, 0));
+            }
+
+            let (pool, server) = postgres_select_protocol_fixture(SelectProtocolCase::CallbackError).await;
+            let mut callback_calls = 0;
+            let error = stream_query_rows(&pool, "SELECT 7", None, &AtomicBool::new(false), |_| {
+                callback_calls += 1;
+                Err("no binary send function in export callback".to_string())
+            })
+            .await
+            .unwrap_err();
+            assert_eq!(error, "no binary send function in export callback");
+            assert_eq!(callback_calls, 1);
+            drop(pool);
+            assert_eq!(server.await.unwrap(), (1, 0));
+
+            let (pool, server) = postgres_select_protocol_fixture(SelectProtocolCase::LateTextType).await;
+            let client = pool.get().await.unwrap();
+            let error = execute_select_query_unnamed(&client, "SELECT 7", Instant::now(), 10).await.unwrap_err();
+            assert!(error.contains("record cannot be decoded from the dispatched binary result"), "{error}");
+            drop(client);
+            drop(pool);
+            assert_eq!(server.await.unwrap(), (1, 0));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn postgres_select_preserves_confirmed_pre_execution_fallbacks() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for (case, expected_value, expected_dispatches) in [
+                (SelectProtocolCase::KnownTextType, serde_json::json!("(7)"), (0, 1)),
+                (SelectProtocolCase::MissingStatement, serde_json::json!(7), (1, 0)),
+                (SelectProtocolCase::StaleStatement, serde_json::json!("(7)"), (0, 1)),
+            ] {
+                let (pool, server) = postgres_select_protocol_fixture(case).await;
+                let client = pool.get().await.unwrap();
+                let result = execute_select_query(&client, "SELECT 7", Instant::now(), 10).await.unwrap();
+                assert_eq!(result.rows, vec![vec![expected_value]]);
+                drop(client);
+                drop(pool);
+                assert_eq!(server.await.unwrap(), expected_dispatches);
+            }
+        })
+        .await
+        .unwrap();
     }
 
     async fn serve_tls_handshake_failure_then_plaintext(listener: TcpListener) {

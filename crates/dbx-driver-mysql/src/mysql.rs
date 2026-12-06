@@ -8155,11 +8155,7 @@ pub async fn execute_non_result_batch_on_conn(
     on_result: &mut (dyn FnMut(usize, &QueryResult) + Send),
 ) -> Result<MySqlNonResultBatchOutcome, String> {
     if expected_results == 0 {
-        return Ok(MySqlNonResultBatchOutcome {
-            results: Vec::new(),
-            error: None,
-            fewer_results_than_expected: false,
-        });
+        return Ok(MySqlNonResultBatchOutcome { results: Vec::new(), error: None, fewer_results_than_expected: false });
     }
 
     let start = Instant::now();
@@ -14239,10 +14235,8 @@ mod tests {
     async fn probe_non_result_batch_support_returns_supported_when_server_sets_more_results_flag() {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(mysql_multi_statement_test_server(
-            listener,
-            MockMultiStatementBehavior::TwoOkPackets,
-        ));
+        let server =
+            tokio::spawn(mysql_multi_statement_test_server(listener, MockMultiStatementBehavior::TwoOkPackets));
         let url = format!("mysql://test:secret@127.0.0.1:{port}/?ssl-mode=disabled");
         let pool = connect_bare_with_pool_limit_and_setup(&url, Duration::from_secs(2), 1, &[]).await.unwrap();
         let mut conn = pool.get_conn().await.unwrap();
@@ -14336,9 +14330,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n;\n");
         let mut reported = Vec::new();
-        let outcome = execute_non_result_batch_on_conn(&mut conn, &sql, 5, &mut |idx, _| reported.push(idx))
-            .await
-            .unwrap();
+        let outcome =
+            execute_non_result_batch_on_conn(&mut conn, &sql, 5, &mut |idx, _| reported.push(idx)).await.unwrap();
 
         assert_eq!(reported, vec![0]);
         assert_eq!(outcome.results.len(), 1);

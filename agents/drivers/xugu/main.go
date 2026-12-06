@@ -3965,8 +3965,11 @@ func xuguCatalogTableNameQuery(schema, table string, caseInsensitive bool) strin
 // mixed-case catalog identifiers, so values are escaped as SQL literals only
 // after resolveCatalogTableName has located the intended catalog object.
 func xuguTableCatalogQuery(query, schema, table string) string {
-	query = strings.Replace(query, "?", quoteStringLiteral(schema), 1)
-	return strings.Replace(query, "?", quoteStringLiteral(table), 1)
+	parts := strings.SplitN(query, "?", 3)
+	if len(parts) != 3 {
+		return query
+	}
+	return parts[0] + quoteStringLiteral(schema) + parts[1] + quoteStringLiteral(table) + parts[2]
 }
 
 func (s *server) catalogTableNameCandidates(query string) ([]xuguCatalogTableName, error) {

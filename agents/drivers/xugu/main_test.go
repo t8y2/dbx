@@ -2550,11 +2550,11 @@ func TestTableDDLCatalogQueriesUseExactIdentifiers(t *testing.T) {
 }
 
 func TestTableCatalogQueryEscapesAndPreservesMixedCaseIdentifiers(t *testing.T) {
-	query := xuguTableCatalogQuery(xuguListColumnsSQL, "MiX'Schema", "TaB'le")
-	if strings.Contains(query, "?") {
+	query := xuguTableCatalogQuery(xuguListColumnsSQL, "MiX?'Schema", "TaB?'le")
+	if strings.Count(query, "?") != 2 {
 		t.Fatalf("resolved table metadata query must not retain bound identifier placeholders:\n%s", query)
 	}
-	for _, want := range []string{"s.SCHEMA_NAME = 'MiX''Schema'", "t.TABLE_NAME = 'TaB''le'"} {
+	for _, want := range []string{"s.SCHEMA_NAME = 'MiX?''Schema'", "t.TABLE_NAME = 'TaB?''le'"} {
 		if !strings.Contains(query, want) {
 			t.Fatalf("resolved table metadata query missing %q:\n%s", want, query)
 		}
@@ -3489,6 +3489,10 @@ func (c *xuguTableDDLConn) Close() error              { return nil }
 func (c *xuguTableDDLConn) Begin() (driver.Tx, error) { return nil, errors.New("not supported") }
 func (c *xuguTableDDLConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	upper := strings.ToUpper(query)
+	if c.scenario == "quoted composite foreign key" &&
+		(!strings.Contains(query, "s.SCHEMA_NAME = 'Ap?p'") || !strings.Contains(query, "t.TABLE_NAME = 'Chi?ld'")) {
+		return nil, fmt.Errorf("catalog query must preserve both quoted identifiers: %s", query)
+	}
 	if fragment, denied := strings.CutPrefix(c.scenario, "deny "); denied && strings.Contains(upper, fragment) {
 		return nil, errors.New("permission denied")
 	}
@@ -3518,6 +3522,8 @@ func (c *xuguTableDDLConn) QueryContext(_ context.Context, query string, _ []dri
 			row[1] = "Child"
 		case "unknown encryption changed table flag":
 			row[2] = true
+		case "quoted composite foreign key":
+			row[0], row[1] = "Ap?p", "Chi?ld"
 		}
 		rows.values = [][]driver.Value{row}
 		if c.scenario == "unknown encryption ambiguous catalog" {
@@ -3525,6 +3531,9 @@ func (c *xuguTableDDLConn) QueryContext(_ context.Context, query string, _ []dri
 		}
 		return rows, nil
 	case strings.Contains(upper, "SELECT S.SCHEMA_NAME, T.TABLE_NAME") && strings.Contains(upper, "FROM ALL_TABLES"):
+		if c.scenario == "quoted composite foreign key" {
+			return &xuguStaticRows{columns: []string{"SCHEMA_NAME", "TABLE_NAME"}, values: [][]driver.Value{{"Ap?p", "Chi?ld"}}}, nil
+		}
 		if c.scenario == "mixed case foreign key listing" {
 			rows := &xuguStaticRows{columns: []string{"SCHEMA_NAME", "TABLE_NAME"}}
 			if strings.Contains(query, "s.SCHEMA_NAME = 'App'") && strings.Contains(query, "t.TABLE_NAME = 'Child'") {
@@ -3585,7 +3594,7 @@ func (c *xuguTableDDLConn) QueryContext(_ context.Context, query string, _ []dri
 			key[2] = `("")("ID")`
 		case "quoted composite foreign key":
 			key[2] = `("列""值","a'b--")(ID,"ref,name")`
-			key[3] = `pre"APP`
+			key[3], key[4] = `pre?"APP`, `PA?RENT`
 		}
 		if strings.Contains(upper, "C.CONS_TYPE = 'F'") {
 			return &xuguStaticRows{columns: constraintColumns, values: [][]driver.Value{key}}, nil
@@ -3640,6 +3649,7 @@ func (c *xuguTableDDLConn) QueryContext(_ context.Context, query string, _ []dri
 				fields = 3
 			case "quoted composite foreign key":
 				fields = 4
+				encrypted = nil
 			case "faithful catalog ddl":
 				fields = 7
 			case "encrypted table":
@@ -4041,17 +4051,17 @@ func TestTableObjectSourcePreservesQuotedCompositeForeignKey(t *testing.T) {
 	defer db.Close()
 	s := newServer()
 	s.db = db
-	result, err := s.getObjectSource("APP", "CHILD", "TABLE")
+	result, err := s.getObjectSource("Ap?p", "Chi?ld", "TABLE")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ddl := result["source"].(string)
-	want := `FOREIGN KEY ("列""值", "a'b--") REFERENCES "pre""APP"."PARENT" ("ID", "ref,name")`
+	want := `FOREIGN KEY ("列""值", "a'b--") REFERENCES "pre?""APP"."PA?RENT" ("ID", "ref,name")`
 	if !strings.Contains(ddl, want) {
 		t.Fatalf("missing %q from table DDL: %s", want, ddl)
 	}
 	targets := result["foreign_key_targets"].([]xuguForeignKeyTarget)
-	wantTargets := []xuguForeignKeyTarget{{Schema: `pre"APP`, Table: "PARENT", Columns: []string{"ID", "ref,name"}}}
+	wantTargets := []xuguForeignKeyTarget{{Schema: `pre?"APP`, Table: "PA?RENT", Columns: []string{"ID", "ref,name"}}}
 	if !reflect.DeepEqual(targets, wantTargets) {
 		t.Fatalf("unexpected dependency targets: %+v", targets)
 	}

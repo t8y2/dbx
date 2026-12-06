@@ -4,6 +4,7 @@ import { Upload, Download, RotateCcw, WandSparkles, Save, Copy } from "@lucide/v
 import { useI18n } from "vue-i18n";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -11,6 +12,7 @@ import { useToast } from "@/composables/useToast";
 import { copyToClipboard } from "@/lib/common/clipboard";
 import { saveTextFile } from "@/lib/export/saveTextFile";
 import { searchKeymapWithoutModD } from "@/lib/editor/codemirrorSearchKeymap";
+import { SETTINGS_FORMATTER_THEMES, type SettingsFormatterTheme } from "@/lib/settings/settingsSearch";
 import { formatSqlText, type SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import { formatSqlFormatErrorReason, parseSqlFormatError } from "@/lib/sql/sqlFormatError";
 import {
@@ -57,6 +59,7 @@ const { t } = useI18n();
 const { toast } = useToast();
 
 const activeMode = defineModel<"form" | "json">("mode", { default: "form" });
+const activeTheme = defineModel<SettingsFormatterTheme>("theme", { default: "casing" });
 const fileInputRef = ref<HTMLInputElement>();
 const jsonEditorRef = ref<HTMLDivElement>();
 const jsonDraft = ref(serializeSqlFormatterConfig(props.modelValue));
@@ -285,6 +288,17 @@ const conditionRules: { key: "whereLogicalOperatorNewline" | "onLogicalOperatorN
   { key: "onLogicalOperatorNewline", titleKey: "sqlFormatterOnLogicalOperatorNewline" },
   { key: "expressionLogicalOperatorNewline", titleKey: "sqlFormatterExpressionLogicalOperatorNewline" },
 ];
+const formatterRuleSearchIds: Readonly<Record<string, string>> = {
+  selectCommaPosition: "formatter-select-comma-position",
+  insertCommaPosition: "formatter-insert-comma-position",
+  updateCommaPosition: "formatter-update-comma-position",
+  alignSelectAliases: "formatter-align-select-aliases",
+  alignUpdateAssignments: "formatter-align-update-assignments",
+  collapseShortStatements: "formatter-collapse-short-statements",
+  whereLogicalOperatorNewline: "formatter-where-logical-newline",
+  onLogicalOperatorNewline: "formatter-on-logical-newline",
+  expressionLogicalOperatorNewline: "formatter-expression-logical-newline",
+};
 function schedulePreview() {
   previewStale.value = !!previewResult.value;
   if (previewTimer) clearTimeout(previewTimer);
@@ -498,7 +512,7 @@ async function initJsonEditor() {
           "&": {
             minHeight: "260px",
             maxHeight: "360px",
-            fontSize: "12px",
+            fontSize: "var(--dbx-code-font-size, 13px)",
             border: "1px solid var(--border)",
             borderRadius: "var(--radius-md)",
             backgroundColor: "var(--background)",
@@ -609,348 +623,357 @@ onBeforeUnmount(() => {
       </TabsList>
 
       <TabsContent value="form" class="m-0 flex flex-col gap-4 pt-2">
-        <div class="grid gap-4 md:grid-cols-4">
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterKeywordCase") }}</Label>
-            <Select :model-value="settings.keywordCase" @update:model-value="(value: any) => onCaseOption('keywordCase', value)">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="option in caseOptions" :key="option.value" :value="option.value">
-                  {{ t(option.labelKey) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
+        <Tabs v-model="activeTheme" class="min-w-0 gap-3"
+          ><div class="max-w-full overflow-x-auto">
+            <TabsList class="w-max" :aria-label="t('settings.sqlFormatterTab')"
+              ><TabsTrigger v-for="(label, theme) in SETTINGS_FORMATTER_THEMES" :key="theme" :value="theme">{{ t(label) }}</TabsTrigger></TabsList
+            >
           </div>
-
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterFunctionCase") }}</Label>
-            <Select :model-value="settings.functionCase" @update:model-value="(value: any) => onCaseOption('functionCase', value)">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="option in caseOptions" :key="option.value" :value="option.value">
-                  {{ t(option.labelKey) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterDataTypeCase") }}</Label>
-            <Select :model-value="settings.dataTypeCase" @update:model-value="(value: any) => onCaseOption('dataTypeCase', value)">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="option in caseOptions" :key="option.value" :value="option.value">
-                  {{ t(option.labelKey) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterIdentifierCase") }}</Label>
-            <Select :model-value="settings.identifierCase" @update:model-value="onIdentifierCase">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="option in caseOptions" :key="option.value" :value="option.value">
-                  {{ t(option.labelKey) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <div class="grid gap-4 md:grid-cols-4">
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterIndent") }}</Label>
-            <div class="grid grid-cols-2 gap-2">
-              <Button type="button" variant="outline" class="justify-center" :class="!settings.useTabs ? 'dbx-choice-selected' : ''" @click="updateOption('useTabs', false)">
-                {{ t("settings.sqlFormatterIndentSpaces") }}
-              </Button>
-              <Button type="button" variant="outline" class="justify-center" :class="settings.useTabs ? 'dbx-choice-selected' : ''" @click="updateOption('useTabs', true)">
-                {{ t("settings.sqlFormatterIndentTabs") }}
-              </Button>
-            </div>
-          </div>
-
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterTabWidth") }}</Label>
-            <Select :model-value="String(settings.tabWidth)" @update:model-value="onTabWidth">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="width in tabWidthOptions" :key="width" :value="String(width)">
-                  {{ width }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterIndentStyle") }}</Label>
-            <Select :model-value="settings.indentStyle" @update:model-value="onIndentStyle">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="option in indentStyleOptions" :key="option.value" :value="option.value">
-                  {{ t(option.labelKey) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterLayoutStyle") }}</Label>
-            <Select :model-value="settings.layoutStyle" @update:model-value="onLayoutStyle">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="option in layoutStyleOptions" :key="option.value" :value="option.value">
-                  {{ t(option.labelKey) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <div class="grid gap-4 md:grid-cols-3">
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterLogicalOperatorNewline") }}</Label>
-            <Select :model-value="settings.logicalOperatorNewline" @update:model-value="onLogicalOperatorNewline">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="option in logicalOperatorOptions" :key="option.value" :value="option.value">
-                  {{ t(option.labelKey) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterFromClauseLayout") }}</Label>
-            <Select :model-value="settings.fromClauseLayout" @update:model-value="onFromClauseLayout">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="option in fromClauseLayoutOptions" :key="option.value" :value="option.value">
-                  {{ t(option.labelKey) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterCommaPosition") }}</Label>
-            <Select :model-value="settings.commaPosition" @update:model-value="onCommaPosition">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="option in commaPositionOptions" :key="option.value" :value="option.value">
-                  {{ t(option.labelKey) }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <div class="grid gap-4 md:grid-cols-2">
-          <div class="space-y-2">
-            <Label for="sql-formatter-expression-width">{{ t("settings.sqlFormatterExpressionWidth") }}</Label>
-            <input id="sql-formatter-expression-width" type="number" min="20" max="500" step="1" :value="settings.expressionWidth" class="h-9 w-full rounded-md border border-input bg-background px-3" @change="onExpressionWidth(($event.target as HTMLInputElement).value)" />
-          </div>
-
-          <div class="space-y-2">
-            <Label>{{ t("settings.sqlFormatterLinesBetweenQueries") }}</Label>
-            <Select :model-value="String(settings.linesBetweenQueries)" @update:model-value="onLinesBetweenQueries">
-              <SelectTrigger class="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem v-for="count in linesBetweenQueriesOptions" :key="count" :value="String(count)">
-                  {{ count }}
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
-
-        <div class="grid gap-3 md:grid-cols-2">
-          <div class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-            <Label for="sql-formatter-preserve-empty-lines">{{ t("settings.sqlFormatterPreserveEmptyLines") }}</Label>
-            <Switch id="sql-formatter-preserve-empty-lines" :model-value="settings.preserveEmptyLines" @update:model-value="(value: boolean) => updateOption('preserveEmptyLines', value)" />
-          </div>
-
-          <div class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-            <Label for="sql-formatter-dense-operators">{{ t("settings.sqlFormatterDenseOperators") }}</Label>
-            <Switch id="sql-formatter-dense-operators" :model-value="settings.denseOperators" @update:model-value="(value: boolean) => updateOption('denseOperators', value)" />
-          </div>
-
-          <div class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-            <Label for="sql-formatter-newline-before-semicolon">
-              {{ t("settings.sqlFormatterNewlineBeforeSemicolon") }}
-            </Label>
-            <Switch id="sql-formatter-newline-before-semicolon" :model-value="settings.newlineBeforeSemicolon" @update:model-value="(value: boolean) => updateOption('newlineBeforeSemicolon', value)" />
-          </div>
-
-          <div class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
-            <Label for="sql-formatter-auto-case-keywords">{{ t("settings.sqlFormatterAutoCaseKeywordsOnSpace") }}</Label>
-            <Switch id="sql-formatter-auto-case-keywords" :model-value="settings.autoCaseKeywordsOnSpace" @update:model-value="(value: boolean) => updateOption('autoCaseKeywordsOnSpace', value)" />
-          </div>
-        </div>
-
-        <div class="space-y-3 rounded-md border border-border/70 bg-muted/10 p-3">
-          <div class="flex items-center justify-between gap-3">
-            <Label for="sql-formatter-custom-rules">{{ t("settings.sqlFormatterCustomRules") }}</Label>
-            <Switch id="sql-formatter-custom-rules" :model-value="settings.customRulesEnabled" @update:model-value="(value: boolean) => updateOption('customRulesEnabled', value)" />
-          </div>
-          <p class="text-sm text-muted-foreground">{{ t("settings.sqlFormatterCustomRulesHint") }}</p>
-          <div v-if="settings.customRulesEnabled" class="grid gap-4">
-            <div class="grid gap-3 md:grid-cols-3">
-              <div class="space-y-1">
-                <Label for="sql-formatter-list-layout">{{ t("settings.sqlFormatterListLayout") }}</Label>
-                <Select :model-value="settings.listLayout" @update:model-value="(value) => updateOption('listLayout', value as SqlFormatterSettings['listLayout'])">
-                  <SelectTrigger id="sql-formatter-list-layout" class="w-full"><SelectValue /></SelectTrigger>
+          <TabsContent value="casing" class="space-y-3"
+            ><div class="settings-row-group grid gap-4 md:grid-cols-4">
+              <div class="flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <Label for="sql-formatter-auto-case-keywords">{{ t("settings.sqlFormatterAutoCaseKeywordsOnSpace") }}</Label>
+                <Switch id="sql-formatter-auto-case-keywords" :model-value="settings.autoCaseKeywordsOnSpace" @update:model-value="(value: boolean) => updateOption('autoCaseKeywordsOnSpace', value)" />
+              </div>
+              <div data-settings-search-id="formatter-keyword-case" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterKeywordCase") }}</Label>
+                <Select :model-value="settings.keywordCase" @update:model-value="(value: any) => onCaseOption('keywordCase', value)">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
-                    <SelectItem v-for="value in ruleEnums.layout" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                    <SelectItem v-for="option in caseOptions" :key="option.value" :value="option.value">
+                      {{ t(option.labelKey) }}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <div class="space-y-1">
-                <Label for="sql-formatter-select-list-layout">{{ t("settings.sqlFormatterSelectListLayout") }}</Label>
-                <Select :model-value="settings.selectListLayout" @update:model-value="(value) => updateOption('selectListLayout', value as SqlFormatterSettings['selectListLayout'])">
-                  <SelectTrigger id="sql-formatter-select-list-layout" class="w-full"><SelectValue /></SelectTrigger>
+
+              <div data-settings-search-id="formatter-function-case" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterFunctionCase") }}</Label>
+                <Select :model-value="settings.functionCase" @update:model-value="(value: any) => onCaseOption('functionCase', value)">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
-                    <SelectItem v-for="value in ruleEnums.layoutOverride" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                    <SelectItem v-for="option in caseOptions" :key="option.value" :value="option.value">
+                      {{ t(option.labelKey) }}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <div class="space-y-1">
-                <Label for="sql-formatter-insert-list-layout">{{ t("settings.sqlFormatterInsertListLayout") }}</Label>
-                <Select :model-value="settings.insertListLayout" @update:model-value="(value) => updateOption('insertListLayout', value as SqlFormatterSettings['insertListLayout'])">
-                  <SelectTrigger id="sql-formatter-insert-list-layout" class="w-full"><SelectValue /></SelectTrigger>
+
+              <div data-settings-search-id="formatter-data-type-case" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterDataTypeCase") }}</Label>
+                <Select :model-value="settings.dataTypeCase" @update:model-value="(value: any) => onCaseOption('dataTypeCase', value)">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
-                    <SelectItem v-for="value in ruleEnums.layoutOverride" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                    <SelectItem v-for="option in caseOptions" :key="option.value" :value="option.value">
+                      {{ t(option.labelKey) }}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <div class="space-y-1">
-                <Label for="sql-formatter-update-list-layout">{{ t("settings.sqlFormatterUpdateListLayout") }}</Label>
-                <Select :model-value="settings.updateListLayout" @update:model-value="(value) => updateOption('updateListLayout', value as SqlFormatterSettings['updateListLayout'])">
-                  <SelectTrigger id="sql-formatter-update-list-layout" class="w-full"><SelectValue /></SelectTrigger>
+
+              <div data-settings-search-id="formatter-identifier-case" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterIdentifierCase") }}</Label>
+                <Select :model-value="settings.identifierCase" @update:model-value="onIdentifierCase">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
-                    <SelectItem v-for="value in ruleEnums.layoutOverride" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                    <SelectItem v-for="option in caseOptions" :key="option.value" :value="option.value">
+                      {{ t(option.labelKey) }}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <div class="space-y-1">
-                <Label for="sql-formatter-list-item-alignment">{{ t("settings.sqlFormatterListItemAlignment") }}</Label>
-                <Select :model-value="settings.listItemAlignment" @update:model-value="(value) => updateOption('listItemAlignment', value as SqlFormatterSettings['listItemAlignment'])">
-                  <SelectTrigger id="sql-formatter-list-item-alignment" class="w-full"><SelectValue /></SelectTrigger>
+            </div></TabsContent
+          >
+          <TabsContent value="layout" class="space-y-3"
+            ><div class="settings-row-group grid gap-4 md:grid-cols-4">
+              <div data-settings-search-id="formatter-indent" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterIndent") }}</Label>
+                <div class="grid grid-cols-2 gap-2">
+                  <Button type="button" variant="outline" class="justify-center" :class="!settings.useTabs ? 'dbx-choice-selected' : ''" @click="updateOption('useTabs', false)">
+                    {{ t("settings.sqlFormatterIndentSpaces") }}
+                  </Button>
+                  <Button type="button" variant="outline" class="justify-center" :class="settings.useTabs ? 'dbx-choice-selected' : ''" @click="updateOption('useTabs', true)">
+                    {{ t("settings.sqlFormatterIndentTabs") }}
+                  </Button>
+                </div>
+              </div>
+
+              <div data-settings-search-id="formatter-tab-width" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterTabWidth") }}</Label>
+                <Select :model-value="String(settings.tabWidth)" @update:model-value="onTabWidth">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
-                    <SelectItem v-for="value in ruleEnums.alignment" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                    <SelectItem v-for="width in tabWidthOptions" :key="width" :value="String(width)">
+                      {{ width }}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <div class="space-y-1">
-                <Label for="sql-formatter-empty-line-mode">{{ t("settings.sqlFormatterEmptyLineMode") }}</Label>
-                <Select :model-value="settings.emptyLineMode" @update:model-value="(value) => updateOption('emptyLineMode', value as SqlFormatterSettings['emptyLineMode'])">
-                  <SelectTrigger id="sql-formatter-empty-line-mode" class="w-full"><SelectValue /></SelectTrigger>
+
+              <div data-settings-search-id="formatter-indent-style" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterIndentStyle") }}</Label>
+                <Select :model-value="settings.indentStyle" @update:model-value="onIndentStyle">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
-                    <SelectItem v-for="value in ruleEnums.empty" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                    <SelectItem v-for="option in indentStyleOptions" :key="option.value" :value="option.value">
+                      {{ t(option.labelKey) }}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div data-settings-search-id="formatter-layout-style" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterLayoutStyle") }}</Label>
+                <Select :model-value="settings.layoutStyle" @update:model-value="onLayoutStyle">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="option in layoutStyleOptions" :key="option.value" :value="option.value">
+                      {{ t(option.labelKey) }}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
             </div>
-            <details class="space-y-3">
-              <summary class="cursor-pointer text-sm font-medium">{{ t("settings.sqlFormatterDmlRules") }}</summary>
-              <div class="grid gap-3 pt-2 md:grid-cols-3">
-                <div v-for="{ key, titleKey } in dmlCommaRules" :key="key" class="space-y-1">
-                  <Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label>
-                  <Select :model-value="settings[key]" @update:model-value="(value) => updateOption(key, value as SqlFormatterSettings['selectCommaPosition'])">
-                    <SelectTrigger :id="`sql-formatter-${key}`" class="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="option in dmlCommaPositionOptions" :key="option.value" :value="option.value">{{ t(option.labelKey) }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div v-for="{ key, titleKey } in dmlToggleRules" :key="key" class="flex items-center justify-between gap-3 rounded border px-3 py-2">
-                  <Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label
-                  ><Switch :id="`sql-formatter-${key}`" :model-value="settings[key]" @update:model-value="(value: boolean) => updateOption(key, value as any)" />
-                </div>
-              </div>
-            </details>
-            <details class="space-y-3">
-              <summary class="cursor-pointer text-sm font-medium">{{ t("settings.sqlFormatterConditionRules") }}</summary>
-              <div class="grid gap-3 pt-2 md:grid-cols-2">
-                <div v-for="{ key, titleKey } in conditionRules" :key="key" class="space-y-1">
-                  <Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label>
-                  <Select :model-value="settings[key]" @update:model-value="(value) => updateOption(key, value as SqlFormatterSettings['whereLogicalOperatorNewline'])">
-                    <SelectTrigger :id="`sql-formatter-${key}`" class="w-full"><SelectValue /></SelectTrigger>
-                    <SelectContent>
-                      <SelectItem v-for="value in ruleEnums.logical" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div class="flex items-center justify-between gap-3 rounded border px-3 py-2">
-                  <Label for="sql-formatter-newline-before-join-on">{{ t("settings.sqlFormatterNewlineBeforeJoinOn") }}</Label
-                  ><Switch id="sql-formatter-newline-before-join-on" :model-value="settings.newlineBeforeJoinOn" @update:model-value="(value: boolean) => updateOption('newlineBeforeJoinOn', value)" />
-                </div>
-              </div>
-            </details>
-          </div>
-          <div class="space-y-3 border-t pt-3">
-            <div class="flex flex-wrap items-center justify-between gap-3">
-              <h3 class="text-sm font-medium">{{ t("settings.sqlFormatterPreview") }}</h3>
-              <div class="flex items-center gap-2">
-                <Label for="sql-formatter-preview-dialect" class="whitespace-nowrap">{{ t("settings.sqlFormatterPreviewDialect") }}</Label>
-                <Select v-model="previewDialect">
-                  <SelectTrigger id="sql-formatter-preview-dialect" class="w-36"><SelectValue /></SelectTrigger>
+            <div class="settings-row-group grid gap-4 md:grid-cols-3">
+              <div data-settings-search-id="formatter-logical-operator-newline" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterLogicalOperatorNewline") }}</Label>
+                <Select :model-value="settings.logicalOperatorNewline" @update:model-value="onLogicalOperatorNewline">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="oracle">Oracle</SelectItem>
-                    <SelectItem value="postgres">PostgreSQL</SelectItem>
-                    <SelectItem value="mysql">MySQL</SelectItem>
-                    <SelectItem value="sqlserver">SQL Server</SelectItem>
+                    <SelectItem v-for="option in logicalOperatorOptions" :key="option.value" :value="option.value">
+                      {{ t(option.labelKey) }}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div data-settings-search-id="formatter-from-clause-layout" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterFromClauseLayout") }}</Label>
+                <Select :model-value="settings.fromClauseLayout" @update:model-value="onFromClauseLayout">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="option in fromClauseLayoutOptions" :key="option.value" :value="option.value">
+                      {{ t(option.labelKey) }}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div data-settings-search-id="formatter-comma-position" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterCommaPosition") }}</Label>
+                <Select :model-value="settings.commaPosition" @update:model-value="onCommaPosition">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="option in commaPositionOptions" :key="option.value" :value="option.value">
+                      {{ t(option.labelKey) }}
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </div>
             </div>
-            <textarea v-model="previewSql" :aria-label="t('settings.sqlFormatterPreviewSource')" class="min-h-28 w-full resize-y rounded-md border bg-background p-3 font-mono text-sm" spellcheck="false" />
-            <p v-if="previewError" role="alert" class="text-sm text-destructive">{{ t("settings.sqlFormatterPreviewFailed", { message: previewError }) }}</p>
-            <p v-if="previewDiagnostic" role="status" class="text-sm text-amber-700">{{ t("settings.sqlFormatterFallbackNotice") }}</p>
-            <p v-if="previewStale" class="text-sm text-amber-700">{{ t("settings.sqlFormatterPreviewStale") }}</p>
-            <p v-if="previewLoading" role="status" class="text-sm text-muted-foreground">{{ t("settings.sqlFormatterPreviewUpdating") }}</p>
-            <pre class="max-h-64 overflow-auto rounded-md border bg-background p-3 font-mono text-sm whitespace-pre-wrap">{{ previewResult }}</pre>
+            <div class="settings-row-group grid gap-4 md:grid-cols-2">
+              <div data-settings-search-id="formatter-expression-width" class="settings-field-row space-y-2">
+                <Label for="sql-formatter-expression-width">{{ t("settings.sqlFormatterExpressionWidth") }}</Label>
+                <input id="sql-formatter-expression-width" type="number" min="20" max="500" step="1" :value="settings.expressionWidth" class="h-9 w-full rounded-md border border-input bg-background px-3" @change="onExpressionWidth(($event.target as HTMLInputElement).value)" />
+              </div>
+
+              <div data-settings-search-id="formatter-lines-between-queries" class="settings-field-row space-y-2">
+                <Label>{{ t("settings.sqlFormatterLinesBetweenQueries") }}</Label>
+                <Select :model-value="String(settings.linesBetweenQueries)" @update:model-value="onLinesBetweenQueries">
+                  <SelectTrigger class="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem v-for="count in linesBetweenQueriesOptions" :key="count" :value="String(count)">
+                      {{ count }}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div class="settings-row-group grid gap-3 md:grid-cols-2">
+              <div data-settings-search-id="formatter-preserve-empty-lines" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <Label for="sql-formatter-preserve-empty-lines">{{ t("settings.sqlFormatterPreserveEmptyLines") }}</Label>
+                <Switch id="sql-formatter-preserve-empty-lines" :model-value="settings.preserveEmptyLines" @update:model-value="(value: boolean) => updateOption('preserveEmptyLines', value)" />
+              </div>
+
+              <div data-settings-search-id="formatter-dense-operators" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <Label for="sql-formatter-dense-operators">{{ t("settings.sqlFormatterDenseOperators") }}</Label>
+                <Switch id="sql-formatter-dense-operators" :model-value="settings.denseOperators" @update:model-value="(value: boolean) => updateOption('denseOperators', value)" />
+              </div>
+
+              <div data-settings-search-id="formatter-newline-before-semicolon" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                <Label for="sql-formatter-newline-before-semicolon">
+                  {{ t("settings.sqlFormatterNewlineBeforeSemicolon") }}
+                </Label>
+                <Switch id="sql-formatter-newline-before-semicolon" :model-value="settings.newlineBeforeSemicolon" @update:model-value="(value: boolean) => updateOption('newlineBeforeSemicolon', value)" />
+              </div></div
+          ></TabsContent>
+          <TabsContent value="rules" class="space-y-3"
+            ><div class="space-y-3 rounded-md border border-border/70 bg-muted/10 p-3">
+              <div data-settings-search-id="formatter-custom-rules" class="flex items-center justify-between gap-3">
+                <div class="settings-field-label">
+                  <Label for="sql-formatter-custom-rules">{{ t("settings.sqlFormatterCustomRules") }}</Label>
+                  <HelpTooltip :label="t('settings.sqlFormatterCustomRules')">{{ t("settings.sqlFormatterCustomRulesHint") }}</HelpTooltip>
+                </div>
+                <Switch id="sql-formatter-custom-rules" :model-value="settings.customRulesEnabled" @update:model-value="(value: boolean) => updateOption('customRulesEnabled', value)" />
+              </div>
+              <div v-if="settings.customRulesEnabled" class="grid gap-4">
+                <div class="grid gap-3 md:grid-cols-3">
+                  <div data-settings-search-id="formatter-list-layout" class="space-y-1">
+                    <Label for="sql-formatter-list-layout">{{ t("settings.sqlFormatterListLayout") }}</Label>
+                    <Select :model-value="settings.listLayout" @update:model-value="(value) => updateOption('listLayout', value as SqlFormatterSettings['listLayout'])">
+                      <SelectTrigger id="sql-formatter-list-layout" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="value in ruleEnums.layout" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div data-settings-search-id="formatter-select-layout" class="space-y-1">
+                    <Label for="sql-formatter-select-list-layout">{{ t("settings.sqlFormatterSelectListLayout") }}</Label>
+                    <Select :model-value="settings.selectListLayout" @update:model-value="(value) => updateOption('selectListLayout', value as SqlFormatterSettings['selectListLayout'])">
+                      <SelectTrigger id="sql-formatter-select-list-layout" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="value in ruleEnums.layoutOverride" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div data-settings-search-id="formatter-insert-layout" class="space-y-1">
+                    <Label for="sql-formatter-insert-list-layout">{{ t("settings.sqlFormatterInsertListLayout") }}</Label>
+                    <Select :model-value="settings.insertListLayout" @update:model-value="(value) => updateOption('insertListLayout', value as SqlFormatterSettings['insertListLayout'])">
+                      <SelectTrigger id="sql-formatter-insert-list-layout" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="value in ruleEnums.layoutOverride" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div data-settings-search-id="formatter-update-layout" class="space-y-1">
+                    <Label for="sql-formatter-update-list-layout">{{ t("settings.sqlFormatterUpdateListLayout") }}</Label>
+                    <Select :model-value="settings.updateListLayout" @update:model-value="(value) => updateOption('updateListLayout', value as SqlFormatterSettings['updateListLayout'])">
+                      <SelectTrigger id="sql-formatter-update-list-layout" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="value in ruleEnums.layoutOverride" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div data-settings-search-id="formatter-list-alignment" class="space-y-1">
+                    <Label for="sql-formatter-list-item-alignment">{{ t("settings.sqlFormatterListItemAlignment") }}</Label>
+                    <Select :model-value="settings.listItemAlignment" @update:model-value="(value) => updateOption('listItemAlignment', value as SqlFormatterSettings['listItemAlignment'])">
+                      <SelectTrigger id="sql-formatter-list-item-alignment" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="value in ruleEnums.alignment" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div data-settings-search-id="formatter-empty-line-mode" class="space-y-1">
+                    <Label for="sql-formatter-empty-line-mode">{{ t("settings.sqlFormatterEmptyLineMode") }}</Label>
+                    <Select :model-value="settings.emptyLineMode" @update:model-value="(value) => updateOption('emptyLineMode', value as SqlFormatterSettings['emptyLineMode'])">
+                      <SelectTrigger id="sql-formatter-empty-line-mode" class="w-full"><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem v-for="value in ruleEnums.empty" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <details class="space-y-3">
+                  <summary class="cursor-pointer text-sm font-medium">{{ t("settings.sqlFormatterDmlRules") }}</summary>
+                  <div class="grid gap-3 pt-2 md:grid-cols-3">
+                    <div v-for="{ key, titleKey } in dmlCommaRules" :key="key" :data-settings-search-id="formatterRuleSearchIds[key]" class="space-y-1">
+                      <Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label>
+                      <Select :model-value="settings[key]" @update:model-value="(value) => updateOption(key, value as SqlFormatterSettings['selectCommaPosition'])">
+                        <SelectTrigger :id="`sql-formatter-${key}`" class="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem v-for="option in dmlCommaPositionOptions" :key="option.value" :value="option.value">{{ t(option.labelKey) }}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div v-for="{ key, titleKey } in dmlToggleRules" :key="key" :data-settings-search-id="formatterRuleSearchIds[key]" class="flex items-center justify-between gap-3 rounded border px-3 py-2">
+                      <Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label
+                      ><Switch :id="`sql-formatter-${key}`" :model-value="settings[key]" @update:model-value="(value: boolean) => updateOption(key, value as any)" />
+                    </div>
+                  </div>
+                </details>
+                <details class="space-y-3">
+                  <summary class="cursor-pointer text-sm font-medium">{{ t("settings.sqlFormatterConditionRules") }}</summary>
+                  <div class="grid gap-3 pt-2 md:grid-cols-2">
+                    <div v-for="{ key, titleKey } in conditionRules" :key="key" :data-settings-search-id="formatterRuleSearchIds[key]" class="space-y-1">
+                      <Label :for="`sql-formatter-${key}`">{{ t(`settings.${titleKey}`) }}</Label>
+                      <Select :model-value="settings[key]" @update:model-value="(value) => updateOption(key, value as SqlFormatterSettings['whereLogicalOperatorNewline'])">
+                        <SelectTrigger :id="`sql-formatter-${key}`" class="w-full"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                          <SelectItem v-for="value in ruleEnums.logical" :key="value" :value="value">{{ t(`settings.sqlFormatterRule_${value}`) }}</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div data-settings-search-id="formatter-newline-before-join-on" class="flex items-center justify-between gap-3 rounded border px-3 py-2">
+                      <Label for="sql-formatter-newline-before-join-on">{{ t("settings.sqlFormatterNewlineBeforeJoinOn") }}</Label
+                      ><Switch id="sql-formatter-newline-before-join-on" :model-value="settings.newlineBeforeJoinOn" @update:model-value="(value: boolean) => updateOption('newlineBeforeJoinOn', value)" />
+                    </div>
+                  </div>
+                </details>
+              </div>
+
+              <div data-settings-search-id="formatter-sql-formatter-advanced-options" class="text-sm font-medium">{{ t("settings.sqlFormatterAdvancedOptions") }}</div>
+              <div data-settings-search-id="formatter-param-types" class="space-y-2">
+                <Label for="sql-formatter-param-types">{{ t("settings.sqlFormatterParamTypes") }}</Label>
+                <textarea
+                  id="sql-formatter-param-types"
+                  :value="paramTypesDraft"
+                  spellcheck="false"
+                  class="min-h-28 w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs outline-none transition-colors focus:border-ring focus:ring-1 focus:ring-ring/40"
+                  @input="onAdvancedJsonInput"
+                  @focus="onAdvancedJsonFocus"
+                  @blur="onAdvancedJsonBlur"
+                />
+              </div>
+              <p v-if="advancedConfigError" class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {{ advancedConfigError }}
+              </p>
+            </div></TabsContent
+          ></Tabs
+        >
+        <div data-settings-search-id="formatter-preview" class="space-y-3 border-t pt-3">
+          <div class="settings-group-header justify-between">
+            <h3 class="settings-group-title">{{ t("settings.sqlFormatterPreview") }}</h3>
+            <div class="flex items-center gap-2">
+              <Label for="sql-formatter-preview-dialect" class="whitespace-nowrap">{{ t("settings.sqlFormatterPreviewDialect") }}</Label>
+              <Select v-model="previewDialect">
+                <SelectTrigger id="sql-formatter-preview-dialect" class="w-36"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="oracle">Oracle</SelectItem>
+                  <SelectItem value="postgres">PostgreSQL</SelectItem>
+                  <SelectItem value="mysql">MySQL</SelectItem>
+                  <SelectItem value="sqlserver">SQL Server</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
-          <div class="text-sm font-medium">{{ t("settings.sqlFormatterAdvancedOptions") }}</div>
-          <div class="space-y-2">
-            <Label for="sql-formatter-param-types">{{ t("settings.sqlFormatterParamTypes") }}</Label>
-            <textarea
-              id="sql-formatter-param-types"
-              :value="paramTypesDraft"
-              spellcheck="false"
-              class="min-h-28 w-full resize-y rounded-md border border-input bg-background px-3 py-2 font-mono text-xs outline-none transition-colors focus:border-ring focus:ring-1 focus:ring-ring/40"
-              @input="onAdvancedJsonInput"
-              @focus="onAdvancedJsonFocus"
-              @blur="onAdvancedJsonBlur"
-            />
-          </div>
-          <p v-if="advancedConfigError" class="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-            {{ advancedConfigError }}
-          </p>
+          <textarea v-model="previewSql" :aria-label="t('settings.sqlFormatterPreviewSource')" class="min-h-28 w-full resize-y rounded-md border bg-background p-3 font-mono text-sm" spellcheck="false" />
+          <p v-if="previewError" role="alert" class="text-sm text-destructive">{{ t("settings.sqlFormatterPreviewFailed", { message: previewError }) }}</p>
+          <p v-if="previewDiagnostic" role="status" class="text-sm text-amber-700">{{ t("settings.sqlFormatterFallbackNotice") }}</p>
+          <p v-if="previewStale" class="text-sm text-amber-700">{{ t("settings.sqlFormatterPreviewStale") }}</p>
+          <p v-if="previewLoading" role="status" class="text-sm text-muted-foreground">{{ t("settings.sqlFormatterPreviewUpdating") }}</p>
+          <pre class="max-h-64 overflow-auto rounded-md border bg-background p-3 font-mono text-sm whitespace-pre-wrap">{{ previewResult }}</pre>
         </div>
       </TabsContent>
 

@@ -228,9 +228,9 @@ function cardSummary(view: PluginMcpView): string {
 
 <template>
   <section ref="rootElement" class="min-w-0 space-y-2" data-mcp-plugins>
-    <div v-if="!inline && !listHidden" class="flex items-center justify-between gap-2">
+    <div v-if="!inline && !listHidden" class="settings-group-header justify-between">
       <div>
-        <p class="text-sm font-semibold">{{ t("settings.mcpPluginsTitle") }}</p>
+        <p class="settings-group-title">{{ t("settings.mcpPluginsTitle") }}</p>
         <p class="text-xs text-muted-foreground">{{ t("settings.mcpPluginsDescription") }}</p>
       </div>
       <Button variant="outline" size="sm" class="h-7 shrink-0 gap-1.5 text-xs" :disabled="loading" data-mcp-plugins-refresh @click="emit('refresh')">

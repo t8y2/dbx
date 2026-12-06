@@ -8,6 +8,7 @@ import { createI18n } from "vue-i18n";
 import { createApp, h, nextTick, reactive, ref } from "vue";
 import { TAB_WINDOW_TRANSFER, type useTabWindowTransfer } from "@/composables/useTabWindowTransfer";
 import EditorGroupTabBar from "../EditorGroupTabBar.vue";
+import { setUiAnimationsEnabled } from "@/lib/app/appMotion";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
@@ -142,6 +143,7 @@ describe("EditorGroupTabBar group behavior", () => {
   let pinia: ReturnType<typeof createPinia>;
 
   beforeEach(() => {
+    setUiAnimationsEnabled(false);
     document.body.innerHTML = "";
     vi.restoreAllMocks();
     // Pin the engine to modern capabilities: these tests assert the designed
@@ -506,7 +508,8 @@ describe("EditorGroupTabBar group behavior", () => {
     }
   });
 
-  it("only reveals a right-edge group when expansion leaves every member offscreen", async () => {
+  it.each([false, true])("reveals the first clipped tab after expanding a group (animations: %s)", async (animations) => {
+    setUiAnimationsEnabled(animations);
     const store = useQueryStore();
     const settings = useSettingsStore();
     settings.editorSettings.tabGroupMode = "connection";
@@ -519,11 +522,6 @@ describe("EditorGroupTabBar group behavior", () => {
 
     const headers = Array.from(host.querySelectorAll<HTMLButtonElement>(".tab-group-header"));
     const pgHeader = headers.find((header) => header.title === "pg-1")!;
-    pgHeader.click();
-    await settle();
-    pgHeader.click();
-    await settle();
-
     const container = host.querySelector<HTMLElement>(".app-tab-scroll")!;
     container.getBoundingClientRect = () => ({ left: 0, right: 300 }) as DOMRect;
     const pgEntries = Array.from(host.querySelectorAll<HTMLElement>('[data-tab-group-id="regular:connection:pg-1"]'));
@@ -531,40 +529,26 @@ describe("EditorGroupTabBar group behavior", () => {
     pgPills.forEach((pill, index) => {
       pill.getBoundingClientRect = () => ({ left: 320 + index * 100, right: 420 + index * 100 }) as DOMRect;
     });
-    const scrollBy = vi.fn();
-    container.scrollBy = scrollBy;
+    async function expandGroupWithFirstTabAt(left: number, right: number) {
+      pgHeader.click();
+      await settle();
+      pgPills[0]!.getBoundingClientRect = () => ({ left, right }) as DOMRect;
+      const scrollBy = vi.fn();
+      container.scrollBy = scrollBy;
+      pgHeader.click();
+      await settle();
+      if (animations) {
+        const transitionEnd = new Event("transitionend", { bubbles: true });
+        Object.defineProperty(transitionEnd, "propertyName", { value: "max-width" });
+        pgEntries[0]!.dispatchEvent(transitionEnd);
+      }
+      return scrollBy;
+    }
 
-    const transitionEnd = new Event("transitionend", { bubbles: true });
-    Object.defineProperty(transitionEnd, "propertyName", { value: "max-width" });
-    pgEntries[0]!.dispatchEvent(transitionEnd);
-
-    expect(scrollBy).toHaveBeenCalledWith({ left: 124, behavior: "smooth" });
-
-    pgHeader.click();
-    await settle();
-    pgHeader.click();
-    await settle();
-    pgPills[0]!.getBoundingClientRect = () => ({ left: 250, right: 350 }) as DOMRect;
-    const partialScrollBy = vi.fn();
-    container.scrollBy = partialScrollBy;
-    const visibleTransitionEnd = new Event("transitionend", { bubbles: true });
-    Object.defineProperty(visibleTransitionEnd, "propertyName", { value: "max-width" });
-    pgEntries[0]!.dispatchEvent(visibleTransitionEnd);
-
-    expect(partialScrollBy).toHaveBeenCalledWith({ left: 54, behavior: "smooth" });
-
-    pgHeader.click();
-    await settle();
-    pgHeader.click();
-    await settle();
-    pgPills[0]!.getBoundingClientRect = () => ({ left: 100, right: 200 }) as DOMRect;
-    const fullyVisibleScrollBy = vi.fn();
-    container.scrollBy = fullyVisibleScrollBy;
-    const fullyVisibleTransitionEnd = new Event("transitionend", { bubbles: true });
-    Object.defineProperty(fullyVisibleTransitionEnd, "propertyName", { value: "max-width" });
-    pgEntries[0]!.dispatchEvent(fullyVisibleTransitionEnd);
-
-    expect(fullyVisibleScrollBy).not.toHaveBeenCalled();
+    const behavior = animations ? "smooth" : "instant";
+    expect(await expandGroupWithFirstTabAt(320, 420)).toHaveBeenCalledWith({ left: 124, behavior });
+    expect(await expandGroupWithFirstTabAt(250, 350)).toHaveBeenCalledWith({ left: 54, behavior });
+    expect(await expandGroupWithFirstTabAt(100, 200)).not.toHaveBeenCalled();
 
     app.unmount();
     host.remove();

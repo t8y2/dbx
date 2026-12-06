@@ -32,9 +32,12 @@ const emit = defineEmits<{ saved: [policy: McpAccessPolicy] }>();
 const { t } = useI18n();
 const newValue = ref("");
 const saving = ref(false);
-const error = ref("");
+const saved = ref(false);
+const saveError = ref("");
 const listedValues = ref<string[]>([]);
 const loadingValues = ref(false);
+const valuesLoaded = ref(false);
+const loadError = ref("");
 const mutationBlocked = computed(() => props.disabled || saving.value || !props.policy);
 
 const mode = computed<McpSubScopeMode>(() => props.policy?.rules.find((rule) => rule.target.kind === "connection" && rule.target.id === props.connectionId)?.subScope ?? "all");
@@ -49,12 +52,14 @@ const values = computed(() =>
 async function run(value: string | null, rule: McpAccessRule | null, subScope: McpSubScopeMode | null): Promise<boolean> {
   if (mutationBlocked.value) return false;
   saving.value = true;
-  error.value = "";
+  saved.value = false;
+  saveError.value = "";
   try {
     emit("saved", await props.save(props.connectionId, props.kind, value, rule, subScope));
+    saved.value = true;
     return true;
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    saveError.value = cause instanceof Error ? cause.message : String(cause);
     return false;
   } finally {
     saving.value = false;
@@ -96,11 +101,12 @@ function removeValue(value: string) {
 async function loadValues() {
   if (!props.listValues) return;
   loadingValues.value = true;
-  error.value = "";
+  loadError.value = "";
   try {
     listedValues.value = [...new Set((await props.listValues(props.pluginId, props.connectionId)).values)].sort();
+    valuesLoaded.value = true;
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : String(cause);
+    loadError.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
     loadingValues.value = false;
   }
@@ -156,11 +162,11 @@ function accessLabel(access: string): string {
             <SelectItem v-for="level in LEVELS" :key="level.value" :value="level.value">{{ t(level.key) }}</SelectItem>
           </SelectContent>
         </Select>
-        <button type="button" class="text-muted-foreground hover:text-destructive" :disabled="mutationBlocked" :aria-label="t('settings.mcpToolCustomRemove')" @click="removeValue(entry.value)"><X class="size-3" /></button>
+        <button type="button" class="text-muted-foreground hover:text-destructive" :disabled="mutationBlocked" :aria-label="t('settings.mcpPluginScopeRemove', { value: entry.value })" @click="removeValue(entry.value)"><X class="size-3" /></button>
       </span>
       <span class="inline-flex items-center gap-1">
         <Input v-model="newValue" class="h-6 w-36 font-mono text-[11px]" :placeholder="t('settings.mcpPluginScopeAdd', { title })" :disabled="mutationBlocked" @keydown.enter.prevent="addValue" />
-        <Button variant="ghost" size="sm" class="h-6 px-1.5" :disabled="!canAdd" :data-mcp-plugin-scope-add="connectionId" @click="addValue"><Plus class="size-3" /></Button>
+        <Button variant="ghost" size="sm" class="h-6 px-1.5" :disabled="!canAdd" :aria-label="t('settings.mcpPluginScopeAdd', { title })" :data-mcp-plugin-scope-add="connectionId" @click="addValue"><Plus class="size-3" /></Button>
       </span>
     </div>
     <div v-if="listValues && pluginId" class="space-y-1.5">
@@ -168,7 +174,10 @@ function accessLabel(access: string): string {
       <div v-if="listedValues.length" class="grid max-h-36 gap-1 overflow-y-auto rounded border p-1.5 sm:grid-cols-2">
         <label v-for="value in listedValues" :key="value" class="flex items-center gap-1.5 text-[11px]"><input type="checkbox" :checked="isSelected(value)" :disabled="mutationBlocked" @change="toggleListedValue(value)" />{{ value }}</label>
       </div>
+      <p v-if="loadError" class="text-xs text-destructive" role="alert">{{ t("settings.mcpPluginScopeLoadFailed", { error: loadError }) }}</p>
+      <p v-else-if="valuesLoaded && !loadingValues && !listedValues.length" class="text-xs text-muted-foreground" role="status">{{ t("settings.mcpPluginScopeLoadEmpty") }}</p>
     </div>
-    <p v-if="error" class="text-[11px] text-red-600 dark:text-red-400">{{ error }}</p>
+    <p v-if="saveError" class="text-xs text-destructive" role="alert">{{ t("settings.mcpPluginScopeSaveFailed", { error: saveError }) }}</p>
+    <p v-else-if="saved" class="text-xs text-muted-foreground" role="status">{{ t("settings.mcpPluginScopeSaved") }}</p>
   </div>
 </template>

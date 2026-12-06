@@ -606,7 +606,7 @@ watch(
                 <span data-download-progress-label class="min-w-0 truncate text-xs font-medium" :title="downloadVersion ?? updateInfo?.latest_version">{{ downloadVersion ?? updateInfo?.latest_version }}</span>
                 <div class="h-1.5 min-w-8 flex-1 overflow-hidden rounded-full bg-muted" role="progressbar" :aria-label="t('updates.downloadInBackground')" :aria-valuenow="downloadProgress ?? undefined">
                   <div v-if="downloadProgressWidth !== null" data-download-progress-fill class="h-full rounded-full bg-primary motion-safe:transition-[width] motion-safe:duration-200" :style="{ width: `${downloadProgressWidth}%` }" />
-                  <div v-else data-download-progress-indeterminate class="h-full w-1/2 rounded-full bg-primary/70 motion-safe:animate-pulse" />
+                  <div v-else data-download-progress-indeterminate data-indeterminate-progress class="h-full w-1/2 rounded-full bg-primary/70 motion-safe:animate-pulse" />
                 </div>
                 <span data-download-progress-value class="w-8 shrink-0 text-right text-xs font-medium tabular-nums" aria-hidden="true">{{ downloadProgress === null ? "—" : `${downloadProgress}%` }}</span>
                 <Button

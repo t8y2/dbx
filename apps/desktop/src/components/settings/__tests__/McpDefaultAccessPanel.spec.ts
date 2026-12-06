@@ -30,6 +30,15 @@ function mountPanel(initial: { mode?: McpExecutionMode; disabled?: boolean; acce
 }
 
 describe("McpDefaultAccessPanel", () => {
+  it("keeps the saved full-access risk visible when reopening settings", async () => {
+    const { root, props } = mountPanel({ mode: "high_risk_write" });
+    const description = () => root.querySelector<HTMLElement>("[data-mcp-mode-description]")!;
+    expect(description().textContent).toContain("settings.mcpExecutionModeHighRiskWriteDescription");
+    expect(description().classList.contains("sr-only")).toBe(false);
+    props.mode = "read_only";
+    await nextTick();
+    expect(description().classList.contains("sr-only")).toBe(true);
+  });
   it("shows three permissions and starts with the explanation table collapsed", () => {
     const { root, radio } = mountPanel();
     expect(root.querySelectorAll('[role="radio"]')).toHaveLength(3);

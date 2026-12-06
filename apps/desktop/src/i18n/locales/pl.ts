@@ -1,3 +1,4 @@
+import { routineExecutionMessages } from "./routineExecution";
 import { tableColumnPastePl as tableColumnPaste } from "./tableColumnPaste";
 import { withEnglishFallback } from "./fallback";
 import { redisGroupingPl as redisGrouping } from "./redisGrouping";
@@ -63,6 +64,7 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  routineExecution: { ...routineExecutionMessages.pl },
   tableColumnPaste,
   objectDependencies: {
     dependencies: "Zależności",

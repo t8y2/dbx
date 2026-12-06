@@ -17,6 +17,33 @@ import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOp
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
 import type { PluginHostObservationEvent, PluginHostObservationGap } from "@/types/pluginObservation";
 
+import type { PlRoutineCancelScope, PlRoutineInspectRequest, PlRoutineInspectResult, PlRoutineExecuteRequest, PlRoutineSnapshot, PlRoutineResultPage } from "./pl-routine";
+
+export async function plRoutineSupports(connectionId: string, database: string): Promise<boolean> {
+  await post("/api/pl-routine/bootstrap", {});
+  return post("/api/pl-routine/supports", { connectionId, database });
+}
+
+export async function plRoutineInspect(request: PlRoutineInspectRequest): Promise<PlRoutineInspectResult> {
+  await post("/api/pl-routine/bootstrap", {});
+  return post("/api/pl-routine/inspect", request);
+}
+export function plRoutineExecute(request: PlRoutineExecuteRequest): Promise<PlRoutineSnapshot> {
+  return post("/api/pl-routine/execute", request);
+}
+export function plRoutineStatus(connectionId: string, executionId: string): Promise<PlRoutineSnapshot> {
+  return post("/api/pl-routine/status", { connectionId, executionId });
+}
+export function plRoutineCancel(connectionId: string, executionId: string, scope: PlRoutineCancelScope): Promise<boolean> {
+  return post("/api/pl-routine/cancel", { connectionId, executionId, scope });
+}
+export function plRoutineGetResultPage(connectionId: string, executionId: string, generation: string, resultId: string, offset: number, limit: number): Promise<PlRoutineResultPage> {
+  return post("/api/pl-routine/result-page", { connectionId, executionId, generation, resultId, offset, limit });
+}
+export function plRoutineReleaseResults(connectionId: string, executionId: string): Promise<void> {
+  return post("/api/pl-routine/release-results", { connectionId, executionId });
+}
+
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
   return post("/api/pl-debug/bootstrap", {});
 }
@@ -2019,7 +2046,7 @@ export async function executeInTransaction(connectionId: string, database: strin
   });
 }
 
-export async function beginManualTransaction(_connectionId: string, _database: string, _schema?: string, _catalog?: string): Promise<string> {
+export async function beginManualTransaction(_connectionId: string, _database: string, _schema?: string, _catalog?: string, _workspaceClientSessionId?: string): Promise<string> {
   throw new Error("Manual transaction management is only available in the desktop app.");
 }
 

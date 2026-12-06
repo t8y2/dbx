@@ -970,6 +970,18 @@ class PlDebugTargetTest {
                 if (!method.getName().equals("executeQuery")) return empty(method.getReturnType());
                 if (failure != null) throw failure;
                 queries.add(new LinkedHashMap<>(bindings));
+                if (sql.startsWith("SELECT OBJECT_TYPE,OBJECT_ID,STATUS")) {
+                    return rows(List.of(List.of("PACKAGE", "123", "VALID"), List.of("PACKAGE BODY", "456", "VALID")),
+                        List.of("OBJECT_TYPE", "OBJECT_ID", "STATUS"));
+                }
+                if (sql.startsWith("SELECT TYPE,LINE,TEXT")) {
+                    return rows(List.of(List.of("PACKAGE", 1, specText), List.of("PACKAGE BODY", 1, bodyText)),
+                        List.of("TYPE", "LINE", "TEXT"));
+                }
+                if (sql.startsWith("SELECT * FROM SYS.ALL_ARGUMENTS")) {
+                    return rows(arguments.get((int) bindings.get(3)), List.of("ARGUMENT_NAME", "POSITION", "SEQUENCE", "DATA_LEVEL", "IN_OUT",
+                        "DATA_TYPE", "TYPE_OWNER", "TYPE_NAME", "TYPE_SUBNAME", "DEFAULTED"));
+                }
                 List<List<Object>> result;
                 if (sql.contains("JOIN SYS.ALL_SOURCE")) result = arguments.isEmpty() ? List.of()
                     : List.of(List.of("123", "VALID", "2026-10-24 01:00:00", 1,
@@ -983,9 +995,20 @@ class PlDebugTargetTest {
         }
 
         private static ResultSet rows(List<List<Object>> result) {
+            return rows(result, List.of());
+        }
+
+        private static ResultSet rows(List<List<Object>> result, List<String> columns) {
             int[] cursor = {-1};
             boolean[] wasNull = {false};
             return proxy(ResultSet.class, (method, args) -> {
+                if (method.getName().equals("getMetaData")) {
+                    return proxy(java.sql.ResultSetMetaData.class, (metadataMethod, metadataArgs) -> switch (metadataMethod.getName()) {
+                        case "getColumnCount" -> columns.size();
+                        case "getColumnLabel" -> columns.get((int) metadataArgs[0] - 1);
+                        default -> empty(metadataMethod.getReturnType());
+                    });
+                }
                 if (method.getName().equals("next")) return ++cursor[0] < result.size();
                 if (method.getName().equals("wasNull")) return wasNull[0];
                 if (method.getName().equals("getInt") || method.getName().equals("getString")) {

@@ -78,6 +78,8 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
         "GGSYS", "FLOWS_FILES", "APEX_PUBLIC_USER", "GSMROOTUSER", "SYSRAC"
     );
     private boolean queryTimeoutChanged;
+    private Connection managedQueryTimeoutConnection;
+    private long managedQueryTimeoutMicros;
     private final OceanBaseLobValues lobValues = new OceanBaseLobValues();
     private boolean deferCharacterLobs;
     private boolean captureDbmsOutput;
@@ -120,6 +122,93 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
 
     @Override
     public boolean supportsQueryTiming() { return true; }
+
+    @Override
+    public Map<String, Object> plRoutineInspect(PlDebugStartRequest target) {
+        return unchecked(() -> PlDebugTarget.prepareOrdinary(requireConnected(), target,
+            System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30)));
+    }
+
+    @Override
+    public Map<String, Object> plRoutineExecute(PlDebugStartRequest target) {
+        return unchecked(() -> runOrdinaryRoutine(requireConnected(), target));
+    }
+
+    private Map<String, Object> runOrdinaryRoutine(Connection connection, PlDebugStartRequest target) throws SQLException {
+        if (connection != managedQueryTimeoutConnection || managedQueryTimeoutMicros == UNLIMITED_QUERY_TIMEOUT_MICROS) {
+            return PlRoutineCall.execute(connection, target, this::discardConnection);
+        }
+        long originalTimeout;
+        try {
+            originalTimeout = readRoutineQueryTimeout(connection);
+        } catch (SQLException error) {
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("executionOutcome", "not_started");
+            result.put("executionError", error.getMessage());
+            if (PlConnectionErrors.connectionFailure(error)) {
+                result.put("connectionSafety", "unverified");
+                result.put("resourcesReleased", false);
+                try {
+                    discardConnection(connection);
+                } catch (SQLException closeError) {
+                    result.put("releaseError", closeError.getMessage());
+                }
+            }
+            return result;
+        }
+        // An explicit session change takes precedence over the previously applied DBX read limit.
+        if (originalTimeout != managedQueryTimeoutMicros) {
+            return PlRoutineCall.execute(connection, target, this::discardConnection);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        boolean entered = false;
+        try {
+            try (var statement = connection.createStatement()) {
+                statement.setQueryTimeout(2);
+                statement.execute(queryTimeoutSql(0));
+            }
+            entered = true;
+            result.putAll(PlRoutineCall.execute(connection, target, this::discardConnection));
+        } catch (SQLException error) {
+            result.put("executionOutcome", entered ? "unknown" : "not_started");
+            result.put("executionError", error.getMessage());
+        } finally {
+            if (!"unverified".equals(result.get("connectionSafety"))) {
+                try {
+                    if (readRoutineQueryTimeout(connection) == UNLIMITED_QUERY_TIMEOUT_MICROS) {
+                        try (var statement = connection.createStatement()) {
+                            statement.setQueryTimeout(2);
+                            statement.execute("ALTER SESSION SET ob_query_timeout = " + originalTimeout);
+                        }
+                    }
+                } catch (SQLException error) {
+                    result.put("connectionSafety", "unverified");
+                    result.put("resourcesReleased", false);
+                    result.put("releaseError", "The original OceanBase query timeout could not be restored");
+                    try {
+                        discardConnection(connection);
+                    } catch (SQLException closeError) {
+                        error.addSuppressed(closeError);
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
+    private static long readRoutineQueryTimeout(Connection connection) throws SQLException {
+        try (var statement = connection.createStatement()) {
+            statement.setQueryTimeout(2);
+            try (var rows = statement.executeQuery("SELECT VALUE FROM SYS.TENANT_VIRTUAL_SESSION_VARIABLE WHERE VARIABLE_NAME = 'ob_query_timeout'")) {
+                if (!rows.next()) throw new SQLException("The original OceanBase query timeout is unavailable");
+                long value = rows.getLong(1);
+                if (rows.wasNull() || value < 0 || rows.next()) {
+                    throw new SQLException("The original OceanBase query timeout could not be verified");
+                }
+                return value;
+            }
+        }
+    }
 
     @Override
     public boolean supportsBlobBindStatements() { return true; }
@@ -424,6 +513,8 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
             try {
                 stmt.execute(queryTimeoutSql(timeoutSecs));
                 queryTimeoutChanged = true;
+                managedQueryTimeoutConnection = connection;
+                managedQueryTimeoutMicros = queryTimeoutMicros(timeoutSecs);
             } catch (SQLException error) {
                 if (!isReadOnlyTransactionError(error)) throw error;
             }
@@ -601,6 +692,7 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
         try (var stmt = connection.createStatement()) {
             stmt.execute(queryTimeoutSql(0));
             queryTimeoutChanged = false;
+            managedQueryTimeoutConnection = null;
         }
     }
 
@@ -621,10 +713,11 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
         if (timeoutSecs < 0) {
             throw new IllegalArgumentException("Query timeout cannot be negative: " + timeoutSecs);
         }
-        long timeoutMicros = timeoutSecs == 0
-            ? UNLIMITED_QUERY_TIMEOUT_MICROS
-            : timeoutSecs * MICROS_PER_SECOND;
-        return "ALTER SESSION SET ob_query_timeout = " + timeoutMicros;
+        return "ALTER SESSION SET ob_query_timeout = " + queryTimeoutMicros(timeoutSecs);
+    }
+
+    private static long queryTimeoutMicros(int timeoutSecs) {
+        return timeoutSecs == 0 ? UNLIMITED_QUERY_TIMEOUT_MICROS : timeoutSecs * MICROS_PER_SECOND;
     }
 
     private static boolean isReadOnlyTransactionError(SQLException error) {
@@ -2800,6 +2893,8 @@ public final class OceanBaseOracleAgent extends ConfiguredJdbcAgent {
     }
 
     public static void main(String[] args) {
-        MultiSessionJsonRpcServer.withNativeLegacyJobs(OceanBaseOracleAgent::new, true).withExactMetadataIdentity().withNativePlDebug(true).withBreakpointOperationStatus().withRetainedPlDebugResults().run();
+        MultiSessionJsonRpcServer.withNativeLegacyJobs(OceanBaseOracleAgent::new, true)
+            .withExactMetadataIdentity().withRoutineInspection().withNativePlDebug(true)
+            .withBreakpointOperationStatus().withRetainedPlDebugResults().run();
     }
 }

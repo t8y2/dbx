@@ -27,6 +27,7 @@ type plDebugNativeStart struct {
 	Params              []interface{}          `json:"params"`
 	TargetSignature     map[string]interface{} `json:"targetSignature"`
 	MetadataPreparation string                 `json:"metadataPreparation,omitempty"`
+	ordinary            bool
 }
 
 type plDebugNativeEntry struct {

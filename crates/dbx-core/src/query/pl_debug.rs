@@ -109,6 +109,17 @@ pub(crate) struct PlDebugPreparation {
 }
 
 impl PlDebugAccess {
+    pub(super) fn is_web_owner(&self, token: &str) -> bool {
+        matches!(&self.owner, AccessOwner::Web(owner) if owner == token)
+    }
+
+    pub(super) fn routine_owner_key(&self) -> String {
+        let owner = match &self.owner {
+            AccessOwner::Desktop => "desktop",
+            AccessOwner::Web(token) => token,
+        };
+        serde_json::to_string(&(owner, &self.credential_owner)).expect("access identity is serializable")
+    }
     pub fn desktop() -> Self {
         Self { owner: AccessOwner::Desktop, credential_owner: current_credential_owner() }
     }
@@ -835,6 +846,7 @@ pub async fn pl_debug_inspect_core(
     .await
 }
 pub fn pl_debug_revoke_web_owner_core(state: &AppState, token: &str) {
+    super::pl_routine::revoke_web_owner(state, token);
     let owner = AccessOwner::Web(token.to_owned());
     compilation::revoke(&state.pl_debug.lock(), &owner);
     let entries =

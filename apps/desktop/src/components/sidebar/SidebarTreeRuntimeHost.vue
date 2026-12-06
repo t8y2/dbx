@@ -3449,9 +3449,43 @@ function openObjectSourceDialog(initialEditing: boolean, viewPackageBody = false
   emit("open-object-source", sourceNode, initialEditing, initialSection);
 }
 
-function openProcedureExecution() {
+let routineOpen: object | undefined;
+async function openProcedureExecution() {
   const node = activeNode.value;
-  if (node.type !== "procedure" || !node.connectionId || !node.database) return;
+  if (!["procedure", "function"].includes(node.type) || !node.connectionId || !node.database) return;
+  const opening = {};
+  routineOpen = opening;
+  const current = () => routineOpen === opening && activeNode.value === node;
+  const target = {
+    connectionId: node.connectionId,
+    database: node.database,
+    schema: node.schema,
+    objectType: node.type === "procedure" ? "PROCEDURE" : "FUNCTION",
+    objectName: node.objectName || node.label,
+    packageName: node.parentType === "package" ? node.parentName : undefined,
+  };
+  if ((currentDatabaseType() === "oracle" || currentDatabaseType() === "oceanbase-oracle") && (connectionStore.getConfig(target.connectionId)?.driver_profile ?? "").trim().toLowerCase() !== "oci") {
+    try {
+      const supported = await api.plRoutineSupports(target.connectionId, target.database);
+      if (!current()) return;
+      if (supported) {
+        queryStore.openRoutineExecution(target);
+        return;
+      }
+    } catch (error) {
+      if (current()) toast(String(error));
+      return;
+    }
+  }
+  if (node.parentType === "package") {
+    const qualifiedName = [target.schema, target.packageName, target.objectName].filter(Boolean).join(".");
+    toast(`${t("common.unsupported")} (${qualifiedName})`);
+    return;
+  }
+  if (node.type !== "procedure") {
+    toast(t("routineExecution.signatureUnavailable"));
+    return;
+  }
   emit("open-procedure", node);
 }
 
@@ -9133,8 +9167,8 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
         icon: Play,
       });
     }
-    if (node.type === "procedure" && !isPackageMember) {
-      items.push({ label: t("contextMenu.executeProcedure"), action: openProcedureExecution, icon: Play });
+    if ((node.type === "procedure" && !isPackageMember) || ((currentDatabaseType() === "oracle" || currentDatabaseType() === "oceanbase-oracle") && (connectionStore.getConfig(node.connectionId ?? "")?.driver_profile ?? "").trim().toLowerCase() !== "oci")) {
+      items.push({ label: t(node.type === "function" ? "routineExecution.functionTitle" : "contextMenu.executeProcedure"), action: openProcedureExecution, icon: Play });
     }
     if (!isPackageMember && currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
       items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });

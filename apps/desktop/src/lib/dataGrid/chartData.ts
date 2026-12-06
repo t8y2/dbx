@@ -114,10 +114,63 @@ export type ChartType = "line" | "bar" | "pie";
 export type XAxisType = "category" | "time";
 export type YAxisType = "value" | "log";
 
+export const MAX_GROUPED_CHART_SERIES = 24;
+
+interface QueryChartGroup {
+  name: string;
+  rowIndexes: number[];
+}
+
+export function queryChartGroups(result: QueryResult, columnIndex: number, seriesPerGroup: number): QueryChartGroup[] | null {
+  const groups = new Map<QueryResult["rows"][number][number], QueryChartGroup>();
+  const names = new Set<string>();
+  for (const [rowIndex, row] of result.rows.entries()) {
+    const value = row[columnIndex] ?? null;
+    let group = groups.get(value);
+    if (!group) {
+      if ((groups.size + 1) * Math.max(1, seriesPerGroup) > MAX_GROUPED_CHART_SERIES) return null;
+      const label = value === null ? "NULL" : value === "" ? '""' : String(value);
+      let name = label;
+      for (let suffix = 2; names.has(name); suffix++) name = `${label} (${suffix})`;
+      group = { name, rowIndexes: [] };
+      groups.set(value, group);
+      names.add(name);
+    }
+    group.rowIndexes.push(rowIndex);
+  }
+  return [...groups.values()];
+}
+
+/** Align a category across groups while retaining repeated readings within a group. */
+function groupedCategorySlots(xData: string[], groups: QueryChartGroup[]) {
+  const countsByRow: Map<string, number>[] = [];
+  for (const { rowIndexes } of groups) {
+    const counts = new Map<string, number>();
+    for (const index of rowIndexes) countsByRow[index] = counts;
+  }
+
+  const labels: string[] = [];
+  const slotsByLabel = new Map<string, number[]>();
+  const slots = xData.map((label, rowIndex) => {
+    const counts = countsByRow[rowIndex];
+    const occurrence = counts.get(label) ?? 0;
+    counts.set(label, occurrence + 1);
+    let indices = slotsByLabel.get(label);
+    if (!indices) slotsByLabel.set(label, (indices = []));
+    if (indices.length === occurrence) {
+      indices.push(labels.length);
+      labels.push(label);
+    }
+    return indices[occurrence];
+  });
+  return { labels, slots };
+}
+
 export interface QueryChartOptionConfig {
   chartType: ChartType;
   xColumnIndex: number;
   yColumnIndexes: number[];
+  groups?: QueryChartGroup[];
   showLabels?: boolean;
   isDark?: boolean;
   xAxisType?: XAxisType;
@@ -136,7 +189,7 @@ export interface QueryChartOptionConfig {
 }
 
 export function buildQueryChartOption(result: QueryResult, config: QueryChartOptionConfig) {
-  const { chartType, xColumnIndex, yColumnIndexes, showLabels = false, isDark = false, xAxisType = "category", yAxisType = "value", timestampUnit = "auto", smooth: smoothOverride, showSymbol = false, stepLine = false } = config;
+  const { chartType, xColumnIndex, yColumnIndexes, groups, showLabels = false, isDark = false, xAxisType = "category", yAxisType = "value", timestampUnit = "auto", smooth: smoothOverride, showSymbol = false, stepLine = false } = config;
   if (xColumnIndex < 0 || yColumnIndexes.length === 0) return null;
 
   const xData = result.rows.map((row) => String(row[xColumnIndex] ?? ""));
@@ -173,20 +226,59 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
   // values become null so ECharts skips them instead of drawing them at a
   // bogus position.
   const timestamps = xAxisType === "time" ? result.rows.map((row) => toChartTimestamp(row[xColumnIndex], timestampUnit)) : null;
-  // ECharts skips rows whose time value is null; count what actually gets drawn.
+  const categories = !timestamps && groups ? groupedCategorySlots(xData, groups) : undefined;
+  const xAxis = timestamps ? { type: "time" as const, axisLabel: { color: isDark ? "#aaa" : "#666" } } : { type: "category" as const, data: categories?.labels ?? xData, axisLabel: { color: isDark ? "#aaa" : "#666" } };
+
+  function series(name: string, data: (number | (number | null)[])[], plottedPointCount: number) {
+    // ECharts needs symbols to draw value labels and lone points. Hide the
+    // symbol itself if labels are on but the user didn't ask for markers.
+    const wantsMarkers = showSymbol || plottedPointCount === 1;
+    return {
+      name,
+      type: chartType,
+      data,
+      // Bezier smoothing can overshoot on uneven time axes. Steps and
+      // smoothing are mutually exclusive.
+      smooth: stepLine ? false : (smoothOverride ?? (chartType === "line" && xAxisType === "category")),
+      ...(chartType === "line" ? { showSymbol: wantsMarkers || showLabels, ...(showLabels && !wantsMarkers ? { symbolSize: 0 } : {}) } : {}),
+      ...(chartType === "line" && stepLine ? { step: "end" as const } : {}),
+      label: {
+        show: showLabels,
+        position: "top" as const,
+        color: isDark ? "#ccc" : "#333",
+        fontSize: 11,
+      },
+      ...(showLabels ? { labelLayout: { hideOverlap: true } } : {}),
+    };
+  }
+
   const plottedPointCount = timestamps ? timestamps.filter((value) => value !== null).length : result.rows.length;
-  // ECharts 6 does not render a line series' value labels when showSymbol is
-  // false. Keep symbols on for labels, but collapse them to zero size so the
-  // chart still shows no markers unless the user asked for them (or there is
-  // only one point, which has no segment and needs a visible marker).
-  const wantsMarkers = showSymbol || plottedPointCount === 1;
-  const effectiveShowSymbol = wantsMarkers || showLabels;
-  const hiddenSymbolSize = chartType === "line" && showLabels && !wantsMarkers;
-  const xAxis = timestamps ? { type: "time" as const, axisLabel: { color: isDark ? "#aaa" : "#666" } } : { type: "category" as const, data: xData, axisLabel: { color: isDark ? "#aaa" : "#666" } };
+  const chartSeries = groups
+    ? groups.flatMap(({ name, rowIndexes }) =>
+        yIndices.map((yIdx) => {
+          const points = rowIndexes.flatMap((rowIndex) => {
+            const x = timestamps ? timestamps[rowIndex] : categories!.slots[rowIndex];
+            const y = toChartNumber(result.rows[rowIndex][yIdx]);
+            return x === null || y === null ? [] : [[x, y]];
+          });
+          points.sort((first, second) => first[0] - second[0]);
+          return series(yIndices.length === 1 ? name : `${name} · ${axisColumnLabel(result.columns, yIdx)}`, points, points.length);
+        }),
+      )
+    : yIndices.map((yIdx) => {
+        const points = result.rows.map((row, rowIndex) => {
+          // ECharts includes Y values in the scale even when their timestamps are missing.
+          if (timestamps && timestamps[rowIndex] === null) return [null, null];
+          const value = toChartNumber(row[yIdx]) ?? 0;
+          return timestamps ? [timestamps[rowIndex], value] : value;
+        });
+        return series(axisColumnLabel(result.columns, yIdx), points, plottedPointCount);
+      });
 
   return {
     tooltip: { trigger: "axis" },
     legend: {
+      ...(groups ? { type: "scroll" as const } : {}),
       bottom: 0,
       textStyle: { color: isDark ? "#ccc" : "#333" },
     },
@@ -196,31 +288,6 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
       type: yAxisType,
       axisLabel: { color: isDark ? "#aaa" : "#666" },
     },
-    series: yIndices.map((yIdx) => ({
-      name: axisColumnLabel(result.columns, yIdx),
-      type: chartType,
-      data: result.rows.map((row, rowIndex) => {
-        // ECharts includes Y values in the scale even when their timestamps are missing.
-        if (timestamps && timestamps[rowIndex] === null) return [null, null];
-        const value = toChartNumber(row[yIdx]) ?? 0;
-        return timestamps ? [timestamps[rowIndex], value] : value;
-      }),
-      // Bezier smoothing overshoots when time-axis points are unevenly spaced
-      // and the value changes sharply, making the line loop back on itself.
-      // Steps and smoothing are mutually exclusive.
-      smooth: stepLine ? false : (smoothOverride ?? (chartType === "line" && xAxisType === "category")),
-      // Markers stay hidden by default; labels and a lone point still need the
-      // symbol machinery, with zero size when markers are not wanted.
-      ...(chartType === "line" ? { showSymbol: effectiveShowSymbol, ...(hiddenSymbolSize ? { symbolSize: 0 } : {}) } : {}),
-      // ECharts draws a step line with this setting; only line series get it.
-      ...(chartType === "line" && stepLine ? { step: "end" as const } : {}),
-      label: {
-        show: showLabels,
-        position: "top" as const,
-        color: isDark ? "#ccc" : "#333",
-        fontSize: 11,
-      },
-      ...(showLabels ? { labelLayout: { hideOverlap: true } } : {}),
-    })),
+    series: chartSeries,
   };
 }

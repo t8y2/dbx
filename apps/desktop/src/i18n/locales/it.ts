@@ -6334,6 +6334,7 @@ export default withEnglishFallback({
     packageFunctionAtLine: "Funzione {name}, riga {line}",
     packageProcedureAtLine: "Procedura {name}, riga {line}",
     selectedObjects: "{count} oggetti selezionati",
+    hiddenSelectedObjects: "{count} elementi selezionati fuori dall’elenco corrente",
     dropPackageBodyHint: "Quando si elimina la specifica del package, viene eliminato anche il corpo del package esistente.",
     compileErrorsTitle: "Errori di compilazione ({count})",
     compileErrorGoTo: "Vai alla riga {line}, colonna {column}",

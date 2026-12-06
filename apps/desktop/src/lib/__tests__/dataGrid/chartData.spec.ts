@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { axisColumnLabel, buildQueryChartOption, chartableColumnIndexes, timeColumnTimestamps, toChartNumber, toChartTimestamp } from "@/lib/dataGrid/chartData";
+import { axisColumnLabel, buildQueryChartOption, chartableColumnIndexes, queryChartGroups, timeColumnTimestamps, toChartNumber, toChartTimestamp } from "@/lib/dataGrid/chartData";
 import type { QueryResult } from "@/types/database";
 
 function result(columns: string[], rows: QueryResult["rows"]): QueryResult {
@@ -462,6 +462,38 @@ describe("chartData", () => {
       expect(category?.xAxis).toMatchObject({ type: "category", data: ["2026-11-25T10:00:00Z", "", "not-a-time", "2026-11-25T10:30:00Z"] });
       expect(category?.series[0].data).toEqual([10, 1e12, 3e12, 30]);
       expect(category?.series[1].data).toEqual([5, 2e12, 4e12, 15]);
+    });
+
+    it.each(["line", "bar"] as const)("keeps valid duplicate timestamps in sorted %s groups", (chartType) => {
+      const earlier = Date.parse("2026-11-25T10:00:00Z");
+      const later = Date.parse("2026-11-25T10:30:00Z");
+      const timed = result(
+        ["time", "value", "site"],
+        [
+          [later, 30, "east"],
+          [earlier, 40, "west"],
+          [earlier, 10, "east"],
+          [null, 1e12, "west"],
+          [earlier, 20, "east"],
+          ["not-a-time", 2e12, "east"],
+          [later, "not-a-number", "west"],
+        ],
+      );
+      const groups = queryChartGroups(timed, 2, 1);
+      const option = buildQueryChartOption(timed, { chartType, xColumnIndex: 0, yColumnIndexes: [1], xAxisType: "time", groups: groups ?? undefined });
+      expect(option?.series).toMatchObject([
+        {
+          name: "east",
+          type: chartType,
+          data: [
+            [earlier, 10],
+            [earlier, 20],
+            [later, 30],
+          ],
+        },
+        { name: "west", type: chartType, data: [[earlier, 40]] },
+      ]);
+      expect(option?.series[1].showSymbol).toBe(chartType === "line" ? true : undefined);
     });
 
     it("forces a category axis when xAxisType is category even for timestamp values", () => {

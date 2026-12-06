@@ -6609,6 +6609,7 @@ export default withEnglishFallback({
     packageFunctionAtLine: "함수 {name}, {line}번째 줄",
     packageProcedureAtLine: "프로시저 {name}, {line}번째 줄",
     selectedObjects: "{count}개 개체가 선택되었습니다",
+    hiddenSelectedObjects: "선택 항목 중 {count}개가 현재 목록에 표시되지 않습니다",
     dropPackageBodyHint: "패키지 사양을 삭제하면 기존 패키지 본문도 삭제됩니다.",
     compileErrorsTitle: "컴파일 오류({count})",
     compileErrorGoTo: "{line}행 {column}열로 이동",

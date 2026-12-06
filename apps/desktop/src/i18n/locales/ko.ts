@@ -8442,6 +8442,9 @@ export default withEnglishFallback({
     templateApplied: "템플릿 「{name}」을(를) 적용했습니다: {total}개 열 중 {matched}개 열이 매핑되었습니다",
     templateInUse: "템플릿: {name}",
     templateDelete: "템플릿 삭제",
+    skipDuplicateRows: "복제 행을 건너뛰기",
+    updateExistingRows: "기존 행을 업데이트",
+    updateExistingUnsupportedDialect: "이 데이터베이스에서는 충돌 업데이트가 지원되지 않습니다.",
   },
   dataGenerate: {
     title: "데이터 생성",

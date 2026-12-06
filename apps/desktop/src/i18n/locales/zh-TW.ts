@@ -7509,6 +7509,11 @@ export default withEnglishFallback({
     templateApplied: "已套用範本「{name}」：{total} 欄中對應了 {matched} 欄",
     templateInUse: "範本：{name}",
     templateDelete: "刪除範本",
+    createTable: "建立資料表",
+    dataStartRow: "數據開始行",
+    existingTable: "已有的表",
+    noExistingTarget: "沒有選取表",
+    targetTableName: "資料表名稱",
   },
   dataGenerate: {
     title: "資料生成",

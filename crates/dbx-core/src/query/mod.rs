@@ -3499,7 +3499,13 @@ pub async fn execute_sql_statement_with_options_typed(
         cancel_token,
         options,
     ));
-    executed.await.0
+    let (result, settlement) = executed.await;
+    result.map_err(|error| match settlement {
+        Some(settlement) if !matches!(&error, QueryExecutionError::MysqlSession { .. }) => {
+            error.with_mysql_session_state(settlement.session_state())
+        }
+        _ => error,
+    })
 }
 
 /// Boxed, type-erased run of one SQL statement, awaiting it without nesting
@@ -9588,16 +9594,21 @@ mod tests {
                 preserve_explicit_transaction: true,
                 ..Default::default()
             };
-            let error =
+            let single_error =
+                execute_sql_statement_with_options_typed(&state, "conn", "", sql, None, None, options.clone())
+                    .await
+                    .unwrap_err();
+            let multi_error =
                 execute_multi_core_with_options_for_client_typed(&state, "conn", "", sql, None, None, options.clone())
                     .await
-                    .unwrap_err()
-                    .into_backend_error();
-            let payload = serde_json::to_value(error).unwrap();
-            assert_eq!(payload["code"], "DBX-JDBC-4001");
-            assert_eq!(payload["operationOutcome"], "unknown");
-            assert_eq!(payload["mysqlSessionState"], expected);
-            assert!(payload["detail"].as_str().unwrap().contains("Table 'missing' doesn't exist"));
+                    .unwrap_err();
+            for (entry_point, error) in [("single", single_error), ("multi", multi_error)] {
+                let payload = serde_json::to_value(error.into_backend_error()).unwrap();
+                assert_eq!(payload["code"], "DBX-JDBC-4001", "{entry_point}");
+                assert_eq!(payload["operationOutcome"], "unknown", "{entry_point}");
+                assert_eq!(payload["mysqlSessionState"], expected, "{entry_point}");
+                assert!(payload["detail"].as_str().unwrap().contains("Table 'missing' doesn't exist"), "{entry_point}");
+            }
 
             if stateless {
                 let reply = execute_multi_core_with_options_for_client_typed(

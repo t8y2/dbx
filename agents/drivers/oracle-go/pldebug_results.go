@@ -159,7 +159,7 @@ func (cache *plDebugResultCache) retainCursor(captured *plDebugCursorRows, path 
 		bytes += len(row) + 1
 	}
 	truncated := captured.truncated || length < len(captured.rows)
-	complete := captured.complete && !truncated && readError == nil && released
+	complete := captured.reachedEOF && !captured.hasCellError && !truncated && readError == nil && released
 	state := "available"
 	if !complete {
 		state = "partial"
@@ -167,6 +167,9 @@ func (cache *plDebugResultCache) retainCursor(captured *plDebugCursorRows, path 
 	manifest := map[string]interface{}{
 		"generation": cache.generation, "resultId": id, "kind": "rows", "columns": captured.columns,
 		"length": length, "lengthUnit": "rows", "complete": complete, "truncated": truncated, "state": state, "errorPath": path,
+	}
+	if captured.hasCellError {
+		manifest["error"] = "One or more cursor cells could not be represented accurately"
 	}
 	if readError != nil {
 		manifest["error"] = "Cursor result transfer failed"

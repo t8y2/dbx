@@ -31,10 +31,11 @@ type plDebugCursorPreview struct {
 }
 
 type plDebugCursorRows struct {
-	columns   []map[string]string
-	rows      []json.RawMessage
-	complete  bool
-	truncated bool
+	columns      []map[string]string
+	rows         []json.RawMessage
+	reachedEOF   bool
+	truncated    bool
+	hasCellError bool
 }
 
 type plDebugCursorCell struct {
@@ -117,7 +118,7 @@ func (output *plDebugCursorOutput) collect(ctx context.Context, allocation *plDe
 			}
 			if output.rows != nil || output.preview != nil {
 				output.state = "partial"
-				if output.rows != nil && output.rows.complete || output.preview != nil && output.preview.Complete {
+				if output.rows != nil && output.rows.reachedEOF && !output.rows.hasCellError || output.preview != nil && output.preview.Complete {
 					output.state = "value"
 				}
 			} else if output.err == nil {
@@ -169,7 +170,7 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 		}
 		err := rows.Next(values)
 		if errors.Is(err, io.EOF) {
-			captured.complete = true
+			captured.reachedEOF = true
 			return captured, used, nil
 		}
 		if err != nil {
@@ -180,6 +181,7 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 			return captured, used, nil
 		}
 		remaining := budget - used
+		rowHasCellError := false
 		for index, value := range values {
 			cells[index] = plDebugCursorCell{State: "null"}
 			if value == nil {
@@ -199,6 +201,7 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 			case float64:
 				if strings.EqualFold(types[index], "NUMBER") {
 					cells[index] = plDebugCursorCell{State: "error", Error: "NUMBER was returned as an inexact floating-point value"}
+					rowHasCellError = true
 					continue
 				}
 			case time.Time, int64, bool, fmt.Stringer:
@@ -223,6 +226,7 @@ func readPLDebugRetainedCursor(ctx context.Context, rows driver.Rows, budget int
 		}
 		used += len(row) + 1
 		captured.rows = append(captured.rows, row)
+		captured.hasCellError = captured.hasCellError || rowHasCellError
 	}
 }
 

@@ -15,12 +15,17 @@ import (
 type plDebugTestCursorRows struct {
 	values   [][]driver.Value
 	closed   bool
+	closes   int
 	err      error
 	closeErr error
 }
 
 func (*plDebugTestCursorRows) Columns() []string { return []string{"ID", "LABEL"} }
-func (r *plDebugTestCursorRows) Close() error    { r.closed = true; return r.closeErr }
+func (r *plDebugTestCursorRows) Close() error {
+	r.closed = true
+	r.closes++
+	return r.closeErr
+}
 func (r *plDebugTestCursorRows) Next(values []driver.Value) error {
 	if len(r.values) == 0 {
 		if r.err != nil {
@@ -187,6 +192,47 @@ func TestPLDebugRetainedCursorUnknownReleaseKeepsRowsPartial(t *testing.T) {
 	reference, err := cache.retainCursor(output.rows, "OUT.ROWS", output.err, output.released)
 	if err != nil || reference["length"] != 1 || reference["complete"] != false || reference["truncated"] != false || reference["cursorReleaseState"] != "unknown" {
 		t.Fatalf("unknown release looked like a complete cursor: %+v %v", reference, err)
+	}
+}
+
+type plDebugTypedCursorRows struct{ plDebugTestCursorRows }
+
+func (*plDebugTypedCursorRows) ColumnTypeDatabaseTypeName(index int) string {
+	return [...]string{"NUMBER", "VARCHAR2"}[index]
+}
+
+func TestPLDebugRetainedCursorInexactNumberIsPartialWithoutTruncation(t *testing.T) {
+	rows := &plDebugTypedCursorRows{plDebugTestCursorRows{values: [][]driver.Value{{float64(1.25), "one"}}}}
+	receipt := sql.NullInt64{Valid: true, Int64: 1}
+	output := newPLDebugCursorOutput(true, &receipt)
+	output.paged, output.oci = true, rows
+	allocation := &plDebugAllocation{}
+	output.collect(context.Background(), allocation, plDebugCursorRetainedBytes)
+	output.collect(context.Background(), allocation, plDebugCursorRetainedBytes)
+	if !output.released || rows.closes != 1 || output.err != nil {
+		t.Fatalf("numeric cell error changed resource release: %+v, closes=%d", output, rows.closes)
+	}
+
+	var cache plDebugResultCache
+	reference, err := cache.retainCursor(output.rows, "OUT.ROWS", output.err, output.released)
+	if err != nil || reference["length"] != 1 {
+		t.Fatalf("numeric cell error lost the row: %+v %v", reference, err)
+	}
+	if output.state != "partial" || reference["state"] != "partial" || reference["complete"] != false ||
+		reference["truncated"] != false || reference["error"] == nil {
+		t.Fatalf("numeric cell error looked complete or truncated: %+v", reference)
+	}
+	page, err := cache.page(reference["generation"].(string), reference["resultId"].(string), 0, 100)
+	if err != nil || page["eof"] != true {
+		t.Fatalf("numeric cell error lost the real EOF: %+v %v", page, err)
+	}
+	var cells []plDebugCursorCell
+	if err := json.Unmarshal(page["rows"].([]json.RawMessage)[0], &cells); err != nil {
+		t.Fatal(err)
+	}
+	if len(cells) != 2 || cells[0].State != "error" || !strings.Contains(cells[0].Error, "inexact floating-point") ||
+		cells[1].State != "value" || cells[1].Value == nil || *cells[1].Value != "one" {
+		t.Fatalf("cell error or companion value lost: %+v", cells)
 	}
 }
 

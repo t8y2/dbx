@@ -9115,6 +9115,7 @@ export default withEnglishFallback({
     copyOptions: "คัดลอก Options",
     copyKeyName: "คัดลอกชื่อ Key",
     copyKeyPath: "คัดลอก Path ของ Key",
+    searchKeyPrefix: "ค้นหาคีย์ด้วยคำนำหน้านี้",
     deleteGroupKeys: "ลบ Keys ที่โหลดแล้ว",
     copied: "คัดลอกแล้ว",
     copyInsertStatement: "คัดลอก Statement Insert",

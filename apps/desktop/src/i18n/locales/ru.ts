@@ -8852,6 +8852,7 @@ export default withEnglishFallback({
     copyOptions: "Параметры копирования",
     copyKeyName: "Копировать имя ключа",
     copyKeyPath: "Копировать путь ключа",
+    searchKeyPrefix: "Искать по этому префиксу ключа",
     deleteGroupKeys: "Удалить загруженные ключи",
     copied: "Скопировано",
     copyInsertStatement: "Копировать INSERT-инструкцию",

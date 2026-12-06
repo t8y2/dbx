@@ -7520,6 +7520,7 @@ export default withEnglishFallback({
     copyOptions: "복사 옵션",
     copyKeyName: "키 이름 복사",
     copyKeyPath: "키 경로 복사",
+    searchKeyPrefix: "이 키 접두사 검색",
     deleteGroupKeys: "키 일괄 삭제",
     copied: "복사했습니다",
     copyInsertStatement: "INSERT 구문 복사",

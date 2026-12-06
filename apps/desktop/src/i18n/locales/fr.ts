@@ -7960,6 +7960,7 @@ export default withEnglishFallback({
     copyOptions: "Options de copie",
     copyKeyName: "Copier le nom de la clé",
     copyKeyPath: "Copier le chemin de la clé",
+    searchKeyPrefix: "Rechercher ce préfixe de clé",
     deleteGroupKeys: "Supprimer les clés chargées",
     copied: "Copié",
     copyInsertStatement: "Copier l'instruction INSERT",

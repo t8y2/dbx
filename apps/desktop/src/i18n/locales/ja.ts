@@ -7928,6 +7928,7 @@ export default withEnglishFallback({
     copyOptions: "コピーオプション",
     copyKeyName: "キー名をコピー",
     copyKeyPath: "キーパスをコピー",
+    searchKeyPrefix: "このキープレフィックスを検索",
     deleteGroupKeys: "キーを一括削除",
     copied: "コピーしました",
     copyInsertStatement: "INSERT文をコピー",

@@ -6026,6 +6026,7 @@ export default withEnglishFallback({
     copyOptions: "Kopyalama seçenekleri",
     copyKeyName: "Anahtar adını kopyala",
     copyKeyPath: "Anahtar yolunu kopyala",
+    searchKeyPrefix: "Bu anahtar önekini ara",
     deleteGroupKeys: "Yüklenen anahtarları sil",
     copied: "Kopyalandı",
     copyInsertStatement: "Insert İfadesini Kopyala",

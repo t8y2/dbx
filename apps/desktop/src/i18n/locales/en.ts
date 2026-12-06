@@ -8769,6 +8769,7 @@ export default {
     copyOptions: "Copy options",
     copyKeyName: "Copy key name",
     copyKeyPath: "Copy key path",
+    searchKeyPrefix: "Search this key prefix",
     deleteGroupKeys: "Delete loaded keys",
     copied: "Copied",
     copyInsertStatement: "Copy Insert Statement",

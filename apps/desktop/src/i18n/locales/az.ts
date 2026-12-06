@@ -6128,6 +6128,7 @@ export default withEnglishFallback({
     copyOptions: "Kopyalama seçimləri",
     copyKeyName: "Açarın adını kopyala",
     copyKeyPath: "Açarın yolunu kopyala",
+    searchKeyPrefix: "Bu açar prefiksini axtar",
     deleteGroupKeys: "Yüklənmiş açarları sil",
     copied: "Kopyalandı",
     copyInsertStatement: "Əlavəetmə əmrini kopyala",

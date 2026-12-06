@@ -8735,6 +8735,7 @@ export default withEnglishFallback({
     copyOptions: "复制选项",
     copyKeyName: "复制键名",
     copyKeyPath: "复制路径",
+    searchKeyPrefix: "搜索此目录下的键",
     deleteGroupKeys: "批量删除键",
     copied: "已复制",
     copyInsertStatement: "复制插入语句",

@@ -9,6 +9,11 @@ import { sqlServerTraceMessages as sqlServerTrace } from "./sqlServerTraceMessag
 import { meilisearchManagementId } from "./meilisearchManagement";
 
 export default withEnglishFallback({
+  plDebug: {
+    operation: {
+      unconfirmed: "Hasil eksekusi belum dikonfirmasi. Operasi selanjutnya tidak tersedia.",
+    },
+  },
   routineExecution: { ...routineExecutionMessages.id },
   tableColumnPaste,
   objectDependencies: {

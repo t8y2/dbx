@@ -104,6 +104,9 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "El resultado de la ejecución no está confirmado. No se pueden realizar más operaciones.",
+    },
     compile: {
       title: "Información de depuración",
       preview: "Vista previa de la compilación de depuración",

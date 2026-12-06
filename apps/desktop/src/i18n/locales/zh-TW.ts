@@ -108,6 +108,9 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "執行結果尚未確認，暫時不能繼續操作。",
+    },
     compile: {
       title: "偵錯資訊",
       preview: "預覽偵錯編譯",

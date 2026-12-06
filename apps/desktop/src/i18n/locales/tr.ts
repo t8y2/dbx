@@ -63,6 +63,11 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  plDebug: {
+    operation: {
+      unconfirmed: "İcra sonucu doğrulanmadı. Şu anda başka işlem yapılamıyor.",
+    },
+  },
   routineExecution: { ...routineExecutionMessages.tr },
   tableColumnPaste,
   objectDependencies: {

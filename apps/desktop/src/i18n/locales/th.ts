@@ -91,6 +91,9 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "ยังยืนยันผลการทำงานไม่ได้ จึงยังดำเนินการต่อไม่ได้",
+    },
     compile: {
       title: "ข้อมูลการดีบัก",
       preview: "ดูตัวอย่างการคอมไพล์เพื่อดีบัก",

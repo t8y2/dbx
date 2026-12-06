@@ -64,6 +64,11 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  plDebug: {
+    operation: {
+      unconfirmed: "Wynik wykonania nie jest potwierdzony. Dalsze operacje są tymczasowo niedostępne.",
+    },
+  },
   routineExecution: { ...routineExecutionMessages.pl },
   tableColumnPaste,
   objectDependencies: {

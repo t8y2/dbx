@@ -103,6 +103,9 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "Il risultato dell’esecuzione non è confermato. Non sono disponibili altre operazioni.",
+    },
     compile: {
       title: "Informazioni di debug",
       preview: "Anteprima della compilazione di debug",

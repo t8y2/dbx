@@ -106,6 +106,9 @@ export default {
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "The execution result is not confirmed. Further operations are unavailable.",
+    },
     compile: {
       currentObservation: "Current dictionary readback",
       title: "Debug information",

@@ -103,6 +103,9 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "실행 결과가 확인되지 않아 추가 작업을 할 수 없습니다.",
+    },
     compile: {
       title: "디버그 정보",
       preview: "디버그 컴파일 미리 보기",

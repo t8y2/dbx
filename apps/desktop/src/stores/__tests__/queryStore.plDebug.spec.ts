@@ -1,11 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, disposePinia, setActivePinia } from "pinia";
+import { createApp } from "vue";
 import type { PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 
+const toast = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
 vi.mock("@/lib/backend/debugLog", () => ({ appendDebugLog: vi.fn(), isDebugLoggingEnabled: () => false }));
-vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: vi.fn() }) }));
+vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast }) }));
 vi.mock("@/lib/backend/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/backend/api")>();
   return { ...actual, saveOpenTabsState: vi.fn(async () => undefined), closeClientConnectionSession: vi.fn(async () => undefined) };
@@ -14,6 +16,7 @@ vi.mock("@/lib/backend/api", async (importOriginal) => {
 import { useQueryStore } from "../queryStore";
 import { usePlDebugStore } from "../plDebugStore";
 import * as api from "@/lib/backend/api";
+import appI18n, { currentLocale, previewLocale } from "@/i18n";
 import { restoreOpenTabsPayload, serializeOpenTabs } from "@/lib/app/openTabsPersistence";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -38,6 +41,7 @@ beforeEach(() => {
   requests.length = 0;
   receipts.clear();
   vi.mocked(api.closeClientConnectionSession).mockClear();
+  toast.mockClear();
   snapshot = {
     serverEpoch: "epoch",
     sessionId: "original",
@@ -125,6 +129,35 @@ describe("one PL/SQL workspace in the existing query store", () => {
     releaseClose!();
     await vi.waitFor(() => expect(store.tabs).toHaveLength(0));
     expect(api.closeClientConnectionSession).not.toHaveBeenCalled();
+  });
+
+  it.each(["compilation", "execution"])("explains why the debugger tab cannot close while %s is unconfirmed", async (phase) => {
+    const originalLocale = currentLocale();
+    const app = createApp({
+      setup() {
+        useQueryStore();
+        return () => null;
+      },
+    });
+    try {
+      await previewLocale("zh-CN");
+      app.use(pinia).use(appI18n).mount(document.createElement("div"));
+      const store = useQueryStore();
+      const debug = bindOriginal();
+      if (phase === "compilation") {
+        debug.compilationRef = { serverEpoch: "epoch", connectionId: "conn", clientSessionId: "client", operationId: "compile" };
+      } else {
+        debug.publicSnapshot = { ...snapshot, state: "ended", releaseState: "released", runtimeExited: true, executionStopped: true, executionOutcome: "unknown" };
+      }
+      const id = store.openPlDebugTab(options);
+      store.closeTab(id);
+      expect(toast).toHaveBeenCalledExactlyOnceWith("执行结果尚未确认，暂不能继续操作。", 5000);
+      expect(store.tabs.map((tab) => tab.id)).toEqual([id]);
+      expect(requests).toEqual([]);
+    } finally {
+      app.unmount();
+      await previewLocale(originalLocale);
+    }
   });
 
   it("keeps the tab and original close ID after a lost reply, then queries without another close", async () => {

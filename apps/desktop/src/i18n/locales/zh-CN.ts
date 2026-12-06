@@ -52,6 +52,9 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "执行结果尚未确认，暂不能继续操作。",
+    },
     compile: {
       currentObservation: "当前字典读回",
       title: "调试信息",

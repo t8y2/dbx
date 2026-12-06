@@ -45,6 +45,9 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "Результат выполнения не подтверждён. Дальнейшие операции недоступны.",
+    },
     compile: {
       title: "Сведения об отладке",
       preview: "Предварительный просмотр компиляции для отладки",

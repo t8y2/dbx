@@ -279,6 +279,9 @@ export default withEnglishFallback({
   },
   tableColumnPaste,
   plDebug: {
+    operation: {
+      unconfirmed: "実行結果を確認できていないため、続けて操作できません。",
+    },
     compile: {
       title: "デバッグ情報",
       preview: "デバッグコンパイルをプレビュー",

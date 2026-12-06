@@ -63,6 +63,11 @@ const consul = {
 };
 
 export default withEnglishFallback({
+  plDebug: {
+    operation: {
+      unconfirmed: "İcra nəticəsi təsdiqlənməyib. Hələlik əlavə əməliyyat aparmaq mümkün deyil.",
+    },
+  },
   routineExecution: { ...routineExecutionMessages.az },
   tableColumnPaste,
   objectDependencies: {

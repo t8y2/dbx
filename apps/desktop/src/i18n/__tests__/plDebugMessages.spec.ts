@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createI18n } from "vue-i18n";
+import appI18n, { currentLocale, nextLocale, previewLocale, type Locale } from "..";
 import en from "../locales/en";
 import zhCN from "../locales/zh-CN";
 
@@ -33,4 +34,24 @@ describe.each(["en", "zh-CN"])("PL debugger messages (%s)", (locale) => {
     expect(i18n.global.t("plDebug.variables.readbackFailed", { error: "GET response lost" })).toContain("GET response lost");
     expect(i18n.global.t("plDebug.variables.copyFailed", { error: "clipboard denied" })).toContain("clipboard denied");
   });
+});
+
+it("loads the unconfirmed-operation notice in every supported app locale", async () => {
+  const key = "plDebug.operation.unconfirmed";
+  const english = "The execution result is not confirmed. Further operations are unavailable.";
+  const originalLocale = currentLocale();
+  let locale: Locale = "en";
+  try {
+    do {
+      await previewLocale(locale);
+      const message = appI18n.global.t(key);
+      expect(message, locale).not.toBe(key);
+      expect(message.trim(), locale).not.toBe("");
+      if (locale === "en") expect(message).toBe(english);
+      else expect(message, locale).not.toBe(english);
+      locale = nextLocale(locale);
+    } while (locale !== "en");
+  } finally {
+    await previewLocale(originalLocale);
+  }
 });

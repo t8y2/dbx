@@ -14763,6 +14763,9 @@ export default withEnglishFallback({
     viewBody: "Corps du type vue",
   },
   plDebug: {
+    operation: {
+      unconfirmed: "Le résultat de l’exécution n’est pas confirmé. Les opérations suivantes sont temporairement indisponibles.",
+    },
     breakpoints: {
       sourceChanged: "Le code source a changé",
       confirmOriginalLine: "Le code source a changé. Restaurer le point d’arrêt à sa ligne d’origine {line} ?",

@@ -82,7 +82,7 @@ async fn routine_execute(
         error
     })?;
     ensure_web_routine_session(&request)?;
-    let submission = pl_routine::submit(state.app.clone(), &owner, request)?;
+    let submission = pl_routine::submit(state.app.clone(), &owner, request).map_err(|error| *error)?;
     drop(sessions);
     let result = submission.wait().await;
     let sessions = state.sessions.read().await;

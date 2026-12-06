@@ -30,9 +30,9 @@ function render(result: PlDebugResultReference = source) {
 function page(offset: number, nextOffset: number, data: string, result = source) {
   return { ...result, offset, nextOffset, eof: nextOffset === result.length, data };
 }
-function button(root: HTMLElement, text: string) {
-  const found = [...root.querySelectorAll("button")].find((button) => button.textContent?.trim() === text);
-  expect(found, text).toBeDefined();
+function button(root: HTMLElement, name: string) {
+  const found = [...root.querySelectorAll("button")].find((candidate) => (candidate.getAttribute("aria-label") ?? candidate.textContent?.trim()) === name);
+  expect(found, name).toBeDefined();
   return found!;
 }
 async function click(view: ReturnType<typeof render>, text: string) {

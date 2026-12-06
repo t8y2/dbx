@@ -317,7 +317,7 @@ pub async fn execute(
     access: &PlDebugAccess,
     request: PlRoutineRequest,
 ) -> Result<Value, BackendError> {
-    submit(state, access, request)?.wait().await
+    submit(state, access, request).map_err(|error| *error)?.wait().await
 }
 
 pub struct PlRoutineSubmission(RoutineSubmission);
@@ -338,7 +338,7 @@ pub fn submit(
     state: Arc<AppState>,
     access: &PlDebugAccess,
     request: PlRoutineRequest,
-) -> Result<PlRoutineSubmission, BackendError> {
+) -> Result<PlRoutineSubmission, Box<BackendError>> {
     let started_at = tokio::time::Instant::now();
     let execution_id = request
         .execution_id
@@ -355,11 +355,15 @@ pub fn submit(
         let mut entries = state.pl_routine.0.lock().unwrap_or_else(|error| error.into_inner());
         expire_results(&mut entries);
         if entries.keys().any(|key| key.0 == identity.0 && key.2 == identity.2 && key.1 != identity.1) {
-            return Err(BackendError::from_legacy_backend("executionId belongs to another original ordinary call"));
+            return Err(
+                BackendError::from_legacy_backend("executionId belongs to another original ordinary call").into()
+            );
         }
         if let Some(entry) = entries.get(&identity) {
             if entry.request != frozen {
-                return Err(BackendError::from_legacy_backend("executionId conflicts with the original ordinary call"));
+                return Err(
+                    BackendError::from_legacy_backend("executionId conflicts with the original ordinary call").into()
+                );
             }
             return Ok(PlRoutineSubmission(RoutineSubmission::Existing(entry.snapshot.clone())));
         }
@@ -368,7 +372,8 @@ pub fn submit(
         if entries.values().filter(|entry| entry.completed_at.is_none() || !entry.released).count() >= 128 {
             return Err(BackendError::from_rejected_before_dispatch(
                 "Close unused routine result tabs before starting another call",
-            ));
+            )
+            .into());
         }
         let running_task_id = uuid::Uuid::new_v4().to_string();
         let registered = state.running_queries.register_task_for_terminal_confirmation(

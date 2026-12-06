@@ -3,7 +3,10 @@
 //! Like DBeaver and other JDBC clients, DBX signs in as the public client app that the Microsoft JDBC
 //! driver ships, so neither the Azure CLI nor an app registration is needed. It runs the OAuth
 //! authorization code flow with PKCE in the system browser and catches the redirect on a loopback port.
-//! Tokens are kept in memory per login hint. The refresh token renews them silently until DBX exits.
+//! The connection's user name only pre-fills the browser: the account that actually signed in, read
+//! from the ID token, must match it. Sessions are kept in memory per signed-in account and renewed
+//! with their refresh token until DBX exits. Without a user name nothing is reused: each connection
+//! shows the account picker.
 //!
 //! shortcut: signs in through the `organizations` authority, so guest (B2B) users of another tenant
 //! cannot connect yet. Add a tenant parameter when someone needs that.
@@ -31,41 +34,63 @@ const SIGN_IN_WAIT: Duration = Duration::from_secs(180);
 struct Session {
     access: CachedToken,
     refresh_token: Option<String>,
+    /// The signed-in account (`preferred_username` of the ID token).
+    account: Option<String>,
 }
 
-/// Sessions by lowercased login hint. The lock is held across the whole sign-in so concurrent
-/// connections wait for one browser prompt instead of opening several.
+/// Sessions by the lowercased account that signed in. The lock is held across the whole sign-in so
+/// concurrent connections wait for one browser prompt instead of opening several.
 static SESSIONS: tokio::sync::Mutex<BTreeMap<String, Session>> = tokio::sync::Mutex::const_new(BTreeMap::new());
 
-/// Returns an Entra access token for Azure SQL, opening the browser only when no session can be renewed.
-pub(crate) async fn entra_interactive_token(login_hint: &str, timeout: Duration) -> Result<String, String> {
-    let login_hint = login_hint.trim();
-    let key = login_hint.to_lowercase();
+/// Returns an Entra access token for Azure SQL as `user`, opening the browser only when that account
+/// has no session that can be renewed.
+pub(crate) async fn entra_interactive_token(user: &str, timeout: Duration) -> Result<String, String> {
+    let user = user.trim();
     let mut sessions = SESSIONS.lock().await;
-    let previous = sessions.get(&key).cloned();
-    if let Some(session) = &previous {
-        if is_fresh(&session.access, SystemTime::now()) {
-            return Ok(session.access.token.clone());
+    if user.is_empty() {
+        // The account is whatever the person picks, so the token is not cached for anyone.
+        return Ok(browser_sign_in("", timeout).await?.access.token);
+    }
+    let key = user.to_lowercase();
+    if let Some(session) = sessions.get(&key).filter(|session| is_fresh(&session.access, SystemTime::now())) {
+        return Ok(session.access.token.clone());
+    }
+    let refreshed = match sessions.remove(&key) {
+        Some(Session { refresh_token: Some(refresh_token), account, .. }) => {
+            match redeem(&[("grant_type", "refresh_token"), ("refresh_token", &refresh_token)], timeout).await {
+                // A refresh stays with the same account; Entra may omit a new refresh token or ID token.
+                Ok(session) => Some(Session {
+                    refresh_token: session.refresh_token.or(Some(refresh_token)),
+                    account: session.account.or(account),
+                    ..session
+                }),
+                Err(error) => {
+                    log::info!("Microsoft Entra token refresh failed, signing in again: {error}");
+                    None
+                }
+            }
         }
-    }
-    let renewed = match previous.as_ref().and_then(|session| session.refresh_token.as_deref()) {
-        Some(refresh_token) => redeem(&[("grant_type", "refresh_token"), ("refresh_token", refresh_token)], timeout)
-            .await
-            .inspect_err(|error| log::info!("Microsoft Entra token refresh failed, signing in again: {error}"))
-            .ok(),
-        None => None,
+        _ => None,
     };
-    let mut session = match renewed {
+    let session = match refreshed {
         Some(session) => session,
-        None => browser_sign_in(login_hint, timeout).await?,
+        None => browser_sign_in(user, timeout).await?,
     };
-    // Entra may omit a new refresh token; keep using the previous one.
-    if session.refresh_token.is_none() {
-        session.refresh_token = previous.and_then(|previous| previous.refresh_token);
-    }
+    check_account(&session, user)?;
     let token = session.access.token.clone();
     sessions.insert(key, session);
     Ok(token)
+}
+
+/// The login hint does not bind the browser to an account, so the signed-in account must be the connection's user.
+fn check_account(session: &Session, user: &str) -> Result<(), String> {
+    match session.account.as_deref() {
+        Some(account) if account.eq_ignore_ascii_case(user) => Ok(()),
+        Some(account) => Err(format!(
+            "Signed in to Microsoft Entra as {account}, but this connection's user is {user}. Sign in as {user}, or change the connection's user name."
+        )),
+        None => Err("The Microsoft Entra token response did not say which account signed in.".to_owned()),
+    }
 }
 
 async fn browser_sign_in(login_hint: &str, timeout: Duration) -> Result<Session, String> {
@@ -105,7 +130,9 @@ fn authorize_url(redirect_uri: &str, challenge: &str, state: &str, login_hint: &
         ("code_challenge_method", "S256"),
         ("state", state),
     ];
-    if !login_hint.is_empty() {
+    if login_hint.is_empty() {
+        params.push(("prompt", "select_account"));
+    } else {
         params.push(("login_hint", login_hint));
     }
     reqwest::Url::parse_with_params(&format!("{AUTHORITY}/authorize"), &params).map_err(|error| error.to_string())
@@ -184,7 +211,23 @@ fn parse_token_response(body: &serde_json::Value, now: SystemTime) -> Result<Ses
         .and_then(|value| value.as_u64().or_else(|| value.as_str()?.parse().ok()))
         .ok_or("`expires_in` missing from the Microsoft Entra token response")?;
     let refresh_token = body.get("refresh_token").and_then(|value| value.as_str()).map(str::to_owned);
-    Ok(Session { access: CachedToken { token, expires_at: now + Duration::from_secs(expires_in) }, refresh_token })
+    let account = body.get("id_token").and_then(|value| value.as_str()).and_then(account_from_id_token);
+    Ok(Session {
+        access: CachedToken { token, expires_at: now + Duration::from_secs(expires_in) },
+        refresh_token,
+        account,
+    })
+}
+
+/// Reads the signed-in account from an ID token. Its signature is not checked: it came straight
+/// from the Entra token endpoint over TLS, and it only names the account the token belongs to.
+fn account_from_id_token(id_token: &str) -> Option<String> {
+    let payload = URL_SAFE_NO_PAD.decode(id_token.split('.').nth(1)?.trim_end_matches('=')).ok()?;
+    let claims: serde_json::Value = serde_json::from_slice(&payload).ok()?;
+    ["preferred_username", "upn", "email"]
+        .into_iter()
+        .find_map(|claim| claims.get(claim)?.as_str().filter(|value| !value.is_empty()))
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -207,7 +250,11 @@ mod tests {
         assert_eq!(params["redirect_uri"], "http://localhost:5000");
         assert_eq!(params["scope"], SCOPE);
         assert_eq!(params["login_hint"], "me@example.com");
-        assert!(!authorize_url("http://localhost:5000", "c", "s", "").unwrap().as_str().contains("login_hint"));
+        assert!(!params.contains_key("prompt"));
+        let without_user = authorize_url("http://localhost:5000", "c", "s", "").unwrap();
+        let params: BTreeMap<_, _> = without_user.query_pairs().collect();
+        assert!(!params.contains_key("login_hint"));
+        assert_eq!(params["prompt"], "select_account");
     }
 
     #[test]
@@ -224,19 +271,48 @@ mod tests {
     #[test]
     fn token_response_yields_session_or_error() {
         let now = SystemTime::UNIX_EPOCH;
+        let id_token = id_token(r#"{"preferred_username":"Me@Example.com","upn":"other@example.com"}"#);
         let session = parse_token_response(
-            &serde_json::json!({"access_token":"eyJ","expires_in":3599,"refresh_token":"r1"}),
+            &serde_json::json!({"access_token":"eyJ","expires_in":3599,"refresh_token":"r1","id_token":id_token}),
             now,
         )
         .unwrap();
         assert_eq!(session.access.token, "eyJ");
         assert_eq!(session.access.expires_at, now + Duration::from_secs(3599));
         assert_eq!(session.refresh_token.as_deref(), Some("r1"));
+        assert_eq!(session.account.as_deref(), Some("Me@Example.com"));
+        let without_id_token =
+            parse_token_response(&serde_json::json!({"access_token":"eyJ","expires_in":"60"}), now).unwrap();
+        assert_eq!((without_id_token.refresh_token, without_id_token.account), (None, None));
         let error = parse_token_response(
             &serde_json::json!({"error":"invalid_grant","error_description":"AADSTS70008: expired.\r\nTrace ID: x"}),
             now,
         )
         .unwrap_err();
         assert_eq!(error, "Microsoft Entra sign-in failed: AADSTS70008: expired.");
+    }
+
+    fn id_token(claims: &str) -> String {
+        format!("e30.{}.sig", URL_SAFE_NO_PAD.encode(claims))
+    }
+
+    #[test]
+    fn account_comes_from_the_id_token_claims() {
+        assert_eq!(account_from_id_token(&id_token(r#"{"upn":"u@example.com"}"#)).as_deref(), Some("u@example.com"));
+        assert_eq!(account_from_id_token(&id_token(r#"{"preferred_username":""}"#)), None);
+        assert_eq!(account_from_id_token("not-a-jwt"), None);
+    }
+
+    #[test]
+    fn only_the_connections_own_account_is_accepted() {
+        let session = |account: Option<&str>| Session {
+            access: CachedToken { token: "t".into(), expires_at: SystemTime::UNIX_EPOCH },
+            refresh_token: None,
+            account: account.map(str::to_owned),
+        };
+        assert!(check_account(&session(Some("Me@Example.com")), "me@example.com").is_ok());
+        let error = check_account(&session(Some("other@example.com")), "me@example.com").unwrap_err();
+        assert!(error.contains("as other@example.com") && error.contains("user is me@example.com"), "{error}");
+        assert!(check_account(&session(None), "me@example.com").is_err());
     }
 }

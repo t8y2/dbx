@@ -3,14 +3,14 @@
 //!
 //! Tokens come from the developer's signed-in Azure CLI (`az login`), falling back to the
 //! Azure Developer CLI (`azd auth login`). Both cache and refresh their own credentials, so DBX
-//! never stores an Entra secret; it only keeps the short-lived access token in memory.
+//! stores nothing and asks the CLI again for every new connection: a token always belongs to the
+//! account the CLI is signed in to at that moment, even after `az login` switches accounts or tenants.
 //!
 //! shortcut: covers the developer-tool credentials of DefaultAzureCredential only; environment
 //! service principals and managed identity are not tried yet. Add them when someone needs DBX on
 //! an Azure VM or in CI.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tokio::process::Command;
@@ -25,8 +25,6 @@ pub(crate) struct CachedToken {
     pub(crate) token: String,
     pub(crate) expires_at: SystemTime,
 }
-
-static TOKEN_CACHE: Mutex<Option<CachedToken>> = Mutex::new(None);
 
 /// Microsoft Entra sign-in method chosen by the `authentication` URL parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,19 +57,12 @@ pub(crate) fn entra_auth(url_params: Option<&str>) -> Result<Option<EntraAuth>, 
     ))
 }
 
-/// Returns an Entra access token for Azure SQL, reusing the cached one while it is still fresh.
+/// Returns an Entra access token for Azure SQL from the CLI's current account.
 pub(crate) async fn entra_default_token(timeout: Duration) -> Result<String, String> {
-    if let Some(cached) = fresh_cached_token(SystemTime::now()) {
-        return Ok(cached);
-    }
     let mut failures = Vec::new();
     for source in [TokenSource::AzureCli, TokenSource::AzureDeveloperCli] {
         match source.fetch(timeout).await {
-            Ok(token) => {
-                let value = token.token.clone();
-                *TOKEN_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(token);
-                return Ok(value);
-            }
+            Ok(token) => return Ok(token.token),
             Err(error) => failures.push(format!("{}: {error}", source.label())),
         }
     }
@@ -80,11 +71,6 @@ pub(crate) async fn entra_default_token(timeout: Duration) -> Result<String, Str
          to this database, then reconnect.\n{}",
         failures.join("\n")
     ))
-}
-
-fn fresh_cached_token(now: SystemTime) -> Option<String> {
-    let cache = TOKEN_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    cache.as_ref().filter(|cached| is_fresh(cached, now)).map(|cached| cached.token.clone())
 }
 
 pub(crate) fn is_fresh(token: &CachedToken, now: SystemTime) -> bool {

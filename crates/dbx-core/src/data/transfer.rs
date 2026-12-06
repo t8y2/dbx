@@ -9416,7 +9416,14 @@ pub(crate) fn strip_inline_foreign_key_constraint_lines_collecting(statement: &s
         }
     }
 
-    (lines.join("\n"), removed_foreign_keys)
+    let mut stripped = lines.join("\n");
+    if !removed_foreign_keys.is_empty() {
+        // A partition can omit its options list, but PostgreSQL rejects an empty one.
+        if let Some(options) = crate::db::ddl_scan::empty_postgres_partition_options_range(&stripped) {
+            stripped.replace_range(options, "");
+        }
+    }
+    (stripped, removed_foreign_keys)
 }
 
 fn is_postgres_post_table_index_statement(statement: &str) -> bool {

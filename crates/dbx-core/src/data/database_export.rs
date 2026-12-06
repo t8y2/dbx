@@ -9125,8 +9125,11 @@ CREATE TABLE "child" PARTITION OF "root" (
 ) FOR VALUES FROM (0) TO (10);"#;
         let (stripped, deferred) = extract_postgres_deferred_foreign_keys(ddl, "", "root");
 
-        assert!(stripped.contains(r#"CREATE TABLE "child" PARTITION OF "root""#));
-        assert!(!stripped.contains("FOREIGN KEY"));
+        assert_eq!(
+            stripped,
+            r#"CREATE TABLE "root" ("id" integer) PARTITION BY RANGE ("id");
+CREATE TABLE "child" PARTITION OF "root" FOR VALUES FROM (0) TO (10);"#
+        );
         assert_eq!(
             deferred,
             [r#"ALTER TABLE "child" ADD CONSTRAINT child_fk FOREIGN KEY ("id") REFERENCES "other"."lookup" ("id");"#]

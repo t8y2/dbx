@@ -16077,7 +16077,7 @@ second</t></si>
             "DEFERRABLE INITIALLY DEFERRED);"
         );
         let local = crate::db::sqlite::connect_path(":memory:").await.unwrap();
-        crate::db::sqlite::execute_query(&local, SCHEMA).await.unwrap();
+        local.with_connection(|conn| conn.execute_batch(SCHEMA).map_err(|error| error.to_string())).unwrap();
 
         let remote = Arc::new(std::sync::Mutex::new(rusqlite::Connection::open_in_memory().unwrap()));
         remote.lock().unwrap().execute_batch(SCHEMA).unwrap();

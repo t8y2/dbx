@@ -99,6 +99,40 @@ describe("update draft recovery", () => {
     expect(tab.editorFolds?.ranges ?? []).toEqual(folds);
   });
 
+  it("persists existing scratch-tab folds when linked to the SQL library and closed immediately", async () => {
+    const api = await import("@/lib/backend/api");
+    const { useQueryStore } = await import("@/stores/queryStore");
+    const { __resetSavedSqlEditorPositionsForTests } = await import("@/lib/app/savedSqlEditorPosition");
+    __resetSavedSqlEditorPositionsForTests();
+    const savePositionSpy = vi.spyOn(api, "saveSavedSqlEditorPositions").mockResolvedValue(undefined);
+
+    const sql = "SELECT\n  1;";
+    const ranges = [{ from: 6, to: 10 }];
+    const store = useQueryStore();
+    const scratchId = store.createTab("conn", "db", "scratch", "query", undefined, sql);
+    store.updateEditorFolds(scratchId, ranges, sql);
+    expect(savePositionSpy).not.toHaveBeenCalled();
+
+    const duplicatedId = store.duplicateTab(scratchId);
+    expect(store.tabs.find((tab) => tab.id === duplicatedId)?.editorFolds).toBeUndefined();
+
+    const file = { ...savedFile, id: "newly-linked", sql };
+    store.linkSavedSql(scratchId, file.id, file.name);
+    store.markTabClean(store.tabs.find((tab) => tab.id === scratchId));
+    store.closeTab(scratchId, { force: true });
+
+    const reopenedId = store.openSavedSql(file);
+    const reopened = store.tabs.find((tab) => tab.id === reopenedId)!;
+    expect(reopened.editorFolds?.ranges).toEqual(ranges);
+
+    // Re-linking the same file on an untouched tab must not enqueue a redundant write.
+    savePositionSpy.mockClear();
+    store.linkSavedSql(reopenedId, file.id, file.name);
+    store.closeTab(reopenedId, { force: true });
+    expect(savePositionSpy).not.toHaveBeenCalled();
+    savePositionSpy.mockRestore();
+  });
+
   it("recovers SQL and structure drafts once even when normal restore and close protection are disabled", async () => {
     const { useQueryStore } = await import("@/stores/queryStore");
     const { useSettingsStore } = await import("@/stores/settingsStore");

@@ -3112,7 +3112,7 @@ export const useQueryStore = defineStore("query", () => {
       editorSelection: t.editorSelection,
       editorBookmarks: t.editorBookmarks,
       editorBookmarksUpdatedAt: t.editorBookmarksUpdatedAt,
-      editorFolds: t.editorFolds,
+      editorFolds: t.savedSqlId ? t.editorFolds : undefined,
       savedSqlId: t.savedSqlId,
       isDefaultQuery: t.isDefaultQuery,
       externalSqlPath: t.externalSqlPath,
@@ -5957,6 +5957,7 @@ export const useQueryStore = defineStore("query", () => {
       queryExecutionStartedAt: undefined,
       editorViewport: undefined,
       editorSelection: undefined,
+      editorFolds: undefined,
       executionId: undefined,
       executingResultRunId: undefined,
       isExplaining: false,
@@ -6911,7 +6912,8 @@ export const useQueryStore = defineStore("query", () => {
 
   function updateEditorFolds(id: string, folds: SavedSqlEditorFold[], document: string) {
     const tab = tabs.value.find((item) => item.id === id);
-    if (!tab?.savedSqlId || tab.mode !== "query") return;
+    if (!tab || tab.mode !== "query") return;
+    if (!tab.savedSqlId && (tab.ddlViewer || tab.objectSource || tab.externalSqlPath)) return;
     if (savedSqlFoldDocument(tab.sql) !== document) return;
     const previous = tab.editorFolds?.ranges ?? [];
     if (previous.length === folds.length && previous.every((range, index) => range.from === folds[index].from && range.to === folds[index].to)) return;
@@ -7002,6 +7004,7 @@ export const useQueryStore = defineStore("query", () => {
   function linkSavedSql(id: string, savedSqlId: string, title?: string) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
+    const wasLinkedToSameFile = tab.savedSqlId === savedSqlId;
     tab.savedSqlId = savedSqlId;
     tab.isDefaultQuery = useSavedSqlStore().getFile(savedSqlId)?.isDefaultQuery === true;
     tab.externalSqlPath = undefined;
@@ -7015,6 +7018,9 @@ export const useQueryStore = defineStore("query", () => {
       tab.customTitle = true;
     }
     queueSqlDocumentBookmarks(tab);
+    if (!wasLinkedToSameFile && tab.editorFolds?.ranges.length) {
+      queueSavedSqlEditorPositionPersist(tab);
+    }
   }
 
   function linkExternalSqlPath(id: string, path: string, title?: string, version?: QueryTab["externalSqlFileVersion"], encoding: QueryTab["externalSqlEncoding"] = "auto") {
@@ -7027,6 +7033,7 @@ export const useQueryStore = defineStore("query", () => {
     tab.externalSqlFileMissing = undefined;
     tab.savedSqlId = undefined;
     tab.isDefaultQuery = false;
+    tab.editorFolds = undefined;
     if (title && !tab.externalSqlCustomTitle) {
       tab.title = title;
       tab.customTitle = true;

@@ -2570,7 +2570,7 @@ defineExpose({
                   :statement-execution-markers="activeStatementExecutionMarkers"
                   :initial-viewport="activeTab.editorViewport"
                   :initial-selection="activeTab.editorSelection"
-                  :remember-folds="activeTab.mode === 'query' && !!activeTab.savedSqlId"
+                  :remember-folds="activeTab.mode === 'query' && (!!activeTab.savedSqlId || (!activeTab.ddlViewer && !activeTab.objectSource && !activeTab.externalSqlPath))"
                   :initial-folds="activeTab.editorFolds"
                   :bookmark-lines="activeTab.editorBookmarks"
                   :bookmark-document="activeTab.editorBookmarksDocument"

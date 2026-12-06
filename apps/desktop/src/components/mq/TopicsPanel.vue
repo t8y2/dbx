@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch, computed, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
+import { RefreshCw } from "@lucide/vue";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import type { NamespaceRef, TopicRef, TopicInfo, ListTopicsOpts, MqListPageRequest, MqSystemKind, RocketMqTopicMessageType } from "@/types/mq";
@@ -115,6 +116,7 @@ const kafkaAutoLoadTopics = ref(true);
 const kafkaTopicsRequested = ref(false);
 const kafkaVisibleRange = ref<{ start: number; end: number }>();
 const kafkaMessageCounts = ref(new Map<string, number | null>());
+const retryingKafkaTopic = ref<string>();
 let kafkaCountRequestSequence: number | undefined;
 // RabbitMQ "all vhosts" mode: rows carry their own vhost in `namespace`.
 const showNamespaceColumn = computed(() => isRabbitMqCluster.value && isAllVhostsNamespace(props.namespace));
@@ -281,6 +283,7 @@ async function guardWritable(operation: string): Promise<boolean> {
 
 async function loadTopics() {
   kafkaMessageCounts.value.clear();
+  retryingKafkaTopic.value = undefined;
   if (!props.tenant || !props.namespace) {
     topicLoadSequence += 1;
     topics.value = [];
@@ -355,6 +358,23 @@ async function loadVisibleKafkaCounts() {
   if (!names.length) return;
 
   kafkaCountRequestSequence = sequence;
+  await fetchKafkaCounts(names, sequence);
+  if (sequence !== topicLoadSequence) return;
+
+  kafkaCountRequestSequence = undefined;
+  void loadVisibleKafkaCounts();
+}
+
+async function retryKafkaCount(name: string) {
+  if (loading.value || retryingKafkaTopic.value !== undefined || kafkaMessageCounts.value.get(name) !== null) return;
+
+  const sequence = topicLoadSequence;
+  retryingKafkaTopic.value = name;
+  await fetchKafkaCounts([name], sequence);
+  if (sequence === topicLoadSequence) retryingKafkaTopic.value = undefined;
+}
+
+async function fetchKafkaCounts(names: string[], sequence: number) {
   let counts: Record<string, number> = {};
   try {
     counts = await mqGetTopicMessageCounts(props.connectionId, names);
@@ -367,8 +387,6 @@ async function loadVisibleKafkaCounts() {
     const count = Object.prototype.hasOwnProperty.call(counts, name) ? counts[name] : undefined;
     kafkaMessageCounts.value.set(name, count ?? null);
   }
-  kafkaCountRequestSequence = undefined;
-  void loadVisibleKafkaCounts();
 }
 
 function kafkaMessageCountTitle(topic: TopicInfo): string | undefined {
@@ -627,6 +645,7 @@ watch(
     if (topicSearchTimer) clearTimeout(topicSearchTimer);
     kafkaVisibleRange.value = undefined;
     kafkaMessageCounts.value.clear();
+    retryingKafkaTopic.value = undefined;
     rabbitMqPage.value = 1;
     selectedTopic.value = undefined;
     if (isKafkaCluster.value) {
@@ -787,8 +806,20 @@ onBeforeUnmount(() => {
                   <span v-if="row.topic.partitioned">{{ row.topic.partitions ? t("mqTopics.partitionCount", { count: row.topic.partitions }) : t("mqTopics.partitionsUnknown") }}</span>
                   <span v-else class="text-muted">-</span>
                 </div>
-                <div v-if="isKafkaCluster" class="topics-col" data-testid="kafka-message-count" :title="kafkaMessageCountTitle(row.topic)">
-                  {{ formatKafkaMessageCount(kafkaMessageCounts.get(row.topic.name) ?? undefined) }}
+                <div v-if="isKafkaCluster" class="topics-col kafka-count-cell" data-testid="kafka-message-count" :title="kafkaMessageCountTitle(row.topic)">
+                  <span>{{ formatKafkaMessageCount(kafkaMessageCounts.get(row.topic.name) ?? undefined) }}</span>
+                  <button
+                    v-if="kafkaMessageCounts.get(row.topic.name) === null"
+                    type="button"
+                    class="kafka-count-retry"
+                    :disabled="retryingKafkaTopic !== undefined"
+                    :aria-busy="retryingKafkaTopic === row.topic.name"
+                    :aria-label="`${t('common.retry')}: ${row.topic.shortName}`"
+                    :title="t('common.retry')"
+                    @click.stop="retryKafkaCount(row.topic.name)"
+                  >
+                    <RefreshCw :size="14" :class="{ 'motion-safe:animate-spin': retryingKafkaTopic === row.topic.name }" aria-hidden="true" />
+                  </button>
                 </div>
                 <div v-if="isRabbitMqCluster" class="topics-col" data-testid="rabbitmq-consumers">{{ row.topic.consumerCount ?? "-" }}</div>
                 <div v-if="isRabbitMqCluster" class="topics-col topics-rates" data-testid="rabbitmq-rates" :title="rabbitMqRatesTitle()">
@@ -1253,6 +1284,32 @@ onBeforeUnmount(() => {
 .topics-col {
   min-width: 0;
   font-size: 13px;
+}
+
+.kafka-count-cell {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.kafka-count-retry {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border-radius: 4px;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.kafka-count-retry:hover:not(:disabled) {
+  background: var(--color-primary-alpha);
+  color: var(--color-primary);
+}
+
+.kafka-count-retry:disabled {
+  cursor: default;
 }
 
 .topic-name-cell {

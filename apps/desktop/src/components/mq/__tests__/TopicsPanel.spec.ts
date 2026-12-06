@@ -424,6 +424,7 @@ describe("TopicsPanel column resizing", () => {
 
     expect(backend.mqGetTopicMessageCounts).toHaveBeenCalledExactlyOnceWith("kafka-1", ["slow", "orders", "empty"]);
     expect(counts()).toEqual(["-", "-", "-", "-"]);
+    expect(panel.querySelector(".kafka-count-retry")).toBeNull();
     const orders = panel.querySelectorAll<HTMLElement>(".topics-row")[1];
     orders.click();
     await flushUi();
@@ -433,5 +434,56 @@ describe("TopicsPanel column resizing", () => {
     await flushUi();
     expect(counts()).toEqual(["-", "11k", "0", "-"]);
     expect(backend.mqGetTopicMessageCounts).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries only the unavailable Kafka count and keeps the other rows intact", async () => {
+    backend.mqListTopics.mockResolvedValue(
+      ["slow", "orders"].map((name) => ({
+        name,
+        shortName: name,
+        persistent: true,
+        partitioned: true,
+      })),
+    );
+    let failRetry!: (error: Error) => void;
+    backend.mqGetTopicMessageCounts
+      .mockResolvedValueOnce({ orders: 120 })
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          failRetry = reject;
+        }),
+      )
+      .mockResolvedValueOnce({ slow: 0 });
+    const panel = await mountKafkaPanel();
+    const [slow, orders] = panel.querySelectorAll(".topics-row");
+    const slowCount = slow.querySelector('[data-testid="kafka-message-count"]')!;
+    const ordersCount = orders.querySelector('[data-testid="kafka-message-count"]')!;
+    const retry = slowCount.querySelector<HTMLButtonElement>("button")!;
+
+    expect(ordersCount.querySelector("button")).toBeNull();
+    retry.click();
+    await flushUi();
+    expect(retry.disabled).toBe(true);
+    expect(retry.getAttribute("aria-busy")).toBe("true");
+    expect(slow.classList.contains("selected")).toBe(false);
+    retry.click();
+    expect(backend.mqGetTopicMessageCounts).toHaveBeenCalledTimes(2);
+
+    failRetry(new Error("Kafka offset request timed out"));
+    await flushUi();
+    expect(slowCount.textContent?.trim()).toBe("-");
+    expect(retry.disabled).toBe(false);
+
+    retry.click();
+    await flushUi();
+    expect(backend.mqGetTopicMessageCounts.mock.calls).toEqual([
+      ["kafka-1", ["slow", "orders"]],
+      ["kafka-1", ["slow"]],
+      ["kafka-1", ["slow"]],
+    ]);
+    expect(backend.mqListTopics).toHaveBeenCalledTimes(1);
+    expect(slowCount.textContent?.trim()).toBe("0");
+    expect(slowCount.querySelector("button")).toBeNull();
+    expect(ordersCount.textContent?.trim()).toBe("120");
   });
 });

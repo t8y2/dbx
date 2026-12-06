@@ -292,6 +292,7 @@ function databaseContextMenuItems(row: DatabaseRow): ContextMenuItem[] {
   const target = objectBrowserTargetForNamespaceRow(props.connection, row.name);
   const node: TreeNode = { id: `${props.connection.id}:${row.name}`, label: row.name, type: "database", connectionId: props.connection.id, database: target.database, schema: target.schema };
   const capacityItem: ContextMenuItem = {
+    sidebarActionId: "objects.loadCapacity",
     label: t("objects.loadCapacity"),
     icon: Database,
     action: () => {
@@ -1124,6 +1125,7 @@ defineExpose({ focusSearch, refresh });
         </RecycleScroller>
       </div>
     </div>
+    <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" v-bind="sidebarMenuPreferences" />
     <DangerConfirmDialog
       v-model:open="showMysqlCharsetChangeConfirm"
       :title="t('databaseBrowser.charsetChangeTitle')"
@@ -1133,7 +1135,6 @@ defineExpose({ focusSearch, refresh });
       :confirm-label="t('databaseBrowser.charsetChangeConfirm')"
       @confirm="confirmMysqlDatabaseCharsetChange"
     />
-    <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
     <SidebarTreeRuntimeHost
       ref="sidebarRuntimeHost"
       :node="sidebarRuntimeNode"

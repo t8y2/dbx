@@ -91,9 +91,11 @@ it.each([
   mounted.push({ app, container });
   await nextTick();
   const host = runtime.value as unknown as { buildContextMenu(node: TreeNode): ContextMenuItem[] };
-  const action = host.buildContextMenu(node).find((item) => item.label === i18n.global.t("contextMenu.openObjectBrowser"))?.action;
-  expect(action).toBeDefined();
-  await action?.();
+  const entry = host.buildContextMenu(node).find((item) => item.sidebarActionId === "contextMenu.openObjectBrowser" || item.sidebarActionId === "menu.navigation.view");
+  const action = entry?.executeFirstChild ? entry.children?.[0] : entry;
+  expect(action?.sidebarActionId).toBe("contextMenu.openObjectBrowser");
+  expect(action?.action).toBeDefined();
+  await action?.action?.();
   expect(queries.tabs.find((item) => item.mode === "objects")).toMatchObject({ database: expectedDatabase, schema: "APP_OWNER" });
   await vi.waitFor(() => expect(container.textContent).toContain("TARGET_TABLE"));
   expect(api.listObjects.mock.calls.at(-1)?.slice(0, 3)).toEqual([connection.id, expectedDatabase, dbType === "mysql" ? "node_database" : "APP_OWNER"]);

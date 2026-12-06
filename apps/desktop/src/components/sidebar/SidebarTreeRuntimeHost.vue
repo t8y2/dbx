@@ -42,6 +42,7 @@ import {
   ListTree,
   Pencil,
   Play,
+  BugPlay,
   Plug,
   Unplug,
   Pin,
@@ -596,6 +597,7 @@ const {
 });
 
 const emit = defineEmits<{
+  "new-connection": [];
   "rename-started": [];
   "request-connection-rename": [connectionId: string];
   "request-group-rename": [groupId: string];
@@ -3782,12 +3784,14 @@ function triggerToggleMenuItems(node: TreeNode): ContextMenuItem[] {
 
   if (currentEnabled === false) {
     items.push({
+      sidebarActionId: "contextMenu.enableTrigger",
       label: t("contextMenu.enableTrigger"),
       action: () => toggleTriggerState(node, true),
       icon: Play,
     });
   } else if (currentEnabled === true) {
     items.push({
+      sidebarActionId: "contextMenu.disableTrigger",
       label: t("contextMenu.disableTrigger"),
       action: () => toggleTriggerState(node, false),
       icon: Ban,
@@ -3795,11 +3799,13 @@ function triggerToggleMenuItems(node: TreeNode): ContextMenuItem[] {
   } else {
     items.push(
       {
+        sidebarActionId: "contextMenu.enableTrigger",
         label: t("contextMenu.enableTrigger"),
         action: () => toggleTriggerState(node, true),
         icon: Play,
       },
       {
+        sidebarActionId: "contextMenu.disableTrigger",
         label: t("contextMenu.disableTrigger"),
         action: () => toggleTriggerState(node, false),
         icon: Ban,
@@ -7966,6 +7972,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
   const { node, items } = context;
   // 2. Connection
   if (node.type === "connection") {
+    items.push({ sidebarActionId: "toolbar.newConnection", label: t("toolbar.newConnection"), action: () => emit("new-connection"), icon: Plus });
     if (isConnecting.value) {
       items.push({ sidebarActionId: "connection.cancelConnecting", label: t("connection.cancelConnecting"), action: cancelConnectionAttempt, icon: X });
     } else if (canDisconnectConnection()) {
@@ -8009,10 +8016,10 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     }
     const connectionWorkspace = node.connectionId ? driverProfileDatabaseWorkspace(connectionStore.getConfig(node.connectionId)?.driver_profile) : undefined;
     if (connectionWorkspace?.entryScopes.includes("connection")) {
-      items.push({ label: t(connectionWorkspace.menuLabelKey), action: openProfileConnectionWorkspace, icon: GitBranch });
+      items.push({ sidebarActionId: "driver.workspace", label: t(connectionWorkspace.menuLabelKey), action: openProfileConnectionWorkspace, icon: GitBranch });
     }
     if (canOpenConnectionDatabaseBrowser.value) {
-      items.push({ sidebarActionId: "contextMenu.openDatabaseBrowser", label: t("contextMenu.openDatabaseBrowser"), action: openDatabaseBrowser, icon: TableProperties });
+      items.push({ sidebarActionId: "contextMenu.openDatabaseBrowser", label: t("contextMenu.viewObjects"), action: openDatabaseBrowser, icon: TableProperties });
     }
     if (currentDatabaseType() === "redis") {
       items.push({ sidebarActionId: "contextMenu.instanceInfo", label: t("contextMenu.instanceInfo"), action: openRedisInstanceInfo, icon: Info });
@@ -8024,6 +8031,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     if (node.connectionId && connectionSupportsDatabaseUserAdmin(connectionStore.getConfig(node.connectionId))) {
       items.push({ sidebarActionId: "contextMenu.userAdmin", label: t("contextMenu.userAdmin"), action: openUserAdmin, icon: UsersRound });
     }
+    if (currentDatabaseType() === "xugu") items.push({ sidebarActionId: "contextMenu.openXuguUserPermissions", label: t("contextMenu.openXuguUserPermissions"), action: openXuguUserPermissions, icon: ShieldCheck });
     if (node.connectionId && connectionSupportsProcessList(connectionStore.getConfig(node.connectionId))) {
       items.push({ sidebarActionId: "contextMenu.processList", label: t(currentDatabaseType() === "xugu" ? "processList.transactionTitle" : "contextMenu.processList"), action: openProcessList, icon: Activity });
     }
@@ -8094,7 +8102,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     }
     items.push({
       sidebarActionId: "contextMenu.refreshChildren",
-      label: t("contextMenu.refreshChildren"),
+      label: t("contextMenu.refreshObjects"),
       action: refresh,
       icon: RefreshCw,
       shortcut: shortcutRefresh.value,
@@ -8169,10 +8177,10 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
 
   // 3. Connection Group
   if (node.type === "connection-group") {
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     items.push({ label: "", separator: true });
-    items.push({ label: t("toolbar.newConnection"), action: newConnectionInGroup, icon: Plus });
-    items.push({ label: t("connectionGroup.newGroup"), action: newSubgroup, icon: FolderPlus });
+    items.push({ sidebarActionId: "toolbar.newConnection", label: t("toolbar.newConnection"), action: newConnectionInGroup, icon: Plus });
+    items.push({ sidebarActionId: "connectionGroup.newGroup", label: t("connectionGroup.newGroup"), action: newSubgroup, icon: FolderPlus });
     items.push({
       sidebarActionId: "connectionGroup.openConnections",
       label: connectionGroupConnectMenuLabel(),
@@ -8191,6 +8199,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     addBatchConnectionTestItem(items, connectionStore.connectionIdsInGroups([node.id]));
     items.push({ label: "", separator: true });
     items.push({
+      sidebarActionId: "connectionGroup.renameGroup",
       label: t("connectionGroup.renameGroup"),
       action: startRenameGroup,
       icon: Pencil,
@@ -8209,6 +8218,7 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     });
     items.push({ label: "", separator: true });
     items.push({
+      sidebarActionId: "connectionGroup.deleteGroup",
       label: connectionGroupDeleteMenuLabel(),
       action: deleteConnectionGroup,
       icon: Trash2,
@@ -8234,11 +8244,11 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   // 4. Database / Schema
   if (node.type === "database" || node.type === "schema") {
     if (isXuguSyntheticTreeNode(currentDatabaseType(), node.type, node.schema)) {
-      items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+      items.push(copyNameMenuItem());
       items.push({ label: "", separator: true });
       items.push({
         sidebarActionId: "contextMenu.refreshChildren",
-        label: t("contextMenu.refreshChildren"),
+        label: t("contextMenu.refreshObjects"),
         action: refresh,
         icon: RefreshCw,
         shortcut: shortcutRefresh.value,
@@ -8246,14 +8256,14 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       return true;
     }
     if (currentDatabaseType() === "hbase") {
-      items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+      items.push(copyNameMenuItem());
       if (canCreateTable.value) {
         items.push({ label: "", separator: true });
         items.push(createTableMenuItem());
       }
       items.push({
         sidebarActionId: "contextMenu.refreshChildren",
-        label: t("contextMenu.refreshChildren"),
+        label: t("contextMenu.refreshObjects"),
         action: refresh,
         icon: RefreshCw,
         shortcut: shortcutRefresh.value,
@@ -8264,16 +8274,21 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       if (canCloseDatabaseConnection.value) items.push({ sidebarActionId: "contextMenu.closeDatabaseConnection", label: t("contextMenu.closeDatabaseConnection"), action: closeDatabaseConnection, icon: Unplug });
       items.push(copyNameMenuItem());
       items.push({ label: "", separator: true });
-      if (canOpenObjectBrowser.value) items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.openObjectBrowser"), action: openObjectBrowser, icon: TableProperties });
+      if (canOpenObjectBrowser.value) items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.viewObjects"), action: openObjectBrowser, icon: TableProperties });
       items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
-      items.push({ sidebarActionId: "savedSql.openDefaultQuery", label: t("savedSql.openDefaultQuery"), action: () => newQuery({ reuseQueryTabByScope: true }), icon: TerminalSquare, shortcut: settingsStore.editorSettings.shortcuts.executeSql });
+      items.push({ sidebarActionId: "savedSql.openDefaultQuery", label: t("savedSql.openDefaultQuery"), action: () => newQuery({ reuseQueryTabByScope: true }), icon: TerminalSquare });
       if (supportsAiAssistantContext(currentDatabaseType())) items.push(addToAiMenuItem(node));
       const sqlHistoryMenu = savedSqlHistorySubmenu();
       if (sqlHistoryMenu) items.push(sqlHistoryMenu);
-      items.push({ label: isNodeDefaultDatabase.value ? t("contextMenu.clearDefaultDatabase") : t("contextMenu.setDefaultDatabase"), action: isNodeDefaultDatabase.value ? clearNodeDefaultDatabase : setNodeAsDefaultDatabase, icon: Database });
+      items.push({
+        sidebarActionId: isNodeDefaultDatabase.value ? "contextMenu.clearDefaultDatabase" : "contextMenu.setDefaultDatabase",
+        label: isNodeDefaultDatabase.value ? t("contextMenu.clearDefaultDatabase") : t("contextMenu.setDefaultDatabase"),
+        action: isNodeDefaultDatabase.value ? clearNodeDefaultDatabase : setNodeAsDefaultDatabase,
+        icon: Database,
+      });
       if (canOpenSqlFileExecution.value) items.push({ sidebarActionId: "sqlFile.title", label: t("sqlFile.title"), action: openSqlFileExecution, icon: FileCode });
       items.push({ label: "", separator: true });
-      items.push({ sidebarActionId: "contextMenu.refreshChildren", label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
+      items.push({ sidebarActionId: "contextMenu.refreshChildren", label: t("contextMenu.refreshObjects"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
       return true;
     }
     if (canCloseDatabaseConnection.value) {
@@ -8285,7 +8300,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (databaseUrlCopyMenu) items.push(databaseUrlCopyMenu);
     items.push({ label: "", separator: true });
     if (canOpenObjectBrowser.value) {
-      items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.openObjectBrowser"), action: openObjectBrowser, icon: TableProperties });
+      items.push({ sidebarActionId: "contextMenu.openObjectBrowser", label: t("contextMenu.viewObjects"), action: openObjectBrowser, icon: TableProperties });
     }
     if (node.type === "schema" && node.schema && databaseTypeForNode(node) === "postgres") {
       items.push({
@@ -8319,7 +8334,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     const profileWorkspace = node.type === "database" && node.connectionId ? driverProfileDatabaseWorkspace(connectionStore.getConfig(node.connectionId)?.driver_profile) : undefined;
     if (profileWorkspace?.entryScopes.includes("database")) {
-      items.push({ label: t(profileWorkspace.menuLabelKey), action: openProfileDatabaseWorkspace, icon: GitBranch });
+      items.push({ sidebarActionId: "driver.workspace", label: t(profileWorkspace.menuLabelKey), action: openProfileDatabaseWorkspace, icon: GitBranch });
     }
     if (node.type === "database" && currentDatabaseType() !== "cloudflare-d1") {
       if (!isNodeDefaultDatabase.value) {
@@ -8388,7 +8403,7 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     items.push({
       sidebarActionId: "contextMenu.refreshChildren",
-      label: t("contextMenu.refreshChildren"),
+      label: t("contextMenu.refreshObjects"),
       action: refresh,
       icon: RefreshCw,
       shortcut: shortcutRefresh.value,
@@ -8465,11 +8480,12 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
 
   if (node.type === "saved-sql-root" || node.type === "saved-sql-folder") {
     if (supportsConnectionQueryActions(currentDatabaseType())) {
-      items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
-      items.push({ label: t("savedSql.openDefaultQuery"), action: () => newQuery({ reuseQueryTabByScope: true }), icon: TerminalSquare, shortcut: settingsStore.editorSettings.shortcuts.executeSql });
+      items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+      items.push({ sidebarActionId: "savedSql.openDefaultQuery", label: t("savedSql.openDefaultQuery"), action: () => newQuery({ reuseQueryTabByScope: true }), icon: TerminalSquare });
       items.push({ label: "", separator: true });
     }
     items.push({
+      sidebarActionId: "savedSql.pasteFile",
       label: t("savedSql.pasteFile"),
       action: () => requestPasteTreeClipboard(),
       icon: Clipboard,
@@ -8485,24 +8501,25 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
 
   if (node.type === "saved-sql-file") {
-    items.push({ label: t("savedSql.open"), action: openSavedSqlFile, icon: FileCode });
+    items.push({ sidebarActionId: "savedSql.open", label: t("savedSql.open"), action: openSavedSqlFile, icon: FileCode });
     if (supportsConnectionQueryActions(currentDatabaseType())) {
-      items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+      items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
     }
     items.push({ label: "", separator: true });
-    items.push({ label: t("savedSql.copyFile"), action: copySavedSqlFiles, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "savedSql.copyFile", label: t("savedSql.copyFile"), action: copySavedSqlFiles, icon: Copy, shortcut: shortcutCopyName.value });
     items.push({
+      sidebarActionId: "savedSql.pasteFile",
       label: t("savedSql.pasteFile"),
       action: () => requestPasteTreeClipboard(),
       icon: Clipboard,
       shortcut: shortcutPaste.value,
       disabled: connectionStore.treeClipboard?.kind !== "saved-sql-copy" || !savedSqlPasteTargetForNode(node),
     });
-    items.push({ label: t("sqlLibrary.exportFile"), action: exportSavedSqlFile, icon: Upload });
+    items.push({ sidebarActionId: "sqlLibrary.exportFile", label: t("sqlLibrary.exportFile"), action: exportSavedSqlFile, icon: Upload });
     items.push({ label: "", separator: true });
-    items.push({ label: t("savedSql.renameFile"), action: renameSavedSqlFile, icon: Pencil, shortcut: shortcutRename });
+    items.push({ sidebarActionId: "savedSql.renameFile", label: t("savedSql.renameFile"), action: renameSavedSqlFile, icon: Pencil, shortcut: shortcutRename });
     items.push({ label: "", separator: true });
-    items.push({ label: t("savedSql.deleteFile"), action: deleteSavedSqlFile, icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
+    items.push({ sidebarActionId: "savedSql.deleteFile", label: t("savedSql.deleteFile"), action: deleteSavedSqlFile, icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
     return true;
   }
   // 5. Redis DB / Mongo DB
@@ -8521,9 +8538,10 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (canCreateTable.value || isTableVGroupContainerNode(node)) {
       items.push({ label: "", separator: true });
     }
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     items.push({
-      label: t("contextMenu.refreshChildren"),
+      sidebarActionId: "contextMenu.refreshObjects",
+      label: t("contextMenu.refreshObjects"),
       action: refresh,
       icon: RefreshCw,
       shortcut: shortcutRefresh.value,
@@ -8532,22 +8550,24 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
 
   if (currentDatabaseType() === "hbase" && node.type === "table") {
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push(copyNameMenuItem());
     // HBase 表行走本特化分支（先于 buildObjectSidebarMenu 的统一注入短路），分组移动入口需在此补齐。
     if (isTableVGroupGroupableRowType(node.type) && !!tableVGroupScopeKey(resolveTableVGroupScopeFromNode(connectionStore.treeNodes, node))) {
       const vgroupMoveItems = buildTableVGroupMoveMenuItems(node);
-      if (vgroupMoveItems.length) items.push({ label: t("tableVGroup.moveToGroup"), icon: FolderInput, children: vgroupMoveItems });
+      if (vgroupMoveItems.length) items.push({ sidebarActionId: "tableVGroup.moveToGroup", label: t("tableVGroup.moveToGroup"), icon: FolderInput, children: vgroupMoveItems });
     }
     items.push({ label: "", separator: true });
-    items.push({ label: t("contextMenu.viewData"), action: openDataImmediately, icon: TableProperties });
+    items.push({ sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: openDataImmediately, icon: TableProperties });
     items.push({
+      sidebarActionId: "contextMenu.openInNewDataTab",
       label: t("contextMenu.openInNewDataTab"),
       action: openDataInNewTabImmediately,
       icon: CopyPlus,
       shortcut: shortcutOpenDataInNewTab.value,
     });
     items.push({
-      label: t("contextMenu.refreshChildren"),
+      sidebarActionId: "contextMenu.refreshChildren",
+      label: t("contextMenu.refreshObjects"),
       action: refresh,
       icon: RefreshCw,
       shortcut: shortcutRefresh.value,
@@ -8555,6 +8575,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (!connectionIsEffectivelyReadOnly(connectionStore.getConfig(node.connectionId || ""))) {
       items.push({ label: "", separator: true });
       items.push({
+        sidebarActionId: "hbase.deleteTable",
         label: t("hbase.deleteTable"),
         action: requestDeleteHBaseTable,
         icon: Trash2,
@@ -8567,17 +8588,17 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
 
   if (node.type === "nacos-access-control" || node.type === "zookeeper-root" || node.type === "consul-root" || node.type === "consul-overview") {
-    items.push({ label: t("contextMenu.openConnection"), action: toggle, icon: Database });
+    items.push({ sidebarActionId: "contextMenu.openConnection", label: t("contextMenu.openConnection"), action: toggle, icon: Database });
     return true;
   }
 
   if (node.type === "user-admin") {
-    items.push({ label: t("contextMenu.openUserAdmin"), action: openUserAdmin, icon: UsersRound });
+    items.push({ sidebarActionId: "contextMenu.openUserAdmin", label: t("contextMenu.openUserAdmin"), action: openUserAdmin, icon: UsersRound });
     return true;
   }
 
   if (node.type === "xugu-user-admin") {
-    items.push({ label: t("contextMenu.openXuguUserPermissions"), action: openXuguUserPermissions, icon: ShieldCheck });
+    items.push({ sidebarActionId: "contextMenu.openXuguUserPermissions", label: t("contextMenu.openXuguUserPermissions"), action: openXuguUserPermissions, icon: ShieldCheck });
     return true;
   }
 
@@ -8586,38 +8607,39 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
   if (node.type === "database-job-admin") {
-    items.push({ label: t("nativeJobs.title"), action: openDatabaseJobAdmin, icon: CalendarClock });
+    items.push({ sidebarActionId: "nativeJobs.title", label: t("nativeJobs.title"), action: openDatabaseJobAdmin, icon: CalendarClock });
     return true;
   }
 
   if (node.type === "redis-db" || node.type === "mongo-db" || node.type === "vector-database") {
-    items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+    items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
     if (canCreateMongoCollection.value) {
-      items.push({ label: t("contextMenu.createCollection"), action: prepareCreateMongoCollectionDialog, icon: Plus });
+      items.push({ sidebarActionId: "contextMenu.createCollection", label: t("contextMenu.createCollection"), action: prepareCreateMongoCollectionDialog, icon: Plus });
     }
     if (canCreateDatabaseFromNode(node)) items.push(createDatabaseMenuItem(node));
     if (node.type === "mongo-db" && canOpenObjectBrowser.value) {
-      items.push({ label: t("contextMenu.openObjectBrowser"), action: openObjectBrowser, icon: TableProperties });
+      items.push({ sidebarActionId: "contextMenu.viewObjects", label: t("contextMenu.viewObjects"), action: openObjectBrowser, icon: TableProperties });
     }
     if (!isNodeDefaultDatabase.value) {
-      items.push({ label: t("contextMenu.setDefaultDatabase"), action: setNodeAsDefaultDatabase, icon: Database });
+      items.push({ sidebarActionId: "contextMenu.setDefaultDatabase", label: t("contextMenu.setDefaultDatabase"), action: setNodeAsDefaultDatabase, icon: Database });
     } else {
-      items.push({ label: t("contextMenu.clearDefaultDatabase"), action: clearNodeDefaultDatabase, icon: Database });
+      items.push({ sidebarActionId: "contextMenu.clearDefaultDatabase", label: t("contextMenu.clearDefaultDatabase"), action: clearNodeDefaultDatabase, icon: Database });
     }
     if (node.type === "mongo-db") {
       items.push({ label: "", separator: true });
-      items.push({ label: t("transfer.dataTransfer"), action: openTransfer, icon: ArrowRightLeft });
-      items.push({ label: t("mongoDump.menuDump"), action: () => openMongoDatabaseDump("dump"), icon: Upload });
-      items.push({ label: t("mongoDump.menuRestore"), action: () => openMongoDatabaseDump("restore"), icon: Download });
+      items.push({ sidebarActionId: "transfer.dataTransfer", label: t("transfer.dataTransfer"), action: openTransfer, icon: ArrowRightLeft });
+      items.push({ sidebarActionId: "mongoDump.menuDump", label: t("mongoDump.menuDump"), action: () => openMongoDatabaseDump("dump"), icon: Upload });
+      items.push({ sidebarActionId: "mongoDump.menuRestore", label: t("mongoDump.menuRestore"), action: () => openMongoDatabaseDump("restore"), icon: Download });
     }
     if (node.type === "redis-db") {
       items.push({ label: "", separator: true });
-      items.push({ label: t("redis.setDatabaseAlias"), action: openRedisDatabaseAliasDialog, icon: Pencil });
-      items.push({ label: t("redis.flushDb"), action: flushRedisDb, icon: Eraser, variant: "destructive" as const });
+      items.push({ sidebarActionId: "redis.setDatabaseAlias", label: t("redis.setDatabaseAlias"), action: openRedisDatabaseAliasDialog, icon: Pencil });
+      items.push({ sidebarActionId: "redis.flushDb", label: t("redis.flushDb"), action: flushRedisDb, icon: Eraser, variant: "destructive" as const });
     }
     if (canDropMongoDatabase.value || canDropMilvusDatabase.value) {
       items.push({ label: "", separator: true });
       items.push({
+        sidebarActionId: "contextMenu.dropDatabase",
         label: t("contextMenu.dropDatabase"),
         action: dropDatabase,
         icon: Trash2,
@@ -8629,21 +8651,23 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
 
   if (node.type === "nacos-namespace") {
-    items.push({ label: t("contextMenu.openConnection"), action: toggle, icon: FolderOpen });
+    items.push({ sidebarActionId: "contextMenu.openConnection", label: t("contextMenu.openConnection"), action: toggle, icon: FolderOpen });
     if (canEditNacosNamespace.value) {
-      items.push({ label: t("nacos.editNamespace"), action: openEditNacosNamespaceDialog, icon: Pencil });
+      items.push({ sidebarActionId: "nacos.editNamespace", label: t("nacos.editNamespace"), action: openEditNacosNamespaceDialog, icon: Pencil });
     }
     items.push({
-      label: t("contextMenu.refreshChildren"),
+      sidebarActionId: "contextMenu.refreshObjects",
+      label: t("contextMenu.refreshObjects"),
       action: refresh,
       icon: RefreshCw,
       shortcut: shortcutRefresh.value,
     });
     items.push({ label: "", separator: true });
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     if (canDeleteNacosNamespace.value) {
       items.push({ label: "", separator: true });
       items.push({
+        sidebarActionId: "nacos.deleteNamespace",
         label: t("nacos.deleteNamespace"),
         action: openDeleteNacosNamespaceConfirm,
         icon: Trash2,
@@ -8655,24 +8679,25 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
 
   if (node.type === "dynamodb-table") {
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     items.push({ label: "", separator: true });
-    items.push({ label: t("contextMenu.viewData"), action: toggle, icon: TableProperties });
+    items.push({ sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: toggle, icon: TableProperties });
     return true;
   }
 
   if (node.type === "mongo-collection") {
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     items.push({ label: "", separator: true });
-    items.push({ label: t("contextMenu.viewData"), action: () => openMongoTreeData(node), icon: TableProperties });
-    items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+    items.push({ sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: () => openMongoTreeData(node), icon: TableProperties });
+    items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
     // Creating and dropping indexes stay on the Indexes group node; the collection
     // only opens the manager panel, which offers creation from inside itself.
     if (canManageMongoIndexes.value) {
-      items.push({ label: t("contextMenu.manageMongoIndexes"), action: openMongoIndexManagerDialog, icon: PencilRuler });
+      items.push({ sidebarActionId: "contextMenu.manageMongoIndexes", label: t("contextMenu.manageMongoIndexes"), action: openMongoIndexManagerDialog, icon: PencilRuler });
     }
     if (canRenameMongoCollection.value) {
       items.push({
+        sidebarActionId: "contextMenu.renameObject",
         label: t("contextMenu.renameObject"),
         action: openRenameMongoCollectionDialog,
         icon: Pencil,
@@ -8680,10 +8705,11 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       });
     }
     if (canCloneMongoCollection.value) {
-      items.push({ label: t("contextMenu.cloneCollection"), action: openCloneMongoCollectionDialog, icon: CopyPlus });
+      items.push({ sidebarActionId: "contextMenu.cloneCollection", label: t("contextMenu.cloneCollection"), action: openCloneMongoCollectionDialog, icon: CopyPlus });
     }
-    items.push({ label: t("contextMenu.importData"), action: openMongoImport, icon: Download });
+    items.push({ sidebarActionId: "contextMenu.importData", label: t("contextMenu.importData"), action: openMongoImport, icon: Download });
     items.push({
+      sidebarActionId: "contextMenu.exportData",
       label: t("contextMenu.exportData"),
       icon: Upload,
       children: [
@@ -8696,10 +8722,10 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     });
     const mongoDestructiveActions: ContextMenuItem[] = [];
     if (canClearMongoCollection?.value) {
-      mongoDestructiveActions.push({ label: t("contextMenu.clearCollection"), action: clearMongoCollection, icon: Eraser, variant: "destructive" as const });
+      mongoDestructiveActions.push({ sidebarActionId: "contextMenu.clearCollection", label: t("contextMenu.clearCollection"), action: clearMongoCollection, icon: Eraser, variant: "destructive" as const });
     }
     if (canDropMongoCollection.value) {
-      mongoDestructiveActions.push({ label: t("contextMenu.dropCollection"), action: dropMongoCollection, icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
+      mongoDestructiveActions.push({ sidebarActionId: "contextMenu.dropCollection", label: t("contextMenu.dropCollection"), action: dropMongoCollection, icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
     }
     if (mongoDestructiveActions.length > 0) {
       items.push({ label: "", separator: true });
@@ -8709,7 +8735,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   }
 
   if (node.type === "elasticsearch-index" || node.type === "vector-collection") {
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     // Meilisearch indexes open through their dedicated search workspace; the
     // generic data/query actions are not valid for this connection type.
     const isMeilisearchIndex = currentDatabaseType() === "meilisearch";
@@ -8718,38 +8744,38 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       items.push({ label: "", separator: true });
     }
     if (!isMeilisearchIndex) {
-      items.push({ label: t("contextMenu.viewData"), action: toggle, icon: TableProperties });
-      items.push({ label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
+      items.push({ sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: toggle, icon: TableProperties });
+      items.push({ sidebarActionId: "contextMenu.newQuery", label: t("contextMenu.newQuery"), action: newQuery, icon: FilePlus2, shortcut: settingsStore.editorSettings.shortcuts.newQuery });
     }
     if (canRenameMongoCollection.value) {
-      items.push({ label: t("contextMenu.renameObject"), action: openRenameMongoCollectionDialog, icon: Pencil, shortcut: shortcutRename });
+      items.push({ sidebarActionId: "contextMenu.renameObject", label: t("contextMenu.renameObject"), action: openRenameMongoCollectionDialog, icon: Pencil, shortcut: shortcutRename });
     }
     if (canManageElasticsearchIndex.value) {
       items.push({ label: "", separator: true });
-      items.push({ label: t("contextMenu.elasticsearchViewMapping"), action: () => openElasticsearchIndexMetadata("mapping"), icon: Braces });
-      items.push({ label: t("contextMenu.elasticsearchViewSettings"), action: () => openElasticsearchIndexMetadata("settings"), icon: Settings2 });
-      items.push({ label: t("contextMenu.elasticsearchViewStats"), action: () => openElasticsearchIndexMetadata("stats"), icon: BarChart3 });
+      items.push({ sidebarActionId: "contextMenu.elasticsearchViewMapping", label: t("contextMenu.elasticsearchViewMapping"), action: () => openElasticsearchIndexMetadata("mapping"), icon: Braces });
+      items.push({ sidebarActionId: "contextMenu.elasticsearchViewSettings", label: t("contextMenu.elasticsearchViewSettings"), action: () => openElasticsearchIndexMetadata("settings"), icon: Settings2 });
+      items.push({ sidebarActionId: "contextMenu.elasticsearchViewStats", label: t("contextMenu.elasticsearchViewStats"), action: () => openElasticsearchIndexMetadata("stats"), icon: BarChart3 });
       items.push({ label: "", separator: true });
-      items.push({ label: t("contextMenu.elasticsearchClearIndex"), action: clearElasticsearchIndex, icon: Eraser, variant: "destructive" as const });
+      items.push({ sidebarActionId: "contextMenu.elasticsearchClearIndex", label: t("contextMenu.elasticsearchClearIndex"), action: clearElasticsearchIndex, icon: Eraser, variant: "destructive" as const });
     }
     if (canDropMilvusCollection.value) {
       items.push({ label: "", separator: true });
-      items.push({ label: t("contextMenu.dropCollection"), action: dropMilvusCollection, icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
+      items.push({ sidebarActionId: "contextMenu.dropCollection", label: t("contextMenu.dropCollection"), action: dropMilvusCollection, icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
     }
     return true;
   }
 
   // 8.5 Extension
   if (node.type === "extension") {
-    items.push({ label: t("extension.viewDetails"), action: () => emit("open-extension-details", node), icon: Info });
+    items.push({ sidebarActionId: "extension.viewDetails", label: t("extension.viewDetails"), action: () => emit("open-extension-details", node), icon: Info });
     items.push({ label: "", separator: true });
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     return true;
   }
   if (node.type === "event-trigger") {
-    items.push({ label: t("eventTrigger.viewDetails"), action: () => emit("open-event-trigger-details", node), icon: Info });
+    items.push({ sidebarActionId: "eventTrigger.viewDetails", label: t("eventTrigger.viewDetails"), action: () => emit("open-event-trigger-details", node), icon: Info });
     items.push({ label: "", separator: true });
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     return true;
   }
   return false;
@@ -8762,6 +8788,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const isPackageMember = (node.type === "procedure" || node.type === "function") && node.parentType === "package" && !!node.parentName;
   if (connectionId && database && sourceTarget && !isPackageMember && supportsOracleObjectExport(databaseTypeForNode(node), sourceTarget.objectType)) {
     items.push({
+      sidebarActionId: "contextMenu.exportObjectDdl",
       label: t("contextMenu.exportObjectDdl"),
       icon: FileCode,
       action: async () => {
@@ -8786,7 +8813,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   // 6. Table / View / Materialized View
   if (node.type === "table" || node.type === "view" || node.type === "materialized_view") {
     if (currentDatabaseType() === "victoriametrics" && node.type === "table") {
-      items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+      items.push(copyNameMenuItem());
       items.push({ label: "", separator: true });
       items.push({ sidebarActionId: "contextMenu.viewData", label: t("contextMenu.viewData"), action: openDataImmediately, icon: TableProperties });
       items.push({ sidebarActionId: "contextMenu.openInNewDataTab", label: t("contextMenu.openInNewDataTab"), action: openDataInNewTabImmediately, icon: CopyPlus });
@@ -8796,7 +8823,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       }
       items.push({ label: "", separator: true });
       items.push(exportDataSubmenu(false));
-      items.push({ sidebarActionId: "contextMenu.refreshChildren", label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
+      items.push({ sidebarActionId: "contextMenu.refreshChildren", label: t("contextMenu.refreshObjects"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
       appendPluginTableMenuItems(items, node);
       return true;
     }
@@ -8812,7 +8839,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       const sqlHistoryMenu = savedSqlHistorySubmenu();
       if (sqlHistoryMenu) items.push(sqlHistoryMenu);
       items.push({ label: "", separator: true });
-      items.push({ sidebarActionId: "contextMenu.refreshChildren", label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
+      items.push({ sidebarActionId: "contextMenu.refreshChildren", label: t("contextMenu.refreshObjects"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
       appendPluginTableMenuItems(items, node);
       return true;
     }
@@ -8977,7 +9004,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ label: "", separator: true });
     items.push({
       sidebarActionId: "contextMenu.refreshChildren",
-      label: t("contextMenu.refreshChildren"),
+      label: t("contextMenu.refreshObjects"),
       action: refresh,
       icon: RefreshCw,
       shortcut: shortcutRefresh.value,
@@ -8990,12 +9017,12 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   if (node.type === "column") {
     items.push(copyNameMenuItem());
     const columnActions: ContextMenuItem[] = [];
-    columnActions.push({ label: t("contextMenu.viewDdl"), action: openColumnDdl, icon: FileCode });
+    columnActions.push({ sidebarActionId: "contextMenu.viewDdl", label: t("contextMenu.viewDdl"), action: openColumnDdl, icon: FileCode });
     if (canOpenStructureEditor.value) {
-      columnActions.push({ label: t("contextMenu.editColumn"), action: openStructureEditor, icon: PencilRuler });
+      columnActions.push({ sidebarActionId: "contextMenu.editColumn", label: t("contextMenu.editColumn"), action: openStructureEditor, icon: PencilRuler });
     }
     if (canOpenFieldLineage.value) {
-      columnActions.push({ label: t("lineage.open"), action: openFieldLineage, icon: Network });
+      columnActions.push({ sidebarActionId: "lineage.open", label: t("lineage.open"), action: openFieldLineage, icon: Network });
     }
     if (columnActions.length > 0) {
       items.push({ label: "", separator: true });
@@ -9004,6 +9031,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (canDropTableChildObject.value) {
       items.push({ label: "", separator: true });
       items.push({
+        sidebarActionId: "contextMenu.dropColumn",
         label: deleteMenuLabel(dropTableChildObjectMenuLabel()),
         action: deleteMenuAction(requestDropTableChildObject),
         icon: Trash2,
@@ -9017,13 +9045,15 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   const exactTrigger = exactOracleTriggerNodeMetadata(node);
   if (exactTrigger) {
     items.push(copyNameMenuItem());
-    items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
-    items.push({ label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
+    items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
+    items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     items.push(...triggerToggleMenuItems(node));
-    if (!oracleCompileUnsupportedReason(exactTrigger.engine === "dm" ? "dameng" : exactTrigger.engine, "TRIGGER", { triggerProfile: exactTrigger })) items.push({ label: t("processList.oracleInvalidObjects.compile"), action: () => runExactTriggerNodeAction(node, "compile"), icon: Wrench });
-    if (canViewDatabaseObjectDependencies(currentDatabaseType(), node)) items.push({ label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
+    if (!oracleCompileUnsupportedReason(exactTrigger.engine === "dm" ? "dameng" : exactTrigger.engine, "TRIGGER", { triggerProfile: exactTrigger }))
+      items.push({ sidebarActionId: "processList.oracleInvalidObjects.compile", label: t("processList.oracleInvalidObjects.compile"), action: () => runExactTriggerNodeAction(node, "compile"), icon: Wrench });
+    if (canViewDatabaseObjectDependencies(currentDatabaseType(), node)) items.push({ sidebarActionId: "contextMenu.viewDependencies", label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
     if (exactTrigger.parent)
       items.push({
+        sidebarActionId: "contextMenu.viewTriggerParent",
         label: `${t("contextMenu.viewObject")} · ${exactTrigger.parent.owner}.${exactTrigger.parent.name}`,
         action: () => {
           const parent = exactTrigger.parent!;
@@ -9041,6 +9071,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
         icon: TableProperties,
       });
     items.push({
+      sidebarActionId: "contextMenu.dropTrigger",
       label: deleteMenuLabel(t("contextMenu.dropTrigger")),
       action: deleteMenuAction(() => {
         void runExactTriggerNodeAction(node, "delete");
@@ -9049,28 +9080,28 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       shortcut: shortcutDelete,
       variant: "destructive" as const,
     });
-    items.push({ label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
+    items.push({ sidebarActionId: "contextMenu.changeOpenMode", label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
     return true;
   }
   if (isSchemaIndexNode(node)) {
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
-    if (!schemaIndexNodeIdentity(node)) items.push({ label: t("schemaIndex.parentUnavailable"), disabled: true });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    if (!schemaIndexNodeIdentity(node)) items.push({ sidebarActionId: "schemaIndex.parentUnavailable", label: t("schemaIndex.parentUnavailable"), disabled: true });
     if (schemaIndexNodeIdentity(node) && supportsSchemaIndexManagement(currentDatabaseType())) {
-      items.push({ label: t("contextMenu.viewObject"), action: () => openSchemaIndexInfo(node), icon: Eye });
+      items.push({ sidebarActionId: "contextMenu.viewObject", label: t("contextMenu.viewObject"), action: () => openSchemaIndexInfo(node), icon: Eye });
     }
     if (canEditSchemaIndex(node)) {
-      items.push({ label: t("contextMenu.editIndex"), action: openStructureEditor, icon: PencilRuler });
-      items.push({ label: deleteMenuLabel(t("contextMenu.dropIndex")), action: deleteMenuAction(() => requestSchemaIndexDelete(node)), icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
+      items.push({ sidebarActionId: "contextMenu.editIndex", label: t("contextMenu.editIndex"), action: openStructureEditor, icon: PencilRuler });
+      items.push({ sidebarActionId: "contextMenu.dropIndex", label: deleteMenuLabel(t("contextMenu.dropIndex")), action: deleteMenuAction(() => requestSchemaIndexDelete(node)), icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
     }
-    items.push({ label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
+    items.push({ sidebarActionId: "contextMenu.refreshObjects", label: t("contextMenu.refreshObjects"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
     return true;
   }
 
   if (node.type === "index" || node.type === "fkey" || (node.type === "trigger" && !!node.tableName)) {
-    items.push(node.type === "trigger" || node.type === "index" ? copyNameMenuItem() : { label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push(node.type === "trigger" || node.type === "index" ? copyNameMenuItem() : { sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     if (node.type === "trigger") {
-      items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
-      items.push({ label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
+      items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
+      items.push({ sidebarActionId: "contextMenu.changeOpenMode", label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
       const toggleItems = triggerToggleMenuItems(node);
       if (toggleItems.length > 0) {
         items.push({ label: "", separator: true });
@@ -9078,18 +9109,19 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       }
     }
     if (currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
-      items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
+      items.push({ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
     }
     if (canViewDatabaseObjectDependencies(currentDatabaseType(), node)) {
-      items.push({ label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
+      items.push({ sidebarActionId: "contextMenu.viewDependencies", label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
     }
     if (node.type === "index" && canOpenStructureEditor.value) {
       items.push({ label: "", separator: true });
-      items.push({ label: t("contextMenu.editIndex"), action: openStructureEditor, icon: PencilRuler });
+      items.push({ sidebarActionId: "contextMenu.editIndex", label: t("contextMenu.editIndex"), action: openStructureEditor, icon: PencilRuler });
     }
     if (node.type === "index" && canDropMongoIndex.value) {
       items.push({ label: "", separator: true });
       items.push({
+        sidebarActionId: "contextMenu.dropIndex",
         label: deleteMenuLabel(t("contextMenu.dropIndex")),
         action: deleteMenuAction(dropMongoIndex),
         icon: Trash2,
@@ -9099,6 +9131,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     } else if (canDropTableChildObject.value) {
       items.push({ label: "", separator: true });
       items.push({
+        sidebarActionId: node.type === "fkey" ? "contextMenu.dropForeignKey" : node.type === "index" ? "contextMenu.dropIndex" : "contextMenu.dropTrigger",
         label: deleteMenuLabel(dropTableChildObjectMenuLabel()),
         action: deleteMenuAction(requestDropTableChildObject),
         icon: Trash2,
@@ -9123,32 +9156,34 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
         valid: node.valid,
       };
       items.push({
-        label: t("plDebug.start.title"),
+        sidebarActionId: "plDebug.start.title",
+        label: t(node.type === "function" ? "plDebug.start.functionTitle" : "plDebug.start.procedureTitle"),
         action: () => {
           void launchPlDebug(target);
         },
-        icon: Play,
+        icon: BugPlay,
       });
     }
     if (node.type === "procedure" && !isPackageMember) {
       items.push({ label: t("contextMenu.executeProcedure"), action: openProcedureExecution, icon: Play });
     }
     if (!isPackageMember && currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
-      items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
+      items.push({ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
     }
     if (!isPackageMember) {
       items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     }
     items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
     if (!isPackageMember) {
-      items.push({ label: t("diff.title"), action: openSchemaDiffForRoutine, icon: ArrowRightLeft });
+      items.push({ sidebarActionId: "diff.title", label: t("diff.title"), action: openSchemaDiffForRoutine, icon: ArrowRightLeft });
     }
     if (canViewDatabaseObjectDependencies(currentDatabaseType(), node)) {
-      items.push({ label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
+      items.push({ sidebarActionId: "contextMenu.viewDependencies", label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
     }
     items.push(copyNameMenuItem());
     if (!isPackageMember && canRenameObject.value) {
       items.push({
+        sidebarActionId: "contextMenu.renameObject",
         label: t("contextMenu.renameObject"),
         action: openRenameObjectDialog,
         icon: Pencil,
@@ -9156,9 +9191,10 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       });
     }
     items.push({ label: "", separator: true });
-    items.push({ label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
+    items.push({ sidebarActionId: "contextMenu.changeOpenMode", label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
     items.push({
-      label: t("contextMenu.refreshChildren"),
+      sidebarActionId: "contextMenu.refreshObjects",
+      label: t("contextMenu.refreshObjects"),
       action: refresh,
       icon: RefreshCw,
       shortcut: shortcutRefresh.value,
@@ -9166,6 +9202,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     if (!isPackageMember) {
       items.push({ label: "", separator: true });
       items.push({
+        sidebarActionId: node.type === "procedure" ? "contextMenu.dropProcedure" : "contextMenu.dropFunction",
         label: deleteMenuLabel(node.type === "procedure" ? t("contextMenu.dropProcedure") : t("contextMenu.dropFunction")),
         action: deleteMenuAction(requestDropObject),
         icon: Trash2,
@@ -9180,20 +9217,21 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   if (node.type === "event") {
     // Event definitions use the dedicated editor hosted by ObjectBrowser.
     // Open that surface from the tree instead of routing through the generic source dialog.
-    items.push({ label: t("contextMenu.editObject"), action: () => openObjectBrowser(false, true), icon: Pencil });
-    items.push({ label: t("contextMenu.viewObject"), action: () => openObjectBrowser(true, true), icon: Eye });
+    items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectBrowser(false, true), icon: Pencil });
+    items.push({ sidebarActionId: "contextMenu.viewObject", label: t("contextMenu.viewObject"), action: () => openObjectBrowser(true, true), icon: Eye });
     items.push(copyNameMenuItem());
-    items.push({ label: t("contextMenu.dropObject"), action: deleteMenuAction(requestDropObject), icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
-    items.push({ label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
+    items.push({ sidebarActionId: "contextMenu.dropObject", label: t("contextMenu.dropObject"), action: deleteMenuAction(requestDropObject), icon: Trash2, shortcut: shortcutDelete, variant: "destructive" as const });
+    items.push({ sidebarActionId: "contextMenu.refreshObjects", label: t("contextMenu.refreshObjects"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
     return true;
   }
 
   if (node.type === "sequence" || (node.type === "synonym" && supportsOracleObjectExport(databaseTypeForNode(node), "SYNONYM"))) {
-    items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
+    items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
     if (node.type === "sequence" && connectionStore.getConfig(node.connectionId || "")?.db_type === "postgres") {
       const sequenceTarget = createSidebarActionTarget(node);
       const exactIdentity = sequenceTarget.postgresSequenceExactIdentity === true && !!sequenceTarget.objectName && !!sequenceTarget.schema;
       items.push({
+        sidebarActionId: "postgresSequence.title",
         label: t("postgresSequence.title"),
         action: () => {
           if (exactIdentity) emit("open-postgres-sequence", sequenceTarget);
@@ -9203,43 +9241,43 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       });
     }
     if (currentDatabaseType() === "oceanbase-oracle") {
-      items.push({ label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
+      items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     }
     items.push(copyNameMenuItem());
-    items.push({ label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
+    items.push({ sidebarActionId: "contextMenu.changeOpenMode", label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
     return true;
   }
 
   if (node.type === "job") {
     const nativeJobs = nativeJobAdminSupported(connectionStore.getConfig(node.connectionId || ""));
-    items.push({ label: t(nativeJobs ? "nativeJobs.title" : "contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: nativeJobs ? CalendarClock : Code2 });
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.viewSource", label: t(nativeJobs ? "nativeJobs.title" : "contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: nativeJobs ? CalendarClock : Code2 });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
     if (currentDatabaseType() === "xugu") {
       items.push({ label: "", separator: true });
-      items.push({ label: t("xuguSchedulerJob.enable"), action: () => executeXuguSchedulerJobAction("enable"), icon: Play });
-      items.push({ label: t("xuguSchedulerJob.disable"), action: () => executeXuguSchedulerJobAction("disable"), icon: Wrench });
-      items.push({ label: t("xuguSchedulerJob.run"), action: () => executeXuguSchedulerJobAction("run"), icon: Play });
+      items.push({ sidebarActionId: "xuguSchedulerJob.enable", label: t("xuguSchedulerJob.enable"), action: () => executeXuguSchedulerJobAction("enable"), icon: Play });
+      items.push({ sidebarActionId: "xuguSchedulerJob.disable", label: t("xuguSchedulerJob.disable"), action: () => executeXuguSchedulerJobAction("disable"), icon: Wrench });
+      items.push({ sidebarActionId: "xuguSchedulerJob.run", label: t("xuguSchedulerJob.run"), action: () => executeXuguSchedulerJobAction("run"), icon: Play });
       items.push({ label: "", separator: true });
-      items.push({ label: t("xuguSchedulerJob.drop"), action: () => executeXuguSchedulerJobAction("drop"), icon: Trash2, variant: "destructive" as const });
+      items.push({ sidebarActionId: "xuguSchedulerJob.drop", label: t("xuguSchedulerJob.drop"), action: () => executeXuguSchedulerJobAction("drop"), icon: Trash2, variant: "destructive" as const });
     }
     items.push({ label: "", separator: true });
-    items.push({ label: t("contextMenu.refreshChildren"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
+    items.push({ sidebarActionId: "contextMenu.refreshObjects", label: t("contextMenu.refreshObjects"), action: refresh, icon: RefreshCw, shortcut: shortcutRefresh.value });
     return true;
   }
 
   if (node.type === "trigger" || node.type === "package" || node.type === "package-body") {
     if ((databaseTypeForNode(node) === "oracle" || databaseTypeForNode(node) === "oceanbase-oracle") && (node.type === "package" || node.type === "package-body")) {
-      items.push({ label: t("objects.packageSaveAsTitle"), action: () => openPackageSaveAsDialog(node), icon: CopyPlus });
+      items.push({ sidebarActionId: "objects.packageSaveAsTitle", label: t("objects.packageSaveAsTitle"), action: () => openPackageSaveAsDialog(node), icon: CopyPlus });
     }
     if (currentDatabaseType() === "xugu" && buildXuguCompileSql({ objectType: node.type, schema: node.schema, name: node.objectName || node.label })) {
-      items.push({ label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
+      items.push({ sidebarActionId: "contextMenu.compileObject", label: t("contextMenu.compileObject"), action: compileXuguObject, icon: Wrench });
     }
     if (node.type === "package" || node.type === "package-body") {
       items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
     }
     items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
     if (canViewDatabaseObjectDependencies(currentDatabaseType(), node)) {
-      items.push({ label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
+      items.push({ sidebarActionId: "contextMenu.viewDependencies", label: t("contextMenu.viewDependencies"), action: openDatabaseObjectDependencies, icon: Network });
     }
     if (node.type === "trigger") {
       const toggleItems = triggerToggleMenuItems(node);
@@ -9250,13 +9288,14 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     }
     if (node.type === "package" && currentDatabaseType() === "xugu" && node.xuguPackageBodyAvailable === true) {
       items.push({
+        sidebarActionId: "contextMenu.viewPackageBodySource",
         label: `${t("contextMenu.viewSource")} (${t("objects.packageBody")})`,
         action: () => openObjectSourceDialog(false, true),
         icon: Code2,
       });
     }
     items.push(copyNameMenuItem());
-    items.push({ label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
+    items.push({ sidebarActionId: "contextMenu.changeOpenMode", label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
     return true;
   }
 
@@ -9264,19 +9303,19 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
   // keep the existing DDL copy action.
   if (node.type === "type" || node.type === "type-body") {
     if (supportsTypeObjectSource(currentDatabaseType())) {
-      items.push({ label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
+      items.push({ sidebarActionId: "contextMenu.viewSource", label: t("contextMenu.viewSource"), action: () => openObjectSourceDialog(false), icon: Code2 });
       if (supportsOracleFamilyTypeManagement(currentDatabaseType())) {
-        items.push({ label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
-        items.push({ label: deleteMenuLabel(t("contextMenu.dropObject")), action: deleteMenuAction(requestDropObject), icon: Trash2, shortcut: shortcutDelete, variant: "destructive" });
+        items.push({ sidebarActionId: "contextMenu.editObject", label: t("contextMenu.editObject"), action: () => openObjectSourceDialog(true), icon: Pencil });
+        items.push({ sidebarActionId: "contextMenu.dropObject", label: deleteMenuLabel(t("contextMenu.dropObject")), action: deleteMenuAction(requestDropObject), icon: Trash2, shortcut: shortcutDelete, variant: "destructive" });
       }
       items.push(copyNameMenuItem());
       if (currentDatabaseType() === "xugu") {
-        items.push({ label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
+        items.push({ sidebarActionId: "contextMenu.changeOpenMode", label: t("contextMenu.changeOpenMode"), action: () => emit("open-settings", "navigation"), icon: Settings2 });
       }
       return true;
     }
     if (customTypeCapabilities(currentDatabaseType()).ddl) {
-      items.push({ label: t("contextMenu.copyDdl"), action: copyCustomTypeDdl, icon: Copy });
+      items.push({ sidebarActionId: "contextMenu.copyDdl", label: t("contextMenu.copyDdl"), action: copyCustomTypeDdl, icon: Copy });
       items.push({ label: "", separator: true });
     }
     items.push(copyNameMenuItem());
@@ -9322,16 +9361,16 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
       items.push(createTableMenuItem());
     }
     if (canCreateGroupView) {
-      items.push({ label: t("contextMenu.createView"), action: createView, icon: Plus });
+      items.push({ sidebarActionId: "contextMenu.createView", label: t("contextMenu.createView"), action: createView, icon: Plus });
     }
     if (canCreateSchemaIndex) {
-      items.push({ label: t("structureEditor.addIndex"), action: openSchemaIndexCreate, icon: Plus });
+      items.push({ sidebarActionId: "structureEditor.addIndex", label: t("structureEditor.addIndex"), action: openSchemaIndexCreate, icon: Plus });
     }
     if (node.type === "group-events" && node.connectionId && node.database) {
-      items.push({ label: t("contextMenu.createEvent"), action: openMysqlEventCreateEditor, icon: Plus });
+      items.push({ sidebarActionId: "contextMenu.createEvent", label: t("contextMenu.createEvent"), action: openMysqlEventCreateEditor, icon: Plus });
     }
     if (objectTemplate) {
-      items.push({ label: t(objectTemplate.titleKey), action: createSidebarObjectTemplate, icon: Plus });
+      items.push({ sidebarActionId: objectTemplate.titleKey, label: t(objectTemplate.titleKey), action: createSidebarObjectTemplate, icon: Plus });
     }
     if (canCreateTrigger) items.push({ sidebarActionId: "contextMenu.createTrigger", label: t("contextMenu.createTrigger"), action: createOracleTrigger, icon: Plus });
     if (canCreateTableGroup) {
@@ -9344,24 +9383,25 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
     }
     if (node.type === "group-tables" && canCreateTable.value) {
       if (canOpenTableImport.value) {
-        items.push({ label: t("contextMenu.importData"), action: openTableImport, icon: Upload });
+        items.push({ sidebarActionId: "contextMenu.importData", label: t("contextMenu.importData"), action: openTableImport, icon: Upload });
       }
       if (canPasteTreeClipboardToCurrentNode() || canTransferTreeClipboardToCurrentNode()) {
-        items.push({ label: t("contextMenu.pasteTable"), action: openPasteTableDialog, icon: Clipboard });
+        items.push({ sidebarActionId: "contextMenu.pasteTable", label: t("contextMenu.pasteTable"), action: openPasteTableDialog, icon: Clipboard });
       }
     }
     if (hasMongoCreateIndexAction) {
-      items.push({ label: t("contextMenu.createMongoIndex"), action: openCreateMongoIndexDialog, icon: Plus });
+      items.push({ sidebarActionId: "contextMenu.createMongoIndex", label: t("contextMenu.createMongoIndex"), action: openCreateMongoIndexDialog, icon: Plus });
     }
     if (hasMongoDropAllIndexesAction) {
       if (hasMongoCreateIndexAction) items.push({ label: "", separator: true });
-      items.push({ label: t("contextMenu.dropAllIndexes"), action: dropAllMongoIndexes, icon: Trash2, variant: "destructive" as const });
+      items.push({ sidebarActionId: "contextMenu.dropAllIndexes", label: t("contextMenu.dropAllIndexes"), action: dropAllMongoIndexes, icon: Trash2, variant: "destructive" as const });
     }
     if (hasGroupAction) {
       items.push({ label: "", separator: true });
     }
     if (node.type === "group-extensions") {
       items.push({
+        sidebarActionId: "contextMenu.manageExtension",
         label: t("contextMenu.manageExtension"),
         action: () => openInstallExtensionDialog(node),
         icon: Plus,
@@ -9370,6 +9410,7 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
     }
     if (canLoadAllObjectGroup) {
       items.push({
+        sidebarActionId: "contextMenu.expandAll",
         label: t("contextMenu.expandAll"),
         action: loadAllObjectGroupChildren,
         icon: ChevronsDown,
@@ -9378,6 +9419,7 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
     }
     if (supportsSidebarObjectNameFilter(node)) {
       items.push({
+        sidebarActionId: "contextMenu.tableNameFilters",
         label: t("contextMenu.tableNameFilters"),
         action: () => emit("open-table-name-filters", node),
         icon: ListFilter,
@@ -9385,7 +9427,8 @@ function buildObjectGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
     }
     if (node.type !== "group-partitions") {
       items.push({
-        label: t("contextMenu.refreshChildren"),
+        sidebarActionId: "contextMenu.refreshObjects",
+        label: t("contextMenu.refreshObjects"),
         action: refresh,
         icon: RefreshCw,
         shortcut: shortcutRefresh.value,
@@ -9415,6 +9458,7 @@ function buildTableVGroupMoveMenuItems(node: TreeNode): ContextMenuItem[] {
   }));
   if (targetNames.some((name) => tableVGroupPathForTable(layout, name, targetRowType).length > 0)) {
     items.push({
+      sidebarActionId: "tableVGroup.removeFromGroup",
       label: t("tableVGroup.removeFromGroup"),
       action: () => {
         for (const name of targetNames) connectionStore.moveTableToVGroup(scopeNode, name, null, targetRowType);
@@ -9423,6 +9467,7 @@ function buildTableVGroupMoveMenuItems(node: TreeNode): ContextMenuItem[] {
   }
   items.push({ label: "", separator: true });
   items.push({
+    sidebarActionId: "tableVGroup.moveToNewGroup",
     label: t("tableVGroup.moveToNewGroup"),
     action: () => {
       tableVGroupDialogScope.value = scopeNode;
@@ -9442,6 +9487,7 @@ function appendTableVGroupContainerItems(node: TreeNode, items: ContextMenuItem[
   if (!hasTableVGroupEntries(layout)) return;
   const enabled = tableVGroupsEnabled(layout);
   items.push({
+    sidebarActionId: "tableVGroup.toggleGroups",
     label: enabled ? t("tableVGroup.disableGroups") : t("tableVGroup.enableGroups"),
     action: () => connectionStore.setTableVGroupsEnabled(node, !enabled),
     icon: FolderInput,
@@ -9454,6 +9500,7 @@ function buildTableVGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
   if (node.type !== "table-vgroup" || !node.vgroupId) return false;
   const groupId = node.vgroupId;
   items.push({
+    sidebarActionId: "tableVGroup.newSubgroup",
     label: t("tableVGroup.newSubgroup"),
     action: () => {
       tableVGroupDialogScope.value = node;
@@ -9464,8 +9511,9 @@ function buildTableVGroupSidebarMenu(context: SidebarMenuFactoryContext): boolea
     },
     icon: FolderPlus,
   });
-  items.push({ label: t("connectionGroup.renameGroup"), action: () => emit("request-group-rename", node.id), icon: Pencil, shortcut: shortcutRename });
+  items.push({ sidebarActionId: "connectionGroup.renameGroup", label: t("connectionGroup.renameGroup"), action: () => emit("request-group-rename", node.id), icon: Pencil, shortcut: shortcutRename });
   items.push({
+    sidebarActionId: "tableVGroup.deleteGroup",
     label: t("tableVGroup.deleteGroup"),
     action: () => requestTableVGroupDelete(node),
     icon: Trash2,
@@ -9562,7 +9610,7 @@ function treeItemMenuItems(): ContextMenuItem[] {
   // 10. Universal Copy Name (for all types except connection)
   if (hasTypeMenu.value) {
     items.push({ label: "", separator: true });
-    items.push({ label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
+    items.push({ sidebarActionId: "contextMenu.copyName", label: t("contextMenu.copyName"), action: copyName, icon: Copy, shortcut: shortcutCopyName.value });
   }
 
   return withDatabaseGroupItems();
@@ -9591,6 +9639,8 @@ function appendPluginConnectionMenuItems(items: ContextMenuItem[], node: TreeNod
       if (!invocation) return [];
       return [
         {
+          menuOrigin: "plugin" as const,
+          sidebarActionId: `plugin:${encodeURIComponent(plugin.manifest.id)}:${encodeURIComponent(contribution.id)}`,
           label: contribution.label,
           icon: PlugZap,
           action: () => activateSidebarPluginContextMenuItem(plugin.manifest.id, contribution, invocation),
@@ -9598,7 +9648,8 @@ function appendPluginConnectionMenuItems(items: ContextMenuItem[], node: TreeNod
       ];
     });
   if (menuItems.length === 0) return;
-  items.push({ label: "", separator: true }, ...menuItems);
+  if (items.length) items.push({ label: "", separator: true });
+  items.push(...menuItems);
 }
 
 /** Plugin-contributed native menu entries for canonical table nodes. */
@@ -9613,6 +9664,8 @@ function appendPluginTableMenuItems(items: ContextMenuItem[], node: TreeNode) {
     const invocation = buildPluginTableContextMenuInvocation(contribution.id, node);
     if (!invocation) continue;
     tableItems.push({
+      menuOrigin: "plugin" as const,
+      sidebarActionId: `plugin:${encodeURIComponent(plugin.manifest.id)}:${encodeURIComponent(contribution.id)}`,
       label: contribution.label,
       icon: PlugZap,
       action: () => activateSidebarPluginContextMenuItem(plugin.manifest.id, contribution, invocation),
@@ -9702,14 +9755,15 @@ function resolveContextMenu(node: TreeNode, staticItems: ContextMenuItem[]): Pro
           })
           .catch((error: unknown) => toast(String((error as Error)?.message || error), 5000));
       };
-      return renderDynamicMenuEntries(resolved, activate).map((item) => ({ ...item, icon: PlugZap }));
+      return renderDynamicMenuEntries(resolved, activate).map((item) => ({ ...item, icon: PlugZap, menuOrigin: "plugin" as const }));
     } catch {
       return [];
     }
   });
   return Promise.all(requests).then((groups) => {
     const dynamicItems = groups.flat();
-    return dynamicItems.length ? [...staticItems, { label: "", separator: true }, ...dynamicItems] : staticItems;
+    if (!dynamicItems.length) return staticItems;
+    return [...staticItems, { label: "", separator: true }, ...dynamicItems];
   });
 }
 

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildResultGridMenu } from "@/lib/dataGrid/resultGridMenuLayout";
+import type { CellMenuItem } from "@/lib/dataGrid/cellMenuPreferences";
 import {
   createDataGridCellContextMenuItems,
   createDataGridColumnContextMenuItems,
@@ -13,6 +15,16 @@ import {
 const icon = {};
 
 describe("dataGridContextMenu", () => {
+  it("preserves unknown actions, duplicate previews and disabled states when applying a layout", () => {
+    const preview: CellMenuItem = { label: "Hex", cellMenuActionId: "binaryText" };
+    const secondPreview = { ...preview, label: "Text" };
+    const copy: CellMenuItem = { label: "Copy", cellMenuActionId: "copy", disabled: () => true };
+    const extra = { label: "New upstream action", children: [{ label: "Child", action: vi.fn() }] };
+    const separator = { label: "", separator: true };
+    const items: CellMenuItem[] = [extra, separator, copy, preview, secondPreview, { label: "Filtered out", cellMenuActionId: "filter", visible: false }, { label: "Sort", cellMenuActionId: "localAscending" }, separator];
+    expect(buildResultGridMenu(items, { placements: { localAscending: "hidden" }, order: [] }, { label: "More" })).toEqual([preview, secondPreview, separator, copy, separator, extra]);
+  });
+
   it("marks only the active sort action and enables clear", () => {
     const state = { column: "id", columnIndex: 0, direction: "desc" as const, mode: "local" as const };
     const items = createDataGridSortMenuItems({

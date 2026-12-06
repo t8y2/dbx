@@ -1,47 +1,63 @@
 import type { ContextMenuItem } from "@/components/ui/customContextMenuRegistry";
 import { createMenuPreferenceModel, type MenuPreferences } from "@/lib/menu/menuPreferences";
+import { RESULT_GRID_MENU_DOMAINS, RESULT_GRID_MENU_LABEL_KEYS } from "./resultGridMenuCatalog";
 
-// Match the legacy menu order in the preferences dialog, including actions
-// that only appear for particular cell types or selection states.
-const CELL_MENU_ACTIONS = {
-  databaseAscending: ["grid.sortDatabaseAscending", "top"],
-  databaseDescending: ["grid.sortDatabaseDescending", "top"],
-  localAscending: ["grid.sortCurrentPageAscending", "top"],
-  localDescending: ["grid.sortCurrentPageDescending", "top"],
-  clearSort: ["grid.clearSort", "top"],
-  filter: ["grid.filter", "top"],
-  highlight: ["grid.highlight", "top"],
-  hideIdenticalColumns: ["grid.hideIdenticalColumns", "top"],
-  showAllColumns: ["grid.showAllColumnsMenu", "top"],
-  resetColumnWidths: ["grid.clearRememberedColumnWidths", "top"],
-  cellDetails: ["grid.openCellDetailsDialog", "top"],
-  binaryText: ["grid.binaryTextPreview", "top"],
-  pluginDecode: ["grid.pluginDecode", "top"],
-  binaryImport: ["grid.importBinaryValue", "top"],
-  downloadValue: ["grid.downloadBinaryValue", "top"],
-  foreignKey: ["grid.foreignKeyPreview", "top"],
-  columnDetails: ["grid.openColumnDetailsDialog", "top"],
-  rowDetails: ["grid.openRowDetailsDialog", "top"],
-  copy: ["grid.copy", "top"],
-  paste: ["grid.pasteCellText", "top"],
-  setNull: ["grid.setNull", "top"],
-  bulkEdit: ["grid.bulkEditSelection", "top"],
-  generate: ["grid.generateValue", "top"],
-  transpose: ["grid.transpose", "top"],
-  clearSelection: ["grid.clearSelection", "top"],
-  snapshot: ["gridSnapshot.open", "top"],
-  cloneRow: ["grid.cloneRow", "top"],
-  restoreRow: ["grid.restoreRow", "top"],
-  export: ["grid.export", "top"],
-  openWith: ["tableToolbox.openWith", "top"],
-  layerPreview: ["grid.layerPreview", "top"],
-  refresh: ["grid.refresh", "top"],
-} as const;
-
-export type CellMenuActionId = keyof typeof CELL_MENU_ACTIONS;
-export type CellMenuPreferences = MenuPreferences<CellMenuActionId>;
-export const cellMenuPreferenceModel = createMenuPreferenceModel(CELL_MENU_ACTIONS);
+export type CellMenuActionId = keyof typeof RESULT_GRID_MENU_LABEL_KEYS;
+export interface CellMenuPreferences extends MenuPreferences<CellMenuActionId> {
+  version?: 2;
+}
+const catalog = {} as Record<CellMenuActionId, readonly [string, "top"]>;
+for (const id of Object.keys(RESULT_GRID_MENU_LABEL_KEYS) as CellMenuActionId[]) catalog[id] = [RESULT_GRID_MENU_LABEL_KEYS[id], "top"];
+export const cellMenuPreferenceModel = createMenuPreferenceModel(catalog);
 export const normalizeCellMenuPreferences = cellMenuPreferenceModel.normalize;
+
+const personalIds = new Map<string, CellMenuActionId>([
+  ["binaryPreview", "binaryText"],
+  ["sortDatabaseAsc", "databaseAscending"],
+  ["sortDatabaseDesc", "databaseDescending"],
+  ["sortLocalAsc", "localAscending"],
+  ["sortLocalDesc", "localDescending"],
+  ["hideIdentical", "hideIdenticalColumns"],
+  ["clearWidths", "resetColumnWidths"],
+  ["clone", "cloneRow"],
+  ["restore", "restoreRow"],
+  ["binaryDownload", "downloadValue"],
+]);
+
+function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function personalActionIds(ids: unknown): string[] {
+  return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string").map((id) => personalIds.get(id) ?? id) : [];
+}
+
+export function migrateCellMenuPreferences(value: unknown, personalValue: unknown): CellMenuPreferences {
+  const preferences = normalizeCellMenuPreferences(value);
+  if (record(value).version === 2) return { ...preferences, version: 2 };
+
+  // Older upstream builds used one ID for both download commands.
+  const { placements } = preferences;
+  if (placements.downloadValue && !placements.downloadSnapshot) placements.downloadSnapshot = placements.downloadValue;
+  if (!preferences.order.includes("downloadSnapshot")) {
+    preferences.order = preferences.order.flatMap((id) => (id === "downloadValue" ? [id, "downloadSnapshot"] : [id]));
+  }
+
+  const personal = record(personalValue);
+  for (const id of normalizeCellMenuPreferences({ order: personalActionIds(personal.hidden) }).order) placements[id] = "hidden";
+  const personalOrder = record(personal.order);
+  for (const [domain, actions] of Object.entries(RESULT_GRID_MENU_DOMAINS)) {
+    const domainIds = new Set(Object.keys(actions));
+    const saved = normalizeCellMenuPreferences({ order: personalActionIds(personalOrder[domain]) }).order.filter((id) => domainIds.has(id));
+    if (!saved.length) continue;
+    // Replace the region's subsequence while retaining positions across other regions.
+    const order = [...new Set([...preferences.order, ...cellMenuPreferenceModel.ids])];
+    const ordered = [...new Set([...saved, ...order.filter((id) => domainIds.has(id))])];
+    let index = 0;
+    preferences.order = order.map((id) => (domainIds.has(id) ? ordered[index++]! : id));
+  }
+  return { ...preferences, version: 2 };
+}
 
 export interface CellMenuItem extends ContextMenuItem {
   cellMenuActionId?: CellMenuActionId;

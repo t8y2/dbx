@@ -8738,6 +8738,8 @@ export default withEnglishFallback({
     fontSize: "Ukuran Font",
     sqlLineHeight: "Tinggi Baris",
     toolbarTitle: "Bilah Alat",
+    toolbarShowPrimaryLabels: "Tampilkan label bilah alat kiri",
+    toolbarShowPrimaryLabelsDescription: "Tampilkan teks pada tombol utama, menu Lainnya, dan tombol Impor / Ekspor di bilah samping koneksi. Nonaktifkan untuk menampilkan ikon saja.",
     toolbarHiddenHint: 'Beberapa tombol yang tersembunyi atau meluap akan muncul di dropdown "Lainnya".',
     webLogoPosition: "Posisi Logo Web",
     webLogoPositionDescription: "Ubah posisi logo DBX di toolbar web, atau sembunyikan untuk mengosongkan ruang di sebelah kiri.",

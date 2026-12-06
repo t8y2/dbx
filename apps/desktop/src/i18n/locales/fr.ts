@@ -10062,6 +10062,8 @@ export default withEnglishFallback({
     fontSize: "Taille de police",
     sqlLineHeight: "Hauteur de ligne",
     toolbarTitle: "Barre d'outils",
+    toolbarShowPrimaryLabels: "Afficher les libellés dans la barre d’outils de gauche",
+    toolbarShowPrimaryLabelsDescription: "Affiche le texte des boutons principaux, du menu Plus et du bouton Import / Export dans la barre latérale des connexions. Désactivez cette option pour afficher uniquement les icônes.",
     toolbarHiddenHint: "Certains boutons masqués ou en débordement apparaissent dans le menu déroulant « Plus ».",
     webLogoPosition: "Position du logo web",
     webLogoPositionDescription: "Change l'emplacement du logo DBX dans la barre d'outils web, ou le masque pour libérer de l'espace à gauche.",

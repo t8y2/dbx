@@ -10390,6 +10390,13 @@ onUnmounted(() => {
                     <p>{{ t("settings.toolbarHiddenHint") }}</p>
                   </HelpTooltip>
                 </div>
+                <div data-settings-search-id="appearance-toolbar-primary-labels" :class="['settings-item flex items-center justify-between gap-4 rounded-md border border-border/60 p-3', settingsSearchTargetClass('appearance-toolbar-primary-labels')]">
+                  <div class="space-y-1">
+                    <Label for="toolbar-primary-labels" class="text-sm cursor-pointer">{{ t("settings.toolbarShowPrimaryLabels") }}</Label>
+                    <p id="toolbar-primary-labels-description" class="text-xs text-muted-foreground">{{ t("settings.toolbarShowPrimaryLabelsDescription") }}</p>
+                  </div>
+                  <Switch id="toolbar-primary-labels" v-model="editToolbarItems.showPrimaryLabels" aria-describedby="toolbar-primary-labels-description" />
+                </div>
                 <div v-if="isWeb" data-settings-search-id="appearance-web-logo-position" :class="['settings-item flex items-center justify-between gap-4 rounded-md border border-border/60 p-3', settingsSearchTargetClass('appearance-web-logo-position')]">
                   <div class="space-y-1">
                     <Label for="web-logo-position">{{ t("settings.webLogoPosition") }}</Label>

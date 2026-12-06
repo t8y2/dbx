@@ -9462,6 +9462,8 @@ export default withEnglishFallback({
     fontSize: "Dimensione Carattere",
     sqlLineHeight: "Altezza della riga",
     toolbarTitle: "Barra degli strumenti",
+    toolbarShowPrimaryLabels: "Mostra le etichette nella barra degli strumenti a sinistra",
+    toolbarShowPrimaryLabelsDescription: "Mostra il testo dei pulsanti principali, del menu Altro e di Importa / Esporta nella barra laterale delle connessioni. Disattiva questa opzione per visualizzare solo le icone.",
     toolbarHiddenHint: "Alcuni pulsanti nascosti o in eccesso appariranno nel menu «Altro».",
     webLogoPosition: "Posizione logo Web",
     webLogoPositionDescription: "Modifica la posizione del logo DBX nella barra degli strumenti web oppure nascondilo per liberare spazio a sinistra.",

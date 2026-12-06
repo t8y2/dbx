@@ -9715,6 +9715,8 @@ export default withEnglishFallback({
     fontSize: "Tamaño de fuente",
     sqlLineHeight: "Altura de línea",
     toolbarTitle: "Barra de herramientas",
+    toolbarShowPrimaryLabels: "Mostrar texto en la barra de herramientas izquierda",
+    toolbarShowPrimaryLabelsDescription: "Muestra el texto de los botones principales, de Más y de Importar / Exportar en la barra lateral de conexiones. Al desactivar esta opción, solo se ven los iconos.",
     toolbarHiddenHint: "Algunos botones ocultos o desbordados aparecerán en el menú «Más».",
     webLogoPosition: "Posición del logo en Web",
     webLogoPositionDescription: "Cambia la ubicación del logo de DBX en la barra de herramientas web o escóndelo para liberar espacio a la izquierda.",

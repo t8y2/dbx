@@ -8569,6 +8569,8 @@ export default withEnglishFallback({
     fontSize: "字級",
     sqlLineHeight: "行高",
     toolbarTitle: "工具列",
+    toolbarShowPrimaryLabels: "顯示左側工具列文字",
+    toolbarShowPrimaryLabelsDescription: "顯示左側主要按鈕、「更多」及連線側邊欄「匯入／匯出」的文字。關閉時只顯示圖示。",
     toolbarHiddenHint: "部分關閉或空間不足的按鈕會自動收進「更多」下拉選單。",
     webLogoPosition: "Web 端 Logo 位置",
     webLogoPositionDescription: "調整頂部工具列中 DBX Logo 的顯示位置，或將其隱藏以避免佔用左側直覺操作區。",

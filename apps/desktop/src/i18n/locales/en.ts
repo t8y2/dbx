@@ -10908,6 +10908,8 @@ export default {
     fontSize: "Font Size",
     sqlLineHeight: "Line Height",
     toolbarTitle: "Toolbar",
+    toolbarShowPrimaryLabels: "Show left toolbar labels",
+    toolbarShowPrimaryLabelsDescription: "Show text on the main buttons, More, and Import / Export in the connection sidebar. Turn off to use icons only.",
     toolbarHiddenHint: 'Some hidden or overflowed buttons appear in the "More" dropdown.',
     webLogoPosition: "Web Logo Position",
     webLogoPositionDescription: "Change where the DBX logo appears in the web toolbar, or hide it to free up space on the left.",

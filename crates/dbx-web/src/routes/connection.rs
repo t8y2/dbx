@@ -3192,7 +3192,7 @@ done
         assert!(state.app.session_credentials.has(&owner, connection_id));
 
         state.app.transaction_sessions.write().await.remove("window-b-session");
-        disconnect_db(State(state.clone()), headers.clone(), request(true)).await.unwrap();
+        let Json(()) = disconnect_db(State(state.clone()), headers.clone(), request(true)).await.unwrap();
         assert!(state.app.ensure_current_connection_attempt(connection_id, Some(attempt)).await.is_ok());
         assert!(state.app.pool_handle(database_pool_key).await.is_some());
         assert!(!running.token().is_cancelled());
@@ -3206,7 +3206,7 @@ done
         assert!(state.app.pool_handle(database_pool_key).await.is_some());
         assert!(state.app.session_credentials.has(&owner, connection_id));
 
-        disconnect_db(State(state.clone()), headers, request(false)).await.unwrap();
+        let Json(()) = disconnect_db(State(state.clone()), headers, request(false)).await.unwrap();
         assert!(state.app.pool_handle(database_pool_key).await.is_none());
         assert!(running.token().is_cancelled());
         assert!(!state.app.session_credentials.has(&owner, connection_id));

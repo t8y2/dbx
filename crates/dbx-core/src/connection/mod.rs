@@ -11415,7 +11415,7 @@ mod tests {
                         None,
                         None,
                         None,
-                        AgentSessionRole::Workload,
+                        crate::agent_connection::AgentSessionRole::Workload,
                         None,
                     )
                     .await
@@ -13932,7 +13932,7 @@ sleep 30
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap().0);
         // Adopting an existing pool changes its publication receipt, but keeps
         // the same physical session and must not lose its database context.
-        state.connections.write().await.publications.get_mut(key).unwrap().identity = std::sync::Arc::new(());
+        state.connections.write().await.publications.get_mut(key).unwrap().identity = uuid::Uuid::new_v4();
         assert!(!state.mysql_client_session_database_change(key, &pool, 10, "first").await.unwrap().0);
         assert!(state.mysql_client_session_database_change(key, &pool, 10, "second").await.unwrap().0);
         state.record_mysql_client_session_database(key, &pool, Some(("second", None)), false, false).await;

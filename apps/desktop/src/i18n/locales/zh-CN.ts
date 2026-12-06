@@ -13861,6 +13861,7 @@ export default withEnglishFallback({
     totalLag: "总积压",
     partialData: "部分指标暂不可用",
     partitionDetail: "分区积压详情",
+    leaderHost: "Leader 地址",
     noCommittedOffsets: "暂无已提交 Offset 或已分配分区",
     topic: "Topic",
     openTopicSubscriptions: "打开 {topic} 的订阅",

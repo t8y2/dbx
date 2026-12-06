@@ -13185,6 +13185,7 @@ export default withEnglishFallback({
     totalLag: "Retard total",
     partialData: "Certaines métriques sont indisponibles",
     partitionDetail: "Détails du retard par partition",
+    leaderHost: "Hôte du leader",
     noCommittedOffsets: "Aucun offset validé ni partition assignée",
     topic: "Topic",
     openTopicSubscriptions: "Ouvrir les abonnements de {topic}",

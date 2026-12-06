@@ -11617,6 +11617,7 @@ export default withEnglishFallback({
     totalLag: "Total lag",
     partialData: "Beberapa metrik tidak tersedia",
     partitionDetail: "Detail lag partisi",
+    leaderHost: "Host pemimpin",
     noCommittedOffsets: "Tidak ada offset yang di-commit atau partisi yang ditetapkan",
     topic: "Topik",
     openTopicSubscriptions: "Buka subscription untuk {topic}",

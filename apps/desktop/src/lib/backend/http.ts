@@ -251,6 +251,7 @@ import type {
   MongoExportSummary,
   DatabaseBackupSnapshot,
   DatabaseExportRequest,
+  PlannedDatabaseExportFile,
   ExportProgress,
   TableExportRequest,
   TableExportProgress,
@@ -3968,6 +3969,10 @@ export async function cancelMongodbExport(exportId: string): Promise<boolean> {
 
 export async function beginDatabaseBackupSnapshot(_connectionId: string, _database: string, _exportId?: string): Promise<DatabaseBackupSnapshot> {
   throw new Error("Consistent database backup snapshots are only available in the desktop app.");
+}
+
+export function planDatabaseObjectExport(request: DatabaseExportRequest): Promise<PlannedDatabaseExportFile[]> {
+  return post("/api/export/database/plan", { request });
 }
 
 export async function exportDatabaseSql(request: DatabaseExportRequest, onProgress: (progress: ExportProgress) => void): Promise<void> {

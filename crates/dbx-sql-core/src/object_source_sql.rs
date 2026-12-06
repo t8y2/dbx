@@ -1,15 +1,21 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use sqlparser::dialect::OracleDialect;
+use sqlparser::dialect::{dialect_from_str, Dialect, GenericDialect, OracleDialect};
 use sqlparser::keywords::Keyword;
-use sqlparser::tokenizer::{Token, Tokenizer, Whitespace};
+use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace};
+use std::borrow::Cow;
 
 use crate::models::connection::DatabaseType;
 use crate::sql::{oracle_plsql_block_is_complete, split_sql_statements_for_database};
 use crate::types::ObjectSourceKind;
 
+mod oracle_export;
 mod oracle_indexes;
 mod oracle_trigger;
+pub use oracle_export::{
+    oracle_export_session_user, oracle_grant_catalog_access_denied, prepare_oracle_family_export_table_ddl,
+    OracleExportGrantCatalog, ORACLE_EXPORT_SESSION_USER_SQL,
+};
 pub use oracle_trigger::{
     prepare_oracle_trigger_sql, OracleTriggerSqlBinding, OracleTriggerSqlHeader, OracleTriggerSqlInput,
     OracleTriggerSqlPurpose, PreparedOracleTriggerSql,
@@ -623,7 +629,7 @@ fn build_executable_object_source_statements_with_mysql_validation_name(
                 | ObjectSourceKind::TypeBody
         )
     {
-        return Ok(vec![executable_oracle_routine_ddl(source)]);
+        return Ok(vec![executable_oracle_routine_ddl(input.database_type, source)]);
     }
 
     if (is_oracle_like(input.database_type) || input.database_type == DatabaseType::OceanbaseOracle)
@@ -1187,6 +1193,242 @@ pub fn build_view_ddl_sql(input: BuildViewDdlInput) -> String {
     format!("CREATE VIEW {qualified_name} AS\n{terminated_source}")
 }
 
+/// Rewrites only the declared object name at the start of source DDL.
+pub fn omit_export_source_schema<'a>(
+    database_type: DatabaseType,
+    source: &'a str,
+    schema: &str,
+    name: &str,
+) -> Result<Cow<'a, str>, String> {
+    if schema.is_empty() || source.trim().is_empty() {
+        return Ok(Cow::Borrowed(source));
+    }
+    let dialect = export_declaration_dialect(database_type);
+    let tokens = export_declaration_tokens(dialect.as_ref(), source, name)?;
+    let Some(name_index) = export_declaration_name_index(database_type, &tokens, name)? else {
+        return Ok(Cow::Borrowed(source));
+    };
+    let Some(range) = export_schema_prefix_range(source, &tokens, name_index, schema, Some(name))? else {
+        return Ok(Cow::Borrowed(source));
+    };
+    if tokens.get(name_index + 3).is_some_and(|token| token.token == Token::Period) {
+        return Ok(Cow::Borrowed(source));
+    }
+    let mut result = source.to_owned();
+    result.replace_range(range, "");
+    Ok(Cow::Owned(result))
+}
+
+/// Qualifies the selected declaration so generated DROP and GRANT statements use the same target.
+pub fn qualify_export_source_schema<'a>(
+    database_type: DatabaseType,
+    source: &'a str,
+    schema: &str,
+    name: &str,
+) -> Result<Cow<'a, str>, String> {
+    if schema.is_empty() || source.trim().is_empty() {
+        return Ok(Cow::Borrowed(source));
+    }
+    let dialect = export_declaration_dialect(database_type);
+    let tokens = export_declaration_tokens(dialect.as_ref(), source, name)?;
+    let Some(index) = export_declaration_name_index(database_type, &tokens, name)? else {
+        return Ok(Cow::Borrowed(source));
+    };
+    if tokens.get(index + 1).is_some_and(|token| token.token == Token::Period) {
+        if export_schema_prefix_range(source, &tokens, index, schema, Some(name))?.is_none()
+            || tokens.get(index + 3).is_some_and(|token| token.token == Token::Period)
+        {
+            return Err(format!("Exported declaration does not match {schema}.{name}"));
+        }
+        return Ok(Cow::Borrowed(source));
+    }
+    let target = tokens.get(index).filter(|token| export_identifier_matches(&token.token, name));
+    let start = target
+        .and_then(|token| routine_location_to_byte_offset(source, token.span.start))
+        .ok_or_else(|| format!("Cannot identify exported declaration for {name}"))?;
+    let mut result = source.to_owned();
+    result.insert_str(start, &format!("{}.", quote_postgres_identifier(schema)));
+    Ok(Cow::Owned(result))
+}
+
+fn export_declaration_name_index(
+    database_type: DatabaseType,
+    tokens: &[TokenWithSpan],
+    name: &str,
+) -> Result<Option<usize>, String> {
+    let is_keyword =
+        |token: &Token, keywords: &[&str]| keywords.iter().any(|keyword| unquoted_keyword_is(token, keyword));
+    let Some(first) = tokens.first() else {
+        return Ok(None);
+    };
+    // Oracle dictionary source can start with the unit type. The export
+    // formatter adds CREATE OR REPLACE after rewriting the declared target.
+    let bare_oracle_unit =
+        is_oracle_plsql_script_target(database_type) && is_keyword(&first.token, &["PROCEDURE", "FUNCTION", "PACKAGE"]);
+    if !bare_oracle_unit && !is_keyword(&first.token, &["CREATE", "ALTER"]) {
+        return Err(format!("Cannot locate CREATE or ALTER declaration for {name}"));
+    }
+    let mut kind_index = usize::from(!bare_oracle_unit);
+    while let Some(token) = tokens.get(kind_index) {
+        if is_keyword(
+            &token.token,
+            &[
+                "OR",
+                "REPLACE",
+                "ALTER",
+                "FORCE",
+                "NOFORCE",
+                "EDITIONABLE",
+                "NONEDITIONABLE",
+                "MATERIALIZED",
+                "TEMP",
+                "TEMPORARY",
+                "GLOBAL",
+                "LOCAL",
+                "UNLOGGED",
+                "FOREIGN",
+                "EXTERNAL",
+            ],
+        ) {
+            kind_index += 1;
+        } else if (unquoted_keyword_is(&token.token, "ALGORITHM")
+            && tokens.get(kind_index + 1).is_some_and(|token| token.token == Token::Eq))
+            || (unquoted_keyword_is(&token.token, "SQL")
+                && tokens.get(kind_index + 1).is_some_and(|token| unquoted_keyword_is(&token.token, "SECURITY")))
+        {
+            kind_index += 3;
+        } else {
+            break;
+        }
+    }
+    if !tokens.get(kind_index).is_some_and(|token| {
+        is_keyword(
+            &token.token,
+            &["TABLE", "VIEW", "FUNCTION", "PROCEDURE", "PROC", "SEQUENCE", "PACKAGE", "TYPE", "TRIGGER", "EVENT"],
+        )
+    }) {
+        return Err(format!("Cannot identify exported object declaration for {name}"));
+    }
+    let mut name_index = kind_index + 1;
+    if tokens.get(name_index).is_some_and(|token| is_keyword(&token.token, &["BODY"])) {
+        name_index += 1;
+    }
+    if tokens.get(name_index).is_some_and(|token| is_keyword(&token.token, &["IF"])) {
+        name_index += 1;
+        if tokens.get(name_index).is_some_and(|token| is_keyword(&token.token, &["NOT"])) {
+            name_index += 1;
+        }
+        if !tokens.get(name_index).is_some_and(|token| is_keyword(&token.token, &["EXISTS"])) {
+            return Err(format!("Invalid conditional declaration for {name}"));
+        }
+        name_index += 1;
+    }
+    Ok(Some(name_index))
+}
+
+fn export_declaration_dialect(database_type: DatabaseType) -> Box<dyn Dialect> {
+    let dialect_name = match database_type {
+        DatabaseType::Oracle | DatabaseType::OceanbaseOracle | DatabaseType::Dameng => Some("oracle"),
+        DatabaseType::SqlServer => Some("mssql"),
+        _ => dbx_types::database_manifest::dialect_name(&database_type),
+    };
+    dialect_name.and_then(dialect_from_str).unwrap_or_else(|| Box::new(GenericDialect))
+}
+
+fn export_declaration_tokens(dialect: &dyn Dialect, source: &str, name: &str) -> Result<Vec<TokenWithSpan>, String> {
+    Tokenizer::new(dialect, source)
+        .tokenize_with_location()
+        .map(|tokens| tokens.into_iter().filter(|token| !matches!(token.token, Token::Whitespace(_))).collect())
+        .map_err(|error| format!("Cannot locate export declaration for {name}: {error}"))
+}
+
+fn export_identifier_matches(token: &Token, expected: &str) -> bool {
+    match token {
+        Token::Word(word) if word.quote_style.is_some() => word.value == expected,
+        Token::Word(word) => word.value.eq_ignore_ascii_case(expected),
+        _ => false,
+    }
+}
+
+fn export_schema_prefix_range(
+    source: &str,
+    tokens: &[TokenWithSpan],
+    index: usize,
+    schema: &str,
+    name: Option<&str>,
+) -> Result<Option<std::ops::Range<usize>>, String> {
+    let Some([owner, separator, object]) = tokens.get(index..index + 3) else { return Ok(None) };
+    if separator.token != Token::Period
+        || !export_identifier_matches(&owner.token, schema)
+        || !matches!(&object.token, Token::Word(_))
+        || name.is_some_and(|name| !export_identifier_matches(&object.token, name))
+    {
+        return Ok(None);
+    }
+    let start = routine_location_to_byte_offset(source, owner.span.start).ok_or("Invalid export owner position")?;
+    let end = routine_location_to_byte_offset(source, separator.span.end).ok_or("Invalid export separator position")?;
+    Ok(Some(start..end))
+}
+
+/// Table metadata can include independent comments, indexes and constraints.
+/// Their target identities are separate from references in their expressions.
+pub fn omit_export_table_schema(
+    database_type: DatabaseType,
+    source: &str,
+    schema: &str,
+    name: &str,
+) -> Result<String, String> {
+    let mut result = omit_export_source_schema(database_type, source, schema, name)?.into_owned();
+    if schema.is_empty() {
+        return Ok(result);
+    }
+    let dialect = export_declaration_dialect(database_type);
+    let statements = crate::sql::statement_ranges_for_database(&result, database_type);
+    for statement in statements.into_iter().skip(1).rev() {
+        let source = &statement.text;
+        let tokens = export_declaration_tokens(dialect.as_ref(), source, name)?;
+        let keyword = |index: usize, expected: &str| {
+            tokens.get(index).is_some_and(|token| unquoted_keyword_is(&token.token, expected))
+        };
+        let mut positions = Vec::new();
+        let has_dot = |index: usize| tokens.get(index).is_some_and(|token| token.token == Token::Period);
+        if keyword(0, "ALTER") && keyword(1, "TABLE") {
+            let target = 2 + usize::from(keyword(2, "ONLY"));
+            if !has_dot(target + 3) {
+                positions.push((target, Some(name)));
+            }
+        } else if keyword(0, "COMMENT")
+            && keyword(1, "ON")
+            && ((keyword(2, "TABLE") && !has_dot(6)) || (keyword(2, "COLUMN") && has_dot(6) && !has_dot(8)))
+        {
+            positions.push((3, Some(name)));
+        } else if keyword(0, "CREATE") {
+            if let Some(index) = (1..=3).find(|position| keyword(*position, "INDEX")) {
+                let index_name = index + 1;
+                let after_index = index_name + if has_dot(index_name + 1) { 3 } else { 1 };
+                let target = after_index + 1 + usize::from(keyword(after_index + 1, "ONLY"));
+                if keyword(after_index, "ON")
+                    && !has_dot(target + 3)
+                    && export_schema_prefix_range(source, &tokens, target, schema, Some(name))?.is_some()
+                {
+                    positions.push((target, Some(name)));
+                    positions.push((index_name, None));
+                }
+            } else if keyword(1, "TRIGGER") || (keyword(1, "CONSTRAINT") && keyword(2, "TRIGGER")) {
+                if let Some(on) = (3..tokens.len()).find(|index| keyword(*index, "ON")) {
+                    positions.push((on + 1, Some(name)));
+                }
+            }
+        }
+        for (index, name) in positions {
+            if let Some(range) = export_schema_prefix_range(source, &tokens, index, schema, name)? {
+                result.replace_range(statement.start + range.start..statement.start + range.end, "");
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub fn build_oracle_object_export_sql(input: EditableObjectSourceSqlInput) -> Result<String, String> {
     let source = input.source.trim();
     if source.is_empty() {
@@ -1594,15 +1836,24 @@ fn is_oracle_plsql_script_target(database_type: DatabaseType) -> bool {
 
 static STORED_PLSQL_UNIT_START: std::sync::LazyLock<Regex> =
     std::sync::LazyLock::new(|| Regex::new(r"(?i)^(?:PROCEDURE|FUNCTION|PACKAGE)\b").unwrap());
-static CREATE_PLSQL_UNIT_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+static CREATE_PLSQL_UNIT_START: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
     Regex::new(
-        r"(?im)^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:PACKAGE|PROCEDURE|FUNCTION|TYPE|TRIGGER)\b",
+        r"(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:PACKAGE|PROCEDURE|FUNCTION|TYPE|TRIGGER)\b",
     )
     .unwrap()
 });
-static CREATE_PACKAGE_BODY_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
-    Regex::new(r"(?im)^[ \t]*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?PACKAGE\s+BODY\b").unwrap()
+static CREATE_PACKAGE_BODY_START: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"(?i)^CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?PACKAGE\s+BODY\b").unwrap()
 });
+
+fn oracle_create_unit_boundaries<'a>(source: &'a str, header: &'a Regex) -> impl Iterator<Item = usize> + 'a {
+    crate::sql::statement_ranges_for_database(source, DatabaseType::Oracle).into_iter().skip(1).filter_map(
+        move |statement| {
+            let executable = &statement.text[leading_sql_statement_start(&statement.text)..];
+            header.is_match(executable).then_some(statement.start)
+        },
+    )
+}
 
 /// Split package DDL into the spec and the body it may carry.
 ///
@@ -1610,8 +1861,7 @@ static CREATE_PACKAGE_BODY_LINE: std::sync::LazyLock<Regex> = std::sync::LazyLoc
 /// `CREATE OR REPLACE ... PACKAGE BODY`; other sources return the spec alone. An
 /// export writes the body later than the spec, after the routines it may call.
 pub fn split_package_spec_and_body(source: &str) -> (&str, Option<&str>) {
-    let statement_start = leading_sql_statement_start(source);
-    match CREATE_PACKAGE_BODY_LINE.find_iter(source).map(|found| found.start()).find(|&start| start > statement_start) {
+    match oracle_create_unit_boundaries(source, &CREATE_PACKAGE_BODY_START).next() {
         Some(body_start) => {
             let spec = strip_standalone_trailing_slash(&source[..body_start]);
             (spec, Some(source[body_start..].trim()))
@@ -1635,9 +1885,7 @@ fn oracle_plsql_script_unit(source: &str) -> String {
     };
     let mut script = String::with_capacity(unit.len() + 8);
     let mut previous = 0;
-    for next in
-        CREATE_PLSQL_UNIT_LINE.find_iter(&unit).map(|found| found.start()).filter(|&start| start > statement_start)
-    {
+    for next in oracle_create_unit_boundaries(&unit, &CREATE_PLSQL_UNIT_START) {
         let previous_unit = unit[previous..next].trim_end();
         script.push_str(previous_unit);
         script.push_str(if previous_unit.lines().last().map(str::trim) == Some("/") { "\n" } else { "\n/\n" });
@@ -1648,12 +1896,20 @@ fn oracle_plsql_script_unit(source: &str) -> String {
     script
 }
 
-fn executable_oracle_routine_ddl(source: &str) -> String {
+fn executable_oracle_routine_ddl(database_type: DatabaseType, source: &str) -> String {
     let trimmed = source.trim();
-    if Regex::new(r"(?i)^(?:PROCEDURE|FUNCTION|PACKAGE(?:\s+BODY)?|TYPE(?:\s+BODY)?)\b").unwrap().is_match(trimmed) {
-        return ensure_semicolon(&format!("CREATE OR REPLACE {trimmed}"));
+    let statement =
+        if Regex::new(r"(?i)^(?:PROCEDURE|FUNCTION|PACKAGE(?:\s+BODY)?|TYPE(?:\s+BODY)?)\b").unwrap().is_match(trimmed)
+        {
+            format!("CREATE OR REPLACE {trimmed}")
+        } else {
+            trimmed.to_string()
+        };
+    if matches!(database_type, DatabaseType::Oracle | DatabaseType::OceanbaseOracle) {
+        ensure_oracle_ddl_terminated(&statement)
+    } else {
+        ensure_semicolon(&statement)
     }
-    ensure_semicolon(trimmed)
 }
 
 /// Oracle-family trigger sources come back as the bare `TRIGGER ...` definition
@@ -2506,6 +2762,65 @@ mod tests {
     use super::*;
 
     #[test]
+    fn export_schema_omission_changes_only_the_declared_target() {
+        let source = "-- App.保留\nCREATE OR REPLACE EDITIONABLE PACKAGE BODY \"App\".\"T.1\" AS\n  PROCEDURE P IS BEGIN \"App\".OTHER; EXECUTE IMMEDIATE 'SELECT * FROM App.T'; END;\nEND;\n/";
+        let expected = source.replacen("\"App\".\"T.1\"", "\"T.1\"", 1);
+        for engine in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            assert_eq!(omit_export_source_schema(engine, source, "App", "T.1").unwrap(), expected);
+            assert_eq!(omit_export_source_schema(engine, source, "APP", "T.1").unwrap(), source);
+        }
+    }
+
+    #[test]
+    fn export_schema_omission_accepts_oracle_dictionary_routine_source() {
+        for (kind, source) in [
+            (ObjectSourceKind::Procedure, "-- keep\nPROCEDURE \"APP\".\"P\" AS BEGIN APP.OTHER; END;"),
+            (ObjectSourceKind::Function, "FUNCTION \"APP\".\"P\" RETURN NUMBER AS BEGIN RETURN APP.OTHER; END;"),
+            (ObjectSourceKind::PackageBody, "PACKAGE BODY \"APP\".\"P\" AS PROCEDURE Q IS BEGIN APP.OTHER; END; END;"),
+        ] {
+            let rewritten = omit_export_source_schema(DatabaseType::Oracle, source, "APP", "P").unwrap();
+            assert_eq!(rewritten, source.replacen("\"APP\".\"P\"", "\"P\"", 1));
+            let script = build_export_object_source_sql(DatabaseType::Oracle, kind, &rewritten);
+            assert!(script.contains("CREATE OR REPLACE "));
+            assert!(script.contains("APP.OTHER"));
+            assert!(script.ends_with("\n/"));
+        }
+        let unqualified = "PROCEDURE P AS BEGIN APP.OTHER; END;";
+        assert_eq!(omit_export_source_schema(DatabaseType::Oracle, unqualified, "APP", "P").unwrap(), unqualified);
+        assert!(omit_export_source_schema(DatabaseType::Postgres, "FUNCTION app.p()", "app", "p").is_err());
+    }
+
+    #[test]
+    fn export_oracle_family_qualification_changes_only_the_declaration() {
+        let cases = [
+            ("-- keep\nPROCEDURE P AS BEGIN APP.OTHER; END;", "-- keep\nPROCEDURE \"APP\".P AS BEGIN APP.OTHER; END;"),
+            (
+                "FUNCTION P RETURN NUMBER AS BEGIN RETURN 1; END;",
+                "FUNCTION \"APP\".P RETURN NUMBER AS BEGIN RETURN 1; END;",
+            ),
+            (
+                "CREATE VIEW \"P\" (\"ID\") AS SELECT ID FROM APP.OTHER;",
+                "CREATE VIEW \"APP\".\"P\" (\"ID\") AS SELECT ID FROM APP.OTHER;",
+            ),
+            ("CREATE SEQUENCE \"P\" INCREMENT BY 1;", "CREATE SEQUENCE \"APP\".\"P\" INCREMENT BY 1;"),
+            ("PACKAGE P AS PROCEDURE Q; END;", "PACKAGE \"APP\".P AS PROCEDURE Q; END;"),
+            (
+                "PACKAGE BODY P AS PROCEDURE Q IS BEGIN APP.OTHER; END; END;",
+                "PACKAGE BODY \"APP\".P AS PROCEDURE Q IS BEGIN APP.OTHER; END; END;",
+            ),
+        ];
+        for engine in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            for (source, expected) in cases {
+                let qualified = qualify_export_source_schema(engine, source, "APP", "P").unwrap();
+                assert_eq!(qualified, expected);
+                assert_eq!(qualify_export_source_schema(engine, &qualified, "APP", "P").unwrap(), qualified);
+                assert!(qualify_export_source_schema(engine, source, "APP", "OTHER").is_err());
+                assert!(qualify_export_source_schema(engine, &qualified, "OTHER", "P").is_err());
+            }
+        }
+    }
+
+    #[test]
     fn oracle_objects_named_like_sqlparser_keywords_validate_and_save() {
         // TRY, DATA and STATUS are keywords to sqlparser but ordinary unquoted Oracle names;
         // packages called like that could not be read back or saved at all.
@@ -2642,6 +2957,41 @@ end try;
                 assert_eq!(locator.offset(location), reference_location_to_byte_offset(&source, location));
             }
         }
+    }
+
+    #[test]
+    fn export_schema_omission_preserves_other_dialects_and_later_statements() {
+        for (engine, source, expected) in [
+            (
+                DatabaseType::Mysql,
+                "CREATE TABLE IF NOT EXISTS `db`.`items` (`id` INT)",
+                "CREATE TABLE IF NOT EXISTS `items` (`id` INT)",
+            ),
+            (
+                DatabaseType::Mysql,
+                "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `db`.`items` AS SELECT * FROM `db`.`src`",
+                "CREATE ALGORITHM=UNDEFINED SQL SECURITY DEFINER VIEW `items` AS SELECT * FROM `db`.`src`",
+            ),
+            (
+                DatabaseType::SqlServer,
+                "CREATE VIEW [db].[items] AS SELECT * FROM [db].[source]",
+                "CREATE VIEW [items] AS SELECT * FROM [db].[source]",
+            ),
+            (
+                DatabaseType::Postgres,
+                "CREATE TABLE db.items (id integer); COMMENT ON TABLE db.items IS 'db.items'",
+                "CREATE TABLE items (id integer); COMMENT ON TABLE db.items IS 'db.items'",
+            ),
+        ] {
+            assert_eq!(omit_export_source_schema(engine, source, "db", "items").unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn export_schema_omission_rewrites_only_table_owned_ddl_targets() {
+        let source = "CREATE TABLE APP.T (ID NUMBER);\nCREATE UNIQUE INDEX APP.I ON APP.T (ID);\nALTER TABLE APP.T ADD FOREIGN KEY (ID) REFERENCES APP.R (ID);\nCOMMENT ON COLUMN APP.T.ID IS 'APP.T.ID';\nCOMMENT ON COLUMN T.T IS 'unqualified';";
+        let expected = "CREATE TABLE T (ID NUMBER);\nCREATE UNIQUE INDEX I ON T (ID);\nALTER TABLE T ADD FOREIGN KEY (ID) REFERENCES APP.R (ID);\nCOMMENT ON COLUMN T.ID IS 'APP.T.ID';\nCOMMENT ON COLUMN T.T IS 'unqualified';";
+        assert_eq!(omit_export_table_schema(DatabaseType::Oracle, source, "APP", "T").unwrap(), expected);
     }
 
     #[test]
@@ -4134,6 +4484,97 @@ end try;
     }
 
     #[test]
+    fn oracle_routine_save_preserves_trailing_comments() {
+        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            for (object_type, body) in [
+                (ObjectSourceKind::Procedure, "PROCEDURE P_DIAG AS BEGIN NULL; END"),
+                (ObjectSourceKind::Function, "FUNCTION P_DIAG RETURN NUMBER AS BEGIN RETURN 1; END"),
+                (ObjectSourceKind::Package, "PACKAGE P_DIAG AS PROCEDURE run; END"),
+                (ObjectSourceKind::PackageBody, "PACKAGE BODY P_DIAG AS PROCEDURE run IS BEGIN NULL; END; END"),
+            ] {
+                let source_input = |source: &str| EditableObjectSourceSqlInput {
+                    database_type,
+                    object_type: object_type.clone(),
+                    schema: Some("APP".to_string()),
+                    name: "P_DIAG".to_string(),
+                    source: source.to_string(),
+                    identifier_quote: None,
+                };
+                let comparable = |source: &str| {
+                    comparable_oracle_routine_definition(OracleRoutineDefinitionInput {
+                        database_type,
+                        object_type: object_type.clone(),
+                        source_owner: "APP".to_string(),
+                        target_owner: "APP".to_string(),
+                        name: "P_DIAG".to_string(),
+                        source: source.to_string(),
+                        replace: true,
+                    })
+                    .unwrap()
+                };
+                for prefix in ["", "CREATE OR REPLACE "] {
+                    for (tail, expected_tail) in [
+                        (";\n-- diagnostic test", ";\n-- diagnostic test"),
+                        ("\n-- diagnostic test", "\n-- diagnostic test\n;"),
+                        (";\n-- diagnostic test;", ";\n-- diagnostic test;"),
+                        ("\n-- diagnostic test;", "\n-- diagnostic test;\n;"),
+                        (";-- diagnostic test", ";-- diagnostic test"),
+                        ("-- diagnostic test", "-- diagnostic test\n;"),
+                    ] {
+                        let source = format!("{prefix}{body}{tail}");
+                        let executable = build_executable_object_source_sql(source_input(&source)).unwrap();
+                        assert_eq!(executable, format!("CREATE OR REPLACE {body}{expected_tail}"));
+                        let editable = build_editable_object_source(source_input(&executable));
+                        assert_eq!(
+                            build_executable_object_source_sql(source_input(&editable)).unwrap_or_else(|error| panic!(
+                                "{database_type:?} {object_type:?}: {error}: {editable}"
+                            )),
+                            executable
+                        );
+                        let original = format!("CREATE OR REPLACE {body}{tail}");
+                        let fingerprint = comparable(&original);
+                        assert_eq!(comparable(&executable), fingerprint);
+                        assert_ne!(comparable(&original.replace("diagnostic test", "changed comment")), fingerprint);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn oracle_routine_save_does_not_treat_literal_contents_as_terminators() {
+        for database_type in [DatabaseType::Oracle, DatabaseType::OceanbaseOracle] {
+            for literal in ["'--;/;''quote'", "q'[--;/]'", "q'!--;/!'"] {
+                let source = format!(
+                    "CREATE OR REPLACE PROCEDURE P_DIAG AS v VARCHAR2(100) := {literal}; BEGIN NULL; END;\n-- tail"
+                );
+                assert_eq!(
+                    build_executable_object_source_sql(EditableObjectSourceSqlInput {
+                        database_type,
+                        object_type: ObjectSourceKind::Procedure,
+                        schema: Some("APP".to_string()),
+                        name: "P_DIAG".to_string(),
+                        source: source.clone(),
+                        identifier_quote: None,
+                    })
+                    .unwrap(),
+                    source
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dameng_routine_save_keeps_existing_termination() {
+        let source = "PROCEDURE refresh_cache AS BEGIN NULL; END;\n-- diagnostic test";
+        assert_eq!(
+            build_executable_object_source_sql(input(DatabaseType::Dameng, ObjectSourceKind::Procedure, source))
+                .unwrap(),
+            format!("CREATE OR REPLACE {source};")
+        );
+    }
+
+    #[test]
     fn oracle_routine_create_prefix_is_not_duplicated() {
         for source in [
             "CREATE PROCEDURE refresh_cache AS BEGIN NULL; END;",
@@ -4687,6 +5128,23 @@ end try;
         for (name, source, spec, body) in cases {
             assert_eq!(split_package_spec_and_body(source), (spec, body), "{name}");
         }
+    }
+
+    #[test]
+    fn package_ddl_keeps_create_headers_inside_comments_and_literals() {
+        let spec = r#"CREATE OR REPLACE PACKAGE p AS
+/*
+CREATE PACKAGE BODY example AS
+*/
+  sample CONSTANT VARCHAR2(200) := q'[
+CREATE PACKAGE BODY literal_example AS
+]';
+END p;"#;
+        let body = "CREATE OR REPLACE PACKAGE BODY p AS\nBEGIN NULL; END p;";
+        let bundled = format!("{spec}\n{body}");
+        assert_eq!(split_package_spec_and_body(spec), (spec, None));
+        assert_eq!(split_package_spec_and_body(&bundled), (spec, Some(body)));
+        assert_eq!(oracle_plsql_script_unit(&bundled), format!("{spec}\n/\n{body}\n/"));
     }
 
     #[test]

@@ -1,31 +1,35 @@
 <script setup lang="ts">
+import { normalizeExportBatchSize } from "@/lib/export/exportReadOptions";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { Dialog, DialogHeader, DialogTitle, DialogFooter, DialogContent } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { HelpTooltip } from "@/components/ui/tooltip";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { useSettingsStore } from "@/stores/settingsStore";
+import DatabaseExportCheckbox from "./DatabaseExportCheckbox.vue";
+import ExportAdvancedSettings from "./ExportAdvancedSettings.vue";
 import { mysqlDataCharsetEnabled } from "@/lib/connection/mysqlDataCharset";
-import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
-import ConnectionGroupBadge from "@/components/connection/ConnectionGroupBadge.vue";
+import ConnectionTreeSelect from "@/components/connection/ConnectionTreeSelect.vue";
+import SearchableSelect from "@/components/ui/searchable-select/SearchableSelect.vue";
 import * as api from "@/lib/backend/api";
 import type { DatabaseExportSelectedObject, ExportProgress } from "@/lib/backend/api";
 import { isSchemaAware, isSingleDatabase } from "@/lib/database/databaseFeatureSupport";
 import { databaseOptionsForConnection, fetchNamespaceOptionsForConnection } from "@/composables/useDatabaseOptions";
 import { buildAllDatabaseExportPlan, filterExportableSchemas, generateDatabaseExportId, runDatabaseExportUntilTerminal, runWithDatabaseBackupSnapshot, shouldUseDatabaseBackupSnapshot, type AllDatabaseExportPlanItem } from "@/lib/export/databaseExport";
-import { buildSelectedTablesPayload, databaseExportSelectedObjectsRequest, isDatabaseExportTableSelectionValid, splitDatabaseExportObjectSelection } from "@/lib/export/databaseExportSelection";
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { promptExportSavePath } from "@/lib/export/exportPath";
 import { useToast } from "@/composables/useToast";
 import { Input } from "@/components/ui/input";
-import { Download, Square, CheckSquare, Search, X, Loader2, Wrench, FolderOpen } from "@lucide/vue";
+import { Download, Search, X, Loader2, Wrench, FolderOpen } from "@lucide/vue";
 import { formatDataTransferDuration, useExportTracker } from "@/composables/useExportTracker";
 import { isQueryTimeoutErrorMessage } from "@/lib/sql/queryError";
 import type { SqlInsertDialect, SqlInsertMode } from "@/lib/export/sqlInsertMode";
 import { revealExportedPath } from "@/lib/export/exportPath";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { databaseExportFileStem, loadSavedDatabaseExportOptions, MAX_ROWS_PER_TABLE_LIMIT, MAX_SPLIT_SQL_PART_MB, MIN_ROWS_PER_TABLE_LIMIT, MIN_SPLIT_SQL_PART_MB, normalizeRowsPerTableLimit, saveDatabaseExportOptions, sortDatabaseTableNames } from "@/lib/export/databaseExportOptions";
+import { databaseExportFileStem, loadSavedDatabaseExportOptions, MAX_ROWS_PER_TABLE_LIMIT, MAX_SPLIT_SQL_PART_MB, MIN_ROWS_PER_TABLE_LIMIT, MIN_SPLIT_SQL_PART_MB, normalizeRowsPerTableLimit, saveDatabaseExportOptions, type DatabaseExportOrganization } from "@/lib/export/databaseExportOptions";
 import { notifyExportComplete } from "@/lib/export/exportReveal";
 import ExportExecutionMode from "@/components/export/ExportExecutionMode.vue";
 import { getDefaultExportExecutionMode } from "@/lib/export/exportExecutionMode";
@@ -41,6 +45,8 @@ const exportTracker = useExportTracker();
 const { addDatabaseExportTask, updateDatabaseExportTask } = exportTracker;
 const open = defineModel<boolean>("open", { default: false });
 const store = useConnectionStore();
+const settings = useSettingsStore();
+const batchSize = ref(settings.editorSettings.exportBatchSize);
 
 const props = defineProps<{
   prefillConnectionId?: string;
@@ -65,19 +71,90 @@ const databaseFilter = ref("");
 const schema = ref("");
 const schemas = ref<string[]>([]);
 const loadingMeta = ref(false);
-const tables = ref<string[]>([]);
-const selectedTables = ref<string[]>([]);
-// Set when the dialog opens with objects picked in the object browser: the picked
-// objects the table list cannot show (routines, sequences, packages, ...). The whole
-// selection is then sent as typed `selectedObjects` (#13940).
-const selectedOtherObjects = ref<DatabaseExportSelectedObject[] | null>(null);
-const viewNames = ref<ReadonlySet<string>>(new Set());
+const objects = ref<DatabaseExportSelectedObject[]>([]);
+const objectScope = ref<"schema" | "objects">("schema");
+const selectedKeys = ref(new Set<string>());
+const objectTypeFilter = ref("");
 const loadingTables = ref(false);
 const tableFilter = ref("");
-const filteredTables = computed(() => {
-  return filterTableNames(tables.value, tableFilter.value);
-});
 const tableError = ref<string | null>(null);
+const objectCatalogError = ref<string | null>(null);
+let metadataLoadId = 0;
+let schemaLoadId = 0;
+let objectLoadId = 0;
+
+function objectKey(object: DatabaseExportSelectedObject) {
+  return JSON.stringify([object.objectType, object.name, object.signature?.trim() || null]);
+}
+
+function normalizedObject(object: DatabaseExportSelectedObject): DatabaseExportSelectedObject {
+  return { ...object, objectType: object.objectType.trim().toUpperCase().replaceAll(" ", "_") };
+}
+
+function resetObjectSelection() {
+  objectLoadId++;
+  objects.value = [];
+  selectedKeys.value = new Set();
+  objectTypeFilter.value = "";
+  tableFilter.value = "";
+  objectScope.value = "schema";
+  tableError.value = null;
+  objectCatalogError.value = null;
+  loadingTables.value = false;
+}
+
+const exportableObjects = computed(() => objects.value.filter((object) => (object.objectType === "TABLE" ? includeStructure.value || includeData.value : includeObjects.value)));
+const objectTypes = computed(() => [...new Set(exportableObjects.value.map((object) => object.objectType))].sort());
+const filteredObjects = computed(() => {
+  const matchingNames = new Set(
+    filterTableNames(
+      exportableObjects.value.map((object) => object.name),
+      tableFilter.value,
+    ),
+  );
+  return exportableObjects.value.filter((object) => matchingNames.has(object.name) && (!objectTypeFilter.value || object.objectType === objectTypeFilter.value));
+});
+const selectedObjects = computed(() => exportableObjects.value.filter((object) => selectedKeys.value.has(objectKey(object))));
+const contentMode = computed(() => {
+  if (includeStructure.value) return includeData.value ? "both" : "structure";
+  if (includeData.value && !includeObjects.value) return "data";
+  return null;
+});
+let objectsBeforeDataPreset: boolean | undefined;
+
+function setContentMode(mode: "both" | "structure" | "data") {
+  includeData.value = mode !== "structure";
+  includeStructure.value = mode !== "data";
+  if (mode === "data") {
+    objectsBeforeDataPreset ??= includeObjects.value;
+    includeObjects.value = false;
+  } else if (objectsBeforeDataPreset !== undefined) {
+    includeObjects.value = objectsBeforeDataPreset;
+    objectsBeforeDataPreset = undefined;
+  }
+}
+
+function setIncludeObjects(included: boolean) {
+  objectsBeforeDataPreset = undefined;
+  includeObjects.value = included;
+}
+
+function selectObject(object: DatabaseExportSelectedObject, selected: boolean) {
+  const next = new Set(selectedKeys.value);
+  if (selected) next.add(objectKey(object));
+  else next.delete(objectKey(object));
+  selectedKeys.value = next;
+}
+
+function setMatchingObjects(selected: boolean) {
+  const next = new Set(selectedKeys.value);
+  for (const object of filteredObjects.value) {
+    if (selected) next.add(objectKey(object));
+    else next.delete(objectKey(object));
+  }
+  selectedKeys.value = next;
+}
+
 const POSTGRES_ALL_SCHEMAS = "__DBX_ALL_SCHEMAS__";
 
 // Options
@@ -89,10 +166,47 @@ const insertMode = ref<SqlInsertMode>(savedOptions.insertMode);
 const includeObjects = ref(savedOptions.includeObjects);
 const includeCreateDatabase = ref(savedOptions.includeCreateDatabase);
 const dropTableIfExists = ref(savedOptions.dropTableIfExists);
+const oracleDrop = ref(false);
 const omitAutoIncrement = ref(savedOptions.omitAutoIncrement);
 const omitDatabaseQualifier = ref(savedOptions.omitDatabaseQualifier);
 const preserveOriginalLanguage = ref(savedOptions.preserveOriginalLanguage);
-const splitSqlOutput = ref(savedOptions.splitSqlOutput);
+const outputOrganization = ref<DatabaseExportOrganization>(savedOptions.outputOrganization);
+const objectDestination = ref(savedOptions.objectDestination);
+const mergePackageBody = ref(savedOptions.mergePackageBody);
+const omitSourceSchema = ref(savedOptions.omitSourceSchema);
+const oracleOmitSourceSchema = ref(false);
+const includeStorage = ref(false);
+const includeGrants = ref(false);
+const oracleFamilyExport = computed(() => ["oracle", "oceanbase-oracle"].includes(store.getConfig(connectionId.value)?.db_type ?? ""));
+const activeDrop = computed({
+  get: () => (oracleFamilyExport.value ? oracleDrop.value : dropTableIfExists.value),
+  set: (value) => {
+    const option = oracleFamilyExport.value ? oracleDrop : dropTableIfExists;
+    option.value = value;
+  },
+});
+const activeOmitSourceSchema = computed({
+  get: () => (oracleFamilyExport.value ? oracleOmitSourceSchema.value : omitSourceSchema.value),
+  set: (value) => {
+    const option = oracleFamilyExport.value ? oracleOmitSourceSchema : omitSourceSchema;
+    option.value = value;
+  },
+});
+const canAddDrop = computed(() => includeStructure.value || (oracleFamilyExport.value && includeObjects.value));
+const canIncludeStorage = computed(() => includeStructure.value && oracleFamilyExport.value);
+const canIncludeGrants = computed(() => (includeStructure.value || includeObjects.value) && oracleFamilyExport.value);
+const canOutputObjectFiles = computed(() => !exportAllDatabases.value && !isPostgresAllSchemas.value);
+const effectiveOutputOrganization = computed(() => ((outputOrganization.value === "objects" && !canOutputObjectFiles.value) || (outputOrganization.value === "table" && !canSplitSqlByTable.value) ? "single" : outputOrganization.value));
+const splitSqlOutput = computed(() => effectiveOutputOrganization.value === "split");
+const archiveOutput = computed(() => effectiveOutputOrganization.value !== "single");
+
+function objectOutputRequest(): api.DatabaseExportRequest["objectOutput"] {
+  if (effectiveOutputOrganization.value !== "objects") return undefined;
+  return {
+    destination: isTauriRuntime() ? objectDestination.value : "zip",
+    mergePackageBody: includeObjects.value && mergePackageBody.value,
+  };
+}
 const splitSqlPartMaxMb = ref(savedOptions.splitSqlPartMaxMb);
 const limitRowsPerTable = ref(savedOptions.limitRowsPerTable);
 const rowsPerTableLimitInput = ref<string>(savedOptions.rowsPerTableLimit.toString());
@@ -103,18 +217,27 @@ const desktopTaskStatus = ref<ExportTask["status"] | null>(null);
 let disposed = false;
 
 function applyStoredExportOptions() {
+  batchSize.value = settings.editorSettings.exportBatchSize;
   const saved = loadSavedDatabaseExportOptions();
   includeStructure.value = saved.includeStructure;
   includeData.value = saved.includeData;
   insertDialect.value = saved.insertDialect;
   insertMode.value = saved.insertMode;
   includeObjects.value = saved.includeObjects;
+  objectsBeforeDataPreset = undefined;
   includeCreateDatabase.value = saved.includeCreateDatabase;
   dropTableIfExists.value = saved.dropTableIfExists;
+  oracleDrop.value = false;
   omitAutoIncrement.value = saved.omitAutoIncrement;
   omitDatabaseQualifier.value = saved.omitDatabaseQualifier;
   preserveOriginalLanguage.value = saved.preserveOriginalLanguage;
-  splitSqlOutput.value = saved.splitSqlOutput;
+  outputOrganization.value = saved.outputOrganization;
+  objectDestination.value = saved.objectDestination;
+  mergePackageBody.value = saved.mergePackageBody;
+  omitSourceSchema.value = saved.omitSourceSchema;
+  oracleOmitSourceSchema.value = false;
+  includeStorage.value = false;
+  includeGrants.value = false;
   splitSqlPartMaxMb.value = saved.splitSqlPartMaxMb;
   limitRowsPerTable.value = saved.limitRowsPerTable;
   rowsPerTableLimitInput.value = saved.rowsPerTableLimit.toString();
@@ -134,7 +257,10 @@ function persistExportOptions() {
     omitAutoIncrement: omitAutoIncrement.value,
     omitDatabaseQualifier: omitDatabaseQualifier.value,
     preserveOriginalLanguage: preserveOriginalLanguage.value,
-    splitSqlOutput: splitSqlOutput.value,
+    outputOrganization: outputOrganization.value,
+    objectDestination: objectDestination.value,
+    mergePackageBody: mergePackageBody.value,
+    omitSourceSchema: omitSourceSchema.value,
     splitSqlPartMaxMb: normalizedSplitSqlPartMaxMb(),
     limitRowsPerTable: limitRowsPerTable.value,
     rowsPerTableLimit: normalizedRowsPerTableLimit(),
@@ -148,7 +274,7 @@ const isMysqlFamily = computed(() => store.getConfig(connectionId.value)?.db_typ
 const isPostgresAllSchemas = computed(() => store.getConfig(connectionId.value)?.db_type === "postgres" && schema.value === POSTGRES_ALL_SCHEMAS);
 const canSplitSqlByTable = computed(() => (exportAllDatabases.value || !isPostgresAllSchemas.value) && (includeStructure.value || includeData.value));
 const splitSqlBySize = computed(() => splitSqlOutput.value === true);
-const splitSqlByTable = computed(() => canSplitSqlByTable.value && splitSqlOutput.value === "table");
+const splitSqlByTable = computed(() => effectiveOutputOrganization.value === "table");
 const sqlOutputIsZip = computed(() => splitSqlBySize.value || splitSqlByTable.value);
 const sqlSplitOptions = computed<Pick<api.DatabaseExportRequest, "splitMaxMb" | "outputCompression">>(() => {
   if (splitSqlByTable.value) return { outputCompression: "zipByTable" };
@@ -219,48 +345,91 @@ const canExport = computed(() => {
   if (!connectionId.value || !hasContent || isExporting.value) return false;
   if (exportAllDatabases.value) return selectedDatabases.value.length > 0 && !loadingMeta.value;
   if (isPostgresAllSchemas.value) return database.value && schemas.value.length > 0 && !loadingMeta.value;
-  return (
-    database.value &&
-    schema.value &&
-    !loadingTables.value &&
-    !tableError.value &&
-    (selectedOtherObjects.value
-      ? // Picked routines, sequences and packages are only exported with "include objects".
-        selectedTables.value.length > 0 || (includeObjects.value && selectedOtherObjects.value.length > 0)
-      : isDatabaseExportTableSelectionValid({
-          allTableCount: tables.value.length,
-          selectedTableCount: selectedTables.value.length,
-          includeStructure: includeStructure.value,
-          includeData: includeData.value,
-        }))
-  );
+  return !!(database.value && schema.value && !loadingTables.value && !tableError.value && (objectScope.value === "schema" || selectedObjects.value.length > 0));
 });
 
-function selectedTablesRequest(): string[] | undefined {
-  if (isPostgresAllSchemas.value || selectedOtherObjects.value) return undefined;
-  return includeStructure.value || includeData.value ? buildSelectedTablesPayload(tables.value, selectedTables.value) : undefined;
-}
-
 function selectedObjectsRequest(): DatabaseExportSelectedObject[] | undefined {
-  if (isPostgresAllSchemas.value || !selectedOtherObjects.value) return undefined;
-  return databaseExportSelectedObjectsRequest(selectedTables.value, viewNames.value, selectedOtherObjects.value);
+  if (exportAllDatabases.value || isPostgresAllSchemas.value || objectScope.value === "schema") return undefined;
+  return selectedObjects.value;
 }
 
-const selectedObjectCount = computed(() => selectedTables.value.length + (selectedOtherObjects.value?.length ?? 0));
-const selectedObjectNames = () => [...selectedTables.value, ...(selectedOtherObjects.value ?? []).map((object) => object.name)];
+function exportSqlOptions(): api.DatabaseExportRequest["sqlOptions"] {
+  const options = {
+    omitSourceSchema: canOutputObjectFiles.value && activeOmitSourceSchema.value,
+    includeStorage: canIncludeStorage.value && includeStorage.value,
+    includeGrants: canIncludeGrants.value && includeGrants.value,
+  };
+  return oracleFamilyExport.value || options.omitSourceSchema ? options : undefined;
+}
 
-const selectedTableSet = computed(() => new Set(selectedTables.value));
+function exportRequestOptions() {
+  const objects = selectedObjectsRequest();
+  return {
+    selectedObjects: objects,
+    exactObjectSelection: objects !== undefined,
+    objectOutput: objectOutputRequest(),
+    sqlOptions: exportSqlOptions(),
+    includeStructure: includeStructure.value,
+    includeData: includeData.value,
+    insertDialect: insertDialect.value,
+    insertMode: insertMode.value,
+    includeObjects: includeObjects.value,
+    includeCreateDatabase: effectiveOutputOrganization.value !== "objects" && includeCreateDatabase.value,
+    dropTableIfExists: canAddDrop.value && activeDrop.value,
+    omitAutoIncrement: omitAutoIncrement.value,
+    omitDatabaseQualifier: omitDatabaseQualifier.value,
+    preserveOriginalLanguage: preserveOriginalLanguage.value,
+    batchSize: normalizeExportBatchSize(batchSize.value, settings.editorSettings.exportBatchSize),
+    ...sqlSplitOptions.value,
+    rowLimitPerTable: rowsPerTableLimitRequest(),
+    rowLimitSortColumn: rowLimitSortColumnRequest(),
+    rowLimitSortDescending: rowLimitSortDescendingRequest(),
+  };
+}
+
+const selectedObjectCount = computed(() => (objectScope.value === "schema" ? exportableObjects.value : selectedObjects.value).length);
+const selectedObjectNames = () => (objectScope.value === "objects" ? selectedObjects.value.map((object) => object.name) : []);
+const filePreview = ref<api.PlannedDatabaseExportFile[]>([]);
+const filePreviewError = ref<string | null>(null);
+const previewRequestKey = computed(() => {
+  const config = store.getConfig(connectionId.value);
+  if (!open.value || !config || !canExport.value || !objectOutputRequest()) return "";
+  return JSON.stringify({
+    fingerprint: connectionConfigFingerprint(config),
+    request: { exportId: "", filePath: "", connectionId: connectionId.value, database: database.value, schema: schema.value, ...exportRequestOptions() },
+  });
+});
+const previewFileName = computed(() => {
+  const stem = sanitizeFileName(isTauriRuntime() ? databaseExportFileStem(database.value, selectedObjectNames()) : database.value);
+  return `${stem}.${archiveOutput.value ? "zip" : "sql"}`;
+});
+
+watch(previewRequestKey, (key, _, onCleanup) => {
+  filePreview.value = [];
+  filePreviewError.value = null;
+  if (!key) return;
+  let stale = false;
+  const timer = setTimeout(async () => {
+    try {
+      const { request }: { request: api.DatabaseExportRequest } = JSON.parse(key);
+      const files = await api.planDatabaseObjectExport(request);
+      if (!stale && key === previewRequestKey.value) filePreview.value = files;
+    } catch (error) {
+      if (!stale && key === previewRequestKey.value) filePreviewError.value = translateBackendError(t, error);
+    }
+  }, 120);
+  onCleanup(() => {
+    stale = true;
+    clearTimeout(timer);
+  });
+});
+
 const selectedDatabaseSet = computed(() => new Set(selectedDatabases.value));
 const filteredDatabases = computed(() => {
   const q = databaseFilter.value.trim().toLowerCase();
   if (!q) return databases.value;
   return databases.value.filter((name) => name.toLowerCase().includes(q));
 });
-
-function connectionIconType(connId: string) {
-  const config = store.getConfig(connId);
-  return config?.driver_profile || config?.db_type || "mysql";
-}
 
 // 当前连接是否为单数据库架构（达梦、Oracle 等），这类数据库的"源数据库"与"Schema"没有层级关系
 const isSingleDb = computed(() => {
@@ -345,6 +514,7 @@ const canChangeQueryTimeout = computed(() => !!connectionId.value && !!exportWar
 
 async function loadDatabases(connId: string) {
   if (!connId) return;
+  const request = ++metadataLoadId;
   loadingMeta.value = true;
   try {
     await store.ensureConnected(connId);
@@ -361,10 +531,10 @@ async function loadDatabases(connId: string) {
         config,
       );
     }
+    if (request !== metadataLoadId || connectionId.value !== connId || !open.value) return;
     databases.value = names;
     selectedDatabases.value = exportAllDatabases.value ? [...names] : [];
-    tables.value = [];
-    selectedTables.value = [];
+    resetObjectSelection();
 
     // 单数据库架构下（达梦、Oracle 等），databases 实际是 schema 列表，
     // 直接作为 schemas 使用，并将 database 初始值设为第一个 schema
@@ -380,9 +550,9 @@ async function loadDatabases(connId: string) {
       schema.value = "";
     }
   } catch {
-    databases.value = [];
+    if (request === metadataLoadId && connectionId.value === connId) databases.value = [];
   } finally {
-    loadingMeta.value = false;
+    if (request === metadataLoadId) loadingMeta.value = false;
   }
 }
 
@@ -395,74 +565,62 @@ async function loadSchemas(preferredSchema = "") {
     return;
   }
 
-  const schemaList = filterExportableSchemas(await api.listSchemas(connectionId.value, database.value), config?.db_type);
+  const [connection, db] = [connectionId.value, database.value];
+  const request = ++schemaLoadId;
+  const schemaList = filterExportableSchemas(await api.listSchemas(connection, db), config?.db_type);
+  if (request !== schemaLoadId || !open.value || connectionId.value !== connection || database.value !== db) return;
   const selected = preferredSchema && schemaList.includes(preferredSchema) ? preferredSchema : schemaList.includes("public") ? "public" : (schemaList[0] ?? "");
   schemas.value = schemaList;
   schema.value = selected;
 }
 
 async function loadTables(preferredTable = "", preferredTables: string[] = [], preferredObjects: DatabaseExportSelectedObject[] = []) {
-  if (schema.value === POSTGRES_ALL_SCHEMAS) {
-    tables.value = [];
-    selectedTables.value = [];
-    loadingTables.value = false;
-    tableError.value = null;
-    return;
-  }
-  if (!connectionId.value || !database.value || !schema.value) return;
+  resetObjectSelection();
+  const [connection, db, owner] = [connectionId.value, database.value, schema.value];
+  if (!connection || !db || !owner || owner === POSTGRES_ALL_SCHEMAS) return;
+  const request = objectLoadId;
+  const current = () => request === objectLoadId && open.value && connectionId.value === connection && database.value === db && schema.value === owner;
   loadingTables.value = true;
-  tableError.value = null;
-  tables.value = [];
-  selectedTables.value = [];
-  selectedOtherObjects.value = null;
   try {
-    const tableInfos = await api.listTables(connectionId.value, database.value, schema.value);
-    const names = sortDatabaseTableNames(tableInfos.map((table) => table.name));
-    tables.value = names;
-    // Kingbase 系的 listTables 同时返回视图（relkind v/m）；预填里命中视图的项
-    // 必须走 include_objects 通道，否则后端对象门会静默丢弃它们。
-    const viewTypeNames = new Set(tableInfos.filter((table) => table.table_type.toUpperCase().includes("VIEW")).map((table) => table.name));
-    viewNames.value = viewTypeNames;
-    if (preferredObjects.length > 0) {
-      const selection = splitDatabaseExportObjectSelection(preferredObjects, names);
-      selectedTables.value = selection.tables;
-      selectedOtherObjects.value = selection.others;
-      if (selection.others.length > 0 || selection.tables.some((name) => viewTypeNames.has(name))) includeObjects.value = true;
-      return;
+    const [relations, catalog] = await Promise.allSettled([api.listTables(connection, db, owner), api.listObjects(connection, db, owner)]);
+    if (!current()) return;
+    if (relations.status === "rejected") throw relations.reason;
+    const mysql = store.getConfig(connection)?.db_type === "mysql";
+    const relationKinds = ["TABLE", "VIEW", "MATERIALIZED_VIEW"];
+    const definitionKinds = new Set([...relationKinds, "PROCEDURE", "FUNCTION", "SEQUENCE", "PACKAGE", "PACKAGE_BODY", ...(mysql ? ["TRIGGER", "EVENT"] : [])]);
+    const byIdentity = new Map<string, DatabaseExportSelectedObject>();
+    const add = (object: DatabaseExportSelectedObject) => {
+      const normalized = normalizedObject(object);
+      if (definitionKinds.has(normalized.objectType)) byIdentity.set(objectKey(normalized), normalized);
+    };
+    for (const table of relations.value) {
+      const kind = table.table_type.toUpperCase();
+      add({ name: table.name, objectType: kind.includes("MATERIALIZED") && kind.includes("VIEW") ? "MATERIALIZED_VIEW" : kind.includes("VIEW") ? "VIEW" : "TABLE" });
     }
-    const preferredSet = new Set(preferredTables.filter((name) => names.includes(name) && !viewTypeNames.has(name)));
-    const nonTablePrefills = preferredTables.filter((name) => !names.includes(name) || viewTypeNames.has(name));
-    if (nonTablePrefills.length > 0) {
-      includeObjects.value = true;
+    if (catalog.status === "fulfilled") {
+      for (const object of catalog.value) {
+        if (!object.object_type.toUpperCase().includes("TABLE") && !object.object_type.toUpperCase().includes("VIEW")) {
+          add({ name: object.name, objectType: object.object_type, signature: object.signature ?? undefined });
+        }
+      }
+    } else {
+      objectCatalogError.value = translateBackendError(t, catalog.reason);
     }
-    const matchedTableNames = names.filter((name) => preferredSet.has(name));
-    selectedTables.value = preferredSet.size > 0 || nonTablePrefills.length > 0 ? [...matchedTableNames, ...nonTablePrefills] : preferredTable && names.includes(preferredTable) ? [preferredTable] : [...names];
-  } catch (e: any) {
-    tableError.value = e?.message || String(e);
+    for (const object of preferredObjects) add(object);
+    objects.value = [...byIdentity.values()].sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }));
+    const preferred = new Set(preferredObjects.map((object) => objectKey(normalizedObject(object))));
+    const names = new Set([...preferredTables, ...(preferredTable ? [preferredTable] : [])]);
+    if (preferred.size || names.size) {
+      objectScope.value = "objects";
+      const picked = objects.value.filter((object) => (preferred.size ? preferred.has(objectKey(object)) : relationKinds.includes(object.objectType) && names.has(object.name)));
+      selectedKeys.value = new Set(picked.map(objectKey));
+      if (picked.some((object) => object.objectType !== "TABLE")) includeObjects.value = true;
+    }
+  } catch (error) {
+    if (current()) tableError.value = error instanceof Error ? error.message : String(error);
   } finally {
-    loadingTables.value = false;
+    if (current()) loadingTables.value = false;
   }
-}
-
-function toggleTable(table: string) {
-  const selected = new Set(selectedTables.value);
-  if (selected.has(table)) {
-    selected.delete(table);
-  } else {
-    selected.add(table);
-  }
-  selectedTables.value = tables.value.filter((name) => selected.has(name));
-}
-
-function selectAllTables() {
-  const selected = new Set(selectedTables.value);
-  for (const name of filteredTables.value) selected.add(name);
-  selectedTables.value = tables.value.filter((name) => selected.has(name));
-}
-
-function clearSelectedTables() {
-  const removing = new Set(filteredTables.value);
-  selectedTables.value = selectedTables.value.filter((name) => !removing.has(name));
 }
 
 function toggleDatabase(db: string) {
@@ -510,45 +668,30 @@ async function startDesktopExport() {
     schema: isPostgresAllSchemas.value ? "" : schema.value,
     allDatabases: exportAllDatabases.value,
     databases: [...selectedDatabases.value],
-    tables: [...selectedTables.value],
+    objectKeys: [...selectedKeys.value],
+    objectScope: objectScope.value,
+    output: objectOutputRequest(),
     objectNames: selectedObjectNames(),
     mode: executionMode.value,
     split: sqlOutputIsZip.value,
-    request: {
-      selectedTables: selectedTablesRequest(),
-      selectedObjects: selectedObjectsRequest(),
-      includeStructure: includeStructure.value,
-      includeData: includeData.value,
-      insertDialect: insertDialect.value,
-      insertMode: insertMode.value,
-      includeObjects: includeObjects.value,
-      includeCreateDatabase: includeCreateDatabase.value,
-      dropTableIfExists: dropTableIfExists.value,
-      omitAutoIncrement: omitAutoIncrement.value,
-      omitDatabaseQualifier: omitDatabaseQualifier.value,
-      preserveOriginalLanguage: preserveOriginalLanguage.value,
-      batchSize: 1000,
-      ...sqlSplitOptions.value,
-      rowLimitPerTable: rowsPerTableLimitRequest(),
-      rowLimitSortColumn: rowLimitSortColumnRequest(),
-      rowLimitSortDescending: rowLimitSortDescendingRequest(),
-    },
+    archive: archiveOutput.value,
+    request: exportRequestOptions(),
   };
   let destination: string;
   try {
-    if (captured.allDatabases) {
+    if (captured.allDatabases || captured.output?.destination === "directory") {
       const { open: openDialog } = await import("@tauri-apps/plugin-dialog");
       const path = await openDialog({ directory: true, multiple: false, title: t("databaseExport.selectExportDirectory") });
       if (typeof path !== "string") return;
       destination = path;
     } else {
       const name = sanitizeFileName(databaseExportFileStem(captured.database || "database", captured.objectNames) || "database");
-      const path = await promptExportSavePath({ defaultFileName: `${name}.${captured.split ? "zip" : "sql"}`, filters: [{ name: captured.split ? "ZIP" : "SQL", extensions: [captured.split ? "zip" : "sql"] }] });
+      const path = await promptExportSavePath({ defaultFileName: `${name}.${captured.archive ? "zip" : "sql"}`, filters: [{ name: captured.archive ? "ZIP" : "SQL", extensions: [captured.archive ? "zip" : "sql"] }] });
       if (!path) return;
       destination = path;
     }
     const { dirname } = await import("@tauri-apps/api/path");
-    await api.recordDatabaseExportDestination(captured.allDatabases ? destination : await dirname(destination));
+    await api.recordDatabaseExportDestination(captured.allDatabases || captured.output?.destination === "directory" ? destination : await dirname(destination));
   } catch (error) {
     toast(translateBackendError(t, error), 5000);
     return;
@@ -562,7 +705,8 @@ async function startDesktopExport() {
     (isPostgresAllSchemas.value ? "" : schema.value) !== captured.schema ||
     exportAllDatabases.value !== captured.allDatabases ||
     connectionConfigFingerprint(currentConfig) !== captured.fingerprint ||
-    JSON.stringify(selectedTables.value) !== JSON.stringify(captured.tables) ||
+    objectScope.value !== captured.objectScope ||
+    JSON.stringify([...selectedKeys.value]) !== JSON.stringify(captured.objectKeys) ||
     JSON.stringify(selectedDatabases.value) !== JSON.stringify(captured.databases)
   ) {
     toast(t("exportProgress.connectionChanged"), 5000);
@@ -605,6 +749,7 @@ async function startDesktopExport() {
     let firstError: string | null = null;
     let firstFile = "";
     let confirmedCancelled = false;
+    let cancellationDetail: string | null = null;
     let lastProgress: ExportProgress | undefined;
     const check = () => {
       if (controller.signal.aborted) throw new SnapshotCompletionError("cancelled", "Export cancelled");
@@ -651,7 +796,6 @@ async function startDesktopExport() {
             return await runDatabaseExportUntilTerminal(
               {
                 ...captured.request,
-                selectedTables: captured.allDatabases ? undefined : captured.request.selectedTables,
                 selectedObjects: captured.allDatabases ? undefined : captured.request.selectedObjects,
                 exportId: currentId,
                 connectionId: captured.connectionId,
@@ -685,6 +829,7 @@ async function startDesktopExport() {
         firstError ??= terminal.errorSummary ?? null;
         if (terminal.status === "Cancelled") {
           confirmedCancelled = true;
+          cancellationDetail = terminal.error ?? null;
           controller.abort();
           break;
         }
@@ -698,7 +843,7 @@ async function startDesktopExport() {
         rowsExported: rows,
         totalRows: captured.allDatabases ? null : (lastProgress?.totalRows ?? null),
         status: cancelled ? "Cancelled" : "Done",
-        error: null,
+        error: cancelled ? cancellationDetail : null,
         errorCount: lenientErrors,
         errorSummary: firstError,
       };
@@ -749,27 +894,8 @@ async function startExport() {
 
   exportId.value = generateDatabaseExportId();
 
-  let filePath = "";
-
-  if (isTauriRuntime()) {
-    try {
-      const safeName = sanitizeFileName(databaseExportFileStem(database.value || "database", selectedObjectNames()) || "database");
-      const path = await promptExportSavePath({
-        defaultFileName: `${safeName}.${sqlOutputIsZip.value ? "zip" : "sql"}`,
-        filters: [{ name: sqlOutputIsZip.value ? "ZIP" : "SQL", extensions: [sqlOutputIsZip.value ? "zip" : "sql"] }],
-      });
-      if (!path) return;
-      filePath = path;
-      const { dirname } = await import("@tauri-apps/api/path");
-      await api.recordDatabaseExportDestination(await dirname(path));
-    } catch (e: any) {
-      toast(e?.message || String(e), 5000);
-      return;
-    }
-  } else {
-    // Web mode: use a temp path; the server will handle the file
-    filePath = `__web_export_${exportId.value}.${splitSqlByTable.value ? "zip" : "sql"}`;
-  }
+  // Web selects the filename and manages the server-side destination.
+  const filePath = `__web_export_${exportId.value}.${archiveOutput.value ? "zip" : "sql"}`;
   exportFilePath.value = filePath;
 
   // Switch to the progress view only after the save dialog closes, and seed a
@@ -810,24 +936,8 @@ async function startExport() {
           database: database.value,
           schema: isPostgresAllSchemas.value ? "" : schema.value,
           filePath,
-          selectedTables: selectedTablesRequest(),
-          selectedObjects: selectedObjectsRequest(),
-          includeStructure: includeStructure.value,
-          includeData: includeData.value,
-          insertDialect: insertDialect.value,
-          insertMode: insertMode.value,
-          includeObjects: includeObjects.value,
-          includeCreateDatabase: includeCreateDatabase.value,
-          dropTableIfExists: dropTableIfExists.value,
-          omitAutoIncrement: omitAutoIncrement.value,
-          omitDatabaseQualifier: omitDatabaseQualifier.value,
-          preserveOriginalLanguage: preserveOriginalLanguage.value,
+          ...exportRequestOptions(),
           snapshotSessionId,
-          batchSize: 1000,
-          ...sqlSplitOptions.value,
-          rowLimitPerTable: rowsPerTableLimitRequest(),
-          rowLimitSortColumn: rowLimitSortColumnRequest(),
-          rowLimitSortDescending: rowLimitSortDescendingRequest(),
         };
         return runDatabaseExportUntilTerminal(request, (progress) => {
           exportProgress.value = { ...progress };
@@ -973,12 +1083,13 @@ async function startAllDatabasesExport() {
               insertMode: insertMode.value,
               includeObjects: includeObjects.value,
               includeCreateDatabase: includeCreateDatabase.value,
-              dropTableIfExists: dropTableIfExists.value,
+              dropTableIfExists: canAddDrop.value && activeDrop.value,
+              sqlOptions: exportSqlOptions(),
               omitAutoIncrement: omitAutoIncrement.value,
               omitDatabaseQualifier: omitDatabaseQualifier.value,
               preserveOriginalLanguage: preserveOriginalLanguage.value,
               snapshotSessionId,
-              batchSize: 1000,
+              batchSize: normalizeExportBatchSize(batchSize.value, settings.editorSettings.exportBatchSize),
               ...sqlSplitOptions.value,
               rowLimitPerTable: rowsPerTableLimitRequest(),
               rowLimitSortColumn: rowLimitSortColumnRequest(),
@@ -1102,6 +1213,9 @@ async function cancelExport() {
 }
 
 function resetState() {
+  metadataLoadId++;
+  schemaLoadId++;
+  loadingMeta.value = false;
   desktopTaskStatus.value = null;
   executionMode.value = getDefaultExportExecutionMode();
   connectionId.value = "";
@@ -1109,10 +1223,7 @@ function resetState() {
   databases.value = [];
   schema.value = "";
   schemas.value = [];
-  tables.value = [];
-  selectedTables.value = [];
-  selectedOtherObjects.value = null;
-  tableError.value = null;
+  resetObjectSelection();
   pendingPrefillTable.value = "";
   pendingPrefillTables.value = [];
   pendingPrefillObjects.value = [];
@@ -1189,9 +1300,7 @@ watch(connectionId, (id) => {
   selectedDatabases.value = [];
   schemas.value = [];
   schema.value = "";
-  tables.value = [];
-  selectedTables.value = [];
-  tableError.value = null;
+  resetObjectSelection();
   loadDatabases(id);
 });
 
@@ -1201,9 +1310,7 @@ watch(database, (db) => {
   if (isSingleDb.value) return;
   schema.value = "";
   schemas.value = [];
-  tables.value = [];
-  selectedTables.value = [];
-  tableError.value = null;
+  resetObjectSelection();
   if (db) loadSchemas(props.prefillSchema).catch((e) => toast(String(e), 5000));
 });
 
@@ -1213,10 +1320,7 @@ watch(schema, (value) => {
   if (isSingleDb.value) {
     database.value = value;
   }
-  tables.value = [];
-  selectedTables.value = [];
-  selectedOtherObjects.value = null;
-  tableError.value = null;
+  resetObjectSelection();
   const preferredTable = pendingPrefillTable.value;
   const preferredTables = pendingPrefillTables.value;
   const preferredObjects = pendingPrefillObjects.value;
@@ -1262,7 +1366,10 @@ watch(
     omitAutoIncrement,
     omitDatabaseQualifier,
     preserveOriginalLanguage,
-    splitSqlOutput,
+    outputOrganization,
+    objectDestination,
+    mergePackageBody,
+    omitSourceSchema,
     splitSqlPartMaxMb,
     limitRowsPerTable,
     rowsPerTableLimitInput,
@@ -1279,7 +1386,7 @@ watch(
 
 <template>
   <Dialog v-model:open="open">
-    <DialogContent class="sm:max-w-[480px] max-h-[80vh] flex flex-col overflow-hidden" @interact-outside.prevent>
+    <DialogContent class="sm:max-w-[960px] max-h-[85vh] flex flex-col overflow-hidden" @interact-outside.prevent>
       <DialogHeader>
         <DialogTitle class="flex items-center gap-2">
           <Download class="w-4 h-4" />
@@ -1290,260 +1397,240 @@ watch(
       <div class="flex-1 min-h-0 overflow-auto space-y-4 py-2">
         <p v-if="mysqlDataCharsetEnabled(store.getConfig(connectionId))" class="text-xs text-muted-foreground">{{ t("connection.mysqlDataCharsetExportHint") }}</p>
         <!-- Connection / Database / Schema Selection -->
-        <div v-if="!isExporting && !exportDone && !exportError && !exportCancelled" class="space-y-3">
-          <div class="space-y-1.5">
-            <Label class="text-xs">{{ t("transfer.sourceConnection") }}</Label>
-            <Select :model-value="connectionId" @update:model-value="(v: any) => (connectionId = String(v))">
-              <SelectTrigger class="h-8 text-xs">
-                <div class="flex items-center gap-2">
-                  <DatabaseIcon v-if="connectionId" :db-type="connectionIconType(connectionId)" class="w-3.5 h-3.5" />
-                  <SelectValue :placeholder="t('diff.selectConnection')" />
+        <div v-if="!isExporting && !exportDone && !exportError && !exportCancelled" class="grid grid-cols-1 gap-6 md:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
+          <div class="min-w-0 space-y-4">
+            <div class="space-y-1.5">
+              <Label class="text-xs">{{ t("transfer.sourceConnection") }}</Label>
+              <ConnectionTreeSelect
+                v-model="connectionId"
+                :connections="sqlConnections"
+                :layout="store.sidebarLayout"
+                :placeholder="t('diff.selectConnection')"
+                :search-placeholder="t('transfer.searchConnection')"
+                :empty-text="t('common.noResults')"
+                trigger-class="h-8 w-full max-w-none justify-between gap-1.5 text-xs"
+                list-class="w-[var(--reka-popover-trigger-width)]"
+              >
+                <template #trigger-label="{ value, label }">{{ [...(store.connectionGroupPaths.get(value) ?? []), label].join(" / ") }}</template>
+              </ConnectionTreeSelect>
+            </div>
+
+            <div v-if="exportAllDatabases && databases.length" class="space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <Label class="text-xs">{{ t("databaseExport.databaseSelection") }}</Label>
+                <div class="text-px-11 text-muted-foreground">
+                  {{ t("databaseExport.selectedDatabases", { selected: selectedDatabases.length, total: databases.length }) }}
                 </div>
-              </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                <SelectItem v-for="c in sqlConnections" :key="c.id" :value="c.id">
-                  <div class="flex min-w-0 items-center gap-2">
-                    <DatabaseIcon :db-type="c.driver_profile || c.db_type" class="w-3.5 h-3.5 shrink-0" />
-                    <ConnectionGroupBadge :connection-id="c.id" />
-                    <span class="min-w-0 flex-1 truncate">{{ c.name }}</span>
+              </div>
+              <div class="space-y-2 rounded border border-border/60 p-2">
+                <div class="relative">
+                  <Search class="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <Input v-model="databaseFilter" class="h-7 pl-7 text-xs" :placeholder="t('databaseExport.filterDatabases')" />
+                </div>
+                <div class="flex items-center gap-2">
+                  <Button variant="outline" size="sm" class="h-7 px-2 text-xs" @click="selectAllDatabases">
+                    {{ t("databaseExport.selectAllDatabases") }}
+                  </Button>
+                  <Button variant="outline" size="sm" class="h-7 px-2 text-xs" @click="clearSelectedDatabases">
+                    {{ t("databaseExport.clearDatabases") }}
+                  </Button>
+                </div>
+                <div class="max-h-44 overflow-auto space-y-1 pr-1">
+                  <DatabaseExportCheckbox v-for="db in filteredDatabases" :key="db" :model-value="selectedDatabaseSet.has(db)" class="w-full min-w-0 rounded px-1.5 py-1 hover:bg-muted" @update:model-value="toggleDatabase(db)">
+                    <span class="truncate">{{ db }}</span>
+                  </DatabaseExportCheckbox>
+                </div>
+              </div>
+            </div>
+
+            <div v-else-if="databases.length && !isSingleDb" class="space-y-1.5">
+              <Label class="text-xs">{{ t("transfer.sourceDatabase") }}</Label>
+              <SearchableSelect v-model="database" :options="databases" :placeholder="t('diff.selectDatabase')" :search-placeholder="t('transfer.searchDatabase')" :empty-text="t('common.noResults')" trigger-variant="outline" trigger-class="h-8 w-full justify-between text-xs" />
+            </div>
+
+            <div v-if="!exportAllDatabases && schemas.length" class="space-y-1.5">
+              <Label class="text-xs">{{ t("diff.selectSchema") }}</Label>
+              <SearchableSelect
+                v-model="schema"
+                :options="store.getConfig(connectionId)?.db_type === 'postgres' ? [POSTGRES_ALL_SCHEMAS, ...schemas] : schemas"
+                :display-name="(value) => (value === POSTGRES_ALL_SCHEMAS ? t('databaseExport.allSchemas') : value)"
+                :placeholder="t('diff.selectSchema')"
+                :search-placeholder="t('diff.selectSchema')"
+                :empty-text="t('common.noResults')"
+                trigger-variant="outline"
+                trigger-class="h-8 w-full justify-between text-xs"
+              />
+            </div>
+
+            <fieldset class="space-y-2">
+              <legend class="text-sm font-medium">{{ t("databaseExport.contentHeading") }}</legend>
+              <div class="flex flex-wrap gap-4">
+                <label v-for="mode in ['both', 'structure', 'data'] as const" :key="mode" class="flex cursor-pointer items-center gap-2 text-xs">
+                  <input type="radio" name="database-export-content" :checked="contentMode === mode" @change="setContentMode(mode)" />
+                  {{ t(`databaseExport.contentModes.${mode}`) }}
+                </label>
+              </div>
+              <div class="flex flex-wrap gap-x-4 gap-y-1">
+                <DatabaseExportCheckbox v-model="includeStructure">{{ t("databaseExport.includeStructure") }}</DatabaseExportCheckbox>
+                <DatabaseExportCheckbox v-model="includeData">{{ t("databaseExport.includeData") }}</DatabaseExportCheckbox>
+                <DatabaseExportCheckbox :model-value="includeObjects" @update:model-value="setIncludeObjects">{{ t("databaseExport.includeObjects") }}</DatabaseExportCheckbox>
+              </div>
+            </fieldset>
+
+            <fieldset v-if="!exportAllDatabases && schema && !isPostgresAllSchemas" class="space-y-2">
+              <legend class="text-sm font-medium">{{ t("databaseExport.scopeHeading") }}</legend>
+              <div class="flex flex-wrap gap-4">
+                <label class="flex cursor-pointer items-center gap-2 text-xs"><input v-model="objectScope" type="radio" name="database-export-scope" value="schema" />{{ t("databaseExport.wholeSchema") }}</label>
+                <label class="flex cursor-pointer items-center gap-2 text-xs"><input v-model="objectScope" type="radio" name="database-export-scope" value="objects" />{{ t("databaseExport.chooseObjects") }}</label>
+              </div>
+              <p v-if="loadingTables" role="status" class="text-xs text-muted-foreground">{{ t("databaseExport.loadingTables") }}</p>
+              <p v-else-if="tableError" role="alert" class="text-xs text-destructive">{{ t("databaseExport.tableLoadError", { error: tableError }) }}</p>
+              <template v-else-if="objectScope === 'objects'">
+                <p v-if="objectCatalogError" role="status" class="text-xs text-muted-foreground">{{ t("databaseExport.objectCatalogWarning", { error: objectCatalogError }) }}</p>
+                <div class="flex min-w-0 flex-wrap items-center gap-2">
+                  <div class="relative min-w-32 flex-1">
+                    <Search class="absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                    <Input v-model="tableFilter" class="h-8 pl-7 text-xs" :aria-label="t('databaseExport.filterObjects')" :placeholder="t('databaseExport.filterObjects')" />
                   </div>
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div v-if="exportAllDatabases && databases.length" class="space-y-2">
-            <div class="flex items-center justify-between gap-2">
-              <Label class="text-xs">{{ t("databaseExport.databaseSelection") }}</Label>
-              <div class="text-[11px] text-muted-foreground">
-                {{ t("databaseExport.selectedDatabases", { selected: selectedDatabases.length, total: databases.length }) }}
-              </div>
-            </div>
-            <div class="space-y-2 rounded border border-border/60 p-2">
-              <div class="relative">
-                <Search class="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input v-model="databaseFilter" class="h-7 pl-7 text-xs" :placeholder="t('databaseExport.filterDatabases')" />
-              </div>
-              <div class="flex items-center gap-2">
-                <Button variant="outline" size="sm" class="h-7 px-2 text-xs" @click="selectAllDatabases">
-                  {{ t("databaseExport.selectAllDatabases") }}
-                </Button>
-                <Button variant="outline" size="sm" class="h-7 px-2 text-xs" @click="clearSelectedDatabases">
-                  {{ t("databaseExport.clearDatabases") }}
-                </Button>
-              </div>
-              <div class="max-h-44 overflow-auto space-y-1 pr-1">
-                <button v-for="db in filteredDatabases" :key="db" type="button" class="flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-muted" @click="toggleDatabase(db)">
-                  <CheckSquare v-if="selectedDatabaseSet.has(db)" class="w-3.5 h-3.5 text-primary shrink-0" />
-                  <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-                  <span class="truncate">{{ db }}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div v-else-if="databases.length && !isSingleDb" class="space-y-1.5">
-            <Label class="text-xs">{{ t("transfer.sourceDatabase") }}</Label>
-            <Select :model-value="database" @update:model-value="(v: any) => (database = String(v))">
-              <SelectTrigger class="h-8 text-xs">
-                <SelectValue :placeholder="t('diff.selectDatabase')" />
-              </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                <SelectItem v-for="db in databases" :key="db" :value="db">{{ db }}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div v-if="!exportAllDatabases && schemas.length" class="space-y-1.5">
-            <Label class="text-xs">{{ t("diff.selectSchema") }}</Label>
-            <Select :model-value="schema" @update:model-value="(v: any) => (schema = String(v))">
-              <SelectTrigger class="h-8 text-xs">
-                <SelectValue :placeholder="t('diff.selectSchema')" />
-              </SelectTrigger>
-              <SelectContent position="popper" align="start">
-                <SelectItem v-if="store.getConfig(connectionId)?.db_type === 'postgres'" :value="POSTGRES_ALL_SCHEMAS">{{ t("databaseExport.allSchemas") }}</SelectItem>
-                <SelectItem v-for="s in schemas" :key="s" :value="s">{{ s }}</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div v-if="!exportAllDatabases && schema && !isPostgresAllSchemas" class="space-y-2">
-            <div class="flex items-center justify-between gap-2">
-              <Label class="text-xs">{{ t("databaseExport.tableSelection") }}</Label>
-              <div v-if="tables.length" class="text-[11px] text-muted-foreground">
-                {{ t("databaseExport.selectedTables", { selected: selectedObjectCount, total: tables.length }) }}
-              </div>
-            </div>
-
-            <div v-if="loadingTables" class="text-xs text-muted-foreground">
-              {{ t("databaseExport.loadingTables") }}
-            </div>
-            <div v-else-if="tableError" class="text-xs text-destructive">
-              {{ t("databaseExport.tableLoadError", { error: tableError }) }}
-            </div>
-            <div v-else-if="tables.length" class="space-y-2 rounded border border-border/60 p-2">
-              <div class="relative">
-                <Search class="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                <Input v-model="tableFilter" class="h-7 pl-7 text-xs" :placeholder="t('databaseExport.filterTables')" />
-              </div>
-              <div class="flex items-center gap-2">
-                <Button variant="outline" size="sm" class="h-7 px-2 text-xs" @click="selectAllTables">
-                  {{ t("databaseExport.selectAllTables") }}
-                </Button>
-                <Button variant="outline" size="sm" class="h-7 px-2 text-xs" @click="clearSelectedTables">
-                  {{ t("databaseExport.clearTables") }}
-                </Button>
-              </div>
-              <div class="max-h-40 overflow-auto space-y-1 pr-1">
-                <button v-for="table in filteredTables" :key="table" type="button" class="flex w-full min-w-0 items-center gap-2 rounded px-1.5 py-1 text-left text-xs hover:bg-muted" @click="toggleTable(table)">
-                  <CheckSquare v-if="selectedTableSet.has(table)" class="w-3.5 h-3.5 text-primary shrink-0" />
-                  <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-                  <span class="truncate">{{ table }}</span>
-                </button>
-              </div>
-            </div>
-            <div v-else class="text-xs text-muted-foreground">
-              {{ t("databaseExport.noTables") }}
-            </div>
+                  <Select :model-value="objectTypeFilter || 'all'" @update:model-value="(value) => (objectTypeFilter = value === 'all' ? '' : String(value))">
+                    <SelectTrigger class="h-8 w-auto text-xs" :aria-label="t('databaseExport.allObjectTypes')"><SelectValue /></SelectTrigger>
+                    <SelectContent position="popper" align="start">
+                      <SelectItem value="all">{{ t("databaseExport.allObjectTypes") }}</SelectItem>
+                      <SelectItem v-for="kind in objectTypes" :key="kind" :value="kind">{{ kind }}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="!filteredObjects.length" @click="setMatchingObjects(true)">{{ t("databaseExport.selectAllTables") }}</Button>
+                  <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="!filteredObjects.length" @click="setMatchingObjects(false)">{{ t("databaseExport.clearTables") }}</Button>
+                  <span class="text-xs text-muted-foreground">{{ t("databaseExport.objectSelectionCount", { selected: selectedObjectCount, matched: filteredObjects.length }) }}</span>
+                </div>
+                <div class="max-h-56 overflow-auto rounded-md border border-border">
+                  <DatabaseExportCheckbox v-for="object in filteredObjects" :key="objectKey(object)" :model-value="selectedKeys.has(objectKey(object))" class="min-w-0 border-b border-border/60 px-2.5 py-1.5 last:border-b-0 hover:bg-muted/60" @update:model-value="selectObject(object, $event)">
+                    <span class="min-w-0 flex-1 truncate" :title="object.signature ? object.name + ' ' + object.signature : object.name"
+                      >{{ object.name }}<span v-if="object.signature" class="text-muted-foreground"> {{ object.signature }}</span></span
+                    >
+                    <span class="shrink-0 text-muted-foreground">{{ object.objectType }}</span>
+                  </DatabaseExportCheckbox>
+                  <p v-if="!filteredObjects.length" class="px-2.5 py-2 text-xs text-muted-foreground">{{ t("common.noResults") }}</p>
+                </div>
+              </template>
+            </fieldset>
           </div>
 
           <!-- Options -->
-          <div class="space-y-2.5 pt-1">
-            <div class="text-xs font-medium text-muted-foreground uppercase tracking-wider">
-              {{ t("databaseExport.options") }}
-            </div>
-            <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeStructure = !includeStructure">
-              <CheckSquare v-if="includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-              {{ t("databaseExport.includeStructure") }}
-            </div>
-            <div v-if="isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="includeCreateDatabase = !includeCreateDatabase">
-              <CheckSquare v-if="includeCreateDatabase" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-              {{ t("databaseExport.includeCreateDatabase") }}
-            </div>
-            <div class="flex items-center gap-2 text-xs" :class="includeStructure ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" @click="includeStructure && (dropTableIfExists = !dropTableIfExists)">
-              <CheckSquare v-if="dropTableIfExists && includeStructure" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-              {{ t("databaseExport.dropTableIfExists") }}
-            </div>
-            <div v-if="includeStructure && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitAutoIncrement = !omitAutoIncrement">
-              <CheckSquare v-if="omitAutoIncrement" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-              {{ t("databaseExport.omitAutoIncrement") }}
-            </div>
-            <div v-if="includeData && isMysqlFamily" class="flex items-center gap-2 cursor-pointer text-xs" @click="omitDatabaseQualifier = !omitDatabaseQualifier">
-              <CheckSquare v-if="omitDatabaseQualifier" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-              {{ t("databaseExport.omitDatabaseQualifier") }}
-            </div>
-            <div v-if="includeData" class="flex items-center gap-2 cursor-pointer text-xs" @click="preserveOriginalLanguage = !preserveOriginalLanguage">
-              <CheckSquare v-if="preserveOriginalLanguage" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-              {{ t("databaseExport.preserveOriginalLanguage") }}
-            </div>
-            <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeData = !includeData">
-              <CheckSquare v-if="includeData" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-              {{ t("databaseExport.includeData") }}
-            </div>
-            <div class="space-y-1">
-              <button type="button" class="flex items-center gap-2 text-left text-xs" :class="includeData ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" :disabled="!includeData" @click="insertDialect = insertDialect === 'standard' ? 'source' : 'standard'">
-                <CheckSquare v-if="includeData && insertDialect === 'standard'" class="w-3.5 h-3.5 text-primary shrink-0" />
-                <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-                {{ t("databaseExport.standardSqlInsert") }}
-              </button>
-              <p class="pl-5 text-[11px] text-muted-foreground">
-                {{ t("databaseExport.standardSqlInsertDescription") }}
-              </p>
-            </div>
-            <div v-if="includeData" class="space-y-1">
-              <div class="text-xs font-medium">{{ t("grid.sqlInsertModeTitle") }}</div>
-              <label class="flex cursor-pointer items-center gap-2 text-xs">
-                <input v-model="insertMode" type="radio" value="batch" class="h-3.5 w-3.5" />
-                <span>{{ t("grid.sqlInsertModeBatch") }}</span>
+          <div class="min-w-0 space-y-4 border-t border-border pt-4 md:border-l md:border-t-0 md:pl-5 md:pt-0">
+            <fieldset class="space-y-2">
+              <legend class="text-sm font-medium">{{ t("databaseExport.outputHeading") }}</legend>
+              <div class="divide-y divide-border overflow-hidden rounded-md border border-border">
+                <label v-for="organization in ['single', 'objects', 'split', 'table'] as const" :key="organization" class="flex items-center gap-2 px-3 py-2 text-xs" :class="effectiveOutputOrganization === organization ? 'bg-muted' : 'hover:bg-muted/50'">
+                  <input type="radio" name="database-export-output" :checked="effectiveOutputOrganization === organization" :disabled="(organization === 'table' && !canSplitSqlByTable) || (organization === 'objects' && !canOutputObjectFiles)" @change="outputOrganization = organization" />
+                  <span>{{ organization === "table" ? t("databaseExport.splitSqlByTable") : t(`databaseExport.outputModes.${organization}`) }}</span>
+                </label>
+              </div>
+              <div v-if="effectiveOutputOrganization === 'objects'" class="space-y-2">
+                <div v-if="isTauriRuntime()" class="flex flex-wrap items-center gap-4 text-xs">
+                  <label class="flex items-center gap-2"><input v-model="objectDestination" type="radio" name="database-export-destination" value="directory" />{{ t("databaseExport.outputDirectory") }}</label>
+                  <label class="flex items-center gap-2"><input v-model="objectDestination" type="radio" name="database-export-destination" value="zip" />ZIP</label>
+                </div>
+                <DatabaseExportCheckbox v-if="includeObjects" v-model="mergePackageBody">{{ t("databaseExport.mergePackageBody") }}</DatabaseExportCheckbox>
+              </div>
+              <label v-if="splitSqlOutput" class="flex flex-wrap items-center gap-2 text-xs">
+                {{ t("databaseExport.splitSqlPartMaxMb") }}
+                <Input v-model.number="splitSqlPartMaxMb" type="number" inputmode="numeric" :min="MIN_SPLIT_SQL_PART_MB" :max="MAX_SPLIT_SQL_PART_MB" class="h-7 w-24 text-xs" @blur="splitSqlPartMaxMb = normalizedSplitSqlPartMaxMb()" />
               </label>
-              <label class="flex cursor-pointer items-center gap-2 text-xs">
-                <input v-model="insertMode" type="radio" value="single" class="h-3.5 w-3.5" />
-                <span>{{ t("grid.sqlInsertModeSingle") }}</span>
-              </label>
-              <p class="pl-5 text-[11px] text-muted-foreground">
-                {{ insertMode === "single" ? t("grid.sqlInsertModeSingleDescription") : t("grid.sqlInsertModeBatchDescription") }}
-              </p>
+              <p v-if="splitSqlOutput" class="text-xs text-muted-foreground">{{ t("databaseExport.splitSqlOutputDescription", { min: MIN_SPLIT_SQL_PART_MB, max: MAX_SPLIT_SQL_PART_MB }) }}</p>
+            </fieldset>
+            <div v-if="!exportAllDatabases && database" class="space-y-2">
+              <div class="text-sm font-medium">{{ t("databaseExport.filePreview") }}</div>
+              <p v-if="effectiveOutputOrganization !== 'objects'" class="break-all font-mono text-xs">{{ previewFileName }}</p>
+              <p v-else-if="filePreviewError" class="break-words text-xs text-destructive" role="status">{{ filePreviewError }}</p>
+              <ul v-else-if="filePreview.length" class="max-h-36 space-y-1 overflow-auto rounded-md border border-border p-2 font-mono text-xs">
+                <li v-for="file in filePreview" :key="file.path" class="break-all">{{ file.path }}</li>
+              </ul>
+              <Loader2 v-else-if="previewRequestKey" class="h-3.5 w-3.5 animate-spin text-muted-foreground" aria-hidden="true" />
             </div>
-            <div class="flex items-center gap-2 cursor-pointer text-xs" @click="includeObjects = !includeObjects">
-              <CheckSquare v-if="includeObjects" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-              {{ t("databaseExport.includeObjects") }}
-            </div>
-            <div class="flex items-center justify-between gap-2 text-xs">
-              <button type="button" class="flex min-w-0 items-center gap-2 text-left" :aria-pressed="splitSqlBySize" @click="splitSqlOutput = !splitSqlBySize">
-                <CheckSquare v-if="splitSqlBySize" class="w-3.5 h-3.5 text-primary shrink-0" />
-                <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-                <span>{{ t("databaseExport.splitSqlOutput") }}</span>
-              </button>
-              <Input
-                v-if="splitSqlBySize"
-                v-model.number="splitSqlPartMaxMb"
-                type="number"
-                inputmode="numeric"
-                :min="MIN_SPLIT_SQL_PART_MB"
-                :max="MAX_SPLIT_SQL_PART_MB"
-                class="h-7 w-24 text-xs"
-                :aria-label="t('databaseExport.splitSqlPartMaxMb')"
-                @blur="splitSqlPartMaxMb = normalizedSplitSqlPartMaxMb()"
-              />
-            </div>
-            <p v-if="splitSqlBySize" class="pl-5 text-[11px] text-muted-foreground">
-              {{ t("databaseExport.splitSqlOutputDescription", { min: MIN_SPLIT_SQL_PART_MB, max: MAX_SPLIT_SQL_PART_MB }) }}
-            </p>
-            <button v-if="canSplitSqlByTable" type="button" class="flex min-w-0 items-center gap-2 text-left text-xs" :aria-pressed="splitSqlByTable" @click="splitSqlOutput = splitSqlByTable ? false : 'table'">
-              <CheckSquare v-if="splitSqlByTable" class="w-3.5 h-3.5 text-primary shrink-0" />
-              <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-              <span>{{ t("databaseExport.splitSqlByTable") }}</span>
-            </button>
-            <div class="flex items-center justify-between gap-2 text-xs">
-              <button type="button" class="flex min-w-0 items-center gap-2 text-left" :class="includeData ? 'cursor-pointer' : 'cursor-not-allowed text-muted-foreground/50'" :disabled="!includeData" @click="includeData && (limitRowsPerTable = !limitRowsPerTable)">
-                <CheckSquare v-if="limitRowsPerTable" class="w-3.5 h-3.5 text-primary shrink-0" />
-                <Square v-else class="w-3.5 h-3.5 text-muted-foreground/40 shrink-0" />
-                <span>{{ t("databaseExport.limitRowsPerTable") }}</span>
-              </button>
-              <Input
-                v-if="includeData && limitRowsPerTable"
-                v-model="rowsPerTableLimitInput"
-                type="number"
-                inputmode="numeric"
-                :min="MIN_ROWS_PER_TABLE_LIMIT"
-                :max="MAX_ROWS_PER_TABLE_LIMIT"
-                class="h-7 w-28 text-xs"
-                :aria-label="t('databaseExport.rowsPerTableLimit')"
-                @blur="rowsPerTableLimitInput = normalizedRowsPerTableLimit().toString()"
-              />
-            </div>
-            <p v-if="includeData && limitRowsPerTable" class="pl-5 text-[11px] text-muted-foreground">
-              {{ t("databaseExport.limitRowsPerTableDescription") }}
-            </p>
-            <div v-if="includeData && limitRowsPerTable" class="pl-5 space-y-1.5">
+            <ExportAdvancedSettings v-model="batchSize" :default-batch-size="settings.editorSettings.exportBatchSize">
+              <DatabaseExportCheckbox v-if="isMysqlFamily && effectiveOutputOrganization !== 'objects'" v-model="includeCreateDatabase">
+                {{ t("databaseExport.includeCreateDatabase") }}
+              </DatabaseExportCheckbox>
+              <DatabaseExportCheckbox v-model="activeDrop" :disabled="!canAddDrop" :class="canAddDrop && activeDrop ? 'text-destructive' : undefined">
+                {{ t("databaseExport.dropTableIfExists") }}
+              </DatabaseExportCheckbox>
+              <DatabaseExportCheckbox v-model="activeOmitSourceSchema" :disabled="!canOutputObjectFiles">
+                {{ t("databaseExport.omitSourceSchema") }}
+              </DatabaseExportCheckbox>
+              <DatabaseExportCheckbox v-if="oracleFamilyExport" v-model="includeStorage" :disabled="!canIncludeStorage">
+                {{ t("databaseExport.includeStorage") }}
+              </DatabaseExportCheckbox>
+              <DatabaseExportCheckbox v-if="oracleFamilyExport" v-model="includeGrants" :disabled="!canIncludeGrants">
+                {{ t("databaseExport.includeGrants") }}
+              </DatabaseExportCheckbox>
+              <DatabaseExportCheckbox v-if="includeStructure && isMysqlFamily" v-model="omitAutoIncrement">
+                {{ t("databaseExport.omitAutoIncrement") }}
+              </DatabaseExportCheckbox>
+              <DatabaseExportCheckbox v-if="includeData && isMysqlFamily" v-model="omitDatabaseQualifier">
+                {{ t("databaseExport.omitDatabaseQualifier") }}
+              </DatabaseExportCheckbox>
+              <DatabaseExportCheckbox v-if="includeData" v-model="preserveOriginalLanguage">
+                {{ t("databaseExport.preserveOriginalLanguage") }}
+              </DatabaseExportCheckbox>
               <div class="flex items-center gap-2">
-                <label for="database-export-row-limit-sort-column" class="shrink-0 text-xs text-muted-foreground">
-                  {{ t("databaseExport.rowLimitSortColumn") }}
-                </label>
-                <Input id="database-export-row-limit-sort-column" v-model="rowLimitSortColumnInput" class="h-7 w-44 text-xs" :placeholder="t('databaseExport.rowLimitSortColumnPlaceholder')" :aria-label="t('databaseExport.rowLimitSortColumn')" />
+                <DatabaseExportCheckbox :model-value="insertDialect === 'standard'" :disabled="!includeData" @update:model-value="insertDialect = $event ? 'standard' : 'source'">
+                  {{ t("databaseExport.standardSqlInsert") }}
+                </DatabaseExportCheckbox>
+                <HelpTooltip :label="t('databaseExport.standardSqlInsert')">{{ t("databaseExport.standardSqlInsertDescription") }}</HelpTooltip>
               </div>
-              <div class="flex items-center gap-4 text-xs" role="radiogroup" :aria-label="t('databaseExport.rowLimitSortDirection')">
-                <label class="flex cursor-pointer items-center gap-1.5">
-                  <input v-model="rowLimitSortDescending" type="radio" :value="false" name="row-limit-sort-direction" class="accent-primary" />
-                  <span>{{ t("databaseExport.rowLimitSortEarliestFirst") }}</span>
+              <div v-if="includeData" class="space-y-1">
+                <div class="flex items-center gap-2 text-xs font-medium">
+                  {{ t("grid.sqlInsertModeTitle") }}<HelpTooltip :label="t('grid.sqlInsertModeTitle')">{{ insertMode === "single" ? t("grid.sqlInsertModeSingleDescription") : t("grid.sqlInsertModeBatchDescription") }}</HelpTooltip>
+                </div>
+                <label class="flex cursor-pointer items-center gap-2 text-xs">
+                  <input v-model="insertMode" type="radio" value="batch" class="h-3.5 w-3.5" />
+                  <span>{{ t("grid.sqlInsertModeBatch") }}</span>
                 </label>
-                <label class="flex cursor-pointer items-center gap-1.5">
-                  <input v-model="rowLimitSortDescending" type="radio" :value="true" name="row-limit-sort-direction" class="accent-primary" />
-                  <span>{{ t("databaseExport.rowLimitSortLatestFirst") }}</span>
+                <label class="flex cursor-pointer items-center gap-2 text-xs">
+                  <input v-model="insertMode" type="radio" value="single" class="h-3.5 w-3.5" />
+                  <span>{{ t("grid.sqlInsertModeSingle") }}</span>
                 </label>
               </div>
-              <p class="text-[11px] text-muted-foreground">
-                {{ t("databaseExport.rowLimitSortDescription") }}
-              </p>
-            </div>
+              <div v-if="includeData" class="space-y-1.5">
+                <div class="flex items-center gap-2 text-xs">
+                  <DatabaseExportCheckbox v-model="limitRowsPerTable">
+                    {{ t("databaseExport.limitRowsPerTable") }}
+                  </DatabaseExportCheckbox>
+                  <HelpTooltip :label="t('databaseExport.limitRowsPerTable')">{{ t("databaseExport.limitRowsPerTableDescription") }}</HelpTooltip>
+                  <Input
+                    v-if="limitRowsPerTable"
+                    v-model="rowsPerTableLimitInput"
+                    type="number"
+                    inputmode="numeric"
+                    :min="MIN_ROWS_PER_TABLE_LIMIT"
+                    :max="MAX_ROWS_PER_TABLE_LIMIT"
+                    class="h-7 w-28 text-xs"
+                    :aria-label="t('databaseExport.rowsPerTableLimit')"
+                    @blur="rowsPerTableLimitInput = normalizedRowsPerTableLimit().toString()"
+                  />
+                </div>
+                <template v-if="limitRowsPerTable">
+                  <div class="flex items-center gap-2 text-xs">
+                    <Label for="database-export-row-limit-sort-column">{{ t("databaseExport.rowLimitSortColumn") }}</Label>
+                    <Input id="database-export-row-limit-sort-column" v-model="rowLimitSortColumnInput" class="h-7 w-44 text-xs" :placeholder="t('databaseExport.rowLimitSortColumnPlaceholder')" />
+                    <HelpTooltip :label="t('databaseExport.rowLimitSortColumn')">{{ t("databaseExport.rowLimitSortDescription") }}</HelpTooltip>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-4 text-xs" role="radiogroup" :aria-label="t('databaseExport.rowLimitSortDirection')">
+                    <label class="flex cursor-pointer items-center gap-1.5">
+                      <input v-model="rowLimitSortDescending" type="radio" :value="false" name="row-limit-sort-direction" />
+                      {{ t("databaseExport.rowLimitSortEarliestFirst") }}
+                    </label>
+                    <label class="flex cursor-pointer items-center gap-1.5">
+                      <input v-model="rowLimitSortDescending" type="radio" :value="true" name="row-limit-sort-direction" />
+                      {{ t("databaseExport.rowLimitSortLatestFirst") }}
+                    </label>
+                  </div>
+                </template>
+              </div>
+            </ExportAdvancedSettings>
             <ExportExecutionMode v-if="isTauriRuntime()" v-model="executionMode" />
           </div>
         </div>
@@ -1560,7 +1647,7 @@ watch(
             </div>
 
             <div v-if="desktopTaskStatus !== 'Queued'" class="w-full bg-muted rounded-full h-2 overflow-hidden">
-              <div v-if="isPreparingExport" class="database-export-progress-indeterminate h-full rounded-full bg-primary" />
+              <div v-if="isPreparingExport" data-indeterminate-progress class="database-export-progress-indeterminate h-full rounded-full bg-primary" />
               <div v-else class="h-full rounded-full transition-[width] duration-300" :class="exportError ? 'bg-destructive' : exportCancelled ? 'bg-yellow-500' : exportDone ? 'bg-green-500' : 'bg-primary'" :style="{ width: `${exportDone ? 100 : progressPercent}%` }" />
             </div>
 
@@ -1589,7 +1676,7 @@ watch(
             {{ t("databaseExport.exportError", { error: exportError }) }}
           </div>
           <div v-else-if="exportCancelled" class="text-xs text-yellow-600 font-medium">
-            {{ t("databaseExport.exportCancelled") }}
+            {{ exportProgress?.error || t("databaseExport.exportCancelled") }}
           </div>
         </div>
       </div>

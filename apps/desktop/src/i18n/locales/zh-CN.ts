@@ -9396,6 +9396,7 @@ export default withEnglishFallback({
     start: "开始传输",
     startConfirmTitle: "确认开始传输",
     startConfirmMessage: "将把 {source} 中选中的 {count} 个对象传输到 {target}，确定开始吗？",
+    postgresSourceSnapshotWarning: "本次传输的多张表没有共用源端事务快照。如果传输期间源库发生写入，不同表或分页可能读到不同提交时点的数据。",
     cancel: "取消",
     progress: "传输中...",
     transferring: "正在传输 {table}...",

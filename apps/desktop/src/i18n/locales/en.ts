@@ -9438,6 +9438,7 @@ export default {
     start: "Start Transfer",
     startConfirmTitle: "Confirm transfer",
     startConfirmMessage: "Transfer {count} selected objects from {source} to {target}. Start now?",
+    postgresSourceSnapshotWarning: "This transfer does not share a source transaction snapshot across tables. If the source changes during transfer, tables or pages may reflect different commit times.",
     cancel: "Cancel",
     progress: "Transferring...",
     transferring: "Transferring {table}...",

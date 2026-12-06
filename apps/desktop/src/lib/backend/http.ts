@@ -86,6 +86,7 @@ export function prepareDatabaseBackupRestore(runId: string, index: number): Prom
 }
 import type {
   ConnectionConfig,
+  ConnectionConnectResult,
   ConnectionTestResult,
   DatabaseConnectionInfo,
   DatabaseInfo,
@@ -409,7 +410,7 @@ import type {
 import { safeLocalStorageGet, safeLocalStorageSet } from "@/lib/backend/safeStorage";
 import { appendDebugLog, isDebugLoggingEnabled } from "@/lib/backend/debugLog";
 import { collectBrowserSupportInfo } from "@/lib/app/supportInfo";
-import { normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
+import { normalizeConnectionConnectResult, normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
 import type { AnnotationFile, SchemaSnapshot } from "@/docs/types";
 import { uuid } from "@/lib/common/utils";
 
@@ -605,6 +606,17 @@ export async function connectDb(config: ConnectionConfig, clientAttempt?: number
   return post("/api/connection/connect", { config, clientAttempt });
 }
 
+export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number): Promise<ConnectionConnectResult> {
+  const response = await fetch(apiUrl("/api/connection/connect-info"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ config, clientAttempt }),
+  });
+  if (response.status === 404) return { id: await connectDb(config, clientAttempt) };
+  if (!response.ok) throw await backendResponseError(response);
+  return normalizeConnectionConnectResult(await response.json(), config);
+}
+
 export async function connectionDatabaseInfo(connectionId: string, database?: string): Promise<DatabaseConnectionInfo | undefined> {
   const info = await post<DatabaseConnectionInfo | null>("/api/connection/database-info", { connectionId, database });
   return info ?? undefined;
@@ -682,13 +694,13 @@ export async function closeDatabaseConnection(connectionId: string, database: st
   return post("/api/connection/close-database", { connectionId, database });
 }
 
-export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = []): Promise<void> {
+export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = [], options?: import("@/types/database").ConnectionSaveOptions): Promise<import("@/types/database").SavedOracleModes | null> {
   // Saving upserts; ids this client deleted are sent explicitly so that a
   // stale local list can never drop connections another client created.
   if (removedIds.length) {
-    return post("/api/connection/save", { configs, removedIds });
+    return post("/api/connection/save", { configs, removedIds, options });
   }
-  return post("/api/connection/save", { configs });
+  return post("/api/connection/save", { configs, options });
 }
 
 export async function loadConnections(legacySidebarShowUserAdmin?: boolean): Promise<ConnectionConfig[]> {

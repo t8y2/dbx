@@ -332,6 +332,47 @@ test("late original connect success does not disconnect a newer connected state"
   }
 });
 
+test.each([false, true])("Oracle connection success only updates its current saved entry (edited: %s)", async (editedWhileConnecting) => {
+  const restoreStorage = installMemoryStorage();
+  const originalFetch = globalThis.fetch;
+  const config: ConnectionConfig = { ...conn("oracle"), db_type: "oracle", save_password: true, oracle_connection_type: "service_name" };
+  let completeFirstConnection!: (response: Response) => void;
+  const firstResponse = new Promise<Response>((resolve) => (completeFirstConnection = resolve));
+  const sentConfigs: ConnectionConfig[] = [];
+  let saves = 0;
+  globalThis.fetch = (async (input, init) => {
+    if (String(input) === "/api/connection/connect-info") {
+      sentConfigs.push(JSON.parse(String(init?.body)).config);
+      return sentConfigs.length === 1 ? firstResponse : jsonResponse({ id: config.id });
+    }
+    if (String(input) === "/api/connection/save") saves += 1;
+    return jsonResponse(null);
+  }) as typeof fetch;
+
+  try {
+    setActivePinia(createPinia());
+    const store = useConnectionStore();
+    const other = conn("other");
+    store.connections = [config, other];
+    const connecting = store.connect(config);
+    await vi.waitFor(() => assert.equal(sentConfigs.length, 1));
+    if (editedWhileConnecting) store.connections[0] = { ...config, oracle_connection_type: "sid" };
+    completeFirstConnection(jsonResponse({ id: config.id, oracleConnectVariant: "descriptor_sid" }));
+    await connecting;
+
+    const effectiveConfig = store.getConfig(config.id)!;
+    const expectedMode = editedWhileConnecting ? "sid" : "descriptor_sid";
+    assert.equal(effectiveConfig.oracle_connection_type, expectedMode);
+    assert.deepEqual(store.getConfig(other.id), other);
+    await store.connect(effectiveConfig);
+    assert.equal(sentConfigs[1].oracle_connection_type, expectedMode);
+    assert.equal(saves, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    restoreStorage();
+  }
+});
+
 test("hanging database metadata load times out and clears loading state", async () => {
   vi.useFakeTimers();
   const restoreStorage = installMemoryStorage();

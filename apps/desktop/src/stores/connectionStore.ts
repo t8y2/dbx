@@ -228,7 +228,7 @@ import { limitRedisDatabaseList, normalizeRedisDatabaseAliases, redisDatabaseAli
 import { normalizeRedisKeyTemplates } from "@/lib/redis/redisKeyTemplates";
 import { appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, hasInstalledAgentVersion, type AgentDriverInstallState } from "@/lib/connection/agentDriverInstallHint";
 import { appendConnectionErrorHints, isMysqlMissingPasswordFailure, isSqliteMissingEncryptionPasswordFailure } from "@/lib/connection/connectionErrorHints";
-import { connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt } from "@/lib/connection/connectionPassword";
+import { clearTransientRedisPasswords, connectionNeedsPasswordPrompt, pluginConnectionNeedsPasswordPrompt, usesExplicitRedisAuthentication } from "@/lib/connection/connectionPassword";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
 import { appendVisibleDatabaseSelection } from "@/lib/connection/connectionVisibleDatabases";
@@ -236,7 +236,7 @@ import { buildXuguTypeMemberNodes, isXuguTypeMemberContainer } from "@/lib/sideb
 import { isXuguPublicSynonymScope, isXuguSchedulerJobScope, isXuguSyntheticScope, sortXuguSchemaInfos, xuguSchemaDisplayName, XUGU_PUBLIC_SYNONYM_SCOPE, XUGU_SCHEDULER_JOB_SCOPE } from "@/lib/sidebar/xuguPublicSynonyms";
 import { filterNacosNamespacesForSidebar, normalizeNacosNamespacesForDisplay } from "@/lib/nacos/nacosNamespaceVisibility";
 import { buildPackageMemberNodes, markPackageNodesExpandable, packageMemberGroupOwnerId } from "@/lib/sidebar/packageMembers";
-import { configuredDatabaseProductName, connectionConfigFingerprint, normalizeDatabaseConnectionInfo } from "@/lib/connection/connectionDatabaseInfo";
+import { configuredDatabaseProductName, connectionConfigFingerprint, normalizeDatabaseConnectionInfo, usesStructuredOracleConnectVariant } from "@/lib/connection/connectionDatabaseInfo";
 import { withoutSshLocalPorts } from "@/lib/connection/sshLocalPort";
 import { mysqlDataCharsetChanged, mysqlDataCharsetChangeBlocked } from "@/lib/connection/mysqlDataCharset";
 import { driverProfileObjectTreeProfileForConnection } from "@/lib/database/driverProfileExtensions";
@@ -1224,14 +1224,27 @@ export const useConnectionStore = defineStore("connection", () => {
     return connectionErrorMessage(error).includes(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
   }
 
-  function beginLocalConnectionAttempt(connectionId: string): number {
-    const attempt = ++nextLocalConnectionAttempt;
+  function beginLocalConnectionAttempt(connectionId: string, attempt = ++nextLocalConnectionAttempt): number {
     bumpConnectionStateRevision(connectionId);
     activeLocalConnectionAttempts.set(connectionId, attempt);
     connectingIds.value.add(connectionId);
     const node = findConnectionNode(connectionId);
     if (node) node.isLoading = true;
     return attempt;
+  }
+
+  async function reserveDesktopConnectionAttempt(): Promise<number> {
+    const { invoke } = await import("@tauri-apps/api/core");
+    const attempt = await invoke<number>("reserve_connection_attempt");
+    if (!Number.isSafeInteger(attempt) || attempt <= 0) throw new Error("Invalid desktop connection attempt");
+    return attempt;
+  }
+
+  async function beginDesktopConnectionAttempt(connectionId: string): Promise<number> {
+    const revision = connectionStateRevision(connectionId);
+    const attempt = await reserveDesktopConnectionAttempt();
+    if (!isCurrentConnectionStateRevision(connectionId, revision)) throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
+    return beginLocalConnectionAttempt(connectionId, attempt);
   }
 
   function markSuccessfulLocalConnectionAttempt(connectionId: string, attempt: number) {
@@ -1363,13 +1376,14 @@ export const useConnectionStore = defineStore("connection", () => {
     return bounded;
   }
 
-  function startDisconnectRequest(connectionId: string, metadataDrain?: Promise<void>, expectedConfigFingerprint?: string, beforeDisconnect?: () => Promise<void>): Promise<void> {
+  function startDisconnectRequest(connectionId: string, metadataDrain?: Promise<void>, expectedConfigFingerprint?: string, beforeDisconnect?: () => Promise<void>, userClose?: Promise<NonNullable<Parameters<typeof api.disconnectDb>[2]>>): Promise<void> {
     const pendingCredentialClose = credentialCloseInFlight.get(connectionId);
     if (pendingCredentialClose) return pendingCredentialClose;
     const clientAttempt = activeLocalConnectionAttempts.get(connectionId) ?? successfulLocalConnectionAttempts.get(connectionId);
     const disconnectIfCurrent = () => {
       const config = getConfig(connectionId);
       if (expectedConfigFingerprint && (!config || connectionConfigFingerprint(config) !== expectedConfigFingerprint)) return;
+      if (userClose) return userClose.then((close) => api.disconnectDb(connectionId, clientAttempt, close));
       return api.disconnectDb(connectionId, clientAttempt);
     };
     if (beforeDisconnect) {
@@ -5139,7 +5153,7 @@ export const useConnectionStore = defineStore("connection", () => {
   async function addConnection(config: ConnectionConfig, targetGroupId?: string | null) {
     const normalized = normalizeConnection(config);
     sidebarTableSearchIndexDeletedConnections.delete(normalized.id);
-    if (normalized.save_password === false) normalized.password = "";
+    if (normalized.save_password === false && !usesExplicitRedisAuthentication(normalized)) normalized.password = "";
     const isNewConnection = !connections.value.some((c) => c.id === normalized.id);
     // 新建同名同类型连接时回填「记住的数据库」，让删除连接后重建的流程少一步手选。
     if (isNewConnection && !normalized.database?.trim()) {
@@ -5165,7 +5179,8 @@ export const useConnectionStore = defineStore("connection", () => {
       sidebarLayoutRevision += 1;
       sidebarLayout.value = appendConnectionToLayout(sidebarLayout.value, normalized.id, groupId);
     }
-    await persistConnections(nextConnections);
+    await persistConnections([normalized]);
+    clearTransientRedisPasswords(normalized);
     connections.value = nextConnections;
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();
@@ -5429,9 +5444,9 @@ export const useConnectionStore = defineStore("connection", () => {
     await removeConnections([id]);
   }
 
-  async function updateConnection(config: ConnectionConfig) {
+  async function updateConnection(config: ConnectionConfig, options?: { oracleModeChanged?: boolean; rememberRedisSession?: boolean }) {
     config = normalizeConnection(config);
-    if (config.save_password === false) config.password = "";
+    if (config.save_password === false && !usesExplicitRedisAuthentication(config)) config.password = "";
     const idx = connections.value.findIndex((c) => c.id === config.id);
     if (idx < 0) return;
     const previousConfig = normalizeConnection(connections.value[idx]);
@@ -5448,8 +5463,6 @@ export const useConnectionStore = defineStore("connection", () => {
       if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
     }
     const previousDatabase = previousConfig.database ?? "";
-    const runtimeConfigChanged = connectionConfigFingerprint(previousConfig) !== connectionConfigFingerprint(config);
-    const shouldReconnectPlugin = runtimeConfigChanged && previousConfig.db_type === "plugin" && config.db_type === "plugin" && connectedIds.value.has(config.id);
     const nextConnections = [...connections.value];
     nextConnections[idx] = config;
     await persistTimeoutInheritance(config.id, {
@@ -5459,7 +5472,16 @@ export const useConnectionStore = defineStore("connection", () => {
       idleDisconnect: config.idle_disconnect_inherit === true,
       keepalive: config.keepalive_interval_inherit === true,
     });
-    await persistConnections(nextConnections);
+    const oracleModeChanged = options?.oracleModeChanged ?? (previousConfig.oracle_connection_type ?? "service_name") !== (config.oracle_connection_type ?? "service_name");
+    const redisCredentialsConfirmed = options?.rememberRedisSession && config.save_password === true && usesExplicitRedisAuthentication(config);
+    const saveOptions = {
+      ...(config.db_type === "oracle" && previousConfig.db_type === "oracle" && oracleModeChanged ? { oracleModeChangeIds: [config.id] } : {}),
+      ...(redisCredentialsConfirmed ? { redisSessionPasswordIds: [config.id] } : {}),
+    };
+    await persistConnections([config], [], saveOptions);
+    const runtimeConfigChanged = connectionConfigFingerprint(previousConfig) !== connectionConfigFingerprint(config);
+    const shouldReconnectPlugin = runtimeConfigChanged && previousConfig.db_type === "plugin" && config.db_type === "plugin" && connectedIds.value.has(config.id);
+    clearTransientRedisPasswords(config);
     connections.value = nextConnections;
     syncTimeoutInheritanceBackup();
     rebuildTreeNodes();
@@ -5495,7 +5517,7 @@ export const useConnectionStore = defineStore("connection", () => {
     if (index < 0) throw new Error("Connection not found");
     const next = [...connections.value];
     next[index] = { ...next[index]!, redis_key_grouping: validated };
-    await persistConnections(next);
+    await persistConnections([next[index]]);
     // Presentation-only preferences must not invalidate a live connection.
     connections.value = next;
   }
@@ -5508,7 +5530,7 @@ export const useConnectionStore = defineStore("connection", () => {
 
     const nextConnections = [...connections.value];
     nextConnections[index] = { ...nextConnections[index], name: trimmed };
-    await persistConnections(nextConnections);
+    await persistConnections([nextConnections[index]]);
     connections.value = nextConnections;
     rebuildTreeNodes();
     return true;
@@ -5691,7 +5713,7 @@ export const useConnectionStore = defineStore("connection", () => {
       ...config,
       redis_database_aliases: redisDatabaseAliases,
     };
-    await persistConnections(nextConnections);
+    await persistConnections([nextConnections[configIndex]]);
     connections.value = nextConnections;
 
     const node = findNode(treeNodes.value, `${connectionId}:db${key}`);
@@ -5721,7 +5743,7 @@ export const useConnectionStore = defineStore("connection", () => {
       visible_databases: databaseNames && databaseNames.length > 0 ? normalizeVisibleDatabaseSelection(databaseNames, databaseNames) : undefined,
       visible_database_patterns: normalizedPatterns.length > 0 ? normalizedPatterns : undefined,
     };
-    await persistConnections(nextConnections);
+    await persistConnections([nextConnections[idx]]);
     connections.value = nextConnections;
     invalidateCompletionCache(connectionId);
     rebuildTreeNodes();
@@ -5773,7 +5795,7 @@ export const useConnectionStore = defineStore("connection", () => {
       if (idx >= 0) {
         const nextConnections = [...connections.value];
         nextConnections[idx] = { ...nextConnections[idx], visible_databases: undefined, visible_database_patterns: undefined };
-        await persistConnections(nextConnections);
+        await persistConnections([nextConnections[idx]]);
         connections.value = nextConnections;
         invalidateCompletionCache(connectionId);
         rebuildTreeNodes();
@@ -5803,7 +5825,7 @@ export const useConnectionStore = defineStore("connection", () => {
       ...nextConnections[idx],
       visible_databases: visibleDatabases,
     };
-    await persistConnections(nextConnections);
+    await persistConnections([nextConnections[idx]]);
     connections.value = nextConnections;
     invalidateCompletionCache(connectionId);
     rebuildTreeNodes();
@@ -5868,7 +5890,7 @@ export const useConnectionStore = defineStore("connection", () => {
       ...nextConnections[idx],
       visible_schemas: nextSchemas.size ? Object.fromEntries(nextSchemas) : undefined,
     };
-    await persistConnections(nextConnections);
+    await persistConnections([nextConnections[idx]]);
     connections.value = nextConnections;
     rebuildTreeNodes();
   }
@@ -5888,7 +5910,7 @@ export const useConnectionStore = defineStore("connection", () => {
       default_schema: updateDefaultSchema ? newName : config.default_schema,
       visible_schemas: renamedVisibleSchemas ? { ...config.visible_schemas, [database]: renamedVisibleSchemas } : config.visible_schemas,
     };
-    await persistConnections(updated);
+    await persistConnections([updated[index]]);
     connections.value = updated;
     rebuildTreeNodes();
   }
@@ -6039,11 +6061,19 @@ export const useConnectionStore = defineStore("connection", () => {
     if (index < 0) return;
     if (connectionConfigFingerprint(connections.value[index]) !== expectedConfigFingerprint) return;
     const nextConnections = [...connections.value];
-    nextConnections[index] = { ...nextConnections[index], password: config.password, save_password: true };
-    await persistConnections(nextConnections);
+    const redisCredentials =
+      config.db_type === "redis"
+        ? {
+            redis_password_provided: config.redis_password_provided,
+            redis_sentinel_password: config.redis_sentinel_password,
+            redis_sentinel_password_provided: config.redis_sentinel_password_provided,
+          }
+        : {};
+    nextConnections[index] = { ...nextConnections[index], ...redisCredentials, password: config.password, save_password: true };
+    await persistConnections([nextConnections[index]], [], usesExplicitRedisAuthentication(config) ? { redisSessionPasswordIds: [config.id] } : undefined);
     const current = getConfig(config.id);
     if (!isCurrentLocalConnectionAttempt(config.id, localAttempt) || !current || connectionConfigFingerprint(current) !== expectedConfigFingerprint) {
-      await persistConnections();
+      if (current) await persistConnections([current]);
       return;
     }
     connections.value = nextConnections;
@@ -6051,11 +6081,55 @@ export const useConnectionStore = defineStore("connection", () => {
     return connectionConfigFingerprint(nextConnections[index]!);
   }
 
-  async function connectDbWithPasswordRetry(config: ConnectionConfig, localAttempt: number): Promise<{ config: ConnectionConfig; id: string; rememberPassword: boolean }> {
+  function applyRememberedOracleVariant(connection: { id: string; oracleConnectVariant?: ConnectionConfig["oracle_connection_type"] }, expectedConfigFingerprint: string): string {
+    if (!connection.oracleConnectVariant) return expectedConfigFingerprint;
+    const index = connections.value.findIndex((config) => config.id === connection.id);
+    const current = connections.value[index];
+    if (!current || connectionConfigFingerprint(current) !== expectedConfigFingerprint) return expectedConfigFingerprint;
+    const updated = { ...current, oracle_connection_type: connection.oracleConnectVariant };
+    connections.value[index] = updated;
+    return connectionConfigFingerprint(updated);
+  }
+
+  async function connectDbWithPasswordRetry(config: ConnectionConfig, localAttempt: number, automatic = false) {
+    if (!automatic && usesExplicitRedisAuthentication(config)) {
+      const promptedGroups = new Set<"data" | "sentinel">();
+      const rememberTogether = config.redis_connection_mode === "sentinel" && config.redis_auth_mode !== "none" && config.redis_sentinel_auth_mode !== "none";
+      let rememberPassword: boolean | undefined;
+      for (;;) {
+        try {
+          const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
+          return { config, id, rememberPassword: rememberPassword ?? false, oracleConnectVariant: undefined };
+        } catch (error) {
+          const message = connectionErrorMessage(error);
+          const group = message === "Redis Sentinel password is required" ? "sentinel" : message === "Redis data node password is required" ? "data" : undefined;
+          if (!group || promptedGroups.has(group)) throw error;
+          promptedGroups.add(group);
+          ensureLocalConnectionAttemptActive(config.id, localAttempt);
+          const { useConnectionPasswordPromptStore } = await import("@/stores/connectionPasswordPromptStore");
+          const groupName = i18n.global.t(group === "sentinel" ? "connection.redisSentinelAuth" : "connection.redisDataAuth");
+          const result = await useConnectionPasswordPromptStore().requestPassword({
+            connectionId: config.id,
+            connectionName: `${config.name} · ${groupName}`,
+            ...(rememberTogether ? { remember: rememberPassword === undefined ? "redis-credentials" : "hidden" } : {}),
+          });
+          if (!result) throw new Error(CONNECTION_PASSWORD_REQUIRED_MESSAGE);
+          config = group === "sentinel" ? { ...config, redis_sentinel_password: result.password, redis_sentinel_password_provided: true } : { ...config, password: result.password, redis_password_provided: true };
+          rememberPassword ??= result.rememberPassword;
+          // Keep prompted values in the session until a successful connection
+          // authorizes the separate save. Existing saved credentials stay on disk.
+          config.save_password = false;
+          ensureLocalConnectionAttemptActive(config.id, localAttempt);
+        }
+      }
+    }
     try {
-      const id = await withConnectionAttemptTimeout(api.connectDb(config, localAttempt), config);
-      return { config, id, rememberPassword: false };
+      const connect = !config.one_time && usesStructuredOracleConnectVariant(config) ? api.connectDbWithInfo : api.connectDb;
+      const request = automatic ? connect(config, localAttempt, true) : connect(config, localAttempt);
+      const result = await withConnectionAttemptTimeout<string | Awaited<ReturnType<typeof api.connectDbWithInfo>>>(request, config);
+      return { ...(typeof result === "string" ? { id: result } : result), config, rememberPassword: false };
     } catch (error) {
+      if (automatic && isCancelledConnectionAttempt(error)) throw error;
       const message = connectionErrorMessage(error);
       if (!isMysqlMissingPasswordFailure(config, message) && !isSqliteMissingEncryptionPasswordFailure(config, message)) throw error;
       const prompted = await ensureConnectionPassword(config, true);
@@ -6070,12 +6144,12 @@ export const useConnectionStore = defineStore("connection", () => {
     config = normalizeConnection(config);
     const passwordChangeState = passwordChangeReconnectRequired.get(config.id);
     if (passwordChangeState === "retiring") throw new Error(i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
-    const expectedConfigFingerprint = connectionConfigFingerprint(getConfig(config.id) ?? config);
+    let expectedConfigFingerprint = connectionConfigFingerprint(getConfig(config.id) ?? config);
     if (getBlockingDisconnectInFlight(config.id)) await waitForBlockingDisconnectInFlight(config.id);
     if (passwordChangeReconnectRequired.get(config.id) !== passwordChangeState) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
     // 用户显式连接：清掉自动重连冷却，保证“点连接/重试”永远真的会再试一次。
     clearAutomaticReconnectCooldown(config.id);
-    const localAttempt = beginLocalConnectionAttempt(config.id);
+    const localAttempt = isDesktop ? await beginDesktopConnectionAttempt(config.id) : beginLocalConnectionAttempt(config.id);
     const metadataRevision = connectionStateRevision(config.id);
     try {
       let rememberPassword = false;
@@ -6099,6 +6173,7 @@ export const useConnectionStore = defineStore("connection", () => {
       const id = connection.id;
       const isCurrentMetadata = () => isCurrentConnectionStateRevision(config.id, metadataRevision) && (isCurrentLocalConnectionAttempt(config.id, localAttempt) || (successfulLocalConnectionAttempts.get(config.id) === localAttempt && connectedIds.value.has(id)));
       await ensureLocalConnectionAttemptActiveAfterConnectResult(config.id, localAttempt, id);
+      expectedConfigFingerprint = applyRememberedOracleVariant(connection, expectedConfigFingerprint);
       await syncMongoLegacyDriverFallback(id, config);
       await ensureLocalConnectionAttemptActiveAfterConnectResult(config.id, localAttempt, id);
       const refreshMetadataBeforeReady = config.db_type === "kingbase" || (config.db_type === "gaussdb" && gaussdbConnectionMode(config) === "dws");
@@ -6367,17 +6442,19 @@ export const useConnectionStore = defineStore("connection", () => {
     if (options.markClosedByUser !== false) markConnectionClosedByUser(connectionId);
     const shouldRemoveOneTimeConnection = getConfig(connectionId)?.one_time === true;
     const shouldRetireCredential = options.markClosedByUser !== false && getConfig(connectionId)?.save_password === false;
+    const userClose = isDesktop && options.markClosedByUser !== false ? reserveDesktopConnectionAttempt().then((requestAttempt) => ({ forgetSessionCredential: shouldRetireCredential, requestAttempt })) : undefined;
+    void userClose?.catch(() => undefined);
     if (!shouldRetireCredential && hasSqlServerActivityTraceForConnection(connectionId)) {
       await disposeSqlServerActivityTracesForConnection(connectionId);
       if (!isExpectedConfigCurrent()) return;
     }
     const beforeDisconnect = shouldRetireCredential
       ? async () => {
-          await retireSessionCredentialIfPresent(connectionId);
+          if (!userClose) await retireSessionCredentialIfPresent(connectionId);
           if (hasSqlServerActivityTraceForConnection(connectionId)) await disposeSqlServerActivityTracesForConnection(connectionId);
         }
       : undefined;
-    const disconnectRequest = startDisconnectRequest(connectionId, metadataDrain, options.expectedConfigFingerprint, beforeDisconnect);
+    const disconnectRequest = startDisconnectRequest(connectionId, metadataDrain, options.expectedConfigFingerprint, beforeDisconnect, userClose);
     cancelLocalConnectionAttempt(connectionId);
 
     connectedIds.value.delete(connectionId);
@@ -6472,7 +6549,7 @@ export const useConnectionStore = defineStore("connection", () => {
     };
     // 改密码后的退役是系统侧断开：用户随后会显式重连，写"用户已关闭"标记只会让
     // 页签界面在重连期间多停一档空态。
-    const results = await Promise.allSettled([disconnect(connectionId, { markClosedByUser: false, expectedConfigFingerprint: retiredConfigFingerprint }), persistConnections()]);
+    const results = await Promise.allSettled([disconnect(connectionId, { markClosedByUser: false, expectedConfigFingerprint: retiredConfigFingerprint }), persistConnections([getConfig(connectionId)!])]);
     if (!isRetiredConfigCurrent()) return stopRetirementForChangedConfig();
     try {
       const hasCredential = await api.sessionCredentialStatus(connectionId);
@@ -6586,7 +6663,7 @@ export const useConnectionStore = defineStore("connection", () => {
       recordConnectionError(connectionId, error);
       throw error;
     }
-    const expectedConfigFingerprint = connectionConfigFingerprint(config);
+    let expectedConfigFingerprint = connectionConfigFingerprint(config);
     if (getBlockingDisconnectInFlight(connectionId)) await waitForBlockingDisconnectInFlight(connectionId);
     if (passwordChangeReconnectRequired.has(connectionId)) throw new Error(i18n.global.t("userAdmin.passwordChangedReconnect"));
     const existingConnect = connectInFlight.get(connectionId);
@@ -6602,10 +6679,12 @@ export const useConnectionStore = defineStore("connection", () => {
     if (options.passive && !options.forceReconnect && automaticReconnectCooldownRemainingMs(connectionId) > 0) {
       throw automaticReconnectCooldownError(connectionId);
     }
-    const localAttempt = beginLocalConnectionAttempt(connectionId);
-    const metadataRevision = connectionStateRevision(connectionId);
+    let localAttempt = 0;
     const connectPromise = (async () => {
+      localAttempt = isDesktop ? await beginDesktopConnectionAttempt(connectionId) : beginLocalConnectionAttempt(connectionId);
+      const metadataRevision = connectionStateRevision(connectionId);
       let rememberPassword = false;
+      const automatic = isDesktop && (options.passive === true || options.skipIfClosedByUser === true) && !options.forceReconnect;
       // Fast-path the common case (password saved or no password needed) so the
       // in-flight dedup above keeps its exact microtask cadence; only await the
       // interactive prompt when the connection actually needs a typed password.
@@ -6620,12 +6699,13 @@ export const useConnectionStore = defineStore("connection", () => {
         await ensureSqlServerLegacyCompatibilityComponentInstalled(config);
       }
       ensureLocalConnectionAttemptActive(connectionId, localAttempt);
-      const connection = await connectDbWithPasswordRetry(config, localAttempt);
+      const connection = await connectDbWithPasswordRetry(config, localAttempt, automatic);
       config = connection.config;
       rememberPassword ||= connection.rememberPassword;
       const id = connection.id;
       const isCurrentMetadata = () => isCurrentConnectionStateRevision(connectionId, metadataRevision) && (isCurrentLocalConnectionAttempt(connectionId, localAttempt) || (successfulLocalConnectionAttempts.get(connectionId) === localAttempt && connectedIds.value.has(connectionId)));
       await ensureLocalConnectionAttemptActiveAfterConnectResult(connectionId, localAttempt, id);
+      expectedConfigFingerprint = applyRememberedOracleVariant(connection, expectedConfigFingerprint);
       await syncMongoLegacyDriverFallback(connectionId, config);
       await ensureLocalConnectionAttemptActiveAfterConnectResult(connectionId, localAttempt, id);
       const refreshMetadataBeforeReady = config.db_type === "kingbase" || (config.db_type === "gaussdb" && gaussdbConnectionMode(config) === "dws");
@@ -6664,6 +6744,7 @@ export const useConnectionStore = defineStore("connection", () => {
       if (isCancelledLocalConnectionAttempt(connectionId, localAttempt)) {
         throw new Error(CONNECTION_ATTEMPT_CANCELLED_MESSAGE);
       }
+      if (connectionErrorMessage(e) === CONNECTION_CLOSED_BY_USER_MESSAGE) throw e;
       if (isCancelledConnectionAttempt(e)) {
         if (isCurrentLocalConnectionAttempt(connectionId, localAttempt)) clearConnectionError(connectionId);
         throw e;
@@ -11788,18 +11869,32 @@ export const useConnectionStore = defineStore("connection", () => {
     return null;
   }
 
-  async function persistConnections(nextConnections: ConnectionConfig[] = connections.value, removedIds: string[] = []) {
+  async function persistConnections(nextConnections: ConnectionConfig[], removedIds: string[] = [], options?: import("@/types/database").ConnectionSaveOptions) {
     const configs = nextConnections
       .filter((connection) => connection.one_time !== true)
       .map((connection) => {
         const { jdbc_dialect: _jdbcDialect, ...persistedConfig } = connection;
         return persistedConfig;
       });
+    const savesOracle = configs.some((config) => config.db_type === "oracle");
+    if (savesOracle || options?.redisSessionPasswordIds?.length) {
+      const saveOptions = savesOracle ? { ...options, oracleModeChangeIds: options?.oracleModeChangeIds ?? [] } : options;
+      const oracleModes = await api.saveConnections(configs, removedIds, saveOptions);
+      if (oracleModes) {
+        // Publish the mode committed by storage alongside the submitted edits.
+        for (const connection of nextConnections) {
+          if (connection.db_type === "oracle" && !connection.one_time && Object.prototype.hasOwnProperty.call(oracleModes, connection.id)) {
+            connection.oracle_connection_type = oracleModes[connection.id] ?? undefined;
+          }
+        }
+      }
+      return;
+    }
     if (removedIds.length) {
       await api.saveConnections(configs, removedIds);
       return;
     }
-    await api.saveConnections(configs);
+    if (configs.length) await api.saveConnections(configs);
   }
 
   function sameIds(left: string[], right: string[]) {
@@ -11924,7 +12019,7 @@ export const useConnectionStore = defineStore("connection", () => {
         );
       }
       if (connectionsChanged) {
-        await persistConnections(nextConnections, removedConnectionIds);
+        await persistConnections([], removedConnectionIds);
         connectionsPersisted = true;
       }
       if (timeoutSettingsChanged) {
@@ -11962,7 +12057,7 @@ export const useConnectionStore = defineStore("connection", () => {
       }
       if (connectionsPersisted) {
         try {
-          await persistConnections(previousConnections);
+          await persistConnections(previousConnections.filter((config) => removedConnectionIds.includes(config.id)));
         } catch (rollbackError) {
           rollbackErrors.push(rollbackError);
         }
@@ -11999,8 +12094,9 @@ export const useConnectionStore = defineStore("connection", () => {
         keepalive_interval_secs: nextKeepalive,
       };
     });
-    if (nextConnections.some((connection, index) => connection !== connections.value[index])) {
-      await persistConnections(nextConnections);
+    const changedConnections = nextConnections.filter((connection, index) => connection !== connections.value[index]);
+    if (changedConnections.length) {
+      await persistConnections(changedConnections);
       connections.value = nextConnections;
     }
     syncTimeoutInheritanceBackup();
@@ -12927,8 +13023,9 @@ export const useConnectionStore = defineStore("connection", () => {
       });
 
       if (filled > 0) {
+        const changed = updated.filter((connection, index) => connection !== connections.value[index]);
         connections.value = updated;
-        await persistConnections();
+        await persistConnections(changed);
       }
       return filled;
     } catch (e) {
@@ -12988,17 +13085,16 @@ export const useConnectionStore = defineStore("connection", () => {
         // (for example, the scheduled-backup poll) completes while they are open.
         const runtimeOneTimeConnections = connections.value.filter((connection) => connection.one_time === true && !loadedIds.has(connection.id));
         connections.value = [...loadedConnections, ...runtimeOneTimeConnections];
-        if (
-          loadedConnections.some(
-            (connection, index) =>
-              (connection.connect_timeout_inherit === true && connection.connect_timeout_secs !== saved[index]?.connect_timeout_secs) ||
-              (connection.query_timeout_inherit === true && connection.query_timeout_secs !== saved[index]?.query_timeout_secs) ||
-              (connection.write_timeout_inherit === true && connection.write_timeout_secs !== saved[index]?.write_timeout_secs) ||
-              (connection.idle_disconnect_inherit === true && connection.idle_disconnect_secs !== saved[index]?.idle_disconnect_secs) ||
-              (connection.keepalive_interval_inherit === true && connection.keepalive_interval_secs !== saved[index]?.keepalive_interval_secs),
-          )
-        ) {
-          await persistConnections();
+        const inheritedTimeoutChanges = loadedConnections.filter(
+          (connection, index) =>
+            (connection.connect_timeout_inherit === true && connection.connect_timeout_secs !== saved[index]?.connect_timeout_secs) ||
+            (connection.query_timeout_inherit === true && connection.query_timeout_secs !== saved[index]?.query_timeout_secs) ||
+            (connection.write_timeout_inherit === true && connection.write_timeout_secs !== saved[index]?.write_timeout_secs) ||
+            (connection.idle_disconnect_inherit === true && connection.idle_disconnect_secs !== saved[index]?.idle_disconnect_secs) ||
+            (connection.keepalive_interval_inherit === true && connection.keepalive_interval_secs !== saved[index]?.keepalive_interval_secs),
+        );
+        if (inheritedTimeoutChanges.length) {
+          await persistConnections(inheritedTimeoutChanges);
         }
         syncTimeoutInheritanceBackup();
         // 旧版本写下的行可能缺字段（如 version），一律归一化后再进内存，避免脏数据被原样写回。

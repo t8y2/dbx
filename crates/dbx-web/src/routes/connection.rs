@@ -7,12 +7,18 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::Json;
+use dbx_core::connection::connection_secrets::{
+    clear_redis_transient_credentials, redis_transient_passwords, redis_transient_passwords_for_runtime,
+    REDIS_SENTINEL_PASSWORD_KEY,
+};
 use dbx_core::connection::{
-    connection_configs_pool_equivalent, connection_configs_session_credentials_compatible, AppState, PoolKind,
+    connection_configs_pool_equivalent, connection_configs_session_credentials_compatible,
+    redis_saved_base_for_runtime, AppState, PoolKind,
 };
 use dbx_core::models::connection::{
-    ConnectionConfig, ConnectionIdleClosedEvent, ConnectionLivenessMessage, ConnectionResponse, ConnectionTestResult,
-    DatabaseConnectionInfo, DatabaseType,
+    ConnectionConfig, ConnectionConnectResult, ConnectionIdleClosedEvent, ConnectionLivenessMessage,
+    ConnectionResponse, ConnectionSaveOptions, ConnectionTestResult, DatabaseConnectionInfo, DatabaseType,
+    OracleConnectVariant,
 };
 use dbx_core::nacos::config::{
     take_transient_passwords, NACOS_CONSOLE_SESSION_PASSWORD, NACOS_PRIMARY_SESSION_PASSWORD,
@@ -38,6 +44,7 @@ const MONGO_LEGACY_DRIVER_LABEL: &str = "MongoDB (Legacy)";
 struct NoSaveRuntimeSecrets {
     primary: Option<String>,
     console: Option<String>,
+    redis_sentinel: Option<String>,
 }
 
 #[derive(Default)]
@@ -47,7 +54,9 @@ struct SessionCredentialWrites {
 }
 
 fn connection_credential_owner(state: &WebState, headers: &HeaderMap) -> String {
-    if state.password_disabled {
+    if let Some(owner) = dbx_core::session_credentials::current_credential_owner() {
+        owner
+    } else if state.password_disabled {
         String::new()
     } else {
         session_token_from_headers(headers).unwrap_or_default()
@@ -58,6 +67,16 @@ fn prepare_runtime_config(mut config: ConnectionConfig) -> (ConnectionConfig, No
     dbx_core::connection::connection_secrets::normalize_rocketmq_credentials(&mut config);
     if config.save_password {
         return (config, NoSaveRuntimeSecrets::default());
+    }
+    if config.db_type == DatabaseType::Redis {
+        let (data, sentinel) = redis_transient_passwords(&config);
+        let secrets = NoSaveRuntimeSecrets {
+            primary: data.map(str::to_owned),
+            redis_sentinel: sentinel.map(str::to_owned),
+            ..Default::default()
+        };
+        clear_redis_transient_credentials(&mut config);
+        return (config, secrets);
     }
     if dbx_core::connection::connection_secrets::is_rocketmq_connection(&config) {
         let primary = config
@@ -70,14 +89,35 @@ fn prepare_runtime_config(mut config: ConnectionConfig) -> (ConnectionConfig, No
             .and_then(|value| value.as_str().map(str::to_owned))
             .filter(|value| !value.is_empty());
         config.password.clear();
-        return (config, NoSaveRuntimeSecrets { primary, console: None });
+        return (config, NoSaveRuntimeSecrets { primary, ..Default::default() });
     }
     if config.db_type == DatabaseType::Nacos {
         let passwords = take_transient_passwords(&mut config);
-        return (config, NoSaveRuntimeSecrets { primary: passwords.primary, console: passwords.console });
+        return (
+            config,
+            NoSaveRuntimeSecrets { primary: passwords.primary, console: passwords.console, ..Default::default() },
+        );
     }
     let primary = std::mem::take(&mut config.password);
-    (config, NoSaveRuntimeSecrets { primary: (!primary.is_empty()).then_some(primary), console: None })
+    (config, NoSaveRuntimeSecrets { primary: (!primary.is_empty()).then_some(primary), ..Default::default() })
+}
+
+fn prepare_runtime_config_for_connect(
+    config: ConnectionConfig,
+    saved: Option<&ConnectionConfig>,
+) -> (ConnectionConfig, NoSaveRuntimeSecrets) {
+    if let Some(base) = saved.and_then(|saved| redis_saved_base_for_runtime(&config, saved)) {
+        let (data, sentinel) = redis_transient_passwords_for_runtime(&config, &base);
+        return (
+            base,
+            NoSaveRuntimeSecrets {
+                primary: data.map(str::to_owned),
+                redis_sentinel: sentinel.map(str::to_owned),
+                ..Default::default()
+            },
+        );
+    }
+    prepare_runtime_config(config)
 }
 
 fn record_session_credentials(
@@ -88,8 +128,13 @@ fn record_session_credentials(
     nacos: bool,
 ) -> SessionCredentialWrites {
     let primary =
-        secrets.primary.as_deref().and_then(|password| app.session_credentials.set(owner, connection_id, password));
+        secrets.primary.as_deref().map(|password| app.session_credentials.set_provided(owner, connection_id, password));
     let mut purposes = Vec::new();
+    if let Some(token) = secrets.redis_sentinel.as_deref().and_then(|password| {
+        app.session_credentials.set_provided_for_purpose(owner, connection_id, REDIS_SENTINEL_PASSWORD_KEY, password)
+    }) {
+        purposes.push(token);
+    }
     if nacos {
         if let Some(token) = secrets.primary.as_deref().and_then(|password| {
             app.session_credentials.set_for_purpose_with_token(
@@ -204,6 +249,8 @@ pub struct SaveConnectionsRequest {
     /// of wiping every connection another client may have created meanwhile.
     #[serde(default)]
     pub removed_ids: Vec<String>,
+    #[serde(default)]
+    pub options: ConnectionSaveOptions,
 }
 
 #[derive(Deserialize)]
@@ -314,11 +361,11 @@ async fn sync_mongo_legacy_driver_fallback(
 }
 
 /// Temporary ZooKeeper tests own a unique probe ID, including any published pool.
-struct ZooKeeperTestCleanup {
+struct TemporaryConnectionTestCleanup {
     pending: Option<(Arc<AppState>, ConnectionConfig)>,
 }
 
-impl Drop for ZooKeeperTestCleanup {
+impl Drop for TemporaryConnectionTestCleanup {
     fn drop(&mut self) {
         if let Some((app, config)) = self.pending.take() {
             if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -343,9 +390,11 @@ where
     Fut: std::future::Future<Output = Result<T, String>>,
 {
     let temp_id = format!("{TEST_PROBE_ID_PREFIX}{}", uuid::Uuid::new_v4());
-    // Only RocketMQ needs auth.password moved into the owner-scoped probe store.
-    // Other connectors (notably plugin password binding) consume the draft directly.
-    let (mut config, secrets) = if dbx_core::connection::connection_secrets::is_rocketmq_connection(&config) {
+    // Plugin providers consume their draft directly. RocketMQ and Redis use
+    // the owner-scoped store for no-save credentials.
+    let (mut config, secrets) = if config.db_type == DatabaseType::Redis
+        || dbx_core::connection::connection_secrets::is_rocketmq_connection(&config)
+    {
         prepare_runtime_config(config)
     } else {
         (config, NoSaveRuntimeSecrets::default())
@@ -354,9 +403,10 @@ where
     let owner = dbx_core::session_credentials::current_credential_owner().unwrap_or_default();
     record_session_credentials(app, &owner, &temp_id, &secrets, false);
     app.configs.write().await.insert(temp_id.clone(), config.clone());
-    let mut cancellation = ZooKeeperTestCleanup {
-        pending: (config.db_type == DatabaseType::ZooKeeper && config.has_effective_transport_layers())
-            .then(|| (app.clone(), config.clone())),
+    let mut cancellation = TemporaryConnectionTestCleanup {
+        pending: (config.db_type == DatabaseType::Redis
+            || (config.db_type == DatabaseType::ZooKeeper && config.has_effective_transport_layers()))
+        .then(|| (app.clone(), config.clone())),
     };
     let result = test(temp_id.clone(), config).await;
     app.configs.write().await.remove(&temp_id);
@@ -394,6 +444,7 @@ async fn run_prepared_temporary_connection_test(
     }
 
     let mut nacos_database_info = None;
+    let mut oracle_connect_variant = None;
 
     let pool_result = if config.db_type == DatabaseType::Nacos {
         match app.nacos_admin_config_for_connection(&temp_id, &config).await {
@@ -406,6 +457,11 @@ async fn run_prepared_temporary_connection_test(
             },
             Err(error) => Err(error),
         }
+    } else if include_database_info && config.db_type == DatabaseType::Oracle {
+        app.get_or_create_pool_with_receipt(&temp_id, config.database.as_deref()).await.map(|receipt| {
+            oracle_connect_variant = receipt.oracle_connect_variant();
+            temp_id.clone()
+        })
     } else {
         app.get_or_create_pool(&temp_id, config.database.as_deref()).await
     };
@@ -458,7 +514,11 @@ async fn run_prepared_temporary_connection_test(
             "Connection successful".to_string()
         };
 
-        pool_result.map(|_| ConnectionTestResult::success(success_message).with_database_info(database_info))
+        pool_result.map(|_| {
+            ConnectionTestResult::success(success_message)
+                .with_database_info(database_info)
+                .with_oracle_connect_variant(oracle_connect_variant)
+        })
     }
     .await;
 
@@ -487,8 +547,38 @@ pub async fn test_connection_with_info(
     State(state): State<Arc<WebState>>,
     Json(body): Json<ConnectRequest>,
 ) -> Result<Json<ConnectionTestResult>, AppError> {
-    let config = state.resolve_connection_credentials(body.config).await?;
-    run_temporary_connection_test(&state.app, config, true).await.map(Json).map_err(AppError::from)
+    let config = body.config;
+    if state.demo_mode
+        || config.db_type != DatabaseType::Oracle
+        || config.one_time
+        || !config.save_password
+        || !crate::credentials::contains_reference(&serde_json::Value::String(config.password.clone()))
+    {
+        let config = state.resolve_connection_credentials(config).await?;
+        return run_temporary_connection_test(&state.app, config, true).await.map(Json).map_err(AppError::from);
+    }
+    let saved = state.saved_credential_configs().await?;
+    let original = saved
+        .get(&config.id)
+        .filter(|original| crate::credentials::has_own_saved_password_reference(&config, original));
+    let mut tested = crate::credentials::restore(config, &saved)?;
+    let result = run_temporary_connection_test(&state.app, tested.clone(), true).await.map_err(AppError::from)?;
+    if let (Some(original), Some(variant)) = (original, result.oracle_connect_variant) {
+        if OracleConnectVariant::from_config(original, original.effective_database().unwrap_or("")) != Some(variant) {
+            tested.oracle_connection_type = Some(variant.as_config_value().to_string());
+            let owner = dbx_core::session_credentials::current_credential_owner().unwrap_or_default();
+            let mut modes = state.tested_oracle_modes.write().await;
+            let now = std::time::Instant::now();
+            modes.retain(|_, proof| proof.expires_at > now);
+            if modes.len() >= 256 {
+                if let Some(key) = modes.iter().min_by_key(|(_, proof)| proof.expires_at).map(|(key, _)| key.clone()) {
+                    modes.remove(&key);
+                }
+            }
+            modes.insert((owner, tested.id.clone()), crate::credentials::OracleModeChange::new(original, &tested));
+        }
+    }
+    Ok(Json(result))
 }
 
 pub async fn connection_parameters(
@@ -512,7 +602,27 @@ pub async fn connect_db(
     headers: HeaderMap,
     Json(body): Json<ConnectRequest>,
 ) -> Result<Json<String>, AppError> {
-    let config = state.resolve_connection_credentials(body.config).await?;
+    connect_db_with_info(State(state), headers, Json(body)).await.map(|Json(result)| Json(result.id))
+}
+
+pub async fn connect_db_with_info(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Json(body): Json<ConnectRequest>,
+) -> Result<Json<ConnectionConnectResult>, AppError> {
+    let mut config = body.config;
+    let redis_session_connect = config.db_type == DatabaseType::Redis
+        && !config.save_password
+        && (config.redis_auth_mode.is_some() || config.redis_sentinel_auth_mode.is_some());
+    if redis_session_connect {
+        // Connect uses the existing, target-checked reference in memory. Save
+        // still clears a reference when the durable password is deselected.
+        config.save_password = true;
+    }
+    let mut config = state.resolve_connection_credentials(config).await?;
+    if redis_session_connect {
+        config.save_password = false;
+    }
     // 演示模式：只允许连接已保存的连接，端点身份以存储为准，防止伪造 body
     // 配置把服务器拨向任意主机（见 demo 模块）。
     if state.demo_mode {
@@ -538,25 +648,21 @@ pub async fn connect_db(
     permit
         .after_debug_cleanup_with_error(async {
             let attempt = app.begin_connection_attempt_with_client_attempt(&connection_id, body.client_attempt).await;
+            if config.db_type == DatabaseType::Redis {
+                let mut validation_config = config.clone();
+                app.apply_session_credential(&config, &mut validation_config, &connection_id);
+                dbx_core::db::redis_driver::validate_redis_credentials(&validation_config)
+                    .map_err(AppError::bad_request)?;
+            }
 
             // save_password=false 连接：
             // 1) 先把本次输入的密码按 owner（登录会话）记入内存会话凭据仓库，供池创建/
             //    池重建按 owner 读取（见 apply_session_credential）；
             // 2) 存入全局运行态 configs 的配置必须脱敏（password 恒为空），禁止明文驻留
             //    AppState.configs——否则其他登录会话借池重建即可读到它，绕过 owner 隔离。
-            // 只有本次请求确实写入/替换了会话凭据（输入了非空密码）时，才需要在连接
+            // 只有本次请求确实写入/替换了会话凭据时，才需要在连接
             // 失败时回滚它；无密码重连复用的是既有有效凭据，失败不应清掉它，否则瞬时的
             // 数据库/网络抖动就会让"本次会话内记住密码"失效、下次又弹窗。
-            let (mut runtime_config, runtime_secrets) = prepare_runtime_config(config.clone());
-            dbx_core::query::plugin_plan::invalidate_gaussdb_dws_product_version(&mut runtime_config);
-            let session_credential_writes = record_session_credentials(
-                app,
-                &owner,
-                &connection_id,
-                &runtime_secrets,
-                config.db_type == DatabaseType::Nacos,
-            );
-
             // Plugin connection/connect refreshes the sidecar's registration in place.
             // Closing the old pool after this request would send a late
             // connection/disconnect and remove the refreshed registration.
@@ -566,7 +672,26 @@ pub async fn connect_db(
                 app.remove_connection_pools_detached_checked(&connection_id).await.map_err(AppError::from)?;
             }
             app.nacos_registry.drop_connection(&connection_id).await;
-            app.configs.write().await.insert(connection_id.clone(), runtime_config);
+            let session_credential_writes = {
+                let mut configs = app.configs.write().await;
+                let saved = if redis_session_connect && !configs.contains_key(&connection_id) {
+                    app.storage.load_connections().await?.into_iter().find(|saved| saved.id == connection_id)
+                } else {
+                    None
+                };
+                let (mut runtime_config, runtime_secrets) =
+                    prepare_runtime_config_for_connect(config.clone(), configs.get(&connection_id).or(saved.as_ref()));
+                dbx_core::query::plugin_plan::invalidate_gaussdb_dws_product_version(&mut runtime_config);
+                let writes = record_session_credentials(
+                    app,
+                    &owner,
+                    &connection_id,
+                    &runtime_secrets,
+                    config.db_type == DatabaseType::Nacos,
+                );
+                configs.insert(connection_id.clone(), runtime_config);
+                writes
+            };
 
             if config.db_type == dbx_core::models::connection::DatabaseType::Plugin {
                 let prepared = match app.connection_endpoint_attempt(&connection_id, &config).await {
@@ -600,7 +725,7 @@ pub async fn connect_db(
                     rollback_session_credential_writes(app, &session_credential_writes);
                     return Err(AppError::from(error));
                 }
-                return Ok(Json(connection_id));
+                return Ok(Json(ConnectionConnectResult { id: connection_id, oracle_connect_variant: None }));
             }
 
             let receipt =
@@ -619,7 +744,18 @@ pub async fn connect_db(
                 return Err(error);
             }
 
-            Ok(Json(connection_id))
+            let oracle_connect_variant = if state.demo_mode {
+                None
+            } else {
+                match app.remember_oracle_connect_variant(&config, attempt, &receipt).await {
+                    Ok(variant) => variant,
+                    Err(_) => {
+                        log::warn!("Could not remember the successful Oracle connection mode");
+                        None
+                    }
+                }
+            };
+            Ok(Json(ConnectionConnectResult { id: connection_id, oracle_connect_variant }))
         })
         .await
 }
@@ -953,7 +1089,13 @@ pub async fn session_credential_status(
     Json(body): Json<SessionCredentialStatusRequest>,
 ) -> Result<Json<bool>, AppError> {
     let owner = connection_credential_owner(&state, &headers);
-    Ok(Json(state.app.session_credentials.has(&owner, &body.connection_id)))
+    let credentials = &state.app.session_credentials;
+    Ok(Json(
+        credentials.has(&owner, &body.connection_id)
+            || credentials
+                .current_purpose_write_token(&owner, &body.connection_id, REDIS_SENTINEL_PASSWORD_KEY)
+                .is_some(),
+    ))
 }
 
 /// "断开并忘记本次密码"：清除连接本次运行期的临时密码，下次连接需重新输入。
@@ -964,7 +1106,10 @@ pub async fn forget_session_credential(
     Json(body): Json<SessionCredentialStatusRequest>,
 ) -> Result<Json<()>, AppError> {
     let owner = connection_credential_owner(&state, &headers);
-    if !state.app.session_credentials.has(&owner, &body.connection_id) {
+    let credentials = &state.app.session_credentials;
+    if !credentials.has(&owner, &body.connection_id)
+        && credentials.current_purpose_write_token(&owner, &body.connection_id, REDIS_SENTINEL_PASSWORD_KEY).is_none()
+    {
         return Err(AppError::from(format!(
             "Connection has no transient session credential to forget: {}",
             body.connection_id
@@ -1013,13 +1158,23 @@ pub async fn save_connections(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
     Json(body): Json<SaveConnectionsRequest>,
-) -> Result<Json<()>, AppError> {
+) -> Result<Json<Option<SavedOracleModes>>, AppError> {
     let mut configs = body.configs;
+    let owner = connection_credential_owner(&state, &headers);
+    let mut oracle_originals = Vec::new();
     if configs.iter().any(|config| crate::credentials::contains_reference(&serde_json::to_value(config).unwrap())) {
         let saved = state.saved_credential_configs().await?;
+        let tested_modes = state.tested_oracle_modes.read().await;
         configs = configs
             .into_iter()
-            .map(|config| crate::credentials::restore(config, &saved))
+            .map(|config| {
+                let proof = tested_modes.get(&(owner.clone(), config.id.clone()));
+                let preserve_mode =
+                    body.options.oracle_mode_change_ids.as_ref().is_some_and(|ids| !ids.contains(&config.id));
+                let (config, original) = crate::credentials::restore_for_save(config, &saved, proof, preserve_mode)?;
+                oracle_originals.extend(original);
+                Ok(config)
+            })
             .collect::<Result<Vec<_>, AppError>>()?;
     }
     for config in &configs {
@@ -1032,15 +1187,26 @@ pub async fn save_connections(
             .map_err(AppError::from)?;
         }
     }
-    let owner = connection_credential_owner(&state, &headers);
-    let runtime_configs =
-        configs.iter().map(|config| prepare_runtime_config(config.canonicalized())).collect::<Vec<_>>();
-    let upserts = runtime_configs.iter().map(|(config, _)| config.clone()).collect::<Vec<_>>();
+    let upserts = configs.iter().map(|config| prepare_runtime_config(config.canonicalized()).0).collect::<Vec<_>>();
     for _ in 0..3 {
         let allowed = {
             let current = state.app.configs.read().await;
-            plan_connection_config_sync(&current, ConnectionConfigSyncInput::Delta(&upserts, &body.removed_ids))
-                .protected_mutation_ids
+            let mut ids =
+                plan_connection_config_sync(&current, ConnectionConfigSyncInput::Delta(&upserts, &body.removed_ids))
+                    .protected_mutation_ids;
+            for config in &configs {
+                // Storage can return a newer Oracle mode. Explicit Redis
+                // consent may add the caller's session password at commit.
+                let resolved_during_save = match config.db_type {
+                    DatabaseType::Oracle => body.options.oracle_mode_change_ids.is_some(),
+                    DatabaseType::Redis => body.options.redis_session_password_ids.contains(&config.id),
+                    _ => false,
+                };
+                if resolved_during_save && !ids.contains(&config.id) {
+                    ids.push(config.id.clone());
+                }
+            }
+            ids
         };
         let permit = super::pl_debug::claim_mutation(
             &state,
@@ -1051,6 +1217,17 @@ pub async fn save_connections(
         let attempt = permit
             .after_debug_cleanup(async {
                 let mut current = state.app.configs.write().await;
+                let mut configs = configs.clone();
+                for config in &mut configs {
+                    if body.options.redis_session_password_ids.contains(&config.id) {
+                        if let Some(previous) = current.get(&config.id) {
+                            state.app.promote_redis_session_credentials(previous, config, &owner);
+                        }
+                    }
+                }
+                let runtime_configs =
+                    configs.iter().map(|config| prepare_runtime_config(config.canonicalized())).collect::<Vec<_>>();
+                let upserts = runtime_configs.iter().map(|(config, _)| config.clone()).collect::<Vec<_>>();
                 let plan = plan_connection_config_sync(
                     &current,
                     ConnectionConfigSyncInput::Delta(&upserts, &body.removed_ids),
@@ -1058,8 +1235,40 @@ pub async fn save_connections(
                 if !plan.protected_mutation_ids.iter().all(|id| allowed.contains(id)) {
                     return Ok(ConnectionConfigSyncAttempt::NeedsReplan);
                 }
-                state.app.storage.delete_connections(&body.removed_ids).await?;
-                state.app.storage.save_connections(&configs).await?;
+                let saved = if oracle_originals.is_empty() {
+                    state.app.storage.delete_connections(&body.removed_ids).await?;
+                    state
+                        .app
+                        .storage
+                        .save_connection_edits(&configs, body.options.oracle_mode_change_ids.as_deref(), &[])
+                        .await?
+                } else {
+                    let saved = state
+                        .app
+                        .storage
+                        .save_connection_edits(
+                            &configs,
+                            body.options.oracle_mode_change_ids.as_deref(),
+                            &oracle_originals,
+                        )
+                        .await?;
+                    state.app.storage.delete_connections(&body.removed_ids).await?;
+                    saved
+                };
+                let oracle_modes = body.options.oracle_mode_change_ids.as_ref().map(|_| {
+                    saved
+                        .iter()
+                        .filter(|config| config.db_type == DatabaseType::Oracle)
+                        .map(|config| (config.id.clone(), config.oracle_connection_type.clone()))
+                        .collect()
+                });
+                let runtime_configs =
+                    saved.into_iter().map(|config| prepare_runtime_config(config.canonicalized())).collect::<Vec<_>>();
+                let upserts = runtime_configs.iter().map(|(config, _)| config.clone()).collect::<Vec<_>>();
+                let plan = plan_connection_config_sync(
+                    &current,
+                    ConnectionConfigSyncInput::Delta(&upserts, &body.removed_ids),
+                );
                 apply_connection_config_sync(&state, &mut current, &plan);
                 for (config, secrets) in &runtime_configs {
                     record_session_credentials(
@@ -1074,15 +1283,30 @@ pub async fn save_connections(
                 remove_connection_pools_for_connection_ids(&state, &plan.connection_pool_ids_to_drop).await?;
                 drop_nacos_adapters_for_connection_ids(&state, &plan.nacos_adapter_ids_to_drop).await;
                 drop_mq_adapters_for_connection_ids(&state, &plan.mq_adapter_ids_to_drop).await;
-                Ok(ConnectionConfigSyncAttempt::Applied(plan))
+                Ok(ConnectionConfigSyncAttempt::Applied(oracle_modes))
             })
             .await?;
-        if let ConnectionConfigSyncAttempt::Applied(_) = attempt {
-            return Ok(Json(()));
+        if let ConnectionConfigSyncAttempt::Applied(oracle_modes) = attempt {
+            if !oracle_originals.is_empty() {
+                let mut proofs = state.tested_oracle_modes.write().await;
+                for original in &oracle_originals {
+                    let key = (owner.clone(), original.id.clone());
+                    let submitted = configs.iter().find(|config| config.id == original.id);
+                    if proofs
+                        .get(&key)
+                        .is_some_and(|proof| submitted.is_some_and(|config| proof.matches(original, config)))
+                    {
+                        proofs.remove(&key);
+                    }
+                }
+            }
+            return Ok(Json(oracle_modes));
         }
     }
     Err(AppError::conflict("Connection configuration changed while saving; reload before trying again"))
 }
+
+type SavedOracleModes = HashMap<String, Option<String>>;
 
 pub async fn mcp_add_connection(
     State(state): State<Arc<WebState>>,
@@ -1214,7 +1438,6 @@ pub async fn load_connections(
 struct ConnectionConfigSync {
     config_upserts: Vec<ConnectionConfig>,
     config_removals: Vec<String>,
-    credential_ids_to_clear: Vec<String>,
     protected_mutation_ids: Vec<String>,
     nacos_adapter_ids_to_drop: Vec<String>,
     mq_adapter_ids_to_drop: Vec<String>,
@@ -1256,7 +1479,6 @@ fn plan_connection_config_sync(
             .map(|(id, _)| id.clone())
             .collect(),
     };
-    let mut credential_ids_to_clear = removals.clone();
     let mut protected_mutation_ids = removals.clone();
     if let ConnectionConfigSyncInput::Delta(_, ids) = input {
         protected_mutation_ids.extend(ids.iter().cloned());
@@ -1289,7 +1511,7 @@ fn plan_connection_config_sync(
                 mq_adapter_ids_to_drop.insert(config.id.clone());
             }
             if !connection_configs_session_credentials_compatible(previous, config) {
-                credential_ids_to_clear.insert(config.id.clone());
+                protected_mutation_ids.insert(config.id.clone());
             }
             if !connection_configs_pool_equivalent(previous, config) {
                 connection_pool_ids_to_drop.insert(config.id.clone());
@@ -1298,14 +1520,12 @@ fn plan_connection_config_sync(
             protected_mutation_ids.insert(config.id.clone());
         }
     }
-    protected_mutation_ids.extend(credential_ids_to_clear.iter().cloned());
     protected_mutation_ids.extend(connection_pool_ids_to_drop.iter().cloned());
     protected_mutation_ids.extend(nacos_adapter_ids_to_drop.iter().cloned());
     protected_mutation_ids.extend(mq_adapter_ids_to_drop.iter().cloned());
     ConnectionConfigSync {
         config_upserts: upserts.into_values().collect(),
         config_removals: removals.into_iter().collect(),
-        credential_ids_to_clear: credential_ids_to_clear.into_iter().collect(),
         protected_mutation_ids: protected_mutation_ids.into_iter().collect(),
         nacos_adapter_ids_to_drop: nacos_adapter_ids_to_drop.into_iter().collect(),
         mq_adapter_ids_to_drop: mq_adapter_ids_to_drop.into_iter().collect(),
@@ -1320,12 +1540,12 @@ fn apply_connection_config_sync(
 ) {
     for id in &plan.config_removals {
         runtime_configs.remove(id);
+        state.app.session_credentials.clear_connection(id);
     }
     for config in &plan.config_upserts {
-        runtime_configs.insert(config.id.clone(), config.clone());
-    }
-    for id in &plan.credential_ids_to_clear {
-        state.app.session_credentials.clear_connection(id);
+        if let Some(previous) = runtime_configs.insert(config.id.clone(), config.clone()) {
+            state.app.invalidate_session_credentials_for_config_update(&previous, config);
+        }
     }
 }
 
@@ -1446,8 +1666,9 @@ mod tests {
     use super::{
         apply_mongo_legacy_driver_profile, connect_db, connection_final_proxy_port, disconnect_db, load_connections,
         mark_mongo_legacy_driver, mcp_add_connection, mcp_duplicate_connection, mcp_remove_connection,
-        run_temporary_connection_test, save_connection_database_info, save_connections, sync_connection_configs,
-        test_connection, test_connection_with_info, ConnectRequest, DisconnectRequest, McpAddConnectionRequest,
+        prepare_runtime_config_for_connect, record_session_credentials, run_temporary_connection_test,
+        save_connection_database_info, save_connections, sync_connection_configs, test_connection,
+        test_connection_with_info, ConnectRequest, DisconnectRequest, LoadConnectionsQuery, McpAddConnectionRequest,
         McpDuplicateConnectionRequest, McpRemoveConnectionRequest, SaveConnectionDatabaseInfoRequest,
         SaveConnectionsRequest,
     };
@@ -1457,8 +1678,8 @@ mod tests {
     use axum::Json;
     use dbx_core::connection::{AppState, PoolKind};
     use dbx_core::models::connection::{
-        AttachedDatabaseConfig, ConnectionConfig, DatabaseConnectionInfo, DatabaseType, ProxyTunnelConfig, ProxyType,
-        TransportLayerConfig,
+        AttachedDatabaseConfig, ConnectionConfig, ConnectionSaveOptions, DatabaseConnectionInfo, DatabaseType,
+        ProxyTunnelConfig, ProxyType, TransportLayerConfig,
     };
     use dbx_core::nacos::config::{
         NacosAuthConfig, NacosRNacosConsoleAuth, NACOS_CONSOLE_SESSION_PASSWORD, NACOS_PRIMARY_SESSION_PASSWORD,
@@ -1534,6 +1755,10 @@ mod tests {
             redis_sentinel_master: String::new(),
             redis_sentinel_nodes: String::new(),
             redis_sentinel_username: String::new(),
+            redis_auth_mode: None,
+            redis_sentinel_auth_mode: None,
+            redis_password_provided: false,
+            redis_sentinel_password_provided: false,
             redis_sentinel_password: String::new(),
             redis_sentinel_tls: false,
             redis_cluster_nodes: String::new(),
@@ -1844,6 +2069,199 @@ mod tests {
         assert!(state.app.with_connection_pools(|pools| pools.keys().all(|key| !key.starts_with("__test_"))).await);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn oracle_probe_and_saved_connect_use_the_successful_descriptor_without_expanding_fallback() {
+        use dbx_core::models::connection::OracleConnectVariant;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let storage_path = path.join("storage.db");
+        let make_state = |storage| {
+            let app = AppState::new_with_plugin_and_agent_dir_and_app_version(
+                storage,
+                path.join("plugins"),
+                path.join("agents"),
+                "test",
+            );
+            let mut state = WebState::for_tests(Arc::new(app), path.to_path_buf());
+            state.password_viewer_enabled = false;
+            Arc::new(state)
+        };
+        let state = make_state(dbx_core::persistence::test_storage::open(&storage_path).await.unwrap());
+        let driver = state.app.agent_manager.driver_dir("oracle");
+        std::fs::create_dir_all(&driver).unwrap();
+        let requests = driver.join("requests.txt");
+        std::fs::write(
+            driver.join("agent.py"),
+            r#"import json, sys
+print(json.dumps({'ready': True}), flush=True)
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request['method']
+    response = {'jsonrpc': '2.0', 'id': request['id']}
+    if method == 'handshake':
+        response['result'] = {'protocolVersion': 2, 'agentProtocolVersion': 2, 'capabilities': ['multi_session']}
+    elif method in ('open_session', 'connect'):
+        url = request['params']['connection_string']
+        with open('requests.txt', 'a') as log:
+            log.write(url + '\n')
+        if '(SID=ORCL)' in url:
+            response['result'] = {'ok': True}
+        else:
+            response['error'] = {'code': -1, 'message': 'ORA-12514: listener cannot resolve service'}
+    else:
+        response['result'] = {'ok': True}
+    print(json.dumps(response), flush=True)
+"#,
+        )
+        .unwrap();
+        std::fs::write(
+            state.app.agent_manager.driver_launch_config_path("oracle"),
+            serde_json::json!({
+                "command": if cfg!(windows) { "python" } else { "python3" },
+                "args": ["{driver_dir}/agent.py"], "working_dir": "{driver_dir}"
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oracle", "name": "Oracle", "db_type": "oracle", "host": "127.0.0.1",
+            "port": port, "username": "test", "password": "test", "database": "ORCL", "save_password": true,
+            "oracle_connection_type": "service_name"
+        }))
+        .unwrap();
+        let request = |config| Json(ConnectRequest { config, client_attempt: None });
+        state.app.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+
+        let protected = state.connection_response(config.clone()).config;
+        assert_ne!(protected.password, config.password);
+        let mut descriptor = protected.clone();
+        descriptor.oracle_connection_type = Some("descriptor_sid".into());
+        let save = |config| {
+            Json(SaveConnectionsRequest {
+                configs: vec![config],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            })
+        };
+        let untested = save_connections(State(state.clone()), cookie_headers("owner"), save(descriptor.clone())).await;
+        assert_eq!(untested.unwrap_err().status, axum::http::StatusCode::FORBIDDEN);
+        let probe = dbx_core::session_credentials::with_credential_owner(
+            Some("owner".into()),
+            test_connection_with_info(State(state.clone()), request(protected.clone())),
+        )
+        .await
+        .unwrap();
+        assert_eq!(probe.0.oracle_connect_variant, Some(OracleConnectVariant::DescriptorSid));
+        assert_eq!(
+            state.app.storage.load_connections().await.unwrap()[0].oracle_connection_type.as_deref(),
+            Some("service_name")
+        );
+        let attempts = [
+            format!("jdbc:oracle:thin:@//127.0.0.1:{port}/ORCL"),
+            format!("jdbc:oracle:thin:@127.0.0.1:{port}:ORCL"),
+            format!("jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=127.0.0.1)(PORT={port}))(CONNECT_DATA=(SID=ORCL)))"),
+        ];
+        assert_eq!(std::fs::read_to_string(&requests).unwrap().lines().collect::<Vec<_>>(), attempts);
+        let other_owner =
+            save_connections(State(state.clone()), cookie_headers("other"), save(descriptor.clone())).await;
+        assert_eq!(other_owner.unwrap_err().status, axum::http::StatusCode::FORBIDDEN);
+        let unproven_use = connect_db(State(state.clone()), cookie_headers("owner"), request(descriptor.clone())).await;
+        assert_eq!(unproven_use.unwrap_err().status, axum::http::StatusCode::FORBIDDEN);
+        let mut changed = descriptor.clone();
+        changed.database = Some("different_database".into());
+        let wrong_database = save_connections(State(state.clone()), cookie_headers("owner"), save(changed)).await;
+        assert_eq!(wrong_database.unwrap_err().status, axum::http::StatusCode::FORBIDDEN);
+        let mut changed = descriptor.clone();
+        changed.username = "different-user".into();
+        let wrong_user = save_connections(State(state.clone()), cookie_headers("owner"), save(changed)).await;
+        assert_eq!(wrong_user.unwrap_err().status, axum::http::StatusCode::FORBIDDEN);
+        let _ = save_connections(State(state.clone()), cookie_headers("owner"), save(descriptor)).await.unwrap();
+        let reloaded =
+            load_connections(State(state.clone()), cookie_headers("owner"), Query(LoadConnectionsQuery::default()))
+                .await
+                .unwrap();
+        assert_eq!(reloaded.0[0].config.oracle_connection_type.as_deref(), Some("descriptor_sid"));
+        assert_eq!(reloaded.0[0].config.password, protected.password);
+        assert_eq!(state.app.storage.load_connections().await.unwrap()[0].password, config.password);
+
+        // Exercise the real-connect persistence path from the old mode too.
+        state.app.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        std::fs::write(&requests, "").unwrap();
+
+        let connected =
+            super::connect_db_with_info(State(state.clone()), HeaderMap::new(), request(config)).await.unwrap();
+        assert_eq!(connected.0.oracle_connect_variant, Some(OracleConnectVariant::DescriptorSid));
+        assert_eq!(std::fs::read_to_string(&requests).unwrap().lines().collect::<Vec<_>>(), attempts);
+        let mut stale_protected = protected;
+        stale_protected.name = "Renamed from an older Web tab".into();
+        save_connections(
+            State(state.clone()),
+            cookie_headers("other"),
+            Json(SaveConnectionsRequest {
+                configs: vec![stale_protected],
+                removed_ids: vec![],
+                options: ConnectionSaveOptions { oracle_mode_change_ids: Some(vec![]), ..Default::default() },
+            }),
+        )
+        .await
+        .unwrap();
+        let stored = state.app.storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(stored.name, "Renamed from an older Web tab");
+        assert_eq!(state.app.configs.read().await["oracle"].oracle_connection_type.as_deref(), Some("descriptor_sid"));
+        state.app.shutdown(std::time::Duration::from_secs(3)).await;
+        drop(state);
+        std::fs::write(&requests, "").unwrap();
+
+        let restarted = make_state(dbx_core::persistence::test_storage::open(&storage_path).await.unwrap());
+        let config = restarted.app.storage.load_connections().await.unwrap().remove(0);
+        let connected = connect_db(State(restarted.clone()), HeaderMap::new(), request(config)).await.unwrap();
+        assert_eq!(connected.0, "oracle");
+        assert_eq!(std::fs::read_to_string(&requests).unwrap().lines().collect::<Vec<_>>(), [attempts[2].as_str()]);
+        restarted.app.shutdown(std::time::Duration::from_secs(3)).await;
+    }
+
+    #[tokio::test]
+    async fn visible_password_oracle_metadata_save_preserves_the_current_mode_and_allows_explicit_change() {
+        let (state, _dir) = test_web_state().await;
+        let old: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "oracle", "name": "Oracle", "db_type": "oracle", "host": "oracle.example.test",
+            "port": 1521, "username": "user", "password": "fixture-password", "database": "ORCL",
+            "save_password": true, "oracle_connection_type": "service_name"
+        }))
+        .unwrap();
+        let learned = ConnectionConfig { oracle_connection_type: Some("descriptor_sid".into()), ..old.clone() };
+        state.app.storage.save_connections(&[learned]).await.unwrap();
+        let mut stale = old;
+        stale.visible_database_patterns = Some(vec!["REPORTING%".into()]);
+        let save = |config, modes| {
+            save_connections(
+                State(state.clone()),
+                cookie_headers("stale-tab"),
+                Json(SaveConnectionsRequest {
+                    configs: vec![config],
+                    removed_ids: vec![],
+                    options: ConnectionSaveOptions { oracle_mode_change_ids: Some(modes), ..Default::default() },
+                }),
+            )
+        };
+        let Json(modes) = save(stale, vec![]).await.unwrap();
+        assert_eq!(modes.unwrap()["oracle"].as_deref(), Some("descriptor_sid"));
+        let mut actual = state.app.storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(actual.oracle_connection_type.as_deref(), Some("descriptor_sid"));
+        assert_eq!(actual.visible_database_patterns.as_ref().unwrap(), &["REPORTING%"]);
+        assert_eq!(state.app.configs.read().await["oracle"].oracle_connection_type.as_deref(), Some("descriptor_sid"));
+        actual.oracle_connection_type = Some("sid".into());
+        let Json(modes) = save(actual, vec!["oracle".into()]).await.unwrap();
+        assert_eq!(modes.unwrap()["oracle"].as_deref(), Some("sid"));
+        assert_eq!(
+            state.app.storage.load_connections().await.unwrap()[0].oracle_connection_type.as_deref(),
+            Some("sid")
+        );
     }
 
     #[tokio::test]
@@ -2272,7 +2690,11 @@ done
         let result = save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: vec![config.clone()], removed_ids: Vec::new() }),
+            Json(SaveConnectionsRequest {
+                configs: vec![config.clone()],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await;
         assert!(result.is_ok());
@@ -2294,7 +2716,11 @@ done
         let saved = save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: vec![client_one.clone()], removed_ids: Vec::new() }),
+            Json(SaveConnectionsRequest {
+                configs: vec![client_one.clone()],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await;
         assert!(saved.is_ok());
@@ -2306,7 +2732,11 @@ done
         let saved = save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: payload, removed_ids: Vec::new() }),
+            Json(SaveConnectionsRequest {
+                configs: payload,
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await;
         assert!(saved.is_ok());
@@ -2335,7 +2765,11 @@ done
         let saved = save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: vec![kept.clone()], removed_ids: vec![removed.id.clone()] }),
+            Json(SaveConnectionsRequest {
+                configs: vec![kept.clone()],
+                removed_ids: vec![removed.id.clone()],
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await;
         assert!(saved.is_ok());
@@ -2537,7 +2971,11 @@ done
         let result = save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: vec![updated.clone()], removed_ids: Vec::new() }),
+            Json(SaveConnectionsRequest {
+                configs: vec![updated.clone()],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await;
         assert!(result.is_ok());
@@ -2664,7 +3102,11 @@ done
         let _ = save_connections(
             State(state.clone()),
             cookie_headers("token-a"),
-            Json(SaveConnectionsRequest { configs: vec![config], removed_ids: Vec::new() }),
+            Json(SaveConnectionsRequest {
+                configs: vec![config],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await
         .unwrap();
@@ -2702,6 +3144,191 @@ done
     }
 
     #[tokio::test]
+    async fn redis_session_connect_can_read_a_protected_saved_data_password_without_updating_it() {
+        let (state, dir) = test_web_state().await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "redis", "name": "Redis", "db_type": "redis", "host": "redis.example.test",
+            "port": 26379, "username": "", "password": "saved-data-password", "save_password": true,
+            "redis_connection_mode": "sentinel", "redis_auth_mode": "password", "redis_sentinel_auth_mode": "password"
+        }))
+        .unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&config)).await.unwrap();
+        let mut session = crate::credentials::redact(&config);
+        assert_ne!(session.password, config.password);
+        session.save_password = false;
+        let error = connect_db(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(ConnectRequest { config: session, client_attempt: None }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.message, "Redis Sentinel password is required");
+        let stored = state.app.storage.load_connections().await.unwrap();
+        assert!(stored[0].save_password);
+        assert_eq!(stored[0].password, config.password);
+        assert!(state.app.configs.read().await.get("redis").is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn redis_session_only_sentinel_password_survives_rename_and_reload_without_being_saved() {
+        let (state, _dir) = test_web_state().await;
+        let owner = cookie_headers("token-a");
+        let saved: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "redis", "name": "Redis", "db_type": "redis", "host": "redis.example.test",
+            "port": 26379, "username": "", "password": "fixture-data", "save_password": true,
+            "redis_connection_mode": "sentinel", "redis_auth_mode": "password", "redis_sentinel_auth_mode": "password"
+        }))
+        .unwrap();
+        state.app.storage.save_connections(std::slice::from_ref(&saved)).await.unwrap();
+        let mut connect = saved.clone();
+        connect.save_password = false;
+        connect.driver_profile = Some("redis".into());
+        connect.url_params = Some(String::new());
+        connect.redis_sentinel_password_provided = true;
+        let (runtime, secrets) = prepare_runtime_config_for_connect(connect, Some(&saved));
+        assert!(runtime.save_password);
+        assert_eq!(secrets.primary, None);
+        assert_eq!(secrets.redis_sentinel.as_deref(), Some(""));
+        state.app.configs.write().await.insert(saved.id.clone(), runtime);
+        record_session_credentials(&state.app, "token-a", &saved.id, &secrets, false);
+
+        let mut renamed = crate::credentials::redact(&saved);
+        renamed.name = "Renamed".into();
+        save_connections(
+            State(state.clone()),
+            owner.clone(),
+            Json(SaveConnectionsRequest {
+                configs: vec![renamed],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
+        )
+        .await
+        .unwrap();
+        load_connections(State(state.clone()), owner.clone(), Query(LoadConnectionsQuery::default())).await.unwrap();
+        let persisted = state.app.storage.load_connections().await.unwrap().remove(0);
+        assert_eq!(persisted.name, "Renamed");
+        assert!(persisted.save_password);
+        assert_eq!(persisted.password, "fixture-data");
+        assert!(persisted.redis_sentinel_password.is_empty());
+        assert!(!persisted.redis_sentinel_password_provided);
+        let runtime = state.app.configs.read().await["redis"].clone();
+        for (token, allowed) in [("token-a", true), ("token-b", false)] {
+            dbx_core::session_credentials::with_credential_owner(Some(token.into()), async {
+                let mut dial = runtime.clone();
+                state.app.apply_session_credential(&runtime, &mut dial, "redis");
+                assert_eq!(dial.password, "fixture-data");
+                assert_eq!(dial.redis_sentinel_password_provided, allowed);
+                assert_eq!(dbx_core::db::redis_driver::validate_redis_credentials(&dial).is_ok(), allowed);
+            })
+            .await;
+        }
+
+        save_connections(
+            State(state.clone()),
+            owner,
+            Json(SaveConnectionsRequest {
+                configs: vec![crate::credentials::redact(&persisted)],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions {
+                    redis_session_password_ids: vec!["redis".into()],
+                    ..Default::default()
+                },
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(state.app.storage.load_connections().await.unwrap()[0].redis_sentinel_password_provided);
+    }
+
+    #[tokio::test]
+    async fn protected_redis_save_changes_one_group_without_rebinding_the_other_password() {
+        let (state, _dir) = test_web_state().await;
+        for current_mode in [serde_json::json!("password"), serde_json::Value::Null] {
+            let saved: ConnectionConfig = serde_json::from_value(serde_json::json!({
+                "id": "redis", "name": "Redis", "db_type": "redis", "host": "redis.example.test",
+                "port": 26379, "username": "", "password": "fixture-data", "save_password": true,
+                "redis_connection_mode": "sentinel", "redis_auth_mode": current_mode, "redis_sentinel_auth_mode": current_mode,
+                "redis_sentinel_password": "fixture-sentinel"
+            })).unwrap();
+            state.app.storage.save_connections(std::slice::from_ref(&saved)).await.unwrap();
+            let mut edited = serde_json::to_value(crate::credentials::redact(&saved)).unwrap();
+            edited["password"] = serde_json::json!("");
+            edited["redis_auth_mode"] = serde_json::json!("none");
+            let mut moved = edited.clone();
+            moved["redis_sentinel_nodes"] = serde_json::json!("elsewhere.example.test:26379");
+            let opts = || {
+                Json(SaveConnectionsRequest {
+                    configs: vec![serde_json::from_value(edited.clone()).unwrap()],
+                    removed_ids: Vec::new(),
+                    options: ConnectionSaveOptions::default(),
+                })
+            };
+            let headers = cookie_headers("token-a");
+            assert!(save_connections(
+                State(state.clone()),
+                headers.clone(),
+                Json(SaveConnectionsRequest {
+                    configs: vec![serde_json::from_value(moved).unwrap()],
+                    removed_ids: Vec::new(),
+                    options: ConnectionSaveOptions::default(),
+                })
+            )
+            .await
+            .is_err());
+            save_connections(State(state.clone()), headers, opts()).await.unwrap();
+            let actual = state.app.storage.load_connections().await.unwrap().remove(0);
+            assert!(actual.password.is_empty());
+            assert_eq!(serde_json::to_value(&actual).unwrap()["redis_auth_mode"], "none");
+            assert_eq!(actual.redis_sentinel_auth_mode, saved.redis_sentinel_auth_mode);
+            assert_eq!(actual.redis_sentinel_password, "fixture-sentinel");
+        }
+    }
+
+    #[tokio::test]
+    async fn save_connections_scopes_redis_data_and_sentinel_passwords_to_the_request_owner() {
+        let (state, dir) = test_web_state().await;
+        let config: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "redis", "name": "Redis", "db_type": "redis", "host": "redis.example.test",
+            "port": 26379, "username": "", "password": "", "save_password": false,
+            "redis_connection_mode": "sentinel", "redis_auth_mode": "password",
+            "redis_password_provided": true, "redis_sentinel_auth_mode": "password",
+            "redis_sentinel_password": "test-sentinel-password"
+        }))
+        .unwrap();
+        let _ = save_connections(
+            State(state.clone()),
+            cookie_headers("token-a"),
+            Json(SaveConnectionsRequest {
+                configs: vec![config],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
+        )
+        .await
+        .unwrap();
+        let stored = state.app.configs.read().await["redis"].clone();
+        let persisted = state.app.storage.load_connections().await.unwrap();
+        for redacted in [&stored, &persisted[0]] {
+            assert!(!redacted.redis_password_provided && !redacted.redis_sentinel_password_provided);
+            assert!(redacted.password.is_empty() && redacted.redis_sentinel_password.is_empty());
+        }
+        for (owner, allowed) in [("token-a", true), ("token-b", false)] {
+            dbx_core::session_credentials::with_credential_owner(Some(owner.into()), async {
+                let mut runtime = stored.clone();
+                state.app.apply_session_credential(&stored, &mut runtime, "redis");
+                assert_eq!(runtime.redis_password_provided, allowed);
+                assert!(runtime.password.is_empty());
+                assert_eq!(runtime.redis_sentinel_password, if allowed { "test-sentinel-password" } else { "" });
+            })
+            .await;
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn save_connections_scopes_all_nacos_no_save_passwords_to_the_request_owner() {
         let (state, dir) = test_web_state().await;
         let config = nacos_config("nacos-a");
@@ -2710,7 +3337,11 @@ done
         let _ = save_connections(
             State(state.clone()),
             headers_a,
-            Json(SaveConnectionsRequest { configs: vec![config], removed_ids: Vec::new() }),
+            Json(SaveConnectionsRequest {
+                configs: vec![config],
+                removed_ids: Vec::new(),
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await
         .unwrap();
@@ -3052,7 +3683,11 @@ done
         let result = save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: vec![kept.clone()], removed_ids: vec![removed.id.clone()] }),
+            Json(SaveConnectionsRequest {
+                configs: vec![kept.clone()],
+                removed_ids: vec![removed.id.clone()],
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await;
         assert!(result.is_ok());
@@ -3090,7 +3725,11 @@ done
         let result = save_connections(
             State(state.clone()),
             HeaderMap::new(),
-            Json(SaveConnectionsRequest { configs: vec![kept.clone()], removed_ids: vec![removed.id.clone()] }),
+            Json(SaveConnectionsRequest {
+                configs: vec![kept.clone()],
+                removed_ids: vec![removed.id.clone()],
+                options: ConnectionSaveOptions::default(),
+            }),
         )
         .await;
         assert!(result.is_ok());

@@ -78,6 +78,7 @@ export const salesforceOauthRefresh = forward("salesforceOauthRefresh");
 export const salesforceOauthPasswordLogin = forward("salesforceOauthPasswordLogin");
 export const salesforceCurrentUser = forward("salesforceCurrentUser");
 export const connectDb = forward("connectDb");
+export const connectDbWithInfo = forward("connectDbWithInfo");
 export const connectionDatabaseInfo = forward("connectionDatabaseInfo");
 export const saveConnectionDatabaseInfo = forward("saveConnectionDatabaseInfo");
 export const unlockConnectionWrites = forward("unlockConnectionWrites");

@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import VisibleNameChecklist from "@/components/common/VisibleNameChecklist.vue";
 import { Input } from "@/components/ui/input";
 import PasswordInput from "@/components/ui/PasswordInput.vue";
+import RedisAuthFields from "@/components/connection/RedisAuthFields.vue";
 import SavePasswordCheckbox from "@/components/connection/SavePasswordCheckbox.vue";
 import ConnectionParametersDialog from "@/components/connection/ConnectionParametersDialog.vue";
 import { parseConnectionParameters, patchConnectionParameter } from "@/lib/connection/connectionParameterDocument";
@@ -144,7 +145,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
 import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
+import { configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, normalizeDatabaseConnectionInfo, usesStructuredOracleConnectVariant, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
 import { agentDriverInstallKey, appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, showAgentDriverInstallHint, type AgentDriverInstallState, type DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
 import { prestoSqlBuiltinDriverPaths } from "@/lib/database/prestoSqlBuiltinDriver";
 import { JDBCX_DEFAULT_URL, JDBCX_DRIVER_PROFILE, JDBCX_JDBC_DRIVER_CLASS, ensureJdbcxRuntimeDrivers, isJdbcxRuntimeBundle, isJdbcxRuntimePath, jdbcxHighPrivilegeExtensionsEnabled, setJdbcxHighPrivilegeExtensionsEnabled } from "@/lib/database/jdbcxBuiltinDriver";
@@ -384,6 +385,8 @@ const open = defineModel<boolean>("open", { default: false });
 const isDesktop = isTauriRuntime();
 const sqlSaveDirectory = ref("");
 let initialSqlSaveDirectory = "";
+let initialOracleConnectionType: ConnectionConfig["oracle_connection_type"];
+let initialRedisSavePassword: ConnectionConfig["save_password"];
 
 const props = defineProps<{
   editConfig?: ConnectionConfig;
@@ -530,6 +533,10 @@ const defaultForm = (): ConnectionForm => ({
   jdbc_driver_class: undefined,
   jdbc_driver_paths: [],
   redis_connection_mode: "standalone",
+  redis_auth_mode: undefined,
+  redis_sentinel_auth_mode: undefined,
+  redis_password_provided: undefined,
+  redis_sentinel_password_provided: undefined,
   redis_sentinel_master: "",
   redis_sentinel_nodes: "",
   redis_sentinel_username: "",
@@ -760,6 +767,17 @@ function sshLayersForConfig(config: LegacyConnectionConfig): SshTunnelConfig[] {
 }
 
 const form = ref(defaultForm());
+type RedisAuthDrafts = Map<ConnectionConfig["redis_auth_mode"], { username?: string; password?: string; provided?: boolean }>;
+const redisDataAuthDrafts: RedisAuthDrafts = new Map();
+const redisSentinelAuthDrafts: RedisAuthDrafts = new Map();
+watch(
+  [open, editingId, draftTestConnectionId],
+  () => {
+    redisDataAuthDrafts.clear();
+    redisSentinelAuthDrafts.clear();
+  },
+  { flush: "sync" },
+);
 const parameterEditorOpen = ref(false);
 watch(open, (value) => {
   if (!value) parameterEditorOpen.value = false;
@@ -3358,6 +3376,9 @@ watch(
       sqlSaveDirectory.value = initialSqlSaveDirectory;
     }
     if (syncAction === "preserve") return;
+    // A saved-row refresh must not change which options this draft started with.
+    initialOracleConnectionType = savedConfig?.db_type === "oracle" ? savedConfig.oracle_connection_type || "service_name" : undefined;
+    initialRedisSavePassword = savedConfig?.db_type === "redis" ? savedConfig.save_password : undefined;
     showConnectionUrlCopyConfirm.value = false;
     // Hydrate a detached edit draft before form watchers observe it. Do not
     // mutate the saved record or apply create defaults to an ID update. Only
@@ -3420,6 +3441,10 @@ watch(
         jdbc_driver_class: config.db_type === "sundb" ? sundbJdbcDriverClass(config) : config.jdbc_driver_class,
         jdbc_driver_paths: config.jdbc_driver_paths || [],
         redis_connection_mode: config.redis_connection_mode || "standalone",
+        redis_auth_mode: config.redis_auth_mode,
+        redis_sentinel_auth_mode: config.redis_sentinel_auth_mode,
+        redis_password_provided: config.redis_password_provided,
+        redis_sentinel_password_provided: config.redis_sentinel_password_provided,
         redis_sentinel_master: config.redis_sentinel_master || "",
         redis_sentinel_nodes: config.redis_sentinel_nodes || "",
         redis_sentinel_username: config.redis_sentinel_username || "",
@@ -3625,6 +3650,26 @@ const databaseLabel = computed(() => {
   if (form.value.db_type === "oracle") return t("connection.serviceName");
   if (form.value.db_type === "influxdb" && influxDbVersion.value === "2") return "Bucket";
   return t("connection.database");
+});
+
+const oracleMode = computed(() => {
+  const mode = form.value.oracle_connection_type;
+  if (mode === "tns") return "tns";
+  if (mode === "sid" || mode === "descriptor_sid") return "sid";
+  return "service_name";
+});
+
+const oracleVariantDescription = computed(() => {
+  switch (form.value.oracle_connection_type) {
+    case "descriptor_service_name":
+      return "(DESCRIPTION=…(SERVICE_NAME=…))";
+    case "descriptor_sid":
+      return "(DESCRIPTION=…(SID=…))";
+    case "legacy_service_name":
+      return "@host:port/service";
+    default:
+      return "";
+  }
 });
 
 const databasePlaceholder = computed(() => {
@@ -4885,6 +4930,7 @@ async function testConnection() {
   const submittedSourceName = form.value.name;
   try {
     config = connectionConfigForSubmit(editingId.value || draftTestConnectionId.value);
+    const submittedFingerprint = connectionConfigFingerprint(config, submittedSourceName);
     await ensureRequiredAgentDriverInstalled(config);
     await ensureRequiredGaussdbMJdbcRuntime(config);
     await ensureRequiredJdbcxDriverInstalled(config);
@@ -4895,6 +4941,19 @@ async function testConnection() {
     if (config.db_type === "mongodb" && /legacy driver/i.test(result.message)) {
       mongoDriverMode.value = "legacy";
       successfulConfig = connectionConfigForSubmit(config.id, config.name);
+    }
+    const variant = result.oracleConnectVariant;
+    const activeDraftId = editingId.value || draftTestConnectionId.value;
+    if (variant && variant !== config.oracle_connection_type && usesStructuredOracleConnectVariant(config) && activeDraftId === config.id) {
+      try {
+        const current = connectionConfigForSubmit(activeDraftId, config.name);
+        if (connectionConfigFingerprint(current, form.value.name) === submittedFingerprint) {
+          form.value.oracle_connection_type = variant;
+          successfulConfig = { ...config, oracle_connection_type: variant };
+        }
+      } catch {
+        // The user can leave the draft temporarily invalid while a test is running.
+      }
     }
     applySuccessfulConnectionTest(result, successfulConfig, submittedSourceName);
     void persistSuccessfulConnectionTest(result, successfulConfig, submittedSourceName, runId);
@@ -5650,6 +5709,8 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
   }
   if (config.db_type !== "redis") {
     config.redis_connection_mode = undefined;
+    config.redis_auth_mode = undefined;
+    config.redis_password_provided = undefined;
     config.redis_sentinel_master = undefined;
     config.redis_sentinel_nodes = undefined;
     config.redis_sentinel_username = undefined;
@@ -5693,7 +5754,31 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     config.redis_sentinel_tls = undefined;
     config.redis_cluster_nodes = undefined;
   }
+  if (config.db_type !== "redis" || config.redis_connection_mode !== "sentinel") {
+    config.redis_sentinel_auth_mode = undefined;
+    config.redis_sentinel_password_provided = undefined;
+  }
   if (config.db_type === "redis") {
+    if (!editingId.value && !config.username && !config.password) config.redis_auth_mode ??= "none";
+    if (!editingId.value && config.redis_connection_mode === "sentinel" && !config.redis_sentinel_username && !config.redis_sentinel_password) {
+      config.redis_sentinel_auth_mode ??= "none";
+    }
+    if (config.redis_auth_mode === "none") {
+      config.username = "";
+      config.password = "";
+      config.redis_password_provided = undefined;
+    } else if (config.redis_auth_mode === "password") {
+      config.username = "";
+    }
+    if (config.redis_connection_mode === "sentinel") {
+      if (config.redis_sentinel_auth_mode === "none") {
+        config.redis_sentinel_username = "";
+        config.redis_sentinel_password = "";
+        config.redis_sentinel_password_provided = undefined;
+      } else if (config.redis_sentinel_auth_mode === "password") {
+        config.redis_sentinel_username = "";
+      }
+    }
     config.redis_key_separator = config.redis_key_separator?.trim() ?? ":";
     config.redis_key_filter = config.redis_key_filter?.trim() || undefined;
     const scanSize = Number(config.redis_scan_page_size);
@@ -7366,8 +7451,14 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       validateConnectionUpdateTarget();
       await persistGlobalTimeoutDrafts();
       await persistGlobalRedisValuePreviewLimit();
-      await store.updateConnection(updated);
-      savedConfig = updated;
+      if (updated.db_type === "oracle" && initialOracleConnectionType !== undefined) {
+        await store.updateConnection(updated, { oracleModeChanged: (updated.oracle_connection_type || "service_name") !== initialOracleConnectionType });
+      } else if (updated.db_type === "redis" && updated.save_password === true && initialRedisSavePassword === false) {
+        await store.updateConnection(updated, { rememberRedisSession: true });
+      } else {
+        await store.updateConnection(updated);
+      }
+      savedConfig = updated.db_type === "oracle" ? (store.getConfig(updated.id) ?? updated) : updated;
       connectionSaved = true;
       if (changedSqlSaveDirectory !== undefined) {
         saveSqlFileDefaultSaveDirectory(updated.id, changedSqlSaveDirectory);
@@ -8994,14 +9085,15 @@ function openExternalUrl(url: string) {
                         <Label :class="connectionLabelClass">{{ t("connection.redisSentinelMaster") }}</Label>
                         <Input v-model="form.redis_sentinel_master" class="col-span-3" placeholder="mymaster" />
                       </div>
-                      <div class="grid grid-cols-4 items-center gap-4">
-                        <Label :class="connectionLabelClass">{{ t("connection.redisSentinelUser") }}</Label>
-                        <Input v-model="form.redis_sentinel_username" class="col-span-3" />
-                      </div>
-                      <div class="grid grid-cols-4 items-center gap-4">
-                        <Label :class="connectionLabelClass">{{ t("connection.redisSentinelPassword") }}</Label>
-                        <PasswordInput v-model="form.redis_sentinel_password" class="col-span-3" />
-                      </div>
+                      <RedisAuthFields
+                        v-model:mode="form.redis_sentinel_auth_mode"
+                        v-model:username="form.redis_sentinel_username"
+                        v-model:password="form.redis_sentinel_password"
+                        v-model:password-provided="form.redis_sentinel_password_provided"
+                        :label="t('connection.redisSentinelAuth')"
+                        :assume-no-auth="!editingId || (form.save_password === true && passwordViewerEnabled)"
+                        :drafts="redisSentinelAuthDrafts"
+                      />
                       <div class="grid grid-cols-4 items-center gap-4">
                         <Label :class="connectionLabelSmallClass">{{ t("connection.redisSentinelTls") }}</Label>
                         <label class="col-span-3 inline-flex items-center gap-2">
@@ -9021,14 +9113,15 @@ function openExternalUrl(url: string) {
                         />
                       </div>
                     </template>
-                    <div class="grid grid-cols-4 items-center gap-4">
-                      <Label :class="connectionLabelClass">{{ t("connection.user") }}</Label>
-                      <Input v-model="form.username" class="col-span-3" placeholder="default" />
-                    </div>
-                    <div class="grid grid-cols-4 items-center gap-4">
-                      <Label :class="connectionLabelClass">{{ t("connection.password") }}</Label>
-                      <PasswordInput v-model="form.password" class="col-span-3" :placeholder="t('connection.databasePlaceholder')" />
-                    </div>
+                    <RedisAuthFields
+                      v-model:mode="form.redis_auth_mode"
+                      v-model:username="form.username"
+                      v-model:password="form.password"
+                      v-model:password-provided="form.redis_password_provided"
+                      :label="t('connection.redisDataAuth')"
+                      :assume-no-auth="!editingId || (form.save_password === true && passwordViewerEnabled)"
+                      :drafts="redisDataAuthDrafts"
+                    />
                     <SavePasswordCheckbox v-model="form.save_password" />
                     <div class="grid grid-cols-4 items-center gap-4">
                       <Label :class="connectionLabelSmallClass">{{ t("connection.redisKeySeparator") }}</Label>
@@ -10342,8 +10435,8 @@ function openExternalUrl(url: string) {
                         <button
                           type="button"
                           class="h-7 rounded-sm px-3 text-sm transition-colors"
-                          :class="form.oracle_connection_type === 'service_name' || !form.oracle_connection_type ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-                          :aria-pressed="form.oracle_connection_type === 'service_name' || !form.oracle_connection_type"
+                          :class="oracleMode === 'service_name' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                          :aria-pressed="oracleMode === 'service_name'"
                           @click="form.oracle_connection_type = 'service_name'"
                         >
                           {{ t("connection.serviceNameOnly") }}
@@ -10351,8 +10444,8 @@ function openExternalUrl(url: string) {
                         <button
                           type="button"
                           class="h-7 rounded-sm px-3 text-sm transition-colors"
-                          :class="form.oracle_connection_type === 'sid' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-                          :aria-pressed="form.oracle_connection_type === 'sid'"
+                          :class="oracleMode === 'sid' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                          :aria-pressed="oracleMode === 'sid'"
                           @click="form.oracle_connection_type = 'sid'"
                         >
                           SID
@@ -10360,13 +10453,14 @@ function openExternalUrl(url: string) {
                         <button
                           type="button"
                           class="h-7 rounded-sm px-3 text-sm transition-colors"
-                          :class="form.oracle_connection_type === 'tns' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
-                          :aria-pressed="form.oracle_connection_type === 'tns'"
+                          :class="oracleMode === 'tns' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
+                          :aria-pressed="oracleMode === 'tns'"
                           @click="form.oracle_connection_type = 'tns'"
                         >
                           TNS
                         </button>
                       </div>
+                      <p v-if="oracleVariantDescription" class="col-span-3 col-start-2 break-all font-mono text-xs text-muted-foreground">{{ oracleVariantDescription }}</p>
                     </div>
 
                     <div v-if="shouldShowAgentDriverInstallHint" class="grid grid-cols-4 items-center gap-4">

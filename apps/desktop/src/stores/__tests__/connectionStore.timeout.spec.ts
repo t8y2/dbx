@@ -324,13 +324,7 @@ describe("connectionStore timeout recovery", () => {
     expect(settingsStore.editorSettings.connectTimeoutInheritConnectionIds).toEqual(["default", "inherited"]);
     expect(settingsStore.editorSettings.queryTimeoutInheritConnectionIds).toEqual(["default", "inherited"]);
     expect(settingsStore.editorSettings.timeoutInheritanceMigrationVersion).toBe(2);
-    expect(saveConnections).toHaveBeenCalledWith(
-      expect.arrayContaining([
-        expect.objectContaining({ id: "default", connect_timeout_secs: 7, query_timeout_secs: 12 }),
-        expect.objectContaining({ id: "custom", connect_timeout_secs: 45, query_timeout_secs: 300 }),
-        expect.objectContaining({ id: "inherited", connect_timeout_secs: 7, query_timeout_secs: 12 }),
-      ]),
-    );
+    expect(saveConnections).toHaveBeenCalledWith([expect.objectContaining({ id: "default", connect_timeout_secs: 7, query_timeout_secs: 12 }), expect.objectContaining({ id: "inherited", connect_timeout_secs: 7, query_timeout_secs: 12 })]);
   });
 
   it("keeps a persisted global query timeout over a stale backup when upgrading", async () => {

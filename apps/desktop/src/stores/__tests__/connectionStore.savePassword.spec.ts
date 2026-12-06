@@ -78,6 +78,142 @@ describe("connectionStore save_password opt-out", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    vi.doUnmock("@tauri-apps/api/core");
+  });
+
+  it.each([false, true])("applies the one Redis save choice (%s) to both credential groups after success", async (remember) => {
+    const connectDb = vi.fn().mockRejectedValueOnce(new Error("Redis data node password is required")).mockRejectedValueOnce(new Error("Redis Sentinel password is required")).mockResolvedValue("redis");
+    const saveConnections = vi.fn().mockResolvedValue(undefined);
+    installApiMocks({ connectDb, saveConnections });
+    installPasswordPromptMock();
+    requestPassword.mockResolvedValueOnce({ password: "test-data-password", rememberPassword: remember }).mockResolvedValueOnce({ password: "", rememberPassword: !remember });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = postgresConnection({
+      id: "redis",
+      name: "Redis",
+      db_type: "redis",
+      redis_connection_mode: "sentinel",
+      redis_auth_mode: "password",
+      redis_sentinel_auth_mode: "password",
+      save_password: false,
+    });
+    store.connections = [config];
+    await store.connect(config);
+
+    expect(requestPassword).toHaveBeenCalledTimes(2);
+    expect(requestPassword).toHaveBeenNthCalledWith(1, expect.objectContaining({ remember: "redis-credentials" }));
+    expect(requestPassword).toHaveBeenNthCalledWith(2, expect.objectContaining({ remember: "hidden" }));
+    expect(connectDb.mock.calls.map(([request]) => [request.redis_password_provided, request.redis_sentinel_password_provided])).toEqual([
+      [undefined, undefined],
+      [true, undefined],
+      [true, true],
+    ]);
+    expect(connectDb.mock.lastCall?.[0]).toMatchObject({ password: "test-data-password", redis_sentinel_password: "", save_password: false });
+    if (remember) {
+      expect(saveConnections).toHaveBeenCalledExactlyOnceWith(
+        [
+          expect.objectContaining({
+            password: "test-data-password",
+            redis_sentinel_password: "",
+            redis_password_provided: true,
+            redis_sentinel_password_provided: true,
+            save_password: true,
+          }),
+        ],
+        [],
+        { redisSessionPasswordIds: ["redis"] },
+      );
+    } else {
+      expect(saveConnections).not.toHaveBeenCalled();
+      expect(store.getConfig(config.id)?.password).toBe("");
+      expect(store.getConfig(config.id)?.redis_sentinel_password_provided).toBeUndefined();
+    }
+  });
+
+  it.each([false, true])("only sends the saved Redis group when renaming after a session-only login (desktop=%s)", async (desktop) => {
+    const connectDb = vi.fn().mockRejectedValueOnce(new Error("Redis Sentinel password is required")).mockResolvedValue("redis");
+    const saveConnections = vi.fn().mockResolvedValue(undefined);
+    installApiMocks({ connectDb, saveConnections });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => desktop }));
+    if (desktop) vi.doMock("@tauri-apps/api/core", () => ({ invoke: vi.fn().mockResolvedValue(1) }));
+    installPasswordPromptMock();
+    requestPassword.mockResolvedValueOnce({ password: "sentinel-session-password", rememberPassword: false });
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const store = useConnectionStore();
+    const config = postgresConnection({
+      id: "redis",
+      name: "Redis",
+      db_type: "redis",
+      redis_connection_mode: "sentinel",
+      redis_auth_mode: "password",
+      redis_sentinel_auth_mode: "password",
+      save_password: true,
+      password: "saved-data",
+    });
+    store.connections = [config];
+    await store.connect(config);
+    expect(connectDb.mock.lastCall?.[0]).toMatchObject({
+      save_password: false,
+      password: "saved-data",
+      redis_sentinel_password: "sentinel-session-password",
+    });
+    expect(saveConnections).not.toHaveBeenCalled();
+    expect(store.getConfig(config.id)).toMatchObject({ save_password: true, password: "saved-data" });
+    expect(store.getConfig(config.id)?.redis_sentinel_password).toBeUndefined();
+    await store.renameConnection(config.id, "Renamed Redis");
+    expect(saveConnections).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ name: "Renamed Redis", save_password: true, password: "saved-data" })]);
+    expect(saveConnections.mock.lastCall?.[0][0].redis_sentinel_password).toBeUndefined();
+  });
+
+  it.each([false, true])("distinguishes stale Oracle metadata from an intentional routing edit (desktop=%s)", async (desktop) => {
+    const oracle = postgresConnection({ id: "oracle", db_type: "oracle", oracle_connection_type: "service_name" });
+    const other = postgresConnection({ id: "other" });
+    const saved = new Map([
+      ["oracle", { ...oracle }],
+      ["other", { ...other }],
+    ]);
+    const saveConnections = vi.fn(async (configs: ConnectionConfig[], _removedIds?: string[], options?: { oracleModeChangeIds?: string[] }) => {
+      const oracleModes: Record<string, ConnectionConfig["oracle_connection_type"] | null> = {};
+      for (const config of configs) {
+        const current = saved.get(config.id);
+        const mode = options?.oracleModeChangeIds && !options.oracleModeChangeIds.includes(config.id) ? current?.oracle_connection_type : config.oracle_connection_type;
+        saved.set(config.id, { ...config, oracle_connection_type: mode });
+        if (config.db_type === "oracle") oracleModes[config.id] = mode ?? null;
+      }
+      return options?.oracleModeChangeIds ? oracleModes : null;
+    });
+    installApiMocks({ saveConnections });
+    vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => desktop }));
+    const { useConnectionStore } = await import("@/stores/connectionStore");
+    const firstWindow = useConnectionStore(createPinia());
+    const staleWindow = useConnectionStore(createPinia());
+    firstWindow.connections = [{ ...oracle }, { ...other }];
+    staleWindow.connections = [{ ...oracle }, { ...other }];
+    // The first window's successful connection updates the persisted mode.
+    saved.set("oracle", { ...oracle, oracle_connection_type: "descriptor_sid" });
+    await staleWindow.updateConnection({ ...other, name: "Edited in the second window" });
+    expect(saveConnections).toHaveBeenNthCalledWith(1, [expect.objectContaining({ id: "other" })]);
+    expect(saved.get("oracle")?.oracle_connection_type).toBe("descriptor_sid");
+    await staleWindow.renameConnection("oracle", "Renamed in the second window");
+    expect(saveConnections).toHaveBeenNthCalledWith(2, [expect.objectContaining({ id: "oracle", oracle_connection_type: "service_name" })], [], { oracleModeChangeIds: [] });
+    expect(saved.get("oracle")).toMatchObject({ name: "Renamed in the second window", oracle_connection_type: "descriptor_sid" });
+    expect(staleWindow.getConfig("oracle")).toMatchObject({ name: "Renamed in the second window", oracle_connection_type: "descriptor_sid" });
+
+    // The first window has seen the new mode, but the open form still has its
+    // original values. The draft's intent takes precedence over that refresh.
+    firstWindow.connections = [{ ...saved.get("oracle")! }, { ...saved.get("other")! }];
+    await firstWindow.updateConnection({ ...oracle, name: "Renamed by the open form" }, { oracleModeChanged: false });
+    expect(saveConnections).toHaveBeenNthCalledWith(3, [expect.objectContaining({ id: "oracle", oracle_connection_type: "service_name" })], [], { oracleModeChangeIds: [] });
+    expect(saved.get("oracle")).toMatchObject({ name: "Renamed by the open form", oracle_connection_type: "descriptor_sid" });
+    expect(firstWindow.getConfig("oracle")).toMatchObject({ name: "Renamed by the open form", oracle_connection_type: "descriptor_sid" });
+
+    const reloaded = saved.get("oracle")!;
+    firstWindow.connections = [{ ...reloaded }, { ...saved.get("other")! }];
+    await firstWindow.updateConnection({ ...reloaded, oracle_connection_type: "sid" });
+    expect(saveConnections).toHaveBeenNthCalledWith(4, [expect.objectContaining({ id: "oracle", oracle_connection_type: "sid" })], [], { oracleModeChangeIds: ["oracle"] });
+    expect(saved.get("oracle")?.oracle_connection_type).toBe("sid");
+    expect(firstWindow.getConfig("oracle")?.oracle_connection_type).toBe("sid");
   });
 
   it.each(["connect", "ensureConnected"] as const)("installs late OceanBase mode after %s finishes without saving the prompted password", async (entry) => {

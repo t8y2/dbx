@@ -109,10 +109,18 @@ impl AgentRuntimeClient {
 }
 
 impl AgentDriverClient {
+    /// Check whether this agent can support ordinary routines on a workload session.
+    pub fn advertises_ordinary_routines(&self) -> bool {
+        self.handshake().is_some_and(|handshake| {
+            handshake.protocol_version >= 2
+                && handshake.supports(AgentCapability::MultiSession)
+                && handshake.supports(AgentCapability::PlRoutineInspectV1)
+                && handshake.supports(AgentCapability::PlRoutineExecuteV2)
+        })
+    }
+
     pub fn supports_ordinary_routines(&self) -> bool {
-        self.shared_runtime.is_some()
-            && self.supports_capability(AgentCapability::PlRoutineInspectV1)
-            && self.supports_capability(AgentCapability::PlRoutineExecuteV2)
+        self.shared_runtime.is_some() && self.advertises_ordinary_routines()
     }
 
     pub async fn execute_ordinary_routine(

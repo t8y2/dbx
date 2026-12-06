@@ -269,7 +269,7 @@ pub async fn supports(state: &AppState, connection_id: &str, database: &str) -> 
     let _activity = state.pool_activity_touch(&pool_key);
     let Some(PoolKind::Agent(client)) = state.pool_handle(&pool_key).await else { return Ok(false) };
     let client = client.lock().await;
-    Ok(client.supports_ordinary_routines())
+    Ok(client.advertises_ordinary_routines())
 }
 
 async fn inspect_on_client(client: Arc<PooledAgentClient>, target: Value) -> Result<Value, String> {

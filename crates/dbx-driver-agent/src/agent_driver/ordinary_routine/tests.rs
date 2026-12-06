@@ -7,6 +7,12 @@ struct Fixture {
 
 impl Fixture {
     async fn new(mode: &str) -> Self {
+        let (directory, launch) = Self::launch(mode);
+        let runtime = AgentRuntimeClient::spawn(launch, "test").await.unwrap();
+        Self { directory, runtime }
+    }
+
+    fn launch(mode: &str) -> (tempfile::TempDir, AgentLaunchSpec) {
         let directory = tempfile::tempdir().unwrap();
         let script = directory.path().join("ordinary.py");
         std::fs::write(&script,r#"import json,pathlib,sys,threading,time
@@ -19,10 +25,12 @@ def reply(req,result=None,error=None):
 def handle(req):
     method=req['method']
     if method=='handshake':
-        capabilities=['multi_session','pl_routine_inspect_v1']
+        capabilities=[]
+        if mode!='no_multi_session': capabilities.append('multi_session')
+        if mode!='execution_only': capabilities.append('pl_routine_inspect_v1')
         if mode=='legacy': capabilities.append('pl_routine_execute_v1')
         if mode not in ('inspection_only','legacy'): capabilities.append('pl_routine_execute_v2')
-        reply(req,{'protocolVersion':2,'agentProtocolVersion':2,'capabilities':capabilities}); return
+        reply(req,{'protocolVersion':1 if mode=='protocol_v1' else 2,'agentProtocolVersion':2,'capabilities':capabilities}); return
     if method=='pl_routine_cancel':
         if (root/'started').read_text() != req['params']['routineExecutionId']:
             reply(req,error='cancel was not addressed to the original execution'); return
@@ -59,17 +67,12 @@ for line in sys.stdin:
         if mode=='shared_blocked' and req['method']=='execute_query':
             while not (root/'read').exists(): time.sleep(.01)
 "#).unwrap();
-        let runtime = AgentRuntimeClient::spawn(
-            AgentLaunchSpec::new(if cfg!(windows) { "python" } else { "python3" }).with_args([
-                script.to_string_lossy().to_string(),
-                directory.path().to_string_lossy().to_string(),
-                mode.into(),
-            ]),
-            "test",
-        )
-        .await
-        .unwrap();
-        Self { directory, runtime }
+        let launch = AgentLaunchSpec::new(if cfg!(windows) { "python" } else { "python3" }).with_args([
+            script.to_string_lossy().to_string(),
+            directory.path().to_string_lossy().to_string(),
+            mode.into(),
+        ]);
+        (directory, launch)
     }
     fn client(&self) -> AgentDriverClient {
         AgentDriverClient::shared_session(self.runtime.clone(), "original-session".into())
@@ -95,6 +98,30 @@ async fn ordinary_call(
 ) -> Result<Value, AgentCallError> {
     let (dispatched, _receiver) = tokio::sync::oneshot::channel();
     client.execute_ordinary_routine(target, token, dispatched).await
+}
+
+#[tokio::test]
+async fn dedicated_agent_advertises_ordinary_routines_without_executing_them() {
+    for (mode, expected) in [
+        ("full", true),
+        ("protocol_v1", false),
+        ("no_multi_session", false),
+        ("inspection_only", false),
+        ("execution_only", false),
+    ] {
+        let (directory, launch) = Fixture::launch(mode);
+        let mut client = AgentDriverClient::spawn(launch).await.unwrap();
+        assert!(!client.advertises_ordinary_routines());
+        client.try_optional_handshake("test").await.unwrap();
+        assert_eq!(client.advertises_ordinary_routines(), expected, "{mode}");
+        if expected {
+            assert!(!client.supports_ordinary_routines());
+            let error = ordinary_call(&mut client, CancellationToken::new(), serde_json::json!({})).await.unwrap_err();
+            assert_eq!(error.operation_outcome(), AgentOperationOutcome::NotStarted);
+            assert!(!directory.path().join("started").exists());
+        }
+        client.kill();
+    }
 }
 
 #[tokio::test]

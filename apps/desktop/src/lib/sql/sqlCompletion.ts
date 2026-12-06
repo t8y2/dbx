@@ -3752,8 +3752,8 @@ function detectCompletionContextKind(options: {
 }
 
 function parseTrailingIdentifierContext(input: string, databaseType?: DatabaseType): { start: number; prefix: string; prefixQuoted?: boolean; qualifier?: string; qualifierParts?: string[]; qualifierQuoted?: boolean[] } | null {
-  if (databaseType === "oceanbase-oracle" && input.includes('"')) {
-    const tokens = tokenizeSqlSemantic(input, "oracle");
+  if ((databaseType === "oceanbase-oracle" || databaseType === "saphana") && input.includes('"')) {
+    const tokens = tokenizeSqlSemantic(input, databaseType === "saphana" ? "generic" : "oracle");
     const tail = tokens[tokens.length - 1];
     if (tail?.kind === "quoted_identifier" && tail.quote === '"' && tail.closed === false) {
       return parseTrailingIdentifierContext(`${input}"`, databaseType);

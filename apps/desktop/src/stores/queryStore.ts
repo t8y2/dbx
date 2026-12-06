@@ -8982,6 +8982,7 @@ export const useQueryStore = defineStore("query", () => {
       sourceOffset?: number;
       sourceTraceId?: string;
       skipEnsureConnected?: boolean;
+      tablePreviewMetadata?: Pick<NonNullable<QueryTab["tableMeta"]>, "columns" | "primaryKeys">;
       openInNewResultTab?: boolean;
       /**
        * Re-run the displayed result in place: refresh / auto-refresh / page /
@@ -10175,7 +10176,7 @@ export const useQueryStore = defineStore("query", () => {
         return false;
       }
 
-      const dataTabMeta = tab.mode === "data" ? tableMetaForDataTab(tab) : undefined;
+      const dataTabMeta = tab.mode === "data" ? (options?.tablePreviewMetadata ?? tableMetaForDataTab(tab)) : undefined;
       const useTableDataPreview = canUseTableDataLargeValuePreview(effectiveDbType, dataTabMeta?.columns ?? [], dataTabMeta?.primaryKeys ?? []);
       const executeWithoutManualTransaction = (): Promise<QueryResult[]> => {
         queryExecutionLog("info", "execute-multi:start", { traceId, elapsed: elapsed() });

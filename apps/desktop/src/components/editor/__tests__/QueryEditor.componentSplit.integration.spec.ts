@@ -739,7 +739,8 @@ describe("QueryEditor component split integration", () => {
     expect(originalList).toBeTruthy();
     const picked = currentCompletions(view.state).findIndex((option) => option.label === "monthly_sales");
     view.dispatch({ effects: setSelectedCompletion(picked) });
-    await vi.waitFor(() => expect(host.querySelector(".cm-completion-metadata-loading")).not.toBeNull());
+    await vi.waitFor(() => expect(originalList?.querySelector(":scope > .cm-completion-metadata-loading")).not.toBeNull());
+    expect(host.querySelector(".cm-completion-loading")).toBeNull();
 
     await finish();
 
@@ -748,6 +749,102 @@ describe("QueryEditor component split integration", () => {
     expect(selectedCompletion(view.state)?.label).toBe("monthly_sales");
     expect(connectionStore.refreshCompletionTables).toHaveBeenCalledTimes(1);
     expect(host.querySelector(".cm-completion-metadata-loading")).toBeNull();
+  });
+
+  async function mountColdTableCompletion(table: string, databaseType: "saphana" | "mysql" = "saphana") {
+    const sql = `SELECT * FROM ${table}`;
+    let finish!: (tables: SqlCompletionTable[]) => void;
+    const remoteTables = new Promise<SqlCompletionTable[]>((resolve) => {
+      finish = resolve;
+    });
+    const mounted = await mountEditor(
+      { modelValue: sql, initialSelection: { anchor: sql.length, head: sql.length }, databaseType, dialect: databaseType, database: "tenant", schema: "SelectedOwner", connectionId: databaseType === "saphana" ? "hana-test" : "mysql-test" },
+      false,
+      ({ connectionStore }) => {
+        vi.spyOn(connectionStore, "lookupLocalCompletionTables").mockReturnValue([]);
+        vi.spyOn(connectionStore, "lookupLocalCompletionSchemas").mockReturnValue([]);
+        vi.spyOn(connectionStore, "lookupLocalCompletionDatabases").mockReturnValue([]);
+        vi.spyOn(connectionStore, "listCompletionSchemas").mockResolvedValue([]);
+        vi.spyOn(connectionStore, "listCompletionDatabases").mockResolvedValue([]);
+        vi.spyOn(connectionStore, "listCompletionTables").mockImplementation((...args) => {
+          if (!args[2]) return Promise.resolve([]);
+          args[8]?.onRemote?.(remoteTables);
+          return remoteTables;
+        });
+      },
+    );
+    mounted.settingsStore.editorSettings.completionTriggerMode = "manual";
+    await nextTick();
+    mounted.view.focus();
+    return { ...mounted, finish };
+  }
+
+  it.each([
+    ["acdoc", "ACDOC", "SelectedOwner"],
+    ['"Act', "Act", "SelectedOwner"],
+    ['"Local""Owner"."Act""i', 'Act"i', 'Local"Owner'],
+    ["saphanadb.acdoc", "ACDOC", "SAPHANADB"],
+  ])("requests SAP HANA completion metadata for %s using the SQL identifier and selected schema", async (table, filter, schema) => {
+    const { view, connectionStore, finish } = await mountColdTableCompletion(table);
+    expect(startCompletion(view)).toBe(true);
+    await vi.waitFor(() => expect(connectionStore.listCompletionTables).toHaveBeenCalledWith("hana-test", "tenant", filter, expect.any(Number), schema, false, "SelectedOwner", undefined, expect.any(Object)));
+    expect(connectionStore.lookupLocalCompletionTables).toHaveBeenCalledWith("hana-test", "tenant", filter, expect.any(Number), schema, undefined);
+    finish([]);
+    await vi.waitFor(() => expect(completionStatus(view.state)).not.toBe("pending"));
+  });
+
+  it.each(["settled", "scope change"] as const)("shows one SAP HANA loading tooltip after 150 ms until %s", async (end) => {
+    const { view, host, props, connectionStore, finish } = await mountColdTableCompletion("acdoc");
+    const loading = () => host.querySelectorAll(".cm-completion-loading, .cm-completion-metadata-loading");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(startCompletion(view)).toBe(true);
+      await vi.advanceTimersByTimeAsync(149);
+      expect(completionStatus(view.state)).toBe("pending");
+      expect(currentCompletions(view.state)).toHaveLength(0);
+      expect(loading()).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(host.querySelector(".cm-completion-loading")).not.toBeNull();
+      expect(loading()).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(connectionStore.listCompletionTables).toHaveBeenCalled();
+      expect(loading()).toHaveLength(1);
+      if (end === "scope change") {
+        props.schema = "NewOwner";
+        await nextTick();
+        expect(loading()).toHaveLength(0);
+      }
+      finish([{ name: "ACDOCA", type: "table", schema: "SelectedOwner" }]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(loading()).toHaveLength(0);
+      if (end === "settled") expect(currentCompletions(view.state).map(({ label }) => label)).toContain("ACDOCA");
+      else expect(completionStatus(view.state)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("uses the scoped loading tooltip for an empty MySQL list", async () => {
+    const { view, host, finish } = await mountColdTableCompletion("monthly", "mysql");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      expect(startCompletion(view)).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
+      expect(completionStatus(view.state)).toBe("pending");
+      expect(host.querySelector(".cm-completion-loading")).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(250);
+      expect(host.querySelectorAll(".cm-completion-loading")).toHaveLength(1);
+      expect(host.querySelector(".cm-completion-metadata-loading")).toBeNull();
+
+      finish([{ name: "monthly_sales", type: "table" }]);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(host.querySelector(".cm-completion-loading")).toBeNull();
+      expect(currentCompletions(view.state).map(({ label }) => label)).toContain("monthly_sales");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each(["escape", "blur", "prefix", "scope"] as const)("ignores the previous table request after %s", async (change) => {

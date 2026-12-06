@@ -178,7 +178,7 @@ function damengNativeAlias(job: NativeJobSummary, jobEngine: NativeJobEngine) {
 }
 
 const selectedJob = computed(() => {
-  if (!selectedIdentity.value) return;
+  if (!selectedIdentity.value) return undefined;
   const key = nativeJobAdminSelectionKey(selectedIdentity.value);
   const listed = jobs.value.find((job) => {
     if (nativeJobAdminSelectionKey(job.ref) === key) return true;
@@ -187,6 +187,7 @@ const selectedJob = computed(() => {
   });
   if (listed) return listed;
   if (selectedExtra.value && nativeJobAdminSelectionKey(selectedExtra.value.ref) === key) return selectedExtra.value;
+  return undefined;
 });
 const selectedTarget = computed(() => selectedJob.value?.ref);
 const selectedTargetKey = computed(() => (selectedTarget.value ? nativeJobRefKey(selectedTarget.value) : ""));

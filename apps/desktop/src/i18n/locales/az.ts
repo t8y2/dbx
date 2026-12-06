@@ -668,6 +668,9 @@ export default withEnglishFallback({
   },
 
   connection: {
+    defaultSqlSaveDirectory: "SQL faylları üçün standart qovluq",
+    chooseSqlSaveDirectory: "SQL faylları üçün qovluq seçin",
+    clearSqlSaveDirectory: "SQL faylları üçün qovluğu təmizləyin",
     batchTestConnections: "Bağlantıları yoxla ({count})",
     batchTestTitle: "Bağlantıları yoxla",
     batchTestProgress: "{total} bağlantıdan {completed} yoxlanılıb",
@@ -5928,6 +5931,7 @@ export default withEnglishFallback({
     keys: "{count} açar",
     loadedKeys: "{loaded} / {total} açar yüklənib",
     loadingKeys: "Açarlar yüklənir...",
+    valueSearchProgress: "{checked} açar yoxlanıldı · {matched} uyğunluq",
     searchingValues: "Dəyərlər axtarılır...",
     searchingAll: "Açarlar və dəyərlər axtarılır...",
     fetchMoreKeys: "Daha çox açar götür",
@@ -8328,7 +8332,7 @@ export default withEnglishFallback({
     sidebarCopyTableNameIncludeSchema: "Kopyalanan cədvəl adlarına sxemi daxil et",
     sidebarCopyTableNameIncludeSchemaDescription: "Aktiv olduqda kopyalanan və ya sürüklənən cədvəl adları aktiv əlaqənin identifikator dırnaqlama qaydaları ilə sxem adı daxil edilmiş formada olur.",
     sidebarTablePageSize: "Yan panelin səhifə ölçüsü",
-    sidebarTablePageSizeDescription: "Yan panel ağacında hər səhifədə yüklənən maksimum cədvəl/obyekt sayı. Çox cədvəliniz varsa və daha az səhifə istəyirsinizsə, artırın.",
+    sidebarTablePageSizeDescription: "Yan panel ağacında hər səhifədə yüklənən maksimum verilənlər bazası/cədvəl/obyekt sayı. Çox cədvəliniz varsa və daha az səhifə istəyirsinizsə, artırın.",
     sidebarTableSearchEnabled: "Verilənlər bazalarında cədvəl axtarışını aktiv et",
     sidebarTableSearchEnabledDescription: "Hər əhatə dairəsində cədvəlləri müstəqil süzmək üçün genişləndirilmiş verilənlər bazaları, sxemlər və ya cədvəl qruplarının altında yerli cədvəl axtarışı sahəsi göstər.",
     sidebarObjectInfoMode: "Yan paneldə əlavə məlumat",

@@ -620,6 +620,7 @@ pub struct AppState {
     /// caller's own `COUNT` stores nothing. Dropped together with the
     /// connection's pools, so a reconnect re-discovers the server it reached.
     redis_scan_count_limits: Arc<RwLock<HashMap<String, usize>>>,
+    pub(crate) redis_value_scan_jobs: crate::query::redis_ops::RedisValueScanJobs,
     /// Backend-confirmed liveness losses plus resync requests (#4339). The keepalive task
     /// publishes here once a connection has no pools left; each shell relays it to its own
     /// frontend, so DBX core never needs a UI handle of its own.
@@ -2312,6 +2313,7 @@ impl AppState {
             native_jobs: crate::schema::native_jobs::NativeJobRegistry::default(),
             metadata_gates: Arc::new(Mutex::new(HashMap::new())),
             redis_scan_count_limits: Arc::new(RwLock::new(HashMap::new())),
+            redis_value_scan_jobs: Default::default(),
             // Bounded so a shell that stops draining cannot grow memory without bound. A
             // lagged receiver re-syncs from the read-only status check on its next use, so
             // dropping events here is safe.
@@ -4018,13 +4020,13 @@ impl AppState {
                         self.connect_redis_cluster(connection_id, &db_config).await?,
                     )
                 } else if db_config.uses_redis_sentinel() {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+                    db::redis_driver::RedisConnection::Direct(
                         self.connect_redis_sentinel(connection_id, &db_config).await?,
-                    ))
+                    )
                 } else {
-                    db::redis_driver::RedisConnection::Direct(tokio::sync::Mutex::new(
+                    db::redis_driver::RedisConnection::Direct(
                         db::redis_driver::connect_standalone(&db_config, &host, port, connect_timeout).await?,
-                    ))
+                    )
                 };
                 PoolKind::Redis(Arc::new(con))
             }
@@ -5450,7 +5452,7 @@ impl AppState {
         &self,
         connection_id: &str,
         config: &ConnectionConfig,
-    ) -> Result<redis::aio::MultiplexedConnection, String> {
+    ) -> Result<db::redis_driver::RedisDirectConnection, String> {
         let transport_layers = self.resolved_transport_layers(config).await?;
         if transport_layers.is_empty() {
             return db::redis_driver::connect_sentinel(config).await;

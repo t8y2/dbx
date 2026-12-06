@@ -36,7 +36,6 @@ pub fn router() -> Router<Arc<WebState>> {
         .route("/pl-debug/start", post(start))
         .route("/pl-debug/status", post(status))
         .route("/pl-debug/heartbeat", post(heartbeat))
-        .route("/pl-debug/discard-results", post(discard_results))
         .route("/pl-debug/operation", post(operation))
         .route("/pl-debug/operate", post(operate))
         .route("/pl-debug/read", post(read))

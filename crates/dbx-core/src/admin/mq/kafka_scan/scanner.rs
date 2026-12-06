@@ -416,7 +416,7 @@ async fn run_opened_scan(
                 break;
             }
             let remaining_ms = deadline.saturating_duration_since(now).as_millis() as u64;
-            let batch_wait_ms = remaining_ms.min(FETCH_BATCH_TIMEOUT_MS).max(100);
+            let batch_wait_ms = remaining_ms.clamp(100, FETCH_BATCH_TIMEOUT_MS);
 
             let mut req_ranges: Vec<FetchPartitionRange> = active_slice
                 .iter()
@@ -856,7 +856,7 @@ fn compute_fair_quotas(counts: &HashMap<i32, usize>, max_total: usize) -> HashMa
     for (idx, (p, count)) in sorted.into_iter().enumerate() {
         let remaining_parts = total_parts - idx;
         let fair = remaining_budget / remaining_parts;
-        let extra = usize::from(remaining_budget % remaining_parts > 0 && count > fair);
+        let extra = usize::from(!remaining_budget.is_multiple_of(remaining_parts) && count > fair);
         let alloc = count.min(fair + extra);
         quotas.insert(p, alloc);
         remaining_budget = remaining_budget.saturating_sub(alloc);

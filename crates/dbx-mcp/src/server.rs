@@ -12008,7 +12008,7 @@ mod tests {
             ))
             .await;
         assert_ne!(ok.is_error, Some(true), "{}", result_text(&ok));
-        let parsed: serde_json::Value = serde_json::from_str(&result_text(&ok)).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(result_text(&ok)).unwrap();
         assert_eq!(parsed["totalScanned"], 120);
         assert_eq!(parsed["matched"], 1);
         assert_eq!(parsed["servedFromCache"], true);

@@ -2314,6 +2314,7 @@ export const useQueryStore = defineStore("query", () => {
 
   function clearResultNavigationState(tab: QueryTab) {
     tab.resultSortedSql = undefined;
+    clearResultReplay(tab);
     tab.resultSortColumn = undefined;
     tab.resultSortColumnIndex = undefined;
     tab.resultSortDirection = undefined;
@@ -2335,6 +2336,16 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultTotalRowCountLoading = false;
     tab.resultSessionId = undefined;
     tab.resultClientSessionId = undefined;
+  }
+
+  function clearResultReplay(tab: QueryTab) {
+    tab.resultInputSql = undefined;
+    tab.resultExecutedSql = undefined;
+    tab.resultExecutionTarget = undefined;
+    tab.resultReplayPlan = undefined;
+    tab.resultReplayMetadataSql = undefined;
+    tab.resultSqlRecovery = undefined;
+    tab.resultSqlUnavailable = undefined;
   }
 
   function clearResultRunSnapshots(tab: QueryTab) {
@@ -2403,6 +2414,8 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultInputSql = run.resultInputSql;
     tab.resultExecutedSql = run.resultExecutedSql;
     tab.resultExecutionTarget = run.resultExecutionTarget;
+    tab.resultReplayPlan = run.resultReplayPlan;
+    tab.resultReplayMetadataSql = run.resultReplayMetadataSql;
     const { sql: runSqlRecovery, ...resultSqlRecovery } = run.resultSqlRecovery ?? {};
     if (!tab.resultBaseSql && resultSqlRecovery.resultBaseSql === undefined && runSqlRecovery !== undefined) resultSqlRecovery.resultBaseSql = runSqlRecovery;
     tab.resultSqlRecovery = Object.keys(resultSqlRecovery).length ? resultSqlRecovery : undefined;
@@ -2824,6 +2837,8 @@ export const useQueryStore = defineStore("query", () => {
       resultInputSql: tab.resultInputSql,
       resultExecutedSql: tab.resultExecutedSql,
       resultExecutionTarget: tab.resultExecutionTarget,
+      resultReplayPlan: tab.resultReplayPlan,
+      resultReplayMetadataSql: tab.resultReplayMetadataSql,
       resultSqlRecovery: tab.resultSqlRecovery,
       resultEditorFingerprint: tab.resultEditorFingerprint,
       resultSortedSql: tab.resultSortedSql,
@@ -2957,6 +2972,8 @@ export const useQueryStore = defineStore("query", () => {
       resultInputSql: tab.resultInputSql,
       resultExecutedSql: tab.resultExecutedSql,
       resultExecutionTarget: tab.resultExecutionTarget,
+      resultReplayPlan: tab.resultReplayPlan,
+      resultReplayMetadataSql: tab.resultReplayMetadataSql,
       resultSqlRecovery: Object.keys(recovery).length ? recovery : undefined,
       resultEditorFingerprint: tab.resultEditorFingerprint,
       resultSortedSql: tab.resultSortedSql,
@@ -3582,9 +3599,13 @@ export const useQueryStore = defineStore("query", () => {
       resultInputSql: t.resultInputSql,
       resultExecutedSql: t.resultExecutedSql,
       resultExecutionTarget: t.resultExecutionTarget,
+      resultReplayPlan: t.resultReplayPlan,
+      resultReplayMetadataSql: t.resultReplayMetadataSql,
       resultSqlRecovery: t.resultSqlRecovery,
       resultBaseSql: t.resultBaseSql,
       resultSortedSql: t.resultSortedSql,
+      resultPageSql: t.resultPageSql,
+      resultCountSql: t.resultCountSql,
       resultSortColumn: t.resultSortColumn,
       resultSortColumnIndex: t.resultSortColumnIndex,
       resultSortDirection: t.resultSortDirection,
@@ -3622,9 +3643,13 @@ export const useQueryStore = defineStore("query", () => {
         resultInputSql: run.resultInputSql,
         resultExecutedSql: run.resultExecutedSql,
         resultExecutionTarget: run.resultExecutionTarget,
+        resultReplayPlan: run.resultReplayPlan,
+        resultReplayMetadataSql: run.resultReplayMetadataSql,
         resultSqlRecovery: run.resultSqlRecovery,
         resultBaseSql: run.resultBaseSql,
         resultSortedSql: run.resultSortedSql,
+        resultPageSql: run.resultPageSql,
+        resultCountSql: run.resultCountSql,
         createdAt: run.createdAt,
         pinned: run.pinned,
         customTitle: run.customTitle,
@@ -4775,6 +4800,7 @@ export const useQueryStore = defineStore("query", () => {
     const results = markQueryResultsRowsRaw(queryResults);
     const firstDataResult = results.findIndex((result) => result.columns.length > 0);
     const activeIndex = firstDataResult >= 0 ? firstDataResult : 0;
+    clearResultReplay(tab);
     tab.lastExecutedSql = sql;
     tab.resultBaseSql = sql;
     tab.results = results.length > 1 ? results : undefined;
@@ -8565,11 +8591,7 @@ export const useQueryStore = defineStore("query", () => {
       tab.lastExecutedSql = undefined;
       tab.resultBaseSql = undefined;
       tab.resultSortedSql = undefined;
-      tab.resultInputSql = undefined;
-      tab.resultExecutedSql = undefined;
-      tab.resultExecutionTarget = undefined;
-      tab.resultSqlRecovery = undefined;
-      tab.resultSqlUnavailable = undefined;
+      clearResultReplay(tab);
     }
     if (namespaceChanged || clearsQuerySchema || wasExplaining) clearExplain(tab);
     persistSavedSqlExecutionTarget(tab, options);
@@ -8738,6 +8760,8 @@ export const useQueryStore = defineStore("query", () => {
   function setErrorResult(id: string, e: any) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab) return;
+    clearResultReplay(tab);
+    tab.resultSqlRecovery = { resultInputSql: null };
     const previousDisplayedResults = [tab.result, ...(tab.results ?? [])];
     tab.result = toErrorResult(e);
     tab.results = undefined;
@@ -10110,7 +10134,7 @@ export const useQueryStore = defineStore("query", () => {
        * Explicit executions keep capturing runs.
        */
       refreshActiveResultRun?: boolean;
-      expectedResultExecution?: { sql: string; target: MultiDbExecutionTarget; runId?: string };
+      expectedResultExecution?: { sql: string; target: MultiDbExecutionTarget; plan: NonNullable<QueryTab["resultReplayPlan"]>; metadataSql?: string; pageSql?: string; countSql?: string; runId?: string; fingerprint?: string };
       targetContext?: SqlExecutionTargetContext;
       executionTarget?: MultiDbExecutionTarget;
       onExecutionStarted?: () => void;
@@ -10154,6 +10178,21 @@ export const useQueryStore = defineStore("query", () => {
     const schemaFromExplicitTarget = (usesExternalExecutionTarget || databaseTargetContext !== undefined) && targetSchema !== undefined;
     const schemaQualifiesSql = schemaFromExplicitTarget || tab.schemaQualifiesSql === true;
     const resolveExecutionSchema = (connection: ConnectionConfig | undefined) => connectionQueryExecutionSchema(connection, executionDatabase, sqlServerQualifiesSqlWithTabSchema(connection) && !schemaQualifiesSql ? undefined : targetSchema, tab.mode === "data");
+    const expectedResultExecution = options?.expectedResultExecution;
+    if (expectedResultExecution) {
+      const connection = useConnectionStore().getConfig(executionConnectionId);
+      const target = { connectionId: executionConnectionId, database: executionDatabase, schema: resolveExecutionSchema(connection), catalog: executionCatalog };
+      if (
+        tab.activeResultRunId !== expectedResultExecution.runId ||
+        !connection ||
+        connectionConfigFingerprint(connection) !== expectedResultExecution.fingerprint ||
+        effectiveDatabaseTypeForConnection(connection) !== expectedResultExecution.plan.databaseType ||
+        multiDbExecutionTargetKey(target) !== multiDbExecutionTargetKey(expectedResultExecution.target)
+      ) {
+        markResultSqlUnavailable(tab);
+        return false;
+      }
+    }
     if (tab.autoCommit === false && (usesExternalExecutionTarget || targetContext)) {
       const connection = useConnectionStore().getConfig(tab.connectionId);
       // A frozen result can point elsewhere. The tab's manual session must keep its original target.
@@ -10175,7 +10214,7 @@ export const useQueryStore = defineStore("query", () => {
     let captureResultRun = openInNewResultTab || captureAutoSavedResultRun;
     let resultRunToRestore: string | undefined;
     let reuseResultRun = false;
-    if (!captureResultRun && tab.mode === "query" && !tab.resultAutoSave && tab.activeResultRunId) {
+    if (!refreshActiveResultRun && !captureResultRun && tab.mode === "query" && !tab.resultAutoSave && tab.activeResultRunId) {
       const activeRun = tab.resultRuns?.find((run) => run.id === tab.activeResultRunId);
       if (activeRun?.pinned) {
         const reusableRun = tab.resultRuns?.find((run) => !run.pinned);
@@ -10387,8 +10426,7 @@ export const useQueryStore = defineStore("query", () => {
       }
       const executionSchema = resolveExecutionSchema(conn);
       const indexRefreshScope = { connectionId: executionConnectionId, database: executionDatabase, schema: executionSchema, catalog: executionCatalog };
-      const expectedResultExecution = options?.expectedResultExecution;
-      if (expectedResultExecution && multiDbExecutionTargetKey(indexRefreshScope) !== multiDbExecutionTargetKey(expectedResultExecution.target)) {
+      if (expectedResultExecution && (!conn || connectionConfigFingerprint(conn) !== expectedResultExecution.fingerprint || multiDbExecutionTargetKey(indexRefreshScope) !== multiDbExecutionTargetKey(expectedResultExecution.target))) {
         markResultSqlUnavailable(tab);
         return false;
       }
@@ -10459,6 +10497,7 @@ export const useQueryStore = defineStore("query", () => {
               current.queryEditabilityReason = undefined;
               current.queryWriteTargets = undefined;
               current.tableMeta = undefined;
+              clearResultReplay(current);
               current.resultBaseSql = "MONITOR";
               current.redisMonitorActive = true;
               current.queryAnalysis = undefined;
@@ -10538,6 +10577,7 @@ export const useQueryStore = defineStore("query", () => {
           current.queryEditabilityReason = undefined;
           current.mongoEditTarget = undefined;
           current.tableMeta = undefined;
+          clearResultReplay(current);
           current.resultBaseSql = options?.resultBaseSql ?? sql;
           current.resultSortedSql = options?.resultSortedSql;
           syncDisplayedResultRun(current, options?.resultBaseSql ?? sql, captureResultRun);
@@ -11013,6 +11053,7 @@ export const useQueryStore = defineStore("query", () => {
           current.queryEditabilityReason = undefined;
           current.mongoEditTarget = mongoCommands.length === 1 ? mongoEditTarget : undefined;
           current.tableMeta = undefined;
+          if (!shouldReplaceActiveResultInGroup) clearResultReplay(current);
           current.resultBaseSql = shouldReplaceActiveResultInGroup ? (current.resultBaseSql ?? options?.resultBaseSql ?? sql) : (options?.resultBaseSql ?? sql);
           current.resultSortedSql = options?.resultSortedSql;
           current.resultPageSql = undefined;
@@ -11091,6 +11132,7 @@ export const useQueryStore = defineStore("query", () => {
           current.queryEditabilityReason = undefined;
           current.mongoEditTarget = undefined;
           current.tableMeta = undefined;
+          clearResultReplay(current);
           current.resultBaseSql = options?.resultBaseSql ?? sql;
           current.resultSortedSql = undefined;
           syncDisplayedResultRun(current, current.resultBaseSql, captureResultRun);
@@ -11100,7 +11142,22 @@ export const useQueryStore = defineStore("query", () => {
 
       const queryResultMaxRows = tab.mode === "query" ? (options?.appendResult ? options.appendResult.maxRows : effectiveQueryResultMaxRows(settingsStore.editorSettings.queryResultMaxRowsEnabled, settingsStore.editorSettings.queryResultMaxRows)) : undefined;
 
-      if (tab.mode === "query") {
+      if (expectedResultExecution) {
+        const plan = expectedResultExecution.plan;
+        sqlToExecute = expectedResultExecution.sql;
+        queryMetadataSql = expectedResultExecution.metadataSql ?? queryBaseSql;
+        hiddenPrimaryKeys = plan.hiddenPrimaryKeys;
+        useLargeValuePreview = plan.useLargeValuePreview;
+        useAgentResultSession = plan.useAgentResultSession;
+        requestedPageLimit = plan.requestedPageLimit;
+        pageLimit = plan.pageLimit;
+        pageOffset = plan.pageOffset;
+        pageProbeLimit = plan.pageProbeLimit;
+        exactQueryRowBound = plan.exactQueryRowBound;
+        paginationRowNumberColumn = plan.paginationRowNumberColumn;
+        pageSql = expectedResultExecution.pageSql;
+        countSql = expectedResultExecution.countSql;
+      } else if (tab.mode === "query") {
         const prepared = await prepareEditableQueryExecution(tab, sqlToExecute, conn, effectiveDbType, executionDatabase, traceId, elapsed);
         sqlToExecute = prepared.sql;
         // Database sorting executes a generated wrapper around the user's query.
@@ -11895,6 +11952,9 @@ export const useQueryStore = defineStore("query", () => {
           current.resultInputSql = sql;
           current.resultExecutedSql = executionDispatched ? sqlToExecute : undefined;
           current.resultExecutionTarget = executionDispatched ? indexRefreshScope : undefined;
+          current.resultReplayPlan =
+            executionDispatched && effectiveDbType && !batchPagination ? { databaseType: effectiveDbType, hiddenPrimaryKeys, useLargeValuePreview, useAgentResultSession, requestedPageLimit, pageLimit, pageOffset, pageProbeLimit, exactQueryRowBound, paginationRowNumberColumn } : undefined;
+          current.resultReplayMetadataSql = queryMetadataSql === queryBaseSql ? undefined : queryMetadataSql;
           current.resultSqlRecovery = undefined;
         }
         current.resultEditorFingerprint = batchResume ? batchResume.batch.editorFingerprint : shouldReplaceActiveResultInGroup ? (current.resultEditorFingerprint ?? executionEditorFingerprint) : executionEditorFingerprint;
@@ -12156,6 +12216,10 @@ export const useQueryStore = defineStore("query", () => {
         current.mongoEditTarget = undefined;
         if (current.mode !== "data") current.tableMeta = undefined;
         current.resultBaseSql = shouldReplaceActiveResultInGroup ? (current.resultBaseSql ?? queryBaseSql) : queryBaseSql;
+        if (!shouldReplaceActiveResultInGroup) {
+          clearResultReplay(current);
+          current.resultSqlRecovery = { resultInputSql: null };
+        }
         current.resultSortedSql = resultSortedSql;
         current.resultPageSql = pageSql;
         current.resultPageLimit = typeof pageLimit === "number" ? (requestedPageLimit ?? pageLimit) : undefined;
@@ -13175,6 +13239,13 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultSqlUnavailable = true;
   }
 
+  function hasCompleteReplayPlan(plan: QueryTab["resultReplayPlan"]): plan is NonNullable<QueryTab["resultReplayPlan"]> {
+    if (!plan || typeof plan.useLargeValuePreview !== "boolean" || typeof plan.useAgentResultSession !== "boolean") return false;
+    if (!Array.isArray(plan.hiddenPrimaryKeys) || !plan.hiddenPrimaryKeys.every((key) => typeof key?.alias === "string" && typeof key.sourceName === "string")) return false;
+    if (plan.useAgentResultSession && (plan.pageOffset ?? 0) > 0) return false;
+    return [plan.requestedPageLimit, plan.pageLimit, plan.pageOffset, plan.pageProbeLimit, plan.exactQueryRowBound].every((bound) => bound === undefined || (Number.isSafeInteger(bound) && bound >= 0));
+  }
+
   async function recoverResultSql<T extends { resultSqlRecovery?: QueryTab["resultSqlRecovery"] }>(source: T): Promise<T | undefined> {
     if (!source.resultSqlRecovery) return source;
     const restored = { ...source };
@@ -13208,6 +13279,9 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultExecutedSql = recovered.resultExecutedSql;
     tab.resultBaseSql = recovered.resultBaseSql;
     tab.resultSortedSql = recovered.resultSortedSql;
+    tab.resultReplayMetadataSql = recovered.resultReplayMetadataSql;
+    tab.resultPageSql = recovered.resultPageSql;
+    tab.resultCountSql = recovered.resultCountSql;
     tab.resultSqlRecovery = undefined;
     return true;
   }
@@ -13260,7 +13334,8 @@ export const useQueryStore = defineStore("query", () => {
     const sql = source?.resultInputSql ?? (run ? source?.sql : (lastExecutedSql ?? source?.resultBaseSql ?? (tab.mode === "data" ? tab.sql : undefined)));
     const executionTarget = source?.resultExecutionTarget;
     const effectiveSql = source?.resultExecutedSql;
-    if (!source || !sql?.trim() || (run && !executionTarget) || (sql.length >= MAX_PERSISTED_TAB_SQL_CHARS - 1 && !effectiveSql) || !!effectiveSql !== !!executionTarget) {
+    const plan = source?.resultReplayPlan;
+    if (!source || !sql?.trim() || (run && !executionTarget) || (sql.length >= MAX_PERSISTED_TAB_SQL_CHARS - 1 && !effectiveSql) || !!effectiveSql !== !!executionTarget || (effectiveSql && !hasCompleteReplayPlan(plan))) {
       markResultSqlUnavailable(tab);
       return;
     }
@@ -13268,7 +13343,7 @@ export const useQueryStore = defineStore("query", () => {
       resultBaseSql: source.resultBaseSql ?? sql,
       resultSortedSql: source.resultSortedSql,
       refreshActiveResultRun: !!run,
-      ...(effectiveSql && executionTarget ? { executionTarget, expectedResultExecution: { sql: effectiveSql, target: executionTarget, runId: run?.id } } : {}),
+      ...(effectiveSql && executionTarget && plan ? { executionTarget, expectedResultExecution: { sql: effectiveSql, target: executionTarget, plan, metadataSql: source.resultReplayMetadataSql, pageSql: source.resultPageSql, countSql: source.resultCountSql, runId: run?.id, fingerprint } } : {}),
       pagination:
         tab.mode === "data"
           ? {

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   saveOpenTabsState: vi.fn(),
   clearDataGridPendingSnapshot: vi.fn(),
   clearDataGridPendingSnapshotsForTab: vi.fn(),
+  readTabResultSnapshot: vi.fn(),
   tabResultSnapshots: new Map<string, unknown>(),
 }));
 
@@ -58,7 +59,7 @@ vi.mock("@/lib/tabs/tabResultCache", async (importOriginal) => {
       mocks.tabResultSnapshots.set(key, actual.decodeTabResultSnapshot(actual.encodeTabResultSnapshot(snapshot as Parameters<typeof actual.encodeTabResultSnapshot>[0])));
       return true;
     }),
-    readTabResultSnapshot: vi.fn(async (key: string) => mocks.tabResultSnapshots.get(key)),
+    readTabResultSnapshot: (key: string) => mocks.readTabResultSnapshot(key),
     deleteTabResultSnapshot: vi.fn(async (key: string) => {
       mocks.tabResultSnapshots.delete(key);
     }),
@@ -99,6 +100,7 @@ describe("queryStore reloads evicted results after restart", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.tabResultSnapshots.clear();
+    mocks.readTabResultSnapshot.mockImplementation(async (key: string) => mocks.tabResultSnapshots.get(key));
     installLocalStorage();
     setActivePinia(createPinia());
     mocks.getConnectionConfig.mockReturnValue({ id: "mysql-1", name: "MySQL", db_type: "mysql", database: "app", query_timeout_secs: 30 });
@@ -156,6 +158,7 @@ describe("queryStore refreshActiveResultRun", () => {
     vi.clearAllMocks();
     vi.unstubAllGlobals();
     mocks.tabResultSnapshots.clear();
+    mocks.readTabResultSnapshot.mockImplementation(async (key: string) => mocks.tabResultSnapshots.get(key));
     installLocalStorage();
     setActivePinia(createPinia());
     mocks.cancelQuery.mockResolvedValue(true);
@@ -238,7 +241,10 @@ describe("queryStore refreshActiveResultRun", () => {
     expect(firstRunId).toBeTruthy();
     expect(mocks.executeMulti.mock.calls.at(-1)?.[2] === dispatched).toBe(true);
     await store.executeTabSql(tabId, "SELECT 7");
+    const secondRunId = store.tabs[0]?.activeResultRunId;
     expect(await store.setActiveResultRun(tabId, firstRunId!)).toBe(true);
+    expect(store.toggleResultRunPinned(tabId, firstRunId!)).toBe(true);
+    expect(store.toggleResultAutoSave(tabId)).toBe(false);
 
     const live = store.tabs[0]!;
     live.sql = `${original} + 9001`;
@@ -247,6 +253,7 @@ describe("queryStore refreshActiveResultRun", () => {
     store.tabs.splice(0, 1, restart.tabs[0]!);
     mocks.executeMulti.mockClear();
     mocks.prepareQueryPaginationExecutionPlan.mockClear();
+    mocks.prepareQueryPaginationExecutionPlan.mockResolvedValueOnce({ sqlToExecute: "SELECT 404", useAgentResultSession: false });
     mocks.tabResultSnapshots.clear();
 
     await store.reloadEvictedTab(tabId);
@@ -255,21 +262,35 @@ describe("queryStore refreshActiveResultRun", () => {
 
     expect(mocks.executeMulti).toHaveBeenCalledTimes(1);
     expect(mocks.executeMulti.mock.calls[0]?.[2] === dispatched).toBe(true);
-    expect(mocks.prepareQueryPaginationExecutionPlan.mock.calls.at(-1)?.[0].sql === original).toBe(true);
+    expect(mocks.prepareQueryPaginationExecutionPlan).not.toHaveBeenCalled();
     expect(store.tabs[0]?.activeResultRunId).toBe(firstRunId);
+    expect(store.tabs[0]?.resultRuns?.find((run) => run.id === secondRunId)?.sql).toBe("SELECT 7");
     expect(store.tabs[0]?.sql.endsWith("+ 9001")).toBe(true);
 
     const changedPlan = restoreOpenTabsPayload({ tabs: serializeOpenTabs(store.tabs), activeTabId: tabId });
     store.tabs.splice(0, 1, changedPlan.tabs[0]!);
+    const changedTab = store.tabs[0]!;
+    changedTab.resultRuns!.find((run) => run.id === firstRunId)!.resultReplayPlan = undefined;
+    changedTab.resultSessionId = "untouched-result-session";
+    const previousCacheKey = changedTab.resultCacheKey;
+    const previousAutoCommit = changedTab.autoCommit;
     mocks.tabResultSnapshots.clear();
     mocks.executeMulti.mockClear();
-    mocks.prepareQueryPaginationExecutionPlan.mockResolvedValueOnce({ sqlToExecute: "SELECT 404", useAgentResultSession: false });
+    mocks.ensureConnected.mockClear();
+    mocks.closeQuerySession.mockClear();
 
     await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
 
     expect(mocks.executeMulti).not.toHaveBeenCalled();
+    expect(mocks.ensureConnected).not.toHaveBeenCalled();
+    expect(mocks.closeQuerySession).not.toHaveBeenCalled();
+    expect(changedTab.resultSessionId).toBe("untouched-result-session");
+    expect(changedTab.resultCacheKey).toBe(previousCacheKey);
+    expect(changedTab.autoCommit).toBe(previousAutoCommit);
+    expect(changedTab.activeResultRunId).toBe(firstRunId);
     expect(store.tabs[0]?.resultSqlUnavailable).toBe(true);
     expect(store.tabs[0]?.resultCacheState).toBe("missing");
+    mocks.prepareQueryPaginationExecutionPlan.mockReset();
   });
 
   it("reruns a trustworthy legacy short statement without dispatching editor edits", async () => {
@@ -286,6 +307,72 @@ describe("queryStore refreshActiveResultRun", () => {
     expect(mocks.executeMulti).toHaveBeenCalledTimes(1);
     expect(mocks.executeMulti.mock.calls[0]?.[2]).toBe("SELECT 1");
     expect(store.tabs[0]?.sql).toBe("SELECT 99");
+  });
+
+  it("never reruns an earlier success when the selected result came from a failed statement", async () => {
+    mocks.executeMulti.mockResolvedValueOnce([resultOf([[1]])]).mockRejectedValueOnce(new Error("B failed"));
+    const { store, tabId } = await createStore();
+    expect(store.toggleResultAutoSave(tabId)).toBe(true);
+    await store.executeTabSql(tabId, "SELECT 11");
+    const firstRunId = store.tabs[0]?.activeResultRunId;
+    await store.executeTabSql(tabId, "SELECT 22");
+    const failedRunId = store.tabs[0]?.activeResultRunId;
+    expect(firstRunId).toBeTruthy();
+    expect(failedRunId).toBeTruthy();
+    expect(failedRunId).not.toBe(firstRunId);
+    expect(store.tabs[0]?.resultRuns).toHaveLength(2);
+    const saved = restoreOpenTabsPayload({ tabs: serializeOpenTabs(store.tabs), activeTabId: tabId });
+    store.tabs.splice(0, 1, saved.tabs[0]!);
+    mocks.tabResultSnapshots.clear();
+    mocks.executeMulti.mockClear();
+    mocks.ensureConnected.mockClear();
+
+    await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+
+    expect(mocks.ensureConnected).not.toHaveBeenCalled();
+    expect(mocks.executeMulti).not.toHaveBeenCalled();
+    expect(store.tabs[0]?.activeResultRunId).toBe(failedRunId);
+    expect(store.tabs[0]?.resultSqlUnavailable).toBe(true);
+
+    expect(await store.setActiveResultRun(tabId, firstRunId!, { allowMissing: true })).toBe(true);
+    mocks.executeMulti.mockResolvedValueOnce([resultOf([[11]])]);
+    await store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+
+    expect(mocks.executeMulti).toHaveBeenCalledTimes(1);
+    expect(mocks.executeMulti.mock.calls[0]?.[2]).toBe("SELECT 11");
+    expect(store.tabs[0]?.activeResultRunId).toBe(firstRunId);
+  });
+
+  it("does not touch the result or connection if the selected run changes during cache lookup", async () => {
+    mocks.executeMulti.mockResolvedValue([resultOf([[1]])]);
+    const { store, tabId } = await createStore();
+    expect(store.toggleResultAutoSave(tabId)).toBe(true);
+    await store.executeTabSql(tabId, "SELECT 11");
+    const firstRunId = store.tabs[0]?.activeResultRunId;
+    await store.executeTabSql(tabId, "SELECT 22");
+    const secondRunId = store.tabs[0]?.activeResultRunId;
+    const [saved] = serializeOpenTabs(store.tabs);
+    saved.activeResultRunId = firstRunId;
+    store.tabs.splice(0, 1, restoreOpenTabsPayload({ tabs: [saved], activeTabId: tabId }).tabs[0]!);
+    mocks.tabResultSnapshots.clear();
+    mocks.readTabResultSnapshot.mockClear();
+    mocks.executeMulti.mockClear();
+    mocks.ensureConnected.mockClear();
+    mocks.closeQuerySession.mockClear();
+    const pendingRead = deferred<undefined>();
+    mocks.readTabResultSnapshot.mockImplementationOnce(() => pendingRead.promise);
+
+    const replay = store.reloadEvictedTab(tabId, { reexecuteOnMissing: true });
+    expect(mocks.readTabResultSnapshot).toHaveBeenCalledOnce();
+    expect(await store.setActiveResultRun(tabId, secondRunId!, { allowMissing: true })).toBe(true);
+    pendingRead.resolve(undefined);
+    await replay;
+
+    expect(mocks.ensureConnected).not.toHaveBeenCalled();
+    expect(mocks.closeQuerySession).not.toHaveBeenCalled();
+    expect(mocks.executeMulti).not.toHaveBeenCalled();
+    expect(store.tabs[0]?.activeResultRunId).toBe(secondRunId);
+    expect(store.tabs[0]?.resultSqlUnavailable).toBeUndefined();
   });
 
   it("still captures a new run for explicit executions without the refresh flag", async () => {

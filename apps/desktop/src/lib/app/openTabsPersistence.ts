@@ -19,8 +19,9 @@ export const ACTIVE_TAB_STORAGE_KEY = "dbx-active-tab";
 export const MAX_PERSISTED_TAB_SQL_CHARS = 2 * 1024 * 1024;
 
 const LEGACY_RESULT_SQL_PREVIEW_MIN_CHARS = MAX_PERSISTED_TAB_SQL_CHARS - 1;
-const TAB_RESULT_SQL_FIELDS = ["lastExecutedSql", "resultInputSql", "resultExecutedSql", "resultBaseSql", "resultSortedSql"] as const;
-const RUN_RESULT_SQL_FIELDS = ["sql", "resultInputSql", "resultExecutedSql", "resultBaseSql", "resultSortedSql"] as const;
+const REPLAY_SQL_FIELDS = ["resultReplayMetadataSql", "resultPageSql", "resultCountSql"] as const;
+const TAB_RESULT_SQL_FIELDS = ["lastExecutedSql", "resultInputSql", "resultExecutedSql", "resultBaseSql", "resultSortedSql", ...REPLAY_SQL_FIELDS] as const;
+const RUN_RESULT_SQL_FIELDS = ["sql", "resultInputSql", "resultExecutedSql", "resultBaseSql", "resultSortedSql", ...REPLAY_SQL_FIELDS] as const;
 type SavedResultSqlBindings = Partial<Record<ResultSqlField, number | null>>;
 type ResultSqlContent = string | ResultSqlRecoveryFile;
 type ResultSqlFields = Partial<Record<ResultSqlField, string>>;
@@ -34,6 +35,10 @@ export interface SavedQueryResultRun {
   resultInputSql?: string;
   resultExecutedSql?: string;
   resultExecutionTarget?: QueryTab["resultExecutionTarget"];
+  resultReplayPlan?: QueryTab["resultReplayPlan"];
+  resultReplayMetadataSql?: string;
+  resultPageSql?: string;
+  resultCountSql?: string;
   resultBaseSql?: string;
   resultSortedSql?: string;
   resultSqlBindings?: SavedResultSqlBindings;
@@ -91,6 +96,10 @@ export interface SavedOpenTab {
   resultInputSql?: string;
   resultExecutedSql?: string;
   resultExecutionTarget?: QueryTab["resultExecutionTarget"];
+  resultReplayPlan?: QueryTab["resultReplayPlan"];
+  resultReplayMetadataSql?: string;
+  resultPageSql?: string;
+  resultCountSql?: string;
   resultBaseSql?: string;
   resultSortedSql?: string;
   resultSqlBindings?: SavedResultSqlBindings;
@@ -342,6 +351,10 @@ export function serializeOpenTabs(tabs: QueryTab[], { previewLargeSql = false }:
       ...(tab.resultInputSql !== undefined ? { resultInputSql: tab.resultInputSql } : {}),
       ...(tab.resultExecutedSql !== undefined ? { resultExecutedSql: tab.resultExecutedSql } : {}),
       ...(tab.resultExecutionTarget ? { resultExecutionTarget: tab.resultExecutionTarget } : {}),
+      ...(tab.resultReplayPlan ? { resultReplayPlan: tab.resultReplayPlan } : {}),
+      ...(tab.resultReplayMetadataSql !== undefined ? { resultReplayMetadataSql: tab.resultReplayMetadataSql } : {}),
+      ...(tab.resultPageSql !== undefined ? { resultPageSql: tab.resultPageSql } : {}),
+      ...(tab.resultCountSql !== undefined ? { resultCountSql: tab.resultCountSql } : {}),
       ...(tab.resultBaseSql !== undefined ? { resultBaseSql: tab.resultBaseSql } : {}),
       ...(tab.resultSortedSql !== undefined ? { resultSortedSql: tab.resultSortedSql } : {}),
       ...(tab.resultSortColumn !== undefined ? { resultSortColumn: tab.resultSortColumn } : {}),
@@ -389,6 +402,10 @@ export function serializeOpenTabs(tabs: QueryTab[], { previewLargeSql = false }:
               ...(run.resultInputSql !== undefined ? { resultInputSql: run.resultInputSql } : {}),
               ...(run.resultExecutedSql !== undefined ? { resultExecutedSql: run.resultExecutedSql } : {}),
               ...(run.resultExecutionTarget ? { resultExecutionTarget: run.resultExecutionTarget } : {}),
+              ...(run.resultReplayPlan ? { resultReplayPlan: run.resultReplayPlan } : {}),
+              ...(run.resultReplayMetadataSql !== undefined ? { resultReplayMetadataSql: run.resultReplayMetadataSql } : {}),
+              ...(run.resultPageSql !== undefined ? { resultPageSql: run.resultPageSql } : {}),
+              ...(run.resultCountSql !== undefined ? { resultCountSql: run.resultCountSql } : {}),
               ...(run.resultBaseSql !== undefined ? { resultBaseSql: run.resultBaseSql } : {}),
               ...(run.resultSortedSql !== undefined ? { resultSortedSql: run.resultSortedSql } : {}),
               createdAt: run.createdAt,

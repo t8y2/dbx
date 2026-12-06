@@ -2034,7 +2034,20 @@ export interface QueryResultSourceColumnRef {
   tableName?: string;
 }
 
-export type ResultSqlField = "sql" | "lastExecutedSql" | "resultInputSql" | "resultExecutedSql" | "resultBaseSql" | "resultSortedSql";
+export type ResultSqlField = "sql" | "lastExecutedSql" | "resultInputSql" | "resultExecutedSql" | "resultBaseSql" | "resultSortedSql" | "resultReplayMetadataSql" | "resultPageSql" | "resultCountSql";
+
+export interface QueryResultReplayPlan {
+  databaseType: DatabaseType;
+  hiddenPrimaryKeys: { sourceName: string; alias: string }[];
+  useLargeValuePreview: boolean;
+  useAgentResultSession: boolean;
+  requestedPageLimit?: number;
+  pageLimit?: number;
+  pageOffset?: number;
+  pageProbeLimit?: number;
+  exactQueryRowBound?: number;
+  paginationRowNumberColumn?: string;
+}
 
 export interface ResultSqlRecoveryFile {
   ownerTabId: string;
@@ -2088,6 +2101,8 @@ export interface QueryResultRun {
   resultInputSql?: string;
   resultExecutedSql?: string;
   resultExecutionTarget?: MultiDbExecutionTarget;
+  resultReplayPlan?: QueryResultReplayPlan;
+  resultReplayMetadataSql?: string;
   resultSqlRecovery?: ResultSqlRecovery;
   /** Fingerprint of the complete editor document when this result run started. */
   resultEditorFingerprint?: string;
@@ -2732,6 +2747,8 @@ export interface QueryTab {
   resultInputSql?: string;
   resultExecutedSql?: string;
   resultExecutionTarget?: MultiDbExecutionTarget;
+  resultReplayPlan?: QueryResultReplayPlan;
+  resultReplayMetadataSql?: string;
   resultSqlRecovery?: ResultSqlRecovery;
   resultSqlUnavailable?: boolean;
   /** Fingerprint of the complete editor document when the displayed result started. */

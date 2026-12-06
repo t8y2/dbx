@@ -4,7 +4,7 @@ use dbx_core::connection::AppState;
 use dbx_core::schema::native_jobs::*;
 use dbx_core::session_credentials::with_credential_owner;
 use dbx_sql::native_job_changes::NativeJobSqlStep;
-use dbx_sql::native_jobs::NativeJobCatalogQuery;
+use dbx_sql::native_jobs::{NativeJobCatalogQuery, NATIVE_JOB_CATEGORY_MATCH};
 use dbx_types::native_jobs::*;
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -46,6 +46,8 @@ struct DbState {
     id: &'static str,
     deny_arguments: bool,
     schema_user: &'static str,
+    scheduler_owner: &'static str,
+    scheduler_definition_source: Result<&'static str, NativeJobCatalogFailure>,
 }
 impl Default for DbState {
     fn default() -> Self {
@@ -58,6 +60,8 @@ impl Default for DbState {
             id: "41",
             deny_arguments: false,
             schema_user: "Owner",
+            scheduler_owner: "Owner",
+            scheduler_definition_source: Ok("SYS.DBA_SCHEDULER_JOBS"),
         }
     }
 }
@@ -102,30 +106,39 @@ fn query(query: NativeJobCatalogQuery, data: &DbState) -> Result<Value, NativeJo
         return Ok(result(&["DBX_JOB_ID", "DBX_CREATED_AT"], json!([[data.id, "creation"]])));
     }
     if query.source.ends_with("SCHEDULER_JOBS") {
-        return Ok(result(
-            &[
-                "OWNER",
-                "JOB_NAME",
-                "JOB_TYPE",
-                "JOB_ACTION",
-                "COMMENTS",
-                "ENABLED",
-                "NUMBER_OF_ARGUMENTS",
-                "MAX_RUN_DURATION",
-                "INSTANCE_ID",
-            ],
-            json!([[
-                "Owner",
-                "Job",
-                "STORED_PROCEDURE",
-                data.action,
-                data.comments,
-                if data.enabled { "TRUE" } else { "FALSE" },
-                0,
-                data.duration,
-                "RANDOM"
-            ]]),
-        ));
+        if query.source != data.scheduler_definition_source.clone()? {
+            return Err(NativeJobCatalogFailure::Denied(Some(1031)));
+        }
+        let owner_column = if query.source == "SYS.USER_SCHEDULER_JOBS" { "DBX_OWNER" } else { "OWNER" };
+        let mut columns = vec![
+            owner_column,
+            "JOB_NAME",
+            "JOB_TYPE",
+            "JOB_ACTION",
+            "COMMENTS",
+            "ENABLED",
+            "NUMBER_OF_ARGUMENTS",
+            "MAX_RUN_DURATION",
+            "INSTANCE_ID",
+            "JOB_STYLE",
+        ];
+        let mut values = vec![
+            json!(data.scheduler_owner),
+            json!("Job"),
+            json!("STORED_PROCEDURE"),
+            json!(data.action),
+            json!(data.comments),
+            json!(if data.enabled { "TRUE" } else { "FALSE" }),
+            json!(0),
+            json!(data.duration),
+            json!("RANDOM"),
+            json!("REGULAR"),
+        ];
+        if query.sql.contains(NATIVE_JOB_CATEGORY_MATCH) {
+            columns.push(NATIVE_JOB_CATEGORY_MATCH);
+            values.push(json!("Y"));
+        }
+        return Ok(result(&columns, json!([values])));
     }
     Ok(result(&["JOB_NAME"], json!([])))
 }
@@ -176,6 +189,7 @@ struct Session {
     state: Arc<AppState>,
     reads: VecDeque<DbState>,
     receipts: VecDeque<NativeJobDispatchOutcome>,
+    expected_sql: Option<String>,
     calls: Arc<AtomicUsize>,
     read_calls: Arc<AtomicUsize>,
     finishes: Arc<AtomicUsize>,
@@ -194,6 +208,7 @@ impl Session {
             state: state.clone(),
             reads: reads.into(),
             receipts: receipts.into(),
+            expected_sql: None,
             calls: Arc::new(AtomicUsize::new(0)),
             read_calls: Arc::new(AtomicUsize::new(0)),
             finishes: Arc::new(AtomicUsize::new(0)),
@@ -227,7 +242,10 @@ impl NativeJobMutationSession for Session {
         }
         Ok(result)
     }
-    async fn execute(&mut self, _step: &NativeJobSqlStep) -> NativeJobStepReceipt {
+    async fn execute(&mut self, step: &NativeJobSqlStep) -> NativeJobStepReceipt {
+        if let Some(expected_sql) = self.expected_sql.take() {
+            assert_eq!(step.sql, expected_sql);
+        }
         self.calls.fetch_add(1, Ordering::SeqCst);
         if let Some(entered) = self.entered.take() {
             entered.send(()).unwrap();
@@ -837,6 +855,85 @@ async fn an_external_change_before_apply_is_not_overwritten_and_cleanup_failure_
     let result = native_job_apply_with(&state, &plan.plan_id, &mut db).await.unwrap();
     assert!(result.outcome == NativeJobOperationOutcome::Unknown);
     assert!(result.steps[0].state == NativeJobStepState::Applied);
+}
+
+#[tokio::test]
+async fn scoped_oracle_comments_preview_applies_when_only_the_owner_column_changes() {
+    let (_dir, state, job) = setup("oracle").await;
+    let page = NativeJobPageScope {
+        schema: "Owner".into(),
+        kind: NativeJobKind::Scheduler,
+        scheduler_category: Some(NativeJobSchedulerCategory::Regular),
+    };
+    let owner_view = DbState { scheduler_definition_source: Ok("SYS.USER_SCHEDULER_JOBS"), ..DbState::default() };
+    let all_view = DbState { scheduler_definition_source: Ok("SYS.ALL_SCHEDULER_JOBS"), ..DbState::default() };
+    let changes = NativeJobChange::Update {
+        final_enabled: None,
+        argument_target: None,
+        attributes: vec![NativeJobAttributeChange {
+            name: "COMMENTS".into(),
+            change: NativeJobFieldChange::Set { value: json!("new") },
+        }],
+        arguments: vec![],
+    };
+    let initial = native_job_read_in_page_with(&state, &job, Some(&page), |query_request| {
+        std::future::ready(query(query_request, &owner_view))
+    })
+    .await
+    .unwrap();
+    assert_eq!(initial.sources["definition"].source.as_deref(), Some("SYS.USER_SCHEDULER_JOBS"));
+    assert!(
+        matches!(initial.snapshot.definition, NativeJobMetadata::Available { ref value } if value["DBX_OWNER"] == "Owner" && !value.contains_key("OWNER"))
+    );
+    let mutation = NativeJobMutation { target: job.clone(), baseline: initial.snapshot.revision, change: changes };
+    for (recheck, failure) in [
+        (all_view.clone(), None),
+        (DbState { comments: "external", ..all_view.clone() }, Some("native_job_definition_changed")),
+        (DbState { scheduler_owner: "OtherOwner", ..all_view.clone() }, Some("native_job_metadata_incomplete")),
+        (
+            DbState {
+                scheduler_definition_source: Err(NativeJobCatalogFailure::Denied(Some(1031))),
+                ..all_view.clone()
+            },
+            Some("native_job_metadata_incomplete"),
+        ),
+        (
+            DbState {
+                scheduler_definition_source: Err(NativeJobCatalogFailure::Unsupported(None)),
+                ..all_view.clone()
+            },
+            Some("native_job_metadata_incomplete"),
+        ),
+    ] {
+        let plan = native_job_prepare_with(&state, mutation.clone(), |target| {
+            let (state, page, owner_view) = (&state, &page, &owner_view);
+            async move {
+                native_job_read_in_page_with(state, &target, Some(page), |query_request| {
+                    std::future::ready(query(query_request, owner_view))
+                })
+                .await
+            }
+        })
+        .await
+        .unwrap();
+        assert!(plan.target.as_ref() == Some(&job));
+        assert_eq!(plan.steps.len(), 1);
+        assert!(plan.steps[0].sql.contains(r#"'"Owner"."Job"'"#));
+        let mut session = Session::new(
+            &state,
+            vec![recheck, DbState { comments: "new", ..all_view.clone() }],
+            vec![NativeJobDispatchOutcome::Applied],
+        );
+        session.expected_sql = Some(plan.steps[0].sql.clone());
+        let status = native_job_apply_with(&state, &plan.plan_id, &mut session).await.unwrap();
+        assert_eq!(status.reason.as_deref(), failure);
+        assert_eq!(
+            status.outcome,
+            if failure.is_some() { NativeJobOperationOutcome::NotApplied } else { NativeJobOperationOutcome::Verified }
+        );
+        native_job_apply_with(&state, &plan.plan_id, &mut session).await.unwrap();
+        assert_eq!(session.calls.load(Ordering::SeqCst), usize::from(failure.is_none()));
+    }
 }
 
 #[tokio::test]

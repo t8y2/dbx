@@ -436,7 +436,10 @@ fn validate_catalog_identity(
     if matches!(part, NativeJobCatalogPart::Definition | NativeJobCatalogPart::NativeAttributes) {
         let valid = match target {
             NativeJobRef::Scheduler { owner, name, .. } => {
-                row.get("DBX_OWNER").or_else(|| row.get("OWNER")).and_then(Value::as_str) == Some(owner)
+                let owner_column = row.get("OWNER");
+                row.get("DBX_OWNER").or(owner_column).and_then(Value::as_str) == Some(owner)
+                    && (dialect != NativeJobCatalogDialect::Oracle
+                        || owner_column.is_none_or(|value| value.as_str() == Some(owner)))
                     && row.get("JOB_NAME").and_then(Value::as_str) == Some(name)
             }
             NativeJobRef::Legacy { job_id, .. } => {

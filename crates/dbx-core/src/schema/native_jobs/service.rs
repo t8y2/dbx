@@ -107,6 +107,12 @@ impl NativeJobRegistry {
         let mut partitions = BTreeMap::new();
         if let NativeJobMetadata::Available { value } = &details.snapshot.definition {
             let mut stable = value.clone();
+            // USER_SCHEDULER_JOBS reports the verified owner as DBX_OWNER; ALL/DBA use OWNER.
+            if engine == NativeJobEngine::Oracle && matches!(details.snapshot.job_ref, NativeJobRef::Scheduler { .. }) {
+                if let Some(owner) = stable.remove("DBX_OWNER") {
+                    stable.insert("OWNER".into(), owner);
+                }
+            }
             stable.retain(|name, _| {
                 !super::details::generated_definition_column(engine, &details.snapshot.job_ref, value, name)
             });

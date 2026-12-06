@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createApp, defineComponent, h, nextTick, type App } from "vue";
+import { createApp, defineComponent, h, nextTick, watch, type App } from "vue";
 
 const backend = vi.hoisted(() => ({
   mqListTopics: vi.fn(),
@@ -10,7 +10,10 @@ const backend = vi.hoisted(() => ({
   mqDeleteTopic: vi.fn(),
   mqUpdatePartitions: vi.fn(),
   mqGetClusterInfo: vi.fn(),
+  mqGetTopicMessageCounts: vi.fn(),
 }));
+
+let visibleTopicLimit = Infinity;
 
 vi.mock("vue-i18n", () => ({
   useI18n: () => ({ t: (key: string) => key }),
@@ -20,8 +23,16 @@ vi.mock("@/lib/backend/api", () => backend);
 
 vi.mock("vue-virtual-scroller", () => ({
   RecycleScroller: defineComponent({
-    props: { items: { type: Array, default: () => [] } },
-    setup(props, { slots }) {
+    props: { items: { type: Array, default: () => [] }, emitUpdate: Boolean },
+    emits: ["update"],
+    setup(props, { slots, emit }) {
+      watch(
+        () => props.items,
+        (items) => {
+          if (props.emitUpdate) emit("update", 0, Math.min(items.length, visibleTopicLimit), 0, 0);
+        },
+        { immediate: true },
+      );
       return () =>
         h(
           "div",
@@ -123,6 +134,8 @@ beforeEach(() => {
   vi.useRealTimers();
   localStorage.clear();
   Object.values(backend).forEach((mock) => mock.mockReset());
+  visibleTopicLimit = Infinity;
+  backend.mqGetTopicMessageCounts.mockResolvedValue({});
   backend.mqListTopicsPage.mockResolvedValue({
     items: [
       {
@@ -343,10 +356,11 @@ describe("TopicsPanel column resizing", () => {
 
   it("shows Kafka estimates and restores its saved name width", async () => {
     backend.mqListTopics.mockResolvedValue([
-      { name: "inventory", shortName: "inventory", persistent: true, partitioned: true, messageCount: 120 },
-      { name: "empty", shortName: "empty", persistent: true, partitioned: true, messageCount: 0 },
+      { name: "inventory", shortName: "inventory", persistent: true, partitioned: true },
+      { name: "empty", shortName: "empty", persistent: true, partitioned: true },
       { name: "unknown", shortName: "unknown", persistent: true, partitioned: true },
     ]);
+    backend.mqGetTopicMessageCounts.mockResolvedValue({ inventory: 120, empty: 0 });
     localStorage.setItem("dbx-mq-topic-column-widths:kafka", '{"name":600}');
     const panel = await mountKafkaPanel();
     const countsByTopic = Object.fromEntries([...panel.querySelectorAll(".topics-row")].map((row) => [rowNames(row)[0], row.querySelector('[data-testid="kafka-message-count"]')?.textContent?.trim()]));
@@ -378,7 +392,8 @@ describe("TopicsPanel column resizing", () => {
       { count: 1_000_000_000_000_000, label: "1P" },
       { count: 9_223_372_036_854_775_808, label: "9.2E" },
     ];
-    backend.mqListTopics.mockResolvedValue(examples.map(({ count }) => ({ name: String(count), shortName: String(count), persistent: true, partitioned: true, messageCount: count })));
+    backend.mqListTopics.mockResolvedValue(examples.map(({ count }) => ({ name: String(count), shortName: String(count), persistent: true, partitioned: true })));
+    backend.mqGetTopicMessageCounts.mockResolvedValue(Object.fromEntries(examples.map(({ count }) => [String(count), count])));
     const panel = await mountKafkaPanel();
     const cells = new Map([...panel.querySelectorAll(".topics-row")].map((row) => [rowNames(row)[0], row.querySelector('[data-testid="kafka-message-count"]')]));
     for (const { count, label } of examples) {
@@ -386,5 +401,37 @@ describe("TopicsPanel column resizing", () => {
       expect(cell?.textContent?.trim()).toBe(label);
       expect(cell?.getAttribute("title")).toBe(Number.isSafeInteger(count) ? count.toLocaleString() : null);
     }
+  });
+
+  it("keeps rows clickable while fetching only visible Kafka counts", async () => {
+    visibleTopicLimit = 3;
+    backend.mqListTopics.mockResolvedValue(
+      ["slow", "orders", "empty", "offscreen"].map((name) => ({
+        name,
+        shortName: name,
+        persistent: true,
+        partitioned: true,
+      })),
+    );
+    let finishCounts!: (counts: Record<string, number>) => void;
+    backend.mqGetTopicMessageCounts.mockReturnValue(
+      new Promise<Record<string, number>>((resolve) => {
+        finishCounts = resolve;
+      }),
+    );
+    const panel = await mountKafkaPanel();
+    const counts = () => [...panel.querySelectorAll('[data-testid="kafka-message-count"]')].map((cell) => cell.textContent?.trim());
+
+    expect(backend.mqGetTopicMessageCounts).toHaveBeenCalledExactlyOnceWith("kafka-1", ["slow", "orders", "empty"]);
+    expect(counts()).toEqual(["-", "-", "-", "-"]);
+    const orders = panel.querySelectorAll<HTMLElement>(".topics-row")[1];
+    orders.click();
+    await flushUi();
+    expect(orders.classList.contains("selected")).toBe(true);
+
+    finishCounts({ orders: 10_500, empty: 0 });
+    await flushUi();
+    expect(counts()).toEqual(["-", "11k", "0", "-"]);
+    expect(backend.mqGetTopicMessageCounts).toHaveBeenCalledTimes(1);
   });
 });

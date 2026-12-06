@@ -4,7 +4,7 @@ import { useI18n } from "vue-i18n";
 import { RecycleScroller } from "vue-virtual-scroller";
 import "vue-virtual-scroller/dist/vue-virtual-scroller.css";
 import type { NamespaceRef, TopicRef, TopicInfo, ListTopicsOpts, MqListPageRequest, MqSystemKind, RocketMqTopicMessageType } from "@/types/mq";
-import { mqListTopics, mqListTopicsPage, mqCreateTopic, mqDeleteTopic, mqUpdatePartitions, mqGetClusterInfo } from "@/lib/backend/api";
+import { mqListTopics, mqListTopicsPage, mqCreateTopic, mqDeleteTopic, mqUpdatePartitions, mqGetClusterInfo, mqGetTopicMessageCounts } from "@/lib/backend/api";
 import type { ClusterInfo } from "@/types/mq";
 import RocketMqTopicDialogs, { type RocketMqTopicDialogKind } from "./rocketmq/RocketMqTopicDialogs.vue";
 import SendMessagePanel from "./SendMessagePanel.vue";
@@ -25,6 +25,7 @@ const TOPIC_ROW_HEIGHT = 44;
 const RABBITMQ_DEFAULT_PAGE_SIZE = 100;
 const RABBITMQ_SEARCH_DEBOUNCE_MS = 250;
 const KAFKA_MESSAGE_COUNT_UNITS = ["k", "M", "B", "T", "P", "E"];
+const KAFKA_MESSAGE_COUNT_BATCH_SIZE = 100;
 
 type VirtualTopicRow = {
   id: string;
@@ -112,6 +113,9 @@ const isRabbitMqCluster = computed(() => props.mqSystemKind === "rabbitmq");
 const kafkaTopicLoadKey = computed(() => `dbx-kafka-auto-load-topics:${props.connectionId}`);
 const kafkaAutoLoadTopics = ref(true);
 const kafkaTopicsRequested = ref(false);
+const kafkaVisibleRange = ref<{ start: number; end: number }>();
+const kafkaMessageCounts = ref(new Map<string, number | null>());
+let kafkaCountRequestSequence: number | undefined;
 // RabbitMQ "all vhosts" mode: rows carry their own vhost in `namespace`.
 const showNamespaceColumn = computed(() => isRabbitMqCluster.value && isAllVhostsNamespace(props.namespace));
 // RabbitMQ splits the topics tab into Queues (topics table) and Exchanges views.
@@ -276,11 +280,13 @@ async function guardWritable(operation: string): Promise<boolean> {
 }
 
 async function loadTopics() {
+  kafkaMessageCounts.value.clear();
   if (!props.tenant || !props.namespace) {
     topicLoadSequence += 1;
     topics.value = [];
     rabbitMqTotalCount.value = 0;
     rabbitMqHasMore.value = false;
+    loading.value = false;
     return;
   }
   if (isKafkaCluster.value) kafkaTopicsRequested.value = true;
@@ -329,6 +335,45 @@ async function loadTopics() {
   } finally {
     if (loadSequence === topicLoadSequence) loading.value = false;
   }
+}
+
+function updateKafkaVisibleRange(start: number, end: number) {
+  const range = kafkaVisibleRange.value;
+  if (range?.start !== start || range.end !== end) kafkaVisibleRange.value = { start, end };
+}
+
+async function loadVisibleKafkaCounts() {
+  const range = kafkaVisibleRange.value;
+  const sequence = topicLoadSequence;
+  if (!isKafkaCluster.value || loading.value || error.value || !range || kafkaCountRequestSequence === sequence) return;
+
+  const names = displayedTopics.value
+    .slice(range.start, range.end)
+    .filter((topic) => !kafkaMessageCounts.value.has(topic.name))
+    .slice(0, KAFKA_MESSAGE_COUNT_BATCH_SIZE)
+    .map((topic) => topic.name);
+  if (!names.length) return;
+
+  kafkaCountRequestSequence = sequence;
+  let counts: Record<string, number> = {};
+  try {
+    counts = await mqGetTopicMessageCounts(props.connectionId, names);
+  } catch {
+    // An unavailable count leaves the topic row usable.
+  }
+  if (sequence !== topicLoadSequence) return;
+
+  for (const name of names) {
+    const count = Object.prototype.hasOwnProperty.call(counts, name) ? counts[name] : undefined;
+    kafkaMessageCounts.value.set(name, count ?? null);
+  }
+  kafkaCountRequestSequence = undefined;
+  void loadVisibleKafkaCounts();
+}
+
+function kafkaMessageCountTitle(topic: TopicInfo): string | undefined {
+  const count = kafkaMessageCounts.value.get(topic.name);
+  return count != null && count >= 0 && Number.isSafeInteger(count) ? count.toLocaleString() : undefined;
 }
 
 function setKafkaAutoLoadTopics(enabled: boolean) {
@@ -580,6 +625,8 @@ watch(
   [() => props.connectionId, () => props.tenant, () => props.namespace, () => props.mqSystemKind],
   () => {
     if (topicSearchTimer) clearTimeout(topicSearchTimer);
+    kafkaVisibleRange.value = undefined;
+    kafkaMessageCounts.value.clear();
     rabbitMqPage.value = 1;
     selectedTopic.value = undefined;
     if (isKafkaCluster.value) {
@@ -608,6 +655,8 @@ watch(includeNonPersistent, () => {
   rabbitMqPage.value = 1;
   loadTopics();
 });
+
+watch([displayedTopics, kafkaVisibleRange, loading, error], loadVisibleKafkaCounts, { flush: "post" });
 
 watch(topicSearch, () => {
   if (!isRabbitMqCluster.value) return;
@@ -702,7 +751,7 @@ onBeforeUnmount(() => {
               <div class="topics-column-resize-handle" :class="{ resizing: resizingColumn === column.key }" data-column-resize-handle :title="t('nacos.resizeColumn')" @mousedown.stop="onResizeStart(column, $event)" @click.stop @dblclick.stop />
             </div>
           </div>
-          <RecycleScroller class="topics-scroller" :items="virtualTopicRows" :item-size="TOPIC_ROW_HEIGHT" :buffer="200" key-field="id">
+          <RecycleScroller class="topics-scroller" :items="virtualTopicRows" :item-size="TOPIC_ROW_HEIGHT" :buffer="isKafkaCluster ? 0 : 200" :emit-update="isKafkaCluster" key-field="id" @update="updateKafkaVisibleRange">
             <template #default="{ item: row }">
               <div class="topics-row" :class="{ selected: topicRowSelected(row.topic) }" :style="{ gridTemplateColumns: topicsGridTemplate, height: `${TOPIC_ROW_HEIGHT}px` }" @click="selectTopic(row.topic)">
                 <div class="topics-col topic-name">
@@ -738,8 +787,8 @@ onBeforeUnmount(() => {
                   <span v-if="row.topic.partitioned">{{ row.topic.partitions ? t("mqTopics.partitionCount", { count: row.topic.partitions }) : t("mqTopics.partitionsUnknown") }}</span>
                   <span v-else class="text-muted">-</span>
                 </div>
-                <div v-if="isKafkaCluster" class="topics-col" data-testid="kafka-message-count" :title="row.topic.messageCount != null && row.topic.messageCount >= 0 && Number.isSafeInteger(row.topic.messageCount) ? row.topic.messageCount.toLocaleString() : undefined">
-                  {{ formatKafkaMessageCount(row.topic.messageCount) }}
+                <div v-if="isKafkaCluster" class="topics-col" data-testid="kafka-message-count" :title="kafkaMessageCountTitle(row.topic)">
+                  {{ formatKafkaMessageCount(kafkaMessageCounts.get(row.topic.name) ?? undefined) }}
                 </div>
                 <div v-if="isRabbitMqCluster" class="topics-col" data-testid="rabbitmq-consumers">{{ row.topic.consumerCount ?? "-" }}</div>
                 <div v-if="isRabbitMqCluster" class="topics-col topics-rates" data-testid="rabbitmq-rates" :title="rabbitMqRatesTitle()">

@@ -5004,6 +5004,8 @@ trait MysqlBatchStatementExecutor {
         false
     }
 
+    fn on_non_result_batch_fewer_results(&mut self) {}
+
     async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String>;
 
     async fn execute_non_result_batch(
@@ -5023,16 +5025,24 @@ trait MysqlBatchStatementExecutor {
                     return db::mysql::MySqlNonResultBatchOutcome {
                         results,
                         error: Some("A non-result MySQL batch statement returned multiple results.".to_string()),
+                        fewer_results_than_expected: false,
                     };
                 }
-                Err(error) => return db::mysql::MySqlNonResultBatchOutcome { results, error: Some(error) },
+                Err(error) => {
+                    return db::mysql::MySqlNonResultBatchOutcome {
+                        results,
+                        error: Some(error),
+                        fewer_results_than_expected: false,
+                    };
+                }
             }
         }
-        db::mysql::MySqlNonResultBatchOutcome { results, error: None }
+        db::mysql::MySqlNonResultBatchOutcome { results, error: None, fewer_results_than_expected: false }
     }
 }
 
 struct MysqlBatchConnection<'a> {
+    pool: &'a db::mysql::MySqlPool,
     data_charset: Option<db::mysql::MySqlDataCharset>,
     conn: &'a mut mysql_async::Conn,
     cancel_token: Option<CancellationToken>,
@@ -5065,6 +5075,10 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
 
     fn table_data_preview(&self) -> bool {
         self.table_data_preview
+    }
+
+    fn on_non_result_batch_fewer_results(&mut self) {
+        self.pool.record_multi_statement_batch_support(false);
     }
 
     async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String> {
@@ -5107,7 +5121,11 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
                 resolve_query_timeout(self.statement_read_secs)
             };
         if let Err(error) = self.apply_session_timeout(statement_timeout).await {
-            return db::mysql::MySqlNonResultBatchOutcome { results: Vec::new(), error: Some(error) };
+            return db::mysql::MySqlNonResultBatchOutcome {
+                results: Vec::new(),
+                error: Some(error),
+                fewer_results_than_expected: false,
+            };
         }
         let mut completed_results = Vec::with_capacity(statements.len());
         let mut record_result = |statement_index: usize, result: &db::QueryResult| {
@@ -5122,7 +5140,11 @@ impl MysqlBatchStatementExecutor for MysqlBatchConnection<'_> {
         .await
         {
             Ok(outcome) => outcome,
-            Err(error) => db::mysql::MySqlNonResultBatchOutcome { results: completed_results, error: Some(error) },
+            Err(error) => db::mysql::MySqlNonResultBatchOutcome {
+                results: completed_results,
+                error: Some(error),
+                fewer_results_than_expected: false,
+            },
         }
     }
 }
@@ -5159,6 +5181,15 @@ fn mysql_batch_backend_error(action: PoolErrorAction, error: &str) -> crate::bac
     }
 }
 
+fn mysql_batch_pre_dispatch_error(error: String, statement_index: Option<usize>) -> ExecuteMultiResult {
+    let backend_error = if error == QUERY_CANCELED {
+        pre_dispatch_canceled_query_execution_error().into_backend_error()
+    } else {
+        QueryExecutionError::CheckoutFailed(error.clone()).into_backend_error()
+    };
+    ExecuteMultiResult::execution_error_with_backend(error_query_result(error), statement_index, backend_error)
+}
+
 fn mysql_non_result_batch_end(
     statements: &[String],
     start: usize,
@@ -5191,11 +5222,32 @@ fn mysql_non_result_batch_end(
 }
 
 fn mysql_non_result_pipeline_enabled(
-    statement_count: usize,
+    statements: &[String],
     continue_on_error: bool,
     mode: crate::connection::MysqlMode,
+    client_session_pool: bool,
+    dialect: db::mysql::MySqlQueryDialect,
 ) -> bool {
-    statement_count > 1 && !continue_on_error && mode == crate::connection::MysqlMode::Normal
+    // The capability and packet-limit queries can overwrite the tab's ROW_COUNT() and warnings.
+    !client_session_pool
+        && !continue_on_error
+        && mode == crate::connection::MysqlMode::Normal
+        && mysql_statements_have_non_result_batch(statements, dialect)
+}
+
+fn mysql_statements_have_non_result_batch(statements: &[String], dialect: db::mysql::MySqlQueryDialect) -> bool {
+    let mut consecutive = 0usize;
+    for statement in statements {
+        if db::mysql::is_batchable_non_result_query(statement, dialect) {
+            consecutive += 1;
+            if consecutive >= 2 {
+                return true;
+            }
+        } else {
+            consecutive = 0;
+        }
+    }
+    false
 }
 
 async fn execute_mysql_batch_statements<E>(
@@ -5216,7 +5268,7 @@ where
     let table_data_preview = executor.table_data_preview();
     while statement_index < statements.len() {
         if is_canceled(&cancel_token) {
-            results.push(ExecuteMultiResult::execution_error(error_query_result(canceled_error())));
+            results.push(mysql_batch_pre_dispatch_error(canceled_error(), Some(statement_index)));
             return (results, None);
         }
 
@@ -5231,12 +5283,19 @@ where
             };
             let outcome =
                 executor.execute_non_result_batch(&statements[statement_index..batch_end], &mut report_result).await;
+            if outcome.fewer_results_than_expected {
+                executor.on_non_result_batch_fewer_results();
+            }
             let completed = outcome.results.len();
             for (offset, result) in outcome.results.into_iter().enumerate() {
                 results.push(ExecuteMultiResult::success_with_index(result, statement_index + offset));
             }
             if let Some(error) = outcome.error {
-                let action = mysql_batch_pool_error_action(db_type, &error);
+                let action = if outcome.fewer_results_than_expected {
+                    PoolErrorAction::Keep
+                } else {
+                    mysql_batch_pool_error_action(db_type, &error)
+                };
                 if completed >= batch_end - statement_index {
                     return (results, Some(action));
                 }
@@ -5543,13 +5602,13 @@ async fn execute_multi_mysql(
     let bare = mode == crate::connection::MysqlMode::Bare;
     let max_rows = options.max_rows;
     let max_result_bytes = options.max_result_bytes.filter(|value| *value > 0);
-    // Reading @@max_allowed_packet is a SQL statement and overwrites the tab's
-    // previous ROW_COUNT() and warnings before any user SQL runs.
-    let pipeline_non_result_statements = !pool.is_client_session_pool()
-        && mysql_non_result_pipeline_enabled(statements.len(), options.continue_on_error, mode)
-        && statements
-            .windows(2)
-            .any(|pair| pair.iter().all(|sql| db::mysql::is_batchable_non_result_query(sql, dialect)));
+    let pipeline_non_result_statements = mysql_non_result_pipeline_enabled(
+        statements,
+        options.continue_on_error,
+        mode,
+        pool.is_client_session_pool(),
+        dialect,
+    );
     let checkout_started_at = std::time::Instant::now();
     let mut conn = match db::mysql::get_conn_with_health_check_with_cancel(
         pool,
@@ -5608,16 +5667,56 @@ async fn execute_multi_mysql(
     .await?;
     let catalog_ms = catalog_started_at.elapsed().as_millis();
     let pipeline_non_result_max_bytes = if pipeline_non_result_statements {
-        db::mysql::max_allowed_packet_on_conn(&mut conn)
-            .await
-            .ok()
-            .and_then(db::mysql::mysql_sql_statement_hard_limit)
-            .map(|limit| limit.min(MYSQL_MULTI_STATEMENT_BATCH_MAX_BYTES))
+        let multi_statement_supported = match pool.multi_statement_batch_support() {
+            db::mysql::MySqlMultiStatementBatchSupport::Supported => true,
+            db::mysql::MySqlMultiStatementBatchSupport::Unsupported => false,
+            db::mysql::MySqlMultiStatementBatchSupport::Unknown => {
+                if is_canceled(&cancel_token) {
+                    return Ok(vec![mysql_batch_pre_dispatch_error(canceled_error(), None)]);
+                }
+                match wait_for_value_opt(
+                    cancel_token.clone(),
+                    query_timeout,
+                    db::mysql::probe_non_result_batch_support_on_conn(&mut conn),
+                )
+                .await
+                {
+                    Ok(db::mysql::MySqlMultiStatementProbe::Supported) => {
+                        pool.record_multi_statement_batch_support(true);
+                        true
+                    }
+                    Ok(db::mysql::MySqlMultiStatementProbe::Unsupported) => {
+                        log::info!(
+                            "[query][mysql-batch] trace_id={} disabling multi-statement DML pipelining after probe returned unsupported",
+                            trace_id
+                        );
+                        pool.record_multi_statement_batch_support(false);
+                        false
+                    }
+                    Ok(db::mysql::MySqlMultiStatementProbe::Inconclusive) => false,
+                    Err(error) => {
+                        let _ = tokio::time::timeout(Duration::from_secs(5), conn.disconnect()).await;
+                        state.remove_pool_by_key(pool_key).await;
+                        return Ok(vec![mysql_batch_pre_dispatch_error(error, None)]);
+                    }
+                }
+            }
+        };
+        if multi_statement_supported {
+            db::mysql::max_allowed_packet_on_conn(&mut conn)
+                .await
+                .ok()
+                .and_then(db::mysql::mysql_sql_statement_hard_limit)
+                .map(|limit| limit.min(MYSQL_MULTI_STATEMENT_BATCH_MAX_BYTES))
+        } else {
+            None
+        }
     } else {
         None
     };
 
     let mut executor = MysqlBatchConnection {
+        pool,
         data_charset: pool.data_charset(),
         conn: &mut conn,
         cancel_token: cancel_token.clone(),
@@ -11162,9 +11261,14 @@ for line in sys.stdin:
         statement_outcomes: std::collections::VecDeque<Result<Vec<db::mysql::MySqlQueryResult>, String>>,
         batches: Vec<Vec<String>>,
         statements: Vec<String>,
+        fewer_results_downgrades: usize,
     }
 
     impl MysqlBatchStatementExecutor for FakePipelinedMysqlBatchExecutor {
+        fn on_non_result_batch_fewer_results(&mut self) {
+            self.fewer_results_downgrades += 1;
+        }
+
         async fn execute_statement(&mut self, statement: &str) -> Result<Vec<db::mysql::MySqlQueryResult>, String> {
             self.statements.push(statement.to_string());
             self.statement_outcomes.pop_front().expect("test outcome for single statement")
@@ -11800,6 +11904,7 @@ for line in sys.stdin:
             batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
                 results: vec![empty_query_result(2), empty_query_result(3)],
                 error: None,
+                fewer_results_than_expected: false,
             }]),
             statement_outcomes: std::collections::VecDeque::from([
                 mysql_batch_result(empty_query_result(1)),
@@ -11825,6 +11930,7 @@ for line in sys.stdin:
             ]),
             batches: Vec::new(),
             statements: Vec::new(),
+            fewer_results_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -11869,10 +11975,12 @@ for line in sys.stdin:
             batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
                 results: vec![empty_query_result(1)],
                 error: Some("Duplicate entry".to_string()),
+                fewer_results_than_expected: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
+            fewer_results_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -11919,10 +12027,12 @@ for line in sys.stdin:
             batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
                 results: Vec::new(),
                 error: Some(QUERY_CANCELED.to_string()),
+                fewer_results_than_expected: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
+            fewer_results_downgrades: 0,
         };
 
         let (results, error_action) = execute_mysql_batch_statements(
@@ -11944,6 +12054,50 @@ for line in sys.stdin:
     }
 
     #[tokio::test]
+    async fn mysql_pipelined_batch_downgrades_and_does_not_replay_on_fewer_results() {
+        let statements = (1..=5).map(|i| format!("INSERT INTO users(id) VALUES ({i})")).collect::<Vec<_>>();
+        let real_error = db::mysql::mysql_batch_fewer_results_error(5, 1);
+        assert!(
+            !is_connection_error(&real_error),
+            "fewer-results error must not be classified as a connection error: {real_error}"
+        );
+        assert_eq!(mysql_batch_pool_error_action(Some(DatabaseType::Mysql), &real_error), PoolErrorAction::Keep);
+        let mut executor = FakePipelinedMysqlBatchExecutor {
+            batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
+                results: vec![empty_query_result(1)],
+                error: Some(real_error),
+                fewer_results_than_expected: true,
+            }]),
+            statement_outcomes: std::collections::VecDeque::new(),
+            batches: Vec::new(),
+            statements: Vec::new(),
+            fewer_results_downgrades: 0,
+        };
+
+        let (results, error_action) = execute_mysql_batch_statements(
+            &mut executor,
+            &statements,
+            Some(DatabaseType::Mysql),
+            db::mysql::MySqlQueryDialect::default(),
+            None,
+            false,
+            Some(MYSQL_MULTI_STATEMENT_BATCH_MAX_BYTES),
+            None,
+        )
+        .await;
+
+        assert_eq!(executor.fewer_results_downgrades, 1);
+        assert!(executor.statements.is_empty(), "remaining DML statements must not be replayed automatically");
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].statement_index, Some(0));
+        assert!(!results[0].execution_error);
+        assert_eq!(results[1].statement_index, Some(1));
+        assert!(results[1].execution_error);
+        assert_eq!(results[1].error.as_ref().map(|error| error.code()), Some("DBX-JDBC-4001"));
+        assert_eq!(error_action, Some(PoolErrorAction::Keep));
+    }
+
+    #[tokio::test]
     async fn mysql_pipelined_batch_does_not_add_a_failure_after_every_statement_completed() {
         let statements =
             vec!["INSERT INTO users(id) VALUES (1)".to_string(), "INSERT INTO users(id) VALUES (2)".to_string()];
@@ -11951,10 +12105,12 @@ for line in sys.stdin:
             batch_outcomes: std::collections::VecDeque::from([db::mysql::MySqlNonResultBatchOutcome {
                 results: vec![empty_query_result(1), empty_query_result(1)],
                 error: Some(QUERY_CANCELED.to_string()),
+                fewer_results_than_expected: false,
             }]),
             statement_outcomes: std::collections::VecDeque::new(),
             batches: Vec::new(),
             statements: Vec::new(),
+            fewer_results_downgrades: 0,
         };
         let progress_events = Arc::new(std::sync::Mutex::new(Vec::new()));
         let progress: ExecuteMultiProgressCallback = {
@@ -12071,11 +12227,99 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn single_mysql_batch_route_never_probes_non_result_pipeline_limits() {
-        assert!(!mysql_non_result_pipeline_enabled(1, false, crate::connection::MysqlMode::Normal));
-        assert!(mysql_non_result_pipeline_enabled(2, false, crate::connection::MysqlMode::Normal));
-        assert!(!mysql_non_result_pipeline_enabled(2, true, crate::connection::MysqlMode::Normal));
-        assert!(!mysql_non_result_pipeline_enabled(2, false, crate::connection::MysqlMode::Bare));
+    fn mysql_batch_probe_requires_an_ordinary_pool_and_consecutive_writes() {
+        use crate::connection::MysqlMode::{Bare, Normal};
+
+        let dialect = db::mysql::MySqlQueryDialect::default();
+        let statements = ["SELECT ROW_COUNT()", "INSERT INTO users(id) VALUES (1)", "INSERT INTO users(id) VALUES (2)"]
+            .map(str::to_owned);
+
+        assert!(!mysql_non_result_pipeline_enabled(&statements[..2], false, Normal, false, dialect));
+        assert!(mysql_non_result_pipeline_enabled(&statements, false, Normal, false, dialect));
+        assert!(!mysql_non_result_pipeline_enabled(&statements, false, Normal, true, dialect));
+        assert!(!mysql_non_result_pipeline_enabled(&statements, true, Normal, false, dialect));
+        assert!(!mysql_non_result_pipeline_enabled(&statements, false, Bare, false, dialect));
+    }
+
+    #[test]
+    fn mysql_statements_have_non_result_batch_requires_adjacent_batchable_dml() {
+        let dialect = db::mysql::MySqlQueryDialect::default();
+        assert!(!mysql_statements_have_non_result_batch(&["SELECT 1".to_string(), "SELECT 2".to_string()], dialect));
+        assert!(!mysql_statements_have_non_result_batch(
+            &[
+                "SET @parent_id = 'p1'".to_string(),
+                "INSERT INTO sys_permission (id) VALUES ('1')".to_string(),
+                "SELECT 1".to_string(),
+            ],
+            dialect
+        ));
+        assert!(mysql_statements_have_non_result_batch(
+            &[
+                "SET @parent_id = 'p1'".to_string(),
+                "INSERT INTO sys_permission (id) VALUES ('1')".to_string(),
+                "INSERT INTO sys_permission (id) VALUES ('2')".to_string(),
+            ],
+            dialect
+        ));
+    }
+
+    #[tokio::test]
+    async fn mysql_batch_probe_failures_report_user_sql_not_started() {
+        let token = CancellationToken::new();
+        let cancellation = wait_for_value_opt(Some(token.clone()), None, async {
+            token.cancel();
+            std::future::pending::<()>().await
+        })
+        .await
+        .unwrap_err();
+        let timeout = wait_for_value_opt(None, Some(Duration::ZERO), std::future::pending::<()>()).await.unwrap_err();
+
+        for (error, code) in [(cancellation, "DBX-JDBC-2003"), (timeout, "DBX-JDBC-2001")] {
+            let result = mysql_batch_pre_dispatch_error(error.clone(), None);
+            assert!(result.execution_error);
+            assert_eq!(result.statement_index, None);
+            assert_eq!(result.result.rows[0][0].as_str(), Some(error.as_str()));
+            let backend_error = result.error.unwrap();
+            assert_eq!(backend_error.code(), code);
+            assert_eq!(backend_error.operation_outcome(), crate::backend_error::BackendOperationOutcome::NotStarted);
+        }
+    }
+
+    #[tokio::test]
+    async fn mysql_batch_cancel_after_probe_sends_no_user_statements() {
+        let statements =
+            ["INSERT INTO users(id) VALUES (1)".to_string(), "INSERT INTO users(id) VALUES (2)".to_string()];
+        let mut executor = FakePipelinedMysqlBatchExecutor {
+            batch_outcomes: Default::default(),
+            statement_outcomes: Default::default(),
+            batches: Vec::new(),
+            statements: Vec::new(),
+            fewer_results_downgrades: 0,
+        };
+        let token = CancellationToken::new();
+        token.cancel();
+        let (results, action) = execute_mysql_batch_statements(
+            &mut executor,
+            &statements,
+            Some(DatabaseType::Mysql),
+            db::mysql::MySqlQueryDialect::default(),
+            Some(token),
+            false,
+            Some(4096),
+            None,
+        )
+        .await;
+
+        assert!(executor.batches.is_empty());
+        assert!(executor.statements.is_empty());
+        assert_eq!(action, None);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].statement_index, Some(0));
+        assert!(results[0].execution_error);
+        assert_eq!(
+            results[0].error.as_ref().unwrap().operation_outcome(),
+            crate::backend_error::BackendOperationOutcome::NotStarted
+        );
     }
 
     #[tokio::test]

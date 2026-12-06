@@ -11208,11 +11208,10 @@ export default {
     sidebarPinDefaultDatabaseDescription: "When enabled, the default database appears at the top of the database list. When disabled, it is sorted alphabetically.",
     sidebarBrowseObjectsOnDatabaseActivation: "Browse objects when activating a database",
     sidebarTableDoubleClickAction: "Table node double-click action",
-    sidebarTableDoubleClickActionDescription:
-      "Configure click and double-click behavior for sidebar tables: follow default settings, locate open tabs on click and open data using the reuse policy on double-click, or locate/open data on click and edit table structure on double-click. Applies only to sidebar tables.",
+    sidebarTableDoubleClickActionDescription: "Single click locates an open tab for the same table. Choose what double-clicking a sidebar table does. Applies only to sidebar tables.",
     sidebarTableDoubleClickDefault: "Use default behavior (follow sidebar open mode and data tab reuse)",
     sidebarTableDoubleClickNewTab: "Locate on click, open data tab on double-click (follow reuse policy)",
-    sidebarTableDoubleClickStructure: "Locate or open data on click, edit table structure on double-click",
+    sidebarTableDoubleClickStructure: "Locate on click, edit table structure on double-click",
     sidebarBrowseObjectsOnDatabaseActivationDescription: 'When enabled, activating a database or schema node using the selected single- or double-click mode also opens the "Browse Objects" tab.',
     sidebarAutoExpandOnDatabaseActivation: "Automatically expand the sidebar when activating a database",
     sidebarAutoExpandOnDatabaseActivationDescription: "When browsing objects on database activation is enabled, also expand the sidebar using the selected single- or double-click mode. When disabled, open or focus Browse Objects and preserve the sidebar expansion state.",

@@ -10139,11 +10139,10 @@ export default withEnglishFallback({
     sidebarAutoExpandOnDatabaseActivation: "データベースのアクティブ化時にサイドバーを自動展開",
     sidebarAutoExpandOnDatabaseActivationDescription: "データベースのアクティブ化時にオブジェクトを参照する設定が有効な場合、選択したシングルクリックまたはダブルクリックでサイドバーも展開します。無効な場合は、オブジェクト参照を開くかフォーカスし、サイドバーの展開状態を維持します。",
     sidebarTableDoubleClickAction: "表ノードのダブルクリック動作",
-    sidebarTableDoubleClickActionDescription:
-      "サイドバーの表のクリックとダブルクリックの動作を設定します。既定に従う、クリックで既存タブへ切替＋ダブルクリックで再利用設定に従いデータを開く、またはクリックでデータを切替/表示＋ダブルクリックで表構造を編集から選べます。サイドバーの表のみに適用されます。",
+    sidebarTableDoubleClickActionDescription: "クリックで同じ表の開いているタブに切り替えます。ダブルクリック時の動作をここで選択します。サイドバーの表のみに適用されます。",
     sidebarTableDoubleClickDefault: "デフォルト（サイドバーの開き方とデータタブの再利用設定に従う）",
     sidebarTableDoubleClickNewTab: "クリックでタブに切り替え、ダブルクリックでデータタブを開く（再利用設定に従う）",
-    sidebarTableDoubleClickStructure: "クリックでデータを切り替え/表示、ダブルクリックで表構造を編集",
+    sidebarTableDoubleClickStructure: "クリックでタブに切り替え、ダブルクリックで表構造を編集",
     openTabsRestoreMode: "起動時にタブを復元",
     openTabsRestoreModeDescription: "DBX 起動時に前回開いていたタブをどのように復元するかを選択します。",
     openTabsRestoreModeAll: "すべてのタブを保持",

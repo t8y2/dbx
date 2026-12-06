@@ -196,7 +196,6 @@ import {
   packageMemberFocusForTreeNode,
   shouldOpenQueryOnTreeNodeActivation,
   shouldRunTreeNodeRowAction,
-  SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS,
   sidebarTablePointerClickPolicy,
   sidebarTablePointerDoubleClickPolicy,
   treeNodeRowAction,
@@ -2083,18 +2082,6 @@ function openTableDataWithReusePolicy(node: TreeNode = activeNode.value) {
   const existing = findExistingTableDataTab(node);
   if (existing && (config?.db_type === "hbase" || canActivateExistingDataTableTab(existing))) {
     supersedeSidebarDataNavigation(node.id);
-    queryStore.switchTab(existing.id);
-    return;
-  }
-  openDataImmediately(node);
-}
-
-function locateOrOpenTableData(node: TreeNode) {
-  if (node.type !== "table" || !hasNodeDatabaseContext(node)) return;
-  const existing = findExistingTableDataTab(node);
-  supersedeSidebarDataNavigation(node.id);
-  beginNavigationRequest();
-  if (existing) {
     queryStore.switchTab(existing.id);
     return;
   }
@@ -7823,7 +7810,6 @@ function getTreeItemDialogController(): Record<string, any> {
 const availableGroups = computed(() => connectionGroupDestinationRows(connectionStore.sidebarLayout));
 
 onBeforeUnmount(() => {
-  cancelPendingTableSingleClick();
   triggerActionHostActive.value = false;
   stopDangerDialogRouting?.();
 });
@@ -9830,29 +9816,7 @@ function bindMenuTarget(items: ContextMenuItem[], target: SidebarActionTarget, s
   }));
 }
 
-let pendingTableSingleClickTimer: ReturnType<typeof setTimeout> | null = null;
-
-function cancelPendingTableSingleClick() {
-  if (pendingTableSingleClickTimer === null) return;
-  clearTimeout(pendingTableSingleClickTimer);
-  pendingTableSingleClickTimer = null;
-}
-
-function scheduleDeferredTableSingleClick(node: TreeNode) {
-  cancelPendingTableSingleClick();
-  const selectionAtSchedule = connectionStore.selectedTreeNodeId;
-  pendingTableSingleClickTimer = setTimeout(() => {
-    pendingTableSingleClickTimer = null;
-    if (sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) !== "defer-locate-or-open") return;
-    if (connectionStore.selectedTreeNodeIds.length > 1) return;
-    if (selectionAtSchedule === node.id ? connectionStore.selectedTreeNodeId !== node.id : connectionStore.selectedTreeNodeId !== selectionAtSchedule) return;
-    activateRuntimeNode(node);
-    locateOrOpenTableData(node);
-  }, SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS);
-}
-
 function buildContextMenu(node: TreeNode): ContextMenuItem[] {
-  cancelPendingTableSingleClick();
   const previousNode = activeNode.value;
   const menuContext = createSidebarMenuContext(node, connectionStore.selectedTreeNodeIds, databaseTypeForNode(node));
   acceptedSelectionIds = menuContext.selectedNodeIds;
@@ -9875,7 +9839,6 @@ function buildContextMenu(node: TreeNode): ContextMenuItem[] {
 }
 
 function handleRowClick(node: TreeNode, clickDetail: number, tableClickNavigation = false) {
-  cancelPendingTableSingleClick();
   activateRuntimeNode(node);
   // Only pointer clicks opt into this policy; search Enter keeps its existing action.
   const tableClickPolicy = tableClickNavigation && node.type === "table" ? sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) : "default";
@@ -9887,16 +9850,10 @@ function handleRowClick(node: TreeNode, clickDetail: number, tableClickNavigatio
     if (existing) queryStore.switchTab(existing.id);
     return;
   }
-  if (tableClickPolicy === "defer-locate-or-open") {
-    if (clickDetail > 1 || !hasNodeDatabaseContext(node)) return;
-    scheduleDeferredTableSingleClick(node);
-    return;
-  }
   runRowClickAction(clickDetail);
 }
 
 function handleRowDoubleClick(node: TreeNode, event: MouseEvent) {
-  cancelPendingTableSingleClick();
   // Direct-navigation rows already handle every click in the click sequence.
   // Starting a new request for their trailing dblclick would invalidate the
   // still-pending single-click navigation without providing a replacement in
@@ -9910,7 +9867,6 @@ function handleRowDoubleClick(node: TreeNode, event: MouseEvent) {
 }
 
 function handleRowKeydown(node: TreeNode, event: KeyboardEvent) {
-  cancelPendingTableSingleClick();
   beginNavigationRequest();
   activateRuntimeNode(node);
   onKeydown(event);
@@ -9932,7 +9888,6 @@ function openVisibleNacosNamespacesDialog() {
 }
 
 function openDataInNewTab(node: TreeNode) {
-  cancelPendingTableSingleClick();
   activateRuntimeNode(node);
   openDataInNewTabImmediately(node);
 }
@@ -9943,7 +9898,6 @@ function requestPaste(node: TreeNode): boolean {
 }
 
 function toggleNode(node: TreeNode) {
-  cancelPendingTableSingleClick();
   activateRuntimeNode(node);
   if (node.type === "redis-db" && node.children?.length) {
     // The chevron and arrow keys open the saved queries. Activating the row

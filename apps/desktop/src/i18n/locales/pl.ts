@@ -9474,11 +9474,10 @@ export default withEnglishFallback({
     sidebarAutoExpandOnDatabaseActivationDescription:
       "Gdy przeglądanie obiektów po aktywacji bazy danych jest włączone, rozwija także panel boczny wybranym pojedynczym lub podwójnym kliknięciem. Po wyłączeniu otwiera lub uaktywnia przeglądanie obiektów i zachowuje stan rozwinięcia panelu bocznego.",
     sidebarTableDoubleClickAction: "Akcja dwukliknięcia węzła tabeli",
-    sidebarTableDoubleClickActionDescription:
-      "Skonfiguruj kliknięcie i dwukliknięcie tabel w panelu bocznym: zachowanie domyślne, przełączenie kliknięciem i otwarcie danych zgodnie z polityką ponownego użycia dwukliknięciem, lub przełączenie/otwarcie danych kliknięciem i edycja struktury dwukliknięciem. Dotyczy tylko tabel w panelu bocznym.",
+    sidebarTableDoubleClickActionDescription: "Kliknięcie przełącza do otwartej karty tej samej tabeli. Wybierz, co robi dwukliknięcie tabeli w panelu bocznym. Dotyczy tylko tabel w panelu bocznym.",
     sidebarTableDoubleClickDefault: "Domyślne zachowanie (zgodnie z trybem otwierania panelu bocznego i ponownym użyciem kart danych)",
     sidebarTableDoubleClickNewTab: "Przejdź kliknięciem, otwórz kartę danych dwukliknięciem (zgodnie z ponownym użyciem)",
-    sidebarTableDoubleClickStructure: "Przejdź lub otwórz dane kliknięciem, edytuj strukturę tabeli dwukliknięciem",
+    sidebarTableDoubleClickStructure: "Przejdź kliknięciem, edytuj strukturę tabeli dwukliknięciem",
     openTabsRestoreMode: "Przywracanie kart przy uruchomieniu",
     openTabsRestoreModeDescription: "Wybierz, w jaki sposób DBX przywraca karty otwarte podczas poprzedniej sesji.",
     openTabsRestoreModeAll: "Zachowaj wszystkie karty",

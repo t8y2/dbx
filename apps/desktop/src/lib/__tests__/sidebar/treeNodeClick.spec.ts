@@ -328,7 +328,7 @@ describe("treeNodeClick", () => {
   it("maps sidebar table double-click preferences to pointer click and double-click policies", () => {
     expect(sidebarTablePointerClickPolicy("default")).toBe("default");
     expect(sidebarTablePointerClickPolicy("new-tab")).toBe("locate-only");
-    expect(sidebarTablePointerClickPolicy("structure")).toBe("defer-locate-or-open");
+    expect(sidebarTablePointerClickPolicy("structure")).toBe("locate-only");
 
     expect(sidebarTablePointerDoubleClickPolicy("default", true)).toBe("default");
     expect(sidebarTablePointerDoubleClickPolicy("default", false)).toBe("default");

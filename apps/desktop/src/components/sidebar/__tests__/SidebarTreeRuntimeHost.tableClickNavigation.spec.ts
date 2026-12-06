@@ -3,7 +3,6 @@
 import { createApp, defineComponent, h, nextTick, ref, type App } from "vue";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
-import { SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS } from "@/lib/sidebar/treeNodeClick";
 import type { DataTabReuseMode } from "@/lib/tabs/dataTabReuseMode";
 import type { TreeNode } from "@/types/database";
 import SidebarTreeRuntimeHost from "@/components/sidebar/SidebarTreeRuntimeHost.vue";
@@ -205,8 +204,7 @@ describe("SidebarTreeRuntimeHost table click navigation", () => {
     expect(queryStore.switchTab).not.toHaveBeenCalled();
   });
 
-  it("defers single-click locate in structure mode until the double-click window elapses", async () => {
-    vi.useFakeTimers();
+  it("immediately locates an open same-table data tab on single click in structure mode", async () => {
     settings.sidebarTableDoubleClickAction = "structure";
     queryStore.tabs = [{ id: "match", mode: "data", connectionId: "conn", database: "app", schema: "public", title: "orders" }];
     const { host, onOpenData } = await mount(node);
@@ -214,16 +212,13 @@ describe("SidebarTreeRuntimeHost table click navigation", () => {
     connectionStore.selectedTreeNodeIds = [node.id];
 
     host.handleRowClick(node, 1, true);
-    expect(queryStore.switchTab).not.toHaveBeenCalled();
-    expect(onOpenData).not.toHaveBeenCalled();
-
-    vi.advanceTimersByTime(SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS);
     expect(supersede).toHaveBeenCalledExactlyOnceWith(node.id);
     expect(queryStore.switchTab).toHaveBeenCalledExactlyOnceWith("match");
     expect(onOpenData).not.toHaveBeenCalled();
+    expect(openData).not.toHaveBeenCalled();
   });
 
-  it("opens table data after the single-click window in structure mode when no same-table tab exists", async () => {
+  it("leaves an unopened table selected without opening a data tab on single click in structure mode", async () => {
     vi.useFakeTimers();
     settings.sidebarTableDoubleClickAction = "structure";
     const { host, onOpenData } = await mount(node);
@@ -231,34 +226,51 @@ describe("SidebarTreeRuntimeHost table click navigation", () => {
     connectionStore.selectedTreeNodeIds = [node.id];
 
     host.handleRowClick(node, 1, true);
-    expect(onOpenData).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(600);
+    await nextTick();
 
-    vi.advanceTimersByTime(SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS);
+    expect(connectionStore.selectedTreeNodeId).toBe(node.id);
     expect(supersede).toHaveBeenCalledExactlyOnceWith(node.id);
-    expect(onOpenData).toHaveBeenCalledOnce();
-    expect(onOpenData.mock.calls[0]?.[2]).toBe("default");
+    expect(queryStore.switchTab).not.toHaveBeenCalled();
+    expect(queryStore.createTab).not.toHaveBeenCalled();
+    expect(onOpenData).not.toHaveBeenCalled();
+    expect(openData).not.toHaveBeenCalled();
     expect(openStructureEditor).not.toHaveBeenCalled();
   });
 
-  it("prioritizes double-click structure editing over the first click without opening a data tab", async () => {
+  it("does not open a data tab before editing structure on a slow double-click (300ms / 500ms apart)", async () => {
     vi.useFakeTimers();
     settings.sidebarTableDoubleClickAction = "structure";
     const { host, onOpenData } = await mount(node);
     connectionStore.selectedTreeNodeId = node.id;
     connectionStore.selectedTreeNodeIds = [node.id];
 
-    host.handleRowClick(node, 1, true);
-    host.handleRowClick(node, 2, true);
-    host.handleRowDoubleClick(node, new MouseEvent("dblclick"));
-    vi.advanceTimersByTime(SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS * 2);
-    await nextTick();
+    for (const gapMs of [300, 500]) {
+      openStructureEditor.mockClear();
+      onOpenData.mockClear();
+      openData.mockClear();
+      queryStore.switchTab.mockClear();
+      queryStore.createTab.mockClear();
 
-    expect(openStructureEditor).toHaveBeenCalledOnce();
-    expect(onOpenData).not.toHaveBeenCalled();
-    expect(queryStore.switchTab).not.toHaveBeenCalled();
+      host.handleRowClick(node, 1, true);
+      vi.advanceTimersByTime(gapMs);
+      expect(onOpenData).not.toHaveBeenCalled();
+      expect(openData).not.toHaveBeenCalled();
+
+      host.handleRowClick(node, 2, true);
+      host.handleRowDoubleClick(node, new MouseEvent("dblclick"));
+      vi.advanceTimersByTime(500);
+      await nextTick();
+
+      expect(openStructureEditor).toHaveBeenCalledOnce();
+      expect(onOpenData).not.toHaveBeenCalled();
+      expect(openData).not.toHaveBeenCalled();
+      expect(queryStore.switchTab).not.toHaveBeenCalled();
+      expect(queryStore.createTab).not.toHaveBeenCalled();
+    }
   });
 
-  it("avoids flash-switching to an open data tab before double-clicking to edit structure", async () => {
+  it("handles slow double-click on a table with an existing data tab without creating a duplicate data tab", async () => {
     vi.useFakeTimers();
     settings.sidebarTableDoubleClickAction = "structure";
     queryStore.tabs = [{ id: "match", mode: "data", connectionId: "conn", database: "app", schema: "public", title: "orders" }];
@@ -267,59 +279,72 @@ describe("SidebarTreeRuntimeHost table click navigation", () => {
     connectionStore.selectedTreeNodeIds = [node.id];
 
     host.handleRowClick(node, 1, true);
+    expect(queryStore.switchTab).toHaveBeenCalledExactlyOnceWith("match");
+    expect(onOpenData).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(300);
+    host.handleRowClick(node, 2, true);
     host.handleRowDoubleClick(node, new MouseEvent("dblclick"));
-    vi.advanceTimersByTime(SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS * 2);
     await nextTick();
 
     expect(openStructureEditor).toHaveBeenCalledOnce();
-    expect(queryStore.switchTab).not.toHaveBeenCalled();
+    expect(queryStore.switchTab).toHaveBeenCalledTimes(1);
     expect(onOpenData).not.toHaveBeenCalled();
+    expect(openData).not.toHaveBeenCalled();
   });
 
-  it("cancels an earlier deferred single click when clicking a different table or clearing selection", async () => {
+  it("locates only already-open tables and never opens data when clicking two tables sequentially in structure mode", async () => {
     vi.useFakeTimers();
     settings.sidebarTableDoubleClickAction = "structure";
     const secondNode: TreeNode = { id: "conn:app:public:customers", type: "table", label: "customers", connectionId: "conn", database: "app", schema: "public" };
+    queryStore.tabs = [{ id: "customers-tab", mode: "data", connectionId: "conn", database: "app", schema: "public", title: "customers" }];
     const { host, onOpenData } = await mount(node);
     connectionStore.treeNodes = [node, secondNode];
 
+    // Click unopened first table, wait 300ms, then click opened second table.
     connectionStore.selectedTreeNodeId = node.id;
     connectionStore.selectedTreeNodeIds = [node.id];
     host.handleRowClick(node, 1, true);
+    vi.advanceTimersByTime(300);
+    expect(queryStore.switchTab).not.toHaveBeenCalled();
+    expect(onOpenData).not.toHaveBeenCalled();
 
     connectionStore.selectedTreeNodeId = secondNode.id;
     connectionStore.selectedTreeNodeIds = [secondNode.id];
     host.handleRowClick(secondNode, 1, true);
-
-    vi.advanceTimersByTime(SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS);
-    expect(onOpenData).toHaveBeenCalledOnce();
-    expect(onOpenData.mock.calls[0]?.[0]).toEqual(secondNode);
-
-    // Clearing selection before the window elapses cancels the deferred open.
-    onOpenData.mockClear();
-    host.handleRowClick(node, 1, true);
-    connectionStore.selectedTreeNodeId = null;
-    connectionStore.selectedTreeNodeIds = [];
-    vi.advanceTimersByTime(SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS);
+    expect(queryStore.switchTab).toHaveBeenCalledExactlyOnceWith("customers-tab");
     expect(onOpenData).not.toHaveBeenCalled();
-  });
 
-  it("cancels a deferred single click when opening context menu, pressing a key, or unmounting", async () => {
-    vi.useFakeTimers();
-    settings.sidebarTableDoubleClickAction = "structure";
-    const { host, onOpenData } = await mount(node);
+    // Immediately click back to the unopened first table: does not open a data tab.
+    queryStore.switchTab.mockClear();
     connectionStore.selectedTreeNodeId = node.id;
     connectionStore.selectedTreeNodeIds = [node.id];
-
     host.handleRowClick(node, 1, true);
-    host.handleRowKeydown(node, new KeyboardEvent("keydown", { key: "Escape" }));
-    vi.advanceTimersByTime(SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS);
-    expect(onOpenData).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(500);
+    await nextTick();
 
-    host.handleRowClick(node, 1, true);
-    for (const app of apps.splice(0)) app.unmount();
-    vi.advanceTimersByTime(SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS);
+    expect(queryStore.switchTab).not.toHaveBeenCalled();
+    expect(queryStore.createTab).not.toHaveBeenCalled();
     expect(onOpenData).not.toHaveBeenCalled();
+    expect(openData).not.toHaveBeenCalled();
+    expect(openStructureEditor).not.toHaveBeenCalled();
+  });
+
+  it("keeps existing open-data entry points working in structure mode", async () => {
+    settings.sidebarTableDoubleClickAction = "structure";
+    const { host, onOpenData } = await mount(node);
+
+    // Search Enter path (without tableClickNavigation) opens table data.
+    host.handleRowClick(node, 1);
+    expect(onOpenData).toHaveBeenCalledExactlyOnceWith(node, true, "default", openData);
+
+    // Modifier-click shortcut path opens table data in a new tab.
+    onOpenData.mockClear();
+    host.openDataInNewTab(node);
+    expect(onOpenData).toHaveBeenCalledOnce();
+    expect(onOpenData.mock.calls[0]?.[0]).toEqual(node);
+    expect(onOpenData.mock.calls[0]?.[1]).toBe(false);
+    expect(onOpenData.mock.calls[0]?.[2]).toBe("new-tab");
   });
 
   it("falls back to reuse-aware data open when the connection cannot edit table structure", async () => {

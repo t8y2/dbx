@@ -9051,11 +9051,10 @@ export default withEnglishFallback({
     sidebarAutoExpandOnDatabaseActivation: "Perluas bilah samping secara otomatis saat mengaktifkan basis data",
     sidebarAutoExpandOnDatabaseActivationDescription: "Jika penelusuran objek saat aktivasi basis data diaktifkan, bilah samping juga diperluas dengan mode klik tunggal atau ganda yang dipilih. Jika dinonaktifkan, buka atau fokuskan Telusuri Objek dan pertahankan status perluasan bilah samping.",
     sidebarTableDoubleClickAction: "Aksi klik ganda pada node tabel",
-    sidebarTableDoubleClickActionDescription:
-      "Atur perilaku klik dan klik ganda untuk tabel di bilah sisi: ikuti pengaturan default, fokus ke tab terbuka saat diklik dan buka data sesuai kebijakan penggunaan ulang saat klik ganda, atau fokus/buka data saat diklik dan edit struktur saat klik ganda. Hanya berlaku untuk tabel di bilah sisi.",
+    sidebarTableDoubleClickActionDescription: "Klik akan membuka tab yang sudah terbuka untuk tabel yang sama. Pilih apa yang dilakukan klik ganda pada tabel di bilah sisi. Hanya berlaku untuk tabel di bilah sisi.",
     sidebarTableDoubleClickDefault: "Perilaku default (mengikuti mode buka bilah sisi dan penggunaan ulang tab data)",
     sidebarTableDoubleClickNewTab: "Fokus saat diklik, buka tab data saat klik ganda (ikuti kebijakan penggunaan ulang)",
-    sidebarTableDoubleClickStructure: "Fokus atau buka data saat diklik, edit struktur tabel saat klik ganda",
+    sidebarTableDoubleClickStructure: "Klik untuk membuka tab, klik ganda untuk mengedit struktur tabel",
     openTabsRestoreMode: "Pulihkan tab saat peluncuran",
     openTabsRestoreModeDescription: "Pilih bagaimana DBX memulihkan tab yang terbuka terakhir kali.",
     openTabsRestoreModeAll: "Simpan semua tab",

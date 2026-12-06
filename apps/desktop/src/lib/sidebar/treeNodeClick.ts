@@ -25,19 +25,15 @@ export type SidebarActivation = "single" | "double";
  * Sidebar table double-click preference:
  * - `"default"`: follow the sidebar activation mode and data tab reuse settings.
  * - `"new-tab"`: single click locates an open same-table tab; double click opens data following `dataTabReuseMode`.
- * - `"structure"`: single click locates or opens table data (deferred to avoid firing before double-click); double click opens the table structure editor.
+ * - `"structure"`: single click locates an open same-table tab without opening data; double click opens the table structure editor.
  */
 export type SidebarTableDoubleClickAction = "default" | "new-tab" | "structure";
 
-/** Delay before running a single-click table action when double-click triggers a distinct action (e.g. structure editor). */
-export const SIDEBAR_TABLE_SINGLE_CLICK_DELAY_MS = 220;
-
-export type SidebarTablePointerClickPolicy = "default" | "locate-only" | "defer-locate-or-open";
+export type SidebarTablePointerClickPolicy = "default" | "locate-only";
 export type SidebarTablePointerDoubleClickPolicy = "default" | "open-data-reuse" | "open-structure";
 
 export function sidebarTablePointerClickPolicy(action: SidebarTableDoubleClickAction): SidebarTablePointerClickPolicy {
-  if (action === "new-tab") return "locate-only";
-  if (action === "structure") return "defer-locate-or-open";
+  if (action === "new-tab" || action === "structure") return "locate-only";
   return "default";
 }
 

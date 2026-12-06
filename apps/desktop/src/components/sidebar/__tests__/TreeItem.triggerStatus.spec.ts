@@ -206,16 +206,19 @@ describe("TreeItem trigger status", () => {
   });
 
   it("keeps the configured modified click shortcut opening a new tab", async () => {
-    settingsStore.editorSettings.sidebarTableDoubleClickAction = "new-tab";
     settingsStore.editorSettings.shortcuts.openDataInNewTab = "Mod";
-    const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
-    const { container, host } = await mountTreeItem(table);
-    const row = container.querySelector<HTMLElement>("[data-node-id]")!;
+    for (const action of ["new-tab", "structure"] as const) {
+      settingsStore.editorSettings.sidebarTableDoubleClickAction = action;
+      const table = { ...triggerNode(true), id: "connection-1:app:dbo:orders", type: "table" as const };
+      const { container, host } = await mountTreeItem(table);
+      const row = container.querySelector<HTMLElement>("[data-node-id]")!;
 
-    row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, ctrlKey: true }));
+      row.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1, ctrlKey: true }));
 
-    expect(host.openDataInNewTab).toHaveBeenCalledWith(table);
-    expect(host.handleRowDoubleClick).not.toHaveBeenCalled();
+      expect(host.openDataInNewTab, action).toHaveBeenCalledWith(table);
+      expect(host.handleRowClick, action).not.toHaveBeenCalled();
+      expect(host.handleRowDoubleClick, action).not.toHaveBeenCalled();
+    }
   });
 
   it("localizes the badge tooltip and accessible name without disabling row activation", async () => {

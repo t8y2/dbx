@@ -10936,11 +10936,10 @@ export default withEnglishFallback({
     shortcutEditSidebarTableStructure: "Modifier la structure de la table",
     shortcutSendSelectionToAi: "Envoyer la sélection à l’IA",
     sidebarTableDoubleClickAction: "Action du double-clic sur une table",
-    sidebarTableDoubleClickActionDescription:
-      "Configure le comportement du clic et du double-clic sur les tables de la barre latérale : suivre le comportement par défaut, localiser au clic et ouvrir les données selon la stratégie de réutilisation au double-clic, ou localiser/ouvrir les données au clic et modifier la structure au double-clic. Ne s’applique qu’aux tables de la barre latérale.",
+    sidebarTableDoubleClickActionDescription: "Un simple clic localise l’onglet ouvert de la même table. Choisissez ce que fait un double-clic sur une table de la barre latérale. Ne s’applique qu’aux tables de la barre latérale.",
     sidebarTableDoubleClickDefault: "Comportement par défaut (suivre le mode d’ouverture de la barre latérale et la réutilisation de l’onglet de données)",
     sidebarTableDoubleClickNewTab: "Localiser au clic, ouvrir l’onglet de données au double-clic (selon la réutilisation)",
-    sidebarTableDoubleClickStructure: "Localiser ou ouvrir les données au clic, modifier la structure de la table au double-clic",
+    sidebarTableDoubleClickStructure: "Localiser au clic, modifier la structure de la table au double-clic",
     shortcutToggleAiPanel: "Basculer le panneau IA",
     shortcutSqlIntentionActions: "Actions d’intention SQL (développer * / qualifier l’identifiant)",
     intentionExpandWildcard: "Développer * en liste de colonnes",

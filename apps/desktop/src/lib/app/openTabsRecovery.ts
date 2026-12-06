@@ -1,6 +1,7 @@
 import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { uuid } from "@/lib/common/utils";
 import { isSavedOpenTab, type OpenTabsStatePayload, type SavedOpenTab } from "@/lib/app/openTabsPersistence";
+import type { ResultSqlRecoveryFile } from "@/types/database";
 
 export const OPEN_TAB_RECOVERY_DIR = "open-tab-recovery";
 
@@ -24,7 +25,7 @@ async function fingerprint(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
 const sqlDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const versionSuffix = /^-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.sql$/i;
 
-async function scopedRecoveryFile(tab: SavedOpenTab): Promise<{ directory: string; path: string; versioned: boolean } | undefined> {
+async function scopedRecoveryFile(tab: Pick<SavedOpenTab, "id" | "sqlRecoveryPath">): Promise<{ directory: string; path: string; versioned: boolean } | undefined> {
   if (typeof tab.sqlRecoveryPath !== "string") return;
   const stored = tab.sqlRecoveryPath.replaceAll("\\", "/");
   const name = stored.slice(stored.lastIndexOf("/") + 1);
@@ -38,7 +39,7 @@ async function scopedRecoveryFile(tab: SavedOpenTab): Promise<{ directory: strin
   if (stored === expected.replaceAll("\\", "/")) return { directory, path: expected, versioned };
 }
 
-export async function writeOpenTabSqlRecovery(tabId: string, sql: string): Promise<RecoveryReference | null> {
+export async function writeOpenTabSqlRecovery(tabId: string, sql: string, cacheKey = tabId): Promise<RecoveryReference | null> {
   if (!isTauriRuntime()) return null;
   try {
     const [{ appDataDir, join }, { lstat, mkdir, readFile, writeTextFile }] = await Promise.all([import("@tauri-apps/api/path"), import("@tauri-apps/plugin-fs")]);
@@ -57,16 +58,16 @@ export async function writeOpenTabSqlRecovery(tabId: string, sql: string): Promi
         return false;
       }
     };
-    const cached = latestVersions.get(tabId);
+    const cached = latestVersions.get(cacheKey);
     if (cached?.sql === sql && (await matchesStoredSql(cached.reference.sqlRecoveryPath))) return cached.reference;
     const sqlRecoveryFingerprint = await fingerprint(bytes);
     const sqlRecoveryPath = await join(directory, `${safeFileStem(tabId)}-${uuid()}.sql`);
     // An earlier snapshot can still refer to its recovery file while this one is saved.
     await writeTextFile(sqlRecoveryPath, sql, { createNew: true });
-    ownedPaths.set(sqlRecoveryPath, tabId);
+    ownedPaths.set(sqlRecoveryPath, cacheKey);
     if (!(await matchesStoredSql(sqlRecoveryPath))) return null;
     const reference = { sqlRecoveryPath, sqlRecoveryFingerprint };
-    latestVersions.set(tabId, { sql, reference });
+    latestVersions.set(cacheKey, { sql, reference });
     return reference;
   } catch (error) {
     console.warn("[DBX][open-tabs:sql-spill:error]", error);
@@ -74,12 +75,45 @@ export async function writeOpenTabSqlRecovery(tabId: string, sql: string): Promi
   }
 }
 
+export async function spillOpenTabResultSql(tab: SavedOpenTab): Promise<void> {
+  if (!isTauriRuntime() || !Array.isArray(tab.resultSqlContents)) return;
+  for (const [index, sql] of tab.resultSqlContents.entries()) {
+    if (typeof sql !== "string") continue;
+    const editorVersion = latestVersions.get(tab.id);
+    const reference = editorVersion?.sql === sql && editorVersion.reference.sqlRecoveryPath === tab.sqlRecoveryPath ? editorVersion.reference : await writeOpenTabSqlRecovery(tab.id, sql, `${tab.id}:result-sql:${index}`);
+    if (reference) tab.resultSqlContents[index] = { ...reference, ownerTabId: tab.id, length: sql.length };
+  }
+}
+
+export async function readOpenTabResultSql(reference: ResultSqlRecoveryFile): Promise<string | undefined> {
+  if (!isTauriRuntime() || typeof reference.ownerTabId !== "string" || !Number.isSafeInteger(reference.length) || reference.length < 1) return;
+  if (typeof reference.sqlRecoveryFingerprint !== "string" || !/^[0-9a-f]{64}$/.test(reference.sqlRecoveryFingerprint)) return;
+  try {
+    const file = await scopedRecoveryFile({ id: reference.ownerTabId, sqlRecoveryPath: reference.sqlRecoveryPath });
+    if (!file?.versioned) return;
+    const { lstat, readFile } = await import("@tauri-apps/plugin-fs");
+    const directory = await lstat(file.directory);
+    const entry = await lstat(file.path);
+    if (!directory.isDirectory || directory.isSymlink || !entry.isFile || entry.isSymlink || entry.size < reference.length || entry.size > reference.length * 3) return;
+    const bytes = await readFile(file.path);
+    const sql = sqlDecoder.decode(bytes);
+    if (sql.length === reference.length && (await fingerprint(bytes)) === reference.sqlRecoveryFingerprint) return sql;
+  } catch {
+    // Failed validation leaves the original SQL unavailable for execution.
+  }
+}
+
+function tabRecoveryPaths(tab: SavedOpenTab) {
+  const contents = Array.isArray(tab.resultSqlContents) ? tab.resultSqlContents : [];
+  return [tab.sqlRecoveryPath, ...contents.flatMap((content) => (typeof content === "object" && content ? [content.sqlRecoveryPath] : []))].map(recoveryPathKey);
+}
+
 export async function pruneOpenTabSqlRecovery(savedTabs: SavedOpenTab[], otherReferences: () => Promise<SavedOpenTab[]>): Promise<void> {
-  const referenced = new Set(savedTabs.map((tab) => recoveryPathKey(tab.sqlRecoveryPath)));
+  const referenced = new Set(savedTabs.flatMap(tabRecoveryPaths));
   const replaced = [...ownedPaths].filter(([path]) => !referenced.has(recoveryPathKey(path)));
   if (!replaced.length) return;
   try {
-    for (const tab of await otherReferences()) referenced.add(recoveryPathKey(tab.sqlRecoveryPath));
+    for (const tab of await otherReferences()) for (const path of tabRecoveryPaths(tab)) referenced.add(path);
     const [{ appDataDir, join }, { exists, lstat, remove }] = await Promise.all([import("@tauri-apps/api/path"), import("@tauri-apps/plugin-fs")]);
     const directory = await lstat(await join(await appDataDir(), OPEN_TAB_RECOVERY_DIR));
     if (!directory.isDirectory || directory.isSymlink) return;

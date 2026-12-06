@@ -3828,6 +3828,7 @@ export default withEnglishFallback({
     },
     cachedResultUnavailable: "快取結果缺失或不相容。",
     reexecuteQuery: "重新執行查詢",
+    originalQueryUnavailable: "找不到上次執行的完整 SQL。請在編輯器中確認並執行所需的查詢。",
     rowNumberMode: "行號顯示方式",
     rowNumberModeHint: "選擇行號欄顯示目前檢視序號，或篩選前的原始行號；原始行號在篩選、搜尋後保持不變，便於定位資料在完整結果中的位置。",
     rowNumberModeView: "檢視序號",

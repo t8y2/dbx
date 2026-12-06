@@ -2106,9 +2106,15 @@ async function closeCurrentQueryResult() {
   emit("update:activeOutputView", props.activeTab.id, "result");
 }
 
+let resultRunSelectionRequest = 0;
 async function selectResultRun(runId: string) {
+  const tabId = props.activeTab.id;
+  const request = ++resultRunSelectionRequest;
+  const isCurrent = () => props.activeTab.id === tabId && resultRunSelectionRequest === request;
   if (runId !== props.activeTab.activeResultRunId) dispatchBeforeResultTabSwitch();
-  if (!(await queryStore.setActiveResultRun(props.activeTab.id, runId))) {
+  const selected = await queryStore.setActiveResultRun(tabId, runId, { allowMissing: true, isCurrent });
+  if (!isCurrent()) return false;
+  if (!selected) {
     toast(t("tabs.missingResultRun"), 4000);
     return false;
   }
@@ -3517,8 +3523,13 @@ defineExpose({
                 @cancel="emit('cancel', activeTab.id)"
               />
               <div v-else-if="activeTab.resultEvicted && activeTab.resultCacheState === 'missing'" class="flex flex-1 min-h-0 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
-                <div>{{ t("grid.cachedResultUnavailable") }}</div>
-                <Button v-if="(activeTab.lastExecutedSql ?? activeTab.sql)?.trim()" variant="secondary" size="sm" @click="queryStore.reloadEvictedTab(activeTab.id, { reexecuteOnMissing: true })">
+                <div>{{ t(activeTab.resultSqlUnavailable ? "grid.originalQueryUnavailable" : "grid.cachedResultUnavailable") }}</div>
+                <Button
+                  v-if="!activeTab.resultSqlUnavailable && (activeTab.activeResultRunId || activeTab.resultSqlRecovery || (activeTab.resultExecutedSql ?? activeTab.lastExecutedSql ?? activeTab.sql)?.trim())"
+                  variant="secondary"
+                  size="sm"
+                  @click="queryStore.reloadEvictedTab(activeTab.id, { reexecuteOnMissing: true })"
+                >
                   {{ t("grid.reexecuteQuery") }}
                 </Button>
               </div>

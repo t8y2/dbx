@@ -2875,6 +2875,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "Önceki görünüm geri yüklendi, ancak seçim korunamayacak kadar büyüktü.",
     cachedResultUnavailable: "Önbelleğe alınmış sonuç eksik veya uyumsuz.",
     reexecuteQuery: "Sorguyu yeniden çalıştır",
+    originalQueryUnavailable: "Çalıştırılan SQL'in tam metni kullanılamıyor. İstediğiniz sorguyu düzenleyiciden çalıştırın.",
     dataUnavailableHintPrefix: "Yeniden yüklemek için ",
     dataUnavailableHintSuffix: " tuşuna basın veya aşağıdaki Yenile düğmesine tıklayın.",
     dataUnavailableAutoReloadHint: "Sekmeyi açtığınızda otomatik yeniden yüklemek için Ayarlar › {section} bölümünde “{setting}” seçeneğini etkinleştirin.",

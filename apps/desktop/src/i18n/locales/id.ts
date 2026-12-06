@@ -3183,6 +3183,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "Tampilan sebelumnya telah dipulihkan, tetapi pilihannya terlalu besar untuk dipertahankan.",
     cachedResultUnavailable: "Hasil yang di-cache hilang atau tidak kompatibel.",
     reexecuteQuery: "Jalankan kueri lagi",
+    originalQueryUnavailable: "Teks SQL lengkap yang telah dijalankan tidak tersedia. Jalankan kueri yang diinginkan dari editor.",
     dataUnavailableHintPrefix: "Tekan ",
     dataUnavailableHintSuffix: " atau klik Segarkan di bawah untuk memuat ulang.",
     dataUnavailableAutoReloadHint: "Aktifkan “{setting}” di Pengaturan › {section} agar dimuat ulang otomatis saat tab dibuka.",

@@ -153,6 +153,82 @@ afterEach(() => {
 });
 
 describe("restoring large SQL drafts", () => {
+  it("spills one verified body for several result SQL roles without replacing the editor", async () => {
+    const source = await restoreWorkspace();
+    const id = source.createTab("c", "main", "Query");
+    const tab = source.tabs.find((item) => item.id === id)!;
+    source.updateSql(id, "SELECT 99");
+    tab.lastExecutedSql = fullSql;
+    tab.resultInputSql = fullSql;
+    tab.resultBaseSql = fullSql;
+    tab.resultExecutedSql = fullSql;
+    tab.resultExecutionTarget = { connectionId: "c", database: "main" };
+    tab.resultEvicted = true;
+
+    await source.flushPendingPersist();
+
+    const saved = savedActive();
+    expect(saved.resultSqlContents).toHaveLength(1);
+    const body = saved.resultSqlContents![0];
+    expect(body).toMatchObject({ length: fullSql.length, ownerTabId: id });
+    if (typeof body === "string") throw new Error("Result SQL was not spilled");
+    expect(drafts.files.get(body.sqlRecoveryPath) === fullSql).toBe(true);
+    expect(saved.resultSqlBindings).toMatchObject({ lastExecutedSql: 0, resultInputSql: 0, resultBaseSql: 0, resultExecutedSql: 0 });
+    expect(saved.lastExecutedSql).toBeUndefined();
+
+    const restarted = await restoreWorkspace();
+    const restoredTab = restarted.tabs.find((item) => item.id === id)!;
+    expect(restoredTab.resultExecutedSql).toBeUndefined();
+    expect(restoredTab.sql).toBe("SELECT 99");
+    restarted.duplicateTab(id);
+    const duplicate = restarted.tabs.find((item) => item.id !== id)!;
+    expect(duplicate.resultSqlRecovery?.resultBaseSql).toMatchObject({ ownerTabId: id, sqlRecoveryFingerprint: body.sqlRecoveryFingerprint });
+    expect(await restarted.ensureDisplayedResultSql(duplicate.id)).toBe(true);
+    expect(duplicate.resultBaseSql === fullSql).toBe(true);
+    expect(duplicate.sql).toBe("SELECT 99");
+    expect(duplicate.resultEvicted).toBeUndefined();
+
+    const { createTabWindowGroupTransfer, tabWindowTransferEntries } = await import("@/lib/tabs/tabWindowTransfer");
+    const [moved] = tabWindowTransferEntries(createTabWindowGroupTransfer([restoredTab], "main")!);
+    const movedBody = moved.tab.resultSqlContents?.[0];
+    expect(movedBody).toMatchObject({ ownerTabId: id, sqlRecoveryFingerprint: body.sqlRecoveryFingerprint });
+    drafts.workspace = { tabs: [moved.tab], activeTabId: id };
+    const receiver = await restoreWorkspace();
+    expect(await receiver.ensureDisplayedResultSql(id)).toBe(true);
+    expect(receiver.tabs[0]?.resultExecutedSql === fullSql).toBe(true);
+    expect(receiver.tabs[0]?.sql).toBe("SELECT 99");
+
+    expect(await restarted.ensureDisplayedResultSql(id)).toBe(true);
+    expect(restoredTab.resultExecutedSql === fullSql).toBe(true);
+    expect(restoredTab.resultBaseSql === fullSql).toBe(true);
+    expect(restoredTab.sql).toBe("SELECT 99");
+
+    drafts.files.set(body.sqlRecoveryPath, fullSql.replace("末", "首"));
+    drafts.workspace = { tabs: [saved], activeTabId: id };
+    const corrupt = await restoreWorkspace();
+    expect(await corrupt.ensureDisplayedResultSql(id)).toBe(false);
+    expect(corrupt.tabs[0]?.resultExecutedSql).toBeUndefined();
+    expect(corrupt.tabs[0]?.sql).toBe("SELECT 99");
+  });
+
+  it("keeps full result SQL once inline when a recovery file cannot be written", async () => {
+    const source = await restoreWorkspace();
+    const id = source.createTab("c", "main", "Query");
+    const tab = source.tabs.find((item) => item.id === id)!;
+    tab.lastExecutedSql = fullSql;
+    tab.resultBaseSql = fullSql;
+    tab.resultEvicted = true;
+    drafts.write.mockRejectedValueOnce(new Error("Read-only directory"));
+
+    await source.flushPendingPersist();
+
+    expect(savedActive().resultSqlContents).toHaveLength(1);
+    expect(savedActive().resultSqlContents?.[0] === fullSql).toBe(true);
+    const restarted = await restoreWorkspace();
+    expect(restarted.tabs[0]?.lastExecutedSql === fullSql).toBe(true);
+    expect(restarted.tabs[0]?.resultBaseSql === fullSql).toBe(true);
+  });
+
   it("rehydrates attached active and closed legacy SQL before clamping selections and saving again", async () => {
     const active = { ...legacyDraft("active"), sqlRecoveryPath: recoveryFile("active") };
     const closed = { ...legacyDraft("closed"), sqlRecoveryPath: recoveryFile("closed") };

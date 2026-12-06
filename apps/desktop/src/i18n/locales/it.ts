@@ -3818,6 +3818,7 @@ export default withEnglishFallback({
     },
     cachedResultUnavailable: "Risultato in cache mancante o non compatibile.",
     reexecuteQuery: "Esegui di nuovo la query",
+    originalQueryUnavailable: "Il testo SQL completo della query eseguita non è disponibile. Esegui la query desiderata dall’editor.",
     rowNumberMode: "Visualizzazione numero di riga",
     rowNumberModeHint: "Scegli se la colonna dei numeri di riga mostra la posizione corrente nella vista o il numero di riga originale prima del filtro. I numeri di riga originali restano invariati quando le righe vengono filtrate.",
     rowNumberModeView: "Posizione nella vista",

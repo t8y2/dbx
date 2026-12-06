@@ -3956,6 +3956,7 @@ export default withEnglishFallback({
     },
     cachedResultUnavailable: "Resultado en caché faltante o incompatible.",
     reexecuteQuery: "Volver a ejecutar consulta",
+    originalQueryUnavailable: "El SQL completo que se ejecutó no está disponible. Ejecuta la consulta deseada desde el editor.",
     rowNumberMode: "Visualización del número de fila",
     rowNumberModeHint: "Elige si la columna de números de fila muestra la posición actual en la vista o el número de fila original antes de filtrar. Los números de fila originales no cambian al filtrar filas.",
     rowNumberModeView: "Posición en la vista",

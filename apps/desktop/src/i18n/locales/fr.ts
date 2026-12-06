@@ -3741,6 +3741,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "La vue précédente a été restaurée, mais sa sélection était trop grande pour être conservée.",
     cachedResultUnavailable: "Le résultat en cache est manquant ou incompatible.",
     reexecuteQuery: "Réexécuter la requête",
+    originalQueryUnavailable: "Le texte SQL complet de la requête exécutée est indisponible. Exécutez la requête voulue depuis l’éditeur.",
     dataUnavailableHintPrefix: "Appuyez sur ",
     dataUnavailableHintSuffix: " ou cliquez sur Actualiser ci-dessous pour recharger.",
     dataUnavailableAutoReloadHint: "Activez « {setting} » dans Paramètres › {section} pour recharger automatiquement à l'ouverture de l'onglet.",

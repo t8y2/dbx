@@ -3237,6 +3237,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "Przywrócono poprzedni widok, ale zaznaczenie było zbyt duże, aby je zachować.",
     cachedResultUnavailable: "Brakuje wyniku w pamięci podręcznej albo jest niezgodny.",
     reexecuteQuery: "Uruchom zapytanie ponownie",
+    originalQueryUnavailable: "Pełna treść wykonanego zapytania SQL jest niedostępna. Uruchom właściwe zapytanie z edytora.",
     dataUnavailableHintPrefix: "Naciśnij ",
     dataUnavailableHintSuffix: " lub kliknij Odśwież poniżej, aby załadować ponownie.",
     dataUnavailableAutoReloadHint: "Włącz opcję „{setting}” w Ustawienia › {section}, aby przeładowywać automatycznie po otwarciu karty.",

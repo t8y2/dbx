@@ -4315,6 +4315,7 @@ export default {
     viewSnapshotSelectionNotRestored: "The previous view was restored, but its selection was too large to keep.",
     cachedResultUnavailable: "The cached result is missing or incompatible.",
     reexecuteQuery: "Run query again",
+    originalQueryUnavailable: "The full SQL that was run is unavailable. Run the intended query from the editor.",
     dataUnavailableHintPrefix: "Press ",
     dataUnavailableHintSuffix: " or click Refresh below to reload.",
     dataUnavailableAutoReloadHint: 'Enable "{setting}" in Settings › {section} to reload automatically when you open the tab.',

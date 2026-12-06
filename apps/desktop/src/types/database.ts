@@ -2034,6 +2034,18 @@ export interface QueryResultSourceColumnRef {
   tableName?: string;
 }
 
+export type ResultSqlField = "sql" | "lastExecutedSql" | "resultInputSql" | "resultExecutedSql" | "resultBaseSql" | "resultSortedSql";
+
+export interface ResultSqlRecoveryFile {
+  ownerTabId: string;
+  sqlRecoveryPath: string;
+  sqlRecoveryFingerprint: string;
+  length: number;
+}
+
+/** Unresolved result SQL by role. Null records an ambiguous legacy preview. */
+export type ResultSqlRecovery = Partial<Record<ResultSqlField, ResultSqlRecoveryFile | null>>;
+
 export interface QueryResultRun {
   id: string;
   /** Source connection retained when the editor switches to another connection. */
@@ -2073,6 +2085,10 @@ export interface QueryResultRun {
   activeResultIndex?: number;
   batchSqlExecution?: BatchSqlExecution;
   resultBaseSql?: string;
+  resultInputSql?: string;
+  resultExecutedSql?: string;
+  resultExecutionTarget?: MultiDbExecutionTarget;
+  resultSqlRecovery?: ResultSqlRecovery;
   /** Fingerprint of the complete editor document when this result run started. */
   resultEditorFingerprint?: string;
   resultSortedSql?: string;
@@ -2713,6 +2729,11 @@ export interface QueryTab {
   originalSql?: string;
   lastExecutedSql?: string;
   resultBaseSql?: string;
+  resultInputSql?: string;
+  resultExecutedSql?: string;
+  resultExecutionTarget?: MultiDbExecutionTarget;
+  resultSqlRecovery?: ResultSqlRecovery;
+  resultSqlUnavailable?: boolean;
   /** Fingerprint of the complete editor document when the displayed result started. */
   resultEditorFingerprint?: string;
   resultSortedSql?: string;

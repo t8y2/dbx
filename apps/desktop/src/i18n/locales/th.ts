@@ -4080,6 +4080,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "คืนค่ามุมมองก่อนหน้าแล้ว แต่ Selection ใหญ่เกินกว่าจะเก็บไว้",
     cachedResultUnavailable: "ผลลัพธ์ที่แคชไว้หายไปหรือเข้ากันไม่ได้",
     reexecuteQuery: "เรียกใช้ Query อีกครั้ง",
+    originalQueryUnavailable: "ไม่พบข้อความ SQL แบบเต็มที่เคยเรียกใช้ โปรดเรียกใช้คำสั่งที่ต้องการจากตัวแก้ไข",
     dataUnavailableHintPrefix: "กด ",
     dataUnavailableHintSuffix: " หรือคลิกรีเฟรชด้านล่างเพื่อโหลดใหม่",
     dataUnavailableAutoReloadHint: 'เปิดใช้ "{setting}" ใน Settings › {section} เพื่อโหลดใหม่อัตโนมัติเมื่อเปิดแท็บ',

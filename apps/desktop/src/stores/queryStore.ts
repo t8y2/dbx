@@ -64,8 +64,21 @@ import { buildQueryWithHiddenPrimaryKeys, hiddenResultColumnIndexes, type Hidden
 import { currentTabWindowLabel, isDetachedTabWindow } from "@/lib/tabs/tabWindowTransfer";
 import { reportTabWindowTransactionState, restoreTabWindowOwnership, type TabWindowTransactionState } from "@/lib/tabs/tabWindowOwnership";
 import { loadWorkspaceWindow, saveWorkspaceWindow, listWorkspaceWindows } from "@/lib/app/workspaceWindows";
-import { ACTIVE_TAB_STORAGE_KEY, OPEN_TABS_STORAGE_KEY, canTransferTabDraft, isSavedOpenTab, matchesTransferredDraft, planOpenTabSqlSpill, restoreOpenTabsPayload, serializeOpenTabs, type OpenTabsStatePayload, type SavedOpenTab, type SavedOwnershipBlockedDraft } from "@/lib/app/openTabsPersistence";
-import { detachedSqlDraftReferences, preserveUnresolvedSqlReplicas, pruneOpenTabSqlRecovery, restoreOpenTabSql, restoreWorkspaceSql, workspaceSqlDrafts, writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
+import {
+  ACTIVE_TAB_STORAGE_KEY,
+  MAX_PERSISTED_TAB_SQL_CHARS,
+  OPEN_TABS_STORAGE_KEY,
+  canTransferTabDraft,
+  isSavedOpenTab,
+  matchesTransferredDraft,
+  planOpenTabSqlSpill,
+  restoreOpenTabsPayload,
+  serializeOpenTabs,
+  type OpenTabsStatePayload,
+  type SavedOpenTab,
+  type SavedOwnershipBlockedDraft,
+} from "@/lib/app/openTabsPersistence";
+import { detachedSqlDraftReferences, preserveUnresolvedSqlReplicas, pruneOpenTabSqlRecovery, readOpenTabResultSql, restoreOpenTabSql, restoreWorkspaceSql, spillOpenTabResultSql, workspaceSqlDrafts, writeOpenTabSqlRecovery } from "@/lib/app/openTabsRecovery";
 import {
   evaluateMongoAggregateSafety,
   evaluateMongoWriteSafety,
@@ -207,7 +220,7 @@ import { translateBackendError } from "@/i18n/backend-errors";
 import type { SqlExecutionTargetContext } from "@/lib/database/sqlExecutionTargetRegistry";
 import { targetDefaultDatabase } from "@/lib/database/sqlExecutionTargetCapabilities";
 import type { DriverProfileWorkspaceScope } from "@/lib/database/driverProfileExtensions";
-import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
+import { multiDbExecutionTargetKey, type MultiDbExecutionTarget, type MultiDbResultRunExecution } from "@/types/sqlExecution";
 
 const QUERY_SURFACE_ACTIVATION_EVENT = "dbx:activate-query-surface";
 export const QUERY_TAB_REVEAL_EVENT = "dbx:reveal-query-tab";
@@ -1169,6 +1182,7 @@ async function saveTabs(tabs: QueryTab[], activeTabId: string | null, workspace:
           delete saved.sqlTruncatedChars;
         }
       }
+      for (const saved of savedTabs) await spillOpenTabResultSql(saved);
       const written: OpenTabsStatePayload[] = [];
       if (isTauriRuntime()) {
         await saveWorkspaceWindow(payload);
@@ -2030,7 +2044,7 @@ export const useQueryStore = defineStore("query", () => {
     const tab = tabs.value.find((candidate) => candidate.id === id);
     if (!tab?.activeResultRunId) return undefined;
     const run = tab.resultRuns?.find((candidate) => candidate.id === tab.activeResultRunId);
-    return run?.multiDbExecution?.kind === "multi-db" ? run.multiDbExecution.target : undefined;
+    return run?.multiDbExecution?.kind === "multi-db" ? run.multiDbExecution.target : run?.resultExecutionTarget;
   }
 
   /**
@@ -2385,7 +2399,14 @@ export const useQueryStore = defineStore("query", () => {
     tab.resultViewGeneration = run.resultViewGeneration ?? uuid();
     tab.resultColumnWidthRevision = run.resultColumnWidthRevision;
     tab.batchSqlExecution = cloneBatchSqlExecution(run.batchSqlExecution);
-    tab.resultBaseSql = run.resultBaseSql;
+    tab.resultBaseSql = run.resultBaseSql ?? (run.sql || undefined);
+    tab.resultInputSql = run.resultInputSql;
+    tab.resultExecutedSql = run.resultExecutedSql;
+    tab.resultExecutionTarget = run.resultExecutionTarget;
+    const { sql: runSqlRecovery, ...resultSqlRecovery } = run.resultSqlRecovery ?? {};
+    if (!tab.resultBaseSql && resultSqlRecovery.resultBaseSql === undefined && runSqlRecovery !== undefined) resultSqlRecovery.resultBaseSql = runSqlRecovery;
+    tab.resultSqlRecovery = Object.keys(resultSqlRecovery).length ? resultSqlRecovery : undefined;
+    tab.resultSqlUnavailable = undefined;
     tab.resultEditorFingerprint = run.resultEditorFingerprint;
     tab.resultSortedSql = run.resultSortedSql;
     tab.resultSortColumn = run.resultSortColumn;
@@ -2447,6 +2468,9 @@ export const useQueryStore = defineStore("query", () => {
     if (isCurrent && !isCurrent()) return undefined;
     const snapshotRun = snapshot?.resultRuns?.find((item) => item.id === runId);
     if (!snapshotRun) return run;
+    const recovery = { ...snapshotRun.resultSqlRecovery, ...run.resultSqlRecovery };
+    const hasFullCachedSql = recovery.sql === null && snapshotRun.sql.length > MAX_PERSISTED_TAB_SQL_CHARS && snapshotRun.resultSqlRecovery?.sql === undefined;
+    if (hasFullCachedSql) delete recovery.sql;
 
     const restoredRun = markQueryResultRunsRowsRaw([
       {
@@ -2455,7 +2479,8 @@ export const useQueryStore = defineStore("query", () => {
         id: run.id,
         title: run.title,
         sequence: run.sequence,
-        sql: run.sql,
+        sql: hasFullCachedSql || (!run.sql && recovery.sql === undefined) ? snapshotRun.sql : run.sql,
+        resultSqlRecovery: Object.keys(recovery).length ? recovery : undefined,
         createdAt: run.createdAt,
         pinned: run.pinned,
         activeResultIndex: run.activeResultIndex,
@@ -2473,13 +2498,25 @@ export const useQueryStore = defineStore("query", () => {
     return restoredRun;
   }
 
-  async function setActiveResultRun(id: string, runId: string, options: { evictInactive?: boolean; isCurrent?: () => boolean } = {}) {
+  async function setActiveResultRun(id: string, runId: string, options: { evictInactive?: boolean; allowMissing?: boolean; isCurrent?: () => boolean } = {}) {
     const tab = findExecutionTab(id);
     if (!tab) return false;
     const existingRun = tab.resultRuns?.find((item) => item.id === runId);
     const run = existingRun && resultRunHasPayload(existingRun) ? existingRun : await restoreResultRunPayload(tab, runId, options.isCurrent);
     if (options.isCurrent && !options.isCurrent()) return false;
-    if (!run?.result && !run?.results?.length) return false;
+    if (!run) return false;
+    if (!resultRunHasPayload(run)) {
+      if (!options.allowMissing) return false;
+      projectResultRun(tab, run);
+      tab.resultEvicted = true;
+      tab.resultCacheState = "missing";
+      return true;
+    }
+    if (run.resultSqlRecovery) {
+      const recovered = await recoverResultSql(run);
+      if (options.isCurrent && !options.isCurrent()) return false;
+      if (recovered) Object.assign(run, recovered);
+    }
     projectResultRun(tab, run);
     if (options.evictInactive !== false) evictInactiveResultRunPayloads(tab);
     return true;
@@ -2784,6 +2821,10 @@ export const useQueryStore = defineStore("query", () => {
       resultColumnWidthRevision: tab.resultColumnWidthRevision,
       batchSqlExecution: cloneBatchSqlExecution(tab.batchSqlExecution),
       resultBaseSql: tab.resultBaseSql,
+      resultInputSql: tab.resultInputSql,
+      resultExecutedSql: tab.resultExecutedSql,
+      resultExecutionTarget: tab.resultExecutionTarget,
+      resultSqlRecovery: tab.resultSqlRecovery,
       resultEditorFingerprint: tab.resultEditorFingerprint,
       resultSortedSql: tab.resultSortedSql,
       resultSortColumn: tab.resultSortColumn,
@@ -2898,10 +2939,13 @@ export const useQueryStore = defineStore("query", () => {
     const index = tab.resultRuns.findIndex((run) => run.id === tab.activeResultRunId);
     if (index < 0) return;
     const previousRun = tab.resultRuns[index];
+    const previousRunSql = previousRun.resultSqlRecovery?.sql;
+    const canUpdateSourceSql = !!sql && !tab.resultSqlRecovery;
+    const recovery = { ...tab.resultSqlRecovery, ...(!canUpdateSourceSql && previousRunSql !== undefined ? { sql: previousRunSql } : {}) };
     const run = {
       ...tab.resultRuns[index],
-      ...(sql ? { sql } : {}),
-      connectionId: sql ? tab.connectionId : tab.resultRuns[index].connectionId,
+      ...(canUpdateSourceSql ? { sql } : {}),
+      connectionId: canUpdateSourceSql ? tab.connectionId : tab.resultRuns[index].connectionId,
       result: tab.result,
       results: tab.results,
       activeResultIndex: tab.activeResultIndex,
@@ -2910,6 +2954,10 @@ export const useQueryStore = defineStore("query", () => {
       resultColumnWidthRevision: tab.resultColumnWidthRevision,
       batchSqlExecution: cloneBatchSqlExecution(tab.batchSqlExecution),
       resultBaseSql: tab.resultBaseSql,
+      resultInputSql: tab.resultInputSql,
+      resultExecutedSql: tab.resultExecutedSql,
+      resultExecutionTarget: tab.resultExecutionTarget,
+      resultSqlRecovery: Object.keys(recovery).length ? recovery : undefined,
       resultEditorFingerprint: tab.resultEditorFingerprint,
       resultSortedSql: tab.resultSortedSql,
       resultSortColumn: tab.resultSortColumn,
@@ -3531,6 +3579,10 @@ export const useQueryStore = defineStore("query", () => {
       externalSqlIgnoredFileVersion: t.externalSqlIgnoredFileVersion,
       externalSqlFileMissing: t.externalSqlFileMissing,
       lastExecutedSql: t.lastExecutedSql,
+      resultInputSql: t.resultInputSql,
+      resultExecutedSql: t.resultExecutedSql,
+      resultExecutionTarget: t.resultExecutionTarget,
+      resultSqlRecovery: t.resultSqlRecovery,
       resultBaseSql: t.resultBaseSql,
       resultSortedSql: t.resultSortedSql,
       resultSortColumn: t.resultSortColumn,
@@ -3567,6 +3619,12 @@ export const useQueryStore = defineStore("query", () => {
         title: run.title,
         sequence: run.sequence,
         sql: run.sql,
+        resultInputSql: run.resultInputSql,
+        resultExecutedSql: run.resultExecutedSql,
+        resultExecutionTarget: run.resultExecutionTarget,
+        resultSqlRecovery: run.resultSqlRecovery,
+        resultBaseSql: run.resultBaseSql,
+        resultSortedSql: run.resultSortedSql,
         createdAt: run.createdAt,
         pinned: run.pinned,
         customTitle: run.customTitle,
@@ -3700,8 +3758,10 @@ export const useQueryStore = defineStore("query", () => {
       tab.resultCacheState = "disk";
     }
     const sourceWindowLabel = isTauriRuntime() ? await currentTabWindowLabel() : resolveWindowContext().windowLabel;
+    const handoff = buildDetachedTabHandoff(tab, sourceWindowLabel, runtime, snapshot ? resultCacheKey : undefined);
+    await spillOpenTabResultSql(handoff.tab);
     ensureTransferReady();
-    return buildDetachedTabHandoff(tab, sourceWindowLabel, runtime, snapshot ? resultCacheKey : undefined);
+    return handoff;
   }
 
   function buildDetachedTabHandoff(tab: QueryTab, sourceWindowLabel: string, runtime: DetachedTabRuntimeState, resultCacheKey?: string): DetachedTabHandoff {
@@ -3744,6 +3804,8 @@ export const useQueryStore = defineStore("query", () => {
       .then(async () => {
         if (storePersistGeneration !== persistGeneration || workspaceCloseInProgress || !tabs.value.includes(tab) || isTabWindowTransferPending(tabId)) return;
         const handoff = buildDetachedTabHandoff(tab, context.windowLabel, runtime, tab.resultCacheKey);
+        await spillOpenTabResultSql(handoff.tab);
+        if (storePersistGeneration !== persistGeneration || workspaceCloseInProgress || !tabs.value.includes(tab) || isTabWindowTransferPending(tabId)) return;
         await api.saveDetachedTabHandoff(tabId, handoff);
       });
     detachedDraftWrites = write;
@@ -6637,6 +6699,7 @@ export const useQueryStore = defineStore("query", () => {
       externalSqlEncoding: undefined,
       lastExecutedSql: undefined,
       resultBaseSql: original.resultBaseSql,
+      resultSqlRecovery: original.resultSqlRecovery?.resultBaseSql !== undefined ? { resultBaseSql: original.resultSqlRecovery.resultBaseSql } : undefined,
       resultSortedSql: undefined,
       resultSortColumn: original.mode === "data" && original.resultSortMode === "database" ? original.resultSortColumn : undefined,
       resultSortColumnIndex: original.mode === "data" && original.resultSortMode === "database" ? original.resultSortColumnIndex : undefined,
@@ -8502,6 +8565,11 @@ export const useQueryStore = defineStore("query", () => {
       tab.lastExecutedSql = undefined;
       tab.resultBaseSql = undefined;
       tab.resultSortedSql = undefined;
+      tab.resultInputSql = undefined;
+      tab.resultExecutedSql = undefined;
+      tab.resultExecutionTarget = undefined;
+      tab.resultSqlRecovery = undefined;
+      tab.resultSqlUnavailable = undefined;
     }
     if (namespaceChanged || clearsQuerySchema || wasExplaining) clearExplain(tab);
     persistSavedSqlExecutionTarget(tab, options);
@@ -10042,6 +10110,7 @@ export const useQueryStore = defineStore("query", () => {
        * Explicit executions keep capturing runs.
        */
       refreshActiveResultRun?: boolean;
+      expectedResultExecution?: { sql: string; target: MultiDbExecutionTarget; runId?: string };
       targetContext?: SqlExecutionTargetContext;
       executionTarget?: MultiDbExecutionTarget;
       onExecutionStarted?: () => void;
@@ -10054,6 +10123,10 @@ export const useQueryStore = defineStore("query", () => {
     if (workspaceCloseInProgress) return false;
     if (pendingMysqlTransactionOperations.has(tab)) return false;
     if (transactionInteractionBlocked(tab) && !options?.[explicitSettlement]) return false;
+    if (options?.expectedResultExecution && tab.objectSource) {
+      markResultSqlUnavailable(tab);
+      return false;
+    }
     if (tab.objectSource?.objectType === "TRIGGER" && oracleTriggerReadOptions(effectiveDatabaseTypeForConnection(useConnectionStore().getConfig(tab.connectionId)))) {
       if (options?.executionTarget || options?.targetContext) throw new Error(t("oracleTrigger.runFullDefinition"));
       await runOracleTriggerSourceAction(id, "replace", sql);
@@ -10177,7 +10250,6 @@ export const useQueryStore = defineStore("query", () => {
     tab.liveQueryMessages = [];
     if (tableDataNativeSelectionBlockOwner) beginDataGridNativeSelectionBlock(tableDataNativeSelectionBlockOwner);
     const previousDisplayedSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
-    tab.lastExecutedSql = sql;
     tab.resultLocalSortOriginalRows = undefined;
     tab.resultLocalSortOriginalLargeValueCells = undefined;
     tab.resultLocalSortOriginalRawKeyCells = undefined;
@@ -10186,6 +10258,8 @@ export const useQueryStore = defineStore("query", () => {
     if (captureResultRun && tab.result && !tab.activeResultRunId) {
       captureDisplayedResultRun(tab, previousDisplayedSql);
     }
+    if (!options?.expectedResultExecution) tab.lastExecutedSql = sql;
+    tab.resultSqlUnavailable = undefined;
     if (captureResultRun && tab.activeResultRunId) {
       pendingResultRunRestores.set(executionId, tab.activeResultRunId);
     }
@@ -10313,6 +10387,15 @@ export const useQueryStore = defineStore("query", () => {
       }
       const executionSchema = resolveExecutionSchema(conn);
       const indexRefreshScope = { connectionId: executionConnectionId, database: executionDatabase, schema: executionSchema, catalog: executionCatalog };
+      const expectedResultExecution = options?.expectedResultExecution;
+      if (expectedResultExecution && multiDbExecutionTargetKey(indexRefreshScope) !== multiDbExecutionTargetKey(expectedResultExecution.target)) {
+        markResultSqlUnavailable(tab);
+        return false;
+      }
+      if (expectedResultExecution && (conn?.db_type === "redis" || conn?.db_type === "mongodb")) {
+        markResultSqlUnavailable(tab);
+        return false;
+      }
       const sqlStatementParameterOptions = sqlStatementParameterOptionsForCompatibility(
         effectiveDbType,
         effectiveDbType === "opengauss" ? connStore.databaseCompatibilityMode(executionConnectionId, executionDatabase || conn?.database) : effectiveDbType === "kingbase" ? conn?.database_info?.compatibilityMode : undefined,
@@ -10950,6 +11033,10 @@ export const useQueryStore = defineStore("query", () => {
 
       const elasticsearchRequests = elasticsearchRestRequestRanges(sqlToExecute, effectiveDbType);
       if (elasticsearchRequests.length > 0) {
+        if (expectedResultExecution) {
+          markResultSqlUnavailable(tab);
+          return false;
+        }
         console.info("[DBX][executeTabSql:elasticsearch-rest-batch:start]", {
           traceId,
           requestCount: elasticsearchRequests.length,
@@ -11154,6 +11241,11 @@ export const useQueryStore = defineStore("query", () => {
         sourceOffset: options?.sourceOffset,
         executedSql: sqlToExecute,
       };
+      if (expectedResultExecution && (sqlToExecute !== expectedResultExecution.sql || tab.activeResultRunId !== expectedResultExecution.runId)) {
+        markResultSqlUnavailable(tab);
+        return false;
+      }
+      if (expectedResultExecution) tab.lastExecutedSql = sql;
 
       // Jumping to a non-zero offset without a live cursor session: the plan
       // could not rewrite the SQL for these engines, so a plain execution
@@ -11799,6 +11891,12 @@ export const useQueryStore = defineStore("query", () => {
           exactQueryRowBound = activePage?.exactQueryRowBound;
         }
         current.resultBaseSql = batchResume ? batchResume.batch.submittedSql : shouldReplaceActiveResultInGroup ? (current.resultBaseSql ?? queryBaseSql) : queryBaseSql;
+        if (!batchResume && !shouldAppendResult && !shouldReplaceActiveResultInGroup) {
+          current.resultInputSql = sql;
+          current.resultExecutedSql = executionDispatched ? sqlToExecute : undefined;
+          current.resultExecutionTarget = executionDispatched ? indexRefreshScope : undefined;
+          current.resultSqlRecovery = undefined;
+        }
         current.resultEditorFingerprint = batchResume ? batchResume.batch.editorFingerprint : shouldReplaceActiveResultInGroup ? (current.resultEditorFingerprint ?? executionEditorFingerprint) : executionEditorFingerprint;
         current.resultSortedSql = resultSortedSql;
         // Appended rows form one logical result starting at the original page.
@@ -13071,21 +13169,106 @@ export const useQueryStore = defineStore("query", () => {
     return openResultArchiveTab(archive);
   }
 
+  function markResultSqlUnavailable(tab: QueryTab) {
+    tab.resultEvicted = true;
+    tab.resultCacheState = "missing";
+    tab.resultSqlUnavailable = true;
+  }
+
+  async function recoverResultSql<T extends { resultSqlRecovery?: QueryTab["resultSqlRecovery"] }>(source: T): Promise<T | undefined> {
+    if (!source.resultSqlRecovery) return source;
+    const restored = { ...source };
+    const recoveredFiles = new Map<string, string>();
+    for (const [field, reference] of Object.entries(source.resultSqlRecovery)) {
+      if (!reference) return;
+      const key = JSON.stringify([reference.ownerTabId, reference.sqlRecoveryPath, reference.sqlRecoveryFingerprint, reference.length]);
+      const sql = recoveredFiles.get(key) ?? (await readOpenTabResultSql(reference));
+      if (sql === undefined) return;
+      recoveredFiles.set(key, sql);
+      Object.assign(restored, { [field]: sql });
+    }
+    restored.resultSqlRecovery = undefined;
+    return restored;
+  }
+
+  async function ensureDisplayedResultSql(id: string): Promise<boolean> {
+    const tab = tabs.value.find((item) => item.id === id);
+    if (!tab?.resultSqlRecovery) return !!tab;
+    const recovery = tab.resultSqlRecovery;
+    const runId = tab.activeResultRunId;
+    const executionId = tab.executionId;
+    const recovered = await recoverResultSql(tab);
+    if (tabs.value.find((item) => item.id === id) !== tab || tab.resultSqlRecovery !== recovery || tab.activeResultRunId !== runId || tab.executionId !== executionId || tab.isExecuting) return false;
+    if (!recovered) {
+      useToast().toast(t("grid.originalQueryUnavailable"), 5000);
+      return false;
+    }
+    tab.lastExecutedSql = recovered.lastExecutedSql;
+    tab.resultInputSql = recovered.resultInputSql;
+    tab.resultExecutedSql = recovered.resultExecutedSql;
+    tab.resultBaseSql = recovered.resultBaseSql;
+    tab.resultSortedSql = recovered.resultSortedSql;
+    tab.resultSqlRecovery = undefined;
+    return true;
+  }
+
   async function reloadEvictedTab(id: string, { reexecuteOnMissing = false }: { reexecuteOnMissing?: boolean } = {}) {
     const tab = tabs.value.find((t) => t.id === id);
     if (!tab || !tab.resultEvicted) return;
-    if (tab.resultCacheKey) {
-      const restored = restoreCachedResultPayload(tab, await readTabResultSnapshot(tab.resultCacheKey));
-      if (restored) return;
-      tab.resultCacheState = "missing";
-      if (!reexecuteOnMissing) return;
+    const cacheKey = tab.resultCacheKey;
+    const run = tab.resultRuns?.find((item) => item.id === tab.activeResultRunId);
+    const executionId = tab.executionId;
+    const viewGeneration = tab.resultViewGeneration;
+    const connStore = useConnectionStore();
+    const connectionId = (run?.resultExecutionTarget ?? tab.resultExecutionTarget)?.connectionId ?? tab.connectionId;
+    const connectionFingerprint = () => {
+      const config = connStore.getConfig(connectionId);
+      return config ? connectionConfigFingerprint(config) : undefined;
+    };
+    const fingerprint = connectionFingerprint();
+    const target = { connectionId: tab.connectionId, database: tab.database, catalog: tab.catalog, schema: tab.schema, runId: tab.activeResultRunId };
+    const isCurrent = () =>
+      tabs.value.find((item) => item.id === id) === tab &&
+      tab.resultEvicted === true &&
+      !tab.isExecuting &&
+      tab.executionId === executionId &&
+      tab.resultViewGeneration === viewGeneration &&
+      connectionFingerprint() === fingerprint &&
+      tab.resultCacheKey === cacheKey &&
+      tab.connectionId === target.connectionId &&
+      tab.database === target.database &&
+      tab.catalog === target.catalog &&
+      tab.schema === target.schema &&
+      tab.activeResultRunId === target.runId;
+    if (run) {
+      const restored = await restoreResultRunPayload(tab, run.id, isCurrent);
+      if (!isCurrent()) return;
+      if (restored && resultRunHasPayload(restored)) {
+        projectResultRun(tab, restored);
+        return;
+      }
+    } else {
+      const snapshot = cacheKey ? await readTabResultSnapshot(cacheKey) : undefined;
+      if (!isCurrent()) return;
+      if (restoreCachedResultPayload(tab, snapshot)) return;
     }
-    tab.resultEvicted = false;
-    const sql = tab.lastExecutedSql ?? tab.sql;
-    if (!sql?.trim()) return;
+    tab.resultCacheState = "missing";
+    if (!reexecuteOnMissing) return;
+    const source = run ? await recoverResultSql(run) : await recoverResultSql(tab);
+    if (!isCurrent()) return;
+    const lastExecutedSql = source && "lastExecutedSql" in source ? source.lastExecutedSql : undefined;
+    const sql = source?.resultInputSql ?? (run ? source?.sql : (lastExecutedSql ?? source?.resultBaseSql ?? (tab.mode === "data" ? tab.sql : undefined)));
+    const executionTarget = source?.resultExecutionTarget;
+    const effectiveSql = source?.resultExecutedSql;
+    if (!source || !sql?.trim() || (run && !executionTarget) || (sql.length >= MAX_PERSISTED_TAB_SQL_CHARS - 1 && !effectiveSql) || !!effectiveSql !== !!executionTarget) {
+      markResultSqlUnavailable(tab);
+      return;
+    }
     await executeTabSql(tab.id, sql, {
-      resultBaseSql: tab.resultBaseSql ?? sql,
-      resultSortedSql: tab.resultSortedSql,
+      resultBaseSql: source.resultBaseSql ?? sql,
+      resultSortedSql: source.resultSortedSql,
+      refreshActiveResultRun: !!run,
+      ...(effectiveSql && executionTarget ? { executionTarget, expectedResultExecution: { sql: effectiveSql, target: executionTarget, runId: run?.id } } : {}),
       pagination:
         tab.mode === "data"
           ? {
@@ -13399,8 +13582,11 @@ export const useQueryStore = defineStore("query", () => {
     // An Agent timeout cancels every cursor on its client session. Do not
     // borrow that session while the grid still owns a live cursor either.
     if (probeRowLimit && ((tab.autoCommit === false && tab.txnSessionId) || tab.resultSessionId || sourceResult.session_id)) throw new Error(i18n.global.t("grid.exportDatabaseLoadComplete"));
-    const sql = queryResultExecutionSql(tab);
-    const baseSql = queryResultBaseSql(tab);
+    const recoveredSql = await recoverResultSql(tab);
+    if (!recoveredSql) throw new Error(t("grid.originalQueryUnavailable"));
+    check();
+    const sql = queryResultExecutionSql(recoveredSql);
+    const baseSql = queryResultBaseSql(recoveredSql);
     if (!sql.trim()) return cachedResultForExport();
 
     const location = capture?.location ?? queryResultExecutionLocation(tab);
@@ -13616,18 +13802,22 @@ export const useQueryStore = defineStore("query", () => {
     if (!source?.result || source.mode !== "query") return undefined;
     const tab = source;
     const sourceResult = source.result;
-
-    const sql = queryResultExecutionSql(tab);
-    if (!sql.trim()) return undefined;
+    const sqlSource = {
+      result: sourceResult,
+      resultSqlRecovery: tab.resultSqlRecovery,
+      resultBaseSql: tab.resultBaseSql,
+      resultSortedSql: tab.resultSortedSql,
+      lastExecutedSql: tab.lastExecutedSql,
+      sql: tab.sql,
+    };
+    if (!sqlSource.resultSqlRecovery && !queryResultExecutionSql(sqlSource).trim()) return undefined;
 
     const location = queryResultExecutionLocation(tab);
     const connStore = useConnectionStore();
     const originalConfig = connStore.getConfig(location.connectionId);
     const fingerprint = originalConfig ? connectionConfigFingerprint(originalConfig) : undefined;
     const settings = { ...useSettingsStore().editorSettings };
-    const baseSql = queryResultBaseSql(tab);
     const resultStatementIndex = sourceResult.statement_index;
-    const batchSql = tab.resultBaseSql ?? tab.lastExecutedSql ?? tab.sql;
     const sourceStatement = sourceResult.sourceStatement;
     const truncated = sourceResult.truncated;
     const sourceTotalRows = tab.resultTotalRowCount;
@@ -13657,7 +13847,13 @@ export const useQueryStore = defineStore("query", () => {
 
     return async (options: BuildQueryResultExportRequestOptions) => {
       if (mismatchedTransactionTarget) throw new Error(t("exportProgress.transactionUnavailable"));
-      if (queued) assertSourceAvailable();
+      const recovered = await recoverResultSql(sqlSource);
+      if (!recovered) throw new Error(t("grid.originalQueryUnavailable"));
+      const sql = queryResultExecutionSql(recovered);
+      if (!sql.trim()) return undefined;
+      const baseSql = queryResultBaseSql(recovered);
+      const batchSql = recovered.resultBaseSql ?? recovered.lastExecutedSql ?? recovered.sql;
+      if (queued || sqlSource.resultSqlRecovery) assertSourceAvailable();
       await connStore.ensureConnected(location.connectionId);
       if (queued) assertSourceAvailable();
       const conn = connStore.getConfig(location.connectionId);
@@ -14090,6 +14286,7 @@ export const useQueryStore = defineStore("query", () => {
     cancelTabExecution,
     cancelTabExplain,
     reloadEvictedTab,
+    ensureDisplayedResultSql,
     exportResultArchive,
     importResultArchive,
     fetchTabResultForExport,

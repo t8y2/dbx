@@ -4089,6 +4089,7 @@ export default withEnglishFallback({
     },
     cachedResultUnavailable: "キャッシュ結果が不足しているか互換性がありません。",
     reexecuteQuery: "クエリを再実行",
+    originalQueryUnavailable: "実行した SQL の全文を取得できません。実行するクエリを確認し、エディターから実行してください。",
     colorizeDataTypes: "データ型の色分け",
     numericColumnAlign: "数値列の配置",
     numericColumnAlignLeft: "左揃え",

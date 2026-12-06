@@ -323,6 +323,14 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   async function onReloadData(tabId: string | undefined, sql?: string, _searchText?: string, whereInput?: string, orderBy?: string, limit?: number, offset?: number, intent?: DataGridReloadIntent) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
+    if (tab.mode === "query" && tab.resultEvicted) {
+      await queryStore.reloadEvictedTab(tab.id);
+      return;
+    }
+    if (tab.resultSqlRecovery) {
+      if (!(await queryStore.ensureDisplayedResultSql(tab.id))) return;
+      if (tab.mode === "query") sql = queryResultExecutionSql(tab);
+    }
     const traceId = uuid().slice(0, 8);
     const startedAt = performance.now();
     const elapsed = () => `${Math.round(performance.now() - startedAt)}ms`;
@@ -610,6 +618,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   async function onPaginate(tabId: string | undefined, offset: number, limit: number, whereInput?: string, orderBy?: string, appendRequested = false) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
+    if (tab.resultSqlRecovery && !(await queryStore.ensureDisplayedResultSql(tab.id))) return;
     const appendResult = (appendRequested || settingsStore.editorSettings.infiniteScroll) && offset > 0 && offset === tab.result?.rows.length;
     const appendOptions = appendResult
       ? {
@@ -775,6 +784,7 @@ export function useDataGridActions(activeTab: ComputedRef<QueryTab | undefined>)
   async function onSort(tabId: string | undefined, column: string, columnIndex: number, direction: "asc" | "desc" | null, whereInput?: string, mode: DataGridSortMode = "database", effectiveOrderBy?: string) {
     const tab = resolveActionTab(tabId);
     if (!tab) return;
+    if (mode === "database" && tab.resultSqlRecovery && !(await queryStore.ensureDisplayedResultSql(tab.id))) return;
     tab.resultSortColumn = direction ? column : undefined;
     tab.resultSortColumnIndex = direction ? columnIndex : undefined;
     tab.resultSortDirection = direction ?? undefined;

@@ -3787,6 +3787,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "이전 보기 위치는 복원했지만 선택 범위가 너무 커서 복원하지 못했습니다.",
     cachedResultUnavailable: "캐시된 결과가 없거나 호환되지 않습니다.",
     reexecuteQuery: "쿼리 다시 실행",
+    originalQueryUnavailable: "실행한 SQL 전체를 가져올 수 없습니다. 편집기에서 원하는 쿼리를 실행하세요.",
     dataUnavailableHintPrefix: "",
     dataUnavailableHintSuffix: "을(를) 누르거나 아래 새로고침을 클릭하여 다시 불러오세요.",
     dataUnavailableAutoReloadHint: "탭을 열 때 자동으로 다시 불러오려면 설정 › {section}에서 “{setting}”을(를) 활성화하세요.",

@@ -1,8 +1,9 @@
-import type { QueryResultSourceLabelKind, QueryTab, TabOutputView } from "@/types/database";
+import type { QueryResultSourceLabelKind, QueryTab, ResultSqlField, ResultSqlRecovery, ResultSqlRecoveryFile, TabOutputView } from "@/types/database";
 import { sanitizeTabUiState } from "@/lib/tabs/tabUiState";
 import { restoreOracleTypeManagementDraft } from "@/lib/table/oracleTypeManagement";
 import { normalizePersistedBookmarks } from "@/lib/editor/workspaceBookmarks";
 import { restoreSavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
+import { normalizeMultiDbExecutionTarget } from "@/types/sqlExecution";
 
 export const OPEN_TABS_STORAGE_KEY = "dbx-open-tabs";
 export const ACTIVE_TAB_STORAGE_KEY = "dbx-active-tab";
@@ -17,12 +18,25 @@ export const ACTIVE_TAB_STORAGE_KEY = "dbx-active-tab";
  */
 export const MAX_PERSISTED_TAB_SQL_CHARS = 2 * 1024 * 1024;
 
+const LEGACY_RESULT_SQL_PREVIEW_MIN_CHARS = MAX_PERSISTED_TAB_SQL_CHARS - 1;
+const TAB_RESULT_SQL_FIELDS = ["lastExecutedSql", "resultInputSql", "resultExecutedSql", "resultBaseSql", "resultSortedSql"] as const;
+const RUN_RESULT_SQL_FIELDS = ["sql", "resultInputSql", "resultExecutedSql", "resultBaseSql", "resultSortedSql"] as const;
+type SavedResultSqlBindings = Partial<Record<ResultSqlField, number | null>>;
+type ResultSqlContent = string | ResultSqlRecoveryFile;
+type ResultSqlFields = Partial<Record<ResultSqlField, string>>;
+
 export interface SavedQueryResultRun {
   id: string;
   connectionId?: string;
   title: string;
   sequence: number;
   sql: string;
+  resultInputSql?: string;
+  resultExecutedSql?: string;
+  resultExecutionTarget?: QueryTab["resultExecutionTarget"];
+  resultBaseSql?: string;
+  resultSortedSql?: string;
+  resultSqlBindings?: SavedResultSqlBindings;
   createdAt: number;
   pinned?: boolean;
   /** 标题是否为用户/多库执行显式指定；为假时结果标签改用来源名显示 */
@@ -74,8 +88,13 @@ export interface SavedOpenTab {
   externalSqlIgnoredFileVersion?: QueryTab["externalSqlIgnoredFileVersion"];
   externalSqlFileMissing?: boolean;
   lastExecutedSql?: string;
+  resultInputSql?: string;
+  resultExecutedSql?: string;
+  resultExecutionTarget?: QueryTab["resultExecutionTarget"];
   resultBaseSql?: string;
   resultSortedSql?: string;
+  resultSqlBindings?: SavedResultSqlBindings;
+  resultSqlContents?: ResultSqlContent[];
   resultSortColumn?: string;
   resultSortColumnIndex?: number;
   resultSortDirection?: QueryTab["resultSortDirection"];
@@ -230,10 +249,67 @@ function persistedTabSql(tab: QueryTab, previewLargeSql: boolean): Pick<SavedOpe
   return { sql: tab.sql };
 }
 
+function storeResultSqlBindings(tab: QueryTab, saved: SavedOpenTab) {
+  const contents: ResultSqlContent[] = [];
+  const indexByContent = new Map<string, number>();
+  const save = (source: ResultSqlFields & { resultSqlRecovery?: ResultSqlRecovery }, target: ResultSqlFields, fields: readonly ResultSqlField[]) => {
+    const bindings: SavedResultSqlBindings = {};
+    for (const field of fields) {
+      const recovery = source.resultSqlRecovery?.[field];
+      const sql = source[field];
+      if (recovery === undefined && (sql === undefined || sql.length < LEGACY_RESULT_SQL_PREVIEW_MIN_CHARS)) continue;
+      if (recovery === null) bindings[field] = null;
+      else {
+        const content = recovery ?? sql!;
+        const key = typeof content === "string" ? content : JSON.stringify([content.ownerTabId, content.sqlRecoveryPath, content.sqlRecoveryFingerprint, content.length]);
+        let index = indexByContent.get(key);
+        if (index === undefined) {
+          index = contents.length;
+          contents.push(content);
+          indexByContent.set(key, index);
+        }
+        bindings[field] = index;
+      }
+      if (field === "sql") target.sql = "";
+      else delete target[field];
+    }
+    return Object.keys(bindings).length ? bindings : undefined;
+  };
+  const tabBindings = save(tab, saved, TAB_RESULT_SQL_FIELDS);
+  if (tabBindings) saved.resultSqlBindings = tabBindings;
+  for (const [index, run] of (tab.resultRuns ?? []).entries()) {
+    const savedRun = saved.resultRuns?.[index];
+    if (!savedRun) break;
+    const bindings = save(run, savedRun, RUN_RESULT_SQL_FIELDS);
+    if (bindings) savedRun.resultSqlBindings = bindings;
+  }
+  if (contents.length) saved.resultSqlContents = contents;
+}
+
+function restoreResultSqlFields(saved: ResultSqlFields & { resultSqlBindings?: SavedResultSqlBindings }, contents: ResultSqlContent[] | undefined, fields: readonly ResultSqlField[]) {
+  const values: ResultSqlFields = {};
+  const recovery: ResultSqlRecovery = {};
+  for (const field of fields) {
+    const binding = saved.resultSqlBindings?.[field];
+    if (binding !== undefined) {
+      const content = typeof binding === "number" && Number.isSafeInteger(binding) && binding >= 0 ? contents?.[binding] : undefined;
+      if (typeof content === "string") values[field] = content;
+      else recovery[field] = content && typeof content === "object" ? content : null;
+    } else {
+      const sql = saved[field];
+      // Older versions capped one character earlier to avoid splitting a surrogate pair.
+      if (typeof sql === "string" && (sql.length === MAX_PERSISTED_TAB_SQL_CHARS || sql.length === LEGACY_RESULT_SQL_PREVIEW_MIN_CHARS)) recovery[field] = null;
+      else if (typeof sql === "string") values[field] = sql;
+    }
+    if (recovery[field] !== undefined) values[field] = undefined;
+  }
+  return { ...values, resultSqlRecovery: Object.keys(recovery).length ? recovery : undefined };
+}
+
 export function serializeOpenTabs(tabs: QueryTab[], { previewLargeSql = false }: { previewLargeSql?: boolean } = {}): SavedOpenTab[] {
   return tabs.filter(shouldPersistOpenTab).map((tab) => {
     const persistedSql = persistedTabSql(tab, previewLargeSql);
-    return {
+    const saved: SavedOpenTab = {
       id: tab.id,
       ...(typeof tab.createdAt === "number" ? { createdAt: tab.createdAt } : {}),
       title: tab.title,
@@ -262,9 +338,12 @@ export function serializeOpenTabs(tabs: QueryTab[], { previewLargeSql = false }:
       ...(tab.externalSqlFileVersion ? { externalSqlFileVersion: tab.externalSqlFileVersion } : {}),
       ...(tab.externalSqlIgnoredFileVersion ? { externalSqlIgnoredFileVersion: tab.externalSqlIgnoredFileVersion } : {}),
       ...(tab.externalSqlFileMissing ? { externalSqlFileMissing: true } : {}),
-      ...(tab.lastExecutedSql !== undefined ? { lastExecutedSql: truncateForPersistence(tab.lastExecutedSql) } : {}),
-      ...(tab.resultBaseSql !== undefined ? { resultBaseSql: truncateForPersistence(tab.resultBaseSql) } : {}),
-      ...(tab.resultSortedSql !== undefined ? { resultSortedSql: truncateForPersistence(tab.resultSortedSql) } : {}),
+      ...(tab.lastExecutedSql !== undefined ? { lastExecutedSql: tab.lastExecutedSql } : {}),
+      ...(tab.resultInputSql !== undefined ? { resultInputSql: tab.resultInputSql } : {}),
+      ...(tab.resultExecutedSql !== undefined ? { resultExecutedSql: tab.resultExecutedSql } : {}),
+      ...(tab.resultExecutionTarget ? { resultExecutionTarget: tab.resultExecutionTarget } : {}),
+      ...(tab.resultBaseSql !== undefined ? { resultBaseSql: tab.resultBaseSql } : {}),
+      ...(tab.resultSortedSql !== undefined ? { resultSortedSql: tab.resultSortedSql } : {}),
       ...(tab.resultSortColumn !== undefined ? { resultSortColumn: tab.resultSortColumn } : {}),
       ...(tab.resultSortColumnIndex !== undefined ? { resultSortColumnIndex: tab.resultSortColumnIndex } : {}),
       ...(tab.resultSortDirection !== undefined ? { resultSortDirection: tab.resultSortDirection } : {}),
@@ -297,8 +376,8 @@ export function serializeOpenTabs(tabs: QueryTab[], { previewLargeSql = false }:
       tableMeta: tab.tableMeta,
       ...(tab.mongoEditTarget !== undefined ? { mongoEditTarget: tab.mongoEditTarget } : {}),
       ...(tab.mongoQueryLanguage === "sql" ? { mongoQueryLanguage: "sql" as const } : {}),
-      ...(tab.mode !== "data" && tab.resultEvicted ? { resultEvicted: true } : {}),
-      ...(tab.mode !== "data" && tab.resultEvicted && tab.resultCacheKey !== undefined ? { resultCacheKey: tab.resultCacheKey } : {}),
+      ...(tab.mode !== "data" && (tab.resultEvicted || (tab.mode === "query" && (tab.result || tab.results?.length || tab.activeResultRunId))) ? { resultEvicted: true } : {}),
+      ...(tab.mode !== "data" && tab.resultCacheKey !== undefined ? { resultCacheKey: tab.resultCacheKey } : {}),
       ...(tab.mode === "query" && tab.resultRuns?.length
         ? {
             resultRuns: tab.resultRuns.map((run) => ({
@@ -306,7 +385,12 @@ export function serializeOpenTabs(tabs: QueryTab[], { previewLargeSql = false }:
               ...(run.multiDbExecution?.kind === "multi-db" ? { connectionId: run.multiDbExecution.target.connectionId } : run.connectionId !== undefined ? { connectionId: run.connectionId } : {}),
               title: run.title,
               sequence: run.sequence,
-              sql: truncateForPersistence(run.sql) ?? "",
+              sql: run.sql,
+              ...(run.resultInputSql !== undefined ? { resultInputSql: run.resultInputSql } : {}),
+              ...(run.resultExecutedSql !== undefined ? { resultExecutedSql: run.resultExecutedSql } : {}),
+              ...(run.resultExecutionTarget ? { resultExecutionTarget: run.resultExecutionTarget } : {}),
+              ...(run.resultBaseSql !== undefined ? { resultBaseSql: run.resultBaseSql } : {}),
+              ...(run.resultSortedSql !== undefined ? { resultSortedSql: run.resultSortedSql } : {}),
               createdAt: run.createdAt,
               ...(run.sourceLabel ? { sourceLabel: run.sourceLabel } : {}),
               ...(run.sourceName ? { sourceName: run.sourceName } : {}),
@@ -326,6 +410,8 @@ export function serializeOpenTabs(tabs: QueryTab[], { previewLargeSql = false }:
       ...(tab.uiState ? { uiState: sanitizeTabUiState(tab.uiState) } : {}),
       ...(tab.mode === "query" && tab.resultAutoSave ? { resultAutoSave: true } : {}),
     };
+    storeResultSqlBindings(tab, saved);
+    return saved;
   });
 }
 
@@ -395,15 +481,24 @@ function restoreOpenTabsArray(parsed: unknown, rawActiveTabId: string | null, op
       }
       const resultRuns =
         mode === "query"
-          ? tab.resultRuns?.map((run) => ({
-              ...run,
-              result: undefined,
-              results: undefined,
-              resultCacheState: run.resultCacheKey ? ("disk" as const) : undefined,
-            }))
+          ? tab.resultRuns?.map((run) => {
+              const resultSql = restoreResultSqlFields(run, tab.resultSqlContents, RUN_RESULT_SQL_FIELDS);
+              return {
+                ...run,
+                ...resultSql,
+                sql: resultSql.sql ?? "",
+                resultExecutionTarget: run.resultExecutionTarget ? normalizeMultiDbExecutionTarget(run.resultExecutionTarget) : undefined,
+                result: undefined,
+                results: undefined,
+                resultCacheState: run.resultCacheKey ? ("disk" as const) : undefined,
+              };
+            })
           : undefined;
       return {
         ...tab,
+        ...restoreResultSqlFields(tab, tab.resultSqlContents, TAB_RESULT_SQL_FIELDS),
+        resultSqlContents: undefined,
+        resultExecutionTarget: tab.resultExecutionTarget ? normalizeMultiDbExecutionTarget(tab.resultExecutionTarget) : undefined,
         mode,
         mongoQueryLanguage: tab.mongoQueryLanguage === "sql" ? "sql" : undefined,
         sql,

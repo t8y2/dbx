@@ -4245,6 +4245,7 @@ export default withEnglishFallback({
     dataUnavailableAutoReloadHint: "若要在打开标签页时自动重新加载，请在 设置 › {section} 中启用「{setting}」。",
     cachedResultUnavailable: "缓存结果缺失或不兼容。",
     reexecuteQuery: "重新运行查询",
+    originalQueryUnavailable: "找不到上次运行的完整 SQL。请在编辑器中确认并运行所需的查询。",
     refresh: "刷新",
     undoChange: "撤销更改",
     redoChange: "重做更改",

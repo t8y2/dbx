@@ -3927,6 +3927,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "Предыдущий вид восстановлен, но его выделение было слишком большим, чтобы его сохранить.",
     cachedResultUnavailable: "Кэшированный результат отсутствует или несовместим.",
     reexecuteQuery: "Выполнить запрос снова",
+    originalQueryUnavailable: "Полный текст выполненного SQL-запроса недоступен. Выполните нужный запрос из редактора.",
     dataUnavailableHintPrefix: "Нажмите ",
     dataUnavailableHintSuffix: " или нажмите «Обновить» ниже, чтобы перезагрузить.",
     dataUnavailableAutoReloadHint: "Включите «{setting}» в Настройки › {section}, чтобы вкладка перезагружалась автоматически при её открытии.",

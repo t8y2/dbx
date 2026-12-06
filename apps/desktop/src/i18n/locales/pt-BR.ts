@@ -3914,6 +3914,7 @@ export default withEnglishFallback({
     },
     cachedResultUnavailable: "Resultado em cache ausente ou incompatível.",
     reexecuteQuery: "Reexecutar consulta",
+    originalQueryUnavailable: "O SQL completo executado não está disponível. Execute a consulta desejada no editor.",
     rowNumberMode: "Exibição do número da linha",
     rowNumberModeHint: "Escolha se a coluna de números de linha mostra a posição atual na visualização ou o número de linha original antes da filtragem. Os números de linha originais permanecem inalterados quando linhas são filtradas.",
     rowNumberModeView: "Posição na visualização",

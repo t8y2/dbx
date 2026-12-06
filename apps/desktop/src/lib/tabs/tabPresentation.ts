@@ -521,7 +521,8 @@ export function sourceStatementTooltip(statement: string | undefined, maxLength 
   return singleLine.length > maxLength ? `${singleLine.slice(0, maxLength)}…` : singleLine;
 }
 
-export function resultSqlForGrid(tab: Pick<QueryTab, "result" | "resultBaseSql" | "lastExecutedSql" | "sql">): string {
+export function resultSqlForGrid(tab: Pick<QueryTab, "result" | "resultBaseSql" | "resultSqlRecovery" | "lastExecutedSql" | "sql">): string {
+  if (tab.resultSqlRecovery) return "";
   return tab.result?.sourceStatement || tab.resultBaseSql || tab.lastExecutedSql || tab.sql;
 }
 
@@ -650,11 +651,12 @@ export function statementExecutionMarkers(
     });
 }
 
-export function queryResultBaseSql(tab: Pick<QueryTab, "result" | "resultBaseSql" | "lastExecutedSql" | "sql">): string {
+export function queryResultBaseSql(tab: Parameters<typeof resultSqlForGrid>[0]): string {
   return resultSqlForGrid(tab);
 }
 
-export function queryResultExecutionSql(tab: Pick<QueryTab, "result" | "resultBaseSql" | "resultSortedSql" | "lastExecutedSql" | "sql">): string {
+export function queryResultExecutionSql(tab: Parameters<typeof resultSqlForGrid>[0] & Pick<QueryTab, "resultSortedSql">): string {
+  if (tab.resultSqlRecovery) return "";
   return tab.resultSortedSql || resultSqlForGrid(tab);
 }
 

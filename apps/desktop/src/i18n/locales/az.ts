@@ -2881,6 +2881,7 @@ export default withEnglishFallback({
     viewSnapshotSelectionNotRestored: "Əvvəlki görünüş bərpa edildi, lakin seçim çox böyük olduğu üçün saxlanılmadı.",
     cachedResultUnavailable: "Keşlənmiş nəticə yoxdur və ya uyğun deyil.",
     reexecuteQuery: "Sorğunu yenidən işlət",
+    originalQueryUnavailable: "İcra olunmuş SQL-in tam mətni mövcud deyil. Sorğunu redaktordan yenidən icra edin.",
     dataUnavailableHintPrefix: "Basın: ",
     dataUnavailableHintSuffix: " və ya yenidən yükləmək üçün aşağıdakı Yenilə düyməsinə klikləyin.",
     dataUnavailableAutoReloadHint: 'Avtomatik yeniləmə üçün Parametrlər › {section} bölməsində "{setting}" seçimini aktivləşdirin.',

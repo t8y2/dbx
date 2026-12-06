@@ -86,6 +86,7 @@ import TabModeIcon from "@/components/layout/TabModeIcon.vue";
 import ReadOnlySessionControl from "@/components/connection/ReadOnlySessionControl.vue";
 import { EDITOR_TOOLBAR_ACTIONS } from "./editorToolbarActions";
 import { useConnectionStore } from "@/stores/connectionStore";
+import { tableTabFavoriteMenuItems } from "@/lib/favorites/tabMenu";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
@@ -1856,6 +1857,17 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
         action: () => void tabWindowTransfer.moveTabToWindow(tab, window.label),
       })),
     },
+    createLocateTabMenuItem({
+      t,
+      visible: !!activeTabSidebarTarget(tab),
+      onLocate: () => emit("locate-tab", tab),
+    }),
+    ...tableTabFavoriteMenuItems(tab, connectionStore.getConfig(tab.connectionId), t),
+    { label: "", separator: true },
+    createPinTabMenuItem({
+      label: tab.pinned ? t("contextMenu.unpinTab") : t("contextMenu.pinTab"),
+      onToggle: () => queryStore.togglePinnedTab(tab.id),
+    }),
     // Split actions stay visible but render disabled when they cannot produce
     // a new layout — at the four-group cap, or with a single open tab (the
     // store rejects with the same rules). Every tab type can split: groups

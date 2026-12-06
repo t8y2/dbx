@@ -40,6 +40,7 @@ import LightDropdown, { type LightDropdownItem } from "@/components/ui/LightDrop
 import WindowControls from "@/components/layout/WindowControls.vue";
 import ExportProgressPopover from "@/components/export/ExportProgressPopover.vue";
 import ToolbarUpdateIcon from "@/components/layout/ToolbarUpdateIcon.vue";
+import FavoritesDropdown from "@/components/favorites/FavoritesDropdown.vue";
 import PluginShortcutToolbar from "@/components/plugins/PluginShortcutToolbar.vue";
 import AppLogo from "@/components/icons/AppLogo.vue";
 import { MAC_TRAFFIC_LIGHT_X, macTrafficLightInsetPaddingForScale, shouldReserveMacTrafficLightInset, useWindowControls } from "@/composables/useWindowControls";
@@ -931,6 +932,26 @@ function setSqlLibraryMorphToBookmarkRef(el: unknown): void {
       </TooltipTrigger>
       <TooltipContent>{{ sidebarExpandTooltip }}</TooltipContent>
     </Tooltip>
+    <Button variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-connection')">
+      <span class="inline-flex items-center gap-1">
+        <DatabaseZap class="h-3.5 w-3.5" />
+        <span ref="newConnectionLabelEl" :class="toolbarTextLabelClass">{{ t("toolbar.newConnection") }}</span>
+      </span>
+    </Button>
+
+    <Tooltip v-if="canNewQuery">
+      <TooltipTrigger as-child>
+        <Button variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-query')">
+          <FilePlus2 class="h-3.5 w-3.5" />
+          <span :class="toolbarTextLabelClass">{{ t("toolbar.newQuery") }}</span>
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{{ newQueryTooltip }}</TooltipContent>
+    </Tooltip>
+
+    <FavoritesDropdown />
+    <template v-if="!toolbarCollapsed">
+      <Button v-if="toolbarItems.dataTransfer" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('open-transfer')" :disabled="!hasConnections">
     <template v-for="{ key: toolbarKey, menuAction } in primaryToolbarEntries" :key="toolbarKey">
       <Button data-toolbar-item="newConnection" v-if="toolbarKey === 'newConnection' && toolbarItems.newConnection !== false" variant="ghost" size="sm" :class="toolbarTextButtonClass" @click="emit('new-connection')">
         <span class="inline-flex items-center gap-1">

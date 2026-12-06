@@ -10471,7 +10471,7 @@ onUnmounted(() => {
                   </HelpTooltip>
                 </div>
                 <Select :model-value="editSidebarTableDoubleClickAction" @update:model-value="setSidebarTableDoubleClickAction">
-                  <SelectTrigger id="sidebar-table-double-click-action" class="w-full sm:w-72">
+                  <SelectTrigger id="sidebar-table-double-click-action" class="w-fit max-w-full self-start min-h-8 py-1.5 whitespace-normal text-left data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

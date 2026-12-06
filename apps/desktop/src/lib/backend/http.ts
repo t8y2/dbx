@@ -1,3 +1,4 @@
+import { runRedisValueScan, type RedisValueScanControls } from "./redisValueScan";
 import type { MarkdownColumnComments, TransposedMarkdownLabels } from "@/lib/dataGrid/transposedMarkdown";
 import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadConfig";
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
@@ -333,7 +334,8 @@ import type {
   VacuumTableSqlOptions,
 } from "@/lib/database/dbAdminSql";
 import type { BuildDatabaseSqlExportOptions, BuildExportInsertStatementsOptions, BuildExportSqlInsertOptions } from "@/lib/export/databaseExport";
-import { loadBrowserAppState, saveBrowserAppState, saveBrowserAppStateIfNewer } from "@/lib/backend/browserAppStateStorage";
+import { loadBrowserAppState, loadUpdatedBrowserAppState, saveBrowserAppState, saveBrowserAppStateIfNewer, updateBrowserAppState } from "@/lib/backend/browserAppStateStorage";
+import { reconcileSavedSqlEditorPositions, type SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { DataCompareFromTablesOptions, DataCompareFromTablesPreparation, DataCompareSyncPlan, DataCompareSyncPlanOptions, DataComparePreparation, DataComparePreparationOptions } from "@/lib/dataGrid/dataCompare";
 import { apiUrl, apiWebSocketUrl } from "@/lib/common/webPath";
 import type {
@@ -738,8 +740,40 @@ export async function listLocalSshKeys(): Promise<LocalSshKey[]> {
   return [];
 }
 
-export async function listPlugins(): Promise<InstalledPlugin[]> {
-  return get("/api/plugins");
+const PLUGIN_LIST_TIMEOUT_MS = 8_000;
+let pendingPluginList: Promise<InstalledPlugin[]> | undefined;
+
+async function fetchPluginList(): Promise<InstalledPlugin[]> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), PLUGIN_LIST_TIMEOUT_MS);
+  try {
+    const response = await fetch(apiUrl("/api/plugins"), { signal: controller.signal });
+    if (!response.ok) throw await backendResponseError(response);
+    return await response.json();
+  } catch (error) {
+    if (controller.signal.aborted) throw Object.assign(new Error("Plugin list request timed out"), { cause: error });
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+export function listPlugins(): Promise<InstalledPlugin[]> {
+  if (pendingPluginList) return pendingPluginList;
+  // The sidebar, tab headers and shortcuts all ask for this list on startup.
+  // A slow response should occupy only one browser connection, even with caching disabled.
+  const request = fetchPluginList().finally(() => {
+    if (pendingPluginList === request) pendingPluginList = undefined;
+  });
+  pendingPluginList = request;
+  return request;
+}
+
+async function afterPluginListChange<T>(result: Promise<T>): Promise<T> {
+  const value = await result;
+  // A subsequent refresh must start after the mutation instead of joining an older read.
+  pendingPluginList = undefined;
+  return value;
 }
 
 export async function listPluginTrustedKeys(): Promise<PluginTrustedKey[]> {
@@ -771,7 +805,7 @@ export async function fetchPluginMarketplaceCatalogs(): Promise<PluginRepository
 }
 
 export async function installMarketplacePlugin(request: PluginMarketplaceInstallRequest): Promise<PluginInstallResult> {
-  return post("/api/plugins/marketplace/install", request);
+  return afterPluginListChange(post("/api/plugins/marketplace/install", request));
 }
 
 export async function installPluginPackage(pathOrFile: string | File, allowUnsigned = false): Promise<PluginInstallResult> {
@@ -788,7 +822,7 @@ export async function installPluginPackage(pathOrFile: string | File, allowUnsig
   formData.append("file", blob, fileName);
   const response = await fetch(apiUrl(`/api/plugins/install?allow_unsigned=${allowUnsigned}`), { method: "POST", body: formData });
   if (!response.ok) throw new Error(await response.text());
-  return response.json();
+  return afterPluginListChange(response.json());
 }
 
 export async function installPluginPackageFromUrl(url: string, allowUnsigned = false): Promise<PluginInstallResult> {
@@ -804,15 +838,15 @@ export async function installPluginPackageFromUrl(url: string, allowUnsigned = f
   formData.append("file", blob, fileName);
   const response = await fetch(apiUrl(`/api/plugins/install?allow_unsigned=${allowUnsigned}&from_url=true`), { method: "POST", body: formData });
   if (!response.ok) throw new Error(await response.text());
-  return response.json();
+  return afterPluginListChange(response.json());
 }
 
 export async function rollbackPlugin(pluginId: string): Promise<PluginRollbackResult> {
-  return post("/api/plugins/rollback", { plugin_id: pluginId });
+  return afterPluginListChange(post("/api/plugins/rollback", { plugin_id: pluginId }));
 }
 
 export async function uninstallPlugin(pluginId: string): Promise<InstalledPlugin[]> {
-  return post("/api/plugins/uninstall", { plugin_id: pluginId });
+  return afterPluginListChange(post("/api/plugins/uninstall", { plugin_id: pluginId }));
 }
 
 export async function activatePlugin(pluginId: string): Promise<ActivePluginSession[]> {
@@ -1409,8 +1443,8 @@ export async function listObjects(
   );
 }
 
-export async function listObjectStatistics(connectionId: string, database: string, schema: string): Promise<ObjectStatistics[]> {
-  return get(`/api/schema/object-statistics?${qs({ connection_id: connectionId, database, schema })}`);
+export async function listObjectStatistics(connectionId: string, database: string, schema: string, exactIdentity?: boolean): Promise<ObjectStatistics[]> {
+  return get(`/api/schema/object-statistics?${qs({ connection_id: connectionId, database, schema, exact_identity: exactIdentity || undefined })}`);
 }
 
 export async function listCompletionObjects(connectionId: string, database: string, schema: string): Promise<ObjectInfo[]> {
@@ -2891,7 +2925,7 @@ export async function deleteDetachedTabHandoff(_tabId: string): Promise<void> {}
 export async function approveDetachedWindowClose(): Promise<void> {}
 
 export async function loadSavedSqlEditorPositions(): Promise<unknown[] | null> {
-  const value = await loadBrowserAppState("saved_sql_editor_positions");
+  const value = await loadUpdatedBrowserAppState("saved_sql_editor_positions", reconcileSavedSqlEditorPositions);
   return Array.isArray(value) ? value : null;
 }
 
@@ -2903,8 +2937,9 @@ export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: u
   await saveBrowserAppStateIfNewer(`sql_document_bookmarks:${documentKey}`, bookmarks as { updatedAt?: number });
 }
 
-export async function saveSavedSqlEditorPositions(positions: unknown[]): Promise<void> {
-  await saveBrowserAppState("saved_sql_editor_positions", positions);
+export async function saveSavedSqlEditorPositions(update: SavedSqlEditorPositionsUpdate): Promise<void> {
+  const updateKey = update.type === "initialize" ? "initialize" : `file:${update.type === "save" ? update.position.savedSqlId : update.savedSqlId}`;
+  await updateBrowserAppState("saved_sql_editor_positions", updateKey, update, reconcileSavedSqlEditorPositions);
 }
 
 export async function loadTransferTaskLibrary(): Promise<unknown | null> {
@@ -3419,7 +3454,7 @@ export async function writeExternalSqlFile(_path: string, _content: string, _opt
   throw new Error("Saving external SQL file paths is only available in the desktop app");
 }
 
-export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {
+export async function saveExternalSqlFile(_defaultFileName: string, _content: string, _filterExtension?: string, _encoding?: string, _defaultDirectory?: string): Promise<{ path: string; version: import("@/types/database").ExternalSqlFileVersion } | null> {
   throw new Error("Saving SQL files locally is only available in the desktop app");
 }
 
@@ -3542,12 +3577,12 @@ export async function saveGlobalSearchSettings(settings: GlobalSearchSettings): 
 // ---------------------------------------------------------------------------
 
 export async function startTransfer(request: TransferRequest, onProgress: (progress: TransferProgress) => void, onStarted?: () => void): Promise<void> {
-  const { operationTimeoutSecs, ...backendRequest } = request;
+  const { operationTimeoutSecs, skipTargetForeignKeyChecks, ...backendRequest } = request;
   // 1. POST to start the transfer
   const res = await fetch(apiUrl("/api/transfer/start"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ request: backendRequest, operationTimeoutSecs }),
+    body: JSON.stringify({ request: backendRequest, operationTimeoutSecs, skipTargetForeignKeyChecks }),
   });
   if (!res.ok) throw await backendResponseError(res);
   onStarted?.();
@@ -4198,6 +4233,7 @@ export async function exportQueryResultXlsx(
   // through a `numFmt` display pattern.
   _dateTimeFormat?: string,
   headerCommentRows?: boolean,
+  bigintAsText?: boolean,
 ): Promise<void> {
   const { buildXlsxWorkbook } = await import("@/lib/export/xlsxExport");
   const workbook = buildXlsxWorkbook({
@@ -4209,6 +4245,7 @@ export async function exportQueryResultXlsx(
     numericColumnRightAlign,
     autoFilter,
     headerCommentRows,
+    bigintAsText,
   });
   const fileName = filePath.split(/[\\/]/).pop() || "export.xlsx";
   const blob = new Blob([new Uint8Array(workbook)], {
@@ -4236,9 +4273,10 @@ export async function exportQueryResultsXlsx(
   }[],
   autoFilter?: boolean,
   _dateTimeFormat?: string,
+  bigintAsText?: boolean,
 ): Promise<void> {
   const { buildXlsxWorkbookMulti } = await import("@/lib/export/xlsxExport");
-  const workbook = buildXlsxWorkbookMulti(autoFilter === undefined ? worksheets : worksheets.map((worksheet) => ({ ...worksheet, autoFilter: worksheet.autoFilter ?? autoFilter })));
+  const workbook = buildXlsxWorkbookMulti(worksheets.map((worksheet) => ({ ...worksheet, autoFilter: worksheet.autoFilter ?? autoFilter, bigintAsText })));
   const fileName = filePath.split(/[\\/]/).pop() || "export.xlsx";
   const blob = new Blob([new Uint8Array(workbook)], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -4306,15 +4344,13 @@ export async function redisKeyMetadataBatch(connectionId: string, db: number, ke
   });
 }
 
-export async function redisScanValues(connectionId: string, db: number, cursor: number, pattern: string, query: string, count: number, includeKeyMatches = false): Promise<RedisScanResult> {
-  return post("/api/redis/scan-values", {
-    connectionId,
-    db,
-    cursor,
-    pattern,
-    query,
-    includeKeyMatches,
-    count,
+export async function redisScanValues(connectionId: string, db: number, cursor: number, pattern: string, query: string, count: number, includeKeyMatches = false, controls?: RedisValueScanControls): Promise<RedisScanResult> {
+  const request = { connectionId, db, cursor, pattern, query, includeKeyMatches, count };
+  if (!controls) return post("/api/redis/scan-values", request);
+  return runRedisValueScan(controls, {
+    start: () => post("/api/redis/value-scan/start", request),
+    next: (scanId) => post("/api/redis/value-scan/next", { scanId }),
+    cancel: (scanId) => post("/api/redis/value-scan/cancel", { scanId }),
   });
 }
 

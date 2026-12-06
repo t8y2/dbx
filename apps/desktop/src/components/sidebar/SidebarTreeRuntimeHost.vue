@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { computed, defineAsyncComponent, nextTick, watch, onBeforeUnmount, onScopeDispose, inject, reactive, ref, shallowRef } from "vue";
@@ -1980,16 +1981,21 @@ function onDoubleClick(event: MouseEvent) {
     void openObjectBrowser(false, true);
     return;
   }
-  // 双击对象分组行：打开对象浏览器并直接选中该分组的分类。
+  // 双击对象分组行：与数据库行共用“激活时浏览对象”设置，开启时打开对象浏览器并直接选中该分组的分类；
+  // 关闭时走后面的通用逻辑（双击激活模式下展开/折叠）。
   // 表级触发器分组带 tableName，属于表节点自身，继续走后面的展开逻辑。
-  const groupObjectFilter = objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName);
+  const groupObjectFilter = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation ? objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName) : undefined;
   if (groupObjectFilter) {
-    beginNavigationRequest();
+    const requestId = beginNavigationRequest();
     void openObjectBrowser(false, false, false, groupObjectFilter);
+    if (settingsStore.editorSettings.sidebarActivation === "double" && settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation && canExpand.value && !activeNode.value.isExpanded) {
+      void toggle(requestId);
+    }
     return;
   }
-  // “查询”分组不是数据库对象，没有对应分类；双击只保证列表处于展开状态。
-  if (activeNode.value.type === "saved-sql-root") {
+  // “查询”分组不是数据库对象，没有对应分类；单击激活模式下首次单击已切换过展开状态，
+  // 尾随的双击只保证列表处于展开状态。双击激活模式下走通用的展开/折叠逻辑。
+  if (activeNode.value.type === "saved-sql-root" && settingsStore.editorSettings.sidebarActivation !== "double") {
     if (!activeNode.value.isExpanded) void toggle(beginNavigationRequest());
     return;
   }
@@ -2158,6 +2164,7 @@ async function openSavedSqlFile() {
   if (node.type !== "saved-sql-file" || !node.savedSqlId) return;
   const file = await savedSqlStore.ensureFileContent(node.savedSqlId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   void savedSqlStore.recordFileUsage(file.id);
@@ -7897,6 +7904,7 @@ function savedSqlHistoryScopeForNode(node: TreeNode): SavedSqlHistoryScope | nul
 async function openSavedSqlHistoryFile(fileId: string) {
   const file = await savedSqlStore.ensureFileContent(fileId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   void savedSqlStore.recordFileUsage(file.id);
@@ -8474,6 +8482,11 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
 
+  if (node.type === "oracle-db-links") {
+    items.push({ label: t("databaseLinks.manage"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(activeNode.value), icon: TableProperties });
+    return true;
+  }
+
   if (node.type === "saved-sql-file") {
     items.push({ label: t("savedSql.open"), action: openSavedSqlFile, icon: FileCode });
     if (supportsConnectionQueryActions(currentDatabaseType())) {
@@ -8679,6 +8692,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       children: [
         { label: "CSV", action: () => void exportMongoCollection("csv") },
         { label: "NDJSON", action: () => void exportMongoCollection("ndjson") },
+        { label: "JavaScript (mongosh)", action: () => void exportMongoCollection("js") },
         { label: "BSON dump", action: () => void exportMongoCollection("bson") },
         { label: "BSON dump (gzip)", action: () => void exportMongoCollection("bsonGzip") },
       ],
@@ -9529,7 +9543,7 @@ function treeItemMenuItems(): ContextMenuItem[] {
       action: togglePin,
       icon: Pin,
     });
-    if (hasTypeMenu.value) items.push({ label: "", separator: true });
+    if (hasTypeMenu.value || node.type === "saved-sql-root" || node.type === "oracle-db-links") items.push({ label: "", separator: true });
   }
   const factoryContext: SidebarMenuFactoryContext = {
     node,

@@ -597,6 +597,113 @@ fn spark_paimon_create_and_alter_use_spark_sql() {
 }
 
 #[test]
+fn spark_paimon_refuses_renaming_sources_of_write_time_partition_rules() {
+    let mut source = existing_pk_column("Created: At", "TIMESTAMP_NTZ", false, false);
+    source.name = "new_timestamp".into();
+    for (rule, comment_only, drop_partition) in [
+        ("dbx:time-partition:day:created: at", true, false),
+        ("dbx:time-partition:month:Created: At", false, true),
+        ("dbx:time-partition:year:Created: At", false, false),
+        (r#"dbx:range-partition:["Created: At",[["small",0,10]]]"#, false, false),
+        (r#"dbx:group-partition:["Created: At",[["first",["a"]]]]"#, true, false),
+    ] {
+        let mut partition = existing_pk_column("partition_value", "STRING", false, false);
+        let original_partition = partition.original.as_mut().unwrap();
+        if comment_only {
+            original_partition.comment = Some(rule.into());
+        } else {
+            original_partition.extra = Some(rule.into());
+        }
+        partition.marked_for_drop = drop_partition;
+        let result = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Spark,
+            Some("analytics"),
+            "events",
+            vec![source.clone(), partition, column("another_change")],
+        ));
+        assert!(result.statements.is_empty(), "{rule}: {:?}", result.statements);
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("\"Created: At\"") && warning.contains("\"partition_value\"")),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn spark_renames_unreferenced_columns_only_with_table_context() {
+    let mut source = existing_pk_column("created", "TIMESTAMP_NTZ", false, false);
+    source.name = "created_at".into();
+    let mut partition = existing_pk_column("partition_value", "BIGINT", false, false);
+    partition.original.as_mut().unwrap().extra = Some("dbx:time-partition:year:other_timestamp".into());
+    let other_timestamp = existing_pk_column("other_timestamp", "TIMESTAMP_NTZ", false, false);
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Spark,
+        Some("analytics"),
+        "events",
+        vec![source.clone(), partition, other_timestamp],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, ["ALTER TABLE `analytics`.`events` RENAME COLUMN `created` TO `created_at`;"]);
+
+    let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Spark),
+        driver_profile: None,
+        schema: Some("analytics".into()),
+        table_name: "events".into(),
+        column: source,
+    });
+    assert!(result.statements.is_empty());
+    assert!(result.warnings.iter().any(|warning| warning.contains("table structure editor")));
+}
+
+#[test]
+fn spark_paimon_rejects_new_partition_references_to_a_renamed_source() {
+    let mut source = existing_pk_column("created", "TIMESTAMP_NTZ", false, false);
+    source.name = "created_at".into();
+    for mut partition in [existing_pk_column("partition_month", "DATE", false, false), column("partition_new")] {
+        partition.comment = " dbx:time-partition:month:created ".into();
+        let partition_name = partition.name.clone();
+        let result = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Spark,
+            Some("analytics"),
+            "events",
+            vec![source.clone(), partition, column("another_change")],
+        ));
+
+        assert!(result.statements.is_empty(), "{partition_name}: {:?}", result.statements);
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("\"created\"") && warning.contains(&partition_name)));
+    }
+}
+
+#[test]
+fn spark_paimon_allows_new_partition_references_to_the_new_source_name() {
+    for renamed_to in ["created_at", "CREATED"] {
+        let mut source = existing_pk_column("created", "TIMESTAMP_NTZ", false, false);
+        source.name = renamed_to.into();
+        let mut partition = existing_pk_column("partition_month", "DATE", false, false);
+        partition.comment = format!("dbx:time-partition:month:{renamed_to}");
+        let result = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Spark,
+            Some("analytics"),
+            "events",
+            vec![source, partition],
+        ));
+
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.statements, [
+            format!("ALTER TABLE `analytics`.`events` RENAME COLUMN `created` TO `{renamed_to}`;"),
+            format!("ALTER TABLE `analytics`.`events` ALTER COLUMN `partition_month` COMMENT 'dbx:time-partition:month:{renamed_to}';"),
+        ]);
+    }
+}
+
+#[test]
 fn saphana_creates_table_with_columns() {
     let result = build_create_table_sql(structure_change_options(
         DatabaseType::SapHana,
@@ -12906,6 +13013,30 @@ fn goldendb_partition_maintenance_operations_generate_mysql_alter_ddl() {
             "ALTER TABLE `app_db`.`sales` ADD PARTITION (PARTITION `p_west` VALUES IN ('west', 'south'));",
             "ALTER TABLE `app_db`.`sales` DROP PARTITION `p2024`;",
             "ALTER TABLE `app_db`.`sales` TRUNCATE PARTITION `p2025`;",
+        ]
+    );
+}
+
+#[test]
+fn goldendb_truncate_uses_the_edited_table_for_a_subpartition() {
+    let truncate = partition_operation(TablePartitionOperationKind::Truncate, "p2025sp0", None);
+    let mut wrong_table = truncate.clone();
+    wrong_table.parent_table = "p2025".into();
+    let mut wrong_schema = truncate.clone();
+    wrong_schema.parent_schema = "other_db".into();
+    wrong_schema.parent_table = "sales".into();
+    let result = build_table_partition_operation_sql(partition_options(
+        DatabaseType::Goldendb,
+        Some("app_db"),
+        "sales",
+        vec![truncate, wrong_table, wrong_schema],
+    ));
+    assert_eq!(result.statements, vec!["ALTER TABLE `app_db`.`sales` TRUNCATE PARTITION `p2025sp0`;"]);
+    assert_eq!(
+        result.warnings,
+        vec![
+            "GoldenDB partition operations must target the edited table.",
+            "GoldenDB partition operations must target the edited table.",
         ]
     );
 }

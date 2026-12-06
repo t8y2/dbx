@@ -70,6 +70,7 @@ import {
   useSettingsStore,
   AI_PROVIDER_PRESETS,
   AI_PROVIDER_PARTNER_PRESETS,
+  AI_PROVIDER_VARIANT_PRESETS,
   CC_SWITCH_PROVIDER_ID,
   AI_OUTPUT_TOKENS_MAX,
   AI_OUTPUT_TOKENS_MIN,
@@ -152,8 +153,10 @@ import {
   MIN_COMPLETION_AUTO_ACTIVATION_DELAY_MS,
 } from "@/stores/settingsStore";
 import { EDITOR_FONT_FAMILY_CSS_VAR, EDITOR_FONT_SIZE_CSS_VAR, createRunStatementButtonDom, loadEditorTheme, editorFontTheme } from "@/lib/editor/editorThemes";
+import { MAX_SQL_EDITOR_LINE_HEIGHT, MIN_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "@/lib/editor/sqlEditorLineHeight";
 import { orderAiConfigsForDisplay } from "@/lib/ai/aiConfigOrdering";
 import { isAiConnectionTestConfigCurrent } from "@/lib/ai/aiConnectionTest";
+import { aiTestErrorPresentationOf } from "@/lib/ai/aiErrorPresentation";
 import { formatAiInlineMarkdownFragment, handleAiMarkdownLinkClick } from "@/lib/ai/aiMarkdown";
 import { MAX_AGENT_TURNS_DEFAULT, MAX_AGENT_TURNS_MAX, MAX_AGENT_TURNS_MIN, maxAgentTurnsOutOfRange, normalizeMaxAgentTurns } from "@/lib/ai/maxAgentTurns";
 import type { DriverStoreTab } from "@/lib/connection/agentDriverInstallHint";
@@ -287,6 +290,8 @@ import {
   findShortcutConflict,
   isReservedShortcut,
   normalizeShortcutSettings,
+  shortcutSettingsForPreset,
+  type ShortcutPreset,
   resolveCapturedShortcutEdit,
   type ShortcutActionId,
   type ShortcutDefinition,
@@ -294,6 +299,7 @@ import {
 } from "@/lib/editor/shortcutRegistry";
 import LightTooltip from "@/components/ui/LightTooltip.vue";
 import { formatShortcutDisplay, normalizeShortcutSearch } from "@/lib/editor/shortcutDisplay";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { COLUMN_NAME_COPY_SEPARATOR_LABELS, COLUMN_NAME_COPY_SEPARATOR_OPTIONS, isColumnNameCopySeparator, type ColumnNameCopySeparator } from "@/lib/dataGrid/dataGridColumnNameCopy";
 import { normalizeSidebarHiddenTablePrefixes } from "@/lib/sidebar/sidebarTableNameDisplay";
 import { normalizeExcludedCompletionItems } from "@/lib/editor/excludedCompletions";
@@ -784,6 +790,7 @@ function createEmptyTableColumnTemplateRow(): TableColumnTemplateGridRow {
 // Local edit state
 const editFontFamily = ref(settingsStore.editorSettings.fontFamily);
 const editFontSize = ref(settingsStore.editorSettings.fontSize);
+const editSqlLineHeight = ref(settingsStore.editorSettings.sqlLineHeight);
 const editAiFontFamily = ref(settingsStore.editorSettings.aiFontFamily);
 const editAiFontSize = ref<number | string>(settingsStore.editorSettings.aiFontSize);
 const aiTypographySaving = ref(false);
@@ -946,6 +953,7 @@ const editDataGridCrosshairRowBg = ref(settingsStore.editorSettings.dataGridCros
 const editDataGridCrosshairColBg = ref(settingsStore.editorSettings.dataGridCrosshairColBg);
 const editDataGridStripedRows = ref(settingsStore.editorSettings.dataGridStripedRows);
 const editDataGridZebraRowBg = ref(settingsStore.editorSettings.dataGridZebraRowBg);
+const editDataGridResultBackground = ref(settingsStore.editorSettings.dataGridResultBackground);
 const editPageSize = ref(settingsStore.editorSettings.pageSize);
 const editTableOpenPageSize = ref(settingsStore.editorSettings.tableOpenPageSize);
 const editTableOpenSortMode = ref(settingsStore.editorSettings.tableOpenSortMode);
@@ -1124,6 +1132,7 @@ const editRedisDatabaseDisplayLimit = ref(settingsStore.editorSettings.redisData
 const editSidebarObjectInfoMode = ref<SidebarObjectInfoMode>(settingsStore.editorSettings.sidebarObjectInfoMode);
 const editSidebarAllowHorizontalScroll = ref(settingsStore.editorSettings.sidebarAllowHorizontalScroll);
 const editSidebarShowConnectionEndpoints = ref(settingsStore.editorSettings.sidebarShowConnectionEndpoints);
+const editSidebarShowGroupConnectionCounts = ref(settingsStore.editorSettings.sidebarShowGroupConnectionCounts);
 const editSidebarHoverEnabled = ref(settingsStore.editorSettings.sidebarHoverEnabled);
 const editSidebarHoverDelay = ref(settingsStore.editorSettings.sidebarHoverDelay);
 const editSidebarShowTooltips = ref(settingsStore.editorSettings.sidebarShowTooltips);
@@ -1383,6 +1392,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
   return {
     fontFamily: editFontFamily.value,
     fontSize: editFontSize.value,
+    sqlLineHeight: editSqlLineHeight.value,
     tableFontFamily: editTableFontFamily.value,
     uiFontFamily: editUiFontFamily.value,
     uiScale: editUiScale.value,
@@ -1485,6 +1495,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     dataGridCrosshairColBg: editDataGridCrosshairColBg.value,
     dataGridStripedRows: editDataGridStripedRows.value,
     dataGridZebraRowBg: editDataGridZebraRowBg.value,
+    dataGridResultBackground: editDataGridResultBackground.value,
     flatteningMultiLineText: editFlatteningMultiLineText.value,
     dataGridShowWhitespace: editDataGridShowWhitespace.value,
     modelGenerationTemplates: editModelGenerationTemplates.value,
@@ -1543,6 +1554,7 @@ function currentEditorSettingsDraft(): EditorSettingsDraft {
     sidebarObjectInfoMode: editSidebarObjectInfoMode.value,
     sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll.value,
     sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints.value,
+    sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts.value,
     sidebarHoverEnabled: editSidebarHoverEnabled.value,
     sidebarHoverDelay: editSidebarHoverDelay.value,
     sidebarShowTooltips: editSidebarShowTooltips.value,
@@ -2243,6 +2255,7 @@ const hasImportedSettingsPendingApply = ref(false);
 function syncEditorSettingsDraftFromStore() {
   editFontFamily.value = settingsStore.editorSettings.fontFamily;
   editFontSize.value = settingsStore.editorSettings.fontSize;
+  editSqlLineHeight.value = settingsStore.editorSettings.sqlLineHeight;
   editAiFontFamily.value = settingsStore.editorSettings.aiFontFamily;
   editAiFontSize.value = settingsStore.editorSettings.aiFontSize;
   editTableFontFamily.value = settingsStore.editorSettings.tableFontFamily;
@@ -2349,6 +2362,7 @@ function syncEditorSettingsDraftFromStore() {
   editDataGridCrosshairColBg.value = settingsStore.editorSettings.dataGridCrosshairColBg;
   editDataGridStripedRows.value = settingsStore.editorSettings.dataGridStripedRows;
   editDataGridZebraRowBg.value = settingsStore.editorSettings.dataGridZebraRowBg;
+  editDataGridResultBackground.value = settingsStore.editorSettings.dataGridResultBackground;
   editFlatteningMultiLineText.value = settingsStore.editorSettings.flatteningMultiLineText;
   editDataGridShowWhitespace.value = settingsStore.editorSettings.dataGridShowWhitespace;
   editModelGenerationTemplates.value = settingsStore.editorSettings.modelGenerationTemplates.map((template) => ({ ...template }));
@@ -2412,6 +2426,7 @@ function syncEditorSettingsDraftFromStore() {
   editSidebarObjectInfoMode.value = settingsStore.editorSettings.sidebarObjectInfoMode;
   editSidebarAllowHorizontalScroll.value = settingsStore.editorSettings.sidebarAllowHorizontalScroll;
   editSidebarShowConnectionEndpoints.value = settingsStore.editorSettings.sidebarShowConnectionEndpoints;
+  editSidebarShowGroupConnectionCounts.value = settingsStore.editorSettings.sidebarShowGroupConnectionCounts;
   editSidebarHoverEnabled.value = settingsStore.editorSettings.sidebarHoverEnabled;
   editSidebarHoverDelay.value = settingsStore.editorSettings.sidebarHoverDelay;
   editSidebarShowTooltips.value = settingsStore.editorSettings.sidebarShowTooltips;
@@ -2461,6 +2476,7 @@ function syncEditorSettingsDraftFromStore() {
 const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   fontFamily: editFontFamily,
   fontSize: editFontSize,
+  sqlLineHeight: editSqlLineHeight,
   tableFontFamily: editTableFontFamily,
   uiFontFamily: editUiFontFamily,
   uiScale: editUiScale,
@@ -2552,6 +2568,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   dataGridCrosshairColBg: editDataGridCrosshairColBg,
   dataGridStripedRows: editDataGridStripedRows,
   dataGridZebraRowBg: editDataGridZebraRowBg,
+  dataGridResultBackground: editDataGridResultBackground,
   pageSize: editPageSize,
   tableOpenPageSize: editTableOpenPageSize,
   tableOpenSortMode: editTableOpenSortMode,
@@ -2606,6 +2623,7 @@ const editorSettingsDraftRefs: EditorSettingsDraftRefMap = {
   sidebarObjectInfoMode: editSidebarObjectInfoMode,
   sidebarAllowHorizontalScroll: editSidebarAllowHorizontalScroll,
   sidebarShowConnectionEndpoints: editSidebarShowConnectionEndpoints,
+  sidebarShowGroupConnectionCounts: editSidebarShowGroupConnectionCounts,
   sidebarHoverEnabled: editSidebarHoverEnabled,
   sidebarHoverDelay: editSidebarHoverDelay,
   sidebarShowTooltips: editSidebarShowTooltips,
@@ -3142,6 +3160,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
   if (tab === "editor") {
     editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
     editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
+    editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
     editExecuteMode.value = DEFAULT_EDITOR_SETTINGS.executeMode;
     editDefaultTransactionMode.value = DEFAULT_EDITOR_SETTINGS.defaultTransactionMode;
     editKeepExplicitTransactionInAutoCommit.value = DEFAULT_EDITOR_SETTINGS.keepExplicitTransactionInAutoCommit;
@@ -3265,6 +3284,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editSidebarObjectInfoMode.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectInfoMode;
     editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
     editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
+    editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
     editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
     editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
     editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
@@ -3310,6 +3330,7 @@ function resetDefaultsForTab(tab: SettingsCategory) {
     editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
     editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
     editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
+    editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
     editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
     editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
     editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
@@ -3370,6 +3391,7 @@ function resetAllDefaults() {
   editingShortcutId.value = null;
   editFontFamily.value = DEFAULT_EDITOR_SETTINGS.fontFamily;
   editFontSize.value = DEFAULT_EDITOR_SETTINGS.fontSize;
+  editSqlLineHeight.value = DEFAULT_EDITOR_SETTINGS.sqlLineHeight;
   editTableFontFamily.value = DEFAULT_EDITOR_SETTINGS.tableFontFamily;
   editUiFontFamily.value = DEFAULT_EDITOR_SETTINGS.uiFontFamily;
   editUiScale.value = DEFAULT_EDITOR_SETTINGS.uiScale;
@@ -3467,6 +3489,7 @@ function resetAllDefaults() {
   editDataGridCrosshairColBg.value = DEFAULT_EDITOR_SETTINGS.dataGridCrosshairColBg;
   editDataGridStripedRows.value = DEFAULT_EDITOR_SETTINGS.dataGridStripedRows;
   editDataGridZebraRowBg.value = DEFAULT_EDITOR_SETTINGS.dataGridZebraRowBg;
+  editDataGridResultBackground.value = DEFAULT_EDITOR_SETTINGS.dataGridResultBackground;
   editFlatteningMultiLineText.value = DEFAULT_EDITOR_SETTINGS.flatteningMultiLineText;
   editDataGridShowWhitespace.value = DEFAULT_EDITOR_SETTINGS.dataGridShowWhitespace;
   editModelGenerationTemplates.value = DEFAULT_EDITOR_SETTINGS.modelGenerationTemplates.map((template) => ({ ...template }));
@@ -3524,6 +3547,7 @@ function resetAllDefaults() {
   editSidebarObjectInfoMode.value = DEFAULT_EDITOR_SETTINGS.sidebarObjectInfoMode;
   editSidebarAllowHorizontalScroll.value = DEFAULT_EDITOR_SETTINGS.sidebarAllowHorizontalScroll;
   editSidebarShowConnectionEndpoints.value = DEFAULT_EDITOR_SETTINGS.sidebarShowConnectionEndpoints;
+  editSidebarShowGroupConnectionCounts.value = DEFAULT_EDITOR_SETTINGS.sidebarShowGroupConnectionCounts;
   editSidebarHoverEnabled.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverEnabled;
   editSidebarHoverDelay.value = DEFAULT_EDITOR_SETTINGS.sidebarHoverDelay;
   editSidebarShowTooltips.value = DEFAULT_EDITOR_SETTINGS.sidebarShowTooltips;
@@ -3899,6 +3923,12 @@ function setDoubleClickStringSelectionMode(value: unknown) {
 
 function setIconTheme(value: DesktopIconTheme) {
   editIconTheme.value = value;
+}
+
+function applyShortcutPreset(preset: ShortcutPreset) {
+  cancelShortcutEdit();
+  modifierDoubleTapRecorder.reset();
+  editShortcuts.value = shortcutSettingsForPreset(preset);
 }
 
 function onShortcutChange(actionId: ShortcutActionId, value: any) {
@@ -7461,7 +7491,13 @@ const aiCcSwitchPluginStatusText = computed(() => {
 const CLI_AI_PROVIDERS = new Set<AiProvider>(["claude-code-cli", "codex-cli", "opencode-cli", "pi-agent-cli", "cursor-cli", "grok-cli", "codebuddy-cli", "qoder-cli"]);
 const OPENCODE_CONTROL_ENV = new Set(["OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_DB", "OPENCODE_PERMISSION", "OPENCODE_DISABLE_PROJECT_CONFIG"]);
 const CURSOR_CONTROL_ENV = new Set(["CURSOR_CONFIG_DIR", "CURSOR_DATA_DIR"]);
-const builtinAiProviderOptions = computed(() => Object.values(AI_PROVIDER_PRESETS).filter((provider) => !isWeb || !CLI_AI_PROVIDERS.has(provider.provider)));
+// Variant presets (same provider, different endpoint) sit right after their provider.
+const builtinAiProviderOptions = computed(() =>
+  Object.values(AI_PROVIDER_PRESETS)
+    .filter((provider) => !isWeb || !CLI_AI_PROVIDERS.has(provider.provider))
+    .flatMap((provider) => [provider, ...AI_PROVIDER_VARIANT_PRESETS.filter((variant) => variant.provider === provider.provider)])
+    .map((provider) => ({ ...provider, presetId: "id" in provider && typeof provider.id === "string" ? provider.id : provider.provider })),
+);
 const partnerAiProviderOptions = computed(() => AI_PROVIDER_PARTNER_PRESETS.filter((provider) => !isWeb || !CLI_AI_PROVIDERS.has(provider.provider)));
 
 async function refreshCcSwitchPluginAvailability() {
@@ -7591,24 +7627,7 @@ const aiTestError = ref("");
 const aiTestLatency = ref<number | null>(null);
 const aiTestErrorCopied = ref(false);
 let aiTestRequestId = 0;
-const aiTestErrorCategoryKeys: Record<string, string> = {
-  auth: "ai.testErrorAuth",
-  modelNotFound: "ai.testErrorModelNotFound",
-  rateLimit: "ai.testErrorRateLimit",
-  timeout: "ai.testErrorTimeout",
-  tokenLimit: "ai.testErrorTokenLimit",
-  safety: "ai.testErrorSafety",
-  emptyResponse: "ai.testErrorEmptyResponse",
-  modelDiscoveryUnsupported: "ai.modelListUnsupported",
-  network: "ai.testErrorNetwork",
-  unknown: "ai.testErrorUnknown",
-};
-const aiTestErrorPresentation = computed(() => {
-  const match = aiTestError.value.match(/^\[([^\]]+)]\s*(.*)$/s);
-  if (!match) return { summary: "", detail: aiTestError.value };
-  const key = aiTestErrorCategoryKeys[match[1]];
-  return key ? { summary: t(key), detail: match[2] } : { summary: "", detail: aiTestError.value };
-});
+const aiTestErrorPresentation = computed(() => aiTestErrorPresentationOf(aiTestError.value, (key) => t(key)));
 const aiTestErrorDisplay = computed(() => [aiTestErrorPresentation.value.summary, aiTestErrorPresentation.value.detail].filter(Boolean).join(" "));
 const aiIsCodexCli = computed(() => aiEditProvider.value === "codex-cli");
 const aiIsClaudeCodeCli = computed(() => aiEditProvider.value === "claude-code-cli");
@@ -7922,6 +7941,7 @@ function aiEnterEditMode(configId?: string) {
   syncAiEditState();
   aiConfigListMode.value = "edit";
   aiEditConfigId.value = configId || null;
+  // 进入编辑即丢弃该行的列表测试结果：编辑期间结果必然过时，保存后需重测（#15467 评审）。
 
   if (configId) {
     const config = settingsStore.aiConfigs.find((c) => c.id === configId);
@@ -8305,10 +8325,26 @@ async function aiTestConn() {
   } catch (e: any) {
     if (requestId !== aiTestRequestId || !isAiConnectionTestConfigCurrent(config, currentAiEditConfig())) return;
     aiTestResult.value = "error";
-    aiTestError.value = translateBackendError(t, e);
+    aiTestError.value = aiTestErrorText(e);
   } finally {
     if (requestId === aiTestRequestId) aiTesting.value = false;
   }
+}
+
+/**
+ * Renders a failed connection test.
+ *
+ * The provider tags its failures with a `[category]` prefix (auth, rateLimit,
+ * serverError, …) so the user can tell *what to check*; the raw text alone
+ * ("API error (HTTP 500: empty response body)") says nothing about whether the
+ * key, the endpoint or the gateway is at fault (#15393). Structured backend
+ * errors keep their existing translation.
+ */
+function aiTestErrorText(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const categorized = aiTestErrorPresentationOf(raw, (key) => t(key));
+  if (categorized.summary) return `${categorized.summary}\n${categorized.detail}`;
+  return translateBackendError(t, error);
 }
 
 async function copyAiTestError() {
@@ -8366,6 +8402,7 @@ const previewSettings = computed<{
 const previewFontStyle = computed<Record<string, string>>(() => ({
   [EDITOR_FONT_SIZE_CSS_VAR]: `${editFontSize.value}px`,
   [EDITOR_FONT_FAMILY_CSS_VAR]: editFontFamily.value,
+  [SQL_EDITOR_LINE_HEIGHT_CSS_VAR]: String(editSqlLineHeight.value),
 }));
 
 const previewSqlNormal = `SELECT u.id, u.name
@@ -8549,9 +8586,7 @@ watch(
   { deep: true },
 );
 
-watch([editFontFamily, editFontSize], () => {
-  previewView.value?.requestMeasure();
-});
+watch([editFontFamily, editFontSize, editSqlLineHeight], () => previewView.value?.requestMeasure(), { flush: "post" });
 
 watch(editSqlSemanticDiagnosticsEnabled, () => {
   updatePreviewSqlDiagnostics();
@@ -8914,6 +8949,14 @@ onUnmounted(() => {
                   <span class="flex-1 border-b border-dashed border-muted-foreground/30" />
                   <span>24px</span>
                 </div>
+              </div>
+
+              <div data-settings-search-id="editor-line-height" :class="['space-y-2', settingsSearchTargetClass('editor-line-height')]">
+                <div class="flex items-center justify-between">
+                  <Label for="sql-editor-line-height">{{ t("settings.sqlLineHeight") }}</Label>
+                  <span class="text-xs text-muted-foreground tabular-nums">{{ editSqlLineHeight }}×</span>
+                </div>
+                <input id="sql-editor-line-height" v-model.number="editSqlLineHeight" type="range" :min="MIN_SQL_EDITOR_LINE_HEIGHT" :max="MAX_SQL_EDITOR_LINE_HEIGHT" step="0.1" class="w-full accent-primary" />
               </div>
 
               <div class="grid grid-cols-2 gap-2 lg:grid-cols-4" data-editor-preview-controls>
@@ -10586,12 +10629,21 @@ onUnmounted(() => {
               <div class="grid gap-3 md:grid-cols-2">
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
-                    <Label for="editor-click-table-navigation-ddl">{{ t("settings.clickTableNavigationTarget") }}</Label>
+                    <Label for="editor-click-table-navigation-target">{{ t("settings.clickTableNavigationTarget") }}</Label>
                     <p class="text-xs text-muted-foreground">
                       {{ t("settings.clickTableNavigationTargetDescription") }}
                     </p>
                   </div>
-                  <Switch id="editor-click-table-navigation-ddl" :model-value="editClickTableNavigationTarget === 'ddl'" @update:model-value="editClickTableNavigationTarget = $event ? 'ddl' : 'data'" class="mt-0.5" />
+                  <Select v-model="editClickTableNavigationTarget">
+                    <SelectTrigger id="editor-click-table-navigation-target" class="h-8 w-40 max-w-[50%] shrink-0 px-2 text-xs">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="data">{{ t("contextMenu.viewData") }}</SelectItem>
+                      <SelectItem value="ddl">{{ t("contextMenu.viewDdl") }}</SelectItem>
+                      <SelectItem value="sidebar">{{ t("sidebar.locateActiveTab") }}</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
 
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
@@ -10843,6 +10895,15 @@ onUnmounted(() => {
                   </HelpTooltip>
                 </div>
                 <Switch id="sidebar-show-connection-endpoints" v-model="editSidebarShowConnectionEndpoints" />
+              </div>
+              <div data-settings-search-id="sidebar-show-group-connection-counts" :class="['settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2', settingsSearchTargetClass('sidebar-show-group-connection-counts')]">
+                <div class="flex items-center gap-2">
+                  <Label for="sidebar-show-group-connection-counts">{{ t("settings.sidebarShowGroupConnectionCounts") }}</Label>
+                  <HelpTooltip :label="t('settings.sidebarShowGroupConnectionCounts')">
+                    {{ t("settings.sidebarShowGroupConnectionCountsDescription") }}
+                  </HelpTooltip>
+                </div>
+                <Switch id="sidebar-show-group-connection-counts" v-model="editSidebarShowGroupConnectionCounts" />
               </div>
               <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                 <div class="space-y-1">
@@ -11683,6 +11744,21 @@ onUnmounted(() => {
                     <Switch id="data-grid-striped-rows" v-model="editDataGridStripedRows" />
                   </div>
                 </div>
+                <div data-settings-search-id="data-grid-result-background" class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
+                  <Label for="data-grid-result-background">{{ t("settings.dataGridResultBackground") }}</Label>
+                  <div class="flex items-center gap-1.5">
+                    <input
+                      id="data-grid-result-background"
+                      type="color"
+                      class="h-6 w-8 shrink-0 cursor-pointer rounded border border-border bg-transparent p-0.5"
+                      :value="editDataGridResultBackground || (isDark ? '#131416' : '#ffffff')"
+                      @input="editDataGridResultBackground = ($event.target as HTMLInputElement).value"
+                    />
+                    <Button v-if="editDataGridResultBackground" type="button" variant="ghost" size="sm" class="h-6 px-1 text-[11px] text-muted-foreground hover:text-foreground" @click="editDataGridResultBackground = ''">
+                      {{ t("settings.reset") }}
+                    </Button>
+                  </div>
+                </div>
                 <div class="settings-item flex items-center justify-between gap-4 rounded-md border bg-muted/20 px-3 py-2">
                   <div class="space-y-1">
                     <Label for="data-grid-show-whitespace">{{ t("settings.dataGridShowWhitespace") }}</Label>
@@ -12200,6 +12276,19 @@ onUnmounted(() => {
                   <Search class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                   <Input v-model="shortcutSearchQuery" autocomplete="off" :placeholder="t('settings.shortcutSearchPlaceholder')" class="h-9 pl-9 text-sm" />
                 </div>
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button type="button" variant="outline" size="sm" class="h-9 shrink-0">
+                      {{ t("settings.shortcutPresets") }}
+                      <ChevronDown class="h-3.5 w-3.5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem @select="applyShortcutPreset('dbx')">DBX · {{ t("common.default") }}</DropdownMenuItem>
+                    <DropdownMenuItem @select="applyShortcutPreset('jetbrains')">JetBrains</DropdownMenuItem>
+                    <DropdownMenuItem @select="applyShortcutPreset('eclipse')">Eclipse</DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <!-- #11787：VS Code 式键盘录入。data-shortcut-recorder 只在录入态渲染：
                      App.vue 的两个 capture 阶段全局快捷键处理器按「焦点元素是否带该属性」
                      决定让路，非录入态焦点停在这个按钮上的行为与普通按钮一致。 -->
@@ -13599,7 +13688,7 @@ LIMIT 100;</pre>
                         <div class="grid grid-cols-1 gap-1 sm:grid-cols-2">
                           <SelectGroup class="min-w-0">
                             <SelectLabel>{{ t("ai.builtinProviders") }}</SelectLabel>
-                            <SelectItem v-for="provider in builtinAiProviderOptions" :key="provider.provider" :value="provider.provider">
+                            <SelectItem v-for="provider in builtinAiProviderOptions" :key="provider.presetId" :value="provider.presetId">
                               <span class="flex w-full min-w-0 items-center gap-2">
                                 <AiProviderLogo :provider="provider.provider" :label="provider.label" :icon-slug="provider.iconSlug" :icon-path="provider.iconPath" />
                                 <span class="truncate">{{ provider.label }}</span>

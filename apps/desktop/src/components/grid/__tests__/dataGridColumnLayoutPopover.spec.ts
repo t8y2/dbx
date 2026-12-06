@@ -145,8 +145,7 @@ describe("column layout popover auto fit", () => {
   });
 });
 
-async function mountPopover(itemCount = 4, hiddenIndexes: readonly number[] = []) {
-  const gridState = createGrid(itemCount, {}, hiddenIndexes);
+async function mountPopover(itemCount = 4, hiddenIndexes: readonly number[] = [], gridState = createGrid(itemCount, {}, hiddenIndexes)) {
   const host = document.createElement("div");
   document.body.append(host);
   const app = createApp(DataGridColumnLayoutPopover, { grid: gridState.grid });
@@ -157,6 +156,27 @@ async function mountPopover(itemCount = 4, hiddenIndexes: readonly number[] = []
   await nextTick();
   return { ...gridState, host, app };
 }
+
+it("keeps comments off the column label and does not toggle visibility from the comment button", async () => {
+  const gridState = createGrid(2);
+  const options = gridState.grid.orderedColumnLayoutOptions;
+  options[0].column = "account_preferences_email_notification_frequency";
+  const commentText = "The cadence for email notifications";
+  options[0].comment = commentText;
+  const { host, toggleColumnVisibility } = await mountPopover(2, [], gridState);
+
+  const row = host.querySelector("[data-column-layout-row]")!;
+  const toggle = row.querySelector<HTMLButtonElement>("[data-column-visibility-toggle]")!;
+  expect(toggle.textContent?.trim()).toBe(options[0].column);
+  expect(toggle.querySelector("[title]")?.getAttribute("title")).toBe(options[0].column);
+  expect(row.textContent).not.toContain(commentText);
+  const comment = row.querySelector<HTMLButtonElement>('button[aria-label^="Comment:"]')!;
+  expect(comment.getAttribute("aria-label")).toBe(`Comment: ${commentText}`);
+  comment.click();
+  expect(toggleColumnVisibility).not.toHaveBeenCalled();
+  toggle.click();
+  expect(toggleColumnVisibility).toHaveBeenCalledWith(0);
+});
 
 function configureList(host: HTMLElement, itemCount: number) {
   const list = host.querySelector<HTMLElement>("[data-column-layout-list]")!;

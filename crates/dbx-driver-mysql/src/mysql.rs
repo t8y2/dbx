@@ -31,7 +31,7 @@ use crate::types::{
     is_opaque_aggregate_state_type, ColumnInfo, ColumnMetadataCapabilities, CompletionAssistantCandidate,
     CompletionAssistantCandidateKind, CompletionAssistantMatchMode, CompletionAssistantObjectKind,
     CompletionAssistantRequest, CompletionAssistantResponse, DatabaseInfo, DatabaseStorageInfo, ForeignKeyInfo,
-    IndexInfo, LargeValueCell, ObjectInfo, ObjectStatistics, OriginalKeyCell, QueryMessage, QueryResult,
+    IndexInfo, LargeValueCell, ObjectInfo, ObjectStatistics, OriginalKeyCell, PartitionInfo, QueryMessage, QueryResult,
     SpatialColumnBuilder, TableInfo, TriggerInfo,
 };
 use dbx_types::metadata_filter::{table_name_filter_matches, TableNameFilter};
@@ -5965,16 +5965,25 @@ where
 {
     let sql = columns_sql(database, table);
     let mut conn = get_conn_with_health_check(pool).await?;
-    let result = match conn.query_iter(&sql).await {
-        Ok(result) => result,
-        Err(err) => {
+    let rows = match conn.query_iter(&sql).await {
+        Ok(result) => Ok(result.collect_and_drop::<mysql_async::Row>().await.map_err(|e| e.to_string())?),
+        Err(error) => Err(error),
+    };
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(error) => {
             log::debug!(
-                "Falling back to SHOW COLUMNS for `{database}`.`{table}` after information_schema.COLUMNS failed: {err}"
+                "Falling back to SHOW COLUMNS for `{database}`.`{table}` after information_schema.COLUMNS failed: {error}"
             );
-            return get_columns_show(pool, database, table).await;
+            // Reuse the checked-out session for server errors. A second checkout
+            // can exhaust a one-connection pool, and session-local tables need this connection.
+            if error.is_fatal() {
+                drop(conn);
+                return get_columns_show(pool, database, table).await;
+            }
+            return get_columns_show_on_connection(&mut conn, database, table).await;
         }
     };
-    let rows: Vec<mysql_async::Row> = result.collect_and_drop().await.map_err(|e| e.to_string())?;
 
     let mut columns: Vec<ColumnInfo> = rows
         .iter()
@@ -6019,7 +6028,7 @@ where
         log::debug!(
             "Falling back to SHOW COLUMNS for `{database}`.`{table}` after information_schema.COLUMNS returned no named columns"
         );
-        return get_columns_show(pool, database, table).await;
+        return get_columns_show_on_connection(&mut conn, database, table).await;
     }
 
     if needs_mysql_column_type_enrichment(&columns) {
@@ -6042,8 +6051,16 @@ where
     P: MySqlPoolAccess + ?Sized,
 {
     let mut conn = get_conn_with_health_check(pool).await?;
-    let mut columns = fetch_columns_show(&mut conn, database, table).await?;
-    enrich_mysql_generated_column_expressions(&mut conn, database, table, &mut columns).await;
+    get_columns_show_on_connection(&mut conn, database, table).await
+}
+
+async fn get_columns_show_on_connection(
+    conn: &mut mysql_async::Conn,
+    database: &str,
+    table: &str,
+) -> Result<Vec<ColumnInfo>, String> {
+    let mut columns = fetch_columns_show(conn, database, table).await?;
+    enrich_mysql_generated_column_expressions(conn, database, table, &mut columns).await;
     Ok(columns)
 }
 
@@ -7180,12 +7197,45 @@ pub async fn execute_query_with_max_rows_progress<P>(
 where
     P: MySqlPoolAccess + ?Sized,
 {
+    execute_query_with_max_rows_progress_and_foreign_key_policy(
+        pool,
+        sql,
+        bare,
+        max_rows,
+        dialect,
+        progress_clock,
+        timeout,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn execute_query_with_max_rows_progress_and_foreign_key_policy<P>(
+    pool: &P,
+    sql: &str,
+    bare: bool,
+    max_rows: Option<usize>,
+    dialect: MySqlQueryDialect,
+    progress_clock: std::sync::Arc<crate::execution::StreamProgressClock>,
+    timeout: Option<std::time::Duration>,
+    skip_foreign_key_checks: bool,
+) -> Result<QueryResult, String>
+where
+    P: MySqlPoolAccess + ?Sized,
+{
     let mut conn = get_conn_with_health_check(pool).await?;
     let timeout_error = format!("Query timed out after {} seconds", timeout.map_or(0, |timeout| timeout.as_secs()));
     let clock_for_query = progress_clock.clone();
     let data_charset = pool.data_charset();
     crate::execution::await_stream_with_progress_timeout(
         async move {
+            if skip_foreign_key_checks {
+                // Reset before this connection can be used again, even if the
+                // transfer is cancelled or a statement fails while checks are off.
+                conn.reset_connection(true);
+                conn.query_drop("SET SESSION FOREIGN_KEY_CHECKS = 0").await.map_err(|error| error.to_string())?;
+            }
             execute_query_on_conn_with_limits_progress_with_data_charset(
                 &mut conn,
                 sql,
@@ -8540,6 +8590,43 @@ pub async fn show_create_table_ddl(pool: &MySqlPool, database: &str, table: &str
         .and_then(|result| result.ok())
         .or_else(|| row.get_opt::<Vec<u8>, usize>(1).and_then(|result| result.ok()).map(bytes_to_string_lossy))
         .ok_or_else(|| "Failed to read DDL".to_string())
+}
+
+pub async fn list_partitions(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<PartitionInfo>, String> {
+    let mut conn = get_conn_with_timeout(pool, pool.checkout_timeout()).await?;
+    // INFORMATION_SCHEMA returns one row per subpartition. Group by the parent
+    // partition and report an estimate only when every contributing row has one.
+    conn.exec_map(
+        "SELECT PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
+                PARTITION_METHOD, PARTITION_EXPRESSION, \
+                CASE WHEN COUNT(TABLE_ROWS) = COUNT(*) THEN CAST(SUM(TABLE_ROWS) AS UNSIGNED) END \
+         FROM information_schema.PARTITIONS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND PARTITION_NAME IS NOT NULL \
+         GROUP BY PARTITION_NAME, PARTITION_ORDINAL_POSITION, PARTITION_DESCRIPTION, \
+                  PARTITION_METHOD, PARTITION_EXPRESSION \
+         ORDER BY PARTITION_ORDINAL_POSITION",
+        (database, table),
+        |(name, position, value, partition_type, partition_key, estimated_rows): (
+            String,
+            i32,
+            Option<String>,
+            String,
+            Option<String>,
+            Option<u64>,
+        )| PartitionInfo {
+            name,
+            position,
+            value: value.unwrap_or_default(),
+            partition_type,
+            partition_key: partition_key.unwrap_or_default(),
+            estimated_rows,
+            online: None,
+            auto_partition_type: None,
+            auto_partition_span: None,
+        },
+    )
+    .await
+    .map_err(|error| error.to_string())
 }
 
 pub async fn list_foreign_keys(pool: &MySqlPool, database: &str, table: &str) -> Result<Vec<ForeignKeyInfo>, String> {

@@ -20,7 +20,8 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::backend::{
-    format_query_result, new_connection_config_with_external_config, parse_database_type, ConnectionSummary, DbxBackend,
+    format_query_result, new_connection_config_with_external_config, parse_database_type, ConnectionSummary,
+    DbxBackend, DBX_NOT_RUNNING_MESSAGE,
 };
 use crate::mongo::{self, MongoCommand, MongoSafetyError};
 use crate::runtime::McpTransport;
@@ -2905,7 +2906,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_execute_query",
-        description = "Execute a SQL query on a database connection (default 100 rows; pass max_rows to return up to 1000 rows; larger values are clamped; MongoDB shell commands and multi-statement scripts routed through the batch executor stay at 100 rows). For backwards compatibility, multi-statement scripts and stored-procedure scripts are routed through the dialect-aware batch executor.",
+        description = "Execute a SQL query on a database connection (default 100 rows; pass max_rows to return up to 1000 rows; larger values are clamped; MongoDB shell commands and multi-statement scripts routed through the batch executor stay at 100 rows). For backwards compatibility, multi-statement scripts and stored-procedure scripts are routed through the dialect-aware batch executor. This tool can write, so it stays annotated destructive; for read-only queries use dbx_query, which is annotated read-only and rejects writes server-side.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn execute_query_tool(
@@ -3356,7 +3357,7 @@ impl DbxMcpServer {
 
     #[tool(
         name = "dbx_execute_batch",
-        description = "Execute a SQL script containing multiple statements in one call and return a result per statement. Statements are split with a database-dialect-aware parser, so semicolons inside strings, comments and stored procedures are handled. Stops at the first failing statement unless continue_on_error is true. Pass session_id (from dbx_open_session) when statements must share one connection (e.g. temporary tables, USE/SET). Pass cell_char_offset/cell_char_limit to expand long string cells in every statement's result, exactly like dbx_execute_query. When use_transaction is true and the script has multiple statements, the whole script runs in one transaction and the call returns a single merged result instead of one result per statement (single-statement scripts run normally and return that one result); use_transaction cannot be combined with session_id or continue_on_error, and is rejected when the backend cannot provide a rollbackable transaction or for MySQL-family DDL scripts (DDL implicitly commits and cannot be rolled back).",
+        description = "Execute a SQL script containing multiple statements in one call and return a result per statement. Statements are split with a database-dialect-aware parser, so semicolons inside strings, comments and stored procedures are handled. Stops at the first failing statement unless continue_on_error is true. Pass session_id (from dbx_open_session) when statements must share one connection (e.g. temporary tables, USE/SET). Pass cell_char_offset/cell_char_limit to expand long string cells in every statement's result, exactly like dbx_execute_query. When use_transaction is true and the script has multiple statements, the whole script runs in one transaction and the call returns a single merged result instead of one result per statement (single-statement scripts run normally and return that one result); use_transaction cannot be combined with session_id or continue_on_error, and is rejected when the backend cannot provide a rollbackable transaction or for MySQL-family DDL scripts (DDL implicitly commits and cannot be rolled back). This tool can write, so it stays annotated destructive; a single read-only statement belongs in dbx_query, which is annotated read-only and rejects writes server-side.",
         annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn execute_batch_tool(
@@ -5022,7 +5023,7 @@ impl DbxMcpServer {
             .await
         {
             Ok(()) => text(format!("Opened {} in DBX", request.table)),
-            Err(error) => backend_tool_error("DBX_NOT_RUNNING", error),
+            Err(error) => bridge_tool_error(error),
         }
     }
 
@@ -5110,7 +5111,7 @@ impl DbxMcpServer {
             .await
         {
             Ok(()) => text("Query sent to DBX"),
-            Err(error) => backend_tool_error("DBX_NOT_RUNNING", error),
+            Err(error) => bridge_tool_error(error),
         }
     }
 
@@ -6857,6 +6858,19 @@ fn backend_tool_error(default_code: &str, error: impl Into<String>) -> CallToolR
         }
     }
     tool_error(default_code, error)
+}
+
+/// Only an unreachable desktop app is `DBX_NOT_RUNNING`. Any other bridge
+/// error is the app's own reply: a statement that failed in the database
+/// (`QUERY_ERROR: ...`), a policy refusal or another rejected request.
+fn bridge_tool_error(error: String) -> CallToolResult {
+    if error == DBX_NOT_RUNNING_MESSAGE {
+        return tool_error("DBX_NOT_RUNNING", error);
+    }
+    match error.strip_prefix("QUERY_ERROR:") {
+        Some(message) => tool_error("QUERY_ERROR", message.trim()),
+        None => backend_tool_error("DBX_TOOL_ERROR", error),
+    }
 }
 
 /// Keep older MCP clients compatible with the original single-query tool when
@@ -8690,6 +8704,8 @@ mod tests {
         /// Returned by `execute_query_agent_tool` so tests can exercise the
         /// structured `dbx_execute_query` path (#15149).
         query_result: Option<dbx_core::db::QueryResult>,
+        /// Desktop reply returned by `bridge_request`; `None` = app not running.
+        bridge_error: Option<String>,
         #[cfg(feature = "mq-admin")]
         peek_result: Option<dbx_core::mq::PeekMessagesResult>,
     }
@@ -8733,6 +8749,7 @@ mod tests {
                 tables: Vec::new(),
                 columns: Vec::new(),
                 query_result: None,
+                bridge_error: None,
                 #[cfg(feature = "mq-admin")]
                 peek_result: None,
             }
@@ -8977,6 +8994,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_bridge_errors_are_not_reported_as_dbx_not_running() {
+        let table_missing =
+            "Agent RPC error (-1): java.sql.SQLException: The specified table (OWNER_A.TBL_X) is not in the database.";
+        let cases = [
+            (None, "Error [DBX_NOT_RUNNING]: DBX is not running. Please start DBX first.".to_string()),
+            (Some(format!("QUERY_ERROR: {table_missing}")), format!("Error [QUERY_ERROR]: {table_missing}")),
+            (
+                Some("SQL_BLOCKED: MCP does not allow USE or persistent database switching.".to_string()),
+                "Error [SQL_BLOCKED]: MCP does not allow USE or persistent database switching.".to_string(),
+            ),
+            (
+                Some("Connection with id 'mysql' not found".to_string()),
+                "Error [DBX_TOOL_ERROR]: Connection with id 'mysql' not found".to_string(),
+            ),
+        ];
+        for (bridge_error, expected) in cases {
+            let backend = Arc::new(FakeBackend {
+                connections: vec![connection("mysql", "MySQL", "mysql", "app")],
+                bridge_error,
+                ..Default::default()
+            });
+            let server = DbxMcpServer::with_runtime_options(backend, McpScope::default(), false);
+            let shown = server
+                .execute_and_show(Parameters(ExecuteAndShowRequest {
+                    selector: selector("mysql"),
+                    sql: "SELECT * FROM OWNER_A.TBL_X".into(),
+                    database: None,
+                }))
+                .await;
+            assert_eq!(result_text(&shown), expected);
+            let opened = server
+                .open_table(Parameters(OpenTableRequest {
+                    selector: selector("mysql"),
+                    table: "TBL_X".into(),
+                    database: None,
+                    schema: None,
+                }))
+                .await;
+            assert_eq!(result_text(&opened), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn high_risk_sql_tools_require_and_consume_desktop_approval() {
         let query_sql = "CREATE TABLE approved_query (id INT)";
         let batch_sql = "CREATE TABLE approved_batch (id INT); INSERT INTO approved_batch VALUES (1)";
@@ -9042,6 +9102,10 @@ mod tests {
 
     #[async_trait]
     impl DbxBackend for FakeBackend {
+        async fn bridge_request(&self, _path: &str, _body: serde_json::Value) -> Result<(), String> {
+            Err(self.bridge_error.clone().unwrap_or_else(|| DBX_NOT_RUNNING_MESSAGE.to_string()))
+        }
+
         async fn approve_high_risk_sql(
             &self,
             _connection_id: &str,
@@ -11598,6 +11662,7 @@ mod tests {
         }
 
         let read_only_tools = [
+            "dbx_query",
             "dbx_list_connections",
             "dbx_list_databases",
             "dbx_list_tables",
@@ -11614,7 +11679,13 @@ mod tests {
             assert_eq!(annotations.destructive_hint, Some(false), "{name} should not be destructive");
         }
 
+        // The generic SQL execution tools can run writes, so clients must
+        // keep seeing them as destructive; read-only work goes through
+        // dbx_query above, whose gate rejects writes server-side.
         for name in [
+            "dbx_execute_query",
+            "dbx_execute_batch",
+            "dbx_execute_and_show",
             "dbx_remove_connection",
             "dbx_salesforce_apply_write",
             "dbx_commit_transaction",
@@ -14703,6 +14774,49 @@ mod tests {
         let structured = result.structured_content.as_ref().expect("structured content must be populated");
         assert_eq!(structured["result"]["columns"], serde_json::json!(["i"]));
         assert_eq!(structured["result"]["rows"], serde_json::json!([["1"]]));
+    }
+
+    /// Client-facing split behind the annotations: `dbx_query` rejects
+    /// writes server-side, while the generic execution tool still runs
+    /// them under a writable policy (and so stays destructive).
+    #[tokio::test]
+    async fn dbx_query_rejects_writes_that_execute_query_still_runs() {
+        let postgres = connection("pg", "pg", "postgres", "app");
+        let backend = Arc::new(FakeBackend {
+            connections: vec![postgres],
+            policy: McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() },
+            ..Default::default()
+        });
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), false);
+
+        for sql in ["DELETE FROM users WHERE id = 1", "SELECT 1; SELECT 2", "SELECT * FROM users FOR UPDATE"] {
+            let rejected = server
+                .execute_read_only_query(Parameters(ReadOnlyQueryRequest {
+                    selector: selector("pg"),
+                    database: None,
+                    sql: sql.to_string(),
+                    cell_window: CellWindowArgs::default(),
+                    max_rows: None,
+                }))
+                .await;
+            assert_eq!(rejected.is_error, Some(true), "{sql} must be rejected: {}", result_text(&rejected));
+            assert!(result_text(&rejected).contains("READ_ONLY_QUERY_REJECTED"), "{sql}: {}", result_text(&rejected));
+        }
+        assert!(backend.recorded_arguments.lock().unwrap().is_empty(), "rejected writes must not reach the backend");
+
+        let written = server
+            .execute_query(Parameters(ExecuteQueryRequest {
+                selector: selector("pg"),
+                database: None,
+                sql: "DELETE FROM users WHERE id = 1".to_string(),
+                session_id: None,
+                cell_char_offset: None,
+                cell_char_limit: None,
+                max_rows: None,
+            }))
+            .await;
+        assert_ne!(written.is_error, Some(true), "generic tool must still run writes: {}", result_text(&written));
+        assert_eq!(backend.recorded_arguments.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

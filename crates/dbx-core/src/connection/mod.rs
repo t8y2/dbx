@@ -3230,7 +3230,16 @@ impl AppState {
             .map(|attempt| attempt.receipt)
     }
 
-    pub async fn supersede_web_connection_attempt(
+    pub async fn cancel_web_connection_reservation(&self, connection_id: &str, receipt: uuid::Uuid, owner: &str) {
+        let mut attempts = self.connection_attempts.write().await;
+        if let Some(current) = attempts.get_mut(connection_id).filter(|state| {
+            state.web_reservation.as_ref().is_some_and(|reservation| reservation.matches(receipt, owner))
+        }) {
+            current.web_reservation = None;
+        }
+    }
+
+    pub async fn supersede_active_web_connection_attempt(
         &self,
         connection_id: &str,
         receipt: uuid::Uuid,
@@ -3240,11 +3249,6 @@ impl AppState {
         let Some(current) = attempts.get_mut(connection_id) else {
             return false;
         };
-        if current.web_reservation.as_ref().is_some_and(|reservation| reservation.matches(receipt, owner)) {
-            current.web_reservation = None;
-        }
-        // A cancel can invalidate a ticket before the connect request arrives.
-        // Only an attempt that reached the server can own a pool to close.
         if !current.web_attempt.as_ref().is_some_and(|attempt| attempt.matches(receipt, owner)) {
             return false;
         }

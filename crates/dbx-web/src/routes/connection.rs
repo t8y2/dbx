@@ -990,8 +990,10 @@ pub async fn close_web_connection_attempt(
     .await?;
     let owner = connection_credential_owner(&state, &headers);
     let _mutation = app.lock_connection_mutation(&body.connection_id).await;
+    // A pending connect can be cancelled even while another login owns the live pool.
+    app.cancel_web_connection_reservation(&body.connection_id, body.attempt, &owner).await;
     if app.has_connection_pool_for_other_credential_owner(&body.connection_id, &owner).await
-        || !app.supersede_web_connection_attempt(&body.connection_id, body.attempt, &owner).await
+        || !app.supersede_active_web_connection_attempt(&body.connection_id, body.attempt, &owner).await
     {
         return Ok(Json(false));
     }
@@ -4091,6 +4093,94 @@ done
         .unwrap();
         assert!(!closed);
         assert!(state.app.is_connection_open(id).await);
+    }
+
+    #[tokio::test]
+    async fn web_redis_close_cancels_a_pending_receipt_without_touching_the_other_owners_pool() {
+        let (state, dir) = test_web_state().await;
+        let id = "redis";
+        let active_headers = cookie_headers("active-login");
+        let pending_headers = cookie_headers("pending-login");
+        let active_owner = super::connection_credential_owner(&state, &active_headers);
+        let pending_owner = super::connection_credential_owner(&state, &pending_headers);
+        let reserve = |headers| {
+            super::reserve_web_connection_attempt(
+                State(state.clone()),
+                headers,
+                Json(super::SessionCredentialStatusRequest { connection_id: id.into() }),
+            )
+        };
+        let close = |headers, attempt| {
+            super::close_web_connection_attempt(
+                State(state.clone()),
+                headers,
+                Json(super::WebConnectionCloseRequest {
+                    connection_id: id.into(),
+                    attempt,
+                    forget_session_credential: true,
+                }),
+            )
+        };
+        let Json(active) = reserve(active_headers.clone()).await;
+        state.app.begin_web_connection_attempt(id, active, &active_owner).await.unwrap();
+        super::record_session_credentials(
+            &state.app,
+            &active_owner,
+            id,
+            &super::NoSaveRuntimeSecrets {
+                primary: Some("active-data".into()),
+                redis_sentinel: Some("active-sentinel".into()),
+                ..Default::default()
+            },
+            false,
+        );
+        let path = dir.join("active-owner.db");
+        std::fs::File::create(&path).unwrap();
+        let pool = dbx_core::db::sqlite::connect_path(&path.to_string_lossy()).await.unwrap();
+        let config = ConnectionConfig {
+            db_type: DatabaseType::Redis,
+            save_password: false,
+            redis_auth_mode: Some(dbx_core::models::connection::RedisAuthMode::None),
+            ..sqlite_config(id, "127.0.0.1")
+        };
+        dbx_core::session_credentials::with_credential_owner(Some(active_owner.clone()), async {
+            state.app.insert_connection_pool(id.into(), PoolKind::Sqlite(pool), &config).await.unwrap();
+        })
+        .await;
+
+        let Json(pending) = reserve(pending_headers.clone()).await;
+        let Json(closed) = close(active_headers.clone(), pending).await.unwrap();
+        assert!(!closed);
+        state.app.ensure_web_connection_attempt_reserved(id, pending, &pending_owner).await.unwrap();
+
+        let Json(closed) = close(pending_headers.clone(), pending).await.unwrap();
+        assert!(!closed);
+        // Assert revocation before dispatch so a broken implementation cannot
+        // make the fixture dial a Redis server.
+        assert!(state.app.ensure_web_connection_attempt_reserved(id, pending, &pending_owner).await.is_err());
+        let late = connect_db(
+            State(state.clone()),
+            pending_headers,
+            Json(ConnectRequest { config, client_attempt: Some(1), web_attempt: Some(pending) }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(late.status, axum::http::StatusCode::CONFLICT);
+
+        let Json(status) = super::web_connection_attempt_status(
+            State(state.clone()),
+            active_headers,
+            Json(super::SessionCredentialStatusRequest { connection_id: id.into() }),
+        )
+        .await;
+        assert!(status.open);
+        assert_eq!(status.attempt, Some(active));
+        let credentials = &state.app.session_credentials;
+        assert_eq!(credentials.get(&active_owner, id).as_deref(), Some("active-data"));
+        assert_eq!(
+            credentials.get_for_purpose(&active_owner, id, super::REDIS_SENTINEL_PASSWORD_KEY).as_deref(),
+            Some("active-sentinel")
+        );
     }
 
     #[tokio::test]

@@ -224,6 +224,7 @@ async fn live_postgres_partition_operations_execute() {
             name: name.to_string(),
             bound,
             concurrently: false,
+            count: None,
         }
     };
 
@@ -318,6 +319,7 @@ async fn live_postgres_create_partitioned_table_executes() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -331,6 +333,9 @@ async fn live_postgres_create_partitioned_table_executes() {
             kind: PgPartitionKind::Range,
             columns: vec!["sold_on".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(create.warnings.is_empty(), "{:?}", create.warnings);
@@ -353,6 +358,7 @@ async fn live_postgres_create_partitioned_table_executes() {
                 to: vec!["'2026-01-01'".to_string()],
             }),
             concurrently: false,
+            count: None,
         }],
     });
     postgres::execute_batch(&pool, &add.statements).await.expect("execute add partition");

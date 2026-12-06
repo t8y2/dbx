@@ -10,6 +10,7 @@ const props = defineProps<{
   label: string;
   onSelect: (value: string) => void;
   warning?: string;
+  allResultsHint?: string;
   compact?: boolean;
 }>();
 const { t } = useI18n();
@@ -82,7 +83,7 @@ function onKeydown(event: KeyboardEvent) {
         <span v-for="scope in scopeColumns" :key="scope.key" class="flex items-center justify-center gap-1 text-center text-xs">
           {{ t(scope.labelKey) }}<AlertTriangle v-if="scope.key === 'page' && warning" class="h-3.5 w-3.5 text-amber-600 dark:text-amber-400" :aria-label="warning" :title="warning" />
         </span>
-        <span class="text-center text-xs">{{ t(hasPageScope ? "grid.exportResultScope" : "grid.exportLoadedScope") }}</span>
+        <span class="text-center text-xs" :title="hasPageScope && allResultsHint ? allResultsHint : undefined">{{ t(hasPageScope ? "grid.exportResultScope" : "grid.exportLoadedScope") }}</span>
         <template v-for="row in rows" :key="row.format">
           <span class="py-2 text-foreground">{{ row.label }}</span>
           <template v-for="scope in scopeColumns" :key="scope.key">
@@ -114,6 +115,7 @@ function onKeydown(event: KeyboardEvent) {
         </template>
       </div>
       <p v-if="warning" role="note" class="mx-2 mb-2 text-xs leading-relaxed text-amber-700 dark:text-amber-400">{{ warning }}</p>
+      <p v-if="hasPageScope && allResultsHint" data-export-all-results-hint role="note" class="mx-2 mb-2 text-xs leading-relaxed text-muted-foreground">{{ allResultsHint }}</p>
       <div v-if="extraItems.length" class="my-1 h-px bg-border" />
       <template v-for="(item, index) in extraItems" :key="item.value">
         <div v-if="index > 0 && item.separatorBefore" class="my-1 h-px bg-border" />

@@ -17,6 +17,8 @@ import { mayContainDmlStatement } from "@/lib/sql/dmlChangePreview";
 import { effectiveDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
 import { isOracleFamilyTypeSource } from "@/lib/database/databaseObjectCapabilities";
 import { usesProvenReadOnlyStickyTransactionState } from "@/lib/database/databaseFeatureSupport";
+import { copyToClipboard } from "@/lib/common/clipboard";
+import { firstResultCellValue } from "@/lib/query/queryResultFirstValue";
 import * as api from "@/lib/backend/api";
 import { externalSqlEditorMaxBytes, externalSqlFileOpenErrorMessage } from "@/lib/sql/sqlFileOpen";
 import { GROUP_TAB_BAR_PORTAL } from "./groupTabBarPortal";
@@ -73,8 +75,10 @@ const surfaceBindings = computed(() => ({ ...surfaceProps.value, ...contentEmits
 
 const activeSurfaceRef = ref<QueryEditorSurfaceHandle | null>(null);
 const toolbarRef = ref<InstanceType<typeof EditorToolbar> | null>(null);
+const tabBarRef = ref<InstanceType<typeof EditorGroupTabBar> | null>(null);
 
 defineExpose({
+  tabIdsInDisplayOrder: () => tabBarRef.value?.tabIdsInDisplayOrder ?? props.tabIds,
   focusSqlEditor: () => activeSurfaceRef.value?.focusSqlEditor() ?? false,
   focusSearch: (target: Element | null = null) => activeSurfaceRef.value?.focusSearch(target) ?? false,
   openConnectionPicker: () => toolbarRef.value?.openConnectionPicker() ?? false,
@@ -83,6 +87,15 @@ defineExpose({
   focusWhere: () => activeSurfaceRef.value?.focusWhere() ?? false,
   openGoToColumn: () => activeSurfaceRef.value?.openGoToColumn() ?? false,
   openTableStructureEditor: (initialTab?: TableInfoTab) => activeSurfaceRef.value?.openTableStructureEditor?.(initialTab) ?? false,
+  commitTransaction: () => toolbarRef.value?.commitFromToolbar() ?? false,
+  copyResultColumn: (column: number) => {
+    const cell = firstResultCellValue(activeTab.value?.result, column);
+    if (!cell) return false;
+    void copyToClipboard(cell.value)
+      .then(() => toast(t("grid.resultColumnCopied", { column: cell.column })))
+      .catch((error: unknown) => toast(error instanceof Error ? error.message : String(error), 5000));
+    return true;
+  },
   refreshData: () => activeSurfaceRef.value?.refreshData() ?? false,
   toggleResultsPane: () => activeSurfaceRef.value?.toggleResultsPane() ?? false,
   refreshQueryEditorCompletionCache: () => activeSurfaceRef.value?.refreshQueryEditorCompletionCache() ?? false,
@@ -184,6 +197,7 @@ const groupExecutableSqlMayContainDml = computed(() => mayContainDmlStatement(gr
   <div class="editor-group flex min-h-0 min-w-0 overflow-hidden" :class="[contentSuppressed ? '' : 'h-full', groupClass, groupLayoutClass]" :data-group-id="groupId" @pointerdown.capture="$emit('focus-group', groupId)" @focusin="$emit('focus-group', groupId)">
     <Teleport defer v-if="showTabNavigation !== false" :to="tabBarTarget" :disabled="!tabBarPortal?.active.value || !tabBarTarget">
       <EditorGroupTabBar
+        ref="tabBarRef"
         :group-id="groupId"
         :tabs="groupTabs"
         :active-tab-id="activeTabId"

@@ -215,6 +215,7 @@ test("uses the approved CNB mirror images and matching recipe versions", () => {
     "redis@3.0.7": { version: "3.0.7", image: "docker.cnb.cool/znb/images/redis:3.0.7-alpine", platforms: ["linux/amd64"] },
     "redis@7.4": { version: "7.4.9", image: "docker.cnb.cool/znb/images/redis:7.4.9-alpine", platforms: ["linux/amd64", "linux/arm64"] },
     "rnacos@0.8": { version: "0.8.7", image: "docker.cnb.cool/znb/images/rnacos:v0.8.7", platforms: ["linux/amd64", "linux/arm64"] },
+    "sqlserver@2022": { version: "2022", image: "docker.cnb.cool/znb/images/server@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f", platforms: ["linux/amd64"] },
     "zookeeper@3.9": { version: "3.9.5", image: "docker.cnb.cool/znb/images/zookeeper:3.9.5", platforms: ["linux/amd64", "linux/arm64"] },
   });
   assert.equal(discoverRecipes().find((recipe) => recipeSelector(recipe) === "redis@3.0.7").connection.username, undefined);
@@ -264,6 +265,23 @@ test("configures Qdrant with the shared API key", () => {
   assert.equal(recipe.connection.username, "");
   assert.equal(recipe.connection.password, "123456");
   assert.equal(recipe.connection.apiKey, undefined);
+});
+
+test("configures SQL Server with a policy-compliant SA password and demo bootstrap", () => {
+  const recipe = discoverRecipes().find((item) => recipeSelector(item) === "sqlserver@2022");
+  assert.ok(recipe);
+  assert.equal(recipe.connection.username, "sa");
+  assert.equal(recipe.connection.password, "Dbx@123456");
+  assert.equal(recipe.connection.database, "dbx");
+  assert.equal(recipe.hostPorts.DB_PORT, 11600);
+  assert.ok(recipe.bootstrap);
+  assert.equal(recipe.bootstrap.check.expect, "DBX_DEMO_READY");
+  assert.match(recipe.bootstrap.check.command.join(" "), /dbx_demo_meta/);
+  assert.ok(recipe.bootstrap.check.command.includes("-b"));
+  assert.match(recipe.bootstrap.steps[0].command.join(" "), /001-demo\.sql/);
+  const params = new URL(dbxConnectionDeepLink(recipe)).searchParams;
+  assert.equal(params.get("type"), "sqlserver");
+  assert.deepEqual(validateRecipe(recipe), []);
 });
 
 test("bootstraps etcd with the shared root credentials", () => {

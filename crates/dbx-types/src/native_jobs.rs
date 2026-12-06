@@ -7,6 +7,7 @@ pub enum NativeJobEngine {
     Oracle,
     OceanbaseOracle,
     Dameng,
+    Gaussdb,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

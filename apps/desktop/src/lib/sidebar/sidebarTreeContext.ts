@@ -1,6 +1,7 @@
 import type { InjectionKey } from "vue";
 import type { FlatTreeNode } from "@/composables/useFlatTree";
 import type { OracleDatabaseLinkScope } from "@/lib/database/oracleDatabaseLinks";
+import type { SidebarNodeHighlightMatcher } from "@/lib/sidebar/sidebarSearchHighlight";
 import type { TreeNode } from "@/types/database";
 
 export interface SidebarTreeContext {
@@ -9,6 +10,7 @@ export interface SidebarTreeContext {
   openOracleDatabaseLinks?: (node: TreeNode, intent?: "list" | "create", createScopes?: OracleDatabaseLinkScope[]) => void;
   getProjectedConnectionIds?: () => ReadonlySet<string> | null;
   isSearchProjectionActive?: () => boolean;
+  getSearchHighlight?: (node: TreeNode) => SidebarNodeHighlightMatcher | null;
   retainSearchDetailTable?: (node: TreeNode) => void;
   findSearchDetailNode?: (node: TreeNode) => TreeNode | null;
   removeVerifiedTriggerNode?: (node: TreeNode) => void;

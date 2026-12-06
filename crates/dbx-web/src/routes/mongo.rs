@@ -1048,8 +1048,9 @@ async fn ensure_find_one_write_policy(
 #[cfg(test)]
 mod tests {
     use super::{
-        clone_collection, create_collection, drop_database, ensure_find_one_write_policy, MongoCloneCollectionRequest,
-        MongoCollectionNameRequest, MongoCollectionRequest,
+        clone_collection, create_collection, delete_document, drop_database, ensure_find_one_write_policy,
+        insert_document, update_document, MongoCloneCollectionRequest, MongoCollectionNameRequest,
+        MongoCollectionRequest,
     };
     use crate::state::WebState;
     use axum::{

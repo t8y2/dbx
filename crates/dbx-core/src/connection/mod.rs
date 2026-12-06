@@ -2060,6 +2060,13 @@ impl AppState {
         self.connections.read().await.keys().any(|key| pool_key_belongs_to_connection(key, connection_id))
     }
 
+    pub async fn has_connection_pool_for_other_credential_owner(&self, connection_id: &str, owner: &str) -> bool {
+        self.connections.read().await.publications.iter().any(|(key, publication)| {
+            pool_key_belongs_to_connection(key, connection_id)
+                && publication.redis_credential_owner.as_deref().is_some_and(|published_owner| published_owner != owner)
+        })
+    }
+
     /// Subscribe to backend-confirmed connection liveness messages (#4339).
     ///
     /// Each shell relays these to its own frontend. A fresh receiver only sees messages
@@ -3125,6 +3132,17 @@ impl AppState {
         // A pool already published under this key can belong to a different
         // credential owner. A session-scoped candidate must replace it.
         let keep_existing = !uses_owner_scoped_connection_pool(config);
+        // An implicit Web Redis reconnect can replace a pool without entering
+        // the connect route. Serialize its publication with the guarded close.
+        let _mutation = if config.db_type == DatabaseType::Redis
+            && !keep_existing
+            && connection_attempt.is_none()
+            && crate::session_credentials::current_credential_owner().is_some()
+        {
+            Some(self.lock_connection_mutation(&config.id).await)
+        } else {
+            None
+        };
         self.insert_connection_pool_inner(
             pool_key,
             pool,

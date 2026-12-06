@@ -990,7 +990,9 @@ pub async fn close_web_connection_attempt(
     .await?;
     let owner = connection_credential_owner(&state, &headers);
     let _mutation = app.lock_connection_mutation(&body.connection_id).await;
-    if !app.supersede_web_connection_attempt(&body.connection_id, body.attempt, &owner).await {
+    if app.has_connection_pool_for_other_credential_owner(&body.connection_id, &owner).await
+        || !app.supersede_web_connection_attempt(&body.connection_id, body.attempt, &owner).await
+    {
         return Ok(Json(false));
     }
     permit
@@ -1056,7 +1058,11 @@ pub async fn web_connection_attempt_status(
     let owner = connection_credential_owner(&state, &headers);
     let _mutation = app.lock_connection_mutation(&body.connection_id).await;
     let open = app.is_connection_open(&body.connection_id).await;
-    let attempt = if open { app.web_connection_attempt_receipt(&body.connection_id, &owner).await } else { None };
+    let attempt = if open && !app.has_connection_pool_for_other_credential_owner(&body.connection_id, &owner).await {
+        app.web_connection_attempt_receipt(&body.connection_id, &owner).await
+    } else {
+        None
+    };
     Json(WebConnectionAttemptStatus { open, attempt })
 }
 
@@ -4036,6 +4042,55 @@ done
         assert!(state.app.pool_handle(id).await.is_none());
         assert!(credentials.get(&owner, id).is_none());
         assert!(credentials.get_for_purpose(&owner, id, super::REDIS_SENTINEL_PASSWORD_KEY).is_none());
+    }
+
+    #[tokio::test]
+    async fn web_redis_close_leaves_a_pool_rebuilt_by_another_credential_owner() {
+        let (state, dir) = test_web_state().await;
+        let id = "redis";
+        let headers = cookie_headers("original-login");
+        let owner = super::connection_credential_owner(&state, &headers);
+        let Json(attempt) = super::reserve_web_connection_attempt(
+            State(state.clone()),
+            headers.clone(),
+            Json(super::SessionCredentialStatusRequest { connection_id: id.into() }),
+        )
+        .await;
+        state.app.begin_web_connection_attempt(id, attempt, &owner).await.unwrap();
+
+        // An on-demand open publishes under its credential owner without
+        // issuing a new Web receipt. Use a local handle so no Redis is needed.
+        let path = dir.join("other-owner.db");
+        std::fs::File::create(&path).unwrap();
+        let pool = dbx_core::db::sqlite::connect_path(&path.to_string_lossy()).await.unwrap();
+        let config =
+            ConnectionConfig { db_type: DatabaseType::Redis, save_password: false, ..sqlite_config(id, "127.0.0.1") };
+        dbx_core::session_credentials::with_credential_owner(Some("other-login".into()), async {
+            state.app.insert_connection_pool(id.into(), PoolKind::Sqlite(pool), &config).await.unwrap();
+        })
+        .await;
+
+        let Json(status) = super::web_connection_attempt_status(
+            State(state.clone()),
+            headers.clone(),
+            Json(super::SessionCredentialStatusRequest { connection_id: id.into() }),
+        )
+        .await;
+        assert!(status.open);
+        assert!(status.attempt.is_none());
+        let Json(closed) = super::close_web_connection_attempt(
+            State(state.clone()),
+            headers,
+            Json(super::WebConnectionCloseRequest {
+                connection_id: id.into(),
+                attempt,
+                forget_session_credential: true,
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(!closed);
+        assert!(state.app.is_connection_open(id).await);
     }
 
     #[tokio::test]

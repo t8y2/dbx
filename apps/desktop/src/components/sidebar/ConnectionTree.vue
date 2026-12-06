@@ -2,7 +2,7 @@
 import { ref, shallowRef, computed, nextTick, watch, provide, onMounted, onUnmounted, type Component, type ComponentPublicInstance, type CSSProperties } from "vue";
 import { useI18n } from "vue-i18n";
 import { translateBackendError } from "@/i18n/backend-errors";
-import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, ChevronRight } from "@lucide/vue";
+import { Search, X, ListOrdered, ArrowDownAZ, ArrowUpZA, Server, Database, FolderTree, Table2, Eye, RotateCcw, Loader2, Unplug, Pin, PinOff, ChevronRight } from "@lucide/vue";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useQueryStore } from "@/stores/queryStore";
 import { useSavedSqlStore } from "@/stores/savedSqlStore";
@@ -155,6 +155,7 @@ const searchMatchMode = computed(() => settingsStore.editorSettings.sidebarSearc
 store.sidebarSearchQuery = "";
 const showConnectedConnectionsOnly = ref(false);
 const pinnedObjectsOpen = ref(true);
+const openingPinnedObjectKey = ref<string | null>(null);
 const { openData: openPinnedTableData } = useSidebarDataOpenRuntime();
 const pinnedSidebarItems = computed(() =>
   store.pinnedSidebarObjects.flatMap(({ key, entry }) => {
@@ -2162,26 +2163,33 @@ function tableTargetFromCandidate(candidate: QueryCursorTableCandidate): ActiveT
   };
 }
 
-async function openPinnedSidebarObject(entry: PinnedTreeNodeIdentity) {
+async function openPinnedSidebarObject(key: string, entry: PinnedTreeNodeIdentity) {
   const request = beginSidebarAction();
   const isCurrent = () => request === sidebarActionGeneration;
   const config = store.getConfig(entry.connectionId);
   if (!config) return;
   const scope = { connectionId: entry.connectionId, database: entry.database, catalog: entry.catalog || undefined, schema: entry.schema || undefined };
-  const exactNodePath = () => findSidebarNodePath(store.treeNodes, (node) => node.id === entry.id && pinnedTreeNodeIdentityMatches(entry, treeNodePinIdentity(node)));
+  const findPinnedPath = () => findSidebarNodePath(store.treeNodes, (node) => pinnedTreeNodeIdentityMatches(entry, treeNodePinIdentity(node)));
+  openingPinnedObjectKey.value = key;
   try {
     await store.ensureConnected(entry.connectionId);
     if (!isCurrent()) return;
-    let path = exactNodePath();
+    let path = findPinnedPath();
     if (!path) {
       const target: ActiveTabSidebarTarget = entry.type === "table" ? { type: "table", ...scope, tableName: entry.name } : { type: "query-context", ...scope };
-      await ensureTreeLoadedForTarget(target);
+      const requireDatabaseChildren = target.type === "table";
+      await ensureTreeLoadedForTarget(target, { requireDatabaseChildren });
       if (!isCurrent()) return;
-      path = exactNodePath();
+      path = findPinnedPath();
+      if (!path) {
+        await ensureTreeLoadedForTarget(target, { force: true, requireDatabaseChildren });
+        if (!isCurrent()) return;
+        path = findPinnedPath();
+      }
       if (!path && target.type === "table") {
         await store.loadTableForLocate(target);
         if (!isCurrent()) return;
-        path = exactNodePath();
+        path = findPinnedPath();
       }
     }
     const node = path?.[path.length - 1];
@@ -2208,6 +2216,8 @@ async function openPinnedSidebarObject(entry: PinnedTreeNodeIdentity) {
     if (isCurrent()) await scrollToSidebarNode(node.id, { align: "center" });
   } catch (error) {
     if (isCurrent()) toast(t("connection.connectFailed", { message: translateBackendError(t, error) }), 5000);
+  } finally {
+    if (openingPinnedObjectKey.value === key) openingPinnedObjectKey.value = null;
   }
 }
 
@@ -3462,17 +3472,28 @@ defineExpose({
       </div>
     </div>
     <section v-if="pinnedSidebarItems.length && !isTreeSearchFiltering" class="shrink-0 border-b border-border">
-      <button type="button" class="flex w-full items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground" :aria-expanded="pinnedObjectsOpen" @click="pinnedObjectsOpen = !pinnedObjectsOpen">
+      <button type="button" class="flex w-full items-center gap-1.5 px-2 py-1 font-medium text-muted-foreground hover:bg-accent hover:text-accent-foreground" :aria-expanded="pinnedObjectsOpen" @click="pinnedObjectsOpen = !pinnedObjectsOpen">
         <ChevronRight class="size-3.5 shrink-0 transition-transform" :class="{ 'rotate-90': pinnedObjectsOpen }" aria-hidden="true" />
         <Pin class="size-3.5 shrink-0" aria-hidden="true" />
         {{ t("sidebar.pinnedObjects") }}
       </button>
       <ul v-if="pinnedObjectsOpen" data-testid="pinned-sidebar-objects" class="max-h-40 overflow-y-auto px-1 pb-1">
-        <li v-for="{ key, entry, context } in pinnedSidebarItems" :key="key">
-          <button type="button" :title="`${entry.name} · ${context}`" class="flex w-full items-center gap-1.5 rounded-sm px-2 py-1 text-left text-xs hover:bg-accent hover:text-accent-foreground" @click="openPinnedSidebarObject(entry)">
-            <component :is="entry.type === 'database' ? Database : Table2" class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <li v-for="{ key, entry, context } in pinnedSidebarItems" :key="key" class="flex min-w-0 items-center gap-1">
+          <button
+            type="button"
+            :title="context ? `${entry.name} · ${context}` : entry.name"
+            :disabled="openingPinnedObjectKey === key"
+            :aria-busy="openingPinnedObjectKey === key"
+            class="flex min-w-0 flex-1 items-center gap-1.5 rounded-sm px-2 py-1 text-left hover:bg-accent hover:text-accent-foreground"
+            @click="openPinnedSidebarObject(key, entry)"
+          >
+            <Loader2 v-if="openingPinnedObjectKey === key" class="size-3.5 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+            <component :is="entry.type === 'database' ? Database : Table2" v-else class="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span class="min-w-0 flex-1 truncate">{{ entry.name }}</span>
             <span class="max-w-[50%] truncate text-muted-foreground">{{ context }}</span>
+          </button>
+          <button type="button" :title="t('contextMenu.unpin')" :aria-label="t('contextMenu.unpin')" class="flex size-6 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-accent hover:text-accent-foreground" @click="store.unpinSidebarObject(key)">
+            <PinOff class="size-3.5" aria-hidden="true" />
           </button>
         </li>
       </ul>

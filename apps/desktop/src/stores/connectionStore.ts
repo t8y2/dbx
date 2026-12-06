@@ -5051,6 +5051,13 @@ export const useConnectionStore = defineStore("connection", () => {
     syncPinnedTreeState(treeNodes.value);
   }
 
+  function unpinSidebarObject(key: string) {
+    if (!pinnedTreeNodeIds.value.has(key)) return;
+    setPinnedTreeNodeOrder(pinnedTreeNodeOrder.value.filter((item) => item !== key));
+    syncPinnedTreeState(treeNodes.value);
+    persistPinnedTreeNodeIds();
+  }
+
   function findPinnedTreeNodeLocation(nodes: TreeNode[], pinKey: string): { node: TreeNode; siblings: TreeNode[] } | null {
     for (const node of nodes) {
       if (treeNodePinKey(node) === pinKey) return { node, siblings: nodes };
@@ -13109,6 +13116,7 @@ export const useConnectionStore = defineStore("connection", () => {
     databaseCompatibilityModes,
     isTreeNodePinned,
     pinnedSidebarObjects,
+    unpinSidebarObject,
     orderByPinnedTreeNodes,
     syncPinnedTreeState,
     toggleTreeNodePin,

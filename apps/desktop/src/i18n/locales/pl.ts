@@ -800,6 +800,7 @@ export default withEnglishFallback({
     expand: "Rozwiń pasek boczny",
     filterByType: "Filtruj według typu",
     showActiveConnectionsOnly: "Pokaż tylko aktywne połączenia",
+    pinnedObjects: "Przypięte obiekty",
     activeConnectionsStatus: "Aktywne połączenia: {count}",
     disconnectAllActiveConnections: "Rozłącz wszystkie aktywne połączenia",
     sortConnections: "Sortuj połączenia",

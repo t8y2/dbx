@@ -1214,6 +1214,7 @@ export default withEnglishFallback({
     expand: "Развернуть боковую панель",
     filterByType: "Фильтр по типу",
     showActiveConnectionsOnly: "Показывать только активные подключения",
+    pinnedObjects: "Закреплённые объекты",
     activeConnectionsStatus: "Активные подключения: {count}",
     disconnectAllActiveConnections: "Отключить все активные подключения",
     sortConnections: "Сортировка подключений",

@@ -13247,6 +13247,7 @@ export default withEnglishFallback({
     totalLag: "合計ラグ",
     partialData: "一部のメトリクスを取得できません",
     partitionDetail: "パーティション別ラグ",
+    leaderHost: "リーダーホスト",
     noCommittedOffsets: "コミット済みオフセットまたは割り当て済みパーティションがありません",
     topic: "トピック",
     openTopicSubscriptions: "{topic} のサブスクリプションを開く",

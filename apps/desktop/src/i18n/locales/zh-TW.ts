@@ -12785,6 +12785,7 @@ export default withEnglishFallback({
     totalLag: "總積壓",
     partialData: "部分指標暫不可用",
     partitionDetail: "分區積壓詳情",
+    leaderHost: "Leader 位址",
     noCommittedOffsets: "暫無已提交 Offset 或已分配分區",
     topic: "Topic",
     openTopicSubscriptions: "開啟 {topic} 的訂閱",

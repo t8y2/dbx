@@ -4924,6 +4924,8 @@ export default withEnglishFallback({
     saveSource: "Kaydet",
     cancelEdit: "İptal",
     sourceSaved: "Kaynak kaydedildi",
+    packageBodyNotInSpec: "Bu alt programlar paket gövdesinde var, ancak paket belirtiminde yok; bu yüzden çağıranlar bunları kullanamaz: {names}",
+    packageSpecNotInBody: "Bu alt programlar paket belirtiminde bildirilmiş, ancak gövdede eksik; paket derlenemeyebilir: {names}",
     sourceSaveFailed: "Kaynak kaydedilemedi: {message}",
     postgresViewColumnChangeHint:
       "PostgreSQL, mevcut görünüm sütunlarını kaldırmak, yeniden sıralamak, yeniden adlandırmak veya türünü değiştirmek için CREATE OR REPLACE VIEW kullanamaz. Mevcut sütun sayısını, sırasını, adlarını ve türlerini değiştirmeyin; yeni sütunlar yalnızca sona eklenebilir. Bir sütunu yeniden adlandırmak için ALTER VIEW ... RENAME COLUMN kullanın. Sütun kaldırmak için bağımlılıkları inceleyip görünümü elle yeniden oluşturun.",
@@ -8663,6 +8665,9 @@ export default withEnglishFallback({
     exportRowLimitUnlimited: "Sınırsız",
     queryExportKeysetOptimizationEnabled: "Keyset iyileştirmesini dene",
     queryExportKeysetOptimizationEnabledDescription: "Yalnızca güvenle tanınan tek tablolu sorgular için geçerlidir; karmaşık sorgular otomatik olarak geri döner.",
+    tableExportStreamingEnabled: "Akış ile dışa aktarma (deneysel)",
+    tableExportStreamingEnabledDescription:
+      "Sorguyu yalnızca bir kez çalıştırır ve sayfalanmış SQL’i yeniden çalıştırmak yerine satırları sunucu tarafı imleçten akış halinde iletir; bu, büyük dışa aktarmalar için daha hızlıdır. Şu anda yalnızca HighGo için geçerlidir; sorun yaşarsanız önceki yönteme dönmek için bunu kapatın.",
     preferredExportPath: "Tercih edilen dışa aktarma yolu",
     preferredExportPathDescription: "Veri dışa aktarmaları için varsayılan dizin. Boş bırakıldığında son kullanılan dışa aktarma yolu kullanılır.",
     preferredExportPathPlaceholder: "Ayarlanmadı (son dışa aktarma yolunu kullan)",

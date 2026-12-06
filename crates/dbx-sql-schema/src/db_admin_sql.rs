@@ -3295,7 +3295,10 @@ mod tests {
                 "CREATE TABLE \"copy\" (LIKE \"source\" INCLUDING ALL);\nCOMMENT ON TABLE \"copy\" IS '表注释';",
             ),
             (Some(DatabaseType::Mysql), "CREATE TABLE `copy` LIKE `source`;"),
-            (Some(DatabaseType::Highgo), "CREATE TABLE \"copy\" AS SELECT * FROM \"source\" WHERE 1=0;"),
+            // HighGo's Oracle-compat mode folds double-quoted identifiers to uppercase, so simple
+            // lowercase names are emitted unquoted (see `quote_table_identifier`); comments stay
+            // unsupported as before.
+            (Some(DatabaseType::Highgo), "CREATE TABLE copy AS SELECT * FROM source WHERE 1=0;"),
             (
                 Some(DatabaseType::Kingbase),
                 "CREATE TABLE \"copy\" AS SELECT * FROM \"source\" WHERE 1=0;\nCOMMENT ON TABLE \"copy\" IS '表注释';\nCOMMENT ON COLUMN \"copy\".\"note\" IS '字段注释';",
@@ -3416,6 +3419,13 @@ mod tests {
         // through `LIKE ... INCLUDING ALL` (t8y2/dbx#10345) and no longer hits this branch.
         for database_type in [DatabaseType::Highgo, DatabaseType::Kingbase, DatabaseType::DuckDb, DatabaseType::Sqlite]
         {
+            // HighGo's Oracle-compat mode folds double-quoted identifiers to uppercase, so its
+            // simple lowercase names are emitted unquoted (see `quote_table_identifier`).
+            let expected = if matches!(database_type, DatabaseType::Highgo) {
+                "CREATE TABLE public.users_copy AS SELECT * FROM public.users WHERE 1=0;"
+            } else {
+                "CREATE TABLE \"public\".\"users_copy\" AS SELECT * FROM \"public\".\"users\" WHERE 1=0;"
+            };
             assert_eq!(
                 build_duplicate_table_structure_sql(DuplicateTableStructureSqlOptions {
                     database_type: Some(database_type),
@@ -3428,7 +3438,7 @@ mod tests {
                     primary_key_constraint_name: None,
                     identifier_quote: None,
                 }),
-                "CREATE TABLE \"public\".\"users_copy\" AS SELECT * FROM \"public\".\"users\" WHERE 1=0;",
+                expected,
                 "{database_type:?}"
             );
         }

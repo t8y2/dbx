@@ -3,7 +3,7 @@ import { createSidebarLabelMatcher, matchSidebarLabel, type SidebarLabelMatcher,
 import { buildTableTreeNodes } from "@/lib/table/tableTree";
 import { stripTableVGroupsFromChildren } from "@/lib/table/tableVGroup";
 
-const preserveMatchedSubtreeTypes = new Set(["connection", "database", "schema", "table", "view", "mongo-db", "mongo-collection"]);
+const preserveMatchedSubtreeTypes = new Set(["connection", "database", "schema", "table", "view", "mongo-db", "mongo-collection", "package", "package-body"]);
 // Synthetic connection utility entries (the isConnectionUtilityNode types in
 // connectionStore) are admin/navigation shortcuts, not schema objects. Their
 // labels are i18n keys that can never match a text query, so they never

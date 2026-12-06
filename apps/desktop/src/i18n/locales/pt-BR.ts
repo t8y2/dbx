@@ -6638,6 +6638,8 @@ export default withEnglishFallback({
     packageProcedureMetadataUnavailable: "Não foi possível validar o procedimento no pacote ou ler os parâmetros. Reabra a caixa de diálogo e tente novamente.",
     packageProcedureNotCallable: "Não é possível chamar este procedimento de fora do pacote. Verifique se a declaração dele corresponde à especificação do pacote no banco de dados.",
     packageProcedureOverloaded: "Este procedimento tem várias sobrecargas. Escreva uma chamada PL/SQL no editor SQL, especificando qual sobrecarga executar.",
+    packageBodyNotInSpec: "Estes subprogramas no corpo do pacote não estão definidos na especificação do pacote; os chamadores não podem usá-los: {names}",
+    packageSpecNotInBody: "Estes subprogramas na especificação do pacote não estão implementados no corpo do pacote; após salvar, a compilação pode falhar: {names}",
   },
   postgresForeignTable: {
     tableKind: "Tipo de tabela",
@@ -11661,6 +11663,9 @@ export default withEnglishFallback({
     sortCompletionColumnsAlphabetically: "Ordenar colunas do autocompletar em ordem alfabética",
     sortCompletionColumnsAlphabeticallyDescription: "Desative para manter os campos da tabela na ordem original do banco de dados",
     mcpToolQuery: "Executar consulta SQL somente leitura",
+    tableExportStreamingEnabled: "Exportação em streaming (experimental)",
+    tableExportStreamingEnabledDescription:
+      "Ao exportar um conjunto de resultados, executa a consulta apenas uma vez e busca os dados em lotes por meio de um cursor no servidor, evitando reexecutar o SQL página por página; é mais rápido para grandes volumes de dados. Atualmente, aplica-se apenas ao HighGo; em caso de problemas, desative esta opção para voltar ao método anterior.",
   },
   driverStore: {
     jreDirRemoveFailed: "Não foi possível remover o diretório JRE antigo: {path} (erro original: {error})",

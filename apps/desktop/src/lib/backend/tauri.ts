@@ -7031,6 +7031,8 @@ export interface TableExportRequest {
   orderBy?: string;
   skipCount?: boolean;
   batchSize?: number;
+  /** 实验性：走「查询一次 + 服务端游标分批取数」，避免深分页重跑查询。 */
+  streamingCursor?: boolean;
   rowLimit?: number | null;
   dateTimeFormat?: string;
   numericColumnRightAlign?: boolean;
@@ -7091,6 +7093,8 @@ export interface QueryResultExportRequest {
   totalRows?: number | null;
   timeoutSecs?: number;
   keysetOptimizationEnabled: boolean;
+  /** 实验性：首屏单次执行 + Agent 结果游标，避免 LIMIT/OFFSET 深分页重跑。 */
+  streamingCursor?: boolean;
   clientSessionId?: string;
   /** MySQL source session, borrowed while streaming without transferring ownership. */
   sourceClientSessionId?: string;

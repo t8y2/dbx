@@ -1038,7 +1038,10 @@ fn pg_type_is_reg_type(pg_type: &Type) -> bool {
 }
 
 fn pg_type_requires_text_protocol(pg_type: &Type, col_type: PgColType) -> bool {
-    if pg_type.oid() == Type::RECORD.oid() || pg_type.oid() == Type::RECORD_ARRAY.oid() || pg_type_is_reg_type(pg_type)
+    // aclitem has no binary send function, including when sent as an array element.
+    if [Type::RECORD.oid(), Type::RECORD_ARRAY.oid(), Type::ACLITEM.oid(), Type::ACLITEM_ARRAY.oid()]
+        .contains(&pg_type.oid())
+        || pg_type_is_reg_type(pg_type)
     {
         return true;
     }
@@ -12349,7 +12352,7 @@ mod tests {
     #[derive(Clone, Copy)]
     enum SelectProtocolCase {
         RowError,
-        KnownTextType,
+        KnownTextType(u32),
         LateTextType,
         MissingStatement,
         StaleStatement,
@@ -12369,13 +12372,15 @@ mod tests {
         let mut rejected_bind = false;
         let mut reject_first =
             matches!(case, SelectProtocolCase::MissingStatement | SelectProtocolCase::StaleStatement);
-        let mut record_type = matches!(case, SelectProtocolCase::KnownTextType);
+        let mut oid = match case {
+            SelectProtocolCase::KnownTextType(oid) => oid,
+            _ => Type::INT4.oid(),
+        };
         while let Ok(tag) = socket.read_u8().await {
             let len = socket.read_u32().await.unwrap() as usize;
             let mut payload = vec![0; len - 4];
             socket.read_exact(&mut payload).await.unwrap();
             let mut row_description = b"\0\x01value\0\0\0\0\0\0\0".to_vec();
-            let oid = if record_type { Type::RECORD.oid() } else { Type::INT4.oid() };
             row_description.extend_from_slice(&oid.to_be_bytes());
             row_description.extend_from_slice(b"\0\x04\xff\xff\xff\xff\0\0");
             match tag {
@@ -12384,7 +12389,7 @@ mod tests {
                     response.extend(postgres_select_test_message(b't', b"\0\0"));
                     response.extend(postgres_select_test_message(b'T', &row_description));
                     if matches!(case, SelectProtocolCase::LateTextType) {
-                        record_type = true;
+                        oid = Type::RECORD.oid();
                     }
                 }
                 b'B' if reject_first => {
@@ -12402,7 +12407,7 @@ mod tests {
                                 "fixture stale result type",
                                 Some("RevalidateCachedQuery"),
                             ));
-                            record_type = true;
+                            oid = Type::RECORD.oid();
                         }
                         _ => unreachable!(),
                     }
@@ -12426,7 +12431,15 @@ mod tests {
                 b'Q' => {
                     simple_queries += 1;
                     response.extend(postgres_select_test_message(b'T', &row_description));
-                    response.extend(postgres_select_test_message(b'D', b"\0\x01\0\0\0\x03(7)"));
+                    let text_value = match oid {
+                        oid if oid == Type::ACLITEM.oid() => "alice=r/alice",
+                        oid if oid == Type::ACLITEM_ARRAY.oid() => "{alice=r/alice}",
+                        _ => "(7)",
+                    };
+                    let mut row = vec![0, 1];
+                    row.extend_from_slice(&u32::try_from(text_value.len()).unwrap().to_be_bytes());
+                    row.extend_from_slice(text_value.as_bytes());
+                    response.extend(postgres_select_test_message(b'D', &row));
                     response.extend(postgres_select_test_message(b'C', b"SELECT 1\0"));
                     response.extend(postgres_select_test_message(b'Z', b"I"));
                     socket.write_all(&std::mem::take(&mut response)).await.unwrap();
@@ -12437,7 +12450,7 @@ mod tests {
                     socket.write_all(&std::mem::take(&mut response)).await.unwrap();
                     rejected_bind = false;
                 }
-                b'T' => break,
+                b'X' => break,
                 b'E' | b'D' => (), // PostgreSQL ignores frontend messages after a rejected Bind until Sync.
                 _ => panic!("unexpected PostgreSQL frontend tag {tag}"),
             }
@@ -12515,7 +12528,13 @@ mod tests {
     async fn postgres_select_preserves_confirmed_pre_execution_fallbacks() {
         tokio::time::timeout(Duration::from_secs(5), async {
             for (case, expected_value, expected_dispatches) in [
-                (SelectProtocolCase::KnownTextType, serde_json::json!("(7)"), (0, 1)),
+                (SelectProtocolCase::KnownTextType(Type::RECORD.oid()), serde_json::json!("(7)"), (0, 1)),
+                (SelectProtocolCase::KnownTextType(Type::ACLITEM.oid()), serde_json::json!("alice=r/alice"), (0, 1)),
+                (
+                    SelectProtocolCase::KnownTextType(Type::ACLITEM_ARRAY.oid()),
+                    serde_json::json!("{alice=r/alice}"),
+                    (0, 1),
+                ),
                 (SelectProtocolCase::MissingStatement, serde_json::json!(7), (1, 0)),
                 (SelectProtocolCase::StaleStatement, serde_json::json!("(7)"), (0, 1)),
             ] {

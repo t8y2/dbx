@@ -181,6 +181,20 @@ describe("fetchFullRedisValue", () => {
     expect(source.collectionPage).toHaveBeenCalledTimes(1);
   });
 
+  it("continues through nonempty hash pages that share a buffered cursor", async () => {
+    const first = { field: blob("f1"), value: blob("v1") };
+    const second = { field: blob("f2"), value: blob("v2") };
+    const third = { field: blob("f3"), value: blob("v3") };
+    const source = fetchers([
+      { kind: "hash", items: [first], scan_cursor: 9 },
+      { kind: "hash", items: [second], scan_cursor: 9 },
+      { kind: "hash", items: [third] },
+    ]);
+    const full = await fetchFullRedisValue(value({ kind: "hash", items: [], total: 3, scan_cursor: 9 }), source);
+    expect(source.collectionPage.mock.calls.map(([, cursor]) => cursor)).toEqual([0, 9, 9]);
+    expect(full.data).toMatchObject({ kind: "hash", items: [first, second, third], scan_cursor: undefined });
+  });
+
   it("fails instead of looping when a cursor does not advance", async () => {
     const source = fetchers([
       { kind: "list", items: [{ index: 0, value: blob("a") }], scan_cursor: 1 },

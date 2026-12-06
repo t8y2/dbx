@@ -360,6 +360,8 @@ export interface PeekedMessage {
   key?: string;
   publishTime?: string;
   eventTime?: string;
+  exchange?: string;
+  redelivered?: boolean;
   properties: Record<string, string>;
   headers: Record<string, string>;
   payloadBase64: string;

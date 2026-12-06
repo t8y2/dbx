@@ -116,7 +116,8 @@ async function fetchAllCollectionItems<T>(kind: RedisCollectionPage["kind"], fet
     if (items.length > maxItems) throw new RedisExportLimitError(maxItems);
     options.onProgress?.(items.length);
     const next = page.scan_cursor ?? 0;
-    if (next !== 0 && next === cursor) throw new Error("Redis collection cursor did not advance during export");
+    // The driver may reuse an overflow cursor while it drains a nonempty buffered page.
+    if (next !== 0 && next === cursor && page.items.length === 0) throw new Error("Redis collection cursor did not advance during export");
     cursor = next;
   } while (cursor > 0);
   return items;

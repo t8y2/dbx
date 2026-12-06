@@ -2870,9 +2870,14 @@ fn extract_postgres_deferred_foreign_keys(ddl: &str, schema: &str, table: &str) 
             // Qualify the ALTER from the statement's own relation name: whole-
             // database exports leave `schema` empty and rely on each statement
             // to carry its schema, so a mismatch here would fail the replay.
-            let qualified = crate::db::ddl_scan::parse_create_table_relation(statement)
+            let qualified = crate::db::ddl_scan::parse_create_table_target(statement)
                 .map(|(statement_schema, statement_table)| {
-                    crate::transfer::qualified_table(&statement_table, &statement_schema, &DatabaseType::Postgres, None)
+                    crate::transfer::qualified_table(
+                        &statement_table,
+                        statement_schema.as_deref().unwrap_or_default(),
+                        &DatabaseType::Postgres,
+                        None,
+                    )
                 })
                 .unwrap_or_else(|| fallback_qualified.clone());
             for clause in removed {
@@ -3394,6 +3399,7 @@ async fn get_export_table_ddl_isolated(
     table: String,
     portable_oracle: bool,
     client_session_id: String,
+    separately_exported_or_excluded_tables: Option<Arc<[String]>>,
 ) -> Result<String, String> {
     let task = tokio::spawn(async move {
         crate::schema::get_table_relation_export_ddl_core_for_session(
@@ -3405,6 +3411,7 @@ async fn get_export_table_ddl_isolated(
             None,
             portable_oracle,
             Some(&client_session_id),
+            separately_exported_or_excluded_tables.as_deref(),
         )
         .await
     });
@@ -6135,6 +6142,10 @@ async fn export_database_sql_core_inner_with_phases(
         Err(_) => None,
     };
     let metadata_prefetch_capacity = metadata_prefetch_pool_capacity(metadata_prefetch_pool.as_ref());
+    let separately_exported_or_excluded_tables: Option<Arc<[String]>> = (db_type == DatabaseType::Postgres
+        && request.include_structure
+        && !exports_whole_schema(request))
+    .then(|| tables.iter().map(|table| table.name.clone()).chain(request.excluded_tables.iter().cloned()).collect());
     let concurrent_prefetch_is_safe =
         metadata_prefetch_capacity > 1 && concurrent_metadata_prefetch_allowed(metadata_prefetch_pool.as_ref());
     if concurrent_prefetch_is_safe
@@ -6147,6 +6158,7 @@ async fn export_database_sql_core_inner_with_phases(
             tables.iter().enumerate().map(|(index, table_info)| (index, table_info.name.clone())).collect();
         let mut prefetch_stream = futures::stream::iter(prefetch_targets.into_iter().map(|(index, table_name)| {
             let client_session_id = client_session_id.clone();
+            let separately_exported_or_excluded_tables = separately_exported_or_excluded_tables.clone();
             Box::pin(async move {
                 if is_export_cancelled_now(&request.export_id) {
                     return (index, PrefetchedTableMetadata { ddl: None, columns: None });
@@ -6163,6 +6175,7 @@ async fn export_database_sql_core_inner_with_phases(
                                 table_name.clone(),
                                 request.portable_table_ddl(),
                                 client_session_id.clone(),
+                                separately_exported_or_excluded_tables,
                             )),
                         )
                         .await,
@@ -6436,6 +6449,7 @@ async fn export_database_sql_core_inner_with_phases(
                             table_name.clone(),
                             request.portable_table_ddl(),
                             client_session_id.clone(),
+                            separately_exported_or_excluded_tables.clone(),
                         )),
                     )
                     .await
@@ -6597,6 +6611,7 @@ async fn export_database_sql_core_inner_with_phases(
                         table_name.clone(),
                         request.portable_table_ddl(),
                         client_session_id.clone(),
+                        None,
                     )),
                 )
                 .await
@@ -9099,6 +9114,22 @@ CREATE TRIGGER audit_order AFTER INSERT ON "app"."orders" FOR EACH ROW EXECUTE F
             vec![
                 "ALTER TABLE \"inventory\".\"orders\" ADD CONSTRAINT \"orders_product_fk\" FOREIGN KEY (\"product_id\") REFERENCES \"inventory\".\"products\"(\"id\");".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn postgres_export_defers_portable_partition_foreign_keys_to_the_child() {
+        let ddl = r#"CREATE TABLE "root" ("id" integer) PARTITION BY RANGE ("id");
+CREATE TABLE "child" PARTITION OF "root" (
+  CONSTRAINT child_fk FOREIGN KEY ("id") REFERENCES "other"."lookup" ("id")
+) FOR VALUES FROM (0) TO (10);"#;
+        let (stripped, deferred) = extract_postgres_deferred_foreign_keys(ddl, "", "root");
+
+        assert!(stripped.contains(r#"CREATE TABLE "child" PARTITION OF "root""#));
+        assert!(!stripped.contains("FOREIGN KEY"));
+        assert_eq!(
+            deferred,
+            [r#"ALTER TABLE "child" ADD CONSTRAINT child_fk FOREIGN KEY ("id") REFERENCES "other"."lookup" ("id");"#]
         );
     }
 

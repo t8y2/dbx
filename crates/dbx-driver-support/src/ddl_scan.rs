@@ -156,12 +156,22 @@ pub fn top_level_statement_ranges(sql: &str) -> Vec<Range<usize>> {
 /// "schema"."table"` or `CREATE FOREIGN TABLE "schema"."table"`, returns the
 /// unescaped `(schema, table)` pair.
 pub fn parse_create_table_relation(stmt: &str) -> Option<(String, String)> {
+    let (schema, table) = parse_create_table_target(stmt)?;
+    Some((schema?, table))
+}
+
+/// The exported CREATE target can be unqualified when the source schema is omitted.
+pub fn parse_create_table_target(stmt: &str) -> Option<(Option<String>, String)> {
     let trimmed = stmt.trim_start();
     let rest =
         trimmed.strip_prefix("CREATE FOREIGN TABLE ").or_else(|| trimmed.strip_prefix("CREATE TABLE "))?.trim_start();
-    let (schema, rest) = unquote_ident(rest)?;
-    let (table, _) = unquote_ident(rest.strip_prefix('.')?)?;
-    Some((schema, table))
+    let (first, rest) = unquote_ident(rest)?;
+    if let Some(tail) = rest.strip_prefix('.') {
+        let (table, _) = unquote_ident(tail)?;
+        Some((Some(first), table))
+    } else {
+        Some((None, first))
+    }
 }
 
 fn unquote_ident(s: &str) -> Option<(String, &str)> {

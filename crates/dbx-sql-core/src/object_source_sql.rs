@@ -4,6 +4,7 @@ use sqlparser::dialect::{dialect_from_str, Dialect, GenericDialect, OracleDialec
 use sqlparser::keywords::Keyword;
 use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer, Whitespace};
 use std::borrow::Cow;
+use std::collections::HashSet;
 
 use crate::models::connection::DatabaseType;
 use crate::sql::{oracle_plsql_block_is_complete, split_sql_statements_for_database};
@@ -1384,47 +1385,88 @@ pub fn omit_export_table_schema(
     }
     let dialect = export_declaration_dialect(database_type);
     let statements = crate::sql::statement_ranges_for_database(&result, database_type);
-    for statement in statements.into_iter().skip(1).rev() {
+    let mut included_partitions = HashSet::new();
+    let mut included_indexes = HashSet::new();
+    let mut edits = Vec::new();
+    for statement in statements.into_iter().skip(1) {
         let source = &statement.text;
         let tokens = export_declaration_tokens(dialect.as_ref(), source, name)?;
         let keyword = |index: usize, expected: &str| {
             tokens.get(index).is_some_and(|token| unquoted_keyword_is(&token.token, expected))
         };
+        let qualified_name = |target: usize| match tokens.get(target + 2).map(|item| &item.token) {
+            Some(Token::Word(word)) => Some(word.value.as_str()),
+            _ => None,
+        };
+        let owns_table = |target: usize| {
+            tokens.get(target + 2).is_some_and(|item| export_identifier_matches(&item.token, name))
+                || qualified_name(target).is_some_and(|table| included_partitions.contains(table))
+        };
         let mut positions = Vec::new();
         let has_dot = |index: usize| tokens.get(index).is_some_and(|token| token.token == Token::Period);
         if keyword(0, "ALTER") && keyword(1, "TABLE") {
             let target = 2 + usize::from(keyword(2, "ONLY"));
-            if !has_dot(target + 3) {
-                positions.push((target, Some(name)));
+            if !has_dot(target + 3) && owns_table(target) {
+                positions.push(target);
             }
-        } else if keyword(0, "COMMENT")
-            && keyword(1, "ON")
-            && ((keyword(2, "TABLE") && !has_dot(6)) || (keyword(2, "COLUMN") && has_dot(6) && !has_dot(8)))
-        {
-            positions.push((3, Some(name)));
+        } else if keyword(0, "COMMENT") && keyword(1, "ON") {
+            if (owns_table(3)
+                && ((keyword(2, "TABLE") && !has_dot(6)) || (keyword(2, "COLUMN") && has_dot(6) && !has_dot(8))))
+                || (keyword(2, "INDEX") && qualified_name(3).is_some_and(|index| included_indexes.contains(index)))
+            {
+                positions.push(3);
+            }
         } else if keyword(0, "CREATE") {
-            if let Some(index) = (1..=3).find(|position| keyword(*position, "INDEX")) {
+            if database_type == DatabaseType::Postgres
+                && keyword(1, "TABLE")
+                && keyword(5, "PARTITION")
+                && keyword(6, "OF")
+                && owns_table(7)
+                && export_schema_prefix_range(source, &tokens, 7, schema, None)?.is_some()
+                && export_schema_prefix_range(source, &tokens, 2, schema, None)?.is_some()
+            {
+                // The parent is defined earlier in this export. Relocate this
+                // child with it, including any later DDL owned by the child.
+                if let Some(child) = qualified_name(2) {
+                    included_partitions.insert(child.to_owned());
+                    positions.extend([2, 7]);
+                }
+            } else if let Some(index) = (1..=3).find(|position| keyword(*position, "INDEX")) {
                 let index_name = index + 1;
                 let after_index = index_name + if has_dot(index_name + 1) { 3 } else { 1 };
                 let target = after_index + 1 + usize::from(keyword(after_index + 1, "ONLY"));
                 if keyword(after_index, "ON")
                     && !has_dot(target + 3)
-                    && export_schema_prefix_range(source, &tokens, target, schema, Some(name))?.is_some()
+                    && owns_table(target)
+                    && export_schema_prefix_range(source, &tokens, target, schema, None)?.is_some()
                 {
-                    positions.push((target, Some(name)));
-                    positions.push((index_name, None));
+                    positions.extend([target, index_name]);
+                    if database_type == DatabaseType::Postgres
+                        && (!has_dot(index_name + 1)
+                            || export_schema_prefix_range(source, &tokens, index_name, schema, None)?.is_some())
+                    {
+                        if let Some(Token::Word(index)) = tokens.get(after_index - 1).map(|item| &item.token) {
+                            included_indexes.insert(index.value.clone());
+                        }
+                    }
                 }
             } else if keyword(1, "TRIGGER") || (keyword(1, "CONSTRAINT") && keyword(2, "TRIGGER")) {
-                if let Some(on) = (3..tokens.len()).find(|index| keyword(*index, "ON")) {
-                    positions.push((on + 1, Some(name)));
+                if let Some(target) = (3..tokens.len()).find(|index| keyword(*index, "ON")).map(|on| on + 1) {
+                    if owns_table(target) {
+                        positions.push(target);
+                    }
                 }
             }
         }
-        for (index, name) in positions {
-            if let Some(range) = export_schema_prefix_range(source, &tokens, index, schema, name)? {
-                result.replace_range(statement.start + range.start..statement.start + range.end, "");
+        for index in positions {
+            if let Some(range) = export_schema_prefix_range(source, &tokens, index, schema, None)? {
+                edits.push(statement.start + range.start..statement.start + range.end);
             }
         }
+    }
+    edits.sort_unstable_by_key(|range| std::cmp::Reverse(range.start));
+    for range in edits {
+        result.replace_range(range, "");
     }
     Ok(result)
 }
@@ -2992,6 +3034,29 @@ end try;
         let source = "CREATE TABLE APP.T (ID NUMBER);\nCREATE UNIQUE INDEX APP.I ON APP.T (ID);\nALTER TABLE APP.T ADD FOREIGN KEY (ID) REFERENCES APP.R (ID);\nCOMMENT ON COLUMN APP.T.ID IS 'APP.T.ID';\nCOMMENT ON COLUMN T.T IS 'unqualified';";
         let expected = "CREATE TABLE T (ID NUMBER);\nCREATE UNIQUE INDEX I ON T (ID);\nALTER TABLE T ADD FOREIGN KEY (ID) REFERENCES APP.R (ID);\nCOMMENT ON COLUMN T.ID IS 'APP.T.ID';\nCOMMENT ON COLUMN T.T IS 'unqualified';";
         assert_eq!(omit_export_table_schema(DatabaseType::Oracle, source, "APP", "T").unwrap(), expected);
+    }
+
+    #[test]
+    fn postgres_export_schema_omission_keeps_selected_partition_tree_connected() {
+        let source = r#"CREATE TABLE "app"."root" ("id" int) PARTITION BY RANGE ("id");
+CREATE TABLE "app"."Child" PARTITION OF "app"."root" FOR VALUES FROM (0) TO (10) PARTITION BY RANGE ("id");
+CREATE TABLE "app"."leaf" PARTITION OF "app"."Child" FOR VALUES FROM (0) TO (5);
+ALTER TABLE ONLY "app"."leaf" ALTER COLUMN "id" DROP DEFAULT;
+CREATE INDEX "child_idx" ON "app"."Child" ("id");
+COMMENT ON INDEX "app"."child_idx" IS 'app.Child';
+COMMENT ON COLUMN "app"."leaf"."id" IS 'app.leaf.id';
+ALTER TABLE "app"."leaf" ADD FOREIGN KEY ("id") REFERENCES "other"."leaf" ("id");
+CREATE TABLE "app"."external_child" PARTITION OF "other"."root" FOR VALUES FROM (10) TO (20);"#;
+        let expected = r#"CREATE TABLE "root" ("id" int) PARTITION BY RANGE ("id");
+CREATE TABLE "Child" PARTITION OF "root" FOR VALUES FROM (0) TO (10) PARTITION BY RANGE ("id");
+CREATE TABLE "leaf" PARTITION OF "Child" FOR VALUES FROM (0) TO (5);
+ALTER TABLE ONLY "leaf" ALTER COLUMN "id" DROP DEFAULT;
+CREATE INDEX "child_idx" ON "Child" ("id");
+COMMENT ON INDEX "child_idx" IS 'app.Child';
+COMMENT ON COLUMN "leaf"."id" IS 'app.leaf.id';
+ALTER TABLE "leaf" ADD FOREIGN KEY ("id") REFERENCES "other"."leaf" ("id");
+CREATE TABLE "app"."external_child" PARTITION OF "other"."root" FOR VALUES FROM (10) TO (20);"#;
+        assert_eq!(omit_export_table_schema(DatabaseType::Postgres, source, "app", "root").unwrap(), expected);
     }
 
     #[test]

@@ -12911,6 +12911,30 @@ fn goldendb_partition_maintenance_operations_generate_mysql_alter_ddl() {
 }
 
 #[test]
+fn goldendb_truncate_uses_the_edited_table_for_a_subpartition() {
+    let truncate = partition_operation(TablePartitionOperationKind::Truncate, "p2025sp0", None);
+    let mut wrong_table = truncate.clone();
+    wrong_table.parent_table = "p2025".into();
+    let mut wrong_schema = truncate.clone();
+    wrong_schema.parent_schema = "other_db".into();
+    wrong_schema.parent_table = "sales".into();
+    let result = build_table_partition_operation_sql(partition_options(
+        DatabaseType::Goldendb,
+        Some("app_db"),
+        "sales",
+        vec![truncate, wrong_table, wrong_schema],
+    ));
+    assert_eq!(result.statements, vec!["ALTER TABLE `app_db`.`sales` TRUNCATE PARTITION `p2025sp0`;"]);
+    assert_eq!(
+        result.warnings,
+        vec![
+            "GoldenDB partition operations must target the edited table.",
+            "GoldenDB partition operations must target the edited table.",
+        ]
+    );
+}
+
+#[test]
 fn starrocks_35_create_primary_key_uses_native_clauses() {
     let mut id = column("id");
     id.data_type = "bigint(20)".into();

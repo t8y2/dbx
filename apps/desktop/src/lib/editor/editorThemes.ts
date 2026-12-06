@@ -1,6 +1,7 @@
 import type { Extension } from "@codemirror/state";
 import type { EditorTheme, CustomThemeColors } from "@/stores/settingsStore";
 import { EDITOR_FONT_FAMILY_CSS_VAR } from "@/lib/app/appFonts";
+import { DEFAULT_SQL_EDITOR_LINE_HEIGHT, SQL_EDITOR_LINE_HEIGHT_CSS_VAR } from "./sqlEditorLineHeight";
 import type { AppThemeAppearance, AppThemePalette } from "@/lib/app/appTheme";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
@@ -840,7 +841,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       // same fix already applied to DataGridConditionEditor.vue.
       fontVariantLigatures: "none",
       fontFeatureSettings: '"liga" 0, "calt" 0',
-      lineHeight: "1.6",
+      lineHeight: `var(${SQL_EDITOR_LINE_HEIGHT_CSS_VAR}, ${DEFAULT_SQL_EDITOR_LINE_HEIGHT})`,
       padding: "0",
     },
     ".cm-line": {
@@ -921,7 +922,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       userSelect: "none",
     },
     ".cm-foldGutter": {
-      width: "16px",
+      minWidth: "16px",
     },
     ".cm-foldGutter .cm-gutterElement": {
       alignItems: "center",
@@ -935,6 +936,7 @@ export function buildEditorFontThemeRules(opts?: { fixedHeight?: boolean; scroll
       alignItems: "center",
       color: "var(--muted-foreground)",
       display: "inline-flex",
+      flexShrink: "0",
       height: "16px",
       justifyContent: "center",
       opacity: "0.65",

@@ -7,7 +7,7 @@ use super::SyncSnapshot;
 
 const SNAPSHOT_ENTRY: &str = "snapshot.json";
 const MAX_ZIP_SNAPSHOT_BYTES: u64 = 100 * 1024 * 1024;
-const ZIP_SIZE_ERROR: &str = "WebDAV ZIP snapshot exceeds the 100 MiB archive or uncompressed size limit";
+const ZIP_SIZE_ERROR: &str = "ZIP snapshot exceeds the 100 MiB archive or uncompressed size limit";
 
 pub(super) fn encode(snapshot: &SyncSnapshot, remote_path: &str) -> Result<(Vec<u8>, &'static str), String> {
     let json = serde_json::to_vec_pretty(snapshot).map_err(|error| error.to_string())?;
@@ -19,11 +19,9 @@ pub(super) fn encode(snapshot: &SyncSnapshot, remote_path: &str) -> Result<(Vec<
     }
     let mut archive = ZipWriter::new(Cursor::new(Vec::new()));
     let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated).unix_permissions(0o600);
-    archive
-        .start_file(SNAPSHOT_ENTRY, options)
-        .map_err(|error| format!("Cannot create WebDAV ZIP snapshot: {error}"))?;
-    archive.write_all(&json).map_err(|error| format!("Cannot write WebDAV ZIP snapshot: {error}"))?;
-    let bytes = archive.finish().map_err(|error| format!("Cannot finish WebDAV ZIP snapshot: {error}"))?.into_inner();
+    archive.start_file(SNAPSHOT_ENTRY, options).map_err(|error| format!("Cannot create ZIP snapshot: {error}"))?;
+    archive.write_all(&json).map_err(|error| format!("Cannot write ZIP snapshot: {error}"))?;
+    let bytes = archive.finish().map_err(|error| format!("Cannot finish ZIP snapshot: {error}"))?.into_inner();
     if bytes.len() as u64 > MAX_ZIP_SNAPSHOT_BYTES {
         return Err(ZIP_SIZE_ERROR.to_string());
     }
@@ -60,14 +58,13 @@ fn is_zip(bytes: &[u8]) -> bool {
 }
 
 fn decode_zip(bytes: &[u8], uncompressed_limit: u64) -> Result<SyncSnapshot, String> {
-    let mut archive =
-        ZipArchive::new(Cursor::new(bytes)).map_err(|error| format!("Invalid WebDAV ZIP snapshot: {error}"))?;
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|error| format!("Invalid ZIP snapshot: {error}"))?;
     if archive.len() != 1 {
-        return Err("WebDAV ZIP snapshot must contain only snapshot.json".to_string());
+        return Err("ZIP snapshot must contain only snapshot.json".to_string());
     }
-    let mut entry = archive.by_index(0).map_err(|error| format!("Invalid WebDAV ZIP snapshot entry: {error}"))?;
+    let mut entry = archive.by_index(0).map_err(|error| format!("Invalid ZIP snapshot entry: {error}"))?;
     if entry.name() != SNAPSHOT_ENTRY || entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
-        return Err("WebDAV ZIP snapshot must contain a regular snapshot.json file".to_string());
+        return Err("ZIP snapshot must contain a regular snapshot.json file".to_string());
     }
     if entry.size() > uncompressed_limit {
         return Err(ZIP_SIZE_ERROR.to_string());
@@ -77,14 +74,14 @@ fn decode_zip(bytes: &[u8], uncompressed_limit: u64) -> Result<SyncSnapshot, Str
         .by_ref()
         .take(uncompressed_limit + 1)
         .read_to_end(&mut json)
-        .map_err(|error| format!("Cannot read WebDAV ZIP snapshot: {error}"))?;
+        .map_err(|error| format!("Cannot read ZIP snapshot: {error}"))?;
     if json.len() as u64 > uncompressed_limit {
         return Err(ZIP_SIZE_ERROR.to_string());
     }
-    serde_json::from_slice(&json).map_err(|error| format!("Invalid WebDAV ZIP snapshot JSON: {error}"))
+    serde_json::from_slice(&json).map_err(|error| format!("Invalid ZIP snapshot JSON: {error}"))
 }
 
-pub(super) fn upload_error(status: StatusCode, content_type: &str) -> String {
+pub(super) fn webdav_upload_error(status: StatusCode, content_type: &str) -> String {
     let mut message = format!("WebDAV upload failed with HTTP {status}");
     if matches!(status, StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED | StatusCode::UNSUPPORTED_MEDIA_TYPE) {
         message.push_str(". Check the account's write permissions, allowed client applications and file types.");
@@ -198,21 +195,21 @@ mod tests {
         assert!(decode_zip(&bytes, json.len() as u64).is_ok());
         let payload_offset = bytes.windows(json.len()).position(|window| window == json).unwrap();
         bytes[payload_offset + 2] ^= 1;
-        assert!(decode(&bytes).unwrap_err().contains("Cannot read WebDAV ZIP snapshot"));
+        assert!(decode(&bytes).unwrap_err().contains("Cannot read ZIP snapshot"));
     }
 
     #[test]
     fn webdav_upload_errors_suggest_zip_without_hiding_failures() {
         for status in [StatusCode::FORBIDDEN, StatusCode::METHOD_NOT_ALLOWED, StatusCode::UNSUPPORTED_MEDIA_TYPE] {
-            let json_error = upload_error(status, "application/json");
+            let json_error = webdav_upload_error(status, "application/json");
             assert!(json_error.starts_with(&format!("WebDAV upload failed with HTTP {status}")));
             assert!(json_error.contains("snapshot.zip"));
-            let zip_error = upload_error(status, "application/zip");
+            let zip_error = webdav_upload_error(status, "application/zip");
             assert!(zip_error.contains("write permissions"));
             assert!(!zip_error.contains("snapshot.zip"));
         }
         assert_eq!(
-            upload_error(StatusCode::UNAUTHORIZED, "application/json"),
+            webdav_upload_error(StatusCode::UNAUTHORIZED, "application/json"),
             "WebDAV upload failed with HTTP 401 Unauthorized"
         );
     }

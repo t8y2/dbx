@@ -1,4 +1,4 @@
-import type { DatabaseType, ObjectBrowserFilter, ObjectSourceKind, TreeNode, TreeNodeType } from "@/types/database";
+import type { DatabaseType, ObjectBrowserFilter, ObjectSourceKind, PackageMemberFocus, TreeNode, TreeNodeType } from "@/types/database";
 import { customTypeCapabilities, supportsTypeObjectSource } from "@/lib/database/databaseObjectCapabilities";
 import { supportsConnectionQueryActions } from "@/lib/database/databaseFeatureSupport";
 import { matchesShortcut, type ShortcutLikeEvent } from "@/lib/editor/keyboardShortcuts";
@@ -20,6 +20,40 @@ export type TreeNodeRowDoubleClickAction =
   | "none";
 export type SidebarSelectionCopyAction = "copy-name" | "none";
 export type SidebarActivation = "single" | "double";
+
+/**
+ * Sidebar table double-click preference:
+ * - `"default"`: follow the sidebar activation mode and data tab reuse settings.
+ * - `"new-tab"`: single click locates an open same-table tab; double click opens data following `dataTabReuseMode`.
+ * - `"structure"`: single click locates an open same-table tab without opening data; double click opens the table structure editor.
+ */
+export type SidebarTableDoubleClickAction = "default" | "new-tab" | "structure";
+
+export type SidebarTablePointerClickPolicy = "default" | "locate-only";
+export type SidebarTablePointerDoubleClickPolicy = "default" | "open-data-reuse" | "open-structure";
+
+export function sidebarTablePointerClickPolicy(action: SidebarTableDoubleClickAction): SidebarTablePointerClickPolicy {
+  if (action === "new-tab" || action === "structure") return "locate-only";
+  return "default";
+}
+
+export function sidebarTablePointerDoubleClickPolicy(action: SidebarTableDoubleClickAction, canOpenStructureEditor: boolean): SidebarTablePointerDoubleClickPolicy {
+  if (action === "new-tab") return "open-data-reuse";
+  if (action === "structure") return canOpenStructureEditor ? "open-structure" : "open-data-reuse";
+  return "default";
+}
+
+/**
+ * Normalize the persisted/imported preference. Older builds stored the same
+ * preference as the boolean `sidebarTableClickNavigation`, where `true` meant
+ * "single click locates, double click opens table data". Accept both shapes
+ * so existing settings files keep importing.
+ */
+export function normalizeSidebarTableDoubleClickAction(value: unknown, legacyValue?: unknown): SidebarTableDoubleClickAction {
+  if (value === "default" || value === "new-tab" || value === "structure") return value;
+  if (legacyValue === true) return "new-tab";
+  return "default";
+}
 
 const dataNodeTypes = new Set<TreeNodeType>(["table", "view", "materialized_view"]);
 const documentBrowserNodeTypes = new Set<TreeNodeType>(["mongo-collection", "mongo-bucket", "dynamodb-table"]);
@@ -150,13 +184,21 @@ export interface TreeNodeObjectSourceTarget {
   signature?: string;
 }
 
+/**
+ * 包成员打开的是**包体**：实现在那里，光标才能落到子程序上（DataGrip 同行为）。
+ * 只有包头、没有包体的包（纯常量/类型声明）由取源的 PACKAGE_BODY→PACKAGE 回退
+ * 兜底（`loadObjectSourceWithRoutineFallback`），不会因此打不开。
+ *
+ * 成员签名**不进**取源身份：它描述的是成员而不是这个包体，带上去既会让后端按
+ * 重载去匹配一个不存在的独立子程序，又会让同一个包体的每个成员各开一个 tab。
+ * 成员身份另走 `packageMemberFocusForTreeNode`，只用于把光标放到实现上。
+ */
 export function objectSourceTargetForTreeNode(node: TreeNode): TreeNodeObjectSourceTarget | null {
   if ((node.type === "procedure" || node.type === "function") && node.parentType === "package" && node.parentName) {
     return {
       name: node.parentName,
       schema: node.parentSchema || node.schema,
-      objectType: "PACKAGE",
-      signature: node.signature,
+      objectType: "PACKAGE_BODY",
     };
   }
   const objectType = objectSourceKindForTreeNode(node.type);
@@ -167,6 +209,14 @@ export function objectSourceTargetForTreeNode(node: TreeNode): TreeNodeObjectSou
     objectType,
     signature: node.signature,
   };
+}
+
+/** 树上选中的包成员身份；非包成员返回 null。打开包体后据此把光标放到实现上。 */
+export function packageMemberFocusForTreeNode(node: TreeNode): PackageMemberFocus | null {
+  if ((node.type !== "procedure" && node.type !== "function") || node.parentType !== "package" || !node.parentName) return null;
+  const name = node.objectName || node.label;
+  if (!name) return null;
+  return { name, kind: node.type, ...(node.signature ? { signature: node.signature } : {}) };
 }
 
 export function isDocumentBrowserTreeNode(type: TreeNodeType): boolean {

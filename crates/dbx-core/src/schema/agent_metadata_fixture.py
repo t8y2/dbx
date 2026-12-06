@@ -57,6 +57,9 @@ def handle(request):
         failure = root / 'objects-error'
         if failure.exists():
             error = rpc_error(failure.read_text())
+        elif (root / 'sundb-export').exists():
+            types = params.get('object_types') or params.get('objectTypes') or []
+            result = [{'name': 'EVENT_SEQ', 'schema': 'APP', 'object_type': 'SEQUENCE'}] if types == ['SEQUENCE'] else []
         elif (root / 'objects.json').exists():
             result = json.loads((root / 'objects.json').read_text())
         else:
@@ -73,8 +76,26 @@ def handle(request):
                 objects = [obj for obj in objects if params['filter'].lower() in obj['name'].lower()]
             start = params.get('offset') or 0
             result = objects[start:][:params.get('limit') or len(objects)]
+    elif method == 'list_tables':
+        # Mimics an agent that ignores the hierarchy scope (parent_name unknown):
+        # a scoped request still gets an unrelated root row back.
+        parent = params.get('parent_name')
+        if (root / 'sundb-export').exists():
+            result = [{'name': 'EVENTS', 'table_type': 'TABLE'}]
+        elif parent and not (root / 'ignores-scope').exists():
+            result = [{'name': 'child_%d' % i, 'table_type': 'TABLE', 'parent_name': parent} for i in range(3)]
+        elif parent:
+            result = [{'name': 'root_table', 'table_type': 'STABLE'},
+                      {'name': 'child_0', 'table_type': 'TABLE', 'parent_name': parent},
+                      {'name': 'other_child', 'table_type': 'TABLE', 'parent_name': 'other'}]
+        else:
+            result = [{'name': 'root_table', 'table_type': 'STABLE'}]
     elif method == 'get_object_source':
-        result = {'name': params['name'], 'object_type': 'VIEW', 'source': 'SELECT 1 AS id;'}
+        if (root / 'sundb-export').exists():
+            result = {'name': params['name'], 'object_type': 'SEQUENCE', 'schema': 'APP',
+                      'source': 'CREATE SEQUENCE "APP"."EVENT_SEQ" START WITH 10;'}
+        else:
+            result = {'name': params['name'], 'object_type': 'VIEW', 'source': 'SELECT 1 AS id;'}
     elif method == 'get_table_comment':
         failure = root / 'comment-error'
         error = rpc_error(failure.read_text()) if failure.exists() else None
@@ -86,7 +107,10 @@ def handle(request):
     elif method in ('execute_query', 'get_table_ddl'):
         with session_locks[session]:
             if method == 'get_table_ddl':
-                result = 'CREATE TABLE APP.EVENTS (ID INTEGER);'
+                if (root / 'sundb-export').exists():
+                    result = 'CREATE TABLE "APP"."EVENTS" (ID NUMBER DEFAULT APP.EVENT_SEQ.NEXTVAL NOT NULL);'
+                else:
+                    result = 'CREATE TABLE APP.EVENTS (ID INTEGER);'
             else:
                 control = root / 'statistics'
                 mode = control.read_text() if control.exists() else 'success'

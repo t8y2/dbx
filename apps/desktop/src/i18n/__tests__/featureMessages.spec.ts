@@ -3,6 +3,7 @@ import { createI18n } from "vue-i18n";
 import az from "../locales/az";
 import en from "../locales/en";
 import es from "../locales/es";
+import fr from "../locales/fr";
 import id from "../locales/id";
 import itLocale from "../locales/it";
 import ja from "../locales/ja";
@@ -23,9 +24,9 @@ import zhTW from "../locales/zh-TW";
 vi.mock("../locales/fallback", () => ({ withEnglishFallback: (messages: Record<string, unknown>) => messages }));
 
 type Messages = Record<string, unknown>;
-type Locale = "az" | "en" | "es" | "id" | "it" | "ja" | "ko" | "pt-BR" | "pl" | "ru" | "th" | "tr" | "zh-CN" | "zh-TW";
+type Locale = "az" | "en" | "es" | "fr" | "id" | "it" | "ja" | "ko" | "pt-BR" | "pl" | "ru" | "th" | "tr" | "zh-CN" | "zh-TW";
 
-const declared: Record<Locale, Messages> = { az, en, es, id, it: itLocale, ja, ko, "pt-BR": ptBR, pl, ru, th, tr, "zh-CN": zhCN, "zh-TW": zhTW };
+const declared: Record<Locale, Messages> = { az, en, es, fr, id, it: itLocale, ja, ko, "pt-BR": ptBR, pl, ru, th, tr, "zh-CN": zhCN, "zh-TW": zhTW };
 const ALL_LOCALES = Object.keys(declared) as Locale[];
 const EXCEPT_AZ_TR = ALL_LOCALES.filter((locale) => locale !== "az" && locale !== "tr");
 
@@ -45,12 +46,32 @@ const under = (namespace: string, keys: string[]) => keys.map((key) => `${namesp
 // leaks the raw key path, and a key missing from a locale silently shows
 // English.
 const FEATURE_MESSAGES: FeatureMessages[] = [
+  { feature: "PolarDB edition guidance (#15659)", keys: ["connection.polarDbPostgresPickerHint"], locales: ["en", "zh-CN", "zh-TW"], translated: true },
+  {
+    feature: "SQL format error diagnostics (#16320)",
+    keys: under("toolbar", [
+      "formatSqlFailed",
+      "formatSqlFailedAtLocation",
+      "formatSqlFailedWithReason",
+      "formatSqlErrorLocationSummary",
+      "formatSqlErrorUnexpected",
+      "formatSqlErrorUnexpectedFullWidth",
+      "formatSqlErrorUnexpectedToken",
+      "formatSqlErrorUnexpectedEof",
+      "formatSqlErrorTooLarge",
+      "formatSqlErrorInvalidSql",
+      "formatSqlErrorLocate",
+    ]),
+    translated: true,
+  },
   { feature: "query connection group path preview", keys: ["connection.groupPath"], translated: true },
   { feature: "SQL file includes", keys: under("sqlFile", ["resolveIncludes", "resolveIncludesHint"]), translated: true },
   { feature: "AstraFlow provider", keys: ["ai.astraflowDescription"], translated: true },
+  { feature: "x6.ai provider", keys: ["ai.x6aiDescription"], translated: true },
   { feature: "AI HTML preview (#6467)", keys: under("ai", ["htmlPreviewLabel", "htmlExpandPreview", "htmlExpandPreviewHint", "htmlSaveSafe", "htmlSaveFailed", "htmlCopySource", "htmlCopyRiskBody", "htmlCopyRiskAccept", "htmlCopyRiskRemember", "htmlCopyRiskToast"]) },
   { feature: "AI conversation export (#6467)", keys: under("ai", ["exportConversation", "conversationExportMarkdown", "conversationExportHtml", "conversationRoleUser", "conversationRoleAssistant", "conversationFailedMarker", "conversationExportEmpty"]) },
   { feature: "AI conversation management", keys: under("ai", ["renameConversation", "conversationRenameFailed", "clearDatabaseSelection", "searchDatabases", "noDatabasesFound"]) },
+  { feature: "AI conversation pinning (#14226)", keys: [...under("ai", ["pinConversation", "unpinConversation", "conversationPinFailed"]), "history.pinnedGroup", "history.recentGroup"], translated: true },
   { feature: "AI auto routing (#9118)", keys: ["ai.actions.auto", "ai.routing.recognizing", "ai.routing.chip", "ai.routing.switchTo", "ai.defaultAutoRouting", "ai.defaultAutoRoutingDescription"] },
   {
     feature: "AI SQL action feedback (#11962)",
@@ -74,6 +95,8 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
       "closeRightTabs",
       "closeTab",
       "closeTabGroup",
+      "closeTabsAbove",
+      "closeTabsBelow",
       "compactTabTitle",
       "copyName",
       "editTabGroup",
@@ -109,7 +132,7 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
   {
     feature: "Xugu field lineage scope and coverage",
     keys: under("lineage", ["xuguScopeNotice", "xuguPartialCoverage"]),
-    locales: ["en", "es", "it", "ja", "ko", "pt-BR", "ru", "zh-CN", "zh-TW"],
+    locales: ["en", "es", "fr", "it", "ja", "ko", "pt-BR", "ru", "zh-CN", "zh-TW"],
     translated: true,
   },
   { feature: "transfer bulk select", keys: under("transfer", ["bulkSelectObjects", "bulkSelectTitle", "bulkSelectHint", "bulkSelectPlaceholder", "bulkSelectConfirm", "bulkSelectMatched", "bulkSelectUnmatched", "noMatchingObjects"]), translated: true },
@@ -144,7 +167,7 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
   {
     feature: "MQTT message direction filter (#11848)",
     keys: under("connection", ["mqttMessageDirectionFilterLabel", "mqttDirectionFilterAll", "mqttDirectionFilterReceived", "mqttDirectionFilterSent"]),
-    locales: ["en", "az", "es", "id", "it", "ja", "ko", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"],
+    locales: ["en", "az", "es", "fr", "id", "it", "ja", "ko", "pt-BR", "ru", "tr", "zh-CN", "zh-TW"],
     translated: true,
   },
   { feature: "sidebar search skip hint", keys: ["sidebar.searchConnectionSkipped"] },
@@ -158,6 +181,11 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
   {
     feature: "plugin AI tools and data access",
     keys: ["pluginPlatform.dataAccessConsent", "pluginPlatform.dataAccessConsentTitle", "pluginPlatform.aiTools.*", "pluginPlatform.dataAccess.*", "ai.toolApproval.*"],
+    translated: true,
+  },
+  {
+    feature: "plugin tool attachments (#13978)",
+    keys: under("ai", ["pluginToolsEntry", "pluginToolsTitle", "pluginToolsDescription", "pluginToolsEmpty", "pluginToolsHowTo", "pluginToolsClosedHint", "pluginToolsFollowsTarget", "pluginToolsNoneTitle", "pluginToolsSelectedTitle", "pluginToolsSaveFailed", "pluginToolsOverflowHint"]),
     translated: true,
   },
   { feature: "schema diff deploy ignores foreign key checks", keys: under("diff", ["ignoreForeignKeyChecks", "ignoreForeignKeyChecksHint"]), translated: true },
@@ -178,8 +206,24 @@ const FEATURE_MESSAGES: FeatureMessages[] = [
   { feature: "editor selection to AI (#10058)", keys: under("ai", ["selectionChipLabel", "selectionChipDetail", "externalTargetUnavailable"]) },
   { feature: "SQL formatter layout style", keys: under("settings", ["sqlFormatterLayoutStyle", "sqlFormatterLayoutStyleDbx", "sqlFormatterLayoutStyleClassic"]) },
   { feature: "sidebar table structure shortcut", keys: ["settings.shortcutEditSidebarTableStructure"], locales: ALL_LOCALES.filter((locale) => locale !== "th") },
+  {
+    feature: "sidebar table double-click action (#15901)",
+    keys: under("settings", ["sidebarTableDoubleClickAction", "sidebarTableDoubleClickActionDescription", "sidebarTableDoubleClickDefault", "sidebarTableDoubleClickNewTab", "sidebarTableDoubleClickStructure"]),
+    translated: true,
+  },
+  {
+    feature: "hide common table fields (#15873)",
+    keys: under("structureEditor", ["hideCommonColumns", "hideCommonColumnsDescription", "commonColumnFilterList", "commonColumnsHiddenCount", "resetCommonColumnFilter"]),
+    locales: ["en", "es", "it", "ja", "ko", "pt-BR", "ru", "th", "zh-CN", "zh-TW"],
+    translated: true,
+  },
   { feature: "MySQL AUTO_INCREMENT warnings", keys: under("structureEditor", ["mysqlAutoIncrementSingleColumn", "mysqlAutoIncrementRequiresIndex", "mysqlAutoIncrementRequiresNativeColumn"]) },
   { feature: "MySQL system database visibility", keys: under("connection", ["showSystemDatabases", "showSystemDatabasesHint"]), translated: true },
+  {
+    feature: "MongoDB create collection",
+    keys: under("contextMenu", ["createCollection", "createCollectionNamePlaceholder", "createCollectionSuccess"]),
+    translated: true,
+  },
 ];
 
 function lookup(messages: unknown, path: string): unknown {

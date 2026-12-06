@@ -1,0 +1,41 @@
+{
+  "database": "sqlserver",
+  "name": "SQL Server",
+  "version": "2022",
+  "displayVersion": "2022",
+  "image": "docker.cnb.cool/znb/images/server@sha256:4525e3efac9f3e241cb003bb2ff2a82818b502f37e12049d788b1a9fa7e13b7f",
+  "platforms": ["linux/amd64"],
+  "service": "database",
+  "defaultPort": 1433,
+  "connection": { "host": "127.0.0.1", "port": 11600, "username": "sa", "password": "Dbx@123456", "database": "dbx" },
+  "hostPorts": { "DB_PORT": 11600 },
+  "shell": ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-S", "127.0.0.1", "-U", "sa", "-P", "${DB_PASSWORD}", "-d", "dbx"],
+  "smoke": {
+    "steps": [
+      {
+        "name": "query initialized row over TCP",
+        "command": ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-S", "127.0.0.1", "-U", "sa", "-P", "${DB_PASSWORD}", "-d", "dbx", "-h", "-1", "-W", "-Q", "SET NOCOUNT ON; SELECT TOP 1 note FROM dbo.dbx_smoke ORDER BY id"],
+        "expect": "DBX smoke"
+      },
+      {
+        "name": "query demo orders",
+        "command": ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-S", "127.0.0.1", "-U", "sa", "-P", "${DB_PASSWORD}", "-d", "dbx", "-h", "-1", "-W", "-Q", "SET NOCOUNT ON; SELECT COUNT(*) FROM dbo.demo_orders"],
+        "expect": "8"
+      }
+    ]
+  },
+  "bootstrap": {
+    "check": {
+      "command": ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-S", "127.0.0.1", "-U", "sa", "-P", "${DB_PASSWORD}", "-d", "dbx", "-h", "-1", "-W", "-Q", "SET NOCOUNT ON; SELECT CASE WHEN EXISTS (SELECT 1 FROM dbo.dbx_demo_meta WHERE id = 1) THEN 'DBX_DEMO_READY' ELSE 'DBX_DEMO_MISSING' END"],
+      "expect": "DBX_DEMO_READY"
+    },
+    "steps": [
+      {
+        "name": "initialize dbx demo data",
+        "command": ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-f", "65001", "-S", "127.0.0.1", "-U", "sa", "-P", "${DB_PASSWORD}", "-d", "master", "-i", "/opt/dbx/init/001-demo.sql"],
+        "expect": "DBX demo data initialized"
+      }
+    ]
+  },
+  "notes": "Pinned image build 16.0.4325.4; linux/amd64 only. SA password must satisfy SQL Server policy."
+}

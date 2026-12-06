@@ -1162,6 +1162,15 @@ fn agent_json_rpc_response_id(response: &Value) -> Option<u64> {
     response.get("id").and_then(Value::as_u64)
 }
 
+/// Hierarchy scope of a table listing request.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AgentTableScope<'a> {
+    /// Return only root tables (no partitions / child tables).
+    pub page_table_roots: bool,
+    /// Return only the child tables of this parent table.
+    pub parent_name: Option<&'a str>,
+}
+
 pub struct AgentDriverClient {
     child: Option<Child>,
     stdin: Option<BufWriter<ChildStdin>>,
@@ -1442,6 +1451,7 @@ pub enum AgentCapability {
     NativeJobLegacyV1,
     NativeJobSessionV1,
     NativeJobLegacyObV1,
+    DatapumpV1,
     MultiSession,
     StructuredErrorV1,
 }
@@ -1524,7 +1534,7 @@ fn parse_agent_rpc_error_header(header: &str) -> (Option<i64>, String) {
 }
 
 impl AgentCapability {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 35] = [
         Self::ZooKeeperEndpointRoutes,
         Self::Connect,
         Self::TestConnection,
@@ -1555,6 +1565,7 @@ impl AgentCapability {
         Self::NativeJobLegacyV1,
         Self::NativeJobSessionV1,
         Self::ExactMetadataIdentityV1,
+        Self::DatapumpV1,
         Self::MultiSession,
         Self::StructuredErrorV1,
         Self::BlobBindStatementsV1,
@@ -1569,6 +1580,7 @@ impl AgentCapability {
             Self::NativeJobLegacyV1 => "native_job_legacy_v1",
             Self::NativeJobSessionV1 => "native_job_session_v1",
             Self::NativeJobLegacyObV1 => "native_job_legacy_ob_v1",
+            Self::DatapumpV1 => "datapump_v1",
             Self::Connect => "connect",
             Self::TestConnection => "test_connection",
             Self::Metadata => "metadata",
@@ -1647,12 +1659,16 @@ pub enum AgentMethod {
     BeginManualTransaction,
     CommitManualTransaction,
     RollbackManualTransaction,
+    OracleDatapumpStart,
+    OracleDatapumpStatus,
+    OracleDatapumpStop,
+    OracleDatapumpClose,
     Disconnect,
     Shutdown,
 }
 
 impl AgentMethod {
-    pub const ALL: [Self; 43] = [
+    pub const ALL: [Self; 47] = [
         Self::Handshake,
         Self::Connect,
         Self::OpenSession,
@@ -1694,6 +1710,10 @@ impl AgentMethod {
         Self::BeginManualTransaction,
         Self::CommitManualTransaction,
         Self::RollbackManualTransaction,
+        Self::OracleDatapumpStart,
+        Self::OracleDatapumpStatus,
+        Self::OracleDatapumpStop,
+        Self::OracleDatapumpClose,
         Self::Disconnect,
         Self::Shutdown,
     ];
@@ -1744,6 +1764,10 @@ impl AgentMethod {
             Self::BeginManualTransaction => "begin_manual_transaction",
             Self::CommitManualTransaction => "commit_manual_transaction",
             Self::RollbackManualTransaction => "rollback_manual_transaction",
+            Self::OracleDatapumpStart => "oracle_datapump_start",
+            Self::OracleDatapumpStatus => "oracle_datapump_status",
+            Self::OracleDatapumpStop => "oracle_datapump_stop",
+            Self::OracleDatapumpClose => "oracle_datapump_close",
             Self::Disconnect => "disconnect",
             Self::Shutdown => "shutdown",
         }
@@ -2337,6 +2361,16 @@ impl AgentDriverClient {
                 .await
                 .map_err(|error| error.with_legacy_session_id(agent_session_id.as_deref()));
         }
+        // A caller can drop a call before its response arrives (query cancellation). The
+        // response reader left with that call never comes back, so a request written now
+        // would be served while nothing reads its reply. Only an abandoned call leaves
+        // stdin open without a reader; kill() and shutdown() both close stdin first.
+        if self.stdin.is_some() && self.stdout.is_none() {
+            self.kill();
+            return Err(AgentCallError::Transport {
+                message: "Agent call was canceled before its response arrived".to_string(),
+            });
+        }
         self.next_id += 1;
         let id = self.next_id;
 
@@ -2769,7 +2803,40 @@ impl AgentDriverClient {
         object_types: Option<&[String]>,
         timeout_duration: Option<Duration>,
     ) -> Result<T, String> {
+        self.list_tables_scoped(
+            database,
+            schema,
+            filter,
+            limit,
+            offset,
+            object_types,
+            AgentTableScope::default(),
+            timeout_duration,
+        )
+        .await
+    }
+
+    /// `list_tables_constrained` plus a hierarchy scope. Agents that do not know a
+    /// scope field ignore it and return the unscoped list, so callers must be able
+    /// to cope with (and post-filter) that answer.
+    pub async fn list_tables_scoped<T: DeserializeOwned + Send + 'static>(
+        &mut self,
+        database: &str,
+        schema: &str,
+        filter: Option<&str>,
+        limit: Option<usize>,
+        offset: Option<usize>,
+        object_types: Option<&[String]>,
+        scope: AgentTableScope<'_>,
+        timeout_duration: Option<Duration>,
+    ) -> Result<T, String> {
         let mut params = agent_schema_params(database, schema);
+        if scope.page_table_roots {
+            params["page_table_roots"] = serde_json::json!(true);
+        }
+        if let Some(parent_name) = scope.parent_name.map(str::trim).filter(|name| !name.is_empty()) {
+            params["parent_name"] = serde_json::json!(parent_name);
+        }
         if let Some(filter) = filter.map(str::trim).filter(|filter| !filter.is_empty()) {
             params["filter"] = serde_json::json!(filter);
         }
@@ -3022,8 +3089,6 @@ impl AgentDriverClient {
         table: &str,
         timeout_duration: Option<Duration>,
     ) -> Result<T, String> {
-        // Kingbase Go exposes this driver-specific RPC without widening the common
-        // agent protocol contract that every SQL agent is expected to implement.
         self.call_with_timeout(
             "get_table_comment",
             agent_schema_table_params(database, schema, table),
@@ -3916,6 +3981,7 @@ pub fn agent_supports_capability(handshake: Option<&AgentHandshake>, capability:
             | AgentCapability::MongoBulkWrite
             | AgentCapability::MongoRenameCollection
             | AgentCapability::MongoFindCursor
+            | AgentCapability::DatapumpV1
     ) {
         return handshake.map(|value| value.supports(capability)).unwrap_or(false);
     }
@@ -6269,6 +6335,55 @@ for line in sys.stdin:
         dedicated_transaction_cancel_probe("json_log", true, true).await;
     }
 
+    #[tokio::test]
+    async fn abandoned_call_fails_the_process_before_serving_another_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("abandoned-call-agent.py");
+        let started = dir.path().join("started");
+        let served = dir.path().join("served");
+        std::fs::write(
+            &script,
+            r#"import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+print(json.dumps({'ready': True}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req['method']
+    with (root/'served').open('a', newline='\n') as log: log.write(method + '\n')
+    if method == 'slow':
+        (root/'started').write_text('slow')
+        continue
+    print(json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'method': method}}),flush=True)
+"#,
+        )
+        .unwrap();
+        let mut client = AgentDriverClient::spawn(
+            AgentLaunchSpec::new(test_python())
+                .with_args([script.to_string_lossy().to_string(), dir.path().to_string_lossy().to_string()]),
+        )
+        .await
+        .unwrap();
+
+        // The caller drops a call (query cancellation) while the Agent still works on it.
+        let mut slow = Box::pin(client.call_typed::<serde_json::Value>("slow", serde_json::json!({})));
+        tokio::select! {
+            _ = &mut slow => panic!("the slow call must stay pending"),
+            received = tokio::time::timeout(Duration::from_secs(5), async {
+                while !started.exists() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }) => received.expect("the Agent never received the slow request"),
+        }
+        drop(slow);
+
+        let error = client.call_typed::<serde_json::Value>("ping", serde_json::json!({})).await.unwrap_err();
+
+        assert!(matches!(error, AgentCallError::Transport { .. }), "{error:?}");
+        assert!(client.stdin.is_none() && client.stdout.is_none(), "an abandoned Agent stayed reusable");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(std::fs::read_to_string(&served).unwrap(), "slow\n", "a request reached an Agent nobody reads");
+    }
+
     async fn dedicated_transaction_initial_write_probe(timeout: bool) {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("unresponsive-agent.py");
@@ -6915,7 +7030,8 @@ for line in sys.stdin:
         assert_eq!(AgentCapability::NativeJobSessionV1.as_str(), "native_job_session_v1");
         assert_eq!(AgentCapability::NativeJobLegacyObV1.as_str(), "native_job_legacy_ob_v1");
         assert_eq!(AgentCapability::ExactMetadataIdentityV1.as_str(), "exact_metadata_identity_v1");
-        assert_eq!(AgentCapability::ALL.len(), 34);
+        assert_eq!(AgentCapability::DatapumpV1.as_str(), "datapump_v1");
+        assert_eq!(AgentCapability::ALL.len(), 35);
     }
 
     #[test]

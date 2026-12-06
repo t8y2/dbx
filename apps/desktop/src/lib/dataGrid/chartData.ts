@@ -267,6 +267,8 @@ export function buildQueryChartOption(result: QueryResult, config: QueryChartOpt
       )
     : yIndices.map((yIdx) => {
         const points = result.rows.map((row, rowIndex) => {
+          // ECharts includes Y values in the scale even when their timestamps are missing.
+          if (timestamps && timestamps[rowIndex] === null) return [null, null];
           const value = toChartNumber(row[yIdx]) ?? 0;
           return timestamps ? [timestamps[rowIndex], value] : value;
         });

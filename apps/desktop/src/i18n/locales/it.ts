@@ -8133,6 +8133,10 @@ export default withEnglishFallback({
     createTable: "Crea tabella se non esiste",
     transferMode: "Modalità trasferimento",
     modeAppend: "Accoda (INSERT)",
+    skipTargetForeignKeyChecks: "Disabilita temporaneamente i controlli delle chiavi esterne sulla destinazione",
+    skipTargetForeignKeyChecksHint: "Vale solo per questo trasferimento. MySQL non ricontrolla le righe esistenti quando i controlli vengono riattivati.",
+    skipTargetForeignKeyChecksRisk:
+      "MySQL non ricontrolla le righe esistenti quando vengono riattivati i controlli delle chiavi esterne. Sovrascrivere una tabella padre o omettere chiavi referenziate può lasciare righe orfane anche se il trasferimento va a buon fine. DBX non convalida le chiavi esterne dopo il trasferimento e non segnala i riferimenti mancanti.",
     modeOverwrite: "Sovrascrivi (TRUNCATE + INSERT)",
     modeReplaceExisting: "Sostituisci oggetti esistenti",
     modeUpsert: "Aggiorna/Inserisci (INSERT o UPDATE per chiave primaria)",
@@ -12817,6 +12821,7 @@ export default withEnglishFallback({
     totalLag: "Ritardo totale",
     partialData: "Alcune metriche non sono disponibili",
     partitionDetail: "Dettagli ritardo partizioni",
+    leaderHost: "Host del leader",
     noCommittedOffsets: "Nessun offset confermato o partizione assegnata",
     topic: "Argomento",
     openTopicSubscriptions: "Apri le sottoscrizioni di {topic}",

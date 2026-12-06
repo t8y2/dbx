@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { sidebarTreeSecondaryValue, sidebarTreeObjectCountText } from "@/lib/sidebar/sidebarTreeLabel";
 import { projectRelationalNavigationGroups, type RelationalNavigationSource } from "@/lib/sidebar/relationalNavigationTree";
 import { oracleNavigationAuxiliaryText } from "@/lib/sidebar/oracleObjectNavigation";
+import type { PartitionInfo, TreeNode } from "@/types/database";
 
 const source = (name: string, shared = false): RelationalNavigationSource => ({
   name,
@@ -28,6 +29,15 @@ describe("relational navigation projection", () => {
     expect(sidebarTreeObjectCountText({ ...node, objectCount: 0 })).toBe("0");
     expect(sidebarTreeObjectCountText({ ...node, children: [{ id: "more", type: "load-more", label: "more" }] })).toBe("");
     expect(sidebarTreeObjectCountText({ ...node, hiddenChildren: [{ id: "more", type: "load-more", label: "more" }] })).toBe("");
+  });
+  it("keeps partition estimates and owner details in sidebar labels", () => {
+    const metadata: PartitionInfo = { name: "p0", position: 1, value: "10", partition_type: "RANGE", partition_key: "id", estimated_rows: 0 };
+    const partition: TreeNode = { id: "p0", type: "partition", label: "p0", meta: metadata };
+    const translate = (key: string, values?: Record<string, number>) => (key === "grid.rowsCount" ? `${values?.count} rows` : key);
+
+    expect(sidebarTreeSecondaryValue(partition, translate, "mysql")).toBe("~0 rows");
+    expect(sidebarTreeSecondaryValue({ ...partition, relationalNavigationOwner: "sales" }, translate, "mysql")).toBe("sales · ~0 rows");
+    expect(sidebarTreeSecondaryValue({ ...partition, meta: { ...metadata, estimated_rows: null } }, translate, "mysql")).toBeUndefined();
   });
   it("merges same-name objects without changing executable identities or mutating sources", () => {
     const sources = [source("A"), source("B"), source("PUBLIC", true)];

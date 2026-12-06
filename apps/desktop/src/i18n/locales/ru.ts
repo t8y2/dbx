@@ -9604,6 +9604,10 @@ export default withEnglishFallback({
     createTable: "Создать таблицу, если не существует",
     transferMode: "Режим переноса",
     modeAppend: "Добавить (INSERT)",
+    skipTargetForeignKeyChecks: "Временно отключить проверку внешних ключей на целевой стороне",
+    skipTargetForeignKeyChecksHint: "Действует только для этого переноса. При включении проверок MySQL не проверяет существующие строки повторно.",
+    skipTargetForeignKeyChecksRisk:
+      "MySQL не проверяет существующие строки повторно при возобновлении проверки внешних ключей. Перезапись родительской таблицы или пропуск ключей, на которые ссылаются другие строки, может оставить строки без родительской записи даже при успешном переносе. DBX не проверяет внешние ключи после переноса и не предупреждает об отсутствующих ссылках.",
     modeOverwrite: "Перезаписать (TRUNCATE + INSERT)",
     modeReplaceExisting: "Заменить существующие объекты",
     modeUpsert: "Upsert (INSERT или UPDATE по PK)",
@@ -14035,6 +14039,7 @@ export default withEnglishFallback({
     totalLag: "Общее отставание",
     partialData: "Некоторые метрики недоступны",
     partitionDetail: "Детали отставания разделов",
+    leaderHost: "Хост лидера",
     noCommittedOffsets: "Нет зафиксированных смещений или назначенных разделов",
     topic: "Тема",
     openTopicSubscriptions: "Открыть подписки для {topic}",

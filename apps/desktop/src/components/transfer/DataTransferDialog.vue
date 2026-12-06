@@ -266,6 +266,7 @@ const targetTableStrategy = computed<TransferStrategy>({
 const targetTableNameCase = ref<TransferTableNameCase>("preserve");
 const targetColumnNameCase = ref<TransferColumnNameCase>("preserve");
 const quoteTargetColumnNames = ref(true);
+const skipTargetForeignKeyChecks = ref(false);
 const batchSize = ref(1000);
 const operationTimeoutMode = ref<"inherit" | "custom">("inherit");
 const operationTimeoutSecs = ref(DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS);
@@ -406,6 +407,12 @@ function requestedTableFilters(): Record<string, string> | undefined {
 
 const sourceTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(sourceConnectionId.value)));
 const targetTransferType = computed(() => transferDatabaseTypeForConnection(store.getConfig(targetConnectionId.value)));
+const showTargetForeignKeyChecks = computed(() => {
+  const config = store.getConfig(targetConnectionId.value);
+  const profile = config?.driver_profile?.trim().toLowerCase();
+  const statelessTunnel = config?.transport_layers?.some((layer) => layer.enabled !== false && layer.type === "http_tunnel" && layer.protocol === "navicat_mysql");
+  return config?.db_type === "mysql" && (!profile || profile === "mysql") && !statelessTunnel && selectedTables.value.size > 0 && transferContent.value !== "structureOnly" && targetTableStrategy.value !== "rebuild";
+});
 const isXuguTransferPair = computed(() => targetTransferType.value === "xugu" && (sourceTransferType.value === "xugu" || sourceTransferType.value === "mysql" || sourceTransferType.value === "oracle"));
 
 function structureOverwriteSupported(): boolean {
@@ -467,6 +474,9 @@ function databaseOptionLabel(connectionId: string, option: string): string {
 
 const sourceDatabaseName = computed(() => decodedDatabase(sourceConnectionId.value, sourceDatabase.value));
 const targetDatabaseName = computed(() => decodedDatabase(targetConnectionId.value, targetDatabase.value));
+watch([targetConnectionId, targetDatabaseName, showTargetForeignKeyChecks], () => {
+  skipTargetForeignKeyChecks.value = false;
+});
 const operationTimeoutValid = computed(() => operationTimeoutMode.value === "inherit" || (Number.isInteger(operationTimeoutSecs.value) && operationTimeoutSecs.value >= 0 && operationTimeoutSecs.value <= MAX_QUERY_TIMEOUT_SECS));
 
 function connectionQueryTimeoutSecs(connectionId: string): number {
@@ -1006,6 +1016,7 @@ function resetState(cancelTaskLoad = true) {
   targetTableNameCase.value = "preserve";
   targetColumnNameCase.value = "preserve";
   quoteTargetColumnNames.value = true;
+  skipTargetForeignKeyChecks.value = false;
   batchSize.value = 1000;
   operationTimeoutMode.value = "inherit";
   operationTimeoutSecs.value = DEFAULT_TRANSFER_OPERATION_TIMEOUT_SECS;
@@ -1138,6 +1149,7 @@ async function requestStartTransfer() {
     ownershipPolicy: "preserve",
     batchSize: batchSize.value,
     operationTimeoutSecs: operationTimeoutMode.value === "custom" ? operationTimeoutSecs.value : undefined,
+    ...(showTargetForeignKeyChecks.value && skipTargetForeignKeyChecks.value ? { skipTargetForeignKeyChecks: true } : {}),
     tableFilters: requestedTableFilters(),
     targetTableNames: requestedTargetTableNames(),
     dropTargetConfirmed: false,
@@ -1788,7 +1800,7 @@ async function requestTransferConfirmation(request: api.TransferRequest, preview
   const accepted = await confirmTransferWithProductionSafety({
     request,
     connection: store.getConfig(request.targetConnectionId),
-    reviewText,
+    reviewText: request.skipTargetForeignKeyChecks ? `${t("transfer.skipTargetForeignKeyChecks")}\n${t("transfer.skipTargetForeignKeyChecksRisk")}\n\n${reviewText}` : reviewText,
     source: t("transfer.title"),
     confirm: () =>
       new Promise((resolve) => {
@@ -2113,6 +2125,13 @@ async function saveConfigTask() {
               </div>
               <p v-if="rebuildDisabledHint" class="text-xs text-muted-foreground">{{ rebuildDisabledHint }}</p>
               <p v-if="xuguTransferHint" class="text-xs text-amber-600">{{ xuguTransferHint }}</p>
+              <div v-if="showTargetForeignKeyChecks" class="space-y-1">
+                <div class="flex items-center gap-3">
+                  <Label for="transfer-skip-target-foreign-key-checks" class="text-xs">{{ t("transfer.skipTargetForeignKeyChecks") }}</Label>
+                  <Switch id="transfer-skip-target-foreign-key-checks" v-model="skipTargetForeignKeyChecks" size="sm" />
+                </div>
+                <p class="text-xs text-muted-foreground">{{ t("transfer.skipTargetForeignKeyChecksHint") }}</p>
+              </div>
               <div v-if="!isXuguTransferPair" class="flex items-center gap-3">
                 <Label class="text-xs shrink-0">{{ t("transfer.targetTableNameCase") }}</Label>
                 <Select v-model="targetTableNameCase">
@@ -2221,6 +2240,10 @@ async function saveConfigTask() {
         </DialogDescription>
       </DialogHeader>
       <p class="text-xs text-muted-foreground">{{ t("transfer.targetTableHandling") }}: {{ confirmationStrategy }}</p>
+      <div v-if="confirmationRequest?.skipTargetForeignKeyChecks" class="space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
+        <p class="font-medium">{{ t("transfer.skipTargetForeignKeyChecks") }}</p>
+        <p>{{ t("transfer.skipTargetForeignKeyChecksRisk") }}</p>
+      </div>
       <p v-if="confirmationSourceSnapshotWarning" role="note" class="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
         {{ t("transfer.postgresSourceSnapshotWarning") }}
       </p>
@@ -2248,6 +2271,10 @@ async function saveConfigTask() {
     @confirm="resolveStartDecision(true)"
   >
     <template #options>
+      <div v-if="confirmationRequest?.skipTargetForeignKeyChecks" class="mb-3 space-y-1 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
+        <p class="font-medium">{{ t("transfer.skipTargetForeignKeyChecks") }}</p>
+        <p>{{ t("transfer.skipTargetForeignKeyChecksRisk") }}</p>
+      </div>
       <p v-if="confirmationSourceSnapshotWarning" role="note" class="mb-3 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
         {{ t("transfer.postgresSourceSnapshotWarning") }}
       </p>

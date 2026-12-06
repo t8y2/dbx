@@ -4,6 +4,7 @@ import { readSnippetRemoteContentHash } from "@/lib/cloudSync/snippetAutoUploadC
 import type { MongoDeleteId } from "@/lib/mongo/mongoDocumentValues";
 import type { StarRocksAlterOptions } from "@/lib/table/starrocksAlterOptions";
 import type { AppThemeMode } from "@/lib/app/appTheme";
+import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { notifySavedSqlLibraryChanged } from "@/lib/savedSql/savedSqlLibraryEvents";
@@ -1257,8 +1258,8 @@ export async function saveSqlDocumentBookmarks(documentKey: string, bookmarks: u
   return invoke("save_sql_document_bookmarks", { documentKey, bookmarks });
 }
 
-export async function saveSavedSqlEditorPositions(positions: unknown[]): Promise<void> {
-  return invoke("save_saved_sql_editor_positions", { positions });
+export async function saveSavedSqlEditorPositions(update: SavedSqlEditorPositionsUpdate): Promise<void> {
+  return invoke("save_saved_sql_editor_positions", { update });
 }
 
 export async function loadTransferTaskLibrary(): Promise<unknown | null> {
@@ -6391,6 +6392,7 @@ export interface TransferRequest {
   batchSize: number;
   /** Per-operation timeout for this transfer. Undefined inherits each connection; 0 disables the limit. */
   operationTimeoutSecs?: number;
+  skipTargetForeignKeyChecks?: boolean;
   /**
    * Optional per-source-table transfer filter.
    * Key = source table name; value = a bare `WHERE` predicate
@@ -6487,7 +6489,7 @@ export interface TransferProgress {
 }
 
 export async function startTransfer(request: TransferRequest, onProgress: (progress: TransferProgress) => void, onStarted?: () => void): Promise<void> {
-  const { operationTimeoutSecs, ...backendRequest } = request;
+  const { operationTimeoutSecs, skipTargetForeignKeyChecks, ...backendRequest } = request;
   return new Promise((resolve, reject) => {
     let unlisten: UnlistenFn | null = null;
     void (async () => {
@@ -6501,7 +6503,7 @@ export async function startTransfer(request: TransferRequest, onProgress: (progr
           }
         });
 
-        await invoke("start_transfer", { request: backendRequest, operationTimeoutSecs });
+        await invoke("start_transfer", { request: backendRequest, operationTimeoutSecs, ...(skipTargetForeignKeyChecks ? { skipTargetForeignKeyChecks } : {}) });
         onStarted?.();
       } catch (e) {
         unlisten?.();

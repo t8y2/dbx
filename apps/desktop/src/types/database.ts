@@ -4,6 +4,7 @@ import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
 import type { MysqlDelimiterCommand } from "@/lib/sql/sqlStatementRanges";
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 import type { DatabaseType } from "@/types/generated/databaseTypes";
+import type { SavedSqlEditorFoldSnapshot } from "@/lib/app/savedSqlEditorPosition";
 import type { PluginAiRecommendation } from "@/types/pluginAiRecommendations";
 import type { GraphResult } from "@/lib/graph/graphResult";
 import type { NativeJobWorkspaceState } from "@/lib/database/nativeJobAdmin";
@@ -1753,6 +1754,7 @@ export interface PartitionInfo {
   value: string;
   partition_type: string;
   partition_key: string;
+  estimated_rows?: number | null;
   online?: boolean | null;
   auto_partition_type?: string | null;
   auto_partition_span?: number | null;
@@ -2803,6 +2805,7 @@ export interface QueryTab {
     anchor: number;
     head: number;
   };
+  editorFolds?: SavedSqlEditorFoldSnapshot;
   /** Ephemeral request to move the cursor/scrolling to a specific line/column (e.g. global content search jump). */
   editorRevealRequest?: {
     id: number;

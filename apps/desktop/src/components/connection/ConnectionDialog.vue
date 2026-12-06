@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ConnectionTimeoutSelect from "./ConnectionTimeoutSelect.vue";
 import ConnectionWatermarkSettings from "./ConnectionWatermarkSettings.vue";
 import type { ObjectDirective } from "vue";
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, shallowRef, watch } from "vue";
@@ -66,7 +67,7 @@ import { REDIS_SCAN_PAGE_SIZE_DEFAULT, REDIS_SCAN_PAGE_SIZE_MIN, REDIS_SCAN_PAGE
 import { normalizeRedisKeyTemplates, redisKeyTemplatesToTextarea } from "@/lib/redis/redisKeyTemplates";
 import { normalizeRedisDatabaseValue } from "@/lib/redis/redisDatabaseIndex";
 import { REDIS_VALUE_PREVIEW_LIMIT_KIB_MAX, REDIS_VALUE_PREVIEW_LIMIT_KIB_MIN, normalizeRedisValuePreviewLimitKiB } from "@/lib/redis/redisValuePreviewLimit";
-import { normalizeGlobalConnectTimeoutSecs, normalizeGlobalIdleDisconnectSecs, normalizeGlobalKeepaliveIntervalSecs, normalizeGlobalQueryTimeoutSecs, normalizeGlobalWriteTimeoutSecs, useSettingsStore } from "@/stores/settingsStore";
+import { useSettingsStore } from "@/stores/settingsStore";
 import { useToast } from "@/composables/useToast";
 import DatabaseIcon from "@/components/icons/DatabaseIcon.vue";
 import PluginConnectionFields from "@/components/plugins/PluginConnectionFields.vue";
@@ -144,7 +145,7 @@ import { copyToClipboard } from "@/lib/common/clipboard";
 import { buildConnectionUrlCopy, connectionUrlCopyFormats } from "@/lib/connection/connectionUrlBuilder";
 import { isSavedCredential, passwordViewerEnabled } from "@/lib/security/passwordViewer";
 import DangerConfirmDialog from "@/components/editor/DangerConfirmDialog.vue";
-import { configuredDatabaseProductName, connectionConfigFingerprint, databaseInfoCopyText, databaseInfoRows, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
+import { configuredDatabaseProductName, connectionDatabaseInfoFingerprint, databaseInfoCopyText, databaseInfoRows, normalizeDatabaseConnectionInfo, type DatabaseInfoField } from "@/lib/connection/connectionDatabaseInfo";
 import { agentDriverInstallKey, appendAgentDriverUpdateHint, connectionUsesSsh, hasAgentDriverUpdate, showAgentDriverInstallHint, type AgentDriverInstallState, type DriverStoreFocus } from "@/lib/connection/agentDriverInstallHint";
 import { prestoSqlBuiltinDriverPaths } from "@/lib/database/prestoSqlBuiltinDriver";
 import { JDBCX_DEFAULT_URL, JDBCX_DRIVER_PROFILE, JDBCX_JDBC_DRIVER_CLASS, ensureJdbcxRuntimeDrivers, isJdbcxRuntimeBundle, isJdbcxRuntimePath, jdbcxHighPrivilegeExtensionsEnabled, setJdbcxHighPrivilegeExtensionsEnabled } from "@/lib/database/jdbcxBuiltinDriver";
@@ -374,11 +375,6 @@ const showConnectionNotesInSidebar = computed({
   get: () => connectionNoteVisibilityDraft.value,
   set: (value: boolean) => setConnectionNoteVisibilityDraft(connectionNoteVisibilityDraft, value),
 });
-const editGlobalConnectTimeoutSecs = ref(settingsStore.editorSettings.globalConnectTimeoutSecs);
-const editGlobalQueryTimeoutSecs = ref(settingsStore.editorSettings.globalQueryTimeoutSecs);
-const editGlobalWriteTimeoutSecs = ref(settingsStore.editorSettings.globalWriteTimeoutSecs);
-const editGlobalIdleDisconnectSecs = ref(settingsStore.editorSettings.globalIdleDisconnectSecs);
-const editGlobalKeepaliveIntervalSecs = ref(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
 const editRedisValuePreviewLimitKiB = ref(settingsStore.editorSettings.redisValuePreviewLimitKiB);
 const open = defineModel<boolean>("open", { default: false });
 const isDesktop = isTauriRuntime();
@@ -426,7 +422,8 @@ const testedConfigId = ref("");
 const testedGeneratedName = ref("");
 const savedDatabaseInfo = ref<DatabaseConnectionInfo | null>(null);
 const savedDatabaseInfoFingerprint = ref("");
-const savedConnectionConfigFingerprint = ref("");
+const savedDraftDatabaseInfoFingerprint = ref("");
+const savedDatabaseInfoTargetFingerprint = ref("");
 const showAgentInstallDialog = ref(false);
 const agentInstallRunning = ref(false);
 const agentInstallOperationId = ref<string | null>(null);
@@ -959,8 +956,9 @@ function handleHostPaste(event: ClipboardEvent) {
  * 合理场景（例如用户只是不想要保活），不该把配置挡在门外。
  */
 const idleDisconnectKeepaliveWarning = computed(() => {
-  const idle = form.value.idle_disconnect_inherit === true ? Number(editGlobalIdleDisconnectSecs.value) : Number(form.value.idle_disconnect_secs);
-  const keepalive = form.value.keepalive_interval_inherit === true ? Number(editGlobalKeepaliveIntervalSecs.value) : Number(form.value.keepalive_interval_secs);
+  const settings = settingsStore.editorSettings;
+  const idle = form.value.idle_disconnect_inherit === true ? settings.globalIdleDisconnectSecs : Number(form.value.idle_disconnect_secs);
+  const keepalive = form.value.keepalive_interval_inherit === true ? settings.globalKeepaliveIntervalSecs : Number(form.value.keepalive_interval_secs);
   return idle > 0 && keepalive > 0 && idle <= keepalive;
 });
 
@@ -2757,18 +2755,20 @@ function clearTestedConnectionInfo() {
 function clearSavedDatabaseInfo() {
   savedDatabaseInfo.value = null;
   savedDatabaseInfoFingerprint.value = "";
-  savedConnectionConfigFingerprint.value = "";
+  savedDraftDatabaseInfoFingerprint.value = "";
+  savedDatabaseInfoTargetFingerprint.value = "";
 }
 
 function applySavedDatabaseInfo(config: ConnectionConfig) {
   clearSavedDatabaseInfo();
   try {
     const current = connectionConfigForSubmit(config.id, config.name);
-    savedConnectionConfigFingerprint.value = connectionConfigFingerprint(current, form.value.name);
+    savedDraftDatabaseInfoFingerprint.value = connectionDatabaseInfoFingerprint(current, form.value.name);
+    savedDatabaseInfoTargetFingerprint.value = connectionDatabaseInfoFingerprint(config);
     const info = normalizeDatabaseConnectionInfo(config.database_info);
     if (info) {
       savedDatabaseInfo.value = info;
-      savedDatabaseInfoFingerprint.value = savedConnectionConfigFingerprint.value;
+      savedDatabaseInfoFingerprint.value = savedDraftDatabaseInfoFingerprint.value;
     }
   } catch {
     clearSavedDatabaseInfo();
@@ -2777,40 +2777,38 @@ function applySavedDatabaseInfo(config: ConnectionConfig) {
 
 function applySuccessfulConnectionTest(result: ConnectionTestResult, config: ConnectionConfig, sourceName: string) {
   testResult.value = { ok: true, ...result };
-  testedConfigFingerprint.value = connectionConfigFingerprint(config, sourceName);
+  testedConfigFingerprint.value = connectionDatabaseInfoFingerprint(config, sourceName);
   testedConfigId.value = config.id;
   testedGeneratedName.value = config.name;
 }
 
 async function persistSuccessfulConnectionTest(result: ConnectionTestResult, config: ConnectionConfig, sourceName: string, runId: number) {
-  if (!editingId.value || !result.databaseInfo || !savedConnectionConfigFingerprint.value) return;
-  const fingerprint = connectionConfigFingerprint(config, sourceName);
-  let currentDraftFingerprint: string;
-  try {
-    const currentDraft = connectionConfigForSubmit(editingId.value, form.value.name);
-    currentDraftFingerprint = connectionConfigFingerprint(currentDraft, form.value.name);
-  } catch {
-    return;
-  }
+  if (!editingId.value || !result.databaseInfo || !savedDraftDatabaseInfoFingerprint.value) return;
+  const fingerprint = connectionDatabaseInfoFingerprint(config, sourceName);
+  const persistedDraftId = editingId.value;
   // An in-flight test must not publish its saved snapshot after the user edits,
   // switches, or closes the draft that initiated it.
-  if (
-    !canPersistConnectionTestResult({
-      testConfigId: config.id,
-      activeDraftId: editingId.value,
-      testRunId: runId,
-      activeTestRunId: testRunId,
-      submittedFingerprint: fingerprint,
-      savedFingerprint: savedConnectionConfigFingerprint.value,
-      currentDraftFingerprint,
-    })
-  ) {
-    return;
-  }
-  const persistedDraftId = editingId.value;
+  const isCurrent = () => {
+    if (!open.value || runId !== testRunId || editingId.value !== persistedDraftId || !matchesSavedDatabaseInfoTarget(persistedDraftId)) return false;
+    try {
+      const currentDraft = connectionConfigForSubmit(persistedDraftId, form.value.name);
+      return canPersistConnectionTestResult({
+        testConfigId: config.id,
+        activeDraftId: editingId.value,
+        testRunId: runId,
+        activeTestRunId: testRunId,
+        submittedFingerprint: fingerprint,
+        savedFingerprint: savedDraftDatabaseInfoFingerprint.value,
+        currentDraftFingerprint: connectionDatabaseInfoFingerprint(currentDraft, form.value.name),
+      });
+    } catch {
+      return false;
+    }
+  };
+  if (!isCurrent()) return;
   try {
-    await store.updateConnectionDatabaseInfo(persistedDraftId, result.databaseInfo);
-    if (runId !== testRunId || editingId.value !== persistedDraftId) return;
+    await store.updateConnectionDatabaseInfo(persistedDraftId, result.databaseInfo, undefined, isCurrent);
+    if (!isCurrent()) return;
     savedDatabaseInfo.value = { ...result.databaseInfo };
     savedDatabaseInfoFingerprint.value = fingerprint;
   } catch {
@@ -2818,8 +2816,14 @@ async function persistSuccessfulConnectionTest(result: ConnectionTestResult, con
   }
 }
 
+function matchesSavedDatabaseInfoTarget(id: string): boolean {
+  const savedConfig = store.getConfig(id);
+  return !!savedConfig && connectionDatabaseInfoFingerprint(savedConfig) === savedDatabaseInfoTargetFingerprint.value;
+}
+
 async function testConnectionWithTimeout(config: ConnectionConfig, runId: number): Promise<ConnectionTestResult> {
   await tunnelProfileStore.init();
+  normalizeCurrentConnectionTimeouts(config);
   const timeoutMs = connectionAttemptTimeoutMs(config, tunnelProfileStore.profileById);
   const timeoutMessage = connectionAttemptTimeoutMessage(timeoutMs);
   const promise = api.testConnectionWithInfo(config);
@@ -3366,11 +3370,6 @@ watch(
     const connectionUpdate = savedConfig && props.updatePrefill?.connectionId === savedConfig.id ? props.updatePrefill : null;
     const config = connectionUpdate && savedConfig ? applyConnectionEditPrefill(savedConfig, connectionUpdate) : savedConfig;
     resetConnectionNoteVisibilityDraft(connectionNoteVisibilityDraft, settingsStore.editorSettings.sidebarShowConnectionNotes);
-    editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
-    editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
-    editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
-    editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
-    editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
     editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
     if (syncAction === "hydrate" && config) {
       appliedConnectionUpdate = connectionUpdate;
@@ -4566,18 +4565,20 @@ function databaseIdentifierCaseLabel(value: IdentifierCase): string {
 const visibleTestDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => {
   const result = testResult.value;
   if (!result?.ok || !result.databaseInfo || !testedConfigFingerprint.value || !testedConfigId.value) return null;
+  if (editingId.value && savedDatabaseInfoTargetFingerprint.value && !matchesSavedDatabaseInfoTarget(editingId.value)) return null;
   try {
     const current = connectionConfigForSubmit(testedConfigId.value, testedGeneratedName.value);
-    return connectionConfigFingerprint(current, form.value.name) === testedConfigFingerprint.value ? result.databaseInfo : null;
+    return connectionDatabaseInfoFingerprint(current, form.value.name) === testedConfigFingerprint.value ? result.databaseInfo : null;
   } catch {
     return null;
   }
 });
 const visibleSavedDatabaseInfo = computed<DatabaseConnectionInfo | null>(() => {
   if (!savedDatabaseInfo.value || !savedDatabaseInfoFingerprint.value || !editingId.value) return null;
+  if (!matchesSavedDatabaseInfoTarget(editingId.value)) return null;
   try {
     const current = connectionConfigForSubmit(editingId.value, form.value.name);
-    return connectionConfigFingerprint(current, form.value.name) === savedDatabaseInfoFingerprint.value ? savedDatabaseInfo.value : null;
+    return connectionDatabaseInfoFingerprint(current, form.value.name) === savedDatabaseInfoFingerprint.value ? savedDatabaseInfo.value : null;
   } catch {
     return null;
   }
@@ -5224,6 +5225,11 @@ function connectionConfigForSshTunnelTest(id: string): ConnectionConfig {
   return config;
 }
 
+function normalizeCurrentConnectionTimeouts(config: ConnectionConfig): void {
+  const settings = settingsStore.editorSettings;
+  normalizeConnectionTimeouts(config, settings.globalConnectTimeoutSecs, settings.globalQueryTimeoutSecs, settings.globalWriteTimeoutSecs, settings.globalIdleDisconnectSecs, settings.globalKeepaliveIntervalSecs);
+}
+
 function connectionConfigForSubmit(id: string, generatedName = "", validatePluginRequired = true): ConnectionConfig {
   let config: LegacyConnectionConfig;
   let preserveExistingShowDatabaseLinks = false;
@@ -5381,7 +5387,7 @@ function connectionConfigForSubmit(id: string, generatedName = "", validatePlugi
     oracleOciClientPathReminded.value = true;
     toast(t("connection.oracleOciClientPathMissing"), 5000);
   }
-  normalizeConnectionTimeouts(config, editGlobalConnectTimeoutSecs.value, editGlobalQueryTimeoutSecs.value, editGlobalWriteTimeoutSecs.value, editGlobalIdleDisconnectSecs.value, editGlobalKeepaliveIntervalSecs.value);
+  normalizeCurrentConnectionTimeouts(config);
   if (config.db_type === "manticoresearch") {
     config.url_params = "";
   }
@@ -6695,11 +6701,6 @@ function resetForm(options: { preservePickerState?: boolean } = {}) {
   form.value = defaultForm();
   redisKeyTemplatesText.value = "";
   resetConnectionNoteVisibilityDraft(connectionNoteVisibilityDraft, settingsStore.editorSettings.sidebarShowConnectionNotes);
-  editGlobalConnectTimeoutSecs.value = settingsStore.editorSettings.globalConnectTimeoutSecs;
-  editGlobalQueryTimeoutSecs.value = settingsStore.editorSettings.globalQueryTimeoutSecs;
-  editGlobalWriteTimeoutSecs.value = settingsStore.editorSettings.globalWriteTimeoutSecs;
-  editGlobalIdleDisconnectSecs.value = settingsStore.editorSettings.globalIdleDisconnectSecs;
-  editGlobalKeepaliveIntervalSecs.value = settingsStore.editorSettings.globalKeepaliveIntervalSecs;
   editRedisValuePreviewLimitKiB.value = settingsStore.editorSettings.redisValuePreviewLimitKiB;
   selectedTransportLayerId.value = null;
   draggedTransportLayerId.value = null;
@@ -7202,36 +7203,6 @@ function validateTransportLayers(config: LegacyConnectionConfig) {
   });
 }
 
-function clampWriteTimeoutInput(event: Event, target: "global" | "connection") {
-  const input = event.target as HTMLInputElement;
-  if (input.value === "") return;
-  const value = Number(input.value);
-  if (!Number.isFinite(value) || value <= MAX_QUERY_TIMEOUT_SECS) return;
-  input.value = String(MAX_QUERY_TIMEOUT_SECS);
-  if (target === "global") editGlobalWriteTimeoutSecs.value = MAX_QUERY_TIMEOUT_SECS;
-  else form.value.write_timeout_secs = MAX_QUERY_TIMEOUT_SECS;
-}
-
-function clampQueryTimeoutInput(event: Event, target: "global" | "connection") {
-  const input = event.target as HTMLInputElement;
-  if (input.value === "") return;
-  const value = Number(input.value);
-  if (!Number.isFinite(value) || value <= MAX_QUERY_TIMEOUT_SECS) return;
-  input.value = String(MAX_QUERY_TIMEOUT_SECS);
-  if (target === "global") editGlobalQueryTimeoutSecs.value = MAX_QUERY_TIMEOUT_SECS;
-  else form.value.query_timeout_secs = MAX_QUERY_TIMEOUT_SECS;
-}
-
-function clampConnectTimeoutInput(event: Event, target: "global" | "connection") {
-  const input = event.target as HTMLInputElement;
-  if (input.value === "") return;
-  const value = Number(input.value);
-  if (!Number.isFinite(value) || value <= MAX_CONNECT_TIMEOUT_SECS) return;
-  input.value = String(MAX_CONNECT_TIMEOUT_SECS);
-  if (target === "global") editGlobalConnectTimeoutSecs.value = MAX_CONNECT_TIMEOUT_SECS;
-  else form.value.connect_timeout_secs = MAX_CONNECT_TIMEOUT_SECS;
-}
-
 function clampIdleTimeoutInput(event: Event) {
   const input = event.target as HTMLInputElement;
   if (input.value === "") return;
@@ -7239,60 +7210,6 @@ function clampIdleTimeoutInput(event: Event) {
   if (!Number.isFinite(value) || value <= MAX_IDLE_TIMEOUT_SECS) return;
   input.value = String(MAX_IDLE_TIMEOUT_SECS);
   form.value.idle_timeout_secs = MAX_IDLE_TIMEOUT_SECS;
-}
-
-function clampIdleDisconnectInput(event: Event, target: "global" | "connection") {
-  const input = event.target as HTMLInputElement;
-  if (input.value === "") return;
-  const value = Number(input.value);
-  if (!Number.isFinite(value) || value <= MAX_IDLE_DISCONNECT_SECS) return;
-  input.value = String(MAX_IDLE_DISCONNECT_SECS);
-  if (target === "global") editGlobalIdleDisconnectSecs.value = MAX_IDLE_DISCONNECT_SECS;
-  else form.value.idle_disconnect_secs = MAX_IDLE_DISCONNECT_SECS;
-}
-
-function clampKeepaliveIntervalInput(event: Event, target: "global" | "connection") {
-  const input = event.target as HTMLInputElement;
-  if (input.value === "") return;
-  const value = Number(input.value);
-  if (!Number.isFinite(value) || value <= MAX_KEEPALIVE_INTERVAL_SECS) return;
-  input.value = String(MAX_KEEPALIVE_INTERVAL_SECS);
-  if (target === "global") editGlobalKeepaliveIntervalSecs.value = MAX_KEEPALIVE_INTERVAL_SECS;
-  else form.value.keepalive_interval_secs = MAX_KEEPALIVE_INTERVAL_SECS;
-}
-
-async function persistGlobalTimeoutDrafts() {
-  const nextConnect = normalizeGlobalConnectTimeoutSecs(editGlobalConnectTimeoutSecs.value);
-  const nextQuery = normalizeGlobalQueryTimeoutSecs(editGlobalQueryTimeoutSecs.value);
-  const nextWrite = normalizeGlobalWriteTimeoutSecs(editGlobalWriteTimeoutSecs.value);
-  const nextIdleDisconnect = normalizeGlobalIdleDisconnectSecs(editGlobalIdleDisconnectSecs.value);
-  const nextKeepalive = normalizeGlobalKeepaliveIntervalSecs(editGlobalKeepaliveIntervalSecs.value);
-  editGlobalConnectTimeoutSecs.value = nextConnect;
-  editGlobalQueryTimeoutSecs.value = nextQuery;
-  editGlobalWriteTimeoutSecs.value = nextWrite;
-  editGlobalIdleDisconnectSecs.value = nextIdleDisconnect;
-  editGlobalKeepaliveIntervalSecs.value = nextKeepalive;
-  const connectChanged = nextConnect !== normalizeGlobalConnectTimeoutSecs(settingsStore.editorSettings.globalConnectTimeoutSecs);
-  const queryChanged = nextQuery !== normalizeGlobalQueryTimeoutSecs(settingsStore.editorSettings.globalQueryTimeoutSecs);
-  const writeChanged = nextWrite !== normalizeGlobalWriteTimeoutSecs(settingsStore.editorSettings.globalWriteTimeoutSecs);
-  const idleDisconnectChanged = nextIdleDisconnect !== normalizeGlobalIdleDisconnectSecs(settingsStore.editorSettings.globalIdleDisconnectSecs);
-  const keepaliveChanged = nextKeepalive !== normalizeGlobalKeepaliveIntervalSecs(settingsStore.editorSettings.globalKeepaliveIntervalSecs);
-  if (!connectChanged && !queryChanged && !writeChanged && !idleDisconnectChanged && !keepaliveChanged) return;
-  settingsStore.updateEditorSettings({
-    globalConnectTimeoutSecs: nextConnect,
-    globalQueryTimeoutSecs: nextQuery,
-    globalWriteTimeoutSecs: nextWrite,
-    globalIdleDisconnectSecs: nextIdleDisconnect,
-    globalKeepaliveIntervalSecs: nextKeepalive,
-  });
-  await settingsStore.persistEditorSettings();
-  await store.applyGlobalTimeouts({
-    connectTimeoutSecs: connectChanged ? nextConnect : undefined,
-    queryTimeoutSecs: queryChanged ? nextQuery : undefined,
-    writeTimeoutSecs: writeChanged ? nextWrite : undefined,
-    idleDisconnectSecs: idleDisconnectChanged ? nextIdleDisconnect : undefined,
-    keepaliveIntervalSecs: keepaliveChanged ? nextKeepalive : undefined,
-  });
 }
 
 async function persistGlobalRedisValuePreviewLimit() {
@@ -7364,8 +7281,8 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       await ensureRequiredAgentDriverInstalled(updated);
       await ensureRequiredGaussdbMJdbcRuntime(updated);
       validateConnectionUpdateTarget();
-      await persistGlobalTimeoutDrafts();
       await persistGlobalRedisValuePreviewLimit();
+      normalizeCurrentConnectionTimeouts(updated);
       await store.updateConnection(updated);
       savedConfig = updated;
       connectionSaved = true;
@@ -7378,8 +7295,8 @@ async function save(options: SaveConnectionOptions = {}): Promise<boolean> {
       const config = withSavedDatabaseInfo(connectionConfigForSubmit(draftTestConnectionId.value), databaseInfoForSave);
       await ensureRequiredAgentDriverInstalled(config);
       await ensureRequiredGaussdbMJdbcRuntime(config);
-      await persistGlobalTimeoutDrafts();
       await persistGlobalRedisValuePreviewLimit();
+      normalizeCurrentConnectionTimeouts(config);
       await store.addConnection(config, selectedConnectionGroupId.value);
       savedConfig = config;
       connectionSaved = true;
@@ -11247,83 +11164,66 @@ function openExternalUrl(url: string) {
                 </div>
                 <section class="connection-advanced-section grid content-start gap-4 rounded-lg border p-4">
                   <h3 class="text-base font-bold">{{ t("connection.advancedConnectionBehavior") }}</h3>
-                  <div class="grid grid-cols-4 items-center gap-4">
-                    <Label :class="connectionLabelSmallClass">{{ t("connection.connectTimeout") }}</Label>
-                    <div class="connection-timeout-options col-span-3 grid gap-2">
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.connect_timeout_inherit === true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="connect-timeout-global" v-model="form.connect_timeout_inherit" type="radio" name="connect-timeout-scope" :value="true" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <div class="flex min-w-0 flex-1 items-center gap-1">
-                            <label for="connect-timeout-global" class="min-w-0 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useGlobalQueryTimeout')">{{ t("connection.useGlobalQueryTimeout") }}</label>
-                            <HelpTooltip :label="t('connection.globalConnectTimeoutHint')" content-class="max-w-[280px]">
-                              {{ t("connection.globalConnectTimeoutHint") }}
-                            </HelpTooltip>
-                          </div>
-                        </div>
-                        <Input v-model.number="editGlobalConnectTimeoutSecs" type="number" min="1" :max="MAX_CONNECT_TIMEOUT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.connect_timeout_inherit !== true" @input="clampConnectTimeoutInput($event, 'global')" />
-                      </div>
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.connect_timeout_inherit !== true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="connect-timeout-connection" v-model="form.connect_timeout_inherit" type="radio" name="connect-timeout-scope" :value="false" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <label for="connect-timeout-connection" class="min-w-0 flex-1 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useConnectionQueryTimeout')">{{ t("connection.useConnectionQueryTimeout") }}</label>
-                        </div>
-                        <Input v-model.number="form.connect_timeout_secs" type="number" min="1" :max="MAX_CONNECT_TIMEOUT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.connect_timeout_inherit === true" @input="clampConnectTimeoutInput($event, 'connection')" />
-                      </div>
+                  <div class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                    <div class="flex min-w-0 items-center gap-1">
+                      <Label for="connection-connect-timeout" :class="connectionLabelSmallClass">{{ t("connection.connectTimeout") }}</Label>
+                      <HelpTooltip :label="t('connection.globalConnectTimeoutHint')" content-class="max-w-[280px]" />
                     </div>
+                    <ConnectionTimeoutSelect
+                      v-model="form.connect_timeout_secs"
+                      v-model:inherit="form.connect_timeout_inherit"
+                      input-id="connection-connect-timeout"
+                      hint-id="connection-connect-timeout-hint"
+                      :label="t('connection.connectTimeout')"
+                      :global-value="settingsStore.editorSettings.globalConnectTimeoutSecs"
+                      :min="1"
+                      :max="MAX_CONNECT_TIMEOUT_SECS"
+                      :presets="[5, 10, 30, 60, 120, 300]"
+                      class="col-span-3"
+                    />
+                    <span id="connection-connect-timeout-hint" class="sr-only">{{ t("connection.globalConnectTimeoutHint") }}</span>
                   </div>
                   <!-- query_timeout_secs only feeds the database query pipeline
                      (dataGrid/queryStore); plugin connections like SSH never
-                     consume it, so the generic radio would only suggest a
+                     consume it, so the generic timeout would only suggest a
                      budget the provider cannot honor. -->
-                  <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-4">
-                    <Label :class="connectionLabelSmallClass">{{ t("connection.queryTimeout") }}</Label>
-                    <div class="connection-timeout-options col-span-3 grid gap-2">
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.query_timeout_inherit === true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="query-timeout-global" v-model="form.query_timeout_inherit" type="radio" name="query-timeout-scope" :value="true" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <div class="flex min-w-0 flex-1 items-center gap-1">
-                            <label for="query-timeout-global" class="min-w-0 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useGlobalQueryTimeout')">{{ t("connection.useGlobalQueryTimeout") }}</label>
-                            <HelpTooltip :label="t('connection.globalQueryTimeoutHint')" content-class="max-w-[280px]">
-                              {{ t("connection.globalQueryTimeoutHint") }}
-                            </HelpTooltip>
-                          </div>
-                        </div>
-                        <Input v-model.number="editGlobalQueryTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.query_timeout_inherit !== true" @input="clampQueryTimeoutInput($event, 'global')" />
-                      </div>
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.query_timeout_inherit !== true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="query-timeout-connection" v-model="form.query_timeout_inherit" type="radio" name="query-timeout-scope" :value="false" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <label for="query-timeout-connection" class="min-w-0 flex-1 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useConnectionQueryTimeout')">{{ t("connection.useConnectionQueryTimeout") }}</label>
-                        </div>
-                        <Input v-model.number="form.query_timeout_secs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.query_timeout_inherit === true" @input="clampQueryTimeoutInput($event, 'connection')" />
-                      </div>
+                  <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                    <div class="flex min-w-0 items-center gap-1">
+                      <Label for="connection-query-timeout" :class="connectionLabelSmallClass">{{ t("connection.queryTimeout") }}</Label>
+                      <HelpTooltip :label="t('connection.globalQueryTimeoutHint')" content-class="max-w-[280px]" />
                     </div>
+                    <ConnectionTimeoutSelect
+                      v-model="form.query_timeout_secs"
+                      v-model:inherit="form.query_timeout_inherit"
+                      input-id="connection-query-timeout"
+                      hint-id="connection-query-timeout-hint"
+                      :label="t('connection.queryTimeout')"
+                      :global-value="settingsStore.editorSettings.globalQueryTimeoutSecs"
+                      :min="0"
+                      :max="MAX_QUERY_TIMEOUT_SECS"
+                      :presets="[0, 30, 60, 300, 600, 1800, 3600]"
+                      class="col-span-3"
+                    />
+                    <span id="connection-query-timeout-hint" class="sr-only">{{ t("connection.globalQueryTimeoutHint") }}</span>
                   </div>
-                  <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-4">
-                    <Label :class="connectionLabelSmallClass">
-                      <span class="inline-flex items-center gap-1">{{ t("connection.writeTimeout") }} <HelpTooltip :label="t('connection.writeTimeoutHint')" content-class="max-w-[280px]" /></span>
-                    </Label>
-                    <div class="connection-timeout-options col-span-3 grid gap-2">
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.write_timeout_inherit === true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="write-timeout-global" v-model="form.write_timeout_inherit" type="radio" name="write-timeout-scope" :value="true" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <div class="flex min-w-0 flex-1 items-center gap-1">
-                            <label for="write-timeout-global" class="min-w-0 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useGlobalQueryTimeout')">{{ t("connection.useGlobalQueryTimeout") }}</label>
-                            <HelpTooltip :label="t('connection.globalWriteTimeoutHint')" content-class="max-w-[280px]">
-                              {{ t("connection.globalWriteTimeoutHint") }}
-                            </HelpTooltip>
-                          </div>
-                        </div>
-                        <Input v-model.number="editGlobalWriteTimeoutSecs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.write_timeout_inherit !== true" @input="clampWriteTimeoutInput($event, 'global')" />
-                      </div>
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.write_timeout_inherit !== true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="write-timeout-connection" v-model="form.write_timeout_inherit" type="radio" name="write-timeout-scope" :value="false" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <label for="write-timeout-connection" class="min-w-0 flex-1 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useConnectionQueryTimeout')">{{ t("connection.useConnectionQueryTimeout") }}</label>
-                        </div>
-                        <Input v-model.number="form.write_timeout_secs" type="number" min="0" :max="MAX_QUERY_TIMEOUT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.write_timeout_inherit === true" @input="clampWriteTimeoutInput($event, 'connection')" />
-                      </div>
+                  <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                    <div class="flex min-w-0 items-center gap-1">
+                      <Label for="connection-write-timeout" :class="connectionLabelSmallClass">{{ t("connection.writeTimeout") }}</Label>
+                      <HelpTooltip :label="t('connection.writeTimeoutHint')" content-class="max-w-[280px]" />
                     </div>
+                    <ConnectionTimeoutSelect
+                      v-model="form.write_timeout_secs"
+                      v-model:inherit="form.write_timeout_inherit"
+                      input-id="connection-write-timeout"
+                      hint-id="connection-write-timeout-hint"
+                      :label="t('connection.writeTimeout')"
+                      :global-value="settingsStore.editorSettings.globalWriteTimeoutSecs"
+                      :min="0"
+                      :max="MAX_QUERY_TIMEOUT_SECS"
+                      :presets="[0, 30, 60, 300, 600, 1800, 3600]"
+                      class="col-span-3"
+                    />
+                    <span id="connection-write-timeout-hint" class="sr-only">{{ t("connection.writeTimeoutHint") }}</span>
                   </div>
                   <div v-if="!isPluginConnection" class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
                     <Label :class="connectionLabelSmallClass">{{ t("connection.schemaChangeTimeout") }}</Label>
@@ -11341,58 +11241,48 @@ function openExternalUrl(url: string) {
                   </div>
                   <!-- 空闲自动断开由后端在连接池层面实现，所有方言均适用，故不做方言门控：
                      即使上面的「空闲超时」被 v-show 隐藏，这里也要展示。 -->
-                  <div class="grid grid-cols-4 items-center gap-4">
-                    <Label :class="connectionLabelSmallClass">
-                      <span class="inline-flex items-center gap-1">{{ t("connection.idleDisconnect") }} <HelpTooltip :label="t('connection.idleDisconnectHint')" content-class="max-w-[280px]" /></span>
-                    </Label>
-                    <div class="connection-timeout-options col-span-3 grid gap-2">
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.idle_disconnect_inherit === true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="idle-disconnect-global" v-model="form.idle_disconnect_inherit" type="radio" name="idle-disconnect-scope" :value="true" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <div class="flex min-w-0 flex-1 items-center gap-1">
-                            <label for="idle-disconnect-global" class="min-w-0 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useGlobalQueryTimeout')">{{ t("connection.useGlobalQueryTimeout") }}</label>
-                            <HelpTooltip :label="t('connection.globalIdleDisconnectHint')" content-class="max-w-[280px]">
-                              {{ t("connection.globalIdleDisconnectHint") }}
-                            </HelpTooltip>
-                          </div>
-                        </div>
-                        <Input v-model.number="editGlobalIdleDisconnectSecs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.idle_disconnect_inherit !== true" @input="clampIdleDisconnectInput($event, 'global')" />
-                      </div>
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.idle_disconnect_inherit !== true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="idle-disconnect-connection" v-model="form.idle_disconnect_inherit" type="radio" name="idle-disconnect-scope" :value="false" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <label for="idle-disconnect-connection" class="min-w-0 flex-1 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useConnectionQueryTimeout')">{{ t("connection.useConnectionQueryTimeout") }}</label>
-                        </div>
-                        <Input v-model.number="form.idle_disconnect_secs" type="number" min="0" :max="MAX_IDLE_DISCONNECT_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.idle_disconnect_inherit === true" @input="clampIdleDisconnectInput($event, 'connection')" />
-                      </div>
-                      <p v-if="idleDisconnectKeepaliveWarning" class="rounded-md border border-amber-500/30 bg-amber-500/5 px-2 py-1 text-xs leading-5 text-amber-700 dark:text-amber-400">
-                        {{ t("connection.idleDisconnectKeepaliveWarning") }}
-                      </p>
+                  <div class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                    <div class="flex min-w-0 items-center gap-1">
+                      <Label for="connection-idle-disconnect" :class="connectionLabelSmallClass">{{ t("connection.idleDisconnect") }}</Label>
+                      <HelpTooltip :label="t('connection.globalIdleDisconnectHint')" content-class="max-w-[280px]" />
                     </div>
+                    <ConnectionTimeoutSelect
+                      v-model="form.idle_disconnect_secs"
+                      v-model:inherit="form.idle_disconnect_inherit"
+                      input-id="connection-idle-disconnect"
+                      hint-id="connection-idle-disconnect-hint"
+                      :label="t('connection.idleDisconnect')"
+                      :global-value="settingsStore.editorSettings.globalIdleDisconnectSecs"
+                      :min="0"
+                      :max="MAX_IDLE_DISCONNECT_SECS"
+                      :presets="[0, 60, 300, 900, 1800, 3600]"
+                      :zero-label="t('common.disabled')"
+                      class="col-span-3"
+                    />
+                    <span id="connection-idle-disconnect-hint" class="sr-only">{{ t("connection.globalIdleDisconnectHint") }}</span>
+                    <p v-if="idleDisconnectKeepaliveWarning" class="col-span-3 col-start-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-2 py-1 text-xs leading-5 text-amber-700 dark:text-amber-400">
+                      {{ t("connection.idleDisconnectKeepaliveWarning") }}
+                    </p>
                   </div>
-                  <div class="grid grid-cols-4 items-center gap-4">
-                    <Label :class="connectionLabelSmallClass">{{ t("connection.keepaliveInterval") }}</Label>
-                    <div class="connection-timeout-options col-span-3 grid gap-2">
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.keepalive_interval_inherit === true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="keepalive-interval-global" v-model="form.keepalive_interval_inherit" type="radio" name="keepalive-interval-scope" :value="true" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <div class="flex min-w-0 flex-1 items-center gap-1">
-                            <label for="keepalive-interval-global" class="min-w-0 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useGlobalQueryTimeout')">{{ t("connection.useGlobalQueryTimeout") }}</label>
-                            <HelpTooltip :label="t('connection.globalKeepaliveIntervalHint')" content-class="max-w-[280px]">
-                              {{ t("connection.globalKeepaliveIntervalHint") }}
-                            </HelpTooltip>
-                          </div>
-                        </div>
-                        <Input v-model.number="editGlobalKeepaliveIntervalSecs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.keepalive_interval_inherit !== true" @input="clampKeepaliveIntervalInput($event, 'global')" />
-                      </div>
-                      <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded border px-2 py-1.5" :class="form.keepalive_interval_inherit !== true ? 'border-primary/60 bg-background' : 'border-border bg-muted/30 text-muted-foreground'">
-                        <div class="flex min-w-0 flex-auto items-center gap-2">
-                          <input id="keepalive-interval-connection" v-model="form.keepalive_interval_inherit" type="radio" name="keepalive-interval-scope" :value="false" class="h-3.5 w-3.5 shrink-0 accent-primary" />
-                          <label for="keepalive-interval-connection" class="min-w-0 flex-1 cursor-pointer whitespace-normal break-words text-xs" :title="t('connection.useConnectionQueryTimeout')">{{ t("connection.useConnectionQueryTimeout") }}</label>
-                        </div>
-                        <Input v-model.number="form.keepalive_interval_secs" type="number" min="0" :max="MAX_KEEPALIVE_INTERVAL_SECS" step="1" class="h-7 min-w-20 flex-[1_0_5rem]" :disabled="form.keepalive_interval_inherit === true" @input="clampKeepaliveIntervalInput($event, 'connection')" />
-                      </div>
+                  <div class="grid grid-cols-4 items-center gap-x-4 gap-y-1">
+                    <div class="flex min-w-0 items-center gap-1">
+                      <Label for="connection-keepalive-interval" :class="connectionLabelSmallClass">{{ t("connection.keepaliveInterval") }}</Label>
+                      <HelpTooltip :label="t('connection.globalKeepaliveIntervalHint')" content-class="max-w-[280px]" />
                     </div>
+                    <ConnectionTimeoutSelect
+                      v-model="form.keepalive_interval_secs"
+                      v-model:inherit="form.keepalive_interval_inherit"
+                      input-id="connection-keepalive-interval"
+                      hint-id="connection-keepalive-interval-hint"
+                      :label="t('connection.keepaliveInterval')"
+                      :global-value="settingsStore.editorSettings.globalKeepaliveIntervalSecs"
+                      :min="0"
+                      :max="MAX_KEEPALIVE_INTERVAL_SECS"
+                      :presets="[0, 15, 30, 60, 120, 300]"
+                      :zero-label="t('common.disabled')"
+                      class="col-span-3"
+                    />
+                    <span id="connection-keepalive-interval-hint" class="sr-only">{{ t("connection.globalKeepaliveIntervalHint") }}</span>
                   </div>
                   <div v-if="form.db_type === 'etcd'" class="grid grid-cols-4 items-center gap-x-4 gap-y-1 border-t pt-4">
                     <Label for="connection-etcd-grpc-max-inbound" :class="connectionLabelSmallClass">{{ t("connection.etcdGrpcMaxInbound") }}</Label>
@@ -12431,11 +12321,6 @@ html.dbx-legacy-webview.dark .connection-transport-layer-option--selected:hover 
 /* Group padding reduces the label space; keep short labels on one line. */
 .connection-dialog-content .connection-advanced-section > .grid.grid-cols-4 {
   grid-template-columns: minmax(7.5rem, 1fr) repeat(3, minmax(0, 1fr));
-}
-
-/* Size timeout choices by the available form width, not the viewport. */
-.connection-timeout-options {
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
 }
 
 .connection-advanced-section > .grid > [data-slot="label"] {

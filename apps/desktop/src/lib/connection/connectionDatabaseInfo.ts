@@ -114,6 +114,21 @@ export function connectionConfigFingerprint(config: ConnectionConfig, sourceName
   return `${first}${second}`;
 }
 
+export function connectionDatabaseInfoFingerprint(config: ConnectionConfig, sourceName = config.name): string {
+  // Global settings only refresh the materialized seconds for inherited fields.
+  return connectionConfigFingerprint(
+    {
+      ...config,
+      connect_timeout_secs: config.connect_timeout_inherit === true ? undefined : config.connect_timeout_secs,
+      query_timeout_secs: config.query_timeout_inherit === true ? undefined : config.query_timeout_secs,
+      write_timeout_secs: config.write_timeout_inherit === true ? undefined : config.write_timeout_secs,
+      idle_disconnect_secs: config.idle_disconnect_inherit === true ? undefined : config.idle_disconnect_secs,
+      keepalive_interval_secs: config.keepalive_interval_inherit === true ? undefined : config.keepalive_interval_secs,
+    },
+    sourceName,
+  );
+}
+
 export function databaseInfoRows(info: DatabaseConnectionInfo): DatabaseInfoRow[] {
   return DATABASE_INFO_FIELDS.flatMap((key) => {
     const value = info[key];

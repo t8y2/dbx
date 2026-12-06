@@ -6,6 +6,9 @@ import {
   cloneMongoCollectionError,
   cloneMongoCollectionLoading,
   cloneMongoCollectionName,
+  createMongoCollectionError,
+  createMongoCollectionLoading,
+  createMongoCollectionName,
   mongoCreateIndexError,
   mongoCreateIndexForm,
   mongoEditIndexOriginalName,
@@ -19,6 +22,7 @@ import {
   sidebarDangerTarget,
   sidebarFormTarget,
   showCloneMongoCollectionDialog,
+  showCreateMongoCollectionDialog,
   showCreateMongoIndexDialog,
   showDropAllMongoIndexesConfirm,
   showDropMongoCollectionConfirm,
@@ -33,9 +37,13 @@ const mocks = vi.hoisted(() => ({
   listMongoCompletionFields: vi.fn().mockResolvedValue([{ name: "email", type: "string" }]),
   loadMongoCollections: vi.fn().mockResolvedValue(undefined),
   loadMongoDatabases: vi.fn().mockResolvedValue(undefined),
+  loadMilvusDatabases: vi.fn().mockResolvedValue(undefined),
+  updateDatabaseVGroupMember: vi.fn(),
+  vectorDropDatabase: vi.fn().mockResolvedValue(undefined),
   removeTreeNode: vi.fn(),
   mongoCreateIndex: vi.fn().mockResolvedValue({ name: "email_1" }),
   mongoCloneCollection: vi.fn().mockResolvedValue({ documents_copied: 2, indexes_copied: 1 }),
+  mongoCreateCollection: vi.fn().mockResolvedValue(undefined),
   mongoDropCollection: vi.fn().mockResolvedValue(undefined),
   mongoDropDatabase: vi.fn().mockResolvedValue(undefined),
   mongoDropIndexes: vi.fn().mockResolvedValue({ dropped_names: ["email_1"], affected_rows: 1 }),
@@ -60,8 +68,10 @@ vi.mock("@/lib/backend/api", () => ({
   mongoListIndexSpecs: (...args: unknown[]) => mocks.mongoListIndexSpecs(...args),
   mongoCreateIndex: (...args: unknown[]) => mocks.mongoCreateIndex(...args),
   mongoCloneCollection: (...args: unknown[]) => mocks.mongoCloneCollection(...args),
+  mongoCreateCollection: (...args: unknown[]) => mocks.mongoCreateCollection(...args),
   mongoDropCollection: (...args: unknown[]) => mocks.mongoDropCollection(...args),
   mongoDropDatabase: (...args: unknown[]) => mocks.mongoDropDatabase(...args),
+  vectorDropDatabase: (...args: unknown[]) => mocks.vectorDropDatabase(...args),
   mongoDropIndexes: (...args: unknown[]) => mocks.mongoDropIndexes(...args),
   mongoRenameCollection: vi.fn(),
   nacosCreateNamespace: vi.fn(),
@@ -182,6 +192,8 @@ function runtime(activeNode: TreeNode) {
       listMongoCompletionFields: mocks.listMongoCompletionFields,
       loadMongoCollections: mocks.loadMongoCollections,
       loadMongoDatabases: mocks.loadMongoDatabases,
+      loadMilvusDatabases: mocks.loadMilvusDatabases,
+      updateDatabaseVGroupMember: mocks.updateDatabaseVGroupMember,
       removeTreeNode: mocks.removeTreeNode,
       treeNodes: [indexesGroup],
     } as any,
@@ -232,6 +244,11 @@ describe("MongoDB sidebar mutation runtime", () => {
     cloneMongoCollectionName.value = "";
     cloneMongoCollectionError.value = "";
     cloneMongoCollectionLoading.value = false;
+    mocks.mongoCreateCollection.mockResolvedValue(undefined);
+    showCreateMongoCollectionDialog.value = false;
+    createMongoCollectionName.value = "";
+    createMongoCollectionError.value = "";
+    createMongoCollectionLoading.value = false;
   });
 
   it("protects the built-in and configured Milvus databases from deletion", () => {
@@ -357,6 +374,66 @@ describe("MongoDB sidebar mutation runtime", () => {
     expect(mocks.loadMongoCollections).toHaveBeenCalledWith("conn-1", "app");
     expect(showCloneMongoCollectionDialog.value).toBe(true);
     expect(cloneMongoCollectionError.value).toContain("index build failed");
+  });
+
+  it("creates a collection from a mongo database node and refreshes the sidebar", async () => {
+    const node = mongoDatabaseNode();
+    const feature = runtime(node);
+    sidebarFormTarget.value = node;
+
+    expect(feature.canCreateMongoCollection.value).toBe(true);
+    feature.prepareCreateMongoCollectionDialog();
+    expect(showCreateMongoCollectionDialog.value).toBe(true);
+    createMongoCollectionName.value = "logs";
+
+    await feature.confirmCreateMongoCollection();
+
+    expect(mocks.ensureConnected).toHaveBeenCalledWith("conn-1");
+    expect(mocks.mongoCreateCollection).toHaveBeenCalledWith("conn-1", "app", "logs");
+    expect(mocks.loadMongoCollections).toHaveBeenCalledWith("conn-1", "app");
+    expect(showCreateMongoCollectionDialog.value).toBe(false);
+    expect(mocks.toast).toHaveBeenCalledWith('contextMenu.createCollectionSuccess:{"name":"logs"}', 3000);
+  });
+
+  it("keeps a completed creation successful when the sidebar refresh fails", async () => {
+    const node = mongoDatabaseNode();
+    const feature = runtime(node);
+    sidebarFormTarget.value = node;
+    mocks.loadMongoCollections.mockRejectedValueOnce(new Error("metadata unavailable"));
+
+    feature.prepareCreateMongoCollectionDialog();
+    createMongoCollectionName.value = "logs";
+    await feature.confirmCreateMongoCollection();
+
+    expect(mocks.mongoCreateCollection).toHaveBeenCalledWith("conn-1", "app", "logs");
+    expect(showCreateMongoCollectionDialog.value).toBe(false);
+    expect(mocks.toast).toHaveBeenCalledWith('contextMenu.createCollectionSuccess:{"name":"logs"}', 3000);
+    expect(mocks.toast).toHaveBeenCalledWith(expect.stringContaining("contextMenu.objectMutationRefreshFailed"), { persistent: true });
+    expect(mocks.toast).not.toHaveBeenCalledWith(expect.stringContaining("contextMenu.objectDropRefreshFailed"), { persistent: true });
+  });
+
+  it("keeps the dialog open with the backend error when creation fails", async () => {
+    const node = mongoDatabaseNode();
+    const feature = runtime(node);
+    sidebarFormTarget.value = node;
+    mocks.mongoCreateCollection.mockRejectedValue(new Error("Collection 'app.logs' already exists"));
+
+    feature.prepareCreateMongoCollectionDialog();
+    createMongoCollectionName.value = "logs";
+    await feature.confirmCreateMongoCollection();
+
+    expect(showCreateMongoCollectionDialog.value).toBe(true);
+    expect(createMongoCollectionError.value).toContain("already exists");
+  });
+
+  it("does not offer collection creation for read-only connections or non-database nodes", () => {
+    mocks.getConfig.mockReturnValue({ ...mongoConfig(), read_only: true });
+    const feature = runtime(mongoDatabaseNode());
+    expect(feature.canCreateMongoCollection.value).toBe(false);
+
+    mocks.getConfig.mockReturnValue(mongoConfig());
+    expect(feature.canCreateMongoCollectionNode(mongoCollectionNode())).toBe(false);
+    expect(feature.canCreateMongoCollectionNode({ ...mongoDatabaseNode(), database: undefined } as any)).toBe(false);
   });
 
   it("creates an index from the shared sidebar dialog state", async () => {
@@ -966,6 +1043,7 @@ describe("MongoDB sidebar mutation runtime", () => {
     await databaseFeature.confirmDropMongoDatabase();
 
     expect(mocks.mongoDropDatabase).toHaveBeenCalledWith("conn-1", "app");
+    expect(mocks.updateDatabaseVGroupMember).toHaveBeenCalledWith(databaseNode);
     expect(mocks.loadMongoDatabases).toHaveBeenCalledWith("conn-1");
 
     const collectionNode = mongoCollectionNode();
@@ -984,6 +1062,24 @@ describe("MongoDB sidebar mutation runtime", () => {
 
     expect(mocks.mongoDropIndexes).toHaveBeenCalledWith("conn-1", "app", "users", '"email_1"', true);
     expect(mocks.loadIndexes).toHaveBeenCalledWith("conn-1", "app", "users", undefined, "conn-1:app:users:__indexes", undefined);
+  });
+
+  it.each(["mongodb", "milvus"])("updates database membership and refreshes only after a successful %s drop", async (kind) => {
+    const milvus = kind === "milvus";
+    mocks.getConfig.mockReturnValue(milvus ? milvusConfig() : mongoConfig());
+    const node = milvus ? milvusDatabaseNode("app") : mongoDatabaseNode();
+    const feature = runtime(node);
+    sidebarDangerTarget.value = node;
+    const drop = milvus ? mocks.vectorDropDatabase : mocks.mongoDropDatabase;
+    const reload = milvus ? mocks.loadMilvusDatabases : mocks.loadMongoDatabases;
+    const confirm = milvus ? feature.confirmDropMilvusDatabase : feature.confirmDropMongoDatabase;
+    drop.mockRejectedValueOnce(new Error("permission denied"));
+    await confirm();
+    expect(mocks.updateDatabaseVGroupMember).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    await confirm();
+    expect(mocks.updateDatabaseVGroupMember).toHaveBeenCalledExactlyOnceWith(node);
+    expect(reload).toHaveBeenCalledExactlyOnceWith("conn-1");
   });
 
   it("keeps a completed collection drop successful when metadata refresh fails", async () => {

@@ -965,7 +965,7 @@ fn consumer_from_json(c: &serde_json::Value) -> ConsumerInfo {
         msg_rate_out: 0.0,
         msg_throughput_out: 0.0,
         available_permits: c.get("prefetch").and_then(|v| v.as_i64()).unwrap_or(0),
-        address: String::new(),
+        address: c.get("address").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
         client_version: String::new(),
     }
 }
@@ -1086,14 +1086,13 @@ fn build_connection_params(cfg: &MqAdminConfig) -> Result<serde_json::Value, Str
     };
     let username = extra_str(extra, "username").or_else(|| basic_auth.map(|(username, _)| username));
     let password = extra_str(extra, "password").or_else(|| basic_auth.map(|(_, password)| password));
-    let virtual_host = extra_str(extra, "virtualHost").or_else(|| extra_str(extra, "virtual_host")).unwrap_or("/");
     let properties =
         extra.get("properties").filter(|value| value.is_object()).cloned().unwrap_or_else(|| serde_json::json!({}));
 
     let mut params = serde_json::json!({
         "addresses": addresses(cfg),
         "port": extra_port(extra)?,
-        "virtual_host": virtual_host,
+        "virtual_host": cfg.rabbitmq_virtual_host(),
         "tls_skip_verify": cfg.tls_skip_verify,
         "properties": properties,
         "request_timeout_ms": cfg.request_timeout_ms(),
@@ -1124,13 +1123,18 @@ fn build_connection_params(cfg: &MqAdminConfig) -> Result<serde_json::Value, Str
 
 /// Map one agent peek message JSON to a `PeekedMessage`.
 fn peeked_message_from_json(idx: usize, m: &serde_json::Value) -> PeekedMessage {
+    peeked_message_from_json_with_options(idx, m, false)
+}
+
+fn peeked_message_from_json_with_options(idx: usize, m: &serde_json::Value, decode_payload: bool) -> PeekedMessage {
     let properties = m
         .get("properties")
         .and_then(|v| v.as_object())
         .map(|obj| obj.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
         .unwrap_or_default();
     let payload_base64 = m.get("payloadBase64").and_then(|v| v.as_str()).unwrap_or_default().to_string();
-    let payload_text = resolve_rabbitmq_payload_text(m.get("payloadText").and_then(|v| v.as_str()), &payload_base64);
+    let payload_text =
+        resolve_rabbitmq_payload_text(m.get("payloadText").and_then(|v| v.as_str()), &payload_base64, decode_payload);
     PeekedMessage {
         position: (idx + 1) as u32,
         message_id: m
@@ -1147,6 +1151,8 @@ fn peeked_message_from_json(idx: usize, m: &serde_json::Value) -> PeekedMessage 
         // `None` so the frontend does not render a 1970 date.
         publish_time: m.get("timestamp").and_then(|v| v.as_i64()).filter(|ts| *ts > 0).map(|v| v.to_string()),
         event_time: None,
+        exchange: m.get("exchange").and_then(|v| v.as_str()).map(String::from),
+        redelivered: m.get("redelivered").and_then(|v| v.as_bool()),
         properties,
         headers: m
             .get("headers")
@@ -1162,7 +1168,10 @@ fn is_printable_text(text: &str) -> bool {
     text.chars().all(|c| (c >= ' ' || matches!(c, '\t' | '\n' | '\r')) && c != '\u{7f}')
 }
 
-fn resolve_rabbitmq_payload_text(raw_text: Option<&str>, payload_base64: &str) -> Option<String> {
+fn resolve_rabbitmq_payload_text(raw_text: Option<&str>, payload_base64: &str, decode_payload: bool) -> Option<String> {
+    if !decode_payload {
+        return raw_text.map(String::from);
+    }
     if let Some(text) = raw_text {
         if !text.is_empty() && is_printable_text(text) {
             return Some(text.to_string());
@@ -1563,6 +1572,7 @@ for line in sys.stdin:
             admin_url: String::new(),
             auth,
             tls_skip_verify,
+            tls: None,
             pinned_version: None,
             token_signing: None,
             connect_override: None,
@@ -1870,7 +1880,9 @@ for line in sys.stdin:
     fn peeked_message_maps_agent_fields() {
         let msg = serde_json::json!({
             "deliveryTag": 42,
+            "exchange": "orders",
             "routingKey": "orders.new",
+            "redelivered": true,
             "timestamp": 1710000000000i64,
             "headers": { "x-trace": "abc" },
             "properties": { "contentType": "application/json" },
@@ -1883,6 +1895,8 @@ for line in sys.stdin:
         assert_eq!(peeked.position, 1);
         assert_eq!(peeked.message_id.as_deref(), Some("42"));
         assert_eq!(peeked.key.as_deref(), Some("orders.new"));
+        assert_eq!(peeked.exchange.as_deref(), Some("orders"));
+        assert_eq!(peeked.redelivered, Some(true));
         assert_eq!(peeked.publish_time.as_deref(), Some("1710000000000"));
         assert_eq!(peeked.headers.get("x-trace").map(String::as_str), Some("abc"));
         assert_eq!(peeked.properties.get("contentType").map(String::as_str), Some("application/json"));
@@ -1907,7 +1921,7 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn peeked_message_decodes_thrift_binary_protocol() {
+    fn peeked_message_decodes_thrift_binary_protocol_when_opted_in() {
         use base64::Engine as _;
         let strict_call = [
             0x80u8, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x04, b'p', b'i', b'n', b'g', 0x00, 0x00, 0x00, 0x07, 0x0b,
@@ -1917,7 +1931,10 @@ for line in sys.stdin:
             "deliveryTag": 9,
             "payloadBase64": base64::engine::general_purpose::STANDARD.encode(strict_call),
         });
-        let peeked = peeked_message_from_json(0, &msg);
+        let default_peeked = peeked_message_from_json(0, &msg);
+        assert!(default_peeked.payload_text.is_none());
+
+        let peeked = peeked_message_from_json_with_options(0, &msg, true);
         let decoded: serde_json::Value =
             serde_json::from_str(peeked.payload_text.as_deref().expect("decoded thrift")).expect("valid json");
         assert_eq!(decoded["method"], "ping");

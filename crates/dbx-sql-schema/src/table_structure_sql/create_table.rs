@@ -15,7 +15,8 @@ use super::transwarp;
 use super::triggers::{build_trigger_sql_for_new_table, build_trigger_sql_with_operations};
 use super::types::{TableStructureSqlOptions, TableStructureSqlPlan, TableStructureSqlResult};
 use super::util::{
-    clean, format_default_for_sql, normalize_default, qualified_new_table, quote_ident, quote_new_ident, quote_string,
+    clean, format_default_for_sql, mysql_temporal_default_carries_on_update, normalize_default, qualified_new_table,
+    quote_ident, quote_new_ident, quote_string,
 };
 use super::validation::{
     validate_columns, validate_concurrent_index_scope, validate_dameng_identity, validate_mysql_literal_defaults,
@@ -105,6 +106,7 @@ fn build_create_table_sql_impl(
         },
         None => None,
     };
+    let paimon_options = dialect_options.paimon.clone().unwrap_or_default();
     let create_dialect = create_table_dialect(&options, server_version, dialect_options);
     let capabilities;
     let dialect;
@@ -292,7 +294,7 @@ fn build_create_table_sql_impl(
         let default_clause =
             (!default_value.is_empty() && dialect != StructureDialect::ManticoreSearch && generated_clause.is_none())
                 .then(|| format!("DEFAULT {}", format_default_for_sql(dialect, &column.data_type, &default_value)));
-        if dialect == StructureDialect::Oracle {
+        if matches!(dialect, StructureDialect::Oracle | StructureDialect::Sundb) {
             if let Some(clause) = default_clause.clone() {
                 parts.push(clause);
             }
@@ -320,20 +322,26 @@ fn build_create_table_sql_impl(
                 parts.push(extra_clause);
             }
         }
-        if dialect != StructureDialect::Oracle {
+        if !matches!(dialect, StructureDialect::Oracle | StructureDialect::Sundb) {
             if let Some(clause) = default_clause {
                 parts.push(clause);
             }
         }
         if generated_clause.is_none() {
             if let Some(on_update) = column.extra.as_ref().and_then(|e| e.on_update_current_timestamp).filter(|v| *v) {
-                if on_update && dialect == StructureDialect::Mysql {
+                if on_update
+                    && dialect == StructureDialect::Mysql
+                    && !mysql_temporal_default_carries_on_update(&default_value)
+                {
                     parts.push(mysql_on_update_current_timestamp_clause(&column.data_type));
                 }
             }
         }
         if dialect == StructureDialect::Mysql && capabilities.comment && !clean(&column.comment).is_empty() {
             parts.push(format!("COMMENT {}", quote_string(&clean(&column.comment))));
+        }
+        if dialect == StructureDialect::Spark && !clean(&column.comment).is_empty() {
+            parts.push(format!("COMMENT {}", super::util::spark_string(&clean(&column.comment))));
         }
         column_definitions.push(parts.join(" "));
     }
@@ -352,7 +360,7 @@ fn build_create_table_sql_impl(
         .map(|column| quote_new_ident(options.database_type, dialect, &column.name))
         .collect::<Vec<_>>()
         .join(", ");
-    if !pk_list.is_empty() && create_dialect.primary_key_in_column_list() {
+    if dialect != StructureDialect::Spark && !pk_list.is_empty() && create_dialect.primary_key_in_column_list() {
         // Optional user-supplied constraint name; empty keeps the anonymous form.
         let constraint = super::columns::new_primary_key_constraint_clause(&options, dialect);
         column_definitions.push(format!("{constraint}PRIMARY KEY ({pk_list})"));
@@ -364,12 +372,29 @@ fn build_create_table_sql_impl(
 
     let is_foreign_table = foreign_clause.is_some();
     let kind = if is_foreign_table { "FOREIGN TABLE" } else { "TABLE" };
+    let paimon_suffix = if dialect == StructureDialect::Spark {
+        match super::create_options::paimon_create_suffix(
+            &paimon_options,
+            &active_columns,
+            options.table_comment.as_deref(),
+            &mut column_definitions,
+        ) {
+            Ok(suffix) => suffix,
+            Err(warning) => return TableStructureSqlResult { statements: Vec::new(), warnings: vec![warning] }.into(),
+        }
+    } else {
+        String::new()
+    };
     let mut create_table = format!("CREATE {kind} {table} (\n  {}\n)", column_definitions.join(",\n  "));
     create_table.push_str(&create_dialect.after_columns(&options, &pk_list));
     create_table.push_str(&transwarp::create_table_suffix(&options, &active_columns, dialect));
-    let mut create_table = match partition_clause {
-        Some(clause) => format!("{create_table} {clause}"),
-        None => create_table,
+    let deferred_mysql_partition_clause = if matches!(dialect, StructureDialect::Mysql | StructureDialect::GaussdbM) {
+        partition_clause
+    } else {
+        if let Some(clause) = partition_clause {
+            create_table = format!("{create_table} {clause}");
+        }
+        None
     };
     create_table.push_str(&create_dialect.partition_clause(&active_columns));
     create_table.push_str(&create_dialect.after_partition(&active_columns, &pk_list));
@@ -377,6 +402,7 @@ fn build_create_table_sql_impl(
     if let Some(clause) = foreign_clause {
         create_table.push_str(&clause);
     }
+    create_table.push_str(&paimon_suffix);
     statements.push(format!("{create_table};"));
 
     if let Some(engine) = options.mysql_engine.as_deref().map(str::trim).filter(|engine| !engine.is_empty()) {
@@ -410,6 +436,7 @@ fn build_create_table_sql_impl(
             } else if matches!(
                 dialect,
                 StructureDialect::Postgres
+                    | StructureDialect::Sundb
                     | StructureDialect::Oracle
                     | StructureDialect::Dameng
                     | StructureDialect::Oscar
@@ -433,10 +460,17 @@ fn build_create_table_sql_impl(
         }
     }
 
+    if let Some(clause) = deferred_mysql_partition_clause {
+        if let Some(statement) = statements.first_mut() {
+            append_mysql_table_option(statement, &clause);
+        }
+    }
+
     if capabilities.comment
         && matches!(
             dialect,
             StructureDialect::Postgres
+                | StructureDialect::Sundb
                 | StructureDialect::Oracle
                 | StructureDialect::Dameng
                 | StructureDialect::Oscar

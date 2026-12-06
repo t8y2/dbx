@@ -155,6 +155,7 @@ Ask the MCP client to:
 | `dbx_get_routine_source` | Return the source of a stored procedure or function by name, with an optional `signature` for overloaded names |
 | `dbx_get_schema_context` | Return compact schema context suitable for an AI model |
 | `dbx_execute_query` | Execute SQL or a supported MongoDB shell command, returning 100 rows by default (up to 1000 with the `max_rows` parameter) |
+| `dbx_query` | Run one read-only SQL statement (SELECT, SHOW, DESC/DESCRIBE, EXPLAIN or WITH); writes, DDL, multi-statement scripts, EXPLAIN ANALYZE and locking reads are rejected |
 | `dbx_execute_batch` | Execute a SQL script containing multiple statements in one call, returning a result per statement (or a single merged result with `use_transaction` on a multi-statement script) |
 | `dbx_open_session` | Open a stateful SQL query session pinned to one backend connection |
 | `dbx_close_session` | Close a session and release its pinned connection resources |
@@ -162,7 +163,7 @@ Ask the MCP client to:
 | `dbx_salesforce_current_user` | Show the Salesforce user and org behind a connection, including the "Modify All Data" flag |
 | `dbx_salesforce_prepare_write` | Prepare one Salesforce record write and return a summary plus a single-use confirm token |
 | `dbx_salesforce_apply_write` | Apply a prepared Salesforce write using its confirm token |
-| `dbx_peek_messages` | Read Kafka messages without committing consumer offsets |
+| `dbx_peek_messages` | Read Kafka topic or RabbitMQ queue messages |
 | `dbx_send_message` | Send a message to a supported message queue topic |
 | `dbx_open_table` | Open a table in the running DBX desktop application |
 | `dbx_execute_and_show` | Execute a query and display the result in the DBX desktop application |
@@ -171,7 +172,12 @@ When connection scoping is enabled, mutating connection tools and desktop UI too
 
 `dbx_execute_query` accepts an optional `max_rows` parameter (1–1000, default 100; out-of-range values are clamped, not rejected). It applies to SQL connections only: MongoDB shell commands always return at most 100 rows, and multi-statement scripts routed to the batch executor return at most 100 rows per statement.
 
-`dbx_peek_messages` reads a Kafka topic in local or Web mode when `mq-admin` is enabled. Pass `connection_id` or `connection_name`, `topic`, optional `count` (1–100, default 20), `start_position` (`latest` by default, `earliest`, or `offset`), and optional non-negative `partition`. A non-negative `offset` is required only in offset mode; without a partition it applies to all partitions. The JSON response preserves base64 payloads and metadata, reports broker partial reads via `incomplete`, and reports whole-message omissions under a 256 KiB output budget via `outputTruncated`. It respects connection/tool scopes and permits read-only and production reads without committing consumer offsets. It does not support other MQ types or continuous subscriptions.
+`dbx_peek_messages` reads a Kafka topic or RabbitMQ queue in local or Web mode when `mq-admin` is enabled. Pass `connection_id` or `connection_name`, `topic` (Kafka topic or RabbitMQ queue name), and optional `count` (1–100, default 20). The tool respects MCP connection and tool scopes and `mq` toolset ceilings.
+
+- Kafka requires **Read** access. It accepts `start_position` (`latest` by default, `earliest`, or `offset`), optional non-negative `partition`, and non-negative `offset` (required only in offset mode). It does not commit offsets.
+- RabbitMQ requires **Full** access and respects read-only and production protection. When **High-risk confirmation** is enabled, DBX requires desktop approval. It accepts optional `namespace` (defaults to the connection's virtual host) and rejects `*`, `_rabbitmq`, `_flat_mq`, and Kafka-only positioning parameters.
+- RabbitMQ uses AMQP `basic.get` + `nack(requeue=true)`. Messages are briefly unavailable to other consumers and can be flagged as redelivered on later deliveries. Requeueing can trigger quorum delivery limits on affected brokers. Empty queues return immediately and stream queues return an unsupported-queue-type error.
+- Optional `payload_char_limit` (1–65536 characters) trims previews to fit the remaining 256 KiB JSON budget. Binary previews use complete Base64 groups. Trimming preserves message metadata and sets `payloadTruncated: true` and `payloadBytes`. The response reports broker partial reads with `incomplete` and whole-message omissions with `outputTruncated`.
 
 `dbx_list_databases` returns only database names allowed by the selected connection's MCP database scope. `dbx_send_message` is available when message-queue support is included in the server build.
 
@@ -323,7 +329,9 @@ Use `DBX_MCP_SCOPE_CONNECTION_ID`, comma-separated `DBX_MCP_SCOPE_CONNECTION_IDS
 
 ## Safety
 
-Choose **Read only**, **Data read/write**, or **Full access** in DBX instead of placing permission flags in client configuration. Updated servers do not let `DBX_MCP_ALLOW_WRITES` or `DBX_MCP_ALLOW_DANGEROUS_SQL` widen the DBX policy. For upgrade compatibility, `DBX_MCP_ALLOW_WRITES=0` (or `false`) keeps MCP read-only until a central policy is saved for the first time; the legacy permission variables are ignored afterward.
+Choose **Read only**, **Data read/write**, or **Full access** in DBX instead of placing permission flags in client configuration. Updated servers do not let `DBX_MCP_ALLOW_WRITES` or `DBX_MCP_ALLOW_DANGEROUS_SQL` widen the DBX policy. `DBX_MCP_ALLOW_WRITES=0` (or `false`) forces the current MCP process to be read-only, even when saved group, connection, or database permissions allow writes. This applies to both local and Web backends without modifying saved settings. A value of `1`, `true`, or an unset variable still requires authorization from the DBX policy.
+
+When `MCP_READ_ONLY` identifies `DBX_MCP_ALLOW_WRITES` as the restriction, check the MCP client's launch configuration; changing DBX permissions cannot override it. Otherwise, follow the error's policy context in **DBX Settings → MCP**.
 
 MongoDB update/delete operations require a verifiably effective filter unless Full access is enabled. Aggregation stages such as `$out` and `$merge` are treated as high-risk writes.
 
@@ -355,7 +363,7 @@ SQL text is not included in normal MCP errors or logged by default. Enable tempo
 | `DBX_MCP_HTTP_ALLOW_REMOTE` | Set to `1` together with `--http-allow-remote` before a non-loopback bind is allowed |
 | `DBX_MCP_HTTP_ALLOWED_HOSTS` | Required Host authority allowlist for a non-loopback native bind |
 | `DBX_MCP_HTTP_ALLOWED_ORIGINS` | Required browser Origin allowlist for a non-loopback native bind |
-| `DBX_MCP_ALLOW_WRITES` | Upgrade compatibility only: `0`/`false` keeps an unconfigured policy read-only |
+| `DBX_MCP_ALLOW_WRITES` | `0`/`false` forces the current run to be read-only; `1`/`true` never widens DBX permissions |
 | `DBX_MCP_SCOPE_CONNECTION_ID` | Compatibility scope for one connection ID |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | Compatibility scope for multiple connection IDs |
 | `DBX_MCP_SCOPE_CONNECTION_NAME` | Restrict tools to one connection name |
@@ -560,14 +568,19 @@ MCP 配置：
 | `dbx_salesforce_current_user` | 显示连接背后的 Salesforce 用户与组织，包括 “Modify All Data” 标志 |
 | `dbx_salesforce_prepare_write` | 准备一条 Salesforce 记录写入，返回摘要和一次性确认令牌 |
 | `dbx_salesforce_apply_write` | 使用确认令牌应用已准备的 Salesforce 写入 |
-| `dbx_peek_messages` | 读取 Kafka 消息，不提交消费位点 |
+| `dbx_peek_messages` | 读取 Kafka Topic 或 RabbitMQ 队列消息 |
 | `dbx_send_message` | 向支持的消息队列 Topic 发送消息 |
 | `dbx_open_table` | 在 DBX 桌面端打开表 |
 | `dbx_execute_and_show` | 执行查询并在 DBX 桌面端展示结果 |
 
 `dbx_execute_query` 支持可选参数 `max_rows`（取值 1–1000，默认 100；越界值会被夹取到范围内，而不是报错）。该参数仅对 SQL 连接生效：MongoDB shell 命令始终最多返回 100 行，路由到批量执行器的多语句脚本每条语句最多返回 100 行。
 
-启用 `mq-admin` 后，`dbx_peek_messages` 可在本地和 Web 模式下读取 Kafka Topic。参数为 `connection_id` 或 `connection_name`、`topic`、可选 `count`（1–100，默认 20）、`start_position`（默认 `latest`，也支持 `earliest`、`offset`）及可选的非负 `partition`。仅 offset 模式必须且允许指定非负 `offset`，未指定分区时该位点应用于所有分区。JSON 结果保留 base64 消息体和元数据，通过 `incomplete` 标记底层不完整读取，通过 `outputTruncated` 标记因 256 KiB 输出预算而省略整条消息。工具遵守连接和工具范围，允许只读与生产连接读取，不提交消费位点，不支持其他 MQ 类型或持续订阅。
+启用 `mq-admin` 后，`dbx_peek_messages` 可在本地和 Web 模式下读取 Kafka Topic 或 RabbitMQ 队列。传入 `connection_id` 或 `connection_name`、`topic`（Kafka Topic 名或 RabbitMQ 队列名）及可选 `count`（1–100，默认 20）。工具遵守 MCP 连接范围、工具白名单及 `mq` 工具集上限。
+
+- Kafka 需要 **Read** 权限，支持 `start_position`（默认 `latest`，也支持 `earliest`、`offset`）、可选非负 `partition` 以及仅 `offset` 模式需要的非负 `offset`。读取不会提交消费位点。
+- RabbitMQ 需要 **Full** 权限，并受只读和生产保护限制。启用**高风险确认**时需要 DBX 桌面确认。可用 `namespace` 指定 vhost，省略时使用连接配置的 vhost。保留值 `*`、`_rabbitmq`、`_flat_mq` 及 Kafka 专有位点参数会被拒绝。
+- RabbitMQ 通过 AMQP `basic.get` + `nack(requeue=true)` 读取。消息被取出时短暂对其他消费者不可见，重新入队后再次投递时可能带有 redelivered 标记。部分 broker 版本和 Quorum 队列配置下，重复入队可能触发投递上限。空队列立即返回，Stream 队列会返回明确错误。
+- 可选 `payload_char_limit`（1–65536 字符）与剩余 256 KiB JSON 字节预算共同限制预览。二进制预览保留完整 Base64 编码块。截断时保留消息元数据，返回 `payloadTruncated: true` 和 `payloadBytes`。结果用 `incomplete` 标记底层不完整读取，用 `outputTruncated` 标记整条省略。
 
 `dbx_list_databases` 只返回该连接 MCP 数据库范围内允许访问的名称。`dbx_send_message` 仅在 Server 构建时包含消息队列支持时可用。
 
@@ -688,7 +701,9 @@ DBX 在 **设置 → MCP** 中保存一份权威策略，并在每次请求时�
 
 ### SQL 和命令安全
 
-请在 DBX 中选择 **只读**、**数据读写** 或 **完全访问**，不要在客户端配置中放置权限开关。新版 Server 不允许 `DBX_MCP_ALLOW_WRITES` 或 `DBX_MCP_ALLOW_DANGEROUS_SQL` 放宽 DBX 中央策略。为兼容升级，在中央策略首次保存前，`DBX_MCP_ALLOW_WRITES=0`（或 `false`）仍会保持 MCP 只读；策略保存后旧权限变量即被忽略。
+请在 DBX 中选择 **只读**、**数据读写** 或 **完全访问**，不要在客户端配置中放置权限开关。新版 Server 不允许 `DBX_MCP_ALLOW_WRITES` 或 `DBX_MCP_ALLOW_DANGEROUS_SQL` 放宽 DBX 中央策略。`DBX_MCP_ALLOW_WRITES=0`（或 `false`）会强制当前 MCP 进程只读，即使已保存的分组、连接或单库权限允许写入。此限制同时适用于本地和 Web 后端，不修改已保存的设置。设为 `1`、`true` 或不设置时，仍以 DBX 策略授权为准。
+
+当 `MCP_READ_ONLY` 指明限制来自 `DBX_MCP_ALLOW_WRITES` 时，请检查 MCP 客户端的启动配置；修改 DBX 权限无法覆盖此限制。其他情况请根据错误中的策略上下文检查 **DBX 设置 → MCP**。
 
 MongoDB 更新和删除在未启用完全访问时必须提供可验证有效的 filter；`$out`、`$merge` 聚合阶段按高风险写操作处理。
 
@@ -718,7 +733,7 @@ MongoDB 更新和删除在未启用完全访问时必须提供可验证有效的
 | `DBX_MCP_HTTP_ALLOW_REMOTE` | 与 `--http-allow-remote` 同时设置为允许监听非回环地址 |
 | `DBX_MCP_HTTP_ALLOWED_HOSTS` | 监听非回环地址时必填的 Host authority 白名单 |
 | `DBX_MCP_HTTP_ALLOWED_ORIGINS` | 监听非回环地址时必填的浏览器 Origin 白名单 |
-| `DBX_MCP_ALLOW_WRITES` | 仅用于升级兼容：`0`/`false` 使尚未配置的策略保持只读 |
+| `DBX_MCP_ALLOW_WRITES` | `0`/`false` 强制本次运行只读；`1`/`true` 不会扩大 DBX 权限 |
 | `DBX_MCP_SCOPE_CONNECTION_ID` | 兼容旧配置：限制到指定连接 ID |
 | `DBX_MCP_SCOPE_CONNECTION_IDS` | 兼容旧配置：限制到多个连接 ID |
 | `DBX_MCP_SCOPE_CONNECTION_NAME` | 限制到指定连接名称 |

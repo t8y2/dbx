@@ -47,6 +47,18 @@ pub(super) async fn prepare_table_ddl(
         .map_err(|error| format!("Cannot read complete MySQL DDL for '{table}': {error}"))?;
         return mysql_xugu::prepare(&ddl, columns, &request.target_schema, target_table);
     }
+    if oracle_xugu::is_pair(source_db_type, target_db_type) {
+        let ddl = oracle_xugu::source_ddl(state, request, source_pool_key, table).await?;
+        return oracle_xugu::prepare(
+            &ddl,
+            columns,
+            &request.source_schema,
+            table,
+            &request.target_schema,
+            target_table,
+            table_comment,
+        );
+    }
     let source_columns = if request.has_package_selection() {
         Some(serde_json::to_value(columns).map_err(|error| error.to_string())?)
     } else {
@@ -166,15 +178,37 @@ pub(super) async fn prepare_table_ddl(
                 }
             }
         } else {
-            match crate::schema::get_table_transfer_ddl_core(
-                state,
-                &request.source_connection_id,
-                &request.source_database,
-                &request.source_schema,
-                table,
-            )
-            .await
+            let partition_ddl = if !rebuild
+                && matches!((source_db_type, target_db_type), (DatabaseType::Postgres, DatabaseType::Postgres))
+                && matches!(target_driver_profile.as_deref(), None | Some("postgres"))
             {
+                crate::schema::get_postgres_selected_partition_ddl(
+                    state,
+                    &request.source_connection_id,
+                    &request.source_database,
+                    &request.source_schema,
+                    table,
+                    &request.tables,
+                    None,
+                )
+                .await?
+            } else {
+                None
+            };
+            let source_ddl = match partition_ddl {
+                Some(ddl) => Ok(ddl),
+                None => {
+                    crate::schema::get_table_transfer_ddl_core(
+                        state,
+                        &request.source_connection_id,
+                        &request.source_database,
+                        &request.source_schema,
+                        table,
+                    )
+                    .await
+                }
+            };
+            match source_ddl {
                 Ok(ddl)
                     if matches!((source_db_type, target_db_type), (DatabaseType::Xugu, DatabaseType::Xugu))
                         && xugu_table_ddl_is_unavailable(&ddl) =>
@@ -265,24 +299,35 @@ pub(super) async fn prepare_table_ddl(
             )
         }
     } else {
-        generate_create_table_ddl_with_column_quoting(
+        generate_create_table_ddl_with_source_profile(
             columns,
             target_table,
             &request.source_schema,
             &request.target_schema,
             target_db_type,
             source_db_type,
+            source_driver_profile.as_deref(),
             table_comment,
             request.target_catalog.as_deref(),
             request.quote_target_column_names,
         )
     };
 
+    // PostgreSQL's IF NOT EXISTS also suppresses a conflict with an index or
+    // sequence. Let the executor see the failure and verify the target kind.
+    let mut ddl = if *target_db_type == DatabaseType::Postgres {
+        match ddl.strip_prefix("CREATE TABLE IF NOT EXISTS ") {
+            Some(tail) => format!("CREATE TABLE {tail}"),
+            None => ddl,
+        }
+    } else {
+        ddl
+    };
+
     // MySQL-family targets: defer the foreign keys to ALTER statements so the table
     // creation order never has to satisfy foreign key dependencies (a foreign key cycle
     // has no valid CREATE TABLE order at all). The rebuild path above guarantees the
     // metadata behind `foreign_keys` is trustworthy before anything is stripped.
-    let mut ddl = ddl;
     let mut deferred_fk_alters = Vec::new();
     let mut deferred_fk_names = Vec::new();
     if supports_deferred_mysql_foreign_keys(target_db_type) && !foreign_keys.is_empty() {

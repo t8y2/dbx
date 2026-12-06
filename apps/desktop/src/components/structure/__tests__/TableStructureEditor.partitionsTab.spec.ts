@@ -1,4 +1,4 @@
-﻿// @vitest-environment happy-dom
+// @vitest-environment happy-dom
 
 import { createApp, nextTick, type App } from "vue";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,38 +35,11 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("vue-i18n", async (original) => ({ ...(await original<typeof import("vue-i18n")>()), useI18n: () => ({ t: (key: string) => key }) }));
 
-vi.mock("@lucide/vue", async () => {
+vi.mock("@lucide/vue", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@lucide/vue")>();
   const { defineComponent, h } = await import("vue");
   const Icon = defineComponent({ name: "Icon", setup: () => () => h("span") });
-  return {
-    AlertTriangle: Icon,
-    Check: Icon,
-    ChevronDown: Icon,
-    ChevronLeft: Icon,
-    ChevronRight: Icon,
-    ChevronUp: Icon,
-    ClipboardList: Icon,
-    Copy: Icon,
-    Database: Icon,
-    Info: Icon,
-    Keyboard: Icon,
-    KeyRound: Icon,
-    ListChevronsUpDown: Icon,
-    Loader2: Icon,
-    Maximize2: Icon,
-    Pencil: Icon,
-    Plus: Icon,
-    RefreshCw: Icon,
-    RotateCcw: Icon,
-    Rows3: Icon,
-    Save: Icon,
-    Search: Icon,
-    Settings: Icon,
-    SlidersHorizontal: Icon,
-    Trash2: Icon,
-    UserRound: Icon,
-    X: Icon,
-  };
+  return new Proxy(actual as Record<string, unknown>, { get: (target, key) => target[key as string] ?? Icon });
 });
 
 vi.mock("@/components/ui/button", async () => {
@@ -401,7 +374,7 @@ beforeEach(() => {
   mocks.loadObjectDdl.mockResolvedValue({ ddl: TABLE_DDL, cacheStatus: "remote" });
   mocks.loadObjectMetadataFacet.mockImplementation(async (_request: unknown, facet: string) => ({
     value:
-      facet === "comment"
+      facet === "comment" || facet === "owner"
         ? ""
         : facet === "columns"
           ? [
@@ -617,6 +590,42 @@ describe("TableStructureEditor partitions tab", () => {
     };
     expect(options.operations).toHaveLength(1);
     expect(options.operations[0]).toMatchObject({ kind: "detach", name: "sales_2024" });
+  });
+
+  it.each([
+    { databaseType: "goldendb", schema: "app_db", owner: "app_db", childSchema: "app_db", kind: "truncate", icon: "partitionTruncate", parentSchema: "", parentTable: "", sql: "ALTER TABLE `app_db`.`sales` TRUNCATE PARTITION `p2025sp0`;" },
+    { databaseType: "postgres", schema: "public", owner: "shards", childSchema: "archive", kind: "detach", icon: "partitionDetach", parentSchema: "shards", parentTable: "p2025", sql: 'ALTER TABLE "shards"."p2025" DETACH PARTITION "archive"."p2025sp0";' },
+  ] as const)("previews and queues the $databaseType $kind on the selected subpartition", async ({ databaseType, schema, owner, childSchema, kind, icon, parentSchema, parentTable, sql }) => {
+    const previousType = mocks.connection.db_type;
+    mocks.connection.db_type = databaseType;
+    try {
+      mocks.getTablePartitioning.mockResolvedValue({
+        isPartitioned: true,
+        isPartition: false,
+        strategy: "range",
+        keyDefinition: "RANGE (sold_on)",
+        keyColumns: ["sold_on"],
+        partitions: [{ schema: owner, name: "p2025", isLeaf: false, children: [{ schema: childSchema, name: "p2025sp0", isLeaf: true, children: [] }] }],
+      });
+      mocks.buildTablePartitionOperationSql.mockResolvedValue({ statements: [sql], warnings: [] });
+      const root = await mountStructureEditor({ database: schema, schema, tableName: "sales", initialTab: "partitions", initialTabRequestId: 1 });
+      const childRow = root.querySelector('[data-partition-depth="1"]')?.parentElement;
+      expect(childRow?.textContent).toContain("p2025sp0");
+      const button = childRow?.querySelector<HTMLButtonElement>(`button[title="structureEditor.${icon}"]`);
+      expect(button).not.toBeNull();
+      button!.click();
+
+      const operation = { kind, name: "p2025sp0", schema: childSchema, parentSchema, parentTable };
+      await vi.waitFor(() => expect(root.querySelector('[data-dialog="open"]')?.textContent).toContain(sql), { timeout: 3000 });
+      expect(mocks.buildTablePartitionOperationSql).toHaveBeenLastCalledWith(expect.objectContaining({ databaseType, schema, tableName: "sales", operations: [expect.objectContaining({ ...operation, id: "partition-preview" })] }));
+
+      buttonWithText(root.querySelector<HTMLElement>('[data-dialog="open"]')!, "common.confirm").click();
+      await vi.waitFor(() => expect(mocks.buildTablePartitionOperationSql).toHaveBeenLastCalledWith(expect.objectContaining({ databaseType, schema, tableName: "sales", operations: [expect.objectContaining({ ...operation, id: expect.stringMatching(/^partition-op:/) })] })), { timeout: 3000 });
+      expect(root.textContent).toContain("structureEditor.partitionPendingOperations");
+      expect(mocks.executeBatch).not.toHaveBeenCalled();
+    } finally {
+      mocks.connection.db_type = previousType;
+    }
   });
 
   it("surfaces a load failure instead of an empty state", async () => {

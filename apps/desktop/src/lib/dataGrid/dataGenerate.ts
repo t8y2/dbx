@@ -20,6 +20,7 @@ export const GeneratorHierarchy: GeneratorNode[] = [
       { key: "time", label: "时间" },
       { key: "sequence", label: "序列" },
       { key: "enum", label: "枚举" },
+      { key: "bitmask", label: "位串" },
       { key: "text", label: "文本" },
       { key: "image", label: "图像或二进制" },
       { key: "foreign_key", label: "外键" },
@@ -105,8 +106,8 @@ export interface GeneratorParams {
   // range
   start?: string;
   end?: string;
-  min?: number;
-  max?: number;
+  min?: number | string;
+  max?: number | string;
   // text
   minLength?: number;
   maxLength?: number;
@@ -118,13 +119,16 @@ export interface GeneratorParams {
   weekdayMode?: "all" | "weekday" | "custom";
   weekdays?: number[];
   // sequence
-  startValue?: number;
-  increment?: number;
-  sequenceMin?: number;
-  sequenceMax?: number;
+  startValue?: number | string;
+  increment?: number | string;
+  sequenceMin?: number | string;
+  sequenceMax?: number | string;
   sequenceCycle?: boolean;
   // enum
   values?: string;
+  // bit string
+  bitWidth?: number;
+  bitVarying?: boolean;
   // regex
   pattern?: string;
   rawPattern?: boolean;
@@ -1196,20 +1200,100 @@ const KnownColumnPatterns: Array<{ pattern: RegExp; generatorKey: string }> = [
   { pattern: /owner|creator|author|created_by|updated_by|modified_by|operator|user$/i, generatorKey: "full_name" },
 ];
 
+/**
+ * Column metadata carries the full SQL type, modifiers included: `time(3)`,
+ * `bit(1)`, `numeric(10,2)`, `character varying(64)`,
+ * `timestamp(6) without time zone`. Comparing that raw string made every
+ * comparison below miss the moment a modifier was present — `time(3)` and
+ * `bit(1)` columns fell through to the plain text generator and received values
+ * the server rejects for that column (#12994). Strip the modifiers and collapse
+ * whitespace so the classifier sees the bare type name.
+ *
+ * `tinyint(1)` is the one type that still needs its modifier, which is why
+ * {@link isBooleanColumnType} looks at the original string.
+ */
+export function normalizeColumnDataType(dataType: string): string {
+  return dataType
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const BOOLEAN_COLUMN_TYPE_RE = /^(?:bool|boolean|bit)$/;
+const TINYINT_BOOLEAN_WIDTH_RE = /^tinyint\s*\(\s*1\s*\)$/;
+const BIT_WIDTH_RE = /^bit\s*\(\s*(\d+)\s*\)$/;
+
+/** `bool` / `boolean` / `bit(1)` / MySQL's `tinyint(1)` all hold a boolean flag. */
+export function isBooleanColumnType(dataType: string): boolean {
+  const raw = dataType.toLowerCase().trim();
+  if (TINYINT_BOOLEAN_WIDTH_RE.test(raw)) return true;
+  const bitWidth = BIT_WIDTH_RE.exec(raw);
+  if (bitWidth) return Number(bitWidth[1]) === 1;
+  return BOOLEAN_COLUMN_TYPE_RE.test(normalizeColumnDataType(raw));
+}
+
+const BIT_COLUMN_TYPE_RE = /^(bit|varbit)(?:\s+varying)?\s*(?:\(\s*(\d+)\s*\))?$/;
+
+export interface BitColumnShape {
+  /** Number of bits the column stores; 1 for a bare `bit`. */
+  width: number;
+  /** `bit varying` / `varbit` accept any length up to `width`. */
+  varying: boolean;
+}
+
+/**
+ * Width and variability of a `bit` family column, or null for every other type.
+ * PostgreSQL and MySQL keep the declared width in the type text (`bit(8)`,
+ * `bit varying(8)`, `varbit(8)`), and a value written to those columns must
+ * have exactly that many bits, so the generator needs the width rather than
+ * just the bare type name (#13014). The raw type text is parsed here because
+ * {@link normalizeColumnDataType} strips the parenthesized modifier.
+ */
+export function bitColumnShape(dataType: string): BitColumnShape | null {
+  const match = BIT_COLUMN_TYPE_RE.exec(dataType.toLowerCase().replace(/\s+/g, " ").trim());
+  if (!match) return null;
+  const varying = match[1] === "varbit" || /varying/.test(match[0]);
+  return { width: match[2] ? Number(match[2]) : 1, varying };
+}
+
+/**
+ * `serial` and its aliases are the only types whose name contains "serial":
+ * PostgreSQL's `serial` / `smallserial` / `bigserial` pseudo-type (and the
+ * `serial2` / `serial4` / `serial8` spellings). Matching the substring instead
+ * classified any other type whose text mentions serial, such as the
+ * `serial_number_code` column the app-tests cover, as an integer.
+ */
+const SERIAL_TYPE_RE = /^(?:big|small)?serial[248]?$/;
+
+function isSerialType(dataType: string): boolean {
+  return SERIAL_TYPE_RE.test(normalizeColumnDataType(dataType));
+}
+
 export function findGeneratorKey(columnName: string, dataType: string, isAutoIncrement?: boolean): string {
   if (isAutoIncrement) return "sequence";
-  const type = dataType.toLowerCase();
-  const isNumeric = /^number(?:\s*\([^)]*\))?$/.test(type.trim()) || type.includes("int") || type === "smallint" || type === "bigint" || type.includes("bool") || type.includes("decimal") || type.includes("numeric") || type.includes("float") || type.includes("double") || type === "real";
-  const isDateTime = type.includes("date") || type.includes("timestamp") || type === "time";
+  const type = normalizeColumnDataType(dataType);
+  // `serial` / `bigserial` increment by definition, so they stay on the sequence
+  // generator even when the driver does not report a default for them.
+  if (isSerialType(dataType)) return "sequence";
+  const isNumeric = /^number$/.test(type) || type.includes("int") || type.includes("bool") || /^bit\b/.test(type) || type.includes("decimal") || type.includes("numeric") || type.includes("float") || type.includes("double") || type === "real";
+  const isDateTime = type.includes("date") || type.includes("timestamp") || /^time\b/.test(type);
   const isBinary = type.includes("binary") || type.includes("blob") || type.includes("bytea");
-  const isBoolType = type === "bool" || type === "boolean" || type === "bit" || type === "tinyint(1)";
+  const isBoolType = isBooleanColumnType(dataType);
+  const bitShape = bitColumnShape(dataType);
   const isBoolName = /^(is|has|had|can|did|enable|disable|allow|use|visible|deleted|active|flag)[_-]?/i.test(columnName);
+  // A wider `bit(n)` / `bit varying(n)` column stores a bit string of exactly
+  // n bits, so it gets its own generator that honours the width; only `bit(1)`
+  // (and the bare `bit` boolean spellings) stay on the 0/1 enum. Checked before
+  // the numeric/date/binary split because `varbit` matches none of them.
+  if (bitShape && (bitShape.varying || bitShape.width > 1)) return "bitmask";
   if (isNumeric || isDateTime || isBinary) {
-    if (type.includes("serial")) return "sequence";
-    if (isBoolType || (isNumeric && isBoolName)) return "enum";
+    if (isBoolType || /^bit\b/.test(type) || (isNumeric && isBoolName)) return "enum";
     if (/status|state/i.test(columnName)) return "enum";
     if (isNumeric) return "number";
-    if (type === "time") return "time";
+    // `time`, `time(6)` and `time without time zone` must not fall through to the
+    // datetime generator: a full timestamp is not a valid value for a TIME column.
+    if (/^time\b/.test(type)) return "time";
     if (isDateTime) return "datetime";
     if (isBinary) return "text";
   }
@@ -1223,6 +1307,7 @@ export function findGeneratorKey(columnName: string, dataType: string, isAutoInc
 
 export interface ColumnAttrs {
   dataType: string;
+  isPrimaryKey?: boolean;
   isAutoIncrement?: boolean;
   columnDefault?: string | null;
   numericPrecision?: number | null;
@@ -1393,6 +1478,16 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
       params.maxLength = 20;
       return params;
     }
+    const baseType = normalizeColumnDataType(type);
+    if (attrs.isPrimaryKey && (baseType.includes("char") || baseType.includes("text") || baseType === "clob")) {
+      const typeLength = Number(/\(\s*(\d+)(?:\s+(?:char|byte))?\s*\)/.exec(type)?.[1]);
+      const declaredLength = charLen && charLen > 0 ? charLen : typeLength;
+      const length = declaredLength > 0 ? Math.min(declaredLength, 32) : 32;
+      params.textFormat = "hex";
+      params.minLength = length;
+      params.maxLength = length;
+      return params;
+    }
     if (charLen !== null && charLen > 0) {
       const effectiveLen = Math.min(charLen, 2000);
       if (effectiveLen <= 20) {
@@ -1446,9 +1541,9 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
   }
 
   if (generatorKey === "enum") {
-    const t = attrs.dataType.toLowerCase();
-    const isNum = t.includes("int") || t.includes("bool") || t.includes("decimal") || t.includes("numeric") || t.includes("float") || t.includes("double") || t === "real";
-    const isBoolType = t === "bool" || t === "boolean" || t === "bit" || t === "tinyint(1)";
+    const normalizedType = normalizeColumnDataType(attrs.dataType);
+    const isNum = normalizedType.includes("int") || normalizedType.includes("bool") || /^bit\b/.test(normalizedType) || normalizedType.includes("decimal") || normalizedType.includes("numeric") || normalizedType.includes("float") || normalizedType.includes("double") || normalizedType === "real";
+    const isBoolType = isBooleanColumnType(attrs.dataType);
     const isBoolName = /^(is|has|had|can|did|enable|disable|allow|use|visible|deleted|active|flag)[_-]?/i.test(_columnName);
     if (isBoolType || (isNum && isBoolName)) {
       params.values = "0\n1";
@@ -1457,6 +1552,13 @@ function buildDefaultGeneratorParams(_columnName: string, attrs: ColumnAttrs, ge
     } else {
       params.values = "A\nB\nC\nD\nE";
     }
+    return params;
+  }
+
+  if (generatorKey === "bitmask") {
+    const shape = bitColumnShape(attrs.dataType);
+    params.bitWidth = shape?.width ?? 8;
+    params.bitVarying = shape?.varying ?? false;
     return params;
   }
 
@@ -1607,6 +1709,153 @@ export function getGeneratorCategoryAndLabel(key: string): { category: string; c
   return { category: "general", categoryLabel: "通用", label: key };
 }
 
+type NumericInput = { readonly integer: true; readonly value: bigint } | { readonly integer: false; readonly value: number };
+
+const MAX_EXACT_NUMERIC_INPUT_DIGITS = 10000;
+
+function parseExactDecimalInteger(text: string): bigint | undefined {
+  const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:e([+-]?\d+))?$/i.exec(text);
+  if (!match) return undefined;
+  const [, sign, integerPart = "", fractionPart = "", leadingFraction = "", exponentText] = match;
+  const fractional = integerPart ? fractionPart : leadingFraction;
+  const digits = `${integerPart}${fractional}`.replace(/^0+/, "");
+  if (!digits) return 0n;
+  const exponent = exponentText ? Number(exponentText) : 0;
+  if (!Number.isSafeInteger(exponent)) return undefined;
+  const shift = exponent - fractional.length;
+  let integerDigits: string;
+  if (shift >= 0) {
+    if (digits.length + shift > MAX_EXACT_NUMERIC_INPUT_DIGITS) return undefined;
+    integerDigits = digits + "0".repeat(shift);
+  } else {
+    const fractionalZeros = -shift;
+    if (fractionalZeros >= digits.length || !/^0+$/.test(digits.slice(-fractionalZeros))) return undefined;
+    integerDigits = digits.slice(0, -fractionalZeros);
+  }
+  const value = BigInt(integerDigits);
+  return sign === "-" ? -value : value;
+}
+
+function parseNumericInput(value: number | string | undefined): NumericInput | undefined {
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) return undefined;
+    if (Number.isInteger(value)) return { integer: true, value: BigInt(value) };
+    return { integer: false, value };
+  }
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed)) return undefined;
+  const exactInteger = parseExactDecimalInteger(trimmed);
+  if (exactInteger !== undefined) return { integer: true, value: exactInteger };
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric)) return undefined;
+  return { integer: false, value: numeric };
+}
+
+function numericInputAsNumber(parsed: NumericInput): number {
+  return parsed.integer ? Number(parsed.value) : parsed.value;
+}
+
+export function numericInputValueAsNumber(value: number | string | undefined, fallback: number): number {
+  const parsed = parseNumericInput(value);
+  return parsed === undefined ? fallback : numericInputAsNumber(parsed);
+}
+
+function positiveModulo(value: bigint, divisor: bigint): bigint {
+  return ((value % divisor) + divisor) % divisor;
+}
+
+function generatedIntegerValue(value: bigint): number | bigint {
+  return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value;
+}
+
+/** Returns the next exact integer sequence start for an integer query value. */
+export function nextIntegerSequenceStart(value: unknown): number | string {
+  let next: bigint | undefined;
+  if (typeof value === "bigint") next = value + 1n;
+  else if (typeof value === "number" && Number.isSafeInteger(value)) next = BigInt(value) + 1n;
+  else if (typeof value === "string") {
+    const integer = parseExactDecimalInteger(value.trim());
+    if (integer !== undefined) next = integer + 1n;
+  }
+  if (next === undefined) return 1;
+  return next >= BigInt(Number.MIN_SAFE_INTEGER) && next <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(next) : next.toString();
+}
+
+function randomBigIntBelow(limit: bigint): bigint {
+  const bits = limit.toString(2).length;
+  const firstBits = bits % 30 || 30;
+  while (true) {
+    let value = BigInt(Math.floor(Math.random() * 2 ** firstBits));
+    for (let remaining = bits - firstBits; remaining > 0; remaining -= 30) {
+      value = (value << 30n) + BigInt(Math.floor(Math.random() * 2 ** 30));
+    }
+    if (value < limit) return value;
+  }
+}
+
+/** Generates a uniformly distributed integer, keeping arbitrarily large integer bounds exact. */
+export function generateRandomInteger(minimumInput: number | string | undefined, maximumInput: number | string | undefined): number | bigint {
+  const minimum = parseNumericInput(minimumInput) ?? { integer: true as const, value: 1n };
+  const maximum = parseNumericInput(maximumInput) ?? { integer: true as const, value: 1000n };
+  if (minimum.integer && maximum.integer) {
+    const minValue = minimum.value;
+    const maxValue = maximum.value;
+    if (minValue >= BigInt(Number.MIN_SAFE_INTEGER) && maxValue <= BigInt(Number.MAX_SAFE_INTEGER)) {
+      return randInt(Number(minValue), Number(maxValue));
+    }
+    const range = maxValue - minValue + 1n;
+    if (range <= 0n) return generatedIntegerValue(minValue);
+    return generatedIntegerValue(minValue + randomBigIntBelow(range));
+  }
+  return randInt(numericInputAsNumber(minimum), numericInputAsNumber(maximum));
+}
+
+/** Generates a decimal using the same numeric-input normalization as integer generation. */
+export function generateRandomDecimal(minimumInput: number | string | undefined, maximumInput: number | string | undefined, decimals: number): number {
+  return randDecimal(numericInputValueAsNumber(minimumInput, 1), numericInputValueAsNumber(maximumInput, 1000), decimals);
+}
+
+/** Calculates a sequence value exactly for integer inputs while preserving decimal-sequence compatibility. */
+export function generateSequenceValue(rowIndex: number, params?: GeneratorParams): number | bigint {
+  const start = parseNumericInput(params?.startValue) ?? { integer: true as const, value: 1n };
+  const increment = parseNumericInput(params?.increment) ?? { integer: true as const, value: 1n };
+  const minimum = parseNumericInput(params?.sequenceMin);
+  const maximum = parseNumericInput(params?.sequenceMax);
+  const exactInteger = [start, increment, minimum, maximum].every((value) => value === undefined || value.integer);
+
+  if (!exactInteger) {
+    const startNumber = numericInputAsNumber(start);
+    const incrementNumber = numericInputAsNumber(increment);
+    let value = startNumber + rowIndex * incrementNumber;
+    if (minimum !== undefined && maximum !== undefined && params?.sequenceCycle) {
+      const minNumber = numericInputAsNumber(minimum);
+      const maxNumber = numericInputAsNumber(maximum);
+      const range = maxNumber - minNumber + 1;
+      value = minNumber + ((((value - minNumber) % range) + range) % range);
+    } else if (minimum !== undefined && value < numericInputAsNumber(minimum)) {
+      value = numericInputAsNumber(minimum);
+    } else if (maximum !== undefined && value > numericInputAsNumber(maximum)) {
+      value = numericInputAsNumber(maximum);
+    }
+    return value;
+  }
+
+  let value = start.value as bigint;
+  value += BigInt(rowIndex) * (increment.value as bigint);
+  const minValue = minimum?.value as bigint | undefined;
+  const maxValue = maximum?.value as bigint | undefined;
+  if (minValue !== undefined && maxValue !== undefined && params?.sequenceCycle && maxValue >= minValue) {
+    const range = maxValue - minValue + 1n;
+    value = minValue + positiveModulo(value - minValue, range);
+  } else if (minValue !== undefined && value < minValue) {
+    value = minValue;
+  } else if (maxValue !== undefined && value > maxValue) {
+    value = maxValue;
+  }
+  return generatedIntegerValue(value);
+}
+
 export function generateValue(columnName: string, dataType: string, generatorKey: string | undefined, rowIndex: number, params?: GeneratorParams, columnDefault?: string | null): unknown {
   // null / default overrides
   if (params?.includeNull && params.nullPercent && Math.random() * 100 < params.nullPercent) return null;
@@ -1626,23 +1875,12 @@ export function generateValue(columnName: string, dataType: string, generatorKey
     const min = params?.min ?? 1;
     const max = params?.max ?? 1000;
     if (params?.numberType === "decimal") {
-      return randDecimal(min, max, params.decimalPlaces ?? 2);
+      return generateRandomDecimal(min, max, params.decimalPlaces ?? 2);
     }
-    return randInt(min, max);
+    return generateRandomInteger(min, max);
   }
   if (key === "sequence") {
-    const start = params?.startValue ?? 1;
-    const inc = params?.increment ?? 1;
-    let val = start + rowIndex * inc;
-    if (params?.sequenceMin !== undefined && params?.sequenceMax !== undefined && params?.sequenceCycle) {
-      const range = params.sequenceMax - params.sequenceMin + 1;
-      val = params.sequenceMin + ((((val - params.sequenceMin) % range) + range) % range);
-    } else if (params?.sequenceMin !== undefined && val < params.sequenceMin) {
-      val = params.sequenceMin;
-    } else if (params?.sequenceMax !== undefined && val > params.sequenceMax) {
-      val = params.sequenceMax;
-    }
-    return val;
+    return generateSequenceValue(rowIndex, params);
   }
   if (key === "datetime") {
     const start = params?.start ? parseLocalDate(params.start) : new Date("2020-01-01");
@@ -1669,6 +1907,16 @@ export function generateValue(columnName: string, dataType: string, generatorKey
       .filter(Boolean);
     if (vals.length === 0) return pick(["A", "B", "C", "D", "E"]);
     return vals[Math.floor(Math.random() * vals.length)];
+  }
+  if (key === "bitmask") {
+    // A fixed `bit(n)` column rejects any value whose length differs from n,
+    // while `bit varying(n)` accepts 1..n bits; the width comes from the column
+    // declaration, falling back to the parameter panel value (#13014).
+    const shape = bitColumnShape(dataType);
+    const width = Math.max(1, params?.bitWidth ?? shape?.width ?? 8);
+    const varying = params?.bitVarying ?? shape?.varying ?? false;
+    const length = varying ? 1 + Math.floor(Math.random() * width) : width;
+    return Array.from({ length }, () => (Math.random() < 0.5 ? "0" : "1")).join("");
   }
   if (key === "text") {
     const fmt = params?.textFormat ?? "lorem";
@@ -1748,7 +1996,7 @@ export function generateValue(columnName: string, dataType: string, generatorKey
     return params?.uuidHyphens !== false ? uuid.join("-") : uuid.join("");
   }
   if (key === "foreign_key") {
-    return randInt(params?.min ?? 1, params?.max ?? 500);
+    return randInt(numericInputValueAsNumber(params?.min, 1), numericInputValueAsNumber(params?.max, 500));
   }
   if (key === "image") return `0x${Array.from({ length: 16 }, () => randInt(0, 255).toString(16).padStart(2, "0")).join("")}`;
   if (key === "regex") {
@@ -1763,12 +2011,15 @@ export function generateValue(columnName: string, dataType: string, generatorKey
 }
 
 function generateByType(type: string, rowIndex: number): unknown {
-  const t = type.toLowerCase();
-  if (t.includes("int") || t.includes("serial") || t === "bigint" || t === "smallint" || t === "tinyint") return randInt(1, 1000);
+  const t = normalizeColumnDataType(type);
+  if (t.includes("int") || isSerialType(type) || t === "bigint" || t === "smallint" || t === "tinyint") return randInt(1, 1000);
   if (t.includes("decimal") || t.includes("numeric") || t.includes("float") || t.includes("double") || t === "real") return randDecimal(0, 10000, 2);
   if (t.includes("bool")) return Math.random() > 0.5 ? 1 : 0;
+  // `datetime` / `timestamp` need a full timestamp; a bare TIME column only
+  // accepts a clock time, so it must not reuse the timestamp generator (#12994).
+  if (t.includes("timestamp") || t.includes("datetime")) return randTimestamp(new Date("2020-01-01"), new Date("2025-12-31"));
+  if (/^time\b/.test(t)) return generateTimeInRange();
   if (t.includes("date")) return randDate(new Date("2020-01-01"), new Date("2025-12-31"));
-  if (t.includes("time")) return randTimestamp(new Date("2020-01-01"), new Date("2025-12-31"));
   return `value_${rowIndex + 1}`;
 }
 
@@ -1799,9 +2050,11 @@ function formatOracleTemporalValue(value: string, dataType: string): string | nu
 export function formatGeneratedValue(value: unknown, databaseType?: DatabaseType, dataType?: string): string {
   if (isGeneratedSqlExpression(value)) return value.sql;
   if (value === null || value === undefined) return "NULL";
-  if (typeof value === "number") return String(value);
+  if (typeof value === "number" || typeof value === "bigint") return String(value);
   if (typeof value === "boolean") return value ? "1" : "0";
   const stringValue = String(value);
+  const bitLiteral = formatBitStringLiteral(stringValue, databaseType, dataType);
+  if (bitLiteral) return bitLiteral;
   if ((databaseType === "oracle" || databaseType === "oceanbase-oracle") && dataType) {
     const temporalValue = formatOracleTemporalValue(stringValue, dataType);
     if (temporalValue) return temporalValue;
@@ -1817,6 +2070,22 @@ export function formatGeneratedValue(value: unknown, databaseType?: DatabaseType
     return quoteGeneratedString(jsonText);
   }
   return quoteGeneratedString(stringValue);
+}
+
+const POSTGRES_BIT_LITERAL_DATABASES = new Set<string>(["postgres", "kingbase", "highgo", "uxdb", "vastbase", "gaussdb", "opengauss", "redshift", "kwdb"]);
+const MYSQL_BIT_LITERAL_DATABASES = new Set<string>(["mysql", "doris", "starrocks", "goldendb", "databend", "sundb", "gbase"]);
+
+/**
+ * Bit strings need their dialect literal: PostgreSQL reads `B'1010'` and MySQL
+ * `b'1010'`, and MySQL rejects a bare `'1010'` for a `BIT(n)` column while
+ * PostgreSQL coerces it (#13014). Unknown dialects keep the quoted string so
+ * this never emits a literal the target cannot parse.
+ */
+function formatBitStringLiteral(value: string, databaseType: DatabaseType | undefined, dataType: string | undefined): string | null {
+  if (!databaseType || !dataType || !bitColumnShape(dataType) || !/^[01]+$/.test(value)) return null;
+  if (POSTGRES_BIT_LITERAL_DATABASES.has(databaseType)) return `B'${value}'`;
+  if (MYSQL_BIT_LITERAL_DATABASES.has(databaseType)) return `b'${value}'`;
+  return null;
 }
 
 function isJsonType(dataType: string | undefined): boolean {
@@ -1868,6 +2137,7 @@ function generatedValueIdentity(value: unknown): string {
   if (value === null) return "null";
   if (value === undefined) return "undefined";
   if (typeof value === "number") return `number:${value}`;
+  if (typeof value === "bigint") return `bigint:${value}`;
   if (typeof value === "boolean") return `boolean:${value}`;
   if (typeof value === "string") return `string:${value}`;
   return `${typeof value}:${JSON.stringify(value)}`;

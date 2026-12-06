@@ -1,6 +1,8 @@
 import type { ConnectionConfig, PluginFormField, PluginFormFieldValue } from "@/types/database";
+import type { MqttConnectionConfig } from "@/types/mqtt";
 import { isSavedCredential } from "@/lib/security/passwordViewer";
 import { pluginFieldIsRequired } from "@/lib/plugins/pluginFieldConditions";
+import { sqlServerUsesWindowsAuthentication } from "@/lib/connection/sqlServerAuthentication";
 
 type PasswordAuthenticationConfig = Pick<ConnectionConfig, "db_type" | "driver_profile" | "url_params">;
 
@@ -18,6 +20,9 @@ function hiveServerUrlParams(urlParams?: string): Map<string, string> {
 }
 
 export function connectionUsesPasswordlessAuthentication(config: PasswordAuthenticationConfig): boolean {
+  // Keep imported Windows configurations passwordless too: unsupported platforms/drivers
+  // must report the auth-mode error, not ask for an unrelated SQL login password.
+  if (sqlServerUsesWindowsAuthentication(config)) return true;
   const profile = config.driver_profile || config.db_type;
   const isImpala = config.db_type === "impala" || profile === "impala";
   const isKyuubi = config.db_type === "kyuubi" || profile === "kyuubi";
@@ -30,6 +35,11 @@ export function connectionUsesPasswordlessAuthentication(config: PasswordAuthent
 }
 
 export function connectionNeedsPasswordPrompt(config: ConnectionConfig): boolean {
+  if (config.db_type === "mqtt") {
+    const mqttConfig = config.external_config as Partial<MqttConnectionConfig> | undefined;
+    // Certificate auth carries any optional broker credentials in external_config.auth.
+    if (mqttConfig?.auth?.kind === "certificate") return false;
+  }
   return config.save_password === false && (!config.password || isSavedCredential(config.password)) && !connectionUsesPasswordlessAuthentication(config);
 }
 

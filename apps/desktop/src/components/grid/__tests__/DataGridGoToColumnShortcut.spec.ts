@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import i18n from "@/i18n";
 import type { DatabaseType, QueryResult } from "@/types/database";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import HBaseBrowser from "@/components/hbase/HBaseBrowser.vue";
+import * as api from "@/lib/backend/api";
 import type { DataGridToolbarActionCapability } from "@/lib/dataGrid/dataGridToolbar";
 import { loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 
@@ -59,6 +61,7 @@ function mountGrid(
     slots?: Record<string, () => ReturnType<typeof h>>;
     withTableMetadata?: boolean;
     context?: "table-data" | "results";
+    columnLayoutScopeKey?: string;
     queryMultiSource?: boolean;
     databaseType?: DatabaseType;
     sourceDatabase?: string;
@@ -106,6 +109,7 @@ function mountGrid(
                   result,
                   databaseType: options.databaseType ?? "mysql",
                   context: options.context ?? "table-data",
+                  columnLayoutScopeKey: options.columnLayoutScopeKey,
                   onExecuteSql: options.filterControls ? async () => undefined : undefined,
                   queryMultiSource: options.queryMultiSource,
                   joinedWriteTargets: options.joinedWriteTargetCount ? Array.from({ length: options.joinedWriteTargetCount }, (_, index) => ({ tableMeta: { tableName: `table_${index}`, columns: [], primaryKeys: [] }, sourceColumns: ["id"] })) : undefined,
@@ -211,6 +215,12 @@ function goToColumnEvent(target: HTMLElement): KeyboardEvent {
   const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ctrlKey: true, key: "g" });
   target.dispatchEvent(event);
   return event;
+}
+
+function dialogButton(label: string): HTMLButtonElement {
+  const button = [...document.querySelectorAll<HTMLButtonElement>("button")].find((candidate) => candidate.textContent?.trim() === label);
+  if (!button) throw new Error(`Dialog button ${label} not found`);
+  return button;
 }
 
 afterEach(() => {
@@ -444,6 +454,127 @@ describe("DataGrid go-to-column shortcut", () => {
     expect(grid.value?.goToColumnToolbarCapability.active).toBe(false);
   });
 
+  it.each([
+    { view: "table", modifier: { ctrlKey: true } },
+    { view: "transpose", modifier: { metaKey: true } },
+  ])("routes Find to the focused column lookup or data grid in $view view", async ({ view, modifier }) => {
+    const { host } = mountGrid({ columns: ["id", "name"] });
+    await settle();
+    const root = gridRoot(host);
+    root.focus();
+    if (view === "transpose") {
+      root.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+      await settle();
+      expect(host.querySelector("[data-grid-transpose-header]")).not.toBeNull();
+    }
+    goToColumnEvent(root);
+    await settle();
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-panel] input")!;
+    expect(document.activeElement).toBe(input);
+    input.value = "name";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.setSelectionRange(input.value.length, input.value.length);
+    await settle();
+
+    const find = () => new KeyboardEvent("keydown", { key: "f", ...modifier, bubbles: true, cancelable: true });
+    input.dispatchEvent(find());
+    await settle();
+    expect(host.querySelector("[data-grid-search-bar]")).toBeNull();
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe("name");
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
+
+    root.focus();
+    root.dispatchEvent(find());
+    await settle();
+    expect(document.activeElement).toBe(host.querySelector("[data-grid-search-bar] input"));
+  });
+
+  it.each([
+    { binding: "Mod+Shift+J", keys: { key: "J", shiftKey: true } },
+    { binding: "Mod+Alt+Enter", keys: { key: "Enter", altKey: true } },
+  ])("honors $binding as Find in column lookup and as transpose on the grid", async ({ binding, keys }) => {
+    const { host, settingsStore } = mountGrid({ columns: ["id", "name"] });
+    settingsStore.updateEditorSettings({ shortcuts: { ...settingsStore.editorSettings.shortcuts, focusSearch: binding, toggleTranspose: binding } });
+    await settle();
+    goToColumnEvent(gridRoot(host));
+    await settle();
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-search]")!;
+    input.value = "name";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.setSelectionRange(input.value.length, input.value.length);
+    await settle();
+
+    const oldShortcut = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+    input.dispatchEvent(oldShortcut);
+    expect(oldShortcut.defaultPrevented).toBe(false);
+    expect(input.selectionStart).toBe(input.value.length);
+
+    const remappedFind = () => new KeyboardEvent("keydown", { ...keys, ctrlKey: true, bubbles: true, cancelable: true });
+    const newShortcut = remappedFind();
+    input.dispatchEvent(newShortcut);
+    await settle();
+    expect(newShortcut.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
+    expect(host.querySelector("[data-grid-search-bar]")).toBeNull();
+
+    const root = gridRoot(host);
+    root.focus();
+    root.dispatchEvent(remappedFind());
+    await settle();
+    expect(host.querySelector("[data-grid-transpose-header]")).not.toBeNull();
+    expect(host.querySelector("[data-grid-search-bar]")).toBeNull();
+  });
+
+  it.each([
+    { binding: "Mod+F", keys: { key: "f" }, menuKey: "Enter" },
+    { binding: "Mod+Alt+Enter", keys: { key: "Enter", altKey: true }, menuKey: "ArrowDown" },
+  ])("routes $binding from the match-mode button and opens its menu with $menuKey", async ({ binding, keys, menuKey }) => {
+    const { host, settingsStore } = mountGrid();
+    settingsStore.updateEditorSettings({ shortcuts: { ...settingsStore.editorSettings.shortcuts, focusSearch: binding } });
+    await settle();
+    goToColumnEvent(gridRoot(host));
+    await settle();
+    const trigger = host.querySelector<HTMLButtonElement>('[data-column-lookup-panel] button[aria-haspopup="menu"]')!;
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-search]")!;
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { ...keys, metaKey: true, bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.activeElement).toBe(input);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: menuKey, bubbles: true, cancelable: true }));
+    await settle();
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("opens column lookup and refocuses its search with a shared Go to Column and Find shortcut", async () => {
+    const { host, settingsStore } = mountGrid();
+    settingsStore.updateEditorSettings({ shortcuts: { ...settingsStore.editorSettings.shortcuts, goToColumn: "Mod+F", focusSearch: "Mod+F" } });
+    await settle();
+    const find = () => new KeyboardEvent("keydown", { key: "f", metaKey: true, bubbles: true, cancelable: true });
+    const root = gridRoot(host);
+    root.focus();
+    root.dispatchEvent(find());
+    await settle();
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-search]")!;
+    expect(document.activeElement).toBe(input);
+    input.value = "id";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.setSelectionRange(input.value.length, input.value.length);
+
+    const trigger = host.querySelector<HTMLButtonElement>('[data-column-lookup-panel] button[aria-haspopup="menu"]')!;
+    trigger.focus();
+    trigger.dispatchEvent(find());
+    await settle();
+    expect(document.activeElement).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([0, input.value.length]);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-grid-search-bar]")).toBeNull();
+  });
+
   it("moves the lookup selection with arrows and chooses it with Enter", async () => {
     const { host } = mountGrid({ columns: ["id", "name"] });
     await settle();
@@ -466,13 +597,170 @@ describe("DataGrid go-to-column shortcut", () => {
 
     expect(enter.defaultPrevented).toBe(true);
     expect(host.querySelector("[data-column-lookup-panel]")).not.toBeNull();
+    expect(document.activeElement).toBe(root);
   });
 
-  it("lists columns in the local column order after the user reorders them", async () => {
-    const { host, grid } = mountGrid({ columns: ["id", "name"] });
+  it("toggles the selected column lookup text without changing a collapsed selection", async () => {
+    const { host, settingsStore } = mountGrid({ columns: ["id", "user_accounts"] });
+    settingsStore.updateEditorSettings({ shortcuts: { ...settingsStore.editorSettings.shortcuts, toggleCaseSelection: "Shift+F6" } });
+    await settle();
+    goToColumnEvent(gridRoot(host));
+    await settle();
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-search]")!;
+
+    const insertText = vi.fn((_command: string, _showUi: boolean, replacement?: string) => {
+      input.setRangeText(replacement ?? "");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      return true;
+    });
+    Object.defineProperty(document, "execCommand", { configurable: true, value: insertText });
+    try {
+      input.focus();
+      input.value = "user_accounts";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await settle();
+      input.setSelectionRange(0, 4);
+      const toggle = () => new KeyboardEvent("keydown", { key: "F6", code: "F6", shiftKey: true, bubbles: true, cancelable: true });
+      const event = toggle();
+      input.dispatchEvent(event);
+      await settle();
+      expect(event.defaultPrevented).toBe(true);
+      expect(insertText).toHaveBeenCalledWith("insertText", false, "USER");
+      expect(input.value).toBe("USER_accounts");
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, 4]);
+
+      input.setSelectionRange(4, 4);
+      const noSelection = toggle();
+      input.dispatchEvent(noSelection);
+      expect(noSelection.defaultPrevented).toBe(false);
+      expect(insertText).toHaveBeenCalledTimes(1);
+    } finally {
+      Reflect.deleteProperty(document, "execCommand");
+    }
+  });
+
+  it.each([
+    { key: "Enter", isComposing: true },
+    { key: "Enter", keyCode: 229 },
+    { key: "Escape", isComposing: true },
+    { key: "ArrowDown", isComposing: true },
+    { key: "ArrowUp", keyCode: 229 },
+  ])("leaves the column lookup unchanged during IME input: %j", async (init) => {
+    const { host } = mountGrid({ columns: ["id", "name"] });
+    await settle();
+    goToColumnEvent(gridRoot(host));
+    await settle();
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-panel] input")!;
+    expect(document.activeElement).toBe(input);
+
+    const event = new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true });
+    input.dispatchEvent(event);
+    await settle();
+
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(input);
+    expect(goToColumnItem("id", 1).classList).toContain("bg-accent");
+  });
+
+  it.each(["before", "after", "tied"] as const)("keeps the IME confirmation Enter separate from selecting a column (%s)", async (order) => {
+    const { host } = mountGrid({ columns: ["编号", "名称"] });
+    await settle();
+    const root = gridRoot(host);
+    goToColumnEvent(root);
+    await settle();
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-search]")!;
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.value = "名";
+    const confirm = new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true });
+    if (order === "before") input.dispatchEvent(confirm);
+    const commit = Object.assign(new Event("compositionend", { bubbles: true }), { data: "名" });
+    input.dispatchEvent(commit);
+    if (order === "after") {
+      Object.defineProperty(confirm, "timeStamp", { value: commit.timeStamp - 1 });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    } else if (order === "tied") {
+      Object.defineProperty(confirm, "timeStamp", { value: commit.timeStamp });
+    }
+    if (order !== "before") input.dispatchEvent(confirm);
+    await settle();
+
+    expect(confirm.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(input);
+    expect(goToColumnOrder()).toEqual(["名称#2"]);
+
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await settle();
+    expect(document.activeElement).toBe(root);
+  });
+
+  it.each([0, 1, 70])("selects the matched column on the first new Enter after a mouse IME commit (timestamp delta %i ms)", async (delay) => {
+    const { host } = mountGrid({ columns: ["编号", "名称"] });
+    await settle();
+    const root = gridRoot(host);
+    goToColumnEvent(root);
+    await settle();
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-search]")!;
+    input.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    input.value = "名";
+    const commit = Object.assign(new Event("compositionend", { bubbles: true }), { data: "名" });
+    input.dispatchEvent(commit);
+    await settle();
+    expect(goToColumnOrder()).toEqual(["名称#2"]);
+    if (delay === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const enter = new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true });
+    Object.defineProperty(enter, "timeStamp", { value: commit.timeStamp + delay });
+    input.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it.each(["cancel", "blur", "keyup"])("accepts an intentional Enter after IME %s", async (scenario) => {
+    const { host } = mountGrid();
+    await settle();
+    const root = gridRoot(host);
+    goToColumnEvent(root);
+    await settle();
+    const input = host.querySelector<HTMLInputElement>("[data-column-lookup-search]")!;
+    input.dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    input.dispatchEvent(Object.assign(new Event("compositionend", { bubbles: true }), { data: scenario === "cancel" ? "" : "字" }));
+    if (scenario === "blur") {
+      root.focus();
+      input.focus();
+    } else if (scenario === "keyup") {
+      input.dispatchEvent(new KeyboardEvent("keyup", { key: " ", bubbles: true }));
+    }
+    const enter = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    input.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("discards active composition when the column lookup is closed", async () => {
+    const { host, grid } = mountGrid();
+    await settle();
+    const root = gridRoot(host);
+    goToColumnEvent(root);
+    await settle();
+    const lookupInput = () => host.querySelector<HTMLInputElement>("[data-column-lookup-search]")!;
+    lookupInput().dispatchEvent(new Event("compositionstart", { bubbles: true }));
+    await grid.value!.goToColumnToolbarCapability.onTrigger();
+    await settle();
+    expect(host.querySelector("[data-column-lookup-panel]")).toBeNull();
+    goToColumnEvent(root);
+    await settle();
+    lookupInput().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(root);
+  });
+
+  it("requires confirmation before persisting table-data column order", async () => {
+    const { host, grid } = mountGrid({ columns: ["id", "name"], columnLayoutScopeKey: "test-confirm-column-order-save" });
     await settle();
 
     grid.value!.moveDisplayableColumn(1, 0);
+    await settle();
+
+    expect(document.body.textContent).toContain(i18n.global.t("grid.confirmColumnOrderTitle"));
+    dialogButton(i18n.global.t("common.save")).click();
     await settle();
 
     const root = gridRoot(host);
@@ -483,8 +771,28 @@ describe("DataGrid go-to-column shortcut", () => {
     expect(goToColumnOrder()).toEqual(["name#2", "id#1"]);
   });
 
-  it("does not consume the configured shortcut without a displayable column", async () => {
-    const { host } = mountGrid({ displayableColumns: false });
+  it("discards a table-data column reorder when confirmation is cancelled", async () => {
+    const { host, grid } = mountGrid({ columns: ["id", "name"], columnLayoutScopeKey: "test-confirm-column-order-cancel" });
+    await settle();
+
+    grid.value!.moveDisplayableColumn(1, 0);
+    await settle();
+
+    expect(document.body.textContent).toContain(i18n.global.t("grid.confirmColumnOrderTitle"));
+    dialogButton(i18n.global.t("common.cancel")).click();
+    await settle();
+
+    const root = gridRoot(host);
+    root.focus();
+    goToColumnEvent(root);
+    await settle();
+
+    expect(goToColumnOrder()).toEqual(["id#1", "name#2"]);
+  });
+
+  it("does not consume a shared Go to Column and Find shortcut without a displayable column", async () => {
+    const { host, settingsStore } = mountGrid({ displayableColumns: false });
+    settingsStore.updateEditorSettings({ shortcuts: { ...settingsStore.editorSettings.shortcuts, focusSearch: "Mod+G" } });
     await settle();
     const root = gridRoot(host);
     const bubbled = vi.fn();
@@ -535,70 +843,31 @@ describe("DataGrid go-to-column shortcut", () => {
     expect(host.querySelector("[data-column-lookup-panel]")).toBeNull();
   });
 
-  it("toggles case of search text in the go-to-column panel on Mod+Shift+U", async () => {
-    const { host } = mountGrid({ columns: ["id", "name", "created_at"] });
+  it("opens Find in the embedded HBase grid with its configured shortcut", async () => {
+    vi.spyOn(api, "hbaseScanRows").mockResolvedValue({ rows: [], truncated: false });
+    const pinia = createPinia();
+    const settingsStore = useSettingsStore(pinia);
+    settingsStore.updateEditorSettings({ shortcuts: { ...settingsStore.editorSettings.shortcuts, focusSearch: "Mod+Shift+J" } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const app = createApp(() => h(TooltipProvider, {}, () => h(HBaseBrowser, { tabId: "hbase-tab", connectionId: "hbase-connection", namespace: "default", table: "orders" })));
+    app.use(pinia).use(i18n).component("RecycleScroller", RecycleScroller);
+    app.mount(host);
+    mountedApps.push({ app, host });
     await settle();
+
     const root = gridRoot(host);
     root.focus();
-    goToColumnEvent(root);
+    const oldFind = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true, cancelable: true });
+    root.dispatchEvent(oldFind);
     await settle();
+    expect(oldFind.defaultPrevented).toBe(false);
+    expect(host.querySelector("[data-grid-search-bar]")).toBeNull();
 
-    const input = document.activeElement as HTMLInputElement;
-    input.value = "created_at";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
+    const find = new KeyboardEvent("keydown", { key: "J", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true });
+    root.dispatchEvent(find);
     await settle();
-
-    // Partial selection: "created"
-    input.setSelectionRange(0, 7);
-    const toggleEvent1 = new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      ctrlKey: true,
-      shiftKey: true,
-      key: "u",
-      code: "KeyU",
-    });
-    input.dispatchEvent(toggleEvent1);
-    await settle();
-
-    expect(toggleEvent1.defaultPrevented).toBe(true);
-    expect(input.value).toBe("CREATED_at");
-    expect(input.selectionStart).toBe(0);
-    expect(input.selectionEnd).toBe(7);
-
-    // Toggle again -> lowercase
-    const toggleEvent2 = new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      ctrlKey: true,
-      shiftKey: true,
-      key: "u",
-      code: "KeyU",
-    });
-    input.dispatchEvent(toggleEvent2);
-    await settle();
-
-    expect(toggleEvent2.defaultPrevented).toBe(true);
-    expect(input.value).toBe("created_at");
-    expect(input.selectionStart).toBe(0);
-    expect(input.selectionEnd).toBe(7);
-
-    // Without selection (cursor at end)
-    input.setSelectionRange(10, 10);
-    const toggleEvent3 = new KeyboardEvent("keydown", {
-      bubbles: true,
-      cancelable: true,
-      ctrlKey: true,
-      shiftKey: true,
-      key: "u",
-      code: "KeyU",
-    });
-    input.dispatchEvent(toggleEvent3);
-    await settle();
-
-    expect(toggleEvent3.defaultPrevented).toBe(true);
-    expect(input.value).toBe("CREATED_AT");
-    expect(input.selectionStart).toBe(10);
-    expect(input.selectionEnd).toBe(10);
+    expect(find.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(host.querySelector("[data-grid-search-bar] input"));
   });
 });

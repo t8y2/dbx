@@ -2,9 +2,10 @@ import { computed, nextTick, onActivated, onDeactivated, ref, watch, type Comput
 import * as api from "@/lib/backend/api";
 import type { CellValue } from "@/lib/dataGrid/cellValue";
 import { chunkLegacyLargeValueRequests, fetchLegacyLargeValueRequestChunk, legacyLargeValueRowPredicate, resolveCapturedLegacyLargeValueCells, type LegacyLargeValueContext } from "@/lib/dataGrid/legacyLargeValueExport";
+import { useConnectionStore } from "@/stores/connectionStore";
 import { buildTableSelectSql } from "@/lib/table/tableSelectSql";
-import { shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
-import { rowIdLocatorUnsupported } from "@/lib/table/tableRowIdSupport";
+import { postgresTupleLocatorUnsupportedEngine, shouldIncludeSyntheticRowId } from "@/lib/table/tableEditing";
+import { markRowIdLocatorUnsupported, rowIdLocatorTableKey, rowIdLocatorUnsupported, shouldKeepRowIdLocatorDisabled, shouldRetryWithoutRowIdLocator } from "@/lib/table/tableRowIdSupport";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { SnapshotCompletionError } from "@/lib/export/snapshotCompletion";
 import { connectionConfigFingerprint } from "@/lib/connection/connectionDatabaseInfo";
@@ -46,6 +47,7 @@ interface LargeValueTableMeta {
   tableType?: string;
   columns: ColumnInfo[];
   primaryKeys: string[];
+  accessMethod?: string;
 }
 
 export interface UseDataGridLargeValuesOptions {
@@ -59,6 +61,7 @@ export interface UseDataGridLargeValuesOptions {
   renderedGridColumns: ComputedRef<Array<{ actualColIdx: number }>>;
   showTranspose: Ref<boolean>;
   displayRowCount: ComputedRef<number>;
+  rowHeight?: ComputedRef<number>;
   gridScrollerElement: () => HTMLElement | null;
   getScrollTop?: () => number;
   displayItemAt: (displayIndex: number) => LargeValueRowItem | undefined;
@@ -151,9 +154,9 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
   }
 
   function formatGridItemCell(item: LargeValueRowItem, columnIndex: number, includeSnapshotLabel = true): string {
-    void visibleLargeValuePreviewVersion.value;
     if (isPendingDecode(item, columnIndex)) return options.translate("grid.largeValuePendingDecode");
-    const text = options.formatCellCached(visibleLargeValuePreviewValue(item, columnIndex, item.data[columnIndex] ?? null), columnIndex, largeValueOriginalBytes(item, columnIndex));
+    const preview = visibleLargeValuePreviewValue(item.sourceIndex, columnIndex);
+    const text = options.formatCellCached(preview === undefined ? (item.data[columnIndex] ?? null) : preview, columnIndex, largeValueOriginalBytes(item, columnIndex));
     return includeSnapshotLabel && snapshotReference(item, columnIndex) ? options.translate("grid.largeValueSnapshotPreview", { value: text }) : text;
   }
 
@@ -270,10 +273,16 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
     options.scheduleCanvasDraw();
   }
 
-  function visibleLargeValuePreviewValue(item: Pick<LargeValueRowItem, "sourceIndex"> | undefined, columnIndex: number, fallback: CellValue): CellValue {
-    if (item?.sourceIndex === undefined) return fallback;
-    const preview = visibleLargeValuePreviewCaches.get(options.result.value)?.get(item.sourceIndex, columnIndex);
-    return preview === undefined ? fallback : preview;
+  function visibleLargeValuePreviewValue(sourceIndex: number | undefined, columnIndex: number): CellValue | undefined {
+    if (sourceIndex === undefined || !largeValueCellsByKey.value.has(largeValueCellKey(sourceIndex, columnIndex))) return undefined;
+    void visibleLargeValuePreviewVersion.value;
+    return visibleLargeValuePreviewCaches.get(options.result.value)?.get(sourceIndex, columnIndex);
+  }
+
+  function visibleLargeValuePreviewSearchText(sourceIndex: number | undefined, columnIndex: number): string | undefined {
+    const preview = visibleLargeValuePreviewValue(sourceIndex, columnIndex);
+    if (preview === undefined) return undefined;
+    return preview === null ? "" : options.formatCellCached(preview, columnIndex).toLowerCase();
   }
 
   function visibleLargeValuePreviewColumnIndexes(): number[] {
@@ -306,7 +315,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       return;
 
     const scrollTop = options.getScrollTop?.() ?? scroller.scrollTop;
-    const range = tableDataVisiblePreviewRowRange(scrollTop, scroller.clientHeight, CANVAS_DATA_GRID_ROW_HEIGHT, options.displayRowCount.value);
+    const range = tableDataVisiblePreviewRowRange(scrollTop, scroller.clientHeight, options.rowHeight?.value ?? CANVAS_DATA_GRID_ROW_HEIGHT, options.displayRowCount.value);
     if (!range) return;
     const cache = visibleLargeValuePreviewCache(sourceResult);
     const activeSourceRows = new Set<number>();
@@ -349,37 +358,58 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
     const sourceLocator = createResultKeyLocator(sourceResult, primaryKeyIndexes, originalKeys, options.translate("grid.largeValueOriginalKeyUnavailable"));
     const predicates = await Promise.all([...requests.values()].map((request) => largeValueRowPredicate(request.sourceIndex, primaryKeyIndexes)));
     if (!visibleLargeValuePreviewActive || generation !== visibleLargeValuePreviewRequestedGeneration || options.result.value !== sourceResult) return;
-    const sql = await buildTableSelectSql({
-      databaseType: options.databaseType.value,
-      serverVersion: options.getConnectionConfig(options.connectionId.value!)?.database_info?.productVersion,
-      identifierQuote: options.connectionIdentifierQuote(options.connectionId.value),
-      database: tableMeta.database,
-      schema: tableMeta.schema,
-      tableName: tableMeta.tableName,
-      tableType: tableMeta.tableType,
-      catalog: tableMeta.catalog,
-      columns: selectedColumns,
-      columnTypes: selectedColumnTypes,
-      largeValuePreviewSize: TABLE_DATA_VISIBLE_PREVIEW_SIZE,
-      primaryKeys: tableMeta.primaryKeys,
-      whereInput: predicates.map((predicate) => `(${predicate})`).join(" OR "),
-      limit: requests.size,
-      offset: 0,
-      includeRowId: shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType) && !(options.connectionId.value ? rowIdLocatorUnsupported(options.connectionId.value) : false),
-    });
+    const locatorTableKey = options.connectionId.value ? rowIdLocatorTableKey(options.connectionId.value, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName) : undefined;
+    const buildPreviewSql = (includeRowId: boolean) =>
+      buildTableSelectSql({
+        databaseType: options.databaseType.value,
+        serverVersion: options.getConnectionConfig(options.connectionId.value!)?.database_info?.productVersion,
+        identifierQuote: options.connectionIdentifierQuote(options.connectionId.value),
+        database: tableMeta.database,
+        schema: tableMeta.schema,
+        tableName: tableMeta.tableName,
+        tableType: tableMeta.tableType,
+        catalog: tableMeta.catalog,
+        columns: selectedColumns,
+        columnTypes: selectedColumnTypes,
+        largeValuePreviewSize: TABLE_DATA_VISIBLE_PREVIEW_SIZE,
+        primaryKeys: tableMeta.primaryKeys,
+        whereInput: predicates.map((predicate) => `(${predicate})`).join(" OR "),
+        limit: requests.size,
+        offset: 0,
+        includeRowId,
+      });
+    const sql = await buildPreviewSql(
+      shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType, tableMeta.accessMethod) &&
+        !(options.connectionId.value ? rowIdLocatorUnsupported(options.connectionId.value, locatorTableKey) : false) &&
+        !postgresTupleLocatorUnsupportedEngine(useConnectionStore().getConfig(options.connectionId.value)),
+    );
     if (!visibleLargeValuePreviewActive || generation !== visibleLargeValuePreviewRequestedGeneration || options.result.value !== sourceResult) return;
-    const connection = options.getConnectionConfig(options.connectionId.value!);
+    const connectionId = options.connectionId.value;
+    if (!connectionId) return;
+    const connection = options.getConnectionConfig(connectionId);
     const executionId = options.uuid();
     visibleLargeValuePreviewExecutionIds.set(generation, executionId);
     let results: QueryResult[];
     try {
-      results = await api.executeMulti(options.connectionId.value, options.executionDatabase.value, sql, undefined, executionId, {
-        maxRows: requests.size,
-        fetchSize: requests.size,
-        resultKeyColumns: tableMeta.primaryKeys,
-        tableDataPreview: true,
-        timeoutSecs: queryTimeoutSecsForConnection(connection, options.globalQueryTimeoutSecs.value),
-      });
+      const executePreview = (previewSql: string) =>
+        api.executeMulti(connectionId, options.executionDatabase.value, previewSql, undefined, executionId, {
+          maxRows: requests.size,
+          fetchSize: requests.size,
+          resultKeyColumns: tableMeta.primaryKeys,
+          tableDataPreview: true,
+          timeoutSecs: queryTimeoutSecsForConnection(connection, options.globalQueryTimeoutSecs.value),
+        });
+      results = await executePreview(sql);
+      // Engines that reject the tuple locator (PolarDB column-store tables,
+      // #15865) fail this preview outright; retry once without it, mirroring
+      // the grid's main load fallback, and remember the table on success.
+      if (shouldRetryWithoutRowIdLocator(sql, results[0])) {
+        const fallbackResults = await executePreview(await buildPreviewSql(false));
+        if (shouldKeepRowIdLocatorDisabled(fallbackResults[0]) && options.connectionId.value) {
+          markRowIdLocatorUnsupported(options.connectionId.value, locatorTableKey);
+          results = fallbackResults;
+        }
+      }
     } finally {
       if (visibleLargeValuePreviewExecutionIds.get(generation) === executionId) visibleLargeValuePreviewExecutionIds.delete(generation);
     }
@@ -504,7 +534,11 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
       identifierQuote: options.connectionIdentifierQuote(connectionId),
       serverVersion: connection?.database_info?.productVersion,
       includeDatabaseName: options.includeDatabaseName.value,
-      includeRowId: !!tableMeta && shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType) && !(connectionId ? rowIdLocatorUnsupported(connectionId) : false),
+      includeRowId:
+        !!tableMeta &&
+        shouldIncludeSyntheticRowId(options.databaseType.value, tableMeta.primaryKeys, tableMeta.tableType, tableMeta.accessMethod) &&
+        !(connectionId ? rowIdLocatorUnsupported(connectionId, rowIdLocatorTableKey(connectionId, tableMeta.database, tableMeta.schema, tableMeta.catalog, tableMeta.tableName)) : false) &&
+        !postgresTupleLocatorUnsupportedEngine(connection),
       timeoutSecs: queryTimeoutSecsForConnection(connection, options.globalQueryTimeoutSecs.value),
     };
   }
@@ -822,7 +856,7 @@ export function useDataGridLargeValues(options: UseDataGridLargeValuesOptions) {
     largeValueOriginalBytes,
     formatGridItemCell,
     formatGridItemCellForConfirmation,
-    visibleLargeValuePreviewValue,
+    visibleLargeValuePreviewSearchText,
     resolveLargeValueCells,
     hydrateLargeValueCells,
     hydrateLargeValueCell,

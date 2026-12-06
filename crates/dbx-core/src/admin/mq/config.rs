@@ -41,6 +41,19 @@ pub struct MqSocksProxy {
     pub password: String,
 }
 
+/// Kafka PEM certificate paths. Field names are snake_case on the wire and
+/// shared verbatim with the desktop frontend and the Java agent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct MqKafkaTlsConfig {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub ca_cert_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_cert_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_key_path: String,
+}
+
 /// Configuration for an MQ admin connection, decoded from
 /// `ConnectionConfig.external_config`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,6 +67,11 @@ pub struct MqAdminConfig {
     /// Skip TLS certificate verification (self-signed clusters only).
     #[serde(default)]
     pub tls_skip_verify: bool,
+    /// Kafka-only PEM certificate paths, read from the `tls` section of
+    /// `external_config`. Paths stay on this machine and are excluded from
+    /// cloud sync (see `persistence/cloud_sync.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<MqKafkaTlsConfig>,
     /// Manually pin a server version (e.g. `3.1`), skipping auto-detection for
     /// environments where the version endpoint is blocked by a gateway.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -85,6 +103,15 @@ pub struct MqAdminConfig {
 }
 
 impl MqAdminConfig {
+    /// The default virtual host passed to the RabbitMQ agent.
+    pub fn rabbitmq_virtual_host(&self) -> &str {
+        ["virtualHost", "virtual_host"]
+            .into_iter()
+            .filter_map(|key| self.extra.get(key).and_then(serde_json::Value::as_str))
+            .find(|name| !name.trim().is_empty())
+            .unwrap_or("/")
+    }
+
     /// Decode the MQ admin config from a connection's `external_config` slot.
     pub fn from_connection(cfg: &ConnectionConfig) -> Result<Self, String> {
         let mut normalized = cfg.clone();
@@ -134,10 +161,11 @@ impl MqAdminConfig {
     }
 
     /// Rust process/RPC wall around the agent's independently bounded network setup.
-    /// Proxy keeps a fixed allowance for spawn, handshake and JSON-RPC overhead.
+    /// Kafka and RocketMQ proxy keep an allowance for agent startup and JSON-RPC overhead.
     pub fn adapter_connect_timeout(&self) -> Duration {
-        let overhead = if self.system_kind == MqSystemKind::RocketMq
-            && self.extra.get("connectionMode").and_then(serde_json::Value::as_str) == Some("proxy")
+        let overhead = if self.system_kind == MqSystemKind::Kafka
+            || (self.system_kind == MqSystemKind::RocketMq
+                && self.extra.get("connectionMode").and_then(serde_json::Value::as_str) == Some("proxy"))
         {
             5
         } else {
@@ -225,6 +253,7 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: 5,
             query_timeout_secs: 30,
+            write_timeout_secs: 0,
             idle_timeout_secs: 60,
             manual_transaction_timeout_secs: 300,
             idle_disconnect_secs: 0,
@@ -265,6 +294,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         };
         cfg.redis_key_separator = ":".to_string();
@@ -336,12 +366,12 @@ mod tests {
     }
 
     #[test]
-    fn proxy_adapter_timeout_allows_bounded_process_overhead() {
+    fn adapter_timeout_allows_bounded_process_overhead_for_kafka_and_rocketmq_proxy() {
         for (kind, extra, expected) in [
             ("rocketmq", serde_json::json!({ "connectionMode": "proxy" }), 10),
             ("rocketmq", serde_json::json!({ "connectionMode": "remoting" }), 5),
             ("rocketmq", serde_json::json!({}), 5),
-            ("kafka", serde_json::json!({ "connectionMode": "proxy" }), 5),
+            ("kafka", serde_json::json!({ "bootstrapServers": "localhost:9092" }), 10),
         ] {
             let cfg = connection_with_external(serde_json::json!({
                 "systemKind": kind, "adminUrl": "", "extra": extra
@@ -416,5 +446,28 @@ mod tests {
                 .expect("should rewrite admin URL with endpoint");
 
         assert_eq!(rewritten, "https://127.0.0.1:49152/pulsar-admin?tenant=public");
+    }
+
+    #[test]
+    fn kafka_tls_section_is_optional_and_snake_case() {
+        let config: MqAdminConfig = serde_json::from_value(serde_json::json!({
+            "systemKind": "kafka",
+            "adminUrl": "",
+            "tls": {
+                "ca_cert_path": "/certs/ca-chain.pem",
+                "client_cert_path": "/certs/client.crt",
+                "client_key_path": "/certs/client.key"
+            }
+        }))
+        .unwrap();
+        let tls = config.tls.expect("kafka tls section should decode");
+        assert_eq!(tls.ca_cert_path, "/certs/ca-chain.pem");
+        assert_eq!(tls.client_cert_path, "/certs/client.crt");
+        assert_eq!(tls.client_key_path, "/certs/client.key");
+
+        // 没有 tls section 时字段缺省为 None，不影响旧连接反序列化。
+        let legacy: MqAdminConfig =
+            serde_json::from_value(serde_json::json!({ "systemKind": "kafka", "adminUrl": "" })).unwrap();
+        assert!(legacy.tls.is_none());
     }
 }

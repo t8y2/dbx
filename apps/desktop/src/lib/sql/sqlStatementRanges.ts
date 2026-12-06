@@ -1,5 +1,7 @@
 import type { SqlExecutionCandidate } from "@/lib/sql/sqlExecutionTarget";
 import { cursorBelongsToTrailingStatementDelimiter } from "@/lib/sql/statementDelimiter";
+import { sqlSemanticDialectFor } from "@/lib/sql/semantic/dialect";
+import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
 import { splitMongoCommandRanges } from "@/lib/mongo/mongoShellCommand";
 import { isRedisCommentLine } from "@/lib/redis/redisCommandTokenizer";
 import { readSqlBracedParameterAt, type SqlParameterOptions } from "@/lib/sql/sqlParameters";
@@ -13,6 +15,27 @@ export interface SqlTextRange {
   from: number;
   to: number;
   sql: string;
+}
+
+export interface MysqlDelimiterCommand {
+  from: number;
+  to: number;
+  delimiter: string;
+}
+
+export function mysqlDelimiterAt(commands: readonly MysqlDelimiterCommand[] | undefined, position: number): string {
+  if (commands) {
+    for (let index = commands.length - 1; index >= 0; index -= 1) {
+      const command = commands[index];
+      if (command.to <= position) return command.delimiter;
+    }
+  }
+  return ";";
+}
+
+export function mysqlDelimiterPrefixAt(commands: readonly MysqlDelimiterCommand[] | undefined, position: number): string {
+  const delimiter = mysqlDelimiterAt(commands, position);
+  return delimiter === ";" ? "" : `DELIMITER ${delimiter}\n`;
 }
 
 const ELASTICSEARCH_REST_REQUEST = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD)\s+\S+/i;
@@ -408,7 +431,7 @@ function isAsciiAlphanumeric(ch: string): boolean {
  * only the statement text (the trailing semicolon and inter-statement
  * whitespace are excluded so editor highlights stay tight).
  */
-export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): RawStatement[] {
+export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): RawStatement[] {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (isHttpJsonRestDatabaseType(databaseType)) {
     const requests = splitElasticsearchRestRequestRanges(sql);
@@ -431,6 +454,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
   let singleQuoteBackslashEscapes = false;
   let dollarTag = "";
   let postgresDollarQuotedRoutine = false;
+  let sqlServerModuleBatch = false;
   let oraclePlSqlStatementEnd: number | null | undefined;
   let i = 0;
 
@@ -464,6 +488,45 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     return advanceMysqlRoutineBlockCompleteness(mysqlRoutineScan!.completeness, tokens);
   };
 
+  // Incremental cache for the DB2 routine-block check below: without it, every
+  // semicolon inside a CREATE PROCEDURE/FUNCTION/TRIGGER body would re-tokenize the
+  // whole prefix back to statementStart from scratch, and re-walk the whole
+  // BEGIN/CASE/IF/LOOP/WHILE nesting from scratch, turning a single edit to an
+  // N-statement routine body into O(N^2) work (see advanceDb2RoutineBlockCompleteness).
+  let db2RoutineScan: {
+    from: number;
+    scannedTo: number;
+    lexState: Db2RoutineLexState;
+    tokens: Db2RoutineToken[];
+    completeness: Db2RoutineBlockCompleteness;
+  } | null = null;
+  const db2RoutineTokensUpTo = (to: number): Db2RoutineToken[] => {
+    if (!db2RoutineScan || db2RoutineScan.from !== statementStart) {
+      db2RoutineScan = { from: statementStart, scannedTo: statementStart, lexState: "none", tokens: [], completeness: newDb2RoutineBlockCompleteness() };
+    }
+    if (to > db2RoutineScan.scannedTo) {
+      const { tokens: newTokens, endState } = db2RoutineTokens(sql, db2RoutineScan.scannedTo, to, db2RoutineScan.lexState);
+      db2RoutineScan.tokens.push(...newTokens);
+      db2RoutineScan.lexState = endState;
+      db2RoutineScan.scannedTo = to;
+    }
+    return db2RoutineScan.tokens;
+  };
+  const db2RoutineBlockIsCompleteUpTo = (to: number): boolean => {
+    const tokens = db2RoutineTokensUpTo(to);
+    return advanceDb2RoutineBlockCompleteness(db2RoutineScan!.completeness, tokens, sql);
+  };
+  // `startsWithDb2RoutineBlock` inspects only the statement's opening words plus the
+  // presence of a `BEGIN`, so its verdict cannot change while the statement grows:
+  // the first `;` decides and later `;` of the same statement reuse it.
+  let db2RoutineBlockStart: { from: number; value: boolean } | null = null;
+  const db2RoutineBlockStartsUpTo = (to: number): boolean => {
+    if (!db2RoutineBlockStart || db2RoutineBlockStart.from !== statementStart) {
+      db2RoutineBlockStart = { from: statementStart, value: startsWithDb2RoutineBlock(sql.slice(statementStart, to)) };
+    }
+    return db2RoutineBlockStart.value;
+  };
+
   const isWhitespace = (ch: string) => ch === " " || ch === "\t" || ch === "\r" || ch === "\n";
   const markContent = (pos: number) => {
     if (statementStart === -1) {
@@ -471,6 +534,12 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       // exact /*proxy*/ directive also keeps its historical multiline support.
       const directiveStart = pendingMysqlDirectiveStart !== -1 && (sql.startsWith("/*proxy*/", pendingMysqlDirectiveStart) || pos < pendingMysqlDirectiveLineEnd) ? pendingMysqlDirectiveStart : -1;
       statementStart = directiveStart !== -1 ? directiveStart : pendingHintStart === -1 ? pos : pendingHintStart;
+      sqlServerModuleBatch = databaseType === "sqlserver" && startsWithSqlServerModuleDdl(sql, pos, parameterOptions);
+      if (sqlServerModuleBatch) {
+        // SQL Server stores the module's leading comments in its definition.
+        statementStart = statementHitStart;
+        while (isWhitespace(sql[statementStart])) statementStart += 1;
+      }
       pendingHintStart = -1;
       pendingMysqlDirectiveStart = -1;
       pendingMysqlDirectiveLineEnd = -1;
@@ -485,6 +554,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       pendingMysqlDirectiveStart = -1;
       pendingMysqlDirectiveLineEnd = -1;
       postgresDollarQuotedRoutine = false;
+      sqlServerModuleBatch = false;
       oraclePlSqlStatementEnd = undefined;
       return;
     }
@@ -498,8 +568,11 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     pendingMysqlDirectiveStart = -1;
     pendingMysqlDirectiveLineEnd = -1;
     postgresDollarQuotedRoutine = false;
+    sqlServerModuleBatch = false;
     oraclePlSqlStatementEnd = undefined;
     mysqlRoutineScan = null;
+    db2RoutineScan = null;
+    db2RoutineBlockStart = null;
   };
 
   while (i < len) {
@@ -589,6 +662,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
       const delimiter = parseDelimiterCommand(sql.slice(i, lineEnd));
       if (delimiter !== null) {
         flush();
+        mysqlDelimiterCommands?.push({ from: i, to: lineEnd, delimiter });
         customDelimiter = delimiter === ";" ? null : delimiter;
         i = nextLineStart(sql, lineEnd);
         statementHitStart = i;
@@ -622,7 +696,7 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
     if (ch === "/" && next === "*") {
       const hintMarker = sql[i + 2];
       if (statementStart === -1 && pendingHintStart === -1 && (hintMarker === "+" || hintMarker === "@" || hintMarker === "&")) pendingHintStart = i;
-      const close = sql.indexOf("*/", i + 2);
+      const close = findSqlBlockCommentEnd(sql, i, databaseType);
       if (statementStart === -1) {
         if (databaseType === "mysql") {
           if (pendingMysqlDirectiveStart === -1 || i > pendingMysqlDirectiveLineEnd) {
@@ -694,6 +768,11 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
         continue;
       }
     } else if (ch === ";" && !isXmlEntityReferenceSemicolon(sql, i)) {
+      if (sqlServerModuleBatch) {
+        markContent(i);
+        i += 1;
+        continue;
+      }
       const routineTokensBeforeSemicolon = isMysqlRoutineBlockDatabase(databaseType) && statementStart !== -1 ? mysqlRoutineTokensUpTo(i) : null;
       const isMysqlRoutineBlock = routineTokensBeforeSemicolon !== null && isMysqlRoutineDdlStartFromWords(mysqlRoutineDdlStartWords(routineTokensBeforeSemicolon)) && mysqlRoutineTokensContainBegin(routineTokensBeforeSemicolon);
       if (isMysqlRoutineBlock) {
@@ -714,7 +793,8 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
         const isOraclePlSql = typeof resolvedOraclePlSqlStatementEnd === "number";
         const isSapHanaScriptBlock = isSapHanaScriptBlockDatabase(databaseType) && statementStart !== -1 && startsWithSapHanaScriptBlock(sql.slice(statementStart, i));
         const isFirebirdRoutineBlock = isFirebirdRoutineBlockDatabase(databaseType) && statementStart !== -1 && startsWithFirebirdRoutineBlock(sql.slice(statementStart, i));
-        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock) {
+        const isDb2RoutineBlock = isDb2RoutineBlockDatabase(databaseType) && statementStart !== -1 && db2RoutineBlockStartsUpTo(i);
+        if (isOraclePlSql || isSapHanaScriptBlock || isFirebirdRoutineBlock || isDb2RoutineBlock) {
           markContent(i);
           if (isOraclePlSql && i + 1 < resolvedOraclePlSqlStatementEnd) {
             i += 1;
@@ -725,6 +805,10 @@ export function splitSqlStatementRanges(sql: string, databaseType?: DatabaseType
             continue;
           }
           if (isFirebirdRoutineBlock && !firebirdRoutineBlockIsComplete(sql.slice(statementStart, i + 1))) {
+            i += 1;
+            continue;
+          }
+          if (isDb2RoutineBlock && !db2RoutineBlockIsCompleteUpTo(i + 1)) {
             i += 1;
             continue;
           }
@@ -855,8 +939,10 @@ function splitStatementRangeAtSoftStarts(sql: string, statement: RawStatement, d
   if (keepsOracleStyleBlockTogether(statement.sql, databaseType, parameterOptions)) return [statement];
   if (isSapHanaScriptBlockStatement(statement.sql, databaseType)) return [statement];
   if (isFirebirdRoutineBlockStatement(statement.sql, databaseType)) return [statement];
+  if (isDb2RoutineBlockStatement(statement.sql, databaseType)) return [statement];
   // Routine bodies contain top-level-looking SET/INSERT/SELECT lines that are not independent statements.
   if (isMysqlRoutineBlockDatabase(databaseType) && startsWithMysqlRoutineBlock(statement.sql, parameterOptions)) return [statement];
+  if (databaseType === "sqlserver" && startsWithSqlServerModuleDdl(sql, statement.from, parameterOptions)) return [statement];
   // SQL Server control-flow batches use line-oriented BEGIN/EXEC tokens inside one IF/ELSE statement.
   if (isSqlServerControlFlowBatch(sql, statement, databaseType, parameterOptions)) return [statement];
 
@@ -1054,6 +1140,18 @@ function scanSqlServerControlFlow(sql: string, from: number, to: number, databas
   }
 
   return { openBlocks, closedAt, wordAfterClose, sawBlockBegin, hasControlFlowElse };
+}
+
+function startsWithSqlServerModuleDdl(sql: string, from: number, parameterOptions?: SqlParameterOptions): boolean {
+  const operation = nextSqlWordToken(sql, from, "sqlserver", parameterOptions);
+  if (operation?.word !== "CREATE" && operation?.word !== "ALTER") return false;
+  let kind = nextSqlWordToken(sql, operation.end, "sqlserver", parameterOptions);
+  if (operation.word === "CREATE" && kind?.word === "OR") {
+    const alter = nextSqlWordToken(sql, kind.end, "sqlserver", parameterOptions);
+    if (alter?.word !== "ALTER") return false;
+    kind = nextSqlWordToken(sql, alter.end, "sqlserver", parameterOptions);
+  }
+  return kind != null && ["PROC", "PROCEDURE", "FUNCTION", "TRIGGER", "VIEW"].includes(kind.word);
 }
 
 /**
@@ -1643,7 +1741,7 @@ function nextSqlWordToken(sql: string, pos: number, databaseType?: DatabaseType,
       continue;
     }
     if (sql[i] === "/" && sql[i + 1] === "*") {
-      const commentEnd = sql.indexOf("*/", i + 2);
+      const commentEnd = findSqlBlockCommentEnd(sql, i, databaseType);
       if (commentEnd < 0) return null;
       i = commentEnd + 2;
       continue;
@@ -1867,6 +1965,22 @@ export function startsHashLineComment(sql: string, pos: number, databaseType?: D
 
 function startsBlockComment(sql: string, pos: number): boolean {
   return sql[pos] === "/" && sql[pos + 1] === "*";
+}
+
+export function findSqlBlockCommentEnd(sql: string, from: number, databaseType?: DatabaseType): number {
+  if (databaseType !== "sqlserver") return sql.indexOf("*/", from + 2);
+  let depth = 1;
+  for (let index = from + 2; index < sql.length - 1; index += 1) {
+    if (sql[index] === "/" && sql[index + 1] === "*") {
+      depth += 1;
+      index += 1;
+    } else if (sql[index] === "*" && sql[index + 1] === "/") {
+      depth -= 1;
+      if (depth === 0) return index;
+      index += 1;
+    }
+  }
+  return -1;
 }
 
 function trimRangeEnd(sql: string, from: number, to: number): number {
@@ -2586,6 +2700,220 @@ function firebirdRoutineBlockIsComplete(sql: string): boolean {
   return sawBegin && blockDepth === 0 && caseDepth === 0 && tokens[tokens.length - 1]?.kind === "semicolon";
 }
 
+const DB2_ROUTINE_OBJECT_TYPES = new Set(["PROCEDURE", "FUNCTION", "TRIGGER"]);
+// SQL PL control-flow openers tracked on the nesting stack. `FOR` is deliberately
+// absent: it also appears in `SELECT ... FOR UPDATE` and `DECLARE ... HANDLER FOR`,
+// so a `FOR ... DO` loop body is recognized by its `DO`. `REPEAT` is absent for the
+// same reason (it is also a scalar function name); an unmatched `END REPEAT` closer
+// is a harmless no-op on the stack.
+const DB2_ROUTINE_BLOCK_OPENERS = new Set(["BEGIN", "CASE", "IF", "LOOP", "WHILE"]);
+// Keywords that may directly follow `END` to name the block being closed. A bare
+// `END` — optionally followed by the compound's label — closes the innermost block.
+const DB2_ROUTINE_BLOCK_CLOSERS = new Set(["CASE", "FOR", "IF", "LOOP", "REPEAT", "WHILE"]);
+
+function isDb2RoutineBlockDatabase(databaseType?: DatabaseType): boolean {
+  return databaseType === "db2";
+}
+
+function isDb2RoutineBlockStatement(sql: string, databaseType?: DatabaseType): boolean {
+  return isDb2RoutineBlockDatabase(databaseType) && startsWithDb2RoutineBlock(sql);
+}
+
+/**
+ * DB2 SQL PL routines embed the body in the DDL text itself
+ * (`CREATE [OR REPLACE] PROCEDURE|FUNCTION|TRIGGER ... BEGIN ... END`), so every
+ * internal `;` must stay inside the statement instead of terminating it — otherwise
+ * the first `DECLARE x DATE;` fragment already fails on the server with SQLCODE -104.
+ * `CREATE FUNCTION ... RETURN <expr>;` has no `BEGIN` and keeps splitting normally.
+ */
+function startsWithDb2RoutineBlock(sql: string): boolean {
+  const words = oraclePlSqlWords(sql);
+  if (words[0] !== "CREATE") return false;
+  let index = 1;
+  if (words[index] === "OR" && words[index + 1] === "REPLACE") index += 2;
+  if (!DB2_ROUTINE_OBJECT_TYPES.has(words[index] ?? "")) return false;
+  return words.includes("BEGIN");
+}
+
+/**
+ * Incremental, resumable equivalent of walking `db2RoutineTokens(...)` with a fresh
+ * `blockStack`/`sawBegin` on every call (the former `db2RoutineBlockClosureIndex`
+ * walk). Driven token-by-token from `db2RoutineBlockIsCompleteUpTo` in
+ * splitSqlStatementRanges, so a routine body with N internal semicolons costs O(N)
+ * total instead of O(N^2) (re-tokenizing the whole prefix and re-walking the whole
+ * BEGIN/CASE/IF/LOOP/WHILE nesting from the top on every semicolon while typing).
+ *
+ * Semantics mirror the non-incremental token walk exactly: `lastToken` plays the role
+ * of `previousAdjacentWord` (adjacency resolved from source positions), and
+ * `pendingEndAwaitingSuffix` defers an "END" token's effect on `blockStack` until the
+ * following token arrives, which plays the role of `nextAdjacentWord` lookahead without
+ * needing to revisit already-processed tokens. `closed` records the walk's completion
+ * marker (the `END` that closed the routine's outermost `BEGIN` has been consumed).
+ */
+interface Db2RoutineBlockCompleteness {
+  processedTokenCount: number;
+  blockStack: string[];
+  sawBegin: boolean;
+  closed: boolean;
+  pendingEndAwaitingSuffix: boolean;
+  /** `to` of the pending `END` token, for its lookahead adjacency check. */
+  pendingEndTo: number;
+  /** Raw previous token (`null` after a semicolon), playing `previousAdjacentWord`. */
+  lastToken: Db2RoutineToken | null;
+}
+
+function newDb2RoutineBlockCompleteness(): Db2RoutineBlockCompleteness {
+  return { processedTokenCount: 0, blockStack: [], sawBegin: false, closed: false, pendingEndAwaitingSuffix: false, pendingEndTo: 0, lastToken: null };
+}
+
+/** Folds any `tokens` not yet seen into `state` and returns whether the routine's outermost `BEGIN` has been closed by a final `END` so far. */
+function advanceDb2RoutineBlockCompleteness(state: Db2RoutineBlockCompleteness, tokens: readonly Db2RoutineToken[], sql: string): boolean {
+  while (state.processedTokenCount < tokens.length) {
+    const token = tokens[state.processedTokenCount];
+    state.processedTokenCount += 1;
+
+    if (state.pendingEndAwaitingSuffix) {
+      if (token.kind === "word" && isSourceAdjacentGap(sql, state.pendingEndTo, token.from) && DB2_ROUTINE_BLOCK_CLOSERS.has(token.value)) {
+        // `END IF` / `END LOOP` / ... / `END FOR` closes the matching opener;
+        // tolerate a mismatched stack instead of corrupting it further.
+        const match = state.blockStack.lastIndexOf(token.value);
+        if (match !== -1) state.blockStack.length = match;
+      } else if (state.blockStack.length > 0) {
+        // Bare `END` (optionally `END <label>`, or `END` right before `;`) closes the innermost block.
+        state.blockStack.pop();
+      }
+      if (state.sawBegin && state.blockStack.length === 0 && !state.closed) state.closed = true;
+      state.pendingEndAwaitingSuffix = false;
+    }
+
+    if (token.kind === "semicolon") {
+      // Semicolons break adjacency scans in both directions.
+      state.lastToken = null;
+      continue;
+    }
+
+    const previousTokenIsEndWord = state.lastToken !== null && state.lastToken.value === "END" && isSourceAdjacentGap(sql, state.lastToken.to, token.from);
+    state.lastToken = token;
+
+    const value = token.value;
+    if (value === "END") {
+      // Defer this `END`'s stack effect until the next token arrives.
+      state.pendingEndAwaitingSuffix = true;
+      state.pendingEndTo = token.to;
+      continue;
+    }
+    // The word right after a source-adjacent `END` (its closer or label) was already
+    // consumed when the END resolved its stack effect.
+    if (previousTokenIsEndWord) continue;
+    if (value === "DO") {
+      // `WHILE cond DO` already pushed WHILE; any other `DO` opens a FOR loop body.
+      if (state.blockStack[state.blockStack.length - 1] !== "WHILE") state.blockStack.push("FOR");
+      continue;
+    }
+    if (DB2_ROUTINE_BLOCK_OPENERS.has(value)) {
+      state.blockStack.push(value);
+      if (value === "BEGIN") state.sawBegin = true;
+    }
+  }
+
+  return state.closed;
+}
+
+type Db2RoutineToken = { kind: "word" | "semicolon"; value: string; from: number; to: number };
+type Db2RoutineLexState = "none" | "single" | "double" | "lineComment" | "blockComment";
+
+/**
+ * Tokenizes `sql` starting at `fromIndex` (resuming from `initialState`, the lexer
+ * state left over from any earlier chunk) and stops at `toIndex`, with exactly the
+ * string/identifier/comment rules of `oraclePlSqlTokens` so the produced token
+ * stream matches it token for token. Callers that re-check an ever-growing prefix
+ * on every semicolon (see splitSqlStatementRanges) rely on this being resumable so
+ * they only scan the newly added suffix instead of the whole prefix from scratch
+ * every time. DB2 follows the SQL standard: no backslash escaping inside quotes.
+ */
+function db2RoutineTokens(sql: string, fromIndex = 0, toIndex = sql.length, initialState: Db2RoutineLexState = "none"): { tokens: Db2RoutineToken[]; endState: Db2RoutineLexState } {
+  const tokens: Db2RoutineToken[] = [];
+  let state: Db2RoutineLexState = initialState;
+  let i = fromIndex;
+
+  while (i < toIndex) {
+    const ch = sql[i];
+    const next = sql[i + 1] ?? "";
+
+    if (state === "lineComment") {
+      if (ch === "\n") state = "none";
+      i += 1;
+      continue;
+    }
+    if (state === "blockComment") {
+      if (ch === "*" && next === "/") {
+        state = "none";
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if (state === "single") {
+      if (ch === "'" && next === "'") {
+        i += 2;
+        continue;
+      }
+      if (ch === "'") state = "none";
+      i += 1;
+      continue;
+    }
+    if (state === "double") {
+      if (ch === '"' && next === '"') {
+        i += 2;
+        continue;
+      }
+      if (ch === '"') state = "none";
+      i += 1;
+      continue;
+    }
+
+    if (ch === "-" && next === "-") {
+      state = "lineComment";
+      i += 2;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      state = "blockComment";
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      state = "single";
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      state = "double";
+      i += 1;
+      continue;
+    }
+    if (ch === ";") {
+      tokens.push({ kind: "semicolon", value: ";", from: i, to: i + 1 });
+      i += 1;
+      continue;
+    }
+
+    if (/[A-Za-z_]/.test(ch)) {
+      const from = i;
+      i += 1;
+      // Words are scanned on the full `sql` (like `oraclePlSqlTokens`): the callers'
+      // chunk boundaries sit right after a `;`, so a word never straddles `toIndex`.
+      while (i < sql.length && /[A-Za-z0-9_$]/.test(sql[i] ?? "")) i += 1;
+      tokens.push({ kind: "word", value: sql.slice(from, i).toUpperCase(), from, to: i });
+      continue;
+    }
+    i += 1;
+  }
+
+  return { tokens, endState: state };
+}
+
 function oraclePlSqlBlockEnd(sql: string): number | null {
   const tokens = oraclePlSqlTokens(sql);
   const words = oraclePlSqlWordValues(tokens);
@@ -2970,11 +3298,11 @@ function normalizeSql(sql: string): string {
  * cursor statement and the full document are effectively the same SQL — in
  * that case only a single candidate is returned to avoid duplicates.
  */
-export function executableStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange[] {
+export function executableStatementRanges(sql: string, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions, mysqlDelimiterCommands?: MysqlDelimiterCommand[]): SqlTextRange[] {
   databaseType = statementParsingDatabaseType(databaseType, parameterOptions);
   if (databaseType === "redis") return redisExecutableCommandRanges(sql);
   if (databaseType === "mongodb") return splitMongoCommandRanges(sql).map(({ from, to, text }) => ({ from, to, sql: text }));
-  return splitSqlStatementRanges(sql, databaseType, parameterOptions).flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions).map((range) => rangeFor(range, sql)));
+  return splitSqlStatementRanges(sql, databaseType, parameterOptions, mysqlDelimiterCommands).flatMap((statement) => splitStatementRangeAtSoftStarts(sql, statement, databaseType, parameterOptions).map((range) => rangeFor(range, sql)));
 }
 
 export function currentExecutableStatementRange(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange | null {
@@ -2983,13 +3311,82 @@ export function currentExecutableStatementRange(sql: string, cursorPos: number, 
   return statementRangeAtCursor(sql, cursorPos, databaseType, parameterOptions);
 }
 
+/**
+ * Bracket groups whose first keyword starts a standalone-executable query
+ * (SELECT / WITH / TABLE / VALUES) can run on their own once the wrapping
+ * parentheses are stripped — these are the nested candidates the execution
+ * target picker offers at the cursor position (#15213). Anything else is never
+ * offered: peeling an INSERT/UPDATE body, a function argument list, or a
+ * PL/SQL block would produce a fragment that no longer means what the author
+ * wrote.
+ */
+const NESTED_QUERY_STARTERS = new Set(["select", "with", "table", "values"]);
+const PL_SQL_BLOCK_STARTERS = new Set(["declare", "begin"]);
+
+export function nestedQueryCandidateRanges(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlTextRange[] {
+  // Redis/Mongo commands are not SQL; their bracket groups mean nothing as
+  // standalone queries, so the nested layer never applies to them.
+  if (databaseType === "redis" || databaseType === "mongodb") return [];
+  const statement = currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions);
+  if (!statement) return [];
+  // Oracle-style anonymous blocks mix procedural control flow with embedded
+  // queries; a bracket peel there easily changes what actually runs, so the
+  // whole class stays out of the picker.
+  const dialect = sqlSemanticDialectFor({ databaseType });
+  const tokens = tokenizeSqlSemantic(statement.sql, dialect.id, { mysqlBackslashEscape: dialect.id === "mysql", mysqlDashCommentRequiresWhitespace: dialect.id === "mysql" }).filter((token) => token.kind !== "comment");
+  const firstWord = tokens.find((token) => token.kind === "word");
+  if (!firstWord || PL_SQL_BLOCK_STARTERS.has(firstWord.normalized)) return [];
+
+  const groups: SqlTextRange[] = [];
+  const stack: Array<{ openEnd: number; firstWordStart?: number; firstWordNormalized?: string }> = [];
+  const cursor = cursorPos;
+  for (const token of tokens) {
+    if (token.kind === "punctuation" && token.text === "(") {
+      stack.push({ openEnd: statement.from + token.span.end });
+      continue;
+    }
+    if (token.kind === "punctuation" && token.text === ")") {
+      const open = stack.pop();
+      if (!open || open.firstWordStart === undefined) continue;
+      const closeStart = statement.from + token.span.start;
+      // The cursor sits inside the group when it is at or after the first
+      // character following the open paren (a cursor parked on the subquery's
+      // own SELECT counts) and before or on the closing paren.
+      if (cursor >= open.openEnd && cursor <= closeStart && NESTED_QUERY_STARTERS.has(open.firstWordNormalized ?? "")) {
+        const from = open.firstWordStart;
+        groups.push({ from, to: closeStart, sql: sql.slice(from, closeStart) });
+      }
+      continue;
+    }
+    if (token.kind === "word" && stack.length > 0) {
+      const top = stack[stack.length - 1]!;
+      if (top.firstWordStart === undefined) {
+        top.firstWordStart = statement.from + token.span.start;
+        top.firstWordNormalized = token.normalized;
+      }
+    }
+  }
+  // Unterminated groups (cursor inside a half-typed subquery) never reach the
+  // closing branch, so they are naturally excluded — nothing to clean up here.
+  return groups;
+}
+
 export function buildExecutionCandidates(sql: string, cursorPos: number, databaseType?: DatabaseType, parameterOptions?: SqlParameterOptions): SqlExecutionCandidate[] {
   const full = fullSqlRange(sql);
   const cursorStatement = currentExecutableStatementRange(sql, cursorPos, databaseType, parameterOptions);
 
   if (!full && !cursorStatement) return [];
+  // Nested queries sort innermost-first so the picker reads like DataGrip's
+  // "statement at cursor" list: peel the innermost query, then its parent,
+  // then the statement itself, then the whole document.
+  const nestedCandidates = cursorStatement
+    ? nestedQueryCandidateRanges(sql, cursorPos, databaseType, parameterOptions)
+        .filter((range) => normalizeSql(range.sql) !== normalizeSql(cursorStatement.sql))
+        .sort((a, b) => a.to - a.from - (b.to - b.from))
+        .map((range, index) => ({ ...candidateFromRange(range, "nested", databaseType), level: index + 1 }))
+    : [];
   if (!full) {
-    return cursorStatement ? [candidateFromRange(cursorStatement, "cursor", databaseType)] : [];
+    return cursorStatement ? [...nestedCandidates, candidateFromRange(cursorStatement, "cursor", databaseType)] : [];
   }
   if (!cursorStatement) {
     return [candidateFromRange(full, "all", databaseType)];
@@ -2997,18 +3394,19 @@ export function buildExecutionCandidates(sql: string, cursorPos: number, databas
 
   const sameContent = normalizeSql(cursorStatement.sql) === normalizeSql(full.sql);
   if (sameContent) {
-    return [candidateFromRange(full, "all", databaseType, ["cursor", "all"])];
+    return [...nestedCandidates, candidateFromRange(full, "all", databaseType, ["cursor", "all"])];
   }
 
-  return [candidateFromRange(cursorStatement, "cursor", databaseType), candidateFromRange(full, "all", databaseType)];
+  return [...nestedCandidates, candidateFromRange(cursorStatement, "cursor", databaseType), candidateFromRange(full, "all", databaseType)];
 }
 
 function candidateFromRange(range: SqlTextRange, kind: SqlExecutionCandidate["kind"], databaseType?: DatabaseType, supportedKinds: SqlExecutionCandidate["supportedKinds"] = [kind]): SqlExecutionCandidate {
   const isRedis = databaseType === "redis";
+  const label = kind === "nested" ? "nestedStatement" : kind === "cursor" ? (isRedis ? "currentCommand" : "currentStatement") : isRedis ? "allCommands" : "allStatements";
   return {
     kind,
     supportedKinds,
-    label: kind === "cursor" ? (isRedis ? "currentCommand" : "currentStatement") : isRedis ? "allCommands" : "allStatements",
+    label,
     sql: range.sql,
     from: range.from,
     to: range.to,

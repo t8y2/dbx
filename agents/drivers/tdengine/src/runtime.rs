@@ -65,6 +65,7 @@ impl AgentSession {
 }
 
 pub async fn run() -> Result<()> {
+    crate::driver::ensure_crypto_provider();
     let runtime = Arc::new(RuntimeServer::new());
     let (responses, mut response_rx) = mpsc::unbounded_channel::<RpcResponse>();
     let writer = tokio::spawn(async move {
@@ -590,6 +591,17 @@ mod tests {
         .unwrap();
         assert_eq!(constraints.filter, "meter");
         assert_eq!(constraints.limit, 10);
+    }
+
+    #[test]
+    fn metadata_constraints_accept_root_and_parent_scopes() {
+        let constraints: crate::model::MetadataListConstraints =
+            decode(&json!({"page_table_roots": true, "parent_name": "meters"})).unwrap();
+        assert!(constraints.page_table_roots);
+        assert_eq!(constraints.parent_name.as_deref(), Some("meters"));
+        let defaults: crate::model::MetadataListConstraints = decode(&json!({})).unwrap();
+        assert!(!defaults.page_table_roots);
+        assert!(defaults.parent_name.is_none());
     }
 
     #[test]

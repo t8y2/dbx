@@ -152,6 +152,26 @@ pub enum ProductionBadgeScope {
     Table,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionWatermarkMode {
+    Auto,
+    Custom,
+    Off,
+}
+
+/// Visual settings for the connection's editor and data grids.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConnectionWatermark {
+    pub mode: ConnectionWatermarkMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
 #[derive(Clone, Serialize, PartialEq)]
 pub struct ConnectionConfig {
     pub id: String,
@@ -195,7 +215,7 @@ pub struct ConnectionConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attached_databases: Vec<AttachedDatabaseConfig>,
     /// SQL statements executed right after the connection is established
-    /// (DuckDB only for now): INSTALL/LOAD, SET, CREATE SECRET, ATTACH, ...
+    /// (DuckDB and SQL Server): INSTALL/LOAD, SET, CREATE SECRET, ATTACH, ...
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init_script: Option<String>,
     #[serde(default)]
@@ -210,6 +230,13 @@ pub struct ConnectionConfig {
     pub connect_timeout_secs: u64,
     #[serde(default = "default_query_timeout_secs")]
     pub query_timeout_secs: u64,
+    /// Timeout for data-writing statements (INSERT/UPDATE/DELETE/MERGE/COPY).
+    /// `0` (the default) means no limit. When set, the client stops waiting after
+    /// this long but never cancels the server statement: a write that is cut off
+    /// leaves the caller unable to tell whether the rows landed.
+    /// Schema changes (CREATE/ALTER/DROP/TRUNCATE) are never bounded by it.
+    #[serde(default = "default_write_timeout_secs")]
+    pub write_timeout_secs: u64,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -328,6 +355,8 @@ pub struct ConnectionConfig {
     pub production_databases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_badge_scope: Option<ProductionBadgeScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<ConnectionWatermark>,
     /// Metadata captured from the latest successful connection test for this saved config.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_info: Option<DatabaseConnectionInfo>,
@@ -601,6 +630,8 @@ pub enum HttpTunnelProtocol {
     #[default]
     DbxTcp,
     NavicatMysql,
+    /// SQLyog `SQLyogTunnel.php` (XML over HTTP, one MySQL connection per request).
+    SqlyogMysql,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -640,6 +671,12 @@ pub const SPANNER_MIN_QUERY_TIMEOUT_SECS: u64 = 120;
 
 pub fn default_query_timeout_secs() -> u64 {
     60
+}
+
+/// Writes are unlimited by default: aborting a write transaction is not a
+/// recovery action, it is an extra failure mode (see `query::StatementTimeout`).
+pub fn default_write_timeout_secs() -> u64 {
+    0
 }
 
 pub fn default_idle_timeout_secs() -> u64 {
@@ -792,6 +829,8 @@ struct ConnectionConfigData {
     pub connect_timeout_secs: u64,
     #[serde(default = "default_query_timeout_secs")]
     pub query_timeout_secs: u64,
+    #[serde(default = "default_write_timeout_secs")]
+    pub write_timeout_secs: u64,
     #[serde(default = "default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
     #[serde(default = "default_manual_transaction_timeout_secs")]
@@ -876,6 +915,8 @@ struct ConnectionConfigData {
     pub production_databases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub production_badge_scope: Option<ProductionBadgeScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watermark: Option<ConnectionWatermark>,
     #[serde(default)]
     pub database_info: Option<DatabaseConnectionInfo>,
 }
@@ -912,6 +953,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             transport_layers: data.transport_layers,
             connect_timeout_secs: data.connect_timeout_secs,
             query_timeout_secs: data.query_timeout_secs,
+            write_timeout_secs: data.write_timeout_secs,
             idle_timeout_secs: data.idle_timeout_secs,
             manual_transaction_timeout_secs: data.manual_transaction_timeout_secs,
             idle_disconnect_secs: data.idle_disconnect_secs,
@@ -954,6 +996,7 @@ impl From<ConnectionConfigData> for ConnectionConfig {
             is_production: data.is_production,
             production_databases: data.production_databases,
             production_badge_scope: data.production_badge_scope,
+            watermark: data.watermark,
             database_info: data.database_info,
         }
     }
@@ -1148,6 +1191,12 @@ impl ConnectionConfig {
             self.manual_transaction_timeout_secs
                 .clamp(MIN_MANUAL_TRANSACTION_TIMEOUT_SECS, MAX_MANUAL_TRANSACTION_TIMEOUT_SECS)
         }
+    }
+
+    /// `None` means "no write deadline" (the default). A configured value never
+    /// collapses to zero, so "on" and "off" stay distinguishable.
+    pub fn effective_write_timeout_secs(&self) -> Option<u64> {
+        (self.write_timeout_secs > 0).then(|| self.write_timeout_secs.max(1))
     }
 
     pub fn effective_query_timeout_secs(&self) -> u64 {
@@ -1447,6 +1496,7 @@ impl ConnectionConfig {
             DatabaseType::Sundb => format!("sundb://{host}:{port}{db_part}"),
             DatabaseType::Oscar => format!("oscar://{host}:{port}{db_part}"),
             DatabaseType::Tdengine => format!("tdengine://{host}:{port}{db_part}"),
+            DatabaseType::Cnosdb => format!("cnosdb://{host}:{port}{db_part}"),
             DatabaseType::Xugu => format!("xugu://{host}:{port}{db_part}"),
             DatabaseType::Iotdb => {
                 let base = format!("iotdb://{host}:{port}{db_part}");
@@ -1728,6 +1778,9 @@ impl ConnectionConfig {
             DatabaseType::Tdengine => {
                 format!("tdengine://{}:{}@{host}:{port}{db_part}", username, password)
             }
+            DatabaseType::Cnosdb => {
+                format!("cnosdb://{}:{}@{host}:{port}{db_part}", username, password)
+            }
             DatabaseType::Xugu => {
                 format!("xugu://{}:{}@{host}:{port}{db_part}", username, password)
             }
@@ -1968,6 +2021,38 @@ fn sqlserver_url_param_parts(params: Option<&str>) -> Vec<(Option<char>, &str)> 
 
     parts.push((separator, &source[start..]));
     parts
+}
+
+/// Returns the value of a SQL Server URL parameter. Keys match case-insensitively and the last
+/// occurrence wins. Brace-quoted values are returned as written; other values are percent-decoded.
+pub fn sqlserver_url_param(params: Option<&str>, key: &str) -> Result<Option<String>, String> {
+    let property = sqlserver_url_param_parts(params)
+        .into_iter()
+        .rev()
+        .filter_map(|(_, part)| part.split_once('='))
+        .find(|(part_key, _)| percent_decode_str(part_key.trim()).decode_utf8_lossy().eq_ignore_ascii_case(key));
+    let Some((_, value)) = property else {
+        return Ok(None);
+    };
+    let value = value.trim();
+    if let Some(quoted) = value.strip_prefix('{').and_then(|value| value.strip_suffix('}')) {
+        return Ok(Some(quoted.to_owned()));
+    }
+    percent_decode_str(value)
+        .decode_utf8()
+        .map(|value| Some(value.into_owned()))
+        .map_err(|_| format!("Invalid SQL Server {key} URL parameter"))
+}
+
+pub fn sqlserver_url_instance_name(params: Option<&str>) -> Result<Option<String>, String> {
+    let Some(name) = sqlserver_url_param(params, "instanceName")? else {
+        return Ok(None);
+    };
+    // A name must not be interpreted as part of the host or port.
+    if name.contains(['\\', ',', ':', '{', '}']) || name.chars().any(char::is_control) {
+        return Err("Invalid SQL Server instanceName URL parameter".to_owned());
+    }
+    Ok((!name.is_empty()).then_some(name))
 }
 
 fn sqlserver_legacy_compatibility_part(part: &str) -> bool {
@@ -2477,13 +2562,39 @@ fn normalize_postgres_url_params(value: &str, force_tls: bool) -> String {
             || key.eq_ignore_ascii_case("port")
             || key.eq_ignore_ascii_case("stringtype")
         {
-        } else if key.eq_ignore_ascii_case("charset")
-            || key.eq_ignore_ascii_case("require_ssl")
-            || key.eq_ignore_ascii_case("verify_ca")
-            || key.eq_ignore_ascii_case("verify_identity")
+        } else if key.eq_ignore_ascii_case("charset") {
+            // Driver-specific parameter from another engine; tokio-postgres
+            // rejects unknown URL keys, so it is removed.
+        } else if key.eq_ignore_ascii_case("require_ssl")
+            || key.eq_ignore_ascii_case("requireSSL")
+            || key.eq_ignore_ascii_case("useSSL")
         {
-            // Driver-specific parameters may be present in older/imported
-            // saved connections. tokio-postgres rejects unknown URL keys.
+            // JDBC/MySQL "use TLS" flag: keep the intent by asking for TLS
+            // instead of dropping it, otherwise a migrated connection silently
+            // falls back to opportunistic TLS.
+            if matches!(
+                percent_decode_str(raw_value).decode_utf8_lossy().trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ) {
+                parts.push("sslmode=require".to_string());
+            }
+        } else if key.eq_ignore_ascii_case("verify_ca")
+            || key.eq_ignore_ascii_case("verifyServerCertificate")
+            || key.eq_ignore_ascii_case("verifyServerCert")
+        {
+            if matches!(
+                percent_decode_str(raw_value).decode_utf8_lossy().trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ) {
+                parts.push("sslmode=verify-ca".to_string());
+            }
+        } else if key.eq_ignore_ascii_case("verify_identity") {
+            if matches!(
+                percent_decode_str(raw_value).decode_utf8_lossy().trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            ) {
+                parts.push("sslmode=verify-full".to_string());
+            }
         } else {
             parts.push(part.to_string());
         }
@@ -2743,7 +2854,10 @@ fn parse_jdbc_transport_endpoint(url: &str) -> Result<JdbcTransportEndpoint, Str
 
     // jdbc:oracle:thin:@host:port:SID  or  jdbc:oracle:thin:@//host:port/service
     if let Some(after) = rest.strip_prefix("oracle:") {
-        let at_pos = after.find('@').ok_or_else(|| "unsupported URL format".to_string())?;
+        // Credentials may contain `@`, so the host-separating `@` is the last one
+        // before the query string (`jdbc:oracle:thin:user/p@ss@host:1521:ORCL`).
+        let credentials_end = after.find('?').unwrap_or(after.len());
+        let at_pos = after[..credentials_end].rfind('@').ok_or_else(|| "unsupported URL format".to_string())?;
         let after_at = &after[at_pos + 1..];
         if after_at.trim_start().starts_with('(') {
             let host = oracle_descriptor_value(after_at, "HOST").ok_or_else(|| "unsupported URL format".to_string())?;
@@ -2752,16 +2866,15 @@ fn parse_jdbc_transport_endpoint(url: &str) -> Result<JdbcTransportEndpoint, Str
                 .ok_or_else(|| "unsupported URL format".to_string())?;
             return Ok(JdbcTransportEndpoint::Standard { host, port });
         }
-        let after_at = after_at.strip_prefix("//").unwrap_or(after_at);
-        let host_port =
-            after_at.split(&['/', ':', '?'][..]).next().ok_or_else(|| "unsupported URL format".to_string())?;
-        let port_str = after_at
-            .strip_prefix(host_port)
-            .and_then(|value| value.strip_prefix(':'))
-            .and_then(|value| value.split(&[':', '/', ';', '?'][..]).next())
-            .ok_or_else(|| "unsupported URL format".to_string())?;
-        let port = port_str.parse().map_err(|_| "unsupported URL format".to_string())?;
-        return Ok(JdbcTransportEndpoint::Standard { host: host_port.to_string(), port });
+        return parse_jdbc_at_host_port(after_at);
+    }
+
+    // Oracle-style `@host:port` addressing used by other vendors without `://`,
+    // e.g. GaussDB 100 / Zenith: jdbc:zenith:@host:port[/db][?props]
+    if !rest.contains("://") {
+        if let Some(at_pos) = rest.find(":@").filter(|at_pos| is_jdbc_subprotocol_prefix(&rest[..*at_pos])) {
+            return parse_jdbc_at_host_port(&rest[at_pos + 2..]);
+        }
     }
 
     // jdbc:sqlserver://host:port;prop=val  or  jdbc:sqlserver://host\instance:port;...
@@ -2789,6 +2902,40 @@ fn parse_jdbc_transport_endpoint(url: &str) -> Result<JdbcTransportEndpoint, Str
     let (host, port) = host_port.rsplit_once(':').ok_or_else(|| "unsupported URL format".to_string())?;
     let port = port.parse().map_err(|_| "unsupported URL format".to_string())?;
     Ok(JdbcTransportEndpoint::Standard { host: host.to_string(), port })
+}
+
+/// Parses the `host:port[...]` part that follows `@` in Oracle thin and
+/// Oracle-style (`jdbc:zenith:@host:port`) URLs.
+fn parse_jdbc_at_host_port(after_at: &str) -> Result<JdbcTransportEndpoint, String> {
+    let after_at = after_at.strip_prefix("//").unwrap_or(after_at);
+    let address = after_at.split(&['/', '?', ';'][..]).next().unwrap_or(after_at);
+    if address.contains(',') {
+        return Err("multiple host addresses cannot be routed through one tunnel".to_string());
+    }
+    // `[2001:db8::1]:1521`: the brackets are dropped so the caller sees the bare address.
+    let (host, rest) = if let Some(bracketed) = after_at.strip_prefix('[') {
+        let close = bracketed.find(']').ok_or_else(|| "unsupported URL format".to_string())?;
+        // `close` is relative to `bracketed`, which starts one byte after the `[`;
+        // the port follows the `]:` pair and may still carry a path or query.
+        let rest = after_at.get(close + 2..).ok_or_else(|| "unsupported URL format".to_string())?;
+        (&after_at[1..=close], rest.strip_prefix(':').unwrap_or(rest))
+    } else {
+        after_at.split_once(':').ok_or_else(|| "unsupported URL format".to_string())?
+    };
+    if host.is_empty() || host.contains(&['/', '?', ';', '@'][..]) || host.chars().any(char::is_whitespace) {
+        return Err("unsupported URL format".to_string());
+    }
+    let port_str = rest.split(&[':', '/', ';', '?', ']'][..]).next().unwrap_or(rest);
+    let port = port_str.parse().map_err(|_| "unsupported URL format".to_string())?;
+    Ok(JdbcTransportEndpoint::Standard { host: host.to_string(), port })
+}
+
+/// `jdbc:` is followed by one or more `:`-separated subprotocol names before
+/// the vendor-specific part. Anything with a path, property or value delimiter
+/// is not a subprotocol, so a later `:@` belongs to a password or path.
+fn is_jdbc_subprotocol_prefix(prefix: &str) -> bool {
+    !prefix.is_empty()
+        && prefix.split(':').all(|segment| !segment.is_empty() && !segment.contains(&['/', '?', ';', '=', '@'][..]))
 }
 
 fn parse_as400_jdbc_endpoint(url: &str, subname: &str) -> Result<As400JdbcEndpoint, String> {
@@ -3022,7 +3169,13 @@ pub fn rewrite_jdbc_url_host(url: &str, new_host: &str, new_port: u16) -> Result
         }
     }
 
-    let old_authority = format!("{old_host}:{old_port}");
+    // The URL keeps whatever bracket style it was written with, so an existing
+    // `[2001:db8::1]:1521` is rewritten in place instead of failing to match.
+    let old_authority = if old_host.contains(':') && url.contains(&format!("[{old_host}]:{old_port}")) {
+        format!("[{old_host}]:{old_port}")
+    } else {
+        format!("{old_host}:{old_port}")
+    };
     let new_authority = format!("{}:{new_port}", bracket_ipv6(new_host));
     let rewritten = url.replacen(&old_authority, &new_authority, 1);
     if rewritten == url {
@@ -3397,6 +3550,23 @@ mod tests {
     }
 
     #[test]
+    fn connection_watermark_round_trips_as_optional_presentation() {
+        let mut value = serde_json::to_value(mysql_config("root", "", Some("app"))).unwrap();
+        assert!(value.get("watermark").is_none());
+        assert!(serde_json::from_value::<ConnectionConfig>(value.clone()).unwrap().watermark.is_none());
+
+        for watermark in [
+            serde_json::json!({"mode": "auto"}),
+            serde_json::json!({"mode": "custom", "text": "UAT", "font_size": 48, "color": "#4488aa"}),
+            serde_json::json!({"mode": "off"}),
+        ] {
+            value["watermark"] = watermark.clone();
+            let config: ConnectionConfig = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(serde_json::to_value(config).unwrap()["watermark"], watermark);
+        }
+    }
+
+    #[test]
     fn production_badge_scope_legacy_and_all_options_round_trip() {
         let mut value = serde_json::to_value(mysql_config("root", "", Some("app"))).unwrap();
         value["is_production"] = serde_json::json!(true);
@@ -3494,6 +3664,7 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: super::default_connect_timeout_secs(),
             query_timeout_secs: default_query_timeout_secs(),
+            write_timeout_secs: 0,
             idle_timeout_secs: super::default_idle_timeout_secs(),
             manual_transaction_timeout_secs: super::default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: super::default_idle_disconnect_secs(),
@@ -3534,6 +3705,7 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
         }
     }
@@ -4942,6 +5114,16 @@ mod tests {
     }
 
     #[test]
+    fn mongodb_form_url_preserves_lowercase_auth_source() {
+        let mut config = mongodb_config("root", "secret", Some("app"));
+        config.url_params = Some("authsource=app".to_string());
+
+        // Option keys are case-insensitive: the explicit value must win over the
+        // admin default instead of producing a duplicate key the driver rejects.
+        assert_eq!(config.connection_url(), "mongodb://root:secret@10.1.2.3:17000/app?authsource=app");
+    }
+
+    #[test]
     fn mongodb_form_url_appends_custom_params() {
         let mut config = mongodb_config("root", "secret", Some("app"));
         config.url_params = Some("?authSource=admin&authMechanism=SCRAM-SHA-1&directConnection=true".to_string());
@@ -5586,6 +5768,63 @@ mod tests {
         let url = "jdbc:sqlserver://mshost:1433;databaseName=master";
         let rewritten = super::rewrite_jdbc_url_host(url, "127.0.0.1", 54321).unwrap();
         assert_eq!(rewritten, "jdbc:sqlserver://127.0.0.1:54321;databaseName=master");
+    }
+
+    #[test]
+    fn parse_and_rewrite_zenith_at_host_port() {
+        let url = "jdbc:zenith:@172.22.154.76:1888";
+        assert_eq!(super::parse_jdbc_host_port(url), Some(("172.22.154.76".to_string(), 1888)));
+        assert!(super::validate_jdbc_transport_url(url).is_ok());
+        assert_eq!(super::rewrite_jdbc_url_host(url, "127.0.0.1", 41888).unwrap(), "jdbc:zenith:@127.0.0.1:41888");
+
+        let with_db = "jdbc:zenith:@db.example.com:1888/app?useSSL=false";
+        assert_eq!(super::parse_jdbc_host_port(with_db), Some(("db.example.com".to_string(), 1888)));
+        assert_eq!(
+            super::rewrite_jdbc_url_host(with_db, "127.0.0.1", 41888).unwrap(),
+            "jdbc:zenith:@127.0.0.1:41888/app?useSSL=false"
+        );
+    }
+
+    #[test]
+    fn zenith_at_host_port_requires_a_subprotocol_prefix() {
+        for url in [
+            "jdbc::@10.0.0.1:1888",
+            "jdbc:sybase:Tds:db:5000;password=a:@evil:1234",
+            "jdbc:h2:file:/dir:@evil:1234/db",
+            "jdbc:zenith:@:1888",
+            "jdbc:zenith:@user@host:1888",
+            "jdbc:zenith:@bad host:1888",
+        ] {
+            assert!(super::parse_jdbc_host_port(url).is_none(), "{url}");
+        }
+        assert_eq!(super::parse_jdbc_host_port("jdbc:zenith:@host:1888"), Some(("host".to_string(), 1888)));
+    }
+
+    #[test]
+    fn oracle_style_at_host_port_accepts_bracketed_ipv6() {
+        let url = "jdbc:zenith:@[2001:db8::1]:1888";
+        assert_eq!(super::parse_jdbc_host_port(url), Some(("2001:db8::1".to_string(), 1888)));
+        assert_eq!(super::rewrite_jdbc_url_host(url, "::1", 41888).unwrap(), "jdbc:zenith:@[::1]:41888");
+        assert_eq!(
+            super::parse_jdbc_host_port("jdbc:oracle:thin:@//[2001:db8::1]:1521/ORCL"),
+            Some(("2001:db8::1".to_string(), 1521))
+        );
+    }
+
+    #[test]
+    fn oracle_thin_credentials_may_contain_at_signs() {
+        let url = "jdbc:oracle:thin:user/p@ss@orahost:1521:ORCL";
+        assert_eq!(super::parse_jdbc_host_port(url), Some(("orahost".to_string(), 1521)));
+        assert_eq!(
+            super::rewrite_jdbc_url_host(url, "127.0.0.1", 41888).unwrap(),
+            "jdbc:oracle:thin:user/p@ss@127.0.0.1:41888:ORCL"
+        );
+    }
+
+    #[test]
+    fn zenith_multi_host_is_rejected_with_reason() {
+        let err = super::validate_jdbc_transport_url("jdbc:zenith:@10.0.0.1:1888,10.0.0.2:1888").unwrap_err();
+        assert!(err.contains("multiple host addresses"), "{err}");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import type { TreeNode, DatabaseType, CustomTypeTreeMemberMeta } from "@/types/database";
+import type { TreeNode, DatabaseType, CustomTypeTreeMemberMeta, PartitionInfo } from "@/types/database";
 import { isTreeGroupNodeType } from "@/lib/sidebar/treeNodeGroup";
 import { xuguSchemaDisplayName } from "@/lib/sidebar/xuguPublicSynonyms";
 import { elasticsearchIndexAliasLabel } from "@/lib/sidebar/elasticsearchIndexActions";
@@ -14,6 +14,7 @@ export function sidebarTreeDisplayLabel(node: TreeNode, t: SidebarTreeTranslate,
   }
   if (node.type === "load-more") return node.loadMore?.objectType === "INDEX" ? `${t("tree.indexes")} · ${t(node.label)}` : t(node.label);
   if (node.type === "object-browser") return t(node.label, { count: node.objectCount ?? 0 });
+  if (node.type === "postgres-aggregate-functions") return t(node.label);
   // Use the canonical key for persisted trees created before this label was
   // internationalized; those nodes may still contain the old Chinese text.
   if (node.type === "nacos-access-control") return t("nacos.accessControlSidebarLabel");
@@ -26,6 +27,10 @@ export function sidebarTreeDisplayLabel(node: TreeNode, t: SidebarTreeTranslate,
 }
 
 export function sidebarTreeSecondaryValue(node: TreeNode, t: SidebarTreeTranslate, databaseType?: DatabaseType): string | undefined {
+  if (node.type === "partition") {
+    const count = (node.meta as PartitionInfo | undefined)?.estimated_rows;
+    return count == null ? undefined : `~${t("grid.rowsCount", { count })}`;
+  }
   if (node.type === "type" && node.customTypeKind) {
     const kindKey = supportsOracleTypeAttributeExpansion(databaseType) ? `oracleType.kinds.${node.customTypeKind in { object: true, collection: true } ? node.customTypeKind : "other"}` : `customType.kinds.${node.customTypeKind}`;
     return t(kindKey);

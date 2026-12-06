@@ -149,6 +149,14 @@ pub fn agent_connect_params_with_role(
         String::new()
     };
     let (agent_host, agent_port) = if is_h2_file_connection(config) { ("", 0) } else { (host, port) };
+    // The SQL Server legacy Agent applies the connection init script to every physical
+    // JDBC connection, so session SET options (for example ARITHABORT ON) match the
+    // native driver instead of falling back to the database defaults.
+    let init_batches = if config.db_type == DatabaseType::SqlServer {
+        config.init_script.as_deref().map_or_else(Vec::new, dbx_sql_core::sql::split_sql_batches)
+    } else {
+        Vec::new()
+    };
 
     let mut params = serde_json::json!({
         "host": agent_host,
@@ -178,13 +186,29 @@ pub fn agent_connect_params_with_role(
         "driver_profile": config.driver_profile.as_deref().unwrap_or(""),
         "sessionRole": session_role.as_str(),
         "database_type": config.db_type,
+        "init_batches": init_batches,
     });
     if config.db_type == DatabaseType::ZooKeeper {
         params["connection_timeout_ms"] = serde_json::json!(
             (config.effective_connect_timeout_secs() * 1000).max(ZOOKEEPER_MIN_CONNECTION_TIMEOUT_MS)
         );
     }
+    if config.db_type == DatabaseType::Cnosdb {
+        params["tenant"] = serde_json::json!(cnosdb_tenant(config));
+    }
     Ok(params)
+}
+
+fn cnosdb_tenant(config: &ConnectionConfig) -> String {
+    config
+        .external_config
+        .as_ref()
+        .and_then(|value| value.get("tenant"))
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("cnosdb")
+        .to_string()
 }
 
 fn oracle_uses_sysdba(config: &ConnectionConfig) -> bool {
@@ -714,6 +738,65 @@ fn normalize_etcd_endpoints(config: &ConnectionConfig, host: &str, port: u16) ->
     format!("{scheme}://{host}:{port}")
 }
 
+/// Apply runtime-only forwarding destinations without rewriting logical TLS peers.
+pub fn with_zookeeper_endpoint_routes(
+    mut params: serde_json::Value,
+    routes: Option<&std::collections::BTreeMap<String, String>>,
+) -> serde_json::Value {
+    if let Some(routes) = routes {
+        params["zookeeper_endpoint_routes"] = serde_json::json!(routes);
+    }
+    params
+}
+
+/// Logical ensemble members, using the same default port and chroot split as the Agent.
+pub fn zookeeper_connection_endpoints(config: &ConnectionConfig) -> Result<Vec<(String, u16)>, String> {
+    let value = normalize_zookeeper_connect_string(config, &config.host, config.port);
+    let value = value.strip_prefix("zookeeper://").unwrap_or(&value);
+    let hosts = value.split('/').next().unwrap_or("");
+    let mut endpoints = Vec::new();
+    for server in hosts.split(',').map(str::trim).filter(|server| !server.is_empty()) {
+        let invalid = || format!("Invalid ZooKeeper endpoint: {server}");
+        let (host, port) = if let Some(rest) = server.strip_prefix('[') {
+            let (host, suffix) = rest.split_once(']').ok_or_else(invalid)?;
+            let port = if suffix.is_empty() {
+                2181
+            } else {
+                suffix.strip_prefix(':').ok_or_else(invalid)?.parse::<u16>().map_err(|_| invalid())?
+            };
+            if host.parse::<std::net::Ipv6Addr>().is_err() {
+                return Err(invalid());
+            }
+            (host.to_owned(), port)
+        } else if server.parse::<std::net::Ipv6Addr>().is_ok() {
+            (server.to_owned(), 2181)
+        } else if let Some((host, port)) = server.split_once(':') {
+            (host.to_owned(), port.parse::<u16>().map_err(|_| invalid())?)
+        } else {
+            (server.to_owned(), 2181)
+        };
+        if host.is_empty() || host.chars().any(char::is_whitespace) || port == 0 {
+            return Err(invalid());
+        }
+        let endpoint = (host, port);
+        if !endpoints.contains(&endpoint) {
+            endpoints.push(endpoint);
+        }
+    }
+    if endpoints.is_empty() {
+        return Err("ZooKeeper connect string contains no servers".to_owned());
+    }
+    Ok(endpoints)
+}
+
+pub fn zookeeper_endpoint_address(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{}]:{port}", host.trim_matches(['[', ']']))
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
 fn normalize_zookeeper_connect_string(config: &ConnectionConfig, host: &str, port: u16) -> String {
     config
         .connection_string
@@ -721,7 +804,7 @@ fn normalize_zookeeper_connect_string(config: &ConnectionConfig, host: &str, por
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string)
-        .unwrap_or_else(|| format!("{host}:{port}"))
+        .unwrap_or_else(|| zookeeper_endpoint_address(host, port))
 }
 
 fn normalize_agent_url_params(params: Option<&str>) -> &str {
@@ -826,6 +909,8 @@ mod tests {
             transport_layers: Vec::new(),
             connect_timeout_secs: default_connect_timeout_secs(),
             query_timeout_secs: default_query_timeout_secs(),
+
+            write_timeout_secs: 0,
             idle_timeout_secs: default_idle_timeout_secs(),
             manual_transaction_timeout_secs: default_manual_transaction_timeout_secs(),
             idle_disconnect_secs: default_idle_disconnect_secs(),
@@ -866,7 +951,42 @@ mod tests {
             is_production: false,
             production_databases: vec![],
             production_badge_scope: None,
+            watermark: None,
             database_info: None,
+        }
+    }
+
+    #[test]
+    fn zookeeper_routes_preserve_full_logical_ensemble_and_namespace() {
+        let mut cfg = config(DatabaseType::ZooKeeper, None);
+        cfg.connection_string = Some("zookeeper:// zk1, [2001:db8::1]:2281,zk3:2182/app".into());
+        let endpoints = super::zookeeper_connection_endpoints(&cfg).unwrap();
+        assert_eq!(endpoints, vec![("zk1".into(), 2181), ("2001:db8::1".into(), 2281), ("zk3".into(), 2182)]);
+        let routes = std::collections::BTreeMap::from([
+            ("zk1:2181".into(), "127.0.0.1:31001".into()),
+            ("[2001:db8::1]:2281".into(), "127.0.0.1:31002".into()),
+            ("zk3:2182".into(), "127.0.0.1:31003".into()),
+        ]);
+        let params =
+            super::with_zookeeper_endpoint_routes(agent_connect_params(&cfg, "zk1", 2181, "").unwrap(), Some(&routes));
+        assert_eq!(params["zookeeper_connect_string"], cfg.connection_string.unwrap());
+        assert_eq!(params["zookeeper_endpoint_routes"], serde_json::json!(routes));
+    }
+
+    #[test]
+    fn zookeeper_endpoint_parser_handles_empty_string_ipv6_and_rejects_bad_ports() {
+        let mut cfg = config(DatabaseType::ZooKeeper, None);
+        cfg.host = "2001:db8::2".into();
+        cfg.port = 2281;
+        assert_eq!(super::zookeeper_connection_endpoints(&cfg).unwrap(), vec![("2001:db8::2".into(), 2281)]);
+        cfg.connection_string = Some("[::1], ::2, zk1,zk1:2181/root".into());
+        assert_eq!(
+            super::zookeeper_connection_endpoints(&cfg).unwrap(),
+            vec![("::1".into(), 2181), ("::2".into(), 2181), ("zk1".into(), 2181)]
+        );
+        for value in ["/app", "zk:0", "zk:65536", "zk:bad", "[bad]:2181"] {
+            cfg.connection_string = Some(value.into());
+            assert!(super::zookeeper_connection_endpoints(&cfg).is_err(), "{value}");
         }
     }
 
@@ -888,6 +1008,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(params["sessionRole"], "metadata");
+    }
+
+    #[test]
+    fn sqlserver_agent_connect_params_split_the_connection_init_script() {
+        let mut cfg = config(DatabaseType::SqlServer, Some("master"));
+        cfg.init_script = Some("SET ARITHABORT ON;\nSET ANSI_NULLS ON;\nGO\nSET NOCOUNT ON;".to_string());
+
+        let params = agent_connect_params(&cfg, "127.0.0.1", 1433, "master").unwrap();
+
+        assert_eq!(
+            params["init_batches"],
+            serde_json::json!(["SET ARITHABORT ON;\nSET ANSI_NULLS ON;", "SET NOCOUNT ON;"])
+        );
+    }
+
+    #[test]
+    fn non_sqlserver_agent_connect_params_do_not_receive_init_batches() {
+        let mut cfg = config(DatabaseType::Mysql, Some("app"));
+        cfg.init_script = Some("SET time_zone = '+08:00';".to_string());
+
+        let params = agent_connect_params(&cfg, "127.0.0.1", 3306, "app").unwrap();
+
+        assert_eq!(params["init_batches"], serde_json::json!([]));
     }
 
     #[test]

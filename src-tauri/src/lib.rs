@@ -2995,7 +2995,6 @@ pub fn run() {
             commands::pl_debug::pl_routine_cancel,
             commands::pl_debug::pl_routine_result_page,
             commands::pl_debug::pl_routine_release_results,
-            commands::pl_debug::pl_debug_discard_results,
             commands::pl_debug::pl_debug_inspect,
             commands::pl_debug::pl_debug_compile,
             commands::pl_debug::pl_debug_compile_status,

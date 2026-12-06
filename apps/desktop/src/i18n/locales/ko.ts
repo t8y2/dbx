@@ -995,6 +995,7 @@ export default withEnglishFallback({
     mongoShellCopied: "Mongo 셸 명령이 복사되었습니다",
     saveRoutineToDatabase: "데이터베이스에 저장",
     saveSqlFile: "원본 파일에 저장",
+    saveRoutineToFile: "파일에 저장",
     pluginCenter: "플러그인 센터",
     executeAllSql: "모든 SQL 실행",
     rightToolbarLabels: "오른쪽 도구 모음 텍스트",

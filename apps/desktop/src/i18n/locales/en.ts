@@ -1188,6 +1188,7 @@ export default {
     saveSql: "Save to SQL Library",
     saveRoutineToDatabase: "Save to Database",
     saveSqlFile: "Save to Original File",
+    saveRoutineToFile: "Save to File",
     openSql: "Open SQL file",
     exPasteSqlInCondition: "ExPaste: paste as IN condition",
     theme: "Theme",

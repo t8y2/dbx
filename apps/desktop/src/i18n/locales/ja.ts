@@ -1146,6 +1146,7 @@ export default withEnglishFallback({
     saveSql: "SQLライブラリに保存",
     saveRoutineToDatabase: "データベースに保存",
     saveSqlFile: "元のファイルに保存",
+    saveRoutineToFile: "ファイルに保存",
     openSql: "SQLファイルを開く",
     exPasteSqlInCondition: "ExPaste: IN条件として貼り付け",
     theme: "テーマ",

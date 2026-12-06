@@ -966,6 +966,7 @@ export default withEnglishFallback({
     saveSql: "Salva nella Libreria SQL",
     saveRoutineToDatabase: "Salva nel database",
     saveSqlFile: "Salva nel file originale",
+    saveRoutineToFile: "Salva in un file",
     openSql: "Apri file SQL",
     exPasteSqlInCondition: "ExPaste: incolla come condizione IN",
     theme: "Tema",

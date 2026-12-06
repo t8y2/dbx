@@ -86,7 +86,7 @@ import TabModeIcon from "@/components/layout/TabModeIcon.vue";
 import ReadOnlySessionControl from "@/components/connection/ReadOnlySessionControl.vue";
 import { EDITOR_TOOLBAR_ACTIONS } from "./editorToolbarActions";
 import { useConnectionStore } from "@/stores/connectionStore";
-import { useQueryStore } from "@/stores/queryStore";
+import { QUERY_TAB_REVEAL_EVENT, useQueryStore } from "@/stores/queryStore";
 import { useSettingsStore } from "@/stores/settingsStore";
 import type { EditorSettings, TabGroupMode } from "@/stores/settingsStore";
 import { useTabScroll } from "@/composables/useTabScroll";
@@ -404,21 +404,33 @@ function revealActiveTabAfterLayout(behavior: ScrollBehavior = tabScrollBehavior
   activeTab.scrollIntoView({ behavior, block: "nearest", inline: "nearest" });
 }
 
+function onTabRevealRequest(event: Event) {
+  const tabId = (event as CustomEvent<{ tabId?: unknown }>).detail?.tabId;
+  if (typeof tabId !== "string" || props.activeTabId !== tabId) return;
+
+  nextTick(() =>
+    requestAnimationFrame(() => {
+      if (props.activeTabId === tabId && queryStore.activeTabId === tabId && !specialPageActive.value) revealActiveTabAndRail();
+    }),
+  );
+}
+
+function revealActiveTabAndRail() {
+  if (isTwoRowLayout.value) {
+    const rail = twoRowRailRef.value;
+    const activeRailItem = rail?.querySelector('[data-active-tab="true"]') ?? rail?.querySelector(".tab-group-header--active");
+    activeRailItem?.scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
+  }
+  revealActiveTabAfterLayout("auto");
+}
+
 // Opening a plugin tab swaps SqlEditorWorkspace to its content-suppressed
 // branch, which mounts a fresh tab bar after the tab is already active, so the
 // activeTabId watcher below never fires for it. Reveal the active tab once the
 // new strip has laid out, or it starts scrolled to the first tab (#14416).
 onMounted(() => {
-  nextTick(() =>
-    requestAnimationFrame(() => {
-      if (isTwoRowLayout.value) {
-        const rail = twoRowRailRef.value;
-        const activeRailItem = rail?.querySelector('[data-active-tab="true"]') ?? rail?.querySelector(".tab-group-header--active");
-        activeRailItem?.scrollIntoView({ behavior: "auto", block: "nearest", inline: "nearest" });
-      }
-      revealActiveTabAfterLayout("auto");
-    }),
-  );
+  window.addEventListener(QUERY_TAB_REVEAL_EVENT, onTabRevealRequest);
+  nextTick(() => requestAnimationFrame(revealActiveTabAndRail));
 });
 
 const showOverflowControl = computed(() => {
@@ -2219,6 +2231,7 @@ function handleTabPointerUp(event: PointerEvent) {
 }
 
 onUnmounted(() => {
+  window.removeEventListener(QUERY_TAB_REVEAL_EVENT, onTabRevealRequest);
   if (groupTabDrag.sourceGroupId === props.groupId) tabWindowTransfer?.cancel();
   cleanupTabDrag();
   tabGroupCollapseTimers.forEach((timer) => window.clearTimeout(timer));

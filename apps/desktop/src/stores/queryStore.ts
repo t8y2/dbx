@@ -198,6 +198,7 @@ import type { DriverProfileWorkspaceScope } from "@/lib/database/driverProfileEx
 import type { MultiDbExecutionTarget, MultiDbResultRunExecution } from "@/types/sqlExecution";
 
 const QUERY_SURFACE_ACTIVATION_EVENT = "dbx:activate-query-surface";
+export const QUERY_TAB_REVEAL_EVENT = "dbx:reveal-query-tab";
 
 const ORACLE_LIKE_METADATA_TYPES = new Set<string>(["oracle", "dameng", "oceanbase-oracle"]);
 const ORACLE_DEFERRED_LOB_TYPES = new Set<string>(["CLOB", "NCLOB", "BLOB", "BFILE", "XMLTYPE", "SYS.XMLTYPE"]);
@@ -4913,7 +4914,11 @@ export const useQueryStore = defineStore("query", () => {
         if (!groupForTab(existing.id)) {
           ensureTabInWorkspace(existing.id);
         }
+        const wasAlreadyActive = activeTabId.value === existing.id;
         switchTab(existing.id);
+        if (wasAlreadyActive && typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent(QUERY_TAB_REVEAL_EVENT, { detail: { tabId: existing.id } }));
+        }
         return existing.id;
       }
     }

@@ -1078,14 +1078,15 @@ describe("active tab reveal scrolling (issue #12010)", () => {
   // Opening a plugin tab swaps the workspace to its content-suppressed branch,
   // which mounts a new tab bar whose tab is already active. No activeTabId
   // change follows, so the bar must reveal the active tab on mount (#14416).
-  it("reveals the already-active tab when a tab bar mounts", async () => {
+  it("reveals the active plugin tab on mount and when the same workbench is reopened", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);
     const store = useQueryStore();
     const settings = useSettingsStore();
     settings.editorSettings.tabGroupMode = "none";
     const tabIds = Array.from({ length: 8 }, (_, index) => store.createTab("pg-1", "app", `Query ${index}`, "query"));
-    const activeTabId = tabIds[tabIds.length - 1]!;
+    const activeTabId = store.openPluginWorkbench("com.example.toolbox", "toolbox");
+    tabIds.push(activeTabId);
 
     const scrollIntoView = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => {});
     const requestAnimationFrame = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback: FrameRequestCallback) => {
@@ -1099,6 +1100,13 @@ describe("active tab reveal scrolling (issue #12010)", () => {
 
       const revealed = scrollIntoView.mock.contexts.map((element) => (element as HTMLElement).getAttribute("data-active-tab"));
       expect(revealed).toContain("true");
+      expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "auto", block: "nearest", inline: "nearest" });
+
+      scrollIntoView.mockClear();
+      expect(store.openPluginWorkbench("com.example.toolbox", "toolbox")).toBe(activeTabId);
+      await settle();
+
+      expect(scrollIntoView.mock.contexts).toContain(tabPill(mounted.host, activeTabId));
       expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "auto", block: "nearest", inline: "nearest" });
     } finally {
       mounted?.app.unmount();

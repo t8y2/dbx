@@ -10168,6 +10168,7 @@ export const useQueryStore = defineStore("query", () => {
     if (!tab || !sql.trim()) return;
     const requestedCursorId = options?.pagination?.sessionId;
     const displayedResult = tab.result;
+    if (displayedResult?.manualCursorRequiresRefresh && (options?.appendResult || requestedCursorId || (options?.pagination?.offset ?? 0) > 0)) return false;
     const cursorTransactionId = requestedCursorId && requestedCursorId === displayedResult?.session_id ? displayedResult.manual_transaction_session_id : undefined;
     const cursorRunId = tab.activeResultRunId;
     const cursorResultIndex = tab.activeResultIndex;
@@ -10399,6 +10400,12 @@ export const useQueryStore = defineStore("query", () => {
     let mysqlTransactionWasOpen = false;
     let ownsDispatchedMysqlClient: (() => boolean) | undefined;
     let dispatchedManualSessionId: string | undefined;
+    let dispatchedManualCursor = false;
+    const invalidateDiscardedManualCursor = () => {
+      if (dispatchedManualCursor && displayedResult && (!displayedResult.session_id || displayedResult.session_id === requestedCursorId)) {
+        displayedResult.manualCursorRequiresRefresh = true;
+      }
+    };
     // Captured for the catch below: a single-statement failure aborts the whole
     // execute-multi command (the core only returns per-statement error results
     // for batches), so the synthesized error result must be annotated here for
@@ -11599,6 +11606,7 @@ export const useQueryStore = defineStore("query", () => {
                 ] as const;
                 const reportCompilationErrors = tab.mode === "query" && shouldReportOracleCompilationErrors(effectiveDbType, sqlToExecute);
                 dispatchedManualSessionId = sessionId;
+                if (cursorTransactionId && useAgentResultSession && resultSessionId === requestedCursorId) dispatchedManualCursor = true;
                 const results = await (effectiveDbType === "sqlserver"
                   ? api.executeInManualTransaction(...args, executionId, transactionReadTimeoutSecs)
                   : oracle || deferLobs
@@ -11780,6 +11788,7 @@ export const useQueryStore = defineStore("query", () => {
         }
       }
       if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch || !ownsManualResultCursor()) {
+        invalidateDiscardedManualCursor();
         void releaseResultLargeValues(...responseResults);
         return false;
       }
@@ -12162,6 +12171,7 @@ export const useQueryStore = defineStore("query", () => {
           analyzeQueryMetadataInBackground(id, displayedQueryMetadataSql(current, queryMetadataSql), current.result, executionDatabase, traceId, elapsed, effectiveDbType, hiddenPrimaryKeys, conn);
         }
       } else {
+        invalidateDiscardedManualCursor();
         queryExecutionLog("warn", "stale-result", {
           traceId,
           currentExecutionId: current?.executionId,
@@ -12172,8 +12182,10 @@ export const useQueryStore = defineStore("query", () => {
       queryExecutionLog("error", "error", { traceId, elapsed: elapsed(), error: e });
       // Sync connection state if the error indicates a lost connection
       useConnectionStore().recordConnectionLostError(executionConnectionId ?? tab.connectionId, e);
-      if (findExecutionTab(id) !== tab || tab.executionId !== executionId || manualTransactionTargetEpoch(tab) !== executionTargetEpoch) return false;
-      const ownsCursorFailure = ownsManualResultCursor();
+      const isCurrentExecution = findExecutionTab(id) === tab && tab.executionId === executionId && manualTransactionTargetEpoch(tab) === executionTargetEpoch;
+      const ownsCursorFailure = isCurrentExecution && ownsManualResultCursor();
+      if (!ownsCursorFailure && normalizeBackendError(e)?.operationOutcome !== "not_started") invalidateDiscardedManualCursor();
+      if (!isCurrentExecution) return false;
       if (options?.[explicitSettlement] && mysqlOperation?.receipt === undefined) {
         const rejected = !executionDispatched || (!mysqlOperation && settlementDidNotStart(e));
         tab.txnStatus = rejected ? undefined : "unknown";

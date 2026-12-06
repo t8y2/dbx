@@ -160,6 +160,28 @@ describe("useDataGridActions", () => {
     mocks.listIndexes.mockResolvedValue([]);
   });
 
+  it("requires a deliberate refresh before more database reads from a discarded manual cursor page", async () => {
+    const tab = tableDataTab({
+      mode: "query",
+      autoCommit: false,
+      txnSessionId: "manual-txn",
+      resultPageLimit: 2,
+      resultPageOffset: 0,
+      result: { columns: ["id"], rows: [[1], [2]], affected_rows: 0, execution_time_ms: 1, session_id: "manual-cursor", has_more: true, manual_transaction_session_id: "manual-txn", manualCursorRequiresRefresh: true },
+    });
+    mocks.tabs.push(tab);
+    const actions = useDataGridActions(computed(() => tab));
+
+    await actions.onPaginate(tab.id, 2, 2, undefined, undefined, true);
+    await actions.onPaginate(tab.id, 0, 2);
+    await actions.onSort(tab.id, "id", 0, "asc");
+    await actions.onReloadData(tab.id, tab.sql, undefined, undefined, undefined, undefined, undefined, "auto-refresh");
+    expect(mocks.executeTabSql).not.toHaveBeenCalled();
+
+    await actions.onReloadData(tab.id, tab.sql, undefined, undefined, undefined, undefined, undefined, "refresh");
+    expect(mocks.executeTabSql).toHaveBeenCalledExactlyOnceWith(tab.id, tab.sql, expect.objectContaining({ publicationOrigin: "refresh" }));
+  });
+
   it("manual refresh starts cache deletion without waiting and builds SQL from fresh columns", async () => {
     const tab = tableDataTab();
     mocks.tabs.push(tab);

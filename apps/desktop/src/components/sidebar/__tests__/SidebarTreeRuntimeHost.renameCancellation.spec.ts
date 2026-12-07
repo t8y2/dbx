@@ -198,61 +198,6 @@ describe("sidebar rename production cancellation", () => {
     }
   });
 
-  it("migrates PostgreSQL Schema preferences for the target catalog only after successful DDL", async () => {
-    const pinia = createPinia();
-    setActivePinia(pinia);
-    const store = useConnectionStore();
-    const node: TreeNode = { id: "pg-schema", type: "schema", label: "original", connectionId: "pg-rename", database: "app", catalog: "active", schema: "original" };
-    store.connections = [{ id: "pg-rename", name: "PostgreSQL", db_type: "postgres", host: "test.invalid", port: 5432, username: "owner", password: "", database: "app" }];
-    vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
-    vi.spyOn(store, "loadSchemas").mockResolvedValue([]);
-    const migrate = vi.spyOn(store, "updateSidebarPreferencesAfterSchemaRename");
-    const scope = { connectionId: "pg-rename", database: "app", catalog: "active", kind: "schema" } as const;
-    store.setRelationalNavigationSelection(scope, { kind: "named", name: "original" });
-    const host = ref<InstanceType<typeof SidebarTreeRuntimeHost>>();
-    let controller: Record<string, any> | null;
-    const root = defineComponent({
-      setup: () => () =>
-        h(SidebarTreeRuntimeHost, {
-          ref: host,
-          node,
-          depth: 0,
-          onOpenDialogController: (value: Record<string, any> | null) => {
-            controller = value;
-          },
-        }),
-    });
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const app = createApp(root).use(pinia).use(i18n);
-    try {
-      app.mount(container);
-      await nextTick();
-      const rename = host.value!.buildContextMenu(node).find((item) => item.label === i18n.global.t("contextMenu.renameSchema"));
-      expect(rename).toBeDefined();
-      rename!.action!();
-      renameObjectName.value = "renamed";
-      await nextTick();
-
-      guard.mockRejectedValueOnce(new Error("rename denied"));
-      await controller!.confirmRenameObject();
-      expect(guard).toHaveBeenLastCalledWith(expect.objectContaining({ sql: 'ALTER SCHEMA "original" RENAME TO "renamed";' }));
-      expect(migrate).not.toHaveBeenCalled();
-      expect(store.relationalNavigationSelection(scope, ["original"], true)).toEqual({ kind: "named", name: "original" });
-      expect(showRenameObjectDialog.value).toBe(true);
-
-      guard.mockResolvedValueOnce({});
-      await controller!.confirmRenameObject();
-      expect(migrate).toHaveBeenCalledExactlyOnceWith("pg-rename", "app", "original", "renamed", "active");
-      expect(store.relationalNavigationSelection(scope, ["renamed"], true)).toEqual({ kind: "named", name: "renamed" });
-      expect(showRenameObjectDialog.value).toBe(false);
-    } finally {
-      app.unmount();
-      container.remove();
-      showRenameObjectDialog.value = false;
-    }
-  });
-
   it("holds the table source identity during confirmation and releases it when the user cancels", async () => {
     const pinia = createPinia();
     setActivePinia(pinia);

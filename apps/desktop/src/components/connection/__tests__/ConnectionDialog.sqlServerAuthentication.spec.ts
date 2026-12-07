@@ -200,7 +200,6 @@ beforeEach(() => {
   i18n.global.locale.value = "en";
   for (const fn of Object.values(backend)) fn.mockResolvedValue([]);
   backend.listenAgentInstallProgress.mockResolvedValue(() => {});
-  store.updateConnection.mockImplementation(async (config) => config);
 });
 
 afterEach(() => {
@@ -217,7 +216,7 @@ describe("SQL Server Windows authentication", () => {
     expect(document.querySelector('input[type="password"]')).toBeTruthy();
     buttonByText("Save")!.click();
     await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ username: "dbx_test", password: "secret" }), expect.objectContaining({ expectedFingerprint: expect.any(String) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ username: "dbx_test", password: "secret" }));
   });
 
   it("saves Windows authentication, clears unused SQL credentials, and preserves advanced parameters", async () => {
@@ -241,7 +240,6 @@ describe("SQL Server Windows authentication", () => {
         password: "",
         save_password: false,
       }),
-      expect.objectContaining({ expectedFingerprint: expect.any(String) }),
     );
   });
 
@@ -260,7 +258,6 @@ describe("SQL Server Windows authentication", () => {
       expect.objectContaining({
         url_params: "sqlserverAuth=windows&sslrootcert=C:\\certs\\corp-ca.pem&hostNameInCertificate=sql.corp.local",
       }),
-      expect.objectContaining({ expectedFingerprint: expect.any(String) }),
     );
   });
 
@@ -283,7 +280,6 @@ describe("SQL Server Windows authentication", () => {
       expect.objectContaining({
         url_params: "sqlserverAuth=windows&trustServerCertificate=true",
       }),
-      expect.objectContaining({ expectedFingerprint: expect.any(String) }),
     );
   });
 
@@ -333,7 +329,6 @@ describe("SQL Server Windows authentication", () => {
         password: authentication === "windows" ? "" : "secret",
         save_password: authentication !== "windows",
       }),
-      expect.objectContaining({ expectedFingerprint: expect.any(String) }),
     );
   });
 
@@ -373,7 +368,7 @@ describe("SQL Server Windows authentication", () => {
     expect(buttonByText("Save")?.disabled).toBe(false);
     buttonByText("Save")!.click();
     await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ driver_profile: "sqlserver", url_params: "sqlserverAuth=windows" }), expect.objectContaining({ expectedFingerprint: expect.any(String) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ driver_profile: "sqlserver", url_params: "sqlserverAuth=windows" }));
   });
 
   it("rejects conflicting authentication parameters until a mode is explicitly selected", async () => {
@@ -385,6 +380,6 @@ describe("SQL Server Windows authentication", () => {
     expect(buttonByText("Save")?.disabled).toBe(false);
     buttonByText("Save")!.click();
     await settle();
-    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ url_params: "" }), expect.objectContaining({ expectedFingerprint: expect.any(String) }));
+    expect(store.updateConnection).toHaveBeenCalledWith(expect.objectContaining({ url_params: "" }));
   });
 });

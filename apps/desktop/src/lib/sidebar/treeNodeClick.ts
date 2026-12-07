@@ -82,8 +82,6 @@ const toggleLeafNodeTypes = new Set<TreeNodeType>([
   "dameng-job-admin",
   "database-job-admin",
   "postgres-aggregate-functions",
-  "process-list",
-  "server-dashboard",
 ]);
 // These are application entry points rather than database objects. They should
 // always navigate on a single click, even when the user prefers double-click

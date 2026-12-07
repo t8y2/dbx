@@ -2354,15 +2354,8 @@ func TestListTablesSQLUsesSplitDictionaryQuery(t *testing.T) {
 	if !strings.Contains(sqlText, "UNION ALL") {
 		t.Fatalf("table listing should union table and view metadata, got: %s", oracleListTablesSQL)
 	}
-	for _, join := range []string{"LEFT JOIN ALL_TAB_COMMENTS", "LEFT JOIN ALL_MVIEW_COMMENTS", "C.TABLE_TYPE = 'TABLE'", "C.TABLE_TYPE = 'VIEW'"} {
-		if !strings.Contains(sqlText, join) {
-			t.Fatalf("table listing must include comments in the same query, missing %s: %s", join, oracleListTablesSQL)
-		}
-	}
-	for _, join := range []string{"LEFT JOIN USER_TAB_COMMENTS", "LEFT JOIN USER_MVIEW_COMMENTS"} {
-		if !strings.Contains(strings.ToUpper(oracleListTablesSessionUserBaseSQL), join) {
-			t.Fatalf("session-user listing is missing %s", join)
-		}
+	if strings.Contains(sqlText, "ALL_TAB_COMMENTS") {
+		t.Fatalf("table listing should not load comments during refresh, got: %s", oracleListTablesSQL)
 	}
 }
 
@@ -2399,6 +2392,14 @@ func TestOracleMetadataQueriesClassifyMaterializedViews(t *testing.T) {
 			objectName: "MV.OBJECT_NAME",
 			objectType: true,
 			ownerMatch: "MV.OWNER = T.OWNER",
+		},
+		{
+			name:       "user list objects",
+			sqlText:    oracleListObjectsSessionUserBaseSQL,
+			tableView:  "USER_TABLES",
+			objectView: "USER_OBJECTS",
+			objectName: "MV.OBJECT_NAME",
+			objectType: true,
 		},
 	}
 
@@ -2489,7 +2490,7 @@ func TestListSessionUserTablesQueryUsesUserDictionary(t *testing.T) {
 }
 
 func TestListObjectsSQLUsesSplitDictionaryQuery(t *testing.T) {
-	query := oracleListObjectsQuery("APP", metadataListConstraints{Limit: 2})
+	query := oracleListObjectsQuery("APP", metadataListConstraints{})
 	sqlText := strings.ToUpper(query.SQL)
 
 	if !strings.Contains(sqlText, "ALL_TABLES") || !strings.Contains(sqlText, "ALL_OBJECTS") {
@@ -2498,8 +2499,8 @@ func TestListObjectsSQLUsesSplitDictionaryQuery(t *testing.T) {
 	if !strings.Contains(sqlText, "UNION ALL") {
 		t.Fatalf("object listing should union object metadata, got: %s", query.SQL)
 	}
-	if strings.Count(sqlText, "LEFT JOIN ALL_TAB_COMMENTS") != 2 || !strings.Contains(sqlText, "C.OWNER = O.OWNER AND C.TABLE_NAME = O.OBJECT_NAME AND C.TABLE_TYPE = O.OBJECT_TYPE") || !strings.Contains(sqlText, "MC.OWNER = O.OWNER AND MC.MVIEW_NAME = O.OBJECT_NAME") {
-		t.Fatalf("object listing should join comments by exact owner/name for table-like kinds, got: %s", query.SQL)
+	if strings.Contains(sqlText, "ALL_TAB_COMMENTS") {
+		t.Fatalf("object listing should not load comments during refresh, got: %s", query.SQL)
 	}
 	if !strings.Contains(sqlText, "'PACKAGE BODY'") || !strings.Contains(sqlText, "PACKAGE_BODY") {
 		t.Fatalf("object listing should include package bodies with normalized type, got: %s", query.SQL)
@@ -2527,7 +2528,7 @@ func TestListObjectsSQLUsesSplitDictionaryQuery(t *testing.T) {
 	if !strings.Contains(sqlText, "O.STATUS AS OBJECT_STATUS") {
 		t.Fatalf("object listing should read ALL_OBJECTS.STATUS, got: %s", query.SQL)
 	}
-	if !strings.HasPrefix(sqlText, "SELECT OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT\n") {
+	if !strings.Contains(sqlText, "OBJECT_NAME, OBJECT_TYPE, COMMENTS, PARENT_SCHEMA, PARENT_NAME, OBJECT_STATUS, CREATED_AT, UPDATED_AT") {
 		t.Fatalf("object listing should select validity and timestamp columns through the paging wrappers, got: %s", query.SQL)
 	}
 	if !strings.Contains(sqlText, "TO_CHAR(O.CREATED, 'YYYY-MM-DD HH24:MI:SS') AS CREATED_AT") ||
@@ -2538,6 +2539,7 @@ func TestListObjectsSQLUsesSplitDictionaryQuery(t *testing.T) {
 
 func TestListObjectsReportsDictionaryValidity(t *testing.T) {
 	steps := []oracleViewSourceQueryStep{
+		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"OTHER"}}},
 		{
 			queryContains: "FROM ALL_OBJECTS",
 			args:          []driver.Value{"APP", "FUNCTION", "PACKAGE", "PROCEDURE"},
@@ -2593,7 +2595,9 @@ func TestIndexValidityMatchesBroadAndIndexOnlyLists(t *testing.T) {
 	columns := []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}
 	indexRow := []driver.Value{"IX_BROKEN", "INDEX", nil, owner, "T", "INVALID", "2026-02-01 08:00:00", "2026-02-02 09:00:00"}
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
+		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"OTHER"}}},
 		{queryContains: "FROM ALL_TABLES", columns: columns, args: []driver.Value{owner, owner, owner, owner}, rows: [][]driver.Value{indexRow}},
+		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"OTHER"}}},
 		{queryContains: "FROM ALL_INDEXES", columns: columns, args: []driver.Value{owner, "INDEX"}, rows: [][]driver.Value{indexRow}},
 	})
 	s := newServer()
@@ -2686,7 +2690,8 @@ func TestTableIndexDDLExclusionBindsConstraintIndexOwner(t *testing.T) {
 
 func TestSchemaIndexObjectsPreserveBothOwnersThroughRPC(t *testing.T) {
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
-		{queryContains: "FROM ALL_INDEXES", args: []driver.Value{"APP", "INDEX", int64(2), int64(0)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, "Table Owner", " T(a) ", "VALID", "2026-02-01 08:00:00", "2026-02-02 09:00:00"}}},
+		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"APP"}}},
+		{queryContains: "USER_INDEXES", args: []driver.Value{"INDEX", int64(2), int64(0)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, "Table Owner", " T(a) ", nil, nil, nil}}},
 	})
 	s := newServer()
 	s.db = db
@@ -2705,9 +2710,6 @@ func TestSchemaIndexObjectsPreserveBothOwnersThroughRPC(t *testing.T) {
 	if len(objects) != 1 || objects[0]["schema"] != "APP" || objects[0]["name"] != " Ix (a) " || objects[0]["object_type"] != "INDEX" || objects[0]["parent_schema"] != "Table Owner" || objects[0]["parent_name"] != " T(a) " {
 		t.Fatalf("index identities were not preserved: %s", data)
 	}
-	if objects[0]["valid"] != true || objects[0]["created_at"] != "2026-02-01 08:00:00" || objects[0]["updated_at"] != "2026-02-02 09:00:00" {
-		t.Fatalf("index validity or timestamps were not preserved: %s", data)
-	}
 	if scripted.next != len(scripted.steps) {
 		t.Fatalf("queries consumed = %d, want %d", scripted.next, len(scripted.steps))
 	}
@@ -2715,7 +2717,8 @@ func TestSchemaIndexObjectsPreserveBothOwnersThroughRPC(t *testing.T) {
 
 func TestSchemaIndexObjectsDoNotReportPGAFailureAsEmpty(t *testing.T) {
 	db, _ := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
-		{queryContains: "FROM ALL_INDEXES", args: []driver.Value{"APP", "INDEX"}, err: errors.New("ORA-04036: PGA memory used by the instance exceeds PGA_AGGREGATE_LIMIT")},
+		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"APP"}}},
+		{queryContains: "FROM USER_INDEXES", args: []driver.Value{"INDEX"}, err: errors.New("ORA-04036: PGA memory used by the instance exceeds PGA_AGGREGATE_LIMIT")},
 	})
 	s := newServer()
 	s.db = db
@@ -2728,7 +2731,8 @@ func TestSchemaIndexObjectsDoNotReportPGAFailureAsEmpty(t *testing.T) {
 func TestExactSchemaIndexAllDictionaryPagePreservesMissingParent(t *testing.T) {
 	owner := " Index Owner "
 	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
-		{queryContains: "FROM ALL_INDEXES", args: []driver.Value{owner, "INDEX", int64(3), int64(1)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, nil, nil, nil, nil, nil}}},
+		{queryContains: "SYS_CONTEXT('USERENV', 'SESSION_USER')", args: []driver.Value{}, rows: [][]driver.Value{{"Other Owner"}}},
+		{queryContains: "ALL_INDEXES", args: []driver.Value{owner, "INDEX", int64(3), int64(1)}, columns: []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"}, rows: [][]driver.Value{{" Ix (a) ", "INDEX", nil, nil, nil, nil, nil, nil}}},
 	})
 	s := newServer()
 	s.db = db
@@ -2737,7 +2741,7 @@ func TestExactSchemaIndexAllDictionaryPagePreservesMissingParent(t *testing.T) {
 		t.Fatalf("exact ALL dictionary page failed: %v", resp.Error)
 	}
 	objects := resp.Result.([]objectInfo)
-	if len(objects) != 1 || objects[0].Schema != owner || objects[0].Name != " Ix (a) " || objects[0].ParentName != nil || objects[0].ParentSchema != nil || scripted.next != 1 {
+	if len(objects) != 1 || objects[0].Schema != owner || objects[0].Name != " Ix (a) " || objects[0].ParentName != nil || objects[0].ParentSchema != nil || scripted.next != 2 {
 		t.Fatalf("page must preserve raw/unknown identities without applying offset twice: %+v", objects)
 	}
 }
@@ -2767,6 +2771,16 @@ func TestExactTableDDLDoesNotBuildAnotherTargetAfterMetadataFailure(t *testing.T
 	resp, _ := s.handleLine(`{"id":1,"method":"get_table_ddl","params":{"schema":" Mixed Owner ","table":" T(a) ","object_type":"TABLE","exact_identity":true}}`)
 	if resp.Error == nil || !strings.Contains(resp.Error.Message, "ORA-01031") || scripted.next != 1 {
 		t.Fatalf("must preserve exact identity failure without fallback, got %+v after %d queries", resp, scripted.next)
+	}
+}
+
+func TestListSessionUserObjectsSQLIncludesSequencesAndTriggers(t *testing.T) {
+	sqlText := strings.ToUpper(oracleListObjectsSessionUserBaseSQL)
+	if !strings.Contains(sqlText, "FROM USER_OBJECTS") || !strings.Contains(sqlText, "'SEQUENCE'") || !strings.Contains(sqlText, "'TYPE BODY'") || !strings.Contains(sqlText, "'TYPE'") {
+		t.Fatalf("session-user object listing should include sequences, got: %s", oracleListObjectsSessionUserBaseSQL)
+	}
+	if !strings.Contains(sqlText, "'TRIGGER'") {
+		t.Fatalf("session-user object listing must expose triggers for data transfer selection, got: %s", oracleListObjectsSessionUserBaseSQL)
 	}
 }
 
@@ -2952,79 +2966,6 @@ func TestListObjectsQuerySupportsSynonymOnlyFiltering(t *testing.T) {
 	}
 	if !reflect.DeepEqual(query.Args, []any{"AP", "%S%P%E%C%", "SYNONYM", 30, 20}) {
 		t.Fatalf("unexpected synonym query args: %#v", query.Args)
-	}
-}
-
-func TestListObjectsReturnsCommentsInDirectoryQuery(t *testing.T) {
-	db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
-		{
-			queryContains: "LEFT JOIN ALL_TAB_COMMENTS",
-			columns:       []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"},
-			args:          []driver.Value{"APP", "APP", "TABLE", "VIEW", int64(1000), int64(0)},
-			rows:          [][]driver.Value{{"T", "TABLE", "table note", nil, nil, nil, nil, nil}, {"V", "VIEW", nil, nil, nil, "INVALID", nil, "2026-02-02 09:00:00"}},
-		},
-		{
-			queryContains: "FROM ALL_OBJECTS WHERE OWNER = :1 AND OBJECT_TYPE = :2 AND SUBOBJECT_NAME IS NULL",
-			columns:       []string{"OBJECT_NAME", "CREATED_AT", "UPDATED_AT"},
-			args:          []driver.Value{"APP", "TABLE", "T"},
-			rows:          [][]driver.Value{{"T", "2026-02-01 08:00:00", nil}},
-		},
-	})
-	s := newServer()
-	s.db = db
-	objects, err := s.listObjects("APP", metadataListConstraints{Limit: 1000, ObjectTypes: []string{"TABLE", "VIEW"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(objects) != 2 || objects[0].Comment == nil || *objects[0].Comment != "table note" || objects[1].Comment != nil {
-		t.Fatalf("directory comments or uncommented object lost: %#v", objects)
-	}
-	if objects[1].Valid == nil || *objects[1].Valid {
-		t.Fatalf("invalid view status lost: %#v", objects[1])
-	}
-	if objects[0].CreatedAt == nil || *objects[0].CreatedAt != "2026-02-01 08:00:00" ||
-		objects[1].UpdatedAt == nil || *objects[1].UpdatedAt != "2026-02-02 09:00:00" {
-		t.Fatalf("timestamps lost: %#v", objects)
-	}
-	if scripted.next != len(scripted.steps) || scripted.unexpectedQuery {
-		t.Fatalf("expected directory and timestamp queries only, got %d (unexpected query: %t)", scripted.next, scripted.unexpectedQuery)
-	}
-}
-
-func TestListObjectsUsesOwnerFilteredAllDictionaryWithoutIdentityProbe(t *testing.T) {
-	for _, owner := range []string{"APP", "OTHER", " Mixed Owner "} {
-		t.Run(owner, func(t *testing.T) {
-			db, scripted := openOracleViewSourceTestDB(t, []oracleViewSourceQueryStep{
-				{
-					queryContains: "FROM ALL_TABLES",
-					columns:       []string{"OBJECT_NAME", "OBJECT_TYPE", "COMMENTS", "PARENT_SCHEMA", "PARENT_NAME", "OBJECT_STATUS", "CREATED_AT", "UPDATED_AT"},
-					args:          []driver.Value{owner, "TABLE", int64(3), int64(2)},
-					rows:          [][]driver.Value{{" T ", "TABLE", nil, nil, nil, nil, nil, nil}},
-				},
-				{
-					queryContains: "FROM ALL_OBJECTS WHERE OWNER = :1 AND OBJECT_TYPE = :2 AND SUBOBJECT_NAME IS NULL",
-					columns:       []string{"OBJECT_NAME", "CREATED_AT", "UPDATED_AT"},
-					args:          []driver.Value{owner, "TABLE", " T "},
-					rows:          [][]driver.Value{{" T ", "2026-01-01 10:00:00", nil}},
-				},
-			})
-			s := newServer()
-			s.db = db
-			objects, err := s.listObjects(owner, metadataListConstraints{
-				Limit: 1, Offset: 2, ObjectTypes: []string{"TABLE"},
-				ExactIdentity: owner == " Mixed Owner ",
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(objects) != 1 || objects[0].Schema != owner || objects[0].Name != " T " ||
-				objects[0].CreatedAt == nil || *objects[0].CreatedAt != "2026-01-01 10:00:00" {
-				t.Fatalf("unexpected objects: %#v", objects)
-			}
-			if scripted.next != len(scripted.steps) || scripted.unexpectedQuery {
-				t.Fatalf("expected directory and timestamp queries only, got %d (unexpected query: %t)", scripted.next, scripted.unexpectedQuery)
-			}
-		})
 	}
 }
 
@@ -3322,20 +3263,6 @@ func TestOracleCompletionTablesQueryScopesExplicitSchema(t *testing.T) {
 	}
 	if len(query.Args) != 7 || query.Args[1] != "HR" || query.Args[3] != "HR" || query.Args[4] != "APP" {
 		t.Fatalf("unexpected scoped completion args: %#v", query.Args)
-	}
-}
-
-func TestOracleCompletionTablesQueryIncludesPublicSynonymsOnlyForImplicitScope(t *testing.T) {
-	query := oracleCompletionTablesQuery(completionAssistantRequest{Schema: "app", ObjectKinds: []string{"table"}}, "APP", 50)
-	if !strings.Contains(query.SQL, "AND o.OWNER = :2") || !strings.Contains(query.SQL, "AND (s.OWNER = :4 OR s.OWNER = 'PUBLIC')") {
-		t.Fatalf("implicit completion must restrict objects and include public synonyms: %s", query.SQL)
-	}
-	if query.Args[1] != "APP" || query.Args[3] != "APP" {
-		t.Fatalf("implicit owner must retain unquoted folding: %#v", query.Args)
-	}
-	explicit := oracleCompletionTablesQuery(completionAssistantRequest{Schema: "APP", ParentSchema: "other", ObjectKinds: []string{"table"}}, "APP", 50)
-	if strings.Contains(explicit.SQL, "OR s.OWNER = 'PUBLIC'") || explicit.Args[1] != "OTHER" || explicit.Args[3] != "OTHER" {
-		t.Fatalf("explicit completion must exclude public and current-schema synonyms: %#v %s", explicit.Args, explicit.SQL)
 	}
 }
 
@@ -4340,9 +4267,8 @@ type oracleViewSourceQueryStep struct {
 }
 
 type oracleViewSourceDriver struct {
-	steps           []oracleViewSourceQueryStep
-	next            int
-	unexpectedQuery bool
+	steps []oracleViewSourceQueryStep
+	next  int
 }
 
 func (d *oracleViewSourceDriver) Open(string) (driver.Conn, error) {
@@ -4371,17 +4297,14 @@ func (c *oracleViewSourceConn) QueryContext(
 	args []driver.NamedValue,
 ) (driver.Rows, error) {
 	if c.driver.next >= len(c.driver.steps) {
-		c.driver.unexpectedQuery = true
 		return nil, errors.New("unexpected extra query: " + query)
 	}
 	step := c.driver.steps[c.driver.next]
 	c.driver.next++
 	if step.exec {
-		c.driver.unexpectedQuery = true
 		return nil, errors.New("expected ExecContext call: " + query)
 	}
 	if !strings.Contains(query, step.queryContains) {
-		c.driver.unexpectedQuery = true
 		return nil, errors.New("unexpected query: " + query)
 	}
 	if step.panicText != "" {
@@ -4392,7 +4315,6 @@ func (c *oracleViewSourceConn) QueryContext(
 		values[index] = arg.Value
 	}
 	if !reflect.DeepEqual(values, step.args) {
-		c.driver.unexpectedQuery = true
 		return nil, fmt.Errorf("unexpected query arguments: got %#v, want %#v (query %q)", values, step.args, query)
 	}
 	if step.err != nil {

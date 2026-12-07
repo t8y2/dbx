@@ -59,13 +59,12 @@ function isBottomConnectionUtilityNode(child: TreeNode): boolean {
 
 function connectionChildSections(children: readonly TreeNode[]) {
   const savedSqlNodes = children.filter((child) => child.type === "saved-sql-root");
-  const extensionNodes = children.filter((child) => child.type === "connection-extensions");
   const bottomUtilityNodes = children.filter(isBottomConnectionUtilityNode);
   const utilityOrder = ["oracle-db-links", "database-job-admin", "user-admin", "xugu-user-admin"];
   const utilityRank = (child: TreeNode) => (utilityOrder.includes(child.type) ? utilityOrder.indexOf(child.type) : utilityOrder.length);
   bottomUtilityNodes.sort((left, right) => utilityRank(left) - utilityRank(right));
-  const regularChildren = children.filter((child) => child.type !== "saved-sql-root" && child.type !== "connection-extensions" && !isBottomConnectionUtilityNode(child));
-  return { savedSqlNodes, extensionNodes, bottomUtilityNodes, regularChildren };
+  const regularChildren = children.filter((child) => child.type !== "saved-sql-root" && !isBottomConnectionUtilityNode(child));
+  return { savedSqlNodes, bottomUtilityNodes, regularChildren };
 }
 
 export function orderSidebarConnectionUtilitiesForDisplay(nodes: TreeNode[]): TreeNode[] {
@@ -74,9 +73,10 @@ export function orderSidebarConnectionUtilitiesForDisplay(nodes: TreeNode[]): Tr
     let children = node.children;
     if (node.type === "connection-group") children = orderSidebarConnectionUtilitiesForDisplay(children);
     else if (node.type === "connection") {
-      const { savedSqlNodes, extensionNodes, regularChildren, bottomUtilityNodes } = connectionChildSections(children);
+      const { savedSqlNodes, regularChildren, bottomUtilityNodes } = connectionChildSections(children);
+      // A pinned link must stay reachable even when the first schema is expanded.
       const pinnedLinks = bottomUtilityNodes.filter((child) => child.type === "oracle-db-links" && child.pinned);
-      const next = [...pinnedLinks, ...savedSqlNodes, ...extensionNodes, ...orderSidebarConnectionUtilitiesForDisplay(regularChildren), ...bottomUtilityNodes.filter((child) => !pinnedLinks.includes(child))];
+      const next = [...pinnedLinks, ...savedSqlNodes, ...regularChildren, ...bottomUtilityNodes.filter((child) => !pinnedLinks.includes(child))];
       if (!next.every((child, index) => child === children[index])) children = next;
     }
     return children === node.children ? node : { ...node, children };
@@ -102,8 +102,8 @@ function orderSidebarTreeChildrenForParent(parent: Pick<TreeNode, "type">, child
   }
 
   if (parent.type === "connection") {
-    const { savedSqlNodes, extensionNodes, bottomUtilityNodes, regularChildren } = connectionChildSections(normalized);
-    const withConnectionUtilityOrder = (children: TreeNode[]) => [...savedSqlNodes, ...extensionNodes, ...children, ...bottomUtilityNodes];
+    const { savedSqlNodes, bottomUtilityNodes, regularChildren } = connectionChildSections(normalized);
+    const withConnectionUtilityOrder = (children: TreeNode[]) => [...savedSqlNodes, ...children, ...bottomUtilityNodes];
 
     if (
       databaseType === "mongodb" ||
@@ -149,7 +149,9 @@ function orderSidebarTreeChildrenForParent(parent: Pick<TreeNode, "type">, child
       return [...objectGroups, ...schemas, ...rest];
     }
 
-    if (normalized.every((child) => child.type === "schema")) return sortByLabel(normalized);
+    if (normalized.every((child) => child.type === "schema")) {
+      return sortByLabel(normalized);
+    }
   }
 
   return normalized;

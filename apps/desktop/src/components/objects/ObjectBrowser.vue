@@ -228,13 +228,14 @@ import { buildXuguCompileSql } from "@/lib/database/xuguCompileSql";
 import { buildDamengCompileViewSql } from "@/lib/database/damengCompileSql";
 import { formatShortcut } from "@/lib/editor/shortcutRegistry";
 import { COLUMN_NAME_COPY_SEPARATOR_VALUES } from "@/lib/dataGrid/dataGridColumnNameCopy";
+import { buildTableStructureCopyText, type TableStructureCopyFormat } from "@/lib/table/tableStructureCopy";
 import { batchTableEmptyFeedback, buildBatchTableEmptyPlan, runBatchTableEmpty, type BatchTableEmptyPlanItem } from "@/lib/sidebar/batchTableEmpty";
 import { orderObjectBrowserDropRows, runBatchTableDrop } from "@/lib/table/batchTableDrop";
 import { foreignKeyChecksPreview, foreignKeyChecksTargetResults, isForeignKeyChecksOverride, runForeignKeyChecksBatch, supportsForeignKeyChecksOption, type ForeignKeyChecksMode } from "@/lib/table/foreignKeyChecks";
 import ForeignKeyChecksSelect from "@/components/objects/ForeignKeyChecksSelect.vue";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { matchesTableNameFilter } from "@/lib/table/tableVGroup";
-import { connectionUsesVisibleSchemaFilter } from "@/lib/database/visibleDatabases";
+import { filterSchemaNamesForConnection } from "@/lib/database/visibleDatabases";
 import {
   buildObjectBrowserRows,
   buildMongoObjectBrowserRows,
@@ -967,7 +968,6 @@ const exportTracker = useExportTracker();
 const { addTask: addExportTask, updateTableExportTask } = exportTracker;
 
 const needsSchema = computed(() => isSchemaAware(props.connection.db_type) && !connectionUsesDatabaseObjectTreeMode(props.connection));
-const schemaFilterDatabase = computed(() => (connectionUsesVisibleSchemaFilter(props.connection) ? props.connection.database || "" : props.database === "_" ? "" : props.database));
 const canDropTargetCascade = computed(() => dropTarget.value?.type === "TABLE" && supportsDropTableCascade(effectiveDatabaseType.value));
 const canTruncateTargetCascade = computed(() => !!truncateTarget.value && supportsTruncateTableCascade(effectiveDatabaseType.value));
 const objectNameFilters = computed(() => {
@@ -1286,17 +1286,10 @@ watch(objectFilter, () => {
 });
 watch([() => props.initialEventName, () => props.initialEventOpenRequestId, rows, loadingObjects], openInitialEventIfNeeded, { flush: "post" });
 watch(
-  () =>
-    JSON.stringify([
-      needsSchema.value ? connectionStore.schemaChoiceRevision(props.connection.id, props.database) : 0,
-      props.connection.schema_visibility?.databases[schemaFilterDatabase.value],
-      props.connection.show_system_schemas,
-      props.connection.visible_schemas?.[schemaFilterDatabase.value],
-      ...(connectionUsesVisibleSchemaFilter(props.connection) ? [props.connection.visible_databases, props.connection.visible_database_patterns] : []),
-    ]),
+  () => props.connection.show_system_schemas,
   (value, oldValue) => {
     if (value === oldValue) return;
-    void loadSchemas(schemaListLoadGuard.invalidate(), true).catch((error) => console.warn("[ObjectBrowser] schema choices refresh failed", error));
+    void reload();
   },
 );
 
@@ -5963,26 +5956,27 @@ async function runBrowserTriggerAction(row: ObjectBrowserRow, action: "enable" |
   }
 }
 
-async function loadSchemas(epoch: number, preserveSelection = false): Promise<boolean> {
+async function loadSchemas(epoch: number): Promise<boolean> {
   if (!schemaListLoadGuard.isEpochCurrent(epoch)) return false;
   if (!needsSchema.value) {
     schemas.value = [];
-    if (!preserveSelection) selectedSchema.value = undefined;
+    selectedSchema.value = undefined;
     return true;
   }
   loadingSchemas.value = true;
   const connectionId = props.connection.id;
   const database = props.database;
   try {
-    const request = connectionStore.readVisibleSchemaSelection(connectionId, database);
-    const { visibleNames: names } = await schemaListLoadGuard.wait(epoch, request, metadataLoadBudgetMs(props.connection.query_timeout_secs));
+    const names = filterSchemaNamesForConnection(await schemaListLoadGuard.wait(epoch, api.listSchemas(connectionId, database), metadataLoadBudgetMs(props.connection.query_timeout_secs)), props.connection, database, {
+      showSystemSchemas: props.connection.show_system_schemas === true,
+    });
     if (!schemaListLoadGuard.isEpochCurrent(epoch)) return false;
     schemas.value = names;
     if (names.length === 0) {
-      if (!preserveSelection && props.schema === undefined) selectedSchema.value = undefined;
+      selectedSchema.value = undefined;
       return true;
     }
-    if (!preserveSelection && props.schema === undefined && (!selectedSchema.value || !names.includes(selectedSchema.value))) {
+    if (!selectedSchema.value || !names.includes(selectedSchema.value)) {
       selectedSchema.value = names.includes("public") ? "public" : names[0];
     }
     return true;
@@ -6811,6 +6805,38 @@ function exportDataSubmenu(item: ObjectBrowserRow): ContextMenuItem {
   };
 }
 
+function structureCopyTargetName(item: ObjectBrowserRow): string {
+  return item.schema ? `${item.schema}.${item.name}` : item.name;
+}
+
+function copyStructureAsSubmenu(item: ObjectBrowserRow): ContextMenuItem {
+  return {
+    sidebarActionId: "contextMenu.copyStructureAs",
+    label: t("contextMenu.copyStructureAs"),
+    icon: Clipboard,
+    children: [
+      { sidebarActionId: "contextMenu.copyStructureAsTsv", label: t("contextMenu.copyStructureAsTsv"), action: () => void copyTableStructureAs(item, "tsv") },
+      { sidebarActionId: "contextMenu.copyStructureAsMarkdown", label: t("contextMenu.copyStructureAsMarkdown"), action: () => void copyTableStructureAs(item, "markdown") },
+    ],
+  };
+}
+
+async function copyTableStructureAs(item: ObjectBrowserRow, format: TableStructureCopyFormat) {
+  try {
+    const request = tableMetadataRequest(item);
+    const databaseType = effectiveDatabaseType.value;
+    const gaussdbM = isGaussdbM.value;
+    await connectionStore.ensureConnected(request.connectionId);
+    const columns = await api.getColumns(request.connectionId, request.database, request.schema || request.database, request.tableName, request.catalog);
+    const columnType = (column: ColumnInfo) => (gaussdbM ? gaussdbMTypeDisplayName(column.data_type) : displayColumnDataType(databaseType, column.data_type));
+    const text = buildTableStructureCopyText(format, [{ name: structureCopyTargetName(item), columns, columnType }], t);
+    await copyToClipboard(text);
+    toast(t("contextMenu.structureDocCopied"), 2000);
+  } catch (error) {
+    toast(t("grid.copyFailed", { message: error instanceof Error ? error.message : String(error) }), 5000);
+  }
+}
+
 function objectBrowserTableClipboardMenuState(item: ObjectBrowserRow) {
   return tableClipboardMenuState(
     normalizedObjectBrowserTableClipboardEntries(),
@@ -6928,6 +6954,7 @@ function getTableMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     exportDataSubmenu(item),
     { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
     { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
     { sidebarActionId: "contextMenu.duplicateStructure", label: t("contextMenu.duplicateStructure"), action: () => requestCopyAsNewTable(item), icon: CopyPlus },
@@ -6969,6 +6996,7 @@ function getViewMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     exportDataSubmenu(item),
     { sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: () => openDatabaseExport(item), icon: Upload },
     { sidebarActionId: "contextMenu.exportStructure", label: t("contextMenu.exportStructure"), action: () => exportStructure(item), icon: FileCode },
+    copyStructureAsSubmenu(item),
     ...(canOpenDataDictionary.value ? [{ sidebarActionId: "dataDictionary.title", label: t("dataDictionary.title"), action: () => openDataDictionary(item), icon: FileText }] : []),
     { label: "", separator: true },
     {
@@ -7205,7 +7233,7 @@ function getObjectBrowserMenuItems(item: ObjectBrowserRow): ContextMenuItem[] {
     "
   />
   <div ref="rootRef" data-object-browser-root class="flex h-full min-h-0 min-w-0 flex-col bg-background outline-none" tabindex="0" @focusin="onObjectTableFocus" @keydown="onObjectBrowserKeydown">
-    <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" v-bind="sidebarMenuPreferences" />
+    <SidebarMenuPreferencesDialog v-if="sidebarMenuPreferences" v-model:open="sidebarMenuPreferencesOpen" :scope="sidebarMenuPreferences.scope" :items="sidebarMenuPreferences.items" />
     <div v-if="!isEventEditor" ref="toolbarRef" data-toolbar-row class="flex h-10 shrink-0 items-center gap-2 overflow-hidden border-b px-3">
       <Button v-if="effectiveDatabaseType === 'firebird'" variant="outline" size="sm" @click="firebirdManagerOpen = true">{{ t("tree.firebirdObjectManager") }}</Button>
       <Button v-if="canCreateSchemaIndex" data-create-schema-index variant="outline" size="sm" class="h-7 shrink-0 gap-1 px-2 text-xs" @click="createSchemaIndex"> <CopyPlus class="h-3.5 w-3.5" />{{ t("structureEditor.addIndex") }} </Button>

@@ -3970,7 +3970,7 @@ function onQueryEditorObjectSourceSaved() {
 
 async function changeActiveConnection(tabId: string, connectionId: string) {
   const tab = resolveToolbarTab(tabId);
-  if (!tab || tab.queryCreation) return;
+  if (!tab) return;
   const connection = connectionStore.getConfig(connectionId);
   if (!connection) return;
   if (connectionRequiredTabId.value === tab.id) {

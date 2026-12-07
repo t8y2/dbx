@@ -1084,7 +1084,6 @@ defineExpose({
         <LightTooltip text="" :disabled="connectionPickerOpen || !activeConnectionDetailRows.length" side="bottom" :side-offset="6" :delay="250" :close-delay="80" surface="popover">
           <ConnectionTreeSelect
             ref="connectionPickerRef"
-            :disabled="!!activeTab.queryCreation"
             :model-value="activeConnectionValue"
             :connections="connectionStore.connections"
             :layout="connectionStore.sidebarLayout"
@@ -1122,7 +1121,6 @@ defineExpose({
       </div>
       <div v-if="showCatalogSelector" class="flex shrink-0 items-center gap-1">
         <SearchableSelect
-          :disabled="!!activeTab.queryCreation"
           :model-value="activeCatalogValue"
           :options="activeCatalogNames"
           :placeholder="t('editor.selectCatalog')"
@@ -1166,7 +1164,6 @@ defineExpose({
       >
         <SearchableSelect
           ref="databasePickerRef"
-          :disabled="!!activeTab.queryCreation"
           :model-value="activeDatabaseValue"
           :options="activeDatabaseOptions.length ? activeDatabaseOptions : activeDatabaseValue ? [activeDatabaseValue] : []"
           :placeholder="t('editor.selectDatabase')"
@@ -1229,7 +1226,6 @@ defineExpose({
       <div v-if="showSchemaSelector" class="flex shrink-0 items-center gap-1">
         <SearchableSelect
           ref="schemaPickerRef"
-          :disabled="!!activeTab.queryCreation"
           :model-value="activeSchemaValue"
           :options="activeSchemaOptions.length ? activeSchemaOptions : activeSchemaValue ? [activeSchemaValue] : []"
           :placeholder="t('editor.selectSchema')"

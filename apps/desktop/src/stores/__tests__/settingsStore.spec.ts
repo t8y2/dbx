@@ -2100,30 +2100,6 @@ describe("settingsStore persisted settings initialization", () => {
     expect(saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining({ compactTabTitle: false, compactTabTitleDefaultVersion: COMPACT_TAB_TITLE_DEFAULT_VERSION }));
   });
 
-  it("defaults to compact completion sources and reloads a saved opt-out", async () => {
-    let saved = { ...DEFAULT_EDITOR_SETTINGS };
-    const loadEditorSettings = vi.fn(async () => saved);
-    const saveEditorSettings = vi.fn(async (value: typeof saved) => {
-      saved = value;
-    });
-    vi.doMock("@/lib/backend/api", () => ({ loadEditorSettings, saveEditorSettings }));
-
-    const { useSettingsStore } = await import("@/stores/settingsStore");
-    const store = useSettingsStore();
-    await store.initEditorSettings();
-    expect(normalizeEditorSettings({}).compactSqlCompletionSources).toBe(true);
-    expect(store.editorSettings.compactSqlCompletionSources).toBe(true);
-    await store.updateEditorSettingsAndPersist({ compactSqlCompletionSources: false });
-    expect(saved.compactSqlCompletionSources).toBe(false);
-
-    setActivePinia(createPinia());
-    const reloaded = useSettingsStore();
-    await reloaded.initEditorSettings();
-    expect(reloaded.editorSettings.compactSqlCompletionSources).toBe(false);
-    await reloaded.updateEditorSettingsAndPersist({ compactSqlCompletionSources: DEFAULT_EDITOR_SETTINGS.compactSqlCompletionSources });
-    expect(saved.compactSqlCompletionSources).toBe(true);
-  });
-
   it("migrates the legacy 500ms completion delay to the 50ms default but keeps deliberate values", () => {
     const stamp = { completionAutoActivationDelayDefaultVersion: COMPLETION_AUTO_ACTIVATION_DELAY_DEFAULT_VERSION };
     expect(DEFAULT_EDITOR_SETTINGS.completionAutoActivationDelayMs).toBe(50);

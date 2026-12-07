@@ -254,6 +254,7 @@ export interface SubscriptionInfo {
 export interface KafkaConsumerGroupPartitionLag {
   topic: string;
   partition: number;
+  leaderHost?: string | null;
   currentOffset?: number;
   endOffset?: number;
   lag?: number;
@@ -360,6 +361,8 @@ export interface PeekedMessage {
   key?: string;
   publishTime?: string;
   eventTime?: string;
+  exchange?: string;
+  redelivered?: boolean;
   properties: Record<string, string>;
   headers: Record<string, string>;
   payloadBase64: string;

@@ -1250,6 +1250,7 @@ async fn live_sqlserver_query_result_export_streams_cte_query_to_csv() {
         column_comments: None,
         auto_filter: None,
         header_comment_rows: false,
+        bigint_as_text: false,
         identifier_quote: None,
         numeric_column_right_align: false,
         primary_key_mode: dbx_core::data_grid_sql::DataGridPrimaryKeyMode::Include,

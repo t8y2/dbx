@@ -395,7 +395,7 @@ const capabilityByType: Partial<Record<DatabaseType, TableStructureCapabilities>
   doris: dorisCapabilities,
   starrocks: starrocksCapabilities,
   goldendb: mysqlCapabilities,
-  sundb: mysqlCapabilities,
+  sundb: { ...mysqlCapabilities, reorderColumn: false, indexType: false },
   oscar: damengCapabilities,
   databend: mysqlCapabilities,
   gbase: gbaseCapabilities,
@@ -473,6 +473,10 @@ export function sanitizeStructureIndexesForCapabilities(indexes: EditableStructu
 export function canEditTableStructure(dbType?: DatabaseType): boolean {
   const caps = getTableStructureCapabilities(dbType);
   return caps.createTable || caps.addColumn || caps.alterExistingColumn || caps.createIndex || caps.dropIndex;
+}
+
+export function hasTableStructureDatabaseContext(dbType: DatabaseType | undefined, database?: string, schema?: string): database is string {
+  return !!database || (dbType === "sundb" && database === "" && !!schema?.trim());
 }
 
 export function supportsLocalTableColumnReorder(dbType?: DatabaseType, connectionDbType?: DatabaseType): boolean {

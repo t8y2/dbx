@@ -711,6 +711,153 @@ async fn kafka_peek_round_trips_over_mcp_in_local_and_web_modes() {
     }
 }
 
+#[cfg(feature = "mq-admin")]
+#[tokio::test]
+async fn rabbitmq_peek_round_trips_over_mcp_in_local_and_web_modes() {
+    struct RabbitPeekBackend {
+        connection: ConnectionConfig,
+        calls: Mutex<Vec<Value>>,
+    }
+
+    #[async_trait]
+    impl DbxBackend for RabbitPeekBackend {
+        async fn peek_messages(
+            &self,
+            connection: &ConnectionConfig,
+            topic: dbx_core::mq::TopicRef,
+            count: u32,
+            options: dbx_core::mq::PeekMessagesOptions,
+        ) -> Result<dbx_core::mq::PeekMessagesResult, String> {
+            self.calls.lock().unwrap().push(json!({
+                "connection": connection.id,
+                "tenant": topic.tenant,
+                "namespace": topic.namespace,
+                "topic": topic.topic,
+                "count": count,
+                "options": options,
+            }));
+            Ok(dbx_core::mq::PeekMessagesResult::complete(vec![dbx_core::mq::PeekedMessage {
+                position: 1,
+                message_id: Some("42".into()),
+                key: Some("orders.created".into()),
+                exchange: Some("orders".into()),
+                redelivered: Some(true),
+                payload_base64: "eyJvcmRlciI6IjEyMzQ1Njc4OTAifQ==".into(),
+                payload_text: Some(r#"{"order":"1234567890"}"#.into()),
+                ..Default::default()
+            }]))
+        }
+
+        async fn load_mcp_global_policy(&self) -> Result<McpGlobalPolicy, String> {
+            Ok(McpGlobalPolicy { allow_dangerous_sql: true, ..Default::default() })
+        }
+
+        async fn load_connections(&self) -> Result<Vec<ConnectionConfig>, String> {
+            Ok(vec![self.connection.clone()])
+        }
+
+        async fn execute_agent_tool(
+            &self,
+            _connection: &ConnectionConfig,
+            _database: &str,
+            tool_name: &str,
+            _arguments: Value,
+            _permissions: AgentSqlPermissions,
+        ) -> ToolResult {
+            ToolResult {
+                tool_call_id: "rabbit-peek-test".to_string(),
+                tool_name: tool_name.to_string(),
+                content: "ok".to_string(),
+                is_error: false,
+                explain_data: None,
+            }
+        }
+
+        async fn add_connection_for_mcp(&self, config: ConnectionConfig) -> Result<ConnectionConfig, String> {
+            Ok(config)
+        }
+
+        async fn duplicate_connection_for_mcp(
+            &self,
+            _source_id: &str,
+            _copy_id: &str,
+            _copy_name: &str,
+        ) -> Result<ConnectionConfig, String> {
+            Err("not exercised".to_string())
+        }
+
+        async fn remove_connection_for_mcp(&self, _connection_id: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+    }
+
+    let mut connection = test_connection("rabbit", "RabbitMQ");
+    connection.db_type = dbx_core::models::connection::DatabaseType::MessageQueue;
+    connection.external_config = Some(json!({
+        "systemKind": "rabbitmq",
+        "adminUrl": "",
+        "auth": {"kind": "basic", "username": "guest", "password": "guest"},
+        "extra": {"addresses": "localhost:5672", "virtualHost": "/"}
+    }));
+    for web_mode in [false, true] {
+        let backend = Arc::new(RabbitPeekBackend { connection: connection.clone(), calls: Mutex::new(vec![]) });
+        let (server_transport, client_transport) = tokio::io::duplex(16 * 1024);
+        let server = DbxMcpServer::with_runtime_options(backend.clone(), McpScope::default(), web_mode);
+        let server_task = tokio::spawn(async move { server.serve(server_transport).await });
+        let client = ().serve(client_transport).await.unwrap();
+        let result = client
+            .peer()
+            .call_tool(
+                CallToolRequestParams::new("dbx_peek_messages").with_arguments(
+                    json!({
+                        "connection_name": "RabbitMQ",
+                        "topic": "orders.dlq",
+                        "namespace": "/prod",
+                        "count": 10,
+                        "payload_char_limit": 10
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_ne!(result.is_error, Some(true), "{result:?}");
+        let body: Value = serde_json::from_str(&result.content[0].as_text().unwrap().text).unwrap();
+        assert_eq!(body["incomplete"], false);
+        assert_eq!(body["outputTruncated"], false);
+        assert_eq!(body["messages"][0]["exchange"], "orders");
+        assert_eq!(body["messages"][0]["redelivered"], true);
+        assert_eq!(body["messages"][0]["key"], "orders.created");
+        assert_eq!(body["messages"][0]["payloadText"], r#"{"order":""#);
+        assert_eq!(body["messages"][0]["payloadTruncated"], true);
+        assert!(body["messages"][0].get("payloadBase64").is_none());
+        assert_eq!(
+            backend.calls.lock().unwrap()[0],
+            json!({
+                "connection": "rabbit",
+                "tenant": "_rabbitmq",
+                "namespace": "/prod",
+                "topic": "orders.dlq",
+                "count": 10,
+                "options": {}
+            })
+        );
+        let invalid = client
+            .peer()
+            .call_tool(CallToolRequestParams::new("dbx_peek_messages").with_arguments(
+                json!({"connection_id": "rabbit", "topic": "orders.dlq", "partition": 0}).as_object().unwrap().clone(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(invalid.is_error, Some(true));
+        assert_eq!(backend.calls.lock().unwrap().len(), 1);
+        client.cancel().await.unwrap();
+        server_task.abort();
+    }
+}
+
 #[tokio::test]
 async fn remove_connection_respects_global_connection_scope() {
     let backend = PolicyBackend {

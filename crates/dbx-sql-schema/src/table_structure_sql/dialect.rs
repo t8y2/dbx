@@ -3,6 +3,7 @@ use crate::models::connection::DatabaseType;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StructureDialect {
     Mysql,
+    Sundb,
     Doris,
     Postgres,
     Sqlite,
@@ -115,24 +116,36 @@ pub(super) fn capabilities_for(
         };
     }
     match database_type {
-        Some(
-            DatabaseType::Mysql
-            | DatabaseType::StarRocks
-            | DatabaseType::Goldendb
-            | DatabaseType::Sundb
-            | DatabaseType::Databend,
-        ) => TableStructureCapabilities {
-            dialect: StructureDialect::Mysql,
+        Some(DatabaseType::Mysql | DatabaseType::StarRocks | DatabaseType::Goldendb | DatabaseType::Databend) => {
+            TableStructureCapabilities {
+                dialect: StructureDialect::Mysql,
+                add_column: true,
+                drop_column: true,
+                rename_column: true,
+                alter_existing_column: true,
+                reorder_column: true,
+                comment: true,
+                create_index: true,
+                drop_index: true,
+                rebuild_index: true,
+                index_type: true,
+                index_comment: true,
+                add_primary_key: true,
+                alter_primary_key: true,
+                foreign_key: true,
+                ..base
+            }
+        }
+        Some(DatabaseType::Sundb) => TableStructureCapabilities {
+            dialect: StructureDialect::Sundb,
             add_column: true,
             drop_column: true,
             rename_column: true,
             alter_existing_column: true,
-            reorder_column: true,
             comment: true,
             create_index: true,
             drop_index: true,
             rebuild_index: true,
-            index_type: true,
             index_comment: true,
             add_primary_key: true,
             alter_primary_key: true,
@@ -454,6 +467,7 @@ pub(super) fn database_label(database_type: Option<DatabaseType>) -> String {
 pub(super) fn dialect_label(dialect: StructureDialect) -> String {
     match dialect {
         StructureDialect::Mysql => "mysql",
+        StructureDialect::Sundb => "sundb",
         StructureDialect::Doris => "doris",
         StructureDialect::Postgres => "postgres",
         StructureDialect::Sqlite => "sqlite",
@@ -479,6 +493,7 @@ pub(super) fn dialect_label(dialect: StructureDialect) -> String {
 pub(super) fn database_type_for_dialect(dialect: StructureDialect) -> Option<DatabaseType> {
     match dialect {
         StructureDialect::Mysql => Some(DatabaseType::Mysql),
+        StructureDialect::Sundb => Some(DatabaseType::Sundb),
         StructureDialect::Doris => Some(DatabaseType::Doris),
         StructureDialect::Postgres => Some(DatabaseType::Postgres),
         StructureDialect::Sqlite => Some(DatabaseType::Sqlite),
@@ -511,6 +526,7 @@ pub(super) fn supports_named_primary_key(dialect: StructureDialect) -> bool {
     matches!(
         dialect,
         StructureDialect::Mysql
+            | StructureDialect::Sundb
             | StructureDialect::Doris
             | StructureDialect::GaussdbM
             | StructureDialect::Postgres

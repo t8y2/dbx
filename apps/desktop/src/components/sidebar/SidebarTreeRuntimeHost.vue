@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { refreshSavedSqlEditorPositions } from "@/lib/app/savedSqlEditorPosition";
 import { useTableCopyTaskStore } from "@/stores/tableCopyTaskStore";
 import { uuid } from "@/lib/common/utils";
 import { computed, defineAsyncComponent, nextTick, watch, onBeforeUnmount, onScopeDispose, inject, reactive, ref, shallowRef } from "vue";
@@ -98,7 +99,7 @@ import { useSavedSqlStore } from "@/stores/savedSqlStore";
 import { savedSqlErrorMessage } from "@/lib/savedSql/savedSqlErrors";
 import { useToast } from "@/composables/useToast";
 import { createFrontendPluginRegistry } from "@/lib/plugins/frontendPlugin";
-import { activatePluginContextMenuItem, buildPluginConnectionContextMenuInvocation, buildPluginTableContextMenuInvocation } from "@/lib/plugins/pluginContext";
+import { activatePluginContextMenuItem, buildPluginConnectionContextMenuInvocation, buildPluginRoutineContextMenuInvocation, buildPluginTableContextMenuInvocation } from "@/lib/plugins/pluginContext";
 import { parseDynamicMenuResponse, renderDynamicMenuEntries, type DynamicMenuAction } from "@/lib/plugins/dynamicContextMenu";
 import type { PluginContextMenuInvocation } from "@/lib/plugins/pluginContext";
 import type { InstalledPlugin, PluginContextMenuContribution, PluginWorkbenchContribution } from "@/types/database";
@@ -196,6 +197,8 @@ import {
   packageMemberFocusForTreeNode,
   shouldOpenQueryOnTreeNodeActivation,
   shouldRunTreeNodeRowAction,
+  sidebarTablePointerClickPolicy,
+  sidebarTablePointerDoubleClickPolicy,
   treeNodeRowAction,
   treeNodeRowDoubleClickAction,
 } from "@/lib/sidebar/treeNodeClick";
@@ -209,7 +212,7 @@ import { supersedeSidebarDataNavigation } from "@/lib/sidebar/sidebarDataOpenCoo
 import { isCopySidebarSelectionShortcut, isDisconnectSidebarConnectionShortcut, isEditSidebarConnectionShortcut, isEditSidebarTableStructureShortcut, isPasteSidebarSelectionShortcut, isSidebarRefreshShortcut } from "@/lib/editor/keyboardShortcuts";
 import { handleSidebarTreeDeleteShortcut } from "@/lib/sidebar/sidebarTreeDeleteShortcut";
 import { sidebarNodeSupportsStructureEdit } from "@/lib/sidebar/sidebarTreeStructureShortcut";
-import { dataTableDoubleClickAction } from "@/lib/tabs/dataTabActivation";
+import { canActivateExistingDataTableTab, dataTableDoubleClickAction } from "@/lib/tabs/dataTabActivation";
 import { attachedDatabaseNameFromPath, buildCreateDatabaseSql, buildDuckDbAttachDatabaseSql, buildSqliteAttachDatabaseSql, supportsCreateDatabaseCharset, supportsCreateDatabaseLocale, uniqueAttachedDatabaseName } from "@/lib/database/createDatabaseSql";
 import { appendCreateDatabaseErrorHint } from "@/lib/database/createDatabaseErrorHints";
 import { SQLITE_DATABASE_FILE_EXTENSIONS } from "@/lib/database/databaseFileDetection";
@@ -1959,9 +1962,14 @@ function onDoubleClick(event: MouseEvent) {
     void newQuery({ reuseQueryTabByScope: true });
   }
   if (dataTabOpenModeFromTreeClick(activeNode.value.type, event, settingsStore.editorSettings.shortcuts.openDataInNewTab) === "new-tab") return;
-  if (activeNode.value.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation) {
+  const tableDoubleClickPolicy = sidebarTablePointerDoubleClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction, canOpenStructureEditor.value);
+  if (activeNode.value.type === "table" && tableDoubleClickPolicy !== "default") {
     beginNavigationRequest();
-    openDataInNewTabImmediately();
+    if (tableDoubleClickPolicy === "open-structure") {
+      openStructureEditor();
+    } else {
+      openTableDataWithReusePolicy(activeNode.value);
+    }
     return;
   }
   if (activeNode.value.type === "column" && settingsStore.editorSettings.sidebarColumnDoubleClickAction === "query" && supportsSqlFileExecution(currentDatabaseType())) {
@@ -1973,16 +1981,21 @@ function onDoubleClick(event: MouseEvent) {
     void openObjectBrowser(false, true);
     return;
   }
-  // 双击对象分组行：打开对象浏览器并直接选中该分组的分类。
+  // 双击对象分组行：与数据库行共用“激活时浏览对象”设置，开启时打开对象浏览器并直接选中该分组的分类；
+  // 关闭时走后面的通用逻辑（双击激活模式下展开/折叠）。
   // 表级触发器分组带 tableName，属于表节点自身，继续走后面的展开逻辑。
-  const groupObjectFilter = objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName);
+  const groupObjectFilter = settingsStore.editorSettings.sidebarBrowseObjectsOnDatabaseActivation ? objectBrowserFilterForGroupNode(activeNode.value.type, activeNode.value.tableName) : undefined;
   if (groupObjectFilter) {
-    beginNavigationRequest();
+    const requestId = beginNavigationRequest();
     void openObjectBrowser(false, false, false, groupObjectFilter);
+    if (settingsStore.editorSettings.sidebarActivation === "double" && settingsStore.editorSettings.sidebarAutoExpandOnDatabaseActivation && canExpand.value && !activeNode.value.isExpanded) {
+      void toggle(requestId);
+    }
     return;
   }
-  // “查询”分组不是数据库对象，没有对应分类；双击只保证列表处于展开状态。
-  if (activeNode.value.type === "saved-sql-root") {
+  // “查询”分组不是数据库对象，没有对应分类；单击激活模式下首次单击已切换过展开状态，
+  // 尾随的双击只保证列表处于展开状态。双击激活模式下走通用的展开/折叠逻辑。
+  if (activeNode.value.type === "saved-sql-root" && settingsStore.editorSettings.sidebarActivation !== "double") {
     if (!activeNode.value.isExpanded) void toggle(beginNavigationRequest());
     return;
   }
@@ -2034,7 +2047,7 @@ function activateDataTableFromDoubleClick() {
   const node = activeNode.value;
   if (node.type !== "table" || !hasNodeDatabaseContext(node)) return;
   const activation = settingsStore.editorSettings.sidebarActivation;
-  const existingSameTableTab = findExistingSameTableDataTab();
+  const existingSameTableTab = findExistingTableDataTab(node);
   const action = dataTableDoubleClickAction(existingSameTableTab, activation, settingsStore.editorSettings.dataTabReuseMode);
   if (action === "none") return;
   if (action === "open") {
@@ -2047,12 +2060,33 @@ function activateDataTableFromDoubleClick() {
   queryStore.switchTab(existingSameTableTab.id);
 }
 
-function findExistingSameTableDataTab() {
-  const node = activeNode.value;
+function findExistingTableDataTab(node: TreeNode = activeNode.value) {
   if (node.type !== "table" || !hasNodeDatabaseContext(node)) return undefined;
   const config = connectionStore.getConfig(node.connectionId);
-  const tableSchema = connectionObjectTreeNodeSchema(config, node.database, node.schema);
-  return queryStore.tabs.find((tab) => tab.mode === "data" && tab.connectionId === node.connectionId && tab.database === node.database && (tab.tableMeta?.catalog || "") === (node.catalog || "") && (tab.schema || "") === (tableSchema || "") && (tab.tableMeta?.tableName || tab.title) === node.label);
+  const target = {
+    connectionId: node.connectionId,
+    database: node.database,
+    catalog: node.catalog,
+    schema: connectionObjectTreeNodeSchema(config, node.database, node.schema),
+    tableName: node.label,
+  };
+  return queryStore.tabs.find((tab) => (config?.db_type === "hbase" ? isSameHBaseTable(tab, target) : isSameTable(tab, target)));
+}
+
+function openTableDataWithReusePolicy(node: TreeNode = activeNode.value) {
+  if (node.type !== "table" || !hasNodeDatabaseContext(node)) return;
+  if (settingsStore.editorSettings.dataTabReuseMode === "always-new") {
+    openDataInNewTabImmediately(node);
+    return;
+  }
+  const config = connectionStore.getConfig(node.connectionId);
+  const existing = findExistingTableDataTab(node);
+  if (existing && (config?.db_type === "hbase" || canActivateExistingDataTableTab(existing))) {
+    supersedeSidebarDataNavigation(node.id);
+    queryStore.switchTab(existing.id);
+    return;
+  }
+  openDataImmediately(node);
 }
 
 function extractColumnNameFromTreeNode(node: TreeNode): string {
@@ -2151,6 +2185,7 @@ async function openSavedSqlFile() {
   if (node.type !== "saved-sql-file" || !node.savedSqlId) return;
   const file = await savedSqlStore.ensureFileContent(node.savedSqlId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   void savedSqlStore.recordFileUsage(file.id);
@@ -7890,6 +7925,7 @@ function savedSqlHistoryScopeForNode(node: TreeNode): SavedSqlHistoryScope | nul
 async function openSavedSqlHistoryFile(fileId: string) {
   const file = await savedSqlStore.ensureFileContent(fileId);
   if (!file) return;
+  await refreshSavedSqlEditorPositions();
   const tabId = queryStore.openSavedSql(file);
   connectionStore.activeConnectionId = queryStore.tabs.find((tab) => tab.id === tabId)?.connectionId ?? file.connectionId;
   void savedSqlStore.recordFileUsage(file.id);
@@ -8467,6 +8503,11 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     return true;
   }
 
+  if (node.type === "oracle-db-links") {
+    items.push({ label: t("databaseLinks.manage"), action: () => sidebarTreeContext?.openOracleDatabaseLinks?.(activeNode.value), icon: TableProperties });
+    return true;
+  }
+
   if (node.type === "saved-sql-file") {
     items.push({ label: t("savedSql.open"), action: openSavedSqlFile, icon: FileCode });
     if (supportsConnectionQueryActions(currentDatabaseType())) {
@@ -8672,6 +8713,7 @@ function buildSpecialSidebarMenu(context: SidebarMenuFactoryContext): boolean {
       children: [
         { label: "CSV", action: () => void exportMongoCollection("csv") },
         { label: "NDJSON", action: () => void exportMongoCollection("ndjson") },
+        { label: "JavaScript (mongosh)", action: () => void exportMongoCollection("js") },
         { label: "BSON dump", action: () => void exportMongoCollection("bson") },
         { label: "BSON dump (gzip)", action: () => void exportMongoCollection("bsonGzip") },
       ],
@@ -9155,6 +9197,7 @@ function buildObjectSidebarMenu(context: SidebarMenuFactoryContext): boolean {
         variant: "destructive" as const,
       });
     }
+    appendPluginRoutineMenuItems(items, node);
     return true;
   }
 
@@ -9521,7 +9564,7 @@ function treeItemMenuItems(): ContextMenuItem[] {
       action: togglePin,
       icon: Pin,
     });
-    if (hasTypeMenu.value) items.push({ label: "", separator: true });
+    if (hasTypeMenu.value || node.type === "saved-sql-root" || node.type === "oracle-db-links") items.push({ label: "", separator: true });
   }
   const factoryContext: SidebarMenuFactoryContext = {
     node,
@@ -9603,17 +9646,47 @@ function appendPluginTableMenuItems(items: ContextMenuItem[], node: TreeNode) {
   items.push({ label: "", separator: true }, ...tableItems);
 }
 
+/** Plugin-contributed native menu entries for canonical routine (procedure/function) nodes. */
+function appendPluginRoutineMenuItems(items: ContextMenuItem[], node: TreeNode) {
+  if (node.type !== "procedure" && node.type !== "function") return;
+  const pluginItems = sidebarPluginRegistry.value.listContextMenuItems("routine");
+  if (pluginItems.length === 0) return;
+
+  const dbType = databaseTypeForNode(node);
+  const routineItems: ContextMenuItem[] = [];
+  for (const { plugin, contribution } of pluginItems) {
+    if (contribution.dynamic) continue;
+    const invocation = buildPluginRoutineContextMenuInvocation(contribution.id, node, dbType);
+    if (!invocation) continue;
+    routineItems.push({
+      label: contribution.label,
+      icon: PlugZap,
+      action: () => activateSidebarPluginContextMenuItem(plugin.manifest.id, contribution, invocation),
+    });
+  }
+  if (routineItems.length === 0) return;
+  items.push({ label: "", separator: true }, ...routineItems);
+}
+
 /** Resolve opt-in contributions only for the row being opened. A failing plugin cannot hold the menu open. */
 function resolveContextMenu(node: TreeNode, staticItems: ContextMenuItem[]): Promise<ContextMenuItem[]> | ContextMenuItem[] {
-  if (node.type !== "connection" && node.type !== "table") return staticItems;
-  const entries = sidebarPluginRegistry.value.listContextMenuItems(node.type).filter(({ contribution }) => contribution.dynamic);
+  const menuTarget = node.type === "connection" ? "connection" : node.type === "table" ? "table" : node.type === "procedure" || node.type === "function" ? "routine" : null;
+  if (!menuTarget) return staticItems;
+  const entries = sidebarPluginRegistry.value.listContextMenuItems(menuTarget).filter(({ contribution }) => contribution.dynamic);
   if (entries.length === 0) return staticItems;
+  const connectionConfig = node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined;
   const requests = entries.map(async ({ plugin, contribution }) => {
-    const invocation = node.type === "connection" ? (node.connectionId ? connectionStore.getConfig(node.connectionId) : undefined) : undefined;
-    const target = node.type === "connection" ? (invocation ? buildPluginConnectionContextMenuInvocation(contribution.id, invocation) : null) : buildPluginTableContextMenuInvocation(contribution.id, node);
+    const target =
+      menuTarget === "connection"
+        ? connectionConfig
+          ? buildPluginConnectionContextMenuInvocation(contribution.id, connectionConfig)
+          : null
+        : menuTarget === "table"
+          ? buildPluginTableContextMenuInvocation(contribution.id, node)
+          : buildPluginRoutineContextMenuInvocation(contribution.id, node, databaseTypeForNode(node));
     if (!target) return [];
     try {
-      const ownerPluginId = node.type === "connection" && node.connectionId ? connectionStore.getConfig(node.connectionId)?.plugin_id : undefined;
+      const ownerPluginId = menuTarget === "connection" ? connectionConfig?.plugin_id : undefined;
       const response = await api.invokePlugin(
         plugin.manifest.id,
         `contextMenu/resolve/${contribution.id}`,
@@ -9771,17 +9844,10 @@ function buildContextMenu(node: TreeNode): ContextMenuItem[] {
 function handleRowClick(node: TreeNode, clickDetail: number, tableClickNavigation = false) {
   activateRuntimeNode(node);
   // Only pointer clicks opt into this policy; search Enter keeps its existing action.
-  if (tableClickNavigation && node.type === "table" && settingsStore.editorSettings.sidebarTableClickNavigation) {
-    if (!hasNodeDatabaseContext(node)) return;
-    const config = connectionStore.getConfig(node.connectionId);
-    const target = {
-      connectionId: node.connectionId,
-      database: node.database,
-      catalog: node.catalog,
-      schema: connectionObjectTreeNodeSchema(config, node.database, node.schema),
-      tableName: node.label,
-    };
-    const existing = queryStore.tabs.find((tab) => (config?.db_type === "hbase" ? isSameHBaseTable(tab, target) : isSameTable(tab, target)));
+  const tableClickPolicy = tableClickNavigation && node.type === "table" ? sidebarTablePointerClickPolicy(settingsStore.editorSettings.sidebarTableDoubleClickAction) : "default";
+  if (tableClickPolicy === "locate-only") {
+    if (clickDetail > 1 || !hasNodeDatabaseContext(node)) return;
+    const existing = findExistingTableDataTab(node);
     supersedeSidebarDataNavigation(node.id);
     beginNavigationRequest();
     if (existing) queryStore.switchTab(existing.id);

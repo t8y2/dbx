@@ -56,8 +56,8 @@ use foreign_keys::build_foreign_key_sql;
 use indexes::build_index_sql;
 use mysql_engine::{build_mysql_engine_change_sql, validate_mysql_engine};
 use triggers::{build_trigger_sql, build_trigger_sql_with_operations};
-use validation::validate_concurrent_index_scope;
 pub use validation::validate_draft;
+use validation::{validate_concurrent_index_scope, validate_spark_partition_renames};
 
 pub fn build_table_structure_change_sql(options: TableStructureSqlOptions) -> TableStructureSqlResult {
     build_table_structure_change_sql_with_context(options, None)
@@ -103,9 +103,10 @@ pub fn build_table_structure_change_sql_plan(
     // Fail closed: an unsupported concurrent-index request (existing index, or
     // partitioned parent table) must never degrade into blocking index DDL
     // behind the caller's back, so the whole plan is refused up front.
-    let concurrent_errors = validate_concurrent_index_scope(&options);
-    if !concurrent_errors.is_empty() {
-        return TableStructureSqlResult { statements: Vec::new(), warnings: concurrent_errors }.into();
+    let mut plan_errors = validate_concurrent_index_scope(&options);
+    plan_errors.extend(validate_spark_partition_renames(&options));
+    if !plan_errors.is_empty() {
+        return TableStructureSqlResult { statements: Vec::new(), warnings: plan_errors }.into();
     }
     let mut warnings = validate_draft(&options);
     let mut statements = build_column_sql(&options, &mut warnings);

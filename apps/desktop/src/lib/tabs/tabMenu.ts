@@ -1,12 +1,14 @@
 import { Copy, Crosshair, Pencil, Pin, RotateCcw, Save, X } from "@lucide/vue";
 import type { ContextMenuItem } from "@/components/ui/customContextMenuRegistry";
+import type { TabMenuItem } from "./tabMenuPreferences";
 import type { QueryTab } from "@/types/database";
 
-export function createRenameDuplicateTabItems(options: { tab: QueryTab; t: (key: string) => string; canRename: boolean; onRename: () => void; onDuplicate: () => void }): ContextMenuItem[] {
+export function createRenameDuplicateTabItems(options: { tab: QueryTab; t: (key: string) => string; canRename: boolean; onRename: () => void; onDuplicate: () => void }): TabMenuItem[] {
   return [
     ...(options.canRename
       ? [
           {
+            tabActionId: "rename" as const,
             label: options.t("contextMenu.renameTab"),
             action: options.onRename,
             icon: Pencil,
@@ -14,6 +16,7 @@ export function createRenameDuplicateTabItems(options: { tab: QueryTab; t: (key:
         ]
       : []),
     {
+      tabActionId: "duplicate",
       label: options.t("contextMenu.duplicateTab"),
       action: options.onDuplicate,
       icon: Copy,

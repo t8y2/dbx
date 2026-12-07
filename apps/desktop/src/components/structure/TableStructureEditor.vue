@@ -14,6 +14,7 @@ import { exactOracleTriggerMetadata, oracleTriggerReadOptions } from "@/lib/data
 import { executeOracleTriggerStructurePlan, readOracleTriggerSource, verifyOracleTriggerDeletion, type OracleTriggerExecutionResult, type OracleTriggerSnapshot, type OracleTriggerTarget } from "@/lib/database/oracleTriggerPlan";
 import { prepareOracleTriggerStructurePlan, reconcileOracleTriggerStructureDraft, type OracleTriggerStructurePlan } from "@/lib/database/oracleTriggerStructurePlan";
 import { inspectExactOracleTriggerSource } from "@/lib/table/objectSourceLoad";
+import StructureColumnFilterPopover from "./StructureColumnFilterPopover.vue";
 import StructureIndexColumnPicker from "./StructureIndexColumnPicker.vue";
 import TableColumnPasteDialog from "./TableColumnPasteDialog.vue";
 import { createPastedColumnDrafts, parseTableColumnDefinitions } from "@/lib/table/tableColumnDefinitionPaste";
@@ -47,6 +48,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   AlertTriangle,
+  BarChart3,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -55,12 +57,14 @@ import {
   ClipboardList,
   Copy,
   Database,
+  Eraser,
   Filter,
   Info,
   KeyRound,
   ListChevronsUpDown,
   Loader2,
   Maximize2,
+  Minus,
   Pencil,
   Plus,
   RefreshCw,
@@ -76,12 +80,15 @@ import {
   X,
 } from "@lucide/vue";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { RovingFocusGroup, RovingFocusItem } from "reka-ui";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import StarRocksAlterStatus from "@/components/structure/StarRocksAlterStatus.vue";
 import StarRocksSortKeyEditor from "@/components/structure/StarRocksSortKeyEditor.vue";
 import StarRocksLayoutCopyDialog from "@/components/structure/StarRocksLayoutCopyDialog.vue";
+import DorisLayoutPanel from "@/components/structure/DorisLayoutPanel.vue";
+import { loadDorisTableLayout } from "@/lib/table/dorisLayout";
 import StarRocksPhysicalOptionsEditor from "@/components/structure/StarRocksPhysicalOptionsEditor.vue";
 import { buildStarRocksDialectOptions, emptyStarRocksPhysicalOptions, hasStarRocksPhysicalOptions, restoreStarRocksPhysicalOptions } from "@/lib/table/starrocksPhysicalOptions";
 import StructureErrorBanner from "./StructureErrorBanner.vue";
@@ -112,6 +119,7 @@ import { connectionIsDorisFamilyCatalogCapable, isSchemaAware } from "@/lib/data
 import { useVerticalOverlayScrollbar } from "@/composables/useVerticalOverlayScrollbar";
 import { type SqlHighlighter, createShikiSqlHighlighter } from "@/lib/sql/sqlHighlighter";
 import { joinSqlStatementsForScript } from "@/lib/sql/sqlBatchScript";
+import { createIndexTable } from "@/lib/sql/sqlMetadataRefresh";
 import { applyDdlDatabaseQualifier, formatDdlForDisplay, formatGeneratedDdlIdentifierQuotes } from "@/lib/sql/ddlDisplay";
 import { splitSqlStatementRanges } from "@/lib/sql/sqlStatementRanges";
 import { copyToClipboard, eventTargetUsesNativeClipboard, isPlainClipboardShortcut } from "@/lib/common/clipboard";
@@ -126,6 +134,8 @@ import { isTauriRuntime } from "@/lib/backend/tauriRuntime";
 import { invalidateObjectDdl, invalidateObjectDdlCache, loadObjectDdl } from "@/lib/metadata/objectDdlCache";
 import { invalidateObjectMetadataCache, loadObjectMetadataFacet, type ObjectMetadataFacet } from "@/lib/metadata/objectMetadataCache";
 import { invalidateObjectBrowserRowsCache } from "@/lib/table/objectBrowserRowsCache";
+import { formatObjectBrowserBytes, formatObjectBrowserCount } from "@/lib/table/objectBrowserRows";
+import { supportsSidebarTableStorage } from "@/lib/sidebar/sidebarDatabaseStorage";
 import { invalidateTableMetadataCache } from "@/lib/metadata/tableMetadataCache";
 import {
   type BuildTableStructureChangeSqlOptions,
@@ -134,9 +144,11 @@ import {
   type EditableStructureIndex,
   type EditableStructureTrigger,
   type MysqlTableCharsetChange,
+  type MySqlPartitionMethod,
   type OracleConstraintChange,
   type OracleConstraintDefinition,
   type TablePartitionBoundDraft,
+  type TablePartitionDefinition,
   type TablePartitionOperation,
   type TablePartitionOperationKind,
   type TablePartitionSqlOptions,
@@ -145,7 +157,7 @@ import { buildMysqlAutoIncrementCounterStatement, canEditMysqlAutoIncrementCount
 import { mysqlTableCollationSql, parseMysqlTableCharset } from "@/lib/table/mysqlTableCollation";
 import { MYSQL_STORAGE_ENGINES_SQL, mysqlTableEngineSql, mysqlTableEngineSqlOption, parseMysqlTableEngineMetadata, refreshMysqlTableEngineDraft, supportsMysqlTableEngine } from "@/lib/table/mysqlTableEngine";
 import { INCEPTOR_PHYSICAL_OPTIONS, PAIMON_PHYSICAL_OPTIONS, buildInceptorCreateOptions, emptyTablePhysicalOptions, hasTablePhysicalOptions, pruneTablePhysicalOptions, restoreTablePhysicalOptions } from "@/lib/table/tablePhysicalOptions";
-import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, tableColumnTemplateFieldNamesForDatabase } from "@/lib/table/tableColumnTemplates";
+import { PRESET_FIELDS_TEMPLATE_ID, createTableColumnTemplateDrafts, resolveHiddenCommonColumnNames } from "@/lib/table/tableColumnTemplates";
 import { getMysqlDataTypeHelp } from "@/lib/table/mysqlDataTypeHelp";
 import { getPostgresDataTypeHelp, gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
 import { getSqliteDataTypeHelp } from "@/lib/table/sqliteDataTypeHelp";
@@ -154,14 +166,40 @@ import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation
 import { PARTITION_TREE_INDENT_PX, flattenPgPartitionNodes, pgPartitionBoundText, pgPartitionKindLabelKey, pgPartitionNodeBoundText, pgPartitionRowHint, splitPgPartitionBoundValues, visiblePgPartitionRows, type PgPartitionTreeRow } from "@/lib/table/pgPartitionPresentation";
 import { formatBytes } from "@/lib/database/serverMetrics";
 import { hasTableStructureRefreshWork, unloadedTableStructureRefreshScope, visibleTableStructureRefreshScope, type TableStructureRefreshScope } from "@/lib/table/tableStructureMetadataLoading";
-import { canAddTableStructureColumn, getTableStructureCapabilities, hasLocalTableColumnOrderChange, isPhysicalTableColumnOrderChange, localTableColumnDatabaseOrder, sanitizeStructureIndexesForCapabilities, supportsLocalTableColumnReorder } from "@/lib/table/tableStructureCapabilities";
+import {
+  canAddTableStructureColumn,
+  getTableStructureCapabilities,
+  hasLocalTableColumnOrderChange,
+  hasTableStructureDatabaseContext,
+  isPhysicalTableColumnOrderChange,
+  localTableColumnDatabaseOrder,
+  sanitizeStructureIndexesForCapabilities,
+  supportsLocalTableColumnReorder,
+} from "@/lib/table/tableStructureCapabilities";
 import { sortStructureIndexesByColumns, type StructureIndexColumnSort } from "@/lib/table/structureIndexSort";
 import { getConcurrentIndexAvailability, concurrentIndexNamesInStatements, normalizeUnsupportedConcurrentIndexes, type ConcurrentIndexAvailability } from "@/lib/table/concurrentIndexAvailability";
 import { orderedColumnIndexes, uniqueDataGridColumnOrderKeys } from "@/lib/dataGrid/dataGridColumnOrder";
 import { loadTableDataGridColumnOrder, notifyTableDataGridColumnOrderChanged, removeTableDataGridColumnOrder, saveTableDataGridColumnOrder, tableDataGridColumnOrderScopeKey } from "@/lib/dataGrid/dataGridColumnLayoutStorage";
-import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { codeMirrorSqlDialect, codeMirrorSqlDialectForConnection, connectionObjectTreeQuerySchema, connectionUsesDatabaseObjectTreeMode, objectListSchemaForConnection, tableStructureDatabaseTypeForConnection } from "@/lib/database/jdbcDialect";
+import { displayColumnDataType } from "@/lib/database/postgresTypeDisplay";
 import { postgresListRolesSql, usersFromPostgresRolesResult } from "@/lib/database/databaseUserAdmin";
-import type { CatalogInfo, ColumnInfo, ConnectionConfig, ConstraintInfo, ObjectSourceKind, PgPartitionKind, PgPartitionNode, PgTablePartitioning, TableInfo, TableInfoTab, TableStructureEditorDraft, TableStructureEditorTarget, TableStructureEditorViewport } from "@/types/database";
+import type {
+  CatalogInfo,
+  ColumnInfo,
+  ConnectionConfig,
+  ConstraintInfo,
+  DorisTableLayout,
+  ObjectSourceKind,
+  ObjectStatistics,
+  PgPartitionKind,
+  PgPartitionNode,
+  PgTablePartitioning,
+  TableInfo,
+  TableInfoTab,
+  TableStructureEditorDraft,
+  TableStructureEditorTarget,
+  TableStructureEditorViewport,
+} from "@/types/database";
 import {
   displayColumnNameWithInvisibleCharacters,
   applyManticoreDdlColumnExtras,
@@ -229,6 +267,7 @@ import * as api from "@/lib/backend/api";
 import { EditorView } from "@codemirror/view";
 
 const ObjectSourceDialog = defineAsyncComponent(() => import("@/components/objects/ObjectSourceDialog.vue"));
+const TriggerStatementEditor = defineAsyncComponent(() => import("./TriggerStatementEditor.vue"));
 const { t } = useI18n();
 const { isDark, themePalette, activeCustomUiColors } = useTheme();
 const store = useConnectionStore();
@@ -353,6 +392,7 @@ let ddlEditorScrollCleanup: (() => void) | null = null;
 const loadedMetadataFacets = new Set<ObjectMetadataFacet>();
 let structureEditorReady = false;
 const ddlFetched = ref(false);
+const ddlNeedsRefresh = ref(false);
 let pendingDdlNavigation = false;
 /** User-edited DDL script; `null` means untouched (the loaded DDL is shown verbatim). */
 const ddlDraft = ref<string | null>(null);
@@ -476,7 +516,7 @@ async function initDdlEditor(content: string) {
   // arrived, and rebuilding is the only way to swap the extension.
   if (existingView?.dom.parentElement === container && existingView.state.readOnly === !ddlEditingEnabled.value) {
     updateDdlEditorContent(content);
-    existingView.focus();
+    if (!props.originTabId || queryStore.activeTabId === props.originTabId) existingView.focus();
     return;
   }
   if (existingView) destroyDdlEditor();
@@ -545,7 +585,7 @@ async function initDdlEditor(content: string) {
   }
   ddlEditorView.value = editorView;
   observeDdlEditorScroll(editorView);
-  editorView.focus();
+  if (!props.originTabId || queryStore.activeTabId === props.originTabId) editorView.focus();
   restoreStructureScrollPosition("ddl");
 }
 
@@ -598,11 +638,17 @@ function getStructureColumns(request: StructureDdlRequest) {
 }
 
 async function fetchDdl(force = false, options?: { preserveDraft?: boolean }) {
-  if (!props.connectionId || !props.database || !props.tableName || (!force && ddlFetched.value) || !tableMetadataCapabilities.value.ddl) return;
+  const refreshAfterIndexChange = ddlNeedsRefresh.value;
+  const forceLoad = force || refreshAfterIndexChange;
+  if (!props.connectionId || !hasStructureDatabaseContext.value || !props.tableName || (!forceLoad && ddlFetched.value) || !tableMetadataCapabilities.value.ddl) return;
   const initialDdlDraft = ddlDraft.value;
-  const canReplaceDraft = () => !options?.preserveDraft || (!saving.value && !hasPendingStructureChanges() && !ddlDirty.value && !triggerStructureRecovery.value && ddlDraft.value === initialDdlDraft);
+  const preserveDraft = options?.preserveDraft || refreshAfterIndexChange;
+  const canReplaceDraft = () => {
+    if (!preserveDraft) return true;
+    return !saving.value && !ddlDirty.value && !triggerStructureRecovery.value && ddlDraft.value === initialDdlDraft && (refreshAfterIndexChange || !hasPendingStructureChanges());
+  };
   if (!canReplaceDraft()) return;
-  if (force) destroyDdlEditor();
+  if (force && !refreshAfterIndexChange) destroyDdlEditor();
   const request = ddlRequest();
   const separateIndexes = (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle") && ddlIndexesSeparated.value;
   const requestId = ++ddlLoadRequestId;
@@ -618,12 +664,16 @@ async function fetchDdl(force = false, options?: { preserveDraft?: boolean }) {
   ddlLoading.value = true;
   ddlLoadError.value = "";
   try {
-    const { ddl } = await loadObjectDdl({ ...request, separateIndexes }, { force });
+    const { ddl } = await loadObjectDdl({ ...request, separateIndexes }, { force: forceLoad });
     const formatted = await formatStructureDdl(ddl);
     if (!current() || !canReplaceDraft()) return;
-    if (options?.preserveDraft) ddlDraft.value = null;
+    if (preserveDraft) ddlDraft.value = null;
     rawDdlContent.value = formatted;
     ddlFetched.value = true;
+    if (refreshAfterIndexChange) {
+      ddlNeedsRefresh.value = false;
+      syncDraftToParent();
+    }
   } catch (e: any) {
     if (!current() || !canReplaceDraft()) return;
     ddlLoadError.value = String(e?.message || e);
@@ -776,6 +826,14 @@ const constraintsLoaded = ref(false);
 const partitioning = ref<PgTablePartitioning | null>(null);
 const partitionsLoading = ref(false);
 const partitionsError = ref("");
+// Doris partition/bucket layout. Loaded lazily when the tab is opened; a
+// SHOW PARTITIONS failure still leaves the DDL-derived table summary visible.
+const dorisLayout = ref<DorisTableLayout | null>(null);
+const dorisLayoutLoading = ref(false);
+const dorisLayoutError = ref("");
+let dorisLayoutLoaded = false;
+let dorisLayoutGeneration = 0;
+const dorisLayoutSearch = ref("");
 // Pending partition operations (not yet saved). Unlike columns/indexes these
 // are explicit actions on the live catalog, so they are never diffed — they
 // accumulate here until Save, then are cleared and the tree reloaded.
@@ -785,6 +843,49 @@ const createPartitioningEnabled = ref(false);
 const createPartitioningKind = ref<PgPartitionKind>("range");
 const createPartitioningColumns = ref<string[]>([]);
 const createPartitioningExpression = ref("");
+// GoldenDB / MySQL-family create-mode partition fields.
+const createPartitioningMysqlMethod = ref<MySqlPartitionMethod>("hash");
+const createPartitioningCount = ref("4");
+const createPartitioningInitialPartitions = ref<Array<{ id: string; name: string; boundExpression: string }>>([]);
+
+const isMysqlFamilyPartitionDialect = computed(() => databaseType.value === "goldendb");
+const createPartitioningMysqlColumnsOnly = computed(() => createPartitioningMysqlMethod.value === "key" || createPartitioningMysqlMethod.value === "range_columns" || createPartitioningMysqlMethod.value === "list_columns");
+const createPartitioningMysqlNeedsCount = computed(() => createPartitioningMysqlMethod.value === "hash" || createPartitioningMysqlMethod.value === "key");
+const createPartitioningMysqlIsRange = computed(() => createPartitioningMysqlMethod.value === "range" || createPartitioningMysqlMethod.value === "range_columns");
+
+function addCreateMysqlInitialPartition() {
+  const nextIndex = createPartitioningInitialPartitions.value.length;
+  createPartitioningInitialPartitions.value = [...createPartitioningInitialPartitions.value, { id: uuid(), name: `p${nextIndex}`, boundExpression: "" }];
+}
+
+function updateCreateMysqlInitialPartition(id: string, key: "name" | "boundExpression", value: string) {
+  createPartitioningInitialPartitions.value = createPartitioningInitialPartitions.value.map((row) => (row.id === id ? { ...row, [key]: value } : row));
+}
+
+function removeCreateMysqlInitialPartition(id: string) {
+  createPartitioningInitialPartitions.value = createPartitioningInitialPartitions.value.filter((row) => row.id !== id);
+}
+
+function buildCreatePartitionDefinition(): TablePartitionDefinition {
+  if (!isMysqlFamilyPartitionDialect.value) {
+    return {
+      kind: createPartitioningKind.value,
+      columns: createPartitioningColumns.value,
+      expression: createPartitioningExpression.value,
+    };
+  }
+  const method = createPartitioningMysqlMethod.value;
+  const kind: PgPartitionKind = method === "hash" || method === "key" ? "hash" : method === "range" || method === "range_columns" ? "range" : "list";
+  const parsedCount = Number.parseInt(createPartitioningCount.value.trim(), 10);
+  return {
+    kind,
+    columns: createPartitioningColumns.value,
+    expression: createPartitioningMysqlColumnsOnly.value ? "" : createPartitioningExpression.value,
+    mysqlMethod: method,
+    partitionCount: createPartitioningMysqlNeedsCount.value && Number.isInteger(parsedCount) && parsedCount > 0 ? parsedCount : undefined,
+    initialPartitions: createPartitioningMysqlNeedsCount.value ? [] : createPartitioningInitialPartitions.value.map(({ name, boundExpression }) => ({ name, boundExpression })),
+  };
+}
 
 const partitionTreeRows = computed(() =>
   flattenPgPartitionNodes(partitioning.value?.partitions ?? [], {
@@ -828,18 +929,28 @@ const partitionDialogBoundKind = ref<PgPartitionKind | "default">("range");
 const partitionDialogRangeFrom = ref("");
 const partitionDialogRangeTo = ref("");
 const partitionDialogListValues = ref("");
+const partitionDialogLessThan = ref("");
+const partitionDialogCount = ref("1");
 const partitionDialogModulus = ref("2");
 const partitionDialogRemainder = ref("0");
 const partitionDialogConcurrently = ref(false);
 const partitionDialogError = ref("");
 
+// GaussDB/openGauss expose their partition tree, but their ALTER TABLE ...
+// ADD/DETACH and CREATE TABLE bound syntax differs from the PostgreSQL DDL this
+// editor generates, so partition changes stay disabled until that DDL exists.
+const partitionDdlSupported = computed(() => databaseType.value !== "gaussdb" && databaseType.value !== "opengauss");
 const canManagePartitions = computed(() => {
-  if (!tableMetadataCapabilities.value.partitions) return false;
+  if (!tableMetadataCapabilities.value.partitions || !partitionDdlSupported.value) return false;
   if (isCreateMode.value) return createPartitioningEnabled.value;
   return !!partitioning.value && (partitioning.value.isPartitioned || partitioning.value.isPartition);
 });
 const partitionSupportsConcurrentDetach = computed(() => databaseType.value === "postgres" && (partitioning.value?.serverVersionNum ?? 0) >= 140000 && !partitioning.value?.defaultPartition);
-const partitionDialogNeedsBound = computed(() => partitionDialogMode.value === "create" || partitionDialogMode.value === "attach");
+const partitionDialogUsesMysqlCount = computed(() => isMysqlFamilyPartitionDialect.value && (partitionDialogMode.value === "coalesce" || (partitionDialogMode.value === "create" && partitionDialogBoundKind.value === "hash")));
+const partitionDialogNeedsBound = computed(() => {
+  if (partitionDialogUsesMysqlCount.value) return false;
+  return partitionDialogMode.value === "create" || partitionDialogMode.value === "attach";
+});
 
 function resetPartitionDialog() {
   partitionDialogName.value = "";
@@ -850,6 +961,8 @@ function resetPartitionDialog() {
   partitionDialogRangeFrom.value = "";
   partitionDialogRangeTo.value = "";
   partitionDialogListValues.value = "";
+  partitionDialogLessThan.value = "";
+  partitionDialogCount.value = "1";
   partitionDialogModulus.value = "2";
   partitionDialogRemainder.value = "0";
   partitionDialogConcurrently.value = false;
@@ -867,8 +980,10 @@ function openPartitionRowOperation(mode: TablePartitionOperationKind, row: PgPar
   openPartitionDialog(mode);
   partitionDialogName.value = row.node.name;
   partitionDialogSchema.value = row.node.schema;
-  partitionDialogParentSchema.value = row.parentSchema ?? "";
-  partitionDialogParentTable.value = row.parentName ?? "";
+  if (!isMysqlFamilyPartitionDialect.value) {
+    partitionDialogParentSchema.value = row.parentSchema ?? "";
+    partitionDialogParentTable.value = row.parentName ?? "";
+  }
 }
 
 /** Detaching the partition currently being edited: the parent is not the
@@ -886,6 +1001,25 @@ function openDetachSelfPartitionDialog() {
  * still typing). */
 function partitionDialogBound(reportError: boolean): TablePartitionBoundDraft | undefined {
   const kind = partitionDialogBoundKind.value;
+  if (isMysqlFamilyPartitionDialect.value) {
+    if (kind === "range") {
+      const value = partitionDialogLessThan.value.trim();
+      if (!value) {
+        if (reportError) partitionDialogError.value = t("structureEditor.partitionLessThanInvalid");
+        return undefined;
+      }
+      return { kind: "lessThan", value };
+    }
+    if (kind === "list") {
+      const values = splitPgPartitionBoundValues(partitionDialogListValues.value);
+      if (!values.length) {
+        if (reportError) partitionDialogError.value = t("structureEditor.partitionListBoundInvalid");
+        return undefined;
+      }
+      return { kind: "list", values };
+    }
+    return undefined;
+  }
   if (kind === "default") return { kind: "default" };
   if (kind === "range") {
     const from = splitPgPartitionBoundValues(partitionDialogRangeFrom.value);
@@ -915,6 +1049,23 @@ function partitionDialogBound(reportError: boolean): TablePartitionBoundDraft | 
 
 function partitionDialogOperation(reportError: boolean, id: string): TablePartitionOperation | undefined {
   const mode = partitionDialogMode.value;
+  if (partitionDialogUsesMysqlCount.value) {
+    const count = Number.parseInt(partitionDialogCount.value.trim(), 10);
+    if (!Number.isInteger(count) || count <= 0) {
+      if (reportError) partitionDialogError.value = t("structureEditor.partitionCountInvalid");
+      return undefined;
+    }
+    return {
+      id,
+      kind: mode,
+      parentSchema: partitionDialogParentSchema.value.trim(),
+      parentTable: partitionDialogParentTable.value.trim(),
+      schema: partitionDialogSchema.value.trim(),
+      name: "",
+      concurrently: false,
+      count,
+    };
+  }
   const name = partitionDialogName.value.trim();
   if (!name) {
     if (reportError) partitionDialogError.value = t("structureEditor.partitionNameRequired");
@@ -1005,6 +1156,8 @@ watch(
     partitionDialogRangeFrom,
     partitionDialogRangeTo,
     partitionDialogListValues,
+    partitionDialogLessThan,
+    partitionDialogCount,
     partitionDialogModulus,
     partitionDialogRemainder,
     partitionDialogConcurrently,
@@ -1023,10 +1176,17 @@ function partitionOperationLabel(kind: TablePartitionOperationKind): string {
       return t("structureEditor.partitionDetach");
     case "drop":
       return t("structureEditor.partitionDrop");
+    case "truncate":
+      return t("structureEditor.partitionTruncate");
+    case "coalesce":
+      return t("structureEditor.partitionCoalesce");
   }
 }
 
 function partitionOperationSummary(operation: TablePartitionOperation): string {
+  if (operation.count && !operation.name) {
+    return `${partitionOperationLabel(operation.kind)}: ${operation.count}`;
+  }
   return `${partitionOperationLabel(operation.kind)}: ${operation.name}`;
 }
 
@@ -1043,6 +1203,7 @@ const triggersLoaded = ref(false);
 // selected trigger's editors render in the detail pane below (#8822).
 const selectedTriggerId = ref<string | null>(null);
 const selectedTrigger = computed(() => triggers.value.find((trigger) => trigger.id === selectedTriggerId.value) ?? null);
+const triggerEditorExpanded = ref(false);
 const triggerSourceOpen = ref(false);
 const triggerSourceDialog = ref<InstanceType<typeof ObjectSourceDialog>>();
 const triggerSourceTarget = shallowRef<{ draftId: string; loadedDraft: string; dirtyAtOpen: boolean; didWrite: boolean; tableKey: string; target: OracleTriggerTarget }>();
@@ -1499,6 +1660,7 @@ const structureMonoControlClass = `${structureControlClass} font-mono`;
 const structureToolbarButtonClass = "h-[var(--structure-control-height)] gap-1 px-[var(--structure-control-px)] text-[length:var(--structure-font-size)]";
 const structureIconButtonClass = "h-[var(--structure-control-height)] w-[var(--structure-control-height)]";
 const structureIconClass = "h-[var(--structure-icon-size)] w-[var(--structure-icon-size)]";
+const structureTypeOptionClass = "flex min-h-7 w-full items-center justify-between gap-2 rounded-sm px-2 text-left text-xs hover:bg-accent/40 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring/50 focus-visible:outline-none aria-pressed:bg-accent/50";
 const structureCheckboxClass = "h-[var(--structure-checkbox-size)] w-[var(--structure-checkbox-size)]";
 const structureHeaderCellClass = "relative min-w-0 overflow-hidden border-b border-r px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-left";
 const structureCellClass = "min-w-0 overflow-hidden border-b border-r px-[var(--structure-cell-px)] py-[var(--structure-cell-py)]";
@@ -1636,6 +1798,12 @@ const indexColWidths = ref(loadStructureIndexColumnWidths(structureDensity.value
 const resizing = ref<{ col: number; startX: number; startW: number } | null>(null);
 const columnSearchInputRef = ref<InstanceType<typeof Input>>();
 const columnSearchText = ref("");
+const columnNameFilter = ref("");
+const columnNameFilterOpen = ref(false);
+const editingColumnNameId = ref<string>();
+const columnTypeFilter = ref("all");
+const columnTypeFilterOpen = ref(false);
+const columnTypeSearch = ref("");
 const selectedColumnId = ref<string | null>(null);
 // Multi-selection set (ctrl/shift-click) plus the shift-range anchor. The
 // legacy `selectedColumnId` stays as the "active" column: it decides where
@@ -2043,23 +2211,16 @@ function structureColumnComparisonKey(name: string): string {
   return tableStructureIdentifierComparisonKey(name, databaseType.value, connection.value?.database_info);
 }
 
-const commonColumnFilterEnabled = ref(false);
-const commonColumnFilterNames = ref<string[]>([]);
-const commonColumnFilterInitialized = ref(false);
-const commonColumnFilterNameKeys = computed(() => new Set(commonColumnFilterNames.value.filter(Boolean).map(structureColumnComparisonKey)));
-
-function presetCommonColumnFilterNames(): string[] {
-  return tableColumnTemplateFieldNamesForDatabase(settingsStore.editorSettings.tableColumnTemplateFields ?? [], databaseType.value);
-}
+const commonColumnFilterEnabled = computed(() => !isCreateMode.value && settingsStore.editorSettings.hideCommonColumns === true);
+const commonColumnFilterNames = computed(() => resolveHiddenCommonColumnNames(settingsStore.editorSettings));
+const commonColumnFilterNameKeys = computed(() => new Set(commonColumnFilterNames.value.map(structureColumnComparisonKey)));
 
 function resetCommonColumnFilterNames() {
-  commonColumnFilterNames.value = presetCommonColumnFilterNames();
-  commonColumnFilterInitialized.value = true;
+  settingsStore.updateEditorSettings({ hiddenCommonColumnNames: null });
 }
 
 function setCommonColumnFilterEnabled(enabled: boolean) {
-  if (enabled && !commonColumnFilterInitialized.value) resetCommonColumnFilterNames();
-  commonColumnFilterEnabled.value = enabled;
+  settingsStore.updateEditorSettings({ hideCommonColumns: enabled });
 }
 
 function isCommonColumnHidden(column: EditableStructureColumn): boolean {
@@ -2069,11 +2230,70 @@ function isCommonColumnHidden(column: EditableStructureColumn): boolean {
 function toggleCommonColumnFilterColumn(column: EditableStructureColumn) {
   if (!commonColumnFilterEnabled.value || !column.name.trim()) return;
   const key = structureColumnComparisonKey(column.name);
-  commonColumnFilterNames.value = commonColumnFilterNameKeys.value.has(key) ? commonColumnFilterNames.value.filter((name) => structureColumnComparisonKey(name) !== key) : [...commonColumnFilterNames.value, column.name];
+  settingsStore.updateEditorSettings({
+    hiddenCommonColumnNames: commonColumnFilterNameKeys.value.has(key) ? commonColumnFilterNames.value.filter((name) => structureColumnComparisonKey(name) !== key) : [...commonColumnFilterNames.value, column.name],
+  });
 }
 
-const visibleColumnEntries = computed(() => columns.value.flatMap((column, index) => (isCommonColumnHidden(column) ? [] : [{ column, index }])));
+function columnTypeFilterLabel(column: EditableStructureColumn): string {
+  const dbType = databaseType.value;
+  // ClickHouse wrappers carry the actual type: Nullable(Date) and Nullable(String)
+  // represent different options even though their outer type is the same.
+  const type = dbType === "clickhouse" ? column.dataType : dataTypeBaseInputValue(dbType, column.dataType);
+  return gaussdbMDataTypeDisplayName(type).trim();
+}
+
+function matchesColumnTypeFilter(column: EditableStructureColumn): boolean {
+  return columnTypeFilter.value === "all" || columnTypeFilter.value === `type:${columnTypeFilterLabel(column)}`;
+}
+
+const availableColumnEntries = computed(() => columns.value.flatMap((column, index) => (isCommonColumnHidden(column) ? [] : [{ column, index }])));
+const columnTypeFilterOptions = computed(() => {
+  const types = availableColumnEntries.value.map(({ column }) => columnTypeFilterLabel(column)).filter(Boolean);
+  return [...new Set(types)].sort((left, right) => left.localeCompare(right));
+});
+const matchingColumnTypes = computed(() => {
+  const keyword = columnTypeSearch.value.trim().toLowerCase();
+  return columnTypeFilterOptions.value.filter((type) => type.toLowerCase().includes(keyword));
+});
+const normalizedColumnNameFilter = computed(() => columnNameFilter.value.trim().toLowerCase());
+const columnTypeFilterActive = computed(() => columnTypeFilter.value !== "all");
+const columnFiltersActive = computed(() => !!normalizedColumnNameFilter.value || columnTypeFilterActive.value);
+
+function matchesColumnNameFilter(column: EditableStructureColumn): boolean {
+  return !normalizedColumnNameFilter.value || column.name.toLowerCase().includes(normalizedColumnNameFilter.value);
+}
+
+// Keep a renaming row mounted until blur commits the new name.
+const visibleColumnEntries = computed(() => availableColumnEntries.value.filter(({ column }) => matchesColumnTypeFilter(column) && (column.id === editingColumnNameId.value || matchesColumnNameFilter(column))));
+const visibleColumns = computed(() => visibleColumnEntries.value.map(({ column }) => column));
+
 const hiddenCommonColumnCount = computed(() => columns.value.filter(isCommonColumnHidden).length);
+
+function setColumnTypeFilter(value: string) {
+  columnTypeFilter.value = value;
+  columnTypeFilterOpen.value = false;
+}
+
+function clearColumnFilters() {
+  columnNameFilter.value = "";
+  setColumnTypeFilter("all");
+}
+
+function applySoleColumnTypeMatch() {
+  if (columnTypeSearch.value.trim() && matchingColumnTypes.value.length === 1) setColumnTypeFilter(`type:${matchingColumnTypes.value[0]}`);
+}
+
+watch(columnTypeFilterOpen, (open) => {
+  if (!open) columnTypeSearch.value = "";
+});
+
+watch([normalizedColumnNameFilter, columnTypeFilter], () => {
+  highlightedColumnId.value = null;
+  stopColumnDragTracking();
+  const scroller = structureScrollerElement(columnsScrollerRef.value);
+  if (scroller) scroller.scrollTop = 0;
+});
 
 const activeColumnByName = computed(() => {
   const map = new Map<string, EditableStructureColumn>();
@@ -2214,7 +2434,7 @@ function structureColumnClipboardValue(column: EditableStructureColumn, key: str
 function structureColumnClipboardText(): string {
   const labels = copyableStructureColumnLabels.value.filter((label) => selectedStructureColumnKeys.value.has(label.key));
   if (labels.length === 0) return "";
-  const rows = columns.value.filter((column) => !column.markedForDrop).map((column) => labels.map((label) => structureColumnClipboardValue(column, label.key)));
+  const rows = (columnFiltersActive.value ? visibleColumns.value : columns.value).filter((column) => !column.markedForDrop).map((column) => labels.map((label) => structureColumnClipboardValue(column, label.key)));
   return formatTsv(
     labels.map((label) => label.label),
     rows,
@@ -2328,11 +2548,15 @@ const foreignKeyActionOptions = computed(() => (structureDialect.value === "sqls
 const triggerTimingOptions = computed(() => (databaseType.value === "sqlserver" ? ["AFTER", "INSTEAD OF"] : ["BEFORE", "AFTER"]));
 const triggerEventOptions = ["INSERT", "UPDATE", "DELETE"];
 const metadataSchema = computed(() => (props.exactIdentity ? (props.schema ?? "") : connectionObjectTreeQuerySchema(connection.value, props.database, props.schema)));
+const hasStructureDatabaseContext = computed(() => hasTableStructureDatabaseContext(databaseType.value, props.database, props.schema));
 const refreshVersion = computed(() => (props.connectionId && props.tableName ? queryStore.tableStructureRefreshVersion(props.connectionId, props.database, props.schema, props.tableName, props.exactIdentity === true, props.catalog) : 0));
 const isCreateMode = computed(() => !props.tableName);
 // Hidden for an existing table that is not partitioned: the tab could only ever
 // render an empty state. Create mode keeps it so partitioning can be declared.
-const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value || isPartitionedParent.value || isTablePartition.value));
+const showPartitionsTab = computed(() => tableMetadataCapabilities.value.partitions && (isCreateMode.value ? partitionDdlSupported.value : isPartitionedParent.value || isTablePartition.value));
+// Doris/SelectDB OLAP tables always have a bucket layout, even when they are
+// unpartitioned, so this tab is not gated on a partition probe.
+const showLayoutTab = computed(() => tableMetadataCapabilities.value.layout && !isCreateMode.value);
 
 /**
  * Whether the edited table already stores a lowercase or mixed-case identifier.
@@ -2360,6 +2584,21 @@ const canAddColumn = computed(() => canAddTableStructureColumn(databaseType.valu
 const canPasteColumns = computed(() => databaseType.value === "mysql" && canAddColumn.value && !loading.value && !saving.value);
 const newTableName = ref("");
 const tableComment = ref("");
+const tableStatistics = shallowRef<ObjectStatistics>();
+let requestedIndexRefreshToken: string | undefined;
+let appliedIndexRefreshToken: string | undefined;
+let tableStatisticsRequestId = 0;
+const tableStatisticsLoaded = ref(false);
+const tableStatisticsLoading = ref(false);
+const tableStatisticsError = ref("");
+const tableEstimatedRows = computed(() => {
+  const value = tableStatistics.value?.estimated_rows;
+  return value != null && value >= 0 ? formatObjectBrowserCount(value) : "";
+});
+const tableTotalSize = computed(() => {
+  const value = tableStatistics.value?.total_bytes;
+  return value != null && value >= 0 ? formatObjectBrowserBytes(value) : "";
+});
 const originalTableComment = ref("");
 const mysqlAutoIncrementValue = ref<string>();
 const originalMysqlAutoIncrementValue = ref<string>();
@@ -2430,9 +2669,6 @@ onBeforeUnmount(() => {
 watch(
   () => [props.connectionId, props.database, props.schema, props.tableName, props.catalog, props.exactIdentity],
   () => {
-    commonColumnFilterEnabled.value = false;
-    commonColumnFilterNames.value = [];
-    commonColumnFilterInitialized.value = false;
     ddlLoadRequestId += 1;
     ddlLoading.value = false;
     tableCommentLoadRequestId += 1;
@@ -3027,6 +3263,7 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     dirty: !!triggerStructureRecovery.value || hasPendingStructureChanges() || ddlDirty.value,
     activeTab: activeTab.value as TableStructureEditorDraft["activeTab"],
     ddlDraft: ddlDraft.value,
+    ddlNeedsRefresh: ddlNeedsRefresh.value || undefined,
     // Only carried alongside an actual edit: without a draft the baseline is
     // refetched, and copying every table's DDL into every draft is pure weight.
     ddlContent: ddlDraft.value === null ? undefined : ddlContent.value,
@@ -3067,7 +3304,11 @@ function createCurrentDraft(initialized = true): TableStructureEditorDraft {
     createPartitioningKind: createPartitioningKind.value,
     createPartitioningColumns: cloneDraftValue(createPartitioningColumns.value),
     createPartitioningExpression: createPartitioningExpression.value,
+    createPartitioningMysqlMethod: createPartitioningMysqlMethod.value,
+    createPartitioningCount: createPartitioningCount.value,
+    createPartitioningInitialPartitions: cloneDraftValue(createPartitioningInitialPartitions.value),
     loadedMetadataFacets: [...loadedMetadataFacets],
+    indexesRefreshToken: pendingIndexRefreshToken(),
     indexMetadataReadError: indexMetadataReadError.value || undefined,
     scrollPositions: cloneDraftValue(structureScrollPositions),
     appliedInitialTabRequestId: lastAppliedInitialTabRequestId,
@@ -3092,6 +3333,7 @@ function syncStructureScrollDraftToParent() {
   emitDraftToParent({
     ...draft,
     activeTab: activeTab.value as TableStructureEditorDraft["activeTab"],
+    indexesRefreshToken: pendingIndexRefreshToken(),
     scrollPositions: cloneDraftValue(structureScrollPositions),
     appliedInitialTabRequestId: lastAppliedInitialTabRequestId,
   });
@@ -3124,12 +3366,13 @@ function restoreDraft(draft: TableStructureEditorDraft) {
   activeTab.value = draft.activeTab || "columns";
   // Restore the DDL baseline alongside the edit, otherwise the restored script
   // would read as dirty (or clean) against the wrong reference text.
+  ddlNeedsRefresh.value = draft.ddlNeedsRefresh === true;
   if (draft.ddlContent) {
     rawDdlContent.value = draft.rawDdlContent ?? draft.ddlContent;
     ddlStorageIncluded.value = draft.includeDdlStorage ?? !(draft.excludeDdlStorage ?? false);
     ddlCompacted.value = draft.compactDdlSql ?? false;
     ddlIndexesSeparated.value = draft.separateDdlIndexes ?? false;
-    ddlFetched.value = true;
+    ddlFetched.value = !ddlNeedsRefresh.value;
   }
   ddlDraft.value = draft.ddlDraft ?? null;
   newTableName.value = draft.newTableName || "";
@@ -3189,6 +3432,9 @@ function restoreDraft(draft: TableStructureEditorDraft) {
   createPartitioningKind.value = draft.createPartitioningKind ?? "range";
   createPartitioningColumns.value = cloneDraftValue(draft.createPartitioningColumns || []);
   createPartitioningExpression.value = draft.createPartitioningExpression ?? "";
+  createPartitioningMysqlMethod.value = draft.createPartitioningMysqlMethod ?? "hash";
+  createPartitioningCount.value = draft.createPartitioningCount ?? "4";
+  createPartitioningInitialPartitions.value = cloneDraftValue(draft.createPartitioningInitialPartitions || []);
   loadedMetadataFacets.clear();
   if (draft.loadedMetadataFacets) {
     for (const facet of draft.loadedMetadataFacets) loadedMetadataFacets.add(facet);
@@ -3227,7 +3473,7 @@ async function hydrateRestoredDraftFromDatabase(force = false): Promise<boolean>
   }
   if (hydratingRestoredDraft.value && !force) return false;
   const request = ddlRequest();
-  if (!request.connectionId || !request.database || !request.tableName) return false;
+  if (!request.connectionId || !hasStructureDatabaseContext.value || !request.tableName) return false;
   const identity = draftTargetIdentity();
   const dbType = databaseType.value;
   const requestId = ++draftHydrationRequestId;
@@ -3291,6 +3537,8 @@ async function initializeRestoredDraftMetadata(identity: string, revalidateResto
   void loadMysqlAutoIncrementCounter(true);
   if (oracleIndexRefreshError.value) {
     await retryOracleIndexRefresh();
+  } else if (pendingIndexRefreshToken() && !oracleIndexRefreshGuard.value) {
+    await refreshIndexesFromQuery();
   } else if ((props.exactIdentity || oracleIndexRefreshGuard.value) && !isCreateMode.value) {
     await loadStructure(true, { columns: false, indexes: true, constraints: false, foreignKeys: false, triggers: false, partitions: false, tableComment: false }, true, { blockSecondaryMetadata: true, preserveDraft: true, forceMetadata: true });
   }
@@ -3421,7 +3669,7 @@ async function loadDynamicDataTypeOptions() {
   const requestId = ++dataTypeOptionsRequestId;
   const connectionId = props.connectionId;
   const database = props.database;
-  if (!connectionId || !database) {
+  if (!connectionId || !hasStructureDatabaseContext.value) {
     dynamicDataTypeOptions.value = [];
     return;
   }
@@ -3713,7 +3961,7 @@ async function refreshSqlPreview() {
     };
     try {
       const options = { ...structureChangeOptions(), oracleForeignKeyChanges: foreignKeyChanges };
-      const partitioning = createPartitioningEnabled.value ? { kind: createPartitioningKind.value, columns: createPartitioningColumns.value, expression: createPartitioningExpression.value } : undefined;
+      const partitioning = createPartitioningEnabled.value ? buildCreatePartitionDefinition() : undefined;
       const plan = await prepareOracleForeignKeyCreatePlan(target, options, foreignKeyChanges, partitioning, connectionCurrent);
       if (requestId !== sqlPreviewRequestId || JSON.stringify(target) !== JSON.stringify({ ...primaryKeyTarget(), schema: metadataSchema.value, tableName: newTableName.value.trim(), databaseType: target.databaseType })) return;
       const currentConfig = store.getConfig(target.connectionId);
@@ -3828,7 +4076,7 @@ async function refreshSqlPreview() {
     const [result, ownerResult, mysqlAutoIncrementStatement, partitionResult] = await Promise.all([
       isCreateMode.value
         ? createPartitioningEnabled.value
-          ? api.buildCreatePartitionedTableSql({ options, partitioning: { kind: createPartitioningKind.value, columns: createPartitioningColumns.value, expression: createPartitioningExpression.value } })
+          ? api.buildCreatePartitionedTableSql({ options, partitioning: buildCreatePartitionDefinition() })
           : api.buildCreateTableSql(
               options,
               connection.value?.database_info?.productVersion,
@@ -4016,11 +4264,17 @@ function resetState() {
   createPartitioningKind.value = "range";
   createPartitioningColumns.value = [];
   createPartitioningExpression.value = "";
+  createPartitioningMysqlMethod.value = "hash";
+  createPartitioningCount.value = "4";
+  createPartitioningInitialPartitions.value = [];
   clearColumnSelection();
   rawDdlContent.value = "";
   ddlDraft.value = null;
   ddlFetched.value = false;
+  ddlNeedsRefresh.value = false;
   pendingDdlNavigation = false;
+  requestedIndexRefreshToken = undefined;
+  appliedIndexRefreshToken = undefined;
   loadedMetadataFacets.clear();
   newTableName.value = "";
   postgresForeignTable.value = emptyPostgresForeignTableDraft();
@@ -4070,6 +4324,7 @@ function resetState() {
 
 async function reloadStructureFromDatabase() {
   if (isCreateMode.value) return;
+  requestedIndexRefreshToken = undefined;
   void loadCharsetMetadata(true);
   if (oracleIndexRefreshError.value) return retryOracleIndexRefresh();
   if (needsColumnDraftMetadataHydration() || draftHydrationError.value) {
@@ -4090,12 +4345,18 @@ async function reloadStructureFromDatabase() {
   if (activeTab.value !== "partitions") {
     partitioning.value = null;
   }
+  if (activeTab.value !== "layout") {
+    dorisLayout.value = null;
+    dorisLayoutLoaded = false;
+    dorisLayoutError.value = "";
+  }
   // Refreshing from the database discards every other draft; pending partition
   // operations must not survive it and still be applied on save.
   partitionOperations.value = [];
   starrocksAlterContext.value = undefined;
   starrocksSortColumns.value = undefined;
   const refreshDdl = activeTab.value === "ddl";
+  const refreshLayout = activeTab.value === "layout";
   const preserveOracleIndexDraft = oracleIndexRefreshGuard.value?.target === oracleIndexTargetIdentity(oracleConstraintTarget());
   const metadataMatch = { connectionId: props.connectionId, database: props.database, schema: metadataSchema.value, tableName: props.tableName };
   invalidateTableMetadataCache(metadataMatch);
@@ -4107,6 +4368,10 @@ async function reloadStructureFromDatabase() {
   if (refreshDdl) {
     ddlFetched.value = false;
     await Promise.all([fetchDdl(true), loadVisibleTableComment(true), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
+    markDraftHydratedAndSync();
+  } else if (refreshLayout) {
+    dorisLayoutLoaded = false;
+    await Promise.all([fetchDorisLayout(true), loadVisibleTableComment(true)]);
     markDraftHydratedAndSync();
   } else {
     await Promise.all([loadStructure(false, visibleTableStructureRefreshScope(activeTab.value), true, { blockSecondaryMetadata: true, forceDdl: true, forceMetadata: true, preserveDraft: preserveOracleIndexDraft }), loadTableOwner(true), loadTableOwnerRoles(), loadMysqlTableEngine(true)]);
@@ -4161,7 +4426,7 @@ async function loadVisibleTableComment(force = false, preserveDraft = false) {
   const tableName = props.tableName;
   const catalog = props.catalog;
   const exactIdentity = props.exactIdentity === true;
-  if (!structureCapabilities.value.comment || !connectionId || !database || !tableName) return;
+  if (!structureCapabilities.value.comment || !connectionId || !hasStructureDatabaseContext.value || !tableName) return;
   if (!force && loadedMetadataFacets.has("comment")) return;
   if (!force && tableCommentLoadPromise) return tableCommentLoadPromise;
 
@@ -4315,16 +4580,17 @@ async function loadStructure(
   silent = false,
   scope: TableStructureRefreshScope = visibleTableStructureRefreshScope(activeTab.value),
   showErrors = true,
-  options: { blockSecondaryMetadata?: boolean; preserveDraft?: boolean; characterLengthUnitsAfterSave?: ReadonlyMap<string, string>; forceDdl?: boolean; forceMetadata?: boolean } = {},
+  options: { blockSecondaryMetadata?: boolean; preserveDraft?: boolean; characterLengthUnitsAfterSave?: ReadonlyMap<string, string>; forceDdl?: boolean; forceMetadata?: boolean; preserveIndexEdits?: boolean } = {},
 ) {
   const connectionId = props.connectionId;
   const database = props.database;
   const catalog = props.catalog;
   const schema = metadataSchema.value;
   const tableName = props.tableName;
-  if (!connectionId || !database || !tableName) return;
+  if (!connectionId || !hasStructureDatabaseContext.value || !tableName) return;
   const oracleIndexContext = !isCreateMode.value && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle");
   const needsOracleIndexBaseline = oracleIndexContext && scope.indexes;
+  const indexRefreshToken = scope.indexes ? pendingIndexRefreshToken() : undefined;
   const effectiveScope = withRequiredPostgresPrimaryKeyMetadata(needsOracleIndexBaseline || (props.exactIdentity && scope.indexes) ? { ...scope, columns: true, indexes: true } : scope);
   if (effectiveScope.columns) columnsMetadataReadError.value = "";
   if (oracleIndexContext && (scope.columns || scope.indexes)) invalidateOracleIndexReady();
@@ -4352,7 +4618,7 @@ async function loadStructure(
     if (requestId !== structureLoadRequestId || loadTargetIdentity !== oracleIndexTargetIdentity(oracleConstraintTarget())) return;
 
     const metadataRequest = ddlRequest();
-    const forceMetadata = options.forceMetadata === true || needsOracleIndexBaseline;
+    const forceMetadata = options.forceMetadata === true || needsOracleIndexBaseline || !!indexRefreshToken;
     const partitionStatusPromise =
       tableMetadataCapabilities.value.partitions && !isCreateMode.value
         ? api
@@ -4502,13 +4768,32 @@ async function loadStructure(
       if (nextIndexes) {
         // An empty lazy load changes no draft data and should not trigger another save.
         const indexRefreshGuard = oracleIndexRefreshGuard.value;
-        if (options.preserveDraft && (props.exactIdentity || indexRefreshGuard?.target === loadTargetIdentity)) {
+        if (options.preserveIndexEdits) {
+          // Keep the pre-edit baseline of each pending index while incorporating new metadata.
+          const edits = indexes.value.filter(indexChanged);
+          const refreshed = createIndexDrafts(nextIndexes).map((draft) => {
+            const position = edits.findIndex((edit) => edit.original && edit.original.name === draft.original?.name && edit.original.owner === draft.original?.owner);
+            return position < 0 ? draft : edits.splice(position, 1)[0]!;
+          });
+          indexes.value = [...refreshed, ...edits];
+        } else if (options.preserveDraft && (props.exactIdentity || indexRefreshGuard?.target === loadTargetIdentity)) {
           indexes.value = mergeOracleIndexDraftsAfterRefresh(indexes.value, nextIndexes, indexRefreshGuard?.target === loadTargetIdentity ? indexRefreshGuard.completedCreates : []);
         } else if (nextIndexes.length || indexes.value.length) {
           indexes.value = createIndexDrafts(nextIndexes);
         }
         loadedMetadataFacets.add("indexes");
         indexMetadataReadError.value = "";
+        if (indexRefreshToken && forceMetadata) {
+          if (tableMetadataCapabilities.value.ddl) {
+            // Discard the old fetch, but keep the displayed DDL baseline while a draft is being edited.
+            ddlLoadRequestId++;
+            ddlFetched.value = false;
+            ddlNeedsRefresh.value = true;
+            ddlLoading.value = false;
+          }
+          appliedIndexRefreshToken = indexRefreshToken;
+          syncDraftToParent();
+        }
       }
       if (nextForeignKeys) {
         foreignKeys.value = createForeignKeyDrafts(nextForeignKeys, databaseType.value);
@@ -4616,7 +4901,8 @@ async function loadStructure(
     if (!secondaryMetadataScheduled && requestId === structureLoadRequestId) {
       setSecondaryMetadataLoading(effectiveScope, false);
     }
-    if (!silent && requestId === structureLoadRequestId) loading.value = false;
+    // A background refresh can supersede the foreground load after CREATE.
+    if (requestId === structureLoadRequestId) loading.value = false;
     if (!options.preserveDraft && loadedSuccessfully && oracleIndexLoadIsCurrent(requestId, loadTargetIdentity, loadConnectionRevision, loadConfigFingerprint)) {
       markDraftHydratedAndSync();
     }
@@ -4633,7 +4919,7 @@ async function revalidateCachedStructureMetadata(loadRequestId: number, scope: {
   const catalog = props.catalog;
   const schema = metadataSchema.value;
   const tableName = props.tableName;
-  if (!connectionId || !database || !tableName) return;
+  if (!connectionId || !hasStructureDatabaseContext.value || !tableName) return;
   if (scope.columns && (databaseType.value === "oracle" || databaseType.value === "oceanbase-oracle")) invalidateOracleIndexReady();
   const revalidationId = ++structureMetadataRevalidationId;
   const exactIdentity = props.exactIdentity === true;
@@ -4733,7 +5019,10 @@ async function scrollColumnRowIntoView(columnId: string, block: ScrollLogicalPos
 }
 
 async function focusColumnNameInput(columnId: string) {
-  if (!columns.value.some((column) => column.id === columnId)) return;
+  const column = columns.value.find((item) => item.id === columnId);
+  if (!column) return;
+  if (!matchesColumnNameFilter(column)) columnNameFilter.value = "";
+  if (!matchesColumnTypeFilter(column)) setColumnTypeFilter("all");
   const row = await scrollColumnRowIntoView(columnId);
   const input = row?.querySelector<HTMLInputElement>("[data-column-name-input]");
   input?.focus();
@@ -4771,13 +5060,14 @@ function toggleColumnSelection(column: EditableStructureColumn) {
   const next = new Set(selectedColumnIds.value);
   if (next.has(column.id)) next.delete(column.id);
   else next.add(column.id);
-  setColumnSelection(next, resolveColumnSelectionActiveId(columns.value, next, column.id), column.id);
+  setColumnSelection(next, resolveColumnSelectionActiveId(visibleColumns.value, next, column.id), column.id);
 }
 
 /** Shift-click: select the visible range between the anchor and this row; the anchor stays put. */
 function selectColumnRangeFromAnchor(column: EditableStructureColumn) {
-  const anchorId = columnSelectionAnchorId.value && columns.value.some((item) => item.id === columnSelectionAnchorId.value && !item.markedForDrop) ? columnSelectionAnchorId.value : column.id;
-  setColumnSelection(structureColumnSelectionRange(columns.value, anchorId, column.id), column.id, anchorId);
+  const available = visibleColumns.value;
+  const anchorId = columnSelectionAnchorId.value && available.some((item) => item.id === columnSelectionAnchorId.value && !item.markedForDrop) ? columnSelectionAnchorId.value : column.id;
+  setColumnSelection(structureColumnSelectionRange(available, anchorId, column.id), column.id, anchorId);
 }
 
 // A mouse-driven click first triggers focusin (focus moves into the row's
@@ -5040,7 +5330,7 @@ watch(
 );
 
 async function openCopyColumnsDialog() {
-  if (!canAddColumn.value || !props.connectionId || !props.database) return;
+  if (!canAddColumn.value || !props.connectionId || !hasStructureDatabaseContext.value) return;
   copyColumnsDialogOpen.value = true;
   await changeCopySourceScope("connection", props.connectionId, true);
 }
@@ -5207,7 +5497,7 @@ let columnDragPreviousBodyCursor = "";
 let columnDragTracking = false;
 
 function canDragColumn(index: number): boolean {
-  if (loading.value || saving.value) return false;
+  if (loading.value || saving.value || columnFiltersActive.value) return false;
   if (!Number.isInteger(index) || index < 0 || index >= columns.value.length) return false;
   const column = columns.value[index];
   if (!column || column.markedForDrop) return false;
@@ -5788,7 +6078,7 @@ function toggleDropColumn(column: EditableStructureColumn) {
 function selectedColumnsInOrder(): EditableStructureColumn[] {
   const ids = selectedColumnIds.value;
   if (!ids.size) return [];
-  return columns.value.filter((column) => ids.has(column.id) && !column.markedForDrop);
+  return visibleColumns.value.filter((column) => ids.has(column.id) && !column.markedForDrop);
 }
 
 /**
@@ -6053,6 +6343,7 @@ function isColumnNameDisabled(column: EditableStructureColumn): boolean {
 function commitColumnNameInput(column: EditableStructureColumn) {
   const normalized = draftColumnNameForSql(column.name, column.original?.name);
   if (normalized !== column.name) column.name = normalized;
+  if (editingColumnNameId.value === column.id) editingColumnNameId.value = undefined;
 }
 
 function isColumnTypeDisabled(column: EditableStructureColumn): boolean {
@@ -6161,7 +6452,10 @@ function generatedIndexNameForDraft(index: EditableStructureIndex): string {
   const existingNames = existingIndexNamesForDraft(index);
   if (usesNativeMysqlIndexNames.value) return generateUniqueShortIndexName(firstColumn, existingNames, { ...index, maxLength: 64 });
   // Index names can be schema-wide outside MySQL. Retain the original table-qualified rule.
-  const name = generateUniqueIndexName(structureIndexTableName(), firstColumn ? [firstColumn] : [], existingNames);
+  // Oracle compatibility levels before 12.2 accept at most 30 identifier bytes.
+  // The generator emits ASCII, so its character budget is also its byte budget.
+  const maxLength = databaseType.value === "oracle" ? 30 : undefined;
+  const name = generateUniqueIndexName(structureIndexTableName(), firstColumn ? [firstColumn] : [], existingNames, maxLength);
   return connection.value?.driver_profile?.toLowerCase() === "gaussdb-m" ? name.toLowerCase() : name;
 }
 
@@ -6636,6 +6930,29 @@ async function copyColumnNamesText(text: string) {
   } catch (e: any) {
     toast(t("grid.copyFailed", { message: e?.message || String(e) }), 5000);
   }
+}
+
+const newIndexesInPreview = computed(() => indexes.value.filter((index) => !index.original && index.columns.some((column) => column.trim()) && canEditIndexDraft(index)));
+const standaloneIndexPreview = computed(() => {
+  const index = newIndexesInPreview.value[0];
+  if (!index || newIndexesInPreview.value.length !== 1 || !canApply.value || isCreateMode.value || ddlDirty.value || index.concurrently || oracleIndexRefreshGuard.value) return undefined;
+  const [statement] = pendingStatements.value;
+  if (pendingStatements.value.length !== 1 || !statement || !createIndexTable(statement, databaseType.value)) return undefined;
+  if (columns.value.some(columnChanged) || indexes.value.some((draft) => draft.id !== index.id && indexChanged(draft))) return undefined;
+  return index;
+});
+
+function moveIndexSqlToQueryEditor() {
+  const index = standaloneIndexPreview.value;
+  if (!index) return;
+  const sql = previewSqlText.value;
+  const tabId = queryStore.createTab(props.connectionId, props.database, undefined, "query", metadataSchema.value || undefined, undefined, props.catalog, { forceNew: true, activate: false, schemaQualifiesSql: true });
+  // Populate a blank tab so the moved SQL participates in unsaved-draft handling.
+  queryStore.updateSql(tabId, sql);
+  removeNewIndex(index);
+  scheduleSqlPreviewRefresh();
+  syncDraftToParent();
+  queryStore.switchTab(tabId);
 }
 
 async function copyPreviewSql() {
@@ -7629,7 +7946,7 @@ async function applyChanges() {
     errorMessage.value = indexWriteWarning;
     return false;
   }
-  if (!canApply.value || !props.connectionId || !props.database) return false;
+  if (!canApply.value || !props.connectionId || !hasStructureDatabaseContext.value) return false;
   if (oracleIndexRefreshGuard.value?.target === oracleIndexTargetIdentity(oracleConstraintTarget())) {
     errorMessage.value = "Index execution may have changed the database. Refresh index metadata before applying again.";
     return false;
@@ -7796,6 +8113,10 @@ async function applyChanges() {
       skipNextRefreshVersion = true;
       emit("saved", tableComment.value !== originalTableComment.value);
       await refreshStructureAfterSave(refreshScope, characterLengthUnitsAfterSave);
+      if (showLayoutTab.value) {
+        dorisLayoutLoaded = false;
+        void fetchDorisLayout(true);
+      }
     }
     return true;
   } catch (e: any) {
@@ -8036,7 +8357,7 @@ onMounted(() => {
     });
   } else if (isCreateMode.value) {
     markDraftHydratedAndSync();
-  } else if (activeTab.value === "ddl") {
+  } else if (activeTab.value === "ddl" || activeTab.value === "layout") {
     void loadActiveTableStructureMetadataIfNeeded().then(markDraftHydratedAndSync);
   } else {
     void loadStructure(false, visibleTableStructureRefreshScope(activeTab.value), true, { blockSecondaryMetadata: true }).then(() => applyInitialStructureTarget());
@@ -8067,6 +8388,7 @@ onActivated(() => {
   if (activeTab.value === "ddl") scheduleDdlEditorInit();
 });
 onDeactivated(() => {
+  editingColumnNameId.value = undefined;
   triggerStructureActive.value = false;
   cancelTriggerStructureConfirmation();
   stopStructureToolbarObserver();
@@ -8195,6 +8517,7 @@ function applyInitialStructureTarget() {
     if (target.kind === "column") {
       activeTab.value = resolveStructureMetadataTab("columns");
       columnSearchText.value = targetName;
+      if (columnFiltersActive.value && !visibleColumns.value.some(columnMatchesSearch)) clearColumnFilters();
       highlightedColumnId.value = null;
     } else {
       activeTab.value = resolveStructureMetadataTab("indexes");
@@ -8255,10 +8578,77 @@ watch([() => props.connectionId, () => props.database, databaseType], () => {
 });
 
 watch(draftTargetIdentity, () => {
+  editingColumnNameId.value = undefined;
+  columnNameFilterOpen.value = false;
+  clearColumnFilters();
   invalidateDraftHydration();
   restoredDraftTarget = "";
   draftHydrationError.value = "";
 });
+
+const tableStatisticsScope = computed(() => {
+  if (isCreateMode.value || props.tableType === "view" || props.catalog || !props.connectionId || !props.database || !props.tableName || !store.connectedIds?.has(props.connectionId)) return undefined;
+  const config = connection.value;
+  const type = databaseType.value;
+  // The backend recognizes Dameng and Kingbase JDBC statistics by URL prefix.
+  const jdbcSupportsStatistics = config?.db_type === "jdbc" && (type === "oracle" || type === "oceanbase-oracle" || /^jdbc:(?:dm\d*:|kingbase)/i.test(config.connection_string?.trim() ?? ""));
+  if (!supportsSidebarTableStorage(config) && config?.db_type !== "oceanbase-oracle" && !jdbcSupportsStatistics) return undefined;
+  const isOracleFamily = type === "oracle" || type === "oceanbase-oracle";
+  return {
+    connectionId: props.connectionId,
+    database: props.database,
+    schema: objectListSchemaForConnection(config, metadataSchema.value),
+    exactIdentity: isOracleFamily,
+    allowFoldedOracleFallback: isOracleFamily && props.exactIdentity !== true,
+    tableName: props.tableName,
+    revision: store.connectionStateRevision(props.connectionId),
+    fingerprint: config ? connectionConfigFingerprint(config) : "",
+  };
+});
+
+watch(tableStatisticsScope, () => {
+  tableStatisticsRequestId += 1;
+  tableStatistics.value = undefined;
+  tableStatisticsLoaded.value = false;
+  tableStatisticsLoading.value = false;
+  tableStatisticsError.value = "";
+});
+
+async function loadTableStatistics() {
+  const scope = tableStatisticsScope.value;
+  if (!scope || tableStatisticsLoading.value) return;
+  const requestId = ++tableStatisticsRequestId;
+  tableStatisticsLoading.value = true;
+  tableStatisticsError.value = "";
+  try {
+    const statistics = await api.listObjectStatistics(scope.connectionId, scope.database, scope.schema, scope.exactIdentity);
+    if (requestId !== tableStatisticsRequestId || tableStatisticsScope.value !== scope) return;
+    // Keep quoted names distinct and omit results when the scope is ambiguous.
+    const matches = statistics.filter((entry) => entry.name === scope.tableName && (!scope.schema || !entry.schema || entry.schema === scope.schema));
+    if (matches.length === 1) {
+      tableStatistics.value = matches[0];
+    } else if (matches.length === 0 && scope.allowFoldedOracleFallback) {
+      const foldedSchema = scope.schema ? scope.schema.trim().toUpperCase() : "";
+      const foldedTable = scope.tableName.toUpperCase();
+      const fallbackStatistics = foldedSchema !== scope.schema ? await api.listObjectStatistics(scope.connectionId, scope.database, scope.schema, false) : statistics;
+      if (requestId !== tableStatisticsRequestId || tableStatisticsScope.value !== scope) return;
+      const schemaMatches = fallbackStatistics.filter((entry) => !foldedSchema || !entry.schema || entry.schema === foldedSchema);
+      const exactNameMatches = schemaMatches.filter((entry) => entry.name === scope.tableName);
+      const foldedNameMatches = exactNameMatches.length ? exactNameMatches : foldedTable !== scope.tableName ? schemaMatches.filter((entry) => entry.name === foldedTable) : [];
+      tableStatistics.value = foldedNameMatches.length === 1 ? foldedNameMatches[0] : undefined;
+    } else {
+      tableStatistics.value = undefined;
+    }
+    tableStatisticsLoaded.value = true;
+  } catch (error) {
+    if (requestId !== tableStatisticsRequestId || tableStatisticsScope.value !== scope) return;
+    tableStatistics.value = undefined;
+    tableStatisticsError.value = error instanceof Error ? error.message : String(error);
+    tableStatisticsLoaded.value = true;
+  } finally {
+    if (requestId === tableStatisticsRequestId && tableStatisticsScope.value === scope) tableStatisticsLoading.value = false;
+  }
+}
 
 watch([() => props.connectionId, () => props.database, () => props.schema, () => props.catalog, () => props.tableName, databaseType, activeTab], () => {
   pasteColumnsDialogOpen.value = false;
@@ -8313,6 +8703,9 @@ watch(
     createPartitioningKind,
     createPartitioningColumns,
     createPartitioningExpression,
+    createPartitioningMysqlMethod,
+    createPartitioningCount,
+    createPartitioningInitialPartitions,
   ],
   () => {
     scheduleSqlPreviewRefresh();
@@ -8321,8 +8714,22 @@ watch(
   { deep: true, immediate: true },
 );
 
+watch([() => props.connectionId, () => props.database, () => props.schema, () => props.catalog, () => props.tableName, databaseType], () => {
+  dorisLayoutGeneration++;
+  dorisLayout.value = null;
+  dorisLayoutLoaded = false;
+  dorisLayoutError.value = "";
+  dorisLayoutLoading.value = false;
+  dorisLayoutSearch.value = "";
+});
+
 watch(activeTab, () => {
   stopStructureHorizontalScrollbarDrag();
+  if (activeTab.value !== "columns") {
+    editingColumnNameId.value = undefined;
+    columnNameFilterOpen.value = false;
+    columnTypeFilterOpen.value = false;
+  }
   if (activeTab.value !== "ddl") destroyDdlEditor();
   clearColumnSelection();
   highlightedColumnId.value = null;
@@ -8335,7 +8742,7 @@ watch([activeTab, loading, indexesLoading, visibleColWidths, indexColWidths], ob
 
 // Tab availability, density and translations all change the space the actions
 // need. Re-measure the full layout instead of keeping widths from another view.
-watch([activeTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, localStructureDensity, structureDensityOptions], () => {
+watch([activeTab, isCreateMode, databaseType, tableMetadataCapabilities, showPartitionsTab, showLayoutTab, localStructureDensity, structureDensityOptions], () => {
   structureToolbarRequiredWidths = {};
   structureToolbarCondensedAtWidth = 0;
   structureToolbarTier.value = 0;
@@ -8349,7 +8756,7 @@ watch(localStructureDensity, () => {
 watch([columns, localStructureDensity], updateExtendedPropertiesContentWidth, { deep: true, flush: "post" });
 
 watch(
-  columns,
+  visibleColumns,
   (items) => {
     const existingIds = new Set(items.map((column) => column.id));
     if (selectedColumnId.value && !existingIds.has(selectedColumnId.value)) {
@@ -8389,11 +8796,80 @@ watch(refreshVersion, (version, previous) => {
     partitioning.value = null;
     loadedMetadataFacets.delete("partitions");
   }
+  if (activeTab.value !== "layout") {
+    dorisLayout.value = null;
+    dorisLayoutLoaded = false;
+    dorisLayoutError.value = "";
+  }
+  if (activeTab.value === "layout") {
+    dorisLayoutLoaded = false;
+    void fetchDorisLayout(true);
+    return;
+  }
   void loadStructure(true, visibleTableStructureRefreshScope(activeTab.value), true, { preserveDraft: props.exactIdentity === true });
 });
 
+function pendingIndexRefreshToken() {
+  const tab = props.originTabId ? queryStore.tabs?.find((candidate) => candidate.id === props.originTabId) : undefined;
+  const token = (tab ? tab.structureDraft : props.draft)?.indexesRefreshToken;
+  return token === appliedIndexRefreshToken ? undefined : token;
+}
+
+async function refreshIndexesFromQuery() {
+  const token = pendingIndexRefreshToken();
+  if (!token || token === requestedIndexRefreshToken || !structureEditorReady || isCreateMode.value || !tableMetadataCapabilities.value.indexes || saving.value || loading.value || secondaryMetadataLoading.value || oracleIndexRefreshGuard.value) return;
+  requestedIndexRefreshToken = token;
+  const expectedRequestId = structureLoadRequestId + 1;
+  const result = await loadStructure(true, { columns: false, indexes: true, foreignKeys: false, constraints: false, triggers: false, partitions: false, tableComment: false }, true, {
+    blockSecondaryMetadata: true,
+    forceMetadata: true,
+    preserveDraft: true,
+    preserveIndexEdits: true,
+  });
+  // Retry once when a concurrent load superseded this refresh before indexes
+  // resolved, while leaving read errors blocked until an explicit reload.
+  if (requestedIndexRefreshToken === token && appliedIndexRefreshToken !== token && !result?.error && !indexMetadataReadError.value && structureLoadRequestId !== expectedRequestId) {
+    requestedIndexRefreshToken = undefined;
+    if (!loading.value && !secondaryMetadataLoading.value && !saving.value && !oracleIndexRefreshGuard.value) {
+      void refreshIndexesFromQuery();
+    }
+  }
+}
+
+watch([pendingIndexRefreshToken, saving, loading, secondaryMetadataLoading, oracleIndexRefreshGuard], () => void refreshIndexesFromQuery());
+
+async function fetchDorisLayout(force = false) {
+  if (!props.connectionId || !props.tableName || (!force && dorisLayoutLoaded)) return;
+  const generation = ++dorisLayoutGeneration;
+  dorisLayoutLoading.value = true;
+  dorisLayoutError.value = "";
+  try {
+    const next = await loadDorisTableLayout({
+      connectionId: props.connectionId,
+      database: props.database,
+      schema: metadataSchema.value,
+      tableName: props.tableName,
+      catalog: props.catalog,
+      queryTimeoutSecs: connection.value?.query_timeout_secs,
+      forceDdl: force,
+    });
+    if (generation !== dorisLayoutGeneration) return;
+    dorisLayout.value = next;
+    dorisLayoutLoaded = true;
+  } catch (error) {
+    if (generation !== dorisLayoutGeneration) return;
+    dorisLayout.value = null;
+    dorisLayoutError.value = String((error as Error)?.message ?? error);
+  } finally {
+    if (generation === dorisLayoutGeneration) dorisLayoutLoading.value = false;
+  }
+}
 async function loadActiveTableStructureMetadataIfNeeded() {
   if (!structureEditorReady || isCreateMode.value) return;
+  if (activeTab.value === "layout") {
+    await fetchDorisLayout();
+    return;
+  }
   if (activeTab.value === "ddl") {
     // Explicit navigation refreshes a clean editor; ordinary tab switches keep its baseline.
     const refreshNavigation = pendingDdlNavigation;
@@ -8417,6 +8893,10 @@ async function loadActiveTableStructureMetadataIfNeeded() {
 }
 
 watch([activeTab, loading, secondaryMetadataLoading], () => void loadActiveTableStructureMetadataIfNeeded(), { flush: "sync" });
+
+watch([ddlDirty, saving], ([dirty, isSaving]) => {
+  if (structureEditorReady && activeTab.value === "ddl" && ddlNeedsRefresh.value && !dirty && !isSaving && !ddlLoading.value) void fetchDdl();
+});
 
 watch([activeTab, loading, ddlLoading, ddlContent], ([tab, structureIsLoading, ddlIsLoading]) => {
   if (tab === "ddl" && !structureIsLoading && !ddlIsLoading) scheduleDdlEditorInit();
@@ -8540,7 +9020,7 @@ watch(
 
     <PostgresForeignTableOptionsEditor v-if="isCreatingForeignTable" v-model="postgresForeignTable" :connection-id="props.connectionId" :database="props.database" :catalog="props.catalog" :disabled="saving" />
 
-    <div class="flex shrink-0 items-center gap-2">
+    <div class="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
       <label class="shrink-0 font-medium text-muted-foreground">{{ t("structureEditor.comment") }}</label>
       <Input v-model="tableComment" :placeholder="t('structureEditor.tableCommentPlaceholder')" :class="[structureControlClass, 'max-w-[320px]']" :disabled="isTableCommentDisabled" data-table-comment-input />
       <Tooltip v-if="isTableCommentDisabled">
@@ -8549,6 +9029,25 @@ watch(
         </TooltipTrigger>
         <TooltipContent>{{ t("structureEditor.tableCommentUnsupported") }}</TooltipContent>
       </Tooltip>
+      <div v-if="tableStatisticsScope" class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[length:var(--structure-font-size)] text-muted-foreground" data-structure-table-statistics role="status">
+        <span v-if="tableStatisticsLoading" class="inline-flex items-center gap-1" data-structure-table-statistics-loading><Loader2 :class="[structureIconClass, 'animate-spin']" aria-hidden="true" />{{ t("structureEditor.loadingTableStatistics") }}</span>
+        <Button v-else-if="!tableStatisticsLoaded" type="button" variant="ghost" :class="[structureToolbarButtonClass, 'text-muted-foreground hover:text-foreground']" :title="t('structureEditor.loadTableStatistics')" data-load-table-statistics @click="loadTableStatistics">
+          <BarChart3 :class="[structureIconClass, 'mr-1']" aria-hidden="true" />
+          {{ t("structureEditor.loadTableStatistics") }}
+        </Button>
+        <template v-else>
+          <span v-if="tableEstimatedRows"
+            >{{ t("grid.tableInfoEstimatedRows") }} <span class="font-medium tabular-nums text-foreground">{{ tableEstimatedRows }}</span></span
+          >
+          <span v-if="tableTotalSize"
+            >{{ t("grid.tableInfoTotalSize") }} <span class="font-medium tabular-nums text-foreground">{{ tableTotalSize }}</span></span
+          >
+          <span v-if="!tableEstimatedRows && !tableTotalSize" :title="tableStatisticsError || undefined" data-table-statistics-unavailable>{{ t("structureEditor.tableStatisticsUnavailable") }}</span>
+          <Button type="button" variant="ghost" :class="structureIconButtonClass" :title="t('structureEditor.refreshTableStatistics')" :aria-label="t('structureEditor.refreshTableStatistics')" data-refresh-table-statistics @click="loadTableStatistics">
+            <RefreshCw :class="structureIconClass" aria-hidden="true" />
+          </Button>
+        </template>
+      </div>
     </div>
 
     <div v-if="canEditPrimaryKeyName" class="flex shrink-0 items-center gap-2">
@@ -8674,6 +9173,7 @@ watch(
               <TabsTrigger v-if="tableMetadataCapabilities.constraints" value="constraints">{{ t("structureEditor.constraints") }}</TabsTrigger>
               <TabsTrigger v-if="tableMetadataCapabilities.triggers" value="triggers">{{ t("structureEditor.triggers") }}</TabsTrigger>
               <TabsTrigger v-if="showPartitionsTab" value="partitions">{{ t("structureEditor.partitions") }}</TabsTrigger>
+              <TabsTrigger v-if="showLayoutTab" value="layout">{{ t("dorisLayout.tab") }}</TabsTrigger>
             </TabsList>
             <div class="structure-toolbar-actions flex shrink-0 items-center gap-1.5">
               <Button v-if="!isCreateMode" size="sm" variant="outline" :class="[structureToolbarButtonClass, 'structure-toolbar-action structure-toolbar-secondary']" :title="t('contextMenu.viewData')" :aria-label="t('contextMenu.viewData')" data-structure-view-data @click="emit('viewData')">
@@ -8992,6 +9492,49 @@ watch(
                                 <span class="min-w-0 flex-1 pl-0.5 text-center">{{ columnLabel.label }}</span>
                               </div>
                             </template>
+                            <div v-else-if="columnLabel.key === 'name'" class="flex items-center gap-1">
+                              <span class="min-w-0 truncate">{{ columnLabel.label }}</span>
+                              <StructureColumnFilterPopover
+                                v-model:open="columnNameFilterOpen"
+                                v-model:search="columnNameFilter"
+                                :label="t('structureEditor.filterColumnName')"
+                                :placeholder="t('grid.searchColumns')"
+                                :active="!!normalizedColumnNameFilter"
+                                :trigger-class="structureActionButtonClass"
+                                data-structure-name-filter
+                                @enter="columnNameFilterOpen = false"
+                              />
+                            </div>
+                            <div v-else-if="columnLabel.key === 'type'" class="flex items-center gap-1">
+                              <span class="min-w-0 truncate">{{ columnLabel.label }}</span>
+                              <StructureColumnFilterPopover
+                                v-if="columnTypeFilterOptions.length || columnTypeFilterActive"
+                                v-model:open="columnTypeFilterOpen"
+                                v-model:search="columnTypeSearch"
+                                :label="t('structureEditor.filterColumnType')"
+                                :placeholder="t('grid.search')"
+                                :active="columnTypeFilterActive"
+                                :trigger-class="structureActionButtonClass"
+                                data-structure-type-filter
+                                @enter="applySoleColumnTypeMatch"
+                              >
+                                <RovingFocusGroup orientation="vertical" loop role="group" :aria-label="t('structureEditor.filterColumnType')" class="min-h-0 max-h-56 overflow-y-auto overscroll-contain">
+                                  <RovingFocusItem as-child :active="!columnTypeFilterActive">
+                                    <button type="button" :class="structureTypeOptionClass" :aria-pressed="!columnTypeFilterActive" @click="setColumnTypeFilter('all')">
+                                      <span class="min-w-0 truncate">{{ t("structureEditor.allColumnTypes") }}</span>
+                                      <Check v-if="!columnTypeFilterActive" class="size-3.5 shrink-0" aria-hidden="true" />
+                                    </button>
+                                  </RovingFocusItem>
+                                  <RovingFocusItem v-for="label in matchingColumnTypes" :key="label" as-child :active="columnTypeFilter === `type:${label}`">
+                                    <button type="button" :class="structureTypeOptionClass" :title="label" :aria-pressed="columnTypeFilter === `type:${label}`" @click="setColumnTypeFilter(`type:${label}`)">
+                                      <span class="min-w-0 truncate">{{ label }}</span>
+                                      <Check v-if="columnTypeFilter === `type:${label}`" class="size-3.5 shrink-0" aria-hidden="true" />
+                                    </button>
+                                  </RovingFocusItem>
+                                  <p v-if="!matchingColumnTypes.length" class="px-2 py-1.5 text-xs text-muted-foreground" role="status">{{ t("common.noResults") }}</p>
+                                </RovingFocusGroup>
+                              </StructureColumnFilterPopover>
+                            </div>
                             <template v-else>{{ columnLabel.label }}</template>
                             <div
                               v-if="columnLabel.key !== 'actions' && i < colLabels.length - 1"
@@ -9004,6 +9547,12 @@ watch(
                         </tr>
                       </thead>
                     </table>
+                  </template>
+                  <template #empty>
+                    <div v-if="columnFiltersActive" class="flex items-center gap-2 p-3 text-[length:var(--structure-font-size)] text-muted-foreground" role="status">
+                      {{ t("common.noResults") }}
+                      <Button variant="ghost" size="sm" :class="structureToolbarButtonClass" @click="clearColumnFilters">{{ t(normalizedColumnNameFilter ? "grid.clearFilter" : "structureEditor.clearColumnTypeFilter") }}</Button>
+                    </div>
                   </template>
                   <template #default="{ item: { column, index, size }, active }">
                     <table class="structure-column-virtual-row-table border-separate border-spacing-0 text-[length:var(--structure-font-size)] leading-[var(--structure-line-height)]" :style="{ height: (size || structureColumnRowHeight) + 'px' }">
@@ -9094,7 +9643,7 @@ watch(
                           </td>
                           <td :class="[structureCellClass, structureColumnSelectionClass('name')]" :title="[displayColumnNameWithInvisibleCharacters(column.name), columnIndexTitle(column)].filter(Boolean).join('\n') || undefined">
                             <div class="flex min-w-0 items-center gap-1">
-                              <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @blur="commitColumnNameInput(column)" />
+                              <Input v-model="column.name" :class="[structureControlClass, columnSearchFieldClass(column, column.name)]" :disabled="isColumnNameDisabled(column)" data-column-name-input @focus="editingColumnNameId = column.id" @blur="commitColumnNameInput(column)" />
                               <span
                                 v-if="displayColumnNameWithInvisibleCharacters(column.name) !== column.name"
                                 class="inline-flex shrink-0 cursor-help text-warning"
@@ -10006,7 +10555,7 @@ watch(
             </div>
             <div v-else class="flex h-full min-h-0 flex-col gap-1.5">
               <!-- Trigger list (master): compact rows with inline timing/event editors -->
-              <div class="min-h-24 shrink-0 overflow-auto rounded-md border" :class="selectedTrigger ? 'max-h-[45%]' : 'max-h-full'">
+              <div v-show="!triggerEditorExpanded || !selectedTrigger" class="min-h-24 shrink-0 overflow-auto rounded-md border" :class="selectedTrigger ? 'max-h-[35%]' : 'max-h-full'">
                 <div
                   v-for="trigger in triggers"
                   :key="trigger.id"
@@ -10086,12 +10635,7 @@ watch(
                   <Button v-if="exactOracleTriggerMetadata(selectedTrigger.original)" variant="outline" size="sm" class="ml-auto shrink-0 font-sans" :disabled="saving || triggersLoading" @click="openTriggerFullSource(selectedTrigger)">{{ t("oracleTrigger.editFullSource") }}</Button>
                   <Button v-if="triggerSourceRefreshRequired.has(selectedTrigger.id)" variant="outline" size="sm" class="shrink-0 font-sans" :disabled="saving || triggersLoading" @click="reloadTriggerDraftAfterSource(selectedTrigger)">{{ t("oracleTrigger.refreshDraft") }}</Button>
                 </div>
-                <textarea
-                  v-model="selectedTrigger.statement"
-                  class="mt-1.5 min-h-0 w-full flex-1 resize-none overflow-auto rounded-[6px] border bg-background px-[var(--structure-control-px)] py-[var(--structure-cell-py)] font-mono text-[length:var(--structure-font-size)] leading-5 outline-none focus-visible:border-ring/50 focus-visible:ring-1 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-50"
-                  :placeholder="t('structureEditor.triggerStatement')"
-                  :disabled="!canEditTriggerDraft(selectedTrigger)"
-                />
+                <TriggerStatementEditor :key="selectedTrigger.id" v-model="selectedTrigger.statement" v-model:expanded="triggerEditorExpanded" :database-type="databaseType" :syntax-dialect="codeMirrorSqlDialectForConnection(connection)" :read-only="!canEditTriggerDraft(selectedTrigger)" />
               </div>
             </div>
           </TabsContent>
@@ -10103,49 +10647,112 @@ watch(
                 {{ t("structureEditor.partitionEnable") }}
               </label>
               <template v-if="createPartitioningEnabled">
-                <div class="space-y-1">
-                  <label class="text-sm">{{ t("structureEditor.partitionKind") }}</label>
-                  <Select v-model="createPartitioningKind">
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
-                      <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
-                      <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <div class="space-y-1">
-                  <label class="text-sm">{{ t("structureEditor.partitionKeyColumns") }}</label>
-                  <div class="flex flex-wrap gap-3">
-                    <label v-for="column in partitionCreatableColumns" :key="column" class="flex items-center gap-1 text-sm">
-                      <input v-model="createPartitioningColumns" type="checkbox" :value="column" :disabled="!!createPartitioningExpression.trim()" />
-                      <span class="font-mono">{{ column }}</span>
-                    </label>
+                <template v-if="isMysqlFamilyPartitionDialect">
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKind") }}</label>
+                    <Select v-model="createPartitioningMysqlMethod">
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="hash">HASH</SelectItem>
+                        <SelectItem value="key">KEY</SelectItem>
+                        <SelectItem value="range">RANGE</SelectItem>
+                        <SelectItem value="range_columns">RANGE COLUMNS</SelectItem>
+                        <SelectItem value="list">LIST</SelectItem>
+                        <SelectItem value="list_columns">LIST COLUMNS</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
-                  <p v-if="partitionCreatableColumns.length === 0" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionKeyNoColumns") }}</p>
-                </div>
-                <div class="space-y-1">
-                  <label class="text-sm">{{ t("structureEditor.partitionKeyExpression") }}</label>
-                  <Input v-model="createPartitioningExpression" class="font-mono" placeholder="date_trunc('month', ts)" />
-                </div>
-                <div class="flex items-center justify-between">
-                  <span class="text-[length:var(--structure-font-size)] font-medium">{{ t("structureEditor.partitionInitialPartitions") }}</span>
-                  <Button variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create', createPartitioningKind)">
-                    <Plus :class="[structureIconClass, 'mr-1']" />
-                    {{ t("structureEditor.partitionAdd") }}
-                  </Button>
-                </div>
-                <div v-if="partitionOperations.length" class="rounded-md border border-primary/40 bg-primary/5 px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]">
-                  <div v-for="operation in partitionOperations" :key="operation.id" class="flex items-center justify-between gap-2 py-0.5">
-                    <span class="truncate font-mono">{{ partitionOperationSummary(operation) }}</span>
-                    <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionRemoveOperation')" @click="removePartitionOperation(operation.id)">
-                      <Trash2 :class="structureIconClass" />
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyColumns") }}</label>
+                    <div class="flex flex-wrap gap-3">
+                      <label v-for="column in partitionCreatableColumns" :key="column" class="flex items-center gap-1 text-sm">
+                        <input v-model="createPartitioningColumns" type="checkbox" :value="column" :disabled="!createPartitioningMysqlColumnsOnly && !!createPartitioningExpression.trim()" />
+                        <span class="font-mono">{{ column }}</span>
+                      </label>
+                    </div>
+                    <p v-if="partitionCreatableColumns.length === 0" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionKeyNoColumns") }}</p>
+                  </div>
+                  <div v-if="!createPartitioningMysqlColumnsOnly" class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyExpression") }}</label>
+                    <Input v-model="createPartitioningExpression" class="font-mono" placeholder="YEAR(created_at)" />
+                  </div>
+                  <div v-if="createPartitioningMysqlNeedsCount" class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionCount") }}</label>
+                    <Input v-model="createPartitioningCount" class="max-w-36 font-mono" inputmode="numeric" placeholder="4" />
+                  </div>
+                  <template v-else>
+                    <div class="flex items-center justify-between">
+                      <span class="text-[length:var(--structure-font-size)] font-medium">{{ t("structureEditor.partitionInitialPartitions") }}</span>
+                      <Button variant="outline" size="sm" :class="structureToolbarButtonClass" @click="addCreateMysqlInitialPartition">
+                        <Plus :class="[structureIconClass, 'mr-1']" />
+                        {{ t("structureEditor.partitionAdd") }}
+                      </Button>
+                    </div>
+                    <div v-if="createPartitioningInitialPartitions.length" class="space-y-2">
+                      <div v-for="row in createPartitioningInitialPartitions" :key="row.id" class="flex flex-wrap items-center gap-2">
+                        <Input :model-value="row.name" class="h-8 w-36 font-mono text-xs" :placeholder="t('structureEditor.partitionNamePlaceholder')" @update:model-value="updateCreateMysqlInitialPartition(row.id, 'name', String($event ?? ''))" />
+                        <span class="text-xs text-muted-foreground">{{ createPartitioningMysqlIsRange ? "VALUES LESS THAN" : "VALUES IN" }}</span>
+                        <Input
+                          :model-value="row.boundExpression"
+                          class="h-8 min-w-48 flex-1 font-mono text-xs"
+                          :placeholder="createPartitioningMysqlIsRange ? '20260101 / MAXVALUE' : `'east', 'north'`"
+                          @update:model-value="updateCreateMysqlInitialPartition(row.id, 'boundExpression', String($event ?? ''))"
+                        />
+                        <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionRemoveOperation')" @click="removeCreateMysqlInitialPartition(row.id)">
+                          <Trash2 :class="structureIconClass" />
+                        </Button>
+                      </div>
+                    </div>
+                    <p v-else class="text-sm text-muted-foreground">{{ t("structureEditor.partitionInitialPartitionsEmpty") }}</p>
+                  </template>
+                </template>
+                <template v-else>
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKind") }}</label>
+                    <Select v-model="createPartitioningKind">
+                      <SelectTrigger>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
+                        <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
+                        <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyColumns") }}</label>
+                    <div class="flex flex-wrap gap-3">
+                      <label v-for="column in partitionCreatableColumns" :key="column" class="flex items-center gap-1 text-sm">
+                        <input v-model="createPartitioningColumns" type="checkbox" :value="column" :disabled="!!createPartitioningExpression.trim()" />
+                        <span class="font-mono">{{ column }}</span>
+                      </label>
+                    </div>
+                    <p v-if="partitionCreatableColumns.length === 0" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionKeyNoColumns") }}</p>
+                  </div>
+                  <div class="space-y-1">
+                    <label class="text-sm">{{ t("structureEditor.partitionKeyExpression") }}</label>
+                    <Input v-model="createPartitioningExpression" class="font-mono" placeholder="date_trunc('month', ts)" />
+                  </div>
+                  <div class="flex items-center justify-between">
+                    <span class="text-[length:var(--structure-font-size)] font-medium">{{ t("structureEditor.partitionInitialPartitions") }}</span>
+                    <Button variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create', createPartitioningKind)">
+                      <Plus :class="[structureIconClass, 'mr-1']" />
+                      {{ t("structureEditor.partitionAdd") }}
                     </Button>
                   </div>
-                </div>
-                <p v-else class="text-sm text-muted-foreground">{{ t("structureEditor.partitionInitialPartitionsEmpty") }}</p>
+                  <div v-if="partitionOperations.length" class="rounded-md border border-primary/40 bg-primary/5 px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)]">
+                    <div v-for="operation in partitionOperations" :key="operation.id" class="flex items-center justify-between gap-2 py-0.5">
+                      <span class="truncate font-mono">{{ partitionOperationSummary(operation) }}</span>
+                      <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionRemoveOperation')" @click="removePartitionOperation(operation.id)">
+                        <Trash2 :class="structureIconClass" />
+                      </Button>
+                    </div>
+                  </div>
+                  <p v-else class="text-sm text-muted-foreground">{{ t("structureEditor.partitionInitialPartitionsEmpty") }}</p>
+                </template>
               </template>
             </div>
             <template v-else>
@@ -10168,18 +10775,30 @@ watch(
                       <span v-if="partitioning.keyDefinition" class="truncate font-mono">{{ partitioning.keyDefinition }}</span>
                     </div>
                     <div v-if="canManagePartitions" class="flex shrink-0 items-center gap-1.5">
-                      <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create')">
-                        <Plus :class="[structureIconClass, 'mr-1']" />
-                        {{ t("structureEditor.partitionAdd") }}
-                      </Button>
-                      <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('attach')">
-                        <ListChevronsUpDown :class="[structureIconClass, 'mr-1']" />
-                        {{ t("structureEditor.partitionAttach") }}
-                      </Button>
-                      <Button v-if="partitioning.isPartition" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openDetachSelfPartitionDialog">
-                        <X :class="[structureIconClass, 'mr-1']" />
-                        {{ t("structureEditor.partitionDetachSelf") }}
-                      </Button>
+                      <template v-if="isMysqlFamilyPartitionDialect">
+                        <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create', partitioning.strategy)">
+                          <Plus :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionAdd") }}
+                        </Button>
+                        <Button v-if="partitioning.isPartitioned && partitioning.strategy === 'hash'" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('coalesce', 'hash')">
+                          <Minus :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionCoalesce") }}
+                        </Button>
+                      </template>
+                      <template v-else>
+                        <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('create')">
+                          <Plus :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionAdd") }}
+                        </Button>
+                        <Button v-if="partitioning.isPartitioned" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openPartitionDialog('attach')">
+                          <ListChevronsUpDown :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionAttach") }}
+                        </Button>
+                        <Button v-if="partitioning.isPartition" variant="outline" size="sm" :class="structureToolbarButtonClass" @click="openDetachSelfPartitionDialog">
+                          <X :class="[structureIconClass, 'mr-1']" />
+                          {{ t("structureEditor.partitionDetachSelf") }}
+                        </Button>
+                      </template>
                     </div>
                   </div>
                   <div v-if="partitioning.parent" class="mt-1 truncate font-mono text-muted-foreground">{{ t("structureEditor.partitionsParent") }}: {{ partitioning.parent }}</div>
@@ -10223,12 +10842,22 @@ watch(
                           <Badge v-if="row.node.bound?.kind === 'default'" variant="outline" class="text-muted-foreground">{{ t("structureEditor.partitionBoundDefault") }}</Badge>
                         </div>
                         <div v-if="canManagePartitions && partitioning.isPartitioned" class="flex shrink-0 items-center gap-0.5">
-                          <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDetach')" @click="openPartitionRowOperation('detach', row)">
-                            <X :class="structureIconClass" />
-                          </Button>
-                          <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDrop')" @click="openPartitionRowOperation('drop', row)">
-                            <Trash2 :class="structureIconClass" />
-                          </Button>
+                          <template v-if="isMysqlFamilyPartitionDialect">
+                            <Button v-if="row.node.isLeaf" variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionTruncate')" @click="openPartitionRowOperation('truncate', row)">
+                              <Eraser :class="structureIconClass" />
+                            </Button>
+                            <Button v-if="partitioning.strategy !== 'hash' && row.depth === 0" variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDrop')" @click="openPartitionRowOperation('drop', row)">
+                              <Trash2 :class="structureIconClass" />
+                            </Button>
+                          </template>
+                          <template v-else>
+                            <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDetach')" @click="openPartitionRowOperation('detach', row)">
+                              <X :class="structureIconClass" />
+                            </Button>
+                            <Button variant="ghost" size="sm" :class="structureIconButtonClass" :title="t('structureEditor.partitionDrop')" @click="openPartitionRowOperation('drop', row)">
+                              <Trash2 :class="structureIconClass" />
+                            </Button>
+                          </template>
                         </div>
                       </div>
                       <div v-if="pgPartitionNodeBoundText(row.node)" class="mt-0.5 truncate font-mono text-muted-foreground">{{ pgPartitionNodeBoundText(row.node) }}</div>
@@ -10237,6 +10866,13 @@ watch(
                 </div>
               </div>
             </template>
+          </TabsContent>
+
+          <TabsContent v-if="showLayoutTab" value="layout" class="col-start-1 row-start-2 structure-card-scroller m-0 min-h-0 flex-1 overflow-auto p-[var(--structure-cell-px)]" @scroll.passive="onStructureContentScroll('layout', $event)">
+            <div class="mb-2 max-w-sm">
+              <Input v-model="dorisLayoutSearch" :placeholder="t('dorisLayout.searchPlaceholder')" class="h-8" />
+            </div>
+            <DorisLayoutPanel :layout="dorisLayout" :loading="dorisLayoutLoading" :error="dorisLayoutError" :search-query="dorisLayoutSearch" />
           </TabsContent>
 
           <TabsContent
@@ -10278,7 +10914,7 @@ watch(
       <StarRocksPhysicalOptionsEditor v-if="isCreateMode && databaseType === 'starrocks'" v-model="starrocksPhysicalOptions" :columns="columns" :server-version="connection?.database_info?.productVersion" :disabled="saving" />
 
       <div :class="['flex min-w-0 shrink-0 flex-col overflow-hidden rounded-md border', sqlPreviewCollapsed ? '' : 'h-[28%] min-h-40 max-h-64']">
-        <div class="flex shrink-0 items-center justify-between border-b px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)] font-medium">
+        <div class="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b px-[var(--structure-cell-px)] py-[var(--structure-header-py)] text-[length:var(--structure-font-size)] font-medium">
           <div class="flex items-center gap-1.5">
             <span>{{ t("structureEditor.sqlPreview") }}</span>
             <Badge v-if="!saving && pendingStatements.length && warnings.length === 0" variant="outline" :class="['h-4 px-1 text-[10px]', sqlPreviewPending || sqlPreviewLoading ? 'invisible' : '']" :aria-hidden="sqlPreviewPending || sqlPreviewLoading">
@@ -10286,7 +10922,7 @@ watch(
               {{ t("structureEditor.ready") }}
             </Badge>
           </div>
-          <div class="flex items-center gap-1.5">
+          <div class="ml-auto flex flex-wrap items-center gap-1.5">
             <Button
               variant="ghost"
               :class="structureIconButtonClass"
@@ -10296,6 +10932,10 @@ watch(
             >
               <ChevronUp v-if="sqlPreviewCollapsed" :class="structureIconClass" />
               <ChevronDown v-else :class="structureIconClass" />
+            </Button>
+            <Button v-if="standaloneIndexPreview" variant="ghost" :class="structureToolbarButtonClass" :title="t('structureEditor.moveIndexSqlToQueryEditor')" @click="moveIndexSqlToQueryEditor">
+              <Pencil :class="[structureIconClass, 'mr-1']" />
+              {{ t("structureEditor.moveIndexSqlToQueryEditor") }}
             </Button>
             <Button variant="ghost" :class="structureToolbarButtonClass" :disabled="sqlPreviewPending || sqlPreviewLoading || !previewSqlText.trim()" @click="copyPreviewSql">
               <Copy :class="[structureIconClass, 'mr-1']" />
@@ -10320,6 +10960,18 @@ watch(
             <div v-for="warning in warnings" :key="warning" class="flex gap-1.5 rounded-md border border-yellow-300/40 bg-yellow-500/10 px-[var(--structure-cell-px)] py-[var(--structure-cell-py)] text-[length:var(--structure-font-size)] text-yellow-700 dark:text-yellow-300">
               <AlertTriangle :class="[structureIconClass, 'mt-0.5 shrink-0']" />
               <span>{{ structureWarningText(warning) }}</span>
+            </div>
+          </div>
+          <div v-if="newIndexesInPreview.length && !ddlDirty" class="mb-2 space-y-1.5">
+            <div v-for="index in newIndexesInPreview" :key="index.id" class="flex flex-wrap items-center gap-x-2 gap-y-1" data-new-index-preview-fields>
+              <label class="flex min-w-0 items-center gap-2 text-[length:var(--structure-font-size)]">
+                <span class="shrink-0 text-muted-foreground">{{ t("structureEditor.indexName") }}</span>
+                <Input :model-value="index.name" :class="[structureMonoControlClass, 'w-60 min-w-0']" :disabled="saving" data-preview-index-name @update:model-value="onIndexNameInput(index, $event)" />
+              </label>
+              <Button type="button" variant="ghost" :class="structureIconButtonClass" :disabled="saving" :title="t('structureEditor.regenerateIndexName')" :aria-label="t('structureEditor.regenerateIndexName')" @click="regenerateIndexName(index)">
+                <RefreshCw :class="structureIconClass" />
+              </Button>
+              <span class="min-w-0 truncate font-mono text-[length:var(--structure-font-size)] text-muted-foreground" :title="toColumnNames(index.columns)">{{ toColumnNames(index.columns) }}</span>
             </div>
           </div>
           <pre v-if="pendingStatements.length" class="select-text whitespace-pre-wrap break-words rounded-md bg-muted/40 p-2.5 font-mono text-[calc(var(--structure-font-size)+1px)] leading-5" v-html="highlightedSql" />
@@ -10503,7 +11155,7 @@ watch(
                 <span class="min-w-0 flex-1">
                   <span class="flex min-w-0 items-center gap-2">
                     <span class="min-w-0 flex-1 truncate font-mono text-sm">{{ column.name }}</span>
-                    <span class="shrink-0 text-xs text-muted-foreground">{{ column.data_type }}</span>
+                    <span class="shrink-0 text-xs text-muted-foreground">{{ displayColumnDataType(databaseType, column.data_type) }}</span>
                   </span>
                   <span v-if="(columnEditorControls.defaultValue && details.defaultValue) || (columnEditorControls.comment && details.comment)" class="mt-0.5 flex min-w-0 items-center gap-3 text-xs text-muted-foreground">
                     <span v-if="columnEditorControls.defaultValue && details.defaultValue" class="min-w-0 truncate" :title="`${t('structureEditor.defaultValue')}: ${details.defaultValue}`">{{ t("structureEditor.defaultValue") }}: {{ details.defaultValue }}</span>
@@ -10531,49 +11183,65 @@ watch(
           <DialogTitle>{{ partitionOperationLabel(partitionDialogMode) }}</DialogTitle>
         </DialogHeader>
         <div class="space-y-3">
-          <div class="space-y-1">
+          <div v-if="partitionDialogUsesMysqlCount" class="space-y-1">
+            <label class="text-sm">{{ t("structureEditor.partitionCount") }}</label>
+            <Input v-model="partitionDialogCount" class="font-mono" inputmode="numeric" placeholder="1" />
+          </div>
+          <div v-else class="space-y-1">
             <label class="text-sm">{{ t("structureEditor.partitionName") }}</label>
-            <Input v-model="partitionDialogName" class="font-mono" :disabled="partitionDialogMode === 'detach' || partitionDialogMode === 'drop'" :placeholder="t('structureEditor.partitionNamePlaceholder')" />
+            <Input v-model="partitionDialogName" class="font-mono" :disabled="partitionDialogMode === 'detach' || partitionDialogMode === 'drop' || partitionDialogMode === 'truncate'" :placeholder="t('structureEditor.partitionNamePlaceholder')" />
           </div>
           <template v-if="partitionDialogNeedsBound">
-            <div class="space-y-1">
-              <label class="text-sm">{{ t("structureEditor.partitionBoundKind") }}</label>
-              <Select v-model="partitionDialogBoundKind">
-                <SelectTrigger>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
-                  <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
-                  <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
-                  <SelectItem value="default">{{ t("structureEditor.partitionBoundDefault") }}</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <template v-if="partitionDialogBoundKind === 'range'">
-              <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundFrom") }}</label>
-                <Input v-model="partitionDialogRangeFrom" class="font-mono" placeholder="MINVALUE / '2025-01-01'" />
+            <template v-if="isMysqlFamilyPartitionDialect">
+              <div v-if="partitionDialogBoundKind === 'range'" class="space-y-1">
+                <label class="text-sm">{{ t("structureEditor.partitionBoundLessThan") }}</label>
+                <Input v-model="partitionDialogLessThan" class="font-mono" placeholder="20260101 / MAXVALUE" />
               </div>
-              <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundTo") }}</label>
-                <Input v-model="partitionDialogRangeTo" class="font-mono" placeholder="'2026-01-01' / MAXVALUE" />
+              <div v-else-if="partitionDialogBoundKind === 'list'" class="space-y-1">
+                <label class="text-sm">{{ t("structureEditor.partitionBoundValues") }}</label>
+                <Input v-model="partitionDialogListValues" class="font-mono" placeholder="1, 2, 3" />
               </div>
             </template>
-            <div v-else-if="partitionDialogBoundKind === 'list'" class="space-y-1">
-              <label class="text-sm">{{ t("structureEditor.partitionBoundValues") }}</label>
-              <Input v-model="partitionDialogListValues" class="font-mono" placeholder="1, 2, 3" />
-            </div>
-            <div v-else-if="partitionDialogBoundKind === 'hash'" class="grid grid-cols-2 gap-2">
+            <template v-else>
               <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundModulus") }}</label>
-                <Input v-model="partitionDialogModulus" class="font-mono" inputmode="numeric" />
+                <label class="text-sm">{{ t("structureEditor.partitionBoundKind") }}</label>
+                <Select v-model="partitionDialogBoundKind">
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="range">{{ t("structureEditor.partitionKindRange") }}</SelectItem>
+                    <SelectItem value="list">{{ t("structureEditor.partitionKindList") }}</SelectItem>
+                    <SelectItem value="hash">{{ t("structureEditor.partitionKindHash") }}</SelectItem>
+                    <SelectItem value="default">{{ t("structureEditor.partitionBoundDefault") }}</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
-              <div class="space-y-1">
-                <label class="text-sm">{{ t("structureEditor.partitionBoundRemainder") }}</label>
-                <Input v-model="partitionDialogRemainder" class="font-mono" inputmode="numeric" />
+              <template v-if="partitionDialogBoundKind === 'range'">
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundFrom") }}</label>
+                  <Input v-model="partitionDialogRangeFrom" class="font-mono" placeholder="MINVALUE / '2025-01-01'" />
+                </div>
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundTo") }}</label>
+                  <Input v-model="partitionDialogRangeTo" class="font-mono" placeholder="'2026-01-01' / MAXVALUE" />
+                </div>
+              </template>
+              <div v-else-if="partitionDialogBoundKind === 'list'" class="space-y-1">
+                <label class="text-sm">{{ t("structureEditor.partitionBoundValues") }}</label>
+                <Input v-model="partitionDialogListValues" class="font-mono" placeholder="1, 2, 3" />
               </div>
-            </div>
+              <div v-else-if="partitionDialogBoundKind === 'hash'" class="grid grid-cols-2 gap-2">
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundModulus") }}</label>
+                  <Input v-model="partitionDialogModulus" class="font-mono" inputmode="numeric" />
+                </div>
+                <div class="space-y-1">
+                  <label class="text-sm">{{ t("structureEditor.partitionBoundRemainder") }}</label>
+                  <Input v-model="partitionDialogRemainder" class="font-mono" inputmode="numeric" />
+                </div>
+              </div>
+            </template>
           </template>
           <label v-else-if="partitionDialogMode === 'detach' && partitionSupportsConcurrentDetach" class="flex items-center gap-2 text-sm">
             <input v-model="partitionDialogConcurrently" type="checkbox" />
@@ -10581,6 +11249,7 @@ watch(
           </label>
           <p v-if="partitionDialogMode === 'detach'" class="text-sm text-muted-foreground">{{ t("structureEditor.partitionDetachWarning") }}</p>
           <p v-if="partitionDialogMode === 'drop'" class="text-sm text-destructive">{{ t("structureEditor.partitionDropWarning") }}</p>
+          <p v-if="partitionDialogMode === 'truncate'" class="text-sm text-destructive">{{ t("structureEditor.partitionTruncateWarning") }}</p>
           <div v-if="partitionDialogSql || partitionDialogSqlWarnings.length" class="space-y-1">
             <span class="text-sm text-muted-foreground">{{ t("structureEditor.partitionSqlPreview") }}</span>
             <pre v-if="partitionDialogSql" class="max-h-40 overflow-auto rounded-md border bg-muted/40 p-2 text-xs font-mono whitespace-pre-wrap break-all">{{ partitionDialogSql }}</pre>
@@ -10590,7 +11259,7 @@ watch(
         </div>
         <DialogFooter>
           <Button variant="outline" @click="partitionDialogOpen = false">{{ t("common.cancel") }}</Button>
-          <Button :variant="partitionDialogMode === 'drop' ? 'destructive' : 'default'" @click="confirmPartitionDialog">{{ t("common.confirm") }}</Button>
+          <Button :variant="partitionDialogMode === 'drop' || partitionDialogMode === 'truncate' ? 'destructive' : 'default'" @click="confirmPartitionDialog">{{ t("common.confirm") }}</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

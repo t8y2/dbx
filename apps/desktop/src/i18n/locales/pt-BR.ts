@@ -2638,6 +2638,7 @@ export default withEnglishFallback({
       addSnippet: "Adicionar snippet",
       executeScriptFromHere: "Executar script SQL a partir daqui",
       compareWithClipboard: "Comparar com a área de transferência",
+      executeAllWithoutTimeout: "Executar tudo (sem limite de tempo do cliente desta vez)",
     },
     bookmarks: {
       workspaceTitle: "Marcadores",
@@ -2732,6 +2733,7 @@ export default withEnglishFallback({
       copied: "Copiado",
       clipboardEmpty: "A área de transferência está vazia.",
     },
+    scriptExecutionNoTimeout: "A execução do script foi iniciada; o cliente não define tempo limite. Clique em “Parar” quando precisar cancelar.",
   },
   tabs: {
     sql: "SQL",

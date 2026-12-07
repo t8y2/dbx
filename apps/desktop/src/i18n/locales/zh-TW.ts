@@ -2531,6 +2531,7 @@ export default withEnglishFallback({
       convertNamingStyle: "切換命名風格",
       addSnippet: "新增片段",
       compareWithClipboard: "與剪貼簿比較",
+      executeAllWithoutTimeout: "執行全部（本次不設用戶端時限）",
     },
     bookmarks: {
       workspaceTitle: "書籤",
@@ -2625,6 +2626,7 @@ export default withEnglishFallback({
       copied: "已複製",
       clipboardEmpty: "剪貼簿為空。",
     },
+    scriptExecutionNoTimeout: "腳本已開始執行，用戶端不設逾時；需要時點「停止」取消",
   },
   tabs: {
     sql: "SQL",

@@ -2009,6 +2009,7 @@ export default withEnglishFallback({
       findReplace: "Cari/Ganti",
       deleteEmptyLines: "Hapus baris kosong",
       selectAll: "Pilih semua",
+      executeAllWithoutTimeout: "Jalankan semua (kali ini tanpa batas waktu klien)",
     },
     delimitedList: {
       title: "Konversi ke Daftar Berpemisah",
@@ -2068,6 +2069,7 @@ export default withEnglishFallback({
       currentCommand: "Perintah saat ini",
       allCommands: "Semua perintah",
     },
+    scriptExecutionNoTimeout: "Skrip telah mulai dijalankan, klien tidak menetapkan waktu tunggu; klik \"Hentikan\" untuk membatalkan jika perlu",
   },
   tabs: {
     sql: "SQL",

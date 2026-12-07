@@ -1748,6 +1748,7 @@ export default withEnglishFallback({
       findReplace: "Tap/əvəz et",
       deleteEmptyLines: "Boş sətirləri sil",
       selectAll: "Hamısını seç",
+      executeAllWithoutTimeout: "Hamısını icra et (bu dəfə müştəri tərəfində vaxt məhdudiyyəti yoxdur)",
     },
     delimitedList: {
       title: "Ayırıcı ilə ayrılmış siyahıya çevir",
@@ -1807,6 +1808,7 @@ export default withEnglishFallback({
       currentCommand: "Cari əmr",
       allCommands: "Bütün əmrlər",
     },
+    scriptExecutionNoTimeout: "Skript icrası başladı; müştəri tərəfində timeout təyin edilmir. Lazım olduqda ləğv etmək üçün «Dayandır» düyməsini basın.",
   },
   tabs: {
     sql: "SQL",

@@ -2512,6 +2512,7 @@ export default withEnglishFallback({
       compareWithClipboard: "Comparer avec le presse-papiers",
       copyCurrentStatement: "Copier la commande actuelle",
       executeScriptFromHere: "Exécuter le script à partir d'ici",
+      executeAllWithoutTimeout: "Exécuter tout (aucune limite de temps côté client pour cette exécution)",
     },
     delimitedList: {
       title: "Convertir en liste délimitée",
@@ -2599,6 +2600,7 @@ export default withEnglishFallback({
       saved: 'Extrait "{label}" ajouté',
     },
     writeTimeoutDetached: "Toujours en cours après {seconds} s. La commande continue sur le serveur et son résultat est inconnu — vérifiez les données avant de réessayer. Rien n'a été annulé.",
+    scriptExecutionNoTimeout: "Le script a commencé à s'exécuter ; le client n'applique aucun délai d'expiration. Cliquez sur « Arrêter » pour annuler si nécessaire",
   },
   tabs: {
     sql: "SQL",

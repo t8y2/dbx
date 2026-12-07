@@ -2550,6 +2550,7 @@ export default withEnglishFallback({
       addSnippet: "Aggiungi snippet",
       executeScriptFromHere: "Esegui script SQL da qui",
       compareWithClipboard: "Confronta con gli appunti",
+      executeAllWithoutTimeout: "Esegui tutto (nessun limite di tempo lato client per questa esecuzione)",
     },
     bookmarks: {
       workspaceTitle: "Segnalibri",
@@ -2644,6 +2645,7 @@ export default withEnglishFallback({
       copied: "Copiato",
       clipboardEmpty: "Gli appunti sono vuoti.",
     },
+    scriptExecutionNoTimeout: "Lo script è stato avviato; il client non applica un timeout; se necessario, fai clic su «Interrompi» per annullare",
   },
   tabs: {
     sql: "SQL",

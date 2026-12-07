@@ -2040,6 +2040,7 @@ export default withEnglishFallback({
       findReplace: "Znajdź i zamień",
       deleteEmptyLines: "Usuń puste wiersze",
       selectAll: "Zaznacz wszystko",
+      executeAllWithoutTimeout: "Wykonaj wszystko (tym razem bez limitu czasu po stronie klienta)",
     },
     delimitedList: {
       title: "Aktualizacja zabezpieczeń danych",
@@ -2098,6 +2099,7 @@ export default withEnglishFallback({
       currentCommand: "Bieżące polecenie",
       allCommands: "Wszystkie polecenia",
     },
+    scriptExecutionNoTimeout: "Skrypt został uruchomiony; po stronie klienta nie ustawiono limitu czasu; w razie potrzeby kliknij „Stop”, aby anulować.",
   },
   tabs: {
     sql: "SQL",

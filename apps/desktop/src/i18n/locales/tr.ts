@@ -1746,6 +1746,7 @@ export default withEnglishFallback({
       findReplace: "Bul/Değiştir",
       deleteEmptyLines: "Boş satırları sil",
       selectAll: "Tümünü seç",
+      executeAllWithoutTimeout: "Tümünü çalıştır (bu kez istemci tarafında zaman sınırı yok)",
     },
     delimitedList: {
       title: "Ayırıcılı Listeye Dönüştür",
@@ -1805,6 +1806,7 @@ export default withEnglishFallback({
       currentCommand: "Geçerli komut",
       allCommands: "Tüm komutlar",
     },
+    scriptExecutionNoTimeout: "Betik yürütülmeye başlandı; istemci tarafında zaman aşımı ayarlanmadı. Gerekirse iptal etmek için «Durdur» düğmesine tıklayın.",
   },
   tabs: {
     sql: "SQL",

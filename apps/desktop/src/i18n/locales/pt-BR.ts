@@ -5348,6 +5348,7 @@ export default withEnglishFallback({
     renameObject: "Renomear",
     renameSchema: "Renomear esquema",
     renameSchemaCloseTabs: "Feche as abas abertas deste esquema antes de renomeá-lo.",
+    renameSchemaTargetChanged: "A conexão ou o esquema mudou. Abra novamente a opção para renomear o esquema na barra lateral.",
     renameSchemaInvalidName: "Use até 63 bytes. O nome do esquema não pode começar com pg_ nem conter um caractere nulo.",
     renameSchemaRefreshFailed: "O esquema foi renomeado, mas não foi possível atualizar a barra lateral. Atualize-a manualmente. {message}",
     renameObjectTitle: "Renomear Objeto",

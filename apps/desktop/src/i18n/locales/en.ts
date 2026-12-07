@@ -5701,6 +5701,7 @@ export default {
     renameObject: "Rename",
     renameSchema: "Rename schema",
     renameSchemaCloseTabs: "Close open tabs for this schema before renaming it.",
+    renameSchemaTargetChanged: "The connection or schema changed. Open Rename schema again from the sidebar.",
     renameSchemaInvalidName: "Use up to 63 bytes. A schema name cannot start with pg_ or contain a null character.",
     renameSchemaRefreshFailed: "The schema was renamed, but the sidebar could not refresh. Refresh it manually. {message}",
     renameObjectTitle: "Rename Object",

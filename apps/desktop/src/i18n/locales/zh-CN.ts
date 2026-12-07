@@ -5621,6 +5621,7 @@ export default withEnglishFallback({
     renameObject: "重命名",
     renameSchema: "重命名 Schema",
     renameSchemaCloseTabs: "请先关闭此 Schema 下已打开的标签页，再重命名。",
+    renameSchemaTargetChanged: "连接或 Schema 已变化，请从侧栏重新打开重命名 Schema。",
     renameSchemaInvalidName: "Schema 名称不能超过 63 字节，也不能以 pg_ 开头或包含空字符。",
     renameSchemaRefreshFailed: "已重命名 Schema，但侧边栏刷新失败。请手动刷新。{message}",
     renameObjectTitle: "重命名对象",

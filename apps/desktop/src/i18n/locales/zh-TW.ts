@@ -5150,6 +5150,7 @@ export default withEnglishFallback({
     renameObject: "重新命名",
     renameSchema: "重新命名 Schema",
     renameSchemaCloseTabs: "請先關閉此 Schema 下已開啟的分頁，再重新命名。",
+    renameSchemaTargetChanged: "連線或 Schema 已變更，請從側邊欄重新開啟重新命名 Schema。",
     renameSchemaInvalidName: "Schema 名稱不得超過 63 個位元組、以 pg_ 開頭，或包含空字元。",
     renameSchemaRefreshFailed: "已重新命名 Schema，但側邊欄重新整理失敗。請手動重新整理。{message}",
     renameObjectTitle: "重新命名物件",

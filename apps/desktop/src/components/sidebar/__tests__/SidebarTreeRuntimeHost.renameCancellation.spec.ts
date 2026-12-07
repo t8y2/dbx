@@ -304,7 +304,7 @@ describe("sidebar rename production cancellation", () => {
       guard.mockImplementationOnce(({ execute }: { execute: () => Promise<unknown> }) => execute());
       await controller!.confirmRenameObject();
       expect(api.executeQuery).toHaveBeenLastCalledWith("pg-rename", "app", 'ALTER SCHEMA "original" RENAME TO "renamed";', undefined, undefined, expect.anything());
-      expect(migrate).toHaveBeenCalledExactlyOnceWith("pg-rename", "app", "original", "renamed", "active");
+      expect(migrate).toHaveBeenCalledExactlyOnceWith("pg-rename", "app", "original", "renamed", "active", { fingerprint: expect.any(String), revision: expect.any(Number) });
       expect(store.relationalNavigationSelection(scope, ["renamed"], true)).toEqual({ kind: "named", name: "renamed" });
       expect(api.saveConnections).toHaveBeenLastCalledWith([
         expect.objectContaining({
@@ -422,6 +422,7 @@ describe("sidebar rename production cancellation", () => {
     const queryStore = useQueryStore();
     vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
     const node: TreeNode = { id: "rename-schema", type: "schema", label: "public", connectionId: "rename-pg", database: "app", schema: "public" };
+    store.treeNodes = [{ id: "rename-pg-db", type: "database", label: "app", connectionId: "rename-pg", database: "app", children: [node] }];
     const host = ref<any>();
     let controller: any;
     const root = defineComponent({
@@ -464,6 +465,83 @@ describe("sidebar rename production cancellation", () => {
       expect(controller.renameObjectError).toBe(i18n.global.t("contextMenu.renameSchemaCloseTabs"));
       expect(showRenameObjectDialog.value).toBe(true);
     } finally {
+      app.unmount();
+      showRenameObjectDialog.value = false;
+    }
+  });
+
+  it.each(["host changed", "read-only", "schema removed", "duplicate schema", "host changed during the final window check"] as const)("rejects a stale PostgreSQL target before dispatch: %s", async (change) => {
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    const store = useConnectionStore();
+    store.connections = [{ id: "stale-pg", name: "Postgres", db_type: "postgres", host: "original.test", port: 5432, username: "owner" }];
+    const schema: TreeNode = { id: "stale-schema", type: "schema", label: "original", connectionId: "stale-pg", database: "app", schema: "original" };
+    store.treeNodes = [{ id: "stale-pg:app", type: "database", label: "app", connectionId: "stale-pg", database: "app", children: [schema] }];
+    const selector: TreeNode = {
+      id: "stale-pg-scope",
+      type: "relational-scope",
+      label: "schema",
+      connectionId: "stale-pg",
+      relationalNavigationContainer: { connectionId: "stale-pg", kind: "schema", database: "app" },
+      relationalNavigationOptions: ["original"],
+      relationalNavigationSelection: { kind: "named", name: "original" },
+    };
+    vi.spyOn(store, "ensureConnected").mockResolvedValue(undefined);
+    const migrate = vi.spyOn(store, "updateSidebarPreferencesAfterSchemaRename");
+    const host = ref<InstanceType<typeof SidebarTreeRuntimeHost>>();
+    let controller: Record<string, any> | null;
+    const app = createApp(
+      defineComponent({
+        setup: () => () => h(SidebarTreeRuntimeHost, { ref: host, node: schema, depth: 0, onOpenDialogController: (value: Record<string, any> | null) => (controller = value) }),
+      }),
+    )
+      .use(pinia)
+      .use(i18n);
+    const container = document.createElement("div");
+    const executeQuery = vi.mocked(api.executeQuery);
+    executeQuery.mockClear();
+    guard.mockClear();
+    let releaseConfirmation!: () => void;
+    const confirmation = new Promise<void>((resolve) => {
+      releaseConfirmation = resolve;
+    });
+    const changeTarget = () => {
+      if (change === "host changed" || change === "host changed during the final window check") store.connections[0] = { ...store.connections[0], host: "replacement.test" };
+      if (change === "read-only") store.connections[0].read_only = true;
+      if (change === "schema removed") store.treeNodes[0].children = [];
+      if (change === "duplicate schema") store.treeNodes[0].children = [schema, { ...schema }];
+    };
+    try {
+      app.mount(container);
+      await nextTick();
+      const rename = host.value!.buildContextMenu(selector)[0];
+      rename.action!();
+      renameObjectName.value = "renamed";
+      await nextTick();
+
+      guard.mockImplementationOnce(async ({ execute }: { execute: () => Promise<unknown> }) => {
+        await confirmation;
+        return execute();
+      });
+      const pending = controller!.confirmRenameObject();
+      await vi.waitFor(() => expect(guard).toHaveBeenCalledTimes(1));
+      if (change === "host changed during the final window check") {
+        otherWindowsUseSchema.mockImplementationOnce(async () => {
+          changeTarget();
+          return false;
+        });
+      } else changeTarget();
+      releaseConfirmation();
+      await pending;
+
+      expect(controller!.renameObjectError).toBe(i18n.global.t("contextMenu.renameSchemaTargetChanged"));
+      expect(executeQuery).not.toHaveBeenCalled();
+      expect(migrate).not.toHaveBeenCalled();
+      showRenameObjectDialog.value = false;
+      rename.action!();
+      expect(showRenameObjectDialog.value).toBe(false);
+    } finally {
+      releaseConfirmation();
       app.unmount();
       showRenameObjectDialog.value = false;
     }

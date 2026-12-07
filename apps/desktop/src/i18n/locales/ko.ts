@@ -5139,6 +5139,7 @@ export default withEnglishFallback({
     renameObject: "이름 변경",
     renameSchema: "스키마 이름 바꾸기",
     renameSchemaCloseTabs: "이름을 바꾸기 전에 이 스키마에 대해 열려 있는 탭을 닫으세요.",
+    renameSchemaTargetChanged: "연결 또는 스키마가 변경되었습니다. 사이드바에서 스키마 이름 바꾸기를 다시 여세요.",
     renameSchemaInvalidName: "스키마 이름은 63바이트 이하여야 하며 pg_로 시작하거나 널 문자를 포함할 수 없습니다.",
     renameSchemaRefreshFailed: "스키마 이름은 변경되었지만 사이드바를 새로 고치지 못했습니다. 직접 새로 고치세요. {message}",
     renameObjectTitle: "객체 이름 변경",

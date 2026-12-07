@@ -5178,6 +5178,7 @@ export default withEnglishFallback({
     renameObject: "Rinomina",
     renameSchema: "Rinomina schema",
     renameSchemaCloseTabs: "Chiudi le schede aperte per questo schema prima di rinominarlo.",
+    renameSchemaTargetChanged: "La connessione o lo schema è cambiato. Riapri l'opzione per rinominare lo schema dalla barra laterale.",
     renameSchemaInvalidName: "Usa al massimo 63 byte. Il nome dello schema non può iniziare con pg_ né contenere un carattere nullo.",
     renameSchemaRefreshFailed: "Lo schema è stato rinominato, ma non è stato possibile aggiornare la barra laterale. Aggiornala manualmente. {message}",
     renameObjectTitle: "Rinomina Oggetto",

@@ -5327,6 +5327,7 @@ export default withEnglishFallback({
     renameObject: "Переименовать",
     renameSchema: "Переименовать схему",
     renameSchemaCloseTabs: "Перед переименованием закройте открытые вкладки этой схемы.",
+    renameSchemaTargetChanged: "Подключение или схема изменились. Снова откройте переименование схемы в боковой панели.",
     renameSchemaInvalidName: "Имя схемы должно занимать не более 63 байт, не начинаться с pg_ и не содержать нулевой символ.",
     renameSchemaRefreshFailed: "Схема переименована, но боковую панель обновить не удалось. Обновите её вручную. {message}",
     renameObjectTitle: "Переименовать объект",

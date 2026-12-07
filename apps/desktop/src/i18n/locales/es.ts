@@ -5371,6 +5371,7 @@ export default withEnglishFallback({
     renameObject: "Renombrar",
     renameSchema: "Cambiar nombre del esquema",
     renameSchemaCloseTabs: "Cierra las pestañas abiertas de este esquema antes de cambiar su nombre.",
+    renameSchemaTargetChanged: "La conexión o el esquema ha cambiado. Vuelve a abrir la opción para cambiar el nombre del esquema desde la barra lateral.",
     renameSchemaInvalidName: "Usa un máximo de 63 bytes. El nombre del esquema no puede empezar por pg_ ni contener un carácter nulo.",
     renameSchemaRefreshFailed: "Se cambió el nombre del esquema, pero no se pudo actualizar la barra lateral. Actualízala manualmente. {message}",
     renameObjectTitle: "Renombrar objeto",

@@ -5515,6 +5515,7 @@ export default withEnglishFallback({
     renameObject: "名前を変更",
     renameSchema: "スキーマの名前を変更",
     renameSchemaCloseTabs: "名前を変更する前に、このスキーマの開いているタブを閉じてください。",
+    renameSchemaTargetChanged: "接続またはスキーマが変更されました。サイドバーからスキーマ名の変更を開き直してください。",
     renameSchemaInvalidName: "スキーマ名は 63 バイト以内にし、pg_ で始めたりヌル文字を含めたりしないでください。",
     renameSchemaRefreshFailed: "スキーマ名は変更されましたが、サイドバーを更新できませんでした。手動で更新してください。{message}",
     renameObjectTitle: "オブジェクト名を変更",

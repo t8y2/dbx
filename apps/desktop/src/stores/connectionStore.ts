@@ -6837,17 +6837,17 @@ export const useConnectionStore = defineStore("connection", () => {
     await updateNavigationVisibility(connectionId, database, { filterSchemas: true, schemaNames });
   }
 
-  async function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string, catalog?: string) {
+  async function updateSidebarPreferencesAfterSchemaRename(connectionId: string, database: string, oldName: string, newName: string, catalog?: string, expected?: { fingerprint: string; revision: number }) {
     if (oldName === newName) return;
-    const container: RelationalNavigationContainer = { connectionId, database, catalog, kind: "schema" };
-    const selection = relationalNavigationSelections.value[relationalNavigationContainerKey(container)];
-    if (selection?.kind === "named" && selection.name === oldName) {
-      setRelationalNavigationSelection(container, { ...selection, name: newName });
-    }
-
+    const matchesExpected = (config: ConnectionConfig | undefined): config is ConnectionConfig => !!config && (!expected || (connectionStateRevision(connectionId) === expected.revision && connectionConfigFingerprint(config) === expected.fingerprint));
     await runConnectionConfigWrite(connectionId, async () => {
       const config = connections.value.find((connection) => connection.id === connectionId);
-      if (!config) return;
+      if (!matchesExpected(config)) return;
+      const container: RelationalNavigationContainer = { connectionId, database, catalog, kind: "schema" };
+      const selection = relationalNavigationSelections.value[relationalNavigationContainerKey(container)];
+      if (selection?.kind === "named" && selection.name === oldName) {
+        setRelationalNavigationSelection(container, { ...selection, name: newName });
+      }
 
       const key = schemaVisibilityDatabaseKey(config, database);
       const visibleSchemas = config.visible_schemas?.[key];
@@ -6870,6 +6870,7 @@ export const useConnectionStore = defineStore("connection", () => {
         schema_visibility: renamedVisibility,
       };
       await persistConnections([{ ...config, ...patch }]);
+      if (!matchesExpected(getConfig(connectionId))) return;
       connections.value = connections.value.map((connection) => (connection.id === connectionId ? { ...connection, ...patch } : connection));
       invalidateCompletionCache(connectionId, database);
       rebuildTreeNodes();

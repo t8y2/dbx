@@ -48,5 +48,8 @@ describe("typing-time keyword case before the formatter engine loads", () => {
     // END is non-reserved in the MySQL family; the tree cannot tell a CASE
     // closer from a table name, so the cold start leaves it for the engine.
     expect(typeSpace(createColdState("select * from end")).doc.toString()).toBe("select * from end ");
+    // Non-reserved clause words need the statement's token stream to tell a
+    // keyword position from a table name, which the tree cannot provide.
+    expect(typeSpace(createColdState("select * from commit")).doc.toString()).toBe("select * from commit ");
   });
 });

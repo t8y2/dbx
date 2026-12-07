@@ -211,6 +211,31 @@ describe("typing-time keyword case while the preload is still pending", () => {
     expect(deferredKeywordReplacement(EditorState.create({ doc: setDoc }), pendingFor(setDoc, "set", "upper", "mysql", "mysql", "("))).toBeNull();
   });
 
+  it("keeps non-reserved clause words unless the word is in a keyword position", async () => {
+    gate.current = (await gate.loadReal!()) as SqlFormatterEngine | null;
+
+    // After FROM an unquoted occurrence is a table name, not COMMIT.
+    const tableDoc = "select * from commit ";
+    expect(deferredKeywordReplacement(EditorState.create({ doc: tableDoc }), pendingFor(tableDoc, "commit"))).toBeNull();
+    // The statement keyword itself still converts.
+    const statementDoc = "commit ";
+    expect(deferredKeywordReplacement(EditorState.create({ doc: statementDoc }), pendingFor(statementDoc, "commit"))).toEqual({ from: 0, to: 6, insert: "COMMIT" });
+
+    // The text right of the caret participates: the `(` that was already there
+    // when the space was inserted keeps `set` the data type.
+    const setDoc = "CREATE TABLE t (status set ('a', 'b'))";
+    const setFrom = setDoc.lastIndexOf("set");
+    expect(deferredKeywordReplacement(EditorState.create({ doc: setDoc }), { word: "set", wordFrom: setFrom, wordEnd: setFrom + 3, trigger: " ", dialect: "mysql", databaseType: "mysql", mode: "upper" })).toBeNull();
+
+    // An END table name inside a CASE is behind an unclosed parenthesis.
+    const caseDoc = "select case when exists (select 1 from end) then 1 else 0 end ";
+    const identifierEnd = caseDoc.indexOf("from end") + "from end".length;
+    expect(deferredKeywordReplacement(EditorState.create({ doc: caseDoc }), { word: "end", wordFrom: identifierEnd - 3, wordEnd: identifierEnd, trigger: ")", dialect: "mysql", databaseType: "mysql", mode: "upper" })).toBeNull();
+    // The real closer still converts.
+    const closerFrom = caseDoc.lastIndexOf("end");
+    expect(deferredKeywordReplacement(EditorState.create({ doc: caseDoc }), pendingFor(caseDoc, "end"))).toEqual({ from: closerFrom, to: closerFrom + 3, insert: "END" });
+  });
+
   it("queue applies on resolution and cancelAll drops an in-flight entry", async () => {
     gate.current = (await gate.loadReal!()) as SqlFormatterEngine | null;
     const dispatched: unknown[] = [];

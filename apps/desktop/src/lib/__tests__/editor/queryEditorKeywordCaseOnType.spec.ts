@@ -204,6 +204,37 @@ describe("queryEditorKeywordCaseOnType", () => {
     expect(typeText(createState("set"), " ").doc.toString()).toBe("SET ");
   });
 
+  it("classifies with text already to the right of the caret", () => {
+    // A space inserted inside an existing `set(...)`: the `(` after the caret
+    // still makes this the SET data type.
+    const doc = "CREATE TABLE t (status set('a', 'b'))";
+    const cursor = doc.indexOf("set") + "set".length;
+    expect(typeText(createState(doc, {}, cursor), " ").doc.toString()).toBe("CREATE TABLE t (status set ('a', 'b'))");
+  });
+
+  it("keeps non-reserved clause words used as identifiers", () => {
+    // MySQL accepts them unquoted as table names; the raw lexer types them as
+    // clause keywords, so only a keyword position may convert.
+    expect(typeText(createState("select * from commit"), " ").doc.toString()).toBe("select * from commit ");
+    expect(typeText(createState("select * from rollback"), " ").doc.toString()).toBe("select * from rollback ");
+    // The statement keyword itself still converts.
+    expect(typeText(createState("commit"), " ").doc.toString()).toBe("COMMIT ");
+    // `truncate(` in an expression is a function call, not the statement.
+    expect(typeText(createState("select truncate"), "(").doc.toString()).toBe("select truncate(");
+  });
+
+  it("does not recase an END identifier inside a CASE expression", () => {
+    const doc = "select case when exists (select 1 from end) then 1 else 0 end";
+    const identifierEnd = doc.indexOf("from end") + "from end".length;
+    // The table name sits behind an unclosed parenthesis, so the CASE outside
+    // it cannot be its closer.
+    expect(typeText(createState(doc, {}, identifierEnd), " ").doc.toString()).toBe(`${doc.slice(0, identifierEnd)} ${doc.slice(identifierEnd)}`);
+    // The real closer still converts.
+    expect(typeText(createState(doc), " ").doc.toString()).toBe("select case when exists (select 1 from end) then 1 else 0 END ");
+    // A CASE inside an unclosed parenthesis still closes normally.
+    expect(typeText(createState("select coalesce(case when a then b end"), " ").doc.toString()).toBe("select coalesce(case when a then b END ");
+  });
+
   it("re-cases only the last word of a multi-word clause", () => {
     expect(typeText(createState("select a from t group by"), " ").doc.toString()).toBe("select a from t group BY ");
   });

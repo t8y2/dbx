@@ -32,6 +32,27 @@ import { formatterLanguageForDialect, type SqlFormatDialect } from "@/lib/sql/sq
  */
 const KEYWORD_TOKEN_TYPES = new Set(["RESERVED_SELECT", "RESERVED_CLAUSE", "RESERVED_SET_OPERATION", "RESERVED_JOIN", "RESERVED_KEYWORD", "RESERVED_KEYWORD_PHRASE", "ARRAY_KEYWORD", "CASE", "WHEN", "THEN", "ELSE", "END", "BETWEEN", "AND", "OR", "XOR", "LIMIT"]);
 
+/**
+ * MySQL words the server accepts as unquoted identifiers but sql-formatter's
+ * MySQL grammar still types as `RESERVED_CLAUSE`.
+ *
+ * Derived from MySQL 8.0's keyword list (entries not marked `(R)`) intersected
+ * with the words sql-formatter 15.9.0 classifies into a token type
+ * {@link KEYWORD_TOKEN_TYPES} rewrites: the only words this feature could
+ * rewrite while a case-sensitive server (`lower_case_table_names=0`) would
+ * then resolve a different object. Every other non-reserved keyword never
+ * reaches the conversion set, and on the non-MySQL dialects (PostgreSQL,
+ * Oracle, SQL Server, SQLite) unquoted identifiers fold to one case or the
+ * default collation ignores case, so recasing cannot change which object is
+ * referenced there.
+ *
+ * A word in this set only converts when {@link keywordPositionConfirmed} finds
+ * it in a keyword position; `select * from commit` names a table. Re-derive the
+ * intersection when upgrading sql-formatter — a new version that starts typing
+ * another non-reserved keyword would silently widen the rewrite surface.
+ */
+const MYSQL_NON_RESERVED_KEYWORDS: ReadonlySet<string> = new Set(["binlog", "clone", "commit", "execute", "flush", "handler", "help", "modify", "offset", "prepare", "reset", "restart", "rollback", "savepoint", "shutdown", "truncate", "xa"]);
+
 export interface SqlKeywordSpan {
   from: number;
   to: number;
@@ -134,16 +155,22 @@ export interface SqlKeywordWordReplacement {
  * phrase such as `GROUP BY` has already had its earlier words converted at
  * their own boundaries while the user typed them.
  *
- * `followingText` is the character(s) just typed after the caret. Dialect
- * post-processing reads the token *after* the word — MySQL's `SET` is a
- * data type only in front of `(`, and the formatter reclassifies it there — so
- * the classification must see the trigger the user typed or it would rewrite
- * a data type the formatter leaves alone.
+ * `followingText` is the text after the caret: the character(s) just typed plus
+ * whatever already stood to their right. Dialect post-processing reads the
+ * token *after* the word — MySQL's `set` is the data type only in front of `(`,
+ * and the formatter reclassifies it there — so the classification must see that
+ * character (typed now, or already present when a space is inserted inside
+ * `set(...)`) or it would rewrite a data type the formatter leaves alone. Only
+ * single-character tokens can flip those dialect rules, so a caller-bounded and
+ * possibly truncated tail cannot misclassify the caret token.
  *
- * `END` is a non-reserved word in the MySQL family (`select * from end` names a
- * table) while the lexer marks every END as a keyword, so it only converts when
- * it closes a `CASE`; a stored-routine `BEGIN … END` block is a deliberate,
- * harmless miss rather than a wrong rewrite of the block's closer.
+ * Two words can be keywords lexically yet identifiers in the statement, and a
+ * rewrite would then name a different object on a case-sensitive server:
+ * `END` (non-reserved in the MySQL family — only a CASE closer converts, see
+ * {@link closesCase}) and the {@link MYSQL_NON_RESERVED_KEYWORDS} clause words
+ * (`select * from commit` — only a keyword position converts, see
+ * {@link keywordPositionConfirmed}). A stored-routine `BEGIN … END` block is a
+ * deliberate, harmless miss rather than a wrong rewrite of the block's closer.
  *
  * Synchronous by design (typing path). When the formatter engine has not been
  * imported yet this warms the cache and returns `null`; the typing-path caller
@@ -178,13 +205,25 @@ export function casedKeywordBefore(text: string, dialect: SqlFormatDialect, mode
   if (caretIndex < 0) return null;
   const caretToken = tokens[caretIndex]!;
   if (!KEYWORD_TOKEN_TYPES.has(caretToken.type as string)) return null;
-  if (caretToken.type === "END" && !closesCase(tokens, caretIndex)) return null;
 
   const word = /[\p{L}\p{N}_$#]+$/u.exec(caretToken.raw)?.[0];
   if (!word) return null;
+  if (caretToken.type === "END" && !closesCase(tokens, caretIndex)) return null;
+  if (language === "mysql" && MYSQL_NON_RESERVED_KEYWORDS.has(word.toLowerCase()) && !keywordPositionConfirmed(tokens, caretIndex, caretToken)) return null;
+
   const cased = mode === "upper" ? word.toUpperCase() : word.toLowerCase();
   if (cased === word) return null;
   return { from: text.length - word.length, to: text.length, insert: cased };
+}
+
+/**
+ * Whether the word needs the statement's token stream to classify — the
+ * syntax-tree fallback cannot answer, so the caller must postpone it to the
+ * deferred queue instead of converting from the tree alone.
+ */
+export function keywordNeedsTokenContext(word: string, dialect: SqlFormatDialect): boolean {
+  if (word.toLowerCase() === "end") return true;
+  return formatterLanguageForDialect(dialect) === "mysql" && MYSQL_NON_RESERVED_KEYWORDS.has(word.toLowerCase());
 }
 
 /** The tokenizer fields the keyword decision reads. */
@@ -194,26 +233,93 @@ interface KeywordCaseToken {
   readonly start: number;
 }
 
+/** Token types that complete a value expression, so a CASE closer may follow. */
+const VALUE_END_TOKEN_TYPES = new Set(["IDENTIFIER", "NUMBER", "STRING", "CLOSE_PAREN"]);
+
+/** Words typed as keywords whose case change never alters an identifier. */
+const VALUE_END_KEYWORDS = new Set(["null", "true", "false"]);
+
+/** Trivia the position scans skip (sql-formatter does not emit whitespace). */
+const INSIGNIFICANT_TOKEN_TYPES = new Set(["WHITESPACE", "COMMENT", "BLOCK_COMMENT", "LINE_COMMENT", "DELIMITER"]);
+
+/** Whether the token before `index` completes a value expression. */
+function endsValueExpression(tokens: readonly KeywordCaseToken[], index: number): boolean {
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const token = tokens[cursor]!;
+    if (INSIGNIFICANT_TOKEN_TYPES.has(token.type as string)) continue;
+    return VALUE_END_TOKEN_TYPES.has(token.type as string) || VALUE_END_KEYWORDS.has(token.raw.toLowerCase());
+  }
+  return false;
+}
+
 /**
  * Whether the END token at `index` closes a CASE expression.
  *
  * The lexer is context-free and types every END as a keyword, but END is a
  * non-reserved word in the MySQL family — `select * from end` names a table
- * that would break on a case-sensitive `lower_case_table_names=0` server.
- * Counting the CASE/END balance backwards is the one grammar fact the token
- * stream can answer; an END with no open CASE (a routine block's closer) is a
- * deliberate, harmless miss rather than a wrong rewrite.
+ * that would break on a case-sensitive `lower_case_table_names=0` server. The
+ * token stream cannot prove the pairing the way a parser could, so three
+ * independent facts must line up, which is what a CASE closer satisfies and an
+ * identifier does not:
+ *
+ * - scanning back, the END sits in the same parenthesis nesting as an
+ *   unmatched CASE (`case when exists (select 1 from end)` puts the table name
+ *   inside an unclosed subquery, so the CASE outside it cannot be its closer);
+ * - the END is immediately preceded by a completed value expression (an END
+ *   right after WHEN, an operator or a comma is a name, not a closer);
+ * - the CASE/END balance stays open once ENDs without a value before them are
+ *   ignored (identifiers named end inside the CASE do not consume the CASE).
+ *
+ * An END with no open CASE (a routine block's closer) is a deliberate,
+ * harmless miss rather than a wrong rewrite.
  */
 function closesCase(tokens: readonly KeywordCaseToken[], index: number): boolean {
+  if (!endsValueExpression(tokens, index)) return false;
+  let parenDepth = 0;
   let openCases = 0;
   for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
     const type = tokens[cursor]!.type as string;
-    if (type === "END") {
-      openCases += 1;
+    if (type === "CLOSE_PAREN") {
+      parenDepth += 1;
+    } else if (type === "OPEN_PAREN") {
+      if (parenDepth > 0) {
+        parenDepth -= 1;
+      } else {
+        // Crossing the group's opener: a CASE found inside this group still
+        // encloses the END (`f(case … end)`), one beyond it cannot close it
+        // (`case when … (select … from end` puts the END in another group).
+        return openCases > 0;
+      }
+    } else if (parenDepth > 0) {
+      continue;
+    } else if (type === "END") {
+      // Only a value-ending END can have closed a CASE; `when end` is a name.
+      if (endsValueExpression(tokens, cursor)) openCases -= 1;
     } else if (type === "CASE") {
-      if (openCases === 0) return true;
-      openCases -= 1;
+      openCases += 1;
     }
   }
-  return false;
+  return openCases > 0;
+}
+
+/**
+ * Whether a non-reserved MySQL clause word (`commit`, `offset`, `truncate`, …)
+ * stands where the grammar can only read it as a keyword.
+ *
+ * These words start a statement (`COMMIT`, `SAVEPOINT s`, `FLUSH TABLES`) or
+ * follow a completed value (`LIMIT 1 OFFSET 5`, `ALTER TABLE t MODIFY`). In a
+ * name position — after `FROM`, a comma, `(`, an operator or another clause
+ * keyword — an unquoted occurrence is an identifier: `select * from commit`
+ * names a table. A multi-word phrase (`GROUP BY`, `START TRANSACTION`) is
+ * matched by the lexer as one token, which is itself the context confirmation.
+ */
+function keywordPositionConfirmed(tokens: readonly KeywordCaseToken[], index: number, token: KeywordCaseToken): boolean {
+  if (/\s/u.test(token.raw)) return true;
+  for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
+    const previous = tokens[cursor]!;
+    if (INSIGNIFICANT_TOKEN_TYPES.has(previous.type as string)) continue;
+    return VALUE_END_TOKEN_TYPES.has(previous.type as string) || VALUE_END_KEYWORDS.has(previous.raw.toLowerCase());
+  }
+  // Start of the statement window: the position these statement keywords take.
+  return true;
 }

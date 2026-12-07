@@ -1,6 +1,6 @@
 import type { ChangeSet, EditorState, Transaction, TransactionSpec } from "@codemirror/state";
 import { StreamLanguage, language, syntaxTree } from "@codemirror/language";
-import { casedKeywordBefore, type SqlKeywordCaseMode } from "@/lib/sql/sqlKeywordCase";
+import { casedKeywordBefore, keywordNeedsTokenContext, type SqlKeywordCaseMode } from "@/lib/sql/sqlKeywordCase";
 import { loadedSqlFormatterEngine, loadEngine } from "@/lib/sql/layout/internals";
 import { isSqlCommentContext, isSqlStringLiteralContext } from "@/lib/sql/sqlCompletion";
 import { tokenizeSqlSemantic } from "@/lib/sql/semantic/tokens";
@@ -65,6 +65,15 @@ const QUALIFIER_LOOKAHEAD_MAX_CHARS = 4 * 1024;
  * {@link trailingTriviaNeedsLexing}).
  */
 const QUALIFIER_TRIVIA_MAX_CHARS = 4 * 1024;
+
+/**
+ * How much text past the caret is passed to the classifier as right-hand
+ * context. Only the immediately following token can flip a dialect's keyword
+ * classification (MySQL's `set` is a data type only directly before `(`), so a
+ * short bound suffices; the tokens that decide are single characters, which
+ * truncation cannot turn into a different type.
+ */
+const KEYWORD_CASE_FOLLOWING_MAX_CHARS = 256;
 
 function hasLezerSqlGrammar(state: EditorState): boolean {
   const mounted = state.facet(language);
@@ -429,13 +438,17 @@ export function createQueryEditorKeywordCaseOnTypeFilter(options: QueryEditorKey
     const afterWord = transaction.newDoc.sliceString(wordEnd, afterWordTo);
     if (isQualifierSegment(beforeWord, afterWord, afterWordTo < afterLimit, options.databaseType(), options.dialect())) return transaction;
 
-    // The formatter's own keyword lists are authoritative. Until their lazy
-    // import resolves, the syntax tree answers instead, so the first keyword
-    // after a cold start still converts (see casedKeywordFromSyntaxTree).
-    const engineReplacement = casedKeywordBefore(windowText, options.dialect(), mode, typed);
+    // The formatter's own keyword lists are authoritative, including the token
+    // after the caret: `afterWord` starts with the typed character and carries
+    // the text already to its right, so a space inserted inside `set(...)` is
+    // classified as MySQL's data type rather than the SET keyword.
+    const engineReplacement = casedKeywordBefore(windowText, options.dialect(), mode, afterWord.slice(0, KEYWORD_CASE_FOLLOWING_MAX_CHARS));
     let replacement: KeywordReplacement | null = engineReplacement && { from: window.from + engineReplacement.from, to: window.from + engineReplacement.to, insert: engineReplacement.insert };
     if (!replacement && loadedSqlFormatterEngine() === null) {
-      replacement = casedKeywordFromSyntaxTree(state, wordFrom, wordEnd, mode);
+      // END and the non-reserved clause words need the statement's token stream
+      // (CASE pairing, keyword position); the tree cannot answer, so park them
+      // for the deferred queue instead of converting from the tree alone.
+      replacement = keywordNeedsTokenContext(word, options.dialect()) ? null : casedKeywordFromSyntaxTree(state, wordFrom, wordEnd, mode);
       // Neither classifier can answer yet: remember the word and let the caller
       // apply the authoritative conversion once the import resolves.
       if (!replacement) options.onPending?.({ word, wordFrom, wordEnd, trigger: typed, dialect: options.dialect(), databaseType: options.databaseType(), mode });
@@ -487,7 +500,11 @@ export function deferredKeywordReplacement(state: EditorState, pending: PendingK
   const afterWordTo = Math.min(window.to, pending.wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
   if (isQualifierSegment(state.sliceDoc(window.from, pending.wordFrom), state.sliceDoc(pending.wordEnd, afterWordTo), afterWordTo < window.to, pending.databaseType, pending.dialect)) return null;
 
-  const replacement = casedKeywordBefore(windowText, pending.dialect, pending.mode, pending.trigger);
+  // Classify with the same right-hand context the typing path passes: the
+  // typed trigger plus the text already after it (a `(` that was present when
+  // the space was inserted still makes `set` the data type).
+  const followingTo = Math.min(window.to, pending.wordEnd + KEYWORD_CASE_FOLLOWING_MAX_CHARS);
+  const replacement = casedKeywordBefore(windowText, pending.dialect, pending.mode, state.sliceDoc(pending.wordEnd, followingTo));
   return replacement && { from: window.from + replacement.from, to: window.from + replacement.to, insert: replacement.insert };
 }
 

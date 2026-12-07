@@ -63,8 +63,6 @@ pub struct WebState {
     pub captcha_env_locked: bool,
     /// Completed Web export temp files waiting for the browser download.
     pub export_files: RwLock<HashMap<String, WebExportFile>>,
-    pub database_export_progress:
-        RwLock<HashMap<String, tokio::sync::watch::Sender<Option<dbx_core::database_export::ExportProgress>>>>,
     pub ssh_prompts: Arc<crate::ssh_prompt::SshPromptHub>,
     pub migration_ready: Arc<AtomicBool>,
     pub web_mcp: Arc<crate::web_mcp::WebMcpRuntime>,
@@ -100,7 +98,6 @@ impl WebState {
             captcha_mode: tokio::sync::RwLock::new(crate::captcha::CaptchaMode::Auto),
             captcha_env_locked: false,
             export_files: RwLock::new(HashMap::new()),
-            database_export_progress: RwLock::new(HashMap::new()),
             ssh_prompts: Arc::new(crate::ssh_prompt::SshPromptHub::new()),
             migration_ready: Arc::new(AtomicBool::new(true)),
             web_mcp: Arc::new(crate::web_mcp::WebMcpRuntime::disabled()),

@@ -11091,6 +11091,11 @@ pub async fn list_partitions_core(
         let pool_key = state.get_or_create_metadata_pool_for_session(connection_id, Some(database), None).await?;
         let db_config = connection_config(state, connection_id).await;
         let pool_handle = state.pool_handle(&pool_key).await;
+        if let Some(PoolKind::Mysql(pool, mode)) = pool_handle.as_ref() {
+            if *mode != MysqlMode::OceanBaseOracle && db_config.as_ref().is_some_and(is_native_mysql_browser_config) {
+                return db::mysql::list_partitions(pool, mysql_table_metadata_catalog(database, schema), table).await;
+            }
+        }
         if let Some(client) = extract_pool!(pool_handle.as_ref(), Agent) {
             let mut client = client.lock().await;
             return client.list_partitions(database, schema, table, agent_metadata_timeout(db_config.as_ref())).await;
@@ -12055,8 +12060,6 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
     database: &str,
     schema: &str,
     table: &str,
-    object_type: Option<db::ObjectSourceKind>,
-    portable_oracle: bool,
     client_session_id: Option<&str>,
     separately_exported_or_excluded_tables: Option<&[String]>,
 ) -> Result<String, String> {
@@ -12081,8 +12084,8 @@ pub(crate) async fn get_table_relation_export_ddl_core_for_session(
         database,
         schema,
         table,
-        object_type,
-        TableDdlOptions { portable_oracle, ..TableDdlOptions::RELATION_EXPORT },
+        None,
+        TableDdlOptions::RELATION_EXPORT,
         client_session_id,
     )
     .await?;
@@ -12205,7 +12208,6 @@ async fn get_table_ddl_core_with_options(
                 connection_id,
                 database,
                 schema,
-                schema,
                 table,
                 &sanitize_ddl_string(ddl),
                 client_session_id,
@@ -12233,7 +12235,6 @@ async fn get_table_ddl_core_with_options(
                 state,
                 connection_id,
                 database,
-                schema,
                 schema,
                 table,
                 &ddl,

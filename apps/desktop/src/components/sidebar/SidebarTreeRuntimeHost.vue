@@ -573,6 +573,8 @@ const {
   openAllDatabasesExport,
   openDamengDump,
   openOracleDatapump,
+  canOpenSqlServerMaintenance,
+  openSqlServerMaintenance,
   openDataCompare,
   openDatabaseExport,
   openDatabaseSearch,
@@ -8053,6 +8055,10 @@ function buildConnectionSidebarMenu(context: SidebarMenuFactoryContext): boolean
     }
     if (currentDatabaseType() === "sqlserver") {
       items.push({ sidebarActionId: "contextMenu.sqlServerTrace", label: t("contextMenu.sqlServerTrace"), action: openSqlServerActivityTrace, icon: Activity });
+      if (canOpenSqlServerMaintenance(node)) {
+        items.push({ sidebarActionId: "sqlServerMaintenance.restore", label: t("sqlServerMaintenance.restore"), action: () => openSqlServerMaintenance("restore"), icon: Download });
+        items.push({ sidebarActionId: "sqlServerMaintenance.attach", label: t("sqlServerMaintenance.attach"), action: () => openSqlServerMaintenance("attach"), icon: PackageOpen });
+      }
     }
     if (
       node.connectionId &&
@@ -8430,6 +8436,9 @@ function buildDatabaseSidebarMenu(context: SidebarMenuFactoryContext): boolean {
     items.push({ sidebarActionId: "diff.title", label: t("diff.title"), action: openSchemaDiff, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "dataCompare.title", label: t("dataCompare.title"), action: openDataCompare, icon: ArrowRightLeft });
     items.push({ sidebarActionId: "contextMenu.exportDatabase", label: t("contextMenu.exportDatabase"), action: openDatabaseExport, icon: Upload });
+    if (node.type === "database" && canOpenSqlServerMaintenance(node)) {
+      items.push({ sidebarActionId: "sqlServerMaintenance.backup", label: t("sqlServerMaintenance.backup"), action: () => openSqlServerMaintenance("backup"), icon: Package });
+    }
     // Native dexp/dimp (.dmp) shortcut — Dameng only; the dialog guides the user
     // to the client bin-dir setting when the tools are not installed.
     if (currentDatabaseType() === "dameng") {

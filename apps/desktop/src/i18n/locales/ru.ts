@@ -5,9 +5,11 @@ import { withEnglishFallback } from "./fallback";
 import docs from "./docs/ru";
 import { dataDictionaryRu as dataDictionary } from "./dataDictionaryMessages";
 import { meilisearchManagementRu } from "./meilisearchManagement";
+import { sqlServerMaintenanceRu as sqlServerMaintenance } from "./sqlServerMaintenance";
 
 // Russian locale. Entries omitted here fall back to English at runtime.
 export default withEnglishFallback({
+  sqlServerMaintenance,
   oracleTrigger: {
     errorPositionUnavailable: "Исходный код открыт. Не удалось проверить позицию ошибки; проверьте указанные строку и столбец.",
     reconcileStructure: "Сверить применённые изменения",

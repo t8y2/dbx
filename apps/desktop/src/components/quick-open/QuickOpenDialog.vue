@@ -14,11 +14,13 @@ import { usePluginCommandPalette } from "@/lib/plugins/pluginCommandPalette";
 import { useConnectionStore } from "@/stores/connectionStore";
 import { useToast } from "@/composables/useToast";
 import { useSettingsStore } from "@/stores/settingsStore";
+import { isMacOS } from "@/lib/backend/platform";
 import { formatShortcutDisplay } from "@/lib/editor/shortcutDisplay";
 import { parseQuickSearchQuery, quickSearchCategory as itemCategory, type QuickSearchCategory as SearchCategory } from "@/lib/quickOpen/quickSearch";
 import { getGlobalSearchRoots, saveGlobalSearchRoots, getGlobalSearchExtensions, saveGlobalSearchExtensions } from "@/lib/globalSearch/globalSearchSettings";
 
 const QuickOpenFilePreview = defineAsyncComponent(() => import("./QuickOpenFilePreview.vue"));
+const IME_COMPOSITION_END_GRACE_MS = 100;
 
 const props = defineProps<{
   open: boolean;
@@ -32,6 +34,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const supportsControlNavigation = isMacOS();
 // Plugin commandPalette commands (HOST_PLUGIN_UI_SPEC §5): injected as extra quick-open entries;
 // list refresh is driven by dbx:plugins-changed / focus / locale change, with a fallback refresh when the dialog opens.
 const pluginPalette = usePluginCommandPalette();
@@ -228,18 +231,48 @@ const dialogOpen = computed({
   },
 });
 
+let searchCompositionActive = false;
+let searchCompositionEndedAt: number | undefined;
+
+function startSearchComposition(): void {
+  searchCompositionActive = true;
+  searchCompositionEndedAt = undefined;
+}
+
+function endSearchComposition(): void {
+  searchCompositionActive = false;
+  searchCompositionEndedAt = performance.now();
+}
+
+function resetSearchComposition(): void {
+  searchCompositionActive = false;
+  searchCompositionEndedAt = undefined;
+}
+
 function handleKeyDown(e: KeyboardEvent): void {
   if (previewEditing.value) return;
+  if (searchCompositionActive || e.isComposing || e.keyCode === 229 || e.key === "Process") {
+    e.stopPropagation();
+    return;
+  }
+  // WebKit can end composition before dispatching the Enter that committed it.
+  const commitsComposition = e.key === "Enter" && searchCompositionEndedAt !== undefined && performance.now() - searchCompositionEndedAt < IME_COMPOSITION_END_GRACE_MS;
+  searchCompositionEndedAt = undefined;
+  if (commitsComposition) {
+    e.stopPropagation();
+    return;
+  }
   if ((e.metaKey || e.ctrlKey) && /^[1-8]$/.test(e.key)) {
     e.preventDefault();
     selectCategory(categoryDefinitions[Number(e.key) - 1]!.id);
     return;
   }
-  if (e.key === "ArrowDown") {
+  const controlKey = supportsControlNavigation && e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey ? e.key.toLowerCase() : "";
+  if (e.key === "ArrowDown" || controlKey === "n") {
     e.preventDefault();
     if (contentMode.value) selectNext();
     else navigateVisible(1);
-  } else if (e.key === "ArrowUp") {
+  } else if (e.key === "ArrowUp" || controlKey === "p") {
     e.preventDefault();
     if (contentMode.value) selectPrevious();
     else navigateVisible(-1);
@@ -501,6 +534,7 @@ watch(
   () => props.open,
   (newOpen) => {
     if (!newOpen) {
+      resetSearchComposition();
       cancelSearch();
       return;
     }
@@ -545,7 +579,7 @@ watch(selectedIndex, async () => {
 
 <template>
   <Dialog :open="dialogOpen" @update:open="dialogOpen = $event">
-    <DialogContent class="max-w-6xl p-0 gap-0 rounded-xl overflow-hidden">
+    <DialogContent class="max-w-6xl p-0 gap-0 rounded-xl overflow-hidden" :class="{ 'lg:h-[calc(var(--dbx-viewport-height)-2rem)]': contentMode && contentMatchCount > 0 }">
       <div class="flex max-h-[calc(var(--dbx-viewport-height)-2rem)] min-h-0 flex-col bg-background">
         <!-- Search Input -->
         <div class="flex shrink-0 items-center gap-3 px-4 pr-12 py-3 border-b">
@@ -557,7 +591,11 @@ watch(selectedIndex, async () => {
             type="text"
             :placeholder="contentMode ? t('quickOpen.contentPlaceholder') : t('quickOpen.placeholder')"
             class="flex-1 border-0 bg-transparent p-0 placeholder:text-muted-foreground focus-visible:ring-0 focus-visible:outline-none"
+            @compositionstart="startSearchComposition"
+            @compositionend="endSearchComposition"
+            @blur="resetSearchComposition"
             @keydown="handleKeyDown"
+            @keyup="searchCompositionEndedAt = undefined"
           />
           <div class="flex items-center gap-1 shrink-0">
             <!-- Object/file ⇄ file content mode toggle -->
@@ -712,8 +750,10 @@ watch(selectedIndex, async () => {
         <div class="shrink-0 flex flex-wrap justify-between gap-2 px-4 py-2 border-t text-xs text-muted-foreground">
           <div>{{ contentMode ? contentMatchCount : displayItems.length }} {{ t("quickOpen.results") }}</div>
           <div v-if="previewEditing" role="status">{{ t("quickOpen.finishEditing") }}</div>
-          <div v-else class="flex gap-4">
-            <span><kbd class="px-2 py-1 rounded bg-muted">↑↓</kbd> {{ t("quickOpen.navigate") }}</span>
+          <div v-else class="flex flex-wrap gap-x-4 gap-y-2">
+            <span
+              ><kbd class="px-2 py-1 rounded bg-muted">{{ supportsControlNavigation ? "↑↓ / ⌃P / ⌃N" : "↑↓" }}</kbd> {{ t("quickOpen.navigate") }}</span
+            >
             <span><kbd class="px-2 py-1 rounded bg-muted">⏎</kbd> {{ t("quickOpen.select") }}</span>
             <span><kbd class="px-2 py-1 rounded bg-muted">ESC</kbd> {{ t("quickOpen.close") }}</span>
             <span class="hidden sm:inline"

@@ -24,10 +24,11 @@ import type { SqlObjectNavigationTarget } from "@/lib/sql/sqlNavigation";
 defineProps<{
   sidebarWidth: number;
   classicLayout?: boolean;
+  resizeEnabled?: boolean;
 }>();
 
 const emit = defineEmits<{
-  import: [source: "dbx" | "navicat" | "dbeaver" | "datagrip" | "rdm" | "another-redis"];
+  import: [source: "dbx" | "navicat" | "dbeaver" | "datagrip" | "sqlark" | "rdm" | "another-redis"];
   export: [];
   startResize: [event: PointerEvent];
   collapse: [];
@@ -37,7 +38,7 @@ const emit = defineEmits<{
   "open-dependency-object": [context: ObjectDependencyTarget, target: SqlObjectNavigationTarget];
 }>();
 
-type ImportSource = "dbx" | "navicat" | "dbeaver" | "datagrip" | "rdm" | "another-redis";
+type ImportSource = "dbx" | "navicat" | "dbeaver" | "datagrip" | "sqlark" | "rdm" | "another-redis";
 
 const { t } = useI18n();
 const connectionStore = useConnectionStore();
@@ -54,6 +55,7 @@ const importSourceItems = computed(() => [
   { value: "navicat", label: t("sidebar.importNavicat") },
   { value: "dbeaver", label: t("sidebar.importDbeaver") },
   { value: "datagrip", label: t("sidebar.importDatagrip") },
+  { value: "sqlark", label: t("sidebar.importSqlark"), tooltip: "SQLark" },
   { value: "rdm", label: t("sidebar.importRdm"), tooltip: "RedisDesktopManager" },
   { value: "another-redis", label: t("sidebar.importAnotherRedis"), tooltip: "Another Redis Desktop Manager" },
 ]);
@@ -351,7 +353,7 @@ defineExpose({ focusSearch, locateTabInSidebar, disconnectAllActiveConnections, 
       </div>
       <PluginShortcutBar v-if="settingsStore.editorSettings.pluginShortcuts.enabled && settingsStore.editorSettings.pluginShortcuts.position === 'sidebar-bottom'" position="sidebar-bottom" />
     </div>
-    <div class="panel-resize-handle panel-resize-handle--right" @pointerdown="emit('startResize', $event)" />
+    <div v-if="resizeEnabled !== false" class="panel-resize-handle panel-resize-handle--right" @pointerdown="emit('startResize', $event)" />
     <Dialog v-model:open="showDeleteSelectedConfirm">
       <DialogContent class="sm:max-w-[400px]">
         <DialogHeader>

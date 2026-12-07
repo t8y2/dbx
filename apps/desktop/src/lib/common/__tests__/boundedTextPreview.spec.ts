@@ -2,6 +2,16 @@ import { describe, expect, it } from "vitest";
 import { createBoundedTextPreview } from "@/lib/common/boundedTextPreview";
 
 describe("createBoundedTextPreview", () => {
+  it.each(["\r", "\r\n", "\n"])("omits whole line endings at the preview boundaries (%j)", (separator) => {
+    const preview = createBoundedTextPreview(["one", "two", "three"].join(separator), { maxCharacters: 100, maxLines: 2 });
+    expect(preview).toMatchObject({ head: "one", tail: "three", truncated: true, totalLines: 3, omittedLines: 1 });
+  });
+
+  it("does not split CRLF at a character limit", () => {
+    const preview = createBoundedTextPreview("a\r\nlong middle\r\nb", { maxCharacters: 4, maxLines: 10 });
+    expect(preview).toMatchObject({ head: "a", tail: "b" });
+  });
+
   it("keeps short text unchanged", () => {
     const sql = "DROP TABLE IF EXISTS users;\nSELECT 1;";
 

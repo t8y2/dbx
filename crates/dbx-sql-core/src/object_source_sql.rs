@@ -42,6 +42,10 @@ pub struct EditableObjectSourceSqlInput {
     pub schema: Option<String>,
     pub name: String,
     pub source: String,
+    /// Driver-reported identifier quote (e.g. `` ` `` for GaussDB MySQL-compatible mode).
+    /// When set, quoted names emitted in the editable source honor this character.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier_quote: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,6 +69,9 @@ pub struct RoutineRenameObjectSourceInput {
     pub name: String,
     pub new_name: String,
     pub source: String,
+    /// Driver-reported identifier quote (e.g. `` ` `` for GaussDB MySQL-compatible mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier_quote: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,7 +182,12 @@ pub fn build_routine_rename_object_source_statements(
     let renamed_source = if is_mysql_like(input.database_type) {
         replace_mysql_routine_declaration_name(source, &input.new_name)
     } else {
-        replace_sql_routine_declaration_name(source, input.schema.as_deref(), &input.new_name)
+        replace_sql_routine_declaration_name(
+            source,
+            input.schema.as_deref(),
+            &input.new_name,
+            input.identifier_quote.as_deref(),
+        )
     };
     let Some(renamed_source) = renamed_source else {
         return Err(format!("Cannot rewrite the {:?} name in the object source.", input.object_type));
@@ -194,7 +206,7 @@ pub fn build_routine_rename_object_source_statements(
             format!(
                 "DROP {} {};",
                 object_type_keyword(&input.object_type),
-                postgres_qualified_name(input.schema.as_deref(), &input.name)
+                postgres_qualified_name(input.schema.as_deref(), &input.name, None)
             ),
         ]);
     }
@@ -205,6 +217,7 @@ pub fn build_routine_rename_object_source_statements(
         schema: input.schema,
         name: input.name,
         source: renamed_source,
+        identifier_quote: input.identifier_quote,
     })
 }
 
@@ -588,7 +601,7 @@ fn build_executable_object_source_statements_with_mysql_validation_name(
         }
         return Ok(vec![format!(
             "CREATE OR REPLACE VIEW {} AS\n{}",
-            postgres_qualified_name(input.schema.as_deref(), &input.name),
+            postgres_qualified_name(input.schema.as_deref(), &input.name, input.identifier_quote.as_deref()),
             ensure_semicolon(source)
         )]);
     }
@@ -702,6 +715,13 @@ pub fn fingerprint_oracle_routine_object_source(input: EditableObjectSourceSqlIn
                 Token::Whitespace(Whitespace::Space | Whitespace::Tab | Whitespace::Newline) | Token::EOF
             )
         })
+        // DBMS_METADATA.GET_DDL spells out the default `EDITIONABLE` clause, ALL_SOURCE never
+        // stores it. Comparing token text would then call an unchanged package a mismatch
+        // purely because it was read through a different catalog, which is what made a
+        // save report a definition mismatch right after committing its own DDL. Only the
+        // default is ignored: NONEDITIONABLE is a real property of the object and must keep
+        // distinguishing definitions.
+        .filter(|token| !token_unquoted_word_is(&token.token, "EDITIONABLE"))
         .collect::<Vec<_>>();
     let last_statement_token = tokens.iter().rposition(|token| {
         !matches!(
@@ -712,12 +732,15 @@ pub fn fingerprint_oracle_routine_object_source(input: EditableObjectSourceSqlIn
     if last_statement_token.is_some_and(|index| tokens[index].token == Token::SemiColon) {
         tokens.remove(last_statement_token.unwrap());
     }
+    let locator = RoutineSourceLocator::new(&input.source);
     let token_fingerprints = tokens
         .iter()
         .map(|token| {
-            let start = routine_location_to_byte_offset(&input.source, token.span.start)
+            let start = locator
+                .offset(token.span.start)
                 .ok_or_else(|| "Cannot map Oracle routine token positions to the source text.".to_string())?;
-            let end = routine_location_to_byte_offset(&input.source, token.span.end)
+            let end = locator
+                .offset(token.span.end)
                 .ok_or_else(|| "Cannot map Oracle routine token positions to the source text.".to_string())?;
             if start >= end || end > input.source.len() {
                 return Err("Oracle routine token positions overlap or exceed the source text.".to_string());
@@ -748,13 +771,13 @@ fn validate_oracle_object_source(
             token_word_is(token, keyword)
         }
     };
-    let identifier_is = |token: &Token, expected: &str| {
-        if is_type {
-            matches!(token, Token::Word(word) if if word.quote_style.is_some() { word.value == expected } else { word.value.to_ascii_uppercase() == expected })
-        } else {
-            oracle_identifier_matches(token, expected)
-        }
-    };
+    // The declaration position fixes the role of these tokens: whatever follows
+    // `PACKAGE BODY` (or the owner's period) is the object name. Oracle accepts most
+    // words sqlparser lists as keywords as unquoted names (TRY, DATA, STATUS, ...), so
+    // rejecting keyword-shaped words here refused to read back or save such objects.
+    // An unquoted name still has to equal the expected one case-insensitively, and a
+    // quoted one exactly, so no other object can pass.
+    let identifier_is = |token: &Token, expected: &str| matches!(token, Token::Word(word) if if word.quote_style.is_some() { word.value == expected } else { word.value.to_ascii_uppercase() == expected });
     let initial_tokens =
         Tokenizer::new(&OracleDialect {}, source).tokenize_with_location().map_err(|error| error.to_string())?;
     let first_significant = initial_tokens.iter().find(|token| !matches!(token.token, Token::Whitespace(_)));
@@ -1067,10 +1090,6 @@ pub fn build_oracle_type_management_trigger_source(
     build_oracle_type_management_source(input)
 }
 
-fn oracle_identifier_matches(token: &Token, expected: &str) -> bool {
-    matches!(token, Token::Word(word) if identifier_matches(word, expected))
-}
-
 fn unquoted_keyword_is(token: &Token, expected: &str) -> bool {
     matches!(token, Token::Word(word) if word.quote_style.is_none() && word.value.eq_ignore_ascii_case(expected))
 }
@@ -1152,7 +1171,7 @@ pub fn build_view_ddl_sql(input: BuildViewDdlInput) -> String {
     let qualified_name = if use_backtick {
         mysql_qualified_name(input.schema.as_deref(), &input.name)
     } else {
-        postgres_qualified_name(input.schema.as_deref(), &input.name)
+        postgres_qualified_name(input.schema.as_deref(), &input.name, None)
     };
 
     if input.database_type.is_none()
@@ -1300,7 +1319,7 @@ fn build_routine_rename_cleanup(input: &EditableObjectSourceSqlInput, source: &s
     Some(format!(
         "DROP {} IF EXISTS {}{};",
         object_type_keyword(&input.object_type),
-        postgres_qualified_name(input.schema.as_deref(), &input.name),
+        postgres_qualified_name(input.schema.as_deref(), &input.name, input.identifier_quote.as_deref()),
         declaration.signature
     ))
 }
@@ -1386,7 +1405,7 @@ fn oceanbase_sequence_edit_sql(input: &EditableObjectSourceSqlInput) -> Result<S
     }
     Ok(format!(
         "ALTER SEQUENCE {}\n  {};",
-        postgres_qualified_name(input.schema.as_deref(), &input.name),
+        postgres_qualified_name(input.schema.as_deref(), &input.name, None),
         options.join("\n  ")
     ))
 }
@@ -1566,7 +1585,7 @@ fn executable_oracle_view_ddl(schema: Option<&str>, name: &str, source: &str) ->
         return ensure_semicolon(&format!("{}{}", &trimmed[..statement_start], replaced));
     }
 
-    format!("CREATE OR REPLACE VIEW {} AS\n{}", postgres_qualified_name(schema, name), ensure_semicolon(trimmed))
+    format!("CREATE OR REPLACE VIEW {} AS\n{}", postgres_qualified_name(schema, name, None), ensure_semicolon(trimmed))
 }
 
 fn is_oracle_plsql_script_target(database_type: DatabaseType) -> bool {
@@ -1740,14 +1759,25 @@ fn informix_view_definition(schema: Option<&str>, name: &str, source: &str) -> (
     }
 }
 
-fn postgres_qualified_name(schema: Option<&str>, name: &str) -> String {
+fn postgres_qualified_name(schema: Option<&str>, name: &str, identifier_quote: Option<&str>) -> String {
     schema
         .into_iter()
         .chain(std::iter::once(name))
         .filter(|part| !part.is_empty())
-        .map(quote_postgres_identifier)
+        .map(|part| quote_identifier_part(part, identifier_quote))
         .collect::<Vec<_>>()
         .join(".")
+}
+
+/// Quotes a single qualified-name part, honoring a driver-reported backtick
+/// identifier quote (GaussDB MySQL-compatible mode) and otherwise falling back
+/// to the PostgreSQL double quote.
+fn quote_identifier_part(value: &str, identifier_quote: Option<&str>) -> String {
+    if identifier_quote == Some("`") {
+        quote_mysql_identifier(value)
+    } else {
+        quote_postgres_identifier(value)
+    }
 }
 
 fn informix_identifier(name: &str) -> String {
@@ -2097,21 +2127,23 @@ fn sqlserver_qualified_name(schema: Option<&str>, name: &str) -> String {
         .join(".")
 }
 
-fn unquote_postgres_identifier(value: &str) -> String {
+fn split_qualified_routine_name(value: &str) -> Vec<String> {
+    Regex::new(r#""(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*"#)
+        .unwrap()
+        .find_iter(value)
+        .map(|part| unquote_quoted_identifier(part.as_str()))
+        .collect()
+}
+
+fn unquote_quoted_identifier(value: &str) -> String {
     let trimmed = value.trim();
     if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
         trimmed[1..trimmed.len() - 1].replace("\"\"", "\"")
+    } else if trimmed.starts_with('`') && trimmed.ends_with('`') && trimmed.len() >= 2 {
+        trimmed[1..trimmed.len() - 1].replace("``", "`")
     } else {
         trimmed.to_string()
     }
-}
-
-fn split_qualified_routine_name(value: &str) -> Vec<String> {
-    Regex::new(r#""(?:""|[^"])+"|[A-Za-z_][\w$]*"#)
-        .unwrap()
-        .find_iter(value)
-        .map(|part| unquote_postgres_identifier(part.as_str()))
-        .collect()
 }
 
 fn unquote_mysql_identifier(value: &str) -> String {
@@ -2133,7 +2165,7 @@ fn split_mysql_qualified_routine_name(value: &str) -> Vec<String> {
 
 fn routine_declaration(source: &str) -> Option<RoutineDeclaration> {
     let re = Regex::new(
-        r#"(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(FUNCTION|PROCEDURE)\s+((?:"(?:""|[^"])+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|[A-Za-z_][\w$]*))?)\s*(\(.*?\))?"#,
+        r#"(?is)^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(FUNCTION|PROCEDURE)\s+((?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*))?)\s*(\(.*?\))?"#,
     )
     .unwrap();
     let captures = re.captures(source)?;
@@ -2144,9 +2176,14 @@ fn routine_declaration(source: &str) -> Option<RoutineDeclaration> {
     Some(RoutineDeclaration { kind, name, signature })
 }
 
-fn replace_sql_routine_declaration_name(source: &str, schema: Option<&str>, new_name: &str) -> Option<String> {
+fn replace_sql_routine_declaration_name(
+    source: &str,
+    schema: Option<&str>,
+    new_name: &str,
+    identifier_quote: Option<&str>,
+) -> Option<String> {
     let re = Regex::new(
-        r#"(?is)^(\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:FUNCTION|PROCEDURE)\s+)((?:"(?:""|[^"])+"|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|[A-Za-z_][\w$]*))?)"#,
+        r#"(?is)^(\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:(?:NON)?EDITIONABLE\s+)?(?:FUNCTION|PROCEDURE)\s+)((?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*)(?:\s*\.\s*(?:"(?:""|[^"])+"|`(?:``|[^`])+`|[A-Za-z_][\w$]*))?)"#,
     )
     .unwrap();
     let captures = re.captures(source)?;
@@ -2157,9 +2194,13 @@ fn replace_sql_routine_declaration_name(source: &str, schema: Option<&str>, new_
     let schema_name =
         schema.or_else(|| existing_parts.first().filter(|_| existing_parts.len() > 1).map(String::as_str));
     let replacement = if let Some(schema_name) = schema_name {
-        format!("{}.{}", quote_postgres_identifier(schema_name), quote_postgres_identifier(new_name))
+        format!(
+            "{}.{}",
+            quote_identifier_part(schema_name, identifier_quote),
+            quote_identifier_part(new_name, identifier_quote)
+        )
     } else {
-        quote_postgres_identifier(new_name)
+        quote_identifier_part(new_name, identifier_quote)
     };
     Some(format!("{}{}{}{}", &source[..full.start()], prefix, replacement, &source[full.end()..]))
 }
@@ -2291,21 +2332,46 @@ fn rewrite_oracle_routine_self_references(
     Ok(result)
 }
 
-fn routine_location_to_byte_offset(source: &str, location: sqlparser::tokenizer::Location) -> Option<usize> {
-    let mut line = 1;
-    let mut column = 1;
-    for (offset, character) in source.char_indices() {
-        if line == location.line && column == location.column {
-            return Some(offset);
-        }
-        if character == '\n' {
-            line += 1;
-            column = 1;
-        } else {
-            column += 1;
-        }
+/// Maps tokenizer locations (1-based line, 1-based character column; only `\n` starts a
+/// line) to byte offsets in one source text.
+///
+/// Built once per text so that mapping every token of a source stays linear. Scanning from
+/// the start for each token made fingerprinting a 40K-character package body quadratic:
+/// comparing a saved package with its readback took about ten seconds of pure CPU.
+struct RoutineSourceLocator<'a> {
+    source: &'a str,
+    line_starts: Vec<usize>,
+}
+
+impl<'a> RoutineSourceLocator<'a> {
+    fn new(source: &'a str) -> Self {
+        let mut line_starts = vec![0];
+        // `\n` is never part of a multi-byte UTF-8 sequence, so a byte scan is exact.
+        line_starts.extend(source.bytes().enumerate().filter(|(_, byte)| *byte == b'\n').map(|(offset, _)| offset + 1));
+        Self { source, line_starts }
     }
-    (line == location.line && column == location.column).then_some(source.len())
+
+    fn offset(&self, location: sqlparser::tokenizer::Location) -> Option<usize> {
+        let line = usize::try_from(location.line).ok()?.checked_sub(1)?;
+        let column = usize::try_from(location.column).ok()?;
+        let start = *self.line_starts.get(line)?;
+        let mut current = 1;
+        for (offset, character) in self.source[start..].char_indices() {
+            if current == column {
+                return Some(start + offset);
+            }
+            // The newline itself is the last addressable column of its line.
+            if character == '\n' {
+                return None;
+            }
+            current += 1;
+        }
+        (current == column).then_some(self.source.len())
+    }
+}
+
+fn routine_location_to_byte_offset(source: &str, location: sqlparser::tokenizer::Location) -> Option<usize> {
+    RoutineSourceLocator::new(source).offset(location)
 }
 
 fn token_word_is(token: &Token, expected: &str) -> bool {
@@ -2402,7 +2468,7 @@ fn executable_duckdb_view_ddl(schema: Option<&str>, name: &str, source: &str) ->
         return ensure_semicolon(&existing_view_statement.replace(source, "CREATE OR REPLACE VIEW "));
     }
 
-    format!("CREATE OR REPLACE VIEW {} AS\n{}", postgres_qualified_name(schema, name), ensure_semicolon(source))
+    format!("CREATE OR REPLACE VIEW {} AS\n{}", postgres_qualified_name(schema, name, None), ensure_semicolon(source))
 }
 
 fn parse_object_source_kind(value: &str) -> Option<ObjectSourceKind> {
@@ -2439,6 +2505,165 @@ fn parse_object_source_kind(value: &str) -> Option<ObjectSourceKind> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn oracle_objects_named_like_sqlparser_keywords_validate_and_save() {
+        // TRY, DATA and STATUS are keywords to sqlparser but ordinary unquoted Oracle names;
+        // packages called like that could not be read back or saved at all.
+        let validate = |kind: ObjectSourceKind, name: &str, source: &str| {
+            validate_oracle_executable_object_source(OracleObjectSourceValidationInput {
+                database_type: DatabaseType::Oracle,
+                object_type: kind,
+                schema: Some("SCOTT".into()),
+                name: name.into(),
+                source: source.into(),
+            })
+        };
+        for name in ["try", "data", "status"] {
+            let upper = name.to_uppercase();
+            let spec = format!(
+                "PACKAGE {name} IS
+  PROCEDURE RUN(IRET OUT VARCHAR2);
+end {name};
+"
+            );
+            let body = format!(
+                "PACKAGE BODY {name} IS
+  PROCEDURE RUN(IRET OUT VARCHAR2) IS
+  BEGIN
+    IRET := '1';
+  END;
+end {name};
+"
+            );
+            assert_eq!(validate(ObjectSourceKind::Package, &upper, &spec), Ok(()), "{name} spec");
+            assert_eq!(validate(ObjectSourceKind::PackageBody, &upper, &body), Ok(()), "{name} body");
+            let prepared = prepare_oracle_routine_definition(OracleRoutineDefinitionInput {
+                database_type: DatabaseType::Oracle,
+                object_type: ObjectSourceKind::PackageBody,
+                source_owner: "SCOTT".into(),
+                target_owner: "SCOTT".into(),
+                name: upper.clone(),
+                source: format!("CREATE OR REPLACE {body}"),
+                replace: true,
+            })
+            .unwrap();
+            assert!(prepared.contains(&format!("PACKAGE BODY \"SCOTT\".\"{upper}\" IS")), "{prepared}");
+        }
+
+        // The name still has to be the selected object: another name, a quoted name that
+        // differs in case, or another owner are all refused.
+        let body = "PACKAGE BODY try IS
+  PROCEDURE RUN IS BEGIN NULL; END;
+end try;
+";
+        assert!(validate(ObjectSourceKind::PackageBody, "TRX", body).is_err());
+        let quoted = "PACKAGE BODY \"try\" IS
+  PROCEDURE RUN IS BEGIN NULL; END;
+end \"try\";
+";
+        assert!(validate(ObjectSourceKind::PackageBody, "TRY", quoted).is_err());
+        assert_eq!(validate(ObjectSourceKind::PackageBody, "try", quoted), Ok(()));
+        let owned = "PACKAGE BODY data.try IS
+  PROCEDURE RUN IS BEGIN NULL; END;
+end try;
+";
+        assert!(validate(ObjectSourceKind::PackageBody, "TRY", owned).is_err(), "owner DATA is not SCOTT");
+    }
+
+    /// The original per-call scan, kept as the reference the locator must match exactly.
+    fn reference_location_to_byte_offset(source: &str, location: sqlparser::tokenizer::Location) -> Option<usize> {
+        let mut line = 1;
+        let mut column = 1;
+        for (offset, character) in source.char_indices() {
+            if line == location.line && column == location.column {
+                return Some(offset);
+            }
+            if character == '\n' {
+                line += 1;
+                column = 1;
+            } else {
+                column += 1;
+            }
+        }
+        (line == location.line && column == location.column).then_some(source.len())
+    }
+
+    #[test]
+    fn routine_source_locator_matches_the_reference_scan_at_every_position() {
+        // Deterministic LCG so the generated texts are reproducible without a dependency.
+        let mut seed: u64 = 0x5eed_1234_abcd_0001;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize
+        };
+        let alphabet = ["a", "Z", " ", "\t", "\n", "\r", "\r\n", "é", "中", "😀", ";", "'"];
+        let mut texts = vec![String::new(), "\n".into(), "\r\n".into(), "abc".into(), "abc\n".into(), "\n\n".into()];
+        for _ in 0..300 {
+            let length = next() % 40;
+            texts.push((0..length).map(|_| alphabet[next() % alphabet.len()]).collect());
+        }
+        for text in &texts {
+            let locator = RoutineSourceLocator::new(text);
+            let lines = text.matches('\n').count() as u64 + 1;
+            let widest = text.split('\n').map(|line| line.chars().count()).max().unwrap_or(0) as u64;
+            for line in 0..=lines + 2 {
+                for column in 0..=widest + 3 {
+                    let location = sqlparser::tokenizer::Location { line, column };
+                    assert_eq!(
+                        locator.offset(location),
+                        reference_location_to_byte_offset(text, location),
+                        "text {text:?} at line {line} column {column}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn large_package_body() -> String {
+        let mut source = String::from("CREATE OR REPLACE PACKAGE BODY \"APP\".\"BIG_PKG\" AS\r\n");
+        for index in 0..400 {
+            source.push_str(&format!(
+                "  -- 过程 {index}: 注释含中文\r\n  PROCEDURE P_{index}(I_ID IN NUMBER, O_MSG OUT VARCHAR2) IS\r\n    V_NAME VARCHAR2(100) := 'n''{index}';\r\n  BEGIN\r\n    SELECT NAME INTO V_NAME FROM T_ITEM WHERE ID = I_ID AND FLAG = {index};\r\n    O_MSG := V_NAME || ' ok';\r\n  END P_{index};\r\n"
+            ));
+        }
+        source.push_str("END BIG_PKG;\r\n");
+        source
+    }
+
+    #[test]
+    fn routine_source_locator_maps_every_token_of_a_large_package_like_the_reference() {
+        let source = large_package_body();
+        assert!(source.len() > 40_000, "fixture should be at least as large as a real package body");
+        let tokens = Tokenizer::new(&OracleDialect {}, &source).tokenize_with_location().unwrap();
+        let locator = RoutineSourceLocator::new(&source);
+        // Every 7th token keeps the quadratic reference affordable in a debug test run.
+        for token in tokens.iter().step_by(7) {
+            for location in [token.span.start, token.span.end] {
+                assert_eq!(locator.offset(location), reference_location_to_byte_offset(&source, location));
+            }
+        }
+    }
+
+    #[test]
+    fn fingerprinting_a_large_package_body_is_not_quadratic() {
+        let source = large_package_body();
+        let started = std::time::Instant::now();
+        let fingerprint = fingerprint_oracle_routine_object_source(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Oracle,
+            object_type: ObjectSourceKind::PackageBody,
+            schema: Some("APP".into()),
+            name: "BIG_PKG".into(),
+            source: source.clone(),
+            identifier_quote: None,
+        })
+        .unwrap();
+        let elapsed = started.elapsed();
+        assert!(fingerprint.contains("P_399"));
+        // Scanning from the start for every token took seconds on a body this size; the
+        // linear mapping stays far below this generous bound even in debug builds.
+        assert!(elapsed < std::time::Duration::from_secs(3), "fingerprint took {elapsed:?}");
+    }
+
     fn oracle_routine_fingerprint(source: &str) -> Result<String, String> {
         fingerprint_oracle_routine_object_source(EditableObjectSourceSqlInput {
             database_type: DatabaseType::OceanbaseOracle,
@@ -2446,6 +2671,7 @@ mod tests {
             schema: Some("APP".into()),
             name: "CALLER_1".into(),
             source: source.into(),
+            identifier_quote: None,
         })
     }
 
@@ -2509,6 +2735,7 @@ mod tests {
             schema: Some("Exact Owner".to_string()),
             name: name.to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         }
     }
 
@@ -2759,6 +2986,7 @@ mod tests {
                 schema: Some("APP".into()),
                 name: "ROOT".into(),
                 source: source.into(),
+                identifier_quote: None,
             })
             .map(|(_, fingerprint)| fingerprint)
         };
@@ -2776,6 +3004,7 @@ mod tests {
             schema: schema.map(str::to_string),
             name: name.to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         }
     }
 
@@ -2856,6 +3085,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "refresh_cache".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         }
     }
 
@@ -2866,6 +3096,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "usp_demo".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         };
 
         assert_eq!(build_editable_object_source(input.clone()), expected);
@@ -2879,6 +3110,7 @@ mod tests {
             schema: Some("gbasedbt".to_string()),
             name: name.to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap()
     }
@@ -2910,6 +3142,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "usp_demo".to_string(),
             source: "CREATE PROCEDURE dbo.usp_demo AS SELECT 1;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(sql, "ALTER PROCEDURE dbo.usp_demo AS SELECT 1;");
@@ -2923,6 +3156,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "usp_demo".to_string(),
             source: "ALTER PROCEDURE dbo.usp_demo AS SELECT 1;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(sql, "ALTER PROCEDURE dbo.usp_demo AS SELECT 1;");
@@ -2936,6 +3170,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "fn_demo".to_string(),
             source: "CREATE FUNCTION dbo.fn_demo() RETURNS INT AS BEGIN RETURN 1 END;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(sql, "ALTER FUNCTION dbo.fn_demo() RETURNS INT AS BEGIN RETURN 1 END;");
@@ -2949,6 +3184,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "fn_demo".to_string(),
             source: "CREATE OR ALTER FUNCTION dbo.fn_demo() RETURNS INT AS BEGIN RETURN 1 END;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(sql, "ALTER FUNCTION dbo.fn_demo() RETURNS INT AS BEGIN RETURN 1 END;");
@@ -3004,6 +3240,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "new_view".to_string(),
             source: "CREATE VIEW dbo.new_view AS SELECT * FROM AppInfo".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3018,6 +3255,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "new_view".to_string(),
             source: "CREATE OR ALTER VIEW dbo.new_view AS SELECT * FROM AppInfo;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3032,6 +3270,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "new_view".to_string(),
             source: "SELECT\n  *\nFROM AppInfo".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3088,6 +3327,7 @@ mod tests {
             schema: Some("main".to_string()),
             name: "active_orders".to_string(),
             source: "CREATE VIEW active_orders AS SELECT id FROM orders WHERE active".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3102,6 +3342,7 @@ mod tests {
             schema: Some("reporting".to_string()),
             name: "active orders".to_string(),
             source: "SELECT id FROM orders WHERE active".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -3118,6 +3359,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active users".to_string(),
             source: " SELECT id, name FROM users WHERE active ".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(
@@ -3135,6 +3377,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active_users".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(sql, format!("{source};"));
@@ -3148,6 +3391,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active_users".to_string(),
             source: "CREATE VIEW public.active_users AS SELECT id, name FROM users WHERE active = true".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3166,6 +3410,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active_users".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3180,6 +3425,7 @@ mod tests {
             schema: Some("dbx_issue3895_repro".to_string()),
             name: "edited_view".to_string(),
             source: "SELECT id, label FROM source_rows WHERE id >= 1".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -3196,6 +3442,7 @@ mod tests {
             schema: Some("dbx_issue3895_repro".to_string()),
             name: "edited_view".to_string(),
             source: "CREATE VIEW dbx_issue3895_repro.edited_view AS SELECT id, label FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3210,6 +3457,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: "CREATE FORCE VIEW app.edited_view AS SELECT id FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3224,6 +3472,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: "CREATE RECURSIVE FORCE VIEW app.edited_view AS SELECT id FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3238,6 +3487,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: "CREATE TEMPORARY RECURSIVE FORCE VIEW app.edited_view AS SELECT id FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3256,6 +3506,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3270,6 +3521,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: "-- keep this note\nCREATE VIEW app.edited_view AS SELECT id FROM source_rows".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3285,6 +3537,7 @@ mod tests {
             name: "edited_view".to_string(),
             source: "/* CREATE VIEW in this comment is ignored */\nCREATE VIEW app.edited_view AS SELECT id FROM source_rows"
                 .to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3303,6 +3556,7 @@ mod tests {
             name: "edited_view".to_string(),
             source: "/* outer /* nested */ comment */\nCREATE FORCE VIEW app.edited_view AS SELECT id FROM source_rows"
                 .to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3322,6 +3576,7 @@ mod tests {
             source:
                 "/* level 1 /* level 2 /* level 3 */ level 2 */ level 1 */\nCREATE VIEW app.edited_view AS SELECT id FROM source_rows"
                     .to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3340,6 +3595,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "edited_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3355,6 +3611,7 @@ mod tests {
             schema: Some("public".to_string()),
             name: "active_users".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3370,6 +3627,7 @@ mod tests {
                 schema: Some("public".to_string()),
                 name: "active users".to_string(),
                 source: " SELECT id, name FROM users WHERE active ".to_string(),
+                identifier_quote: None,
             })
             .unwrap();
             assert_eq!(
@@ -3387,6 +3645,7 @@ mod tests {
             schema: Some("DBX_TEST".to_string()),
             name: "V_ACTIVE_USERS".to_string(),
             source: "SELECT id, name FROM users WHERE active = 1".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3414,6 +3673,7 @@ mod tests {
                 schema: Some("SYS".to_string()),
                 name: "DBX_VIEW_SAVE_PROBE".to_string(),
                 source: source.to_string(),
+                identifier_quote: None,
             };
 
             assert_eq!(build_editable_object_source(input.clone()), expected);
@@ -3439,6 +3699,7 @@ mod tests {
                 schema: Some("SYS".to_string()),
                 name: "DBX_VIEW_SAVE_PROBE".to_string(),
                 source: source.to_string(),
+                identifier_quote: None,
             })
             .unwrap();
 
@@ -3454,6 +3715,7 @@ mod tests {
             schema: Some("DBX_TEST".to_string()),
             name: "V_ACTIVE_USERS".to_string(),
             source: "CREATE FORCE EDITIONABLE VIEW DBX_TEST.V_ACTIVE_USERS AS SELECT id FROM users".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3468,6 +3730,7 @@ mod tests {
             schema: Some("DBX_TEST".to_string()),
             name: "V_ACTIVE_USERS".to_string(),
             source: "SELECT id, name FROM users WHERE active = 1".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(
@@ -3559,6 +3822,7 @@ mod tests {
             schema: Some("gbasedbt".to_string()),
             name: "demo_view".to_string(),
             source: "create view \"gbasedbt\".demo_view as select id from users".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(sql, "CREATE VIEW demo_view as select id from users;");
@@ -3572,6 +3836,7 @@ mod tests {
             schema: Some("gbasedbt".to_string()),
             name: "v_orders".to_string(),
             source: "create view \"gbasedbt\".v_orders as select id from orders".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(sql, "CREATE VIEW v_orders as select id from orders;");
@@ -3678,6 +3943,7 @@ mod tests {
             schema: Some("APP".to_string()),
             name: "ACTIVE_ORDERS".to_string(),
             source: "SELECT \"ID\" FROM \"APP\".\"ORDERS\"".to_string(),
+            identifier_quote: None,
         });
         assert_eq!(
             editable,
@@ -3690,6 +3956,7 @@ mod tests {
             schema: Some("APP".to_string()),
             name: "ACTIVE_ORDERS".to_string(),
             source: "CREATE VIEW \"APP\".\"ACTIVE_ORDERS\" AS SELECT \"ID\" FROM \"APP\".\"ORDERS\"".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(
@@ -3703,6 +3970,7 @@ mod tests {
             schema: Some("_SYS_BIC".to_string()),
             name: "pkg/CALC_ORDERS".to_string(),
             source: String::new(),
+            identifier_quote: None,
         });
         assert_eq!(empty_editable, "");
     }
@@ -3734,6 +4002,64 @@ mod tests {
     }
 
     #[test]
+    fn gaussdb_mysql_mode_object_source_uses_connection_backtick_quotes() {
+        // GaussDB in M/B/MYSQL compatibility mode reports a backtick identifier
+        // quote through the connection. The rebuilt DDL must follow it instead of
+        // the PostgreSQL double quote (where `"` is a string literal).
+        let backtick = Some("`".to_string());
+
+        let view = build_view_ddl_sql(BuildViewDdlInput {
+            database_type: Some(DatabaseType::Gaussdb),
+            schema: Some("audit-schema".to_string()),
+            name: "active_users".to_string(),
+            source: "SELECT id FROM users".to_string(),
+            identifier_quote: backtick.clone(),
+        });
+        assert_eq!(view, "CREATE OR REPLACE VIEW `audit-schema`.`active_users` AS\nSELECT id FROM users;");
+
+        let executable = build_executable_object_source_sql(EditableObjectSourceSqlInput {
+            database_type: DatabaseType::Gaussdb,
+            object_type: ObjectSourceKind::View,
+            schema: Some("audit-schema".to_string()),
+            name: "active_users".to_string(),
+            source: "SELECT id FROM users".to_string(),
+            identifier_quote: backtick.clone(),
+        })
+        .unwrap();
+        assert_eq!(executable, "CREATE OR REPLACE VIEW `audit-schema`.`active_users` AS\nSELECT id FROM users;");
+
+        let renamed = build_routine_rename_object_source_statements(RoutineRenameObjectSourceInput {
+            database_type: DatabaseType::Gaussdb,
+            object_type: ObjectSourceKind::Function,
+            schema: Some("public".to_string()),
+            name: "refresh_cache".to_string(),
+            new_name: "refresh_cache v2".to_string(),
+            source:
+                "CREATE FUNCTION public.refresh_cache() RETURNS integer AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql"
+                    .to_string(),
+            identifier_quote: backtick.clone(),
+        })
+        .unwrap();
+        assert_eq!(
+            renamed,
+            vec![
+                "CREATE FUNCTION `public`.`refresh_cache v2`() RETURNS integer AS $$ BEGIN RETURN 1; END; $$ LANGUAGE plpgsql;".to_string(),
+                "DROP FUNCTION IF EXISTS `public`.`refresh_cache`();".to_string(),
+            ]
+        );
+
+        // Without a connection quote, GaussDB falls back to double quotes.
+        let plain = build_view_ddl_sql(BuildViewDdlInput {
+            database_type: Some(DatabaseType::Gaussdb),
+            schema: Some("audit-schema".to_string()),
+            name: "active_users".to_string(),
+            source: "SELECT id FROM users".to_string(),
+            identifier_quote: None,
+        });
+        assert_eq!(plain, "CREATE OR REPLACE VIEW \"audit-schema\".\"active_users\" AS\nSELECT id FROM users;");
+    }
+
+    #[test]
     fn oracle_package_source_saves_as_single_create_or_replace_statement() {
         let sql = build_executable_object_source_sql(EditableObjectSourceSqlInput {
             database_type: DatabaseType::Oracle,
@@ -3741,6 +4067,7 @@ mod tests {
             schema: Some("HR".to_string()),
             name: "PAYROLL".to_string(),
             source: "CREATE OR REPLACE PACKAGE BODY PAYROLL AS\nEND PAYROLL;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -3818,6 +4145,7 @@ mod tests {
                 schema: Some("public".to_string()),
                 name: "REFRESH_CACHE".to_string(),
                 source: source.to_string(),
+                identifier_quote: None,
             })
             .unwrap();
 
@@ -3875,6 +4203,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "refresh_cache".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         let validation_name = mysql_validation_routine_name("refresh_cache_v2");
@@ -3902,6 +4231,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "refresh_cache".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         let validation_name = mysql_validation_routine_name("refresh_cache");
@@ -3935,6 +4265,7 @@ mod tests {
                 schema: Some("app".to_string()),
                 name: name.to_string(),
                 source: source.to_string(),
+                identifier_quote: None,
             };
 
             let statements = build_executable_object_source_statements(input("refresh_cache")).unwrap();
@@ -3960,6 +4291,7 @@ mod tests {
                 schema: Some("app".to_string()),
                 name: "refresh_cache".to_string(),
                 source: "CREATE PROCEDURE `refresh_cache`() BEGIN SELECT 1; END".to_string(),
+                identifier_quote: None,
             },
             "dbx_transfer_check_0123456789abcdef",
         )
@@ -3981,6 +4313,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "active_count".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         let validation_name = mysql_validation_routine_name("active_count");
@@ -4006,6 +4339,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "refresh_cache".to_string(),
             source: "ALTER PROCEDURE `refresh_cache` COMMENT 'refreshes cache'".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4020,6 +4354,7 @@ mod tests {
             schema: Some("app".to_string()),
             name: "refresh_cache".to_string(),
             source: "CREATE PROCEDURE `refresh_cache`() BEGIN SELECT 1; END".to_string(),
+            identifier_quote: None,
         });
 
         assert_eq!(sql, "CREATE PROCEDURE `refresh_cache`() BEGIN SELECT 1; END;");
@@ -4034,6 +4369,7 @@ mod tests {
             schema: Some("shop".to_string()),
             name: "trg_orders".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4055,6 +4391,7 @@ mod tests {
             name: "trg_orders".to_string(),
             source: "CREATE TRIGGER `trg_orders_v2` BEFORE INSERT ON `orders` FOR EACH ROW SET NEW.updated_at = NOW()"
                 .to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4077,6 +4414,7 @@ mod tests {
             schema: Some("HR".to_string()),
             name: "TRG_EMP".to_string(),
             source: "TRIGGER HR.TRG_EMP BEFORE INSERT ON HR.EMP FOR EACH ROW BEGIN :new.id := 1; END".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4096,6 +4434,7 @@ mod tests {
             schema: Some("HR".to_string()),
             name: "TRG_EMP".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4111,6 +4450,7 @@ mod tests {
             name: "trg_orders".to_string(),
             source: "CREATE TRIGGER `trg_orders` BEFORE INSERT ON `orders` FOR EACH ROW SET NEW.updated_at = NOW()"
                 .to_string(),
+            identifier_quote: None,
         });
         assert_eq!(
             mysql,
@@ -4123,6 +4463,7 @@ mod tests {
             schema: Some("HR".to_string()),
             name: "TRG_EMP".to_string(),
             source: "TRIGGER HR.TRG_EMP BEFORE INSERT ON HR.EMP FOR EACH ROW BEGIN NULL; END".to_string(),
+            identifier_quote: None,
         });
         assert_eq!(oracle, "TRIGGER HR.TRG_EMP BEFORE INSERT ON HR.EMP FOR EACH ROW BEGIN NULL; END;");
     }
@@ -4137,6 +4478,7 @@ mod tests {
             schema: Some("dol_test".to_string()),
             name: "new_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         };
 
         let editable = build_editable_object_source(input.clone());
@@ -4154,6 +4496,7 @@ mod tests {
             schema: Some("dol_test".to_string()),
             name: "new_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4170,6 +4513,7 @@ mod tests {
             schema: Some("dol_test".to_string()),
             name: "new_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4188,6 +4532,7 @@ mod tests {
             schema: Some("dol_test".to_string()),
             name: "new_view".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4405,6 +4750,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "v_active_users".to_string(),
             source: "CREATE VIEW dbo.v_active_users AS SELECT id, name FROM users WHERE active = 1;".to_string(),
+            identifier_quote: None,
         });
         assert_eq!(sql, "ALTER VIEW dbo.v_active_users AS SELECT id, name FROM users WHERE active = 1;");
     }
@@ -4417,6 +4763,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "new_view".to_string(),
             source: "SELECT\n  *\nFROM AppInfo".to_string(),
+            identifier_quote: None,
         });
         assert_eq!(sql, "ALTER VIEW [dbo].[new_view] AS\nSELECT\n  *\nFROM AppInfo;");
     }
@@ -4429,6 +4776,7 @@ mod tests {
             schema: Some("dbo".to_string()),
             name: "usp_demo".to_string(),
             source: "CREATE PROCEDURE dbo.usp_demo AS SELECT 1;".to_string(),
+            identifier_quote: None,
         });
         assert_eq!(sql, "ALTER PROCEDURE dbo.usp_demo AS SELECT 1;");
     }
@@ -4444,6 +4792,7 @@ mod tests {
             source:
                 "CREATE OR REPLACE PROCEDURE \"SYSDBA\".\"SP_TAB_BAKSET_REMOVE_BATCH\" AS\nBEGIN\n  SELECT 1;\nEND;"
                     .to_string(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(
@@ -4464,6 +4813,7 @@ mod tests {
             name: "P_OLD".into(),
             new_name: "P_NEW".into(),
             source: "CREATE OR REPLACE PROCEDURE APP.P_OLD AS BEGIN P_OLD; END P_OLD;".into(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4485,6 +4835,7 @@ mod tests {
                 name: "P_OLD".into(),
                 new_name: "P_NEW".into(),
                 source: source.into(),
+                identifier_quote: None,
             });
             assert!(result.is_err(), "accepted unsafe source: {source}");
         }
@@ -4503,6 +4854,7 @@ mod tests {
                 schema: Some("APP".into()),
                 name: "P_OLD".into(),
                 source: source.into(),
+                identifier_quote: None,
             });
             assert!(result.is_err(), "accepted unsafe source: {source}");
         }
@@ -4516,6 +4868,7 @@ mod tests {
             schema: Some("APP".into()),
             name: "P_NEW".into(),
             source: "CREATE PACKAGE APP.P_NEW AS PROCEDURE RUN; END P_NEW;".into(),
+            identifier_quote: None,
         })
         .unwrap();
         assert_eq!(valid.len(), 1);
@@ -4531,6 +4884,7 @@ mod tests {
                 schema: Some("APP".into()),
                 name: "P_NEW".into(),
                 source: source.into(),
+                identifier_quote: None,
             });
             assert!(result.is_err(), "accepted unsafe package source: {source}");
         }
@@ -4544,6 +4898,7 @@ mod tests {
             schema: Some("MiXeD".into()),
             name: "Pkg".into(),
             source: source.into(),
+            identifier_quote: None,
         };
 
         assert!(build_executable_object_source_statements(input(
@@ -4610,6 +4965,7 @@ END F_REC;"#
             name: "F_REC".to_string(),
             new_name: "F_REC_2".to_string(),
             source: source.to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4634,6 +4990,7 @@ END "F_REC_2";"#
             name: "F_REC".to_string(),
             new_name: "F_REC_2".to_string(),
             source: "CREATE OR REPLACE PROCEDURE \"F_REC\".\"F_REC\" AS BEGIN F_REC; END F_REC;".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4652,6 +5009,7 @@ END "F_REC_2";"#
             name: "F_REC".to_string(),
             new_name: "F_REC_2".to_string(),
             source: "CREATE FUNCTION APP.F_REC(N NUMBER) RETURN NUMBER AS BEGIN SELECT F_REC INTO N FROM T; RETURN N; END F_REC;".to_string(),
+            identifier_quote: None,
         });
 
         assert!(result.unwrap_err().contains("Cannot safely determine whether F_REC"));
@@ -4667,6 +5025,7 @@ END "F_REC_2";"#
             new_name: "F_REC_2".to_string(),
             source: "CREATE FUNCTION APP.F_REC(N NUMBER) RETURN NUMBER AS BEGIN RETURN F_REC_2(N - 1); END F_REC;"
                 .to_string(),
+            identifier_quote: None,
         });
 
         assert!(result.unwrap_err().contains("could capture an existing reference"));
@@ -4681,6 +5040,7 @@ END "F_REC_2";"#
             name: "F_REC".to_string(),
             new_name: "F_REC_2".to_string(),
             source: "CREATE FUNCTION APP.F_REC(N NUMBER) RETURN NUMBER AS FUNCTION F_REC(X NUMBER) RETURN NUMBER IS BEGIN RETURN X; END F_REC; BEGIN RETURN F_REC(N - 1); END F_REC;".to_string(),
+            identifier_quote: None,
         });
 
         assert!(result.unwrap_err().contains("may shadow self-recursive calls"));
@@ -4695,6 +5055,7 @@ END "F_REC_2";"#
             name: "IF".to_string(),
             new_name: "F_IF".to_string(),
             source: "CREATE FUNCTION APP.\"IF\"(N NUMBER) RETURN NUMBER AS BEGIN IF N = 0 THEN RETURN 0; END IF; RETURN \"IF\"(N - 1); END \"IF\";".to_string(),
+            identifier_quote: None,
         })
         .unwrap();
 
@@ -4824,6 +5185,7 @@ END "F_REC_2";"#
             name: "DBX50_OLD_20261014_8F31".into(),
             new_name: "DBX50_NEW_20261014_8F31".into(),
             source: "CREATE OR REPLACE PROCEDURE SYS.DBX50_OLD_20261014_8F31 IS BEGIN DBX50_OLD_20261014_8F31; EXECUTE IMMEDIATE 'BEGIN DBX50_OLD_20261014_8F31; END;'; END;".into(),
+            identifier_quote: None,
         });
 
         let error = result.unwrap_err();

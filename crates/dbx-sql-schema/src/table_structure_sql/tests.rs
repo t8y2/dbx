@@ -194,6 +194,7 @@ fn structure_change_options(
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -480,6 +481,253 @@ fn saphana_table_structure_uses_add_drop_and_alter_syntax() {
     ));
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert_eq!(result.statements, vec!["COMMENT ON COLUMN \"APP\".\"users\".\"name\" IS NULL;"]);
+}
+
+#[test]
+fn spark_paimon_persists_range_rules_and_rejects_overlap() {
+    use super::create_options::{PaimonCreateOptions, PaimonPartitionRange};
+    let mut source = column("score");
+    source.data_type = "BIGINT".into();
+    let options = structure_change_options(DatabaseType::Spark, Some("ods"), "events", vec![source]);
+    let range = |name: &str, lower: &str, upper: &str| PaimonPartitionRange {
+        name: name.into(),
+        lower: lower.into(),
+        upper: upper.into(),
+    };
+    let build = |ranges| {
+        build_create_table_sql_with_dialect_options(
+            options.clone(),
+            None,
+            CreateTableDialectOptions {
+                paimon: Some(PaimonCreateOptions {
+                    partition_mode: "range".into(),
+                    partition_column_ids: vec!["score".into()],
+                    partition_ranges: ranges,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+    };
+    let result = build(vec![range("low", "0", "10"), range("high", "10", "20")]);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert!(result.statements[0].contains(r#"dbx:range-partition:["score",[["low",0,10],["high",10,20]]]"#));
+    assert!(result.statements[0].contains("PARTITIONED BY (`p_range`)"));
+    let overlap = build(vec![range("low", "0", "10"), range("high", "9", "20")]);
+    assert!(overlap.statements.is_empty());
+    assert!(overlap.warnings.iter().any(|warning| warning.contains("non-overlapping")));
+}
+
+#[test]
+fn spark_paimon_derived_partitions() {
+    for (mode, definition) in [
+        ("day", "DATE GENERATED ALWAYS AS (CAST(`ts` AS DATE))"),
+        ("month", "DATE GENERATED ALWAYS AS (TRUNC(CAST(`ts` AS DATE), 'MONTH'))"),
+        ("year", "INT GENERATED ALWAYS AS (YEAR(`ts`))"),
+        ("group", r#"STRING COMMENT 'dbx:group-partition:["ts",[["sample",["first","second"]]]]'"#),
+    ] {
+        let mut source = column("ts");
+        source.data_type = "TIMESTAMP_NTZ".into();
+        source.is_primary_key = true;
+        let result = build_create_table_sql_with_dialect_options(
+            structure_change_options(DatabaseType::Spark, Some("ods"), "events", vec![source]),
+            None,
+            CreateTableDialectOptions {
+                paimon: Some(super::create_options::PaimonCreateOptions {
+                    partition_mode: mode.into(),
+                    partition_groups: "sample=first,second".into(),
+                    partition_column_ids: vec!["ts".into()],
+                    generate_partition: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        let sql = &result.statements[0];
+        assert!(sql.contains(&format!("`p_{mode}` {definition}")));
+        assert!(sql.contains(&format!("PARTITIONED BY (`p_{mode}`)")));
+        assert!(sql.contains(&format!("'primary-key' = 'ts,p_{mode}'")));
+    }
+}
+
+#[test]
+fn spark_paimon_create_and_alter_use_spark_sql() {
+    let mut key = column("event id");
+    key.data_type = "BIGINT(20)".into();
+    key.is_primary_key = true;
+    let mut day = column("dt");
+    day.data_type = "DATE".into();
+    day.is_primary_key = false;
+    let mut payload = column("payload");
+    payload.data_type = "STRING(255)".into();
+    payload.default_value = "''".into();
+    let result = build_create_table_sql_with_dialect_options(
+        structure_change_options(DatabaseType::Spark, Some("analytics"), "events", vec![key, day, payload]),
+        None,
+        CreateTableDialectOptions {
+            paimon: Some(super::create_options::PaimonCreateOptions {
+                partition_column_ids: vec!["dt".into()],
+                bucket_column_ids: vec!["event id".into()],
+                bucket_count: "8".into(),
+                property_rows: vec![("file.format".into(), "parquet".into())],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert!(result.statements[0].starts_with("CREATE TABLE `analytics`.`events`"));
+    let sql = &result.statements[0];
+    assert!(sql.contains("`event id` BIGINT"));
+    assert!(sql.contains("`payload` STRING DEFAULT ''"));
+    assert!(!sql.contains("BIGINT(20)") && !sql.contains("STRING(255)"));
+    assert!(sql.contains("PARTITIONED BY (`dt`)"));
+    assert!(sql.ends_with("TBLPROPERTIES ('bucket' = '8', 'bucket-key' = 'event id', 'file.format' = 'parquet', 'primary-key' = 'event id,dt');"));
+
+    let mut added = column("payload");
+    added.data_type = "STRING(255)".into();
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Spark,
+        Some("analytics"),
+        "events",
+        vec![added],
+    ));
+    assert_eq!(result.statements, ["ALTER TABLE `analytics`.`events` ADD COLUMNS (`payload` STRING);"]);
+}
+
+#[test]
+fn spark_paimon_refuses_renaming_sources_of_write_time_partition_rules() {
+    let mut source = existing_pk_column("Created: At", "TIMESTAMP_NTZ", false, false);
+    source.name = "new_timestamp".into();
+    for (rule, comment_only, drop_partition) in [
+        ("dbx:time-partition:day:created: at", true, false),
+        ("dbx:time-partition:month:Created: At", false, true),
+        ("dbx:time-partition:year:Created: At", false, false),
+        (r#"dbx:range-partition:["Created: At",[["small",0,10]]]"#, false, false),
+        (r#"dbx:group-partition:["Created: At",[["first",["a"]]]]"#, true, false),
+    ] {
+        let mut partition = existing_pk_column("partition_value", "STRING", false, false);
+        let original_partition = partition.original.as_mut().unwrap();
+        if comment_only {
+            original_partition.comment = Some(rule.into());
+        } else {
+            original_partition.extra = Some(rule.into());
+        }
+        partition.marked_for_drop = drop_partition;
+        let result = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Spark,
+            Some("analytics"),
+            "events",
+            vec![source.clone(), partition, column("another_change")],
+        ));
+        assert!(result.statements.is_empty(), "{rule}: {:?}", result.statements);
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("\"Created: At\"") && warning.contains("\"partition_value\"")),
+            "{rule}"
+        );
+    }
+}
+
+#[test]
+fn spark_renames_unreferenced_columns_only_with_table_context() {
+    let mut source = existing_pk_column("created", "TIMESTAMP_NTZ", false, false);
+    source.name = "created_at".into();
+    let mut partition = existing_pk_column("partition_value", "BIGINT", false, false);
+    partition.original.as_mut().unwrap().extra = Some("dbx:time-partition:year:other_timestamp".into());
+    let other_timestamp = existing_pk_column("other_timestamp", "TIMESTAMP_NTZ", false, false);
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::Spark,
+        Some("analytics"),
+        "events",
+        vec![source.clone(), partition, other_timestamp],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, ["ALTER TABLE `analytics`.`events` RENAME COLUMN `created` TO `created_at`;"]);
+
+    let result = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Spark),
+        driver_profile: None,
+        schema: Some("analytics".into()),
+        table_name: "events".into(),
+        column: source,
+    });
+    assert!(result.statements.is_empty());
+    assert!(result.warnings.iter().any(|warning| warning.contains("table structure editor")));
+}
+
+#[test]
+fn spark_paimon_rejects_new_partition_references_to_a_renamed_source() {
+    let mut source = existing_pk_column("created", "TIMESTAMP_NTZ", false, false);
+    source.name = "created_at".into();
+    for mut partition in [existing_pk_column("partition_month", "DATE", false, false), column("partition_new")] {
+        partition.comment = " dbx:time-partition:month:created ".into();
+        let partition_name = partition.name.clone();
+        let result = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Spark,
+            Some("analytics"),
+            "events",
+            vec![source.clone(), partition, column("another_change")],
+        ));
+
+        assert!(result.statements.is_empty(), "{partition_name}: {:?}", result.statements);
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("\"created\"") && warning.contains(&partition_name)));
+    }
+}
+
+#[test]
+fn spark_paimon_allows_new_partition_references_to_the_new_source_name() {
+    for renamed_to in ["created_at", "CREATED"] {
+        let mut source = existing_pk_column("created", "TIMESTAMP_NTZ", false, false);
+        source.name = renamed_to.into();
+        let mut partition = existing_pk_column("partition_month", "DATE", false, false);
+        partition.comment = format!("dbx:time-partition:month:{renamed_to}");
+        let result = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Spark,
+            Some("analytics"),
+            "events",
+            vec![source, partition],
+        ));
+
+        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+        assert_eq!(result.statements, [
+            format!("ALTER TABLE `analytics`.`events` RENAME COLUMN `created` TO `{renamed_to}`;"),
+            format!("ALTER TABLE `analytics`.`events` ALTER COLUMN `partition_month` COMMENT 'dbx:time-partition:month:{renamed_to}';"),
+        ]);
+    }
+}
+
+#[test]
+fn saphana_creates_table_with_columns() {
+    let result = build_create_table_sql(structure_change_options(
+        DatabaseType::SapHana,
+        Some("APP"),
+        "users",
+        vec![column("new_col")],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, vec!["CREATE TABLE \"APP\".\"users\" (\n  \"new_col\" varchar(255)\n);"]);
+}
+
+#[test]
+fn saphana_adds_primary_key_without_separately_changing_nullability() {
+    let mut id = existing_pk_column("id", "INTEGER", false, true);
+    id.original.as_mut().unwrap().is_nullable = true;
+    let code = existing_pk_column("code", "INTEGER", false, true);
+    let result = build_table_structure_change_sql(structure_change_options(
+        DatabaseType::SapHana,
+        Some("APP"),
+        "users",
+        vec![id, code],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(result.statements, vec!["ALTER TABLE \"APP\".\"users\" ADD PRIMARY KEY (\"id\", \"code\");"]);
 }
 
 #[test]
@@ -793,6 +1041,7 @@ fn index_change_options(
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -887,6 +1136,7 @@ fn builds_mysql_column_and_index_changes() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -1028,7 +1278,7 @@ fn mysql_rebuild_index_ignores_stale_concurrently_flag_with_real_change() {
 
 #[test]
 fn mysql_dialect_other_engines_keep_standalone_rebuilds() {
-    for database_type in [DatabaseType::Goldendb, DatabaseType::Sundb, DatabaseType::Databend] {
+    for database_type in [DatabaseType::Goldendb, DatabaseType::Databend] {
         let mut changed = existing_index("idx", &["email"], false);
         changed.is_unique = true;
         let result = build_table_structure_change_sql(index_change_options(database_type, None, changed));
@@ -1397,6 +1647,7 @@ fn builds_xugu_type_change_with_native_syntax() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -1684,6 +1935,7 @@ fn builds_mysql_unsigned_integer_column_with_length_before_attribute() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -1728,6 +1980,7 @@ fn doris_table_editor_renames_column_without_mysql_change_syntax() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -1775,6 +2028,91 @@ fn doris_single_column_alter_renames_then_modifies_column_definition() {
 }
 
 #[test]
+fn doris_creates_index_with_create_index_on_table() {
+    let result = build_table_structure_change_sql(index_change_options(
+        DatabaseType::Doris,
+        None,
+        index("idx_course_id", &["course_id"]),
+    ));
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(result.statements, vec!["CREATE INDEX `idx_course_id` ON `USERS` (`course_id`);"]);
+}
+
+#[test]
+fn doris_drops_index_with_drop_index_on_table() {
+    let mut dropped = existing_index("idx_course_id", &["course_id"], false);
+    dropped.marked_for_drop = true;
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::Doris, None, dropped));
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(result.statements, vec!["DROP INDEX `idx_course_id` ON `USERS`;"]);
+}
+
+#[test]
+fn doris_unique_index_is_refused_with_a_clear_message() {
+    let mut unique = index("idx_unique_email", &["email"]);
+    unique.is_unique = true;
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::Doris, None, unique));
+
+    assert_eq!(result.warnings, vec!["Unique indexes are not supported for doris from this editor.".to_string()]);
+    assert!(result.statements.is_empty());
+}
+
+#[test]
+fn doris_composite_index_is_refused_because_create_index_takes_one_column() {
+    let result = build_table_structure_change_sql(index_change_options(
+        DatabaseType::Doris,
+        None,
+        index("idx_multi", &["first_name", "last_name"]),
+    ));
+
+    assert_eq!(result.warnings, vec!["Doris supports single-column indexes only from this editor.".to_string()]);
+    assert!(result.statements.is_empty());
+}
+
+#[test]
+fn doris_unique_index_is_refused_when_creating_a_table_too() {
+    let mut unique = index("idx_unique_email", &["email"]);
+    unique.is_unique = true;
+    let mut options = index_change_options(DatabaseType::Doris, None, unique);
+    options.columns = vec![column("email")];
+
+    let result = build_create_table_sql(options);
+
+    assert_eq!(result.warnings, vec!["Unique indexes are not supported for doris from this editor.".to_string()]);
+    assert!(!result.statements.iter().any(|statement| statement.contains("UNIQUE INDEX")));
+}
+
+#[test]
+fn doris_schema_qualified_table_still_emits_an_unqualified_create_index() {
+    let result = build_table_structure_change_sql(index_change_options(
+        DatabaseType::Doris,
+        Some("analytics"),
+        index("idx_course_id", &["course_id"]),
+    ));
+
+    assert_eq!(result.warnings, Vec::<String>::new());
+    assert_eq!(result.statements, vec!["CREATE INDEX `idx_course_id` ON `USERS` (`course_id`);"]);
+}
+
+#[test]
+fn doris_key_index_from_the_table_model_is_not_droppable() {
+    let mut key_index = existing_index("UNIQUE KEY", &["email"], true);
+    key_index.marked_for_drop = true;
+
+    let result = build_table_structure_change_sql(index_change_options(DatabaseType::Doris, None, key_index));
+
+    assert_eq!(
+        result.warnings,
+        vec!["The Doris key index \"UNIQUE KEY\" is part of the table's UNIQUE KEY and cannot be dropped from this editor.".to_string()]
+    );
+    assert!(result.statements.is_empty());
+}
+
+#[test]
 fn dameng_integer_column_omits_mysql_display_width() {
     let mut age = column("age");
     age.data_type = "integer(11)".to_string();
@@ -1797,6 +2135,7 @@ fn dameng_integer_column_omits_mysql_display_width() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -1848,6 +2187,7 @@ fn builds_highgo_foreign_key_changes_with_postgres_syntax() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -1933,6 +2273,7 @@ fn builds_informix_column_and_index_changes() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -1998,6 +2339,7 @@ fn oracle_does_not_generate_drop_sql_for_all_columns() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2079,6 +2421,7 @@ fn oracle_create_table_places_default_before_not_null() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2154,6 +2497,7 @@ fn oracle_create_table_preserves_character_length_units() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2198,6 +2542,7 @@ fn oracle_create_table_uses_unquoted_identifiers_for_new_objects() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2243,6 +2588,7 @@ fn oracle_create_table_leaves_uppercase_regular_identifier_unquoted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2287,6 +2633,7 @@ fn oracle_create_table_quotes_special_and_reserved_identifiers() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2334,6 +2681,7 @@ fn oracle_create_table_distinguishes_new_and_referenced_foreign_key_identifiers(
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2382,6 +2730,7 @@ fn oracle_create_table_extracts_single_line_trigger_source_into_the_body() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2422,6 +2771,7 @@ fn oracle_create_table_warns_instead_of_emitting_an_unparsed_trigger_declaration
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2466,6 +2816,7 @@ fn oracle_existing_quoted_identifiers_keep_exact_spelling() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2507,6 +2858,7 @@ fn oracle_new_identifier_formatting_does_not_change_other_dialects() {
             transwarp_create: None,
             partitioned: false,
             foreign_table: false,
+            table_type: None,
             is_gaussdb_m_mode: false,
             table_collation: None,
             primary_key_name: None,
@@ -2613,6 +2965,7 @@ fn iris_drop_index_includes_table_name() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2663,6 +3016,7 @@ fn iris_ignores_comment_changes_but_keeps_supported_column_alters() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2754,6 +3108,7 @@ fn oracle_compatible_databases_keep_comment_on_sql() {
             transwarp_create: None,
             partitioned: false,
             foreign_table: false,
+            table_type: None,
             is_gaussdb_m_mode: false,
             table_collation: None,
             primary_key_name: None,
@@ -2797,6 +3152,7 @@ fn mysql_create_index_with_comment() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2839,6 +3195,7 @@ fn manticoresearch_builds_create_table_sql_only() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2891,6 +3248,7 @@ fn manticoresearch_builds_add_and_drop_column_sql() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -2971,6 +3329,7 @@ fn gbase8a_uses_limited_mysql_ddl() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3050,6 +3409,7 @@ fn gbase8a_allows_mysql_style_column_reorder() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3100,6 +3460,7 @@ fn gbase8s_uses_informix_ddl_not_mysql() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3142,6 +3503,7 @@ fn gbase_without_driver_profile_still_uses_mysql_ddl() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3186,6 +3548,7 @@ fn manticoresearch_does_not_drop_id_column() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3263,6 +3626,7 @@ fn manticoresearch_warns_when_existing_column_properties_change() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3307,6 +3671,7 @@ fn manticoresearch_ignores_mysql_column_options() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3354,6 +3719,7 @@ fn manticoresearch_builds_text_column_properties() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3393,6 +3759,7 @@ fn manticoresearch_builds_json_secondary_index_property() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3428,6 +3795,7 @@ fn mysql_create_unique_index_with_comment_and_btree() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3465,6 +3833,7 @@ fn mysql_create_functional_index_preserves_key_part_syntax() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3502,6 +3871,7 @@ fn mysql_add_timestamp_column_drops_invalid_precision() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3539,6 +3909,7 @@ fn mysql_add_timestamp_column_preserves_valid_precision() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3583,6 +3954,7 @@ fn builds_postgres_create_table_with_comments_and_index() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3624,6 +3996,7 @@ fn quotes_expression_like_new_index_columns_without_provenance() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3705,6 +4078,7 @@ fn create_table_trims_table_name_whitespace_for_all_statements() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3751,6 +4125,7 @@ fn warns_for_sqlite_unsafe_column_changes() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3806,6 +4181,7 @@ fn qualifies_attached_sqlite_table_and_index_changes() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3884,6 +4260,7 @@ fn builds_rqlite_changes_with_sqlite_dialect() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3923,6 +4300,7 @@ fn builds_kingbase_add_column_without_column_keyword() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -3997,6 +4375,7 @@ fn builds_mysql_column_reorder_statements() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4062,6 +4441,7 @@ fn mysql_add_column_before_existing_column_does_not_reorder_shifted_column() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4134,6 +4514,7 @@ fn mysql_existing_column_reorder_does_not_reorder_columns_shifted_by_prior_move(
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4218,6 +4599,7 @@ fn mysql_moving_first_column_to_end_uses_single_reorder_statement() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4252,6 +4634,7 @@ fn builds_sql_server_quoted_column_and_index_statements() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4292,6 +4675,7 @@ fn sqlserver_strips_mysql_display_width_from_fixed_integer_types() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4326,6 +4710,7 @@ fn sqlserver_strips_scale_from_float() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4360,6 +4745,7 @@ fn sqlserver_preserves_float_mantissa_bits() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4419,6 +4805,7 @@ fn sqlserver_default_changes_drop_old_constraints_with_isolated_batches() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4645,6 +5032,7 @@ fn sqlserver_unchanged_foreign_key_does_not_warn_when_saving_other_changes() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4684,6 +5072,7 @@ fn sqlserver_add_column_with_identity() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4724,6 +5113,7 @@ fn sqlserver_legacy_column_comment_change_uses_legacy_extended_properties() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4767,6 +5157,7 @@ fn dameng_add_column_with_identity() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4800,6 +5191,7 @@ fn dameng_uppercases_lowercase_column_type() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4840,6 +5232,7 @@ fn dameng_rejects_identity_on_incompatible_type() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4882,6 +5275,7 @@ fn sqlserver_rejects_identity_on_incompatible_type() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4929,6 +5323,7 @@ fn sqlserver_foreign_key_edits_generate_alter_statements() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -4985,6 +5380,7 @@ fn sqlserver_unchanged_identity_extra_does_not_mark_existing_column_changed() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -5035,6 +5431,7 @@ fn dameng_unchanged_identity_extra_does_not_mark_existing_column_changed() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -5298,6 +5695,7 @@ fn dameng_rejects_adding_second_identity_column() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -5360,6 +5758,7 @@ fn sqlserver_existing_column_identity_change_warns_without_unchanged_foreign_key
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -5401,6 +5800,7 @@ fn builds_duckdb_create_table_statements() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -5531,6 +5931,7 @@ fn builds_clickhouse_nullable_comment_and_reorder_statements() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -5587,6 +5988,7 @@ fn builds_h2_schema_qualified_existing_column_statements() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -6206,6 +6608,92 @@ fn sqlserver_uncheck_primary_key_and_drop_column_does_not_emit_drop_column() {
 }
 
 #[test]
+fn sundb_create_table_preserves_table_and_column_comments() {
+    let mut field = column("Order\"Code");
+    field.data_type = "VARCHAR(20)".into();
+    field.comment = "客户的 '代码'".into();
+    let mut options = structure_change_options(DatabaseType::Sundb, Some("Sales Team"), "Orders", vec![field]);
+    options.table_comment = Some("客户订单".into());
+    let result = build_create_table_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        [
+            "CREATE TABLE \"Sales Team\".\"Orders\" (\n  \"Order\"\"Code\" VARCHAR(20)\n);",
+            "COMMENT ON TABLE \"Sales Team\".\"Orders\" IS '客户订单';",
+            "COMMENT ON COLUMN \"Sales Team\".\"Orders\".\"Order\"\"Code\" IS '客户的 ''代码''';",
+        ]
+    );
+}
+
+#[test]
+fn sundb_comment_edits_preserve_renamed_columns_and_support_clearing() {
+    let mut changed = existing_pk_column("OLD_CODE", "VARCHAR(20)", false, false);
+    changed.original.as_mut().unwrap().comment = Some("旧注释".into());
+    changed.name = "NEW_CODE".into();
+    let mut added = column("Added");
+    added.data_type = "INTEGER".into();
+    added.comment = "新增列".into();
+    let mut options =
+        structure_change_options(DatabaseType::Sundb, Some("APP"), "ORDERS", vec![changed.clone(), added]);
+    options.original_table_comment = Some("旧表注释".into());
+    options.table_comment = Some(String::new());
+    let result = build_table_structure_change_sql(options);
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    let rename = "ALTER TABLE \"APP\".\"ORDERS\" RENAME COLUMN \"OLD_CODE\" TO \"NEW_CODE\";";
+    let clear = "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"NEW_CODE\" IS '';";
+    assert_eq!(&result.statements[..2], [rename, clear]);
+    assert_eq!(
+        &result.statements[2..],
+        [
+            "ALTER TABLE \"APP\".\"ORDERS\" ADD COLUMN \"Added\" INTEGER;",
+            "COMMENT ON COLUMN \"APP\".\"ORDERS\".\"Added\" IS '新增列';",
+            "COMMENT ON TABLE \"APP\".\"ORDERS\" IS '';",
+        ]
+    );
+
+    let preview = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+        database_type: Some(DatabaseType::Sundb),
+        driver_profile: None,
+        schema: Some("APP".into()),
+        table_name: "ORDERS".into(),
+        column: changed,
+    });
+    assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
+    assert_eq!(preview.statements, [rename, clear]);
+}
+
+#[test]
+fn sundb_drop_column_uses_set_unused_in_both_editors() {
+    let mut dropped = existing_pk_column("Old\"Code", "VARCHAR(30)", false, false);
+    dropped.marked_for_drop = true;
+    dropped.name = "unapplied rename".to_string();
+
+    for (schema, expected) in [
+        (None, "ALTER TABLE \"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+        (Some("Sales\"Team"), "ALTER TABLE \"Sales\"\"Team\".\"Sales Data\" SET UNUSED \"Old\"\"Code\";"),
+    ] {
+        let batch = build_table_structure_change_sql(structure_change_options(
+            DatabaseType::Sundb,
+            schema,
+            "Sales Data",
+            vec![dropped.clone()],
+        ));
+        let single = build_single_column_alter_sql(SingleColumnAlterSqlOptions {
+            database_type: Some(DatabaseType::Sundb),
+            driver_profile: None,
+            schema: schema.map(str::to_string),
+            table_name: "Sales Data".to_string(),
+            column: dropped.clone(),
+        });
+        for result in [batch, single] {
+            assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+            assert_eq!(result.statements, [expected]);
+        }
+    }
+}
+
+#[test]
 fn sqlserver_drop_column_removes_default_constraint_first() {
     let cases = [
         (Some("dbo"), Some("((0))"), "[dbo].[orders]", true),
@@ -6772,6 +7260,7 @@ fn mysql_create_table_with_auto_increment() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -6809,6 +7298,7 @@ fn mysql_create_table_keeps_column_charset_collation_and_comment() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -6850,6 +7340,7 @@ fn mysql_compatible_databases_do_not_emit_mysql_column_charset_clauses() {
             transwarp_create: None,
             partitioned: false,
             foreign_table: false,
+            table_type: None,
             is_gaussdb_m_mode: false,
             table_collation: None,
             primary_key_name: None,
@@ -6888,6 +7379,7 @@ fn mysql_create_table_with_on_update_current_timestamp() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7202,6 +7694,7 @@ fn postgres_create_table_with_identity() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7440,6 +7933,7 @@ fn dameng_create_table_with_identity() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7476,6 +7970,7 @@ fn dameng_create_table_preserves_character_length_units() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7520,6 +8015,7 @@ fn dameng_alter_column_preserves_character_length_unit() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7564,6 +8060,7 @@ fn dameng_rename_column_uses_alter_column_rename_to() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7612,6 +8109,7 @@ fn dameng_rejects_multiple_identity_columns() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7650,6 +8148,7 @@ fn dameng_rejects_zero_identity_increment() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7689,6 +8188,7 @@ fn sqlserver_create_table_with_identity() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7723,6 +8223,7 @@ fn mysql_quotes_datetime_literal_default() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7757,6 +8258,7 @@ fn mysql_does_not_quote_current_timestamp() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7792,6 +8294,7 @@ fn mysql_does_not_quote_temporal_function_with_parens() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7826,6 +8329,7 @@ fn mysql_date_literal_default_is_quoted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7860,6 +8364,7 @@ fn mysql_time_literal_default_is_quoted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -7894,6 +8399,7 @@ fn non_temporal_types_are_not_quoted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8032,6 +8538,7 @@ fn builds_mysql_foreign_key_changes() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8071,6 +8578,7 @@ fn builds_mysql_composite_foreign_key() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8113,6 +8621,7 @@ fn builds_oracle_foreign_key_with_supported_actions() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8159,6 +8668,7 @@ fn builds_oracle_foreign_key_replacement() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8205,6 +8715,7 @@ fn builds_mysql_trigger_changes() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8241,6 +8752,7 @@ fn builds_sqlserver_trigger_with_multiple_events() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8294,6 +8806,7 @@ fn rebuilds_changed_sqlserver_trigger_from_complete_metadata_source() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8341,6 +8854,7 @@ fn sqlserver_trigger_edit_restores_disabled_state() {
         mysql_engine: None,
         mysql_auto_increment_value: None,
         transwarp_create: None,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8394,6 +8908,7 @@ fn unchanged_postgres_trigger_does_not_block_column_rename() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8434,6 +8949,7 @@ fn changed_postgres_trigger_remains_unsupported() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8468,6 +8984,7 @@ fn trigger_change_sql(
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8705,6 +9222,7 @@ fn allows_editing_existing_oracle_trigger() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8740,6 +9258,7 @@ fn builds_oracle_statement_trigger_without_row_clause() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8786,6 +9305,7 @@ fn drops_existing_oracle_trigger_without_reconstructing_it() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8816,6 +9336,7 @@ fn rejects_unsupported_oracle_compound_trigger_shape() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8850,6 +9371,7 @@ fn mysql_varchar_default_is_quoted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8885,6 +9407,7 @@ fn mysql_char_default_is_quoted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8921,6 +9444,7 @@ fn mysql_text_default_is_quoted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8955,6 +9479,7 @@ fn mysql_enum_default_is_quoted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -8989,6 +9514,7 @@ fn mysql_int_default_is_not_quoted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -9133,6 +9659,7 @@ fn mysql_character_column_add_with_charset_collation() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -9257,6 +9784,7 @@ fn mysql_numeric_column_omits_charset_collation_in_column_definition() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -9309,6 +9837,7 @@ fn mysql_numeric_column_ignores_charset_collation_in_change_detection() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -9356,6 +9885,7 @@ fn mysql_character_column_detects_charset_collation_change() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -9408,6 +9938,7 @@ fn mysql_character_column_preserves_charset_collation_on_other_change() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -9493,6 +10024,7 @@ fn mysql_inherited_column_charset_is_omitted_from_generated_ddl() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
@@ -9546,6 +10078,7 @@ fn mysql_explicit_column_charset_survives_the_table_default_comparison() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
@@ -9600,6 +10133,7 @@ fn mysql_inherited_column_charset_does_not_register_as_a_change() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
@@ -9647,6 +10181,7 @@ fn mysql_collation_switched_away_from_the_table_default_is_emitted() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
@@ -9699,6 +10234,7 @@ fn mysql_column_charset_switched_to_the_table_default_drops_the_clause() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
@@ -9748,6 +10284,7 @@ fn mysql_column_charset_is_kept_when_the_table_default_is_unknown() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -9792,6 +10329,7 @@ fn mysql_create_table_omits_inherited_column_charset() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: Some("utf8mb4_0900_ai_ci".to_string()),
         primary_key_name: None,
@@ -10505,6 +11043,7 @@ fn mysql_create_table_with_generated_column() {
         mysql_auto_increment_value: None,
         transwarp_create: None,
         partitioned: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -10555,6 +11094,7 @@ fn oscar_create_table_with_primary_key_and_comments() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -10762,6 +11302,7 @@ fn oscar_drop_index_with_schema_qualifier() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -10792,6 +11333,7 @@ fn oscar_table_comment_uses_comment_on_table() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -10884,6 +11426,7 @@ fn postgres_partitioned_parent_concurrent_request_rejected() {
         transwarp_create: None,
         partitioned: true,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -10924,6 +11467,7 @@ fn postgres_partitioned_parent_plain_index_unchanged() {
         transwarp_create: None,
         partitioned: true,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -10976,6 +11520,7 @@ fn postgres_create_table_partitioned_concurrent_request_rejected() {
         transwarp_create: None,
         partitioned: true,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -11112,6 +11657,7 @@ fn postgres_create_table_concurrent_index() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -11250,6 +11796,7 @@ fn gaussdb_m_options(columns: Vec<EditableStructureColumn>) -> TableStructureSql
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: true,
         table_collation: None,
         primary_key_name: None,
@@ -11497,6 +12044,7 @@ fn gaussdb_m_rebuild_index_unchanged_type_does_not_rebuild() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: true,
         table_collation: None,
         primary_key_name: None,
@@ -11553,6 +12101,7 @@ fn mysql_create_table_nullable_timestamp_without_default_gets_explicit_null() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -11591,6 +12140,7 @@ fn mysql_create_table_nullable_timestamp_with_default_still_gets_explicit_null()
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -11627,6 +12177,7 @@ fn mysql_create_table_nullable_datetime_does_not_gain_null_keyword() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -11663,6 +12214,7 @@ fn mysql_add_column_nullable_timestamp_without_default_gets_explicit_null() {
         transwarp_create: None,
         partitioned: false,
         foreign_table: false,
+        table_type: None,
         is_gaussdb_m_mode: false,
         table_collation: None,
         primary_key_name: None,
@@ -11965,6 +12517,7 @@ fn partition_operation(
         name: name.to_string(),
         bound,
         concurrently: false,
+        count: None,
     }
 }
 
@@ -12232,6 +12785,9 @@ fn create_partitioned_table_appends_partition_by_clause() {
             kind: PgPartitionKind::Range,
             columns: vec!["sold_on".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
 
@@ -12258,6 +12814,9 @@ fn create_partitioned_table_uses_expression_and_multi_column_keys() {
             kind: PgPartitionKind::Hash,
             columns: Vec::new(),
             expression: "abs(id)".to_string(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(expression.statements[0].ends_with(") PARTITION BY HASH (abs(id));"), "{}", expression.statements[0]);
@@ -12274,6 +12833,9 @@ fn create_partitioned_table_uses_expression_and_multi_column_keys() {
             kind: PgPartitionKind::List,
             columns: vec!["region".to_string(), "occurred_at".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(
@@ -12288,7 +12850,14 @@ fn create_partitioned_table_requires_a_key_and_postgres() {
     let options = structure_change_options(DatabaseType::Postgres, Some("public"), "events", vec![column("id")]);
     let missing_key = build_create_partitioned_table_sql(
         options,
-        TablePartitionDefinition { kind: PgPartitionKind::Range, columns: Vec::new(), expression: String::new() },
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Range,
+            columns: Vec::new(),
+            expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
+        },
     );
     assert!(missing_key.statements.is_empty());
     assert!(missing_key.warnings[0].contains("at least one column"));
@@ -12300,6 +12869,9 @@ fn create_partitioned_table_requires_a_key_and_postgres() {
             kind: PgPartitionKind::Range,
             columns: vec!["id".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
     assert!(mysql.statements.is_empty());
@@ -12315,11 +12887,158 @@ fn create_partitioned_table_is_supported_for_kingbase() {
             kind: PgPartitionKind::List,
             columns: vec!["region".to_string()],
             expression: String::new(),
+            mysql_method: None,
+            partition_count: None,
+            initial_partitions: Vec::new(),
         },
     );
 
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert!(result.statements[0].ends_with(") PARTITION BY LIST (\"region\");"), "{}", result.statements[0]);
+}
+
+#[test]
+fn goldendb_partition_create_hash_range_list_appends_after_table_options() {
+    let mut id = column("id");
+    id.data_type = "bigint".into();
+    id.is_primary_key = true;
+    let mut tenant = column("tenant_id");
+    tenant.data_type = "varchar(32)".into();
+    tenant.is_primary_key = true;
+
+    let mut hash_opts =
+        structure_change_options(DatabaseType::Goldendb, Some("app_db"), "orders", vec![id.clone(), tenant.clone()]);
+    hash_opts.table_comment = Some("orders table".to_string());
+
+    let hash = build_create_partitioned_table_sql(
+        hash_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Hash,
+            columns: vec!["tenant_id".to_string()],
+            expression: String::new(),
+            mysql_method: Some(MySqlPartitionMethod::Hash),
+            partition_count: Some(10),
+            initial_partitions: Vec::new(),
+        },
+    );
+    assert!(hash.warnings.is_empty(), "{:?}", hash.warnings);
+    assert!(
+        hash.statements[0].ends_with("COMMENT = 'orders table' PARTITION BY HASH (`tenant_id`) PARTITIONS 10;"),
+        "unexpected hash SQL: {}",
+        hash.statements[0]
+    );
+
+    let range_opts =
+        structure_change_options(DatabaseType::Goldendb, Some("app_db"), "orders", vec![id.clone(), tenant.clone()]);
+    let range = build_create_partitioned_table_sql(
+        range_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::Range,
+            columns: vec!["id".to_string()],
+            expression: String::new(),
+            mysql_method: Some(MySqlPartitionMethod::RangeColumns),
+            partition_count: None,
+            initial_partitions: vec![
+                MySqlInitialPartitionDraft { name: "p2025".into(), bound_expression: "1000".into() },
+                MySqlInitialPartitionDraft { name: "pmax".into(), bound_expression: "MAXVALUE".into() },
+            ],
+        },
+    );
+    assert!(range.warnings.is_empty(), "{:?}", range.warnings);
+    assert!(
+        range.statements[0].contains(
+            "PARTITION BY RANGE COLUMNS (`id`) (\n  PARTITION `p2025` VALUES LESS THAN (1000),\n  PARTITION `pmax` VALUES LESS THAN MAXVALUE\n);"
+        ),
+        "unexpected range SQL: {}",
+        range.statements[0]
+    );
+
+    let list_opts = structure_change_options(DatabaseType::Goldendb, Some("app_db"), "orders", vec![id, tenant]);
+    let list = build_create_partitioned_table_sql(
+        list_opts,
+        TablePartitionDefinition {
+            kind: PgPartitionKind::List,
+            columns: vec!["tenant_id".to_string()],
+            expression: String::new(),
+            mysql_method: Some(MySqlPartitionMethod::ListColumns),
+            partition_count: None,
+            initial_partitions: vec![MySqlInitialPartitionDraft {
+                name: "p_east".into(),
+                bound_expression: "'east', 'north'".into(),
+            }],
+        },
+    );
+    assert!(list.warnings.is_empty(), "{:?}", list.warnings);
+    assert!(
+        list.statements[0].contains(
+            "PARTITION BY LIST COLUMNS (`tenant_id`) (\n  PARTITION `p_east` VALUES IN ('east', 'north')\n);"
+        ),
+        "unexpected list SQL: {}",
+        list.statements[0]
+    );
+}
+
+#[test]
+fn goldendb_partition_maintenance_operations_generate_mysql_alter_ddl() {
+    let mut add_hash = partition_operation(TablePartitionOperationKind::Create, "", None);
+    add_hash.count = Some(4);
+    let mut coalesce_hash = partition_operation(TablePartitionOperationKind::Coalesce, "", None);
+    coalesce_hash.count = Some(2);
+    let add_range = partition_operation(
+        TablePartitionOperationKind::Create,
+        "p2026",
+        Some(TablePartitionBoundDraft::LessThan { value: "20270101".into() }),
+    );
+    let add_list = partition_operation(
+        TablePartitionOperationKind::Create,
+        "p_west",
+        Some(TablePartitionBoundDraft::List { values: vec!["'west'".into(), "'south'".into()] }),
+    );
+    let drop_part = partition_operation(TablePartitionOperationKind::Drop, "p2024", None);
+    let truncate_part = partition_operation(TablePartitionOperationKind::Truncate, "p2025", None);
+
+    let result = build_table_partition_operation_sql(partition_options(
+        DatabaseType::Goldendb,
+        Some("app_db"),
+        "sales",
+        vec![add_hash, coalesce_hash, add_range, add_list, drop_part, truncate_part],
+    ));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+    assert_eq!(
+        result.statements,
+        vec![
+            "ALTER TABLE `app_db`.`sales` ADD PARTITION PARTITIONS 4;",
+            "ALTER TABLE `app_db`.`sales` COALESCE PARTITION 2;",
+            "ALTER TABLE `app_db`.`sales` ADD PARTITION (PARTITION `p2026` VALUES LESS THAN (20270101));",
+            "ALTER TABLE `app_db`.`sales` ADD PARTITION (PARTITION `p_west` VALUES IN ('west', 'south'));",
+            "ALTER TABLE `app_db`.`sales` DROP PARTITION `p2024`;",
+            "ALTER TABLE `app_db`.`sales` TRUNCATE PARTITION `p2025`;",
+        ]
+    );
+}
+
+#[test]
+fn goldendb_truncate_uses_the_edited_table_for_a_subpartition() {
+    let truncate = partition_operation(TablePartitionOperationKind::Truncate, "p2025sp0", None);
+    let mut wrong_table = truncate.clone();
+    wrong_table.parent_table = "p2025".into();
+    let mut wrong_schema = truncate.clone();
+    wrong_schema.parent_schema = "other_db".into();
+    wrong_schema.parent_table = "sales".into();
+    let result = build_table_partition_operation_sql(partition_options(
+        DatabaseType::Goldendb,
+        Some("app_db"),
+        "sales",
+        vec![truncate, wrong_table, wrong_schema],
+    ));
+    assert_eq!(result.statements, vec!["ALTER TABLE `app_db`.`sales` TRUNCATE PARTITION `p2025sp0`;"]);
+    assert_eq!(
+        result.warnings,
+        vec![
+            "GoldenDB partition operations must target the edited table.",
+            "GoldenDB partition operations must target the edited table.",
+        ]
+    );
 }
 
 #[test]
@@ -12373,6 +13092,7 @@ fn starrocks_places_primary_keys_before_value_columns() {
 
 fn starrocks_layout_options(granularity: StarRocksTimeGranularity) -> CreateTableDialectOptions {
     CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12474,6 +13194,7 @@ fn starrocks_validates_hash_keys_and_bucket_count() {
 #[test]
 fn starrocks_random_distribution_requires_duplicate_table_and_supported_version() {
     let settings = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions { distribution: StarRocksDistribution::Random, ..Default::default() }),
@@ -12511,6 +13232,7 @@ fn starrocks_builds_multicolumn_value_and_list_partitions() {
     let options =
         structure_change_options(DatabaseType::StarRocks, None, "events", vec![column("city"), column("channel")]);
     let values = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12522,6 +13244,7 @@ fn starrocks_builds_multicolumn_value_and_list_partitions() {
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
     assert!(result.statements[0].contains("PARTITION BY (`city`, `channel`) DISTRIBUTED BY RANDOM"));
     let list = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12546,6 +13269,7 @@ fn starrocks_builds_range_bounds_and_validates_arity() {
     // Intentionally interleaved primary and value columns: SQL reorders without changing membership.
     options.columns.insert(1, column("payload"));
     let settings = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12599,6 +13323,7 @@ fn starrocks_time_slice_and_mixed_partitions_are_version_and_type_checked() {
 fn starrocks_rejects_duplicate_list_values_and_incompatible_partition_types() {
     let options = structure_change_options(DatabaseType::StarRocks, None, "events", vec![column("city")]);
     let list = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12614,6 +13339,7 @@ fn starrocks_rejects_duplicate_list_values_and_incompatible_partition_types() {
     };
     assert!(build_create_table_sql_with_dialect_options(options.clone(), Some("3.5.0"), list).statements.is_empty());
     let range = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12637,6 +13363,7 @@ fn starrocks_sort_columns_preserve_priority_and_allow_non_primary_columns() {
     options.columns[1].is_primary_key = false;
     options.columns[1].name = "event`time".into();
     let settings = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions {
@@ -12670,6 +13397,7 @@ fn starrocks_sort_validates_version_identity_and_primary_table_types() {
             _ => {}
         }
         let settings = CreateTableDialectOptions {
+            paimon: None,
             postgres_foreign_table: None,
             mysql_table_charset: None,
             starrocks: Some(StarRocksCreateOptions { sort_column_ids: ids, ..Default::default() }),
@@ -12688,6 +13416,7 @@ fn starrocks_duplicate_sort_requires_33_and_allows_decimal() {
     }
     options.columns[1].data_type = "decimal(10,2)".into();
     let settings = CreateTableDialectOptions {
+        paimon: None,
         postgres_foreign_table: None,
         mysql_table_charset: None,
         starrocks: Some(StarRocksCreateOptions { sort_column_ids: vec!["ts".into()], ..Default::default() }),

@@ -80,6 +80,47 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 
 class KafkaAgentTest {
+    @Test
+    void brokerConfigPreservesModernEntriesWithoutExposingSensitiveValues() throws Exception {
+        Config config = new Config(Arrays.asList(
+            new ConfigEntry("num.partitions", "4"),
+            new ConfigEntry("ssl.keystore.password", "hidden fixture", ConfigEntry.ConfigSource.STATIC_BROKER_CONFIG,
+                true, true, Collections.emptyList(), ConfigEntry.ConfigType.PASSWORD, null)
+        ));
+        var result = new Gson().toJsonTree(KafkaAgent.brokerConfigResult(() -> config)).getAsJsonObject();
+        assertFalse(result.has("configSupported"));
+        var entries = result.getAsJsonObject("configs");
+        assertEquals("4", entries.getAsJsonObject("num.partitions").get("value").getAsString());
+        var password = entries.getAsJsonObject("ssl.keystore.password");
+        assertTrue(password.get("isSensitive").getAsBoolean());
+        assertEquals("STATIC_BROKER_CONFIG", password.get("source").getAsString());
+        assertFalse(result.toString().contains("hidden fixture"));
+    }
+
+    @Test
+    void brokerConfigReturnsAnExplicitUnsupportedMarkerForLegacyBrokers() throws Exception {
+        var result = KafkaAgent.brokerConfigResult(() -> {
+            throw new ExecutionException(new UnsupportedVersionException("DESCRIBE_CONFIGS is not supported"));
+        });
+
+        assertEquals(Map.of(), result.get("configs"));
+        assertEquals(false, result.get("configSupported"));
+        assertTrue(((String) result.get("unsupportedReason")).contains("DescribeConfigs"));
+    }
+
+    @Test
+    void brokerConfigPropagatesAuthorizationNetworkAndTimeoutErrors() {
+        for (var cause : List.of(
+            new org.apache.kafka.common.errors.ClusterAuthorizationException("denied"),
+            new org.apache.kafka.common.errors.NetworkException("disconnected"),
+            new java.util.concurrent.TimeoutException("timed out")
+        )) {
+            var failure = new ExecutionException(cause);
+            assertEquals(failure, assertThrows(ExecutionException.class, () -> KafkaAgent.brokerConfigResult(() -> {
+                throw failure;
+            })));
+        }
+    }
     @TempDir
     Path tempDir;
 
@@ -102,6 +143,7 @@ class KafkaAgentTest {
             ),
             true,
             Map.of(alphaZero, 10L, alphaOne, 24L, betaZero, 6L),
+            Map.of(alphaOne, "broker-b.example"),
             Collections.emptyList()
         );
 
@@ -118,6 +160,30 @@ class KafkaAgentTest {
                 .map(partition -> partition.get("topic") + ":" + partition.get("partition"))
                 .toList()
         );
+        assertNull(partitions.get(0).get("leaderHost"));
+        assertEquals("broker-b.example", partitions.get(1).get("leaderHost"));
+    }
+
+    @Test
+    void snapshotLeaderHostsKeepsAvailableTopicsWhenAnotherTopicFailsOrTimesOut() {
+        var leader = new Node(1, "192.0.2.10", 9092);
+        var ready = new TopicDescription("orders", false, List.of(
+            new TopicPartitionInfo(0, leader, List.of(leader), List.of(leader)),
+            new TopicPartitionInfo(1, Node.noNode(), List.of(), List.of()),
+            new TopicPartitionInfo(2, leader, List.of(leader), List.of(leader))
+        ));
+        var failed = new KafkaFutureImpl<TopicDescription>();
+        failed.completeExceptionally(new org.apache.kafka.common.errors.TopicAuthorizationException("denied"));
+        var descriptions = new LinkedHashMap<String, KafkaFuture<TopicDescription>>();
+        descriptions.put("pending", new KafkaFutureImpl<>());
+        descriptions.put("denied", failed);
+        descriptions.put("orders", KafkaFuture.completedFuture(ready));
+        var partition = new TopicPartition("orders", 0);
+
+        assertEquals(Map.of(partition, "192.0.2.10"), KafkaAgent.snapshotLeaderHosts(
+            descriptions, java.util.Set.of(partition, new TopicPartition("orders", 1)),
+            System.currentTimeMillis()
+        ));
     }
 
     @Test
@@ -132,6 +198,7 @@ class KafkaAgentTest {
             Collections.emptyMap(),
             true,
             Collections.singletonMap(assignedOnly, 42L),
+            Map.of(),
             Collections.emptyList()
         );
 
@@ -155,6 +222,7 @@ class KafkaAgentTest {
             Collections.singletonMap(partition, new OffsetAndMetadata(9)),
             true,
             Collections.emptyMap(),
+            Map.of(),
             Collections.singletonList("End offsets unavailable for 1 partition(s)")
         );
 
@@ -615,8 +683,7 @@ class KafkaAgentTest {
 
     @Test
     void topicConfigReturnsAnExplicitUnsupportedMarkerForLegacyBrokers() throws Exception {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> result = (Map<String, Object>) KafkaAgent.topicConfigResult(() -> {
+        var result = KafkaAgent.topicConfigResult(() -> {
             throw new ExecutionException(new UnsupportedVersionException(
                 "The node does not support DESCRIBE_CONFIGS"
             ));
@@ -631,8 +698,7 @@ class KafkaAgentTest {
     void topicConfigPreservesModernConfigEntries() throws Exception {
         Config config = new Config(Collections.singletonList(new ConfigEntry("retention.ms", "60000")));
 
-        @SuppressWarnings("unchecked")
-        Map<String, Object> result = (Map<String, Object>) KafkaAgent.topicConfigResult(() -> config);
+        var result = KafkaAgent.topicConfigResult(() -> config);
         @SuppressWarnings("unchecked")
         Map<String, Map<String, Object>> configs = (Map<String, Map<String, Object>>) result.get("configs");
 

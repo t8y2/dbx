@@ -195,6 +195,27 @@ pub(crate) fn apply_debug_log_level(debug_logging_enabled: bool) {
     log::set_max_level(if debug_logging_enabled { log::LevelFilter::Debug } else { log::LevelFilter::Off });
 }
 
+/// Third-party crates whose `debug!` output costs far more than it explains.
+///
+/// `sqlparser` emits one debug line per parsed expression (`parsing expr`,
+/// `prefix: {expr:?}`, `next precedence`, `infix`). A 30 MB MySQL dump holds
+/// hundreds of thousands of values, so with 调试日志 enabled the parser turns an
+/// import that parses in ~2 s into one that spends minutes formatting and
+/// writing hundreds of MB of log lines — issue #15047 measured 762 rows/s and
+/// ~2M log lines for a file that parses in 558 ms once this logging is gone.
+const SILENCED_DEBUG_LOG_TARGETS: &[&str] = &["sqlparser"];
+
+fn is_silenced_debug_log_target(target: &str, level: log::Level) -> bool {
+    // Only `debug!`/`trace!` spam is dropped; a warning or error from the parser still helps
+    // diagnose a failed statement.
+    if level < log::Level::Debug {
+        return false;
+    }
+    SILENCED_DEBUG_LOG_TARGETS
+        .iter()
+        .any(|prefix| target.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")))
+}
+
 fn should_hide_window_on_close(target_os: &str) -> bool {
     matches!(target_os, "macos" | "windows")
 }
@@ -260,10 +281,27 @@ fn linux_desktop_supports_floating_frame(current_desktop: Option<&std::ffi::OsSt
         .unwrap_or(false)
 }
 
+/// WebKitGTK reads `WEBKIT_DISABLE_DMABUF_RENDERER` and treats any value other than `0` as a
+/// request to use the shared-memory renderer instead of the DMABuf one. The variable can come
+/// from the user, from a packager (the FlatPark Flatpak wrapper exports it unconditionally) or
+/// from [`apply_linux_webkit_rendering_workarounds`] (NVIDIA, Nouveau, software-only GPUs,
+/// AppImage).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn linux_webkit_dmabuf_renderer_disabled(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| value != "0")
+}
+
 /// `DBX_LINUX_FLOATING_FRAME=1|0` overrides the saved preference; otherwise the frame is only used on
 /// GNOME running as a native Wayland client. GNOME on X11 ("GNOME on Xorg") keeps the opaque
 /// window: there the transparent WebKitGTK window stays see-through and only repaints the regions
 /// that get damaged (e.g. under the mouse).
+///
+/// The same see-through, partially repainted window appears on native Wayland whenever WebKitGTK
+/// runs without its DMABuf renderer: the shared-memory path only pushes damaged regions of a
+/// transparent window to the compositor, so the UI flickers and collapses to a strip (FlatPark
+/// Flatpak forcing `WEBKIT_DISABLE_DMABUF_RENDERER=1`, NVIDIA/Nouveau/AppImage workarounds). Like a
+/// missing compositor, that is a rendering constraint rather than a preference, so it wins over
+/// the `DBX_LINUX_FLOATING_FRAME=1` override as well.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn should_enable_linux_floating_frame(
     compositing: bool,
@@ -271,8 +309,9 @@ fn should_enable_linux_floating_frame(
     override_value: Option<&std::ffi::OsStr>,
     current_desktop: Option<&std::ffi::OsStr>,
     enabled: bool,
+    dmabuf_renderer_disabled: bool,
 ) -> bool {
-    if !compositing {
+    if !compositing || dmabuf_renderer_disabled {
         return false;
     }
     match override_value.and_then(|value| value.to_str()) {
@@ -297,16 +336,26 @@ fn create_linux_main_window(app: &tauri::App, floating_frame_enabled: bool) -> t
     );
     let override_value = std::env::var_os("DBX_LINUX_FLOATING_FRAME");
     let current_desktop = std::env::var_os("XDG_CURRENT_DESKTOP");
+    // `apply_linux_webkit_rendering_workarounds` has already run, so this reflects both the
+    // inherited environment and the driver-specific workarounds the app applied itself.
+    let dmabuf_renderer_disabled =
+        linux_webkit_dmabuf_renderer_disabled(std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").as_deref());
     let floating_frame = should_enable_linux_floating_frame(
         compositing,
         native_wayland,
         override_value.as_deref(),
         current_desktop.as_deref(),
         floating_frame_enabled,
+        dmabuf_renderer_disabled,
     );
-    log::info!(
-        "[WINDOW] Linux main window compositing={compositing}; native_wayland={native_wayland}; floating_frame={floating_frame}"
+    // The log plugin is registered after the main window exists, so `log::info!` would be
+    // dropped here. Print like the other `[STARTUP]` lines and keep it in the startup probe so
+    // `flatpak run`/terminal output and the recovery report both show how the window was built.
+    let window_summary = format!(
+        "compositing={compositing}; native_wayland={native_wayland}; dmabuf_renderer_disabled={dmabuf_renderer_disabled}; floating_frame={floating_frame}"
     );
+    eprintln!("[WINDOW] Linux main window {window_summary}");
+    append_startup_probe(format!("linux main window {window_summary}"));
     let mut builder = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?.transparent(floating_frame);
     if floating_frame {
         // Read by index.html before first paint to draw the rounded, shadowed frame.
@@ -987,6 +1036,7 @@ enum LocaleFamily {
     Spanish,
     Indonesian,
     Italian,
+    French,
     Portuguese,
     Polish,
     Russian,
@@ -1024,6 +1074,8 @@ fn locale_family(locale: &str) -> LocaleFamily {
         LocaleFamily::Turkish
     } else if is_language("it") {
         LocaleFamily::Italian
+    } else if is_language("fr") {
+        LocaleFamily::French
     } else if is_language("pt") {
         LocaleFamily::Portuguese
     } else if is_language("pl") {
@@ -1046,6 +1098,7 @@ fn tray_menu_labels_for_locale(locale: &str) -> (&'static str, &'static str) {
         LocaleFamily::Spanish => ("Mostrar DBX", "Salir de DBX"),
         LocaleFamily::Indonesian => ("Tampilkan DBX", "Keluar dari DBX"),
         LocaleFamily::Italian => ("Mostra DBX", "Esci da DBX"),
+        LocaleFamily::French => ("Afficher DBX", "Quitter DBX"),
         LocaleFamily::Turkish => ("DBX'i Göster", "DBX'ten Çık"),
         LocaleFamily::Portuguese => ("Mostrar DBX", "Sair do DBX"),
         LocaleFamily::Russian => ("Показать DBX", "Выйти из DBX"),
@@ -1067,6 +1120,7 @@ fn app_menu_copy_support_info_label(locale: &str) -> &'static str {
         LocaleFamily::Spanish => "Copiar información",
         LocaleFamily::Indonesian => "Salin Info Dukungan",
         LocaleFamily::Italian => "Copia informazioni",
+        LocaleFamily::French => "Copier les infos de support",
         LocaleFamily::Turkish => "Destek bilgilerini kopyala",
         LocaleFamily::Portuguese => "Copiar informações",
         LocaleFamily::Russian => "Копировать сведения о поддержке",
@@ -1087,6 +1141,7 @@ fn app_menu_close_tab_label(locale: &str) -> &'static str {
         LocaleFamily::Spanish => "Cerrar pestaña",
         LocaleFamily::Indonesian => "Tutup Tab",
         LocaleFamily::Italian => "Chiudi scheda",
+        LocaleFamily::French => "Fermer l’onglet",
         LocaleFamily::Turkish => "Sekmeyi kapat",
         LocaleFamily::Portuguese => "Fechar aba",
         LocaleFamily::Russian => "Закрыть вкладку",
@@ -1106,6 +1161,7 @@ fn app_menu_quit_label(locale: &str, app_name: &str) -> String {
         LocaleFamily::Spanish => format!("Salir de {app_name}"),
         LocaleFamily::Indonesian => format!("Keluar dari {app_name}"),
         LocaleFamily::Italian => format!("Esci da {app_name}"),
+        LocaleFamily::French => format!("Quitter {app_name}"),
         LocaleFamily::Turkish => format!("{app_name} Uygulamasından Çık"),
         LocaleFamily::Portuguese => format!("Sair do {app_name}"),
         LocaleFamily::Russian => format!("Выйти из {app_name}"),
@@ -1210,27 +1266,39 @@ fn apply_macos_app_icon_theme(
         let app_bundle_path = NSBundle::mainBundle().bundlePath();
         let data = NSData::with_bytes(icon_bytes);
         if let Some(icon) = NSImage::initWithData(NSImage::alloc(), &data) {
-            unsafe { application.setApplicationIconImage(Some(&icon)) };
-
-            // NSApplication only changes the icon for this process lifetime.
-            // Persist the selected icon on the app bundle so Finder and the
-            // Dock keep showing it after DBX exits. A nil image removes the
-            // custom icon and restores the bundle's packaged default.
-            if persist_bundle_icon {
+            // Persist the selection for Finder and the Dock after DBX exits.
+            // A nil image removes the custom icon from the app bundle.
+            let restored_bundle_default = if persist_bundle_icon
+                && app_bundle_path.hasSuffix(&NSString::from_str(".app"))
+            {
                 let persistent_icon = match icon_theme {
                     DesktopIconTheme::Default => None,
                     DesktopIconTheme::Black => Some(&*icon),
                 };
-                if app_bundle_path.hasSuffix(&NSString::from_str(".app"))
-                    && !workspace.setIcon_forFile_options(
+                let has_custom_icon =
+                    std::path::Path::new(&app_bundle_path.to_string()).join("Icon\r").try_exists().unwrap_or(true);
+                if persistent_icon.is_none() && !has_custom_icon {
+                    true
+                } else {
+                    let updated = workspace.setIcon_forFile_options(
                         persistent_icon,
                         &app_bundle_path,
                         NSWorkspaceIconCreationOptions::empty(),
-                    )
-                {
-                    log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
+                    );
+                    if !updated {
+                        log::warn!("Failed to persist the selected macOS app icon; the app bundle may not be writable");
+                    }
+                    updated && persistent_icon.is_none()
                 }
-            }
+            } else {
+                false
+            };
+
+            // Resetting the runtime override lets AppKit use the bundled
+            // default at its native Dock scale. Keep an explicit image for
+            // custom icons, unbundled builds, and failed bundle updates.
+            let runtime_icon = (!restored_bundle_default).then_some(&*icon);
+            unsafe { application.setApplicationIconImage(runtime_icon) };
         } else {
             log::warn!("Failed to decode the selected macOS application icon");
         }
@@ -1354,16 +1422,17 @@ pub(crate) fn cleanup_before_updater_forced_exit(app_handle: &tauri::AppHandle) 
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::{
-        app_menu_close_tab_label, app_menu_copy_support_info_label, app_menu_quit_label,
+        app_menu_close_tab_label, app_menu_copy_support_info_label, app_menu_quit_label, is_silenced_debug_log_target,
         linux_appimage_requires_dmabuf_workaround, linux_drm_driver_is_software_only,
         linux_drm_render_devices_from_paths, linux_nvidia_driver_from_state, linux_pci_id_from_sysfs_value,
-        linux_selected_drm_render_device, linux_uses_native_wayland, linux_webkit_environment_override,
-        linux_webkit_rendering_workarounds, native_window_decorations_override, run_shutdown_on_dedicated_thread,
-        should_confirm_app_exit_request, should_enable_linux_floating_frame, should_enable_single_instance,
-        should_fallback_to_native_quit, should_hide_window_before_exit, should_hide_window_on_close,
-        should_route_linux_close_through_tray, should_setup_desktop_tray, should_show_main_window_after_setup,
-        should_show_main_window_before_setup_tasks, startup_data_dir_mode, tray_menu_labels_for_locale,
-        uses_application_level_icon, LinuxDrmRenderDevice, LinuxNvidiaDriver, WindowOwnershipState,
+        linux_selected_drm_render_device, linux_uses_native_wayland, linux_webkit_dmabuf_renderer_disabled,
+        linux_webkit_environment_override, linux_webkit_rendering_workarounds, native_window_decorations_override,
+        run_shutdown_on_dedicated_thread, should_confirm_app_exit_request, should_enable_linux_floating_frame,
+        should_enable_single_instance, should_fallback_to_native_quit, should_hide_window_before_exit,
+        should_hide_window_on_close, should_route_linux_close_through_tray, should_setup_desktop_tray,
+        should_show_main_window_after_setup, should_show_main_window_before_setup_tasks, startup_data_dir_mode,
+        tray_menu_labels_for_locale, uses_application_level_icon, LinuxDrmRenderDevice, LinuxNvidiaDriver,
+        WindowOwnershipState,
     };
     use crate::data_dir::DataDirMode;
     use std::ffi::OsStr;
@@ -1435,22 +1504,25 @@ mod tests {
     #[test]
     fn linux_floating_frame_is_enabled_by_default_on_gnome_wayland_only() {
         for desktop in ["GNOME", "ubuntu:GNOME", "gnome", "GNOME-Classic:GNOME"] {
-            assert!(should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true), "{desktop}");
-        }
-        for desktop in ["KDE", "XFCE", "X-Cinnamon", "sway", "", "GNOMEISH"] {
             assert!(
-                !should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true),
+                should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true, false),
                 "{desktop}"
             );
         }
-        assert!(!should_enable_linux_floating_frame(true, true, None, None, true));
+        for desktop in ["KDE", "XFCE", "X-Cinnamon", "sway", "", "GNOMEISH"] {
+            assert!(
+                !should_enable_linux_floating_frame(true, true, None, Some(OsStr::new(desktop)), true, false),
+                "{desktop}"
+            );
+        }
+        assert!(!should_enable_linux_floating_frame(true, true, None, None, true, false));
     }
 
     #[test]
     fn linux_floating_frame_is_disabled_by_default_on_gnome_x11() {
         for desktop in ["GNOME", "ubuntu:GNOME", "GNOME-Classic:GNOME"] {
             assert!(
-                !should_enable_linux_floating_frame(true, false, None, Some(OsStr::new(desktop)), true),
+                !should_enable_linux_floating_frame(true, false, None, Some(OsStr::new(desktop)), true, false),
                 "{desktop}"
             );
         }
@@ -1459,19 +1531,28 @@ mod tests {
             false,
             Some(OsStr::new("1")),
             Some(OsStr::new("GNOME")),
-            true
+            true,
+            false
         ));
     }
 
     #[test]
     fn linux_floating_frame_override_wins_over_desktop() {
-        assert!(should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), Some(OsStr::new("KDE")), true));
+        assert!(should_enable_linux_floating_frame(
+            true,
+            true,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("KDE")),
+            true,
+            false
+        ));
         assert!(!should_enable_linux_floating_frame(
             true,
             true,
             Some(OsStr::new("0")),
             Some(OsStr::new("GNOME")),
-            true
+            true,
+            false
         ));
         for value in ["", "true", "auto", "01"] {
             assert!(should_enable_linux_floating_frame(
@@ -1479,14 +1560,16 @@ mod tests {
                 true,
                 Some(OsStr::new(value)),
                 Some(OsStr::new("GNOME")),
-                true
+                true,
+                false
             ));
             assert!(!should_enable_linux_floating_frame(
                 true,
                 true,
                 Some(OsStr::new(value)),
                 Some(OsStr::new("KDE")),
-                true
+                true,
+                false
             ));
         }
     }
@@ -1498,20 +1581,50 @@ mod tests {
             true,
             Some(OsStr::new("1")),
             Some(OsStr::new("GNOME")),
-            true
+            true,
+            false
         ));
-        assert!(!should_enable_linux_floating_frame(false, true, None, Some(OsStr::new("GNOME")), true));
+        assert!(!should_enable_linux_floating_frame(false, true, None, Some(OsStr::new("GNOME")), true, false));
     }
 
     #[test]
     fn linux_floating_frame_setting_can_disable_gnome_default() {
         let desktop = Some(OsStr::new("GNOME"));
-        assert!(!should_enable_linux_floating_frame(true, true, None, desktop, false));
-        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("auto")), desktop, false));
-        assert!(should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), desktop, false));
-        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("0")), desktop, true));
-        assert!(!should_enable_linux_floating_frame(true, false, None, desktop, true));
-        assert!(!should_enable_linux_floating_frame(false, true, Some(OsStr::new("1")), desktop, false));
+        assert!(!should_enable_linux_floating_frame(true, true, None, desktop, false, false));
+        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("auto")), desktop, false, false));
+        assert!(should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), desktop, false, false));
+        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("0")), desktop, true, false));
+        assert!(!should_enable_linux_floating_frame(true, false, None, desktop, true, false));
+        assert!(!should_enable_linux_floating_frame(false, true, Some(OsStr::new("1")), desktop, false, false));
+    }
+
+    #[test]
+    fn linux_floating_frame_is_disabled_without_the_webkit_dmabuf_renderer() {
+        let desktop = Some(OsStr::new("GNOME"));
+        // GNOME Wayland default: the FlatPark wrapper or the NVIDIA/AppImage workarounds disable
+        // DMABuf, after which the transparent window only repaints damaged regions.
+        assert!(should_enable_linux_floating_frame(true, true, None, desktop, true, false));
+        assert!(!should_enable_linux_floating_frame(true, true, None, desktop, true, true));
+        // Like a missing compositor, the rendering constraint wins over the explicit override.
+        assert!(!should_enable_linux_floating_frame(true, true, Some(OsStr::new("1")), desktop, true, true));
+        assert!(!should_enable_linux_floating_frame(
+            true,
+            false,
+            Some(OsStr::new("1")),
+            Some(OsStr::new("KDE")),
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn linux_webkit_dmabuf_renderer_disabled_mirrors_webkit_env_parsing() {
+        // WebKitGTK disables the DMABuf renderer for any value other than "0".
+        assert!(!linux_webkit_dmabuf_renderer_disabled(None));
+        assert!(!linux_webkit_dmabuf_renderer_disabled(Some(OsStr::new("0"))));
+        for value in ["1", "true", "", "yes", "00"] {
+            assert!(linux_webkit_dmabuf_renderer_disabled(Some(OsStr::new(value))), "{value:?}");
+        }
     }
 
     #[test]
@@ -1553,6 +1666,7 @@ mod tests {
         assert_eq!(tray_menu_labels_for_locale("es-ES"), ("Mostrar DBX", "Salir de DBX"));
         assert_eq!(tray_menu_labels_for_locale("id-ID"), ("Tampilkan DBX", "Keluar dari DBX"));
         assert_eq!(tray_menu_labels_for_locale("it-IT"), ("Mostra DBX", "Esci da DBX"));
+        assert_eq!(tray_menu_labels_for_locale("fr-FR"), ("Afficher DBX", "Quitter DBX"));
         assert_eq!(tray_menu_labels_for_locale("pt-BR"), ("Mostrar DBX", "Sair do DBX"));
         assert_eq!(tray_menu_labels_for_locale("tr-TR"), ("DBX'i Göster", "DBX'ten Çık"));
         assert_eq!(tray_menu_labels_for_locale("ru-RU"), ("Показать DBX", "Выйти из DBX"));
@@ -1574,6 +1688,7 @@ mod tests {
         assert_eq!(app_menu_quit_label("ko-KR", "DBX"), "DBX 종료");
         assert_eq!(app_menu_quit_label("tr-TR", "DBX"), "DBX Uygulamasından Çık");
         assert_eq!(app_menu_quit_label("ru-RU", "DBX"), "Выйти из DBX");
+        assert_eq!(app_menu_quit_label("fr-FR", "DBX"), "Quitter DBX");
         assert_eq!(app_menu_quit_label("az-AZ", "DBX"), "DBX-dən çıx");
         assert_eq!(app_menu_quit_label("id-ID", "DBX"), "Keluar dari DBX");
         assert_eq!(app_menu_quit_label("en-US", "DBX"), "Quit DBX");
@@ -1584,12 +1699,14 @@ mod tests {
         assert_eq!(app_menu_copy_support_info_label("ko-KR"), "지원 정보 복사");
         assert_eq!(app_menu_copy_support_info_label("tr-TR"), "Destek bilgilerini kopyala");
         assert_eq!(app_menu_copy_support_info_label("ru-RU"), "Копировать сведения о поддержке");
+        assert_eq!(app_menu_copy_support_info_label("fr-FR"), "Copier les infos de support");
         assert_eq!(app_menu_copy_support_info_label("az-AZ"), "Dəstək məlumatlarını kopyala");
         assert_eq!(app_menu_copy_support_info_label("id-ID"), "Salin Info Dukungan");
         assert_eq!(app_menu_copy_support_info_label("en-US"), "Copy Support Info");
         assert_eq!(app_menu_close_tab_label("zh-CN"), "关闭标签页");
         assert_eq!(app_menu_close_tab_label("zh-TW"), "關閉分頁");
         assert_eq!(app_menu_close_tab_label("ja-JP"), "タブを閉じる");
+        assert_eq!(app_menu_close_tab_label("fr-FR"), "Fermer l’onglet");
         assert_eq!(app_menu_close_tab_label("th-TH"), "ปิดแท็บ");
         assert_eq!(app_menu_close_tab_label("en-US"), "Close Tab");
     }
@@ -1991,6 +2108,28 @@ mod tests {
         assert!(!linux_drm_driver_is_software_only(Some("i915")));
         assert!(!linux_drm_driver_is_software_only(Some("nouveau")));
     }
+
+    #[test]
+    fn silences_sqlparser_debug_spam_only() {
+        use log::Level::{Debug, Error, Info, Trace, Warn};
+
+        // `sqlparser` logs one debug line per parsed expression, which is what turned
+        // issue #15047 imports into minutes of log I/O.
+        assert!(is_silenced_debug_log_target("sqlparser", Debug));
+        assert!(is_silenced_debug_log_target("sqlparser::parser", Debug));
+        assert!(is_silenced_debug_log_target("sqlparser::dialect", Trace));
+
+        // Real problems from the parser must still reach the log file.
+        assert!(!is_silenced_debug_log_target("sqlparser::parser", Info));
+        assert!(!is_silenced_debug_log_target("sqlparser::parser", Warn));
+        assert!(!is_silenced_debug_log_target("sqlparser::parser", Error));
+
+        // DBX's own import diagnostics stay at debug level, and prefix matching must not
+        // swallow unrelated crates whose names merely start with the same letters.
+        assert!(!is_silenced_debug_log_target("dbx_core::data::table_import", Debug));
+        assert!(!is_silenced_debug_log_target("sqlparser_extras::parser", Debug));
+        assert!(!is_silenced_debug_log_target("tauri::app", Debug));
+    }
 }
 
 fn route_external_commands(
@@ -2012,6 +2151,10 @@ pub fn run() {
         return;
     }
 
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "windows")]
+    webview2_preflight::configure_bundled_runtime(&context.config().bundle.windows.webview_install_mode);
+
     // Metadata/completion command chains nest very large async futures and can
     // exhaust tokio's default 2 MiB worker stack, which aborts the process with
     // STATUS_STACK_OVERFLOW. Share the roomier stack the backup worker and Web
@@ -2024,61 +2167,65 @@ pub fn run() {
     startup_recovery::initialize();
     rustls::crypto::aws_lc_rs::default_provider().install_default().expect("Failed to install rustls crypto provider");
     append_startup_probe("runtime prerequisites configured");
-    // Record the WebView2 / security-software environment before any window is
-    // created. This is the first thing to look at when a startup recovery chain
-    // fails: it distinguishes a missing/hooked WebView2 runtime from an AV
-    // product that blocks the child browser process.
-    #[cfg(target_os = "windows")]
-    let webview2_runtime_health = webview2_preflight::runtime_health();
-    #[cfg(target_os = "windows")]
-    append_startup_probe(format!("webview2 runtime_health={}", webview2_runtime_health.as_str()));
-
     #[cfg(target_os = "windows")]
     {
-        // Collect WebView2/AV diagnostics on a worker thread with a hard deadline:
-        // on machines where a security product hooks the WebView2 loader (the very
-        // machines this diagnostics targets) the version query must never be able
-        // to delay the real startup path. A timed-out worker is abandoned and dies
-        // with the process.
+        use webview2_preflight::WebView2RuntimeHealth;
+
+        let health = webview2_preflight::runtime_health();
+        append_startup_probe(format!("webview2 runtime_health={}", health.as_str()));
+
+        let skip_runtime_check = std::env::var_os("DBX_SKIP_WEBVIEW2_RUNTIME_CHECK").is_some_and(|value| value == "1");
+        let force_compat = std::env::var_os("DBX_TRY_COMPAT_ON_BROKEN_WEBVIEW2").is_some_and(|value| value == "1");
+        let check_version = health == WebView2RuntimeHealth::Available && !skip_runtime_check && !force_compat;
+
+        // Keep diagnostics and the additional loader query off the startup thread.
+        // Use the same runtime selection as wry, since the registry entry alone
+        // may be stale or point at a different runtime than the one in use.
         let (diagnostics_tx, diagnostics_rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let diagnostics = webview2_preflight::collect_diagnostics();
-            let _ = diagnostics_tx.send(webview2_preflight::format_diagnostics(&diagnostics));
+            let effective_version = if check_version { wry::webview_version().ok() } else { None };
+            let _ = diagnostics_tx.send((diagnostics, effective_version));
         });
-        match diagnostics_rx.recv_timeout(std::time::Duration::from_secs(3)) {
-            Ok(lines) => {
-                for line in lines {
+        let (diagnostics, effective_version) = match diagnostics_rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok((diagnostics, effective_version)) => {
+                for line in webview2_preflight::format_diagnostics(&diagnostics) {
                     append_startup_probe(line);
                 }
+                (Some(diagnostics), effective_version)
             }
-            Err(_) => append_startup_probe("webview2 diagnostics timed out after 3s; continuing startup"),
-        }
-    }
-    // A missing/damaged WebView2 runtime is the #1 cause of "the window never
-    // appears" on enterprise Windows machines, and it used to be misdiagnosed as a
-    // security product blocking WebView2 (the compatibility ladder then retried for
-    // minutes). Detect it before Tauri tries to create the window and show one
-    // clear, actionable message instead.
-    #[cfg(target_os = "windows")]
-    {
-        // Diagnostic escape hatch: a user who wants the AV compatibility ladder to
-        // run even though the WebView2 runtime is missing/damaged can force it.
-        // This makes no difference on a healthy runtime but lets support reproduce
-        // "try everything" behaviour on a broken machine.
-        let force_compat_on_broken_runtime =
-            std::env::var_os("DBX_TRY_COMPAT_ON_BROKEN_WEBVIEW2").is_some_and(|value| value == "1");
-        match webview2_runtime_health {
-            webview2_preflight::WebView2RuntimeHealth::Missing if !force_compat_on_broken_runtime => {
-                startup_recovery::handle_missing_webview2_runtime();
-                return;
+            Err(_) => {
+                append_startup_probe("webview2 diagnostics timed out after 3s; continuing startup");
+                (None, None)
             }
-            webview2_preflight::WebView2RuntimeHealth::RegisteredButDamaged if !force_compat_on_broken_runtime => {
-                startup_recovery::handle_damaged_webview2_runtime(
-                    webview2_preflight::collect_diagnostics().runtime_version.as_deref(),
-                );
-                return;
+        };
+
+        // Runtime installation and version failures need their own guidance
+        // before Tauri builds the window and the compatibility ladder starts.
+        if !force_compat {
+            match health {
+                WebView2RuntimeHealth::Missing => {
+                    startup_recovery::handle_missing_webview2_runtime();
+                    return;
+                }
+                WebView2RuntimeHealth::RegisteredButDamaged => {
+                    startup_recovery::handle_damaged_webview2_runtime(
+                        diagnostics.as_ref().and_then(|diagnostics| diagnostics.runtime_version.as_deref()),
+                    );
+                    return;
+                }
+                WebView2RuntimeHealth::Available => {
+                    if let Some(version) =
+                        effective_version.as_deref().and_then(webview2_preflight::outdated_runtime_version)
+                    {
+                        startup_recovery::handle_outdated_webview2_runtime(
+                            version,
+                            webview2_preflight::MIN_WEBVIEW2_MAJOR,
+                        );
+                        return;
+                    }
+                }
             }
-            _ => {}
         }
     }
 
@@ -2091,7 +2238,6 @@ pub fn run() {
 
     let startup_begin = Instant::now();
 
-    let context = tauri::generate_context!();
     let default_data_dir = dirs::data_dir().expect("Failed to resolve app data dir").join(&context.config().identifier);
     let mut data_dir_resolution = data_dir::resolve_data_dir_with_mode(default_data_dir);
     data_dir_resolution.prepare().expect("Failed to prepare app data dir");
@@ -2197,6 +2343,17 @@ pub fn run() {
         // setup and reads it to render the About panel.
         .manage(promoted_build::PromotedBuildState::new())
         .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Started {
+                // A renderer that loads a page again (including a WebView2 crash
+                // recovery reload) never runs the previous renderer's unmount
+                // cleanup, so its observation interest is released here before
+                // the new page registers its own. Without this a dead renderer
+                // would keep the host building observation payloads for the
+                // rest of the process lifetime.
+                if let Some(state) = webview.app_handle().try_state::<Arc<AppState>>() {
+                    commands::plugins::release_webview_observation_interest(state.inner(), webview.label());
+                }
+            }
             if payload.event() == PageLoadEvent::Started && is_workspace_window_label(webview.label()) {
                 let sessions = webview.app_handle().state::<workspace_session::WorkspaceSessionState>();
                 sessions.set_ready(webview.label(), false);
@@ -2314,6 +2471,10 @@ pub fn run() {
                         ));
                     })
                     .level(log::LevelFilter::Debug)
+                    // Keeps 调试日志 useful for DBX itself: a parser that logs one line per
+                    // value turns any sizeable import into minutes of log formatting instead of
+                    // parsing. See `is_silenced_debug_log_target`.
+                    .filter(|metadata| !is_silenced_debug_log_target(metadata.target(), metadata.level()))
                     .build(),
             )?;
             apply_debug_log_level(desktop_settings.debug_logging_enabled);
@@ -2367,6 +2528,7 @@ pub fn run() {
             } else {
                 AppState::new_with_plugin_dir_and_app_version(storage, plugin_dir, env!("CARGO_PKG_VERSION"))
             };
+            state.set_desktop_process_identity_authentication_enabled(true);
             dbx_core::db::sqlite_worker::enable_sqlite_ssh_runtime(env!("CARGO_PKG_VERSION"));
             state.set_duckdb_worker_process_isolation_enabled(desktop_settings.duckdb_worker_process_isolation);
             state.set_duckdb_worker_max_processes(desktop_settings.duckdb_worker_max_processes);
@@ -2388,6 +2550,7 @@ pub fn run() {
             let state = Arc::new(state);
             app.manage(state.clone());
             commands::plugins::install_plugin_event_bridge(app.handle(), state.clone());
+            commands::plugins::install_host_observation_bridge(app.handle(), state.clone());
             commands::connection::install_connection_liveness_bridge(app.handle(), state.clone());
             commands::connection::install_connection_idle_closed_bridge(app.handle(), state.clone());
             let app_identifier = app.config().identifier.clone();
@@ -2505,6 +2668,12 @@ pub fn run() {
                 if let Some(state) = window.try_state::<commands::plugin_file::PluginFileState>() {
                     state.clear_dropped_paths(window.label());
                 }
+                // Same for observation interest: the destroyed renderer cannot
+                // run its unmount cleanup, and a leaked owner would keep the
+                // host building payloads for the rest of the process lifetime.
+                if let Some(state) = window.app_handle().try_state::<Arc<AppState>>() {
+                    commands::plugins::release_webview_observation_interest(state.inner(), window.label());
+                }
                 if let Some(tab_id) = window.label().strip_prefix("detached-tab-") {
                     let _ = window.emit("dbx:detached-tab-lost", serde_json::json!({ "tabId": tab_id }));
                 }
@@ -2585,6 +2754,8 @@ pub fn run() {
             commands::ai::save_ai_chat_selection,
             commands::ai::load_ai_chat_selection,
             commands::ai::save_ai_conversation,
+            commands::ai::update_ai_conversation_plugin_connections,
+            commands::ai::save_ai_conversation_pin,
             commands::ai::load_ai_conversations,
             commands::ai::delete_ai_conversation,
             commands::ai::save_ai_run,
@@ -2662,6 +2833,8 @@ pub fn run() {
             commands::app_settings::delete_detached_tab_handoff,
             commands::app_settings::approve_detached_window_close,
             commands::app_settings::load_saved_sql_editor_positions,
+            commands::app_settings::load_sql_document_bookmarks,
+            commands::app_settings::save_sql_document_bookmarks,
             commands::app_settings::save_saved_sql_editor_positions,
             commands::app_settings::load_transfer_task_library,
             commands::app_settings::save_transfer_task_library,
@@ -2684,6 +2857,13 @@ pub fn run() {
             commands::cloud_sync::webdav_sync_upload,
             commands::cloud_sync::webdav_sync_download,
             commands::cloud_sync::webdav_sync_inspect,
+            commands::cloud_sync::s3_sync_test,
+            commands::cloud_sync::s3_secret_status,
+            commands::cloud_sync::save_s3_saved_secret,
+            commands::cloud_sync::forget_s3_saved_secret,
+            commands::cloud_sync::s3_sync_upload,
+            commands::cloud_sync::s3_sync_download,
+            commands::cloud_sync::s3_sync_inspect,
             commands::cloud_sync::cloud_sync_local_catalog,
             commands::cloud_sync::snippet_sync_test,
             commands::cloud_sync::snippet_token_status,
@@ -2778,6 +2958,8 @@ pub fn run() {
             commands::plugins::read_plugin_ui_entry,
             commands::plugins::read_plugin_asset,
             commands::plugins::read_plugin_ui_asset,
+            commands::plugins::set_plugin_observation_interest,
+            commands::plugins::clear_plugin_observation_interest,
             commands::plugins::list_jdbc_drivers,
             commands::plugins::list_jdbc_maven_bundles,
             commands::plugins::list_jdbc_local_bundles,
@@ -2859,6 +3041,7 @@ pub fn run() {
             commands::query::build_rename_object_sql,
             commands::query::build_rename_database_sql,
             commands::query::build_rename_database_preflight_sql,
+            commands::query::build_mysql_rename_database_sql,
             commands::query::build_create_database_sql,
             #[cfg(feature = "duckdb-sidecar")]
             commands::query::build_duckdb_attach_database_sql,
@@ -2935,6 +3118,8 @@ pub fn run() {
             commands::list_sql_files::search_sql_file_contents,
             commands::list_sql_files::create_sql_file_in_folder,
             commands::list_sql_files::rename_sql_file_in_folder,
+            commands::list_sql_files::move_sql_file_in_folder,
+            commands::list_sql_files::watch_sql_file_folder,
             commands::list_sql_files::delete_sql_file_in_folder,
             commands::list_sql_files::create_sql_folder_in_folder,
             commands::list_sql_files::rename_sql_folder_in_folder,
@@ -2960,6 +3145,11 @@ pub fn run() {
             commands::mongodb_dump::inspect_mongodb_database_dump,
             commands::mongodb_dump::prepare_mongodb_restore_source,
             commands::mongodb_dump::release_mongodb_restore_source,
+            commands::oracle_datapump::start_oracle_datapump,
+            commands::oracle_datapump::cancel_oracle_datapump,
+            commands::oracle_datapump::list_oracle_datapump_directories,
+            commands::oracle_datapump::create_oracle_datapump_directory,
+            commands::oracle_datapump::drop_oracle_datapump_directory,
             commands::mongodb_dump::dump_mongodb_database,
             commands::mongodb_dump::restore_mongodb_database,
             commands::mongodb_dump::cancel_mongodb_database_dump,
@@ -2968,6 +3158,9 @@ pub fn run() {
             commands::redis_cmd::redis_scan_keys_batch,
             commands::redis_cmd::redis_key_metadata_batch,
             commands::redis_cmd::redis_scan_values,
+            commands::redis_cmd::redis_start_value_scan,
+            commands::redis_cmd::redis_next_value_scan,
+            commands::redis_cmd::redis_cancel_value_scan,
             commands::redis_cmd::redis_get_value,
             commands::redis_cmd::redis_get_raw_value,
             commands::redis_cmd::redis_get_ttl,
@@ -3097,6 +3290,7 @@ pub fn run() {
             commands::mongo_cmd::mongo_list_collections,
             commands::vector_cmd::vector_collection_detail,
             commands::mongo_cmd::mongo_create_database,
+            commands::mongo_cmd::mongo_create_collection,
             commands::mongo_cmd::mongo_drop_database,
             commands::mongo_cmd::mongo_drop_collection,
             commands::vector_cmd::vector_drop_database,
@@ -3314,6 +3508,8 @@ pub fn run() {
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_cluster_info,
             #[cfg(feature = "mq-admin")]
+            commands::mq_cmd::mq_get_broker_config,
+            #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_get_topic_route,
             #[cfg(feature = "mq-admin")]
             commands::mq_cmd::mq_alter_topic_config,
@@ -3380,6 +3576,7 @@ pub fn run() {
             commands::update::fetch_changelog_release,
             commands::update::get_system_proxy_url,
             commands::update::get_downloaded_update,
+            commands::update::get_update_download_state,
             commands::update::discard_downloaded_update,
             commands::update::download_update,
             commands::update::cancel_update_download,

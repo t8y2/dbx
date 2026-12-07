@@ -39,6 +39,7 @@ import {
   type TableImportWizardStep,
   validateImportMappings,
 } from "@/lib/table/tableImport";
+import { applyImportMappingTemplate, readImportMappingTemplates, withImportMappingTemplate, withoutImportMappingTemplate, writeImportMappingTemplates, type ImportMappingTemplate } from "@/lib/table/importMappingTemplates";
 import { importPreviewInput, importSourceDisplayName, uploadedImportSourceFromPreview } from "@/lib/import/importSource";
 import { getDataTypeOptions } from "@/lib/table/tableStructureEditorState";
 import { uniqueKeyModelColumns } from "@/lib/table/tableEditing";
@@ -198,6 +199,12 @@ let existingTablesRequestId = 0;
 let targetColumnsRequestId = 0;
 let previewRequestId = 0;
 let batchEncodingRequestId = 0;
+// Triggers can ask for the same preview while the previous parse is still running (assigning a
+// source, editing an option, re-entering the options step). Request ids only discard the stale
+// result afterwards, so every duplicate used to start another full parse of the file on the
+// backend — the reported #15047 logs showed four concurrent parses of one 30 MB dump. Identical
+// in-flight previews now share one request; a changed option still parses again.
+let inFlightPreview: { source: string | File; key: string; promise: Promise<api.TableImportPreview> } | null = null;
 
 const formatOptions: Array<{ value: api.TableImportSourceFormat; icon: any; labelKey: string; descriptionKey: string }> = [
   { value: "csv", icon: FileText, labelKey: "tableImport.formatCsv", descriptionKey: "tableImport.formatCsvDescription" },
@@ -638,18 +645,22 @@ function taskParseOptions(format: api.TableImportSourceFormat, sheetName = ""): 
 
 function importParseOptions(format: api.TableImportSourceFormat, currentPreview: api.TableImportPreview, sheetName = ""): api.TableImportParseOptions {
   const options = taskParseOptions(format, sheetName);
-  // SQL 脚本与分隔文本一样依赖文本编码检测，导入时沿用预览阶段确定的编码避免二次检测结果不一致
-  if ((isDelimitedFormat(format) || format === "sql") && currentPreview.totalRowsExact !== false && options.encoding === "auto" && currentPreview.effectiveEncoding) {
+  // SQL retains the preview options for cache validation. The backend reuses the validated encoding.
+  if (isDelimitedFormat(format) && currentPreview.totalRowsExact !== false && options.encoding === "auto" && currentPreview.effectiveEncoding) {
     options.encoding = currentPreview.effectiveEncoding;
   }
   return options;
+}
+
+function importInferenceSample(currentPreview: api.TableImportPreview): unknown[][] {
+  return currentPreview.additionalInferenceRows?.length ? [...currentPreview.rows, ...currentPreview.additionalInferenceRows] : currentPreview.rows;
 }
 
 function preparedImportSource(currentPreview: api.TableImportPreview): api.TableImportPreparedSource {
   return {
     fingerprint: currentPreview.sourceFingerprint,
     columns: currentPreview.columns,
-    rows: currentPreview.rows,
+    rows: importInferenceSample(currentPreview),
     totalRows: currentPreview.totalRows,
     totalRowsExact: currentPreview.totalRowsExact !== false,
     effectiveEncoding: currentPreview.effectiveEncoding ?? null,
@@ -688,7 +699,7 @@ function applySuggestedColumnDataTypes(currentPreview = preview.value) {
     columnDataTypes.value = {};
     return;
   }
-  const suggested = suggestImportTargetDataTypes(currentPreview.columns, currentPreview.rows, structureDatabaseType.value);
+  const suggested = suggestImportTargetDataTypes(currentPreview.columns, importInferenceSample(currentPreview), structureDatabaseType.value);
   const previous = columnDataTypes.value;
   columnDataTypes.value = Object.fromEntries(currentPreview.columns.map((sourceColumn) => [sourceColumn, previous[sourceColumn]?.trim() ? previous[sourceColumn] : suggested[sourceColumn] || "TEXT"]));
 }
@@ -930,14 +941,25 @@ async function loadTargetColumns() {
 
 async function previewSelectedImportFile(fileOrPath: string | File) {
   const input = importPreviewInput(uploadedImportSourceFromPreview(preview.value), fileOrPath);
-  return api.previewTableImportFile(input.fileOrPath, {
+  const limit = Math.max(1, Number(previewLimit.value) || 50);
+  const key = JSON.stringify([input.sourceRef, props.prefillConnectionId, props.prefillDatabase, sourceFormat.value, parseOptions.value, limit]);
+  // Distinct browser File objects can share a name, size and modification time.
+  if (inFlightPreview?.source === fileOrPath && inFlightPreview.key === key) return inFlightPreview.promise;
+  const promise = api.previewTableImportFile(input.fileOrPath, {
     connectionId: props.prefillConnectionId,
     database: props.prefillDatabase || "",
     sourceRef: input.sourceRef,
     sourceFormat: sourceFormat.value,
     parseOptions: parseOptions.value,
-    previewLimit: Math.max(1, Number(previewLimit.value) || 50),
+    previewLimit: limit,
   });
+  const entry = { source: fileOrPath, key, promise };
+  inFlightPreview = entry;
+  try {
+    return await promise;
+  } finally {
+    if (inFlightPreview === entry) inFlightPreview = null;
+  }
 }
 
 async function loadPreview(fileOrPath = selectedSource.value) {
@@ -1079,7 +1101,7 @@ async function prepareBatchSources(sources: ImportSource[]) {
           columnMapping: Object.fromEntries(taskPreview.columns.map((column) => [column, column])),
           columnGenerators: {},
           generatedColumns: [],
-          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, taskPreview.rows, structureDatabaseType.value),
+          columnDataTypes: suggestImportTargetDataTypes(taskPreview.columns, importInferenceSample(taskPreview), structureDatabaseType.value),
           status: "pending",
           rowsImported: 0,
           rowsFailed: 0,
@@ -1244,6 +1266,49 @@ function mapByName() {
   const currentPreview = preview.value;
   if (!currentPreview) return;
   columnMapping.value = autoMapImportColumns(currentPreview.columns, targetColumnNames.value, "name");
+}
+
+// Saved column mappings (existing-table mode): name the current mapping once, apply it to later files.
+const mappingTemplates = ref<ImportMappingTemplate[]>(readImportMappingTemplates());
+const savingMappingTemplate = ref(false);
+const mappingTemplateNameDraft = ref("");
+const appliedMappingTemplate = ref("");
+const hasMappedSourceColumn = computed(() => (preview.value?.columns ?? []).some((column) => (columnMapping.value[column] ?? "").trim()));
+
+function setMappingTemplates(next: ImportMappingTemplate[]) {
+  mappingTemplates.value = next;
+  writeImportMappingTemplates(next);
+}
+
+function openSaveMappingTemplate() {
+  mappingTemplateNameDraft.value = appliedMappingTemplate.value;
+  savingMappingTemplate.value = true;
+}
+
+function saveMappingTemplate() {
+  const currentPreview = preview.value;
+  const name = mappingTemplateNameDraft.value.trim();
+  if (!currentPreview || !name) return;
+  const mapping = Object.fromEntries(currentPreview.columns.map((column) => [column, columnMapping.value[column] ?? ""]));
+  setMappingTemplates(withImportMappingTemplate(mappingTemplates.value, name, mapping));
+  appliedMappingTemplate.value = name;
+  savingMappingTemplate.value = false;
+  toast(t("tableImport.templateSaved", { name }), 3000);
+}
+
+function applyMappingTemplate(name: string) {
+  const currentPreview = preview.value;
+  const template = mappingTemplates.value.find((item) => item.name === name);
+  if (!currentPreview || !template) return;
+  const { mapping, matched } = applyImportMappingTemplate(template, currentPreview.columns, targetColumnNames.value);
+  columnMapping.value = mapping;
+  appliedMappingTemplate.value = template.name;
+  toast(t("tableImport.templateApplied", { name: template.name, matched, total: currentPreview.columns.length }), 3000);
+}
+
+function deleteMappingTemplate(name: string) {
+  setMappingTemplates(withoutImportMappingTemplate(mappingTemplates.value, name));
+  if (appliedMappingTemplate.value === name) appliedMappingTemplate.value = "";
 }
 
 function skipAllColumns() {
@@ -1907,7 +1972,7 @@ async function reloadBatchTextPreviews() {
       if (requestId !== batchEncodingRequestId) return;
       task.preview = nextPreview;
       task.columnMapping = Object.fromEntries(nextPreview.columns.map((column) => [column, column]));
-      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, nextPreview.rows, structureDatabaseType.value);
+      task.columnDataTypes = suggestImportTargetDataTypes(nextPreview.columns, importInferenceSample(nextPreview), structureDatabaseType.value);
     }
     activateBatchTask(activeTaskIndex.value);
   } catch (e: any) {
@@ -2415,8 +2480,40 @@ watch(rawProgressPercent, (percent) => {
                     <button type="button" data-action="skip-all" class="text-xs text-muted-foreground hover:text-foreground hover:underline" @click="skipAllColumns">
                       {{ t("tableImport.skipAll") }}
                     </button>
+                    <span class="text-muted-foreground/40">·</span>
+                    <button type="button" data-action="save-template" class="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:cursor-not-allowed disabled:opacity-50 disabled:no-underline" :disabled="!hasMappedSourceColumn" @click="openSaveMappingTemplate">
+                      {{ t("tableImport.saveTemplate") }}
+                    </button>
+                    <template v-if="mappingTemplates.length">
+                      <span class="text-muted-foreground/40">·</span>
+                      <select
+                        data-action="apply-template"
+                        class="h-6 max-w-32 rounded-md border bg-background px-1 text-xs text-muted-foreground"
+                        :value="''"
+                        :aria-label="t('tableImport.applyTemplate')"
+                        @change="
+                          (e) => {
+                            const select = e.target as HTMLSelectElement;
+                            if (select.value) applyMappingTemplate(select.value);
+                            select.value = '';
+                          }
+                        "
+                      >
+                        <option value="">{{ t("tableImport.applyTemplate") }}</option>
+                        <option v-for="template in mappingTemplates" :key="template.name" :value="template.name">{{ template.name }}</option>
+                      </select>
+                    </template>
                   </template>
                 </div>
+              </div>
+              <div v-if="targetMode === 'existing' && savingMappingTemplate" class="flex items-center gap-1.5 border-b px-3 py-1.5" data-template-save-form>
+                <Input v-model="mappingTemplateNameDraft" class="h-7 min-w-0 flex-1 text-xs" :placeholder="t('tableImport.templateNamePlaceholder')" @keydown.enter.prevent="saveMappingTemplate" />
+                <Button size="sm" class="h-7 text-xs" :disabled="!mappingTemplateNameDraft.trim()" @click="saveMappingTemplate">{{ t("tableImport.templateSave") }}</Button>
+                <Button variant="outline" size="sm" class="h-7 text-xs" @click="savingMappingTemplate = false">{{ t("common.cancel") }}</Button>
+              </div>
+              <div v-if="targetMode === 'existing' && appliedMappingTemplate && mappingTemplates.some((template) => template.name === appliedMappingTemplate)" class="flex items-center justify-between gap-2 border-b px-3 py-1 text-[11px] text-muted-foreground" data-template-applied>
+                <span class="truncate">{{ t("tableImport.templateInUse", { name: appliedMappingTemplate }) }}</span>
+                <button type="button" data-action="delete-template" class="shrink-0 hover:text-destructive hover:underline" @click="deleteMappingTemplate(appliedMappingTemplate)">{{ t("tableImport.templateDelete") }}</button>
               </div>
               <div class="max-h-[320px] overflow-auto p-2">
                 <div class="grid items-center gap-2 border-b px-1 pb-1 text-[11px] font-medium text-muted-foreground" :class="targetMode === 'create' ? 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)_minmax(92px,120px)]' : 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(110px,130px)]'">

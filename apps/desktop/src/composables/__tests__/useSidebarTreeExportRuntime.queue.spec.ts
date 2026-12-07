@@ -3,23 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { MongoExportProgress, MongoExportRequest, MongoExportSummary, TableExportProgress, TableExportRequest } from "@/lib/backend/api";
 import type { TreeNode, QueryResult } from "@/types/database";
 
-const mocks = vi.hoisted(() => ({
-  mode: vi.fn(),
-  exportOptions: vi.fn(),
-  save: vi.fn(),
-  export: vi.fn(),
-  cancel: vi.fn(),
-  ensure: vi.fn(),
-  toast: vi.fn(),
-  tableExport: vi.fn(),
-  tableCancel: vi.fn(),
-  query: vi.fn(),
-  json: vi.fn(),
-  csv: vi.fn(),
-  buildSelect: vi.fn(),
-  closeCursor: vi.fn(),
-  closeClient: vi.fn(),
-}));
+const mocks = vi.hoisted(() => ({ mode: vi.fn(), save: vi.fn(), export: vi.fn(), cancel: vi.fn(), ensure: vi.fn(), toast: vi.fn(), tableExport: vi.fn(), tableCancel: vi.fn(), query: vi.fn(), json: vi.fn(), buildSelect: vi.fn(), closeCursor: vi.fn(), closeClient: vi.fn() }));
 vi.mock("@/lib/backend/api", () => ({
   exportMongodbQuery: mocks.export,
   cancelMongodbExport: mocks.cancel,
@@ -27,7 +11,6 @@ vi.mock("@/lib/backend/api", () => ({
   cancelTableExport: mocks.tableCancel,
   executeQuery: mocks.query,
   exportQueryResultJson: mocks.json,
-  exportQueryResultCsv: mocks.csv,
   buildTableSelectSql: mocks.buildSelect,
   closeQuerySession: mocks.closeCursor,
   closeClientConnectionSession: mocks.closeClient,
@@ -35,7 +18,6 @@ vi.mock("@/lib/backend/api", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(async () => "C:/exports") }));
 vi.mock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => true }));
 vi.mock("@/lib/export/exportExecutionMode", () => ({ getDefaultExportExecutionMode: mocks.mode }));
-vi.mock("@/lib/export/sqlInsertMode", () => ({ showSqlInsertModeDialog: mocks.exportOptions }));
 vi.mock("@/lib/export/exportPath", () => ({ promptExportSavePath: mocks.save, autoRevealExportedPathIfConfigured: vi.fn() }));
 vi.mock("@/composables/useToast", () => ({ useToast: () => ({ toast: mocks.toast }) }));
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -51,13 +33,11 @@ describe("sidebar Mongo manual export queue", () => {
     operations.length = 0;
     tables.length = 0;
     mocks.mode.mockReturnValue("queued");
-    mocks.exportOptions.mockReset().mockResolvedValue({ insertMode: "batch" });
     mocks.save.mockResolvedValue("C:/exports/original.bson.gz");
     mocks.ensure.mockResolvedValue(undefined);
     mocks.cancel.mockResolvedValue(true);
     mocks.tableCancel.mockResolvedValue(undefined);
     mocks.json.mockReset().mockResolvedValue(undefined);
-    mocks.csv.mockReset().mockResolvedValue(undefined);
     mocks.query.mockReset().mockResolvedValue({ columns: ["ID"], rows: [[7]], affected_rows: 0, execution_time_ms: 0 });
     mocks.buildSelect.mockImplementation(async ({ schema, tableName }) => `SELECT * FROM ${schema}.${tableName}`);
     mocks.closeCursor.mockReset().mockResolvedValue(undefined);
@@ -75,16 +55,16 @@ describe("sidebar Mongo manual export queue", () => {
     return { runtime, tracker: useExportTracker(), activeNode };
   }
 
-  async function tableFixture(multiple: boolean | number = false, dbType = "oracle") {
+  async function tableFixture(multiple = false, dbType = "oracle") {
     const { useSidebarTreeExportRuntime } = await import("../useSidebarTreeExportRuntime");
     const { useExportTracker } = await import("../useExportTracker");
     const first = { id: "first", type: "table", label: "A", connectionId: "oracle-1", database: "XE", schema: "HR" } as TreeNode;
-    const targets = [first, { ...first, id: "second", label: "B" }, { ...first, id: "third", label: "C" }].slice(0, typeof multiple === "number" ? multiple : multiple ? 2 : 1);
+    const second = { ...first, id: "second", label: "B" };
     const activeNode = shallowRef(first);
-    const settings = { editorSettings: { exportBatchSize: 123, exportRowLimitEnabled: false, exportRowLimit: 100, csvQuoteMode: "minimal", csvNullMode: "empty", dataGridExtractorOptions: { sql: { primaryKeyMode: "include" } }, generateSqlIncludeDatabaseName: true } };
+    const settings = { editorSettings: { exportBatchSize: 123, exportRowLimitEnabled: false, csvQuoteMode: "minimal", csvNullMode: "empty", dataGridExtractorOptions: { sql: { primaryKeyMode: "include" } }, generateSqlIncludeDatabaseName: true } };
     const runtime = useSidebarTreeExportRuntime({
       activeNode,
-      connectionStore: { getConfig: () => ({ id: "oracle-1", db_type: dbType, host: "original" }), ensureConnected: mocks.ensure, connectionIdentifierQuote: () => '"', treeNodes: targets, selectedTreeNodeIds: targets.map((target) => target.id) } as never,
+      connectionStore: { getConfig: () => ({ id: "oracle-1", db_type: dbType, host: "original" }), ensureConnected: mocks.ensure, connectionIdentifierQuote: () => '"', treeNodes: [first, second], selectedTreeNodeIds: multiple ? [first.id, second.id] : [] } as never,
       settingsStore: settings as never,
       acceptedSelectionIds: () => null,
     });
@@ -158,66 +138,6 @@ describe("sidebar Mongo manual export queue", () => {
     else expect(next).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { advanced: false, capped: false },
-    { advanced: false, capped: true },
-    { advanced: true, capped: false },
-    { advanced: true, capped: true },
-  ])("writes the frozen JSON row limit (advanced=$advanced, capped=$capped)", async ({ advanced, capped }) => {
-    const { runtime, tracker, settings } = await tableFixture();
-    const rows = Array.from({ length: 120 }, (_, index) => [index + 1]);
-    settings.editorSettings.exportRowLimitEnabled = capped;
-    mocks.query.mockResolvedValueOnce({ columns: ["ID"], rows, affected_rows: 0, execution_time_ms: 0 });
-    mocks.exportOptions.mockResolvedValueOnce({ insertMode: "batch", executionMode: "queued", batchSize: 300 });
-    let release!: () => void;
-    tracker.submitExportTask(
-      tracker.addTask("blocker", "csv", "first.csv"),
-      "immediate",
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve("settled");
-        }),
-    );
-
-    await runtime.exportData("json", "source", advanced);
-    expect(mocks.exportOptions).toHaveBeenCalledTimes(advanced ? 1 : 0);
-    expect(mocks.query).not.toHaveBeenCalled();
-    settings.editorSettings.exportRowLimitEnabled = !capped;
-    release();
-
-    await vi.waitFor(() => expect(mocks.json).toHaveBeenCalledWith("C:/exports/original.bson.gz", ["ID"], capped ? rows.slice(0, 100) : rows));
-    expect(mocks.query).toHaveBeenCalledOnce();
-    expect(mocks.buildSelect).toHaveBeenCalledWith(expect.objectContaining({ limit: capped ? 100 : advanced ? 300 : 10_000, offset: 0 }));
-    await vi.waitFor(() => expect(tracker.tasks.value[1]!.status).toBe("Done"));
-  });
-
-  it("queues concurrent VictoriaMetrics table exports without exposing a read batch option", async () => {
-    const { runtime, tracker } = await tableFixture(2, "victoriametrics");
-    mocks.exportOptions.mockResolvedValueOnce({ insertMode: "batch", executionMode: "queued", concurrency: 2 });
-    let release!: () => void;
-    tracker.submitExportTask(
-      tracker.addTask("blocker", "csv", "first.csv"),
-      "immediate",
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve("settled");
-        }),
-    );
-
-    await runtime.exportData("csv");
-    expect(mocks.exportOptions).toHaveBeenCalledWith({ format: "csv", tableCount: 2, showExecutionMode: true, defaultBatchSize: undefined });
-    expect(mocks.query).not.toHaveBeenCalled();
-    release();
-
-    await vi.waitFor(() => expect(tracker.tasks.value[1]!.status).toBe("Done"));
-    expect(mocks.query.mock.calls).toEqual([
-      ["oracle-1", "XE", '{__name__="A"}[1h]'],
-      ["oracle-1", "XE", '{__name__="B"}[1h]'],
-    ]);
-    expect(mocks.csv).toHaveBeenCalledTimes(2);
-    expect(mocks.tableExport).not.toHaveBeenCalled();
-  });
-
   it("keeps a swallowed cursor-close failure unknown and awaits the owned client close", async () => {
     const { runtime, tracker } = await tableFixture(false, "cassandra");
     mocks.query.mockResolvedValueOnce({ columns: ["ID"], rows: [[7]], affected_rows: 0, execution_time_ms: 0, has_more: false, session_id: "cursor-1" });
@@ -252,7 +172,6 @@ describe("sidebar Mongo manual export queue", () => {
           release = () => resolve("settled");
         }),
     );
-    mocks.exportOptions.mockResolvedValueOnce({ insertMode: "single", executionMode: "queued", batchSize: 450 });
     await runtime.exportData("sql");
     expect(mocks.ensure).not.toHaveBeenCalled();
     expect(tables).toHaveLength(0);
@@ -260,8 +179,7 @@ describe("sidebar Mongo manual export queue", () => {
     settings.editorSettings.exportBatchSize = 999;
     release();
     await vi.waitFor(() => expect(tables).toHaveLength(1));
-    expect(mocks.exportOptions).toHaveBeenCalledWith({ format: "sql", defaultBatchSize: 123, tableCount: 1, showExecutionMode: true });
-    expect(tables[0]!.request).toMatchObject({ tableName: "A", database: "XE", schema: "HR", batchSize: 450, insertMode: "single" });
+    expect(tables[0]!.request).toMatchObject({ tableName: "A", database: "XE", schema: "HR", batchSize: 123 });
     finishTable(0);
     await vi.waitFor(() => expect(tracker.tasks.value[1]!.status).toBe("Done"));
   });
@@ -278,7 +196,6 @@ describe("sidebar Mongo manual export queue", () => {
         }),
     );
     await runtime.exportData("csv");
-    expect(mocks.exportOptions).not.toHaveBeenCalled();
     await tracker.cancelTask(tracker.tasks.value[1]!.exportId);
     release();
     await Promise.resolve();
@@ -286,17 +203,6 @@ describe("sidebar Mongo manual export queue", () => {
     expect(mocks.ensure).not.toHaveBeenCalled();
     expect(mocks.tableExport).not.toHaveBeenCalled();
     expect(mocks.tableCancel).not.toHaveBeenCalled();
-  });
-
-  it("opens one-off advanced options for a single CSV without changing its normal defaults", async () => {
-    const { runtime, settings } = await tableFixture();
-    mocks.exportOptions.mockResolvedValueOnce({ insertMode: "batch", executionMode: "queued", batchSize: 375 });
-    await runtime.exportData("csv", "source", true);
-    expect(mocks.exportOptions).toHaveBeenCalledWith({ format: "csv", defaultBatchSize: 123, tableCount: 1, showExecutionMode: true, advancedOpen: true });
-    await vi.waitFor(() => expect(tables).toHaveLength(1));
-    expect(tables[0]!.request).toMatchObject({ batchSize: 375, format: "csv" });
-    expect(settings.editorSettings.exportBatchSize).toBe(123);
-    finishTable(0);
   });
 
   it("preserves successful terminal evidence after a late cancel and invoke rejection", async () => {
@@ -328,75 +234,6 @@ describe("sidebar Mongo manual export queue", () => {
     finishTable(1);
     await vi.waitFor(() => expect(next).toHaveBeenCalledOnce());
     expect(tracker.tasks.value[0]!.status).toBe("Done");
-  });
-
-  it("runs an immediate two-worker batch and replenishes only the finished slot", async () => {
-    const { runtime, tracker } = await tableFixture(3);
-    let release!: (value: "settled") => void;
-    tracker.submitExportTask(
-      tracker.addTask("blocker", "csv", "first.csv"),
-      "immediate",
-      () =>
-        new Promise((resolve) => {
-          release = resolve;
-        }),
-    );
-    mocks.exportOptions.mockResolvedValueOnce({ insertMode: "batch", executionMode: "immediate", batchSize: 250, concurrency: 2 });
-    const batch = runtime.exportData("csv");
-    await vi.waitFor(() => expect(tables).toHaveLength(2));
-    expect(tables.map(({ request }) => [request.tableName, request.batchSize])).toEqual([
-      ["A", 250],
-      ["B", 250],
-    ]);
-    finishTable(1);
-    await vi.waitFor(() => expect(tables).toHaveLength(3));
-    expect(tables[2]!.request.tableName).toBe("C");
-    finishTable(2);
-    finishTable(0);
-    await batch;
-    expect(tracker.tasks.value.find((task) => task.tableName === "A, B, C")?.status).toBe("Done");
-    release("settled");
-  });
-
-  it("fans a child cancellation out to active siblings and waits for both receipts", async () => {
-    const { runtime, tracker } = await tableFixture(3);
-    mocks.exportOptions.mockResolvedValueOnce({ insertMode: "batch", concurrency: 2 });
-    await runtime.exportData("csv");
-    await vi.waitFor(() => expect(tables).toHaveLength(2));
-    const next = vi.fn().mockResolvedValue("settled");
-    tracker.submitExportTask(tracker.addTask("next", "csv", "next.csv"), "queued", next);
-    await tracker.cancelTask(tables[1]!.request.exportId);
-    expect(mocks.tableCancel.mock.calls).toEqual(tables.map(({ request }) => [request.exportId]));
-    finishTable(0, "Cancelled");
-    await vi.waitFor(() => expect(tracker.tasks.value.find((task) => task.exportId === tables[0]!.request.exportId)?.status).toBe("Cancelled"));
-    expect(next).not.toHaveBeenCalled();
-    expect(tables).toHaveLength(2);
-    finishTable(1, "Cancelled");
-    await vi.waitFor(() => expect(next).toHaveBeenCalledOnce());
-    expect(tracker.tasks.value[0]?.status).toBe("Cancelled");
-    expect(tables).toHaveLength(2);
-  });
-
-  it("holds an unknown run until its active sibling settles and the user acknowledges it", async () => {
-    const { runtime, tracker } = await tableFixture(3);
-    mocks.exportOptions.mockResolvedValueOnce({ insertMode: "batch", concurrency: 2 });
-    await runtime.exportData("csv");
-    await vi.waitFor(() => expect(tables).toHaveLength(2));
-    const next = vi.fn().mockResolvedValue("settled");
-    tracker.submitExportTask(tracker.addTask("next", "csv", "next.csv"), "queued", next);
-    const unknown = tracker.tasks.value.find((task) => task.exportId === tables[0]!.request.exportId)!;
-    tables[0]!.reject(new Error("lost export receipt"));
-    await vi.waitFor(() => expect(unknown.status).toBe("Unknown"));
-    tracker.removeTask(unknown.exportId);
-    expect(unknown.removed).not.toBe(true);
-    expect(next).not.toHaveBeenCalled();
-    finishTable(1);
-    const batch = tracker.tasks.value[0]!;
-    await vi.waitFor(() => expect(batch.status).toBe("Unknown"));
-    expect(tables).toHaveLength(2);
-    expect(next).not.toHaveBeenCalled();
-    tracker.removeTask(batch.exportId);
-    await vi.waitFor(() => expect(next).toHaveBeenCalledOnce());
   });
 
   it.each([false, true])("recovers the original lease from a cancelled table row and ignores late success (batch: %s)", async (batch) => {

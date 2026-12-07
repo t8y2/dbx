@@ -7,7 +7,6 @@ import type { AppThemeMode } from "@/lib/app/appTheme";
 import type { SavedSqlEditorPositionsUpdate } from "@/lib/app/savedSqlEditorPosition";
 import type { CreateTableDialectOptions } from "@/lib/table/starrocksPhysicalOptions";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
-import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { notifySavedSqlLibraryChanged } from "@/lib/savedSql/savedSqlLibraryEvents";
 import { Channel, Resource } from "@tauri-apps/api/core";
 import { SnapshotCompletionError, unwrapSnapshotCompletion } from "@/lib/export/snapshotCompletion";
@@ -7097,7 +7096,6 @@ export interface QueryResultExportRequest {
   clientSessionId?: string;
   /** MySQL source session, borrowed while streaming without transferring ownership. */
   sourceClientSessionId?: string;
-  sourceClientSessionToken?: string;
   /** Open manual transaction to read through, so the export sees its uncommitted changes. */
   txnSessionId?: string;
   executionId?: string;
@@ -7125,13 +7123,7 @@ export interface QueryResultExportRequest {
   primaryKeys?: string[];
 }
 
-const activeTableExports = new Map<string, { started: Promise<boolean>; cancelRequested: boolean }>();
-
 export async function startTableExport(request: TableExportRequest, onProgress: (progress: TableExportProgress) => void, reportCompletion = false): Promise<TableExportProgress> {
-  if (activeTableExports.has(request.exportId)) throw new BackendErrorException("A table export with this ID is already running");
-  let finishStarting: (accepted: boolean) => void = () => {};
-  const operation = { started: new Promise<boolean>((resolve) => (finishStarting = resolve)), cancelRequested: false };
-  activeTableExports.set(request.exportId, operation);
   let unlisten: UnlistenFn | undefined;
   let invoked = false;
   let settled = false;
@@ -7150,40 +7142,22 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
     callback();
   };
 
-  let accepted = false;
   try {
-    try {
-      unlisten = await listen<TableExportProgress>(
-        "table-export-progress",
-        (event) => {
-          if (event.payload.exportId !== request.exportId) return;
-          onProgress(event.payload);
-          if (event.payload.status === "Unknown") {
-            finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
-          } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
-            if (event.payload.status === "Error") {
-              finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
-            } else {
-              finish(() => resolveTerminal(event.payload));
-            }
-          }
-        },
-        { target: { kind: "WebviewWindow", label: getCurrentWebviewWindow().label } },
-      );
-      if (operation.cancelRequested) {
-        const cancelled: TableExportProgress = { exportId: request.exportId, tableName: request.tableName, rowsExported: 0, totalRows: null, status: "Cancelled" };
-        finish(() => {
-          onProgress(cancelled);
-          resolveTerminal(cancelled);
-        });
-      } else {
-        invoked = true;
-        await invoke("start_table_export", { request });
-        accepted = true;
+    unlisten = await listen<TableExportProgress>("table-export-progress", (event) => {
+      if (event.payload.exportId !== request.exportId) return;
+      onProgress(event.payload);
+      if (event.payload.status === "Unknown") {
+        finish(() => rejectTerminal(new SnapshotCompletionError("unknown", event.payload.errorMessage || "Export cleanup completion was not confirmed")));
+      } else if (event.payload.status === "Done" || event.payload.status === "Error" || event.payload.status === "Cancelled") {
+        if (event.payload.status === "Error") {
+          finish(() => rejectTerminal(new BackendErrorException(event.payload.errorMessage || "Export failed")));
+        } else {
+          finish(() => resolveTerminal(event.payload));
+        }
       }
-    } finally {
-      finishStarting(accepted);
-    }
+    });
+    invoked = true;
+    await invoke("start_table_export", { request });
     return await terminalProgress;
   } catch (error) {
     if (!settled) {
@@ -7194,18 +7168,10 @@ export async function startTableExport(request: TableExportRequest, onProgress: 
       throw new SnapshotCompletionError("failed", error instanceof Error ? error.message : String(error));
     }
     throw error instanceof BackendErrorException ? error : new BackendErrorException(error);
-  } finally {
-    activeTableExports.delete(request.exportId);
   }
 }
 
 export async function cancelTableExport(exportId: string): Promise<void> {
-  // The native side only accepts cancellation for an active task. Let this
-  // window finish registering its invocation before forwarding an early click.
-  const operation = activeTableExports.get(exportId);
-  if (!operation) return;
-  operation.cancelRequested = true;
-  if (!(await operation.started)) return;
   return invoke("cancel_table_export", { exportId });
 }
 

@@ -415,7 +415,13 @@ public final class JsonRpcServer {
             return agent.executeQueryPage(
                 params.get("sql").getAsString(),
                 stringOrNull(params, "schema"),
-                queryPageOptions(params)
+                new QueryPageOptions(
+                    intOrDefault(params, "pageSize", 100),
+                    intOrNull(params, "fetchSize"),
+                    intOrDefault(params, "maxRows", JdbcExecutor.DEFAULT_MAX_ROWS),
+                    intOrDefault(params, "timeoutSecs", 0),
+                    booleanOrDefault(params, "deferLobs", false)
+                )
             );
         }
         if (AgentProtocol.METHOD_FETCH_QUERY_PAGE.equals(method)) {
@@ -438,7 +444,13 @@ public final class JsonRpcServer {
             return agent.startTableRead(
                 params.get("sql").getAsString(),
                 stringOrNull(params, "schema"),
-                queryPageOptions(params)
+                new QueryPageOptions(
+                    intOrDefault(params, "pageSize", 100),
+                    intOrNull(params, "fetchSize"),
+                    intOrDefault(params, "maxRows", JdbcExecutor.DEFAULT_MAX_ROWS),
+                    intOrDefault(params, "timeoutSecs", 0),
+                    booleanOrDefault(params, "deferLobs", false)
+                )
             );
         }
         if (AgentProtocol.METHOD_FETCH_TABLE_READ_PAGE.equals(method)) {
@@ -1014,18 +1026,6 @@ public final class JsonRpcServer {
             throw new IllegalArgumentException("Expected integer " + key);
         }
         return value.getAsBigDecimal().longValueExact();
-    }
-
-    private static QueryPageOptions queryPageOptions(JsonObject params) {
-        QueryPageOptions options = new QueryPageOptions(
-            intOrDefault(params, "pageSize", 100),
-            intOrNull(params, "fetchSize"),
-            intOrDefault(params, "maxRows", JdbcExecutor.DEFAULT_MAX_ROWS),
-            intOrDefault(params, "timeoutSecs", 0),
-            booleanOrDefault(params, "deferLobs", false)
-        );
-        options.setMaxPageBytes(intOrDefault(params, "maxPageBytes", 0));
-        return options;
     }
 
     private static int intOrDefault(JsonObject object, String key, int defaultValue) {

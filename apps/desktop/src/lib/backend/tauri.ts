@@ -1918,7 +1918,7 @@ export async function saveConnectionDatabaseInfo(connectionId: string, databaseI
   });
 }
 
-export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint): Promise<string | null> {
+export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint, _publicProof?: string): Promise<string | null> {
   return invokeBackend("capture_postgres_schema_rename_target", { connectionId, endpoint });
 }
 

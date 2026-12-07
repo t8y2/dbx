@@ -6374,7 +6374,11 @@ export const useConnectionStore = defineStore("connection", () => {
       const keepsSavedJdbcTarget = previousConfig.db_type === "jdbc" && config.db_type === "jdbc" && previousConfig.driver_profile === config.driver_profile && previousConfig.connection_string === config.connection_string && isSavedCredential(config.connection_string);
       // Edit forms do not own server-derived hints. Retain the previous hint only
       // while its protected URL still refers to the same saved JDBC target.
-      config = { ...config, jdbc_dialect: keepsSavedJdbcTarget ? previousConfig.jdbc_dialect : undefined };
+      config = {
+        ...config,
+        jdbc_dialect: keepsSavedJdbcTarget ? previousConfig.jdbc_dialect : undefined,
+        postgres_schema_rename_proof: config.connection_string === previousConfig.connection_string ? previousConfig.postgres_schema_rename_proof : undefined,
+      };
       if (mysqlDataCharsetChanged(previousConfig, config)) {
         const { useQueryStore } = await import("@/stores/queryStore");
         if (mysqlDataCharsetChangeBlocked(useQueryStore().tabs, config.id)) throw new Error(i18n.global.t("connection.mysqlDataCharsetCloseTabs"));
@@ -6846,22 +6850,26 @@ export const useConnectionStore = defineStore("connection", () => {
         return null;
       }
     };
-    const stamp = await api.capturePostgresSchemaRenameTarget(config.id, {
-      host: config.host,
-      port: config.port,
-      username: config.username,
-      database: resolveDefaultDatabase(config, []),
-      urlAuthority: urlAuthority(config.connection_string),
-      transport: (config.transport_layers ?? [])
-        .filter((layer) => layer.enabled !== false)
-        .map((layer) => ({
-          kind: layer.type,
-          profileId: layer.profile_id ?? "",
-          host: layer.type === "http_tunnel" ? (urlAuthority(layer.url) ?? "") : layer.host,
-          port: layer.type === "http_tunnel" ? null : layer.port,
-          username: layer.type === "http_tunnel" ? "" : layer.type === "ssh" ? layer.user : (layer.username ?? ""),
-        })),
-    });
+    const stamp = await api.capturePostgresSchemaRenameTarget(
+      config.id,
+      {
+        host: config.host,
+        port: config.port,
+        username: config.username,
+        database: resolveDefaultDatabase(config, []),
+        urlAuthority: urlAuthority(config.connection_string),
+        transport: (config.transport_layers ?? [])
+          .filter((layer) => layer.enabled !== false)
+          .map((layer) => ({
+            kind: layer.type,
+            profileId: layer.profile_id ?? "",
+            host: layer.type === "http_tunnel" ? (urlAuthority(layer.url) ?? "") : layer.host,
+            port: layer.type === "http_tunnel" ? null : layer.port,
+            username: layer.type === "http_tunnel" ? "" : layer.type === "ssh" ? layer.user : (layer.username ?? ""),
+          })),
+      },
+      config.postgres_schema_rename_proof,
+    );
     if (!stamp) throw new Error(i18n.global.t("contextMenu.renameSchemaTargetChanged"));
     return stamp;
   }
@@ -13143,7 +13151,7 @@ export const useConnectionStore = defineStore("connection", () => {
     const configs = configsToSave
       .filter((connection) => connection.one_time !== true)
       .map((connection) => {
-        const { jdbc_dialect: _jdbcDialect, ...persistedConfig } = connection;
+        const { jdbc_dialect: _jdbcDialect, postgres_schema_rename_proof: _postgresSchemaRenameProof, ...persistedConfig } = connection;
         return persistedConfig;
       });
     if (!configs.length && !removedIds.length) return;

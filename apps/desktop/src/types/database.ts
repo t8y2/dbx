@@ -148,6 +148,8 @@ export interface ConnectionConfig {
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
   readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
+  /** Server-issued identity for a saved PostgreSQL target whose URL may be masked in Web. */
+  readonly postgres_schema_rename_proof?: string;
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;

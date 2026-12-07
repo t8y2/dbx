@@ -7492,11 +7492,28 @@ impl AppState {
         connection_id: &str,
         endpoint: &crate::storage::PostgresSchemaRenameEndpoint,
         owner: &str,
+        client_proof: Option<&str>,
+        url_may_be_masked: bool,
     ) -> Result<Option<String>, String> {
         let Some(runtime) = self.configs.read().await.get(connection_id).cloned() else {
             return Ok(None);
         };
-        if &crate::storage::PostgresSchemaRenameEndpoint::from(&runtime) != endpoint {
+        let current = crate::storage::PostgresSchemaRenameEndpoint::from(&runtime);
+        if let Some(proof) = client_proof {
+            let same_direct_target = current.host == endpoint.host
+                && current.port == endpoint.port
+                && current.username == endpoint.username
+                && current.database == endpoint.database;
+            if !same_direct_target
+                || crate::storage::postgres_schema_rename_client_proof(&runtime, owner).as_deref() != Some(proof)
+            {
+                return Ok(None);
+            }
+        } else if &current != endpoint
+            || (url_may_be_masked
+                && endpoint.url_authority.is_none()
+                && runtime.connection_string.as_deref().is_some_and(|url| !url.trim().is_empty()))
+        {
             return Ok(None);
         }
         let unlocked = self.write_unlock_windows.is_active(connection_id).await;

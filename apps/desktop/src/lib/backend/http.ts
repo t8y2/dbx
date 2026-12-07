@@ -617,8 +617,8 @@ export async function saveConnectionDatabaseInfo(connectionId: string, databaseI
   });
 }
 
-export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint): Promise<string | null> {
-  return post("/api/connection/postgres-schema-rename/target", { connectionId, endpoint });
+export async function capturePostgresSchemaRenameTarget(connectionId: string, endpoint: import("@/types/database").PostgresSchemaRenameEndpoint, publicProof?: string): Promise<string | null> {
+  return post("/api/connection/postgres-schema-rename/target", { connectionId, endpoint, publicProof });
 }
 
 export async function savePostgresSchemaRenamePreferences(connectionId: string, database: string, oldName: string, newName: string, expected: string): Promise<import("@/types/database").PostgresSchemaRenamePreferences | null> {

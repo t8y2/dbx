@@ -114,6 +114,7 @@ export function connectionConfigFingerprint(config: ConnectionConfig, sourceName
     redis_key_filter: _redisKeyFilter,
     watermark: _watermark,
     jdbc_dialect: _jdbcDialect,
+    postgres_schema_rename_proof: _postgresSchemaRenameProof,
     ...submittedConfig
   } = config;
   if (config.db_type === "oracle" || config.db_type === "oceanbase-oracle") {

@@ -7560,6 +7560,14 @@ fn preserve_saved_mqtt_topics(tx: &Transaction<'_>, config: &mut ConnectionConfi
 }
 
 pub(crate) fn postgres_schema_rename_stamp(config: &ConnectionConfig, owner: &str) -> Option<String> {
+    postgres_schema_rename_digest(config, owner, "persist")
+}
+
+pub fn postgres_schema_rename_client_proof(config: &ConnectionConfig, owner: &str) -> Option<String> {
+    postgres_schema_rename_digest(config, owner, "client")
+}
+
+fn postgres_schema_rename_digest(config: &ConnectionConfig, owner: &str, purpose: &str) -> Option<String> {
     use sha2::{Digest, Sha256};
     static NONCE: OnceLock<uuid::Uuid> = OnceLock::new();
     if config.db_type != DatabaseType::Postgres
@@ -7571,6 +7579,7 @@ pub(crate) fn postgres_schema_rename_stamp(config: &ConnectionConfig, owner: &st
     let identity = serde_json::json!({
         "connection": config.id,
         "owner": owner,
+        "purpose": purpose,
         "readOnly": config.read_only,
         "endpoint": PostgresSchemaRenameEndpoint::from(config),
         "transport": sanitized.transport_layers,

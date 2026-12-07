@@ -3234,7 +3234,7 @@ pub async fn capture_postgres_schema_rename_target(
     connection_id: String,
     endpoint: dbx_core::storage::PostgresSchemaRenameEndpoint,
 ) -> Result<Option<String>, String> {
-    state.capture_postgres_schema_rename_target(&connection_id, &endpoint, "desktop").await
+    state.capture_postgres_schema_rename_target(&connection_id, &endpoint, "desktop", None, false).await
 }
 
 #[tauri::command]

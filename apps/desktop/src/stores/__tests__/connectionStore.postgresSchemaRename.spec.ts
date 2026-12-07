@@ -78,6 +78,25 @@ function fixture() {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("uses the Web target proof for a masked JDBC connection without transmitting its credential references", async () => {
+  const { store, connection, fetch } = fixture();
+  const masked = {
+    ...connection,
+    password: "__DBX_SAVED_CREDENTIAL__:password-reference",
+    connection_string: "__DBX_SAVED_CREDENTIAL__:jdbc-reference",
+    postgres_schema_rename_proof: "server-issued-target",
+  };
+  fetch.mockResolvedValueOnce(Response.json("operation-target"));
+  await expect(store.captureSidebarSchemaRenameTarget(masked)).resolves.toBe("operation-target");
+  const [url, options] = fetch.mock.lastCall!;
+  expect(String(url)).toContain("/api/connection/postgres-schema-rename/target");
+  expect(JSON.parse(String(options?.body))).toEqual({
+    connectionId: "pg",
+    endpoint: { host: "test.invalid", port: 5432, username: "owner", database: "app", urlAuthority: null, transport: [] },
+    publicProof: "server-issued-target",
+  });
+});
+
 it("persists only the renamed Schema's connection and reopens the selected scope after restart", async () => {
   const { store, connection, otherConnection, persisted, writes, expected } = fixture();
   const otherCatalog = { ...selectedScope, catalog: "sibling" };

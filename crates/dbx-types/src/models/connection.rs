@@ -755,16 +755,18 @@ pub struct ConnectionResponse {
     pub config: ConnectionConfig,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jdbc_dialect: Option<JdbcDialectHint>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub postgres_schema_rename_proof: Option<String>,
 }
 
 impl ConnectionResponse {
     pub fn from_config(config: ConnectionConfig) -> Self {
         let jdbc_dialect = jdbc_dialect_hint(&config);
-        Self { config, jdbc_dialect }
+        Self { config, jdbc_dialect, postgres_schema_rename_proof: None }
     }
 
     pub fn with_jdbc_dialect(config: ConnectionConfig, jdbc_dialect: Option<JdbcDialectHint>) -> Self {
-        Self { config, jdbc_dialect }
+        Self { config, jdbc_dialect, postgres_schema_rename_proof: None }
     }
 }
 

@@ -378,8 +378,8 @@ describe("connectionStore deleting a connection while the layout changes", () =>
     const blocked = new Promise<void>((_, reject) => {
       rejectWrite = reject;
     });
-    (api.saveConnections as Mock).mockImplementation(async (configs: ConnectionConfig[], removedIds: string[] = []) => {
-      disk.ids = [...new Set([...disk.ids.filter((id) => !removedIds.includes(id)), ...configs.map((config) => config.id)])].sort();
+    (api.saveConnections as Mock).mockImplementation(async (configs) => {
+      disk.ids = configs.map((c: ConnectionConfig) => c.id);
     });
     saveSidebarLayout.mockImplementation(async (layout) => {
       disk.layout = JSON.parse(JSON.stringify(layout));
@@ -427,7 +427,7 @@ describe("connectionStore deleting a connection while the layout changes", () =>
     expect(saveSidebarLayout.mock.calls.at(-1)?.[0]).toEqual(original);
     expect(store.sidebarLayout).toEqual(original);
     expect(store.connections.map((c) => c.id)).toEqual(["a", "b"]);
-    expect((api.saveConnections as Mock).mock.calls.at(-1)?.[0].map((c: ConnectionConfig) => c.id)).toEqual(["a"]);
+    expect((api.saveConnections as Mock).mock.calls.at(-1)?.[0].map((c: ConnectionConfig) => c.id)).toEqual(["a", "b"]);
     expect(settings.editorSettings.queryTimeoutInheritConnectionIds).toEqual(["a"]);
   });
 

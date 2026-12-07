@@ -22,6 +22,7 @@ import { functionDiffsToWire, functionInfoFromWire, schemaDiffPreparationFromWir
 import type { OracleRoutineSnapshot, OracleRoutineOperation, OracleRoutineOperationObservation, OracleRoutineSaveInput, OracleRoutinePlanInput, OracleRoutinePlan, OracleRoutineReadOptions, OracleRoutineIdentity } from "@/types/schemaDiff";
 import type { PlDebugBootstrap, PlDebugSessionRef, PlDebugStartIntent, PlDebugOperationRequest, PlDebugReadRequest, PlDebugReceipt, PlDebugSnapshot } from "@/lib/debug/plDebugProtocol";
 import type { PlDebugInspectRequest, PlDebugInspectResult, PlDebugCompileIntent, PlDebugCompileRef, PlDebugCompileReceipt } from "@/lib/debug/plDebugProtocol";
+import type { SqlStatementSyntaxDialect } from "@/lib/sql/sqlParameters";
 import { HOST_OBSERVATION_EVENT, HOST_OBSERVATION_GAP_EVENT, type PluginHostObservationEvent, type PluginHostObservationGap } from "@/types/pluginObservation";
 
 export function plDebugBootstrap(): Promise<PlDebugBootstrap> {
@@ -126,7 +127,6 @@ async function invokeBackend<T>(command: string, args?: Record<string, unknown>)
 }
 import type {
   ConnectionConfig,
-  ConnectionConnectResult,
   ConnectionTestResult,
   DatabaseConnectionInfo,
   DatabaseInfo,
@@ -185,7 +185,7 @@ import type {
   TransactionLog,
   ExternalSqlFileVersion,
 } from "@/types/database";
-import { isTauriCommandUnavailable, normalizeConnectionConnectResult, normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
+import { isTauriCommandUnavailable, normalizeConnectionTestResult } from "@/lib/connection/connectionDatabaseInfo";
 import type { AnnotationFile, SchemaSnapshot } from "@/docs/types";
 import type { CollectionInfo } from "@/types/database";
 import type { SidebarObjectKind } from "@/lib/database/databaseObjectCapabilities";
@@ -1903,17 +1903,8 @@ export async function salesforceCurrentUser(connectionId: string): Promise<Sales
   return invokeBackend("salesforce_current_user", { connectionId });
 }
 
-export async function connectDb(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean, _webAttempt?: string): Promise<string> {
-  return invokeBackend("connect_db", { config, clientAttempt, automatic });
-}
-
-export async function connectDbWithInfo(config: ConnectionConfig, clientAttempt?: number, automatic?: boolean, _webAttempt?: string): Promise<ConnectionConnectResult> {
-  try {
-    return normalizeConnectionConnectResult(await invokeBackend("connect_db_with_info", { config, clientAttempt, automatic }), config);
-  } catch (error) {
-    if (!isTauriCommandUnavailable(error, "connect_db_with_info")) throw error;
-    return { id: await connectDb(config, clientAttempt, automatic) };
-  }
+export async function connectDb(config: ConnectionConfig, clientAttempt?: number): Promise<string> {
+  return invokeBackend("connect_db", { config, clientAttempt });
 }
 
 export async function connectionDatabaseInfo(connectionId: string, database?: string): Promise<DatabaseConnectionInfo | undefined> {
@@ -1950,8 +1941,8 @@ export async function connectionFinalProxyPort(config: ConnectionConfig): Promis
   return invokeBackend("connection_final_proxy_port", { config });
 }
 
-export async function disconnectDb(connectionId: string, clientAttempt?: number, userClose?: { forgetSessionCredential: boolean; requestAttempt: number }): Promise<void> {
-  return invokeBackend("disconnect_db", { connectionId, clientAttempt, ...(userClose ? { userClose } : {}) });
+export async function disconnectDb(connectionId: string, clientAttempt?: number): Promise<void> {
+  return invokeBackend("disconnect_db", { connectionId, clientAttempt });
 }
 
 export async function sessionCredentialStatus(connectionId: string): Promise<boolean> {
@@ -2612,8 +2603,8 @@ export async function analyzeSqlReferences(sql: string, dialect?: string): Promi
   return invoke("analyze_sql_references", { sql, dialect });
 }
 
-export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType): Promise<string> {
-  return invoke("find_statement_at_cursor", { sql, cursorPos, databaseType });
+export async function findStatementAtCursor(sql: string, cursorPos: number, databaseType?: DatabaseType, syntaxDialect?: SqlStatementSyntaxDialect): Promise<string> {
+  return invoke("find_statement_at_cursor", { sql, cursorPos, databaseType, syntaxDialect });
 }
 
 export async function prepareQueryPaginationExecutionPlan(options: QueryPaginationExecutionPlanOptions): Promise<QueryPaginationExecutionPlan> {
@@ -3295,8 +3286,8 @@ export async function exportDocsHtml(filePath: string, snapshot: SchemaSnapshot,
   return invoke("docs_export_html", { filePath, snapshot, annotations, lang });
 }
 
-export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = [], options?: import("@/types/database").ConnectionSaveOptions): Promise<import("@/types/database").SavedOracleModes | null> {
-  return invoke("save_connections", { configs, removedIds, options });
+export async function saveConnections(configs: ConnectionConfig[], removedIds: string[] = []): Promise<void> {
+  return invoke("save_connections", { configs, removedIds });
 }
 
 export async function loadConnections(legacySidebarShowUserAdmin?: boolean): Promise<ConnectionConfig[]> {

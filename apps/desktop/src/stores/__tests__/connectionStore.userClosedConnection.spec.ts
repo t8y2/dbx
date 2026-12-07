@@ -15,17 +15,12 @@ function pgConnection(id: string): ConnectionConfig {
   return { id, name: id, db_type: "postgres", host: "127.0.0.1", port: 5432, username: "postgres", password: "", database: "app", read_only: false } as ConnectionConfig;
 }
 
-async function setup(desktop = false) {
+async function setup() {
   const checkConnectionHealth = vi.fn().mockResolvedValue(undefined);
   const connectDb = vi.fn(async (config: ConnectionConfig) => config.id);
   const disconnectDb = vi.fn().mockResolvedValue(undefined);
 
-  let nextAttempt = 0;
-  vi.doMock("@tauri-apps/api/core", async (original) => ({
-    ...(await original<typeof import("@tauri-apps/api/core")>()),
-    invoke: vi.fn(async (command: string) => (command === "reserve_connection_attempt" ? ++nextAttempt : undefined)),
-  }));
-  vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => desktop }));
+  vi.doMock("@/lib/backend/tauriRuntime", () => ({ isTauriRuntime: () => false }));
   vi.doMock("@/lib/backend/api", () => ({
     checkConnectionHealth,
     connectDb,
@@ -41,7 +36,7 @@ async function setup(desktop = false) {
   const { useConnectionStore, CONNECTION_CLOSED_BY_USER_MESSAGE } = await import("@/stores/connectionStore");
   const store = useConnectionStore();
   store.connections = [pgConnection("conn-a")];
-  return { store, useConnectionStore, connectDb, disconnectDb, CONNECTION_CLOSED_BY_USER_MESSAGE };
+  return { store, connectDb, disconnectDb, CONNECTION_CLOSED_BY_USER_MESSAGE };
 }
 
 describe("connectionStore: user-closed connections do not wake up from passive paths", () => {
@@ -80,25 +75,6 @@ describe("connectionStore: user-closed connections do not wake up from passive p
     // 标记清掉之后，页签界面的被动唤醒可以正常工作。
     await store.ensureConnected("conn-a", { skipIfClosedByUser: true });
     expect(store.connectedIds.has("conn-a")).toBe(true);
-  }, 20_000);
-
-  it("sends desktop-wide attempt numbers and keeps another window's passive wake-up closed", async () => {
-    const { store: firstWindow, useConnectionStore, connectDb, disconnectDb, CONNECTION_CLOSED_BY_USER_MESSAGE } = await setup(true);
-    await firstWindow.connect(pgConnection("conn-a"));
-    await firstWindow.disconnect("conn-a");
-    expect(disconnectDb).toHaveBeenCalledWith("conn-a", 1, { requestAttempt: 2, forgetSessionCredential: false });
-
-    setActivePinia(createPinia());
-    const secondWindow = useConnectionStore();
-    secondWindow.connections = [pgConnection("conn-a")];
-    connectDb.mockRejectedValueOnce(new Error(CONNECTION_CLOSED_BY_USER_MESSAGE));
-    await expect(secondWindow.ensureConnected("conn-a", { skipIfClosedByUser: true })).rejects.toThrow(CONNECTION_CLOSED_BY_USER_MESSAGE);
-    expect(connectDb).toHaveBeenLastCalledWith(expect.objectContaining({ id: "conn-a" }), 3, true);
-    expect(secondWindow.connectedIds.has("conn-a")).toBe(false);
-
-    await secondWindow.ensureConnected("conn-a");
-    expect(connectDb).toHaveBeenLastCalledWith(expect.objectContaining({ id: "conn-a" }), 4);
-    expect(secondWindow.connectedIds.has("conn-a")).toBe(true);
   }, 20_000);
 
   it("connect() clears the mark as well", async () => {

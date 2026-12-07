@@ -1,4 +1,4 @@
-import type { ConnectionConfig, ConnectionConnectResult, ConnectionTestResult, DatabaseConnectionInfo, IdentifierCase, OracleConnectVariant } from "@/types/database";
+import type { ConnectionConfig, ConnectionTestResult, DatabaseConnectionInfo, IdentifierCase } from "@/types/database";
 
 export type DatabaseInfoField = Exclude<keyof DatabaseConnectionInfo, "compatibilityMode">;
 
@@ -71,32 +71,7 @@ export function normalizeConnectionTestResult(value: unknown, config: Connection
   return {
     message: value.message,
     databaseInfo: normalizeDatabaseConnectionInfo(value.databaseInfo, fallbackProductName, fallbackCurrentDatabase),
-    ...oracleConnectVariantDetails(config, value.oracleConnectVariant),
   };
-}
-
-export function usesStructuredOracleConnectVariant(config: ConnectionConfig): boolean {
-  return config.db_type === "oracle" && config.oracle_connection_type !== "tns" && !config.connection_string?.trim();
-}
-
-function oracleConnectVariantDetails(config: ConnectionConfig, variant: unknown): { oracleConnectVariant?: OracleConnectVariant } {
-  if (!usesStructuredOracleConnectVariant(config)) return {};
-  switch (variant) {
-    case "service_name":
-    case "sid":
-    case "descriptor_service_name":
-    case "descriptor_sid":
-    case "legacy_service_name":
-      return { oracleConnectVariant: variant };
-    default:
-      return {};
-  }
-}
-
-export function normalizeConnectionConnectResult(value: unknown, config: ConnectionConfig): ConnectionConnectResult {
-  if (typeof value === "string") return { id: value };
-  if (!isRecord(value) || typeof value.id !== "string") throw new Error("Invalid connection response");
-  return { id: value.id, ...oracleConnectVariantDetails(config, value.oracleConnectVariant) };
 }
 
 function stableValue(value: unknown): unknown {

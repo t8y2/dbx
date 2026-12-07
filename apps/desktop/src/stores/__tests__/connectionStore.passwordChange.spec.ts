@@ -145,9 +145,7 @@ describe("connectionStore password retirement", () => {
           oldSaveEntered.resolve();
           await oldSave.promise;
         }
-        const byId = new Map(persisted.map((connection) => [connection.id, connection]));
-        for (const connection of saved) byId.set(connection.id, connection);
-        persisted = [...byId.values()];
+        persisted = saved;
       });
       api.sessionCredentialStatus.mockResolvedValue(false);
       requestPassword.mockResolvedValueOnce({ password: config.password, rememberPassword: true });
@@ -217,7 +215,7 @@ describe("connectionStore password retirement", () => {
 
       expect(store.connections).toEqual(current);
       expect(api.saveConnections).toHaveBeenCalledTimes(1);
-      expect(api.saveConnections).toHaveBeenLastCalledWith(current.filter((connection) => connection.id === config.id));
+      expect(api.saveConnections).toHaveBeenLastCalledWith(current);
       expect(store.connectedIds.has(config.id)).toBe(reconnect);
       expect(store.activeConnectionId).toBe(active);
       expect(store.connectionErrors[config.id]).toBe(currentError);

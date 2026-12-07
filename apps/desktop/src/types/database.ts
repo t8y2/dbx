@@ -206,7 +206,7 @@ export interface ConnectionConfig {
   client_cert_path?: string;
   client_key_path?: string;
   sysdba?: boolean;
-  oracle_connection_type?: OracleConnectVariant | "tns";
+  oracle_connection_type?: "service_name" | "sid" | "tns";
   /** Connection-level NLS_LANG override; empty follows the global default. */
   oracle_oci_nls_lang?: string;
   /**
@@ -218,10 +218,6 @@ export interface ConnectionConfig {
   jdbc_driver_class?: string;
   jdbc_driver_paths?: string[];
   redis_connection_mode?: "standalone" | "sentinel" | "cluster";
-  redis_auth_mode?: RedisAuthMode;
-  redis_sentinel_auth_mode?: RedisAuthMode;
-  redis_password_provided?: boolean;
-  redis_sentinel_password_provided?: boolean;
   redis_sentinel_master?: string;
   redis_sentinel_nodes?: string;
   redis_sentinel_username?: string;
@@ -291,25 +287,9 @@ export interface DatabaseConnectionInfo {
   jdbcVersion?: string;
 }
 
-export type RedisAuthMode = "none" | "password" | "username_password";
-export interface ConnectionSaveOptions {
-  redisSessionPasswordIds?: string[];
-  oracleModeChangeIds?: string[];
-}
-
-export type SavedOracleModes = Record<string, NonNullable<ConnectionConfig["oracle_connection_type"]> | null>;
-
-export type OracleConnectVariant = "service_name" | "sid" | "descriptor_service_name" | "descriptor_sid" | "legacy_service_name";
-
-export interface ConnectionConnectResult {
-  id: string;
-  oracleConnectVariant?: OracleConnectVariant;
-}
-
 export interface ConnectionTestResult {
   message: string;
   databaseInfo?: DatabaseConnectionInfo;
-  oracleConnectVariant?: OracleConnectVariant;
 }
 
 /**

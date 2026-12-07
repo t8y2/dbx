@@ -81,8 +81,6 @@ export function scrubConnectionForPlaintextExport(connection: ConnectionConfig):
   // the guard below refuses to keep anything else.
   scrubbed.connection_string = preservedOracleTnsConnectionString(connection);
   scrubbed.redis_sentinel_password = "";
-  scrubbed.redis_password_provided = undefined;
-  scrubbed.redis_sentinel_password_provided = undefined;
   scrubbed.connection_secrets = {};
   scrubbed.transport_layers = (scrubbed.transport_layers ?? []).map((layer) => {
     const copy = { ...layer } as typeof layer;

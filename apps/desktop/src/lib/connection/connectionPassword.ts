@@ -35,27 +35,12 @@ export function connectionUsesPasswordlessAuthentication(config: PasswordAuthent
 }
 
 export function connectionNeedsPasswordPrompt(config: ConnectionConfig): boolean {
-  // An explicit Redis mode is checked in the backend, which knows which
-  // credential groups are already in the session.
-  if (usesExplicitRedisAuthentication(config)) return false;
   if (config.db_type === "mqtt") {
     const mqttConfig = config.external_config as Partial<MqttConnectionConfig> | undefined;
     // Certificate auth carries any optional broker credentials in external_config.auth.
     if (mqttConfig?.auth?.kind === "certificate") return false;
   }
   return config.save_password === false && (!config.password || isSavedCredential(config.password)) && !connectionUsesPasswordlessAuthentication(config);
-}
-
-export function clearTransientRedisPasswords(config: ConnectionConfig): void {
-  if (config.db_type !== "redis" || config.save_password !== false) return;
-  config.password = "";
-  config.redis_password_provided = undefined;
-  config.redis_sentinel_password_provided = undefined;
-  if (usesExplicitRedisAuthentication(config)) config.redis_sentinel_password = undefined;
-}
-
-export function usesExplicitRedisAuthentication(config: ConnectionConfig): boolean {
-  return config.db_type === "redis" && (config.redis_auth_mode !== undefined || config.redis_sentinel_auth_mode !== undefined);
 }
 
 /**

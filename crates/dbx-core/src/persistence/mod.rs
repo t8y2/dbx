@@ -1,5 +1,4 @@
 pub mod cloud_sync;
-mod connection_edits;
 pub mod config;
 pub mod history;
 pub mod saved_sql;

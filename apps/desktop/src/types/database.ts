@@ -148,9 +148,6 @@ export interface ConnectionConfig {
   name: string;
   /** Read-only response identity retained when a saved JDBC URL is protected. */
   readonly jdbc_dialect?: "oceanbase-oracle" | "oracle";
-  /** Opaque version of the persisted target returned by the connection API. */
-  edit_revision?: string;
-  password_retirement_proof?: string;
   note?: string;
   db_type: DatabaseType;
   driver_profile?: string;
@@ -209,7 +206,7 @@ export interface ConnectionConfig {
   client_cert_path?: string;
   client_key_path?: string;
   sysdba?: boolean;
-  oracle_connection_type?: OracleConnectVariant | "tns";
+  oracle_connection_type?: "service_name" | "sid" | "tns";
   /** Connection-level NLS_LANG override; empty follows the global default. */
   oracle_oci_nls_lang?: string;
   /**
@@ -221,10 +218,6 @@ export interface ConnectionConfig {
   jdbc_driver_class?: string;
   jdbc_driver_paths?: string[];
   redis_connection_mode?: "standalone" | "sentinel" | "cluster";
-  redis_auth_mode?: RedisAuthMode;
-  redis_sentinel_auth_mode?: RedisAuthMode;
-  redis_password_provided?: boolean;
-  redis_sentinel_password_provided?: boolean;
   redis_sentinel_master?: string;
   redis_sentinel_nodes?: string;
   redis_sentinel_username?: string;
@@ -294,63 +287,9 @@ export interface DatabaseConnectionInfo {
   jdbcVersion?: string;
 }
 
-export type RedisAuthMode = "none" | "password" | "username_password";
-export interface ConnectionSaveOptions {
-  redisSessionPasswordIds?: string[];
-  oracleModeChangeIds?: string[];
-  conditions?: {
-    updates: Record<string, string | null>;
-    creates: string[];
-    deletes: Record<string, string | null>;
-    inheritance: Record<string, ConnectionTimeoutInheritance>;
-  };
-  refreshTimeoutIds?: string[];
-  refreshTimeoutValues?: Omit<ConnectionTimeoutRefresh, "id" | "edit_revision">;
-  browserLegacyTimeoutInheritance?: Record<string, { revision: string; inheritance: ConnectionTimeoutInheritance }>;
-  preparePasswordRetirement?: PasswordRetirementRequest;
-  retirePassword?: PasswordRetirementRequest;
-}
-
-export interface PasswordRetirementProof {
-  credentialRevision?: string;
-  runtimeReceipt?: string;
-  ephemeralFingerprint?: string;
-}
-
-export interface PasswordRetirementRequest {
-  id: string;
-  proof: PasswordRetirementProof;
-}
-
-export interface ConnectionTimeoutInheritance {
-  connect_timeout_inherit: boolean;
-  query_timeout_inherit: boolean;
-  write_timeout_inherit: boolean;
-  idle_disconnect_inherit: boolean;
-  keepalive_interval_inherit: boolean;
-}
-
-export type ConnectionTimeoutRefresh = Pick<ConnectionConfig, "id" | "edit_revision" | "connect_timeout_secs" | "query_timeout_secs" | "write_timeout_secs" | "idle_disconnect_secs" | "keepalive_interval_secs">;
-export type SavedOracleModes = Record<string, NonNullable<ConnectionConfig["oracle_connection_type"]> | null>;
-export type ConnectionSaveResult =
-  | SavedOracleModes
-  | { connections: ConnectionConfig[] }
-  | { timeouts: ConnectionTimeoutRefresh[] }
-  | { runtimeReceipt: string }
-  | { connection: ConnectionConfig; runtimeRetired: boolean }
-  | null;
-
-export type OracleConnectVariant = "service_name" | "sid" | "descriptor_service_name" | "descriptor_sid" | "legacy_service_name";
-
-export interface ConnectionConnectResult {
-  id: string;
-  oracleConnectVariant?: OracleConnectVariant;
-}
-
 export interface ConnectionTestResult {
   message: string;
   databaseInfo?: DatabaseConnectionInfo;
-  oracleConnectVariant?: OracleConnectVariant;
 }
 
 /**
@@ -2480,7 +2419,7 @@ export interface TableNameFilter {
   excludePatterns: string[];
 }
 
-export type TableInfoTab = "info" | "columns" | "indexes" | "foreignKeys" | "constraints" | "triggers" | "partitions" | "ddl" | "relations";
+export type TableInfoTab = "info" | "columns" | "indexes" | "foreignKeys" | "constraints" | "triggers" | "partitions" | "layout" | "ddl" | "relations";
 
 /** PostgreSQL declarative partitioning strategy (`pg_partitioned_table.partstrat`). */
 export type PgPartitionKind = "range" | "list" | "hash";
@@ -2516,6 +2455,69 @@ export interface PgTablePartitioning {
   partitions: PgPartitionNode[];
   /** `server_version_num`, used to gate `DETACH PARTITION CONCURRENTLY` (14+). */
   serverVersionNum?: number;
+}
+
+/** Doris table data model. Doris has no MySQL-style PRIMARY KEY constraint. */
+export type DorisTableModel = "duplicate" | "unique" | "aggregate";
+
+/** One row of `SHOW PARTITIONS FROM db.table`. Column presence varies by Doris version. */
+export interface DorisPartitionInfo {
+  partitionId?: number | null;
+  name: string;
+  visibleVersion?: number | null;
+  visibleVersionTime?: string | null;
+  state?: string | null;
+  partitionKey?: string | null;
+  range?: string | null;
+  distributionKey?: string | null;
+  buckets?: number | null;
+  /** Raw `Buckets` text; keeps `AUTO` / `1/3` forms that do not parse as a plain integer. */
+  bucketsRaw?: string | null;
+  replicationNum?: number | null;
+  storageMedium?: string | null;
+  dataSize?: string | null;
+  dataSizeBytes?: number | null;
+  isMutable?: boolean | null;
+  isInMemory?: boolean | null;
+  replicaAllocation?: string | null;
+  lastConsistencyCheckTime?: string | null;
+}
+
+export type DorisLayoutUnavailableReason = "externalCatalog" | "permissionDenied" | "notOlap" | "unsupported";
+
+/** Read-only Doris partition/bucket layout. Table-level fields come from DDL; `partitions` from SHOW PARTITIONS. */
+export interface DorisTableLayout {
+  kind: "olap" | "nonOlap" | "unknown";
+  model: DorisTableModel | null;
+  keyColumns: string[];
+  partition: {
+    enabled: boolean;
+    mode: "range" | "list" | null;
+    auto: boolean;
+    columns: string[];
+    expression: string | null;
+    /** Raw `PARTITION BY ...` clause, kept for troubleshooting. */
+    clause: string | null;
+  };
+  distribution: {
+    method: "hash" | "random" | null;
+    columns: string[];
+    buckets: number | null;
+    autoBuckets: boolean;
+  };
+  properties: Record<string, string>;
+  colocateWith: string | null;
+  dynamicPartition: boolean;
+  partitions: DorisPartitionInfo[];
+  unavailableReason?: DorisLayoutUnavailableReason;
+  warnings: string[];
+}
+
+/** Backend response for the Doris partition listing. `supported=false` is not "no partitions". */
+export interface DorisPartitionsResult {
+  supported: boolean;
+  reason?: string | null;
+  partitions: DorisPartitionInfo[];
 }
 
 export interface TableStructureEditorTarget {

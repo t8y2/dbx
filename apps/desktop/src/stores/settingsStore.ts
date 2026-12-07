@@ -2256,7 +2256,7 @@ function normalizeToolbarItems(items: Partial<ToolbarItems> | undefined): Toolba
   };
 }
 
-const TABLE_INFO_TABS = new Set<TableInfoTab>(["info", "ddl", "columns", "indexes", "foreignKeys", "constraints", "triggers", "partitions", "relations"]);
+const TABLE_INFO_TABS = new Set<TableInfoTab>(["info", "ddl", "columns", "indexes", "foreignKeys", "constraints", "triggers", "partitions", "layout", "relations"]);
 
 function normalizeTableInfoTab(value: unknown): TableInfoTab {
   return typeof value === "string" && TABLE_INFO_TABS.has(value as TableInfoTab) ? (value as TableInfoTab) : DEFAULT_EDITOR_SETTINGS.tableInfoActiveTab;
@@ -2869,7 +2869,7 @@ export const useSettingsStore = defineStore("settings", () => {
     const snapshot = editorSettingsSnapshot(editorSettings.value);
     const fields = new Map(pendingSharedSettingsFields);
     const patch = Object.fromEntries([...fields.keys()].map((key) => [key, snapshot[key]]));
-    const saved = isTauriRuntime() ? await api.saveEditorSettings(snapshot, patch) : await api.saveEditorSettings(snapshot);
+    const saved = isTauriRuntime() && fields.size ? await api.saveEditorSettings(snapshot, patch) : await api.saveEditorSettings(snapshot);
     for (const [key, revision] of fields) {
       if (pendingSharedSettingsFields.get(key) === revision) pendingSharedSettingsFields.delete(key);
     }

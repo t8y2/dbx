@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createPinia, setActivePinia } from "pinia";
 import { test, vi } from "vitest";
-import { closeWebConnectionAttempt, reserveWebConnectionAttempt, webConnectionAttemptStatus } from "../../apps/desktop/src/lib/backend/http.ts";
 import { useConnectionStore } from "../../apps/desktop/src/stores/connectionStore.ts";
 import type { ConnectionConfig } from "../../apps/desktop/src/types/database.ts";
 
@@ -38,24 +37,6 @@ function conn(id: string): ConnectionConfig {
 function jsonResponse(value: unknown): Response {
   return new Response(JSON.stringify(value), { status: 200, headers: { "Content-Type": "application/json" } });
 }
-
-test("an older Web server cannot acknowledge a receipt-scoped close", async () => {
-  const requests: string[] = [];
-  const originalFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => {
-    requests.push(String(input));
-    return new Response(null, { status: 404 });
-  };
-
-  try {
-    assert.equal(await reserveWebConnectionAttempt("redis"), undefined);
-    assert.equal(await webConnectionAttemptStatus("redis"), undefined);
-    assert.equal(await closeWebConnectionAttempt("redis", "original-receipt", true), false);
-    assert.deepEqual(requests, ["/api/connection/reserve-web-attempt", "/api/connection/web-attempt-status", "/api/connection/close-web-attempt"]);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
 
 test("successful disconnect clears the connection error", async () => {
   const restoreStorage = installMemoryStorage();
@@ -348,68 +329,6 @@ test("late original connect success does not disconnect a newer connected state"
     vi.useRealTimers();
     globalThis.fetch = originalFetch;
     restoreStorage();
-  }
-});
-
-test.each([false, true])("Oracle connection success only updates its current saved entry (edited: %s)", async (editedWhileConnecting) => {
-  const restoreStorage = installMemoryStorage();
-  const originalFetch = globalThis.fetch;
-  const config: ConnectionConfig = { ...conn("oracle"), db_type: "oracle", save_password: true, oracle_connection_type: "service_name" };
-  let completeFirstConnection!: (response: Response) => void;
-  const firstResponse = new Promise<Response>((resolve) => (completeFirstConnection = resolve));
-  const sentConfigs: ConnectionConfig[] = [];
-  let saves = 0;
-  globalThis.fetch = (async (input, init) => {
-    if (String(input) === "/api/connection/connect-info") {
-      sentConfigs.push(JSON.parse(String(init?.body)).config);
-      return sentConfigs.length === 1 ? firstResponse : jsonResponse({ id: config.id });
-    }
-    if (String(input) === "/api/connection/save") saves += 1;
-    return jsonResponse(null);
-  }) as typeof fetch;
-
-  try {
-    setActivePinia(createPinia());
-    const store = useConnectionStore();
-    const other = conn("other");
-    store.connections = [config, other];
-    const connecting = store.connect(config);
-    await vi.waitFor(() => assert.equal(sentConfigs.length, 1));
-    if (editedWhileConnecting) store.connections[0] = { ...config, oracle_connection_type: "sid" };
-    completeFirstConnection(jsonResponse({ id: config.id, oracleConnectVariant: "descriptor_sid" }));
-    await connecting;
-
-    const effectiveConfig = store.getConfig(config.id)!;
-    const expectedMode = editedWhileConnecting ? "sid" : "descriptor_sid";
-    assert.equal(effectiveConfig.oracle_connection_type, expectedMode);
-    assert.deepEqual(store.getConfig(other.id), other);
-    await store.connect(effectiveConfig);
-    assert.equal(sentConfigs[1].oracle_connection_type, expectedMode);
-    assert.equal(saves, 0);
-  } finally {
-    globalThis.fetch = originalFetch;
-    restoreStorage();
-  }
-});
-
-test("Web connect-info fallback preserves the reserved Redis attempt", async () => {
-  const originalFetch = globalThis.fetch;
-  const { connectDbWithInfo } = await import("../../apps/desktop/src/lib/backend/http.ts");
-  const config: ConnectionConfig = { ...conn("redis"), db_type: "redis" };
-  const requests: Array<{ url: string; body: unknown }> = [];
-  globalThis.fetch = (async (input, init) => {
-    const url = String(input);
-    requests.push({ url, body: JSON.parse(String(init?.body)) });
-    return url === "/api/connection/connect-info" ? new Response(null, { status: 404 }) : jsonResponse(config.id);
-  }) as typeof fetch;
-  try {
-    assert.deepEqual(await connectDbWithInfo(config, 1, undefined, "reserved-attempt"), { id: config.id });
-    assert.deepEqual(requests, [
-      { url: "/api/connection/connect-info", body: { config, clientAttempt: 1, webAttempt: "reserved-attempt" } },
-      { url: "/api/connection/connect", body: { config, clientAttempt: 1, webAttempt: "reserved-attempt" } },
-    ]);
-  } finally {
-    globalThis.fetch = originalFetch;
   }
 });
 

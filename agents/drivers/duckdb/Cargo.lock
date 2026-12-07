@@ -1450,18 +1450,12 @@ name = "dbx-driver-redis"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "combine",
  "dbx-driver-support",
  "dbx-types",
- "futures-util",
  "redis",
- "rustls 0.23.42",
- "rustls-native-certs 0.8.4",
- "rustls-pemfile 2.2.0",
  "serde",
  "serde_json",
  "tokio",
- "tokio-rustls 0.26.4",
  "tokio-util",
 ]
 

@@ -640,12 +640,12 @@ async function settle() {
   }
 }
 
-async function mountStructureEditor(draft?: TableStructureEditorDraft, tableName = "users") {
+async function mountStructureEditor(draft?: TableStructureEditorDraft, tableName = "users", namespace = { database: "test", schema: undefined as string | undefined }) {
   const root = document.createElement("div");
   document.body.append(root);
   const app = createApp(TableStructureEditor, {
     connectionId: mocks.connection.id,
-    database: "test",
+    ...namespace,
     tableName,
     draft,
   });
@@ -693,6 +693,17 @@ describe("TableStructureEditor column index actions", () => {
   function loadMetadata(indexes: unknown[] = []) {
     mocks.loadObjectMetadataFacet.mockImplementation(async (_request, facet) => ({ value: facet === "columns" ? columnMetadata : facet === "indexes" ? indexes : facet === "comment" ? "" : [], cacheStatus: "remote" }));
   }
+
+  it("loads SUNDB default database columns and their comments in the structure editor", async () => {
+    mocks.connection.db_type = "sundb";
+    const field = { name: "PARAMID", data_type: "VARCHAR", is_nullable: true, is_primary_key: false, comment: "参数标识" };
+    mocks.loadObjectMetadataFacet.mockImplementation(async (_request, facet) => ({ value: facet === "columns" ? [field] : facet === "comment" ? "参数配置" : [], cacheStatus: "remote" }));
+
+    const root = await mountStructureEditor(undefined, "ALLOWANCE_PARAM", { database: "", schema: "VPNEW" });
+
+    expect(mocks.loadObjectMetadataFacet).toHaveBeenCalledWith(expect.objectContaining({ database: "", schema: "VPNEW", tableName: "ALLOWANCE_PARAM" }), "columns", expect.any(Function), expect.anything());
+    expect(fieldRow(root, "PARAMID")).toBeTruthy();
+  });
 
   function savedIndexDraft(index: EditableStructureIndex): TableStructureEditorDraft {
     return {

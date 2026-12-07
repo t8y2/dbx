@@ -10170,6 +10170,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "Utilise le logo DBX noir dans l'application.",
     iconThemeBlackDescriptionMac: "Utilise le logo noir dans l'application ; le Dock utilise une plaque noire, la barre de menus suit le système.",
     showTrayIcon: "Afficher l'icône de la zone de notification/barre de menus",
+    minimizeToTrayOnStart: "Démarrer dans la zone de notification",
+    minimizeToTrayOnStartDescription: "Masque la fenêtre principale au prochain lancement. Nécessite l’affichage de l’icône dans la zone de notification.",
     showTrayIconDescription: "Lorsque cette option est désactivée, aucune icône n'est affichée, mais la fermeture de la fenêtre continue de masquer DBX en arrière-plan comme avant.",
     quitOnClose: "Quitter à la fermeture de la fenêtre",
     quitOnCloseDescription: "Lorsque cette option est activée, un clic sur le bouton de fermeture quitte complètement DBX au lieu de le masquer dans la zone de notification. Vous pourrez le modifier plus tard dans les paramètres d'apparence.",

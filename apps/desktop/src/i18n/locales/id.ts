@@ -8857,6 +8857,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "Gunakan logo DBX hitam di dalam aplikasi.",
     iconThemeBlackDescriptionMac: "Gunakan logo hitam di dalam aplikasi; Dock menggunakan plat hitam, bilah menu mengikuti sistem.",
     showTrayIcon: "Tampilkan ikon tray/bilah menu",
+    minimizeToTrayOnStart: "Mulai dalam keadaan diminimalkan ke baki",
+    minimizeToTrayOnStartDescription: "Sembunyikan jendela utama pada peluncuran berikutnya. Ikon baki harus ditampilkan.",
     showTrayIconDescription: "Jika dinonaktifkan, tidak ada ikon yang ditampilkan, tetapi menutup jendela tetap menyembunyikan DBX di latar belakang seperti sebelumnya.",
     quitOnClose: "Keluar saat menutup jendela",
     quitOnCloseDescription: "Jika diaktifkan, mengklik tombol tutup akan keluar sepenuhnya dari DBX alih-alih menyembunyikannya ke tray. Anda dapat mengubah ini nanti di pengaturan Tampilan.",

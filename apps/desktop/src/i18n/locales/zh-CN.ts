@@ -10993,6 +10993,8 @@ export default withEnglishFallback({
     linuxFloatingFrame: "窗口透明效果",
     linuxFloatingFrameDescription: "在支持的桌面上自动启用透明边框。窗口闪烁时可关闭，应用并重启 DBX 后生效。环境变量设置优先。",
     showTrayIcon: "显示系统托盘/菜单栏图标",
+    minimizeToTrayOnStart: "启动时最小化到托盘",
+    minimizeToTrayOnStartDescription: "下次启动时隐藏主窗口。需要开启「显示托盘图标」。",
     showTrayIconDescription: "关闭后不显示图标，但关闭窗口仍会像之前一样隐藏到后台。",
     quitOnClose: "关闭窗口时退出程序",
     quitOnCloseDescription: "开启后，点击窗口关闭按钮将彻底退出 DBX，而不是隐藏到系统托盘。",

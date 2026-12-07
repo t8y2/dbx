@@ -11036,6 +11036,8 @@ export default {
     linuxFloatingFrame: "Window transparency",
     linuxFloatingFrameDescription: "Automatically enable the transparent frame on supported desktops. Turn off if the window flickers. Apply and restart DBX to take effect. Environment overrides take priority.",
     showTrayIcon: "Show tray/menu bar icon",
+    minimizeToTrayOnStart: "Start minimized to tray",
+    minimizeToTrayOnStartDescription: "Keep the main window hidden on the next launch. Requires Show tray icon.",
     showTrayIconDescription: "When disabled, no icon is shown, but closing the window still hides DBX in the background as before.",
     quitOnClose: "Quit when closing window",
     quitOnCloseDescription: "When enabled, clicking the close button exits DBX completely instead of hiding it to the tray. You can change this later in Appearance settings.",

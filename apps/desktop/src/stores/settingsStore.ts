@@ -96,6 +96,7 @@ export type {
 
 export interface DesktopSettings {
   show_tray_icon: boolean;
+  minimize_to_tray_on_start: boolean;
   linux_floating_frame_enabled?: boolean;
   icon_theme: DesktopIconTheme;
   quit_on_close: boolean;
@@ -185,6 +186,7 @@ const SQL_SEMANTIC_DIAGNOSTICS_AUTO_ENABLED = false;
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   show_tray_icon: true,
+  minimize_to_tray_on_start: false,
   linux_floating_frame_enabled: true,
   icon_theme: "default",
   quit_on_close: false,
@@ -300,6 +302,7 @@ export function normalizeDesktopSettings(settings: Partial<DesktopSettings> | nu
   return {
     linux_floating_frame_enabled: settings?.linux_floating_frame_enabled ?? true,
     show_tray_icon: settings?.show_tray_icon ?? DEFAULT_DESKTOP_SETTINGS.show_tray_icon,
+    minimize_to_tray_on_start: settings?.minimize_to_tray_on_start ?? false,
     icon_theme: iconTheme,
     quit_on_close: settings?.quit_on_close ?? DEFAULT_DESKTOP_SETTINGS.quit_on_close,
     close_action_prompted: settings?.close_action_prompted ?? DEFAULT_DESKTOP_SETTINGS.close_action_prompted,

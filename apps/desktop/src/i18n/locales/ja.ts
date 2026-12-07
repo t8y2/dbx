@@ -9975,6 +9975,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "アプリ内で黒いDBXロゴを使用。",
     iconThemeBlackDescriptionMac: "アプリ内は黒いロゴ、Dockは黒い背景、メニューバーはシステムに従います。",
     showTrayIcon: "トレイ/メニューバーアイコンを表示",
+    minimizeToTrayOnStart: "起動時にトレイへ最小化",
+    minimizeToTrayOnStartDescription: "次回起動時にメインウィンドウを非表示にします。トレイアイコンの表示が必要です。",
     showTrayIconDescription: "無効時はアイコンが表示されませんが、ウィンドウを閉じると従来通りDBXはバックグラウンドに隠れます。",
     quitOnClose: "ウィンドウを閉じるときに終了",
     quitOnCloseDescription: "有効にすると、閉じるボタンでトレイに隠すのではなく、DBXを完全に終了します。この設定は後から外観設定で変更できます。",

@@ -9946,6 +9946,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "Use o logo preto da DBX no app.",
     iconThemeBlackDescriptionMac: "No app, usa o logo preto; o Dock usa base preta e a barra de menus segue o sistema.",
     showTrayIcon: "Mostrar ícone na bandeja/barra de menus",
+    minimizeToTrayOnStart: "Iniciar minimizado na bandeja",
+    minimizeToTrayOnStartDescription: "Oculta a janela principal na próxima inicialização. Requer o ícone na bandeja.",
     showTrayIconDescription: "Quando desativado, nenhum ícone é exibido, mas fechar a janela ainda oculta o DBX em segundo plano como antes.",
     quitOnClose: "Sair ao fechar a janela",
     quitOnCloseDescription: "Quando ativado, o botão de fechar encerra o DBX completamente em vez de minimizar para a bandeja.",

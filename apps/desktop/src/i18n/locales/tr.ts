@@ -7987,6 +7987,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "Uygulamada siyah DBX logosunu kullan.",
     iconThemeBlackDescriptionMac: "Uygulamada siyah logoyu kullan; Dock siyah bir plaka kullanır, menü çubuğu sistemi izler.",
     showTrayIcon: "Tepsi/menü çubuğu simgesini göster",
+    minimizeToTrayOnStart: "Başlangıçta sistem tepsisine küçült",
+    minimizeToTrayOnStartDescription: "Sonraki başlangıçta ana pencereyi gizler. Tepsi simgesinin gösterilmesi gerekir.",
     showTrayIconDescription: "Kapatıldığında simge gösterilmez, ancak pencereyi kapatmak yine de eskisi gibi DBX'i arka planda gizler.",
     quitOnClose: "Pencere kapatılınca çık",
     quitOnCloseDescription: "Etkinleştirildiğinde kapatma düğmesine tıklamak DBX'i tepsiye gizlemek yerine tümüyle kapatır. Bunu daha sonra Görünüm ayarlarından değiştirebilirsiniz.",

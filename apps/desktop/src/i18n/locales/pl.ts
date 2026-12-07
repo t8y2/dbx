@@ -9278,6 +9278,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "Używaj czarnego logo DBX w aplikacji.",
     iconThemeBlackDescriptionMac: "Używaj czarnego logo w aplikacji; Dock używa czarnej tarczy, pasek menu dopasowuje się do systemu.",
     showTrayIcon: "Pokaż ikonę w zasobniku systemowym / pasku menu",
+    minimizeToTrayOnStart: "Uruchom w zasobniku systemowym",
+    minimizeToTrayOnStartDescription: "Ukrywa okno główne przy następnym uruchomieniu. Wymaga wyświetlania ikony w zasobniku.",
     showTrayIconDescription: "Gdy wyłączone, ikona nie jest wyświetlana, ale zamknięcie okna nadal ukrywa DBX w tle.",
     quitOnClose: "Wyjdź przy zamykaniu okna",
     quitOnCloseDescription: "Gdy włączone, kliknięcie przycisku zamykania całkowicie zamyka DBX zamiast minimalizować go do zasobnika. Możesz to zmienić w ustawieniach Wyglądu.",

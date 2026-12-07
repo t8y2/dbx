@@ -8100,6 +8100,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "Tətbiqdə qara DBX loqosundan istifadə et.",
     iconThemeBlackDescriptionMac: "Tətbiqdə qara loqodan istifadə et; Dock qara lövhədən istifadə edir, menyu zolağı isə sistemə uyğunlaşır.",
     showTrayIcon: "Sistem treyi/menyu zolağı ikonunu göstər",
+    minimizeToTrayOnStart: "Başlanğıcda sistem treyinə kiçilt",
+    minimizeToTrayOnStartDescription: "Növbəti açılışda əsas pəncərəni gizlədir. Trey nişanının göstərilməsi tələb olunur.",
     showTrayIconDescription: "Deaktiv olduqda ikon göstərilmir, lakin pəncərəni bağlamaq DBX-i əvvəlki kimi arxa planda gizlədir.",
     quitOnClose: "Pəncərə bağlandıqda çıx",
     quitOnCloseDescription: "Aktiv olduqda bağlama düyməsinə klikləmək DBX-i sistem treyində gizlətmək əvəzinə tamamilə bağlayır. Bunu daha sonra Görünüş parametrlərində dəyişə bilərsiniz.",

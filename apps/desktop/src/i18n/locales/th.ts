@@ -11555,6 +11555,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "ใช้โลโก้ DBX สีดำในแอป",
     iconThemeBlackDescriptionMac: "ใช้โลโก้สีดำในแอป; Dock ใช้แผ่นสีดำ ส่วน Menu Bar ตามระบบ",
     showTrayIcon: "แสดงไอคอน Tray/Menu Bar",
+    minimizeToTrayOnStart: "ย่อไปยังถาดระบบเมื่อเริ่มต้น",
+    minimizeToTrayOnStartDescription: "ซ่อนหน้าต่างหลักในการเปิดครั้งถัดไป ต้องเปิดแสดงไอคอนในถาดระบบ",
     showTrayIconDescription: "เมื่อปิด จะไม่แสดงไอคอน แต่การปิดหน้าต่างยังซ่อน DBX เบื้องหลังเหมือนเดิม",
     quitOnClose: "ออกเมื่อปิดหน้าต่าง",
     quitOnCloseDescription: "เมื่อเปิด การคลิกปุ่มปิดจะออกจาก DBX ทั้งหมดแทนการซ่อนไปยัง Tray คุณเปลี่ยนได้ภายหลังในการตั้งค่ารูปลักษณ์",

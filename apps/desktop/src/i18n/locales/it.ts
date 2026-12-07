@@ -9574,6 +9574,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "Usa il logo DBX nero nell'app.",
     iconThemeBlackDescriptionMac: "Usa il logo nero nell'app; il Dock usa una base nera e la barra menu segue il sistema.",
     showTrayIcon: "Mostra icona nella barra delle applicazioni/menu",
+    minimizeToTrayOnStart: "Avvia nell’area di notifica",
+    minimizeToTrayOnStartDescription: "Nasconde la finestra principale al prossimo avvio. Richiede l’icona nell’area di notifica.",
     showTrayIconDescription: "Se disattivato, non viene mostrata alcuna icona, ma la chiusura della finestra nasconderà comunque DBX in background.",
     quitOnClose: "Esci alla chiusura della finestra",
     quitOnCloseDescription: "Se attivato, il pulsante di chiusura termina completamente DBX invece di nasconderlo nella barra delle applicazioni.",

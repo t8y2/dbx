@@ -555,6 +555,8 @@ pub struct TabRuntimeCachePruneResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopSettings {
     pub show_tray_icon: bool,
+    #[serde(default)]
+    pub minimize_to_tray_on_start: bool,
     /// Exposed to sync snapshots. The value is stored with app appearance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_theme_mode: Option<String>,
@@ -1191,6 +1193,7 @@ impl Default for DesktopSettings {
     fn default() -> Self {
         Self {
             show_tray_icon: true,
+            minimize_to_tray_on_start: false,
             app_theme_mode: None,
             linux_floating_frame_enabled: true,
             icon_theme: DesktopIconTheme::Default,
@@ -3281,6 +3284,26 @@ fn migrate_legacy_app_settings_secrets_sync(conn: &mut Connection, codec: &Secre
 fn open_read_only_sqlite(path: &Path) -> Result<Connection, String> {
     Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("Failed to open db read-only: {e}"))
+}
+
+fn desktop_show_tray_icon(settings: &serde_json::Map<String, serde_json::Value>) -> bool {
+    settings
+        .get("show_tray_icon")
+        .and_then(serde_json::Value::as_bool)
+        .or_else(|| settings.get("run_in_background").and_then(serde_json::Value::as_bool))
+        .unwrap_or_else(|| DesktopSettings::default().show_tray_icon)
+}
+
+/// Read the opt-in before the window would otherwise become visible.
+pub fn prefers_start_minimized_to_tray(path: &Path) -> bool {
+    let read_preference = || -> Result<bool, String> {
+        let conn = open_read_only_sqlite(path)?;
+        conn.busy_timeout(std::time::Duration::ZERO).map_err(|error| error.to_string())?;
+        let settings = app_settings_map_from_conn(&conn)?;
+        Ok(settings.get("minimize_to_tray_on_start").and_then(serde_json::Value::as_bool) == Some(true)
+            && desktop_show_tray_icon(&settings))
+    };
+    read_preference().unwrap_or(false)
 }
 
 fn sqlite_db_has_user_data(conn: &Connection) -> Result<bool, String> {
@@ -6015,6 +6038,10 @@ impl Storage {
         settings.remove("run_in_background");
         settings.insert("show_tray_icon".to_string(), serde_json::Value::Bool(desktop_settings.show_tray_icon));
         settings.insert(
+            "minimize_to_tray_on_start".to_string(),
+            serde_json::Value::Bool(desktop_settings.minimize_to_tray_on_start),
+        );
+        settings.insert(
             "icon_theme".to_string(),
             serde_json::to_value(desktop_settings.icon_theme).map_err(|e| e.to_string())?,
         );
@@ -6111,11 +6138,11 @@ impl Storage {
                 .get("linux_floating_frame_enabled")
                 .and_then(|value| value.as_bool())
                 .unwrap_or(true),
-            show_tray_icon: settings
-                .get("show_tray_icon")
-                .and_then(|value| value.as_bool())
-                .or_else(|| settings.get("run_in_background").and_then(|value| value.as_bool()))
-                .unwrap_or_else(|| DesktopSettings::default().show_tray_icon),
+            show_tray_icon: desktop_show_tray_icon(&settings),
+            minimize_to_tray_on_start: settings
+                .get("minimize_to_tray_on_start")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             icon_theme: DesktopIconTheme::from_settings_value(settings.get("icon_theme")),
             quit_on_close: settings
                 .get("quit_on_close")
@@ -10669,6 +10696,7 @@ fn apply_desktop_settings_in_tx(
         serde_json::Value::Bool(settings.linux_floating_frame_enabled),
     );
     values.insert("show_tray_icon".to_string(), serde_json::Value::Bool(settings.show_tray_icon));
+    values.insert("minimize_to_tray_on_start".to_string(), serde_json::Value::Bool(settings.minimize_to_tray_on_start));
     values.insert("icon_theme".to_string(), serde_json::to_value(settings.icon_theme).map_err(|e| e.to_string())?);
     values.insert("quit_on_close".to_string(), serde_json::Value::Bool(settings.quit_on_close));
     values.insert("close_action_prompted".to_string(), serde_json::Value::Bool(settings.close_action_prompted));
@@ -15469,6 +15497,7 @@ mod tests {
         storage
             .save_desktop_settings(&DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,
@@ -15495,6 +15524,7 @@ mod tests {
             storage.load_desktop_settings().await.unwrap(),
             DesktopSettings {
                 show_tray_icon: false,
+                minimize_to_tray_on_start: false,
                 app_theme_mode: None,
                 linux_floating_frame_enabled: true,
                 icon_theme: DesktopIconTheme::Black,

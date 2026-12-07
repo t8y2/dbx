@@ -9714,6 +9714,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "앱에서 검정 DBX 로고를 사용합니다.",
     iconThemeBlackDescriptionMac: "앱에서 검정 로고를 사용합니다. Dock은 검정 판을 사용하고 메뉴 막대는 시스템을 따릅니다.",
     showTrayIcon: "트레이/메뉴 막대 아이콘 표시",
+    minimizeToTrayOnStart: "시작할 때 트레이로 최소화",
+    minimizeToTrayOnStartDescription: "다음 시작 시 주 창을 숨깁니다. 트레이 아이콘 표시가 필요합니다.",
     showTrayIconDescription: "비활성화하면 아이콘이 표시되지 않지만, 창을 닫아도 이전처럼 DBX가 백그라운드에 숨겨집니다.",
     quitOnClose: "창을 닫을 때 종료",
     quitOnCloseDescription: "활성화하면 닫기 버튼을 클릭할 때 DBX가 트레이에 숨기지 않고 완전히 종료됩니다. 모양 설정에서 나중에 변경할 수 있습니다.",

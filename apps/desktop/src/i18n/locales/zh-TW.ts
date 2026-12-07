@@ -8686,6 +8686,8 @@ export default withEnglishFallback({
     iconThemeBlackDescription: "應用程式內使用黑色 DBX 標誌。",
     iconThemeBlackDescriptionMac: "應用程式內使用黑色標誌；Dock 使用黑色底板，選單列跟隨系統。",
     showTrayIcon: "顯示系統匣/選單欄圖示",
+    minimizeToTrayOnStart: "啟動時最小化至系統匣",
+    minimizeToTrayOnStartDescription: "下次啟動時隱藏主視窗。需要開啟「顯示系統匣圖示」。",
     showTrayIconDescription: "關閉後不顯示圖示，但關閉視窗仍會像之前一樣隱藏到後台。",
     quitOnClose: "關閉視窗時退出程式",
     quitOnCloseDescription: "開啟後，點擊視窗關閉按鈕將徹底退出 DBX，而不是隱藏到系統匣。",

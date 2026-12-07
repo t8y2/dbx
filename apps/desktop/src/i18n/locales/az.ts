@@ -203,7 +203,7 @@ export default withEnglishFallback({
     trace: {
       empty: "Hələlik heç bir iz toplanmayıb.",
       hint: "İzləmə cari dayanma yerindən addımlayır və hər mənbə sətrinə neçə dəfə çatıldığını sayır. Limitə çatdıqda və ya dayandırma istənildikdə proqram cari dayanma yerində qalır.",
-      hits: "İcra sayı",
+      hits: "Sətrə çatma sayı",
       line: "Sətir",
       running: "Addımlanır…",
       start: "İzləmə",
@@ -235,7 +235,7 @@ export default withEnglishFallback({
       resizeName: "Ad sütununun ölçüsünü dəyişdir",
       save: "Tətbiq et",
       setFailed: "Qiyməti təyin edə bilmədim: {error}",
-      setUnavailable: "Bu iclasda dəyərlər dəyişdirilə bilməz",
+      setUnavailable: "Bu sessiyada dəyərlər dəyişdirilə bilməz.",
       type: "Növ",
       unread: "Oxunmayıb",
       unsupported: "Bu sessiyada dəyişənləri siyahıya almaq mümkün deyil. Onları dəqiq adları ilə izləmə siyahısına əlavə edə bilərsiniz. Hər oxunuşun nəticəsi ayrıca göstərilir.",

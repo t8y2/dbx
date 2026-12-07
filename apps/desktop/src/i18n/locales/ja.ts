@@ -4187,6 +4187,10 @@ export default withEnglishFallback({
     salesforceSaveNonAdminIdentity: "{user}（{profile}）としてサインインしています。\n書き込み権限のない項目はここでは読み取り専用になっています。\nレコード共有ルールや入力規則によるエラーは、Salesforce から行ごとに返されます。",
     salesforceSaveUnknownRights: "{user}（{profile}）としてサインインしています。このプロファイルに「すべてのデータの変更」権限があるかどうかを判定できませんでした。Salesforce 側の権限チェックは通常どおり適用され、エラーは行ごとに返されます。",
     salesforceSaveConfirm: "Salesforce に適用",
+    keylessSaveConfirmTitle: "主キーのないテーブルへの変更確認",
+    keylessAmbiguousRowsWarning: "このテーブルには主キーがないため、変更は現在の値に一致するすべての行に適用されます。{count} 行（編集行と重複する行を含む）が影響を受けます。続行しますか？",
+    keylessSaveConfirm: "それでも適用",
+
     influxDeleteConfirmTitle: "InfluxDB データポイントの削除",
     influxDeleteConfirmMessage: "選択した {count} 件のデータポイントを InfluxDB 1.x から完全に削除しますか？各削除条件には正確な時刻と利用可能なすべてのタグが使用されます。削除は元に戻せず、途中でエラーが発生した場合でもそれ以前のデータポイントは削除されている可能性があります。",
     influxDeleteTarget: "Measurement: {measurement}",

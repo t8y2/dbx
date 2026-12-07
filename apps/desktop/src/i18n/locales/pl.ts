@@ -3249,6 +3249,10 @@ export default withEnglishFallback({
     salesforceSaveNonAdminIdentity: "Zalogowano jako {user} ({profile}).\nPola, których nie możesz modyfikować, są już oznaczone jako tylko do odczytu;\nbłędy z reguł udostępniania lub walidacji zwracane są dla poszczególnych wierszy w komunikatach Salesforce.",
     salesforceSaveUnknownRights: "Zalogowano jako {user} ({profile}); nie udało się ustalić, czy profil posiada uprawnienie „Modyfikuj wszystkie dane” — Salesforce i tak wymusza własne uprawnienia i zgłasza błędy wiersz po wierszu.",
     salesforceSaveConfirm: "Zastosuj w Salesforce",
+    keylessSaveConfirmTitle: "Zastosuj zmiany w tabeli bez klucza głównego",
+    keylessAmbiguousRowsWarning: "Ta tabela nie ma klucza głównego, więc zmiana obejmie wszystkie wiersze pasujące do bieżących wartości — zostanie dotknięte {count} wierszy, w tym duplikaty edytowanego wiersza. Kontynuować?",
+    keylessSaveConfirm: "Zastosuj mimo to",
+
     influxDeleteConfirmTitle: "Usuń punkty InfluxDB",
     influxDeleteConfirmMessage: "Trwale usunąć {count} zaznaczonych punktów z InfluxDB 1.x? Każdy predykat używa dokładnego czasu i każdego dostępnego tagu. Operacji nie można cofnąć, a błąd może wystąpić już po usunięciu części punktów.",
     influxDeleteTarget: "Pomiar: {measurement}",

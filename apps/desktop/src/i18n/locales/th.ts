@@ -4092,6 +4092,10 @@ export default withEnglishFallback({
     salesforceSaveNonAdminIdentity: "เข้าสู่ระบบในชื่อ {user} ({profile})\nฟิลด์ที่คุณเขียนไม่ได้เป็นแบบอ่านอย่างเดียวอยู่แล้ว\nข้อผิดพลาดจากการแชร์ระเบียนหรือกฎการตรวจสอบจะกลับมาเป็นรายแถวด้วยถ้อยคำของ Salesforce เอง",
     salesforceSaveUnknownRights: "เข้าสู่ระบบในชื่อ {user} ({profile}) ไม่สามารถระบุได้ว่าโปรไฟล์นี้มี “Modify All Data” หรือไม่ — Salesforce ยังคงบังคับใช้สิทธิ์ของตนเองและรายงานข้อผิดพลาดแยกตามแถว",
     salesforceSaveConfirm: "ใช้กับ Salesforce",
+    keylessSaveConfirmTitle: "นำการเปลี่ยนแปลงไปใช้กับตารางที่ไม่มีคีย์หลัก",
+    keylessAmbiguousRowsWarning: "ตารางนี้ไม่มีคีย์หลัก การเปลี่ยนแปลงจะมีผลกับทุกแถวที่ตรงกับค่าปัจจุบัน — จะมีผลกระทบ {count} แถว รวมถึงแถวที่ซ้ำกับแถวที่แก้ไข ต้องการดำเนินการต่อหรือไม่?",
+    keylessSaveConfirm: "ใช้ตามนั้นต่อไป",
+
     influxDeleteConfirmTitle: "ลบ Point ของ InfluxDB",
     influxDeleteConfirmMessage: "ลบ Point ที่เลือก {count} รายการจาก InfluxDB 1.x อย่างถาวรหรือไม่? Predicate แต่ละรายการใช้เวลาที่แน่นอนและ Tag ที่มีทั้งหมด การลบย้อนกลับไม่ได้ และอาจเกิดข้อผิดพลาดหลังลบ Point ก่อนหน้าแล้ว",
     influxDeleteTarget: "Measurement: {measurement}",

@@ -3755,6 +3755,10 @@ export default withEnglishFallback({
     salesforceSaveNonAdminIdentity: "Connecté en tant que {user} ({profile}).\nLes champs que vous ne pouvez pas écrire sont déjà en lecture seule ici ;\nles échecs dus au partage des enregistrements ou aux règles de validation sont renvoyés ligne par ligne, dans les mots propres de Salesforce.",
     salesforceSaveUnknownRights: "Connecté en tant que {user} ({profile}) ; impossible de déterminer si ce profil dispose de « Modify All Data » — Salesforce applique tout de même ses propres autorisations et signale les échecs ligne par ligne.",
     salesforceSaveConfirm: "Appliquer à Salesforce",
+    keylessSaveConfirmTitle: "Appliquer des modifications à une table sans clé primaire",
+    keylessAmbiguousRowsWarning: "Cette table n'a pas de clé primaire ; la modification cible toutes les lignes correspondant aux valeurs actuelles — {count} ligne(s) seront affectées, y compris les doublons de la ligne modifiée. Continuer ?",
+    keylessSaveConfirm: "Appliquer quand même",
+
     influxDeleteConfirmTitle: "Supprimer des points InfluxDB",
     influxDeleteConfirmMessage: "Supprimer définitivement {count} point(s) sélectionné(s) d'InfluxDB 1.x ? Chaque prédicat utilise l'heure exacte et tous les tags disponibles. Les suppressions sont irréversibles, et une erreur peut survenir après la suppression de points précédents.",
     influxDeleteTarget: "Measurement : {measurement}",

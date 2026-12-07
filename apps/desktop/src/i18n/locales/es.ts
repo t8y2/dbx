@@ -3792,6 +3792,10 @@ export default withEnglishFallback({
     salesforceSaveNonAdminIdentity: "Sesión iniciada como {user} ({profile}).\nLos campos que no puedes escribir ya están en solo lectura;\nlos fallos por uso compartido de registros o reglas de validación se devuelven fila por fila, con el mensaje original de Salesforce.",
     salesforceSaveUnknownRights: "Sesión iniciada como {user} ({profile}); no se pudo determinar si este perfil tiene “Modify All Data”. Salesforce sigue aplicando sus propios permisos e informa los fallos fila por fila.",
     salesforceSaveConfirm: "Aplicar en Salesforce",
+    keylessSaveConfirmTitle: "Aplicar cambios a una tabla sin clave primaria",
+    keylessAmbiguousRowsWarning: "Esta tabla no tiene clave primaria, por lo que el cambio afectará a todas las filas que coincidan con los valores actuales: se verán afectadas {count} fila(s), incluidos los duplicados de la fila editada. ¿Continuar?",
+    keylessSaveConfirm: "Aplicar de todos modos",
+
     influxDeleteConfirmTitle: "Eliminar puntos de InfluxDB",
     influxDeleteConfirmMessage: "¿Eliminar permanentemente {count} punto(s) seleccionados de InfluxDB 1.x? Cada predicado usa el tiempo exacto y todas las etiquetas disponibles. Las eliminaciones no se pueden deshacer, y puede ocurrir un error después de que se hayan eliminado puntos anteriores.",
     influxDeleteTarget: "Medición: {measurement}",

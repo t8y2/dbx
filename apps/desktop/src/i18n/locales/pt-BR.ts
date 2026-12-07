@@ -4048,6 +4048,10 @@ export default withEnglishFallback({
     salesforceSaveNonAdminIdentity: "Conectado como {user} ({profile}).\nOs campos que você não pode gravar já estão somente leitura aqui;\nfalhas de compartilhamento de registros ou de regras de validação voltam por linha, com a mensagem do próprio Salesforce.",
     salesforceSaveUnknownRights: "Conectado como {user} ({profile}); não foi possível determinar se este perfil tem “Modify All Data” — o Salesforce continua aplicando as próprias permissões e informa as falhas por linha.",
     salesforceSaveConfirm: "Aplicar no Salesforce",
+    keylessSaveConfirmTitle: "Aplicar alterações em uma tabela sem chave primária",
+    keylessAmbiguousRowsWarning: "Esta tabela não tem chave primária, então a alteração afetará todas as linhas que corresponderem aos valores atuais — {count} linha(s) serão afetadas, incluindo duplicatas da linha editada. Continuar?",
+    keylessSaveConfirm: "Aplicar mesmo assim",
+
     influxDeleteConfirmTitle: "Excluir pontos do InfluxDB",
     influxDeleteConfirmMessage: "Excluir permanentemente {count} ponto(s) selecionado(s) do InfluxDB 1.x? Cada predicado usa o horário exato e todas as tags disponíveis. As exclusões não podem ser desfeitas, e um erro pode ocorrer depois que pontos anteriores já tiverem sido excluídos.",
     influxDeleteTarget: "Measurement: {measurement}",

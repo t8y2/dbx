@@ -4254,6 +4254,10 @@ export default withEnglishFallback({
     salesforceSaveNonAdminIdentity: "当前身份：{user}（{profile}）\n不可写字段已按你的权限设为只读；\n记录级共享或验证规则导致的失败会按行返回 Salesforce 原文。",
     salesforceSaveUnknownRights: "当前身份：{user}（{profile}）；未能确认该简档是否具有“修改所有数据”权限——Salesforce 仍会按自身权限校验，失败按行返回原文。",
     salesforceSaveConfirm: "写入 Salesforce",
+    keylessSaveConfirmTitle: "无主键表的保存确认",
+    keylessAmbiguousRowsWarning: "此表没有主键，本次修改按全列匹配定位，将影响 {count} 行（包含与目标行重复的行）。是否继续？",
+    keylessSaveConfirm: "仍然执行",
+
     influxDeleteConfirmTitle: "删除 InfluxDB 数据点",
     influxDeleteConfirmMessage: "确定永久删除所选的 {count} 个 InfluxDB 1.x 数据点吗？每条删除条件都包含精确时间和全部可用标签。删除无法撤销，若中途报错，之前的数据点可能已被删除。",
     influxDeleteTarget: "Measurement：{measurement}",

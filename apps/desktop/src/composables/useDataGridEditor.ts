@@ -115,6 +115,8 @@ export interface DataGridSaveConfirmationRequest {
   targetLabel?: string;
   /** The SQL or pseudo-statements about to be executed. */
   statements: string[];
+  /** When present, replaces the default summary with this warning line (e.g. a keyless-table ambiguity, #14650). */
+  warning?: string;
 }
 
 export interface UseDataGridEditorOptions {
@@ -152,6 +154,8 @@ export interface UseDataGridEditorOptions {
   confirmDangerousRowDeletion?: ComputedRef<boolean>;
   /** Optional operator review before a save is executed. Auto-save never bypasses it. */
   confirmSaveRequest?: ComputedRef<((request: DataGridSaveConfirmationRequest) => Promise<boolean>) | undefined>;
+  /** Asked when a keyless-table guard matches more rows than it may touch: resolve true to let the save through (#14650). */
+  requestKeylessAmbiguityConfirmation?: ComputedRef<((matchedRows: number) => Promise<boolean>) | undefined>;
   /** `生成 SQL 时包含数据库名` — qualify saved tables with their database. */
   includeDatabaseNameInSaveSql?: ComputedRef<boolean>;
   initialEditColumn?: ComputedRef<number>;
@@ -424,6 +428,7 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
     rowStatusFilter,
     dataGridQuickEntryEnabled = computed(() => false),
     confirmDangerousRowDeletion = computed(() => true),
+    requestKeylessAmbiguityConfirmation = computed(() => undefined),
     includeDatabaseNameInSaveSql = computed(() => false),
     initialEditColumn,
     cellEditorText,
@@ -2065,7 +2070,15 @@ export function useDataGridEditor(options: UseDataGridEditorOptions) {
       }
       const count = Number(matched);
       if (!Number.isFinite(count)) return KEYLESS_GUARD_UNVERIFIED_ERROR;
-      if (count > guard.maxMatchedRows) return guard.message;
+      if (count > guard.maxMatchedRows) {
+        // A keyless predicate matched duplicates: the write would touch every one
+        // of them. That is legitimate on business tables without a primary key
+        // (#14650), so let the operator confirm the blast radius instead of
+        // refusing outright; without a confirmation hook, keep refusing.
+        const requestConfirmation = requestKeylessAmbiguityConfirmation.value;
+        if (!requestConfirmation) return guard.message;
+        if (!(await requestConfirmation(count))) return guard.message;
+      }
       // A predicate built from a physical row locator must still address a row:
       // zero means it moved under us, and the write would silently do nothing.
       if (count < (guard.minMatchedRows ?? 0)) return guard.minMessage ?? guard.message;

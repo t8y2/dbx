@@ -3195,6 +3195,10 @@ export default withEnglishFallback({
     salesforceSaveNonAdminIdentity: "Masuk sebagai {user} ({profile}).\nBidang yang tidak dapat Anda tulis sudah bersifat hanya-baca di sini;\nkegagalan akibat berbagi record atau aturan validasi dikembalikan per baris, dengan kata-kata Salesforce sendiri.",
     salesforceSaveUnknownRights: "Masuk sebagai {user} ({profile}); tidak dapat menentukan apakah profil ini memiliki “Modify All Data” — Salesforce tetap menerapkan izinnya sendiri dan melaporkan kegagalan per baris.",
     salesforceSaveConfirm: "Terapkan ke Salesforce",
+    keylessSaveConfirmTitle: "Terapkan perubahan ke tabel tanpa kunci utama",
+    keylessAmbiguousRowsWarning: "Tabel ini tidak memiliki kunci utama, sehingga perubahan menargetkan semua baris yang cocok dengan nilai saat ini — {count} baris akan terpengaruh, termasuk duplikat dari baris yang diedit. Lanjutkan?",
+    keylessSaveConfirm: "Tetap terapkan",
+
     influxDeleteConfirmTitle: "Hapus Titik InfluxDB",
     influxDeleteConfirmMessage: "Hapus permanen {count} titik terpilih dari InfluxDB 1.x? Setiap predikat menggunakan waktu persis dan setiap tag yang tersedia. Penghapusan tidak dapat diurungkan, dan galat dapat terjadi setelah sebagian titik terhapus.",
     influxDeleteTarget: "Pengukuran: {measurement}",

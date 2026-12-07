@@ -4329,6 +4329,10 @@ export default {
     salesforceSaveNonAdminIdentity: "Signed in as {user} ({profile}).\nFields you cannot write are already read-only here;\nfailures from record sharing or validation rules come back per row, in Salesforce’s own words.",
     salesforceSaveUnknownRights: "Signed in as {user} ({profile}); could not determine whether this profile has “Modify All Data” — Salesforce still enforces its own permissions and reports failures per row.",
     salesforceSaveConfirm: "Apply to Salesforce",
+    keylessSaveConfirmTitle: "Apply changes to a table without a primary key",
+    keylessAmbiguousRowsWarning: "This table has no primary key, so the change targets every row matching the current values — {count} row(s) will be affected, including duplicates of the edited row. Continue?",
+    keylessSaveConfirm: "Apply anyway",
+
     influxDeleteConfirmTitle: "Delete InfluxDB Points",
     influxDeleteConfirmMessage: "Permanently delete {count} selected point(s) from InfluxDB 1.x? Each predicate uses the exact time and every available tag. Deletes cannot be undone, and an error may occur after earlier points were deleted.",
     influxDeleteTarget: "Measurement: {measurement}",

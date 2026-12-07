@@ -5237,8 +5237,9 @@ async function refreshSavedRows(request: { dirtyRows: ReadonlyMap<number, Readon
 }
 
 // Non-transactional or specialized mutations can require a final review of the
-// exact statements after changes have been staged. Salesforce and guarded
-// InfluxDB 1.x deletion share the promise-backed dialog state below.
+// exact statements after changes have been staged. Salesforce, guarded
+// InfluxDB 1.x deletion and keyless-table ambiguity confirmations share the
+// promise-backed dialog state below.
 const {
   open: saveConfirmOpen,
   updates: saveConfirmUpdates,
@@ -5247,6 +5248,7 @@ const {
   total: saveConfirmTotal,
   targetLabel: saveConfirmTarget,
   statements: saveConfirmStatements,
+  warning: saveConfirmWarning,
   request: requestDataGridSaveConfirmation,
   confirm: confirmDataGridSave,
 } = useDataGridSaveConfirmation();
@@ -5282,10 +5284,11 @@ const salesforceSaveConfirmDetails = computed(() => {
   return lines.filter((line) => !!line).join("\n");
 });
 const saveConfirmSql = computed(() => saveConfirmStatements.value.join("\n"));
-const saveConfirmTitle = computed(() => (isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirmTitle") : t("grid.salesforceSaveConfirmTitle")));
-const saveConfirmMessage = computed(() => (isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirmMessage", { count: saveConfirmDeletes.value }) : t("grid.salesforceSaveConfirmMessage", { count: saveConfirmTotal.value })));
-const saveConfirmDetails = computed(() => (isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteTarget", { measurement: saveConfirmTarget.value || "—" }) : salesforceSaveConfirmDetails.value));
-const saveConfirmLabel = computed(() => (isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirm") : t("grid.salesforceSaveConfirm")));
+// A keyless-table ambiguity warning (set by requestKeylessAmbiguityConfirmation) replaces the default summary.
+const saveConfirmTitle = computed(() => (saveConfirmWarning.value ? t("grid.keylessSaveConfirmTitle") : isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirmTitle") : t("grid.salesforceSaveConfirmTitle")));
+const saveConfirmMessage = computed(() => (saveConfirmWarning.value ? saveConfirmWarning.value : isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirmMessage", { count: saveConfirmDeletes.value }) : t("grid.salesforceSaveConfirmMessage", { count: saveConfirmTotal.value })));
+const saveConfirmDetails = computed(() => (saveConfirmWarning.value ? "" : isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteTarget", { measurement: saveConfirmTarget.value || "—" }) : salesforceSaveConfirmDetails.value));
+const saveConfirmLabel = computed(() => (saveConfirmWarning.value ? t("grid.keylessSaveConfirm") : isInfluxDbV1DeleteGrid.value ? t("grid.influxDeleteConfirm") : t("grid.salesforceSaveConfirm")));
 watch(saveConfirmOpen, (isOpen) => {
   if (!isOpen || !isSalesforceGrid.value || !props.connectionId) return;
   void connectionStore.loadSalesforceCurrentUser(props.connectionId);
@@ -5318,7 +5321,20 @@ const editor = useDataGridEditor({
   rowStatusFilter,
   dataGridQuickEntryEnabled: computed(() => settingsStore.editorSettings.dataGridQuickEntry),
   confirmDangerousRowDeletion: computed(() => settingsStore.editorSettings.confirmDangerousSqlExecution),
+  // Ungated would also turn the generic post-2724 review dialog on for every standard save; the
+  // keyless ambiguity (#14650) confirms through its own callback below instead.
   confirmSaveRequest: computed(() => (isSalesforceGrid.value || isInfluxDbV1DeleteGrid.value ? requestDataGridSaveConfirmation : undefined)),
+  // Keyless-table saves that would touch duplicate rows ask the operator first (#14650).
+  requestKeylessAmbiguityConfirmation: computed(
+    () => (matchedRows: number) =>
+      requestDataGridSaveConfirmation({
+        updates: 0,
+        inserts: 0,
+        deletes: 0,
+        statements: [],
+        warning: t("grid.keylessAmbiguousRowsWarning", { count: matchedRows }),
+      }),
+  ),
   includeDatabaseNameInSaveSql: computed(() => settingsStore.editorSettings.generateSqlIncludeDatabaseName),
   initialEditColumn: firstVisibleColumnIndex,
   cellEditorText: cellEditorTextForValue,

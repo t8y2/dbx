@@ -54,6 +54,7 @@ function createEditorWithResult(
   editable = ref(true),
   resultColumnTypes?: string[],
   databaseType: import("@/types/database").DatabaseType = "postgres",
+  requestKeylessAmbiguityConfirmation?: (matchedRows: number) => Promise<boolean>,
 ) {
   let editor: ReturnType<typeof useDataGridEditor>;
   const result = ref<{ columns: string[]; rows: CellValue[][]; column_types?: string[] }>({
@@ -89,6 +90,7 @@ function createEditorWithResult(
     orderByInput: ref(""),
     rowStatusFilter: ref("all"),
     confirmDangerousRowDeletion: computed(() => confirmDangerousRowDeletion),
+    requestKeylessAmbiguityConfirmation: computed(() => requestKeylessAmbiguityConfirmation),
     pageSize: ref(100),
     currentPage: ref(1),
     cacheKey: computed(() => cacheKey),
@@ -2721,5 +2723,75 @@ describe("useDataGridEditor pending-row cancel and cell revert", () => {
     editor.undoPendingChange();
     expect(editor.newRows.value).toHaveLength(2);
     expect(editor.newRowMeta.value[0]?.untouched).toBe(true);
+  });
+});
+
+describe("useDataGridEditor keyless save ambiguity confirmation (#14650)", () => {
+  const KEYLESS_GUARD_MESSAGE =
+    "Cannot safely update or delete this row: the table has no primary key, so the row is identified by matching every column value, and more than one row in the table matches that condition. Add a primary key or unique index, or make the rows distinguishable, before editing.";
+
+  function keylessGuard() {
+    return {
+      sql: "SELECT COUNT(*) AS dbx_keyless_guard FROM `people` WHERE (`first` <=> 'old' OR `first` IS NULL)",
+      maxMatchedRows: 1,
+      minMatchedRows: 0,
+      message: KEYLESS_GUARD_MESSAGE,
+    };
+  }
+
+  function stageKeylessDelete(requestKeylessAmbiguityConfirmation?: (matchedRows: number) => Promise<boolean>) {
+    const editor = createEditor(undefined, false, undefined, undefined, [["old", null, null]], undefined, undefined, false, false, ref(true), undefined, "mysql", requestKeylessAmbiguityConfirmation);
+    editor.newRows.value = [];
+    editor.requestDeleteRow(0);
+    editor.confirmDeleteRow();
+    mocks.prepareDataGridSave.mockResolvedValue({
+      statements: ["DELETE FROM `people` WHERE (`first` <=> 'old' OR `first` IS NULL)"],
+      rollbackStatements: [],
+      keylessGuards: [keylessGuard()],
+    });
+    mocks.executeQuery.mockResolvedValue({ columns: ["dbx_keyless_guard"], rows: [[2]] });
+    mocks.executeBatch.mockResolvedValue([]);
+    mocks.executeInTransaction.mockResolvedValue([]);
+    // Call counts accumulate across specs; the assertions below only look at this save.
+    mocks.executeQuery.mockClear();
+    mocks.executeBatch.mockClear();
+    mocks.executeInTransaction.mockClear();
+    return editor;
+  }
+
+  function writeCount() {
+    return mocks.executeBatch.mock.calls.length + mocks.executeInTransaction.mock.calls.length;
+  }
+
+  it("asks the operator when the keyless guard matches duplicates and proceeds on confirm", async () => {
+    const requests: number[] = [];
+    const editor = stageKeylessDelete(async (matchedRows) => {
+      requests.push(matchedRows);
+      return true;
+    });
+
+    await editor.saveChanges();
+
+    expect(requests).toEqual([2]);
+    expect(writeCount()).toBe(1);
+    expect(editor.saveError.value).toBe("");
+  });
+
+  it("keeps refusing with the guard message when the operator declines", async () => {
+    const editor = stageKeylessDelete(async () => false);
+
+    await editor.saveChanges();
+
+    expect(writeCount()).toBe(0);
+    expect(editor.saveError.value).toBe(KEYLESS_GUARD_MESSAGE);
+  });
+
+  it("keeps refusing without a confirmation hook (unchanged default)", async () => {
+    const editor = stageKeylessDelete();
+
+    await editor.saveChanges();
+
+    expect(writeCount()).toBe(0);
+    expect(editor.saveError.value).toBe(KEYLESS_GUARD_MESSAGE);
   });
 });

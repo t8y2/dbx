@@ -142,13 +142,33 @@ function isKeywordCaseTrigger(text: string): boolean {
  * {@link QUALIFIER_LOOKAHEAD_MAX_CHARS} instead of at the statement end. A
  * clipped side that shows only trivia leaves the dot undecided past the bound,
  * so both sides fail closed there instead of claiming "not qualified".
+ *
+ * Nested block comments are a second source of disagreement: sql-formatter
+ * nests them for some dialects (see {@link NESTED_BLOCK_COMMENT_FORMAT_DIALECTS})
+ * while the guard's tokenizer ends a comment at the first closer, so its token
+ * stream would read the text after the inner closer as code and convert a
+ * qualified segment whose dot sits behind the outer comment. When a nested
+ * block comment is found, both sides fail closed rather than trust either
+ * lexer.
  */
-function isQualifierSegment(before: string, after: string, afterTruncated: boolean, databaseType: DatabaseType | undefined): boolean {
+function isQualifierSegment(before: string, after: string, afterTruncated: boolean, databaseType: DatabaseType | undefined, formatDialect: SqlFormatDialect): boolean {
   const dialectId = resolveSqlDialectId({ databaseType });
   // Each side must decide independently: a comment on one side cannot hide a qualifier on the other.
-  if (beforeSideQualified(before, dialectId)) return true;
-  return afterSideQualified(after, afterTruncated, dialectId);
+  const nestedCommentsPossible = NESTED_BLOCK_COMMENT_FORMAT_DIALECTS.has(formatDialect);
+  if (beforeSideQualified(before, dialectId, nestedCommentsPossible)) return true;
+  return afterSideQualified(after, afterTruncated, dialectId, nestedCommentsPossible);
 }
+
+/**
+ * Formatter dialects whose sql-formatter lexer nests block comments, which
+ * makes sql-formatter disagree with `tokenizeSqlSemantic` (that tokenizer ends
+ * a comment at the first closer). Mirrors sql-formatter 15.9.0's
+ * `nestedBlockComments` for the languages DBX actually classifies through:
+ * `postgres` → postgresql and `sqlserver` → transactsql. DuckDB's own grammar
+ * nests too, but DBX classifies duckdb with sql-formatter's generic `sql`
+ * grammar (see formatterLanguage), which does not.
+ */
+const NESTED_BLOCK_COMMENT_FORMAT_DIALECTS: ReadonlySet<SqlFormatDialect> = new Set<SqlFormatDialect>(["postgres", "sqlserver"]);
 
 /**
  * `#` only starts a comment in the MySQL family; in the other dialects it can
@@ -198,25 +218,37 @@ function trailingTriviaNeedsLexing(before: string, dialectId: string): boolean {
 }
 
 /** Whether the word is a qualified segment judged from the text before it. */
-function beforeSideQualified(before: string, dialectId: string): boolean {
-  if (trailingTriviaNeedsLexing(before, dialectId)) return lastTokenIsDot(before, dialectId);
-  return /\.\s*$/u.test(before);
+function beforeSideQualified(before: string, dialectId: string, nestedCommentsPossible: boolean): boolean {
+  if (!trailingTriviaNeedsLexing(before, dialectId)) return /\.\s*$/u.test(before);
+  const tokens = sqlSemanticTokens(before, dialectId);
+  // The tokenizer cannot nest block comments: its verdict is exactly what a
+  // nesting dialect's lexer would contradict, so stop instead of guessing.
+  if (nestedCommentsPossible && hasNestedBlockComment(tokens)) return true;
+  return lastSignificantTokenIsDot(tokens);
 }
 
-/** Tokens with comments removed; whitespace never produces a token. */
-function significantSqlTokens(text: string, dialectId: string): SqlSemanticToken[] {
+/** Tokens of `text` under the guard's dialect options; comments included. */
+function sqlSemanticTokens(text: string, dialectId: string): SqlSemanticToken[] {
   const mysqlLike = HASH_COMMENT_DIALECTS.has(dialectId);
   return tokenizeSqlSemantic(text, dialectId, {
     mysqlDashCommentRequiresWhitespace: mysqlLike,
     mysqlBackslashEscape: mysqlLike,
-  }).filter((token) => token.kind !== "comment");
+  });
 }
 
-/** `before` ends with a qualifier dot once its comments are ignored. */
-function lastTokenIsDot(before: string, dialectId: string): boolean {
-  const tokens = significantSqlTokens(before, dialectId);
-  const last = tokens[tokens.length - 1];
-  return last?.kind === "punctuation" && last.text === ".";
+/** `tokens` end with a qualifier dot once their comments are ignored. */
+function lastSignificantTokenIsDot(tokens: readonly SqlSemanticToken[]): boolean {
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    const token = tokens[index]!;
+    if (token.kind === "comment") continue;
+    return token.kind === "punctuation" && token.text === ".";
+  }
+  return false;
+}
+
+/** Whether a block comment token carries a nested block-comment opener in its body. */
+function hasNestedBlockComment(tokens: readonly SqlSemanticToken[]): boolean {
+  return tokens.some((token) => token.kind === "comment" && token.text.startsWith("/*") && token.text.indexOf("/*", 2) >= 0);
 }
 
 /**
@@ -226,13 +258,14 @@ function lastTokenIsDot(before: string, dialectId: string): boolean {
  * `afterTruncated` marks the lookahead bound: when the clipped text is only
  * trivia (comment/whitespace), a dot may follow it past the bound, so the
  * answer is "qualified" (fail closed) rather than "unqualified". The bound can
- * also split a comment opener itself — `/*` and `--` each need two characters —
- * which leaves the regexes and {@link hasCommentMarker} seeing a lone `/` or
- * `-`; if that character leads the text, it may still become a comment hiding a
- * dot past the bound. A dot directly followed by a digit is a decimal literal
- * (`select .5`), not a qualifier.
+ * also split a comment opener itself — a block opener and a line opener each
+ * need two characters — which leaves the regexes and {@link hasCommentMarker}
+ * seeing a lone `/` or `-`; if that character leads the text, it may still
+ * become a comment hiding a dot past the bound. A dot directly followed by a
+ * digit is a decimal literal (`select .5`), not a qualifier. Nested block
+ * comments fail closed too (see {@link isQualifierSegment}).
  */
-function afterSideQualified(after: string, afterTruncated: boolean, dialectId: string): boolean {
+function afterSideQualified(after: string, afterTruncated: boolean, dialectId: string, nestedCommentsPossible: boolean): boolean {
   if (/^\s*\.(?!\d)/u.test(after)) return true;
   // A comment opener cut in half at the bound is invisible to the regexes and to
   // hasCommentMarker; the token stream below decides whether it leads the text.
@@ -242,7 +275,10 @@ function afterSideQualified(after: string, afterTruncated: boolean, dialectId: s
     // significant character. Only a whitespace-only clipped text is undecided.
     return afterTruncated && !/\S/u.test(after);
   }
-  const first = significantSqlTokens(after, dialectId)[0];
+  const tokens = sqlSemanticTokens(after, dialectId);
+  // Same nesting disagreement as the before side: the token stream is unusable.
+  if (nestedCommentsPossible && hasNestedBlockComment(tokens)) return true;
+  const first = tokens.find((token) => token.kind !== "comment");
   // Everything examined is trivia; the dot may be just past the bound.
   if (!first) return afterTruncated;
   if (first.kind === "punctuation" && first.text === ".") return !/\d/u.test(after[first.span.end] ?? "");
@@ -382,7 +418,7 @@ export function createQueryEditorKeywordCaseOnTypeFilter(options: QueryEditorKey
     const afterLimit = Math.min(transaction.newDoc.length, window.to + typed.length);
     const afterWordTo = Math.min(afterLimit, wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
     const afterWord = transaction.newDoc.sliceString(wordEnd, afterWordTo);
-    if (isQualifierSegment(beforeWord, afterWord, afterWordTo < afterLimit, options.databaseType())) return transaction;
+    if (isQualifierSegment(beforeWord, afterWord, afterWordTo < afterLimit, options.databaseType(), options.dialect())) return transaction;
 
     // The formatter's own keyword lists are authoritative. Until their lazy
     // import resolves, the syntax tree answers instead, so the first keyword
@@ -440,7 +476,7 @@ export function deferredKeywordReplacement(state: EditorState, pending: PendingK
   // Same guard as the typing path: the document may have gained whitespace or a
   // comment around a qualifier dot since the trigger was captured.
   const afterWordTo = Math.min(window.to, pending.wordEnd + QUALIFIER_LOOKAHEAD_MAX_CHARS);
-  if (isQualifierSegment(state.sliceDoc(window.from, pending.wordFrom), state.sliceDoc(pending.wordEnd, afterWordTo), afterWordTo < window.to, pending.databaseType)) return null;
+  if (isQualifierSegment(state.sliceDoc(window.from, pending.wordFrom), state.sliceDoc(pending.wordEnd, afterWordTo), afterWordTo < window.to, pending.databaseType, pending.dialect)) return null;
 
   const replacement = casedKeywordBefore(windowText, pending.dialect, pending.mode);
   return replacement && { from: window.from + replacement.from, to: window.from + replacement.to, insert: replacement.insert };

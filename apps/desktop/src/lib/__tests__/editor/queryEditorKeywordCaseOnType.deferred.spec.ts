@@ -9,6 +9,7 @@ import { createDeferredKeywordCaseQueue, createQueryEditorKeywordCaseOnTypeFilte
 import type { SqlFormatterEngine } from "@/lib/sql/layout/internals";
 import type { SqlKeywordCaseMode } from "@/lib/sql/sqlKeywordCase";
 import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { DatabaseType } from "@/types/database";
 
 // Controls the engine import timing so "typed before the preload resolved" is
 // reproducible. The real engine is still used as the resolved value; only its
@@ -36,9 +37,9 @@ vi.mock("@/lib/sql/layout/internals", async (importOriginal) => {
 const pendingSelect = { word: "select", wordFrom: 0, wordEnd: 6, trigger: " ", dialect: "mysql", databaseType: "mysql", mode: "upper" } satisfies PendingKeywordCase;
 
 /** The pending entry a trigger on the trailing `word ` (space already in `doc`) would capture. */
-function pendingFor(doc: string, word = "select", mode: SqlKeywordCaseMode = "upper"): PendingKeywordCase {
+function pendingFor(doc: string, word = "select", mode: SqlKeywordCaseMode = "upper", dialect: SqlFormatDialect = "mysql", databaseType: DatabaseType = "mysql"): PendingKeywordCase {
   const wordFrom = doc.lastIndexOf(word);
-  return { word, wordFrom, wordEnd: wordFrom + word.length, trigger: " ", dialect: "mysql", databaseType: "mysql", mode };
+  return { word, wordFrom, wordEnd: wordFrom + word.length, trigger: " ", dialect, databaseType, mode };
 }
 
 function createView(pendings: PendingKeywordCase[]) {
@@ -173,6 +174,25 @@ describe("typing-time keyword case while the preload is still pending", () => {
     // `-` + `-`); the visible half must not dismiss the dot behind the comment.
     expect(deferredKeywordReplacement(EditorState.create({ doc: `end ${" ".repeat(4094)}/* c */.col` }), pendingFor("end ", "end"))).toBeNull();
     expect(deferredKeywordReplacement(EditorState.create({ doc: `end ${" ".repeat(4094)}-- c\n.col` }), pendingFor("end ", "end"))).toBeNull();
+  });
+
+  it("fails closed for nested block comments in nesting dialects", async () => {
+    gate.current = (await gate.loadReal!()) as SqlFormatterEngine | null;
+
+    // PostgreSQL and SQL Server nest block comments, so `select` sits behind a
+    // fully closed outer comment; the guard's tokenizer ends at the inner closer
+    // and must not be trusted.
+    const nested = "t./* outer /* inner */ tail */select ";
+    expect(deferredKeywordReplacement(EditorState.create({ doc: nested }), pendingFor(nested, "select", "upper", "postgres", "postgres"))).toBeNull();
+    expect(deferredKeywordReplacement(EditorState.create({ doc: nested }), pendingFor(nested, "select", "upper", "sqlserver", "sqlserver"))).toBeNull();
+    // MySQL does not nest; its formatter agrees with the guard's tokenizer, so
+    // the conversion still applies.
+    const wordFrom = nested.lastIndexOf("select");
+    expect(deferredKeywordReplacement(EditorState.create({ doc: nested }), pendingFor(nested))).toEqual({ from: wordFrom, to: wordFrom + 6, insert: "SELECT" });
+
+    // Same fallback when the nested comment sits between the word and its dot.
+    const nestedAfter = "end /* outer /* inner */ tail */ .col";
+    expect(deferredKeywordReplacement(EditorState.create({ doc: nestedAfter }), pendingFor("end ", "end", "upper", "postgres", "postgres"))).toBeNull();
   });
 
   it("queue applies on resolution and cancelAll drops an in-flight entry", async () => {

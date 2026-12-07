@@ -3,6 +3,8 @@ import { EditorState } from "@codemirror/state";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { loadEngine } from "@/lib/sql/layout/internals";
 import { createQueryEditorKeywordCaseOnTypeFilter } from "@/lib/editor/queryEditorKeywordCaseOnType";
+import type { SqlFormatDialect } from "@/lib/sql/sqlFormatter";
+import type { DatabaseType } from "@/types/database";
 
 // Counts the guard's lexer passes. The filter's real classification also hits
 // `tokenizeSqlSemantic` indirectly, so the counter is used only with a document
@@ -24,11 +26,11 @@ beforeAll(async () => {
   await loadEngine();
 });
 
-function typeSpace(doc: string, cursor = doc.length) {
+function typeSpace(doc: string, cursor = doc.length, dialect: SqlFormatDialect = "mysql", databaseType: DatabaseType = "mysql") {
   const state = EditorState.create({
     doc,
     selection: { anchor: cursor },
-    extensions: [EditorState.transactionFilter.of(createQueryEditorKeywordCaseOnTypeFilter({ enabled: () => true, keywordCase: () => "upper", dialect: () => "mysql", databaseType: () => "mysql" }))],
+    extensions: [EditorState.transactionFilter.of(createQueryEditorKeywordCaseOnTypeFilter({ enabled: () => true, keywordCase: () => "upper", dialect: () => dialect, databaseType: () => databaseType }))],
   });
   return state.update({ ...state.replaceSelection(" "), userEvent: "input.type" }).state.doc.toString();
 }
@@ -134,5 +136,51 @@ describe("qualifier guard beyond the bounded trivia window", () => {
   it("still converts when an over-bound comment is not attached to the word", () => {
     const doc = `/*${huge}*/ select 1\nfrom`;
     expect(typeSpace(doc)).toBe(`/*${huge}*/ select 1\nFROM `);
+  });
+});
+
+describe("qualifier guard and nested block comments", () => {
+  // sql-formatter nests block comments for PostgreSQL and SQL Server while the
+  // guard's tokenizer ends a comment at the first closer; the guard must fail
+  // closed instead of trusting that token stream.
+  const nested = "t./* outer /* inner */ tail */select";
+
+  it("refuses the qualified segment for nesting dialects", () => {
+    expect(typeSpace(nested, nested.length, "postgres", "postgres")).toBe(`${nested} `);
+    expect(typeSpace(nested, nested.length, "sqlserver", "sqlserver")).toBe(`${nested} `);
+  });
+
+  it("keeps the tokenizer's verdict for dialects that do not nest", () => {
+    // MySQL ends the comment at the first closer, exactly like the guard's
+    // tokenizer, so the remaining `tail */` is ordinary code and the keyword
+    // still converts.
+    expect(typeSpace(nested)).toBe("t./* outer /* inner */ tail */SELECT ");
+  });
+
+  it("refuses when a nested comment sits between the word and its dot", () => {
+    const doc = "end /* outer /* inner */ tail */ .col";
+    expect(typeSpace(doc, 3, "postgres", "postgres")).toBe(`end ${doc.slice(3)}`);
+  });
+
+  it("keeps converting for duckdb, which DBX classifies with the generic grammar", () => {
+    // DuckDB's own sql-formatter grammar nests, but DBX maps duckdb to the
+    // generic `sql` grammar (see formatterLanguage), which does not; the guard
+    // must fail closed only on a real nesting disagreement.
+    expect(typeSpace(nested, nested.length, "duckdb", "duckdb")).toBe("t./* outer /* inner */ tail */SELECT ");
+  });
+
+  it("pins the nesting assumption to the installed sql-formatter dialects", async () => {
+    const engine = await loadEngine();
+    expect(engine).not.toBeNull();
+    const nests = (language: string) => engine!.dialects[language]?.tokenizerOptions.nestedBlockComments === true;
+    // NESTED_BLOCK_COMMENT_FORMAT_DIALECTS gates on these two classifier languages:
+    expect(nests("postgresql")).toBe(true);
+    expect(nests("transactsql")).toBe(true);
+    // DuckDB's own grammar nests, but DBX classifies duckdb as the generic `sql`:
+    expect(nests("duckdb")).toBe(true);
+    expect(nests("sql")).toBe(false);
+    for (const language of ["mysql", "sqlite", "plsql", "clickhouse"]) {
+      expect(nests(language)).toBe(false);
+    }
   });
 });

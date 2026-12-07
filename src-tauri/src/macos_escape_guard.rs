@@ -36,7 +36,8 @@ fn current_event_is_unmodified_escape() -> bool {
     let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() else {
         return false;
     };
-    if event.r#type() != NSEventType::KeyDown || event.keyCode() != ESCAPE_KEY_CODE {
+    // WebKit can forward the command after AppKit has received the matching key-up.
+    if !matches!(event.r#type(), NSEventType::KeyDown | NSEventType::KeyUp) || event.keyCode() != ESCAPE_KEY_CODE {
         return false;
     }
     let mut modifiers = event.modifierFlags() & NSEventModifierFlags::DeviceIndependentFlagsMask;

@@ -15,7 +15,7 @@ function setColumnWidthMode(value: DataGridColumnWidthMode) {
 <template>
   <div class="flex items-center justify-between gap-3 px-3 py-1.5 text-xs">
     <div class="min-w-0 flex items-center gap-2 font-medium">
-      <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-[11px] text-muted-foreground" aria-hidden="true">↔</span>
+      <span class="flex h-3.5 w-3.5 shrink-0 items-center justify-center text-px-11 text-muted-foreground" aria-hidden="true">↔</span>
       <span>{{ t("grid.columnWidthMode") }}</span>
     </div>
     <div role="group" :aria-label="t('grid.columnWidthMode')" class="grid w-48 grid-cols-2 rounded-md border bg-muted/40 p-0.5">

@@ -1823,11 +1823,11 @@ defineExpose({
   <div class="h-full flex flex-col overflow-hidden border-l bg-background select-none">
     <input v-if="!isTauriRuntime()" ref="directoryInput" type="file" class="hidden" :webkitdirectory="''" multiple @change="importBrowserDirectory" />
     <div class="h-9 flex items-center gap-1 px-2 border-b shrink-0 bg-muted/20">
-      <span class="text-[13px] font-medium">{{ t("sqlLibrary.title") }}</span>
+      <span class="text-px-13 font-medium">{{ t("sqlLibrary.title") }}</span>
       <HelpTooltip :label="t('sqlLibrary.storageHelp')" side="bottom" :side-offset="4" trigger-class="h-4 w-4" content-class="max-w-[320px] whitespace-pre-line">
         {{ t("sqlLibrary.storageHelp") }}
       </HelpTooltip>
-      <span v-if="hasSelection" class="text-[12px] text-muted-foreground ml-1">({{ selectedCount }})</span>
+      <span v-if="hasSelection" class="text-px-12 text-muted-foreground ml-1">({{ selectedCount }})</span>
       <span class="flex-1" />
       <LightTooltip :text="t('sqlLibrary.collapseAll')" side="bottom" :delay="0" :close-delay="0" nowrap :disabled="!hasAnyFolder()">
         <Button variant="ghost" size="icon" class="h-5 w-5" :disabled="!hasAnyFolder()" @click="collapseAllFolders">
@@ -1910,7 +1910,7 @@ defineExpose({
           >
             <div
               v-if="dragState.draggedType === 'file'"
-              class="relative px-2 py-1 text-[10px] font-medium uppercase text-muted-foreground"
+              class="relative px-2 py-1 text-px-10 font-medium uppercase text-muted-foreground"
               :class="showDropInside(UNFILED_DROP_TARGET_ID) ? 'ring-1 ring-primary/50 bg-primary/5' : ''"
               @mousemove="updateDropTarget($event, UNFILED_DROP_TARGET_ID, 'unfiled')"
               @mouseleave="clearDropTarget(UNFILED_DROP_TARGET_ID)"
@@ -1922,7 +1922,7 @@ defineExpose({
               <button
                 v-if="row.type === 'connection'"
                 type="button"
-                class="relative flex w-full items-center gap-1 py-1.5 pr-2 text-left text-[13px] group hover:bg-accent/40 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-ring"
+                class="relative flex w-full items-center gap-1 py-1.5 pr-2 text-left text-px-13 group hover:bg-accent/40 focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-ring"
                 :data-sql-library-connection="row.connectionId || 'unassociated'"
                 :aria-expanded="isConnectionExpanded(row.connectionId)"
                 @click="toggleConnection(row.connectionId)"
@@ -1935,7 +1935,7 @@ defineExpose({
               </button>
               <div
                 v-else-if="row.type === 'folder'"
-                class="relative flex cursor-default items-center gap-1 py-1.5 pr-2 text-[13px] group"
+                class="relative flex cursor-default items-center gap-1 py-1.5 pr-2 text-px-13 group"
                 :data-sql-library-folder="row.folder.id"
                 :style="{ paddingLeft: `${8 + row.depth * 16}px` }"
                 :class="[showDropInside(row.folder.id) ? 'ring-1 ring-primary/50 bg-primary/5' : folderRowClass(row.folder.id), isDraggingItem(row.folder.id) ? 'opacity-50' : '']"
@@ -1959,7 +1959,7 @@ defineExpose({
                     v-model="renameValue"
                     data-preserve-editor-focus
                     data-no-drag="true"
-                    class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-[13px] outline-none"
+                    class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-px-13 outline-none"
                     @keydown.enter.prevent="confirmRename"
                     @keydown.escape.prevent="cancelRename"
                     @focus="handleRenameInputFocus"
@@ -1989,7 +1989,7 @@ defineExpose({
 
               <template v-else>
                 <div
-                  class="relative flex cursor-default items-center gap-1 py-1.5 pr-2 text-[13px] group"
+                  class="relative flex cursor-default items-center gap-1 py-1.5 pr-2 text-px-13 group"
                   :style="{ paddingLeft: `${8 + row.depth * 16}px` }"
                   :data-sql-library-file="row.file.id"
                   :class="[fileRowClass(row.file.id), isDraggingItem(row.file.id) ? 'opacity-50' : '']"
@@ -2014,7 +2014,7 @@ defineExpose({
                       v-model="renameValue"
                       data-preserve-editor-focus
                       data-no-drag="true"
-                      class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-[13px] outline-none"
+                      class="min-w-0 flex-1 rounded border border-primary/50 bg-transparent px-1 text-px-13 outline-none"
                       @keydown.enter.prevent="confirmRename"
                       @keydown.escape.prevent="cancelRename"
                       @focus="handleRenameInputFocus"
@@ -2025,7 +2025,7 @@ defineExpose({
                   </template>
                   <span v-else class="dbx-sql-library-drag-label min-w-0 flex-1 truncate" :title="fileTitleLabel(row.file)" :style="fileTitleStyle(row.file)">{{ row.file.name }}</span>
                   <span v-if="connectionColor(row.file.connectionId)" data-sql-library-connection-color class="size-1.5 shrink-0 rounded-full" :style="{ backgroundColor: connectionColor(row.file.connectionId) }" aria-hidden="true" />
-                  <span class="min-w-0 max-w-[45%] shrink truncate text-[13px]" :class="fileMetaClass(row.file.id)" :title="getConnectionLabel(row.file.connectionId)">[{{ getConnectionLabel(row.file.connectionId) }}]</span>
+                  <span class="min-w-0 max-w-[45%] shrink truncate text-px-13" :class="fileMetaClass(row.file.id)" :title="getConnectionLabel(row.file.connectionId)">[{{ getConnectionLabel(row.file.connectionId) }}]</span>
                 </div>
                 <SqlLibrarySearchSnippet v-if="contentSearchActive" :file="row.file" :query="searchQuery" :depth="row.depth" @select-match="(match) => handleMatchClick(row.file, match)" />
               </template>
@@ -2033,12 +2033,12 @@ defineExpose({
 
             <div v-if="savedSqlStore.loadState === 'idle' || savedSqlStore.loadState === 'loading'" class="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground" role="status" aria-live="polite">
               <Loader2 class="h-6 w-6 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-              <p class="text-[13px]">{{ t("common.loading") }}</p>
+              <p class="text-px-13">{{ t("common.loading") }}</p>
             </div>
 
             <div v-else-if="!hasAnyVisibleItem && !(searchInputPending || (contentSearchActive && (loadingSearchContent || unloadedSearchFiles.length)))" class="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
               <Library class="h-8 w-8 opacity-30" />
-              <p class="text-[13px]">{{ t(searchQuery ? "grid.noSearchResults" : "sqlLibrary.empty") }}</p>
+              <p class="text-px-13">{{ t(searchQuery ? "grid.noSearchResults" : "sqlLibrary.empty") }}</p>
             </div>
           </div>
         </template>

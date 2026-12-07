@@ -332,7 +332,7 @@ function copyTargetDdl() {
   <div class="border rounded-md flex flex-col h-full">
     <!-- Forward / Rollback SQL mode toggle -->
     <div v-if="rollbackSql" class="flex items-center gap-1 px-3 py-1 border-b bg-muted/20 shrink-0">
-      <span class="text-[11px] text-muted-foreground mr-2">{{ t("diff.deployMode") }}:</span>
+      <span class="text-px-11 text-muted-foreground mr-2">{{ t("diff.deployMode") }}:</span>
       <button class="text-xs px-2 py-1 rounded transition-colors" :class="deploySqlMode === 'forward' ? 'bg-primary text-primary-foreground' : 'hover:bg-accent'" @click="$emit('update:deploySqlMode', 'forward')">{{ t("diff.forwardSql") }}</button>
       <button class="text-xs px-2 py-1 rounded transition-colors" :class="deploySqlMode === 'rollback' ? 'bg-destructive text-destructive-foreground' : 'hover:bg-accent'" @click="$emit('update:deploySqlMode', 'rollback')">{{ t("diff.rollbackSql") }}</button>
     </div>
@@ -369,7 +369,7 @@ function copyTargetDdl() {
       >
         <span class="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
         {{ t("diff.compatibilityWarnings") }}
-        <span class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-amber-500 text-white font-bold">{{ compatibilityWarnings.length }}</span>
+        <span class="ml-1 px-1.5 py-0.5 rounded-full text-px-10 bg-amber-500 text-white font-bold">{{ compatibilityWarnings.length }}</span>
       </button>
       <button v-if="dependencyGraph && dependencyGraph.nodes.length > 0" class="px-3 py-1.5 text-xs font-medium flex items-center gap-1 transition-colors" :class="activeTab === 'depGraph' ? 'bg-primary/10 text-primary border-b-2 border-primary' : 'hover:bg-muted/50'" @click="activeTab = 'depGraph'">
         <span class="w-2 h-2 rounded-full bg-blue-500 shrink-0" />
@@ -378,7 +378,7 @@ function copyTargetDdl() {
       <button v-if="permissionDiffs && permissionDiffs.length > 0" class="px-3 py-1.5 text-xs font-medium flex items-center gap-1 transition-colors" :class="activeTab === 'permissions' ? 'bg-primary/10 text-primary border-b-2 border-primary' : 'hover:bg-muted/50'" @click="activeTab = 'permissions'">
         <span class="w-2 h-2 rounded-full bg-purple-500 shrink-0" />
         {{ t("diff.operation") }}
-        <span class="ml-1 px-1.5 py-0.5 rounded-full text-[10px] bg-purple-500 text-white font-bold">{{ permissionDiffs.length }}</span>
+        <span class="ml-1 px-1.5 py-0.5 rounded-full text-px-10 bg-purple-500 text-white font-bold">{{ permissionDiffs.length }}</span>
       </button>
       <div v-if="activeTab === 'ddl'" class="ml-auto flex items-center pr-3">
         <label class="flex items-center gap-1.5 text-xs cursor-pointer select-none text-muted-foreground hover:text-foreground">
@@ -406,7 +406,7 @@ function copyTargetDdl() {
             <div ref="leftPaneRef" class="h-full overflow-y-auto border-r" @scroll="handleScroll('left')">
               <div class="sticky top-0 bg-background px-3 py-1.5 text-xs font-medium border-b z-10 flex items-center justify-between">
                 <span>{{ t("diff.sourceDdl") }}{{ props.sourceSchema ? ` (${props.sourceSchema})` : "" }}</span>
-                <Button v-if="props.selectedObject?.sourceDdl" variant="ghost" size="sm" class="h-5 px-1.5 text-[11px] gap-1 text-muted-foreground hover:text-foreground" :title="t('diff.copy')" @click="copySourceDdl">
+                <Button v-if="props.selectedObject?.sourceDdl" variant="ghost" size="sm" class="h-5 px-1.5 text-px-11 gap-1 text-muted-foreground hover:text-foreground" :title="t('diff.copy')" @click="copySourceDdl">
                   <Copy class="w-3 h-3" />
                   {{ t("diff.copy") }}
                 </Button>
@@ -434,7 +434,7 @@ function copyTargetDdl() {
             <div ref="rightPaneRef" class="h-full overflow-y-auto" @scroll="handleScroll('right')">
               <div class="sticky top-0 bg-background px-3 py-1.5 text-xs font-medium border-b z-10 flex items-center justify-between">
                 <span>{{ t("diff.targetDdl") }}{{ props.targetSchema ? ` (${props.targetSchema})` : "" }}</span>
-                <Button v-if="props.selectedObject?.targetDdl" variant="ghost" size="sm" class="h-5 px-1.5 text-[11px] gap-1 text-muted-foreground hover:text-foreground" :title="t('diff.copy')" @click="copyTargetDdl">
+                <Button v-if="props.selectedObject?.targetDdl" variant="ghost" size="sm" class="h-5 px-1.5 text-px-11 gap-1 text-muted-foreground hover:text-foreground" :title="t('diff.copy')" @click="copyTargetDdl">
                   <Copy class="w-3 h-3" />
                   {{ t("diff.copy") }}
                 </Button>

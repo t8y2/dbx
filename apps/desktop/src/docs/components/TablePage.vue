@@ -45,11 +45,11 @@ const shadowedTitle = computed(() => (props.table.shadowedNote ? `Database comme
     <header class="flex flex-col gap-2">
       <div class="flex flex-wrap items-center gap-2">
         <h2 class="font-mono text-lg font-semibold text-foreground">{{ qualified }}</h2>
-        <span class="rounded bg-muted/50 px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">{{ kindLabel }}</span>
-        <span v-if="group" class="docs-group rounded px-1.5 py-0.5 text-[10px] font-medium" style="background-color: var(--group-tint); color: var(--group-c)" :style="groupStyle(group.hue)">
+        <span class="rounded bg-muted/50 px-1.5 py-0.5 text-px-10 uppercase text-muted-foreground">{{ kindLabel }}</span>
+        <span v-if="group" class="docs-group rounded px-1.5 py-0.5 text-px-10 font-medium" style="background-color: var(--group-tint); color: var(--group-c)" :style="groupStyle(group.hue)">
           {{ group.name }}
         </span>
-        <span v-if="table.estimatedRows !== null" class="text-[10px] text-muted-foreground"> ~{{ table.estimatedRows }} rows </span>
+        <span v-if="table.estimatedRows !== null" class="text-px-10 text-muted-foreground"> ~{{ table.estimatedRows }} rows </span>
       </div>
 
       <!-- NoteEditor is fed the MERGED note, not the local one. It renders and
@@ -58,7 +58,7 @@ const shadowedTitle = computed(() => (props.table.shadowedNote ? `Database comme
            one shadows that comment, which is what noteSource and shadowedNote
            below exist to disclose. -->
       <div class="flex items-start gap-2">
-        <span v-if="table.noteSource === 'LOCAL'" class="mt-0.5 shrink-0 text-[10px] font-medium text-muted-foreground" :title="shadowedTitle">⬤ {{ translate("docs.localNote") }}</span>
+        <span v-if="table.noteSource === 'LOCAL'" class="mt-0.5 shrink-0 text-px-10 font-medium text-muted-foreground" :title="shadowedTitle">⬤ {{ translate("docs.localNote") }}</span>
         <NoteEditor class="min-w-0 flex-1" :model-value="table.note ?? ''" :readonly="readonly" :translate="translate" @update:model-value="emit('edit', { kind: 'tableNote', tableKey: qualified, note: $event })" />
       </div>
 
@@ -88,7 +88,7 @@ const shadowedTitle = computed(() => (props.table.shadowedNote ? `Database comme
                 {{ index.columns.join(", ") }}<template v-if="index.included_columns && index.included_columns.length > 0"> (include {{ index.included_columns.join(", ") }}) </template>
               </td>
               <td class="px-2 py-1.5">
-                <div class="flex flex-wrap gap-1 text-[10px] text-muted-foreground">
+                <div class="flex flex-wrap gap-1 text-px-10 text-muted-foreground">
                   <span v-if="index.is_primary" class="rounded bg-muted/50 px-1.5 py-0.5">pk</span>
                   <span v-if="index.is_unique" class="rounded bg-muted/50 px-1.5 py-0.5">unique</span>
                   <span v-if="index.index_type" class="rounded bg-muted/50 px-1.5 py-0.5">{{ index.index_type }}</span>

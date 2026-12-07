@@ -21,10 +21,11 @@ describe("sidebar menu preference migration and persistence", () => {
     expect(fresh.editorSettings.sidebarMenuLayout).toBe("grouped");
     setActivePinia(createPinia());
     const { sidebarMenuLayout: _layout, ...legacy } = DEFAULT_EDITOR_SETTINGS;
-    backend.loadEditorSettings.mockResolvedValue(legacy);
+    backend.loadEditorSettings.mockResolvedValue({ ...legacy, fontSize: 18 });
     const existing = useSettingsStore();
     await existing.initEditorSettings();
     expect(existing.editorSettings.sidebarMenuLayout).toBe("grouped");
+    expect(existing.editorSettings.fontSize).toBe(18);
   });
 
   it.each([
@@ -35,9 +36,9 @@ describe("sidebar menu preference migration and persistence", () => {
     localStorage.setItem(key, value);
     const store = useSettingsStore();
     await store.initEditorSettings();
-    expect(store.editorSettings.fontSize).toBe(18);
-    expect(store.editorSettings.sidebarMenuLayout).toBe("grouped");
-    expect(backend.saveEditorSettings.mock.calls.at(-1)![0].sidebarMenuLayout).toBe("grouped");
+    const migrated = { fontSize: DEFAULT_EDITOR_SETTINGS.fontSize, typographyVersion: DEFAULT_EDITOR_SETTINGS.typographyVersion, sidebarMenuLayout: "grouped" };
+    expect(store.editorSettings).toMatchObject(migrated);
+    expect(backend.saveEditorSettings).toHaveBeenLastCalledWith(expect.objectContaining(migrated));
   });
 
   it("persists the chosen layout and separate action IDs, and restores them after reload", async () => {

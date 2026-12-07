@@ -130,10 +130,10 @@ function accessLabel(access: string): string {
 
 <template>
   <div class="space-y-1.5" :data-mcp-plugin-scope="connectionId">
-    <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted-foreground">
+    <div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-px-11 text-muted-foreground">
       <span>{{ title }}</span>
       <Select :model-value="mode" :disabled="mutationBlocked" @update:model-value="(value) => setMode(value as McpSubScopeMode)">
-        <SelectTrigger size="sm" class="h-6 text-[11px]" :data-mcp-plugin-scope-mode="connectionId">
+        <SelectTrigger size="sm" class="h-6 text-px-11" :data-mcp-plugin-scope-mode="connectionId">
           <SelectValue>{{ t(mode === "all" ? "settings.mcpPluginScopeAll" : mode === "none" ? "settings.mcpPluginScopeNone" : "settings.mcpPluginScopeSelected", { title, count: values.length }) }}</SelectValue>
         </SelectTrigger>
         <SelectContent>
@@ -144,12 +144,12 @@ function accessLabel(access: string): string {
       </Select>
       <Loader2 v-if="saving" class="size-3 animate-spin" />
     </div>
-    <p class="text-[11px] leading-relaxed text-muted-foreground">{{ t("settings.mcpBrowser.pluginImmediate") }}</p>
+    <p class="text-px-11 leading-relaxed text-muted-foreground">{{ t("settings.mcpBrowser.pluginImmediate") }}</p>
     <div v-if="mode !== 'none'" class="flex flex-wrap items-center gap-1.5">
-      <span v-for="entry in values" :key="entry.value" class="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5 text-[11px]" :data-mcp-plugin-scope-value="entry.value">
+      <span v-for="entry in values" :key="entry.value" class="inline-flex items-center gap-1 rounded border bg-background px-1.5 py-0.5 text-px-11" :data-mcp-plugin-scope-value="entry.value">
         <span class="font-mono">{{ entry.value }}</span>
         <Select :model-value="entry.access" :disabled="mutationBlocked" @update:model-value="(value) => setAccess(entry.value, String(value))">
-          <SelectTrigger size="sm" class="h-5 border-0 px-1 text-[10px]">
+          <SelectTrigger size="sm" class="h-5 border-0 px-1 text-px-10">
             <SelectValue>{{ accessLabel(entry.access) }}</SelectValue>
           </SelectTrigger>
           <SelectContent>
@@ -159,16 +159,16 @@ function accessLabel(access: string): string {
         <button type="button" class="text-muted-foreground hover:text-destructive" :disabled="mutationBlocked" :aria-label="t('settings.mcpToolCustomRemove')" @click="removeValue(entry.value)"><X class="size-3" /></button>
       </span>
       <span class="inline-flex items-center gap-1">
-        <Input v-model="newValue" class="h-6 w-36 font-mono text-[11px]" :placeholder="t('settings.mcpPluginScopeAdd', { title })" :disabled="mutationBlocked" @keydown.enter.prevent="addValue" />
+        <Input v-model="newValue" class="h-6 w-36 font-mono text-px-11" :placeholder="t('settings.mcpPluginScopeAdd', { title })" :disabled="mutationBlocked" @keydown.enter.prevent="addValue" />
         <Button variant="ghost" size="sm" class="h-6 px-1.5" :disabled="!canAdd" :data-mcp-plugin-scope-add="connectionId" @click="addValue"><Plus class="size-3" /></Button>
       </span>
     </div>
     <div v-if="listValues && pluginId" class="space-y-1.5">
-      <Button variant="outline" size="sm" class="h-6 text-[11px]" :disabled="disabled || saving || loadingValues" data-mcp-plugin-scope-list @click="loadValues"> <Loader2 v-if="loadingValues" class="mr-1 size-3 animate-spin" />{{ t("settings.mcpPluginScopeLoad") }} </Button>
+      <Button variant="outline" size="sm" class="h-6 text-px-11" :disabled="disabled || saving || loadingValues" data-mcp-plugin-scope-list @click="loadValues"> <Loader2 v-if="loadingValues" class="mr-1 size-3 animate-spin" />{{ t("settings.mcpPluginScopeLoad") }} </Button>
       <div v-if="listedValues.length" class="grid max-h-36 gap-1 overflow-y-auto rounded border p-1.5 sm:grid-cols-2">
-        <label v-for="value in listedValues" :key="value" class="flex items-center gap-1.5 text-[11px]"><input type="checkbox" :checked="isSelected(value)" :disabled="mutationBlocked" @change="toggleListedValue(value)" />{{ value }}</label>
+        <label v-for="value in listedValues" :key="value" class="flex items-center gap-1.5 text-px-11"><input type="checkbox" :checked="isSelected(value)" :disabled="mutationBlocked" @change="toggleListedValue(value)" />{{ value }}</label>
       </div>
     </div>
-    <p v-if="error" class="text-[11px] text-red-600 dark:text-red-400">{{ error }}</p>
+    <p v-if="error" class="text-px-11 text-red-600 dark:text-red-400">{{ error }}</p>
   </div>
 </template>

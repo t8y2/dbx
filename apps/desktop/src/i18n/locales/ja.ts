@@ -9607,6 +9607,15 @@ export default withEnglishFallback({
     exportDiffSuccess: "差分のエクスポートが完了しました: {path}",
   },
   settings: {
+    typographyFontFamily: "フォントファミリー",
+    typographyResetAll: "すべてのフォントを既定値に戻す",
+    typographyCategories: { operation: "操作テキスト", reading: "閲覧テキスト", code: "コード", data: "データ" },
+    typographySamples: {
+      operation: "新規クエリ · オブジェクトツリー · 設定",
+      reading: "オブジェクトを選択すると、構造とデータが表示されます。",
+      code: "SELECT * FROM users;",
+      data: "注文 1042 · 12,345.67 · 上海",
+    },
     snippetsImport: "インポート",
     snippetsImportSuccess: "スニペットを {count} 件インポートしました。「適用」を押して保存してください。",
     snippetsImportSuccessRenamed: "スニペットを {count} 件インポートし、重複したプレフィックスを {renamed} 件変更しました。「適用」を押して保存してください。",

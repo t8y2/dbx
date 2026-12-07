@@ -9336,6 +9336,15 @@ export default withEnglishFallback({
     exportDiffSuccess: "차이 내보내기 완료: {path}",
   },
   settings: {
+    typographyFontFamily: "글꼴 모음",
+    typographyResetAll: "모든 글꼴을 기본값으로 복원",
+    typographyCategories: { operation: "인터페이스 텍스트", reading: "읽기 텍스트", code: "코드", data: "데이터" },
+    typographySamples: {
+      operation: "새 쿼리 · 객체 트리 · 설정",
+      reading: "객체를 선택하면 구조와 데이터를 볼 수 있습니다.",
+      code: "SELECT * FROM users;",
+      data: "주문 1042 · 12,345.67 · 상하이",
+    },
     snippetsImport: "가져오기",
     snippetsImportSuccess: "스니펫 {count}개를 가져왔습니다. 적용을 눌러 저장하세요.",
     snippetsImportSuccessRenamed: "스니펫 {count}개를 가져왔으며 중복된 접두사 {renamed}개의 이름을 바꿨습니다. 적용을 눌러 저장하세요.",

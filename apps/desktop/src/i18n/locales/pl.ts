@@ -8549,6 +8549,20 @@ export default withEnglishFallback({
     exportDiffSuccess: "Różnice wyeksportowane: {path}",
   },
   settings: {
+    typographyFontFamily: "Rodzina czcionek",
+    typographyResetAll: "Przywróć domyślne ustawienia wszystkich czcionek",
+    typographyCategories: {
+      operation: "Tekst interfejsu",
+      reading: "Tekst do czytania",
+      code: "Kod",
+      data: "Dane",
+    },
+    typographySamples: {
+      operation: "Nowe zapytanie · drzewo obiektów · ustawienia",
+      reading: "Wybierz obiekt, aby zobaczyć jego strukturę i dane.",
+      code: "SELECT * FROM users;",
+      data: "Zamówienie 1042 · 12 345,67 · Szanghaj",
+    },
     mcpPermissionsDraftHint: "Zmiany globalne, grup i połączeń wymagają przycisku Zastosuj poniżej. Uprawnienia baz można też zastosować w ich oknie. Przestrzenie nazw i inne podzakresy zapisują się od razu. Odrzucenie zmian roboczych nie cofa zapisanych ustawień.",
     mcpCallSafety: "Bezpieczeństwo wywołań",
     mcpCallSafetyLegacy: "Starsza autoryzacja tymczasowa",

@@ -9459,6 +9459,15 @@ export default withEnglishFallback({
     exportDiffSuccess: "Diferencias exportadas: {path}",
   },
   settings: {
+    typographyFontFamily: "Familia tipográfica",
+    typographyResetAll: "Restablecer todas las fuentes",
+    typographyCategories: { operation: "Texto de interfaz", reading: "Texto de lectura", code: "Código", data: "Datos" },
+    typographySamples: {
+      operation: "Nueva consulta · Árbol de objetos · Ajustes",
+      reading: "Selecciona un objeto para ver su estructura y sus datos.",
+      code: "SELECT * FROM users;",
+      data: "Pedido 1042 · 12.345,67 · Shanghái",
+    },
     snippetsImport: "Importar",
     snippetsImportSuccess: "Se importaron {count} fragmentos. Pulsa Aplicar para guardarlos.",
     snippetsImportSuccessRenamed: "Se importaron {count} fragmentos y se renombraron {renamed} prefijos duplicados. Pulsa Aplicar para guardar.",

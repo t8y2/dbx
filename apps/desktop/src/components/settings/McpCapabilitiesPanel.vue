@@ -239,8 +239,8 @@ function partialTools(row: (typeof detailCoverageRows.value)[number]) {
                 <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
                   <span class="text-sm font-medium">{{ card.title }}</span>
                   <span class="text-xs text-muted-foreground">{{ t("settings.mcpBrowser.enabledToolCount", { enabled: card.enabledCount, total: card.toolset.tools.length }) }}</span>
-                  <span v-if="card.state === 'partial'" class="rounded border border-amber-500/40 px-1.5 text-[11px] text-amber-700 dark:text-amber-300" data-mcp-toolset-partial>{{ t("settings.mcpBrowser.partialEnabled") }}</span>
-                  <span v-for="level in card.levels" :key="level" class="rounded border px-1.5 text-[10px] leading-4" :class="levelClass[level]">{{ t(`settings.mcpAccessLevel.${level}`) }}</span>
+                  <span v-if="card.state === 'partial'" class="rounded border border-amber-500/40 px-1.5 text-px-11 text-amber-700 dark:text-amber-300" data-mcp-toolset-partial>{{ t("settings.mcpBrowser.partialEnabled") }}</span>
+                  <span v-for="level in card.levels" :key="level" class="rounded border px-1.5 text-px-10 leading-4" :class="levelClass[level]">{{ t(`settings.mcpAccessLevel.${level}`) }}</span>
                 </div>
                 <p class="mt-0.5 text-xs text-muted-foreground">{{ card.description }}</p>
               </button>
@@ -295,9 +295,9 @@ function partialTools(row: (typeof detailCoverageRows.value)[number]) {
                   <span class="min-w-0 flex-1">
                     <span class="flex flex-wrap items-center gap-2">
                       <span class="text-xs font-medium">{{ toolLabel(tool) }}</span>
-                      <span class="rounded border px-1.5 text-[10px] leading-4" :class="levelClass[tool.accessMode === 'classified' ? 'full' : tool.access]">{{ tool.accessMode === "classified" ? t("settings.mcpAccessLevelClassified") : t(`settings.mcpAccessLevel.${tool.access}`) }}</span>
+                      <span class="rounded border px-1.5 text-px-10 leading-4" :class="levelClass[tool.accessMode === 'classified' ? 'full' : tool.access]">{{ tool.accessMode === "classified" ? t("settings.mcpAccessLevelClassified") : t(`settings.mcpAccessLevel.${tool.access}`) }}</span>
                     </span>
-                    <span class="mt-0.5 flex flex-wrap gap-x-3 text-[11px] text-muted-foreground">
+                    <span class="mt-0.5 flex flex-wrap gap-x-3 text-px-11 text-muted-foreground">
                       <span class="font-mono">{{ tool.name }}</span>
                       <span>{{ toolCoverageText(tool) }}</span>
                       <span v-if="toolSkippedConnections(tool).length" class="text-amber-700 dark:text-amber-300">{{ t("settings.mcpToolSkippedConnections", { count: toolSkippedConnections(tool).length }) }}</span>
@@ -325,7 +325,7 @@ function partialTools(row: (typeof detailCoverageRows.value)[number]) {
                   <p class="font-medium">{{ t("settings.mcpToolDetailParameters") }}</p>
                   <p v-if="tool.parameters.length === 0" class="text-muted-foreground">{{ t("settings.mcpToolDetailNoParameters") }}</p>
                   <div v-else class="overflow-x-auto rounded border bg-background">
-                    <table class="w-full text-left text-[11px]">
+                    <table class="w-full text-left text-px-11">
                       <thead class="bg-muted/50 text-muted-foreground">
                         <tr>
                           <th class="px-2 py-1 font-medium">{{ t("settings.mcpToolDetailParameterName") }}</th>
@@ -355,10 +355,10 @@ function partialTools(row: (typeof detailCoverageRows.value)[number]) {
                 <section v-if="tool.coverageKind !== 'none'" class="space-y-1.5" data-mcp-tool-coverage>
                   <p class="font-medium">{{ t("settings.mcpToolDetailCoverage", { count: tool.databaseTypes.length }) }}</p>
                   <div v-for="group in toolCoverageGroups(tool)" :key="group.category" class="flex flex-wrap items-baseline gap-1.5">
-                    <span class="w-full text-[11px] text-muted-foreground sm:w-24 sm:shrink-0">{{ t(group.titleKey) }}</span>
-                    <span v-for="type in group.types" :key="type" class="rounded border px-1.5 text-[11px] leading-5" :class="userConnectionTypes.has(type) ? 'border-primary/50 bg-primary/5' : 'bg-background'">{{ mcpDatabaseTypeLabel(type) }}</span>
+                    <span class="w-full text-px-11 text-muted-foreground sm:w-24 sm:shrink-0">{{ t(group.titleKey) }}</span>
+                    <span v-for="type in group.types" :key="type" class="rounded border px-1.5 text-px-11 leading-5" :class="userConnectionTypes.has(type) ? 'border-primary/50 bg-primary/5' : 'bg-background'">{{ mcpDatabaseTypeLabel(type) }}</span>
                   </div>
-                  <p v-if="toolSkippedConnections(tool).length" class="text-[11px] text-amber-700 dark:text-amber-300">
+                  <p v-if="toolSkippedConnections(tool).length" class="text-px-11 text-amber-700 dark:text-amber-300">
                     {{
                       t("settings.mcpToolDetailSkippedConnections", {
                         names: toolSkippedConnections(tool)
@@ -378,7 +378,7 @@ function partialTools(row: (typeof detailCoverageRows.value)[number]) {
               <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input v-model="coverageSearch" class="h-8 pl-8 text-xs" :placeholder="t('settings.mcpCoverageSearchPlaceholder')" />
             </div>
-            <p class="text-[11px] text-muted-foreground">{{ t("settings.mcpCoverageLegend") }}</p>
+            <p class="text-px-11 text-muted-foreground">{{ t("settings.mcpCoverageLegend") }}</p>
             <section v-for="row in detailCoverageRows" :key="row.category" class="space-y-2 rounded-md border p-3">
               <p class="text-xs font-semibold">
                 {{ t(row.titleKey) }} <span class="font-normal text-muted-foreground">({{ row.types.length }})</span>
@@ -388,7 +388,7 @@ function partialTools(row: (typeof detailCoverageRows.value)[number]) {
                   v-for="type in row.types"
                   :key="type"
                   variant="outline"
-                  class="gap-1 text-[11px] font-normal"
+                  class="gap-1 text-px-11 font-normal"
                   :class="userConnectionTypes.has(type) ? 'border-primary/50 bg-primary/5' : ''"
                   :title="
                     row.tools
@@ -401,7 +401,7 @@ function partialTools(row: (typeof detailCoverageRows.value)[number]) {
                   <span v-if="row.tools.some((entry) => !entry.supported.has(type))" class="text-amber-600">*</span>
                 </Badge>
               </div>
-              <p v-for="entry in partialTools(row)" :key="entry.tool.name" class="flex items-center gap-1 text-[11px] text-muted-foreground">
+              <p v-for="entry in partialTools(row)" :key="entry.tool.name" class="flex items-center gap-1 text-px-11 text-muted-foreground">
                 <Minus class="size-3 text-amber-600" />
                 {{ t("settings.mcpCoveragePartialTool", { tool: toolLabel(entry.tool), count: entry.supported.size, total: row.types.length }) }}
               </p>

@@ -1856,7 +1856,7 @@ function onKeydown(event: KeyboardEvent) {
             <span v-if="connectionEndpointText && !isRenamingConnection" class="sidebar-connection-endpoint flex-1 min-w-0 truncate" :class="{ 'shrink-0 whitespace-nowrap': usesFullWidthLabel }" :title="connectionEndpointText">{{ connectionEndpointText }}</span>
             <span
               v-if="node.type === 'column' && node.meta"
-              class="shrink-0 rounded px-1 text-[10px] leading-4"
+              class="shrink-0 rounded px-1 text-px-10 leading-4"
               :class="(node.meta as ColumnInfo).is_nullable ? 'text-muted-foreground bg-muted/50' : 'text-amber-700 bg-amber-500/10 dark:text-amber-300'"
               :title="t((node.meta as ColumnInfo).is_nullable ? 'structureEditor.nullable' : 'structureEditor.notNull')"
             >
@@ -1920,13 +1920,13 @@ function onKeydown(event: KeyboardEvent) {
                   node.type === 'type-methods') &&
                 node.objectCount != null
               "
-              class="text-muted-foreground text-[10px] shrink-0"
+              class="text-muted-foreground text-px-10 shrink-0"
               >{{ node.objectCount }}<span v-if="hasActiveObjectNameFilter(node)"> · {{ t("tree.tableNameFilterActive") }}</span></span
             >
-            <Badge v-if="isNodeDefaultDatabase" variant="secondary" class="h-4 px-1.5 text-[10px]">
+            <Badge v-if="isNodeDefaultDatabase" variant="secondary" class="h-4 px-1.5 text-px-10">
               {{ t("editor.defaultDatabase") }}
             </Badge>
-            <Badge v-if="isNodeDefaultSchema()" variant="secondary" class="h-4 px-1.5 text-[10px]">
+            <Badge v-if="isNodeDefaultSchema()" variant="secondary" class="h-4 px-1.5 text-px-10">
               {{ t("editor.defaultSchema") }}
             </Badge>
           </div>

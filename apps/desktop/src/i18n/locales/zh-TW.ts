@@ -8314,6 +8314,15 @@ export default withEnglishFallback({
     exportDiffSuccess: "差異匯出成功：{path}",
   },
   settings: {
+    typographyFontFamily: "字型家族",
+    typographyResetAll: "恢復所有預設字型",
+    typographyCategories: { operation: "操作文字", reading: "閱讀文字", code: "程式碼內容", data: "資料內容" },
+    typographySamples: {
+      operation: "新增查詢 · 物件樹 · 設定",
+      reading: "選取物件以查看其結構和資料。",
+      code: "SELECT * FROM users;",
+      data: "訂單 1042 · 12,345.67 · 上海",
+    },
     snippetsImport: "匯入",
     snippetsImportSuccess: "已匯入 {count} 個程式碼片段。請按「套用」儲存。",
     snippetsImportSuccessRenamed: "已匯入 {count} 個程式碼片段，並重新命名 {renamed} 個重複前綴。請按「套用」儲存。",

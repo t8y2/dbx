@@ -1859,6 +1859,7 @@ export default withEnglishFallback({
     connectCancelled: "Anulowano połączenie",
     sshTotpCancelled: "Anulowano wprowadzanie kodu jednorazowego",
     sshLocalPortBindFailed: "Port lokalny {port} jest zajęty lub niedostępny ({error}). Zamknij program, który go używa, lub wybierz inny port lokalny.",
+    mqActiveMqJolokiaUrl: "Adres Jolokia",
   },
   editor: {
     duckdbDraining: "Poprzednie zapytanie DuckDB jest nadal zatrzymywane. Spróbuj ponownie za chwilę.",
@@ -11076,6 +11077,8 @@ export default withEnglishFallback({
     rabbitmqPublishRate: "Opublikuj",
     rabbitmqDeliverRate: "Dostarczanie/Pobieranie",
     rabbitmqAckRate: "Potwierdzanie (Ack)",
+    searchQueues: "Wyszukaj kolejki",
+    noQueues: "Brak kolejek",
   },
   mqExchanges: {
     searchPlaceholder: "Szukaj grupy lub tematu",
@@ -11392,6 +11395,9 @@ export default withEnglishFallback({
     resendMessage: "Wyślij ponownie",
     payloadCopied: "Skopiowano",
     dlqConsumerGroupPlaceholder: "Grupa konsumentów (opcjonalnie)",
+    selectQueueToBrowse: "Wybierz kolejkę, aby przeglądać wiadomości",
+    browseQueueMessages: "Przeglądaj wiadomości",
+    peekQueueHint: "Po przejrzeniu wiadomości pozostają w kolejce.",
   },
   mqMonitoring: {
     title: "Monitorowanie",

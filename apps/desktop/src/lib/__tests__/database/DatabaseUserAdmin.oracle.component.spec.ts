@@ -473,6 +473,24 @@ describe("Oracle management through the shared page", () => {
     expect(mocks.retirePasswordAfterChange).toHaveBeenCalledWith("oracle", { credentialRevision: "fixture-proof", runtimeReceipt: "fixture-runtime" }, expect.any(Function));
     expect(document.body.textContent).toContain(en.userAdmin.passwordChangedReconnect);
   });
+  it("does not dispatch a password change stopped while its connection is being prepared", async () => {
+    setup();
+    const preparation = deferred<{ credentialRevision: string; runtimeReceipt: string }>();
+    mocks.preparePasswordRetirement.mockReturnValueOnce(preparation.promise);
+    mount("oracle", { username: "reader" });
+    await settle();
+    await click(en.userAdmin.changePassword);
+    await fill(en.userAdmin.newPassword, "fixture-change");
+    await click(en.userAdmin.previewSql);
+    await click(en.userAdmin.applySql);
+    expect(mocks.preparePasswordRetirement).toHaveBeenCalledOnce();
+    await click(en.oracleSecurity.stopBeforeDispatch);
+    preparation.resolve({ credentialRevision: "fixture-proof", runtimeReceipt: "fixture-runtime" });
+    await settle();
+    expect(mocks.executeMulti).not.toHaveBeenCalled();
+    expect(mocks.retirePasswordAfterChange).not.toHaveBeenCalled();
+  });
+
   it("invalidates a pending production confirmation when the principal changes", async () => {
     setup();
     const confirmation = deferred<boolean>();

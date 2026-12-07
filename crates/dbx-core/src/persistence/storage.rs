@@ -8308,6 +8308,11 @@ impl Storage {
         .await
     }
 
+    pub async fn connection_has_saved_row(&self, id: &str) -> Result<bool, String> {
+        let id = id.to_owned();
+        self.with_conn(move |conn| super::connection_edits::load_row(conn, &id).map(|row| row.is_some())).await
+    }
+
     pub async fn verify_password_retirement_proof(&self, id: &str, expected: &str) -> Result<(), String> {
         use super::connection_edits;
         let id = id.to_owned();

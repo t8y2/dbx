@@ -240,6 +240,9 @@ struct PasswordRetirementRuntime {
     owner: String,
     captured_at: Instant,
     server_attempt: Option<u64>,
+    credential_revision: Option<String>,
+    workload_pool_key: Option<String>,
+    dispatch_started: bool,
     pools: Vec<ConnectionPoolReceipt>,
     credential: Option<crate::session_credentials::SessionCredentialWriteToken>,
 }
@@ -1017,6 +1020,7 @@ struct ConnectionAttemptState {
     desktop_user_closed: bool,
     web_reservation: Option<WebConnectionAttempt>,
     web_attempt: Option<WebConnectionAttempt>,
+    web_one_time_owner: Option<String>,
 }
 
 #[derive(Clone)]
@@ -3452,11 +3456,17 @@ impl AppState {
     pub async fn prepare_password_retirement(
         &self,
         connection_id: &str,
-        credential_proof: &str,
+        credential_proof: Option<&str>,
         owner: &str,
+        desktop: bool,
     ) -> Result<uuid::Uuid, String> {
-        self.storage.verify_password_retirement_proof(connection_id, credential_proof).await?;
         let _mutation = self.lock_connection_mutation(connection_id).await;
+        let runtime_config = self.configs.read().await.get(connection_id).cloned();
+        if let Some(proof) = credential_proof {
+            self.storage.verify_password_retirement_proof(connection_id, proof).await?;
+        } else {
+            self.verify_one_time_password_scope(connection_id, owner, desktop).await?;
+        }
         let server_attempt =
             self.connection_attempts.read().await.get(connection_id).map(|attempt| attempt.server_attempt);
         let pools = self
@@ -3474,6 +3484,10 @@ impl AppState {
             })
             .collect();
         let credential = self.session_credentials.current_write_token(owner, connection_id);
+        let workload_pool_key = runtime_config.as_ref().map(|config| {
+            let base = base_pool_key_for_config(Some(config), connection_id, None, None, false);
+            pool_key_for_session_role(Some(config), base, None, AgentSessionRole::Workload)
+        });
         let receipt = uuid::Uuid::new_v4();
         let mut runtimes = self.password_retirement_runtimes.lock().await;
         runtimes.retain(|_, previous| previous.captured_at.elapsed() < Duration::from_secs(300));
@@ -3484,6 +3498,9 @@ impl AppState {
                 owner: owner.to_owned(),
                 captured_at: Instant::now(),
                 server_attempt,
+                credential_revision: credential_proof.map(str::to_owned),
+                workload_pool_key,
+                dispatch_started: false,
                 pools,
                 credential,
             },
@@ -3491,19 +3508,87 @@ impl AppState {
         Ok(receipt)
     }
 
+    pub async fn bind_web_one_time_connection_owner(&self, id: &str, owner: &str) -> Result<(), String> {
+        let mut attempts = self.connection_attempts.write().await;
+        let attempt = attempts.entry(id.to_owned()).or_default();
+        if attempt.web_one_time_owner.as_deref().is_some_and(|recorded| recorded != owner) {
+            return Err(crate::storage::CONNECTION_EDIT_CONFLICT.to_owned());
+        }
+        attempt.web_one_time_owner = Some(owner.to_owned());
+        Ok(())
+    }
+
+    async fn verify_one_time_password_scope(&self, id: &str, owner: &str, desktop: bool) -> Result<(), String> {
+        let one_time = self.configs.read().await.get(id).is_some_and(|config| config.one_time);
+        let owned_attempt = self.connection_attempts.read().await.get(id).is_some_and(|attempt| {
+            attempt.server_attempt != 0
+                && (desktop || (!owner.is_empty() && attempt.web_one_time_owner.as_deref() == Some(owner)))
+        });
+        if !one_time || !owned_attempt || self.storage.connection_has_saved_row(id).await? {
+            return Err(crate::storage::CONNECTION_EDIT_CONFLICT.to_owned());
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn admit_prepared_password_change(
+        &self,
+        id: &str,
+        owner: &str,
+        desktop: bool,
+        receipt: uuid::Uuid,
+    ) -> Result<(String, PoolKind), String> {
+        let conflict = || crate::storage::CONNECTION_EDIT_CONFLICT.to_owned();
+        let mut scopes = self.password_retirement_runtimes.lock().await;
+        let scope = scopes
+            .get_mut(&receipt)
+            .filter(|scope| {
+                scope.connection_id == id
+                    && scope.owner == owner
+                    && !scope.dispatch_started
+                    && scope.captured_at.elapsed() < Duration::from_secs(300)
+            })
+            .ok_or_else(conflict)?;
+        if let Some(proof) = &scope.credential_revision {
+            self.storage.verify_password_retirement_proof(id, proof).await?;
+        } else {
+            self.verify_one_time_password_scope(id, owner, desktop).await?;
+        }
+        let current_attempt = self.connection_attempts.read().await.get(id).map(|attempt| attempt.server_attempt);
+        if current_attempt != scope.server_attempt {
+            return Err(conflict());
+        }
+        let key = scope.workload_pool_key.as_ref().ok_or_else(conflict)?;
+        let pool = scope.pools.iter().find(|pool| pool.pool_key == *key).ok_or_else(conflict)?;
+        let captured = self.pool_handle_for_receipt(pool).await.ok_or_else(conflict)?;
+        scope.dispatch_started = true;
+        Ok((key.clone(), captured))
+    }
+
     pub async fn retire_connection_password(
         &self,
         request: &dbx_types::models::connection::PasswordRetirementRequest,
         owner: &str,
+        desktop: bool,
     ) -> Result<(dbx_types::models::connection::ConnectionResponse, bool), String> {
-        let connection =
-            self.storage.retire_saved_connection_password(&request.id, &request.proof.credential_revision).await?;
+        let conflict = || crate::storage::CONNECTION_EDIT_CONFLICT.to_owned();
+        let _mutation = self.lock_connection_mutation(&request.id).await;
+        let ephemeral = request.proof.credential_revision.is_none();
+        if ephemeral {
+            self.verify_one_time_password_scope(&request.id, owner, desktop).await?;
+        }
+        let connection = if let Some(proof) = &request.proof.credential_revision {
+            Some(self.storage.retire_saved_connection_password(&request.id, proof).await?)
+        } else {
+            None
+        };
         let captured = if let Some(receipt) = request.proof.runtime_receipt {
             let mut runtimes = self.password_retirement_runtimes.lock().await;
             if runtimes.get(&receipt).is_some_and(|runtime| {
                 runtime.connection_id == request.id
                     && runtime.owner == owner
                     && runtime.captured_at.elapsed() < Duration::from_secs(300)
+                    && runtime.credential_revision.is_none() == ephemeral
+                    && (!ephemeral || runtime.dispatch_started)
             }) {
                 runtimes.remove(&receipt)
             } else {
@@ -3513,17 +3598,24 @@ impl AppState {
             None
         };
         let Some(captured) = captured else {
-            return Ok((connection, false));
+            return connection.map(|connection| (connection, false)).ok_or_else(conflict);
         };
-        let _mutation = self.lock_connection_mutation(&request.id).await;
         if let Some(credential) = &captured.credential {
             self.session_credentials.remove_if_current(credential);
         }
         let current_attempt =
             self.connection_attempts.read().await.get(&request.id).map(|attempt| attempt.server_attempt);
         if current_attempt != captured.server_attempt {
-            return Ok((connection, false));
+            return connection.map(|connection| (connection, false)).ok_or_else(conflict);
         }
+        let connection = if let Some(connection) = connection {
+            connection
+        } else {
+            let mut config = self.configs.read().await.get(&request.id).cloned().ok_or_else(conflict)?;
+            config.save_password = false;
+            config.password.clear();
+            dbx_types::models::connection::ConnectionResponse::from_config(config)
+        };
 
         // Preserve runtime configuration published by unrelated paths. Only
         // clear the login password fields on the matching live target.
@@ -10448,6 +10540,98 @@ mod tests {
     use crate::schema;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+
+    #[tokio::test]
+    async fn delayed_prepared_password_change_never_dispatches_to_a_replaced_host() {
+        let root = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&root.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, root.path().join("plugins"));
+        let mut original: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "password-fixture", "name": "Original", "db_type": "postgres",
+            "host": "original.example.test", "port": 5432, "username": "fixture-user",
+            "password": "fixture-old", "save_password": true
+        }))
+        .unwrap();
+        let id = original.id.clone();
+        state.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        state.configs.write().await.insert(id.clone(), original.clone());
+        state.begin_connection_attempt(&id).await;
+        let _ = state.update_connection_pools(|pools| pools.insert(id.clone(), PoolKind::Nacos)).await;
+        let opened = state.storage.load_connections_for_edit().await.unwrap().remove(0);
+        let receipt = state
+            .prepare_password_retirement(&id, opened.password_retirement_proof.as_deref(), "", true)
+            .await
+            .unwrap();
+        original.name = "Renamed during preparation".into();
+        original.note = "A note does not change the login".into();
+        state.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        state.configs.write().await.insert(id.clone(), original.clone());
+        let (key, pool) = state.admit_prepared_password_change(&id, "", true, receipt).await.unwrap();
+        assert_eq!(key, id);
+        assert!(matches!(pool, PoolKind::Nacos));
+        let receipt = state
+            .prepare_password_retirement(&id, opened.password_retirement_proof.as_deref(), "", true)
+            .await
+            .unwrap();
+
+        original.host = "replacement.example.test".into();
+        state.storage.save_connections(std::slice::from_ref(&original)).await.unwrap();
+        state.configs.write().await.insert(id.clone(), original);
+        state.begin_connection_attempt(&id).await;
+        let _ = state.update_connection_pools(|pools| pools.insert(id.clone(), PoolKind::Nacos)).await;
+        let error = query::execute_prepared_password_change(
+            &state,
+            &id,
+            "",
+            true,
+            receipt,
+            "ALTER USER fixture_user PASSWORD 'fixture-new'",
+            None,
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(error.into_legacy_string().contains("CONNECTION_EDIT_CONFLICT"));
+        assert!(state.has_connection_pools(&id).await);
+        assert_eq!(state.storage.load_connections().await.unwrap()[0].password, "fixture-old");
+    }
+
+    #[tokio::test]
+    async fn owned_one_time_password_scope_has_no_persistent_write_and_retires_only_its_live_pool() {
+        use crate::models::connection::{PasswordRetirementProof, PasswordRetirementRequest};
+
+        let root = tempfile::tempdir().unwrap();
+        let storage = crate::persistence::test_storage::open(&root.path().join("storage.db")).await.unwrap();
+        let state = AppState::new_with_plugin_dir(storage, root.path().join("plugins"));
+        let fixture: ConnectionConfig = serde_json::from_value(serde_json::json!({
+            "id": "password-fixture", "name": "Temporary", "db_type": "postgres",
+            "host": "temporary.example.test", "port": 5432, "username": "fixture-user",
+            "one_time": true, "save_password": false
+        }))
+        .unwrap();
+        let id = fixture.id.clone();
+        state.configs.write().await.insert(id.clone(), fixture);
+        state.begin_connection_attempt(&id).await;
+        state.bind_web_one_time_connection_owner(&id, "current-owner").await.unwrap();
+        let _ = state.session_credentials.set("current-owner", &id, "fixture-old");
+        let _ = state.update_connection_pools(|pools| pools.insert(id.clone(), PoolKind::Nacos)).await;
+        assert!(state.prepare_password_retirement(&id, None, "other-owner", false).await.is_err());
+        let receipt = state.prepare_password_retirement(&id, None, "current-owner", false).await.unwrap();
+        let (key, pool) = state.admit_prepared_password_change(&id, "current-owner", false, receipt).await.unwrap();
+        assert_eq!(key, id);
+        assert!(matches!(pool, PoolKind::Nacos));
+        let request = PasswordRetirementRequest {
+            id: id.clone(),
+            proof: PasswordRetirementProof { credential_revision: None, runtime_receipt: Some(receipt) },
+        };
+        let (retired, runtime_retired) =
+            state.retire_connection_password(&request, "current-owner", false).await.unwrap();
+        assert!(runtime_retired);
+        assert!(retired.config.one_time);
+        assert!(!state.has_connection_pools(&id).await);
+        assert!(!state.session_credentials.has("current-owner", &id));
+        assert!(!state.storage.connection_has_saved_row(&id).await.unwrap());
+    }
 
     #[tokio::test]
     async fn redis_session_credentials_keep_blank_distinct_and_promote_only_matching_groups() {

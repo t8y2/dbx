@@ -565,7 +565,10 @@ mod tests {
             .await;
         let mut request = PasswordRetirementRequest {
             id: "fixture".into(),
-            proof: PasswordRetirementProof { credential_revision: credential_revision.clone(), runtime_receipt: None },
+            proof: PasswordRetirementProof {
+                credential_revision: Some(credential_revision.clone()),
+                runtime_receipt: None,
+            },
         };
         let ConnectionSaveResult::PasswordRetirementPrepared { runtime_receipt } =
             super::save_connection_configs_with_options(
@@ -1754,12 +1757,13 @@ async fn save_connection_configs_with_options(
             return Err("Password retirement cannot be combined with other connection writes".to_string());
         }
         if let Some(request) = &options.prepare_password_retirement {
-            let runtime_receipt =
-                state.prepare_password_retirement(&request.id, &request.proof.credential_revision, "").await?;
+            let runtime_receipt = state
+                .prepare_password_retirement(&request.id, request.proof.credential_revision.as_deref(), "", true)
+                .await?;
             return Ok(ConnectionSaveResult::PasswordRetirementPrepared { runtime_receipt });
         }
         if let Some(request) = &options.retire_password {
-            let (connection, runtime_retired) = state.retire_connection_password(request, "").await?;
+            let (connection, runtime_retired) = state.retire_connection_password(request, "", true).await?;
             return Ok(ConnectionSaveResult::PasswordRetired { connection, runtime_retired });
         }
     }

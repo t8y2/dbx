@@ -6629,7 +6629,7 @@ export const useConnectionStore = defineStore("connection", () => {
       clearConnectionError(connectionId);
       if (!options.runtimeAlreadyReleased) void notifyConnectionStateChanged({ connectionId, closedByUser: options.markClosedByUser !== false });
     }
-    if (shouldRemoveOneTimeConnection && (!webRedis || webCloseConfirmed) && isCurrentConnectionStateRevision(connectionId, stateRevision)) {
+    if (!options.runtimeAlreadyReleased && shouldRemoveOneTimeConnection && (!webRedis || webCloseConfirmed) && isCurrentConnectionStateRevision(connectionId, stateRevision)) {
       await removeConnections([connectionId], webCloseConfirmed);
     }
   }
@@ -6650,20 +6650,24 @@ export const useConnectionStore = defineStore("connection", () => {
 
   async function preparePasswordRetirement(connection: ConnectionConfig): Promise<import("@/types/database").PasswordRetirementProof> {
     const credentialRevision = connection.password_retirement_proof;
-    if (!credentialRevision) throw new Error(i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
+    if (!credentialRevision && !connection.one_time) throw new Error(i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
     const result = await api.saveConnections([], [], { preparePasswordRetirement: { id: connection.id, proof: { credentialRevision } } });
     if (!result || !("runtimeReceipt" in result) || typeof result.runtimeReceipt !== "string") {
       throw new Error(i18n.global.t("userAdmin.passwordChangedCleanupFailed"));
     }
-    return { credentialRevision, runtimeReceipt: result.runtimeReceipt };
+    return { credentialRevision, runtimeReceipt: result.runtimeReceipt, ...(connection.one_time ? { ephemeralFingerprint: connectionConfigFingerprint(connection) } : {}) };
   }
 
   async function retirePasswordAfterChange(connectionId: string, originalProof: import("@/types/database").PasswordRetirementProof, onCommitted?: (connection: ConnectionConfig) => void): Promise<{ status: "retired"; fingerprint: string } | { status: "skipped" }> {
-    const pending = [...(rememberedPasswordWrites.get(connectionId) ?? [])].filter(
+    const pending = originalProof.credentialRevision ? [...(rememberedPasswordWrites.get(connectionId) ?? [])].filter(
       (write) => write.credentialProof === originalProof.credentialRevision && !write.ownedByRetirement,
-    );
+    ) : [];
     for (const write of pending) write.ownedByRetirement = true;
-    const ownsLocalConnection = () => getConfig(connectionId)?.password_retirement_proof === originalProof.credentialRevision;
+    const matchesEphemeral = (row: ConnectionConfig) => row.one_time === true && connectionConfigFingerprint(row) === originalProof.ephemeralFingerprint;
+    const ownsLocalConnection = () => {
+      const current = getConfig(connectionId);
+      return !!current && (originalProof.credentialRevision ? current.password_retirement_proof === originalProof.credentialRevision : matchesEphemeral(current));
+    };
     if (ownsLocalConnection()) {
       passwordChangeReconnectRequired.set(connectionId, "retiring");
       cancelLocalConnectionAttempt(connectionId);
@@ -6672,7 +6676,7 @@ export const useConnectionStore = defineStore("connection", () => {
       if (passwordChangeReconnectRequired.get(connectionId) === "retiring") passwordChangeReconnectRequired.delete(connectionId);
       return { status: "skipped" as const };
     };
-    const retire = (proof: import("@/types/database").PasswordRetirementProof) => api.saveConnections([], [], { retirePassword: { id: connectionId, proof } });
+    const retire = ({ credentialRevision, runtimeReceipt }: import("@/types/database").PasswordRetirementProof) => api.saveConnections([], [], { retirePassword: { id: connectionId, proof: { credentialRevision, runtimeReceipt } } });
     try {
       let result;
       let acceptedProof = originalProof.credentialRevision;
@@ -6695,7 +6699,9 @@ export const useConnectionStore = defineStore("connection", () => {
       }
       const actual = normalizeConnection(result.connection, true);
       const live = getConfig(connectionId);
-      if (!live || (live.password_retirement_proof !== originalProof.credentialRevision && live.password_retirement_proof !== acceptedProof)) {
+      if (!live || (originalProof.credentialRevision
+        ? live.password_retirement_proof !== originalProof.credentialRevision && live.password_retirement_proof !== acceptedProof
+        : !matchesEphemeral(live))) {
         return stopRetirementForChangedConfig();
       }
       onCommitted?.(actual);

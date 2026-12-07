@@ -193,7 +193,8 @@ pub struct PasswordRetirementRequest {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PasswordRetirementProof {
-    pub credential_revision: String,
+    #[serde(default)]
+    pub credential_revision: Option<String>,
     #[serde(default)]
     pub runtime_receipt: Option<uuid::Uuid>,
 }

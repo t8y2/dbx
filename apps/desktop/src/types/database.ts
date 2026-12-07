@@ -312,8 +312,9 @@ export interface ConnectionSaveOptions {
 }
 
 export interface PasswordRetirementProof {
-  credentialRevision: string;
+  credentialRevision?: string;
   runtimeReceipt?: string;
+  ephemeralFingerprint?: string;
 }
 
 export interface PasswordRetirementRequest {

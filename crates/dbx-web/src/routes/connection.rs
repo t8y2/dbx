@@ -53,7 +53,7 @@ struct SessionCredentialWrites {
     purposes: Vec<PurposeSessionCredentialWriteToken>,
 }
 
-fn connection_credential_owner(state: &WebState, headers: &HeaderMap) -> String {
+pub(super) fn connection_credential_owner(state: &WebState, headers: &HeaderMap) -> String {
     if let Some(owner) = dbx_core::session_credentials::current_credential_owner() {
         owner
     } else if state.password_disabled {
@@ -669,6 +669,9 @@ pub async fn connect_db_with_info(
     .await?;
     let owner = connection_credential_owner(&state, &headers);
     let mutation = app.lock_connection_mutation(&connection_id).await;
+    if config.one_time {
+        app.bind_web_one_time_connection_owner(&connection_id, &owner).await.map_err(AppError::conflict)?;
+    }
     if let Some(receipt) = body.web_attempt {
         app.ensure_web_connection_attempt_reserved(&connection_id, receipt, &owner)
             .await
@@ -1287,14 +1290,14 @@ pub async fn save_connections(
         if let Some(request) = &body.options.prepare_password_retirement {
             let runtime_receipt = state
                 .app
-                .prepare_password_retirement(&request.id, &request.proof.credential_revision, &owner)
+                .prepare_password_retirement(&request.id, request.proof.credential_revision.as_deref(), &owner, false)
                 .await
                 .map_err(connection_save_error)?;
             return Ok(Json(ConnectionSaveResult::PasswordRetirementPrepared { runtime_receipt }));
         }
         if let Some(request) = &body.options.retire_password {
             let (connection, runtime_retired) =
-                state.app.retire_connection_password(request, &owner).await.map_err(connection_save_error)?;
+                state.app.retire_connection_password(request, &owner, false).await.map_err(connection_save_error)?;
             return Ok(Json(ConnectionSaveResult::PasswordRetired {
                 connection: state.protect_connection_response(connection),
                 runtime_retired,
@@ -2486,7 +2489,7 @@ for line in sys.stdin:
         let mut request = PasswordRetirementRequest {
             id: "retire-web".into(),
             proof: PasswordRetirementProof {
-                credential_revision: opened.password_retirement_proof.unwrap(),
+                credential_revision: opened.password_retirement_proof,
                 runtime_receipt: None,
             },
         };

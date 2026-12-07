@@ -491,7 +491,7 @@ import { invalidateObjectMetadataCache } from "@/lib/metadata/objectMetadataCach
 import { isProtectedManticoreIdColumn } from "@/lib/table/tableStructureEditorState";
 import { queryTimeoutSecsForConnection } from "@/lib/sql/queryTimeout";
 import { getTableMetadataCapabilities } from "@/lib/table/tableMetadataCapabilities";
-import { getTableStructureCapabilities } from "@/lib/table/tableStructureCapabilities";
+import { getTableStructureCapabilities, hasTableStructureDatabaseContext } from "@/lib/table/tableStructureCapabilities";
 import { constraintsForConstraintsTab } from "@/lib/table/constraintPresentation";
 import { filterObjectBrowserTableColumns } from "@/lib/table/objectBrowserTableInfo";
 import { gaussdbMTypeDisplayName } from "@/lib/table/postgresDataTypeHelp";
@@ -14802,7 +14802,8 @@ function setCellDetailPanelLayout(nextLayout: typeof cellDetailPanelLayout.value
 }
 
 const tableMetadataCapabilities = computed(() => getTableMetadataCapabilities(resolvedDatabaseType.value));
-const canOpenTableStructureEditor = computed(() => !!props.connectionId && !!props.database && !!props.tableMeta?.tableName && supportsTableStructureEditing(resolvedDatabaseType.value));
+const tableStructureDatabase = computed(() => props.tableMeta?.database ?? props.database);
+const canOpenTableStructureEditor = computed(() => !!props.connectionId && hasTableStructureDatabaseContext(resolvedDatabaseType.value, tableStructureDatabase.value, props.tableMeta?.schema) && !!props.tableMeta?.tableName && supportsTableStructureEditing(resolvedDatabaseType.value));
 const tableInfoToolbarCapability = computed<DataGridToolbarActionCapability>(() => ({
   label: "DDL",
   tooltip: t("contextMenu.viewDdl"),
@@ -15482,10 +15483,11 @@ function copyDdl() {
 }
 
 function openTableStructureEditor(initialTab: TableInfoTab = "columns"): boolean {
-  if (!props.connectionId || !props.database || !props.tableMeta?.tableName || !canOpenTableStructureEditor.value) return false;
+  const database = tableStructureDatabase.value;
+  if (!props.connectionId || database == null || !props.tableMeta?.tableName || !canOpenTableStructureEditor.value) return false;
   const metaTableType = (props.tableMeta.tableType || "").toUpperCase();
   const tableType = metaTableType === "MATERIALIZED_VIEW" ? "materialized_view" : metaTableType === "VIEW" ? "view" : "table";
-  queryStore.openTableStructure(props.connectionId, props.database, props.tableMeta.schema, props.tableMeta.tableName, initialTab === "relations" ? "columns" : initialTab, undefined, props.tableMeta.catalog, tableType);
+  queryStore.openTableStructure(props.connectionId, database, props.tableMeta.schema, props.tableMeta.tableName, initialTab === "relations" ? "columns" : initialTab, undefined, props.tableMeta.catalog, tableType);
   return true;
 }
 

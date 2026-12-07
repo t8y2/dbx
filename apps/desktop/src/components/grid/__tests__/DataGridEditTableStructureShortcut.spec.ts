@@ -340,6 +340,19 @@ describe("DataGrid edit-table-structure shortcut", () => {
     expect(openTableStructure).not.toHaveBeenCalled();
   });
 
+  it("opens the SUNDB default database table editor from the drawer", async () => {
+    const { grid, openTableStructure } = mountGrid({
+      databaseType: "sundb",
+      database: "",
+      tableMeta: { schema: "VPNEW", tableName: "ALLOWANCE_PARAM", columns: [], primaryKeys: [] },
+    });
+    await settle();
+
+    expect(grid.value?.canOpenTableStructureEditor).toBe(true);
+    expect(grid.value?.openTableStructureEditor("columns")).toBe(true);
+    expect(openTableStructure).toHaveBeenCalledExactlyOnceWith("connection-1", "", "VPNEW", "ALLOWANCE_PARAM", "columns", undefined, undefined, "table");
+  });
+
   it("keeps the drawer's edit button on its current facet", async () => {
     const { host, openTableStructure } = mountGrid({ tableInfoTab: "triggers", autoShowTableInfo: true });
     await settle();

@@ -254,6 +254,7 @@ export interface SubscriptionInfo {
 export interface KafkaConsumerGroupPartitionLag {
   topic: string;
   partition: number;
+  leaderHost?: string | null;
   currentOffset?: number;
   endOffset?: number;
   lag?: number;

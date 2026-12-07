@@ -107,6 +107,8 @@ pub struct TableExportRequest {
     /// comments on row 2, data from row 3) instead of overriding headers.
     #[serde(default)]
     pub header_comment_rows: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bigint_as_text: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_filter: Option<bool>,
     /// SQL format only: when set, the export is packaged as a `.zip` archive
@@ -188,13 +190,25 @@ fn write_table_text_rows<W: Write>(
     file.write_all(buffer.as_bytes()).map_err(|error| format!("Failed to write export rows: {error}"))
 }
 
-fn export_column_types(request: &TableExportRequest) -> Vec<String> {
-    request
-        .column_types
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(|column_type| column_type.clone().unwrap_or_default())
+fn export_column_types(request: &TableExportRequest, resolved_types: &[Option<String>]) -> Vec<String> {
+    if request.bigint_as_text {
+        return resolved_types.iter().map(|kind| kind.clone().unwrap_or_default()).collect();
+    }
+    let requested = request.column_types.as_deref().unwrap_or_default();
+    (0..requested.len().max(resolved_types.len()))
+        .map(|index| {
+            let kind = requested.get(index).and_then(Option::as_deref).unwrap_or_default();
+            // Sidebar exports can rely on schema metadata instead of supplying types.
+            if kind.is_empty()
+                && resolved_types
+                    .get(index)
+                    .and_then(Option::as_deref)
+                    .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("bytea"))
+            {
+                return "bytea".to_string();
+            }
+            kind.to_string()
+        })
         .collect()
 }
 
@@ -1301,7 +1315,7 @@ async fn try_export_native_table_stream(
             result
         }
         "xlsx" => {
-            let xlsx_column_types = export_column_types(request);
+            let xlsx_column_types = export_column_types(request, column_types);
             let column_comments: Vec<Option<String>> = request.column_comments.clone().unwrap_or_default();
             let xlsx_file =
                 std::fs::File::create(&request.file_path).map_err(|e| format!("Failed to create XLSX file: {e}"))?;
@@ -1316,7 +1330,8 @@ async fn try_export_native_table_stream(
                 request.numeric_column_right_align,
                 request.auto_filter.unwrap_or(true),
                 request.header_comment_rows,
-            )?;
+            )?
+            .with_bigint_as_text(request.bigint_as_text);
             let result = stream_native_table_rows(
                 state,
                 pool_key,
@@ -1723,7 +1738,13 @@ async fn export_table_data_core_inner(
             request.column_types.as_deref(),
             request.primary_keys.as_deref(),
         );
-        let (column_types, column_extras) = if requested_sql_export_needs_column_metadata(db_type, &request.format) {
+        let xlsx_needs_types = request.bigint_as_text
+            && request.format.eq_ignore_ascii_case("xlsx")
+            && (requested_column_types.len() != col_names.len()
+                || requested_column_types.iter().any(|column_type| column_type.as_deref().is_none_or(str::is_empty)));
+        let needs_column_metadata =
+            requested_sql_export_needs_column_metadata(db_type, &request.format) || xlsx_needs_types;
+        let (column_types, column_extras) = if needs_column_metadata {
             let table_columns = crate::schema::get_columns_core(
                 state,
                 &request.connection_id,
@@ -2143,7 +2164,7 @@ async fn export_table_data_core_inner(
             }
         }
         "xlsx" => {
-            let xlsx_column_types = export_column_types(request);
+            let xlsx_column_types = export_column_types(request, &column_types);
             let column_comments: Vec<Option<String>> = request.column_comments.clone().unwrap_or_default();
             // Create a dedicated file handle for the streaming XLSX writer
             // instead of cloning the outer BufWriter's handle.  This avoids
@@ -2161,7 +2182,8 @@ async fn export_table_data_core_inner(
                 request.numeric_column_right_align,
                 request.auto_filter.unwrap_or(true),
                 request.header_comment_rows,
-            )?;
+            )?
+            .with_bigint_as_text(request.bigint_as_text);
 
             loop {
                 // Check cancellation between batches
@@ -2876,6 +2898,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3047,6 +3070,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3221,6 +3245,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3290,6 +3315,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3335,6 +3361,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3375,6 +3402,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3423,6 +3451,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3483,6 +3512,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3537,6 +3567,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3619,6 +3650,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3683,6 +3715,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3749,6 +3782,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3807,6 +3841,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: None,
         };
@@ -3854,6 +3889,7 @@ mod tests {
             column_comments: None,
             auto_filter: None,
             header_comment_rows: false,
+            bigint_as_text: false,
             split_max_mb: None,
             omit_database_qualifier: Some(true),
         };

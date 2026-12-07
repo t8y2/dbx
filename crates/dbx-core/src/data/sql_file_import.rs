@@ -2049,7 +2049,7 @@ async fn validate_utf8_with_mysql_binary_literals(
 pub(crate) struct StreamingSqlFileSplitter(StreamingSqlFileSplitterKind);
 
 enum StreamingSqlFileSplitterKind {
-    Statements(SqlStatementSplitter),
+    Statements(Box<SqlStatementSplitter>),
     SqlServerBatches(SqlServerBatchSplitter),
 }
 
@@ -2105,7 +2105,7 @@ impl StreamingSqlFileSplitterKind {
         if db_type == Some(DatabaseType::SqlServer) {
             Self::SqlServerBatches(SqlServerBatchSplitter::new(flush_sqlserver_semicolons))
         } else {
-            Self::Statements(SqlStatementSplitter::with_options(options))
+            Self::Statements(Box::new(SqlStatementSplitter::with_options(options)))
         }
     }
 

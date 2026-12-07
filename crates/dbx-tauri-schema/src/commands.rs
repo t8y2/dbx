@@ -461,8 +461,16 @@ pub async fn list_object_statistics(
     connection_id: String,
     database: String,
     schema: String,
+    exact_identity: Option<bool>,
 ) -> Result<Vec<db::ObjectStatistics>, String> {
-    dbx_core::schema::list_object_statistics_core(&state, &connection_id, &database, &schema).await
+    dbx_core::schema::list_object_statistics_core_with_identity(
+        &state,
+        &connection_id,
+        &database,
+        &schema,
+        exact_identity.unwrap_or(false),
+    )
+    .await
 }
 
 #[tauri::command]

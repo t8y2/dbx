@@ -1,10 +1,19 @@
 import { strict as assert } from "node:assert";
 import { test } from "vitest";
 import { buildEngineeringDiagram } from "../../apps/desktop/src/lib/diagram/engineeringDiagram.ts";
-import { buildEngineeringDiagramSvg, buildTableDiagramSvg, buildTableRelationshipPaths, computeTableDiagramCanvas, diagramSvgFileName } from "../../apps/desktop/src/lib/export/diagramSvgExport.ts";
+import {
+  buildEngineeringDiagramSvg,
+  buildTableDiagramRelationshipGeometry,
+  buildTableDiagramSvg,
+  buildTableRelationshipPaths,
+  buildTableRelationshipPolylines,
+  computeTableDiagramCanvas,
+  diagramSvgFileName,
+  fitExpandedTableDiagramPositions,
+} from "../../apps/desktop/src/lib/export/diagramSvgExport.ts";
 import { buildDiagramRelationships, normalizeCustomDiagramRelationship, type DiagramTable } from "../../apps/desktop/src/lib/diagram/erDiagram.ts";
-import { pointsToSvgPath } from "../../apps/desktop/src/lib/diagram/edge-obstacle-router.ts";
-import { CARD_BOTTOM_PADDING, CARD_HEADER_HEIGHT, CARD_WIDTH, COLUMN_ROW_HEIGHT, COMMENT_LINE_HEIGHT, MARGIN, diagramTableCardHeight } from "../../apps/desktop/src/lib/diagram/diagram-constants.ts";
+import { pathHitsObstacles, pointsToSvgPath } from "../../apps/desktop/src/lib/diagram/edge-obstacle-router.ts";
+import { CARD_BOTTOM_PADDING, CARD_HEADER_HEIGHT, CARD_WIDTH, COLUMN_ROW_HEIGHT, COMMENT_LINE_HEIGHT, GAP_Y, MARGIN, diagramCanvasCardHeight, diagramTableCardHeight } from "../../apps/desktop/src/lib/diagram/diagram-constants.ts";
 
 const tables: DiagramTable[] = [
   {
@@ -540,4 +549,152 @@ test("relationship routing measures commented card heights", () => {
     columnRowHeight: COLUMN_ROW_HEIGHT,
   });
   assert.notEqual(withComments[relationships[0].id], withoutComments[relationships[0].id]);
+});
+
+test("routes a same-column loop clear of a neighboring card and includes its negative bounds", () => {
+  const selfTable = { ...tables[0], foreignKeys: [{ name: "users_self", column: "id", ref_table: "users", ref_column: "id" }] };
+  const neighbor = tables[1];
+  const relationships = buildDiagramRelationships([selfTable]);
+  const positions = { users: { x: 0, y: 40 }, orders: { x: CARD_WIDTH + 12, y: 40 } };
+  const obstacle = { id: neighbor.name, ...positions.orders, width: CARD_WIDTH, height: diagramTableCardHeight(neighbor), kind: "table" as const };
+  const { positions: exportPositions, relationshipPolylines } = buildTableDiagramRelationshipGeometry({ tables: [selfTable, neighbor], relationships, positions });
+  const points = relationshipPolylines[relationships[0].id];
+  const fieldY = positions.users.y + CARD_HEADER_HEIGHT + COLUMN_ROW_HEIGHT / 2;
+
+  assert.equal(exportPositions, positions);
+  assert.equal(pathHitsObstacles(points, [obstacle]), false);
+  assert.deepEqual(points[0], { x: positions.users.x, y: fieldY - 5 });
+  assert.deepEqual(points.at(-1), { x: positions.users.x, y: fieldY + 5 });
+  const leftmost = Math.min(...points.map((point) => point.x));
+  assert.ok(leftmost < 0);
+
+  const canvas = computeTableDiagramCanvas([selfTable, neighbor], positions, { cardWidth: CARD_WIDTH, cardHeaderHeight: CARD_HEADER_HEIGHT, columnRowHeight: COLUMN_ROW_HEIGHT, relationshipPolylines });
+  assert.equal(canvas.originX, leftmost - MARGIN);
+  const svg = buildTableDiagramSvg({
+    tables: [selfTable, neighbor],
+    relationships,
+    positions,
+    canvas,
+    cardWidth: CARD_WIDTH,
+    cardHeaderHeight: CARD_HEADER_HEIGHT,
+    columnRowHeight: COLUMN_ROW_HEIGHT,
+    relationshipPaths: { [relationships[0].id]: pointsToSvgPath(points) },
+    relationshipPolylines,
+  });
+  assert.ok(svg.includes(`d="${pointsToSvgPath(points)}"`));
+  assert.ok(svg.includes(`viewBox="0 0 ${canvas.width} ${canvas.height}"`));
+  assert.ok(svg.includes(`translate(${-(canvas.originX ?? 0)} ${-(canvas.originY ?? 0)})`));
+});
+
+test("moves an overlapping third card in the export when it covers a relationship endpoint", () => {
+  const relationships = buildDiagramRelationships(tables);
+  const blocker = { ...tables[0], name: "blocker", columns: Array.from({ length: 30 }, (_, i) => ({ ...tables[0].columns[0], name: `column_${i}` })) };
+  const positions = { users: { x: 800, y: 80 }, orders: { x: 0, y: 80 }, blocker: { x: 0, y: 0 } };
+  const original = structuredClone(positions);
+  const exportTables = [...tables, blocker];
+  const fitted = fitExpandedTableDiagramPositions(exportTables, positions, { blocker: diagramCanvasCardHeight(blocker, false) });
+  assert.deepEqual(fitted, original);
+
+  const { positions: exportPositions, relationshipPolylines } = buildTableDiagramRelationshipGeometry({ tables: exportTables, relationships, positions: fitted });
+  assert.deepEqual(positions, original);
+  assert.deepEqual(exportPositions.orders, original.orders);
+  assert.deepEqual(exportPositions.users, original.users);
+  assert.ok(exportPositions.blocker.y > original.orders.y + diagramTableCardHeight(tables[1]));
+  const obstacle = { id: blocker.name, ...exportPositions.blocker, width: CARD_WIDTH, height: diagramTableCardHeight(blocker), kind: "table" as const };
+  const [relationship] = relationships;
+  const route = relationshipPolylines[relationship.id];
+  assert.ok(route.length >= 2);
+  assert.equal(pathHitsObstacles(route, [obstacle]), false);
+
+  const metrics = { cardWidth: CARD_WIDTH, cardHeaderHeight: CARD_HEADER_HEIGHT, columnRowHeight: COLUMN_ROW_HEIGHT };
+  const canvas = computeTableDiagramCanvas(exportTables, exportPositions, { ...metrics, relationshipPolylines });
+  const svg = buildTableDiagramSvg({ tables: exportTables, relationships, positions: exportPositions, relationshipPaths: { [relationship.id]: pointsToSvgPath(route) }, relationshipPolylines, canvas, ...metrics });
+  assert.match(svg, />column_29</);
+  assert.ok(svg.includes(`d="${pointsToSvgPath(route)}"`));
+});
+
+test("reroutes stored waypoints attached to the relocated card", () => {
+  const blocker = {
+    ...tables[0],
+    name: "blocker",
+    columns: Array.from({ length: 12 }, (_, index) => ({ ...tables[0].columns[0], name: `column_${index}` })),
+    foreignKeys: [{ name: "blocker_user_fk", column: "column_0", ref_table: "users", ref_column: "id" }],
+  };
+  const exportTables = [...tables, blocker];
+  const relationships = buildDiagramRelationships(exportTables);
+  const blockerRelationship = relationships.find(({ sourceTable }) => sourceTable === blocker.name)!;
+  const positions = { users: { x: 800, y: 80 }, orders: { x: 0, y: 80 }, blocker: { x: 0, y: 0 } };
+  const stored = [
+    { x: CARD_WIDTH, y: 220 },
+    { x: 800, y: 220 },
+    { x: 800, y: 140 },
+  ];
+
+  const { positions: exportPositions, relationshipPolylines } = buildTableDiagramRelationshipGeometry({ tables: exportTables, relationships, positions, waypoints: { [blockerRelationship.id]: stored } });
+  const route = relationshipPolylines[blockerRelationship.id];
+  assert.ok(route[0].y >= exportPositions.blocker.y);
+  assert.notDeepEqual(route, stored);
+  assert.deepEqual(positions.blocker, { x: 0, y: 0 });
+});
+
+test("uses a shorter self-loop when both neighboring cards are close", () => {
+  const table = { ...tables[0], foreignKeys: [{ name: "users_self", column: "id", ref_table: "users", ref_column: "id" }] };
+  const neighbors = (["left", "right"] as const).map((name) => ({ ...tables[1], name }));
+  const relationships = buildDiagramRelationships([table]);
+  const positions = { users: { x: 400, y: 40 }, left: { x: 400 - CARD_WIDTH - 10, y: 40 }, right: { x: 400 + CARD_WIDTH + 10, y: 40 } };
+  const obstacles = neighbors.map((neighbor) => ({ id: neighbor.name, ...positions[neighbor.name], width: CARD_WIDTH, height: diagramTableCardHeight(neighbor), kind: "table" as const }));
+  const [relationship] = relationships;
+  const route = buildTableRelationshipPolylines({ tables: [table, ...neighbors], relationships, positions })[relationship.id];
+
+  assert.equal(pathHitsObstacles(route, obstacles), false);
+  assert.ok(route[1].x > 400 + CARD_WIDTH && route[1].x < positions.right.x);
+});
+
+test("reroutes a cross-schema edge when expanding a card pushes an obstacle into its stored path", () => {
+  const upper = { ...tables[0], name: "events", diagramKey: "audit.events", columns: Array.from({ length: 30 }, (_, i) => ({ ...tables[0].columns[0], name: `field_${i}` })) };
+  const moving = { ...tables[0], diagramKey: "audit.users" };
+  const left = { ...tables[1], diagramKey: "sales.orders" };
+  const right = { ...tables[0], diagramKey: "public.users" };
+  const exportTables = [upper, moving, left, right];
+  const collapsedHeight = diagramCanvasCardHeight(upper, false);
+  const newObstacleY = MARGIN + diagramTableCardHeight(upper) + GAP_Y;
+  const pathY = newObstacleY + 12;
+  const positions = {
+    "audit.events": { x: 400, y: MARGIN },
+    "audit.users": { x: 400, y: MARGIN + collapsedHeight + GAP_Y },
+    "sales.orders": { x: 0, y: pathY - 20 },
+    "public.users": { x: 800, y: pathY - 20 },
+  };
+  const original = structuredClone(positions);
+  const fitted = fitExpandedTableDiagramPositions(exportTables, positions, { "audit.events": collapsedHeight });
+  assert.deepEqual(positions, original);
+  assert.deepEqual(fitted["sales.orders"], original["sales.orders"]);
+  assert.deepEqual(fitted["public.users"], original["public.users"]);
+  assert.equal(fitted["audit.users"].y, newObstacleY);
+
+  const relationships = buildDiagramRelationships(tables).map((relationship) => ({ ...relationship, sourceTable: "sales.orders", targetTable: "public.users" }));
+  const [relationship] = relationships;
+  const stored = [
+    { x: CARD_WIDTH, y: pathY },
+    { x: positions["public.users"].x, y: pathY },
+  ];
+  const obstacle = { id: moving.diagramKey, ...fitted[moving.diagramKey], width: CARD_WIDTH, height: diagramTableCardHeight(moving), kind: "table" as const };
+  assert.equal(pathHitsObstacles(stored, [obstacle]), true);
+  const route = buildTableRelationshipPolylines({ tables: exportTables, relationships, positions: fitted, waypoints: { [relationship.id]: stored } })[relationship.id];
+  assert.equal(pathHitsObstacles(route, [obstacle]), false);
+  assert.deepEqual(stored, [
+    { x: CARD_WIDTH, y: pathY },
+    { x: positions["public.users"].x, y: pathY },
+  ]);
+});
+
+test("routes outside a long exported card beyond the fixed-offset lanes", () => {
+  const blocker = { ...tables[0], name: "blocker", columns: Array.from({ length: 50 }, (_, i) => ({ ...tables[0].columns[0], name: `field_${i}` })) };
+  const positions = { orders: { x: 0, y: 500 }, users: { x: 880, y: 500 }, blocker: { x: 440, y: MARGIN } };
+  const relationships = buildDiagramRelationships(tables);
+  const obstacle = { id: blocker.name, ...positions.blocker, width: CARD_WIDTH, height: diagramTableCardHeight(blocker), kind: "table" as const };
+  const route = buildTableRelationshipPolylines({ tables: [...tables, blocker], relationships, positions })[relationships[0].id];
+
+  assert.equal(pathHitsObstacles(route, [obstacle]), false);
+  assert.ok(route.some((point) => point.y < obstacle.y || point.y > obstacle.y + obstacle.height));
 });

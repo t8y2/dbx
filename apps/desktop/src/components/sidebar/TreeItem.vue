@@ -96,6 +96,7 @@ import { findTreeNodeById } from "@/lib/sql/newQueryContext";
 import { resolveDatabaseVGroupDropTarget, resolveTableVGroupDropTarget, setTableVGroupDropTargetNodeId, tableVGroupDropTargetNodeId, tableVGroupDropTargetPosition } from "@/lib/sidebar/sidebarTableVGroupDrag";
 import { connectionEndpointUserLabel } from "@/lib/connection/connectionPresentation";
 import { isCancelSearchShortcut, isExecuteSqlShortcut, isFocusSearchShortcut } from "@/lib/editor/keyboardShortcuts";
+import { handleTextInputCaseShortcut } from "@/lib/editor/textInputCaseShortcut";
 import { connectionDetailRows, type ConnectionDetailRow } from "@/lib/connection/connectionDetailRows";
 import { hexToRgba } from "@/lib/common/color";
 import { sidebarDisplayTableName, sidebarHiddenTablePrefixLength } from "@/lib/sidebar/sidebarTableNameDisplay";
@@ -1157,6 +1158,7 @@ function onTableSearchControlKeydown(event: KeyboardEvent) {
     event.stopPropagation();
     return;
   }
+  if (handleTextInputCaseShortcut(event, settingsStore.editorSettings.shortcuts)) return;
   // Let the app-level shortcut handler open the database default query while
   // the table-search input remains focused. Other tree-local key handling
   // must stay contained in the search control.

@@ -131,7 +131,7 @@ import { queryTabExternalFilePath } from "@/lib/sql/sqlFileOpen";
 import { activeTabSidebarTarget } from "@/lib/sidebar/sidebarActiveTabTarget";
 import "./appTabBar.css";
 import type { QueryTab } from "@/types/database";
-import { buildConnectionDatabaseTabGroupStripEntries, type TabGroupTreeGuide } from "@/lib/tabs/tabGroupTree";
+import { buildConnectionDatabaseTabGroupStripEntries, databaseGroupKey as sidebarDatabaseTabGroupKey, type TabGroupTreeGuide } from "@/lib/tabs/tabGroupTree";
 import TabGroupTreeGuides from "./TabGroupTreeGuides.vue";
 
 const props = defineProps<{
@@ -236,6 +236,11 @@ const closeTabsAfterLabel = computed(() => t(isVerticalLayout.value ? "contextMe
 const isTwoRowLayout = computed(() => !isVerticalLayout.value && settingsStore.editorSettings.tabGroupRows === "two-row" && settingsStore.editorSettings.tabGroupMode !== "none");
 const isWrapLayout = computed(() => !isVerticalLayout.value && settingsStore.editorSettings.tabLayout === "wrap");
 const hasWrapRowLimit = computed(() => isWrapLayout.value && settingsStore.editorSettings.tabWrapMaxRows > 0);
+// The new-query button may only join the flex flow when nothing overlays the
+// row's right edge. Two-row mode keeps its tab-list arrow visible even with
+// wrap enabled, so there the button must stay in the reserved overlay slot
+// (arrow at right-0, button at right-7) instead of being covered by it.
+const isNewQueryActionOverlay = computed(() => !isWrapLayout.value || isTwoRowLayout.value);
 // The icon-only collapse only exists in the vertical toolbar; horizontal
 // placements must ignore the persisted collapse state entirely.
 const isTabBarCollapsed = computed(() => isVerticalLayout.value && !!props.tabBarCollapsed);
@@ -1363,19 +1368,98 @@ async function resetTabGroupCustomization(tab?: QueryTab) {
 function tabsInSemanticGroup(tab: QueryTab) {
   if (settingsStore.editorSettings.tabGroupMode === "none") return [];
   const groupKey = tabGroupKey(tab);
-  return props.tabs.filter((item) => item.pinned === tab.pinned && tabGroupKey(item) === groupKey);
+  const pinned = Boolean(tab.pinned);
+  return props.tabs.filter((item) => Boolean(item.pinned) === pinned && tabGroupKey(item) === groupKey);
+}
+
+function isTabInDisplayedGroup(tab: QueryTab): boolean {
+  const mode = settingsStore.editorSettings.tabGroupMode;
+  if (mode === "none") return false;
+  // Connectionless tabs render standalone outside the sidebar tree unless
+  // two-row mode gives them a rail pill ("Ungrouped" / "Plugins").
+  if (mode === "sidebar" && !isTwoRowLayout.value && !tab.connectionId) return false;
+  return true;
 }
 
 /**
- * Closes this pane's cluster of the semantic group. The store's batch close
+ * The immediate displayed group containing `tab` within THIS pane and its
+ * pinned/regular section. In sidebar mode, connected tabs sit directly under
+ * their database branch; all other modes match `tabsInSemanticGroup`.
+ */
+function tabsInTabGroup(tab: QueryTab): QueryTab[] {
+  if (!isTabInDisplayedGroup(tab)) return [];
+  if (settingsStore.editorSettings.tabGroupMode === "sidebar" && tab.connectionId) {
+    const pinned = Boolean(tab.pinned);
+    const dbKey = sidebarDatabaseTabGroupKey(tab);
+    return props.tabs.filter((item) => Boolean(item.pinned) === pinned && Boolean(item.connectionId) && sidebarDatabaseTabGroupKey(item) === dbKey);
+  }
+  return tabsInSemanticGroup(tab);
+}
+
+function otherTabsInTabGroup(tab: QueryTab): QueryTab[] {
+  return tabsInTabGroup(tab).filter((item) => item.id !== tab.id);
+}
+
+function tabsInHeaderGroup(entry: Extract<StripEntry, { kind: "header" }>): QueryTab[] {
+  if (settingsStore.editorSettings.tabGroupMode === "sidebar") {
+    // Two-row sidebar detail headers merge pinned and regular tabs of the
+    // selected connection; single-row/vertical strips keep sections separate.
+    const matchesSection = (item: QueryTab) => (isTwoRowLayout.value ? true : Boolean(item.pinned) === Boolean(entry.pinned));
+    if (entry.level === "connection") {
+      return props.tabs.filter((item) => matchesSection(item) && item.connectionId === entry.tab.connectionId);
+    }
+    const dbKey = sidebarDatabaseTabGroupKey(entry.tab);
+    return props.tabs.filter((item) => matchesSection(item) && Boolean(item.connectionId) && sidebarDatabaseTabGroupKey(item) === dbKey);
+  }
+  return tabsInSemanticGroup(entry.tab);
+}
+
+function otherTabIdsOutsideGroup(keptTabIds: readonly string[], scope: { pinnedSection?: boolean } = {}): string[] {
+  const kept = new Set(keptTabIds);
+  return props.tabs
+    .filter((item) => {
+      if (kept.has(item.id)) return false;
+      // Single-row/vertical headers live inside either the pinned or regular
+      // section and stay scoped to that section. Two-row rail/detail headers
+      // have no split pinned rail, so they protect pinned tabs in other groups.
+      if (scope.pinnedSection !== undefined) return Boolean(item.pinned) === scope.pinnedSection;
+      return !item.pinned;
+    })
+    .map((item) => item.id);
+}
+
+/**
+ * Closes this pane's cluster of the tab's group. The store's batch close
  * prunes the pane if the removal empties it, so the pane invariant (panes
  * never die with their tabs inside) is preserved.
  */
 function closeTabGroup(tab: QueryTab) {
-  const tabsToClose = tabsInSemanticGroup(tab).map((item) => item.id);
+  const tabsToClose = tabsInTabGroup(tab).map((item) => item.id);
   if (tabsToClose.length === 0) return;
   const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : (queryStore.tabs.find((item) => !tabsToClose.includes(item.id))?.id ?? null);
   queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
+}
+
+function closeOtherTabsInTabGroup(tab: QueryTab) {
+  const tabsToClose = otherTabsInTabGroup(tab).map((item) => item.id);
+  if (tabsToClose.length === 0) return;
+  const finalActiveTabId = queryStore.activeTabId && !tabsToClose.includes(queryStore.activeTabId) ? queryStore.activeTabId : tab.id;
+  queryStore.closeTabsByIds(tabsToClose, finalActiveTabId);
+}
+
+function closeOtherTabGroups(keptTabIds: readonly string[], otherTabIds: readonly string[], preferredGroupKey?: string) {
+  const uniqueIds = [...new Set(otherTabIds)];
+  if (!uniqueIds.length) return;
+  const closing = new Set(uniqueIds);
+  let finalActiveTabId: string | null = null;
+  if (queryStore.activeTabId && !closing.has(queryStore.activeTabId)) {
+    finalActiveTabId = queryStore.activeTabId;
+  } else {
+    const remembered = preferredGroupKey !== undefined ? twoRowGroupActiveTabs.get(preferredGroupKey) : undefined;
+    const preferredCandidates = [remembered, props.activeTabId, ...keptTabIds];
+    finalActiveTabId = preferredCandidates.find((id): id is string => !!id && !closing.has(id) && props.tabs.some((item) => item.id === id)) ?? queryStore.tabs.find((item) => !closing.has(item.id))?.id ?? null;
+  }
+  queryStore.closeTabsByIds(uniqueIds, finalActiveTabId);
 }
 
 function closeTabsByIds(tabIds: string[]) {
@@ -1442,8 +1526,10 @@ function getTabGroupWindowMenuItems(tabIds: readonly string[]): ContextMenuItem[
 
 function getTabGroupMenuItems(tab: QueryTab): ContextMenuItem[] {
   const customization = tabGroupCustomization(tab);
+  const groupTabIds = tabsInSemanticGroup(tab).map((member) => member.id);
+  const otherTabIds = otherTabIdsOutsideGroup(groupTabIds, { pinnedSection: Boolean(tab.pinned) });
   return [
-    ...getTabGroupWindowMenuItems(tabsInSemanticGroup(tab).map((member) => member.id)),
+    ...getTabGroupWindowMenuItems(groupTabIds),
     {
       label: t("contextMenu.editTabGroup"),
       action: () => openTabGroupEditor(tab),
@@ -1470,6 +1556,12 @@ function getTabGroupMenuItems(tab: QueryTab): ContextMenuItem[] {
     },
     { label: "", separator: true },
     {
+      label: t("contextMenu.closeOtherTabGroups"),
+      action: () => closeOtherTabGroups(groupTabIds, otherTabIds),
+      disabled: otherTabIds.length === 0,
+      icon: X,
+    },
+    {
       label: t("contextMenu.closeTabGroup"),
       action: () => closeTabGroup(tab),
       icon: X,
@@ -1481,6 +1573,8 @@ function getTabGroupMenuItems(tab: QueryTab): ContextMenuItem[] {
 function getTabGroupHeaderMenuItems(entry: Extract<StripEntry, { kind: "header" }>): ContextMenuItem[] {
   if (settingsStore.editorSettings.tabGroupMode !== "sidebar") return getTabGroupMenuItems(entry.tab);
   const customization = tabGroupCustomization(entry.tab);
+  const groupTabIds = tabsInHeaderGroup(entry).map((member) => member.id);
+  const otherTabIds = otherTabIdsOutsideGroup(groupTabIds, isTwoRowLayout.value ? {} : { pinnedSection: Boolean(entry.pinned) });
   const customizationItems: ContextMenuItem[] =
     entry.level === "connection"
       ? [
@@ -1495,6 +1589,12 @@ function getTabGroupHeaderMenuItems(entry: Extract<StripEntry, { kind: "header" 
     { label: t("contextMenu.collapseAll"), action: collapseAllTabGroups, icon: ChevronsDownUp },
     { label: t("contextMenu.expandAll"), action: () => expandAllTabGroups(), icon: ChevronsUpDown },
     { label: "", separator: true },
+    {
+      label: t("contextMenu.closeOtherTabGroups"),
+      action: () => closeOtherTabGroups(groupTabIds, otherTabIds),
+      disabled: otherTabIds.length === 0,
+      icon: X,
+    },
     { label: t("contextMenu.closeTabGroup"), action: () => closeTabsByIds(entry.tabIds), icon: X, variant: "destructive" },
   ];
 }
@@ -1742,6 +1842,8 @@ const twoRowTabEntries = computed<StripEntry[]>(() => {
 
 function getTwoRowGroupMenuItems(group: TwoRowGroupItem): ContextMenuItem[] {
   const customization = group.key ? tabGroupCustomization(group.tab) : undefined;
+  const groupTabIds = props.tabs.filter((item) => tabGroupKey(item) === group.key).map((item) => item.id);
+  const otherTabIds = otherTabIdsOutsideGroup(groupTabIds);
   return [
     ...getTabGroupWindowMenuItems(group.tabIds),
     { label: t("contextMenu.editTabGroup"), action: () => openTabGroupEditor(group.tab), icon: Pencil, visible: !!group.key },
@@ -1749,7 +1851,13 @@ function getTwoRowGroupMenuItems(group: TwoRowGroupItem): ContextMenuItem[] {
     { label: "", separator: true, visible: !!group.key },
     { label: t("contextMenu.collapseAll"), action: collapseAllTabGroups, icon: ChevronsDownUp, visible: settingsStore.editorSettings.tabGroupMode === "sidebar" },
     { label: t("contextMenu.expandAll"), action: expandAllTabGroups, icon: ChevronsUpDown, visible: settingsStore.editorSettings.tabGroupMode === "sidebar" },
-    { label: "", separator: true },
+    { label: "", separator: true, visible: settingsStore.editorSettings.tabGroupMode === "sidebar" },
+    {
+      label: t("contextMenu.closeOtherTabGroups"),
+      action: () => closeOtherTabGroups(groupTabIds, otherTabIds, group.key),
+      disabled: otherTabIds.length === 0,
+      icon: X,
+    },
     { label: t("contextMenu.closeTabGroup"), action: () => closeTabsByIds(group.tabIds), icon: X, variant: "destructive" },
   ];
 }
@@ -2292,10 +2400,18 @@ function getTabMenuItems(tab: QueryTab): ContextMenuItem[] {
           }),
         ),
         {
+          tabActionId: "closeGroupOthers",
+          label: t("contextMenu.closeOtherTabsInGroup"),
+          action: () => closeOtherTabsInTabGroup(tab),
+          disabled: otherTabsInTabGroup(tab).length === 0,
+          visible: isTabInDisplayedGroup(tab),
+          icon: X,
+        },
+        {
           tabActionId: "closeGroup",
           label: t("contextMenu.closeTabGroup"),
           action: () => closeTabGroup(tab),
-          visible: settingsStore.editorSettings.tabGroupMode !== "none",
+          visible: isTabInDisplayedGroup(tab),
           icon: X,
         },
       ],
@@ -2771,7 +2887,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
     </div>
     <div
       class="relative flex w-full min-w-0 shrink-0 overflow-hidden"
-      :class="[isVerticalLayout ? ['min-h-0 flex-1 flex-col items-stretch'] : isClassicLayout ? 'h-9 items-stretch' : 'h-10 items-center px-2', { 'has-tab-overflow-control': showOverflowControl, 'has-tab-action-controls': showOverflowControl && canNewQuery }]"
+      :class="[isVerticalLayout ? ['min-h-0 flex-1 flex-col items-stretch'] : isClassicLayout ? 'h-9 items-stretch' : 'h-10 items-center px-2', { 'has-tab-overflow-control': showOverflowControl, 'has-tab-action-controls': canNewQuery && !isVerticalLayout && isNewQueryActionOverlay }]"
     >
       <LightDropdown
         v-if="!isVerticalLayout && !isTwoRowLayout"
@@ -2815,10 +2931,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
           <template v-for="section in stripSections" :key="section.key">
             <div
               class="tab-section-frame"
-              :class="[
-                isVerticalLayout ? 'tab-section-frame--vertical' : ['tab-section-frame--horizontal', isClassicLayout && !hasHorizontalFixedRows ? 'h-full' : ''],
-                { 'tab-section-frame--with-overflow-control': hasHorizontalFixedRows && section.key === stripSections[0]?.key && showOverflowControl },
-              ]"
+              :class="[isVerticalLayout ? 'tab-section-frame--vertical' : ['tab-section-frame--horizontal', isClassicLayout && !hasHorizontalFixedRows ? 'h-full' : ''], { 'tab-section-frame--with-overflow-control': hasHorizontalFixedRows && !isWrapLayout && section.key === stripSections[0]?.key }]"
             >
               <div
                 v-if="!isWrapLayout && hasHorizontalFixedRows && (tabSectionScroll(section.key).hasTabOverflow.value || tabSectionHasOverflow(section.key))"
@@ -3068,7 +3181,7 @@ watch([() => props.specialPageTabs?.settingsActive, () => props.specialPageTabs?
             type="button"
             data-new-query-tab
             class="tab-bar-action-button inline-flex shrink-0 self-center items-center justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            :class="showOverflowControl ? ['absolute right-7', 'top-1/2 z-30 -translate-y-1/2'] : 'mx-0.5'"
+            :class="isNewQueryActionOverlay ? ['absolute right-7', 'top-1/2 z-30 -translate-y-1/2'] : 'mx-0.5'"
             :aria-label="t('toolbar.newQuery')"
             @click="toolbar?.newQuery(groupId)"
           >

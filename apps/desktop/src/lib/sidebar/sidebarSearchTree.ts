@@ -90,6 +90,7 @@ interface LocalTableSearchOptions {
   enabled: boolean;
   queries: Readonly<Record<string, string>>;
   indexedResults: Readonly<Record<string, TableInfo[] | null>>;
+  resolveIndexedTable?: (node: TreeNode) => TreeNode;
 }
 
 /**
@@ -198,7 +199,7 @@ function filterLocallySearchedTableNodes(nodes: TreeNode[], options: LocalTableS
                 schema: node.schema,
                 catalog: node.catalog,
                 entries: indexed.filter((entry) => entryMatches(entry.name, entry.comment, entry.schema)),
-              }),
+              }).map((table) => options.resolveIndexedTable?.(table) ?? table),
               flatChildren,
             )
           : flatChildren.filter((child) => localTableSearchChildTypes.has(child.type) && entryMatches(child.label, child.comment, child.schema));

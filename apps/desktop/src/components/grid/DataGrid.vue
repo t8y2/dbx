@@ -97,6 +97,7 @@ import DataGridSearchBar from "@/components/grid/DataGridSearchBar.vue";
 import DataGridToolbar from "@/components/grid/DataGridToolbar.vue";
 import DataGridVirtualRowIdentifier from "@/components/grid/DataGridVirtualRowIdentifier.vue";
 import DataGridExtractorDialog from "@/components/grid/DataGridExtractorDialog.vue";
+import type { SpreadsheetCalculatedColumns } from "@/lib/dataGrid/spreadsheetCalculatedColumns";
 import DataGridColumnHeader from "@/components/grid/DataGridColumnHeader.vue";
 import { dataGridColumnSourceText } from "@/lib/dataGrid/columnSourceText";
 import { formatDataGridColumnMetadataForCopy } from "@/lib/dataGrid/dataGridColumnMetadataCopy";
@@ -10802,22 +10803,22 @@ function canCopyAdvancedFormat(preference: DataGridCopyPreference): boolean {
   return canCopyWithExtractor(preference);
 }
 
-async function copyAdvancedFormat(preference: DataGridCopyPreference, extractorOptions: typeof settingsStore.editorSettings.dataGridExtractorOptions): Promise<boolean> {
+async function copyAdvancedFormat(preference: DataGridCopyPreference, extractorOptions: typeof settingsStore.editorSettings.dataGridExtractorOptions, calculatedColumns?: SpreadsheetCalculatedColumns): Promise<boolean> {
   const session = advancedCopySession;
   const binding = advancedCopyBinding;
   const isValid = () => !!binding && isAdvancedCopySessionValid(session, binding);
   if (!isValid()) throw new Error(t("grid.copyExtractorSelectionChanged"));
-  const copied = await copyWithPreference(preference, extractorOptions, isValid);
+  const copied = await copyWithPreference(preference, extractorOptions, isValid, calculatedColumns);
   if (!copied && !isValid()) throw new Error(t("grid.copyExtractorSelectionChanged"));
   return copied;
 }
 
-async function previewAdvancedCopy(preference: DataGridCopyPreference, extractorOptions: typeof settingsStore.editorSettings.dataGridExtractorOptions) {
+async function previewAdvancedCopy(preference: DataGridCopyPreference, extractorOptions: typeof settingsStore.editorSettings.dataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat, calculatedColumns?: SpreadsheetCalculatedColumns) {
   const session = advancedCopySession;
   const binding = advancedCopyBinding;
   const isValid = () => !!binding && isAdvancedCopySessionValid(session, binding);
   if (!isValid()) throw new Error(t("grid.copyExtractorSelectionChanged"));
-  const preview = await previewWithPreference(preference, extractorOptions);
+  const preview = await previewWithPreference(preference, extractorOptions, singleColumnFormat, calculatedColumns);
   if (!isValid()) throw new Error(t("grid.copyExtractorSelectionChanged"));
   return preview;
 }

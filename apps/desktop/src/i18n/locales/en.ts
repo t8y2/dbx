@@ -3382,6 +3382,13 @@ export default {
     copyExtractorHeaderUpper: "Uppercase",
     copyExtractorHeaderLower: "Lowercase",
     copyExtractorEscapeFormulas: "Escape spreadsheet formulas",
+    copyExtractorFormulaProtectionAlways: "Spreadsheet formula protection remains active regardless of additional escaping. Plain TSV does not apply the additional escape setting.",
+    copyExcelCalculatedColumns: "Excel calculated columns (optional)",
+    copyExcelCalculatedColumnsHint:
+      "Generate calculations only in empty output columns, never from database text. Rule numbers count from 1 in the TSV selection; reference letters are destination Excel columns. Only same-row references and AND/OR comparisons are supported (comparison text cannot contain quotation marks). Standard TSV settings are required. Rules apply to this copy only.",
+    copyExcelFormulaFirstRow: "First destination row in Excel",
+    copyExcelFormulaInvalidRules: "Invalid first destination row or calculated-column rules. Use a valid Excel row, unique output column numbers and a supported template.",
+    copyExcelFormulaInvalidOutput: "Calculated columns require standard TSV settings, unambiguous cells, empty target columns, valid Excel row and column numbers, and a manageable selection size.",
     copyExtractorValueFormat: "Value format",
     copyExtractorValueFormatDefault: "Format default",
     copyExtractorValueFormatLegacy: "Follow existing behavior",

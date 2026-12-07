@@ -119,20 +119,51 @@ afterEach(() => {
 });
 
 describe("extractor draft preview", () => {
-  it("shows CSV-specific settings only for CSV and DSV extractors", async () => {
-    // TSV shares the CSV option set since #13305.
+  it("makes mandatory spreadsheet protection clear and hides the ineffective plain TSV extra-escape option", async () => {
+    // Plain TSV does not honor the optional DSV escape setting.
     const { host } = mountDialog(undefined, true, "tsv");
-    expect(host.textContent).toContain("grid.copyExtractorEscapeFormulas");
+    expect(host.textContent).not.toContain("grid.copyExtractorEscapeFormulas");
+    expect(host.textContent).toContain("grid.copyExtractorFormulaProtectionAlways");
     expect(host.textContent).toContain("grid.copyExtractorHeaderPosition");
     const pipe = mountDialog(undefined, true, "pipe-separated");
     expect(pipe.host.textContent).not.toContain("grid.copyExtractorEscapeFormulas");
     expect(pipe.host.textContent).not.toContain("grid.copyExtractorHeaderPosition");
     const csv = mountDialog(undefined, true, "csv");
     expect(csv.host.textContent).toContain("grid.copyExtractorEscapeFormulas");
+    expect(csv.host.textContent).toContain("grid.copyExtractorFormulaProtectionAlways");
     expect(csv.host.textContent).toContain("grid.copyExtractorHeaderPosition");
     expect(csv.host.querySelectorAll("details")).toHaveLength(2);
     expect([...csv.host.querySelectorAll("details")].every((details) => !details.open)).toBe(true);
     expect([...csv.host.querySelectorAll("details summary")].map((summary) => summary.textContent)).toContain("Advanced options");
+  });
+
+  it("uses calculated-column drafts only in advanced TSV copy and validates them before copying", async () => {
+    const { props, host, copy, preview, save } = mountDialog(undefined, true, "tsv");
+    expect(host.querySelector("textarea")).toBeNull();
+    props.mode = "copy";
+    await nextTick();
+    const rules = host.querySelector<HTMLTextAreaElement>("textarea");
+    expect(rules).toBeTruthy();
+    const copyButton = [...host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "grid.copy")!;
+    rules!.value = "invalid";
+    rules!.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    expect(copyButton.disabled).toBe(true);
+    rules!.value = "2: =D{row}";
+    rules!.dispatchEvent(new Event("input", { bubbles: true }));
+    await nextTick();
+    expect(copyButton.disabled).toBe(false);
+    await expandPreview(host);
+    expect(preview).toHaveBeenLastCalledWith("tsv", expect.anything(), undefined, { firstRow: "2", rules: "2: =D{row}" });
+    copyButton.click();
+    await nextTick();
+    expect(copy).toHaveBeenCalledWith("tsv", expect.anything(), { firstRow: "2", rules: "2: =D{row}" });
+    expect(save).not.toHaveBeenCalled();
+    props.open = false;
+    await nextTick();
+    props.open = true;
+    await nextTick();
+    expect(host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("");
   });
 
   it("keeps smart, raw, DbUnit and hidden formats in the property workflow and honors capability disabling", async () => {

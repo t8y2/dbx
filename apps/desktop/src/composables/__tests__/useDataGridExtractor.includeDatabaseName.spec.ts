@@ -165,6 +165,33 @@ describe("useDataGridExtractor includeDatabaseName payload", () => {
     expect(fullRequest.rows).toEqual([values]);
   });
 
+  it("uses the same guarded TSV output for calculated-column preview and copy without evaluating database text", async () => {
+    const copyText = vi.fn(async () => true);
+    const state = createState("mysql", undefined, undefined, false, { columns: ["label", "formula", "blank"], values: ["report", "=D3", null], visible: [0, 1, 2], types: ["varchar", "varchar", "varchar"] }, { copyText });
+    mocks.extract.mockResolvedValue({ text: "report\t'=D3\t", mimeType: "text/tab-separated-values", fileExtension: "tsv", rowCount: 1, columnCount: 3 });
+    const config = { firstRow: "3", rules: "3: =E{row}" };
+    const preview = await state.previewWithPreference("tsv", DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, undefined, config);
+    expect(preview.text).toBe("report\t'=D3\t=E3");
+    expect(await state.copyWithPreference("tsv", DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, undefined, config)).toBe(true);
+    expect(copyText).toHaveBeenCalledWith(preview.text, undefined, undefined);
+    copyText.mockClear();
+    expect(await state.copyWithPreference("tsv", DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, undefined, { firstRow: "3", rules: "2: =E{row}" })).toBe(false);
+    expect(copyText).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [null, ""],
+    ["", '""'],
+  ] as const)("copies an isolated empty placeholder (%s) as a locally authored calculation", async (value, text) => {
+    const copyText = vi.fn(async () => true);
+    const state = createState("mysql", undefined, undefined, false, { columns: ["blank"], values: [value], visible: [0], types: ["varchar"] }, { copyText });
+    mocks.extract.mockResolvedValue({ text, mimeType: "text/tab-separated-values", fileExtension: "tsv", rowCount: 1, columnCount: 1 });
+    const config = { firstRow: "3", rules: "1: =D{row}" };
+    expect((await state.previewWithPreference("tsv", DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, undefined, config)).text).toBe("=D3");
+    expect(await state.copyWithPreference("tsv", DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, undefined, config)).toBe(true);
+    expect(copyText).toHaveBeenCalledWith("=D3", undefined, undefined);
+  });
+
   it("keeps exact-decimal wire strings through native, editor, and raw pasteback paths", async () => {
     const wire = JSON.parse(JSON.stringify(exactDecimalWire)) as { columns: string[]; column_types: string[]; rows: unknown[][] };
     const [value] = wire.rows[0]!;

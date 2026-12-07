@@ -24,6 +24,7 @@ import {
 } from "@/lib/dataGrid/dataGridCopyExtractor";
 
 import type { DatabaseType } from "@/types/database";
+import { validSpreadsheetCalculatedColumns, type SpreadsheetCalculatedColumns } from "@/lib/dataGrid/spreadsheetCalculatedColumns";
 
 const props = defineProps<{
   open: boolean;
@@ -37,9 +38,9 @@ const props = defineProps<{
   previewSessionKey?: number;
   items: Array<{ value: DataGridCopyPreference; label: string; disabled?: boolean }>;
   visibleItems: Array<{ value: DataGridCopyExtractorId; label: string; disabled?: boolean }>;
-  preview: (preference: DataGridCopyPreference, options: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat) => Promise<DataGridExtractPreview>;
+  preview: (preference: DataGridCopyPreference, options: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat, calculatedColumns?: SpreadsheetCalculatedColumns) => Promise<DataGridExtractPreview>;
   canCopy?: (preference: DataGridCopyPreference, options: DataGridExtractorOptions) => boolean;
-  copy?: (preference: DataGridCopyPreference, options: DataGridExtractorOptions) => Promise<boolean>;
+  copy?: (preference: DataGridCopyPreference, options: DataGridExtractorOptions, calculatedColumns?: SpreadsheetCalculatedColumns) => Promise<boolean>;
 }>();
 
 const emit = defineEmits<{
@@ -63,6 +64,11 @@ const previewLoading = ref(false);
 const previewTruncatedRows = ref(0);
 const previewExpanded = ref(false);
 const copyRunning = ref(false);
+const spreadsheetFirstRow = ref("2");
+const spreadsheetRules = ref("");
+const spreadsheetFirstRowId = `spreadsheet-first-row-${useId()}`;
+const spreadsheetRulesId = `spreadsheet-rules-${useId()}`;
+const spreadsheetRuleExamples = '2: =D{row}\n5: =OR(E{row}="bug",E{row}="dev")';
 let previewSequence = 0;
 let dialogSession = 0;
 let previewTimer: ReturnType<typeof setTimeout> | undefined;
@@ -71,6 +77,8 @@ const draftExtractor = computed<DataGridCopyExtractorId | null>(() => (selectedF
 const extractorCategory = computed(() => (draftExtractor.value ? DATA_GRID_COPY_EXTRACTOR_DESCRIPTORS[draftExtractor.value].category : null));
 const isDsv = computed(() => extractorCategory.value === "delimited");
 const supportsCsvOptions = computed(() => draftExtractor.value === "csv" || draftExtractor.value === "csv-with-headers" || draftExtractor.value === "dsv" || draftExtractor.value === "tsv" || draftExtractor.value === "tsv-with-headers");
+const showSpreadsheetCalculatedColumns = computed(() => props.mode === "copy" && draftExtractor.value === "tsv");
+const calculatedColumns = computed<SpreadsheetCalculatedColumns | undefined>(() => (showSpreadsheetCalculatedColumns.value && spreadsheetRules.value.trim() ? { firstRow: spreadsheetFirstRow.value, rules: spreadsheetRules.value } : undefined));
 const isSql = computed(() => draftExtractor.value === "sql-inserts" || draftExtractor.value === "sql-deletes" || draftExtractor.value === "sql-deletes-inserts" || draftExtractor.value === "sql-updates");
 const isJson = computed(() => extractorCategory.value === "json");
 const isDbunit = computed(() => draftExtractor.value === "dbunit");
@@ -79,6 +87,7 @@ const hasSpecificOptions = computed(() => isDsv.value || isSql.value || isJson.v
 const canCopySelectedFormat = computed(() => props.mode !== "copy" || !!props.canCopy?.(selectedFormat.value, normalizeDataGridExtractorOptions(draftOptions.value)));
 const optionsError = computed(() => {
   if (!draftExtractor.value) return "";
+  if (calculatedColumns.value && !validSpreadsheetCalculatedColumns(calculatedColumns.value)) return t("grid.copyExcelFormulaInvalidRules");
   if (draftExtractor.value === "dbunit" && !props.sourceTableName && !draftOptions.value.dbunit.tableName.trim()) return t("grid.copyDbunitTableNameRequired");
   if (draftExtractor.value === "php" && draftOptions.value.php.variableName !== "" && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(draftOptions.value.php.variableName)) return t("grid.copyPhpVariableInvalid");
   if (draftExtractor.value === "php" && draftOptions.value.php.rowDelimiter.length > 8) return t("grid.copyExtractorValidation.separator-too-long");
@@ -136,7 +145,11 @@ async function refreshPreview() {
   }
   try {
     const options = normalizeDataGridExtractorOptions(draftOptions.value);
-    const result = props.singleColumnFormat !== undefined && selectedFormat.value === "smart" ? await props.preview(selectedFormat.value, options, draftSingleColumnFormat.value) : await props.preview(selectedFormat.value, options);
+    const result = calculatedColumns.value
+      ? await props.preview(selectedFormat.value, options, undefined, calculatedColumns.value)
+      : props.singleColumnFormat !== undefined && selectedFormat.value === "smart"
+        ? await props.preview(selectedFormat.value, options, draftSingleColumnFormat.value)
+        : await props.preview(selectedFormat.value, options);
     if (sequence === previewSequence) {
       previewText.value = result.text;
       previewWarnings.value = (result.warnings ?? []).map((warning) => warningText(warning.code, result.omittedColumns));
@@ -184,6 +197,8 @@ watch(
     draftVisibleCopyExtractors.value = normalizeVisibleDataGridCopyExtractors(props.visibleCopyExtractors);
     previewExpanded.value = false;
     copyRunning.value = false;
+    spreadsheetFirstRow.value = "2";
+    spreadsheetRules.value = "";
     previewText.value = "";
     previewError.value = "";
     copyError.value = "";
@@ -192,7 +207,7 @@ watch(
 );
 
 watch(
-  [selectedFormat, draftOptions, draftSingleColumnFormat],
+  [selectedFormat, draftOptions, draftSingleColumnFormat, spreadsheetFirstRow, spreadsheetRules],
   () => {
     copyError.value = "";
     if (props.open && previewExpanded.value) schedulePreview();
@@ -246,7 +261,8 @@ async function performCopy() {
   copyRunning.value = true;
   copyError.value = "";
   try {
-    const copied = await props.copy(selectedFormat.value, normalizeDataGridExtractorOptions(draftOptions.value));
+    const options = normalizeDataGridExtractorOptions(draftOptions.value);
+    const copied = calculatedColumns.value ? await props.copy(selectedFormat.value, options, calculatedColumns.value) : await props.copy(selectedFormat.value, options);
     if (session !== dialogSession || !props.open) return;
     if (copied) emit("update:open", false);
     else copyError.value = t("grid.copyExtractorCopyFailed");
@@ -430,7 +446,17 @@ function handleFormatKeydown(event: KeyboardEvent, itemIndex: number) {
               <details v-if="supportsCsvOptions" class="space-y-2 rounded-md border p-3">
                 <summary class="cursor-pointer text-sm font-medium">{{ t("grid.copyExtractorAdvancedOptions") }}</summary>
                 <label class="flex items-center gap-2 text-sm"><input type="checkbox" :checked="draftOptions.dsv.quoteNumericStrings" @change="updateDsv('quoteNumericStrings', ($event.target as HTMLInputElement).checked)" />{{ t("grid.copyExtractorQuoteNumericStrings") }}</label>
-                <label class="flex items-center gap-2 text-sm"><input type="checkbox" :checked="draftOptions.dsv.escapeFormulas" @change="updateDsv('escapeFormulas', ($event.target as HTMLInputElement).checked)" />{{ t("grid.copyExtractorEscapeFormulas") }}</label>
+                <label v-if="draftExtractor !== 'tsv'" class="flex items-center gap-2 text-sm"><input type="checkbox" :checked="draftOptions.dsv.escapeFormulas" @change="updateDsv('escapeFormulas', ($event.target as HTMLInputElement).checked)" />{{ t("grid.copyExtractorEscapeFormulas") }}</label>
+                <p class="text-xs text-muted-foreground">{{ t("grid.copyExtractorFormulaProtectionAlways") }}</p>
+                <div v-if="showSpreadsheetCalculatedColumns" class="space-y-2 rounded-md border p-2">
+                  <Label :for="spreadsheetRulesId">{{ t("grid.copyExcelCalculatedColumns") }}</Label>
+                  <p class="text-xs text-muted-foreground">{{ t("grid.copyExcelCalculatedColumnsHint") }}</p>
+                  <div class="space-y-1.5">
+                    <Label :for="spreadsheetFirstRowId">{{ t("grid.copyExcelFormulaFirstRow") }}</Label>
+                    <Input :id="spreadsheetFirstRowId" :model-value="spreadsheetFirstRow" inputmode="numeric" @update:model-value="spreadsheetFirstRow = String($event)" />
+                  </div>
+                  <textarea :id="spreadsheetRulesId" v-model="spreadsheetRules" :placeholder="spreadsheetRuleExamples" rows="3" maxlength="4096" class="w-full resize-y rounded-md border bg-transparent px-2 py-1.5 font-mono text-sm" />
+                </div>
                 <div class="space-y-1.5">
                   <Label>{{ t("grid.copyExtractorLineFeedEscape") }}</Label
                   ><Input :model-value="visibleSeparator(draftOptions.dsv.lineFeedEscapeString)" @update:model-value="updateDsv('lineFeedEscapeString', separatorValue(String($event)))" />

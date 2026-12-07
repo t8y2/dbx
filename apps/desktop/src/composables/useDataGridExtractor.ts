@@ -23,6 +23,7 @@ import {
   type DataGridValueFormat,
   type DataGridSmartSingleColumnFormat,
 } from "@/lib/dataGrid/dataGridCopyExtractor";
+import { applySpreadsheetCalculatedColumns, type SpreadsheetCalculatedColumns } from "@/lib/dataGrid/spreadsheetCalculatedColumns";
 import type { DataGridTableMeta } from "@/lib/dataGrid/dataGridSql";
 import { binaryCellClipboardText } from "@/lib/dataGrid/binaryCellDownload";
 import { formatError } from "@/lib/backend/errorUtils";
@@ -574,7 +575,7 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     return { initialRequest, request, result };
   }
 
-  async function copyWithExtractor(extractor: DataGridCopyExtractorId, extractorOptions: DataGridExtractorOptions = options.extractorOptions?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, isSessionValid?: () => boolean): Promise<boolean> {
+  async function copyWithExtractor(extractor: DataGridCopyExtractorId, extractorOptions: DataGridExtractorOptions = options.extractorOptions?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, isSessionValid?: () => boolean, calculatedColumns?: SpreadsheetCalculatedColumns): Promise<boolean> {
     if (isSessionValid && !isSessionValid()) return false;
     if (hasUnsupportedDiscreteSelection.value && !hasContextPredicateTarget(extractor)) {
       toast(t("grid.copyExtractorUnsupportedSelection"), 5000);
@@ -585,27 +586,30 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
       const extraction = await extractWithExtractor(extractor, extractorOptions);
       if (!extraction || (isSessionValid && !isSessionValid())) return false;
       const { request, result } = extraction;
+      const text = calculatedColumns ? applySpreadsheetCalculatedColumns(request, result, calculatedColumns) : result.text;
+      if (text === undefined) throw new Error(t("grid.copyExcelFormulaInvalidOutput"));
       // Derive the grid paste-back payload from the effective request schema so
       // hidden support columns, row headers, NULLs, tabs, and newlines keep the
       // same shape and values as the rendered raw text or TSV.
       const isGridTabularCopy = extractor === "raw" || extractor === "tsv" || extractor === "tsv-with-headers";
-      const gridCopy = isGridTabularCopy
-        ? (() => {
-            const includeRowHeader = extractor !== "raw" && request.options.dsv.includeRowHeader;
-            const rawRows = requestSources.get(request)?.rawRows ?? request.rows;
-            const rows = rawRows.map((row, rowIndex) => {
-              const selectedRow = request.selectedColumnIndexes.map((index) => row[index]);
-              return includeRowHeader ? [rowIndex + 1, ...selectedRow] : selectedRow;
-            });
-            const selectedHeaders = request.selectedColumnIndexes.map((index) => request.columns[index]?.displayName ?? "");
-            const header = extractor === "tsv-with-headers" ? (includeRowHeader ? ["#", ...selectedHeaders] : selectedHeaders) : undefined;
-            return { rows, header };
-          })()
-        : undefined;
+      const gridCopy =
+        isGridTabularCopy && !calculatedColumns
+          ? (() => {
+              const includeRowHeader = extractor !== "raw" && request.options.dsv.includeRowHeader;
+              const rawRows = requestSources.get(request)?.rawRows ?? request.rows;
+              const rows = rawRows.map((row, rowIndex) => {
+                const selectedRow = request.selectedColumnIndexes.map((index) => row[index]);
+                return includeRowHeader ? [rowIndex + 1, ...selectedRow] : selectedRow;
+              });
+              const selectedHeaders = request.selectedColumnIndexes.map((index) => request.columns[index]?.displayName ?? "");
+              const header = extractor === "tsv-with-headers" ? (includeRowHeader ? ["#", ...selectedHeaders] : selectedHeaders) : undefined;
+              return { rows, header };
+            })()
+          : undefined;
       if (isSessionValid && !isSessionValid()) return false;
-      const copied = await options.copyText(result.text, gridCopy, extractor === "html" ? result.text : undefined);
+      const copied = await options.copyText(text, gridCopy, extractor === "html" ? result.text : undefined);
       if (!copied) return false;
-      options.onCopied?.(result);
+      options.onCopied?.(calculatedColumns ? { ...result, text } : result);
       showWarnings(result.warnings, result.omittedColumns);
       const partialLoadInfo = options.partialLoadInfo?.value;
       // The hint counts the rows the grid holds, so it only describes copies of
@@ -622,30 +626,32 @@ export function useDataGridExtractor(options: UseDataGridExtractorOptions) {
     }
   }
 
-  async function previewWithExtractor(extractor: DataGridCopyExtractorId, extractorOptions: DataGridExtractorOptions): Promise<DataGridExtractPreview> {
+  async function previewWithExtractor(extractor: DataGridCopyExtractorId, extractorOptions: DataGridExtractorOptions, calculatedColumns?: SpreadsheetCalculatedColumns): Promise<DataGridExtractPreview> {
     if (hasUnsupportedDiscreteSelection.value && !hasContextPredicateTarget(extractor)) throw new Error(t("grid.copyExtractorUnsupportedSelection"));
     const extraction = await extractWithExtractor(extractor, extractorOptions, DATA_GRID_EXTRACTOR_PREVIEW_MAX_ROWS);
     if (!extraction) throw new Error(t("grid.copyExtractorEmptySelection"));
-    const { initialRequest, result } = extraction;
+    const { initialRequest, request, result } = extraction;
+    const text = calculatedColumns ? applySpreadsheetCalculatedColumns(request, result, calculatedColumns) : result.text;
+    if (text === undefined) throw new Error(t("grid.copyExcelFormulaInvalidOutput"));
     const sourceRowCount = initialRequest.rows.length;
-    return { ...result, sourceRowCount, truncated: sourceRowCount > result.rowCount };
+    return { ...result, text, sourceRowCount, truncated: sourceRowCount > result.rowCount };
   }
 
-  async function copyWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions = options.extractorOptions?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, isSessionValid?: () => boolean): Promise<boolean> {
+  async function copyWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions = options.extractorOptions?.value ?? DEFAULT_DATA_GRID_EXTRACTOR_OPTIONS, isSessionValid?: () => boolean, calculatedColumns?: SpreadsheetCalculatedColumns): Promise<boolean> {
     if (isSessionValid && !isSessionValid()) return false;
     if (hasUnsupportedDiscreteSelection.value) {
       toast(t("grid.copyExtractorUnsupportedSelection"), 5000);
       return false;
     }
     const extractor = resolveCopyPreference(preference, extractorOptions);
-    return extractor ? copyWithExtractor(extractor, extractorOptions, isSessionValid) : false;
+    return extractor ? copyWithExtractor(extractor, extractorOptions, isSessionValid, calculatedColumns) : false;
   }
 
-  async function previewWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat): Promise<DataGridExtractPreview> {
+  async function previewWithPreference(preference: DataGridCopyPreference, extractorOptions: DataGridExtractorOptions, singleColumnFormat?: DataGridSmartSingleColumnFormat, calculatedColumns?: SpreadsheetCalculatedColumns): Promise<DataGridExtractPreview> {
     if (hasUnsupportedDiscreteSelection.value) throw new Error(t("grid.copyExtractorUnsupportedSelection"));
     const extractor = resolveCopyPreference(preference, extractorOptions, singleColumnFormat);
     if (!extractor) throw new Error(t("grid.copyExtractorEmptySelection"));
-    return previewWithExtractor(extractor, extractorOptions);
+    return previewWithExtractor(extractor, extractorOptions, calculatedColumns);
   }
 
   function showWarnings(warnings: Array<{ code: DataGridExtractWarningCode; message: string }> | undefined, omittedColumns: string[] | undefined) {
